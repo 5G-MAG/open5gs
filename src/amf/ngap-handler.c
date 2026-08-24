@@ -22,6 +22,7 @@
 #include "sbi-path.h"
 #include "nas-path.h"
 #include "namf-handler.h"
+#include "nmbsmf-build.h"
 
 static bool maximum_number_of_gnbs_is_reached(void)
 {
@@ -6027,8 +6028,21 @@ void ngap_handle_distribution_setup_request(
     if (transfer)
         ogs_debug("    MBS Distribution Setup Request Transfer present, %d octets", (int)transfer->size);
 
-    ngap_send_distribution_setup_failure(
-            gnb, &tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+    {
+        amf_mbs_multicast_gnb_context_t *mc_ctx = amf_mbs_multicast_gnb_context_create(
+                &tmgi, MBS_AreaSessionID ? true : false,
+                MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0,
+                gnb->id);
+        if (!mc_ctx) {
+            ngap_send_distribution_setup_failure(
+                    gnb, &tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+        } else {
+            int rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+                    OpenAPI_service_name_nmbsmf_mbssession, NULL,
+                    amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL);
+            ogs_expect(rv == OGS_OK);
+        }
+    }
 
     ogs_free(tmgi.mbs_service_id);
 }

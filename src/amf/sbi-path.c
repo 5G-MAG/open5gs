@@ -273,6 +273,48 @@ int amf_sess_sbi_discover_and_send(
 
     return OGS_OK;
 }
+
+int amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+        OpenAPI_service_name_e service_name,
+        ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(void *context, void *data),
+        amf_mbs_multicast_gnb_context_t *mc_ctx, void *data)
+{
+    int rv;
+    ogs_sbi_xact_t *xact = NULL;
+    amf_gnb_t *gnb = NULL;
+
+    ogs_assert(service_name);
+    ogs_assert(mc_ctx);
+    ogs_assert(build);
+
+    xact = ogs_sbi_xact_add(
+            mc_ctx->id, &mc_ctx->sbi, service_name, discovery_option,
+            (ogs_sbi_build_f)build, mc_ctx, data);
+    if (xact)
+        rv = ogs_sbi_discover_and_send(xact);
+    else
+        rv = OGS_ERROR;
+
+    if (rv != OGS_OK) {
+        ogs_error("amf_mbs_multicast_gnb_context_sbi_discover_and_send() failed");
+        if (xact)
+            ogs_sbi_xact_remove(xact);
+        // No NAS message applies here (this is non-UE-associated NGAP signalling) -- the honest
+        // response this failure needs is the same DistributionSetupFailure the caller would have
+        // sent without ever trying, matching ngap_handle_distribution_setup_request()'s own
+        // reasoning before this client existed.
+        gnb = amf_gnb_find_by_id(mc_ctx->gnb_id);
+        if (gnb)
+            ngap_send_distribution_setup_failure(
+                    gnb, &mc_ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+        amf_mbs_multicast_gnb_context_remove(mc_ctx);
+        return rv;
+    }
+
+    return OGS_OK;
+}
+
 static int client_discover_cb(
         int status, ogs_sbi_response_t *response, void *data)
 {

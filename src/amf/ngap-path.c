@@ -894,6 +894,30 @@ int ngap_send_distribution_setup_failure(
     return rv;
 }
 
+int ngap_send_distribution_setup_response(
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
+{
+    int rv;
+    ogs_pkbuf_t *ngap_buffer;
+
+    ogs_assert(gnb);
+    ogs_assert(tmgi);
+
+    ogs_debug("DISTRIBUTION SETUP RESPONSE");
+
+    ngap_buffer = ngap_build_distribution_setup_response(
+            tmgi, has_area_session_id, area_session_id);
+    if (!ngap_buffer) {
+        ogs_error("ngap_build_distribution_setup_response() failed");
+        return OGS_ERROR;
+    }
+
+    rv = ngap_send_to_gnb(gnb, ngap_buffer, NGAP_NON_UE_SIGNALLING);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}
+
 int ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi)
 {
     int rv;

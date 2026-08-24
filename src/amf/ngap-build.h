@@ -119,6 +119,15 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
     ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
 
 /*
+ * TS 38.413 V18.10.0 cl.8.18.1.2 (Distribution Setup, successful operation). MBS Distribution Setup
+ * Response Transfer (the Shared NG-U Multicast TNL Info MB-SMF returns) is not yet built here -- optional
+ * per the clause, needed only "if the Shared NG-U Unicast TNL Info IE is not included" in the request;
+ * genuine follow-up, not omitted by oversight.
+ */
+ogs_pkbuf_t *ngap_build_distribution_setup_response(
+    ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
+
+/*
  * TS 38.413 V18.10.0 cl.8.18.2 (Distribution Release): "Unsuccessful Operation: Not applicable" -- no
  * Failure message exists for this procedure at all, so this AMF always answers with a Response, whether
  * or not it held any state to release (this AMF's shared-delivery registry, TS 23.247 cl.7.2.1.4, is not

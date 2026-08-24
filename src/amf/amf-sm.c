@@ -22,6 +22,7 @@
 #include "nas-path.h"
 #include "ngap-handler.h"
 #include "nnrf-handler.h"
+#include "nmbsmf-handler.h"
 #include "namf-handler.h"
 #include "namf-oam.h"
 #include "nsmf-handler.h"
@@ -622,6 +623,39 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
 
             ogs_fsm_dispatch(&amf_ue->sm, e);
             break;
+
+        case OpenAPI_service_name_nmbsmf_mbssession:
+        {
+            amf_mbs_multicast_gnb_context_t *mc_ctx = NULL;
+
+            sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+            ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact_id <= OGS_MAX_POOL_ID);
+
+            sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+            if (!sbi_xact) {
+                /* CLIENT_WAIT timer could remove SBI transaction
+                 * before receiving SBI message */
+                ogs_error("SBI transaction has already been removed [%d]",
+                        sbi_xact_id);
+                break;
+            }
+
+            sbi_object_id = sbi_xact->sbi_object_id;
+            ogs_assert(sbi_object_id >= OGS_MIN_POOL_ID &&
+                    sbi_object_id <= OGS_MAX_POOL_ID);
+
+            ogs_sbi_xact_remove(sbi_xact);
+
+            mc_ctx = amf_mbs_multicast_gnb_context_find_by_id(sbi_object_id);
+            if (!mc_ctx) {
+                ogs_error("MBS Multicast gNB Context has already been removed");
+                break;
+            }
+
+            amf_nmbsmf_mbs_session_handle_context_update(mc_ctx, &sbi_message);
+            break;
+        }
 
         case OpenAPI_service_name_nsmf_pdusession:
             sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
