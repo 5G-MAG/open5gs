@@ -4350,7 +4350,8 @@ ogs_pkbuf_t *ngap_build_distribution_release_response(ogs_tmgi_t *tmgi)
 }
 
 ogs_pkbuf_t *ngap_build_distribution_setup_response(
-        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
+        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        ogs_pkbuf_t *transfer_pkbuf)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
@@ -4359,8 +4360,13 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
     NGAP_DistributionSetupResponseIEs_t *ie = NULL;
     NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
     NGAP_MBS_AreaSessionID_t *mBS_AreaSessionID = NULL;
+    OCTET_STRING_t *oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer = NULL;
 
     ogs_assert(tmgi);
+    // 38413-h30.asn table 9.2.17.2 lists this IE "M" -- not optional, unlike the sub-fields inside it
+    // (see ngap_build_distribution_setup_response_transfer()'s own comments for what those omit and
+    // why); the caller (amf_nmbsmf_mbs_session_handle_context_update()) must have real bytes to relay.
+    ogs_assert(transfer_pkbuf);
 
     ogs_debug("DISTRIBUTION SETUP RESPONSE");
 
@@ -4411,6 +4417,25 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
         mBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
         *mBS_AreaSessionID = area_session_id;
     }
+
+    // MBS Distribution Setup Response Transfer (M) -- OCTET STRING, "transparent to the AMF" (cl.9.3.5.8):
+    // relayed verbatim from MB-SMF's own encoding, not decoded or rebuilt here.
+    ie = CALLOC(1, sizeof(NGAP_DistributionSetupResponseIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(&DistributionSetupResponse->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionSetupResponseTransfer;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present =
+        NGAP_DistributionSetupResponseIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer_;
+
+    oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer =
+        &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer_;
+    oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer->buf =
+        CALLOC(transfer_pkbuf->len, sizeof(uint8_t));
+    oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer->size = transfer_pkbuf->len;
+    memcpy(oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer->buf,
+            transfer_pkbuf->data, transfer_pkbuf->len);
 
     return ogs_ngap_encode(&pdu);
 }

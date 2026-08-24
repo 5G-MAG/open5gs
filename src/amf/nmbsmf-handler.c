@@ -45,16 +45,44 @@ void amf_nmbsmf_mbs_session_handle_context_update(
          * exists (context.h's own comment): tracking this entry for as long as shared delivery
          * stays up, across whatever Release/Update calls follow later.
          *
-         * ContextUpdateRspData's own llSsm/cTeid (the MB-SMF-assigned multicast transport address
-         * this AMF would relay onward as the MBS Distribution Setup Response Transfer IE) are not
-         * yet consumed -- ngap_build_distribution_setup_response()'s own comment already names this
-         * as a genuine follow-up, not an oversight.
+         * MBS Distribution Setup Response Transfer is "transparent to the AMF" (TS 38.413
+         * cl.9.3.5.8): MB-SMF built and ASN.1-encoded it already (smf's own
+         * ngap_build_distribution_setup_response_transfer()); this AMF only locates the bytes in
+         * the received multipart body and relays them verbatim, same lookup already used for
+         * Broadcast's own N2 MBS SM info (namf-handler.c).
          */
+        OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info =
+                message->NmbsmfContextUpdateRspData->n2_mbs_sm_info;
+        ogs_pkbuf_t *transfer_pkbuf = NULL;
+
+        if (!n2_mbs_sm_info || !n2_mbs_sm_info->ngap_data ||
+                !n2_mbs_sm_info->ngap_data->content_id) {
+            ogs_error("MBS Multicast gNB Context[%s]: ContextUpdate response has no n2MbsSmInfo, "
+                    "cannot send a conformant DISTRIBUTION SETUP RESPONSE (transfer IE is "
+                    "mandatory, TS 38.413 V18.10.0 table 9.2.17.2)", mc_ctx->tmgi.mbs_service_id);
+            ngap_send_distribution_setup_failure(
+                    gnb, &mc_ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+            amf_mbs_multicast_gnb_context_remove(mc_ctx);
+            return;
+        }
+
+        transfer_pkbuf = ogs_sbi_find_part_by_content_id(
+                message, n2_mbs_sm_info->ngap_data->content_id);
+        if (!transfer_pkbuf) {
+            ogs_error("MBS Multicast gNB Context[%s]: n2MbsSmInfo present but its content-id[%s] "
+                    "was not found in the multipart response", mc_ctx->tmgi.mbs_service_id,
+                    n2_mbs_sm_info->ngap_data->content_id);
+            ngap_send_distribution_setup_failure(
+                    gnb, &mc_ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+            amf_mbs_multicast_gnb_context_remove(mc_ctx);
+            return;
+        }
+
         ogs_info("MBS Multicast gNB Context[%s]: ContextUpdate succeeded",
                 mc_ctx->tmgi.mbs_service_id);
         ngap_send_distribution_setup_response(
                 gnb, &mc_ctx->tmgi,
-                mc_ctx->has_area_session_id, mc_ctx->area_session_id);
+                mc_ctx->has_area_session_id, mc_ctx->area_session_id, transfer_pkbuf);
     } else {
         ogs_error("MBS Multicast gNB Context[%s]: ContextUpdate failed [%d]",
                 mc_ctx->tmgi.mbs_service_id, message->res_status);

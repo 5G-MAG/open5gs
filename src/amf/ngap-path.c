@@ -895,18 +895,20 @@ int ngap_send_distribution_setup_failure(
 }
 
 int ngap_send_distribution_setup_response(
-        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        ogs_pkbuf_t *transfer_pkbuf)
 {
     int rv;
     ogs_pkbuf_t *ngap_buffer;
 
     ogs_assert(gnb);
     ogs_assert(tmgi);
+    ogs_assert(transfer_pkbuf);
 
     ogs_debug("DISTRIBUTION SETUP RESPONSE");
 
     ngap_buffer = ngap_build_distribution_setup_response(
-            tmgi, has_area_session_id, area_session_id);
+            tmgi, has_area_session_id, area_session_id, transfer_pkbuf);
     if (!ngap_buffer) {
         ogs_error("ngap_build_distribution_setup_response() failed");
         return OGS_ERROR;

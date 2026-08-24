@@ -119,13 +119,18 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
     ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
 
 /*
- * TS 38.413 V18.10.0 cl.8.18.1.2 (Distribution Setup, successful operation). MBS Distribution Setup
- * Response Transfer (the Shared NG-U Multicast TNL Info MB-SMF returns) is not yet built here -- optional
- * per the clause, needed only "if the Shared NG-U Unicast TNL Info IE is not included" in the request;
- * genuine follow-up, not omitted by oversight.
+ * BUG FIX: an earlier version of this comment read the MBS Distribution Setup Response Transfer IE as
+ * optional and left it unbuilt. TS 38.413 V18.10.0 table 9.2.17.2 (DISTRIBUTION SETUP RESPONSE) lists it
+ * "M" ("MBS Distribution Setup Response Transfer | M | | OCTET STRING | Containing the MBS Distribution
+ * Setup Response Transfer IE specified in subclause 9.3.5.8"), so a response built without it was never
+ * conformant; that clause's own table 9.3.5.8 separately marks this whole IE "transparent to the AMF" --
+ * MB-SMF builds and ASN.1-encodes it (smf's own ngap_build_distribution_setup_response_transfer()), this
+ * AMF only relays transfer_pkbuf's bytes verbatim into the OCTET STRING, per amf_nmbsmf_mbs_session_
+ * handle_context_update()'s own extraction from the received multipart body.
  */
 ogs_pkbuf_t *ngap_build_distribution_setup_response(
-    ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
+    ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+    ogs_pkbuf_t *transfer_pkbuf);
 
 /*
  * TS 38.413 V18.10.0 cl.8.18.2 (Distribution Release): "Unsuccessful Operation: Not applicable" -- no
