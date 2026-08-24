@@ -94,6 +94,7 @@ int ngap_send_ng_reset_ack(
 
 int ngap_send_distribution_setup_failure(
         amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+int ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi);
 
 #ifdef __cplusplus
 }

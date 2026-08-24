@@ -4302,3 +4302,49 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
 
     return ogs_ngap_encode(&pdu);
 }
+
+ogs_pkbuf_t *ngap_build_distribution_release_response(ogs_tmgi_t *tmgi)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
+    NGAP_DistributionReleaseResponse_t *DistributionReleaseResponse = NULL;
+
+    NGAP_DistributionReleaseResponseIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
+
+    ogs_assert(tmgi);
+
+    ogs_debug("DISTRIBUTION RELEASE RESPONSE");
+
+    memset(&pdu, 0, sizeof(NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+    pdu.choice.successfulOutcome = CALLOC(1, sizeof(NGAP_SuccessfulOutcome_t));
+
+    successfulOutcome = pdu.choice.successfulOutcome;
+    successfulOutcome->procedureCode = NGAP_ProcedureCode_id_DistributionRelease;
+    successfulOutcome->criticality = NGAP_Criticality_reject;
+    successfulOutcome->value.present =
+        NGAP_SuccessfulOutcome__value_PR_DistributionReleaseResponse;
+
+    DistributionReleaseResponse = CALLOC(1, sizeof(*DistributionReleaseResponse));
+    ogs_assert(DistributionReleaseResponse);
+    successfulOutcome->value.choice.DistributionReleaseResponse = DistributionReleaseResponse;
+    DistributionReleaseResponse->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_DistributionReleaseResponse);
+    ogs_assert(DistributionReleaseResponse->protocolIEs);
+
+    // MBS Session ID (M)
+    ie = CALLOC(1, sizeof(NGAP_DistributionReleaseResponseIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionReleaseResponse->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_DistributionReleaseResponseIEs__value_PR_MBS_SessionID;
+
+    ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
+    ogs_assert(ie->value.choice.MBS_SessionID);
+    mBS_SessionID = ie->value.choice.MBS_SessionID;
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+
+    return ogs_ngap_encode(&pdu);
+}

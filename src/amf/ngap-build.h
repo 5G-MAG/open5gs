@@ -118,6 +118,14 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request(
 ogs_pkbuf_t *ngap_build_distribution_setup_failure(
     ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
 
+/*
+ * TS 38.413 V18.10.0 cl.8.18.2 (Distribution Release): "Unsuccessful Operation: Not applicable" -- no
+ * Failure message exists for this procedure at all, so this AMF always answers with a Response, whether
+ * or not it held any state to release (this AMF's shared-delivery registry, TS 23.247 cl.7.2.1.4, is not
+ * built yet -- releasing nothing it never tracked is not a fabrication, it is vacuously correct).
+ */
+ogs_pkbuf_t *ngap_build_distribution_release_response(ogs_tmgi_t *tmgi);
+
 #ifdef __cplusplus
 }
 #endif

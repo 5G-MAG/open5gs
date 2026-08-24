@@ -6034,6 +6034,69 @@ void ngap_handle_distribution_setup_request(
 }
 
 /*
+ * TS 38.413 V18.10.0 cl.8.18.2 (Distribution Release): NG-RAN-initiated, non-UE-associated, realizing
+ * TS 23.247 V18.8.0 cl.7.2.2.4 ("Release of shared delivery toward RAN node"). Unlike Distribution Setup,
+ * this procedure's own "Unsuccessful Operation" is "Not applicable" (cl.8.18.2.3) -- no Failure message
+ * exists at this layer at all, so the AMF always answers with a Response. This AMF's shared-delivery
+ * registry (cl.7.2.1.4) does not exist yet, so there is nothing to actually release; answering that the
+ * (non-existent) resource is gone is not a fabrication, it is vacuously true.
+ */
+void ngap_handle_distribution_release_request(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_DistributionReleaseRequest_t *DistributionReleaseRequest = NULL;
+    NGAP_DistributionReleaseRequestIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_MBS_AreaSessionID_t *MBS_AreaSessionID = NULL;
+
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(gnb->sctp.sock);
+
+    ogs_assert(message);
+    initiatingMessage = message->choice.initiatingMessage;
+    ogs_assert(initiatingMessage);
+
+    DistributionReleaseRequest = initiatingMessage->value.choice.DistributionReleaseRequest;
+    ogs_assert(DistributionReleaseRequest);
+
+    ogs_warn("DISTRIBUTION RELEASE REQUEST");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(DistributionReleaseRequest->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(DistributionReleaseRequest->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_DistributionReleaseRequestIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_DistributionReleaseRequestIEs__value_PR_MBS_AreaSessionID:
+            MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("DISTRIBUTION RELEASE REQUEST: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+
+    if (MBS_AreaSessionID)
+        ogs_debug("    MBS Area Session ID[%d]", (int)*MBS_AreaSessionID);
+
+    ngap_send_distribution_release_response(gnb, &tmgi);
+
+    ogs_free(tmgi.mbs_service_id);
+}
+
+/*
  * Receive side for the three Multicast Session procedures this AMF already sends
  * (ngap_build_multicast_session_activation/deactivation/update_request(), ngap-build.c) as a pure relay
  * of MB-SMF's own Namf_MBSCommunication_N2MessageTransfer request (TS 29.518 cl.5.7.2.2). TS 38.413

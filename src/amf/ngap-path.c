@@ -893,3 +893,25 @@ int ngap_send_distribution_setup_failure(
 
     return rv;
 }
+
+int ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi)
+{
+    int rv;
+    ogs_pkbuf_t *ngap_buffer;
+
+    ogs_assert(gnb);
+    ogs_assert(tmgi);
+
+    ogs_debug("DISTRIBUTION RELEASE RESPONSE");
+
+    ngap_buffer = ngap_build_distribution_release_response(tmgi);
+    if (!ngap_buffer) {
+        ogs_error("ngap_build_distribution_release_response() failed");
+        return OGS_ERROR;
+    }
+
+    rv = ngap_send_to_gnb(gnb, ngap_buffer, NGAP_NON_UE_SIGNALLING);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}
