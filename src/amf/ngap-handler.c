@@ -6032,3 +6032,241 @@ void ngap_handle_distribution_setup_request(
 
     ogs_free(tmgi.mbs_service_id);
 }
+
+/*
+ * Receive side for the three Multicast Session procedures this AMF already sends
+ * (ngap_build_multicast_session_activation/deactivation/update_request(), ngap-build.c) as a pure relay
+ * of MB-SMF's own Namf_MBSCommunication_N2MessageTransfer request (TS 29.518 cl.5.7.2.2). TS 38.413
+ * V18.10.0 cl.8.18.3-5 (Multicast Session Activation/Deactivation/Update): AMF-initiated, so these are
+ * responses/failures, not new requests.
+ *
+ * Correlating a response back to the SBI caller that asked for it (an AMF-initiated Namf_MBSCommunication
+ * Notify towards MB-SMF, TS 29.518's own "Notify operation") needs a per-transaction record this AMF does
+ * not keep yet -- not built here, its own later item. This increment parses each message correctly and
+ * logs it, rather than leaving it to ngap-sm.c's own "Not implemented" default case, which does neither.
+ */
+void ngap_handle_multicast_session_activation_response(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
+    NGAP_MulticastSessionActivationResponse_t *MulticastSessionActivationResponse = NULL;
+    NGAP_MulticastSessionActivationResponseIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    successfulOutcome = message->choice.successfulOutcome;
+    ogs_assert(successfulOutcome);
+
+    MulticastSessionActivationResponse = successfulOutcome->value.choice.MulticastSessionActivationResponse;
+    ogs_assert(MulticastSessionActivationResponse);
+
+    ogs_warn("MULTICAST SESSION ACTIVATION RESPONSE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionActivationResponse->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionActivationResponse->protocolIEs, i);
+        if (ie->value.present ==
+                NGAP_MulticastSessionActivationResponseIEs__value_PR_MBS_SessionID)
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION ACTIVATION RESPONSE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
+    ogs_free(tmgi.mbs_service_id);
+}
+
+void ngap_handle_multicast_session_activation_failure(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_UnsuccessfulOutcome_t *unsuccessfulOutcome = NULL;
+    NGAP_MulticastSessionActivationFailure_t *MulticastSessionActivationFailure = NULL;
+    NGAP_MulticastSessionActivationFailureIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_Cause_t *Cause = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    unsuccessfulOutcome = message->choice.unsuccessfulOutcome;
+    ogs_assert(unsuccessfulOutcome);
+
+    MulticastSessionActivationFailure = unsuccessfulOutcome->value.choice.MulticastSessionActivationFailure;
+    ogs_assert(MulticastSessionActivationFailure);
+
+    ogs_warn("MULTICAST SESSION ACTIVATION FAILURE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionActivationFailure->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionActivationFailure->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_MulticastSessionActivationFailureIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_MulticastSessionActivationFailureIEs__value_PR_Cause:
+            Cause = ie->value.choice.Cause;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION ACTIVATION FAILURE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    if (Cause)
+        ogs_warn("    TMGI[MBS_ServiceID:%s] Cause[Group:%d Cause:%d]",
+                tmgi.mbs_service_id, Cause->present, (int)Cause->choice.radioNetwork);
+    else
+        ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
+    ogs_free(tmgi.mbs_service_id);
+}
+
+void ngap_handle_multicast_session_deactivation_response(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
+    NGAP_MulticastSessionDeactivationResponse_t *MulticastSessionDeactivationResponse = NULL;
+    NGAP_MulticastSessionDeactivationResponseIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    successfulOutcome = message->choice.successfulOutcome;
+    ogs_assert(successfulOutcome);
+
+    MulticastSessionDeactivationResponse = successfulOutcome->value.choice.MulticastSessionDeactivationResponse;
+    ogs_assert(MulticastSessionDeactivationResponse);
+
+    ogs_warn("MULTICAST SESSION DEACTIVATION RESPONSE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionDeactivationResponse->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionDeactivationResponse->protocolIEs, i);
+        if (ie->value.present ==
+                NGAP_MulticastSessionDeactivationResponseIEs__value_PR_MBS_SessionID)
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION DEACTIVATION RESPONSE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
+    ogs_free(tmgi.mbs_service_id);
+}
+
+void ngap_handle_multicast_session_update_response(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
+    NGAP_MulticastSessionUpdateResponse_t *MulticastSessionUpdateResponse = NULL;
+    NGAP_MulticastSessionUpdateResponseIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_MBS_AreaSessionID_t *MBS_AreaSessionID = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    successfulOutcome = message->choice.successfulOutcome;
+    ogs_assert(successfulOutcome);
+
+    MulticastSessionUpdateResponse = successfulOutcome->value.choice.MulticastSessionUpdateResponse;
+    ogs_assert(MulticastSessionUpdateResponse);
+
+    ogs_warn("MULTICAST SESSION UPDATE RESPONSE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionUpdateResponse->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionUpdateResponse->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_MulticastSessionUpdateResponseIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_MulticastSessionUpdateResponseIEs__value_PR_MBS_AreaSessionID:
+            MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION UPDATE RESPONSE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    if (MBS_AreaSessionID)
+        ogs_info("    TMGI[MBS_ServiceID:%s] AreaSessionID[%d]",
+                tmgi.mbs_service_id, (int)*MBS_AreaSessionID);
+    else
+        ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
+    ogs_free(tmgi.mbs_service_id);
+}
+
+void ngap_handle_multicast_session_update_failure(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_UnsuccessfulOutcome_t *unsuccessfulOutcome = NULL;
+    NGAP_MulticastSessionUpdateFailure_t *MulticastSessionUpdateFailure = NULL;
+    NGAP_MulticastSessionUpdateFailureIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_Cause_t *Cause = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    unsuccessfulOutcome = message->choice.unsuccessfulOutcome;
+    ogs_assert(unsuccessfulOutcome);
+
+    MulticastSessionUpdateFailure = unsuccessfulOutcome->value.choice.MulticastSessionUpdateFailure;
+    ogs_assert(MulticastSessionUpdateFailure);
+
+    ogs_warn("MULTICAST SESSION UPDATE FAILURE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionUpdateFailure->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionUpdateFailure->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_MulticastSessionUpdateFailureIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_MulticastSessionUpdateFailureIEs__value_PR_Cause:
+            Cause = ie->value.choice.Cause;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION UPDATE FAILURE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    if (Cause)
+        ogs_warn("    TMGI[MBS_ServiceID:%s] Cause[Group:%d Cause:%d]",
+                tmgi.mbs_service_id, Cause->present, (int)Cause->choice.radioNetwork);
+    else
+        ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
+    ogs_free(tmgi.mbs_service_id);
+}
