@@ -1979,3 +1979,78 @@ static bool smf_nmbsmf_parse_geographic_area(ogs_sbi_stream_t *stream, ogs_sbi_m
 
     return true;
 }
+
+/*
+ * TS 29.532 V18.6.0, Nmbsmf_MBSSession ContextUpdate: TS 23.247 cl.7.2.1.4 steps 3-6 (the AMF invokes this
+ * once it receives an NG-RAN node's own Distribution Setup request; this MB-SMF selects/verifies the
+ * session, would establish the shared NG-U tunnel to MB-UPF if not already up, and responds).
+ *
+ * This slice: real request parsing and session lookup, both genuinely checkable against the request this
+ * AMF (open5gs's own AMF, this same fork, item 1) now actually sends -- 404 if the session named by the
+ * request's own TMGI is genuinely unknown, matching this file's own established error-shape convention.
+ * Session found, but the actual shared-tunnel establishment (PFCP N4 Session Modification to MB-UPF,
+ * storing the requesting NG-RAN node's own info) is not built yet -- no PFCP infrastructure for this
+ * specific tunnel exists anywhere in this repository (confirmed by grep: smf_mbs_sess_t's own "MBS UDP
+ * Tunnel" field is the pre-existing N19mb ingest tunnel to MB-UPF, a different tunnel serving a different
+ * purpose from cl.7.2.1.4's shared NG-U tunnel to the gNB). Answering 501 here is the honest response for
+ * genuinely unimplemented functionality (RULES.md S11), not a defect in what this slice does implement.
+ */
+bool smf_nmbsmf_handle_mbs_session_context_update(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
+{
+    OpenAPI_nmbsmf_context_update_req_data_t *ContextUpdateReqData = NULL;
+    ogs_tmgi_t tmgi;
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(message);
+
+    ContextUpdateReqData = message->NmbsmfContextUpdateReqData;
+    if (!ContextUpdateReqData) {
+        ogs_error("ContextUpdate: No ContextUpdateReqData");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                message, "Bad Request", "Requested ContextUpdate failed, no ContextUpdateReqData",
+                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+        return false;
+    }
+
+    if (!ContextUpdateReqData->nfc_instance_id || !ContextUpdateReqData->mbs_session_id) {
+        ogs_error("ContextUpdate: No [nfcInstanceId] or [mbsSessionId]");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                message, "Mandatory IE missing",
+                "Requested ContextUpdate failed, no [nfcInstanceId] or [mbsSessionId] present",
+                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+        return false;
+    }
+
+    if (!ContextUpdateReqData->mbs_session_id->tmgi) {
+        // The AMF's own client (this fork, item 1) always sends a TMGI-form mbsSessionId; an SSM-form
+        // one would need this MB-SMF's own SSM-keyed session lookup instead, not built here.
+        ogs_error("ContextUpdate: mbsSessionId carries no [tmgi]");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
+                message, "Not Implemented",
+                "Requested ContextUpdate failed, SSM-form mbsSessionId lookup is not implemented", NULL);
+        return false;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_sbi_parse_tmgi(&tmgi, ContextUpdateReqData->mbs_session_id->tmgi);
+
+    mbs_sess = smf_mbs_sess_find_by_tmgi(&tmgi);
+    if (!mbs_sess) {
+        ogs_warn("ContextUpdate: Unknown TMGI");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                message, "Not Found", "Requested ContextUpdate failed, unknown MBS session",
+                NMBSMF_MBSSESSION_UNKNOWN_TMGI);
+        ogs_free(tmgi.mbs_service_id);
+        return false;
+    }
+
+    ogs_free(tmgi.mbs_service_id);
+
+    ogs_warn("ContextUpdate: session found, shared NG-U tunnel establishment not yet implemented");
+    ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
+            message, "Not Implemented",
+            "Requested ContextUpdate failed, shared delivery tunnel establishment is not implemented", NULL);
+    return false;
+}

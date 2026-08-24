@@ -146,6 +146,10 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
 bool smf_nmbsmf_handle_mbs_session_patch(
     smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 
+/* Nmbsmf_MBSSession Service - ContextUpdate service operation (TS 29.532, TS 23.247 cl.7.2.1.4) */
+bool smf_nmbsmf_handle_mbs_session_context_update(
+    ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
+
 #ifdef __cplusplus
 }
 #endif

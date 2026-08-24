@@ -873,6 +873,26 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         case OpenAPI_service_name_nmbsmf_mbssession:
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSIONS)
+                // TS 29.532 ContextUpdate: POST /mbs-sessions/contexts/update, a fixed sub-resource of
+                // /mbs-sessions, not a session ref -- checked before the SWITCH below, which otherwise
+                // treats any non-NULL component[1] as an unknown session's own mbsSessionRef.
+                if (sbi_message.h.resource.component[1] &&
+                        ogs_strcasecmp(sbi_message.h.resource.component[1],
+                            OGS_SBI_RESOURCE_NAME_CONTEXTS) == 0) {
+                    SWITCH(sbi_message.h.method)
+                    CASE(OGS_SBI_HTTP_METHOD_POST)
+                        smf_nmbsmf_handle_mbs_session_context_update(stream, &sbi_message);
+                        break;
+                    DEFAULT
+                        ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                        ogs_assert(true ==
+                            ogs_sbi_server_send_error(stream,
+                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
+                                    "Invalid HTTP method", sbi_message.h.method, NULL));
+                    END
+                    break;
+                }
+
                 SWITCH(sbi_message.h.resource.component[1])
                 CASE("OGS_SWITCH_NULL")
                     SWITCH(sbi_message.h.method)
