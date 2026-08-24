@@ -5954,3 +5954,81 @@ void ngap_handle_broadcast_session_modification_failure(
 
     ogs_free(tmgi.mbs_service_id);
 }
+
+/*
+ * TS 38.413 V18.10.0 cl.8.18.1 (Distribution Setup): NG-RAN-initiated, non-UE-associated. Realizes
+ * TS 23.247 V18.8.0 cl.7.2.1.4 steps 2/7 ("the NG-RAN sends an N2 MBS Session request message ... towards
+ * the AMF" / "the AMF sends an N2 MBS Session response message ... to the NG-RAN node"), confirmed against
+ * primary text while scoping this item (srsRAN_Project_mbs.md's own "Which NGAP procedure is 'Distribution
+ * Setup/Release', resolved" entry, 2026-08-24).
+ *
+ * This AMF has no Nmbsmf_MBSSession_ContextUpdate client yet (cl.7.2.1.4 step 3, the SBI call this handler
+ * would need to make to MB-SMF to actually establish the shared tunnel) -- an absent feature, not a defect
+ * (RULES.md S11), so this handler parses the request correctly and responds with an honest
+ * DistributionSetupFailure rather than fabricating a success or silently dropping the request (this NGAP
+ * procedure previously fell to ngap-sm.c's own "Not implemented" default case, which never replies at all,
+ * leaving the gNB to time out instead of receiving a real answer).
+ */
+void ngap_handle_distribution_setup_request(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_DistributionSetupRequest_t *DistributionSetupRequest = NULL;
+    NGAP_DistributionSetupRequestIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_MBS_AreaSessionID_t *MBS_AreaSessionID = NULL;
+    OCTET_STRING_t *transfer = NULL;
+
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(gnb->sctp.sock);
+
+    ogs_assert(message);
+    initiatingMessage = message->choice.initiatingMessage;
+    ogs_assert(initiatingMessage);
+
+    DistributionSetupRequest = initiatingMessage->value.choice.DistributionSetupRequest;
+    ogs_assert(DistributionSetupRequest);
+
+    ogs_warn("DISTRIBUTION SETUP REQUEST");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(DistributionSetupRequest->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(DistributionSetupRequest->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_DistributionSetupRequestIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_DistributionSetupRequestIEs__value_PR_MBS_AreaSessionID:
+            MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
+            break;
+        case NGAP_DistributionSetupRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_:
+            /* Shared NG-U Unicast TNL Info / TAI MBS Support List (cl.8.18.1.2) -- not yet consumed:
+             * nothing downstream of this handler can act on it until the MB-SMF client above exists. */
+            transfer = &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("DISTRIBUTION SETUP REQUEST: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+
+    if (MBS_AreaSessionID)
+        ogs_debug("    MBS Area Session ID[%d]", (int)*MBS_AreaSessionID);
+    if (transfer)
+        ogs_debug("    MBS Distribution Setup Request Transfer present, %d octets", (int)transfer->size);
+
+    ngap_send_distribution_setup_failure(
+            gnb, &tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+
+    ogs_free(tmgi.mbs_service_id);
+}

@@ -101,6 +101,9 @@ void ngap_handle_broadcast_session_release_response(
 void ngap_handle_broadcast_session_modification_failure(
         amf_gnb_t *gnb, ogs_ngap_message_t *message);
 
+void ngap_handle_distribution_setup_request(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message);
+
 #ifdef __cplusplus
 }
 #endif

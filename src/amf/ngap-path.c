@@ -870,3 +870,26 @@ int ngap_send_broadcast_session_transport_failure(
 
     return rv;
 }
+
+int ngap_send_distribution_setup_failure(
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+{
+    int rv;
+    ogs_pkbuf_t *ngap_buffer;
+
+    ogs_assert(gnb);
+    ogs_assert(tmgi);
+
+    ogs_debug("DISTRIBUTION SETUP FAILURE");
+
+    ngap_buffer = ngap_build_distribution_setup_failure(tmgi, group, cause);
+    if (!ngap_buffer) {
+        ogs_error("ngap_build_distribution_setup_failure() failed");
+        return OGS_ERROR;
+    }
+
+    rv = ngap_send_to_gnb(gnb, ngap_buffer, NGAP_NON_UE_SIGNALLING);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}

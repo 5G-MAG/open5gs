@@ -110,6 +110,14 @@ ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request(
 ogs_pkbuf_t *ngap_build_multicast_session_update_request(
     ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pkbuf_t *pkbuf);
 
+/*
+ * TS 38.413 V18.10.0 cl.8.18.1 (Distribution Setup): NG-RAN-initiated. This AMF has no
+ * Nmbsmf_MBSSession_ContextUpdate client yet (TS 23.247 cl.7.2.1.4 step 3), so it cannot yet complete
+ * the procedure -- an honest failure, not a fabricated success, per RULES.md S11.
+ */
+ogs_pkbuf_t *ngap_build_distribution_setup_failure(
+    ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+
 #ifdef __cplusplus
 }
 #endif

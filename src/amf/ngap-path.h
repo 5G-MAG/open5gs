@@ -92,6 +92,9 @@ int ngap_send_ng_reset_ack(
         amf_gnb_t *gnb,
         NGAP_UE_associatedLogicalNG_connectionList_t *partOfNG_Interface);
 
+int ngap_send_distribution_setup_failure(
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+
 #ifdef __cplusplus
 }
 #endif

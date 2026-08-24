@@ -4211,3 +4211,94 @@ ogs_pkbuf_t *ngap_build_broadcast_session_transport_failure(
     return ogs_ngap_encode(&pdu);
 }
 
+
+/*
+ * TS 38.413 V18.10.0 cl.8.18.1.3 ("Distribution Setup, unsuccessful operation"): "the AMF shall respond
+ * with the DISTRIBUTION SETUP FAILURE message to the NG-RAN node with an appropriate cause value." No
+ * MBS-DistributionSetupUnsuccessfulTransfer is built here -- that transfer IE is optional (used to convey
+ * additional detail this AMF has none of yet), and MBS-SessionID plus Cause alone are enough to identify
+ * which session failed and why.
+ */
+ogs_pkbuf_t *ngap_build_distribution_setup_failure(
+        ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_UnsuccessfulOutcome_t *unsuccessfulOutcome = NULL;
+    NGAP_DistributionSetupFailure_t *DistributionSetupFailure = NULL;
+
+    NGAP_DistributionSetupFailureIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
+    NGAP_Cause_t *Cause = NULL;
+
+    ogs_assert(tmgi);
+
+    ogs_debug("DISTRIBUTION SETUP FAILURE");
+
+    memset(&pdu, 0, sizeof(NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_unsuccessfulOutcome;
+    pdu.choice.unsuccessfulOutcome = CALLOC(1, sizeof(NGAP_UnsuccessfulOutcome_t));
+
+    unsuccessfulOutcome = pdu.choice.unsuccessfulOutcome;
+    unsuccessfulOutcome->procedureCode = NGAP_ProcedureCode_id_DistributionSetup;
+    unsuccessfulOutcome->criticality = NGAP_Criticality_reject;
+    unsuccessfulOutcome->value.present =
+        NGAP_UnsuccessfulOutcome__value_PR_DistributionSetupFailure;
+
+    DistributionSetupFailure = CALLOC(1, sizeof(*DistributionSetupFailure));
+    ogs_assert(DistributionSetupFailure);
+    unsuccessfulOutcome->value.choice.DistributionSetupFailure = DistributionSetupFailure;
+    DistributionSetupFailure->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_DistributionSetupFailure);
+    ogs_assert(DistributionSetupFailure->protocolIEs);
+
+    // MBS Session ID (M)
+    ie = CALLOC(1, sizeof(NGAP_DistributionSetupFailureIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionSetupFailure->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_DistributionSetupFailureIEs__value_PR_MBS_SessionID;
+
+    ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
+    ogs_assert(ie->value.choice.MBS_SessionID);
+    mBS_SessionID = ie->value.choice.MBS_SessionID;
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+
+    // Cause (M)
+    ie = CALLOC(1, sizeof(NGAP_DistributionSetupFailureIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionSetupFailure->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_Cause;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_DistributionSetupFailureIEs__value_PR_Cause;
+
+    ie->value.choice.Cause = CALLOC(1, sizeof(*ie->value.choice.Cause));
+    ogs_assert(ie->value.choice.Cause);
+    Cause = ie->value.choice.Cause;
+    Cause->present = group;
+    switch (group) {
+    case NGAP_Cause_PR_radioNetwork:
+        Cause->choice.radioNetwork = cause;
+        break;
+    case NGAP_Cause_PR_transport:
+        Cause->choice.transport = cause;
+        break;
+    case NGAP_Cause_PR_nas:
+        Cause->choice.nas = cause;
+        break;
+    case NGAP_Cause_PR_protocol:
+        Cause->choice.protocol = cause;
+        break;
+    case NGAP_Cause_PR_misc:
+        Cause->choice.misc = cause;
+        break;
+    default:
+        ogs_error("Invalid cause group [%d]", group);
+        Cause->present = NGAP_Cause_PR_misc;
+        Cause->choice.misc = NGAP_CauseMisc_unspecified;
+        break;
+    }
+
+    return ogs_ngap_encode(&pdu);
+}
