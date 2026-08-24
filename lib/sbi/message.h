@@ -158,6 +158,9 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_MBS_SESSIONS          "mbs-sessions"
 #define OGS_SBI_RESOURCE_NAME_MBS_POLICIES          "mbs-policies"
 #define OGS_SBI_RESOURCE_NAME_MBS_CONTEXTS          "mbs-contexts"
+/* Nmbsmf_MBSSession's own ContextUpdate (TS 29.532), POST /mbs-sessions/contexts/update -- component[1]
+ * of the same OGS_SBI_RESOURCE_NAME_MBS_SESSIONS resource Create/Update/Delete already use. */
+#define OGS_SBI_RESOURCE_NAME_CONTEXTS              "contexts"
 #define OGS_SBI_RESOURCE_NAME_N2_MESSAGES           "n2-messages"
 /* This SMF's own callback resource for Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 cl.5.6.2.5) --
  * the notifyUri is caller-defined (this SMF's own choice, per namf-build.c), named to match
@@ -683,6 +686,11 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_context_status_notification_response_t *ContextStatusNotificationResponse;
     OpenAPI_context_update_req_data_t *ContextUpdateReqData;
     OpenAPI_context_update_rsp_data_t *ContextUpdateRspData;
+    /* Nmbsmf_MBSSession's own ContextUpdate (TS 29.532), a schema distinct from
+     * Namf_MBSBroadcast's ContextUpdateReqData/RspData above despite the shared 3GPP name --
+     * see 384da394e's own account of the two colliding under one generated identifier. */
+    OpenAPI_nmbsmf_context_update_req_data_t *NmbsmfContextUpdateReqData;
+    OpenAPI_nmbsmf_context_update_rsp_data_t *NmbsmfContextUpdateRspData;
     OpenAPI_mbs_n2_message_transfer_req_data_t *MbsN2MessageTransferReqData;
     OpenAPI_mbs_n2_message_transfer_rsp_data_t *MbsN2MessageTransferRspData;
     OpenAPI_mbs_policy_ctxt_data_t *MbsPolicyCtxtData;

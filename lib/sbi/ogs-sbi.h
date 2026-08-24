@@ -125,6 +125,10 @@
 #include "model/context_status_notification_response.h"
 #include "model/context_update_req_data.h"
 #include "model/context_update_rsp_data.h"
+#include "model/context_update_action.h"
+#include "model/nmbsmf_n2_mbs_sm_info.h"
+#include "model/nmbsmf_context_update_req_data.h"
+#include "model/nmbsmf_context_update_rsp_data.h"
 #include "model/mbs_n2_message_transfer_req_data.h"
 #include "model/mbs_n2_message_transfer_rsp_data.h"
 

@@ -286,6 +286,10 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_context_update_req_data_free(message->ContextUpdateReqData);
     if (message->ContextUpdateRspData)
         OpenAPI_context_update_rsp_data_free(message->ContextUpdateRspData);
+    if (message->NmbsmfContextUpdateReqData)
+        OpenAPI_nmbsmf_context_update_req_data_free(message->NmbsmfContextUpdateReqData);
+    if (message->NmbsmfContextUpdateRspData)
+        OpenAPI_nmbsmf_context_update_rsp_data_free(message->NmbsmfContextUpdateRspData);
     if (message->MbsN2MessageTransferReqData)
         OpenAPI_mbs_n2_message_transfer_req_data_free(
                 message->MbsN2MessageTransferReqData);
@@ -1958,6 +1962,14 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_context_update_rsp_data_convertToJSON(
                 message->ContextUpdateRspData);
         ogs_assert(item);
+    } else if (message->NmbsmfContextUpdateReqData) {
+        item = OpenAPI_nmbsmf_context_update_req_data_convertToJSON(
+                message->NmbsmfContextUpdateReqData);
+        ogs_assert(item);
+    } else if (message->NmbsmfContextUpdateRspData) {
+        item = OpenAPI_nmbsmf_context_update_rsp_data_convertToJSON(
+                message->NmbsmfContextUpdateRspData);
+        ogs_assert(item);
     } else if (message->MbsN2MessageTransferReqData) {
         item = OpenAPI_mbs_n2_message_transfer_req_data_convertToJSON(
                 message->MbsN2MessageTransferReqData);
@@ -3454,6 +3466,35 @@ static int parse_json(ogs_sbi_message_t *message,
         case OpenAPI_service_name_nmbsmf_mbssession:
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSIONS)
+                /* POST /mbs-sessions/contexts/update (ContextUpdate) is a distinct sub-resource of /mbs-sessions, not the
+                 * bare collection Create uses: component[1] tells them apart before the method-level switch below. Its
+                 * models carry their own names (see the Nmbsmf_MBSSession YAML), not those of Namf_MBSBroadcast. */
+                if (message->h.resource.component[1] &&
+                        !strcmp(message->h.resource.component[1],
+                            OGS_SBI_RESOURCE_NAME_CONTEXTS)) {
+                    if (!strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
+                        if (message->res_status == 0) {
+                            message->NmbsmfContextUpdateReqData =
+                                OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(item);
+                            if (!message->NmbsmfContextUpdateReqData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        } else {
+                            message->NmbsmfContextUpdateRspData =
+                                OpenAPI_nmbsmf_context_update_rsp_data_parseFromJSON(item);
+                            if (!message->NmbsmfContextUpdateRspData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                    } else {
+                        rv = OGS_ERROR;
+                        ogs_error("Unknown method [%s]", message->h.method);
+                    }
+                    break;
+                }
+
                 /* The subscriptions of the StatusSubscribe service operation (TS 29.532 V18.6.0 cl. 6.2.3.4 and
                  * 6.2.3.5): POST /mbs-sessions/subscriptions (StatusSubscribeReqData, the 201 answer
                  * StatusSubscribeRspData) and PATCH /mbs-sessions/subscriptions/{subscriptionId} (the patch is
