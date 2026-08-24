@@ -1985,15 +1985,20 @@ static bool smf_nmbsmf_parse_geographic_area(ogs_sbi_stream_t *stream, ogs_sbi_m
  * once it receives an NG-RAN node's own Distribution Setup request; this MB-SMF selects/verifies the
  * session, would establish the shared NG-U tunnel to MB-UPF if not already up, and responds).
  *
- * This slice: real request parsing and session lookup, both genuinely checkable against the request this
- * AMF (open5gs's own AMF, this same fork, item 1) now actually sends -- 404 if the session named by the
- * request's own TMGI is genuinely unknown, matching this file's own established error-shape convention.
- * Session found, but the actual shared-tunnel establishment (PFCP N4 Session Modification to MB-UPF,
- * storing the requesting NG-RAN node's own info) is not built yet -- no PFCP infrastructure for this
- * specific tunnel exists anywhere in this repository (confirmed by grep: smf_mbs_sess_t's own "MBS UDP
- * Tunnel" field is the pre-existing N19mb ingest tunnel to MB-UPF, a different tunnel serving a different
- * purpose from cl.7.2.1.4's shared NG-U tunnel to the gNB). Answering 501 here is the honest response for
- * genuinely unimplemented functionality (RULES.md S11), not a defect in what this slice does implement.
+ * cl.7.2.1.4 step 6: "If the MB-SMF did not receive unicast DL tunnel Info in step 3, it provides the
+ * multicast DL tunnel info that includes transport multicast address (e.g. a LL SSM) and a GTP tunnel
+ * endpoint for multicast transport of the shared delivery." This AMF's own client (ca5d7b09c) never sends
+ * dlTunnelInfo (deliberately deferred there), so every request this handler receives falls in that branch
+ * -- and this MB-SMF already has exactly that multicast address and tunnel endpoint on hand:
+ * mbs_sess->ll_ssm/c_teid are populated at MBS Session Create time from MB-UPF's own PFCP Session
+ * Establishment Response (n4mb-handler.c), the identical fields Broadcast's own NGAP builder
+ * (src/smf/ngap-build.c:620-624) already relays to the gNB for the same purpose. No new PFCP work is
+ * needed for this branch -- the shared multicast tunnel was already established when the session was
+ * created; this response only needs to relay what MB-UPF already told this MB-SMF.
+ *
+ * The unicast-DL-tunnel-Info branch (cl.7.2.1.4 step 4, "the MB-SMF only establishes the shared tunnel
+ * towards the DL GTP tunnel endpoint...") is genuinely not built -- this AMF never sends that IE yet, so
+ * nothing exercises it; tracked as its own follow-up, not guessed at here.
  */
 bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
@@ -2001,6 +2006,11 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     OpenAPI_nmbsmf_context_update_req_data_t *ContextUpdateReqData = NULL;
     ogs_tmgi_t tmgi;
     smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+    OpenAPI_nmbsmf_context_update_rsp_data_t *ContextUpdateRspData = NULL;
+    OpenAPI_ssm_t *LlSsm = NULL;
 
     ogs_assert(stream);
     ogs_assert(message);
@@ -2037,20 +2047,53 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_sbi_parse_tmgi(&tmgi, ContextUpdateReqData->mbs_session_id->tmgi);
 
     mbs_sess = smf_mbs_sess_find_by_tmgi(&tmgi);
+    ogs_free(tmgi.mbs_service_id);
+
     if (!mbs_sess) {
         ogs_warn("ContextUpdate: Unknown TMGI");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
                 message, "Not Found", "Requested ContextUpdate failed, unknown MBS session",
                 NMBSMF_MBSSESSION_UNKNOWN_TMGI);
-        ogs_free(tmgi.mbs_service_id);
         return false;
     }
 
-    ogs_free(tmgi.mbs_service_id);
+    if (ContextUpdateReqData->dl_tunnel_info) {
+        // Genuine follow-up, not reachable today: no caller in this stack sends unicast DL tunnel info
+        // yet (checked, not assumed -- this AMF's own builder never populates it).
+        ogs_error("ContextUpdate: unicast dlTunnelInfo handling is not implemented");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
+                message, "Not Implemented",
+                "Requested ContextUpdate failed, unicast DL tunnel establishment is not implemented", NULL);
+        return false;
+    }
 
-    ogs_warn("ContextUpdate: session found, shared NG-U tunnel establishment not yet implemented");
-    ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
-            message, "Not Implemented",
-            "Requested ContextUpdate failed, shared delivery tunnel establishment is not implemented", NULL);
-    return false;
+    if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+        // The session exists but this MB-SMF never received a populated LL-SSM from MB-UPF for it (e.g.
+        // MB-UPF's own PFCP establishment for this session is still pending, or failed silently upstream
+        // of this handler) -- honestly reported, not fabricated.
+        ogs_warn("ContextUpdate: session found, but no multicast transport address established yet");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
+                message, "Service Unavailable",
+                "Requested ContextUpdate failed, no multicast transport address established for this "
+                "session yet", NULL);
+        return false;
+    }
+
+    LlSsm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
+    ogs_assert(LlSsm);
+
+    ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
+            LlSsm, true /* is_c_teid */, (int)mbs_sess->c_teid, NULL /* n2_mbs_sm_info */);
+    ogs_assert(ContextUpdateRspData);
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;
+
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+    OpenAPI_nmbsmf_context_update_rsp_data_free(ContextUpdateRspData);
+
+    return true;
 }
