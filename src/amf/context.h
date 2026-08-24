@@ -1203,10 +1203,38 @@ typedef struct amf_mbs_context_s {
  * the two track genuinely different shapes (RULES.md rule 6).
  */
 typedef struct amf_mbs_multicast_gnb_context_s {
-    ogs_lnode_t lnode;
+    /*
+     * ogs_sbi_object_t first, matching amf_ue_t/amf_sess_t exactly (context.h's own layout for both) --
+     * required, not stylistic: amf_nnrf_handle_nf_discover() and amf_sbi_select_nf() cast a bare
+     * ogs_sbi_object_t* back to the owning struct, which is only well-defined when the embedded object
+     * sits at offset 0. Its own ogs_lnode_t (ogs_sbi_object_t's first member) doubles as this struct's
+     * own list node for the same reason amf_ue_t/amf_sess_t declare no separate one -- one list
+     * membership, not two competing ones.
+     *
+     * Discovery cache and transaction list for this entry's own Nmbsmf_MBSSession_ContextUpdate calls
+     * to MB-SMF -- this entry has a lasting relationship with MB-SMF for as long as shared delivery to
+     * this gNB stays established, not a one-shot call.
+     */
+    ogs_sbi_object_t sbi;
 
-    uint32_t index;
+    /*
+     * ogs_pool_id_t/ogs_pool_id_calloc(), not the plain index/ogs_pool_alloc() style
+     * amf_mbs_context_t uses above -- this struct must survive an async Nmbsmf_MBSSession_ContextUpdate
+     * SBI round trip (ogs_sbi_xact_add()'s own sbi_object_id is exactly this id, re-resolved via
+     * amf_mbs_multicast_gnb_context_find_by_id() once the response arrives, the same safety idiom
+     * amf_ue_t/amf_gnb_t/ran_ue_t already use for the same reason). amf_mbs_context_t's own TMGI-lookup
+     * correlation doesn't need this because it never keeps an SBI transaction open across the call --
+     * its own stream_id instead defers an already-received SBI request's response, not an outbound one.
+     */
+    ogs_pool_id_t id;
 
+    /*
+     * TS 23.247 V18.8.0 cl.7.2.1.4's own shared-delivery tracking, per (multicast MBS session, NG-RAN
+     * node) pair -- more than one gNB can independently join the same multicast session, each needing
+     * its own tracked entry, unlike amf_mbs_context_t above (Broadcast, one context per TMGI, one
+     * deferred response for a request sent to every connected gNB at once). Not a Broadcast/Multicast
+     * merge of that struct: the two track genuinely different shapes (RULES.md rule 6).
+     */
     ogs_tmgi_t tmgi;
     bool has_area_session_id;
     uint16_t area_session_id;
@@ -1457,6 +1485,8 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
         const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
         ogs_pool_id_t gnb_id);
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
+void amf_mbs_multicast_gnb_context_fail_setup(amf_mbs_multicast_gnb_context_t *ctx);
 void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);
 
 #ifdef __cplusplus

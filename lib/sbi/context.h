@@ -218,6 +218,9 @@ typedef enum {
 
     OGS_SBI_OBJ_UE_TYPE,
     OGS_SBI_OBJ_SESS_TYPE,
+    /* AMF's own amf_mbs_multicast_gnb_context_t (TS 23.247 cl.7.2.1.4's per-(session, gNB)
+     * shared-delivery tracking) -- only the AMF ever constructs an object of this type. */
+    OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE,
 
     OGS_SBI_OBJ_TOP,
 } ogs_sbi_obj_type_e;

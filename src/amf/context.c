@@ -3960,15 +3960,16 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     if (ctx)
         return ctx;
 
-    ogs_pool_alloc(&amf_mbs_multicast_gnb_context_pool, &ctx);
+    // ogs_pool_id_calloc(), not ogs_pool_alloc()+memset() -- see context.h's own comment on this
+    // struct's `id` field for why (it must survive an async SBI round trip).
+    ogs_pool_id_calloc(&amf_mbs_multicast_gnb_context_pool, &ctx);
     if (!ctx) {
         ogs_error("Maximum number of MBS Multicast gNB Contexts[%lu] reached",
                 (unsigned long)ogs_global_conf()->max.mbs.mbs_sessions);
         return NULL;
     }
-    memset(ctx, 0, sizeof(*ctx));
 
-    ctx->index = ogs_pool_index(&amf_mbs_multicast_gnb_context_pool, ctx);
+    ctx->sbi.type = OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE;
     ctx->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
     ctx->tmgi.plmn_id = tmgi->plmn_id;
     ctx->has_area_session_id = has_area_session_id;
@@ -3983,6 +3984,32 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     return ctx;
 }
 
+/*
+ * The setup of the shared delivery of a Multicast session cannot go on (no Nmbsmf_MBSSession producer, no answer):
+ * the gNB that asked is told with a DISTRIBUTION SETUP FAILURE, TS 38.413 clause 8.18.1.3 ("the AMF shall respond with
+ * the DISTRIBUTION SETUP FAILURE message to the NG-RAN node with an appropriate cause value."), and the record goes.
+ */
+void amf_mbs_multicast_gnb_context_fail_setup(amf_mbs_multicast_gnb_context_t *ctx)
+{
+    amf_gnb_t *gnb = NULL;
+
+    ogs_assert(ctx);
+
+    gnb = amf_gnb_find_by_id(ctx->gnb_id);
+    if (gnb)
+        ngap_send_distribution_setup_failure(
+                gnb, &ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+    else
+        ogs_warn("MBS Multicast gNB Context: gNB already gone, no Distribution Setup Failure sent");
+
+    amf_mbs_multicast_gnb_context_remove(ctx);
+}
+
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id)
+{
+    return ogs_pool_find_by_id(&amf_mbs_multicast_gnb_context_pool, id);
+}
+
 void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx)
 {
     ogs_assert(ctx);
@@ -3994,7 +4021,13 @@ void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx)
     if (ctx->tmgi.expiration_time)
         ogs_free(ctx->tmgi.expiration_time);
 
-    ogs_pool_free(&amf_mbs_multicast_gnb_context_pool, ctx);
+    // Same pattern as amf_sess_remove()'s own "Free SBI object memory" step.
+    if (ogs_list_count(&ctx->sbi.xact_list))
+        ogs_error("MBS Multicast gNB Context transaction [%d]",
+                ogs_list_count(&ctx->sbi.xact_list));
+    ogs_sbi_object_free(&ctx->sbi);
+
+    ogs_pool_id_free(&amf_mbs_multicast_gnb_context_pool, ctx);
 
     ogs_info("[Removed] Number of MBS Multicast gNB Contexts in AMF is now %d",
             ogs_list_count(&self.amf_mbs_multicast_gnb_context_list));

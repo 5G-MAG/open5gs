@@ -132,6 +132,7 @@ void amf_nnrf_handle_nf_discover(
 
     amf_ue_t *amf_ue = NULL;
     amf_sess_t *sess = NULL;
+    amf_mbs_multicast_gnb_context_t *mc_ctx = NULL;
 
     ogs_pool_id_t ran_ue_id = OGS_INVALID_POOL_ID;
 
@@ -192,6 +193,9 @@ void amf_nnrf_handle_nf_discover(
          * transaction was created without an associated NG context.
          * Resolve ran_ue only where it is actually needed below.
          */
+    } else if (sbi_object->type == OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE) {
+        mc_ctx = amf_mbs_multicast_gnb_context_find_by_id(sbi_object_id);
+        ogs_assert(mc_ctx);
     } else {
         ogs_fatal("(NF discover) Not implemented [%s:%d]",
                 OpenAPI_service_name_ToString(service_name), sbi_object->type);
@@ -238,6 +242,13 @@ void amf_nnrf_handle_nf_discover(
 
             amf_nnrf_send_session_failure_to_ran(amf_ue, sess, ran_ue_id);
             break;
+        case OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE:
+            ogs_error("MBS Multicast gNB Context[%s] (NF discover) No [%s]",
+                        mc_ctx->tmgi.mbs_service_id,
+                        OpenAPI_service_name_ToString(service_name));
+
+            amf_mbs_multicast_gnb_context_fail_setup(mc_ctx);
+            break;
         default:
             ogs_fatal("(NF discover) Not implemented [%s:%d]",
                     OpenAPI_service_name_ToString(service_name),
@@ -269,6 +280,7 @@ void amf_nnrf_handle_failed_amf_discovery(
 
     amf_ue_t *amf_ue = NULL;
     amf_sess_t *sess = NULL;
+    amf_mbs_multicast_gnb_context_t *mc_ctx = NULL;
 
     ogs_assert(sbi_xact);
     sbi_object = sbi_xact->sbi_object;
@@ -348,6 +360,19 @@ void amf_nnrf_handle_failed_amf_discovery(
                 amf_ue->supi, amf_ue->suci, sess->psi, sess->pti);
 
         amf_nnrf_send_session_failure_to_ran(amf_ue, sess, ran_ue_id);
+        break;
+
+    case OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE:
+        mc_ctx = amf_mbs_multicast_gnb_context_find_by_id(sbi_object_id);
+        if (!mc_ctx) {
+            ogs_error("MBS Multicast gNB Context has already been removed");
+            break;
+        }
+
+        ogs_error("MBS Multicast gNB Context[%s] Cannot receive SBI message",
+                mc_ctx->tmgi.mbs_service_id);
+
+        amf_mbs_multicast_gnb_context_fail_setup(mc_ctx);
         break;
 
     default:
