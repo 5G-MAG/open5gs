@@ -31,6 +31,7 @@ static OGS_POOL(ran_ue_pool, ran_ue_t);
 static OGS_POOL(amf_sess_pool, amf_sess_t);
 
 static OGS_POOL(amf_mbs_context_pool, amf_mbs_context_t);
+static OGS_POOL(amf_mbs_multicast_gnb_context_pool, amf_mbs_multicast_gnb_context_t);
 
 static OGS_POOL(m_tmsi_pool, amf_m_tmsi_t);
 
@@ -419,6 +420,7 @@ void amf_mbs_n2_info_split(ogs_list_t *n2_info_list, ogs_list_t *rest, int keep)
 }
 
 static void amf_mbs_context_remove_all(void);
+static void amf_mbs_multicast_gnb_context_remove_all(void);
 
 void amf_context_init(void)
 {
@@ -448,6 +450,11 @@ void amf_context_init(void)
     ogs_pool_init(&amf_mbs_context_pool, ogs_global_conf()->max.mbs.mbs_sessions);
     ogs_list_init(&self.amf_mbs_context_list);
 
+    // No clause governs this pool's own size; it follows the sibling amf_mbs_context_pool above: the configured
+    // maximum number of MBS sessions (max.mbs.mbs_sessions).
+    ogs_pool_init(&amf_mbs_multicast_gnb_context_pool, ogs_global_conf()->max.mbs.mbs_sessions);
+    ogs_list_init(&self.amf_mbs_multicast_gnb_context_list);
+
 #if 0 /* For debugging : Verify whether there are duplicates of M_TMSI. */
     ogs_pool_assert_if_has_duplicate(&m_tmsi_pool);
 #endif
@@ -476,6 +483,7 @@ void amf_context_final(void)
     amf_gnb_remove_all();
     amf_ue_remove_all();
     amf_mbs_context_remove_all();
+    amf_mbs_multicast_gnb_context_remove_all();
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -495,6 +503,7 @@ void amf_context_final(void)
     ogs_pool_final(&ran_ue_pool);
     ogs_pool_final(&amf_gnb_pool);
     ogs_pool_final(&amf_mbs_context_pool);
+    ogs_pool_final(&amf_mbs_multicast_gnb_context_pool);
 
     context_initialized = 0;
 }
@@ -3728,7 +3737,7 @@ static amf_mbs_context_t *amf_mbs_context_add(void)
     ogs_pool_alloc(&amf_mbs_context_pool, &amf_mbs_context);
     if (!amf_mbs_context) {
         ogs_error("Maximum number of MBS Contexts[%" PRIu64 "] reached",
-                    ogs_global_conf()->max.mbs.mbs_sessions);
+                    (unsigned long)ogs_global_conf()->max.mbs.mbs_sessions);
         return NULL;
     }
     memset(amf_mbs_context, 0, sizeof *amf_mbs_context);
@@ -3880,7 +3889,7 @@ amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index)
 // The MBS Service ID is six hexadecimal digits of either case (TS 29.571 Tmgi.mbsServiceId pattern '^[A-Fa-f0-9]{6}$'),
 // so "00001a" and "00001A" are the same TMGI.
 // A retried or duplicate ContextCreate for the same broadcast session, after a lost response say, would
-// otherwise consume another slot in the fixed-size pool (OGS_MAX_NUM_OF_MBS_SESSIONS) and orphan the
+// otherwise consume another slot in the fixed-size pool (max.mbs.mbs_sessions) and orphan the
 // earlier context: the SMF tracks only the last mbsContextRef it received, so it can never reach the
 // earlier one through ContextDelete. Mirrors amf_mbs_context_find_by_ref() above.
 amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
@@ -3898,4 +3907,103 @@ amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
     }
 
     return NULL;
+}
+
+/*
+ * TS 23.247 V18.8.0 cl.7.2.1.4's own shared-delivery tracking, per (multicast MBS session, NG-RAN node)
+ * pair (context.h's own comment on amf_mbs_multicast_gnb_context_t explains why this is not a reuse of
+ * amf_mbs_context_t above). area_session_id disambiguates location-dependent sessions, which track
+ * shared delivery separately per area (cl.7.2.1.4 note 2 and step 1's own "For location dependent
+ * services..." sentence); has_area_session_id false means a non-location-dependent session, matched only
+ * against other non-location-dependent entries for the same TMGI.
+ */
+static bool __multicast_gnb_context_matches(
+        const amf_mbs_multicast_gnb_context_t *ctx,
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pool_id_t gnb_id)
+{
+    if (!ctx->tmgi.mbs_service_id) return false;
+    if (strcmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
+    if (memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0) return false;
+    if (ctx->has_area_session_id != has_area_session_id) return false;
+    if (has_area_session_id && ctx->area_session_id != area_session_id) return false;
+    if (ctx->gnb_id != gnb_id) return false;
+    return true;
+}
+
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pool_id_t gnb_id)
+{
+    amf_mbs_multicast_gnb_context_t *ctx = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+
+    ogs_list_for_each(&self.amf_mbs_multicast_gnb_context_list, ctx) {
+        if (__multicast_gnb_context_matches(ctx, tmgi, has_area_session_id, area_session_id, gnb_id))
+            return ctx;
+    }
+
+    return NULL;
+}
+
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pool_id_t gnb_id)
+{
+    amf_mbs_multicast_gnb_context_t *ctx = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+
+    // Same dedup reasoning as amf_mbs_context_create()'s own TMGI check above: a retried Distribution
+    // Setup Request for the same (session, gNB, area) must not leak a second pool slot.
+    ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb_id);
+    if (ctx)
+        return ctx;
+
+    ogs_pool_alloc(&amf_mbs_multicast_gnb_context_pool, &ctx);
+    if (!ctx) {
+        ogs_error("Maximum number of MBS Multicast gNB Contexts[%lu] reached",
+                (unsigned long)ogs_global_conf()->max.mbs.mbs_sessions);
+        return NULL;
+    }
+    memset(ctx, 0, sizeof(*ctx));
+
+    ctx->index = ogs_pool_index(&amf_mbs_multicast_gnb_context_pool, ctx);
+    ctx->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    ctx->tmgi.plmn_id = tmgi->plmn_id;
+    ctx->has_area_session_id = has_area_session_id;
+    ctx->area_session_id = area_session_id;
+    ctx->gnb_id = gnb_id;
+
+    ogs_list_add(&self.amf_mbs_multicast_gnb_context_list, ctx);
+
+    ogs_info("[Added] Number of MBS Multicast gNB Contexts in AMF is now %d",
+            ogs_list_count(&self.amf_mbs_multicast_gnb_context_list));
+
+    return ctx;
+}
+
+void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx)
+{
+    ogs_assert(ctx);
+
+    ogs_list_remove(&self.amf_mbs_multicast_gnb_context_list, ctx);
+
+    if (ctx->tmgi.mbs_service_id)
+        ogs_free(ctx->tmgi.mbs_service_id);
+    if (ctx->tmgi.expiration_time)
+        ogs_free(ctx->tmgi.expiration_time);
+
+    ogs_pool_free(&amf_mbs_multicast_gnb_context_pool, ctx);
+
+    ogs_info("[Removed] Number of MBS Multicast gNB Contexts in AMF is now %d",
+            ogs_list_count(&self.amf_mbs_multicast_gnb_context_list));
+}
+
+static void amf_mbs_multicast_gnb_context_remove_all(void)
+{
+    amf_mbs_multicast_gnb_context_t *ctx = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&self.amf_mbs_multicast_gnb_context_list, next, ctx)
+        amf_mbs_multicast_gnb_context_remove(ctx);
 }

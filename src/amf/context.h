@@ -158,6 +158,7 @@ typedef struct amf_context_s {
     } time;
 
     ogs_list_t      amf_mbs_context_list;
+    ogs_list_t      amf_mbs_multicast_gnb_context_list;
 
 } amf_context_t;
 
@@ -1194,6 +1195,28 @@ typedef struct amf_mbs_context_s {
 
 } amf_mbs_context_t;
 
+/*
+ * TS 23.247 V18.8.0 cl.7.2.1.4's own shared-delivery tracking, per (multicast MBS session, NG-RAN node)
+ * pair -- more than one gNB can independently join the same multicast session, each needing its own
+ * tracked entry, unlike amf_mbs_context_t above (Broadcast, one context per TMGI, one deferred response
+ * for a request sent to every connected gNB at once). Not a Broadcast/Multicast merge of that struct:
+ * the two track genuinely different shapes (RULES.md rule 6).
+ */
+typedef struct amf_mbs_multicast_gnb_context_s {
+    ogs_lnode_t lnode;
+
+    uint32_t index;
+
+    ogs_tmgi_t tmgi;
+    bool has_area_session_id;
+    uint16_t area_session_id;
+
+    /* The NG-RAN node this shared-delivery tunnel is established towards -- looked up again via
+     * amf_gnb_find_by_id() when needed, the same safe idiom amf_mbs_context_t's own stream_id
+     * comment already established, since the raw gNB could disconnect while this entry exists. */
+    ogs_pool_id_t gnb_id;
+} amf_mbs_multicast_gnb_context_t;
+
 void amf_context_init(void);
 void amf_context_final(void);
 amf_context_t *amf_self(void);
@@ -1428,6 +1451,13 @@ void amf_mbs_n2_info_free(amf_mbs_n2_info_t *n2_info);
 void amf_mbs_n2_info_remove_all(ogs_list_t *n2_info_list);
 /* Moves the items of \p n2_info_list after its first \p keep to \p rest, in order (\p rest is appended to) */
 void amf_mbs_n2_info_split(ogs_list_t *n2_info_list, ogs_list_t *rest, int keep);
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        ogs_pool_id_t gnb_id);
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        ogs_pool_id_t gnb_id);
+void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);
 
 #ifdef __cplusplus
 }
