@@ -1377,3 +1377,145 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *t
 
     return ogs_asn_encode(&asn_DEF_NGAP_BroadcastTransportFailureTransfer, &message);
 }
+
+ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess)
+{
+    /*
+    maxnoofMBSQoSFlows - Maximum no. of QoS Flows allowed within one MBS session. Value is 64.
+    */
+
+    NGAP_MBS_DistributionSetupResponseTransfer_t message;
+
+    NGAP_SharedNGU_MulticastTNLInformation_t *sharedNGU_MulticastTNLInformation = NULL;
+    NGAP_TransportLayerAddress_t *iP_MulticastAddress = NULL;
+    NGAP_TransportLayerAddress_t *iP_SourceAddress = NULL;
+    NGAP_GTP_TEID_t *gTP_TEID = NULL;
+
+    NGAP_MBS_QoSFlowsToBeSetupList_t *mBS_QoSFlowsToBeSetupList = NULL;
+    NGAP_MBS_QoSFlowsToBeSetupItem_t *mBS_QoSFlowsToBeSetupItem = NULL;
+    NGAP_QosFlowLevelQosParameters_t *mBS_QoSFlowLevelQoSParameters = NULL;
+    NGAP_QosCharacteristics_t *qoSCharacteristics = NULL;
+    NGAP_NonDynamic5QIDescriptor_t *nonDynamic5QIDescriptor = NULL;
+    NGAP_AllocationAndRetentionPriority_t *allocationAndRetentionPriority = NULL;
+
+    smf_mbs_qos_flow_t *qos_flow = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->tmgi);
+
+    // 38413-h30.asn: "MBS-QoSFlowsToBeSetupList ::= SEQUENCE (SIZE(1.. maxnoofMBSQoSFlows)) OF
+    // MBS-QoSFlowsToBeSetupItem" -- a floor of 1, not merely a ceiling. A session reaching this
+    // transfer with no QoS flow ever recorded (e.g. the AF's own Create request carried no
+    // mbsMediaComps[*].mbsQoSReq) cannot be legally encoded; fail loudly instead of emitting a
+    // list this codec's own lower bound forbids (rule 12).
+    if (ogs_list_count(&mbs_sess->mbs_qos_flow_list) == 0) {
+        ogs_error("MBS Distribution Setup Response Transfer: mbsSessionRef[%s] has no QoS flow to "
+                "report, cannot encode MBS-QoSFlowsToBeSetupList (SIZE(1..) per 38413-h30.asn)",
+                mbs_sess->mbs_session_ref ? mbs_sess->mbs_session_ref : "(null)");
+        return NULL;
+    }
+
+    ogs_debug("MBS Distribution Setup Response Transfer");
+    memset(&message, 0, sizeof(NGAP_MBS_DistributionSetupResponseTransfer_t));
+
+    // MBS Session ID (M) -- 9.3.1.206
+    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
+    ogs_assert(message.mBS_SessionID);
+    ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &message.mBS_SessionID->tMGI);
+
+    /*
+     * MBS Area Session ID (O, 9.3.1.207). TS 38.413 V19.4.0 clause 8.18.1.2: "For location dependent multicast
+     * sessions, the NG-RAN node shall include the MBS Area Session ID IE in the DISTRIBUTION SETUP REQUEST message,
+     * and the AMF shall provide the same value of the MBS Area Session ID IE in the DISTRIBUTION SETUP RESPONSE
+     * message." A location-independent session has no Area Session ID to report, so the IE is omitted.
+     */
+    if (mbs_sess->location_dependent) {
+        message.mBS_AreaSessionID = CALLOC(1, sizeof(NGAP_MBS_AreaSessionID_t));
+        ogs_assert(message.mBS_AreaSessionID);
+        *message.mBS_AreaSessionID = mbs_sess->area_session_id;
+    }
+
+    /*
+     * Shared NG-U Multicast TNL Information (O, 9.3.2.16), the IP multicast address, the source address and the GTP-TEID
+     * at the 5GC. TS 38.413 V19.4.0 clause 8.18.1.2: "If the Shared NG-U Unicast TNL Information IE is not included in
+     * the MBS Distribution Setup Request Transfer IE in the DISTRIBUTION SETUP REQUEST message, the MB-SMF shall
+     * interpret that the IP multicast is used for this shared NG-U transport, and include the Shared NG-U Multicast TNL
+     * Information IE in the MBS Distribution Setup Response Transfer IE in the DISTRIBUTION SETUP RESPONSE message."
+     * This MB-SMF only has the multicast transport (ll_ssm and c_teid, as the Broadcast transfer above relays them); it
+     * does not read the request transfer, so the IE is included for every session. A request that carries the Shared
+     * NG-U Unicast TNL Information, which the clause says the MB-SMF shall use as the downlink termination point, is
+     * not handled: that is not implemented.
+     */
+    sharedNGU_MulticastTNLInformation =
+        CALLOC(1, sizeof(NGAP_SharedNGU_MulticastTNLInformation_t));
+    ogs_assert(sharedNGU_MulticastTNLInformation);
+    message.sharedNGU_MulticastTNLInformation = sharedNGU_MulticastTNLInformation;
+
+    iP_MulticastAddress = &sharedNGU_MulticastTNLInformation->iP_MulticastAddress;
+    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.dest_ip_addr, iP_MulticastAddress);
+
+    iP_SourceAddress = &sharedNGU_MulticastTNLInformation->iP_SourceAddress;
+    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.src_ip_addr, iP_SourceAddress);
+
+    gTP_TEID = &sharedNGU_MulticastTNLInformation->gTP_TEID;
+    ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, gTP_TEID);
+
+    // MBS QoS Flows To Be Setup List (M) -- 9.3.1.236, the same per-flow construction as the Broadcast transfer above;
+    // no per-flow Allocation and Retention Priority source exists in this SMF's own schema either, same fixed defaults.
+    mBS_QoSFlowsToBeSetupList = CALLOC(1, sizeof(*mBS_QoSFlowsToBeSetupList));
+    ogs_assert(mBS_QoSFlowsToBeSetupList);
+    message.mBS_QoSFlowsToBeSetupList = mBS_QoSFlowsToBeSetupList;
+
+    ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, qos_flow) {
+        mBS_QoSFlowsToBeSetupItem = CALLOC(1, sizeof(struct NGAP_MBS_QoSFlowsToBeSetupItem));
+        ogs_assert(mBS_QoSFlowsToBeSetupItem);
+        ASN_SEQUENCE_ADD(&mBS_QoSFlowsToBeSetupList->list, mBS_QoSFlowsToBeSetupItem);
+
+        mBS_QoSFlowsToBeSetupItem->mBSqosFlowIdentifier = qos_flow->qfi;
+
+        mBS_QoSFlowLevelQoSParameters = CALLOC(1, sizeof(*mBS_QoSFlowLevelQoSParameters));
+        ogs_assert(mBS_QoSFlowLevelQoSParameters);
+        mBS_QoSFlowsToBeSetupItem->mBSqosFlowLevelQosParameters = mBS_QoSFlowLevelQoSParameters;
+
+        allocationAndRetentionPriority = CALLOC(1, sizeof(*allocationAndRetentionPriority));
+        ogs_assert(allocationAndRetentionPriority);
+        mBS_QoSFlowLevelQoSParameters->allocationAndRetentionPriority = allocationAndRetentionPriority;
+
+        qoSCharacteristics = CALLOC(1, sizeof(*qoSCharacteristics));
+        ogs_assert(qoSCharacteristics);
+        mBS_QoSFlowLevelQoSParameters->qosCharacteristics = qoSCharacteristics;
+
+        nonDynamic5QIDescriptor = CALLOC(1, sizeof(struct NGAP_NonDynamic5QIDescriptor));
+        ogs_assert(nonDynamic5QIDescriptor);
+        qoSCharacteristics->choice.nonDynamic5QI = nonDynamic5QIDescriptor;
+        qoSCharacteristics->present = NGAP_QosCharacteristics_PR_nonDynamic5QI;
+
+        nonDynamic5QIDescriptor->fiveQI = qos_flow->five_qi;
+
+        allocationAndRetentionPriority->priorityLevelARP = 8;
+        allocationAndRetentionPriority->pre_emptionCapability =
+            NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption;
+        allocationAndRetentionPriority->pre_emptionVulnerability =
+            NGAP_Pre_emptionVulnerability_not_pre_emptable;
+    }
+
+    // MBS Session Status (M) -- 9.3.1.217, ENUMERATED (activated, deactivated). mbs_sess->activity_status
+    // is set from the AF's own Create request (TS 29.532 MbsSession.activityStatus, see
+    // smf_nmbsmf_handle_mbs_session_create()) and kept current by Update/Patch; a session reaching
+    // ContextUpdate has always passed Create first, so a real value is expected. If somehow still
+    // unset, "deactivated" is the honest default (not yet confirmed active), not a fabricated
+    // activation.
+    if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE) {
+        message.mBSSessionStatus = NGAP_MBSSessionStatus_activated;
+    } else {
+        if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_NULL) {
+            ogs_warn("MBS Distribution Setup Response Transfer: activity_status never set for "
+                "mbsSessionRef[%s], defaulting MBS Session Status to deactivated",
+                mbs_sess->mbs_session_ref ? mbs_sess->mbs_session_ref : "(null)");
+        }
+        message.mBSSessionStatus = NGAP_MBSSessionStatus_deactivated;
+    }
+
+    return ogs_asn_encode(
+            &asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &message);
+}

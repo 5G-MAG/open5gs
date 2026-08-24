@@ -22,6 +22,7 @@
 
 #include "sbi-path.h"
 #include "pfcp-path.h"
+#include "ngap-build.h"
 #include "nmbsmf-handler.h"
 #include "n4mb-handler.h"
 #include "mbs-pcf.h"
@@ -2011,6 +2012,8 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_sbi_response_t *response = NULL;
     OpenAPI_nmbsmf_context_update_rsp_data_t *ContextUpdateRspData = NULL;
     OpenAPI_ssm_t *LlSsm = NULL;
+    OpenAPI_ref_to_binary_data_t *ngap_data = NULL;
+    OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
 
     ogs_assert(stream);
     ogs_assert(message);
@@ -2082,11 +2085,36 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     LlSsm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
     ogs_assert(LlSsm);
 
+    memset(&sendmsg, 0, sizeof(sendmsg));
+
+    // MBS Distribution Setup Response Transfer (TS 38.413 cl.9.3.5.8, "transparent to the AMF") --
+    // this MB-SMF builds and ASN.1-encodes it in full; the AMF only relays the bytes verbatim into
+    // its own NGAP DISTRIBUTION SETUP RESPONSE, see ngap_build_distribution_setup_response_transfer()'s
+    // own comments for what it contains and what it deliberately omits.
+    sendmsg.part[sendmsg.num_of_part].pkbuf =
+            ngap_build_distribution_setup_response_transfer(mbs_sess);
+    if (!sendmsg.part[sendmsg.num_of_part].pkbuf) {
+        OpenAPI_ssm_free(LlSsm);
+        ogs_error("ContextUpdate: could not build MBS Distribution Setup Response Transfer");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                message, "Internal Server Error",
+                "Requested ContextUpdate failed, could not build the N2 SM information", NULL);
+        return false;
+    }
+    sendmsg.part[sendmsg.num_of_part].content_id = (char *) OGS_SBI_CONTENT_NGAP_SM_ID;
+    sendmsg.part[sendmsg.num_of_part].content_type = (char *) OGS_SBI_CONTENT_NGAP_TYPE;
+    sendmsg.num_of_part++;
+
+    ngap_data = OpenAPI_ref_to_binary_data_create(ogs_strdup((char *) OGS_SBI_CONTENT_NGAP_SM_ID));
+    ogs_assert(ngap_data);
+    n2_mbs_sm_info = OpenAPI_nmbsmf_n2_mbs_sm_info_create(
+            OpenAPI_ngap_ie_type_MBS_DIS_SETUP_RSP, ngap_data);
+    ogs_assert(n2_mbs_sm_info);
+
     ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
-            LlSsm, true /* is_c_teid */, (int)mbs_sess->c_teid, NULL /* n2_mbs_sm_info */);
+            LlSsm, true /* is_c_teid */, (int)mbs_sess->c_teid, n2_mbs_sm_info);
     ogs_assert(ContextUpdateRspData);
 
-    memset(&sendmsg, 0, sizeof(sendmsg));
     sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;
 
     response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
