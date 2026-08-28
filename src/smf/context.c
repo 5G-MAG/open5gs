@@ -1394,6 +1394,77 @@ int smf_context_parse_config(void)
                             ogs_warn("unknown key `mbsServiceArea.%s`",
                                     area_key);
                     }
+                } else if (!strcmp(smf_key, "test_only_mbs_join")) {
+                    /* TEST-ONLY, NON-STANDARD BRIDGE. See src/smf/
+                     * test-only-mbs-join.h's own top-of-file comment for
+                     * what this is, why it exists, and why it MUST NOT be
+                     * used outside test/development. Shape mirrors this
+                     * same function's own "mbsServiceArea.taiList" block
+                     * just above (nested ogs_yaml_iter_recurse()), not
+                     * re-explained here. */
+                    ogs_yaml_iter_t test_only_iter;
+                    ogs_yaml_iter_recurse(&smf_iter, &test_only_iter);
+                    while (ogs_yaml_iter_next(&test_only_iter)) {
+                        const char *test_only_key =
+                            ogs_yaml_iter_key(&test_only_iter);
+                        ogs_assert(test_only_key);
+                        if (!strcmp(test_only_key, "tmgi")) {
+                            ogs_yaml_iter_t tmgi_iter;
+                            const char *mbs_service_id = NULL;
+                            const char *mcc = NULL, *mnc = NULL;
+
+                            ogs_yaml_iter_recurse(
+                                    &test_only_iter, &tmgi_iter);
+                            while (ogs_yaml_iter_next(&tmgi_iter)) {
+                                const char *tmgi_key =
+                                    ogs_yaml_iter_key(&tmgi_iter);
+                                ogs_assert(tmgi_key);
+                                if (!strcmp(tmgi_key, "mbs_service_id")) {
+                                    mbs_service_id =
+                                        ogs_yaml_iter_value(&tmgi_iter);
+                                } else if (!strcmp(tmgi_key, "plmn_id")) {
+                                    ogs_yaml_iter_t plmn_id_iter;
+                                    ogs_yaml_iter_recurse(
+                                            &tmgi_iter, &plmn_id_iter);
+                                    while (ogs_yaml_iter_next(
+                                            &plmn_id_iter)) {
+                                        const char *plmn_id_key =
+                                            ogs_yaml_iter_key(&plmn_id_iter);
+                                        ogs_assert(plmn_id_key);
+                                        if (!strcmp(plmn_id_key, "mcc"))
+                                            mcc = ogs_yaml_iter_value(
+                                                    &plmn_id_iter);
+                                        else if (!strcmp(
+                                                plmn_id_key, "mnc"))
+                                            mnc = ogs_yaml_iter_value(
+                                                    &plmn_id_iter);
+                                    }
+                                } else
+                                    ogs_warn("unknown key "
+                                            "`test_only_mbs_join.tmgi.%s`",
+                                            tmgi_key);
+                            }
+
+                            if (mbs_service_id && mcc && mnc) {
+                                self.test_only_mbs_join_tmgi = ogs_calloc(
+                                        1, sizeof(
+                                            *self.test_only_mbs_join_tmgi));
+                                ogs_assert(self.test_only_mbs_join_tmgi);
+                                self.test_only_mbs_join_tmgi->mbs_service_id =
+                                    ogs_strdup(mbs_service_id);
+                                ogs_plmn_id_build(
+                                        &self.test_only_mbs_join_tmgi->
+                                            plmn_id,
+                                        atoi(mcc), atoi(mnc), strlen(mnc));
+                            } else {
+                                ogs_warn("test_only_mbs_join.tmgi: missing "
+                                        "mbs_service_id, plmn_id.mcc or "
+                                        "plmn_id.mnc, ignored");
+                            }
+                        } else
+                            ogs_warn("unknown key `test_only_mbs_join.%s`",
+                                    test_only_key);
+                    }
                 } else
                     ogs_warn("unknown key `%s`", smf_key);
             }

@@ -82,6 +82,7 @@ libsmf_sources = files('''
     n4mb-handler.h
     mbs-nas.h
     mbs-join.h
+    test-only-mbs-join.h
 
     init.c
     event.c
@@ -137,6 +138,7 @@ libsmf_sources = files('''
     n4mb-handler.c
     mbs-nas.c
     mbs-join.c
+    test-only-mbs-join.c
 '''.split())
 
 libsmf = static_library('smf',

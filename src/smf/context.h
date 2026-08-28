@@ -230,6 +230,15 @@ typedef struct smf_context_s {
      * MBS session the PCF denies (`failureAction`). Off unless configured. */
     bool mbs_pcf_enabled;
     smf_mbs_pcf_failure_action_e mbs_pcf_failure_action;
+    /* TEST-ONLY, NON-STANDARD BRIDGE (smf.yaml test_only_mbs_join.tmgi). See
+     * src/smf/test-only-mbs-join.h's own top-of-file comment for what this
+     * is, why it exists, and why it MUST NOT be used outside
+     * test/development. NULL (the default): unconfigured, behaviour
+     * unchanged from before this option existed. Not freed in
+     * smf_context_final() -- matching this same struct's own existing
+     * mbs_service_area field just above, also parsed-once and never freed
+     * there. */
+    ogs_tmgi_t *test_only_mbs_join_tmgi;
 } smf_context_t;
 
 typedef struct smf_gtp_node_s {
@@ -873,6 +882,15 @@ typedef struct smf_sess_s {
     bool establishment_accept_sent;
     ogs_sbi_xact_t *pending_modification_xact;
 
+
+    /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). Set the
+     * first time test_only_mbs_join_trigger() is considered for this PDU
+     * session (smf_gsm_state_wait_pfcp_establishment(), src/smf/gsm-sm.c),
+     * regardless of whether it actually fired -- guards against re-firing
+     * on every later, unrelated event that might revisit that same code
+     * path. false (the default) for every session while this bridge is
+     * unconfigured. */
+    bool test_only_mbs_join_fired;
 } smf_sess_t;
 
 /* TS 29.571 MbsQoSReq, as carried per media component in TS 29.532's MbsSession.mbsServInfo.mbsMediaComps

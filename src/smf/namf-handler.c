@@ -58,6 +58,14 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
 
     case SMF_NETWORK_TRIGGERED_SERVICE_REQUEST:
     case SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION:
+    /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h): the
+     * response to this trigger's own smf_namf_comm_send_n1_n2_message_
+     * transfer() call needs no handling beyond what this case already gives
+     * SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION -- both are "SMF pushed
+     * N1/N2 content, nothing was waiting on a stream" pushes, and this
+     * switch branches only on the AMF's own generic HTTP status/cause here,
+     * never on why the SMF decided to push. */
+    case SMF_TEST_ONLY_MBS_JOIN_TRIGGER:
         N1N2MessageTransferRspData = recvmsg->N1N2MessageTransferRspData;
         if (!N1N2MessageTransferRspData) {
             ogs_error("No N1N2MessageTransferRspData [status:%d]",

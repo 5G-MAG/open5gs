@@ -34,6 +34,16 @@ typedef struct smf_n1_n2_message_transfer_param_s {
 #define SMF_UE_OR_NETWORK_REQUESTED_PDU_SESSION_RELEASE 4
 #define SMF_NETWORK_TRIGGERED_SERVICE_REQUEST           5
 #define SMF_ERROR_INDICATON_RECEIVED_FROM_5G_AN         6
+/* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). A separate
+ * state, not a reuse of SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION, purely
+ * so the test_only_ naming discipline that file's own header comment
+ * requires ("name everything test_only_ throughout") extends to this state
+ * value too -- smf_namf_comm_handle_n1_n2_message_transfer() (src/smf/
+ * namf-handler.c) handles it identically to SMF_NETWORK_TRIGGERED_
+ * SERVICE_REQUEST/SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION (same generic
+ * "SMF pushed N1/N2 content with nothing waiting on a stream" response
+ * shape), not a distinct response handling path. */
+#define SMF_TEST_ONLY_MBS_JOIN_TRIGGER                  7
     int state;
 
     ogs_pkbuf_t *n1smbuf;

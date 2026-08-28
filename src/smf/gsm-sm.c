@@ -36,6 +36,7 @@
 #include "ngap-path.h"
 #include "fd-path.h"
 #include "local-path.h"
+#include "test-only-mbs-join.h"
 
 static uint8_t gtp_cause_from_diameter(uint8_t gtp_version,
         const uint32_t dia_err, const uint32_t *dia_exp_err)
@@ -902,6 +903,18 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
                     ogs_assert(param.n2smbuf);
                     smf_namf_comm_send_n1_n2_message_transfer(
                             sess, NULL, &param);
+
+                    /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). Hook point: the moment a 5GC PDU
+                     * session establishment is confirmed successful (PFCP session establishment accepted just above and
+                     * the real PDU Session Establishment Accept plus its N2 resource setup request just handed to
+                     * smf_namf_comm_send_n1_n2_message_transfer()): the "a UE now has an active PDU session"
+                     * precondition TS 23.247 clause 7.2.1.3 step 1 assumes before a join. Guarded so it fires at most once
+                     * per PDU session, whatever the outcome, since this state can be re-entered by unrelated later events
+                     * (see smf_sess_t.test_only_mbs_join_fired, context.h). */
+                    if (!sess->test_only_mbs_join_fired) {
+                        sess->test_only_mbs_join_fired = true;
+                        test_only_mbs_join_trigger(sess);
+                    }
                 }
             }
 

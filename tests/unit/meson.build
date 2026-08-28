@@ -31,9 +31,11 @@ testunit_unit_sources = files('''
     mbs-nas-container-test.c
     mbs-join-test.c
     mbs-join-relay-test.c
+    test-only-mbs-join-test.c
     ../../src/smf/mbs-nas.c
     ../../src/smf/mbs-join.c
     ../../src/smf/ngap-build.c
+    ../../src/smf/test-only-mbs-join.c
 '''.split())
 
 testunit_unit_exe = executable('unit',
