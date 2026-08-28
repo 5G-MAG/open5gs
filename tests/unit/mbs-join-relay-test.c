@@ -243,16 +243,23 @@ static void mbs_join_relay_test2_mbs_only_join(abts_case *tc, void *data)
     ogs_pkbuf_free(pkbuf);
 }
 
-/* (c) A recognized LEAVE entry (no QoS flow either) is not relayed at all --
- * this slice's own recorded scope boundary (JOIN only). No IE of any kind is
- * built. */
-static void mbs_join_relay_test3_leave_not_relayed(abts_case *tc, void *data)
+/* (c) A recognized, correlated LEAVE entry (no QoS flow either) IS now
+ * relayed: exactly one MBS Session To Release List IE (TS 38.413
+ * cl.9.3.1.215) with one item, no QoS IE, no MBS Session Setup or Modify
+ * Request List IE. The MBS Session ID round-trips to the same TMGI, and
+ * Cause decodes to NGAP_Cause_PR_nas / NGAP_CauseNas_normal_release (the
+ * closest existing, standardized cause for an expected, UE-initiated
+ * release -- see this function's own comment, ngap-build.c, for why). */
+static void mbs_join_relay_test3_leave_relayed(abts_case *tc, void *data)
 {
     smf_sess_t sess;
     ogs_list_t mbs_list;
     smf_mbs_nas_session_info_t info;
     ogs_pkbuf_t *pkbuf = NULL;
     NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = NULL;
+    NGAP_MBSSessionToReleaseItem_t *item = NULL;
+    ogs_tmgi_t decoded;
     int rv;
 
     memset(&sess, 0, sizeof(sess));
@@ -261,6 +268,10 @@ static void mbs_join_relay_test3_leave_not_relayed(abts_case *tc, void *data)
     memset(&info, 0, sizeof(info));
     info.recognized = true;
     info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
+    info.mbs_sess_found = true; /* the caller's own correlation step found a
+                                 * live MBS Session Context for this TMGI --
+                                 * see test5 below for the case where it did
+                                 * not. */
     info.tmgi.mbs_service_id = (char *)"FEDCBA";
     info.tmgi.plmn_id.mcc1 = 7;
     info.tmgi.plmn_id.mcc2 = 8;
@@ -281,8 +292,41 @@ static void mbs_join_relay_test3_leave_not_relayed(abts_case *tc, void *data)
             &message, sizeof(message), pkbuf);
     ABTS_INT_EQUAL(tc, OGS_OK, rv);
 
-    ABTS_INT_EQUAL(tc, 0, OGS_ASN_LIST_COUNT(message.protocolIEs));
+    ie = find_ie(tc, &message,
+            NGAP_ProtocolIE_ID_id_QosFlowAddOrModifyRequestList);
+    ABTS_PTR_EQUAL(tc, NULL, ie);
 
+    ie = find_ie(tc, &message,
+            NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList);
+    ABTS_PTR_EQUAL(tc, NULL, ie);
+
+    ie = find_ie(tc, &message,
+            NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList);
+    ABTS_PTR_NOTNULL(tc, ie);
+    ABTS_INT_EQUAL(tc,
+            NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_MBSSessionToReleaseList,
+            ie->value.present);
+    ABTS_INT_EQUAL(tc, 1,
+            ie->value.choice.MBSSessionToReleaseList->list.count);
+
+    item = ie->value.choice.MBSSessionToReleaseList->list.array[0];
+    ABTS_PTR_NOTNULL(tc, item);
+
+    memset(&decoded, 0, sizeof(decoded));
+    ogs_ngap_ASN_to_5gs_tmgi(&item->mBS_SessionID->tMGI, &decoded);
+
+    ABTS_STR_EQUAL(tc, "FEDCBA", decoded.mbs_service_id);
+    ABTS_INT_EQUAL(tc, 7, decoded.plmn_id.mcc1);
+    ABTS_INT_EQUAL(tc, 8, decoded.plmn_id.mcc2);
+    ABTS_INT_EQUAL(tc, 9, decoded.plmn_id.mcc3);
+    ABTS_INT_EQUAL(tc, 1, decoded.plmn_id.mnc1);
+    ABTS_INT_EQUAL(tc, 0, decoded.plmn_id.mnc2);
+    ABTS_INT_EQUAL(tc, 2, decoded.plmn_id.mnc3);
+
+    ABTS_INT_EQUAL(tc, NGAP_Cause_PR_nas, item->cause->present);
+    ABTS_INT_EQUAL(tc, NGAP_CauseNas_normal_release, item->cause->choice.nas);
+
+    ogs_free(decoded.mbs_service_id);
     ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
             &message);
     ogs_pkbuf_free(pkbuf);
@@ -338,14 +382,156 @@ static void mbs_join_relay_test4_join_not_correlated(abts_case *tc, void *data)
     ogs_pkbuf_free(pkbuf);
 }
 
+/* (e) A recognized LEAVE entry whose caller-side correlation step did NOT
+ * find a live MBS Session Context (mbs_sess_found left false, its default)
+ * must not be relayed either -- mirrors test4's own JOIN-side precedent. No
+ * IE of any kind is built. */
+static void mbs_join_relay_test5_leave_not_correlated(abts_case *tc, void *data)
+{
+    smf_sess_t sess;
+    ogs_list_t mbs_list;
+    smf_mbs_nas_session_info_t info;
+    ogs_pkbuf_t *pkbuf = NULL;
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    int rv;
+
+    memset(&sess, 0, sizeof(sess));
+    ogs_list_init(&sess.qos_flow_to_modify_list);
+
+    memset(&info, 0, sizeof(info));
+    info.recognized = true;
+    info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
+    /* info.mbs_sess_found deliberately left false (its default): this is
+     * exactly the "no MBS Session Context found for this TMGI" case
+     * gsm-handler.c's own correlation loop logs and does not correlate. */
+    info.tmgi.mbs_service_id = (char *)"888888";
+    info.tmgi.plmn_id.mcc1 = 2;
+    info.tmgi.plmn_id.mcc2 = 2;
+    info.tmgi.plmn_id.mcc3 = 2;
+    info.tmgi.plmn_id.mnc1 = 2;
+    info.tmgi.plmn_id.mnc2 = 2;
+    info.tmgi.plmn_id.mnc3 = 2;
+
+    ogs_list_init(&mbs_list);
+    ogs_list_add(&mbs_list, &info.lnode);
+
+    pkbuf = ngap_build_pdu_session_resource_modify_request_transfer(
+            &sess, false, &mbs_list);
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+
+    memset(&message, 0, sizeof(message));
+    rv = ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+            &message, sizeof(message), pkbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    ABTS_INT_EQUAL(tc, 0, OGS_ASN_LIST_COUNT(message.protocolIEs));
+
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+            &message);
+    ogs_pkbuf_free(pkbuf);
+}
+
+/* (f) Mixed entries: one recognized, correlated JOIN and one recognized,
+ * correlated LEAVE, different TMGIs, in the same list. Both IEs must appear
+ * together, independently, in the one transfer: MBS Session Setup or Modify
+ * Request List carrying the JOIN's TMGI, MBS Session To Release List
+ * carrying the LEAVE's TMGI. */
+static void mbs_join_relay_test6_mixed_join_and_leave(abts_case *tc, void *data)
+{
+    smf_sess_t sess;
+    ogs_list_t mbs_list;
+    smf_mbs_nas_session_info_t join_info;
+    smf_mbs_nas_session_info_t leave_info;
+    ogs_pkbuf_t *pkbuf = NULL;
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = NULL;
+    NGAP_MBSSessionSetuporModifyRequestItem_t *join_item = NULL;
+    NGAP_MBSSessionToReleaseItem_t *leave_item = NULL;
+    ogs_tmgi_t decoded;
+    int rv;
+
+    memset(&sess, 0, sizeof(sess));
+    ogs_list_init(&sess.qos_flow_to_modify_list);
+
+    memset(&join_info, 0, sizeof(join_info));
+    join_info.recognized = true;
+    join_info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+    join_info.mbs_sess_found = true;
+    join_info.tmgi.mbs_service_id = (char *)"111111";
+    join_info.tmgi.plmn_id.mcc1 = 1;
+    join_info.tmgi.plmn_id.mcc2 = 1;
+    join_info.tmgi.plmn_id.mcc3 = 1;
+    join_info.tmgi.plmn_id.mnc1 = 1;
+    join_info.tmgi.plmn_id.mnc2 = 1;
+    join_info.tmgi.plmn_id.mnc3 = 1;
+
+    memset(&leave_info, 0, sizeof(leave_info));
+    leave_info.recognized = true;
+    leave_info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
+    leave_info.mbs_sess_found = true;
+    leave_info.tmgi.mbs_service_id = (char *)"222222";
+    leave_info.tmgi.plmn_id.mcc1 = 2;
+    leave_info.tmgi.plmn_id.mcc2 = 2;
+    leave_info.tmgi.plmn_id.mcc3 = 2;
+    leave_info.tmgi.plmn_id.mnc1 = 2;
+    leave_info.tmgi.plmn_id.mnc2 = 2;
+    leave_info.tmgi.plmn_id.mnc3 = 2;
+
+    ogs_list_init(&mbs_list);
+    ogs_list_add(&mbs_list, &join_info.lnode);
+    ogs_list_add(&mbs_list, &leave_info.lnode);
+
+    pkbuf = ngap_build_pdu_session_resource_modify_request_transfer(
+            &sess, false, &mbs_list);
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+
+    memset(&message, 0, sizeof(message));
+    rv = ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+            &message, sizeof(message), pkbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    ie = find_ie(tc, &message,
+            NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList);
+    ABTS_PTR_NOTNULL(tc, ie);
+    ABTS_INT_EQUAL(tc, 1,
+            ie->value.choice.MBSSessionSetuporModifyRequestList->list.count);
+    join_item = ie->value.choice.MBSSessionSetuporModifyRequestList->list.array[0];
+    ABTS_PTR_NOTNULL(tc, join_item);
+    memset(&decoded, 0, sizeof(decoded));
+    ogs_ngap_ASN_to_5gs_tmgi(&join_item->mBS_SessionID->tMGI, &decoded);
+    ABTS_STR_EQUAL(tc, "111111", decoded.mbs_service_id);
+    ogs_free(decoded.mbs_service_id);
+
+    ie = find_ie(tc, &message,
+            NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList);
+    ABTS_PTR_NOTNULL(tc, ie);
+    ABTS_INT_EQUAL(tc, 1,
+            ie->value.choice.MBSSessionToReleaseList->list.count);
+    leave_item = ie->value.choice.MBSSessionToReleaseList->list.array[0];
+    ABTS_PTR_NOTNULL(tc, leave_item);
+    memset(&decoded, 0, sizeof(decoded));
+    ogs_ngap_ASN_to_5gs_tmgi(&leave_item->mBS_SessionID->tMGI, &decoded);
+    ABTS_STR_EQUAL(tc, "222222", decoded.mbs_service_id);
+    ABTS_INT_EQUAL(tc, NGAP_Cause_PR_nas, leave_item->cause->present);
+    ABTS_INT_EQUAL(tc, NGAP_CauseNas_normal_release,
+            leave_item->cause->choice.nas);
+    ogs_free(decoded.mbs_service_id);
+
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+            &message);
+    ogs_pkbuf_free(pkbuf);
+}
+
 abts_suite *test_mbs_join_relay(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
 
     abts_run_test(suite, mbs_join_relay_test1_qos_only_unchanged, NULL);
     abts_run_test(suite, mbs_join_relay_test2_mbs_only_join, NULL);
-    abts_run_test(suite, mbs_join_relay_test3_leave_not_relayed, NULL);
+    abts_run_test(suite, mbs_join_relay_test3_leave_relayed, NULL);
     abts_run_test(suite, mbs_join_relay_test4_join_not_correlated, NULL);
+    abts_run_test(suite, mbs_join_relay_test5_leave_not_correlated, NULL);
+    abts_run_test(suite, mbs_join_relay_test6_mixed_join_and_leave, NULL);
 
     return suite;
 }
