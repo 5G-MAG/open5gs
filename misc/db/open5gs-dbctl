@@ -27,6 +27,7 @@ display_help() {
     echo "   ambr_speed {imsi dl_value dl_unit ul_value ul_unit}: Change AMBR speed from a specific user and the  unit values are \"[0=bps 1=Kbps 2=Mbps 3=Gbps 4=Tbps ]\""
     echo "   subscriber_status {imsi subscriber_status_val={0,1} operator_determined_barring={0..8}}: Change TS 29.272 values for Subscriber-Status (7.3.29) and Operator-Determined-Barring (7.3.30)"
     echo "   lbo_roaming_allowed {imsi lbo_roaming_allowed={0,1}}: Change roaming type for a specific subscriber: 0 = LBO roaming (default), 1 = HR roaming"
+    echo "   mbs_subscription_data {imsi allowed={0,1} tmgi1[,tmgi2,...]}: Set TS 23.247 cl.6.4.2 MBS subscription data (mbsAllowed and Allowed MBS Session ID(s)); each tmgi is mbs_service_id/mcc/mnc, e.g. 000001/001/01"
 
 }
 
@@ -868,6 +869,57 @@ if [ "$1" = "ambr_speed" ]; then
         exit $?
     fi
     echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl ambr_speed imsi dl_value dl_unit ul_value ul_unit dl is for download and ul is for upload and the  unit values are[0=bps 1=Kbps 2=Mbps 3=Gbps 4=Tbps ] \""
+    exit 1
+fi
+
+# TS 23.247 V18.8.0 cl.6.4.2 "MBS subscription data in UDM": mbsAllowed and
+# Allowed MBS Session ID(s), keyed by SUPI only (no sub-key). The tmgi list's
+# "mbs_service_id/mcc/mnc" per-entry delimiter and its own comma-separated
+# list-of-entries delimiter are an engineering choice made for this command
+# (this script has no existing precedent for a compound argument to mirror),
+# not a spec-derived format.
+if [ "$1" = "mbs_subscription_data" ]; then
+    if [ "$#" -eq 4 ]; then
+        IMSI=$2
+        MBS_ALLOWED=$3
+        TMGI_LIST=$4
+
+        if [ "$MBS_ALLOWED" = "1" ]; then
+            MBS_ALLOWED_BOOL="true"
+        elif [ "$MBS_ALLOWED" = "0" ]; then
+            MBS_ALLOWED_BOOL="false"
+        else
+            echo "open5gs-dbctl: mbs_subscription_data: allowed must be 0 or 1"
+            exit 1
+        fi
+
+        SESSION_ID_ARRAY="["
+        FIRST=1
+        IFS=',' read -ra TMGIS <<< "$TMGI_LIST"
+        for TMGI in "${TMGIS[@]}"; do
+            IFS='/' read -r SERVICE_ID MCC MNC <<< "$TMGI"
+            if [ -z "$SERVICE_ID" ] || [ -z "$MCC" ] || [ -z "$MNC" ]; then
+                echo "open5gs-dbctl: mbs_subscription_data: malformed tmgi \"$TMGI\", expected mbs_service_id/mcc/mnc"
+                exit 1
+            fi
+            if [ "$FIRST" -eq 0 ]; then
+                SESSION_ID_ARRAY="$SESSION_ID_ARRAY,"
+            fi
+            SESSION_ID_ARRAY="$SESSION_ID_ARRAY{\"mbs_service_id\":\"$SERVICE_ID\",\"mcc\":\"$MCC\",\"mnc\":\"$MNC\"}"
+            FIRST=0
+        done
+        SESSION_ID_ARRAY="$SESSION_ID_ARRAY]"
+
+        mongosh --eval "db.subscribers.updateOne({\"imsi\": \"$IMSI\"},
+            {\$set: {
+                \"mbs_allowed\" : $MBS_ALLOWED_BOOL,
+                \"mbs_allowed_session_id\" : $SESSION_ID_ARRAY
+                     }
+            });" $DB_URI
+
+        exit $?
+    fi
+    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl mbs_subscription_data imsi allowed{0,1} tmgi1[,tmgi2,...] where each tmgi is mbs_service_id/mcc/mnc\""
     exit 1
 fi
 

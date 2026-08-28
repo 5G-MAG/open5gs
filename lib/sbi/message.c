@@ -1698,6 +1698,10 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_access_and_mobility_subscription_data_convertToJSON(
                 message->AccessAndMobilitySubscriptionData);
         ogs_assert(item);
+    } else if (message->MbsSubscriptionData) {
+        item = OpenAPI_mbs_subscription_data_convertToJSON(
+                message->MbsSubscriptionData);
+        ogs_assert(item);
     } else if (message->SmfSelectionSubscriptionData) {
         item = OpenAPI_smf_selection_subscription_data_convertToJSON(
                 message->SmfSelectionSubscriptionData);
@@ -2541,6 +2545,20 @@ static int parse_json(ogs_sbi_message_t *message,
                                     OpenAPI_access_and_mobility_subscription_data_parseFromJSON(item);
                                 if (!message->
                                         AccessAndMobilitySubscriptionData) {
+                                    rv = OGS_ERROR;
+                                    ogs_error("JSON parse error");
+                                }
+                            } else {
+                                ogs_error("HTTP ERROR Status : %d",
+                                        message->res_status);
+                            }
+                            break;
+
+                        CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                            if (message->res_status < 300) {
+                                message->MbsSubscriptionData =
+                                    OpenAPI_mbs_subscription_data_parseFromJSON(item);
+                                if (!message->MbsSubscriptionData) {
                                     rv = OGS_ERROR;
                                     ogs_error("JSON parse error");
                                 }

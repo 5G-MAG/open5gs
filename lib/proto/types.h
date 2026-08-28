@@ -190,6 +190,11 @@ bool ogs_pdu_session_id_is_valid(int psi);
 
 #define OGS_POLICY_STRING "policy"
 #define OGS_SLICE_STRING "slice"
+#define OGS_MBS_ALLOWED_STRING "mbs_allowed"
+#define OGS_MBS_ALLOWED_SESSION_ID_STRING "mbs_allowed_session_id"
+#define OGS_MBS_SERVICE_ID_STRING "mbs_service_id"
+#define OGS_MCC_STRING "mcc"
+#define OGS_MNC_STRING "mnc"
 #define OGS_SST_STRING "sst"
 #define OGS_SD_STRING "sd"
 #define OGS_DEFAULT_INDICATOR_STRING "default_indicator"
@@ -945,6 +950,36 @@ ogs_slice_data_t *ogs_slice_find_by_s_nssai(
         ogs_slice_data_t *slice_data, int num_of_slice_data,
         ogs_s_nssai_t *s_nssai);
 
+/* TS 23.247 V18.8.0 cl.6.4.2 "MBS subscription data in UDM", Table 6.4.2-2:
+ * "MBS allowed" and "Allowed MBS Session ID(s)", keyed by SUPI only (no
+ * sub-key). A third field, "MBS assistance information", is not modeled
+ * here -- out of scope, not present in the generated OpenAPI schema this
+ * codebase already pins either (OpenAPI_mbs_subscription_data_t,
+ * lib/sbi/openapi/model/mbs_subscription_data.h).
+ *
+ * The two sizes below intentionally restate, as plain numeric literals,
+ * the values of two constants already established elsewhere in this same
+ * file for the same kind of thing (both further down, so cannot be
+ * referenced directly by a struct defined here):
+ *   - OGS_MAX_MBS_SERVICE_ID_LEN (6) for the MBS Service ID string length,
+ *   - OGS_MAX_NUM_OF_TMGI (20) for the list bound -- that constant's own
+ *     comment reads "NOTE (borieher): Not defined in the specs, limited to
+ *     20 for now". TS 23.247 cl.6.4.2 itself gives no maximum for the
+ *     Allowed MBS Session ID(s) list; reusing this codebase's existing,
+ *     equally-unsourced bound for a TMGI list of the same shape is an
+ *     engineering choice (rule 12), not a spec-derived one, made to avoid
+ *     inventing a second, different, arbitrary number for an equivalent
+ *     list. */
+#define OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID 20
+typedef struct ogs_mbs_allowed_session_id_s {
+    /* Hex-string form of the MBS Service ID -- matches OpenAPI_tmgi_t's own
+     * mbs_service_id shape (plain string), not the packed NAS/NGAP form,
+     * since this goes straight into JSON/BSON. */
+    char mbs_service_id[6+1];
+    char mcc[3+1];
+    char mnc[3+1];
+} ogs_mbs_allowed_session_id_t;
+
 typedef struct ogs_subscription_data_s {
 #define OGS_ACCESS_RESTRICTION_UTRAN_NOT_ALLOWED                (1)
 #define OGS_ACCESS_RESTRICTION_GERAN_NOT_ALLOWED                (1<<1)
@@ -979,6 +1014,12 @@ typedef struct ogs_subscription_data_s {
 
     int num_of_slice;
     ogs_slice_data_t slice[OGS_MAX_NUM_OF_SLICE];
+
+    /* TS 23.247 V18.8.0 cl.6.4.2, see the struct comment above. */
+    bool mbs_allowed;
+    int num_of_mbs_allowed_session_id;
+    ogs_mbs_allowed_session_id_t
+        mbs_allowed_session_id[OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID];
 
     char *imsi;
 
