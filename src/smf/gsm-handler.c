@@ -21,6 +21,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "mbs-nas.h"
+#include "mbs-join.h"
 
 #include "ipfw/ipfw2.h"
 
@@ -500,6 +501,7 @@ int gsm_handle_pdu_session_modification_request(
 
         ogs_list_for_each(&mbs_nas_session_info_list, mbs_nas_session_info) {
             if (mbs_nas_session_info->recognized) {
+                smf_mbs_sess_t *mbs_sess;
                 char *mcc = ogs_plmn_id_mcc_string(
                         &mbs_nas_session_info->tmgi.plmn_id);
                 char *mnc = ogs_plmn_id_mnc_string(
@@ -514,6 +516,45 @@ int gsm_handle_pdu_session_modification_request(
 
                 ogs_free(mcc);
                 ogs_free(mnc);
+
+                mbs_sess = smf_mbs_sess_find_by_tmgi(
+                        &mbs_nas_session_info->tmgi);
+                if (!mbs_sess) {
+                    /* TS 23.247 V18.8.0 cl.7.2.1.3 step 2's own "[Conditional]"
+                     * MB-SMF-discovery path is not implemented by this SMF
+                     * (out of this item's scope, see the plan document) --
+                     * this SMF only recognises a join/leave for an MBS
+                     * Session Context it already holds. A real, spec-legal
+                     * outcome (the MBS Session may not exist yet in this
+                     * 5GC, or was never created here), not a fault. */
+                    ogs_warn("[%s:%d] Requested MBS container: no MBS "
+                            "Session Context found for this TMGI in this "
+                            "SMF, ignoring entry",
+                            smf_ue->supi, sess->psi);
+                } else if (mbs_nas_session_info->operation ==
+                        SMF_MBS_NAS_OPERATION_JOIN) {
+                    /* TS 23.247 V18.8.0 cl.7.2.1.3 step 4: "The SMF
+                     * determines whether the user is authorized to join
+                     * the Multicast MBS session taking into account the
+                     * MBS subscription data received from the UDM and the
+                     * Any UE indication if received from the MB-SMF." This
+                     * SMF has no UDM-subscription-data path and no Any UE
+                     * indication for any MBS Session (confirmed absent,
+                     * see the plan document's item 10 non-goals) -- step
+                     * 4's authorization check is therefore NOT IMPLEMENTED
+                     * (rule S11, not "partial"). Every join is authorized
+                     * unconditionally instead, a recorded engineering
+                     * default (rule 12), until a UDM-subscription-data item
+                     * exists to build a real check against. */
+                    smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+                    ogs_info("[%s:%d] MBS Session[%d]: joined (unconditionally "
+                            "authorized -- see code comment)",
+                            smf_ue->supi, sess->psi, mbs_sess->index);
+                } else { /* SMF_MBS_NAS_OPERATION_LEAVE */
+                    smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+                    ogs_info("[%s:%d] MBS Session[%d]: left",
+                            smf_ue->supi, sess->psi, mbs_sess->index);
+                }
             } else {
                 ogs_warn("[%s:%d] Requested MBS container: skipped an "
                         "unrecognized/unsupported multicast MBS session "
@@ -522,9 +563,9 @@ int gsm_handle_pdu_session_modification_request(
             }
         }
 
-        /* SMF authorization/correlation against smf_mbs_sess_t and any NGAP
-         * transfer for these entries is not part of this change (rule 7) --
-         * logging only. */
+        /* The N2 SM info transfer carrying the MBS Session Setup or Modify
+         * Request List IE to the NG-RAN is not part of this change (rule 7)
+         * -- state change and logging only. */
         smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
     }
 

@@ -28,6 +28,7 @@
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
 #include "mbs-update.h"
+#include "mbs-join.h"
 
 static smf_context_t self;
 static ogs_diam_config_t g_diam_conf;
@@ -4914,6 +4915,9 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
     smf_mbs_sess->index = ogs_pool_index(&smf_mbs_sess_pool, smf_mbs_sess);
     ogs_assert(smf_mbs_sess->index > 0 && smf_mbs_sess->index <= ogs_global_conf()->max.mbs.mbs_sessions);
 
+    // TS 23.247 cl.7.2.1.3 join-state tracking (mbs-join.h) -- empty until a UE joins.
+    ogs_list_init(&smf_mbs_sess->joined_sess_list);
+
     // Set mbsSessionRef
     smf_mbs_sess->mbs_session_ref = ogs_msprintf("%d", smf_mbs_sess->index);
     ogs_assert(smf_mbs_sess->mbs_session_ref);
@@ -5035,6 +5039,16 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
         smf_mbs_fsa_id_t *fsa_id = NULL, *next_fsa_id = NULL;
         ogs_list_for_each_safe(&smf_mbs_sess->mbs_fsa_id_list, next_fsa_id, fsa_id)
             ogs_free(fsa_id);
+    }
+
+    {
+        /* TS 23.247 cl.7.2.1.3 join-state tracking (mbs-join.h). Frees the
+         * bookkeeping node only -- the joined smf_sess_t itself is owned and
+         * freed independently (see mbs-join.h's own comment on why this
+         * list stores a stable id, not a pointer). */
+        smf_mbs_join_t *join = NULL, *next_join = NULL;
+        ogs_list_for_each_safe(&smf_mbs_sess->joined_sess_list, next_join, join)
+            ogs_free(join);
     }
 
     ogs_pool_id_free(&smf_mbs_sess_pool, smf_mbs_sess);

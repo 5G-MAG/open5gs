@@ -1084,6 +1084,12 @@ typedef struct smf_mbs_sess_s {
     /* TS 29.532 MbsSession.nrRedCapUeInfo of a broadcast session, from the Create request or the last Update */
     smf_mbs_nr_red_cap_e nr_red_cap_ue_info;
 
+    /* TS 23.247 cl.7.2.1.3, the UE-initiated multicast session join relay: which UE PDU sessions
+     * (identified by smf_sess_t's own stable pool id, not a raw pointer -- see mbs-join.h for why)
+     * have joined this MBS session. List of smf_mbs_join_t (mbs-join.h). Managed via
+     * smf_mbs_sess_add_joined_ue()/smf_mbs_sess_remove_joined_ue(). */
+    ogs_list_t joined_sess_list;
+
     /* TS 29.532 V18.6.0 cl.5.3.2.2.1: "For a location dependent MBS service, the MB-SMF shall allocate
      * a unique Area Session ID within the MBS session for the MBS Service Area." smf_mbs_sess_create()
      * allocates it: the lowest value from 1 that no other location dependent session of the TMGI holds. */

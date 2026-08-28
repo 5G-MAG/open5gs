@@ -29,7 +29,9 @@ testunit_unit_sources = files('''
     crash-test.c
     pfcp-types-test.c
     mbs-nas-container-test.c
+    mbs-join-test.c
     ../../src/smf/mbs-nas.c
+    ../../src/smf/mbs-join.c
 '''.split())
 
 testunit_unit_exe = executable('unit',
@@ -43,7 +45,12 @@ testunit_unit_exe = executable('unit',
                     libnas_eps_dep,
                     libpfcp_dep,
                     libnas_5gs_dep,
-                    libsbi_dep])
+                    libsbi_dep,
+                    libmetrics_dep,
+                    libdiameter_gx_dep,
+                    libdiameter_gy_dep,
+                    libdiameter_s6b_dep,
+                    libpfcp_dep])
 
 test('unit', testunit_unit_exe, is_parallel : false, suite: 'unit')
 
