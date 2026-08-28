@@ -89,3 +89,78 @@ unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess)
 
     return ogs_list_count(&mbs_sess->joined_sess_list);
 }
+
+/* Same TMGI-match shape as smf_tmgi_find_by_tmgi()/smf_mbs_sess_find_by_tmgi()
+ * (src/smf/context.c): MBS Service ID string, then MCC/MNC as strings -- the
+ * OpenAPI_tmgi_t's own plmn_id is already {mcc, mnc} strings (no
+ * ogs_plmn_id_mcc_string()-style conversion needed on that side), unlike the
+ * native ogs_tmgi_t's binary-encoded ogs_plmn_id_t. */
+static bool session_id_list_has_tmgi(
+        OpenAPI_list_t *mbs_session_id_list, ogs_tmgi_t *tmgi)
+{
+    OpenAPI_lnode_t *node = NULL;
+    char *mcc = NULL, *mnc = NULL;
+    bool found = false;
+
+    ogs_assert(tmgi);
+
+    if (!mbs_session_id_list)
+        return false;
+
+    mcc = ogs_plmn_id_mcc_string(&tmgi->plmn_id);
+    mnc = ogs_plmn_id_mnc_string(&tmgi->plmn_id);
+
+    OpenAPI_list_for_each(mbs_session_id_list, node) {
+        OpenAPI_mbs_session_id_t *session_id = node->data;
+
+        /* SSM-form entries (session_id->tmgi == NULL) are out of scope --
+         * matches this SMF's own existing TMGI-only convention throughout
+         * its MBS code (smf_mbs_sess_find_by_tmgi()). */
+        if (!session_id || !session_id->tmgi ||
+                !session_id->tmgi->mbs_service_id || !session_id->tmgi->plmn_id)
+            continue;
+
+        if (strcmp(session_id->tmgi->mbs_service_id,
+                    tmgi->mbs_service_id) == 0 &&
+                strcmp(session_id->tmgi->plmn_id->mcc, mcc) == 0 &&
+                strcmp(session_id->tmgi->plmn_id->mnc, mnc) == 0) {
+            found = true;
+            break;
+        }
+    }
+
+    ogs_free(mcc);
+    ogs_free(mnc);
+
+    return found;
+}
+
+bool smf_ue_mbs_join_authorized(
+        smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, bool any_ue_ind)
+{
+    ogs_assert(smf_ue);
+    ogs_assert(tmgi);
+
+    /* No cached UDM subscription data -- reject, do not silently allow.
+     * See this function's own header comment (mbs-join.h) and
+     * MULTICAST-IMPLEMENTATION-PLAN-2026-08-24.md's own item-10 "Slice 4
+     * scope" paragraph: the on-demand/async fetch cl.6.4.2 also permits is
+     * out of scope for this slice. */
+    if (!smf_ue->mbs_subscription_data_valid || !smf_ue->mbs_subscription_data)
+        return false;
+
+    /* TS 23.247 V18.8.0 cl.7.2.1.3 step 4: authorized only if "the UE is
+     * authorized to use multicast MBS services" (mbsAllowed). */
+    if (!smf_ue->mbs_subscription_data->is_mbs_allowed ||
+            !smf_ue->mbs_subscription_data->mbs_allowed)
+        return false;
+
+    /* ... "and if the MBS Session ID(s) in the PDU Session Modification
+     * Request is included in the MBS subscription data or Any UE
+     * indication is received." */
+    if (any_ue_ind)
+        return true;
+
+    return session_id_list_has_tmgi(
+            smf_ue->mbs_subscription_data->mbs_session_id_list, tmgi);
+}

@@ -1717,6 +1717,9 @@ void smf_ue_remove(smf_ue_t *smf_ue)
 
     smf_sess_remove_all(smf_ue);
 
+    if (smf_ue->mbs_subscription_data)
+        OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
+
     if (smf_ue->supi) {
         ogs_hash_set(self.supi_hash, smf_ue->supi, strlen(smf_ue->supi), NULL);
         ogs_free(smf_ue->supi);

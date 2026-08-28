@@ -55,6 +55,33 @@ bool smf_mbs_sess_add_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
 bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
 unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
 
+/* TS 23.247 V18.8.0 cl.7.2.1.3 step 4: "The SMF ... considers the UE as
+ * authorized to the Multicast MBS session if the UE is authorized to use
+ * multicast MBS services, and if the MBS Session ID(s) in the PDU Session
+ * Modification Request is included in the MBS subscription data or Any UE
+ * indication is received." Checks smf_ue's own cached UDM subscription
+ * data (smf_ue->mbs_subscription_data, fetched at PDU Session Establishment
+ * time -- see context.h's own comment on that field) against `tmgi`, or
+ * authorizes unconditionally if `any_ue_ind` is true (the MBS session's own
+ * smf_mbs_sess_t.any_ue_ind, TS 29.532 ExtMbsSession.anyUeInd).
+ *
+ * KNOWN LIMITATION (S12, MULTICAST-IMPLEMENTATION-PLAN-2026-08-24.md's own
+ * item-10 "Slice 4 scope" paragraph): this slice implements only cl.6.4.2's
+ * "during" fetch case (proactive, at establishment time, cached
+ * synchronously). The "after" case -- an on-demand fetch triggered by a
+ * join request that finds no cached data -- needs the NAS join-handling
+ * path itself to become asynchronous, deliberately not attempted here. A UE
+ * with no cached subscription data at join time (never fetched, the fetch
+ * failed, or its response raced past this SMF's own FSM state before being
+ * processed -- see the fetch call site's own comment,
+ * gsm_handle_pdu_session_establishment_request(), src/smf/gsm-handler.c) is
+ * therefore NOT authorized: cl.7.2.1.3 step 4's own "If authorization check
+ * fails, the SMF rejects the join request" governs the absent-data case
+ * exactly as it governs an explicit mbsAllowed=false, rather than this
+ * function silently allowing a join it cannot actually check. */
+bool smf_ue_mbs_join_authorized(
+        smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, bool any_ue_ind);
+
 #ifdef __cplusplus
 }
 #endif

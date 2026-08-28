@@ -390,6 +390,66 @@ cleanup:
     return false;
 }
 
+bool smf_nudm_sdm_handle_mbs_data(smf_sess_t *sess, ogs_sbi_message_t *recvmsg)
+{
+    smf_ue_t *smf_ue = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(recvmsg);
+
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK ||
+            !recvmsg->MbsSubscriptionData) {
+        /* TS 23.247 cl.6.4.2's own on-demand ("after") retry is out of
+         * scope for this slice (see mbs-join.h's own comment on
+         * smf_ue_mbs_join_authorized() for the full citation) -- a failed
+         * or empty fetch here just means that function will see no cached
+         * data later and reject any join for this UE, not a fault in this
+         * function. */
+        ogs_warn("[%s:%d] MBS subscription data fetch failed or empty "
+                "(HTTP status [%d]) -- MBS joins for this UE will be "
+                "rejected until a fetch succeeds",
+                smf_ue->supi, sess->psi, recvmsg->res_status);
+        return false;
+    }
+
+    if (smf_ue->mbs_subscription_data) {
+        OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
+        smf_ue->mbs_subscription_data = NULL;
+    }
+
+    /* Deep copy: recvmsg (and everything it points to) belongs to the
+     * caller and is freed shortly after this function returns -- this
+     * SMF has no existing precedent for caching a raw parsed OpenAPI_*
+     * response pointer across that free (SM Data/AM Data are consumed
+     * and discarded the same way, never stashed), so this slice takes its
+     * own copy via the generated _copy() (round-trips through JSON;
+     * mirrors the same dst-then-src call convention already used at
+     * src/pcf/npcf-handler.c for a similarly cached OpenAPI_* field). */
+    smf_ue->mbs_subscription_data = OpenAPI_mbs_subscription_data_copy(
+            NULL, recvmsg->MbsSubscriptionData);
+    if (!smf_ue->mbs_subscription_data) {
+        ogs_error("[%s:%d] OpenAPI_mbs_subscription_data_copy() failed",
+                smf_ue->supi, sess->psi);
+        smf_ue->mbs_subscription_data_valid = false;
+        return false;
+    }
+
+    smf_ue->mbs_subscription_data_valid = true;
+
+    ogs_info("[%s:%d] MBS subscription data cached: mbsAllowed=%d, "
+            "%d allowed MBS Session ID(s)",
+            smf_ue->supi, sess->psi,
+            smf_ue->mbs_subscription_data->is_mbs_allowed &&
+                smf_ue->mbs_subscription_data->mbs_allowed,
+            (int)(smf_ue->mbs_subscription_data->mbs_session_id_list ?
+                smf_ue->mbs_subscription_data->mbs_session_id_list->count : 0));
+
+    return true;
+}
+
 bool smf_nudm_sdm_handle_subscription(smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *recvmsg)
 {

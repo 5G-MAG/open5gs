@@ -1265,6 +1265,14 @@ bool smf_nmbsmf_handle_mbs_session_create(
     mbs_sess->ingress_tun_addr_req = (CreateReqData->mbs_session->is_ingress_tun_addr_req &&
                                       CreateReqData->mbs_session->ingress_tun_addr_req != 0);
 
+    // TS 23.247 V18.8.0 cl.7.2.1.3 step 4: "The SMF determines whether the user is authorized to
+    // join the Multicast MBS session taking into account the MBS subscription data received from
+    // the UDM and the Any UE indication if received from the MB-SMF." Stored here so a later join
+    // request's own authorization check (smf_ue_mbs_join_authorized(), src/smf/mbs-join.h) can
+    // consult it.
+    mbs_sess->any_ue_ind = (CreateReqData->mbs_session->is_any_ue_ind &&
+                            CreateReqData->mbs_session->any_ue_ind != 0);
+
         // locationDependent and areaSessionId in the response reflect what was requested: smf_mbs_sess_create()
         // sets the first and allocates the Area Session ID (TS 29.532 V18.6.0 cl. 5.3.2.2.1: "the MB-SMF shall
         // allocate a unique Area Session ID within the MBS session for the MBS Service Area").

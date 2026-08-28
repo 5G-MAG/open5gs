@@ -643,6 +643,16 @@ void smf_gsm_state_wait_5gc_sm_policy_association(ogs_fsm_t *s, smf_event_t *e)
                 }
                 break;
 
+            CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                /* Independent of the SM Data / SDM Subscription chain
+                 * above -- see its own call site's comment
+                 * (gsm_handle_pdu_session_establishment_request(),
+                 * src/smf/gsm-handler.c) for why this never sends an
+                 * error on `stream` or transitions state, whatever the
+                 * result. */
+                smf_nudm_sdm_handle_mbs_data(sess, sbi_message);
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_SDM_SUBSCRIPTIONS)
                 if ((sbi_message->res_status != OGS_SBI_HTTP_STATUS_OK) &&
                     (sbi_message->res_status != OGS_SBI_HTTP_STATUS_CREATED)) {
@@ -1914,6 +1924,24 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
             END
             break;
 
+        case OpenAPI_service_name_nudm_sdm:
+            /* The TS 23.247 clause 6.4.2 MBS subscription data fetch fired at PDU session establishment
+             * (gsm_handle_pdu_session_establishment_request(), src/smf/gsm-handler.c) is more likely to be
+             * answered in this state than in the establishment-time state: this is where the session spends its life.
+             * It never sends an error on a stream and never changes state, whatever the result. */
+            SWITCH(sbi_message->h.resource.component[1])
+            CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                smf_nudm_sdm_handle_mbs_data(sess, sbi_message);
+                break;
+
+            DEFAULT
+                ogs_error("[%s:%d] Invalid resource name [%s]",
+                        smf_ue->supi, sess->psi,
+                        sbi_message->h.resource.component[1]);
+                ogs_assert_if_reached();
+            END
+            break;
+
         default:
             ogs_error("[%s:%d] Invalid API name [%s]",
                     smf_ue->supi, sess->psi, sbi_message->h.service.name);
@@ -2982,6 +3010,22 @@ void smf_gsm_state_wait_pfcp_deletion(ogs_fsm_t *s, smf_event_t *e)
             END
             break;
 
+        case OpenAPI_service_name_nudm_sdm:
+            /* Independent of this session's own deletion in progress: see smf_nudm_sdm_handle_mbs_data() on why
+             * nothing ever waits for this response. */
+            SWITCH(sbi_message->h.resource.component[1])
+            CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                smf_nudm_sdm_handle_mbs_data(sess, sbi_message);
+                break;
+
+            DEFAULT
+                ogs_error("[%s:%d] Invalid resource name [%s]",
+                        smf_ue->supi, sess->psi,
+                        sbi_message->h.resource.component[1]);
+                ogs_assert_if_reached();
+            END
+            break;
+
         default:
             ogs_error("[%s:%d] Invalid API name [%s]",
                     smf_ue->supi, sess->psi, sbi_message->h.service.name);
@@ -3472,6 +3516,13 @@ void smf_gsm_state_wait_5gc_n1_n2_release(ogs_fsm_t *s, smf_event_t *e)
                 END
                 break;
 
+            CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                /* Independent of this state's own release-triggering
+                 * chain -- see smf_nudm_sdm_handle_mbs_data()'s own
+                 * comment on why nothing ever waits for this response. */
+                smf_nudm_sdm_handle_mbs_data(sess, sbi_message);
+                break;
+
             DEFAULT
                 ogs_error("Invalid resource name [%s]",
                         sbi_message->h.resource.component[1]);
@@ -3844,6 +3895,22 @@ void smf_gsm_state_5gc_n1_n2_reject(ogs_fsm_t *s, smf_event_t *e)
             END
             break;
 
+        case OpenAPI_service_name_nudm_sdm:
+            /* Independent of this session's own establishment-reject flow: see smf_nudm_sdm_handle_mbs_data() on
+             * why nothing ever waits for this response. */
+            SWITCH(sbi_message->h.resource.component[1])
+            CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                smf_nudm_sdm_handle_mbs_data(sess, sbi_message);
+                break;
+
+            DEFAULT
+                ogs_error("[%s:%d] Invalid resource name [%s]",
+                        smf_ue->supi, sess->psi,
+                        sbi_message->h.resource.component[1]);
+                OGS_FSM_TRAN(s, smf_gsm_state_exception);
+            END
+            break;
+
         default:
             ogs_error("[%s:%d] Invalid API name [%s]",
                     smf_ue->supi, sess->psi, sbi_message->h.service.name);
@@ -4060,6 +4127,14 @@ void smf_gsm_state_5gc_session_will_deregister(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Ignore invalid HTTP method [%s]",
                         sbi_message->h.method);
                 END
+                break;
+
+            CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                /* Independent of this state's own deregistration-
+                 * triggering chain -- see smf_nudm_sdm_handle_mbs_data()'s
+                 * own comment on why nothing ever waits for this
+                 * response. */
+                smf_nudm_sdm_handle_mbs_data(sess, sbi_message);
                 break;
 
             DEFAULT

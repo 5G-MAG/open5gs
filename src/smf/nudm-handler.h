@@ -30,6 +30,12 @@ bool smf_nudm_sdm_handle_get(smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *recvmsg);
 bool smf_nudm_sdm_handle_subscription(smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *recvmsg);
+/* TS 23.247 V18.8.0 cl.6.4.2's own proactive fetch -- caches the result on
+ * smf_ue_t (context.h), does not drive the PDU session establishment's own
+ * accept/reject decision or reply on any stream; see this SMF's own FSM
+ * (gsm-sm.c) for every call site, and their shared comment on why none of
+ * them pass a stream to it. */
+bool smf_nudm_sdm_handle_mbs_data(smf_sess_t *sess, ogs_sbi_message_t *recvmsg);
 
 #ifdef __cplusplus
 }

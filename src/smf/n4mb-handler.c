@@ -407,7 +407,7 @@ uint8_t smf_n4mb_handle_session_establishment_response(
             NULL             /* mbs_serv_info */,
             mbs_session_subsc /* mbs_session_subsc */,
             mbs_sess->activity_status /* activity_status */,
-            false            /* is_any_ue_ind */, 0 /* any_ue_ind */,
+            mbs_sess->any_ue_ind /* is_any_ue_ind */, mbs_sess->any_ue_ind /* any_ue_ind */,
             smf_mbs_sess_build_fsa_id_list(mbs_sess) /* mbs_fsa_id_list */,
             NULL             /* associated_session_id */,
             OpenAPI_nr_red_cap_ue_info_NULL /* nr_red_cap_ue_info */,

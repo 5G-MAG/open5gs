@@ -155,6 +155,160 @@ static void mbs_join_test6_remove_then_readd(abts_case *tc, void *data)
     free_mbs_sess(mbs_sess);
 }
 
+/*
+ * smf_ue_mbs_join_authorized() tests (TS 23.247 V18.8.0 cl.7.2.1.3 step 4).
+ *
+ * smf_ue_t is built the same minimal way as make_mbs_sess() above (bare
+ * ogs_calloc(), no smf_context_init()) -- the function under test only
+ * reads smf_ue->mbs_subscription_data/mbs_subscription_data_valid, never
+ * any other smf_ue_t field. The cached OpenAPI_mbs_subscription_data_t
+ * itself is built via its own real generated constructors
+ * (OpenAPI_*_create()/OpenAPI_list_*()), which allocate independently of
+ * smf_context_init() too, then torn down via the real
+ * OpenAPI_mbs_subscription_data_free() (a deep free, confirmed by reading
+ * mbs_subscription_data.c: it frees every list entry and the list itself).
+ */
+
+static smf_ue_t *make_smf_ue(void)
+{
+    smf_ue_t *smf_ue = ogs_calloc(1, sizeof(*smf_ue));
+    ogs_assert(smf_ue);
+    return smf_ue;
+}
+
+static void free_smf_ue(smf_ue_t *smf_ue)
+{
+    if (smf_ue->mbs_subscription_data)
+        OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
+    ogs_free(smf_ue);
+}
+
+/* mcc/mnc match this suite's own test PLMN convention (see
+ * tests/unit/nas-message-test.c's own ogs_plmn_id_build() calls). */
+static ogs_tmgi_t make_tmgi(const char *mbs_service_id)
+{
+    ogs_tmgi_t tmgi;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)mbs_service_id;
+    ogs_plmn_id_build(&tmgi.plmn_id, 310, 14, 2);
+
+    return tmgi;
+}
+
+/* One TMGI-form entry added to a subscription data's own mbsSessionIdList,
+ * matching the same PLMN make_tmgi() builds (a real MCC/MNC round-trip,
+ * not a string this function invents to match -- session_id_list_has_tmgi()
+ * (mbs-join.c) reconverts the native ogs_tmgi_t's binary plmn_id back to
+ * strings via ogs_plmn_id_mcc_string()/mnc_string() and compares against
+ * these already-string OpenAPI fields). */
+static void add_session_id(
+        OpenAPI_list_t *list, const char *mbs_service_id)
+{
+    OpenAPI_plmn_id_t *plmn_id = OpenAPI_plmn_id_create(
+            ogs_strdup("310"), ogs_strdup("14"));
+    OpenAPI_tmgi_t *tmgi = OpenAPI_tmgi_create(
+            ogs_strdup(mbs_service_id), plmn_id);
+    OpenAPI_mbs_session_id_t *session_id =
+        OpenAPI_mbs_session_id_create(tmgi, NULL, NULL);
+
+    OpenAPI_list_add(list, session_id);
+}
+
+static OpenAPI_mbs_subscription_data_t *make_subscription_data(
+        bool mbs_allowed, const char *allowed_mbs_service_id)
+{
+    OpenAPI_list_t *mbs_session_id_list = OpenAPI_list_create();
+
+    if (allowed_mbs_service_id)
+        add_session_id(mbs_session_id_list, allowed_mbs_service_id);
+
+    return OpenAPI_mbs_subscription_data_create(
+            true /* is_mbs_allowed */, mbs_allowed ? 1 : 0,
+            mbs_session_id_list, NULL /* ue_mbs_assistance_info, not read by the join authorization */);
+}
+
+/* (a) mbsAllowed + TMGI in the allowed list -> authorized. */
+static void mbs_join_test7_authorized_tmgi_in_list(abts_case *tc, void *data)
+{
+    smf_ue_t *smf_ue = make_smf_ue();
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+
+    smf_ue->mbs_subscription_data = make_subscription_data(true, "000001");
+    smf_ue->mbs_subscription_data_valid = true;
+
+    ABTS_TRUE(tc, smf_ue_mbs_join_authorized(smf_ue, &tmgi, false));
+
+    free_smf_ue(smf_ue);
+}
+
+/* (b) mbsAllowed + TMGI NOT in the allowed list + no Any UE indication ->
+ * not authorized. */
+static void mbs_join_test8_not_authorized_tmgi_not_in_list(
+        abts_case *tc, void *data)
+{
+    smf_ue_t *smf_ue = make_smf_ue();
+    ogs_tmgi_t tmgi = make_tmgi("000002");
+
+    smf_ue->mbs_subscription_data = make_subscription_data(true, "000001");
+    smf_ue->mbs_subscription_data_valid = true;
+
+    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, false));
+
+    free_smf_ue(smf_ue);
+}
+
+/* (c) mbsAllowed + TMGI NOT in the allowed list + Any UE indication ->
+ * authorized (the Any UE indication path, TS 23.247 cl.7.2.1.3 step 4's own
+ * "... or Any UE indication is received"). */
+static void mbs_join_test9_authorized_any_ue_indication(
+        abts_case *tc, void *data)
+{
+    smf_ue_t *smf_ue = make_smf_ue();
+    ogs_tmgi_t tmgi = make_tmgi("000002");
+
+    smf_ue->mbs_subscription_data = make_subscription_data(true, "000001");
+    smf_ue->mbs_subscription_data_valid = true;
+
+    ABTS_TRUE(tc, smf_ue_mbs_join_authorized(smf_ue, &tmgi, true));
+
+    free_smf_ue(smf_ue);
+}
+
+/* (d) mbsAllowed false -> not authorized, regardless of the allowed list or
+ * Any UE indication. */
+static void mbs_join_test10_not_authorized_mbs_not_allowed(
+        abts_case *tc, void *data)
+{
+    smf_ue_t *smf_ue = make_smf_ue();
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+
+    smf_ue->mbs_subscription_data = make_subscription_data(false, "000001");
+    smf_ue->mbs_subscription_data_valid = true;
+
+    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, true));
+
+    free_smf_ue(smf_ue);
+}
+
+/* (e) no cached subscription data at all (never fetched, or the fetch
+ * failed) -> not authorized -- this slice's own recorded limitation
+ * (mbs-join.h's own comment on smf_ue_mbs_join_authorized()): reject, do
+ * not silently allow. */
+static void mbs_join_test11_not_authorized_no_cached_data(
+        abts_case *tc, void *data)
+{
+    smf_ue_t *smf_ue = make_smf_ue();
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+
+    ABTS_TRUE(tc, !smf_ue->mbs_subscription_data_valid);
+    ABTS_TRUE(tc, !smf_ue->mbs_subscription_data);
+
+    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, true));
+
+    free_smf_ue(smf_ue);
+}
+
 abts_suite *test_mbs_join(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -165,6 +319,11 @@ abts_suite *test_mbs_join(abts_suite *suite)
     abts_run_test(suite, mbs_join_test4_remove, NULL);
     abts_run_test(suite, mbs_join_test5_remove_never_joined, NULL);
     abts_run_test(suite, mbs_join_test6_remove_then_readd, NULL);
+    abts_run_test(suite, mbs_join_test7_authorized_tmgi_in_list, NULL);
+    abts_run_test(suite, mbs_join_test8_not_authorized_tmgi_not_in_list, NULL);
+    abts_run_test(suite, mbs_join_test9_authorized_any_ue_indication, NULL);
+    abts_run_test(suite, mbs_join_test10_not_authorized_mbs_not_allowed, NULL);
+    abts_run_test(suite, mbs_join_test11_not_authorized_no_cached_data, NULL);
 
     return suite;
 }

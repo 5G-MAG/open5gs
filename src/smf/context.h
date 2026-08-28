@@ -263,6 +263,25 @@ typedef struct smf_ue_s {
     char  imeisv_bcd[OGS_MAX_IMEISV_BCD_LEN+1];
 
     ogs_list_t sess_list;
+
+    /* TS 23.247 V18.8.0 cl.6.4.2, "MBS subscription data in UDM" -- fetched
+     * once via Nudm_SDM_Get (proactively, at PDU Session Establishment time,
+     * see gsm_handle_pdu_session_establishment_request(), src/smf/gsm-
+     * handler.c) and cached here, keyed by SUPI only like the UDM's own
+     * copy (no per-session sub-key). Consulted synchronously by a later
+     * join request -- smf_ue_mbs_join_authorized(), src/smf/mbs-join.h.
+     *
+     * mbs_subscription_data_valid distinguishes "never fetched, or the
+     * fetch failed" (false, mbs_subscription_data is NULL) from "fetched
+     * and the UDM holds no MBS subscription at all for this SUPI" -- the
+     * latter is not representable by this OpenAPI type on its own (an empty
+     * body and a genuine "not allowed" response are not obviously
+     * distinguishable from mbsAllowed=false alone), so this slice does not
+     * attempt that distinction: any successfully-parsed response, however
+     * unfavourable its content, sets this true. See
+     * smf_nudm_sdm_handle_mbs_data(), src/smf/nudm-handler.c. */
+    OpenAPI_mbs_subscription_data_t *mbs_subscription_data;
+    bool mbs_subscription_data_valid;
 } smf_ue_t;
 
 #define SMF_SESS_CLEAR(__sESS) \
@@ -1110,6 +1129,13 @@ typedef struct smf_mbs_sess_s {
      * cl. 7.3.1a, step 2: "The MB-SMF includes Associated Session ID in the N2 SM information in
      * Namf_MBSBroadcast_ContextCreate." */
     OpenAPI_associated_session_id_t *associated_session_id;
+    /* TS 29.532 ExtMbsSession.anyUeInd, echoed back from the Create request
+     * (smf_nmbsmf_handle_mbs_session_create(), src/smf/nmbsmf-handler.c) --
+     * TS 23.247 V18.8.0 cl.7.2.1.3 step 4's own "Any UE indication if
+     * received from the MB-SMF", consulted by
+     * smf_ue_mbs_join_authorized() (src/smf/mbs-join.h) alongside the UDM
+     * subscription data. */
+    bool any_ue_ind;
 
     /* BUG FIX: confirmed live this session -- MBSF's own delete-cascade sends up to three duplicate
      * Nmbsmf_MBSSession Release requests for the exact same distribution session (same URL,
