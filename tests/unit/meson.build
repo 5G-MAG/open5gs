@@ -28,17 +28,21 @@ testunit_unit_sources = files('''
     pfcp-qer-test.c
     crash-test.c
     pfcp-types-test.c
+    mbs-nas-container-test.c
+    ../../src/smf/mbs-nas.c
 '''.split())
 
 testunit_unit_exe = executable('unit',
     sources : testunit_unit_sources,
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    include_directories : include_directories('../../src/smf'),
     dependencies : [libs1ap_dep,
                     libgtp_dep,
                     libpfcp_dep,
                     libngap_dep,
                     libnas_eps_dep,
                     libpfcp_dep,
+                    libnas_5gs_dep,
                     libsbi_dep])
 
 test('unit', testunit_unit_exe, is_parallel : false, suite: 'unit')

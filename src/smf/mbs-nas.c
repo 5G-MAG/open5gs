@@ -1,0 +1,207 @@
+/*
+ * Copyright (C) 2019-2023 by Sukchan Lee <acetcom@gmail.com>
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "mbs-nas.h"
+
+#include <ctype.h>
+
+/* TS 24.501 V17.9.0 clause 9.11.4.30, "Type of multicast MBS session ID"
+ * (header octet, bits 1-2) -- raised in review (clause read directly against
+ * this deployment's build baseline; see project findings register). */
+#define SMF_MBS_NAS_TYPE_RESERVED  0x0
+#define SMF_MBS_NAS_TYPE_TMGI      0x1
+#define SMF_MBS_NAS_TYPE_SSM_IPV4  0x2
+#define SMF_MBS_NAS_TYPE_SSM_IPV6  0x3
+
+/* Fixed entry lengths, in octets, including the 1-octet header:
+ * TMGI: header(1) + 6, per the TS 24.008 10.5.6.13-style layout below.
+ * SSM IPv4: header(1) + source(4) + destination(4).
+ * SSM IPv6: header(1) + source(16) + destination(16). */
+#define SMF_MBS_NAS_ENTRY_LEN_TMGI      7
+#define SMF_MBS_NAS_ENTRY_LEN_SSM_IPV4  9
+#define SMF_MBS_NAS_ENTRY_LEN_SSM_IPV6  33
+
+static smf_mbs_nas_session_info_t *smf_mbs_nas_session_info_add(
+        ogs_list_t *list)
+{
+    smf_mbs_nas_session_info_t *info = ogs_calloc(1, sizeof(*info));
+    ogs_assert(info);
+
+    ogs_list_add(list, &info->lnode);
+
+    return info;
+}
+
+/* Decode one TMGI-form multicast MBS session ID (TS 24.501 V17.9.0 clause
+ * 9.11.4.30: "coded as described in subclause 10.5.6.13 in 3GPP TS 24.008
+ * starting from octet 2") from `buf`, which points at the first of the 6
+ * octets following the header octet.
+ *
+ * Identical wire layout to ogs_ngap_ASN_to_5gs_tmgi() (lib/ngap/conv.c),
+ * re-implemented here on a raw uint8_t* so this NAS-layer parser does not
+ * depend on any NGAP/ASN.1 type. */
+static void smf_mbs_nas_decode_tmgi(const uint8_t *buf, ogs_tmgi_t *tmgi)
+{
+    char mbs_service_id[7];
+    int i;
+
+    /* MBS Service ID: 3 octets of ASCII-hex -> 6 hex characters, uppercased
+     * to match this deployment's own generator
+     * (smf_tmgi_gen_random_mbs_service_id(), src/smf/context.c, uses "%06X")
+     * and smf_tmgi_find_by_tmgi()'s case-sensitive strcmp(). */
+    ogs_hex_to_ascii(buf, 3, mbs_service_id, sizeof(mbs_service_id));
+    for (i = 0; mbs_service_id[i]; i++)
+        mbs_service_id[i] = (char)toupper((unsigned char)mbs_service_id[i]);
+    tmgi->mbs_service_id = ogs_strdup(mbs_service_id);
+
+    /* BUG FIX (found live, 2026-08-29): hand-packing each nibble here
+     * (mcc1<<4|mcc2 etc.) matched ogs_ngap_ASN_to_5gs_tmgi()'s own nibble
+     * order exactly, as this function's doc comment above intends -- but
+     * that function's packing was itself backwards relative to
+     * ogs_plmn_id_t's own bitfield layout (ED2() declarations,
+     * lib/proto/types.h), the same layout ogs_nas_to_plmn_id() (a real,
+     * working NAS PLMN decoder) already treats as correct. Fixed the same
+     * way: memcpy the 3 octets directly onto the packed struct, keeping
+     * this function's own doc comment true (still identical wire layout to
+     * the now-corrected ogs_ngap_ASN_to_5gs_tmgi()). */
+    memcpy(&tmgi->plmn_id, &buf[3], OGS_PLMN_ID_LEN);
+
+    tmgi->expiration_time = NULL;
+}
+
+int smf_mbs_nas_parse_requested_mbs_container(
+        ogs_nas_requested_mbs_container_t *requested_mbs_container,
+        ogs_list_t *list)
+{
+    const uint8_t *buf;
+    uint16_t remain;
+    int count = 0;
+
+    ogs_assert(requested_mbs_container);
+    ogs_assert(list);
+
+    ogs_list_init(list);
+
+    remain = requested_mbs_container->length;
+    buf = (const uint8_t *)requested_mbs_container->buffer;
+
+    if (remain == 0 || !buf) {
+        ogs_error("Requested MBS container: empty or malformed container "
+                "[length:%u]", (unsigned int)remain);
+        return 0;
+    }
+
+    while (remain >= 1) {
+        uint8_t header = buf[0];
+        uint8_t type = header & 0x03;
+        uint8_t operation_raw = (header >> 2) & 0x03;
+        smf_mbs_nas_session_info_t *info;
+
+        if (type == SMF_MBS_NAS_TYPE_RESERVED) {
+            /* TS 24.501 V17.9.0 clause 9.11.4.30 defines an entry's length
+             * from its "Type of multicast MBS session ID" value; a reserved
+             * type has no defined entry length, so there is no way to know
+             * how many octets to skip to reach a next entry. Stop scanning
+             * rather than guess (rule 12: a bound needs a source). */
+            ogs_error("Requested MBS container: reserved multicast MBS "
+                    "session ID type, cannot determine entry length, "
+                    "stopping [remaining octets:%u]", (unsigned int)remain);
+            break;
+        }
+
+        if (type == SMF_MBS_NAS_TYPE_TMGI) {
+            if (remain < SMF_MBS_NAS_ENTRY_LEN_TMGI) {
+                ogs_error("Requested MBS container: truncated TMGI entry "
+                        "(need %u octets, have %u), stopping",
+                        (unsigned int)SMF_MBS_NAS_ENTRY_LEN_TMGI,
+                        (unsigned int)remain);
+                break;
+            }
+
+            info = smf_mbs_nas_session_info_add(list);
+            count++;
+
+            if (operation_raw == SMF_MBS_NAS_OPERATION_JOIN ||
+                operation_raw == SMF_MBS_NAS_OPERATION_LEAVE) {
+                smf_mbs_nas_decode_tmgi(buf + 1, &info->tmgi);
+                info->operation = (smf_mbs_nas_operation_e)operation_raw;
+                info->recognized = true;
+            } else {
+                /* Reserved MBS-operation value on an otherwise well-formed
+                 * TMGI entry: the entry's length is still known, so skip
+                 * just this entry and keep scanning. */
+                ogs_warn("Requested MBS container: TMGI entry with reserved "
+                        "MBS operation value [0x%x], skipping this entry",
+                        operation_raw);
+                info->recognized = false;
+            }
+
+            buf += SMF_MBS_NAS_ENTRY_LEN_TMGI;
+            remain -= SMF_MBS_NAS_ENTRY_LEN_TMGI;
+            continue;
+        }
+
+        /* SSM IPv4/IPv6 multicast MBS session ID: this SMF is TMGI-only
+         * today (see smf_mbs_sess_find_by_tmgi(), src/smf/context.c) --
+         * skip the entry, log it, mark it unrecognized, and continue
+         * scanning for more entries. */
+        {
+            uint16_t entry_len = (type == SMF_MBS_NAS_TYPE_SSM_IPV4) ?
+                SMF_MBS_NAS_ENTRY_LEN_SSM_IPV4 : SMF_MBS_NAS_ENTRY_LEN_SSM_IPV6;
+
+            if (remain < entry_len) {
+                ogs_error("Requested MBS container: truncated SSM IPv%s "
+                        "entry (need %u octets, have %u), stopping",
+                        (type == SMF_MBS_NAS_TYPE_SSM_IPV4) ? "4" : "6",
+                        (unsigned int)entry_len, (unsigned int)remain);
+                break;
+            }
+
+            ogs_warn("Requested MBS container: SSM IPv%s multicast MBS "
+                    "session ID type not supported by this SMF (TMGI only), "
+                    "skipping entry",
+                    (type == SMF_MBS_NAS_TYPE_SSM_IPV4) ? "4" : "6");
+
+            info = smf_mbs_nas_session_info_add(list);
+            info->recognized = false;
+            count++;
+
+            buf += entry_len;
+            remain -= entry_len;
+        }
+    }
+
+    return count;
+}
+
+void smf_mbs_nas_session_info_list_free(ogs_list_t *list)
+{
+    smf_mbs_nas_session_info_t *info = NULL, *next = NULL;
+
+    if (!list) return;
+
+    ogs_list_for_each_safe(list, next, info) {
+        ogs_list_remove(list, info);
+
+        if (info->recognized && info->tmgi.mbs_service_id)
+            ogs_free(info->tmgi.mbs_service_id);
+
+        ogs_free(info);
+    }
+}

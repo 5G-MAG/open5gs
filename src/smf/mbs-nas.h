@@ -1,0 +1,74 @@
+/*
+ * Copyright (C) 2019-2023 by Sukchan Lee <acetcom@gmail.com>
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef SMF_MBS_NAS_H
+#define SMF_MBS_NAS_H
+
+#include "ogs-nas-5gs.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* TS 24.501 clause 9.11.4.30, "MBS operation" field of one multicast MBS
+ * session information entry. */
+typedef enum {
+    SMF_MBS_NAS_OPERATION_JOIN = 1,
+    SMF_MBS_NAS_OPERATION_LEAVE = 2,
+} smf_mbs_nas_operation_e;
+
+/* One "multicast MBS session information" entry (TS 24.501 clause 9.11.4.30)
+ * out of the Requested MBS container IE. */
+typedef struct smf_mbs_nas_session_info_s {
+    ogs_lnode_t lnode;
+
+    /* true only for a parsed TMGI-form entry with a valid (non-reserved)
+     * MBS operation; false for any entry this SMF does not act on
+     * (SSM IPv4/IPv6 session ID, or a TMGI entry with a reserved
+     * operation value). */
+    bool recognized;
+
+    smf_mbs_nas_operation_e operation;   /* valid only when recognized */
+    ogs_tmgi_t tmgi;                     /* valid only when recognized;
+                                           * tmgi.mbs_service_id is heap-allocated
+                                           * (ogs_strdup()), same allocation
+                                           * convention as
+                                           * ogs_ngap_ASN_to_5gs_tmgi() */
+} smf_mbs_nas_session_info_t;
+
+/*
+ * Walk the buffer of a decoded Requested MBS container IE (TS 24.501 clause
+ * 9.11.4.30) and add one smf_mbs_nas_session_info_t per multicast MBS
+ * session information entry found to `list` (ogs_list_init()'d by this
+ * function).
+ *
+ * Returns the number of entries added (0 for an empty/malformed container).
+ */
+int smf_mbs_nas_parse_requested_mbs_container(
+        ogs_nas_requested_mbs_container_t *requested_mbs_container,
+        ogs_list_t *list);
+
+/* Free every entry added by smf_mbs_nas_parse_requested_mbs_container(). */
+void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SMF_MBS_NAS_H */

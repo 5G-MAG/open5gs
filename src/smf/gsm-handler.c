@@ -20,6 +20,7 @@
 #include "gsm-handler.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
+#include "mbs-nas.h"
 
 #include "ipfw/ipfw2.h"
 
@@ -481,6 +482,50 @@ int gsm_handle_pdu_session_modification_request(
     if (pdu_session_modification_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_5GSM_CAUSE_PRESENT) {
         /* Nothing to do */
+    }
+
+    if (pdu_session_modification_request->presencemask &
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT) {
+        ogs_list_t mbs_nas_session_info_list;
+        smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
+        int num_of_mbs_nas_session_info;
+
+        num_of_mbs_nas_session_info = smf_mbs_nas_parse_requested_mbs_container(
+                &pdu_session_modification_request->requested_mbs_container,
+                &mbs_nas_session_info_list);
+
+        ogs_info("[%s:%d] Requested MBS container: %d multicast MBS "
+                "session information entries",
+                smf_ue->supi, sess->psi, num_of_mbs_nas_session_info);
+
+        ogs_list_for_each(&mbs_nas_session_info_list, mbs_nas_session_info) {
+            if (mbs_nas_session_info->recognized) {
+                char *mcc = ogs_plmn_id_mcc_string(
+                        &mbs_nas_session_info->tmgi.plmn_id);
+                char *mnc = ogs_plmn_id_mnc_string(
+                        &mbs_nas_session_info->tmgi.plmn_id);
+
+                ogs_info("[%s:%d] Requested MBS container: TMGI "
+                        "[MBS Service ID:%s,MCC:%s,MNC:%s] operation [%s]",
+                        smf_ue->supi, sess->psi,
+                        mbs_nas_session_info->tmgi.mbs_service_id, mcc, mnc,
+                        mbs_nas_session_info->operation ==
+                                SMF_MBS_NAS_OPERATION_JOIN ? "Join" : "Leave");
+
+                ogs_free(mcc);
+                ogs_free(mnc);
+            } else {
+                ogs_warn("[%s:%d] Requested MBS container: skipped an "
+                        "unrecognized/unsupported multicast MBS session "
+                        "information entry (see mbs-nas.c logs above for why)",
+                        smf_ue->supi, sess->psi);
+            }
+        }
+
+        /* SMF authorization/correlation against smf_mbs_sess_t and any NGAP
+         * transfer for these entries is not part of this change (rule 7) --
+         * logging only. */
+        smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
     }
 
     if (pdu_session_modification_request->presencemask &
