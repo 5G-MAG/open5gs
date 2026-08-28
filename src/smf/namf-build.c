@@ -104,6 +104,20 @@ ogs_sbi_request_t *smf_namf_comm_build_n1_n2_message_transfer(
             break;
         case SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION:
         case SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION:
+        /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). Missed
+         * when this state was added: namf-build.h's own doc comment on
+         * SMF_TEST_ONLY_MBS_JOIN_TRIGGER states it is handled identically to
+         * SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION, but that was only ever
+         * true of the *response* handler (smf_namf_comm_handle_n1_n2_message_
+         * transfer(), namf-handler.c); this *request builder* had no case for
+         * it at all, so every real trigger (a genuine PDUSessionResourceModify
+         * RequestTransfer, logged immediately above this switch by
+         * ngap-build.c) hit the default branch's ogs_assert_if_reached() and
+         * aborted the whole SMF process. Observed live: "FATAL: Unexpected
+         * state [7]" / "should not be reached", right after "TEST-ONLY,
+         * NON-STANDARD TRIGGER: synthetic multicast join fired". code-derived,
+         * no spec claim (this whole trigger is outside any 3GPP procedure). */
+        case SMF_TEST_ONLY_MBS_JOIN_TRIGGER:
             n2InfoContent.ngap_ie_type = OpenAPI_ngap_ie_type_PDU_RES_MOD_REQ;
             break;
         case SMF_UE_OR_NETWORK_REQUESTED_PDU_SESSION_RELEASE:

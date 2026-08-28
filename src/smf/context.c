@@ -54,6 +54,7 @@ static int num_of_smf_sess = 0;
 static void stats_add_smf_session(void);
 static void stats_remove_smf_session(smf_sess_t *sess);
 
+static ogs_tmgi_t *smf_tmgi_add(void);
 static void smf_tmgi_remove(ogs_tmgi_t *tmgi);
 static void smf_tmgi_remove_all(void);
 
@@ -1456,6 +1457,46 @@ int smf_context_parse_config(void)
                                         &self.test_only_mbs_join_tmgi->
                                             plmn_id,
                                         atoi(mcc), atoi(mnc), strlen(mnc));
+
+                                /* UNCOMMITTED, TEST-ONLY: pre-register this
+                                 * configured TMGI in tmgi_list, exactly as a
+                                 * real Nmbsmf_TMGI Allocate would (see
+                                 * smf_tmgi_add()/smf_tmgi_allocate() below).
+                                 * Without this, no AF can ever create a real
+                                 * smf_mbs_sess_t carrying this exact,
+                                 * config-fixed TMGI: nmbsmf-handler.c's own
+                                 * "already allocated" Create path requires
+                                 * the TMGI to already be in tmgi_list via
+                                 * smf_tmgi_find_by_tmgi(), which nothing
+                                 * populates for a value fixed in config
+                                 * before this process starts, and Create's
+                                 * other path (tmgi_alloc_req=true) always
+                                 * allocates a fresh *random* value
+                                 * (smf_tmgi_gen_random_mbs_service_id(),
+                                 * ogs_random32()) that can never match a
+                                 * value chosen in advance. Found live while
+                                 * attempting an end-to-end run of this same
+                                 * test-only bridge; reported, not committed,
+                                 * per this project's own rule 5/9. */
+                                {
+                                    ogs_tmgi_t *test_only_tmgi =
+                                        smf_tmgi_add();
+                                    if (test_only_tmgi) {
+                                        test_only_tmgi->mbs_service_id =
+                                            ogs_strdup(mbs_service_id);
+                                        ogs_plmn_id_build(
+                                                &test_only_tmgi->plmn_id,
+                                                atoi(mcc), atoi(mnc),
+                                                strlen(mnc));
+                                        test_only_tmgi->expiration_time =
+                                            smf_tmgi_gen_expiration_time(
+                                                OGS_DEFAULT_EXPIRATION_TIME_VALIDITY);
+                                    } else {
+                                        ogs_error("test_only_mbs_join.tmgi: "
+                                            "could not pre-register TMGI "
+                                            "(pool exhausted?)");
+                                    }
+                                }
                             } else {
                                 ogs_warn("test_only_mbs_join.tmgi: missing "
                                         "mbs_service_id, plmn_id.mcc or "

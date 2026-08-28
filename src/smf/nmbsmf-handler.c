@@ -2058,7 +2058,19 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_sbi_parse_tmgi(&tmgi, ContextUpdateReqData->mbs_session_id->tmgi);
 
     mbs_sess = smf_mbs_sess_find_by_tmgi(&tmgi);
-    ogs_free(tmgi.mbs_service_id);
+    /* UNCOMMITTED FIX: this used to free tmgi.mbs_service_id here, but
+     * ogs_sbi_parse_tmgi() (lib/sbi/conv.c) does not duplicate the string --
+     * "tmgi->mbs_service_id = Tmgi->mbs_service_id;" -- it aliases the same
+     * heap block ContextUpdateReqData->mbs_session_id->tmgi->mbs_service_id
+     * already owns. Freeing it here was a double free: this same request's
+     * own cleanup (ogs_sbi_message_free() -> OpenAPI_nmbsmf_context_update_
+     * req_data_free() -> ... -> OpenAPI_tmgi_free()) frees the identical
+     * pointer again once this handler returns, corrupting the heap. Found
+     * live: every ContextUpdate this SMF received aborted the whole process
+     * in libtalloc's own consistency check, inside OpenAPI_tmgi_free(), a
+     * few statements after this function had already sent its own real
+     * response. Reproduced 4/4 times, gdb backtrace confirmed the double
+     * free precisely. code-derived, no spec claim. */
 
     if (!mbs_sess) {
         ogs_warn("ContextUpdate: Unknown TMGI");
