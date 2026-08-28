@@ -18,6 +18,7 @@
  */
 
 #include "ngap-build.h"
+#include "mbs-nas.h"
 
 /**
  * Fill common QoS flow level parameters: 5QI, ARP, and optional GBR/MBR.
@@ -659,7 +660,8 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
 }
 
 ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
-        smf_sess_t *sess, bool include_gbr)
+        smf_sess_t *sess, bool include_gbr,
+        ogs_list_t *mbs_nas_session_info_list)
 {
     NGAP_PDUSessionResourceModifyRequestTransfer_t message;
 
@@ -678,134 +680,195 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer);
     ogs_assert(message.protocolIEs);
 
-    ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
-    ogs_assert(ie);
-    ASN_SEQUENCE_ADD(message.protocolIEs, ie);
+    /*
+     * TS 38.413 V19.4.0 clause 9.4.5 (the ASN.1 of this transfer): QosFlowAddOrModifyRequestList is "SIZE(1..maxnoofQosFlows)", so
+     * once the IE is present it has at least one item, and the IE itself is optional. A call that only carries MBS content (no QoS
+     * flow modified) therefore builds no QoS IE; every other caller reaches this function with a QoS flow to report.
+     */
+    if (HOME_ROUTED_ROAMING_IN_VSMF(sess) ||
+            !ogs_list_empty(&sess->qos_flow_to_modify_list)) {
+        ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(message.protocolIEs, ie);
 
-    ie->id = NGAP_ProtocolIE_ID_id_QosFlowAddOrModifyRequestList;
-    ie->criticality = NGAP_Criticality_reject;
-    ie->value.present = NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_QosFlowAddOrModifyRequestList;
+            ie->id = NGAP_ProtocolIE_ID_id_QosFlowAddOrModifyRequestList;
+            ie->criticality = NGAP_Criticality_reject;
+            ie->value.present = NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_QosFlowAddOrModifyRequestList;
 
-    QosFlowAddOrModifyRequestList =
-        CALLOC(1, sizeof(*QosFlowAddOrModifyRequestList));
-    ogs_assert(QosFlowAddOrModifyRequestList);
-    ie->value.choice.QosFlowAddOrModifyRequestList =
-        QosFlowAddOrModifyRequestList;
+        QosFlowAddOrModifyRequestList =
+            CALLOC(1, sizeof(*QosFlowAddOrModifyRequestList));
+        ogs_assert(QosFlowAddOrModifyRequestList);
+        ie->value.choice.QosFlowAddOrModifyRequestList =
+            QosFlowAddOrModifyRequestList;
 
-    /* Home-Routed V-SMF: QoS flow */
-    if (HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
-        OpenAPI_lnode_t *node = NULL;
-        OpenAPI_list_for_each(
-                sess->h_smf_qos_flows_add_mod_request_list, node) {
-            OpenAPI_qos_flow_add_modify_request_item_t
-                *qosFlowAddModRequestItem = node->data;
-            if (qosFlowAddModRequestItem) {
-                OpenAPI_qos_flow_profile_t *qosFlowProfile =
-                    qosFlowAddModRequestItem->qos_flow_profile;
-                if (qosFlowProfile) {
-                    ogs_qos_t qos;
+        /* Home-Routed V-SMF: QoS flow */
+        if (HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
+            OpenAPI_lnode_t *node = NULL;
+            OpenAPI_list_for_each(
+                    sess->h_smf_qos_flows_add_mod_request_list, node) {
+                OpenAPI_qos_flow_add_modify_request_item_t
+                    *qosFlowAddModRequestItem = node->data;
+                if (qosFlowAddModRequestItem) {
+                    OpenAPI_qos_flow_profile_t *qosFlowProfile =
+                        qosFlowAddModRequestItem->qos_flow_profile;
+                    if (qosFlowProfile) {
+                        ogs_qos_t qos;
 
-                    memset(&qos, 0, sizeof(qos));
+                        memset(&qos, 0, sizeof(qos));
 
-                    qos.index = qosFlowProfile->_5qi;
-                    ogs_assert(qosFlowProfile->arp);
-                    qos.arp.priority_level =
-                        qosFlowProfile->arp->priority_level;
-                    if (qosFlowProfile->arp->preempt_cap ==
-                        OpenAPI_preemption_capability_NOT_PREEMPT)
-                        qos.arp.pre_emption_capability =
-                            OGS_5GC_PRE_EMPTION_DISABLED;
-                    else if (qosFlowProfile->arp->preempt_cap ==
-                        OpenAPI_preemption_capability_MAY_PREEMPT)
-                        qos.arp.pre_emption_capability =
-                            OGS_5GC_PRE_EMPTION_ENABLED;
-                    else {
-                        ogs_error("Invalid preempt_cap [%d]",
-                                qosFlowProfile->arp->preempt_cap);
-                        ogs_assert_if_reached();
+                        qos.index = qosFlowProfile->_5qi;
+                        ogs_assert(qosFlowProfile->arp);
+                        qos.arp.priority_level =
+                            qosFlowProfile->arp->priority_level;
+                        if (qosFlowProfile->arp->preempt_cap ==
+                            OpenAPI_preemption_capability_NOT_PREEMPT)
+                            qos.arp.pre_emption_capability =
+                                OGS_5GC_PRE_EMPTION_DISABLED;
+                        else if (qosFlowProfile->arp->preempt_cap ==
+                            OpenAPI_preemption_capability_MAY_PREEMPT)
+                            qos.arp.pre_emption_capability =
+                                OGS_5GC_PRE_EMPTION_ENABLED;
+                        else {
+                            ogs_error("Invalid preempt_cap [%d]",
+                                    qosFlowProfile->arp->preempt_cap);
+                            ogs_assert_if_reached();
+                        }
+
+                        if (qosFlowProfile->arp->preempt_vuln ==
+                            OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE)
+                            qos.arp.pre_emption_vulnerability =
+                                OGS_5GC_PRE_EMPTION_DISABLED;
+                        else if (qosFlowProfile->arp->preempt_vuln ==
+                            OpenAPI_preemption_vulnerability_PREEMPTABLE)
+                            qos.arp.pre_emption_vulnerability =
+                                OGS_5GC_PRE_EMPTION_ENABLED;
+                        else {
+                            ogs_error("Invalid preempt_vuln [%d]",
+                                    qosFlowProfile->arp->preempt_vuln);
+                            ogs_assert_if_reached();
+                        }
+
+                        if (qosFlowProfile->gbr_qos_flow_info) {
+                            OpenAPI_gbr_qos_flow_information_t *gbrQosFlowInfo =
+                                    qosFlowProfile->gbr_qos_flow_info;
+                            if (gbrQosFlowInfo->max_fbr_dl)
+                                qos.mbr.downlink =
+                                    ogs_sbi_bitrate_from_string(
+                                            gbrQosFlowInfo->max_fbr_dl);
+                            if (gbrQosFlowInfo->max_fbr_ul)
+                                qos.mbr.uplink =
+                                    ogs_sbi_bitrate_from_string(
+                                            gbrQosFlowInfo->max_fbr_ul);
+                            if (gbrQosFlowInfo->gua_fbr_dl)
+                                qos.gbr.downlink =
+                                    ogs_sbi_bitrate_from_string(
+                                            gbrQosFlowInfo->gua_fbr_dl);
+                            if (gbrQosFlowInfo->gua_fbr_ul)
+                                qos.gbr.uplink =
+                                    ogs_sbi_bitrate_from_string(
+                                            gbrQosFlowInfo->gua_fbr_ul);
+                        }
+
+                        QosFlowAddOrModifyRequestItem =
+                            CALLOC(1, sizeof(*QosFlowAddOrModifyRequestItem));
+                        ogs_assert(QosFlowAddOrModifyRequestItem);
+                        ASN_SEQUENCE_ADD(
+                                &QosFlowAddOrModifyRequestList->list,
+                                QosFlowAddOrModifyRequestItem);
+
+                        QosFlowAddOrModifyRequestItem->qosFlowIdentifier =
+                            qosFlowAddModRequestItem->qfi;
+
+                        QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters =
+                                CALLOC(1, sizeof(NGAP_QosFlowLevelQosParameters_t));
+                        ogs_assert(QosFlowAddOrModifyRequestItem->
+                                qosFlowLevelQosParameters);
+
+                        fill_qos_level_parameters(
+                                QosFlowAddOrModifyRequestItem->
+                                    qosFlowLevelQosParameters, &qos, true);
+                        qos_flow_alt_and_pdu_set(QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters,
+                                smf_qos_flow_find_by_qfi(sess, qosFlowAddModRequestItem->qfi));
+                        l4s_modify_item_ext(QosFlowAddOrModifyRequestItem, smf_qos_flow_find_by_qfi(sess, qosFlowAddModRequestItem->qfi));
                     }
-
-                    if (qosFlowProfile->arp->preempt_vuln ==
-                        OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE)
-                        qos.arp.pre_emption_vulnerability =
-                            OGS_5GC_PRE_EMPTION_DISABLED;
-                    else if (qosFlowProfile->arp->preempt_vuln ==
-                        OpenAPI_preemption_vulnerability_PREEMPTABLE)
-                        qos.arp.pre_emption_vulnerability =
-                            OGS_5GC_PRE_EMPTION_ENABLED;
-                    else {
-                        ogs_error("Invalid preempt_vuln [%d]",
-                                qosFlowProfile->arp->preempt_vuln);
-                        ogs_assert_if_reached();
-                    }
-
-                    if (qosFlowProfile->gbr_qos_flow_info) {
-                        OpenAPI_gbr_qos_flow_information_t *gbrQosFlowInfo =
-                                qosFlowProfile->gbr_qos_flow_info;
-                        if (gbrQosFlowInfo->max_fbr_dl)
-                            qos.mbr.downlink =
-                                ogs_sbi_bitrate_from_string(
-                                        gbrQosFlowInfo->max_fbr_dl);
-                        if (gbrQosFlowInfo->max_fbr_ul)
-                            qos.mbr.uplink =
-                                ogs_sbi_bitrate_from_string(
-                                        gbrQosFlowInfo->max_fbr_ul);
-                        if (gbrQosFlowInfo->gua_fbr_dl)
-                            qos.gbr.downlink =
-                                ogs_sbi_bitrate_from_string(
-                                        gbrQosFlowInfo->gua_fbr_dl);
-                        if (gbrQosFlowInfo->gua_fbr_ul)
-                            qos.gbr.uplink =
-                                ogs_sbi_bitrate_from_string(
-                                        gbrQosFlowInfo->gua_fbr_ul);
-                    }
-
-                    QosFlowAddOrModifyRequestItem =
-                        CALLOC(1, sizeof(*QosFlowAddOrModifyRequestItem));
-                    ogs_assert(QosFlowAddOrModifyRequestItem);
-                    ASN_SEQUENCE_ADD(
-                            &QosFlowAddOrModifyRequestList->list,
-                            QosFlowAddOrModifyRequestItem);
-
-                    QosFlowAddOrModifyRequestItem->qosFlowIdentifier =
-                        qosFlowAddModRequestItem->qfi;
-
-                    QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters =
-                            CALLOC(1, sizeof(NGAP_QosFlowLevelQosParameters_t));
-                    ogs_assert(QosFlowAddOrModifyRequestItem->
-                            qosFlowLevelQosParameters);
-
-                    fill_qos_level_parameters(
-                            QosFlowAddOrModifyRequestItem->
-                                qosFlowLevelQosParameters, &qos, true);
-                    qos_flow_alt_and_pdu_set(QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters,
-                            smf_qos_flow_find_by_qfi(sess, qosFlowAddModRequestItem->qfi));
-                    l4s_modify_item_ext(QosFlowAddOrModifyRequestItem, smf_qos_flow_find_by_qfi(sess, qosFlowAddModRequestItem->qfi));
                 }
             }
+
+        } else {
+            /* Default: iterate modify-list */
+            ogs_list_for_each_entry(&sess->qos_flow_to_modify_list,
+                                     qos_flow, to_modify_node) {
+                QosFlowAddOrModifyRequestItem =
+                    CALLOC(1, sizeof(*QosFlowAddOrModifyRequestItem));
+                ogs_assert(QosFlowAddOrModifyRequestItem);
+                ASN_SEQUENCE_ADD(
+                        &QosFlowAddOrModifyRequestList->list,
+                        QosFlowAddOrModifyRequestItem);
+                QosFlowAddOrModifyRequestItem->qosFlowIdentifier = qos_flow->qfi;
+
+                QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters =
+                        CALLOC(1, sizeof(NGAP_QosFlowLevelQosParameters_t));
+                ogs_assert(
+                        QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters);
+                fill_qos_level_parameters(
+                        QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters,
+                        &qos_flow->qos, include_gbr);
+                qos_flow_alt_and_pdu_set(QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters, qos_flow);
+                l4s_modify_item_ext(QosFlowAddOrModifyRequestItem, qos_flow);
+            }
         }
+    }
 
-    } else {
-        /* Default: iterate modify-list */
-        ogs_list_for_each_entry(&sess->qos_flow_to_modify_list,
-                                 qos_flow, to_modify_node) {
-            QosFlowAddOrModifyRequestItem =
-                CALLOC(1, sizeof(*QosFlowAddOrModifyRequestItem));
-            ogs_assert(QosFlowAddOrModifyRequestItem);
-            ASN_SEQUENCE_ADD(
-                    &QosFlowAddOrModifyRequestList->list,
-                    QosFlowAddOrModifyRequestItem);
-            QosFlowAddOrModifyRequestItem->qosFlowIdentifier = qos_flow->qfi;
+    /*
+     * MBS Session Setup or Modify Request List (O, TS 38.413 clause 9.3.1.212), criticality ignore in the module ("{ ID
+     * id-MBSSessionSetuporModifyRequestList CRITICALITY ignore TYPE MBSSessionSetuporModifyRequestList PRESENCE optional }").
+     * Only the mandatory MBS Session ID of each recognized JOIN is filled; the Area Session ID, the QoS flow mapping and the MBS
+     * assistance information have no source in this SMF yet and stay absent. A LEAVE is not relayed here: the MBS Session To
+     * Release List needs a Cause this SMF has no source for on a UE-initiated leave (a separate item), so a recognized LEAVE
+     * updates the SMF's own join state (mbs-join.c) only.
+     */
+    if (mbs_nas_session_info_list) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *mbs_ie = NULL;
+        NGAP_MBSSessionSetuporModifyRequestList_t *MBSSessionSetuporModifyRequestList = NULL;
+        NGAP_MBSSessionSetuporModifyRequestItem_t *MBSSessionSetuporModifyRequestItem = NULL;
+        smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
 
-            QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters =
-                    CALLOC(1, sizeof(NGAP_QosFlowLevelQosParameters_t));
-            ogs_assert(
-                    QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters);
-            fill_qos_level_parameters(
-                    QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters,
-                    &qos_flow->qos, include_gbr);
-            qos_flow_alt_and_pdu_set(QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters, qos_flow);
-            l4s_modify_item_ext(QosFlowAddOrModifyRequestItem, qos_flow);
+        ogs_list_for_each(mbs_nas_session_info_list, mbs_nas_session_info) {
+            /* mbs_sess_found (mbs-nas.h) is set by the caller's correlation step only when smf_mbs_sess_find_by_tmgi() found a
+             * live MBS Session Context for the entry: a well-formed JOIN for a TMGI this SMF holds no session for must not be
+             * reported to the gNB. */
+            if (!mbs_nas_session_info->recognized ||
+                mbs_nas_session_info->operation != SMF_MBS_NAS_OPERATION_JOIN ||
+                !mbs_nas_session_info->mbs_sess_found)
+                continue;
+
+            if (!mbs_ie) {
+                mbs_ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
+                ogs_assert(mbs_ie);
+                ASN_SEQUENCE_ADD(message.protocolIEs, mbs_ie);
+
+                mbs_ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList;
+                mbs_ie->criticality = NGAP_Criticality_ignore;
+                mbs_ie->value.present =
+                    NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_MBSSessionSetuporModifyRequestList;
+
+                MBSSessionSetuporModifyRequestList =
+                    CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestList));
+                ogs_assert(MBSSessionSetuporModifyRequestList);
+                mbs_ie->value.choice.MBSSessionSetuporModifyRequestList = MBSSessionSetuporModifyRequestList;
+            }
+
+            MBSSessionSetuporModifyRequestItem =
+                CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem));
+            ogs_assert(MBSSessionSetuporModifyRequestItem);
+            ASN_SEQUENCE_ADD(&MBSSessionSetuporModifyRequestList->list, MBSSessionSetuporModifyRequestItem);
+
+            /* MBS Session ID (M), clause 9.3.1.206, TMGI form only, as the Broadcast transfers above */
+            MBSSessionSetuporModifyRequestItem->mBS_SessionID =
+                CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_SessionID));
+            ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_SessionID);
+            ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
+                    &MBSSessionSetuporModifyRequestItem->mBS_SessionID->tMGI);
         }
     }
 

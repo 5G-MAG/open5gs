@@ -20,6 +20,7 @@
 #include "gsm-handler.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
+#include "ngap-build.h"
 #include "mbs-nas.h"
 #include "mbs-join.h"
 
@@ -472,6 +473,16 @@ int gsm_handle_pdu_session_modification_request(
     smf_ue_t *smf_ue = NULL;
     ogs_pkbuf_t *n1smbuf = NULL;
 
+    /* Requested MBS container (TS 24.501 cl.9.11.4.30) state, kept at
+     * function scope (not scoped to the presence-check block below) because
+     * the MBS-only response branch further down needs it to still be alive
+     * after the recognized-entries loop that follows -- see that branch's
+     * own comment for why. `has_mbs_container` records whether the presence
+     * bit was set at all, since the ogs_list_t itself is only meaningfully
+     * initialized in that case. */
+    bool has_mbs_container = false;
+    ogs_list_t mbs_nas_session_info_list;
+
     ogs_assert(sess);
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
     ogs_assert(smf_ue);
@@ -487,9 +498,10 @@ int gsm_handle_pdu_session_modification_request(
 
     if (pdu_session_modification_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT) {
-        ogs_list_t mbs_nas_session_info_list;
         smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
         int num_of_mbs_nas_session_info;
+
+        has_mbs_container = true;
 
         num_of_mbs_nas_session_info = smf_mbs_nas_parse_requested_mbs_container(
                 &pdu_session_modification_request->requested_mbs_container,
@@ -519,6 +531,15 @@ int gsm_handle_pdu_session_modification_request(
 
                 mbs_sess = smf_mbs_sess_find_by_tmgi(
                         &mbs_nas_session_info->tmgi);
+                if (mbs_sess) {
+                    /* Recorded so a downstream NGAP-transfer builder
+                     * (ngap_build_pdu_session_resource_modify_request_
+                     * transfer(), src/smf/ngap-build.c) can tell a
+                     * successfully-correlated entry apart from one this SMF
+                     * merely parsed but holds no MBS Session Context for --
+                     * see mbs_sess_found's own doc comment, mbs-nas.h. */
+                    mbs_nas_session_info->mbs_sess_found = true;
+                }
                 if (!mbs_sess) {
                     /* TS 23.247 V18.8.0 cl.7.2.1.3 step 2's own "[Conditional]"
                      * MB-SMF-discovery path is not implemented by this SMF
@@ -563,11 +584,54 @@ int gsm_handle_pdu_session_modification_request(
             }
         }
 
-        /* The N2 SM info transfer carrying the MBS Session Setup or Modify
-         * Request List IE to the NG-RAN is not part of this change (rule 7)
-         * -- state change and logging only. */
-        smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
+        /* mbs_nas_session_info_list is freed below, once it is known whether
+         * the MBS-only response branch needs it first -- not here, since
+         * that branch (immediately following this block) still reads it. */
     }
+
+    if (has_mbs_container &&
+        !(pdu_session_modification_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) &&
+        !(pdu_session_modification_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT)) {
+        /* MBS-only request: the Requested MBS container was present and
+         * carried no QoS rules/flow descriptions at all. The existing
+         * QoS/PFCP path below requires exactly one qos_flow_to_modify_list
+         * entry (its own `!= 1` guard further down) and would wrongly reject
+         * this as a malformed request, since no QoS flow was ever modified --
+         * this branch exists to avoid that, and to send a real N2 SM info
+         * transfer carrying the MBS Session Setup or Modify Request List IE
+         * back to the AMF on this same already-open SM context transaction
+         * (TS 23.247 V18.8.0 cl.7.2.1.3 step 5; not re-quoted here -- see
+         * MULTICAST-IMPLEMENTATION-PLAN-2026-08-24.md's own item-10 entry
+         * for the verbatim citation this was scoped against).
+         *
+         * NOT covered here (S12, a separate later item): a Requested MBS
+         * container combined with QoS rules/flow descriptions in the same
+         * message. That case falls through to the existing QoS/PFCP path
+         * unchanged below -- the MBS join/leave state above is still
+         * tracked, but no MBS content is relayed to the gNB for it in this
+         * pass. */
+        ogs_pkbuf_t *n2smbuf;
+
+        n1smbuf = gsm_build_pdu_session_modification_command(sess, 0, 0);
+        ogs_assert(n1smbuf);
+
+        n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(
+                sess, false, &mbs_nas_session_info_list);
+        ogs_assert(n2smbuf);
+
+        smf_sbi_send_sm_context_updated_data_n1_n2_message(
+                sess, stream, n1smbuf,
+                OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
+
+        smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
+
+        return OGS_OK;
+    }
+
+    if (has_mbs_container)
+        smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
 
     if (pdu_session_modification_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) {

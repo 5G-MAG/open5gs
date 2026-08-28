@@ -30,8 +30,10 @@ testunit_unit_sources = files('''
     pfcp-types-test.c
     mbs-nas-container-test.c
     mbs-join-test.c
+    mbs-join-relay-test.c
     ../../src/smf/mbs-nas.c
     ../../src/smf/mbs-join.c
+    ../../src/smf/ngap-build.c
 '''.split())
 
 testunit_unit_exe = executable('unit',

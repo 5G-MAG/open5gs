@@ -1102,7 +1102,7 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(param.n1smbuf);
             param.n2smbuf =
                 ngap_build_pdu_session_resource_modify_request_transfer(
-                        sess, true);
+                        sess, true, NULL);
             ogs_assert(param.n2smbuf);
 
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
@@ -1148,7 +1148,8 @@ void smf_5gc_n4_handle_session_modification_response(
             param.n2smbuf =
                 ngap_build_pdu_session_resource_modify_request_transfer(
                     sess,
-                    (flags & OGS_PFCP_MODIFY_QOS_MODIFY) ? true : false);
+                    (flags & OGS_PFCP_MODIFY_QOS_MODIFY) ? true : false,
+                    NULL);
             ogs_assert(param.n2smbuf);
 
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
@@ -1165,7 +1166,8 @@ void smf_5gc_n4_handle_session_modification_response(
 
             n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(
                     sess,
-                    (flags & OGS_PFCP_MODIFY_QOS_MODIFY) ? true : false);
+                    (flags & OGS_PFCP_MODIFY_QOS_MODIFY) ? true : false,
+                    NULL);
             ogs_assert(n2smbuf);
 
             smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream,

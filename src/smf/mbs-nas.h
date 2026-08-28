@@ -50,6 +50,22 @@ typedef struct smf_mbs_nas_session_info_s {
                                            * (ogs_strdup()), same allocation
                                            * convention as
                                            * ogs_ngap_ASN_to_5gs_tmgi() */
+
+    /* Set by the caller's own correlation step (gsm_handle_pdu_session_
+     * modification_request(), src/smf/gsm-handler.c), NOT by
+     * smf_mbs_nas_parse_requested_mbs_container() itself -- this parser has
+     * no access to this SMF's own smf_mbs_sess_t registry and cannot set it.
+     * Left false (its default, ogs_calloc()) until the caller confirms
+     * smf_mbs_sess_find_by_tmgi() actually found a live MBS Session Context
+     * for this entry's own TMGI. Exists so a downstream consumer building
+     * NGAP content (ngap_build_pdu_session_resource_modify_request_
+     * transfer(), src/smf/ngap-build.c) can tell "this entry was
+     * syntactically valid" (recognized) apart from "this SMF actually has a
+     * session to report" (mbs_sess_found) -- reporting a join for a TMGI
+     * this 5GC holds no MBS Session Context for at all would be
+     * spec-incoherent content sent to a real gNB, not merely an internal
+     * bookkeeping gap. */
+    bool mbs_sess_found;
 } smf_mbs_nas_session_info_t;
 
 /*

@@ -49,6 +49,7 @@ abts_suite *test_crash(abts_suite *suite);
 abts_suite *test_pfcp_types(abts_suite *suite);
 abts_suite *test_mbs_nas_container(abts_suite *suite);
 abts_suite *test_mbs_join(abts_suite *suite);
+abts_suite *test_mbs_join_relay(abts_suite *suite);
 
 const struct testlist {
     abts_suite *(*func)(abts_suite *suite);
@@ -66,6 +67,7 @@ const struct testlist {
     {test_pfcp_types},
     {test_mbs_nas_container},
     {test_mbs_join},
+    {test_mbs_join_relay},
     {NULL},
 };
 

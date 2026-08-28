@@ -2621,7 +2621,7 @@ bool smf_nsmf_handle_update_data_in_vsmf(
         } else if (sess->h_smf_qos_flows_add_mod_request_list) {
             param.n2smbuf =
                 ngap_build_pdu_session_resource_modify_request_transfer(sess,
-                        qosFlowProfile->gbr_qos_flow_info ? true : false);
+                        qosFlowProfile->gbr_qos_flow_info ? true : false, NULL);
             ogs_assert(param.n2smbuf);
         } else
             ogs_error("No LIST");
