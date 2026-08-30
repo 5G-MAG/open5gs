@@ -4213,11 +4213,12 @@ ogs_pkbuf_t *ngap_build_broadcast_session_transport_failure(
 
 
 /*
- * TS 38.413 V18.10.0 cl.8.18.1.3 ("Distribution Setup, unsuccessful operation"): "the AMF shall respond
- * with the DISTRIBUTION SETUP FAILURE message to the NG-RAN node with an appropriate cause value." No
- * MBS-DistributionSetupUnsuccessfulTransfer is built here -- that transfer IE is optional (used to convey
- * additional detail this AMF has none of yet), and MBS-SessionID plus Cause alone are enough to identify
- * which session failed and why.
+ * DISTRIBUTION SETUP FAILURE. TS 38.413 V19.4.0 clause 9.2.17.3: "MBS Distribution Setup Unsuccessful Transfer | M |  | OCTET STRING | Containing the MBS Distribution Setup Unsuccessful Transfer IE"
+ * (criticality ignore).
+ * The IE is mandatory, so it is always built, from the MBS Session ID and the Cause the caller already supplies (the only two of
+ * its IEs this AMF has a source for; the Area Session ID and the Criticality Diagnostics are optional and not sent). A failure
+ * without it is not decodable by the NG-RAN node: the earlier version of this function sent one and the gNB's NGAP codec rejected
+ * it ("Mandatory fields are missing", observed with srsRAN on the Release 18 line), so the gNB never saw an answer.
  */
 ogs_pkbuf_t *ngap_build_distribution_setup_failure(
         ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
@@ -4229,6 +4230,8 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
     NGAP_DistributionSetupFailureIEs_t *ie = NULL;
     NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
     NGAP_Cause_t *Cause = NULL;
+    NGAP_MBS_DistributionSetupUnsuccessfulTransfer_t transfer;
+    ogs_pkbuf_t *transfer_pkbuf = NULL;
 
     ogs_assert(tmgi);
 
@@ -4299,6 +4302,36 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
         Cause->choice.misc = NGAP_CauseMisc_unspecified;
         break;
     }
+
+    // MBS Distribution Setup Unsuccessful Transfer (M) -- see this function's own header comment.
+    memset(&transfer, 0, sizeof(NGAP_MBS_DistributionSetupUnsuccessfulTransfer_t));
+    transfer.mBS_SessionID = CALLOC(1, sizeof(*transfer.mBS_SessionID));
+    ogs_assert(transfer.mBS_SessionID);
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &transfer.mBS_SessionID->tMGI);
+    transfer.cause = CALLOC(1, sizeof(*transfer.cause));
+    ogs_assert(transfer.cause);
+    transfer.cause->present = Cause->present;
+    transfer.cause->choice = Cause->choice;
+
+    transfer_pkbuf = ogs_asn_encode(
+            &asn_DEF_NGAP_MBS_DistributionSetupUnsuccessfulTransfer, &transfer);
+    if (!transfer_pkbuf) {
+        ogs_error("ogs_asn_encode() for MBS-DistributionSetupUnsuccessfulTransfer failed");
+        return NULL;
+    }
+
+    ie = CALLOC(1, sizeof(NGAP_DistributionSetupFailureIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionSetupFailure->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionSetupUnsuccessfulTransfer;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present =
+        NGAP_DistributionSetupFailureIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupUnsuccessfulTransfer_;
+
+    ogs_asn_buffer_to_OCTET_STRING(transfer_pkbuf->data, transfer_pkbuf->len,
+            &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupUnsuccessfulTransfer_);
+    ogs_pkbuf_free(transfer_pkbuf);
 
     return ogs_ngap_encode(&pdu);
 }
