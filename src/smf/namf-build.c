@@ -584,11 +584,16 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
  * Address], [most demanding ARP, 5QI of all MBS QoS Flow within MBS session], [MBS service area]) to
  * AMF(s)."
  *
- * Only the two required attributes are sent here: ueInfoList and tmgi (TS29518_Namf_MT.yaml,
- * EnableGroupReachabilityReqData). The optional ones the clause lists in brackets are deliberately
- * omitted rather than fabricated -- reachabilityNotifyUri belongs with the UEReachabilityInfoNotify
- * receiver, which does not exist yet, and sending a notification address nothing listens on would
- * have the AMF report reachability into a void.
+ * Three of the attributes are sent: the two required ones, ueInfoList and tmgi (TS29518_Namf_MT.yaml,
+ * EnableGroupReachabilityReqData), and reachabilityNotifyUri, the clause's "UE reachability
+ * Notification Address". The rest of the bracketed optional ones are deliberately omitted rather than
+ * fabricated: this SMF has no source for the most demanding ARP or 5QI of the session's QoS flows, and
+ * none for an MBS service area.
+ *
+ * The notification URI's second path component is this MBS session's own id, because
+ * ReachabilityNotificationData carries no session identifier of its own (TS 29.518 table 6.3.6.2.10-1
+ * has only the two UE lists), so without it the receiver could not tell which session a notification
+ * concerns.
  *
  * One UeInfo per joined PDU session rather than one carrying every SUPI: UeInfo pairs a ueList with a
  * single pduSessionId, and the clause asks for the PDU Session ID of each UE's associated PDU
@@ -605,6 +610,12 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
     OpenAPI_tmgi_t *tmgi = NULL;
     OpenAPI_plmn_id_t *plmn_id = NULL;
     char *mcc = NULL, *mnc = NULL;
+
+    ogs_sbi_server_t *server = NULL;
+    ogs_sbi_header_t header;
+    char *notify_uri = NULL;
+    /* ogs_pool_id_t is an int: 11 digits, a sign, and the terminator. */
+    char mbs_sess_id_str[13];
 
     smf_mbs_join_t *join = NULL;
 
@@ -657,8 +668,23 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
     tmgi = OpenAPI_tmgi_create(ogs_strdup(mbs_sess->tmgi->mbs_service_id), plmn_id);
     ogs_assert(tmgi);
 
+    server = ogs_sbi_server_first();
+    ogs_assert(server);
+
+    ogs_snprintf(mbs_sess_id_str, sizeof(mbs_sess_id_str), "%d",
+            (int)mbs_sess->id);
+
+    memset(&header, 0, sizeof(header));
+    header.service.name = (char *) OpenAPI_service_name_ToString(OpenAPI_service_name_namf_mt);
+    header.api.version = (char *) OGS_SBI_API_V1;
+    header.resource.component[0] =
+        (char *) OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY;
+    header.resource.component[1] = mbs_sess_id_str;
+    notify_uri = ogs_sbi_server_uri(server, &header);
+    ogs_assert(notify_uri);
+
     EnableGroupReachabilityReqData = OpenAPI_enable_group_reachability_req_data_create(
-            ue_info_list, tmgi, NULL /* reachability_notify_uri */,
+            ue_info_list, tmgi, notify_uri /* reachability_notify_uri */,
             false /* is_mbs_service_area_null */, NULL /* mbs_service_area */, NULL /* mbs_service_area_info_list */,
             NULL /* arp */, false /* is__5qi */, 0 /* _5qi */, NULL /* supported_features */);
     ogs_assert(EnableGroupReachabilityReqData);

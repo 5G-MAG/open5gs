@@ -179,6 +179,11 @@ extern "C" {
  * the notifyUri is caller-defined (this SMF's own choice, per namf-build.c), named to match
  * OGS_SBI_RESOURCE_NAME_NF_STATUS_NOTIFY's own "<subject>-notify" convention. */
 #define OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY "mbs-context-status-notify"
+/* This SMF's own callback resource for Namf_MT_UEReachabilityInfoNotify (TS 29.518 cl.5.4.2.5.1). The
+ * URI is caller-defined: the vendored TS29518_Namf_MT.yaml declares the callback path as
+ * "{request.body#/reachabilityNotifyUri}", so the consumer chooses it. Named to the same
+ * "<subject>-notify" convention as the resource above. */
+#define OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY "ue-reachability-info-notify"
 
 #define OGS_SBI_PATCH_PATH_NF_STATUS                "/nfStatus"
 #define OGS_SBI_PATCH_PATH_LOAD                     "/load"
@@ -718,6 +723,7 @@ typedef struct ogs_sbi_message_s {
     cJSON *AcceptableMbsServInfo;
     OpenAPI_enable_group_reachability_req_data_t *EnableGroupReachabilityReqData;
     OpenAPI_enable_group_reachability_rsp_data_t *EnableGroupReachabilityRspData;
+    OpenAPI_reachability_notification_data_t *ReachabilityNotificationData;
 
     ogs_sbi_links_t *links;
 

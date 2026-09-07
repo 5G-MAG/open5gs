@@ -916,3 +916,93 @@ void smf_namf_mt_handle_enable_group_reachability_response(
         ogs_info("EnableGroupReachability: no UE CM-CONNECTED, AMF is paging");
     }
 }
+
+/*
+ * Namf_MT UEReachabilityInfoNotify, this SMF's own callback.
+ *
+ * TS 29.518 V18.14.0 cl.5.4.2.5.1: "The UEReachabilityInfoNotify service operation shall be invoked by
+ * the AMF to send a notification towards the notification URI for the UE(s) which are reachable or do
+ * not respond to paging."
+ *
+ * Which MBS session it concerns is not in the body: ReachabilityNotificationData carries only the two
+ * UE lists (table 6.3.6.2.10-1). It is carried instead in the URI this SMF chose when it sent the
+ * request, whose second path component is the MBS session's own id.
+ *
+ * The two lists get the two treatments TS 23.247 V18.8.0 cl.7.2.5.2 gives them. reachableUeList is
+ * step 8b, the same N2 SM information push step 4b owes the already-connected UEs, so it goes through
+ * smf_mbs_send_activation_n2_transfer(). unreachableUeList is step 8a's paging failure: there is
+ * nothing to send to a UE that did not answer, so it is recorded and no further attempt is made here.
+ */
+void smf_namf_mt_handle_ue_reachability_info_notify(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    OpenAPI_reachability_notification_data_t *ReachabilityNotificationData = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+    ogs_pool_id_t mbs_sess_id;
+
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    ReachabilityNotificationData = recvmsg->ReachabilityNotificationData;
+    if (!ReachabilityNotificationData) {
+        ogs_error("No ReachabilityNotificationData");
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "No ReachabilityNotificationData", NULL, NULL));
+        return;
+    }
+
+    if (!recvmsg->h.resource.component[1]) {
+        ogs_error("No MBS session in the notification URI");
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "No MBS session in the notification URI", NULL, NULL));
+        return;
+    }
+
+    mbs_sess_id = (ogs_pool_id_t)atoll(recvmsg->h.resource.component[1]);
+    mbs_sess = smf_mbs_sess_find_by_id(mbs_sess_id);
+    if (!mbs_sess) {
+        /* The session was released while its UEs were being paged. Nothing to modify, and nothing the
+         * AMF can do about it, so this is answered as a bad reference rather than acted on. */
+        ogs_error("MBS Session has already been removed [%s]",
+                recvmsg->h.resource.component[1]);
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                recvmsg, "MBS Session not found",
+                recvmsg->h.resource.component[1], NULL));
+        return;
+    }
+
+    if (ReachabilityNotificationData->unreachable_ue_list) {
+        OpenAPI_list_for_each(
+                ReachabilityNotificationData->unreachable_ue_list, node) {
+            if (node->data)
+                ogs_warn("MBS activation: UE [%s] did not answer paging",
+                        (char *)node->data);
+        }
+    }
+
+    if (ReachabilityNotificationData->reachable_ue_list) {
+        OpenAPI_lnode_t *info_node = NULL;
+
+        OpenAPI_list_for_each(
+                ReachabilityNotificationData->reachable_ue_list, info_node) {
+            OpenAPI_reachable_ue_info_t *info = info_node->data;
+
+            /* userLocation is read but not used: nothing in this SMF's N2 SM information depends on
+             * where the UE came back, and clause 7.2.5.2 gives it no role at step 8b. */
+            if (info && info->ue_list)
+                smf_mbs_send_activation_n2_transfer(mbs_sess, info->ue_list);
+        }
+    }
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    response = ogs_sbi_build_response(
+            &sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+}

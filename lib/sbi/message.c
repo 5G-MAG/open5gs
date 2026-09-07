@@ -313,6 +313,9 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
     if (message->EnableGroupReachabilityRspData)
         OpenAPI_enable_group_reachability_rsp_data_free(
                 message->EnableGroupReachabilityRspData);
+    if (message->ReachabilityNotificationData)
+        OpenAPI_reachability_notification_data_free(
+                message->ReachabilityNotificationData);
 
     /* HTTP Part */
     for (i = 0; i < message->num_of_part; i++) {
@@ -2009,6 +2012,9 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->EnableGroupReachabilityRspData) {
         item = OpenAPI_enable_group_reachability_rsp_data_convertToJSON(
                 message->EnableGroupReachabilityRspData);
+    } else if (message->ReachabilityNotificationData) {
+        item = OpenAPI_reachability_notification_data_convertToJSON(
+                message->ReachabilityNotificationData);
         ogs_assert(item);
     }
 
@@ -3801,6 +3807,30 @@ static int parse_json(ogs_sbi_message_t *message,
                         ogs_error("Unknown method [%s]", message->h.method);
                     END
                 }
+                break;
+
+            /* The UEReachabilityInfoNotify callback this SMF hosts. Its path is this SMF's own
+             * choice (TS29518_Namf_MT.yaml declares the callback as
+             * "{request.body#/reachabilityNotifyUri}"), and the second component carries the MBS
+             * session it belongs to, so the receiver can correlate without holding a subscription
+             * table. */
+            CASE(OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY)
+                SWITCH(message->h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    if (message->res_status == 0) {
+                        message->ReachabilityNotificationData =
+                            OpenAPI_reachability_notification_data_parseFromJSON(item);
+                        if (!message->ReachabilityNotificationData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                DEFAULT
+                    rv = OGS_ERROR;
+                    ogs_error("Unknown method [%s]", message->h.method);
+                END
                 break;
 
             DEFAULT

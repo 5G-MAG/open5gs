@@ -57,6 +57,10 @@ ogs_sbi_response_t *smf_namf_build_transport_answers_response(
 void smf_mbs_send_activation_n2_transfer(
         smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *supi_list);
 
+/* Namf_MT UEReachabilityInfoNotify, served by this SMF (TS 29.518 cl.5.4.2.5.1) */
+void smf_namf_mt_handle_ue_reachability_info_notify(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
 /* Namf_MT EnableGroupReachability response (TS 29.518 cl.5.4.2.4.1) */
 void smf_namf_mt_handle_enable_group_reachability_response(
         smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg);
