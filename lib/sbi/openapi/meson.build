@@ -1821,6 +1821,8 @@ libsbi_openapi_sources = files('''
     model/context_update_rsp_data.c
     model/create_req_data.c
     model/create_rsp_data.c
+    model/enable_group_reachability_req_data.c
+    model/enable_group_reachability_rsp_data.c
     model/ext_mbs_session.c
     model/external_mbs_service_area.c
     model/ingress_tun_addr_info.c
@@ -1866,6 +1868,7 @@ libsbi_openapi_sources = files('''
     model/tmgi_allocate.c
     model/tmgi_allocated.c
     model/tunnel_address.c
+    model/ue_info.c
     model/update_rsp_data.c
     model/mbs_charging_data.c
     model/mbs_error_report.c
