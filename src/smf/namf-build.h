@@ -88,6 +88,15 @@ typedef struct smf_namf_context_update_param_s {
 ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
         smf_mbs_sess_t *mbs_sess, void *data);
 
+/* Namf_MT_EnableGroupReachability, TS 23.247 V18.8.0 clause 7.2.5.2 step 3, sent when a Multicast MBS
+ * session activates so the AMF can page the joined UEs that are not already connected.
+ *
+ * Returns NULL, sending nothing, when the session has no joined UE whose PDU session still resolves:
+ * ueInfoList is a required attribute with minItems 1 (TS29518_Namf_MT.yaml,
+ * EnableGroupReachabilityReqData), so there is no empty form of this request to send. */
+ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
+        smf_mbs_sess_t *mbs_sess, void *data);
+
 #ifdef __cplusplus
 }
 #endif

@@ -20,6 +20,7 @@
 #include "namf-build.h"
 #include "gsm-build.h"
 #include "ngap-build.h"
+#include "mbs-join.h"
 
 ogs_sbi_request_t *smf_namf_comm_build_n1_n2_message_transfer(
         smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param)
@@ -570,6 +571,110 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
     /* the request holds a copy of the part */
     if (n2_pkbuf)
         ogs_pkbuf_free(n2_pkbuf);
+
+    return request;
+}
+
+/* TS 23.247 V18.8.0 clause 7.2.5.2 step 3: "The SMF invokes Namf_MT_EnableGroupReachability Request
+ * (List of UEs, [PDU Session ID of the associated PDU Sessions], TMGI, [UE reachability Notification
+ * Address], [most demanding ARP, 5QI of all MBS QoS Flow within MBS session], [MBS service area]) to
+ * AMF(s)."
+ *
+ * Only the two required attributes are sent here: ueInfoList and tmgi (TS29518_Namf_MT.yaml,
+ * EnableGroupReachabilityReqData). The optional ones the clause lists in brackets are deliberately
+ * omitted rather than fabricated -- reachabilityNotifyUri belongs with the UEReachabilityInfoNotify
+ * receiver, which does not exist yet, and sending a notification address nothing listens on would
+ * have the AMF report reachability into a void.
+ *
+ * One UeInfo per joined PDU session rather than one carrying every SUPI: UeInfo pairs a ueList with a
+ * single pduSessionId, and the clause asks for the PDU Session ID of each UE's associated PDU
+ * session, which differs per UE.
+ */
+ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
+        smf_mbs_sess_t *mbs_sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    OpenAPI_enable_group_reachability_req_data_t *EnableGroupReachabilityReqData = NULL;
+    OpenAPI_list_t *ue_info_list = NULL;
+    OpenAPI_tmgi_t *tmgi = NULL;
+    OpenAPI_plmn_id_t *plmn_id = NULL;
+    char *mcc = NULL, *mnc = NULL;
+
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+
+    /* A Multicast session identified by an SSM alone carries no TMGI, and tmgi is required here, so
+     * there is no request to build. */
+    if (!mbs_sess->tmgi) {
+        ogs_error("EnableGroupReachability: MBS session has no TMGI");
+        return NULL;
+    }
+
+    ue_info_list = OpenAPI_list_create();
+    ogs_assert(ue_info_list);
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = NULL;
+        smf_ue_t *smf_ue = NULL;
+        OpenAPI_list_t *ue_list = NULL;
+        OpenAPI_ue_info_t *ue_info = NULL;
+
+        /* Resolved by id, so an entry whose PDU session has already gone simply drops out here
+         * rather than being reported to the AMF as reachable. See mbs-join.h on why the list holds
+         * ids and not pointers. */
+        sess = smf_sess_find_by_id(join->sess_id);
+        if (!sess) continue;
+
+        smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+        if (!smf_ue || !smf_ue->supi) continue;
+
+        ue_list = OpenAPI_list_create();
+        ogs_assert(ue_list);
+        OpenAPI_list_add(ue_list, ogs_strdup(smf_ue->supi));
+
+        ue_info = OpenAPI_ue_info_create(ue_list, true, sess->psi);
+        ogs_assert(ue_info);
+        OpenAPI_list_add(ue_info_list, ue_info);
+    }
+
+    if (!ue_info_list->count) {
+        ogs_debug("EnableGroupReachability: no joined UE on this MBS session, not sending");
+        OpenAPI_list_free(ue_info_list);
+        return NULL;
+    }
+
+    mcc = ogs_plmn_id_mcc_string(&mbs_sess->tmgi->plmn_id);
+    mnc = ogs_plmn_id_mnc_string(&mbs_sess->tmgi->plmn_id);
+    plmn_id = OpenAPI_plmn_id_create(mcc, mnc);
+    ogs_assert(plmn_id);
+    tmgi = OpenAPI_tmgi_create(ogs_strdup(mbs_sess->tmgi->mbs_service_id), plmn_id);
+    ogs_assert(tmgi);
+
+    EnableGroupReachabilityReqData = OpenAPI_enable_group_reachability_req_data_create(
+            ue_info_list, tmgi, NULL /* reachability_notify_uri */,
+            false /* is_mbs_service_area_null */, NULL /* mbs_service_area */, NULL /* mbs_service_area_info_list */,
+            NULL /* arp */, false /* is__5qi */, 0 /* _5qi */, NULL /* supported_features */);
+    ogs_assert(EnableGroupReachabilityReqData);
+
+    ogs_debug("Building EnableGroupReachability request [%d UE(s)]",
+            (int)ue_info_list->count);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *) OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *) OpenAPI_service_name_ToString(OpenAPI_service_name_namf_mt);
+    message.h.api.version = (char *) OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *) OGS_SBI_RESOURCE_NAME_UE_CONTEXTS;
+    message.h.resource.component[1] =
+        (char *) OGS_SBI_RESOURCE_NAME_ENABLE_GROUP_REACHABILITY;
+    message.EnableGroupReachabilityReqData = EnableGroupReachabilityReqData;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    OpenAPI_enable_group_reachability_req_data_free(EnableGroupReachabilityReqData);
 
     return request;
 }
