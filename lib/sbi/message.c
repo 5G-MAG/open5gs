@@ -307,6 +307,12 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_mbs_policy_data_free(message->MbsPolicyData);
     if (message->AcceptableMbsServInfo)
         cJSON_Delete(message->AcceptableMbsServInfo);
+    if (message->EnableGroupReachabilityReqData)
+        OpenAPI_enable_group_reachability_req_data_free(
+                message->EnableGroupReachabilityReqData);
+    if (message->EnableGroupReachabilityRspData)
+        OpenAPI_enable_group_reachability_rsp_data_free(
+                message->EnableGroupReachabilityRspData);
 
     /* HTTP Part */
     for (i = 0; i < message->num_of_part; i++) {
@@ -1995,6 +2001,14 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->MbsPolicyData) {
         item = OpenAPI_mbs_policy_data_convertToJSON(
                 message->MbsPolicyData);
+        ogs_assert(item);
+    } else if (message->EnableGroupReachabilityReqData) {
+        item = OpenAPI_enable_group_reachability_req_data_convertToJSON(
+                message->EnableGroupReachabilityReqData);
+        ogs_assert(item);
+    } else if (message->EnableGroupReachabilityRspData) {
+        item = OpenAPI_enable_group_reachability_rsp_data_convertToJSON(
+                message->EnableGroupReachabilityRspData);
         ogs_assert(item);
     }
 
@@ -3742,6 +3756,50 @@ static int parse_json(ogs_sbi_message_t *message,
                             ogs_error("JSON parse error");
                         }
                     }
+                }
+                break;
+
+            DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
+        case OpenAPI_service_name_namf_mt:
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_UE_CONTEXTS)
+                /* The EnableGroupReachability custom operation, whose URI puts the operation name in
+                 * the second path component: TS 29.518 V18.14.0 table 6.3.3.4.4.1-1 gives
+                 * "/ue-contexts/enable-group-reachability". Only that operation is decoded here;
+                 * this service's other operations act on an individual ueContext, whose own
+                 * identifier occupies that same component, so they are left to fall through. */
+                if (message->h.resource.component[1] &&
+                    !strcmp(message->h.resource.component[1],
+                            OGS_SBI_RESOURCE_NAME_ENABLE_GROUP_REACHABILITY)) {
+                    SWITCH(message->h.method)
+                    CASE(OGS_SBI_HTTP_METHOD_POST)
+                        if (message->res_status == 0) {
+                            message->EnableGroupReachabilityReqData =
+                                OpenAPI_enable_group_reachability_req_data_parseFromJSON(item);
+                            if (!message->EnableGroupReachabilityReqData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        } else if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                            message->EnableGroupReachabilityRspData =
+                                OpenAPI_enable_group_reachability_rsp_data_parseFromJSON(item);
+                            if (!message->EnableGroupReachabilityRspData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                        break;
+
+                    DEFAULT
+                        rv = OGS_ERROR;
+                        ogs_error("Unknown method [%s]", message->h.method);
+                    END
                 }
                 break;
 

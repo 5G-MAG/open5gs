@@ -131,6 +131,15 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_N1_N2_FAILURE_NOTIFY  "n1-n2-failure-notify"
 
 #define OGS_SBI_RESOURCE_NAME_UE_CONTEXTS           "ue-contexts"
+/* Namf_MT custom operation on the ueContexts collection.
+ *
+ * TS 29.518 V18.14.0 table 6.3.3.4.4.1-1 gives the custom operation URI as
+ * "/ue-contexts/enable-group-reachability", and the OpenAPI embedded in that same version agrees.
+ * The Namf_MT OpenAPI vendored under lib/sbi/support/ maps this operation onto a bare
+ * "POST /ue-contexts" instead; that is the form 3GPP corrected in TS 29.518 V18.1.0 (CR 0847,
+ * CP-230077, "Incorrect enable-group-reachability operation resource URI in the OpenAPI"), so the
+ * specification's URI is used here rather than the vendored file's. */
+#define OGS_SBI_RESOURCE_NAME_ENABLE_GROUP_REACHABILITY "enable-group-reachability"
 #define OGS_SBI_RESOURCE_NAME_N1_N2_MESSAGES        "n1-n2-messages"
 #define OGS_SBI_RESOURCE_NAME_TRANSFER              "transfer"
 #define OGS_SBI_RESOURCE_NAME_TRANSFER_UPDATE       "transfer-update"
@@ -707,6 +716,8 @@ typedef struct ogs_sbi_message_s {
     /* The AcceptableMbsServInfo members (accMbsServInfo, accMaxMbsBw) of a problem details body of
      * Npcf_MBSPolicyControl (TS 29.537 MbsExtProblemDetails), as the JSON object; NULL when it has none. */
     cJSON *AcceptableMbsServInfo;
+    OpenAPI_enable_group_reachability_req_data_t *EnableGroupReachabilityReqData;
+    OpenAPI_enable_group_reachability_rsp_data_t *EnableGroupReachabilityRspData;
 
     ogs_sbi_links_t *links;
 
