@@ -44,6 +44,11 @@ typedef struct smf_n1_n2_message_transfer_param_s {
  * "SMF pushed N1/N2 content with nothing waiting on a stream" response
  * shape), not a distinct response handling path. */
 #define SMF_TEST_ONLY_MBS_JOIN_TRIGGER                  7
+/* TS 23.247 cl.7.2.5.2 step 4b: the N2 SM information the SMF pushes for a UE named as reachable while
+ * a multicast MBS session activates. A state of its own rather than a reuse of SMF_NETWORK_REQUESTED_
+ * QOS_FLOW_MODIFICATION so the log and any future response handling can tell the two apart; the N2 IE
+ * type and the response handling are the same as that state's, and both switches say so. */
+#define SMF_MBS_SESSION_ACTIVATION                      8
     int state;
 
     ogs_pkbuf_t *n1smbuf;

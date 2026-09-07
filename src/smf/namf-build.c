@@ -119,6 +119,10 @@ ogs_sbi_request_t *smf_namf_comm_build_n1_n2_message_transfer(
          * NON-STANDARD TRIGGER: synthetic multicast join fired". code-derived,
          * no spec claim (this whole trigger is outside any 3GPP procedure). */
         case SMF_TEST_ONLY_MBS_JOIN_TRIGGER:
+        /* Same IE type: the MBS Session Setup or Modify Request List that carries the TMGI rides in a
+         * PDUSessionResourceModifyRequestTransfer (ngap-build.c), so the AMF must be told to relay it
+         * as PDU_RES_MOD_REQ. */
+        case SMF_MBS_SESSION_ACTIVATION:
             n2InfoContent.ngap_ie_type = OpenAPI_ngap_ie_type_PDU_RES_MOD_REQ;
             break;
         case SMF_UE_OR_NETWORK_REQUESTED_PDU_SESSION_RELEASE:

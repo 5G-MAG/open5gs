@@ -23,6 +23,9 @@
 #include "namf-handler.h"
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
+#include "mbs-join.h"
+#include "mbs-nas.h"
+#include "ngap-build.h"
 
 bool smf_namf_comm_handle_n1_n2_message_transfer(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
@@ -66,6 +69,9 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
      * switch branches only on the AMF's own generic HTTP status/cause here,
      * never on why the SMF decided to push. */
     case SMF_TEST_ONLY_MBS_JOIN_TRIGGER:
+    /* Same shape again: the SMF pushed N2 content on its own initiative with nothing waiting on a
+     * stream, and this switch branches on the AMF's generic status and cause, never on why. */
+    case SMF_MBS_SESSION_ACTIVATION:
         N1N2MessageTransferRspData = recvmsg->N1N2MessageTransferRspData;
         if (!N1N2MessageTransferRspData) {
             ogs_error("No N1N2MessageTransferRspData [status:%d]",
@@ -793,11 +799,98 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
  * was CM-IDLE and the AMF has paged them, so the answer arrives later over UEReachabilityInfoNotify
  * instead.
  *
- * This handler consumes the response and records which case it was. Acting on ueConnectedList, which
- * TS 23.247 V18.8.0 cl.7.2.5.2 step 4b defines as an Namf_Communication_N1N2MessageTransfer per named
- * UE, is a separate item: the same action is owed to the UEs that answer paging (step 8b), so it is
- * written once, where both paths reach it.
+ * ueConnectedList is acted on through smf_mbs_send_activation_n2_transfer() above, which is where
+ * cl.7.2.5.2 step 4b's obligation is quoted and where step 8b's identical one also lands.
  */
+/*
+ * TS 23.247 V18.8.0 cl.7.2.5.2 step 4b: "For each UE in the UE list included in step 4a, if the QoS
+ * profile(s) for associated PDU Session has not yet been provided, the SMF invokes
+ * Namf_Communication_N1N2MessageTransfer (N2 SM information (PDU Session ID, MBS Session ID, [QoS
+ * profile(s) for associated QoS flow(s)], [mapping information between the unicast QoS flow and
+ * multicast QoS flow])) to the AMF for the UE which is identified in step 4a."
+ *
+ * Step 8b asks for the same transfer for the UEs that answer paging, so both callers land here.
+ *
+ * \p supi_list names the UEs. Each is matched against this MBS session's own joined list rather than
+ * looked up globally, so a SUPI the AMF names that never joined this session is ignored rather than
+ * sent a modification for a session it is not part of.
+ *
+ * The N2 SM information is the same PDUSessionResourceModifyRequestTransfer the join path builds,
+ * carrying the MBS Session ID in the MBS Session Setup or Modify Request List. The bracketed QoS
+ * profile and QoS-flow mapping the clause allows are not built: ngap_build_pdu_session_resource_
+ * modify_request_transfer() has no source for either in this SMF, which its own comment records.
+ * No N1 content is sent, the clause listing only N2 SM information here.
+ */
+void smf_mbs_send_activation_n2_transfer(
+        smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *supi_list)
+{
+    OpenAPI_lnode_t *supi_node = NULL;
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!supi_list)
+        return;
+
+    if (!mbs_sess->tmgi) {
+        /* The N2 IE identifies the session by TMGI only, so a session known solely by SSM has nothing
+         * to put in it. */
+        ogs_error("MBS activation transfer: MBS session has no TMGI");
+        return;
+    }
+
+    OpenAPI_list_for_each(supi_list, supi_node) {
+        char *supi = supi_node->data;
+
+        if (!supi)
+            continue;
+
+        ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+            smf_sess_t *sess = NULL;
+            smf_ue_t *smf_ue = NULL;
+            smf_mbs_nas_session_info_t info;
+            ogs_list_t mbs_list;
+            smf_n1_n2_message_transfer_param_t param;
+
+            sess = smf_sess_find_by_id(join->sess_id);
+            if (!sess) continue;
+
+            smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+            if (!smf_ue || !smf_ue->supi) continue;
+
+            if (strcmp(smf_ue->supi, supi) != 0) continue;
+
+            /* The three fields ngap_build_pdu_session_resource_modify_request_transfer() gates the MBS
+             * Session Setup or Modify Request List on, set here from established facts rather than
+             * from a parsed NAS container: this SUPI is on this session's joined list, so the join is
+             * recognised and its session found by construction. */
+            memset(&info, 0, sizeof(info));
+            info.recognized = true;
+            info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+            info.mbs_sess_found = true;
+            info.tmgi = *mbs_sess->tmgi;
+
+            ogs_list_init(&mbs_list);
+            ogs_list_add(&mbs_list, &info.lnode);
+
+            memset(&param, 0, sizeof(param));
+            param.state = SMF_MBS_SESSION_ACTIVATION;
+            param.n2smbuf =
+                ngap_build_pdu_session_resource_modify_request_transfer(
+                        sess, false, &mbs_list);
+            if (!param.n2smbuf) {
+                ogs_error("[%s:%d] MBS activation transfer: build failed",
+                        smf_ue->supi, sess->psi);
+                continue;
+            }
+
+            ogs_info("[%s:%d] MBS activation: N2 SM information sent",
+                    smf_ue->supi, sess->psi);
+            smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+        }
+    }
+}
+
 void smf_namf_mt_handle_enable_group_reachability_response(
         smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
 {
@@ -817,6 +910,8 @@ void smf_namf_mt_handle_enable_group_reachability_response(
         EnableGroupReachabilityRspData->ue_connected_list) {
         ogs_info("EnableGroupReachability: %d UE(s) already CM-CONNECTED",
                 (int)EnableGroupReachabilityRspData->ue_connected_list->count);
+        smf_mbs_send_activation_n2_transfer(
+                mbs_sess, EnableGroupReachabilityRspData->ue_connected_list);
     } else {
         ogs_info("EnableGroupReachability: no UE CM-CONNECTED, AMF is paging");
     }
