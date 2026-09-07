@@ -76,6 +76,20 @@ int amf_sbi_open(void)
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
     }
 
+    /* Build NF service information. It will be transmitted to NRF.
+     * Namf_MT carries EnableGroupReachability (TS 29.518 cl.5.4.2.4.1; the handler in namf-handler.c
+     * carries the reading). Its consumer is the MB-SMF, so the AMF has to advertise namf-mt for the
+     * MB-SMF's NF discovery to resolve it. */
+    if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_namf_mt)) {
+        service = ogs_sbi_nf_service_build_default(
+                    nf_instance, OpenAPI_service_name_namf_mt);
+        ogs_assert(service);
+        ogs_sbi_nf_service_add_version(
+                    service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
+    }
+
     /* Initialize NRF NF Instance */
     nf_instance = ogs_sbi_self()->nrf_instance;
     if (nf_instance)

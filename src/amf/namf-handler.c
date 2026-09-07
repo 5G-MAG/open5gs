@@ -4710,3 +4710,103 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
                 NGAP_CauseTransport_transport_resource_unavailable);
 }
 
+/*
+ * Namf_MT Service - EnableGroupReachability service operation, invoked by the MB-SMF to make the UEs of
+ * a multicast MBS session reachable (TS 29.518 V18.14.0 cl.5.4.2.4.1).
+ *
+ * The response is a partition of the requested SUPIs by CM state, stated there as two cases. With at
+ * least one CM-CONNECTED, 200 carrying those SUPIs in ueConnectedList. With none:
+ *
+ * TS 29.518 V18.14.0 cl.5.4.2.4.1: "If all the UEs in the list of UEs included in
+ * EnableGroupReachabilityReqData are in CM-IDLE state, the AMF shall respond with "200 OK" status code."
+ *
+ * That is a 200 with no body, not an error: a fully CM-IDLE group is the normal case for a session
+ * activating after a quiet period.
+ *
+ * A requested SUPI this AMF has no UE context for is neither CM-CONNECTED nor CM-IDLE here; it is logged
+ * and left out of ueConnectedList, which is the same treatment cl.5.4.2.4.1's second case gives a UE this
+ * AMF cannot reach.
+ *
+ * Not covered here: paging the UEs left out of ueConnectedList, and the reachabilityNotifyUri callback
+ * (UEReachabilityInfoNotify, cl.5.4.2.5). Both are separate commits; this one answers the request.
+ */
+int amf_namf_mt_handle_enable_group_reachability(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    OpenAPI_enable_group_reachability_req_data_t *EnableGroupReachabilityReqData = NULL;
+    OpenAPI_enable_group_reachability_rsp_data_t EnableGroupReachabilityRspData;
+    OpenAPI_lnode_t *node = NULL, *supi_node = NULL;
+    OpenAPI_list_t *ue_connected_list = NULL;
+
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    EnableGroupReachabilityReqData = recvmsg->EnableGroupReachabilityReqData;
+    if (!EnableGroupReachabilityReqData) {
+        ogs_error("No EnableGroupReachabilityReqData");
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "No EnableGroupReachabilityReqData", NULL, NULL));
+        return OGS_ERROR;
+    }
+
+    /* Both are "M" in TS 29.518 table 6.3.6.2.7-1, so a request missing either is malformed rather
+     * than a group with nothing to do. */
+    if (!EnableGroupReachabilityReqData->ue_info_list ||
+        !EnableGroupReachabilityReqData->tmgi) {
+        ogs_error("No ueInfoList or tmgi");
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "No ueInfoList or tmgi", NULL, NULL));
+        return OGS_ERROR;
+    }
+
+    ue_connected_list = OpenAPI_list_create();
+    ogs_assert(ue_connected_list);
+
+    OpenAPI_list_for_each(EnableGroupReachabilityReqData->ue_info_list, node) {
+        OpenAPI_ue_info_t *ue_info = node->data;
+
+        if (!ue_info || !ue_info->ue_list)
+            continue;
+
+        OpenAPI_list_for_each(ue_info->ue_list, supi_node) {
+            char *supi = supi_node->data;
+            amf_ue_t *amf_ue = NULL;
+
+            if (!supi)
+                continue;
+
+            amf_ue = amf_ue_find_by_supi(supi);
+            if (!amf_ue) {
+                ogs_warn("EnableGroupReachability: unknown UE [%s]", supi);
+                continue;
+            }
+
+            if (CM_CONNECTED(amf_ue))
+                OpenAPI_list_add(ue_connected_list, ogs_strdup(supi));
+        }
+    }
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    memset(&EnableGroupReachabilityRspData, 0, sizeof(EnableGroupReachabilityRspData));
+
+    if (ue_connected_list->count) {
+        EnableGroupReachabilityRspData.ue_connected_list = ue_connected_list;
+        sendmsg.EnableGroupReachabilityRspData = &EnableGroupReachabilityRspData;
+    }
+
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+    ogs_assert(response);
+
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+    OpenAPI_list_for_each(ue_connected_list, node)
+        ogs_free(node->data);
+    OpenAPI_list_free(ue_connected_list);
+
+    return OGS_OK;
+}

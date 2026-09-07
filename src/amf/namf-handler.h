@@ -177,6 +177,10 @@ void amf_namf_send_mbs_broadcast_context_release_response(amf_mbs_context_t *mbs
 int amf_namf_mbs_comm_handle_n2_message_transfer(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
+/* Namf_MT Service - EnableGroupReachability service operation (TS 29.518 cl.5.4.2.4.1) */
+int amf_namf_mt_handle_enable_group_reachability(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
 #ifdef __cplusplus
 }
 #endif
