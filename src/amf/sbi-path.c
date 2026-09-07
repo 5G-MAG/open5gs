@@ -1107,3 +1107,51 @@ bool amf_sess_have_session_release_pending(amf_sess_t *sess)
 
     return false;
 }
+
+/*
+ * Sends UEReachabilityInfoNotify for every multicast MBS session this UE was being paged for, then
+ * clears them, since once reported the UE is no longer pending for that session.
+ *
+ * TS 23.247 V18.8.0 cl.7.2.5.2 step 6: "Based on the received UE reachability Notification Address in
+ * step 3, the AMF identifies and notifies the related SMF of the UE(s), which are reachable now and
+ * the Location Information, by using the Namf_MT_UEReachabilityInfoNotify message."
+ *
+ * Called from amf_ue_associate_ran_ue() (context.c) at the moment the UE stops being CM-IDLE, which is
+ * the only place that transition happens.
+ */
+void amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue)
+{
+    amf_mbs_reachability_t *reachability = NULL, *next = NULL;
+
+    ogs_assert(amf_ue);
+
+    if (!amf_ue->supi) {
+        ogs_error("UEReachabilityInfoNotify: UE has no SUPI, not sent");
+        amf_ue_remove_all_mbs_reachability(amf_ue);
+        return;
+    }
+
+    ogs_list_for_each_safe(&amf_ue->mbs_reachability_list, next, reachability) {
+        ogs_sbi_request_t *request = NULL;
+
+        if (!reachability->client) {
+            ogs_error("UEReachabilityInfoNotify: no client for [%s], not sent",
+                    reachability->notify_uri);
+            continue;
+        }
+
+        request = amf_namf_mt_build_ue_reachability_info_notify(
+                reachability, amf_ue->supi);
+        if (!request) {
+            ogs_error("amf_namf_mt_build_ue_reachability_info_notify() failed");
+            continue;
+        }
+
+        ogs_expect(true == ogs_sbi_send_request_to_client(
+                    reachability->client, client_notify_cb, request, NULL));
+
+        ogs_sbi_request_free(request);
+    }
+
+    amf_ue_remove_all_mbs_reachability(amf_ue);
+}

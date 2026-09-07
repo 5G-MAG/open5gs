@@ -19,6 +19,7 @@
 #include <inttypes.h>
 
 #include "ngap-path.h"
+#include "sbi-path.h"
 
 static amf_context_t self;
 
@@ -2110,6 +2111,7 @@ amf_ue_t *amf_ue_add(ran_ue_t *ran_ue)
     amf_ue->to_release_session_list = OpenAPI_list_create();
 
     ogs_list_init(&amf_ue->sess_list);
+    ogs_list_init(&amf_ue->mbs_reachability_list);
 
     /* Initialization */
     amf_ue->gnb_ostream_id = ran_ue->gnb_ostream_id;
@@ -2156,6 +2158,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
 
     /* Remove all session context */
     amf_sess_remove_all(amf_ue);
+
+    amf_ue_remove_all_mbs_reachability(amf_ue);
 
     if (amf_ue->current.m_tmsi) {
         ogs_hash_unset_if_owner(self.guti_ue_hash,
@@ -2813,10 +2817,91 @@ OpenAPI_rat_type_e amf_ue_rat_type(amf_ue_t *amf_ue)
     return gnb->rat_type;
 }
 
+void amf_ue_add_mbs_reachability(
+        amf_ue_t *amf_ue, ogs_tmgi_t *tmgi, char *notify_uri)
+{
+    amf_mbs_reachability_t *reachability = NULL;
+
+    bool uri_rc;
+    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+    char *fqdn = NULL;
+    uint16_t fqdn_port = 0;
+    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+
+    ogs_assert(amf_ue);
+    ogs_assert(tmgi);
+    ogs_assert(notify_uri);
+
+    /* Already recorded for this session: a repeated activation must not queue a second notification
+     * for the same UE. Compared on the wire encoding, which is the whole PLMN, plus the service id. */
+    ogs_list_for_each(&amf_ue->mbs_reachability_list, reachability) {
+        if (memcmp(&reachability->tmgi.plmn_id, &tmgi->plmn_id,
+                    OGS_PLMN_ID_LEN) == 0 &&
+            reachability->tmgi.mbs_service_id && tmgi->mbs_service_id &&
+            strcmp(reachability->tmgi.mbs_service_id,
+                    tmgi->mbs_service_id) == 0)
+            return;
+    }
+
+    reachability = ogs_calloc(1, sizeof(*reachability));
+    ogs_assert(reachability);
+
+    reachability->tmgi.plmn_id = tmgi->plmn_id;
+    if (tmgi->mbs_service_id)
+        reachability->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    reachability->notify_uri = ogs_strdup(notify_uri);
+
+    /* The consumer named this URI, so it is not an NF this AMF can reach through NRF discovery; the
+     * client is resolved from the URI itself, as the Namf_MBSBroadcast notifyUri is. */
+    uri_rc = ogs_sbi_getaddr_from_uri(
+            &scheme, &fqdn, &fqdn_port, &addr, &addr6, notify_uri);
+    if (uri_rc == false || scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("EnableGroupReachability: invalid reachabilityNotifyUri [%s]",
+                notify_uri);
+    } else {
+        reachability->client =
+            ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!reachability->client)
+            reachability->client =
+                ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!reachability->client)
+            ogs_error("EnableGroupReachability: ogs_sbi_client_add() failed "
+                    "for reachabilityNotifyUri");
+    }
+    ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+
+    ogs_list_add(&amf_ue->mbs_reachability_list, reachability);
+}
+
+void amf_ue_remove_all_mbs_reachability(amf_ue_t *amf_ue)
+{
+    amf_mbs_reachability_t *reachability = NULL, *next = NULL;
+
+    ogs_assert(amf_ue);
+
+    ogs_list_for_each_safe(&amf_ue->mbs_reachability_list, next, reachability) {
+        ogs_list_remove(&amf_ue->mbs_reachability_list, reachability);
+        if (reachability->tmgi.mbs_service_id)
+            ogs_free(reachability->tmgi.mbs_service_id);
+        if (reachability->notify_uri)
+            ogs_free(reachability->notify_uri);
+        ogs_free(reachability);
+    }
+}
+
 void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
 {
     ogs_assert(amf_ue);
     ogs_assert(ran_ue);
+
+    /* TS 23.247 cl.7.2.5.2 step 6: a UE that was paged for a multicast MBS session answers with a
+     * Service Request, and this association is where that becomes CM-CONNECTED. Tested before the
+     * assignment, so a handover, which associates a UE that was already connected, reports nothing. */
+    if (CM_IDLE(amf_ue) &&
+        ogs_list_first(&amf_ue->mbs_reachability_list))
+        amf_sbi_send_ue_reachability_info_notify(amf_ue);
 
     amf_ue->ran_ue_id = ran_ue->id;
     ran_ue->amf_ue_id = amf_ue->id;

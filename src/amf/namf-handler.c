@@ -4731,7 +4731,10 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
  * response is sent: the SMF's request is answered first so a slow NGAP write cannot delay it, and the
  * clause orders the response (step 4a) before the paging (step 5) in any case.
  *
- * Not covered here: the reachabilityNotifyUri callback (UEReachabilityInfoNotify, cl.5.4.2.5).
+ * When the request carries a reachabilityNotifyUri, each CM-IDLE UE also gets a pending record of it
+ * (amf_ue_add_mbs_reachability(), context.c), which amf_ue_associate_ran_ue() acts on the moment that
+ * UE stops being CM-IDLE. Without the URI nothing is recorded: the attribute is optional, and an AMF
+ * with nowhere to report to has nothing to remember.
  */
 int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -4804,6 +4807,19 @@ int amf_namf_mt_handle_enable_group_reachability(
             if (CM_CONNECTED(amf_ue)) {
                 OpenAPI_list_add(ue_connected_list, ogs_strdup(supi));
                 continue;
+            }
+
+            /* Remember where to report this UE coming back, if the consumer asked to be told.
+             * Recorded per UE rather than per paging area: the notification names the UE, and the
+             * UE is what the AMF observes becoming reachable. */
+            if (EnableGroupReachabilityReqData->reachability_notify_uri) {
+                ogs_tmgi_t pending_tmgi;
+
+                memset(&pending_tmgi, 0, sizeof(pending_tmgi));
+                ogs_sbi_parse_tmgi(&pending_tmgi,
+                        EnableGroupReachabilityReqData->tmgi);
+                amf_ue_add_mbs_reachability(amf_ue, &pending_tmgi,
+                        EnableGroupReachabilityReqData->reachability_notify_uri);
             }
 
             /* CM-IDLE: its last known TAI joins the paging area. One entry per distinct TAI, since

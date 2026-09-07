@@ -54,6 +54,10 @@ bool amf_namf_ran_id_list_has_gnb(const OpenAPI_list_t *ran_id_list, const amf_g
 OpenAPI_list_t *amf_namf_build_n2_mbs_sm_info_list(ogs_sbi_message_t *message, ogs_list_t *n2_info_list);
 void amf_namf_free_n2_mbs_sm_info_list(OpenAPI_list_t *list);
 
+/* Namf_MT UEReachabilityInfoNotify for one reachable UE (TS 29.518 cl.5.4.2.5.1) */
+ogs_sbi_request_t *amf_namf_mt_build_ue_reachability_info_notify(
+        amf_mbs_reachability_t *reachability, char *supi);
+
 #ifdef __cplusplus
 }
 #endif

@@ -162,6 +162,15 @@ typedef struct amf_context_s {
 
 } amf_context_t;
 
+/* A pending UE reachability notification: which MBS session, and where to report it. */
+typedef struct amf_mbs_reachability_s {
+    ogs_lnode_t         lnode;
+
+    ogs_tmgi_t          tmgi;       /* mbs_service_id is owned here */
+    char                *notify_uri;
+    ogs_sbi_client_t    *client;
+} amf_mbs_reachability_t;
+
 typedef struct amf_gnb_s {
     ogs_lnode_t     lnode;
 
@@ -568,6 +577,13 @@ struct amf_ue_s {
     ogs_slice_data_t slice[OGS_MAX_NUM_OF_SLICE];
 
     uint64_t        am_policy_control_features; /* SBI Features */
+
+    /* One entry per multicast MBS session this UE is being paged for, added when the AMF answers
+     * Namf_MT EnableGroupReachability with this UE in CM-IDLE and the request carried a
+     * reachabilityNotifyUri, removed when the UE becomes CM-CONNECTED and the notification is sent
+     * (TS 23.247 cl.7.2.5.2 steps 5 and 6). A list rather than a single entry because two sessions
+     * can activate while the same UE is idle. */
+    ogs_list_t      mbs_reachability_list;
 
 #define CM_CONNECTED(__aMF) \
     ((__aMF) && \
@@ -1342,6 +1358,11 @@ OpenAPI_rat_type_e amf_ue_rat_type(amf_ue_t *amf_ue);
  */
 void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue);
 void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue);
+
+/* Pending UE reachability notifications (TS 23.247 cl.7.2.5.2 steps 5 to 6) */
+void amf_ue_add_mbs_reachability(
+        amf_ue_t *amf_ue, ogs_tmgi_t *tmgi, char *notify_uri);
+void amf_ue_remove_all_mbs_reachability(amf_ue_t *amf_ue);
 void source_ue_associate_target_ue(ran_ue_t *source_ue, ran_ue_t *target_ue);
 void source_ue_deassociate_target_ue(ran_ue_t *ran_ue);
 

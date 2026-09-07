@@ -149,6 +149,9 @@ bool amf_sbi_send_mbs_broadcast_transport_request(
 bool amf_ue_have_session_release_pending(amf_ue_t *amf_ue);
 bool amf_sess_have_session_release_pending(amf_sess_t *sess);
 
+/* UEReachabilityInfoNotify for a UE that has just become CM-CONNECTED (TS 23.247 cl.7.2.5.2 step 6) */
+void amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue);
+
 #ifdef __cplusplus
 }
 #endif
