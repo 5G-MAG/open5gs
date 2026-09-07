@@ -128,6 +128,8 @@
 #include "model/enable_group_reachability_req_data.h"
 #include "model/enable_group_reachability_rsp_data.h"
 #include "model/ue_info.h"
+#include "model/reachable_ue_info.h"
+#include "model/reachability_notification_data.h"
 #include "model/context_update_rsp_data.h"
 #include "model/context_update_action.h"
 #include "model/nmbsmf_n2_mbs_sm_info.h"

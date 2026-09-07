@@ -1861,6 +1861,8 @@ libsbi_openapi_sources = files('''
     model/qos_info.c
     model/ran_failure.c
     model/ran_failure_indication.c
+    model/reachability_notification_data.c
+    model/reachable_ue_info.c
     model/reporting_mode.c
     model/status_notify_req_data.c
     model/status_subscribe_req_data.c
