@@ -52,6 +52,9 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
  * answer of \p answers for each, \p count of them (1..SMF_MBS_MAX_TRANSPORT_ANSWERS). */
 ogs_sbi_response_t *smf_namf_build_transport_answers_response(
         OpenAPI_context_status_notification_t *notification, const smf_mbs_transport_answer_t *answers, int count);
+/* Namf_MT EnableGroupReachability response (TS 29.518 cl.5.4.2.4.1) */
+void smf_namf_mt_handle_enable_group_reachability_response(
+        smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg);
 
 #ifdef __cplusplus
 }

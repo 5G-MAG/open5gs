@@ -21,6 +21,7 @@
 #include "ogs-proto.h"
 
 #include "sbi-path.h"
+#include "namf-build.h"
 #include "pfcp-path.h"
 #include "ngap-build.h"
 #include "nmbsmf-handler.h"
@@ -1726,6 +1727,10 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
     // TODO (davidjw): Not handling the 307 Temporary Redirect and 308 Permanent Redirect errors for now
     ogs_debug("MBS Session update request received");
 
+    /* Set when this PATCH moves the session into ACTIVE, so that the activation procedure (the Namf_MT
+     * EnableGroupReachability) is started once, after the AF has been answered, rather than inside the patch loop. */
+    bool activation_started = false;
+
     ogs_assert(stream);
     ogs_assert(message);
     ogs_assert(mbs_sess);
@@ -1793,7 +1798,19 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
                         "MODIFICATION_NOT_ALLOWED");
                 return false;
             }
-            mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_FromString(cJSON_GetStringValue(patch_item->value->json));
+            {
+                OpenAPI_mbs_session_activity_status_e was = mbs_sess->activity_status;
+                mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_FromString(
+                        cJSON_GetStringValue(patch_item->value->json));
+                /* Only the transition into ACTIVE starts the activation procedure, not every PATCH
+                 * naming activityStatus. TS 23.247 V18.8.0 clause 7.2.5.1 describes it as the state
+                 * change: "The multicast session state transits from Inactive to Active after MBS
+                 * Session activation procedure". Acting on an ACTIVE-to-ACTIVE write would page the
+                 * UEs again for a session that is already active. */
+                if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE &&
+                    was != OpenAPI_mbs_session_activity_status_ACTIVE)
+                    activation_started = true;
+            }
             break;
         CASE("/mbsSessionId")
         CASE("/mbsSessionId/tmgi")
@@ -1903,7 +1920,23 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
         return sent;
     }
 
-    return smf_nmbsmf_mbs_session_patch_apply(mbs_sess, stream, message, message->PatchItemList, has_modifications);
+    {
+        bool applied = smf_nmbsmf_mbs_session_patch_apply(
+                mbs_sess, stream, message, message->PatchItemList, has_modifications);
+
+        /* TS 23.247 V18.8.0 clause 7.2.5.2 step 3, issued after the AF has been answered so that a slow or unreachable
+         * AMF cannot delay this Update response. The builder returns NULL, and nothing is sent, when the session carries
+         * no TMGI or has no joined UE whose PDU session still resolves. */
+        if (applied && activation_started) {
+            int r_egr = smf_sbi_old_discover_and_send(
+                    OpenAPI_service_name_namf_mt, NULL,
+                    smf_namf_mt_build_enable_group_reachability_request,
+                    mbs_sess, NULL, 0, NULL);
+            ogs_expect(r_egr == OGS_OK);
+        }
+
+        return applied;
+    }
 }
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai)

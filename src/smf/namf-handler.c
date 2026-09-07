@@ -784,3 +784,40 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
 
     return true;
 }
+
+/*
+ * Namf_MT EnableGroupReachability response (TS 29.518 V18.14.0 cl.5.4.2.4.1).
+ *
+ * The AMF answers 200 either way; what distinguishes the two cases is whether a body is present. With
+ * one, ueConnectedList names the UEs that were already CM-CONNECTED. Without one, every requested UE
+ * was CM-IDLE and the AMF has paged them, so the answer arrives later over UEReachabilityInfoNotify
+ * instead.
+ *
+ * This handler consumes the response and records which case it was. Acting on ueConnectedList, which
+ * TS 23.247 V18.8.0 cl.7.2.5.2 step 4b defines as an Namf_Communication_N1N2MessageTransfer per named
+ * UE, is a separate item: the same action is owed to the UEs that answer paging (step 8b), so it is
+ * written once, where both paths reach it.
+ */
+void smf_namf_mt_handle_enable_group_reachability_response(
+        smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    OpenAPI_enable_group_reachability_rsp_data_t *EnableGroupReachabilityRspData = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(recvmsg);
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK) {
+        ogs_error("EnableGroupReachability failed [%d]", recvmsg->res_status);
+        return;
+    }
+
+    EnableGroupReachabilityRspData = recvmsg->EnableGroupReachabilityRspData;
+
+    if (EnableGroupReachabilityRspData &&
+        EnableGroupReachabilityRspData->ue_connected_list) {
+        ogs_info("EnableGroupReachability: %d UE(s) already CM-CONNECTED",
+                (int)EnableGroupReachabilityRspData->ue_connected_list->count);
+    } else {
+        ogs_info("EnableGroupReachability: no UE CM-CONNECTED, AMF is paging");
+    }
+}
