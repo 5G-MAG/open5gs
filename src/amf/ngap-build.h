@@ -140,6 +140,10 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
  */
 ogs_pkbuf_t *ngap_build_distribution_release_response(ogs_tmgi_t *tmgi);
 
+/* MULTICAST GROUP PAGING (TS 38.413 cl.8.5.2); see the definition for what is and is not built. */
+ogs_pkbuf_t *ngap_build_multicast_group_paging(
+    ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai);
+
 #ifdef __cplusplus
 }
 #endif

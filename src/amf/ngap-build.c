@@ -4472,3 +4472,129 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
 
     return ogs_ngap_encode(&pdu);
 }
+
+/*
+ * MULTICAST GROUP PAGING (TS 38.413 V18.10.0 cl.8.5.2.1): "The purpose of the Multicast Group Paging
+ * procedure is to enable the AMF to notify CM-IDLE UEs which have joined a multicast MBS session about
+ * its activation."
+ *
+ * \p tai_list carries the TAIs making up the paging area. cl.9.2.4.2's range bounds cap one Multicast
+ * Group Paging Area Item at maxnoofTAIforPaging TAIs and the list at maxnoofPagingAreas items, so the TAIs are split
+ * across as many items as they need rather than truncated: the paging area is the union of the items.
+ * Only if the split needs more than maxnoofPagingAreas items are the remaining TAIs dropped, which is
+ * logged as an error rather than passed over, since it means part of the area is not paged.
+ *
+ * The UE Paging List IE is deliberately not built. Its UE Identity Index Value is defined in cl.9.3.3.23
+ * only by reference to TS 38.304, a document this work does not hold, so no encoding of it
+ * can be claimed correct here. The IE is optional, and the message stays conformant without it:
+ *
+ * TS 38.413 V18.10.0 cl.8.5.2.2: "If absent, the NG-RAN node shall perform multicast group paging of
+ * the MBS session in all paging occasions within at least one default paging cycle, as specified in
+ * TS 38.304 [12]."
+ *
+ * That is a wider page than a UE list would give, not a missed one.
+ */
+ogs_pkbuf_t *ngap_build_multicast_group_paging(
+        ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_MulticastGroupPaging_t *MulticastGroupPaging = NULL;
+
+    NGAP_MulticastGroupPagingIEs_t *ie = NULL;
+
+    NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
+    NGAP_MulticastGroupPagingAreaList_t *MulticastGroupPagingAreaList = NULL;
+
+    int i;
+
+    ogs_assert(tmgi);
+    ogs_assert(tai_list);
+
+    if (num_of_tai < 1) {
+        ogs_error("MulticastGroupPaging: no TAI in the paging area");
+        return NULL;
+    }
+
+    ogs_debug("MulticastGroupPaging");
+
+    memset(&pdu, 0, sizeof (NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(NGAP_InitiatingMessage_t));
+    ogs_assert(pdu.choice.initiatingMessage);
+
+    initiatingMessage = pdu.choice.initiatingMessage;
+    initiatingMessage->procedureCode =
+        NGAP_ProcedureCode_id_MulticastGroupPaging;
+    initiatingMessage->criticality = NGAP_Criticality_ignore;
+    initiatingMessage->value.present =
+        NGAP_InitiatingMessage__value_PR_MulticastGroupPaging;
+
+    MulticastGroupPaging = CALLOC(1, sizeof(*MulticastGroupPaging));
+    ogs_assert(MulticastGroupPaging);
+    initiatingMessage->value.choice.MulticastGroupPaging = MulticastGroupPaging;
+    MulticastGroupPaging->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_MulticastGroupPaging);
+    ogs_assert(MulticastGroupPaging->protocolIEs);
+
+    ie = CALLOC(1, sizeof(NGAP_MulticastGroupPagingIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(MulticastGroupPaging->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_MulticastGroupPagingIEs__value_PR_MBS_SessionID;
+
+    ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
+    ogs_assert(ie->value.choice.MBS_SessionID);
+    mBS_SessionID = ie->value.choice.MBS_SessionID;
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+
+    ie = CALLOC(1, sizeof(NGAP_MulticastGroupPagingIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(MulticastGroupPaging->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MulticastGroupPagingAreaList;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present =
+        NGAP_MulticastGroupPagingIEs__value_PR_MulticastGroupPagingAreaList;
+
+    ie->value.choice.MulticastGroupPagingAreaList =
+        CALLOC(1, sizeof(*ie->value.choice.MulticastGroupPagingAreaList));
+    ogs_assert(ie->value.choice.MulticastGroupPagingAreaList);
+    MulticastGroupPagingAreaList = ie->value.choice.MulticastGroupPagingAreaList;
+
+    for (i = 0; i < num_of_tai; i++) {
+        NGAP_MulticastGroupPagingAreaItem_t *AreaItem = NULL;
+        NGAP_TAI_t *tAI = NULL;
+
+        if (i % NGAP_maxnoofTAIforPaging == 0) {
+            if (MulticastGroupPagingAreaList->list.count >=
+                    NGAP_maxnoofPagingAreas) {
+                ogs_error("MulticastGroupPaging: paging area needs more than "
+                        "%d items for %d TAIs, %d TAIs not paged",
+                        NGAP_maxnoofPagingAreas, num_of_tai, num_of_tai - i);
+                break;
+            }
+            AreaItem = CALLOC(1, sizeof(NGAP_MulticastGroupPagingAreaItem_t));
+            ogs_assert(AreaItem);
+            AreaItem->multicastGroupPagingArea =
+                CALLOC(1, sizeof(*AreaItem->multicastGroupPagingArea));
+            ogs_assert(AreaItem->multicastGroupPagingArea);
+            AreaItem->multicastGroupPagingArea->mBS_AreaTAIList =
+                CALLOC(1, sizeof(*AreaItem->multicastGroupPagingArea->mBS_AreaTAIList));
+            ogs_assert(AreaItem->multicastGroupPagingArea->mBS_AreaTAIList);
+            ASN_SEQUENCE_ADD(&MulticastGroupPagingAreaList->list, AreaItem);
+        }
+
+        AreaItem = MulticastGroupPagingAreaList->list.array[
+                MulticastGroupPagingAreaList->list.count - 1];
+
+        tAI = CALLOC(1, sizeof(NGAP_TAI_t));
+        ogs_assert(tAI);
+        ASN_SEQUENCE_ADD(
+                &AreaItem->multicastGroupPagingArea->mBS_AreaTAIList->list, tAI);
+        ogs_ngap_5gs_tai_to_ASN(&tai_list[i], tAI);
+    }
+
+    return ogs_ngap_encode(&pdu);
+}

@@ -941,3 +941,82 @@ int ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi)
 
     return rv;
 }
+
+/*
+ * TS 23.247 V18.8.0 cl.7.2.5.2 step 5 states where the message goes: "The AMF sends a Multicast Group
+ * paging request message to the NG-RAN node(s) belonging to this Multicast Paging Area with the involved
+ * UE list and TMGI as the identifier to be paged if the related NG-RAN node(s) support MBS."
+ *
+ * "Belonging to this Multicast Paging Area" is resolved the same way ngap_send_paging() resolves a
+ * single UE's paging area: a gNB is in it when one of the TAs it declared at NG Setup matches a TAI in
+ * \p tai_list, PLMN and TAC together.
+ *
+ * "if the related NG-RAN node(s) support MBS" is not filtered on: NG Setup carries no MBS support
+ * indication that this AMF stores (amf_gnb_t has no such field), so there is nothing to test. A gNB
+ * without MBS support answers an unknown procedure code with an Error Indication rather than acting on
+ * it. The same clause's fallback for that case, per-UE Paging as in TS 23.502, is not implemented.
+ */
+int ngap_send_multicast_group_paging(
+        ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai)
+{
+    ogs_pkbuf_t *ngapbuf = NULL;
+    amf_gnb_t *gnb = NULL;
+    int i, j, k;
+    int sent = 0;
+
+    ogs_assert(tmgi);
+    ogs_assert(tai_list);
+
+    ogs_debug("Multicast Group Paging");
+
+    ngapbuf = ngap_build_multicast_group_paging(tmgi, tai_list, num_of_tai);
+    if (!ngapbuf) {
+        ogs_error("ngap_build_multicast_group_paging() failed");
+        return OGS_ERROR;
+    }
+
+    ogs_list_for_each(&amf_self()->gnb_list, gnb) {
+        bool in_paging_area = false;
+
+        for (i = 0; i < gnb->num_of_supported_ta_list && !in_paging_area; i++) {
+            for (j = 0; j < gnb->supported_ta_list[i].num_of_bplmn_list &&
+                    !in_paging_area; j++) {
+                for (k = 0; k < num_of_tai; k++) {
+                    if (memcmp(&gnb->supported_ta_list[i].bplmn_list[j].plmn_id,
+                                &tai_list[k].plmn_id, OGS_PLMN_ID_LEN) == 0 &&
+                        gnb->supported_ta_list[i].tac.v == tai_list[k].tac.v) {
+                        in_paging_area = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (!in_paging_area)
+            continue;
+
+        /* ngap_send_to_gnb() takes ownership of the buffer it is given, so each gNB needs its own
+         * copy; the template is freed once after the loop and never sent itself. */
+        ogs_pkbuf_t *ngapbuf_copy = ogs_pkbuf_copy(ngapbuf);
+        if (!ngapbuf_copy) {
+            ogs_error("ogs_pkbuf_copy() failed");
+            break;
+        }
+
+        if (ngap_send_to_gnb(gnb, ngapbuf_copy, NGAP_NON_UE_SIGNALLING) !=
+                OGS_OK) {
+            ogs_error("ngap_send_to_gnb() failed");
+            break;
+        }
+        sent++;
+    }
+
+    ogs_pkbuf_free(ngapbuf);
+
+    if (!sent) {
+        ogs_warn("Multicast Group Paging: no gNB in the paging area");
+        return OGS_NOTFOUND;
+    }
+
+    return OGS_OK;
+}

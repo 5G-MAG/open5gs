@@ -4727,8 +4727,11 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
  * and left out of ueConnectedList, which is the same treatment cl.5.4.2.4.1's second case gives a UE this
  * AMF cannot reach.
  *
- * Not covered here: paging the UEs left out of ueConnectedList, and the reachabilityNotifyUri callback
- * (UEReachabilityInfoNotify, cl.5.4.2.5). Both are separate commits; this one answers the request.
+ * The UEs left out of ueConnectedList are paged, per TS 23.247 V18.8.0 cl.7.2.5.2 step 5, after the
+ * response is sent: the SMF's request is answered first so a slow NGAP write cannot delay it, and the
+ * clause orders the response (step 4a) before the paging (step 5) in any case.
+ *
+ * Not covered here: the reachabilityNotifyUri callback (UEReachabilityInfoNotify, cl.5.4.2.5).
  */
 int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -4740,6 +4743,15 @@ int amf_namf_mt_handle_enable_group_reachability(
 
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
+
+    ogs_tmgi_t tmgi;
+    ogs_5gs_tai_t *idle_tai = NULL;
+    int num_of_idle_tai = 0;
+
+    /* The paging area cannot carry more TAIs than the NGAP message can: TS 38.413 cl.9.2.4.2's range
+     * bounds cap the Multicast Group Paging Area List at maxnoofPagingAreas items of
+     * maxnoofTAIforPaging TAIs each. */
+    const int max_idle_tai = NGAP_maxnoofPagingAreas * NGAP_maxnoofTAIforPaging;
 
     ogs_assert(stream);
     ogs_assert(recvmsg);
@@ -4767,6 +4779,9 @@ int amf_namf_mt_handle_enable_group_reachability(
     ue_connected_list = OpenAPI_list_create();
     ogs_assert(ue_connected_list);
 
+    idle_tai = ogs_calloc(max_idle_tai, sizeof(ogs_5gs_tai_t));
+    ogs_assert(idle_tai);
+
     OpenAPI_list_for_each(EnableGroupReachabilityReqData->ue_info_list, node) {
         OpenAPI_ue_info_t *ue_info = node->data;
 
@@ -4786,8 +4801,43 @@ int amf_namf_mt_handle_enable_group_reachability(
                 continue;
             }
 
-            if (CM_CONNECTED(amf_ue))
+            if (CM_CONNECTED(amf_ue)) {
                 OpenAPI_list_add(ue_connected_list, ogs_strdup(supi));
+                continue;
+            }
+
+            /* CM-IDLE: its last known TAI joins the paging area. One entry per distinct TAI, since
+             * the area is a set of TAIs and not a list of UEs.
+             *
+             * Known limitation. TS 23.247 cl.7.2.5.2 step 5 puts the paging area at the union of the
+             * registration areas of the CM-IDLE UEs. This AMF keeps no registration area per UE,
+             * only nr_tai, so the area built here is narrower: a UE that moved within its
+             * registration area since going idle may not be paged. */
+            {
+                int t;
+                bool already = false;
+
+                for (t = 0; t < num_of_idle_tai; t++) {
+                    if (memcmp(&idle_tai[t], &amf_ue->nr_tai,
+                                sizeof(ogs_5gs_tai_t)) == 0) {
+                        already = true;
+                        break;
+                    }
+                }
+                if (already)
+                    continue;
+
+                if (num_of_idle_tai >= max_idle_tai) {
+                    ogs_error("EnableGroupReachability: paging area already "
+                            "holds %d TAIs, UE [%s] not paged",
+                            max_idle_tai, supi);
+                    continue;
+                }
+
+                memcpy(&idle_tai[num_of_idle_tai], &amf_ue->nr_tai,
+                        sizeof(ogs_5gs_tai_t));
+                num_of_idle_tai++;
+            }
         }
     }
 
@@ -4807,6 +4857,22 @@ int amf_namf_mt_handle_enable_group_reachability(
     OpenAPI_list_for_each(ue_connected_list, node)
         ogs_free(node->data);
     OpenAPI_list_free(ue_connected_list);
+
+    if (num_of_idle_tai) {
+        /* ogs_sbi_parse_tmgi() aliases the request's strings rather than copying them, and recvmsg
+         * outlives this call, so tmgi stays valid for the send below and owns nothing to free. */
+        memset(&tmgi, 0, sizeof(tmgi));
+        ogs_sbi_parse_tmgi(&tmgi, EnableGroupReachabilityReqData->tmgi);
+
+        /* OGS_NOTFOUND here means no gNB declared a TA in the area, which is a deployment fact
+         * rather than a failure of this handler; ngap_send_multicast_group_paging() has already
+         * warned. Either way the response above has been sent and stands. */
+        if (ngap_send_multicast_group_paging(
+                    &tmgi, idle_tai, num_of_idle_tai) == OGS_ERROR)
+            ogs_error("ngap_send_multicast_group_paging() failed");
+    }
+
+    ogs_free(idle_tai);
 
     return OGS_OK;
 }
