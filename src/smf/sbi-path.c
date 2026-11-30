@@ -82,6 +82,10 @@ int smf_sbi_open(void)
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MBSF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AF);
+        /* The AMF and the SMF consume ContextUpdate: TS 29.532 V19.3.0 clause 5.3.2.5.1, "The NF Service Consumer
+         * (e.g. AMF or SMF) shall update the MBS session context" */
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
     }
 
     /* Initialize NRF NF Instance */
