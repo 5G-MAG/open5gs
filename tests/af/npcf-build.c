@@ -408,6 +408,49 @@ ogs_sbi_request_t *af_npcf_policyauthorization_build_create(
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);
 
+    /* the QoS monitoring subscription of a test is given as JSON text (more than the fields above) */
+    if (request && request->http.content && af_param->qos_mon_json) {
+        cJSON *body = cJSON_Parse(request->http.content);
+        cJSON *asc = cJSON_GetObjectItem(body, "ascReqData");
+        cJSON *add = cJSON_Parse(af_param->qos_mon_json);
+        char *text = NULL;
+
+        ogs_assert(body && asc && add);
+        if (af_param->qos_mon_sub) {
+            cJSON *comp = cJSON_GetObjectItem(asc, "medComponents");
+            cJSON *sub = comp ? cJSON_GetObjectItem(cJSON_GetObjectItem(comp->child, "medSubComps"), "0") : NULL;
+
+            ogs_assert(sub);
+            cJSON_AddItemToObject(sub, "evSubsc", add);
+        } else {
+            cJSON *ev = cJSON_GetObjectItem(asc, "evSubsc"), *item = NULL;
+
+            ogs_assert(ev);
+            while ((item = add->child) != NULL) {
+                cJSON *detached = cJSON_DetachItemViaPointer(add, item);
+
+                if (!strcmp(detached->string, "events")) {
+                    cJSON *events = cJSON_GetObjectItem(ev, "events"), *e = NULL;
+
+                    while ((e = detached->child) != NULL)
+                        cJSON_AddItemToArray(events, cJSON_DetachItemViaPointer(detached, e));
+                    cJSON_Delete(detached);
+                } else {
+                    cJSON_DeleteItemFromObject(ev, detached->string);
+                    cJSON_AddItemToObject(ev, detached->string, detached);
+                }
+            }
+            cJSON_Delete(add);
+        }
+        text = cJSON_PrintUnformatted(body);
+        ogs_assert(text);
+        ogs_free(request->http.content);
+        request->http.content = ogs_strdup(text);
+        request->http.content_length = strlen(text);
+        cJSON_free(text);
+        cJSON_Delete(body);
+    }
+
     if (AscReqData.notif_uri)
         ogs_free(AscReqData.notif_uri);
 

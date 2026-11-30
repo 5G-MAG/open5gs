@@ -489,6 +489,8 @@ typedef struct test_sess_s {
         long pdu_set_dl_budget;     /* -1 when absent */
         long pdu_set_dl_per_scalar, pdu_set_dl_per_exponent;
         long pdu_set_dl_handling;   /* -1 when absent, 0 true, 1 false */
+        int qm_request;             /* the QoS Monitoring Request of the QoS Flow Level QoS Parameters plus 1 (0 none): 1 UL, 2 DL, 3 both, 4 stop (TS 38.413 V19.4.0 clause 9.3.1.12) */
+        long qm_freq;               /* its QoS Monitoring Reporting Frequency in seconds, 0 none */
     } qos_ext;
 
     test_ue_t *test_ue;

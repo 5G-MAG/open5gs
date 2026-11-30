@@ -487,6 +487,10 @@ static void record_qos_extensions(test_sess_t *sess, NGAP_QosFlowLevelQosParamet
             NGAP_PDUsetQoSParameters_t *pdu_set = NULL;
             NGAP_PDUsetQoSInformation_t *dl = NULL;
 
+            if (x && x->id == NGAP_ProtocolIE_ID_id_QosMonitoringRequest && x->extensionValue.choice.QosMonitoringRequest)
+                sess->qos_ext.qm_request = 1 + *x->extensionValue.choice.QosMonitoringRequest;
+            if (x && x->id == NGAP_ProtocolIE_ID_id_QosMonitoringReportingFrequency && x->extensionValue.choice.QosMonitoringReportingFrequency)
+                sess->qos_ext.qm_freq = *x->extensionValue.choice.QosMonitoringReportingFrequency;
             if (!x || x->id != NGAP_ProtocolIE_ID_id_PDUsetQoSParameters)
                 continue;
             pdu_set = x->extensionValue.choice.PDUsetQoSParameters;

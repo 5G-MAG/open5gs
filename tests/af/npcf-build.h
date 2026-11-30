@@ -38,6 +38,8 @@ typedef struct af_npcf_policyauthorization_param_s {
     bool ev_qos_mon;               /* subscribe to QOS_MONITORING for the packet delay (TS 29.514 V19.8.0 clause 4.2.2.23) */
     int qos_mon_threshold;         /* repThreshDl, repThreshUl and repThreshRp in ms (event triggered reporting) */
     int qos_mon_wait_time;         /* waitTime in seconds */
+    const char *qos_mon_json;      /* an evSubsc (EventsSubscReqData) as JSON text that adds QOS_MONITORING events and their attributes: to the events subscription, or with qos_mon_sub to the first media subcomponent (clause 4.2.2.23.2) */
+    bool qos_mon_sub;
     int l4s_ind;                   /* l4sInd of the media component: 1 UL, 2 DL, 3 UL_DL, 0 none (TS 29.514 V19.8.0 clause 4.2.2.43) */
     bool ev_l4s;                   /* subscribe to L4S_SUPP */
     bool ev_qos_notif;             /* subscribe to QOS_NOTIF (TS 29.514 V19.8.0 clause 4.2.2.6) */

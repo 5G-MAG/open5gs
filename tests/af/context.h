@@ -70,6 +70,11 @@ typedef struct af_sess_s {
     int notify_qm_count;              /* the notifications of the event QOS_MONITORING */
     long notify_qm_dl, notify_qm_ul, notify_qm_rt; /* the first delay of the last one, -1 if none */
     int notify_qm_med_comp_n;
+    int notify_qm_pdmf_count;         /* the QOS_MONITORING notifications with the packet delay measurement failure indicator */
+    int notify_rate_count;            /* the notifications with qosMonDatRateReps; the last one's dlDataRate and ulDataRate texts */
+    char notify_rate_dl[32], notify_rate_ul[32];
+    int notify_con_count;             /* the notifications with congestReports; the first percentage of its dlConInfo and ulConInfo, -1 if none */
+    long notify_con_dl, notify_con_ul;
     int notify_qnc_count;             /* the notifications of the event QOS_NOTIF */
     char notify_qnc_type[24];         /* notifType of the last, medCompN of its first flow */
     int notify_qnc_med_comp_n;

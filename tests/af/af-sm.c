@@ -195,15 +195,40 @@ void af_state_operational(ogs_fsm_t *s, af_event_t *e)
                             cJSON *qmed = qflow ? cJSON_GetObjectItem(qflow, "medCompN") : NULL;
                             cJSON *d;
 
-                            ogs_assert(qm);
-                            app_session->notify_qm_count++;
-                            d = cJSON_GetArrayItem(cJSON_GetObjectItem(qm, "dlDelays"), 0);
-                            app_session->notify_qm_dl = cJSON_IsNumber(d) ? (long)d->valuedouble : -1;
-                            d = cJSON_GetArrayItem(cJSON_GetObjectItem(qm, "ulDelays"), 0);
-                            app_session->notify_qm_ul = cJSON_IsNumber(d) ? (long)d->valuedouble : -1;
-                            d = cJSON_GetArrayItem(cJSON_GetObjectItem(qm, "rtDelays"), 0);
-                            app_session->notify_qm_rt = cJSON_IsNumber(d) ? (long)d->valuedouble : -1;
-                            app_session->notify_qm_med_comp_n = cJSON_IsNumber(qmed) ? qmed->valueint : -1;
+                            /* a notification of the data rate or the congestion information has no qosMonReports */
+                            if (qm) {
+                                app_session->notify_qm_count++;
+                                d = cJSON_GetArrayItem(cJSON_GetObjectItem(qm, "dlDelays"), 0);
+                                app_session->notify_qm_dl = cJSON_IsNumber(d) ? (long)d->valuedouble : -1;
+                                d = cJSON_GetArrayItem(cJSON_GetObjectItem(qm, "ulDelays"), 0);
+                                app_session->notify_qm_ul = cJSON_IsNumber(d) ? (long)d->valuedouble : -1;
+                                d = cJSON_GetArrayItem(cJSON_GetObjectItem(qm, "rtDelays"), 0);
+                                app_session->notify_qm_rt = cJSON_IsNumber(d) ? (long)d->valuedouble : -1;
+                                app_session->notify_qm_med_comp_n = cJSON_IsNumber(qmed) ? qmed->valueint : -1;
+                                if (cJSON_IsTrue(cJSON_GetObjectItem(qm, "pdmf")))
+                                    app_session->notify_qm_pdmf_count++;
+                            }
+                        }
+                        if (cJSON_IsString(event) && !strcmp(event->valuestring, "QOS_MONITORING")) {
+                            /* the data rate and the congestion information (TS 29.514 V19.8.0 clause 4.2.5.14) */
+                            cJSON *rate = cJSON_GetArrayItem(cJSON_GetObjectItem(body, "qosMonDatRateReps"), 0);
+                            cJSON *con = cJSON_GetArrayItem(cJSON_GetObjectItem(body, "congestReports"), 0);
+                            cJSON *d;
+
+                            if (rate) {
+                                app_session->notify_rate_count++;
+                                d = cJSON_GetObjectItem(rate, "dlDataRate");
+                                ogs_cpystrn(app_session->notify_rate_dl, cJSON_IsString(d) ? d->valuestring : "", sizeof(app_session->notify_rate_dl));
+                                d = cJSON_GetObjectItem(rate, "ulDataRate");
+                                ogs_cpystrn(app_session->notify_rate_ul, cJSON_IsString(d) ? d->valuestring : "", sizeof(app_session->notify_rate_ul));
+                            }
+                            if (con) {
+                                app_session->notify_con_count++;
+                                d = cJSON_GetArrayItem(cJSON_GetObjectItem(con, "dlConInfo"), 0);
+                                app_session->notify_con_dl = cJSON_IsNumber(d) ? (long)d->valuedouble : -1;
+                                d = cJSON_GetArrayItem(cJSON_GetObjectItem(con, "ulConInfo"), 0);
+                                app_session->notify_con_ul = cJSON_IsNumber(d) ? (long)d->valuedouble : -1;
+                            }
                         }
                         if (cJSON_IsString(event) && !strcmp(event->valuestring, "L4S_SUPP")) {
                             cJSON *l4s = cJSON_GetArrayItem(cJSON_GetObjectItem(body, "l4sReports"), 0);
