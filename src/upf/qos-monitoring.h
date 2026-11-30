@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-/* Per QoS flow QoS monitoring of the packet delay (TS 29.244 V19.6.0 clauses 5.24.4 and 5.39) */
+/* Per QoS flow QoS monitoring of the packet delay, congestion information and data rate (TS 29.244 V19.6.0 clauses 5.24.4 and 5.39) */
 
 /* An SRR with QoS monitoring control was created or updated: (re)start the measurement of its QoS flow */
 void upf_qos_monitoring_configure(upf_sess_t *sess, ogs_pfcp_srr_t *srr);
@@ -36,6 +36,11 @@ void upf_qos_monitoring_stop(upf_sess_t *sess, uint8_t srr_id);
 void upf_qos_monitoring_remove_all(upf_sess_t *sess);
 /* A packet of the NG-RAN with the QMP field set in the UL PDU SESSION INFORMATION frame (t4: when it was received) */
 void upf_qos_monitoring_uplink(upf_sess_t *sess, ogs_gtp2_header_desc_t *header_desc, ogs_time_t t4);
+
+/* A packet of the data path of a QoS flow (octets of the IP packet): counted for the data rate */
+void upf_qos_monitoring_data(upf_sess_t *sess, uint8_t qfi, uint32_t octets, bool uplink);
+/* The congestion information of the NG-RAN in an uplink packet of the QoS flow */
+void upf_qos_monitoring_congestion(upf_sess_t *sess, const ogs_gtp2_header_desc_t *header_desc);
 
 #ifdef __cplusplus
 }

@@ -132,19 +132,44 @@ typedef struct upf_sess_s {
     upf_sess_urr_acc_t urr_acc[OGS_MAX_NUM_OF_URR]; /* FIXME: This probably needs to be mved to a hashtable or alike */
     char            *apn_dnn;            /* APN/DNN Item */
 
-    /* QoS monitoring of the packet delay, one entry per Session Reporting Rule (qos-monitoring.c) */
-#define UPF_MAX_NUM_OF_QOSMON 8
+    /*
+     * QoS monitoring of a QoS flow (packet delay, congestion information, data rate), one entry per Session Reporting Rule
+     * (qos-monitoring.c). qosmon_data_rate: some entry measures a data rate, the packets of the data path are counted for it.
+     */
+#define UPF_MAX_NUM_OF_QOSMON 24
+#define UPF_QOSMON_RATE_SLOTS 256
+    bool            qosmon_data_rate;
     struct upf_qosmon_s {
         bool            used;
         ogs_pool_id_t   sess_id;        /* for the timer callback */
         uint8_t         srr_id;
+        uint8_t         qfi;
         ogs_timer_t     *timer;
+        /* packet delay */
+        ogs_time_t      result_ref;     /* the last result, or the start of the monitoring or the last failure report: a Measurement Period without a result is a failure */
         ogs_time_t      t1;             /* when the packet with QMP that waits for its response was sent, 0 if none */
         uint64_t        t1_ntp;
-        ogs_time_t      last_report;    /* for the Minimum Wait Time */
+        ogs_time_t      last_probe;
+        bool            have_result;    /* a result was measured */
+        bool            fresh;          /* ... and no periodic report has carried it yet */
         ogs_time_t      last_periodic;
-        bool            have_result;
         ogs_pfcp_qos_monitoring_measurement_t result;
+        ogs_time_t      last_report;    /* the last event triggered report, for the Minimum Wait Time */
+        bool            pending;        /* a result waits for the Minimum Wait Time to be over */
+        /* congestion information (the latest of the NG-RAN) */
+        bool            con_have;
+        uint16_t        con_dl, con_ul;
+        bool            con_dl_have, con_ul_have;
+        ogs_time_t      con_last_report;
+        bool            con_pending;
+        /* data rate: bytes per tick of the last UPF_QOSMON_RATE_SLOTS ticks (ring), DL and UL */
+        uint32_t        *ring;
+        uint32_t        acc_dl, acc_ul;
+        int             head, filled;
+        ogs_time_t      last_tick;
+        ogs_time_t      rate_last_periodic;
+        ogs_time_t      rate_last_report;
+        bool            rate_pending;
     } qosmon[UPF_MAX_NUM_OF_QOSMON];
 } upf_sess_t;
 

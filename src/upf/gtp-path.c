@@ -228,6 +228,10 @@ static void _gtpv1_tun_recv_common_cb(
     for (i = 0; i < pdr->num_of_urr; i++)
         upf_sess_urr_acc_add(sess, pdr->urr[i], recvbuf->len, false);
 
+    /* the data rate of the QoS flow that the QoS monitoring measures (TS 29.244 V19.6.0 clause 5.39.3.4) */
+    if (pdr->qer && sess->qosmon_data_rate)
+        upf_qos_monitoring_data(sess, pdr->qer->qfi, recvbuf->len, false);
+
     /* ECN marking for L4S of the downlink packets (TS 29.244 V19.6.0 clause 5.38.1) */
     if (pdr->qer && pdr->qer->ecn_marking_l4s)
         upf_l4s_mark(recvbuf, pdr->qer->ecn_dl);
@@ -370,8 +374,11 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
             if (header_desc.qm.qmp)
                 upf_qos_monitoring_uplink(UPF_SESS((ogs_pfcp_sess_t *)qm_object), &header_desc, ogs_time_now());
             /* ECN marking for L4S: the congestion information of the NG-RAN (TS 29.244 V19.6.0 clause 5.38.1) */
-            if (header_desc.congestion.ul_presence || header_desc.congestion.dl_presence)
+            if (header_desc.congestion.ul_presence || header_desc.congestion.dl_presence) {
                 upf_l4s_congestion(UPF_SESS((ogs_pfcp_sess_t *)qm_object), &header_desc);
+                /* QoS monitoring of the congestion information (clause 5.39.3.3) */
+                upf_qos_monitoring_congestion(UPF_SESS((ogs_pfcp_sess_t *)qm_object), &header_desc);
+            }
         }
         if (pkbuf->len <= len)
             goto cleanup;
@@ -571,6 +578,8 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
             ogs_debug("UL packet dropped, QER[%d] is above its maximum bit rate", pdr->qer->id);
             goto cleanup;
         }
+        if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS && pdr->qer && sess->qosmon_data_rate)
+            upf_qos_monitoring_data(sess, pdr->qer->qfi, pkbuf->len, true);
 
         /*
          * From Issue #1354

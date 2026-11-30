@@ -50,6 +50,9 @@ void upf_context_init(void)
     ogs_pfcp_self()->up_function_features.frrt = 1;
     /* per QoS flow per UE QoS monitoring for packet delay (TS 29.244 V19.6.0 clause 5.24.4.1), octet 9 of the features */
     ogs_pfcp_self()->up_function_features.qfqm = 1;
+    /* QoS monitoring of congestion information and of the data rate (clauses 5.39.3.3 and 5.39.3.4), octets 12 and 13 */
+    ogs_pfcp_self()->up_function_features.qmcon = 1;
+    ogs_pfcp_self()->up_function_features.qmdrm = 1;
     /* ECN marking for L4S (TS 29.244 V19.6.0 clause 5.38.1), octet 12 of the features */
     ogs_pfcp_self()->up_function_features.eml4s = 1;
     /* PDU Set marking (TS 29.244 V19.6.0 clause 5.38.3), octet 13 of the features */
