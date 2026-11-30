@@ -1847,6 +1847,9 @@ libsbi_openapi_sources = files('''
     model/n2_message_transfer_request.c
     model/ngran_failure_event.c
     model/ngran_failure_indication.c
+    model/nmbsmf_context_update_req_data.c
+    model/nmbsmf_context_update_rsp_data.c
+    model/nmbsmf_n2_mbs_sm_info.c
     model/notification.c
     model/nr_red_cap_ue_info.c
     model/op_event_type.c
