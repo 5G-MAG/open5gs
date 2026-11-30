@@ -1768,6 +1768,8 @@ static void free_qos_monitoring_data(void *value)
 
     if (Qm->req_qos_mon_params) OpenAPI_list_free(Qm->req_qos_mon_params);
     if (Qm->rep_freqs) OpenAPI_list_free(Qm->rep_freqs);
+    if (Qm->rep_thresh_dat_rate_dl) ogs_free(Qm->rep_thresh_dat_rate_dl);
+    if (Qm->rep_thresh_dat_rate_ul) ogs_free(Qm->rep_thresh_dat_rate_ul);
     if (Qm->qm_id) ogs_free(Qm->qm_id);
     ogs_free(Qm);
 }
@@ -1893,17 +1895,17 @@ void ogs_sbi_decision_add_sponsor(
 
 void ogs_sbi_decision_add_qos_monitoring(
         OpenAPI_sm_policy_decision_t *decision, OpenAPI_pcc_rule_t *pcc_rule_model, const char *qm_id,
-        bool dl, bool ul, bool rt, bool event_triggered, bool periodic,
-        int thr_dl, int thr_ul, int thr_rt, int wait_time, int rep_period)
+        const ogs_sbi_qos_monitoring_t *qm)
 {
     OpenAPI_qos_monitoring_data_t *Qm = NULL;
     OpenAPI_map_t *QmMap = NULL;
     OpenAPI_lnode_t *node = NULL;
-    bool known = false;
+    const char *ref = NULL;
 
     ogs_assert(decision);
     ogs_assert(pcc_rule_model);
     ogs_assert(qm_id);
+    ogs_assert(qm);
 
     if (!decision->qos_mon_decs) {
         decision->qos_mon_decs = OpenAPI_list_create();
@@ -1913,37 +1915,60 @@ void ogs_sbi_decision_add_qos_monitoring(
         OpenAPI_map_t *Map = node->data;
 
         if (Map && Map->key && !strcmp(Map->key, qm_id))
-            known = true;
+            ref = Map->key;
     }
-    if (!known) {
+    if (!ref) {
         Qm = ogs_calloc(1, sizeof(*Qm));
         ogs_assert(Qm);
         Qm->qm_id = ogs_strdup(qm_id);
         ogs_assert(Qm->qm_id);
+        /* the type may be omitted for the packet delay (table 5.6.2.40-1) */
+        if (qm->type == OGS_PCC_RULE_QOS_MON_CONGESTION)
+            Qm->qos_mon_param_type = OpenAPI_qos_monitoring_param_type_CONGESTION;
+        else if (qm->type == OGS_PCC_RULE_QOS_MON_DATA_RATE)
+            Qm->qos_mon_param_type = OpenAPI_qos_monitoring_param_type_DATA_RATE;
         Qm->req_qos_mon_params = OpenAPI_list_create();
         ogs_assert(Qm->req_qos_mon_params);
-        if (dl) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_DOWNLINK);
-        if (ul) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_UPLINK);
-        if (rt) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_ROUND_TRIP);
+        if (qm->type == OGS_PCC_RULE_QOS_MON_DELAY) {
+            if (qm->dl) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_DOWNLINK);
+            if (qm->ul) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_UPLINK);
+            if (qm->rt) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_ROUND_TRIP);
+        } else if (qm->type == OGS_PCC_RULE_QOS_MON_CONGESTION) {
+            if (qm->dl) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_DOWNLINK_CONGESTION);
+            if (qm->ul) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_UPLINK_CONGESTION);
+        } else {
+            if (qm->dl) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_DOWNLINK_DATA_RATE);
+            if (qm->ul) OpenAPI_list_add(Qm->req_qos_mon_params, (void *)OpenAPI_requested_qos_monitoring_parameter_UPLINK_DATA_RATE);
+        }
         Qm->rep_freqs = OpenAPI_list_create();
         ogs_assert(Qm->rep_freqs);
-        if (event_triggered) OpenAPI_list_add(Qm->rep_freqs, (void *)OpenAPI_reporting_frequency_EVENT_TRIGGERED);
-        if (periodic) OpenAPI_list_add(Qm->rep_freqs, (void *)OpenAPI_reporting_frequency_PERIODIC);
-        if (thr_dl >= 0) { Qm->is_rep_thresh_dl = true; Qm->rep_thresh_dl = thr_dl; }
-        if (thr_ul >= 0) { Qm->is_rep_thresh_ul = true; Qm->rep_thresh_ul = thr_ul; }
-        if (thr_rt >= 0) { Qm->is_rep_thresh_rp = true; Qm->rep_thresh_rp = thr_rt; }
-        if (wait_time >= 0) { Qm->is_wait_time = true; Qm->wait_time = wait_time; }
-        if (rep_period >= 0) { Qm->is_rep_period = true; Qm->rep_period = rep_period; }
+        if (qm->event_triggered) OpenAPI_list_add(Qm->rep_freqs, (void *)OpenAPI_reporting_frequency_EVENT_TRIGGERED);
+        if (qm->periodic) OpenAPI_list_add(Qm->rep_freqs, (void *)OpenAPI_reporting_frequency_PERIODIC);
+        if (qm->type == OGS_PCC_RULE_QOS_MON_DELAY) {
+            if (qm->thr_dl >= 0) { Qm->is_rep_thresh_dl = true; Qm->rep_thresh_dl = qm->thr_dl; }
+            if (qm->thr_ul >= 0) { Qm->is_rep_thresh_ul = true; Qm->rep_thresh_ul = qm->thr_ul; }
+            if (qm->thr_rt >= 0) { Qm->is_rep_thresh_rp = true; Qm->rep_thresh_rp = qm->thr_rt; }
+        } else if (qm->type == OGS_PCC_RULE_QOS_MON_CONGESTION) {
+            if (qm->thr_dl >= 0) { Qm->is_con_thresh_dl = true; Qm->con_thresh_dl = qm->thr_dl; }
+            if (qm->thr_ul >= 0) { Qm->is_con_thresh_ul = true; Qm->con_thresh_ul = qm->thr_ul; }
+        } else {
+            if (qm->rate_thr_dl) Qm->rep_thresh_dat_rate_dl = ogs_strdup(qm->rate_thr_dl);
+            if (qm->rate_thr_ul) Qm->rep_thresh_dat_rate_ul = ogs_strdup(qm->rate_thr_ul);
+            if (qm->avrg_wndw >= 0) { Qm->is_avrg_wndw = true; Qm->avrg_wndw = qm->avrg_wndw; }
+        }
+        if (qm->wait_time >= 0) { Qm->is_wait_time = true; Qm->wait_time = qm->wait_time; }
+        if (qm->rep_period >= 0) { Qm->is_rep_period = true; Qm->rep_period = qm->rep_period; }
         QmMap = OpenAPI_map_create(Qm->qm_id, Qm);
         ogs_assert(QmMap);
         OpenAPI_list_add(decision->qos_mon_decs, QmMap);
+        ref = Qm->qm_id;
     }
 
     if (!pcc_rule_model->ref_qos_mon) {
         pcc_rule_model->ref_qos_mon = OpenAPI_list_create();
         ogs_assert(pcc_rule_model->ref_qos_mon);
     }
-    OpenAPI_list_add(pcc_rule_model->ref_qos_mon, (void *)qm_id);
+    OpenAPI_list_add(pcc_rule_model->ref_qos_mon, (void *)ref);
 }
 
 void ogs_sbi_decision_add_qos_monitoring_trigger(OpenAPI_sm_policy_decision_t *decision)

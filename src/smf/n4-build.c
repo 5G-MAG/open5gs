@@ -757,8 +757,10 @@ ogs_pkbuf_t *smf_n4_build_usage_monitoring_request(
 }
 
 /*
- * The Session Reporting Rule of the QoS monitoring of one flow (xact->data is the id of the flow): Create SRR the first time, Update SRR
- * when the monitoring changes, Remove SRR when it ends (TS 29.244 V19.6.0 clause 5.39.2). The SRR ID is the QFI.
+ * The Session Reporting Rule of the QoS monitoring of one type of the parameter of one flow (xact->data is the id of the flow,
+ * qos_mon_building the type): Create SRR the first time, Update SRR when the monitoring changes, Remove SRR when it ends (TS 29.244
+ * V19.6.0 clause 5.39.2). Each type has its own Session Reporting Rule, so the instructions of one type (frequency, thresholds, period)
+ * do not touch the other; the SRR ID is the QFI plus 64 times the type.
  */
 ogs_pkbuf_t *smf_n4_build_qos_monitoring_request(
         uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
@@ -769,6 +771,7 @@ ogs_pkbuf_t *smf_n4_build_qos_monitoring_request(
     smf_bearer_t *qos_flow = NULL;
     ogs_pfcp_srr_t *srr = NULL;
     uint8_t control_buf[128];
+    int qm_type;
 
     ogs_assert(sess);
     ogs_assert(xact);
@@ -777,6 +780,8 @@ ogs_pkbuf_t *smf_n4_build_qos_monitoring_request(
         ogs_error("No QoS flow for the QoS monitoring");
         return NULL;
     }
+    qm_type = qos_flow->qos_mon_building;
+    ogs_assert(qm_type >= 0 && qm_type < OGS_PCC_RULE_NUM_QOS_MON);
 
     pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
     if (!pfcp_message) {
@@ -785,30 +790,30 @@ ogs_pkbuf_t *smf_n4_build_qos_monitoring_request(
     }
     req = &pfcp_message->pfcp_session_modification_request;
 
-    srr = ogs_pfcp_srr_find_or_add(&sess->pfcp, qos_flow->qfi);
+    srr = ogs_pfcp_srr_find_or_add(&sess->pfcp, qos_flow->qfi + 64 * qm_type);
     ogs_assert(srr);
 
-    if (qos_flow->qos_mon.presence) {
+    if (qos_flow->qos_mon[qm_type].presence) {
         srr->qos_monitoring_presence = true;
-        memcpy(&srr->qos_monitoring, &qos_flow->qos_mon.control, sizeof(srr->qos_monitoring));
-        if (!qos_flow->qos_mon.created) {
+        memcpy(&srr->qos_monitoring, &qos_flow->qos_mon[qm_type].control, sizeof(srr->qos_monitoring));
+        if (!qos_flow->qos_mon[qm_type].created) {
             ogs_pfcp_build_create_srr(&req->create_srr, srr, control_buf, sizeof(control_buf));
-            qos_flow->qos_mon.created = true;
+            qos_flow->qos_mon[qm_type].created = true;
         } else {
             ogs_pfcp_build_update_srr(&req->update_srr, srr, control_buf, sizeof(control_buf));
         }
     } else {
         ogs_pfcp_build_remove_srr(&req->remove_srr, srr);
-        qos_flow->qos_mon.created = false;
+        qos_flow->qos_mon[qm_type].created = false;
     }
-    qos_flow->qos_mon.to_send = false;
+    qos_flow->qos_mon[qm_type].to_send = false;
 
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
     ogs_free(pfcp_message);
 
-    if (!qos_flow->qos_mon.presence)
+    if (!qos_flow->qos_mon[qm_type].presence)
         ogs_pfcp_srr_remove(srr);
 
     return pkbuf;

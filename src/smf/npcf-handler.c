@@ -82,6 +82,92 @@ static void mpx_text(char *to, OpenAPI_list_t *list)
     copy_json_text(to, OGS_MPX_INFO_LEN, array);
 }
 
+/* A bit rate string of TS 29.571 (BitRate) in kbit/s, rounded upwards */
+static uint64_t bitrate_to_kbps(const char *text)
+{
+    uint64_t bps = ogs_sbi_bitrate_from_string((char *)text);
+
+    return (bps + 999) / 1000;
+}
+
+/*
+ * One QosMonitoringData that a PCC rule refers to (TS 29.512 V19.7.0 clauses 4.1.4.4.6, 4.2.3.25 and 5.6.2.40): the type of the QoS
+ * monitoring parameter (qosMonParamType, packet delay when it is omitted) decides which of the requested parameters, thresholds and
+ * times apply. Congestion information is only reported event triggered (NOTE 3 of clause 4.2.3.25), so periodic is not taken for it.
+ */
+static void smf_pcc_rule_qos_monitoring(ogs_pcc_rule_t *pcc_rule, OpenAPI_qos_monitoring_data_t *Qm)
+{
+    int t;
+    OpenAPI_lnode_t *p = NULL;
+    OpenAPI_requested_qos_monitoring_parameter_e dl_param, ul_param;
+
+    ogs_assert(pcc_rule);
+    ogs_assert(Qm);
+
+    switch (Qm->qos_mon_param_type) {
+    case OpenAPI_qos_monitoring_param_type_CONGESTION:
+        t = OGS_PCC_RULE_QOS_MON_CONGESTION;
+        dl_param = OpenAPI_requested_qos_monitoring_parameter_DOWNLINK_CONGESTION;
+        ul_param = OpenAPI_requested_qos_monitoring_parameter_UPLINK_CONGESTION;
+        break;
+    case OpenAPI_qos_monitoring_param_type_DATA_RATE:
+        t = OGS_PCC_RULE_QOS_MON_DATA_RATE;
+        dl_param = OpenAPI_requested_qos_monitoring_parameter_DOWNLINK_DATA_RATE;
+        ul_param = OpenAPI_requested_qos_monitoring_parameter_UPLINK_DATA_RATE;
+        break;
+    case OpenAPI_qos_monitoring_param_type_AVAILABLE_BITRATE:
+        ogs_warn("[%s] QoS monitoring of the available bitrate is not supported", pcc_rule->id);
+        return;
+    default:
+        t = OGS_PCC_RULE_QOS_MON_DELAY;
+        dl_param = OpenAPI_requested_qos_monitoring_parameter_DOWNLINK;
+        ul_param = OpenAPI_requested_qos_monitoring_parameter_UPLINK;
+        break;
+    }
+
+    OpenAPI_list_for_each(Qm->req_qos_mon_params, p) {
+        OpenAPI_requested_qos_monitoring_parameter_e param = (OpenAPI_requested_qos_monitoring_parameter_e)(intptr_t)p->data;
+
+        if (param == dl_param) pcc_rule->qos_mon[t].dl = true;
+        else if (param == ul_param) pcc_rule->qos_mon[t].ul = true;
+        else if (t == OGS_PCC_RULE_QOS_MON_DELAY && param == OpenAPI_requested_qos_monitoring_parameter_ROUND_TRIP)
+            pcc_rule->qos_mon[t].rt = true;
+    }
+    if (!(pcc_rule->qos_mon[t].dl || pcc_rule->qos_mon[t].ul || pcc_rule->qos_mon[t].rt))
+        return;
+    pcc_rule->qos_mon[t].presence = true;
+
+    OpenAPI_list_for_each(Qm->rep_freqs, p) {
+        if ((OpenAPI_reporting_frequency_e)(intptr_t)p->data == OpenAPI_reporting_frequency_EVENT_TRIGGERED)
+            pcc_rule->qos_mon[t].event_triggered = true;
+        else if ((OpenAPI_reporting_frequency_e)(intptr_t)p->data == OpenAPI_reporting_frequency_PERIODIC &&
+                t != OGS_PCC_RULE_QOS_MON_CONGESTION)
+            pcc_rule->qos_mon[t].periodic = true;
+    }
+    if (t == OGS_PCC_RULE_QOS_MON_CONGESTION)
+        pcc_rule->qos_mon[t].event_triggered = true;
+
+    if (t == OGS_PCC_RULE_QOS_MON_DELAY) {
+        if (Qm->is_rep_thresh_dl) { pcc_rule->qos_mon[t].thr_dl_presence = true; pcc_rule->qos_mon[t].thr_dl = Qm->rep_thresh_dl; }
+        if (Qm->is_rep_thresh_ul) { pcc_rule->qos_mon[t].thr_ul_presence = true; pcc_rule->qos_mon[t].thr_ul = Qm->rep_thresh_ul; }
+        if (Qm->is_rep_thresh_rp) { pcc_rule->qos_mon[t].thr_rt_presence = true; pcc_rule->qos_mon[t].thr_rt = Qm->rep_thresh_rp; }
+    } else if (t == OGS_PCC_RULE_QOS_MON_CONGESTION) {
+        if (Qm->is_con_thresh_dl) { pcc_rule->qos_mon[t].thr_dl_presence = true; pcc_rule->qos_mon[t].thr_dl = Qm->con_thresh_dl; }
+        if (Qm->is_con_thresh_ul) { pcc_rule->qos_mon[t].thr_ul_presence = true; pcc_rule->qos_mon[t].thr_ul = Qm->con_thresh_ul; }
+    } else {
+        if (Qm->rep_thresh_dat_rate_dl) {
+            pcc_rule->qos_mon[t].thr_dl_presence = true;
+            pcc_rule->qos_mon[t].thr_dl = bitrate_to_kbps(Qm->rep_thresh_dat_rate_dl);
+        }
+        if (Qm->rep_thresh_dat_rate_ul) {
+            pcc_rule->qos_mon[t].thr_ul_presence = true;
+            pcc_rule->qos_mon[t].thr_ul = bitrate_to_kbps(Qm->rep_thresh_dat_rate_ul);
+        }
+    }
+    if (Qm->is_wait_time) { pcc_rule->qos_mon[t].wait_time_presence = true; pcc_rule->qos_mon[t].wait_time = Qm->wait_time; }
+    if (Qm->is_rep_period) { pcc_rule->qos_mon[t].rep_period_presence = true; pcc_rule->qos_mon[t].rep_period = Qm->rep_period; }
+}
+
 static void update_authorized_pcc_rule_and_qos(
         smf_sess_t *sess, OpenAPI_sm_policy_decision_t *SmPolicyDecision)
 {
@@ -358,38 +444,27 @@ static void update_authorized_pcc_rule_and_qos(
              */
             pcc_rule->flow_status = OGS_DIAM_RX_FLOW_STATUS_ENABLED;
 
-            /* refQosMon: the QoS monitoring of the packet delay of the rule (TS 29.512 V19.7.0 clause 4.2.3.25) */
-            if (PccRule->ref_qos_mon && PccRule->ref_qos_mon->first &&
-                PccRule->ref_qos_mon->first->data && SmPolicyDecision->qos_mon_decs) {
-                OpenAPI_lnode_t *qm_node = NULL;
+            /*
+             * refQosMon: the QoS monitoring of the rule (TS 29.512 V19.7.0 clause 4.2.3.25), up to three QosMonitoringData, one for each
+             * type of the QoS monitoring parameter (packet delay, congestion information, data rate); the available bitrate is not
+             * supported (EnQoSMon_v2 is not a feature of this SMF).
+             */
+            if (PccRule->ref_qos_mon && SmPolicyDecision->qos_mon_decs) {
+                OpenAPI_lnode_t *ref_node = NULL;
 
-                OpenAPI_list_for_each(SmPolicyDecision->qos_mon_decs, qm_node) {
-                    OpenAPI_map_t *QmMap = qm_node->data;
-                    OpenAPI_qos_monitoring_data_t *Qm = QmMap ? QmMap->value : NULL;
-                    OpenAPI_lnode_t *p = NULL;
+                OpenAPI_list_for_each(PccRule->ref_qos_mon, ref_node) {
+                    OpenAPI_lnode_t *qm_node = NULL;
 
-                    if (!Qm || !QmMap->key || strcmp(QmMap->key, PccRule->ref_qos_mon->first->data))
+                    if (!ref_node->data)
                         continue;
-                    pcc_rule->qos_mon.presence = true;
-                    OpenAPI_list_for_each(Qm->req_qos_mon_params, p) {
-                        switch ((OpenAPI_requested_qos_monitoring_parameter_e)(intptr_t)p->data) {
-                        case OpenAPI_requested_qos_monitoring_parameter_DOWNLINK: pcc_rule->qos_mon.dl_delay = true; break;
-                        case OpenAPI_requested_qos_monitoring_parameter_UPLINK: pcc_rule->qos_mon.ul_delay = true; break;
-                        case OpenAPI_requested_qos_monitoring_parameter_ROUND_TRIP: pcc_rule->qos_mon.rt_delay = true; break;
-                        default: break;
-                        }
+                    OpenAPI_list_for_each(SmPolicyDecision->qos_mon_decs, qm_node) {
+                        OpenAPI_map_t *QmMap = qm_node->data;
+                        OpenAPI_qos_monitoring_data_t *Qm = QmMap ? QmMap->value : NULL;
+
+                        if (!Qm || !QmMap->key || strcmp(QmMap->key, ref_node->data))
+                            continue;
+                        smf_pcc_rule_qos_monitoring(pcc_rule, Qm);
                     }
-                    OpenAPI_list_for_each(Qm->rep_freqs, p) {
-                        if ((OpenAPI_reporting_frequency_e)(intptr_t)p->data == OpenAPI_reporting_frequency_EVENT_TRIGGERED)
-                            pcc_rule->qos_mon.event_triggered = true;
-                        else if ((OpenAPI_reporting_frequency_e)(intptr_t)p->data == OpenAPI_reporting_frequency_PERIODIC)
-                            pcc_rule->qos_mon.periodic = true;
-                    }
-                    if (Qm->is_rep_thresh_dl) { pcc_rule->qos_mon.thr_dl_presence = true; pcc_rule->qos_mon.thr_dl = Qm->rep_thresh_dl; }
-                    if (Qm->is_rep_thresh_ul) { pcc_rule->qos_mon.thr_ul_presence = true; pcc_rule->qos_mon.thr_ul = Qm->rep_thresh_ul; }
-                    if (Qm->is_rep_thresh_rp) { pcc_rule->qos_mon.thr_rt_presence = true; pcc_rule->qos_mon.thr_rt = Qm->rep_thresh_rp; }
-                    if (Qm->is_wait_time) { pcc_rule->qos_mon.wait_time_presence = true; pcc_rule->qos_mon.wait_time = Qm->wait_time; }
-                    if (Qm->is_rep_period) { pcc_rule->qos_mon.rep_period_presence = true; pcc_rule->qos_mon.rep_period = Qm->rep_period; }
                 }
             }
             /* refUmData: the usage monitoring control instance of the rule (clause 5.6.2.2) */

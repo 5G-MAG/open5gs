@@ -281,6 +281,44 @@ static void qos_flow_alt_and_pdu_set(NGAP_QosFlowLevelQosParameters_t *params, c
         ext->extensionValue.present = NGAP_QosFlowLevelQosParameters_ExtIEs__extensionValue_PR_PDUsetQoSParameters;
         ext->extensionValue.choice.PDUsetQoSParameters = pdu_set;
     }
+
+    /*
+     * TS 38.413 V19.4.0 clauses 8.2.1.2, 8.2.3.2 and 9.3.1.12: the NG-RAN is asked to measure its part of the uplink, the downlink or both
+     * delays of the QoS flow, or to stop, and how often to report the RAN part (TS 23.501 V19.9.0 clause 5.33.3.2).
+     */
+    if (qos_flow->qos_mon_ran.req || qos_flow->qos_mon_ran.stop) {
+        NGAP_ProtocolExtensionContainer_14713P343_t *container = (NGAP_ProtocolExtensionContainer_14713P343_t *)params->iE_Extensions;
+        NGAP_QosFlowLevelQosParameters_ExtIEs_t *ext = CALLOC(1, sizeof(*ext));
+        long value;
+
+        ogs_assert(ext);
+        if (!container) {
+            container = CALLOC(1, sizeof(*container));
+            ogs_assert(container);
+            params->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)container;
+        }
+        switch (qos_flow->qos_mon_ran.req) {
+        case 1: value = NGAP_QosMonitoringRequest_ul; break;
+        case 2: value = NGAP_QosMonitoringRequest_dl; break;
+        case 3: value = NGAP_QosMonitoringRequest_both; break;
+        default: value = NGAP_QosMonitoringRequest_stop; break;
+        }
+        ASN_SEQUENCE_ADD(&container->list, ext);
+        ext->id = NGAP_ProtocolIE_ID_id_QosMonitoringRequest;
+        ext->criticality = NGAP_Criticality_ignore;
+        ext->extensionValue.present = NGAP_QosFlowLevelQosParameters_ExtIEs__extensionValue_PR_QosMonitoringRequest;
+        ext->extensionValue.choice.QosMonitoringRequest = long_alloc(value);
+
+        if (qos_flow->qos_mon_ran.req && qos_flow->qos_mon_ran.freq) {
+            ext = CALLOC(1, sizeof(*ext));
+            ogs_assert(ext);
+            ASN_SEQUENCE_ADD(&container->list, ext);
+            ext->id = NGAP_ProtocolIE_ID_id_QosMonitoringReportingFrequency;
+            ext->criticality = NGAP_Criticality_ignore;
+            ext->extensionValue.present = NGAP_QosFlowLevelQosParameters_ExtIEs__extensionValue_PR_QosMonitoringReportingFrequency;
+            ext->extensionValue.choice.QosMonitoringReportingFrequency = long_alloc(qos_flow->qos_mon_ran.freq);
+        }
+    }
 }
 
 /*

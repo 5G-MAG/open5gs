@@ -619,25 +619,34 @@ typedef struct ogs_pcc_rule_s {
 
     char *um_id; /* 5GC: the usage monitoring data that the rule refers to (TS 29.512 clause 5.6.2.2 refUmData) */
 
-    /* 5GC: QoS monitoring of the packet delay that the rule refers to (refQosMon, QosMonitoringData of TS 29.512); delays and thresholds in ms, times in s */
+    /*
+     * 5GC: QoS monitoring that the rule refers to (refQosMon, up to three QosMonitoringData of TS 29.512, one for each type of the
+     * parameter): packet delay, congestion information, data rate. dl, ul and rt are the requested parameters of the direction
+     * (rt for the round trip delay only); thresholds are in ms for the delay, in percent for the congestion information and in kbit/s
+     * for the data rate; times are in seconds.
+     */
+#define OGS_PCC_RULE_QOS_MON_DELAY 0
+#define OGS_PCC_RULE_QOS_MON_CONGESTION 1
+#define OGS_PCC_RULE_QOS_MON_DATA_RATE 2
+#define OGS_PCC_RULE_NUM_QOS_MON 3
     struct {
         bool presence;
-        bool dl_delay;
-        bool ul_delay;
-        bool rt_delay;
+        bool dl;
+        bool ul;
+        bool rt;
         bool event_triggered;
         bool periodic;
         bool thr_dl_presence;
         bool thr_ul_presence;
         bool thr_rt_presence;
-        uint32_t thr_dl;
-        uint32_t thr_ul;
-        uint32_t thr_rt;
+        uint64_t thr_dl;
+        uint64_t thr_ul;
+        uint64_t thr_rt;
         bool wait_time_presence;
         uint32_t wait_time;
         bool rep_period_presence;
         uint32_t rep_period;
-    } qos_mon;
+    } qos_mon[OGS_PCC_RULE_NUM_QOS_MON];
 
     /*
      * 5GC: Alternative QoS parameter sets of the rule (refAltQosParams and the QosData they refer to, TS 29.512 V19.7.0 clauses 4.2.6.2.1 and

@@ -153,14 +153,27 @@ void ogs_sbi_decision_add_sponsor(
         OpenAPI_sm_policy_decision_t *decision, OpenAPI_pcc_rule_t *pcc_rule_model, const char *chg_id,
         const char *sponsor_id, const char *asp_id);
 /*
- * QoS monitoring of the packet delay (TS 29.512 V19.7.0 clause 4.2.3.25): the QosMonitoringData with the requested parameters, the
- * reporting frequencies and the thresholds (-1 leaves one out), referred to by the PCC rule. ogs_sbi_decision_free_traffic_control()
- * frees it.
+ * QoS monitoring (TS 29.512 V19.7.0 clauses 4.1.4.4.6 and 4.2.3.25): the QosMonitoringData of one type of the QoS monitoring parameter
+ * (OGS_PCC_RULE_QOS_MON_DELAY, _CONGESTION or _DATA_RATE) with the requested parameters of the type (dl, ul and, for the delay, rt),
+ * the reporting frequencies and the thresholds (-1 leaves one out): milliseconds for the delay, percent for the congestion information,
+ * rate_thr_dl and rate_thr_ul (BitRate strings, NULL for none) for the data rate; wait_time, rep_period in seconds, avrg_wndw in ms.
+ */
+typedef struct ogs_sbi_qos_monitoring_s {
+    int type;
+    bool dl, ul, rt;
+    bool event_triggered, periodic;
+    long thr_dl, thr_ul, thr_rt;
+    const char *rate_thr_dl, *rate_thr_ul;
+    int wait_time, rep_period, avrg_wndw;
+} ogs_sbi_qos_monitoring_t;
+
+/*
+ * The QosMonitoringData is added to the decision (once for each qm_id) and referred to by the PCC rule (its refQosMon, up to three).
+ * ogs_sbi_decision_free_traffic_control() frees it.
  */
 void ogs_sbi_decision_add_qos_monitoring(
         OpenAPI_sm_policy_decision_t *decision, OpenAPI_pcc_rule_t *pcc_rule_model, const char *qm_id,
-        bool dl, bool ul, bool rt, bool event_triggered, bool periodic,
-        int thr_dl, int thr_ul, int thr_rt, int wait_time, int rep_period);
+        const ogs_sbi_qos_monitoring_t *qm);
 /* Add QOS_MONITORING to the policy control request triggers of the decision */
 void ogs_sbi_decision_add_l4s_trigger(OpenAPI_sm_policy_decision_t *decision);
 void ogs_sbi_decision_add_qos_monitoring_trigger(OpenAPI_sm_policy_decision_t *decision);

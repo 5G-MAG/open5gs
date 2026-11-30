@@ -1004,6 +1004,7 @@ static int l4s_ind_from_model(OpenAPI_uplink_downlink_support_e ind)
 static void app_events_refresh(pcf_app_t *app)
 {
     cJSON *asc = NULL, *ev_subsc = NULL, *events = NULL, *event = NULL, *uri = NULL;
+    bool subscribed = false;
 
     ogs_assert(app);
 
@@ -1022,33 +1023,63 @@ static void app_events_refresh(pcf_app_t *app)
 
     asc = cJSON_GetObjectItem(app->context, "ascReqData");
     ev_subsc = asc ? cJSON_GetObjectItem(asc, "evSubsc") : NULL;
-    if (!cJSON_IsObject(ev_subsc))
-        return;
+    if (cJSON_IsObject(ev_subsc)) {
+        subscribed = true;
+        events = cJSON_GetObjectItem(ev_subsc, "events");
+        cJSON_ArrayForEach(event, events) {
+            cJSON *name = cJSON_GetObjectItem(event, "event");
 
-    events = cJSON_GetObjectItem(ev_subsc, "events");
-    cJSON_ArrayForEach(event, events) {
-        cJSON *name = cJSON_GetObjectItem(event, "event");
+            if (!cJSON_IsString(name))
+                continue;
+            if (!strcmp(name->valuestring, "SUCCESSFUL_RESOURCES_ALLOCATION"))
+                app->ev_succ_res_alloc = true;
+            else if (!strcmp(name->valuestring, "FAILED_RESOURCES_ALLOCATION"))
+                app->ev_fail_res_alloc = true;
+            else if (!strcmp(name->valuestring, "USAGE_REPORT"))
+                app->ev_usage_report = true;
+            else if (!strcmp(name->valuestring, "QOS_NOTIF"))
+                app->ev_qos_notif = true;
+            else if (!strcmp(name->valuestring, "QOS_MONITORING"))
+                app->ev_qos_mon = true;
+            else if (!strcmp(name->valuestring, "L4S_SUPP"))
+                app->ev_l4s = true;
+        }
 
-        if (!cJSON_IsString(name))
-            continue;
-        if (!strcmp(name->valuestring, "SUCCESSFUL_RESOURCES_ALLOCATION"))
-            app->ev_succ_res_alloc = true;
-        else if (!strcmp(name->valuestring, "FAILED_RESOURCES_ALLOCATION"))
-            app->ev_fail_res_alloc = true;
-        else if (!strcmp(name->valuestring, "USAGE_REPORT"))
-            app->ev_usage_report = true;
-        else if (!strcmp(name->valuestring, "QOS_NOTIF"))
-            app->ev_qos_notif = true;
-        else if (!strcmp(name->valuestring, "QOS_MONITORING"))
-            app->ev_qos_mon = true;
-        else if (!strcmp(name->valuestring, "L4S_SUPP"))
-            app->ev_l4s = true;
+        uri = cJSON_GetObjectItem(ev_subsc, "notifUri");
+        if (cJSON_IsString(uri))
+            app->ev_notif_uri = ogs_strdup(uri->valuestring);
     }
 
-    uri = cJSON_GetObjectItem(ev_subsc, "notifUri");
-    if (cJSON_IsString(uri))
-        app->ev_notif_uri = ogs_strdup(uri->valuestring);
-    else
+    /*
+     * The QoS monitoring of a media component may also be subscribed in the evSubsc of its media subcomponents (TS 29.514 V19.8.0
+     * clause 4.2.2.23.2, the "EnQoSMon" feature): the notification goes to the notifUri of that subscription when the application
+     * session has none.
+     */
+    {
+        cJSON *comps = cJSON_GetObjectItem(asc, "medComponents"), *comp = NULL;
+
+        cJSON_ArrayForEach(comp, comps) {
+            cJSON *subs = cJSON_GetObjectItem(comp, "medSubComps"), *sub = NULL;
+
+            cJSON_ArrayForEach(sub, subs) {
+                cJSON *sub_ev = cJSON_GetObjectItem(sub, "evSubsc"), *sub_events = NULL, *ev = NULL;
+
+                sub_events = cJSON_IsObject(sub_ev) ? cJSON_GetObjectItem(sub_ev, "events") : NULL;
+                cJSON_ArrayForEach(ev, sub_events) {
+                    cJSON *name = cJSON_GetObjectItem(ev, "event");
+
+                    if (cJSON_IsString(name) && !strcmp(name->valuestring, "QOS_MONITORING")) {
+                        app->ev_qos_mon = true;
+                        subscribed = true;
+                        uri = cJSON_GetObjectItem(sub_ev, "notifUri");
+                        if (!app->ev_notif_uri && cJSON_IsString(uri))
+                            app->ev_notif_uri = ogs_strdup(uri->valuestring);
+                    }
+                }
+            }
+        }
+    }
+    if (subscribed && !app->ev_notif_uri)
         app->ev_notif_uri = ogs_strdup(app->notif_uri);
 }
 
@@ -1172,79 +1203,200 @@ static void app_qnc_trigger(pcf_app_t *app, OpenAPI_sm_policy_decision_t *decisi
 }
 
 /*
- * QoS monitoring of the packet delay (TS 29.514 V19.8.0 clause 4.2.2.23; TS 29.512 V19.7.0 clause 4.2.3.25): the subscription of the AF
- * (QOS_MONITORING events with their notification methods, reqQosMonParams and the thresholds of qosMon) becomes the QosMonitoringData
- * that the PCC rules of the application session refer to, with the trigger QOS_MONITORING.
+ * QoS monitoring (TS 29.514 V19.8.0 clauses 4.2.2.23.1 and 4.2.2.23.2; TS 29.512 V19.7.0 clause 4.2.3.25): the subscription of the AF
+ * (QOS_MONITORING events with their notification methods and parameter types, reqQosMonParams and the thresholds of qosMon, congestMon
+ * and qosMonDatRate) becomes the QosMonitoringData, one for each type of the QoS monitoring parameter (packet delay, congestion
+ * information, data rate), that the PCC rule of the media component refers to, with the trigger QOS_MONITORING. The subscription of
+ * a media component is the one of its media subcomponents (evSubsc), else the one of the application session.
  */
-typedef struct qm_params_s {
+typedef struct qm_type_s {
     bool valid;
     bool dl, ul, rt;
     bool event_triggered, periodic;
-    int thr_dl, thr_ul, thr_rt;
-    int wait_time;
-    int rep_period;
+    long thr_dl, thr_ul, thr_rt;
+    const char *rate_thr_dl, *rate_thr_ul;
+    int wait_time, rep_period, avrg_wndw;
+} qm_type_t;
+
+typedef struct qm_params_s {
+    qm_type_t t[OGS_PCC_RULE_NUM_QOS_MON];
 } qm_params_t;
 
-static void app_qm_params(pcf_app_t *app, qm_params_t *q)
+static bool qm_features(pcf_sess_t *sess, bool enhanced)
 {
-    cJSON *asc = NULL, *ev = NULL, *events = NULL, *event = NULL, *item = NULL, *params = NULL, *param = NULL, *qos_mon = NULL;
-    pcf_sess_t *sess = app->sess;
-
-    memset(q, 0, sizeof(*q));
-    q->thr_dl = q->thr_ul = q->thr_rt = q->wait_time = q->rep_period = -1;
-    if (!app->context || !sess ||
+    if (!sess ||
         !OGS_SBI_FEATURES_IS_SET(sess->policyauthorization_features, OGS_SBI_NPCF_POLICYAUTHORIZATION_QOS_MONITORING) ||
         !OGS_SBI_FEATURES_IS_SET(sess->smpolicycontrol_features, OGS_SBI_NPCF_SMPOLICYCONTROL_QOS_MONITORING))
-        return;
+        return false;
+    /* the congestion information and the data rate need the enhanced QoS monitoring on both sides */
+    if (enhanced &&
+        (!OGS_SBI_FEATURES_IS_SET(sess->policyauthorization_features, OGS_SBI_NPCF_POLICYAUTHORIZATION_EN_QOS_MON) ||
+         !OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_EN_QOS_MON)))
+        return false;
+    return true;
+}
 
-    asc = cJSON_GetObjectItem(app->context, "ascReqData");
-    ev = asc ? cJSON_GetObjectItem(asc, "evSubsc") : NULL;
+static long qm_number(cJSON *object, const char *name)
+{
+    cJSON *item = object ? cJSON_GetObjectItem(object, name) : NULL;
+
+    return cJSON_IsNumber(item) ? (long)item->valuedouble : -1;
+}
+
+static const char *qm_string(cJSON *object, const char *name)
+{
+    cJSON *item = object ? cJSON_GetObjectItem(object, name) : NULL;
+
+    return cJSON_IsString(item) ? item->valuestring : NULL;
+}
+
+/*
+ * The EventsSubscReqData of one evSubsc (of the application session or of a media subcomponent) for the QoS monitoring. Returns true
+ * when it subscribes QOS_MONITORING. The attributes of a feature that is not negotiated are left out (TS 29.514 clause 5.8).
+ */
+static bool qm_collect(pcf_sess_t *sess, cJSON *ev, qm_params_t *q)
+{
+    cJSON *events = NULL, *event = NULL, *params = NULL, *param = NULL;
+    bool found = false;
+    int t;
+    qm_type_t *y;
+    bool entry[OGS_PCC_RULE_NUM_QOS_MON] = { false };
+
     if (!cJSON_IsObject(ev))
-        return;
+        return false;
 
     events = cJSON_GetObjectItem(ev, "events");
     cJSON_ArrayForEach(event, events) {
-        item = cJSON_GetObjectItem(event, "event");
-        if (!cJSON_IsString(item) || strcmp(item->valuestring, "QOS_MONITORING"))
+        const char *name = qm_string(event, "event"), *type = qm_string(event, "qosMonParamType"), *method = qm_string(event, "notifMethod");
+        long wait_time = qm_number(event, "waitTime"), rep_period = qm_number(event, "repPeriod");
+
+        if (!name || strcmp(name, "QOS_MONITORING"))
             continue;
-        q->valid = true;
-        item = cJSON_GetObjectItem(event, "notifMethod");
-        if (cJSON_IsString(item) && !strcmp(item->valuestring, "PERIODIC"))
-            q->periodic = true;
+        if (!type || !strcmp(type, "PACKET_DELAY"))
+            t = OGS_PCC_RULE_QOS_MON_DELAY;
+        else if (!strcmp(type, "CONGESTION") && qm_features(sess, true))
+            t = OGS_PCC_RULE_QOS_MON_CONGESTION;
+        else if (!strcmp(type, "DATA_RATE") && qm_features(sess, true))
+            t = OGS_PCC_RULE_QOS_MON_DATA_RATE;
         else
-            q->event_triggered = true;
-        item = cJSON_GetObjectItem(event, "waitTime");
-        if (cJSON_IsNumber(item)) q->wait_time = item->valueint;
-        item = cJSON_GetObjectItem(event, "repPeriod");
-        if (cJSON_IsNumber(item)) q->rep_period = item->valueint;
+            continue; /* AVAILABLE_BITRATE (EnQoSMon_v2) and the types of a feature that is not negotiated */
+        found = true;
+        entry[t] = true;
+        y = &q->t[t];
+        if (method && !strcmp(method, "PERIODIC")) {
+            /* only the event triggered reporting applies to the congestion information (clause 4.2.2.23.1 NOTE 2) */
+            if (t == OGS_PCC_RULE_QOS_MON_CONGESTION)
+                y->event_triggered = true;
+            else
+                y->periodic = true;
+            if (rep_period >= 0 && t != OGS_PCC_RULE_QOS_MON_CONGESTION)
+                y->rep_period = rep_period;
+        } else {
+            y->event_triggered = true;
+            if (wait_time >= 0)
+                y->wait_time = wait_time;
+            /* a repPeriod of an event detection entry is the period of the measurement failure report: the one of a periodic entry wins */
+            if (rep_period >= 0 && y->rep_period < 0 && t != OGS_PCC_RULE_QOS_MON_CONGESTION)
+                y->rep_period = rep_period;
+        }
     }
+    if (!found)
+        return false;
+
     params = cJSON_GetObjectItem(ev, "reqQosMonParams");
     cJSON_ArrayForEach(param, params) {
-        if (!cJSON_IsString(param)) continue;
-        if (!strcmp(param->valuestring, "DOWNLINK")) q->dl = true;
-        else if (!strcmp(param->valuestring, "UPLINK")) q->ul = true;
-        else if (!strcmp(param->valuestring, "ROUND_TRIP")) q->rt = true;
+        const char *p = cJSON_IsString(param) ? param->valuestring : NULL;
+
+        if (!p) continue;
+        if (!strcmp(p, "DOWNLINK")) q->t[OGS_PCC_RULE_QOS_MON_DELAY].dl = true;
+        else if (!strcmp(p, "UPLINK")) q->t[OGS_PCC_RULE_QOS_MON_DELAY].ul = true;
+        else if (!strcmp(p, "ROUND_TRIP")) q->t[OGS_PCC_RULE_QOS_MON_DELAY].rt = true;
+        else if (!strcmp(p, "DOWNLINK_CONGESTION")) q->t[OGS_PCC_RULE_QOS_MON_CONGESTION].dl = true;
+        else if (!strcmp(p, "UPLINK_CONGESTION")) q->t[OGS_PCC_RULE_QOS_MON_CONGESTION].ul = true;
+        else if (!strcmp(p, "DOWNLINK_DATA_RATE")) q->t[OGS_PCC_RULE_QOS_MON_DATA_RATE].dl = true;
+        else if (!strcmp(p, "UPLINK_DATA_RATE")) q->t[OGS_PCC_RULE_QOS_MON_DATA_RATE].ul = true;
     }
-    qos_mon = cJSON_GetObjectItem(ev, "qosMon");
-    if (cJSON_IsObject(qos_mon)) {
-        item = cJSON_GetObjectItem(qos_mon, "repThreshDl");
-        if (cJSON_IsNumber(item)) q->thr_dl = item->valueint;
-        item = cJSON_GetObjectItem(qos_mon, "repThreshUl");
-        if (cJSON_IsNumber(item)) q->thr_ul = item->valueint;
-        item = cJSON_GetObjectItem(qos_mon, "repThreshRp");
-        if (cJSON_IsNumber(item)) q->thr_rt = item->valueint;
+
+    /* the thresholds apply to the event triggered reporting only */
+    y = &q->t[OGS_PCC_RULE_QOS_MON_DELAY];
+    if (y->event_triggered) {
+        cJSON *info = cJSON_GetObjectItem(ev, "qosMon");
+
+        y->thr_dl = qm_number(info, "repThreshDl");
+        y->thr_ul = qm_number(info, "repThreshUl");
+        y->thr_rt = qm_number(info, "repThreshRp");
     }
-    if (!(q->dl || q->ul || q->rt))
-        q->valid = false;
+    y = &q->t[OGS_PCC_RULE_QOS_MON_CONGESTION];
+    if (y->event_triggered) {
+        cJSON *info = cJSON_GetObjectItem(ev, "congestMon");
+
+        y->thr_dl = qm_number(info, "conThreshDl");
+        y->thr_ul = qm_number(info, "conThreshUl");
+    }
+    y = &q->t[OGS_PCC_RULE_QOS_MON_DATA_RATE];
+    if (y->event_triggered) {
+        cJSON *info = cJSON_GetObjectItem(ev, "qosMonDatRate");
+
+        y->rate_thr_dl = qm_string(info, "repThreshDatRateDl");
+        y->rate_thr_ul = qm_string(info, "repThreshDatRateUl");
+    }
+    y->avrg_wndw = (int)qm_number(ev, "avrgWndw");
+
+    for (t = 0; t < OGS_PCC_RULE_NUM_QOS_MON; t++)
+        q->t[t].valid = entry[t] && (q->t[t].dl || q->t[t].ul || q->t[t].rt);
+    return true;
+}
+
+/* What the application session asks for the media component med_comp_n (-1: the application session as a whole) */
+static void app_qm_params(pcf_app_t *app, int med_comp_n, qm_params_t *q)
+{
+    cJSON *asc = NULL, *comps = NULL, *comp = NULL, *subs = NULL, *sub = NULL;
+    pcf_sess_t *sess = app->sess;
+    char key[16];
+    int t;
+
+    memset(q, 0, sizeof(*q));
+    for (t = 0; t < OGS_PCC_RULE_NUM_QOS_MON; t++) {
+        q->t[t].thr_dl = q->t[t].thr_ul = q->t[t].thr_rt = -1;
+        q->t[t].wait_time = q->t[t].rep_period = q->t[t].avrg_wndw = -1;
+    }
+    if (!app->context || !qm_features(sess, false))
+        return;
+
+    asc = cJSON_GetObjectItem(app->context, "ascReqData");
+    if (med_comp_n >= 0) {
+        snprintf(key, sizeof(key), "%d", med_comp_n);
+        comps = cJSON_GetObjectItem(asc, "medComponents");
+        comp = cJSON_GetObjectItem(comps, key);
+        subs = comp ? cJSON_GetObjectItem(comp, "medSubComps") : NULL;
+        cJSON_ArrayForEach(sub, subs) {
+            if (qm_collect(sess, cJSON_GetObjectItem(sub, "evSubsc"), q))
+                return;
+        }
+    }
+    qm_collect(sess, asc ? cJSON_GetObjectItem(asc, "evSubsc") : NULL, q);
 }
 
 static char *app_qm_signature(pcf_app_t *app)
 {
-    qm_params_t q;
+    char *sig = ogs_strdup("");
+    int i, t;
 
-    app_qm_params(app, &q);
-    return ogs_msprintf("%d%d%d%d%d%d,%d,%d,%d,%d,%d", q.valid, q.dl, q.ul, q.rt, q.event_triggered, q.periodic,
-            q.thr_dl, q.thr_ul, q.thr_rt, q.wait_time, q.rep_period);
+    for (i = 0; i < app->num_of_pcc_rule; i++) {
+        qm_params_t q;
+
+        app_qm_params(app, app->med_comp_n[i], &q);
+        for (t = 0; t < OGS_PCC_RULE_NUM_QOS_MON; t++) {
+            char *next = ogs_msprintf("%s|%d.%d%d%d%d%d,%ld,%ld,%ld,%d,%d,%d,%s,%s", sig, i, q.t[t].valid, q.t[t].dl, q.t[t].ul,
+                    q.t[t].rt, q.t[t].event_triggered * 2 + q.t[t].periodic, q.t[t].thr_dl, q.t[t].thr_ul, q.t[t].thr_rt,
+                    q.t[t].wait_time, q.t[t].rep_period, q.t[t].avrg_wndw,
+                    q.t[t].rate_thr_dl ? q.t[t].rate_thr_dl : "", q.t[t].rate_thr_ul ? q.t[t].rate_thr_ul : "");
+
+            ogs_free(sig);
+            sig = next;
+        }
+    }
+    return sig;
 }
 
 /* The AF subscribed to L4S_SUPP and the rules indicate L4S: the SMF reports the availability of ECN marking (TS 29.512 V19.7.0 clause 4.2.6.2.21) */
@@ -1264,25 +1416,46 @@ static void app_l4s_trigger(pcf_app_t *app, OpenAPI_sm_policy_decision_t *decisi
 
 static void app_qm_apply(pcf_app_t *app, OpenAPI_sm_policy_decision_t *decision, OpenAPI_list_t *PccRuleList)
 {
-    qm_params_t q;
     OpenAPI_lnode_t *node = NULL;
+    bool any = false;
 
-    app_qm_params(app, &q);
-    if (!q.valid)
-        return;
-    if (!app->qm_id) {
-        app->qm_id = ogs_msprintf("qm-%s", app->app_session_id);
-        ogs_assert(app->qm_id);
-    }
     OpenAPI_list_for_each(PccRuleList, node) {
         OpenAPI_map_t *Map = node->data;
+        qm_params_t q;
+        int i, t;
 
-        if (!Map || !Map->value)
+        if (!Map || !Map->value || !Map->key)
             continue;
-        ogs_sbi_decision_add_qos_monitoring(decision, Map->value, app->qm_id, q.dl, q.ul, q.rt,
-                q.event_triggered, q.periodic, q.thr_dl, q.thr_ul, q.thr_rt, q.wait_time, q.rep_period);
+        for (i = 0; i < app->num_of_pcc_rule; i++)
+            if (app->pcc_rule[i].id && !strcmp(app->pcc_rule[i].id, Map->key))
+                break;
+        if (i == app->num_of_pcc_rule)
+            continue;
+
+        app_qm_params(app, app->med_comp_n[i], &q);
+        for (t = 0; t < OGS_PCC_RULE_NUM_QOS_MON; t++) {
+            ogs_sbi_qos_monitoring_t qm;
+            char *qm_id = NULL;
+
+            if (!q.t[t].valid)
+                continue;
+            memset(&qm, 0, sizeof(qm));
+            qm.type = t;
+            qm.dl = q.t[t].dl; qm.ul = q.t[t].ul; qm.rt = q.t[t].rt;
+            qm.event_triggered = q.t[t].event_triggered; qm.periodic = q.t[t].periodic;
+            qm.thr_dl = q.t[t].thr_dl; qm.thr_ul = q.t[t].thr_ul; qm.thr_rt = q.t[t].thr_rt;
+            qm.rate_thr_dl = q.t[t].rate_thr_dl; qm.rate_thr_ul = q.t[t].rate_thr_ul;
+            qm.wait_time = q.t[t].wait_time; qm.rep_period = q.t[t].rep_period; qm.avrg_wndw = q.t[t].avrg_wndw;
+            /* the data of a media component is its own: the thresholds can differ from the ones of another media component */
+            qm_id = ogs_msprintf("qm-%s-%d-%d", app->app_session_id, app->med_comp_n[i], t);
+            ogs_assert(qm_id);
+            ogs_sbi_decision_add_qos_monitoring(decision, Map->value, qm_id, &qm);
+            ogs_free(qm_id);
+            any = true;
+        }
     }
-    ogs_sbi_decision_add_qos_monitoring_trigger(decision);
+    if (any)
+        ogs_sbi_decision_add_qos_monitoring_trigger(decision);
 }
 
 /*
@@ -1811,6 +1984,11 @@ bool pcf_npcf_policyauthorization_handle_create(pcf_sess_t *sess,
         sess->policyauthorization_features &= ~((uint64_t)1 << (OGS_SBI_NPCF_POLICYAUTHORIZATION_AUTHORIZATION_WITH_REQUIRED_QOS - 1));
     if (!OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_PDU_SET_HANDLING))
         sess->policyauthorization_features &= ~((uint64_t)1 << (OGS_SBI_NPCF_POLICYAUTHORIZATION_PDU_SET_HANDLING - 1));
+    /* the enhanced QoS monitoring and the packet delay failure report need the same feature at the SMF */
+    if (!OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_EN_QOS_MON))
+        sess->policyauthorization_features &= ~((uint64_t)1 << (OGS_SBI_NPCF_POLICYAUTHORIZATION_EN_QOS_MON - 1));
+    if (!OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_PACKET_DELAY_FAILURE_REPORT))
+        sess->policyauthorization_features &= ~((uint64_t)1 << (OGS_SBI_NPCF_POLICYAUTHORIZATION_PACKET_DELAY_FAILURE_REPORT - 1));
     if (!OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_MPX_MEDIA))
         sess->policyauthorization_features_hi &= ~((uint64_t)1 << (OGS_SBI_NPCF_POLICYAUTHORIZATION_MPX_MEDIA - 65));
     if (!OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_TRAFFIC_CHAR_CHANGE))
@@ -3446,79 +3624,120 @@ static void qnc_reports_notify(pcf_sess_t *sess, const char *content)
 }
 
 /*
- * qosMonReports of the SMF (TS 29.512 V19.7.0 clause 4.2.4.24): the packet delays that the UPF measured for PCC rules. The generated model
- * of QosMonitoringReport is the one of TS 29.514 (both YAML files use the name), so the report is read from the JSON of the request. The
- * AF that subscribed to QOS_MONITORING is told with the flows of the rules and the delays (TS 29.514 V19.8.0 clause 4.2.5.14).
+ * qosMonReports, qosMonDatRateReps and qosMonCongReps of the SMF (TS 29.512 V19.7.0 clause 4.2.4.24): the packet delays (or the packet
+ * delay measurement failure), the data rate and the congestion information that the UPF measured for PCC rules. The generated model of
+ * QosMonitoringReport is the one of TS 29.514 (both YAML files use the name), so the reports are read from the JSON of the request. The
+ * AF that subscribed to QOS_MONITORING is told with the flows of the rules in the qosMonReports, qosMonDatRateReps and congestReports
+ * (TS 29.514 V19.8.0 clause 4.2.5.14); the failure indicator needs the feature PacketDelayFailureReport, the data rate and the
+ * congestion information the feature EnQoSMon.
  */
+static void qos_mon_report_notify(pcf_sess_t *sess, cJSON *report, const char *source, const char *target)
+{
+    cJSON *ids = cJSON_GetObjectItem(report, "refPccRuleIds");
+    pcf_app_t *app = NULL;
+
+    if (!cJSON_IsArray(ids))
+        return;
+    ogs_list_for_each(&sess->app_list, app) {
+        OpenAPI_list_t *owned = OpenAPI_list_create();
+        cJSON *id = NULL, *evs = NULL, *notifs = NULL, *notif = NULL, *info = NULL, *flows = NULL, *arr = NULL, *item = NULL;
+        ogs_sbi_server_t *server = ogs_sbi_server_first();
+        ogs_sbi_header_t header;
+        char *location = NULL;
+        const char *names[] = { "ulDelays", "dlDelays", "rtDelays", "pdmf", "ulDataRate", "dlDataRate", "ulCongInfo", "dlCongInfo" };
+        bool fill = false;
+        int k;
+
+        ogs_assert(owned);
+        cJSON_ArrayForEach(id, ids) {
+            if (cJSON_IsString(id) && app_owns_rule(app, id->valuestring))
+                OpenAPI_list_add(owned, id->valuestring);
+        }
+        if (owned->count == 0 || !app->ev_qos_mon || !app->ev_notif_uri || !server) {
+            OpenAPI_list_free(owned);
+            continue;
+        }
+
+        evs = cJSON_CreateObject();
+        ogs_assert(evs);
+        memset(&header, 0, sizeof(header));
+        header.service.name = OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_policyauthorization);
+        header.api.version = (char *)OGS_SBI_API_V1;
+        header.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_APP_SESSIONS;
+        header.resource.component[1] = (char *)app->app_session_id;
+        header.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_EVENTS_SUBSCRIPTION;
+        location = ogs_sbi_server_uri(server, &header);
+        ogs_assert(location);
+        cJSON_AddStringToObject(evs, "evSubsUri", location);
+        ogs_free(location);
+        notifs = cJSON_AddArrayToObject(evs, "evNotifs");
+        notif = cJSON_CreateObject();
+        ogs_assert(notifs && notif);
+        cJSON_AddStringToObject(notif, "event", "QOS_MONITORING");
+        cJSON_AddItemToArray(notifs, notif);
+        arr = cJSON_AddArrayToObject(evs, target);
+        info = cJSON_CreateObject();
+        ogs_assert(arr && info);
+        flows = flows_of_rules(app, owned);
+        if (cJSON_GetArraySize(flows) > 0)
+            cJSON_AddItemToObject(info, "flows", flows);
+        else
+            cJSON_Delete(flows);
+        for (k = 0; k < 8; k++) {
+            item = cJSON_GetObjectItem(report, names[k]);
+            if (!item)
+                continue;
+            /* only the attributes of this kind of report (clause 4.2.5.14) */
+            if (!strcmp(source, "qosMonReports") && k > 3)
+                continue;
+            if (!strcmp(source, "qosMonDatRateReps") && (k < 4 || k > 5))
+                continue;
+            if (!strcmp(source, "qosMonCongReps") && k < 6)
+                continue;
+            /* congestion information of the AF is an array of percentages (table 5.6.2.37-1); the SMF reports one value */
+            if (k >= 6) {
+                cJSON *values = cJSON_CreateArray();
+
+                ogs_assert(values);
+                cJSON_AddItemToArray(values, cJSON_Duplicate(item, 1));
+                cJSON_AddItemToObject(info, k == 6 ? "ulConInfo" : "dlConInfo", values);
+            } else
+                cJSON_AddItemToObject(info, names[k], cJSON_Duplicate(item, 1));
+            fill = true;
+        }
+        /* the failure indicator without the feature of the AF is not reported (clause 4.2.5.14) */
+        if (cJSON_GetObjectItem(info, "pdmf") &&
+            !OGS_SBI_FEATURES_IS_SET(sess->policyauthorization_features, OGS_SBI_NPCF_POLICYAUTHORIZATION_PACKET_DELAY_FAILURE_REPORT)) {
+            cJSON_DeleteItemFromObject(info, "pdmf");
+            fill = cJSON_GetObjectItem(info, "ulDelays") || cJSON_GetObjectItem(info, "dlDelays") || cJSON_GetObjectItem(info, "rtDelays");
+        }
+        if (strcmp(source, "qosMonReports") &&
+            !OGS_SBI_FEATURES_IS_SET(sess->policyauthorization_features, OGS_SBI_NPCF_POLICYAUTHORIZATION_EN_QOS_MON))
+            fill = false;
+        cJSON_AddItemToArray(arr, info);
+
+        if (fill)
+            pcf_sbi_send_policyauthorization_event_notify(app, evs);
+        cJSON_Delete(evs);
+        OpenAPI_list_free(owned);
+    }
+}
+
 static void qos_mon_reports_notify(pcf_sess_t *sess, const char *content)
 {
     cJSON *body = NULL, *reports = NULL, *report = NULL;
-    pcf_app_t *app = NULL;
+    /* the SMF reports (clause 4.2.4.24) and the AF notification (clause 4.2.5.14) of the three kinds of report */
+    static const char *source[] = { "qosMonReports", "qosMonDatRateReps", "qosMonCongReps" };
+    static const char *target[] = { "qosMonReports", "qosMonDatRateReps", "congestReports" };
+    int k;
 
     if (!content)
         return;
     body = cJSON_Parse(content);
-    reports = body ? cJSON_GetObjectItem(body, "qosMonReports") : NULL;
-    cJSON_ArrayForEach(report, reports) {
-        cJSON *ids = cJSON_GetObjectItem(report, "refPccRuleIds");
-
-        if (!cJSON_IsArray(ids))
-            continue;
-        ogs_list_for_each(&sess->app_list, app) {
-            OpenAPI_list_t *owned = OpenAPI_list_create();
-            cJSON *id = NULL, *evs = NULL, *notifs = NULL, *notif = NULL, *info = NULL, *flows = NULL, *arr = NULL, *item = NULL;
-            ogs_sbi_server_t *server = ogs_sbi_server_first();
-            ogs_sbi_header_t header;
-            char *location = NULL;
-            const char *names[] = { "ulDelays", "dlDelays", "rtDelays", "pdmf" };
-            int k;
-
-            ogs_assert(owned);
-            cJSON_ArrayForEach(id, ids) {
-                if (cJSON_IsString(id) && app_owns_rule(app, id->valuestring))
-                    OpenAPI_list_add(owned, id->valuestring);
-            }
-            if (owned->count == 0 || !app->ev_qos_mon || !app->ev_notif_uri || !server) {
-                OpenAPI_list_free(owned);
-                continue;
-            }
-
-            evs = cJSON_CreateObject();
-            ogs_assert(evs);
-            memset(&header, 0, sizeof(header));
-            header.service.name = OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_policyauthorization);
-            header.api.version = (char *)OGS_SBI_API_V1;
-            header.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_APP_SESSIONS;
-            header.resource.component[1] = (char *)app->app_session_id;
-            header.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_EVENTS_SUBSCRIPTION;
-            location = ogs_sbi_server_uri(server, &header);
-            ogs_assert(location);
-            cJSON_AddStringToObject(evs, "evSubsUri", location);
-            ogs_free(location);
-            notifs = cJSON_AddArrayToObject(evs, "evNotifs");
-            notif = cJSON_CreateObject();
-            ogs_assert(notifs && notif);
-            cJSON_AddStringToObject(notif, "event", "QOS_MONITORING");
-            cJSON_AddItemToArray(notifs, notif);
-            arr = cJSON_AddArrayToObject(evs, "qosMonReports");
-            info = cJSON_CreateObject();
-            ogs_assert(arr && info);
-            flows = flows_of_rules(app, owned);
-            if (cJSON_GetArraySize(flows) > 0)
-                cJSON_AddItemToObject(info, "flows", flows);
-            else
-                cJSON_Delete(flows);
-            for (k = 0; k < 4; k++) {
-                item = cJSON_GetObjectItem(report, names[k]);
-                if (item)
-                    cJSON_AddItemToObject(info, names[k], cJSON_Duplicate(item, 1));
-            }
-            cJSON_AddItemToArray(arr, info);
-
-            pcf_sbi_send_policyauthorization_event_notify(app, evs);
-            cJSON_Delete(evs);
-            OpenAPI_list_free(owned);
-        }
+    for (k = 0; body && k < 3; k++) {
+        reports = cJSON_GetObjectItem(body, source[k]);
+        cJSON_ArrayForEach(report, reports)
+            qos_mon_report_notify(sess, report, source[k], target[k]);
     }
     if (body)
         cJSON_Delete(body);

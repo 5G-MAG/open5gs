@@ -621,47 +621,118 @@ static bool qos_flow_burst_marking_update(smf_sess_t *sess, smf_bearer_t *qos_fl
     return true;
 }
 
-static void qos_flow_qos_monitoring_update(smf_bearer_t *qos_flow, ogs_pcc_rule_t *pcc_rule)
+/*
+ * What the PCC rule asks of the QoS monitoring of its flow, as the control information of one Session Reporting Rule for each type of
+ * the parameter (TS 29.244 V19.6.0 table 7.5.2.9-3 and clauses 5.24.4.2, 5.39.3.3, 5.39.3.4): the Packet Delay Thresholds, the Reporting
+ * Thresholds, the Minimum Wait Time (event triggered reporting) and the Measurement Period.
+ * Choices of this implementation: an absent Minimum Wait Time is sent as 0 and an absent Measurement Period of a packet delay (which
+ * clause 5.24.4.2 requires to be present) or of a periodic data rate as SMF_QOS_MON_DEFAULT_PERIOD seconds.
+ */
+#define SMF_QOS_MON_DEFAULT_PERIOD 10
+
+static bool qos_flow_qos_monitoring_update(smf_sess_t *sess, smf_bearer_t *qos_flow, ogs_pcc_rule_t *pcc_rule)
 {
     ogs_pfcp_qos_monitoring_control_t control;
+    int t, ran_req = 0, ran_freq = 0;
+    bool ran_changed = false;
 
     ogs_assert(qos_flow);
     ogs_assert(pcc_rule);
 
-    if (pcc_rule->qos_mon.presence) {
-        memset(&control, 0, sizeof(control));
-        control.qfi = qos_flow->qfi;
-        control.dl_delay = pcc_rule->qos_mon.dl_delay;
-        control.ul_delay = pcc_rule->qos_mon.ul_delay;
-        control.rt_delay = pcc_rule->qos_mon.rt_delay;
-        control.event_triggered = pcc_rule->qos_mon.event_triggered;
-        control.periodic = pcc_rule->qos_mon.periodic;
-        control.thr_dl_presence = pcc_rule->qos_mon.thr_dl_presence;
-        control.thr_dl = pcc_rule->qos_mon.thr_dl;
-        control.thr_ul_presence = pcc_rule->qos_mon.thr_ul_presence;
-        control.thr_ul = pcc_rule->qos_mon.thr_ul;
-        control.thr_rt_presence = pcc_rule->qos_mon.thr_rt_presence;
-        control.thr_rt = pcc_rule->qos_mon.thr_rt;
-        control.min_wait_presence = pcc_rule->qos_mon.wait_time_presence;
-        control.min_wait = pcc_rule->qos_mon.wait_time;
-        control.period_presence = pcc_rule->qos_mon.rep_period_presence;
-        control.period = pcc_rule->qos_mon.rep_period;
+    for (t = 0; t < OGS_PCC_RULE_NUM_QOS_MON; t++) {
+        bool wanted = pcc_rule->qos_mon[t].presence;
 
-        if (!qos_flow->qos_mon.presence || memcmp(&qos_flow->qos_mon.control, &control, sizeof(control))) {
-            qos_flow->qos_mon.presence = true;
-            memcpy(&qos_flow->qos_mon.control, &control, sizeof(control));
-            qos_flow->qos_mon.to_send = true;
+        /* clause 5.45.3 of TS 23.501: the congestion information is not exposed when ECN marking for L4S is on */
+        if (wanted && t == OGS_PCC_RULE_QOS_MON_CONGESTION && pcc_rule->l4s_ind != OGS_PCC_RULE_L4S_NONE &&
+                sess->pfcp_node && sess->pfcp_node->up_function_features.eml4s)
+            wanted = false;
+
+        if (wanted) {
+            memset(&control, 0, sizeof(control));
+            control.qfi = qos_flow->qfi;
+            control.event_triggered = pcc_rule->qos_mon[t].event_triggered;
+            control.periodic = pcc_rule->qos_mon[t].periodic;
+            if (control.event_triggered) {
+                control.min_wait_presence = true;
+                control.min_wait = pcc_rule->qos_mon[t].wait_time_presence ? pcc_rule->qos_mon[t].wait_time : 0;
+            }
+            switch (t) {
+            case OGS_PCC_RULE_QOS_MON_DELAY:
+                control.dl_delay = pcc_rule->qos_mon[t].dl;
+                control.ul_delay = pcc_rule->qos_mon[t].ul;
+                control.rt_delay = pcc_rule->qos_mon[t].rt;
+                control.thr_dl_presence = pcc_rule->qos_mon[t].thr_dl_presence;
+                control.thr_dl = pcc_rule->qos_mon[t].thr_dl;
+                control.thr_ul_presence = pcc_rule->qos_mon[t].thr_ul_presence;
+                control.thr_ul = pcc_rule->qos_mon[t].thr_ul;
+                control.thr_rt_presence = pcc_rule->qos_mon[t].thr_rt_presence;
+                control.thr_rt = pcc_rule->qos_mon[t].thr_rt;
+                /* the period of the periodic reports and of the detection of a measurement failure */
+                control.period_presence = true;
+                control.period = pcc_rule->qos_mon[t].rep_period_presence ? pcc_rule->qos_mon[t].rep_period : SMF_QOS_MON_DEFAULT_PERIOD;
+                break;
+            case OGS_PCC_RULE_QOS_MON_CONGESTION:
+                control.dl_congestion = pcc_rule->qos_mon[t].dl;
+                control.ul_congestion = pcc_rule->qos_mon[t].ul;
+                /* percent of the AF, hundredths of a percent at the UPF; the Measurement Period is absent (clause 5.39.3.3) */
+                if (pcc_rule->qos_mon[t].thr_dl_presence) {
+                    control.thr_con_dl_presence = true;
+                    control.thr_con_dl = pcc_rule->qos_mon[t].thr_dl > 100 ? 10000 : pcc_rule->qos_mon[t].thr_dl * 100;
+                }
+                if (pcc_rule->qos_mon[t].thr_ul_presence) {
+                    control.thr_con_ul_presence = true;
+                    control.thr_con_ul = pcc_rule->qos_mon[t].thr_ul > 100 ? 10000 : pcc_rule->qos_mon[t].thr_ul * 100;
+                }
+                break;
+            case OGS_PCC_RULE_QOS_MON_DATA_RATE:
+                control.dl_data_rate = pcc_rule->qos_mon[t].dl;
+                control.ul_data_rate = pcc_rule->qos_mon[t].ul;
+                control.thr_rate_dl_presence = pcc_rule->qos_mon[t].thr_dl_presence;
+                control.thr_rate_dl = pcc_rule->qos_mon[t].thr_dl;
+                control.thr_rate_ul_presence = pcc_rule->qos_mon[t].thr_ul_presence;
+                control.thr_rate_ul = pcc_rule->qos_mon[t].thr_ul;
+                if (control.periodic) {
+                    control.period_presence = true;
+                    control.period = pcc_rule->qos_mon[t].rep_period_presence ? pcc_rule->qos_mon[t].rep_period : SMF_QOS_MON_DEFAULT_PERIOD;
+                }
+                break;
+            }
+
+            /*
+             * The NG-RAN measures its part of the packet delay (clause 5.33.3.2 of TS 23.501): the directions of the delay that the rule
+             * asks for (the round trip needs both) and, as the frequency of the RAN part, the Measurement Period of the UPF (1 to 1800 s).
+             */
+            if (t == OGS_PCC_RULE_QOS_MON_DELAY) {
+                ran_req = ((control.dl_delay || control.rt_delay) ? 2 : 0) | ((control.ul_delay || control.rt_delay) ? 1 : 0);
+                ran_freq = control.period_presence ? (int)control.period : SMF_QOS_MON_DEFAULT_PERIOD;
+                if (ran_freq < 1) ran_freq = 1;
+                if (ran_freq > 1800) ran_freq = 1800;
+            }
+
+            if (!qos_flow->qos_mon[t].presence || memcmp(&qos_flow->qos_mon[t].control, &control, sizeof(control))) {
+                qos_flow->qos_mon[t].presence = true;
+                memcpy(&qos_flow->qos_mon[t].control, &control, sizeof(control));
+                qos_flow->qos_mon[t].to_send = true;
+            }
+        } else if (qos_flow->qos_mon[t].presence) {
+            qos_flow->qos_mon[t].presence = false;
+            qos_flow->qos_mon[t].to_send = true;
         }
-    } else if (qos_flow->qos_mon.presence) {
-        qos_flow->qos_mon.presence = false;
-        qos_flow->qos_mon.to_send = true;
     }
+
+    if (ran_req != qos_flow->qos_mon_ran.req || ran_freq != qos_flow->qos_mon_ran.freq) {
+        qos_flow->qos_mon_ran.stop = (ran_req == 0 && qos_flow->qos_mon_ran.req != 0);
+        qos_flow->qos_mon_ran.req = ran_req;
+        qos_flow->qos_mon_ran.freq = ran_freq;
+        ran_changed = true;
+    }
+    return ran_changed;
 }
 
 void smf_qos_flow_binding(smf_sess_t *sess)
 {
     int rv;
-    int i, j;
+    int i, j, t;
 
     uint64_t pfcp_flags, check;
     bool list_reset;
@@ -862,7 +933,8 @@ void smf_qos_flow_binding(smf_sess_t *sess)
                 ogs_assert(OGS_OK == smf_5gc_pfcp_send_l4s_request(sess, qos_flow));
 
             /* TS 29.512 V19.7.0 clause 4.2.3.25: the QoS monitoring of the packet delay that the rule asks for, or none any more */
-            qos_flow_qos_monitoring_update(qos_flow, pcc_rule);
+            if (qos_flow_qos_monitoring_update(sess, qos_flow, pcc_rule) && !qos_flow_created)
+                qos_presence = true;
             if (qos_flow_l4s_update(sess, qos_flow, pcc_rule) && !qos_flow_created)
                 qos_presence = true;
 
@@ -1026,9 +1098,11 @@ void smf_qos_flow_binding(smf_sess_t *sess)
             }
 
             /* the rule is gone: so is the QoS monitoring of its flow */
-            if (qos_flow->qos_mon.created) {
-                qos_flow->qos_mon.presence = false;
-                qos_flow->qos_mon.to_send = true;
+            for (t = 0; t < OGS_PCC_RULE_NUM_QOS_MON; t++) {
+                if (qos_flow->qos_mon[t].created) {
+                    qos_flow->qos_mon[t].presence = false;
+                    qos_flow->qos_mon[t].to_send = true;
+                }
             }
 
             pfcp_flags |= OGS_PFCP_MODIFY_REMOVE;
@@ -1069,8 +1143,12 @@ void smf_qos_flow_binding(smf_sess_t *sess)
         smf_bearer_t *qos_flow = NULL;
 
         ogs_list_for_each(&sess->bearer_list, qos_flow) {
-            if (qos_flow->qos_mon.to_send)
-                ogs_assert(OGS_OK == smf_5gc_pfcp_send_qos_monitoring_request(sess, qos_flow));
+            int type;
+
+            for (type = 0; type < OGS_PCC_RULE_NUM_QOS_MON; type++) {
+                if (qos_flow->qos_mon[type].to_send)
+                    ogs_assert(OGS_OK == smf_5gc_pfcp_send_qos_monitoring_request(sess, qos_flow, type));
+            }
         }
     }
     /* what is pending for the usage monitoring control instances (create, thresholds, PDRs, query) goes to the UP function */

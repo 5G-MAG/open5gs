@@ -288,15 +288,27 @@ typedef struct smf_bearer_s {
     long            alt_current;    /* the alternative set that the NG-RAN fulfils at the setup or the modification (its index in the list), 0 for the QoS of the rule */
 
     /*
-     * QoS monitoring of the packet delay of the flow (TS 29.512 V19.7.0 clause 4.2.3.25; TS 29.244 V19.6.0 clause 5.39.2): what the
-     * rule asks for, whether the UPF has it as a Session Reporting Rule (the SRR ID is the QFI), and what is still to be told.
+     * QoS monitoring of the flow (TS 29.512 V19.7.0 clause 4.2.3.25; TS 29.244 V19.6.0 clause 5.39.2), one entry for each type of the
+     * parameter (OGS_PCC_RULE_QOS_MON_*): what the rule asks for, whether the UPF has it as a Session Reporting Rule (the SRR ID is
+     * the QFI plus 64 times the type), and what is still to be told.
      */
     struct {
         bool                presence;
         ogs_pfcp_qos_monitoring_control_t control;
         bool                created;
         bool                to_send;
-    } qos_mon;
+    } qos_mon[OGS_PCC_RULE_NUM_QOS_MON];
+    /*
+     * What the NG-RAN is asked for with the QoS Monitoring Request and the QoS Monitoring Reporting Frequency of the QoS Flow Level QoS
+     * Parameters (TS 38.413 V19.4.0 clauses 8.2.1.2 and 9.3.1.12) for the RAN part of the packet delay: req 1 uplink, 2 downlink, 3 both, 0 none;
+     * freq in seconds; stop: the monitoring ended, the NG-RAN is told once.
+     */
+    struct {
+        int                 req;
+        int                 freq;
+        bool                stop;
+    } qos_mon_ran;
+    int                 qos_mon_building;   /* the type that the Session Reporting Rule being built is for (set by the sender, read by the builder) */
 
     /*
      * ECN marking for L4S at the UPF (TS 29.512 V19.7.0 clause 4.2.6.2.21): what the rule indicates (OGS_PCC_RULE_L4S_*), what the

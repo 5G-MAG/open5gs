@@ -1276,6 +1276,9 @@ void smf_sbi_send_smpolicycontrol_qos_monitoring_report(
 
     if (!PCF_SM_POLICY_ASSOCIATED(sess) || !qos_flow->pcc_rule.id)
         return;
+    /* a failure indicator, congestion information or a data rate that the PCF has no feature for is not reported (clause 4.2.4.24) */
+    if (!smf_npcf_smpolicycontrol_qos_mon_report_wanted(sess, measurement))
+        return;
 
     report = ogs_calloc(1, sizeof(*report));
     ogs_assert(report);

@@ -521,9 +521,27 @@ ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_l4s_update(
 }
 
 /*
- * qosMonReports of SmPolicyUpdateContextData is an array of the QosMonitoringReport of TS 29.512 (refPccRuleIds, ulDelays, dlDelays,
- * rtDelays, pdmf); the generated model of that name is the one of TS 29.514 (flows), both YAML files using one schema name, so the
- * report is added to the JSON of the request.
+ * What of a QoS monitoring measurement the PCF is told (TS 29.512 V19.7.0 clause 4.2.4.24): the packet delays, the packet delay
+ * measurement failure indicator with the feature "PacketDelayFailureReport", the congestion information and the data rate with the
+ * feature "EnQoSMon". Returns false when there is nothing to tell.
+ */
+bool smf_npcf_smpolicycontrol_qos_mon_report_wanted(
+        smf_sess_t *sess, const ogs_pfcp_qos_monitoring_measurement_t *measurement)
+{
+    bool pdfr = OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_PACKET_DELAY_FAILURE_REPORT);
+    bool enh = OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_EN_QOS_MON);
+
+    return measurement->dl_presence || measurement->ul_presence || measurement->rt_presence ||
+        (measurement->failure && pdfr) ||
+        ((measurement->dl_con_presence || measurement->ul_con_presence || measurement->dl_rate_presence || measurement->ul_rate_presence) && enh);
+}
+
+/*
+ * qosMonReports, qosMonCongReps and qosMonDatRateReps of SmPolicyUpdateContextData are arrays of the QosMonitoringReport of TS 29.512
+ * (refPccRuleIds, ulDelays, dlDelays, rtDelays, pdmf, ulCongInfo, dlCongInfo, ulDataRate, dlDataRate); the generated model of that name
+ * is the one of TS 29.514 (flows), both YAML files using one schema name, so the reports are added to the JSON of the request.
+ * The percentage of the congestion information is an integer (the UPF gives hundredths of a percent, rounded to the nearest), the data
+ * rate is a BitRate (the UPF gives kbit/s).
  */
 ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_qos_mon_update(
         smf_sess_t *sess, void *data)
@@ -531,14 +549,19 @@ ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_qos_mon_update(
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = NULL;
     smf_npcf_smpolicycontrol_qos_mon_report_t *report = data;
+    const ogs_pfcp_qos_monitoring_measurement_t *m = NULL;
     OpenAPI_sm_policy_update_context_data_t UpdateData;
     OpenAPI_list_t *Triggers = NULL;
     cJSON *body = NULL, *reports = NULL, *info = NULL, *ids = NULL, *arr = NULL;
-    char *text = NULL;
+    char *text = NULL, *rate = NULL;
+    bool pdfr, enh;
 
     ogs_assert(sess);
     ogs_assert(sess->policy_association.resource_uri);
     ogs_assert(report);
+    m = &report->measurement;
+    pdfr = OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_PACKET_DELAY_FAILURE_REPORT);
+    enh = OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_EN_QOS_MON);
 
     memset(&message, 0, sizeof(message));
     message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
@@ -557,28 +580,55 @@ ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_qos_mon_update(
     if (request && request->http.content) {
         body = cJSON_Parse(request->http.content);
         ogs_assert(body);
-        reports = cJSON_AddArrayToObject(body, "qosMonReports");
-        info = cJSON_CreateObject();
-        ogs_assert(reports && info);
-        ids = cJSON_AddArrayToObject(info, "refPccRuleIds");
-        ogs_assert(ids);
-        cJSON_AddItemToArray(ids, cJSON_CreateString(report->rule_id));
-        if (report->measurement.ul_presence) {
-            arr = cJSON_AddArrayToObject(info, "ulDelays");
-            cJSON_AddItemToArray(arr, cJSON_CreateNumber(report->measurement.ul));
+
+#define NEW_REPORT(__name) \
+        reports = cJSON_AddArrayToObject(body, __name); \
+        info = cJSON_CreateObject(); \
+        ogs_assert(reports && info); \
+        ids = cJSON_AddArrayToObject(info, "refPccRuleIds"); \
+        ogs_assert(ids); \
+        cJSON_AddItemToArray(ids, cJSON_CreateString(report->rule_id)); \
+        cJSON_AddItemToArray(reports, info)
+
+        if (m->dl_presence || m->ul_presence || m->rt_presence || (m->failure && pdfr)) {
+            NEW_REPORT("qosMonReports");
+            if (m->ul_presence) {
+                arr = cJSON_AddArrayToObject(info, "ulDelays");
+                cJSON_AddItemToArray(arr, cJSON_CreateNumber(m->ul));
+            }
+            if (m->dl_presence) {
+                arr = cJSON_AddArrayToObject(info, "dlDelays");
+                cJSON_AddItemToArray(arr, cJSON_CreateNumber(m->dl));
+            }
+            if (m->rt_presence) {
+                arr = cJSON_AddArrayToObject(info, "rtDelays");
+                cJSON_AddItemToArray(arr, cJSON_CreateNumber(m->rt));
+            }
+            /* PacketDelayFailureReport: no measurement result within the measurement period */
+            if (m->failure && pdfr)
+                cJSON_AddBoolToObject(info, "pdmf", 1);
         }
-        if (report->measurement.dl_presence) {
-            arr = cJSON_AddArrayToObject(info, "dlDelays");
-            cJSON_AddItemToArray(arr, cJSON_CreateNumber(report->measurement.dl));
+        if (enh && (m->dl_con_presence || m->ul_con_presence)) {
+            NEW_REPORT("qosMonCongReps");
+            if (m->ul_con_presence)
+                cJSON_AddNumberToObject(info, "ulCongInfo", (m->ul_con + 50) / 100);
+            if (m->dl_con_presence)
+                cJSON_AddNumberToObject(info, "dlCongInfo", (m->dl_con + 50) / 100);
         }
-        if (report->measurement.rt_presence) {
-            arr = cJSON_AddArrayToObject(info, "rtDelays");
-            cJSON_AddItemToArray(arr, cJSON_CreateNumber(report->measurement.rt));
+        if (enh && (m->dl_rate_presence || m->ul_rate_presence)) {
+            NEW_REPORT("qosMonDatRateReps");
+            if (m->ul_rate_presence) {
+                rate = ogs_sbi_bitrate_to_string(m->ul_rate * 1000, OGS_SBI_BITRATE_KBPS);
+                cJSON_AddStringToObject(info, "ulDataRate", rate);
+                ogs_free(rate);
+            }
+            if (m->dl_rate_presence) {
+                rate = ogs_sbi_bitrate_to_string(m->dl_rate * 1000, OGS_SBI_BITRATE_KBPS);
+                cJSON_AddStringToObject(info, "dlDataRate", rate);
+                ogs_free(rate);
+            }
         }
-        /* PacketDelayFailureReport: no measurement result within the measurement period */
-        if (report->measurement.failure)
-            cJSON_AddBoolToObject(info, "pdmf", 1);
-        cJSON_AddItemToArray(reports, info);
+#undef NEW_REPORT
         text = cJSON_PrintUnformatted(body);
         ogs_assert(text);
         ogs_free(request->http.content);
