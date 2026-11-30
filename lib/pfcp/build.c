@@ -1184,7 +1184,8 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_request(
     if (report->type.session_report) {
         /* the QoS Monitoring Report of an SRR (TS 29.244 V19.6.0 clause 7.5.8.6) */
         uint8_t srr_id = report->qos_monitoring.srr_id;
-        uint8_t measurement_buf[16];
+        uint8_t measurement_buf[32];
+        uint32_t time_stamp = htobe32(ogs_time_ntp32_now());
 
         req->session_report.presence = 1;
         req->session_report.srr_id.presence = 1;
@@ -1197,6 +1198,10 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_request(
         ogs_pfcp_build_qos_monitoring_measurement(
                 &req->session_report.qos_monitoring_report.qos_monitoring_measurement,
                 &report->qos_monitoring.measurement, measurement_buf, sizeof(measurement_buf));
+        /* the Time Stamp of the report is mandatory (table 7.5.8.6-3) */
+        req->session_report.qos_monitoring_report.time_stamp.presence = 1;
+        req->session_report.qos_monitoring_report.time_stamp.data = &time_stamp;
+        req->session_report.qos_monitoring_report.time_stamp.len = sizeof(time_stamp);
 
         pfcp_message->h.type = type;
         pkbuf = ogs_pfcp_build_msg(pfcp_message);

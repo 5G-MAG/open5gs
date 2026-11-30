@@ -26,6 +26,7 @@ testunit_unit_sources = files('''
     security-test.c
     nrf-discovery-test.c
     pfcp-qer-test.c
+    pfcp-qosmon-test.c
     crash-test.c
 '''.split())
 

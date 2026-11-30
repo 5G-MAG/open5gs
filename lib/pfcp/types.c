@@ -712,22 +712,35 @@ static uint32_t get_u32(const uint8_t *p)
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
 }
 
+/* A bit rate of five octets in kbit/s (TS 29.244 V19.6.0 clauses 8.2.171 and 8.2.240) */
+static void put_u40(uint8_t *p, uint64_t v)
+{
+    p[0] = (v >> 32) & 0xff; p[1] = (v >> 24) & 0xff; p[2] = (v >> 16) & 0xff; p[3] = (v >> 8) & 0xff; p[4] = v & 0xff;
+}
+
+static uint64_t get_u40(const uint8_t *p)
+{
+    return ((uint64_t)p[0] << 32) | ((uint64_t)p[1] << 24) | ((uint64_t)p[2] << 16) | ((uint64_t)p[3] << 8) | p[4];
+}
+
 int16_t ogs_pfcp_build_qos_monitoring_control(ogs_tlv_octet_t *octet,
         const ogs_pfcp_qos_monitoring_control_t *control, void *data, int data_len)
 {
-    uint8_t *p = data, v[16];
+    uint8_t *p = data, v[32];
     int size = 0, n;
 
     ogs_assert(octet);
     ogs_assert(control);
     ogs_assert(data);
-    ogs_assert(data_len >= 96);
+    ogs_assert(data_len >= 128);
 
     /* QFI, Requested QoS Monitoring (octets 5 and 6), Reporting Frequency */
     v[0] = control->qfi & 0x3f;
     size += put_ie(p + size, OGS_PFCP_QFI_TYPE, v, 1);
-    v[0] = (control->dl_delay ? 0x01 : 0) | (control->ul_delay ? 0x02 : 0) | (control->rt_delay ? 0x04 : 0);
-    v[1] = 0;
+    v[0] = (control->dl_delay ? 0x01 : 0) | (control->ul_delay ? 0x02 : 0) | (control->rt_delay ? 0x04 : 0) |
+        (control->dl_congestion ? 0x10 : 0) | (control->ul_congestion ? 0x20 : 0) |
+        (control->dl_data_rate ? 0x40 : 0) | (control->ul_data_rate ? 0x80 : 0);
+    v[1] = (control->dl_avail_bitrate ? 0x01 : 0) | (control->ul_avail_bitrate ? 0x02 : 0);
     size += put_ie(p + size, OGS_PFCP_REQUESTED_QOS_MONITORING_TYPE, v, 2);
     v[0] = (control->event_triggered ? 0x01 : 0) | (control->periodic ? 0x02 : 0);
     size += put_ie(p + size, OGS_PFCP_REPORTING_FREQUENCY_TYPE, v, 1);
@@ -739,6 +752,18 @@ int16_t ogs_pfcp_build_qos_monitoring_control(ogs_tlv_octet_t *octet,
         if (control->thr_ul_presence) { put_u32(v + n, control->thr_ul); n += 4; }
         if (control->thr_rt_presence) { put_u32(v + n, control->thr_rt); n += 4; }
         size += put_ie(p + size, OGS_PFCP_PACKET_DELAY_THRESHOLDS_TYPE, v, n);
+    }
+    /* Reporting Thresholds: congestion information and data rate (clause 8.2.240) */
+    if (control->thr_con_dl_presence || control->thr_con_ul_presence ||
+            control->thr_rate_dl_presence || control->thr_rate_ul_presence) {
+        n = 1;
+        v[0] = (control->thr_con_dl_presence ? 0x01 : 0) | (control->thr_con_ul_presence ? 0x02 : 0) |
+            (control->thr_rate_dl_presence ? 0x04 : 0) | (control->thr_rate_ul_presence ? 0x08 : 0);
+        if (control->thr_con_dl_presence) { v[n] = control->thr_con_dl >> 8; v[n + 1] = control->thr_con_dl & 0xff; n += 2; }
+        if (control->thr_con_ul_presence) { v[n] = control->thr_con_ul >> 8; v[n + 1] = control->thr_con_ul & 0xff; n += 2; }
+        if (control->thr_rate_dl_presence) { put_u40(v + n, control->thr_rate_dl); n += 5; }
+        if (control->thr_rate_ul_presence) { put_u40(v + n, control->thr_rate_ul); n += 5; }
+        size += put_ie(p + size, OGS_PFCP_REPORTING_THRESHOLDS_TYPE, v, n);
     }
     if (control->min_wait_presence) {
         put_u32(v, control->min_wait);
@@ -779,6 +804,14 @@ int16_t ogs_pfcp_parse_qos_monitoring_control(
                 control->dl_delay = v[0] & 0x01;
                 control->ul_delay = v[0] & 0x02;
                 control->rt_delay = v[0] & 0x04;
+                control->dl_congestion = v[0] & 0x10;
+                control->ul_congestion = v[0] & 0x20;
+                control->dl_data_rate = v[0] & 0x40;
+                control->ul_data_rate = v[0] & 0x80;
+            }
+            if (len >= 2) {
+                control->dl_avail_bitrate = v[1] & 0x01;
+                control->ul_avail_bitrate = v[1] & 0x02;
             }
             break;
         case OGS_PFCP_REPORTING_FREQUENCY_TYPE:
@@ -794,6 +827,16 @@ int16_t ogs_pfcp_parse_qos_monitoring_control(
                 if ((v[0] & 0x01) && n + 4 <= len) { control->thr_dl_presence = true; control->thr_dl = get_u32(v + n); n += 4; }
                 if ((v[0] & 0x02) && n + 4 <= len) { control->thr_ul_presence = true; control->thr_ul = get_u32(v + n); n += 4; }
                 if ((v[0] & 0x04) && n + 4 <= len) { control->thr_rt_presence = true; control->thr_rt = get_u32(v + n); n += 4; }
+            }
+            break;
+        case OGS_PFCP_REPORTING_THRESHOLDS_TYPE:
+            if (len >= 1) {
+                int n = 1;
+
+                if ((v[0] & 0x01) && n + 2 <= len) { control->thr_con_dl_presence = true; control->thr_con_dl = (v[n] << 8) | v[n + 1]; n += 2; }
+                if ((v[0] & 0x02) && n + 2 <= len) { control->thr_con_ul_presence = true; control->thr_con_ul = (v[n] << 8) | v[n + 1]; n += 2; }
+                if ((v[0] & 0x04) && n + 5 <= len) { control->thr_rate_dl_presence = true; control->thr_rate_dl = get_u40(v + n); n += 5; }
+                if ((v[0] & 0x08) && n + 5 <= len) { control->thr_rate_ul_presence = true; control->thr_rate_ul = get_u40(v + n); n += 5; }
             }
             break;
         case OGS_PFCP_MINIMUM_WAIT_TIME_TYPE:
@@ -819,13 +862,19 @@ int16_t ogs_pfcp_build_qos_monitoring_measurement(ogs_tlv_octet_t *octet,
     ogs_assert(octet);
     ogs_assert(measurement);
     ogs_assert(data);
-    ogs_assert(data_len >= 16);
+    ogs_assert(data_len >= 32);
 
     p[0] = (measurement->dl_presence ? 0x01 : 0) | (measurement->ul_presence ? 0x02 : 0) |
-        (measurement->rt_presence ? 0x04 : 0) | (measurement->failure ? 0x08 : 0);
+        (measurement->rt_presence ? 0x04 : 0) | (measurement->failure ? 0x08 : 0) |
+        (measurement->dl_con_presence ? 0x10 : 0) | (measurement->ul_con_presence ? 0x20 : 0) |
+        (measurement->dl_rate_presence ? 0x40 : 0) | (measurement->ul_rate_presence ? 0x80 : 0);
     if (measurement->dl_presence) { put_u32(p + size, measurement->dl); size += 4; }
     if (measurement->ul_presence) { put_u32(p + size, measurement->ul); size += 4; }
     if (measurement->rt_presence) { put_u32(p + size, measurement->rt); size += 4; }
+    if (measurement->dl_con_presence) { p[size] = measurement->dl_con >> 8; p[size + 1] = measurement->dl_con & 0xff; size += 2; }
+    if (measurement->ul_con_presence) { p[size] = measurement->ul_con >> 8; p[size + 1] = measurement->ul_con & 0xff; size += 2; }
+    if (measurement->dl_rate_presence) { put_u40(p + size, measurement->dl_rate); size += 5; }
+    if (measurement->ul_rate_presence) { put_u40(p + size, measurement->ul_rate); size += 5; }
 
     octet->data = data;
     octet->len = size;
@@ -845,6 +894,10 @@ int16_t ogs_pfcp_parse_qos_monitoring_measurement(
     if (p[0] & 0x01) { if (n + 4 > octet->len) return -1; measurement->dl_presence = true; measurement->dl = get_u32(p + n); n += 4; }
     if (p[0] & 0x02) { if (n + 4 > octet->len) return -1; measurement->ul_presence = true; measurement->ul = get_u32(p + n); n += 4; }
     if (p[0] & 0x04) { if (n + 4 > octet->len) return -1; measurement->rt_presence = true; measurement->rt = get_u32(p + n); n += 4; }
+    if (p[0] & 0x10) { if (n + 2 > octet->len) return -1; measurement->dl_con_presence = true; measurement->dl_con = (p[n] << 8) | p[n + 1]; n += 2; }
+    if (p[0] & 0x20) { if (n + 2 > octet->len) return -1; measurement->ul_con_presence = true; measurement->ul_con = (p[n] << 8) | p[n + 1]; n += 2; }
+    if (p[0] & 0x40) { if (n + 5 > octet->len) return -1; measurement->dl_rate_presence = true; measurement->dl_rate = get_u40(p + n); n += 5; }
+    if (p[0] & 0x80) { if (n + 5 > octet->len) return -1; measurement->ul_rate_presence = true; measurement->ul_rate = get_u40(p + n); n += 5; }
     return n;
 }
 

@@ -1556,14 +1556,21 @@ ED6(uint8_t spare:3;,
 typedef uint8_t  ogs_pfcp_data_status_t;
 
 /*
- * QoS monitoring of the packet delay (TS 29.244 V19.6.0 table 7.5.2.9-3 and clauses 8.2.167 to 8.2.171): the control information of one
- * QoS flow in a Session Reporting Rule, and the measurement of a report. Delays and thresholds are in milliseconds, times in seconds.
+ * QoS monitoring of a QoS flow (TS 29.244 V19.6.0 table 7.5.2.9-3 and clauses 8.2.167 to 8.2.171, 8.2.240): the control information of
+ * one QoS flow in a Session Reporting Rule, and the measurement of a report. Delays and thresholds are in milliseconds, times in
+ * seconds, congestion information and its thresholds in hundredths of a percent (0 to 10000), data rates in kbit/s.
  */
 typedef struct ogs_pfcp_qos_monitoring_control_s {
     uint8_t qfi;
     bool dl_delay;              /* Requested QoS Monitoring: DLPD, ULPD, RPPD */
     bool ul_delay;
     bool rt_delay;
+    bool dl_congestion;         /* DLCI, ULCI */
+    bool ul_congestion;
+    bool dl_data_rate;          /* DLDR, ULDR */
+    bool ul_data_rate;
+    bool dl_avail_bitrate;      /* DLAB, ULAB (coded and parsed; the UPF does not measure them) */
+    bool ul_avail_bitrate;
     bool event_triggered;       /* Reporting Frequency: EVETT, PERIO */
     bool periodic;
     bool thr_dl_presence;
@@ -1572,6 +1579,14 @@ typedef struct ogs_pfcp_qos_monitoring_control_s {
     uint32_t thr_dl;            /* Packet Delay Thresholds */
     uint32_t thr_ul;
     uint32_t thr_rt;
+    bool thr_con_dl_presence;   /* Reporting Thresholds */
+    bool thr_con_ul_presence;
+    uint16_t thr_con_dl;
+    uint16_t thr_con_ul;
+    bool thr_rate_dl_presence;
+    bool thr_rate_ul_presence;
+    uint64_t thr_rate_dl;
+    uint64_t thr_rate_ul;
     bool min_wait_presence;
     uint32_t min_wait;          /* Minimum Wait Time */
     bool period_presence;
@@ -1586,6 +1601,14 @@ typedef struct ogs_pfcp_qos_monitoring_measurement_s {
     uint32_t dl;
     uint32_t ul;
     uint32_t rt;
+    bool dl_con_presence;       /* congestion information */
+    bool ul_con_presence;
+    uint16_t dl_con;
+    uint16_t ul_con;
+    bool dl_rate_presence;      /* average data rate */
+    bool ul_rate_presence;
+    uint64_t dl_rate;
+    uint64_t ul_rate;
 } ogs_pfcp_qos_monitoring_measurement_t;
 
 int16_t ogs_pfcp_build_qos_monitoring_control(ogs_tlv_octet_t *octet,
