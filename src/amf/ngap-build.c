@@ -4455,7 +4455,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
     // relayed verbatim from MB-SMF's own encoding, not decoded or rebuilt here.
     ie = CALLOC(1, sizeof(NGAP_DistributionSetupResponseIEs_t));
     ogs_assert(ie);
-    ASN_SEQUENCE_ADD(&DistributionSetupResponse->protocolIEs, ie);
+    ASN_SEQUENCE_ADD(DistributionSetupResponse->protocolIEs, ie);
 
     ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionSetupResponseTransfer;
     ie->criticality = NGAP_Criticality_reject;
