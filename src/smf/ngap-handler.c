@@ -101,6 +101,7 @@ static void handle_l4s_status_ext(smf_sess_t *sess, struct NGAP_ProtocolExtensio
     ogs_list_for_each(&sess->bearer_list, qos_flow) {
         qos_flow->l4s.stop = false;
         qos_flow->qos_mon_ran.stop = false;
+        qos_flow->qos_mon_con.stop = false;
     }
 }
 

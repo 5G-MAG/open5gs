@@ -633,7 +633,7 @@ static bool qos_flow_burst_marking_update(smf_sess_t *sess, smf_bearer_t *qos_fl
 static bool qos_flow_qos_monitoring_update(smf_sess_t *sess, smf_bearer_t *qos_flow, ogs_pcc_rule_t *pcc_rule)
 {
     ogs_pfcp_qos_monitoring_control_t control;
-    int t, ran_req = 0, ran_freq = 0;
+    int t, ran_req = 0, ran_freq = 0, con_req = 0;
     bool ran_changed = false;
 
     ogs_assert(qos_flow);
@@ -698,6 +698,9 @@ static bool qos_flow_qos_monitoring_update(smf_sess_t *sess, smf_bearer_t *qos_f
                 break;
             }
 
+            /* the NG-RAN gives the congestion information of the flow when it is asked to (clause 5.45.3 of TS 23.501) */
+            if (t == OGS_PCC_RULE_QOS_MON_CONGESTION)
+                con_req = (control.dl_congestion ? 2 : 0) | (control.ul_congestion ? 1 : 0);
             /*
              * The NG-RAN measures its part of the packet delay (clause 5.33.3.2 of TS 23.501): the directions of the delay that the rule
              * asks for (the round trip needs both) and, as the frequency of the RAN part, the Measurement Period of the UPF (1 to 1800 s).
@@ -724,6 +727,11 @@ static bool qos_flow_qos_monitoring_update(smf_sess_t *sess, smf_bearer_t *qos_f
         qos_flow->qos_mon_ran.stop = (ran_req == 0 && qos_flow->qos_mon_ran.req != 0);
         qos_flow->qos_mon_ran.req = ran_req;
         qos_flow->qos_mon_ran.freq = ran_freq;
+        ran_changed = true;
+    }
+    if (con_req != qos_flow->qos_mon_con.req) {
+        qos_flow->qos_mon_con.stop = (con_req == 0 && qos_flow->qos_mon_con.req != 0);
+        qos_flow->qos_mon_con.req = con_req;
         ran_changed = true;
     }
     return ran_changed;

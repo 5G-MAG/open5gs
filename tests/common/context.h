@@ -469,6 +469,7 @@ typedef struct test_sess_s {
     int qos_flow_release;       /* the QoS flows to release in the last modify request */
     int qos_rule_precedence;    /* the precedence of the last QoS rule of the last PDU session modification command (0 none) */
     int ecn_request;    /* the ECN Marking at UPF Request of the last QoS flow of a modify request, plus 1 (0 none) */
+    int con_request;    /* the Congestion Information Request of the same IE plus 1 (0 none): 1 UL, 2 DL, 3 both, 4 stop (TS 38.413 V19.4.0 clause 9.3.1.266) */
     int ecn_status;     /* what the gNB answers a modify with: 0 no status, 1 active, 2 not active (TS 38.413 clause 9.3.1.267) */
     bool pdu_set_indicator; /* the gNB gives the PDU Set based Handling Indicator in the answer to a modify (TS 38.413 clause 9.3.1.268) */
     long alt_current_index; /* what the gNB answers a modify with as the alternative QoS parameters set that it fulfils (Current QoS Parameters Set Index), 0 none */

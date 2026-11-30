@@ -597,6 +597,7 @@ void testngap_handle_pdu_session_resource_modify_request(
                                                 qosFlowIdentifier;
 
                             sess->ecn_request = 0;
+                            sess->con_request = 0;
                             record_qos_extensions(sess, QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters);
                             if (QosFlowAddOrModifyRequestItem->iE_Extensions) {
                                 NGAP_ProtocolExtensionContainer_14713P339_t *ext =
@@ -613,6 +614,12 @@ void testngap_handle_pdu_session_resource_modify_request(
                                                 NGAP_ECNMarkingorCongestionInformationReportingRequest_PR_eCNMarkingAtUPFRequest)
                                         sess->ecn_request = 1 + x->extensionValue.choice.
                                             ECNMarkingorCongestionInformationReportingRequest->choice.eCNMarkingAtUPFRequest;
+                                    if (x && x->id == NGAP_ProtocolIE_ID_id_ECNMarkingorCongestionInformationReportingRequest &&
+                                            x->extensionValue.choice.ECNMarkingorCongestionInformationReportingRequest &&
+                                            x->extensionValue.choice.ECNMarkingorCongestionInformationReportingRequest->present ==
+                                                NGAP_ECNMarkingorCongestionInformationReportingRequest_PR_congestionInformationRequest)
+                                        sess->con_request = 1 + x->extensionValue.choice.
+                                            ECNMarkingorCongestionInformationReportingRequest->choice.congestionInformationRequest;
                                 }
                             }
                         }

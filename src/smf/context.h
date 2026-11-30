@@ -308,6 +308,11 @@ typedef struct smf_bearer_s {
         int                 freq;
         bool                stop;
     } qos_mon_ran;
+    /* what the NG-RAN is asked for with the Congestion Information Request of the ECN Marking or Congestion Information Reporting Request (TS 38.413 V19.4.0 clause 9.3.1.266): 1 uplink, 2 downlink, 3 both, 0 none; stop: told once */
+    struct {
+        int                 req;
+        bool                stop;
+    } qos_mon_con;
     int                 qos_mon_building;   /* the type that the Session Reporting Rule being built is for (set by the sender, read by the builder) */
 
     /*

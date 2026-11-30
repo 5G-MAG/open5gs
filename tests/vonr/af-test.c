@@ -6998,6 +6998,9 @@ static void test45_func(abts_case *tc, void *data)
             "{\"events\":[{\"event\":\"QOS_MONITORING\",\"qosMonParamType\":\"CONGESTION\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":1}],"
             "\"reqQosMonParams\":[\"DOWNLINK_CONGESTION\"],\"congestMon\":{\"conThreshDl\":50}}", false);
 
+    /* the NG-RAN is asked for the downlink congestion information of the flow (TS 38.413 clause 9.3.1.266) */
+    ABTS_INT_EQUAL(tc, 2, sess->con_request);
+
     ABTS_INT_EQUAL(tc, OGS_OK, test_gtpu_send_congestion(gtpu, qos_flow, 20000, 2000));
     ogs_msleep(300);
     ABTS_INT_EQUAL(tc, 0, af_sess->notify_con_count);

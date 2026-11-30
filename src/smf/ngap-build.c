@@ -330,8 +330,27 @@ static NGAP_ECNMarkingorCongestionInformationReportingRequest_t *l4s_request(smf
     NGAP_ECNMarkingorCongestionInformationReportingRequest_t *request = NULL;
     long value;
 
-    if (!qos_flow || (qos_flow->l4s.ind == OGS_PCC_RULE_L4S_NONE && !qos_flow->l4s.stop))
+    if (!qos_flow)
         return NULL;
+    if (qos_flow->l4s.ind == OGS_PCC_RULE_L4S_NONE && !qos_flow->l4s.stop) {
+        /*
+         * No ECN marking: the QoS monitoring of the congestion information asks the NG-RAN to report it (TS 23.501 V19.9.0 clause 5.45.3,
+         * the Congestion Information Request of the same IE; the two are exclusive).
+         */
+        if (!qos_flow->qos_mon_con.req && !qos_flow->qos_mon_con.stop)
+            return NULL;
+        switch (qos_flow->qos_mon_con.req) {
+        case 1: value = NGAP_CongestionInformationRequest_ul; break;
+        case 2: value = NGAP_CongestionInformationRequest_dl; break;
+        case 3: value = NGAP_CongestionInformationRequest_both; break;
+        default: value = NGAP_CongestionInformationRequest_stop; break;
+        }
+        request = CALLOC(1, sizeof(*request));
+        ogs_assert(request);
+        request->present = NGAP_ECNMarkingorCongestionInformationReportingRequest_PR_congestionInformationRequest;
+        request->choice.congestionInformationRequest = value;
+        return request;
+    }
     switch (qos_flow->l4s.ind) {
     case OGS_PCC_RULE_L4S_UL: value = NGAP_ECNMarkingAtUPFRequest_ul; break;
     case OGS_PCC_RULE_L4S_DL: value = NGAP_ECNMarkingAtUPFRequest_dl; break;
