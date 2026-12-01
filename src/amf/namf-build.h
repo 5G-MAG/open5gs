@@ -47,6 +47,14 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
 /* Whether the n2MbsSmInfo entry's ranId \p ran_id names \p gnb (the same GlobalRanNodeId the AMF builds for it) */
 bool amf_namf_ran_id_is_gnb(const amf_gnb_t *gnb, OpenAPI_global_ran_node_id_t *ran_id);
 
+/* The GlobalRanNodeId of \p gnb, as the AMF writes it everywhere (NULL when the node has no gNB ID); free it with
+ * OpenAPI_global_ran_node_id_free() */
+OpenAPI_global_ran_node_id_t *amf_namf_build_gnb_ran_id(const amf_gnb_t *gnb);
+
+/* The same from the identity a record kept (NULL when the gNB ID length is not 22 to 32 bits) */
+OpenAPI_global_ran_node_id_t *amf_namf_build_ran_node_id(
+        const ogs_plmn_id_t *plmn_id, const uint8_t *gnb_id_buf, size_t gnb_id_buf_size, uint8_t gnb_id_bit_length);
+
 /* Whether one of the GlobalRanNodeId items of \p ran_id_list names \p gnb */
 bool amf_namf_ran_id_list_has_gnb(const OpenAPI_list_t *ran_id_list, const amf_gnb_t *gnb);
 

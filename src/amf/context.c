@@ -4004,27 +4004,31 @@ amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
  */
 static bool __multicast_gnb_context_matches(
         const amf_mbs_multicast_gnb_context_t *ctx,
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pool_id_t gnb_id)
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
 {
     if (!ctx->tmgi.mbs_service_id) return false;
     if (strcmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
     if (memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0) return false;
     if (ctx->has_area_session_id != has_area_session_id) return false;
     if (has_area_session_id && ctx->area_session_id != area_session_id) return false;
-    if (ctx->gnb_id != gnb_id) return false;
+    /* the node by its Global RAN Node ID, as for the records of a Broadcast context (amf_mbs_gnb_has_ran_id()) */
+    if (ctx->ran_gnb_id_bit_length != gnb->gnb_id_bit_length) return false;
+    if (memcmp(&ctx->ran_plmn_id, &gnb->plmn_id, sizeof(ogs_plmn_id_t)) != 0) return false;
+    if (memcmp(ctx->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(gnb->gnb_id_buf)) != 0) return false;
     return true;
 }
 
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pool_id_t gnb_id)
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
 {
     amf_mbs_multicast_gnb_context_t *ctx = NULL;
 
     ogs_assert(tmgi);
     ogs_assert(tmgi->mbs_service_id);
+    ogs_assert(gnb);
 
     ogs_list_for_each(&self.amf_mbs_multicast_gnb_context_list, ctx) {
-        if (__multicast_gnb_context_matches(ctx, tmgi, has_area_session_id, area_session_id, gnb_id))
+        if (__multicast_gnb_context_matches(ctx, tmgi, has_area_session_id, area_session_id, gnb))
             return ctx;
     }
 
@@ -4032,18 +4036,22 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
 }
 
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pool_id_t gnb_id)
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
 {
     amf_mbs_multicast_gnb_context_t *ctx = NULL;
 
     ogs_assert(tmgi);
     ogs_assert(tmgi->mbs_service_id);
+    ogs_assert(gnb);
 
     // Same dedup reasoning as amf_mbs_context_create()'s own TMGI check above: a retried Distribution
-    // Setup Request for the same (session, gNB, area) must not leak a second pool slot.
-    ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb_id);
-    if (ctx)
+    // Setup Request for the same (session, gNB, area) must not leak a second pool slot. The node that connects
+    // anew sets the session up again over its new association.
+    ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb);
+    if (ctx) {
+        ctx->gnb_id = gnb->id;
         return ctx;
+    }
 
     // ogs_pool_id_calloc(), not ogs_pool_alloc()+memset() -- see context.h's own comment on this
     // struct's `id` field for why (it must survive an async SBI round trip).
@@ -4059,7 +4067,10 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     ctx->tmgi.plmn_id = tmgi->plmn_id;
     ctx->has_area_session_id = has_area_session_id;
     ctx->area_session_id = area_session_id;
-    ctx->gnb_id = gnb_id;
+    ctx->gnb_id = gnb->id;
+    ctx->ran_plmn_id = gnb->plmn_id;
+    memcpy(ctx->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(ctx->ran_gnb_id_buf));
+    ctx->ran_gnb_id_bit_length = gnb->gnb_id_bit_length;
 
     ogs_list_add(&self.amf_mbs_multicast_gnb_context_list, ctx);
 

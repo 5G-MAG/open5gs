@@ -239,6 +239,25 @@ static OpenAPI_global_ran_node_id_t *build_ran_id(amf_mbs_n2_info_t *n2_info)
             n2_info->ran_gnb_id_buf, sizeof(n2_info->ran_gnb_id_buf), n2_info->ran_gnb_id_bit_length);
 }
 
+OpenAPI_global_ran_node_id_t *amf_namf_build_ran_node_id(
+        const ogs_plmn_id_t *plmn_id, const uint8_t *gnb_id_buf, size_t gnb_id_buf_size, uint8_t gnb_id_bit_length)
+{
+    ogs_assert(plmn_id);
+    ogs_assert(gnb_id_buf);
+
+    /* TS 38.413 V19.4.0 clause 9.3.1.6, gNB ID: "BIT STRING (SIZE(22..32))" */
+    if (gnb_id_bit_length < 22 || gnb_id_bit_length > 32)
+        return NULL;
+    return build_global_ran_node_id(plmn_id, gnb_id_buf, gnb_id_buf_size, gnb_id_bit_length);
+}
+
+OpenAPI_global_ran_node_id_t *amf_namf_build_gnb_ran_id(const amf_gnb_t *gnb)
+{
+    ogs_assert(gnb);
+
+    return amf_namf_build_ran_node_id(&gnb->plmn_id, gnb->gnb_id_buf, sizeof(gnb->gnb_id_buf), gnb->gnb_id_bit_length);
+}
+
 bool amf_namf_ran_id_is_gnb(const amf_gnb_t *gnb, OpenAPI_global_ran_node_id_t *ran_id)
 {
     char value[9];

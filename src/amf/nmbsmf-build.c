@@ -18,6 +18,7 @@
  */
 
 #include "nmbsmf-build.h"
+#include "namf-build.h"
 
 ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, void *data)
 {
@@ -29,6 +30,7 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     OpenAPI_nmbsmf_context_update_req_data_t ContextUpdateReqData;
     OpenAPI_mbs_session_id_t *MbsSessionId = NULL;
     OpenAPI_tmgi_t *Tmgi = NULL;
+    OpenAPI_global_ran_node_id_t *ran_node_id = NULL;
 
     ogs_assert(mc_ctx);
     ogs_assert(mc_ctx->tmgi.mbs_service_id);
@@ -56,17 +58,17 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     ContextUpdateReqData.area_session_id = mc_ctx->area_session_id;
     ContextUpdateReqData.requested_action = OpenAPI_context_update_action_START;
     /*
-     * dl_tunnel_info, n2_mbs_sm_info, ran_node_id, leave_ind: not yet populated, all optional per
-     * TS 29.532's own schema.
+     * TS 29.532 V19.3.0 table 6.2.6.2.5-1, ranNodeId: "This IE shall be included by the AMF. When present, it shall
+     * indicate the RAN Node ID of the RAN having sent the N2 information." The node is the one of this entry.
      *
-     * ran_node_id in particular is a genuine follow-up, not an oversight: building a correct
-     * GlobalRanNodeId needs the requesting gNB's own gNB-ID *bit length*, which amf_gnb_t does not
-     * currently retain (only the already-decoded uint32_t value, ogs_ngap_GNB_ID_to_uint32()'s own
-     * result) -- the identical gap 384da394e's own "Not in this change" section already named for the
-     * closely related ContextStatusNotify randId field ("needs new per-gNB GlobalRanNodeId tracking
-     * this AMF doesn't have yet, tracked separately"). Guessing a bit length (e.g. assuming 32) would
-     * be a bound resting on nothing (rule 12); left absent here for the same stated reason instead.
+     * dl_tunnel_info, n2_mbs_sm_info, leave_ind: not populated here, all optional per TS 29.532's own schema.
      */
+    ran_node_id = amf_namf_build_ran_node_id(&mc_ctx->ran_plmn_id, mc_ctx->ran_gnb_id_buf,
+            sizeof(mc_ctx->ran_gnb_id_buf), mc_ctx->ran_gnb_id_bit_length);
+    if (!ran_node_id)
+        ogs_warn("MBS Multicast gNB Context[%s]: the NG-RAN node has no valid gNB ID, ranNodeId left out",
+                mc_ctx->tmgi.mbs_service_id);
+    ContextUpdateReqData.ran_node_id = ran_node_id;
 
     message.NmbsmfContextUpdateReqData = &ContextUpdateReqData;
 
@@ -76,6 +78,8 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     // OpenAPI_mbs_session_id_free() already cascades into freeing its own owned Tmgi -- a second,
     // separate OpenAPI_tmgi_free(Tmgi) here would double-free it.
     OpenAPI_mbs_session_id_free(MbsSessionId);
+    if (ran_node_id)
+        OpenAPI_global_ran_node_id_free(ran_node_id);
 
     return request;
 }

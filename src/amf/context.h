@@ -1259,6 +1259,14 @@ typedef struct amf_mbs_multicast_gnb_context_s {
      * amf_gnb_find_by_id() when needed, the same safe idiom amf_mbs_context_t's own stream_id
      * comment already established, since the raw gNB could disconnect while this entry exists. */
     ogs_pool_id_t gnb_id;
+
+    /* The Global RAN Node ID of the node, kept as the node had it: the association may end and the node connect anew
+     * (amf_gnb_t.id then differs), and the MB-SMF is told this identity (TS 23.527 V18.6.0 cl. 8.4.1.1: "each AMF
+     * involved in the establishment of shared delivery stores in its multicast MBS session context the RAN-ID of the
+     * NG-RAN nodes that have established shared delivery via this AMF") */
+    ogs_plmn_id_t ran_plmn_id;
+    uint8_t ran_gnb_id_buf[4];
+    uint8_t ran_gnb_id_bit_length;
 } amf_mbs_multicast_gnb_context_t;
 
 void amf_context_init(void);
@@ -1500,12 +1508,13 @@ void amf_mbs_n2_info_free(amf_mbs_n2_info_t *n2_info);
 void amf_mbs_n2_info_remove_all(ogs_list_t *n2_info_list);
 /* Moves the items of \p n2_info_list after its first \p keep to \p rest, in order (\p rest is appended to) */
 void amf_mbs_n2_info_split(ogs_list_t *n2_info_list, ogs_list_t *rest, int keep);
+/* The entry of \p gnb (the node, not the association: found again when the node connects anew) for the session */
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
         const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
-        ogs_pool_id_t gnb_id);
+        const amf_gnb_t *gnb);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
         const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
-        ogs_pool_id_t gnb_id);
+        const amf_gnb_t *gnb);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
 void amf_mbs_multicast_gnb_context_fail_setup(amf_mbs_multicast_gnb_context_t *ctx);
 void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);

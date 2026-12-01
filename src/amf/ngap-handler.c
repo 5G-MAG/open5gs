@@ -6032,7 +6032,7 @@ void ngap_handle_distribution_setup_request(
         amf_mbs_multicast_gnb_context_t *mc_ctx = amf_mbs_multicast_gnb_context_create(
                 &tmgi, MBS_AreaSessionID ? true : false,
                 MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0,
-                gnb->id);
+                gnb);
         if (!mc_ctx) {
             ngap_send_distribution_setup_failure(
                     gnb, &tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);

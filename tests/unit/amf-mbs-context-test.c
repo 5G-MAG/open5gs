@@ -13,6 +13,7 @@
 #include "context.h"
 #include "namf-handler.h"
 #include "ngap-build.h"
+#include "nmbsmf-build.h"
 
 static int checks, failures;
 
@@ -113,6 +114,10 @@ static amf_gnb_t *make_gnb(uint32_t gnb_id)
     ogs_plmn_id_build(&gnb->plmn_id, 999, 70, 2);
     gnb->gnb_id = gnb_id;
     gnb->gnb_id_bit_length = 22;
+    /* the gNB ID as the bit string of NG Setup carries it: left aligned in three octets */
+    gnb->gnb_id_buf[0] = (gnb_id << 2) >> 16;
+    gnb->gnb_id_buf[1] = (gnb_id << 2) >> 8;
+    gnb->gnb_id_buf[2] = (gnb_id << 2);
     gnb->id = (ogs_pool_id_t)gnb_id;
     return gnb;
 }
@@ -262,6 +267,54 @@ static void test_notify_uri_is_replaced(void)
     amf_mbs_context_remove(ctx);
 }
 
+/* TS 29.532 V19.3.0 table 6.2.6.2.5-1, ranNodeId: "This IE shall be included by the AMF. When present, it shall
+ * indicate the RAN Node ID of the RAN having sent the N2 information." The node is the one of the entry, also after its
+ * association ended (the entry holds the identity, not the association). */
+static void test_multicast_context_update_carries_ran_node_id(void)
+{
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    amf_gnb_t *gnb = make_gnb(0x100);
+    amf_mbs_multicast_gnb_context_t *ctx;
+    ogs_sbi_nf_instance_t *instance;
+    ogs_sbi_request_t *request;
+    cJSON *json, *ran, *gnb_id;
+
+    ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
+    instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    ogs_sbi_self()->nf_instance = instance;
+
+    ctx = amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, gnb);
+    CHECK(ctx != NULL);
+    if (ctx) {
+        request = amf_nmbsmf_mbs_session_build_context_update(ctx, NULL);
+        CHECK(request != NULL && request->http.content != NULL);
+        if (request && request->http.content) {
+            json = cJSON_Parse(request->http.content);
+            CHECK(json != NULL);
+            ran = json ? cJSON_GetObjectItemCaseSensitive(json, "ranNodeId") : NULL;
+            CHECK(ran != NULL);
+            gnb_id = ran ? cJSON_GetObjectItemCaseSensitive(ran, "gNbId") : NULL;
+            CHECK(gnb_id != NULL);
+            if (gnb_id) {
+                CHECK(cJSON_GetObjectItemCaseSensitive(gnb_id, "bitLength")->valueint == 22);
+                CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(gnb_id, "gNBValue")->valuestring, "000100") == 0);
+            }
+            CHECK(ran && strcmp(cJSON_GetObjectItemCaseSensitive(
+                            cJSON_GetObjectItemCaseSensitive(ran, "plmnId"), "mcc")->valuestring, "999") == 0);
+            if (json) cJSON_Delete(json);
+        }
+        if (request) ogs_sbi_request_free(request);
+
+        /* the same node connecting anew finds its entry again */
+        CHECK(amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, gnb) == ctx);
+        amf_mbs_multicast_gnb_context_remove(ctx);
+    }
+    ogs_free(gnb);
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
+}
+
 /* The shutdown of the AMF removes every context, with what each holds. */
 static void test_final_frees_contexts(void)
 {
@@ -291,6 +344,7 @@ int main(void)
     test_removed_context_leaves_nothing();
     test_find_by_tmgi_ignores_the_case_of_the_service_id();
     test_notify_uri_is_replaced();
+    test_multicast_context_update_carries_ran_node_id();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();
