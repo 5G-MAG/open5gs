@@ -47,6 +47,14 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
 /* Whether the n2MbsSmInfo entry's ranId \p ran_id names \p gnb (the same GlobalRanNodeId the AMF builds for it) */
 bool amf_namf_ran_id_is_gnb(const amf_gnb_t *gnb, OpenAPI_global_ran_node_id_t *ran_id);
 
+/*
+ * The Namf_MBSCommunication_Notify request for the failure of the N2 message of \p pending at \p gnb with the NGAP \p cause
+ * (TS 29.518 V19.8.0 clause 5.7.2.3 and table 6.6.6.2.5-1, Notification: mbsSessionId, areaSessionId, failureList with the
+ * ranId and the ranFailureCause of the failure, notifyCorrelationId). NULL when the node has no valid gNB ID.
+ */
+ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
+        const amf_mbs_comm_pending_t *pending, const amf_gnb_t *gnb, const NGAP_Cause_t *cause);
+
 /* The GlobalRanNodeId of \p gnb, as the AMF writes it everywhere (NULL when the node has no gNB ID); free it with
  * OpenAPI_global_ran_node_id_free() */
 OpenAPI_global_ran_node_id_t *amf_namf_build_gnb_ran_id(const amf_gnb_t *gnb);

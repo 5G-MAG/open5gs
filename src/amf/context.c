@@ -422,6 +422,7 @@ void amf_mbs_n2_info_split(ogs_list_t *n2_info_list, ogs_list_t *rest, int keep)
 
 static void amf_mbs_context_remove_all(void);
 static void amf_mbs_multicast_gnb_context_remove_all(void);
+static void amf_mbs_comm_pending_remove_all(void);
 
 void amf_context_init(void)
 {
@@ -455,6 +456,7 @@ void amf_context_init(void)
     // maximum number of MBS sessions (max.mbs.mbs_sessions).
     ogs_pool_init(&amf_mbs_multicast_gnb_context_pool, ogs_global_conf()->max.mbs.mbs_sessions);
     ogs_list_init(&self.amf_mbs_multicast_gnb_context_list);
+    ogs_list_init(&self.amf_mbs_comm_pending_list);
 
 #if 0 /* For debugging : Verify whether there are duplicates of M_TMSI. */
     ogs_pool_assert_if_has_duplicate(&m_tmsi_pool);
@@ -485,6 +487,7 @@ void amf_context_final(void)
     amf_ue_remove_all();
     amf_mbs_context_remove_all();
     amf_mbs_multicast_gnb_context_remove_all();
+    amf_mbs_comm_pending_remove_all();
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -4153,4 +4156,88 @@ static void amf_mbs_multicast_gnb_context_remove_all(void)
 
     ogs_list_for_each_safe(&self.amf_mbs_multicast_gnb_context_list, next, ctx)
         amf_mbs_multicast_gnb_context_remove(ctx);
+}
+
+static bool pending_is_node(const amf_mbs_comm_pending_t *pending, const amf_gnb_t *gnb)
+{
+    return pending->ran_gnb_id_bit_length == gnb->gnb_id_bit_length &&
+        memcmp(&pending->ran_plmn_id, &gnb->plmn_id, sizeof(ogs_plmn_id_t)) == 0 &&
+        memcmp(pending->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(gnb->gnb_id_buf)) == 0;
+}
+
+static bool pending_is_session(const amf_mbs_comm_pending_t *pending, const ogs_tmgi_t *tmgi)
+{
+    return pending->tmgi.mbs_service_id && tmgi->mbs_service_id &&
+        strcmp(pending->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
+        memcmp(&pending->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0;
+}
+
+void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending)
+{
+    ogs_assert(pending);
+
+    ogs_list_remove(&self.amf_mbs_comm_pending_list, pending);
+    if (pending->tmgi.mbs_service_id)
+        ogs_free(pending->tmgi.mbs_service_id);
+    if (pending->tmgi.expiration_time)
+        ogs_free(pending->tmgi.expiration_time);
+    if (pending->notify_uri)
+        ogs_free(pending->notify_uri);
+    if (pending->notify_correlation_id)
+        ogs_free(pending->notify_correlation_id);
+    ogs_free(pending);
+}
+
+static void amf_mbs_comm_pending_remove_all(void)
+{
+    amf_mbs_comm_pending_t *pending = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&self.amf_mbs_comm_pending_list, next, pending)
+        amf_mbs_comm_pending_remove(pending);
+}
+
+void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_gnb_t *gnb, const char *notify_uri, const char *notify_correlation_id)
+{
+    amf_mbs_comm_pending_t *pending = NULL, *next = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+    ogs_assert(gnb);
+    ogs_assert(notify_uri);
+
+    ogs_list_for_each_safe(&self.amf_mbs_comm_pending_list, next, pending)
+        if (pending_is_session(pending, tmgi) && pending_is_node(pending, gnb) &&
+                pending->has_area_session_id == has_area_session_id &&
+                (!has_area_session_id || pending->area_session_id == area_session_id))
+            amf_mbs_comm_pending_remove(pending);
+
+    pending = ogs_calloc(1, sizeof(*pending));
+    ogs_assert(pending);
+    pending->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    pending->tmgi.plmn_id = tmgi->plmn_id;
+    pending->has_area_session_id = has_area_session_id;
+    pending->area_session_id = area_session_id;
+    pending->ran_plmn_id = gnb->plmn_id;
+    memcpy(pending->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(pending->ran_gnb_id_buf));
+    pending->ran_gnb_id_bit_length = gnb->gnb_id_bit_length;
+    pending->notify_uri = ogs_strdup(notify_uri);
+    pending->notify_correlation_id = notify_correlation_id ? ogs_strdup(notify_correlation_id) : NULL;
+    ogs_assert(pending->tmgi.mbs_service_id && pending->notify_uri);
+    ogs_list_add(&self.amf_mbs_comm_pending_list, pending);
+}
+
+amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb)
+{
+    amf_mbs_comm_pending_t *pending = NULL, *found = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(gnb);
+
+    /* the list is in the order of the requests: the last one that matches is the latest */
+    ogs_list_for_each(&self.amf_mbs_comm_pending_list, pending)
+        if (pending_is_session(pending, tmgi) && pending_is_node(pending, gnb))
+            found = pending;
+
+    return found;
 }

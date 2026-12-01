@@ -941,6 +941,70 @@ bool amf_sbi_send_mbs_broadcast_ngran_event(
             mbs_context, &n2_info_list, OpenAPI_operation_status_NULL, false, ngran_gnb, indication);
 }
 
+/* The answer to a Namf_MBSCommunication_Notify: TS 29.518 V19.8.0 table 6.6.5.2.3.1-3 gives "204 No Content" */
+static int client_mbs_comm_notify_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    int rv;
+    ogs_sbi_message_t message;
+
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "Namf_MBSCommunication Notify: the consumer could not be reached [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+
+    rv = ogs_sbi_parse_response(&message, response);
+    if (rv != OGS_OK) {
+        ogs_error("cannot parse HTTP response");
+        ogs_sbi_message_free(&message);
+        ogs_sbi_response_free(response);
+        return OGS_ERROR;
+    }
+
+    if (message.res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+        ogs_error("Namf_MBSCommunication Notify failed [%d]", message.res_status);
+
+    ogs_sbi_message_free(&message);
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *request)
+{
+    bool rc = false;
+    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+    char *fqdn = NULL;
+    uint16_t fqdn_port = 0;
+    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+    ogs_sbi_client_t *client = NULL;
+
+    ogs_assert(notify_uri);
+    ogs_assert(request);
+
+    /* the notification URI is the consumer's own, not a discovered NF: the client is made from it (as for the notifyUri of a
+     * Broadcast context, amf_namf_set_mbs_context_notify_client()) */
+    if (ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)notify_uri) == false ||
+            scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("Namf_MBSCommunication Notify: invalid notifyUri [%s]", notify_uri);
+    } else {
+        client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!client)
+            client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!client)
+            ogs_error("Namf_MBSCommunication Notify: ogs_sbi_client_add() failed for [%s]", notify_uri);
+        else
+            rc = ogs_sbi_send_request_to_client(client, client_mbs_comm_notify_cb, request, NULL);
+    }
+    ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+    ogs_sbi_request_free(request);
+
+    return rc;
+}
+
 int amf_sbi_parse_context_status_notify_response(ogs_sbi_message_t *message, ogs_sbi_response_t *response)
 {
     char *uri = NULL;

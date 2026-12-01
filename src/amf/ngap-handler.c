@@ -6164,6 +6164,7 @@ void ngap_handle_multicast_session_activation_response(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6214,6 +6215,8 @@ void ngap_handle_multicast_session_activation_failure(
                 tmgi.mbs_service_id, Cause->present, (int)Cause->choice.radioNetwork);
     else
         ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
+    /* the Cause is mandatory in the failure (TS 38.413 V19.4.0 clause 9.2.17.8); without it nothing is notified */
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, Cause);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6252,6 +6255,7 @@ void ngap_handle_multicast_session_deactivation_response(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6302,6 +6306,7 @@ void ngap_handle_multicast_session_update_response(
                 tmgi.mbs_service_id, (int)*MBS_AreaSessionID);
     else
         ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6352,5 +6357,7 @@ void ngap_handle_multicast_session_update_failure(
                 tmgi.mbs_service_id, Cause->present, (int)Cause->choice.radioNetwork);
     else
         ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
+    /* the Cause is mandatory in the failure (TS 38.413 V19.4.0 clause 9.2.17.13); without it nothing is notified */
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, Cause);
     ogs_free(tmgi.mbs_service_id);
 }

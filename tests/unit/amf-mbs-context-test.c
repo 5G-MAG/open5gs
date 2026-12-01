@@ -443,8 +443,8 @@ static bool was_sent_to(const amf_gnb_t *gnb)
 }
 
 /* An N2MessageTransfer request as the AMF receives it, from its JSON */
-static OpenAPI_mbs_n2_message_transfer_req_data_t *n2_message_transfer_request(
-        const char *features, const char *ran_ids_json)
+static OpenAPI_mbs_n2_message_transfer_req_data_t *n2_message_transfer_request_ex(
+        const char *features, const char *ran_ids_json, const char *notify_uri, const char *correlation_id)
 {
     char text[1200];
     cJSON *json;
@@ -460,10 +460,26 @@ static OpenAPI_mbs_n2_message_transfer_req_data_t *n2_message_transfer_request(
 
         snprintf(text + n - 1, sizeof(text) - n + 1, ",\"ranNodeIdList\":%s}", ran_ids_json);
     }
+    if (notify_uri) {
+        size_t n = strlen(text);
+
+        snprintf(text + n - 1, sizeof(text) - n + 1, ",\"notifyUri\":\"%s\"}", notify_uri);
+    }
+    if (correlation_id) {
+        size_t n = strlen(text);
+
+        snprintf(text + n - 1, sizeof(text) - n + 1, ",\"notifyCorrelationId\":\"%s\"}", correlation_id);
+    }
     json = cJSON_Parse(text);
     request = json ? OpenAPI_mbs_n2_message_transfer_req_data_parseFromJSON(json) : NULL;
     if (json) cJSON_Delete(json);
     return request;
+}
+
+static OpenAPI_mbs_n2_message_transfer_req_data_t *n2_message_transfer_request(
+        const char *features, const char *ran_ids_json)
+{
+    return n2_message_transfer_request_ex(features, ran_ids_json, NULL, NULL);
 }
 
 #define RAN_ID_JSON(value) "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"" value "\"}}"
@@ -608,6 +624,273 @@ static void test_n2_message_transfer_distribution(void)
     ogs_free(a); ogs_free(b); ogs_free(c); ogs_free(d);
 }
 
+/* The answers of an NG-RAN node to an N2 message of a multicast session, as the AMF receives them (encoded and decoded) */
+typedef enum { ANSWER_ACTIVATION_FAILURE, ANSWER_UPDATE_FAILURE, ANSWER_ACTIVATION_RESPONSE } answer_kind_e;
+
+static void receive_answer(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, answer_kind_e kind, long radio_network_cause)
+{
+    ogs_ngap_message_t pdu, decoded;
+    ogs_pkbuf_t *pkbuf;
+    NGAP_MBS_SessionID_t *session_id;
+    NGAP_Cause_t *cause;
+
+    memset(&pdu, 0, sizeof(pdu));
+    if (kind == ANSWER_ACTIVATION_RESPONSE) {
+        NGAP_SuccessfulOutcome_t *outcome;
+        NGAP_MulticastSessionActivationResponse_t *response;
+        NGAP_MulticastSessionActivationResponseIEs_t *ie;
+
+        pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+        pdu.choice.successfulOutcome = ogs_calloc(1, sizeof(NGAP_SuccessfulOutcome_t));
+        outcome = pdu.choice.successfulOutcome;
+        outcome->procedureCode = NGAP_ProcedureCode_id_MulticastSessionActivation;
+        outcome->criticality = NGAP_Criticality_reject;
+        outcome->value.present = NGAP_SuccessfulOutcome__value_PR_MulticastSessionActivationResponse;
+        response = ogs_calloc(1, sizeof(*response));
+        outcome->value.choice.MulticastSessionActivationResponse = response;
+        response->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_MulticastSessionActivationResponse);
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(response->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_MulticastSessionActivationResponseIEs__value_PR_MBS_SessionID;
+        session_id = ogs_calloc(1, sizeof(*session_id));
+        ie->value.choice.MBS_SessionID = session_id;
+        ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &session_id->tMGI);
+    } else if (kind == ANSWER_ACTIVATION_FAILURE) {
+        NGAP_UnsuccessfulOutcome_t *outcome;
+        NGAP_MulticastSessionActivationFailure_t *failure;
+        NGAP_MulticastSessionActivationFailureIEs_t *ie;
+
+        pdu.present = NGAP_NGAP_PDU_PR_unsuccessfulOutcome;
+        pdu.choice.unsuccessfulOutcome = ogs_calloc(1, sizeof(NGAP_UnsuccessfulOutcome_t));
+        outcome = pdu.choice.unsuccessfulOutcome;
+        outcome->procedureCode = NGAP_ProcedureCode_id_MulticastSessionActivation;
+        outcome->criticality = NGAP_Criticality_reject;
+        outcome->value.present = NGAP_UnsuccessfulOutcome__value_PR_MulticastSessionActivationFailure;
+        failure = ogs_calloc(1, sizeof(*failure));
+        outcome->value.choice.MulticastSessionActivationFailure = failure;
+        failure->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_MulticastSessionActivationFailure);
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(failure->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_MulticastSessionActivationFailureIEs__value_PR_MBS_SessionID;
+        session_id = ogs_calloc(1, sizeof(*session_id));
+        ie->value.choice.MBS_SessionID = session_id;
+        ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &session_id->tMGI);
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(failure->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_Cause;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_MulticastSessionActivationFailureIEs__value_PR_Cause;
+        cause = ogs_calloc(1, sizeof(*cause));
+        ie->value.choice.Cause = cause;
+        cause->present = NGAP_Cause_PR_radioNetwork;
+        cause->choice.radioNetwork = radio_network_cause;
+    } else {
+        NGAP_UnsuccessfulOutcome_t *outcome;
+        NGAP_MulticastSessionUpdateFailure_t *failure;
+        NGAP_MulticastSessionUpdateFailureIEs_t *ie;
+
+        pdu.present = NGAP_NGAP_PDU_PR_unsuccessfulOutcome;
+        pdu.choice.unsuccessfulOutcome = ogs_calloc(1, sizeof(NGAP_UnsuccessfulOutcome_t));
+        outcome = pdu.choice.unsuccessfulOutcome;
+        outcome->procedureCode = NGAP_ProcedureCode_id_MulticastSessionUpdate;
+        outcome->criticality = NGAP_Criticality_reject;
+        outcome->value.present = NGAP_UnsuccessfulOutcome__value_PR_MulticastSessionUpdateFailure;
+        failure = ogs_calloc(1, sizeof(*failure));
+        outcome->value.choice.MulticastSessionUpdateFailure = failure;
+        failure->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_MulticastSessionUpdateFailure);
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(failure->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_MulticastSessionUpdateFailureIEs__value_PR_MBS_SessionID;
+        session_id = ogs_calloc(1, sizeof(*session_id));
+        ie->value.choice.MBS_SessionID = session_id;
+        ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &session_id->tMGI);
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(failure->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_Cause;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_MulticastSessionUpdateFailureIEs__value_PR_Cause;
+        cause = ogs_calloc(1, sizeof(*cause));
+        ie->value.choice.Cause = cause;
+        cause->present = NGAP_Cause_PR_radioNetwork;
+        cause->choice.radioNetwork = radio_network_cause;
+    }
+
+    pkbuf = ogs_ngap_encode(&pdu);
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return;
+    memset(&decoded, 0, sizeof(decoded));
+    CHECK(ogs_ngap_decode(&decoded, pkbuf) == OGS_OK);
+    ogs_pkbuf_free(pkbuf);
+
+    if (kind == ANSWER_ACTIVATION_RESPONSE)
+        ngap_handle_multicast_session_activation_response(gnb, &decoded);
+    else if (kind == ANSWER_ACTIVATION_FAILURE)
+        ngap_handle_multicast_session_activation_failure(gnb, &decoded);
+    else
+        ngap_handle_multicast_session_update_failure(gnb, &decoded);
+    ogs_ngap_free(&decoded);
+}
+
+/* The notifications the AMF sent */
+static ogs_sbi_request_t *notification[4];
+static char *notification_uri[4];
+static int num_notification;
+
+static int record_notify_sender(const char *notify_uri, ogs_sbi_request_t *request)
+{
+    if (num_notification < (int)OGS_ARRAY_SIZE(notification)) {
+        notification_uri[num_notification] = ogs_strdup(notify_uri);
+        notification[num_notification++] = request;
+    } else {
+        ogs_sbi_request_free(request);
+    }
+    return OGS_OK;
+}
+
+static void forget_notifications(void)
+{
+    int i;
+
+    for (i = 0; i < num_notification; i++) {
+        ogs_free(notification_uri[i]);
+        ogs_sbi_request_free(notification[i]);
+    }
+    num_notification = 0;
+}
+
+/* TS 23.527 V18.6.0 clause 8.4.1.2: "the AMF shall notify a failure received from an NG RAN node towards the MB-SMF by sending
+ * an Namf_MBSCommunication_Notify request to the notification URI that was received in the request." TS 29.518 V19.8.0
+ * clause 5.7.2.3: the POST carries the MBS Session ID, the Area Session ID if the request had it, "one or more failures
+ * including, for each failure, the related NG-RAN Node ID and failure cause" and "a notification correlation ID if it is
+ * received in the N2MessageTransfer request"; table 6.6.6.2.6-1: ranFailureCause "shall contain the NGAP failure cause
+ * received from the NG-RAN". The failures are those of the MULTICAST SESSION ACTIVATION FAILURE and the MULTICAST SESSION
+ * UPDATE FAILURE (TS 38.413 V19.4.0 clauses 8.18.3.3 and 8.18.5.3; the deactivation has no failure, clause 8.18.4.3). */
+static void test_notify_of_a_failure_of_the_ran_node(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+    amf_mbs_comm_result_t result;
+    ogs_pkbuf_t *pdu = ogs_pkbuf_alloc(NULL, 8);
+    cJSON *json;
+    const char *uri = "http://127.0.0.30:9999/namf-mbs-comm/v1/mbs-comm-notify";
+    const char *list_a = "[" RAN_ID_JSON("000100") "]";
+
+    ogs_pkbuf_put_data(pdu, "\x01\x02\x03\x04", 4);
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+    amf_namf_mbs_comm_set_notify_sender(record_notify_sender);
+    ogs_list_add(&amf_self()->gnb_list, a);
+    ogs_list_add(&amf_self()->gnb_list, b);
+    a->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    a->sctp.sock->fd = INVALID_SOCKET;
+    b->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    b->sctp.sock->fd = INVALID_SOCKET;
+    num_sent_to = 0;
+
+    /* a request with the list, the notification URI and a correlation ID, handed to node A */
+    request = n2_message_transfer_request_ex("1", list_a, uri, "corr-1");
+    CHECK(request && request->notify_uri && request->notify_correlation_id);
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(result.sent == 1 && was_sent_to(a));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    CHECK(amf_mbs_comm_pending_find(&t1, a) != NULL && amf_mbs_comm_pending_find(&t1, b) == NULL);
+
+    /* the failure of node A is notified to the URI of the request */
+    receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unknown_MBS_Session_ID);
+    CHECK(num_notification == 1);
+    if (num_notification == 1) {
+        cJSON *ran, *list, *failure, *cause;
+
+        CHECK(strcmp(notification_uri[0], uri) == 0);
+        CHECK(notification[0]->h.method && strcmp(notification[0]->h.method, OGS_SBI_HTTP_METHOD_POST) == 0);
+        json = notification[0]->http.content ? cJSON_Parse(notification[0]->http.content) : NULL;
+        CHECK(json != NULL);
+        if (json) {
+            cJSON *tmgi = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(json, "mbsSessionId"), "tmgi");
+
+            CHECK(tmgi && strcmp(cJSON_GetObjectItemCaseSensitive(tmgi, "mbsServiceId")->valuestring, "000001") == 0);
+            CHECK(cJSON_GetObjectItemCaseSensitive(json, "areaSessionId") == NULL);
+            CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(json, "notifyCorrelationId")->valuestring, "corr-1") == 0);
+            list = cJSON_GetObjectItemCaseSensitive(json, "failureList");
+            CHECK(cJSON_GetArraySize(list) == 1);
+            failure = cJSON_GetArrayItem(list, 0);
+            ran = failure ? cJSON_GetObjectItemCaseSensitive(failure, "ranId") : NULL;
+            CHECK(ran && strcmp(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(ran, "gNbId"),
+                            "gNBValue")->valuestring, "000100") == 0);
+            cause = failure ? cJSON_GetObjectItemCaseSensitive(failure, "ranFailureCause") : NULL;
+            /* TS 29.571 V18.12.0 table 5.4.4.12-1: group 0 is radioNetwork, value the NGAP cause value */
+            CHECK(cause && cJSON_GetObjectItemCaseSensitive(cause, "group")->valueint == 0);
+            CHECK(cause && cJSON_GetObjectItemCaseSensitive(cause, "value")->valueint ==
+                    NGAP_CauseRadioNetwork_unknown_MBS_Session_ID);
+            CHECK(failure && cJSON_GetObjectItemCaseSensitive(failure, "ranFailureIndication") == NULL);
+            cJSON_Delete(json);
+        }
+    }
+    forget_notifications();
+    /* the record is gone: a second failure is not notified again */
+    CHECK(amf_mbs_comm_pending_find(&t1, a) == NULL);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_notification == 0);
+
+    /* a node that was handed nothing for a request with a URI is not notified about */
+    receive_answer(b, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_notification == 0);
+
+    /* an answer with success takes the record out: a later failure is not notified */
+    request = n2_message_transfer_request_ex("1", list_a, uri, NULL);
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    CHECK(amf_mbs_comm_pending_find(&t1, a) != NULL);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(amf_mbs_comm_pending_find(&t1, a) == NULL);
+    receive_answer(a, &t1, ANSWER_UPDATE_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_notification == 0);
+
+    /* the update failure of a location dependent session names the Area Session ID of the request, and no correlation ID
+     * when the request had none */
+    request = n2_message_transfer_request_ex("1", list_a, uri, NULL);
+    request->is_area_session_id = true;
+    request->area_session_id = 5;
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    receive_answer(a, &t1, ANSWER_UPDATE_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_notification == 1);
+    if (num_notification == 1) {
+        json = notification[0]->http.content ? cJSON_Parse(notification[0]->http.content) : NULL;
+        CHECK(json && cJSON_GetObjectItemCaseSensitive(json, "areaSessionId") &&
+                cJSON_GetObjectItemCaseSensitive(json, "areaSessionId")->valueint == 5);
+        CHECK(json && cJSON_GetObjectItemCaseSensitive(json, "notifyCorrelationId") == NULL);
+        if (json) cJSON_Delete(json);
+    }
+    forget_notifications();
+
+    /* a request without the feature indicated, or without a URI, leaves no record */
+    request = n2_message_transfer_request_ex(NULL, list_a, uri, NULL);
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    request = n2_message_transfer_request_ex("1", list_a, NULL, NULL);
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    CHECK(amf_mbs_comm_pending_find(&t1, a) == NULL);
+
+    ogs_list_remove(&amf_self()->gnb_list, a);
+    ogs_list_remove(&amf_self()->gnb_list, b);
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    amf_namf_mbs_comm_set_notify_sender(NULL);
+    ogs_pkbuf_free(pdu);
+    ogs_free(a->sctp.sock);
+    ogs_free(b->sctp.sock);
+    ogs_free(a);
+    ogs_free(b);
+}
+
 /* The shutdown of the AMF removes every context, with what each holds. */
 static void test_final_frees_contexts(void)
 {
@@ -640,6 +923,7 @@ int main(void)
     test_multicast_context_update_carries_ran_node_id();
     test_multicast_release_removes_the_node();
     test_n2_message_transfer_distribution();
+    test_notify_of_a_failure_of_the_ran_node();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();

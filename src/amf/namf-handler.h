@@ -205,7 +205,21 @@ void amf_namf_mbs_comm_set_ngap_sender(int (*sender)(amf_gnb_t *gnb, ogs_pkbuf_t
  * has no association to the AMF is counted in not_connected and is sent nothing.
  */
 void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
-        OpenAPI_list_t *ran_node_id_list, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result);
+        OpenAPI_list_t *ran_node_id_list, const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu,
+        amf_mbs_comm_result_t *result);
+
+/* Hands a notification to the consumer: POST \p request (built for \p notify_uri), replaceable for a test that has no peer.
+ * The default sends it to the notification URI. The sender takes the request. */
+void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, ogs_sbi_request_t *request));
+
+/*
+ * An NG-RAN node answered an N2 message of a multicast MBS session (a response, or a failure with \p cause when it is
+ * not NULL): the record of the request that handed it the message is taken out, and a failure is notified to the
+ * notification URI of that request (TS 23.527 V18.6.0 clause 8.4.1.2: "the AMF shall notify a failure received from an NG
+ * RAN node towards the MB-SMF by sending an Namf_MBSCommunication_Notify request to the notification URI that was
+ * received in the request."). Returns true when a notification was sent.
+ */
+bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const NGAP_Cause_t *cause);
 
 /* The result of the response of the AMF (N2InformationTransferResult) for a distribution that came to \p result */
 OpenAPI_n2_information_transfer_result_e amf_namf_mbs_comm_result_code(const amf_mbs_comm_result_t *result);

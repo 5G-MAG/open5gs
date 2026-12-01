@@ -4447,7 +4447,8 @@ static amf_gnb_t *connected_gnb_with_ran_id(const ogs_plmn_id_t *ran_plmn_id, co
     return NULL;
 }
 
-static void distribute_to(amf_gnb_t *gnb, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result)
+static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result)
 {
     ogs_pkbuf_t *copy = ogs_pkbuf_copy(pdu);
 
@@ -4462,10 +4463,13 @@ static void distribute_to(amf_gnb_t *gnb, ogs_pkbuf_t *pdu, amf_mbs_comm_result_
         return;
     }
     result->sent++;
+    if (notify_uri)
+        amf_mbs_comm_pending_set(tmgi, has_area_session_id, area_session_id, gnb, notify_uri, notify_correlation_id);
 }
 
 void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
-        OpenAPI_list_t *ran_node_id_list, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result)
+        OpenAPI_list_t *ran_node_id_list, const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu,
+        amf_mbs_comm_result_t *result)
 {
     amf_mbs_multicast_gnb_context_t *ctx = NULL;
     amf_gnb_t *gnb = NULL;
@@ -4490,7 +4494,8 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
             if (!gnb)
                 result->not_connected++;
             else
-                distribute_to(gnb, pdu, result);
+                distribute_to(gnb, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id,
+                        pdu, result);
         }
         return;
     }
@@ -4507,8 +4512,46 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
         if (!gnb)
             result->not_connected++;
         else
-            distribute_to(gnb, pdu, result);
+            distribute_to(gnb, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id, pdu,
+                    result);
     }
+}
+
+static int send_notify_to_uri(const char *notify_uri, ogs_sbi_request_t *request)
+{
+    return amf_sbi_send_mbs_comm_notify(notify_uri, request) ? OGS_OK : OGS_ERROR;
+}
+
+static int (*mbs_comm_notify_sender)(const char *, ogs_sbi_request_t *) = send_notify_to_uri;
+
+void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, ogs_sbi_request_t *request))
+{
+    mbs_comm_notify_sender = sender ? sender : send_notify_to_uri;
+}
+
+bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const NGAP_Cause_t *cause)
+{
+    amf_mbs_comm_pending_t *pending = NULL;
+    ogs_sbi_request_t *request = NULL;
+    bool sent = false;
+
+    ogs_assert(gnb);
+    ogs_assert(tmgi);
+
+    pending = amf_mbs_comm_pending_find(tmgi, gnb);
+    if (!pending)
+        return false;
+
+    if (cause) {
+        request = amf_namf_build_mbs_comm_notify(pending, gnb, cause);
+        if (request) {
+            ogs_warn("N2MessageTransfer: the gNB [%d] failed the N2 message of the MBS session TMGI[%s], notified to the MB-SMF",
+                    gnb->gnb_id, tmgi->mbs_service_id);
+            sent = mbs_comm_notify_sender(pending->notify_uri, request) == OGS_OK;
+        }
+    }
+    amf_mbs_comm_pending_remove(pending);
+    return sent;
 }
 
 OpenAPI_n2_information_transfer_result_e amf_namf_mbs_comm_result_code(const amf_mbs_comm_result_t *result)
@@ -4538,7 +4581,8 @@ uint64_t amf_namf_mbs_comm_distribute_request(const OpenAPI_mbs_n2_message_trans
     features = amf_namf_mbs_comm_negotiate_features(request->supported_features);
     amf_namf_mbs_comm_distribute(tmgi, request->is_area_session_id, (uint16_t)request->area_session_id,
             OGS_SBI_FEATURES_IS_SET(features, AMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST) ? request->ran_node_id_list : NULL,
-            pdu, result);
+            OGS_SBI_FEATURES_IS_SET(features, AMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST) ? request->notify_uri : NULL,
+            request->notify_correlation_id, pdu, result);
     return features;
 }
 
@@ -4656,6 +4700,11 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
     if (!result.known)
         ogs_warn("N2MessageTransfer: no NG-RAN node of the MBS session TMGI[%s] is named or stored, nothing was sent",
                 tmgi.mbs_service_id);
+    else
+        ogs_info("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: handed to %d NG-RAN node(s), %d with no "
+                "association, %d failed", tmgi.mbs_service_id,
+                OpenAPI_mbs_ngap_ie_type_ToString(MbsN2MessageTransferReqData->n2_mbs_sm_info->ngap_ie_type),
+                result.sent, result.not_connected, result.send_failed);
 
     /*********************************************************************
      * Send 200 OK (MbsN2MessageTransferRspData) to the consumer NF

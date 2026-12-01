@@ -159,6 +159,7 @@ typedef struct amf_context_s {
 
     ogs_list_t      amf_mbs_context_list;
     ogs_list_t      amf_mbs_multicast_gnb_context_list;
+    ogs_list_t      amf_mbs_comm_pending_list;  /* amf_mbs_comm_pending_t */
 
 } amf_context_t;
 
@@ -1273,6 +1274,29 @@ typedef struct amf_mbs_multicast_gnb_context_s {
     bool established;
 } amf_mbs_multicast_gnb_context_t;
 
+/*
+ * An N2 message of a multicast MBS session that was handed to an NG-RAN node for an N2MessageTransfer request that had a
+ * notification URI: if the node answers with a failure, the AMF notifies it there (TS 23.527 V18.6.0 clause 8.4.1.2: "the
+ * AMF shall notify a failure received from an NG RAN node towards the MB-SMF by sending an Namf_MBSCommunication_Notify
+ * request to the notification URI that was received in the request."). One for each (session, area, NG-RAN node); a later
+ * request for the same replaces it, an answer of the node removes it.
+ */
+typedef struct amf_mbs_comm_pending_s {
+    ogs_lnode_t lnode;
+
+    ogs_tmgi_t tmgi;
+    bool has_area_session_id;
+    uint16_t area_session_id;
+
+    /* the Global RAN Node ID of the node, as for the entries of the shared delivery registry */
+    ogs_plmn_id_t ran_plmn_id;
+    uint8_t ran_gnb_id_buf[4];
+    uint8_t ran_gnb_id_bit_length;
+
+    char *notify_uri;
+    char *notify_correlation_id;    /* NULL when the request had none */
+} amf_mbs_comm_pending_t;
+
 void amf_context_init(void);
 void amf_context_final(void);
 amf_context_t *amf_self(void);
@@ -1527,6 +1551,14 @@ bool amf_mbs_multicast_gnb_context_release(
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
 void amf_mbs_multicast_gnb_context_fail_setup(amf_mbs_multicast_gnb_context_t *ctx);
 void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);
+
+/* Records that an N2 message of the session (and area) was handed to \p gnb for a request with \p notify_uri (and the
+ * correlation ID, NULL for none); replaces the record the node has for the session and area. */
+void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_gnb_t *gnb, const char *notify_uri, const char *notify_correlation_id);
+/* The record of \p gnb for the session, the latest set when the node has several areas of it; NULL for none */
+amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb);
+void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending);
 
 #ifdef __cplusplus
 }

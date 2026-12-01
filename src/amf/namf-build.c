@@ -527,3 +527,77 @@ ogs_sbi_request_t *amf_namf_mt_build_ue_reachability_info_notify(
 
     return request;
 }
+
+ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
+        const amf_mbs_comm_pending_t *pending, const amf_gnb_t *gnb, const NGAP_Cause_t *cause)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_notification_t Notification;
+    OpenAPI_global_ran_node_id_t *ran_id = NULL;
+    OpenAPI_list_t *failure_list = NULL;
+    int group, value;
+
+    ogs_assert(pending);
+    ogs_assert(gnb);
+    ogs_assert(cause);
+
+    ran_id = amf_namf_build_gnb_ran_id(gnb);
+    if (!ran_id) {
+        /* ranId is mandatory in a RanFailure (table 6.6.6.2.6-1): no failure without it */
+        ogs_error("Namf_MBSCommunication Notify: the gNB ID of the NG-RAN node is not known, nothing to notify");
+        return NULL;
+    }
+
+    /* TS 29.571 V18.12.0 table 5.4.4.12-1, NgApCause group: "The value of this IE shall equal to the ASN.1 value of the
+     * specified NGAP cause group." with the values 0 radioNetwork, 1 transport, 2 nas, 3 protocol, 4 misc; value: "This IE
+     * shall carry the NG AP cause value in specific cause group identified by the "group" attribute" */
+    switch (cause->present) {
+    case NGAP_Cause_PR_radioNetwork: group = 0; value = cause->choice.radioNetwork; break;
+    case NGAP_Cause_PR_transport: group = 1; value = cause->choice.transport; break;
+    case NGAP_Cause_PR_nas: group = 2; value = cause->choice.nas; break;
+    case NGAP_Cause_PR_protocol: group = 3; value = cause->choice.protocol; break;
+    case NGAP_Cause_PR_misc: group = 4; value = cause->choice.misc; break;
+    default:
+        ogs_error("Namf_MBSCommunication Notify: the NGAP cause group [%d] is not one of the five", (int)cause->present);
+        OpenAPI_global_ran_node_id_free(ran_id);
+        return NULL;
+    }
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *) OGS_SBI_HTTP_METHOD_POST;
+    message.h.uri = pending->notify_uri;
+
+    /* table 6.6.6.2.5-1: mbsSessionId (M); areaSessionId: "This IE shall be present, if present in the N2Message Transfer
+     * request."; failureList (M, 1..N); notifyCorrelationId: "This IE shall be present if the same IE is present in the
+     * N2Message Transfer request." Table 6.6.6.2.6-1, RanFailure: ranId (M), ranFailureCause (C): "When present, this IE
+     * shall contain the NGAP failure cause received from the NG-RAN." */
+    failure_list = OpenAPI_list_create();
+    OpenAPI_list_add(failure_list, OpenAPI_ran_failure_create(ran_id, OpenAPI_ng_ap_cause_create(group, value),
+                OpenAPI_ran_failure_indication_NULL));
+
+    memset(&Notification, 0, sizeof(Notification));
+    Notification.mbs_session_id = amf_namf_build_mbs_session_id(&pending->tmgi);
+    Notification.is_area_session_id = pending->has_area_session_id;
+    Notification.area_session_id = pending->area_session_id;
+    Notification.failure_list = failure_list;
+    Notification.notify_correlation_id = pending->notify_correlation_id;
+    message.MbsCommNotification = &Notification;
+
+    message.http.accept = (char *) (OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    if (Notification.mbs_session_id)
+        OpenAPI_mbs_session_id_free(Notification.mbs_session_id);
+    {
+        OpenAPI_lnode_t *node = NULL;
+
+        OpenAPI_list_for_each(failure_list, node)
+            OpenAPI_ran_failure_free(node->data);
+        OpenAPI_list_free(failure_list);
+    }
+
+    return request;
+}

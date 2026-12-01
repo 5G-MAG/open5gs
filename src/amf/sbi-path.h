@@ -127,6 +127,10 @@ bool amf_sbi_send_mbs_broadcast_context_status_notify(
         bool released_ind, const amf_gnb_t *required_release_gnb);
 
 /* The same, reporting the NG-RAN \p ngran_gnb as \p indication in the operation event */
+/* Namf_MBSCommunication_Notify (TS 29.518 V19.8.0 clause 5.7.2.3): POSTs \p request, built for \p notify_uri, to that URI and
+ * answers whether it was handed to the SBI. Takes the request. */
+bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *request);
+
 bool amf_sbi_send_mbs_broadcast_ngran_event(
         amf_mbs_context_t *mbs_context, const amf_gnb_t *ngran_gnb, OpenAPI_ngran_failure_indication_e indication);
 
