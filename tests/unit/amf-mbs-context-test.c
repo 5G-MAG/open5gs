@@ -417,6 +417,197 @@ static void test_multicast_release_removes_the_node(void)
     ogs_free(b);
 }
 
+/* The nodes an N2 message was handed to */
+static amf_gnb_t *sent_to[8];
+static int num_sent_to;
+static bool fail_sending;
+
+static int record_sender(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf)
+{
+    ogs_pkbuf_free(pkbuf);
+    if (fail_sending)
+        return OGS_ERROR;
+    if (num_sent_to < (int)OGS_ARRAY_SIZE(sent_to))
+        sent_to[num_sent_to++] = gnb;
+    return OGS_OK;
+}
+
+static bool was_sent_to(const amf_gnb_t *gnb)
+{
+    int i;
+
+    for (i = 0; i < num_sent_to; i++)
+        if (sent_to[i] == gnb)
+            return true;
+    return false;
+}
+
+/* An N2MessageTransfer request as the AMF receives it, from its JSON */
+static OpenAPI_mbs_n2_message_transfer_req_data_t *n2_message_transfer_request(
+        const char *features, const char *ran_ids_json)
+{
+    char text[1200];
+    cJSON *json;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+
+    snprintf(text, sizeof(text),
+            "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+            "\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_ACT_REQ\",\"ngapData\":{\"contentId\":\"c\"}}%s%s%s%s}",
+            features ? ",\"supportedFeatures\":\"" : "", features ? features : "", features ? "\"" : "",
+            "");
+    if (ran_ids_json) {
+        size_t n = strlen(text);
+
+        snprintf(text + n - 1, sizeof(text) - n + 1, ",\"ranNodeIdList\":%s}", ran_ids_json);
+    }
+    json = cJSON_Parse(text);
+    request = json ? OpenAPI_mbs_n2_message_transfer_req_data_parseFromJSON(json) : NULL;
+    if (json) cJSON_Delete(json);
+    return request;
+}
+
+#define RAN_ID_JSON(value) "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"" value "\"}}"
+
+/* TS 29.518 V19.8.0 clause 5.7.2.2: "If the AMF supports the RAN-ID-LIST feature, the AMF shall distribute the MBS related N2
+ * message to the list of NG-RAN nodes indicated by the MB-SMF, if any, otherwise to the list of NG-RAN nodes having
+ * established shared delivery that the AMF stores locally, if any." and the NOTE "An AMF which does not support the the
+ * RAN-ID-LIST feature distributes the MBS related N2 message to the list of NG-RAN nodes having established shared delivery
+ * that the AMF stores locally." TS 23.527 V18.6.0 clause 8.4.1.2 step 3: "AMF1 distributes the request to the list of NG-RAN
+ * nodes received from the MB-SMF, if any, otherwise to the list of the NG-RAN nodes it has stored locally, if any." */
+static void test_n2_message_transfer_distribution(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001"), t3 = make_tmgi("000003");
+    amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200), *c = make_gnb(0x300), *d = make_gnb(0x400);
+    amf_mbs_multicast_gnb_context_t *ctx;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+    amf_mbs_comm_result_t result;
+    ogs_pkbuf_t *pdu = ogs_pkbuf_alloc(NULL, 8);
+    uint64_t features;
+
+    ogs_pkbuf_put_data(pdu, "\x01\x02\x03\x04", 4);
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+    ogs_list_add(&amf_self()->gnb_list, a);
+    ogs_list_add(&amf_self()->gnb_list, b);
+    ogs_list_add(&amf_self()->gnb_list, c);
+
+    /* the registry: A and B established shared delivery of session 1, C that of area 5 of it, a setup of D is under way */
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    ctx->established = true;
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, b);
+    ctx->established = true;
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, true, 5, c);
+    ctx->established = true;
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, d);
+    CHECK(!ctx->established);
+
+    /* no list: the nodes stored for the session; not the node of another area, not a setup under way */
+    num_sent_to = 0;
+    request = n2_message_transfer_request("1", NULL);
+    CHECK(request != NULL);
+    features = amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(features == 1);
+    CHECK(result.known && result.sent == 2 && result.not_connected == 0 && result.send_failed == 0);
+    CHECK(was_sent_to(a) && was_sent_to(b) && !was_sent_to(c) && !was_sent_to(d));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* a list of the MB-SMF, with the feature: the nodes of the list, not those of the registry */
+    num_sent_to = 0;
+    request = n2_message_transfer_request("1", "[" RAN_ID_JSON("000300") "," RAN_ID_JSON("000100") "]");
+    CHECK(request && request->ran_node_id_list && request->ran_node_id_list->count == 2);
+    features = amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(features == 1 && result.known && result.sent == 2 && result.not_connected == 0);
+    CHECK(was_sent_to(a) && was_sent_to(c) && !was_sent_to(b));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* a node of the list that has no association is not sent anything, and is counted */
+    num_sent_to = 0;
+    request = n2_message_transfer_request("1", "[" RAN_ID_JSON("000100") "," RAN_ID_JSON("000500") "]");
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(result.known && result.sent == 1 && result.not_connected == 1 && was_sent_to(a));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* a list without the feature indicated by the consumer is not applied: the registry is used */
+    num_sent_to = 0;
+    request = n2_message_transfer_request(NULL, "[" RAN_ID_JSON("000300") "]");
+    CHECK(request && request->ran_node_id_list);
+    features = amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(features == 0 && result.sent == 2 && was_sent_to(a) && was_sent_to(b) && !was_sent_to(c));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* the area of the request selects the nodes of that area */
+    num_sent_to = 0;
+    request = n2_message_transfer_request("1", NULL);
+    request->is_area_session_id = true;
+    request->area_session_id = 5;
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(result.known && result.sent == 1 && was_sent_to(c));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* an AMF that restarted stores nothing: the list is all there is, and it is enough */
+    amf_mbs_multicast_gnb_context_release(&t1, false, 0, a);
+    amf_mbs_multicast_gnb_context_release(&t1, false, 0, b);
+    amf_mbs_multicast_gnb_context_release(&t1, true, 5, c);
+    amf_mbs_multicast_gnb_context_release(&t1, false, 0, d);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+    num_sent_to = 0;
+    request = n2_message_transfer_request("1", "[" RAN_ID_JSON("000200") "," RAN_ID_JSON("000300") "]");
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(result.known && result.sent == 2 && was_sent_to(b) && was_sent_to(c));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* nothing named, nothing stored: the session is not known to the AMF */
+    request = n2_message_transfer_request("1", NULL);
+    amf_namf_mbs_comm_distribute_request(request, &t3, pdu, &result);
+    CHECK(!result.known && result.sent == 0);
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(!result.known && result.sent == 0);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* a node whose association is gone: its entry is counted, nothing is sent to it */
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    ctx->established = true;
+    ogs_list_remove(&amf_self()->gnb_list, a);
+    num_sent_to = 0;
+    request = n2_message_transfer_request("1", NULL);
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(result.known && result.sent == 0 && result.not_connected == 1);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    ogs_list_add(&amf_self()->gnb_list, a);
+
+    /* a hand over that fails is counted */
+    fail_sending = true;
+    request = n2_message_transfer_request("1", NULL);
+    amf_namf_mbs_comm_distribute_request(request, &t1, pdu, &result);
+    CHECK(result.known && result.sent == 0 && result.send_failed == 1);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    fail_sending = false;
+
+    /* the result of the response: PARTIAL_N2_INFO_TRANSFER when the transfer failed for a node, else N2_INFO_TRANSFER_INITIATED */
+    memset(&result, 0, sizeof(result));
+    CHECK(amf_namf_mbs_comm_result_code(&result) == OpenAPI_n2_information_transfer_result_N2_INFO_TRANSFER_INITIATED);
+    result.sent = 2;
+    CHECK(amf_namf_mbs_comm_result_code(&result) == OpenAPI_n2_information_transfer_result_N2_INFO_TRANSFER_INITIATED);
+    result.not_connected = 1;
+    CHECK(amf_namf_mbs_comm_result_code(&result) == OpenAPI_n2_information_transfer_result_PARTIAL_N2_INFO_TRANSFER);
+    result.not_connected = 0;
+    result.send_failed = 1;
+    CHECK(amf_namf_mbs_comm_result_code(&result) == OpenAPI_n2_information_transfer_result_PARTIAL_N2_INFO_TRANSFER);
+
+    /* the features: only RAN-ID-LIST (number 1, the first bit) exists, and both sides must support it */
+    CHECK(amf_namf_mbs_comm_negotiate_features(NULL) == 0);
+    CHECK(amf_namf_mbs_comm_negotiate_features("0") == 0);
+    CHECK(amf_namf_mbs_comm_negotiate_features("2") == 0);
+    CHECK(amf_namf_mbs_comm_negotiate_features("3") == 1);
+
+    amf_mbs_multicast_gnb_context_release(&t1, false, 0, a);
+    ogs_list_remove(&amf_self()->gnb_list, a);
+    ogs_list_remove(&amf_self()->gnb_list, b);
+    ogs_list_remove(&amf_self()->gnb_list, c);
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    ogs_pkbuf_free(pdu);
+    ogs_free(a); ogs_free(b); ogs_free(c); ogs_free(d);
+}
+
 /* The shutdown of the AMF removes every context, with what each holds. */
 static void test_final_frees_contexts(void)
 {
@@ -448,6 +639,7 @@ int main(void)
     test_notify_uri_is_replaced();
     test_multicast_context_update_carries_ran_node_id();
     test_multicast_release_removes_the_node();
+    test_n2_message_transfer_distribution();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();
