@@ -6051,9 +6051,13 @@ void ngap_handle_distribution_setup_request(
  * TS 38.413 V18.10.0 cl.8.18.2 (Distribution Release): NG-RAN-initiated, non-UE-associated, realizing
  * TS 23.247 V18.8.0 cl.7.2.2.4 ("Release of shared delivery toward RAN node"). Unlike Distribution Setup,
  * this procedure's own "Unsuccessful Operation" is "Not applicable" (cl.8.18.2.3) -- no Failure message
- * exists at this layer at all, so the AMF always answers with a Response. This AMF's shared-delivery
- * registry (cl.7.2.1.4) does not exist yet, so there is nothing to actually release; answering that the
- * (non-existent) resource is gone is not a fabrication, it is vacuously true.
+ * exists at this layer at all, so the AMF always answers with a Response. A shared delivery this AMF set up
+ * (its registry entry for the session and the NG-RAN node) is released at the MB-SMF first, with
+ * Nmbsmf_MBSSession_ContextUpdate (TS 29.532 V19.3.0 cl.5.3.2.5.1), and the Response follows its answer
+ * (amf_nmbsmf_mbs_session_handle_context_update()): TS 38.413 V17.10.0 cl.8.18.2.2, "Upon receipt of the
+ * DISTRIBUTION RELEASE REQUEST message, the AMF shall send the DISTRIBUTION RELEASE RESPONSE message after
+ * successfully removing the corresponding NG-U resource for the MBS session." With no such entry there is
+ * nothing to remove, and the Response is sent at once.
  */
 void ngap_handle_distribution_release_request(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
@@ -6065,6 +6069,8 @@ void ngap_handle_distribution_release_request(
     NGAP_DistributionReleaseRequestIEs_t *ie = NULL;
     NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
     NGAP_MBS_AreaSessionID_t *MBS_AreaSessionID = NULL;
+    OCTET_STRING_t *transfer = NULL;
+    amf_mbs_multicast_gnb_context_t *mc_ctx = NULL, *other = NULL;
 
     ogs_tmgi_t tmgi;
 
@@ -6089,6 +6095,9 @@ void ngap_handle_distribution_release_request(
         case NGAP_DistributionReleaseRequestIEs__value_PR_MBS_AreaSessionID:
             MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
             break;
+        case NGAP_DistributionReleaseRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_:
+            transfer = &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_;
+            break;
         default:
             break;
         }
@@ -6105,7 +6114,37 @@ void ngap_handle_distribution_release_request(
     if (MBS_AreaSessionID)
         ogs_debug("    MBS Area Session ID[%d]", (int)*MBS_AreaSessionID);
 
-    ngap_send_distribution_release_response(gnb, &tmgi);
+    mc_ctx = amf_mbs_multicast_gnb_context_find(&tmgi,
+            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, gnb->id);
+    if (!mc_ctx || mc_ctx->releasing || !transfer) {
+        if (mc_ctx && !transfer)
+            ogs_error("DISTRIBUTION RELEASE REQUEST: No MBS Distribution Release Request Transfer IE");
+        ngap_send_distribution_release_response(gnb, &tmgi);
+        ogs_free(tmgi.mbs_service_id);
+        return;
+    }
+
+    mc_ctx->releasing = true;
+    mc_ctx->leave_ind = true;
+    ogs_list_for_each(&amf_self()->amf_mbs_multicast_gnb_context_list, other) {
+        if (other != mc_ctx && !other->releasing &&
+                !memcmp(&other->tmgi.plmn_id, &tmgi.plmn_id, sizeof(tmgi.plmn_id)) &&
+                other->tmgi.mbs_service_id && !strcmp(other->tmgi.mbs_service_id, tmgi.mbs_service_id)) {
+            mc_ctx->leave_ind = false;
+            break;
+        }
+    }
+    mc_ctx->n2_transfer = ogs_pkbuf_alloc(NULL, transfer->size);
+    ogs_assert(mc_ctx->n2_transfer);
+    ogs_pkbuf_put_data(mc_ctx->n2_transfer, transfer->buf, transfer->size);
+
+    if (amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+                OpenAPI_service_name_nmbsmf_mbssession, NULL,
+                amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL) != OGS_OK) {
+        ogs_error("DISTRIBUTION RELEASE REQUEST: cannot relay it to the MB-SMF");
+        ngap_send_distribution_release_response(gnb, &tmgi);
+        amf_mbs_multicast_gnb_context_remove(mc_ctx);
+    }
 
     ogs_free(tmgi.mbs_service_id);
 }

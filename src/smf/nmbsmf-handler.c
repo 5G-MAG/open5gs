@@ -2113,6 +2113,25 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return false;
     }
 
+    /*
+     * The AMF relays the Distribution Release of an NG-RAN node (TS 23.247 cl.7.2.2.4). The shared delivery uses the
+     * session's low layer SSM, which the MB-UPF keeps for the session, so there is nothing to remove at the MB-UPF
+     * for one NG-RAN node: TS 29.532 V19.3.0 cl.5.3.2.5.1 step 2b, "Otherwise, the MB-SMF shall return a "204 No
+     * Content" response if no additional information needs to be returned in the response".
+     */
+    if (ContextUpdateReqData->n2_mbs_sm_info &&
+            ContextUpdateReqData->n2_mbs_sm_info->ngap_ie_type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ) {
+        ogs_info("ContextUpdate: MBS Session[%s] shared delivery released towards an NG-RAN node%s",
+                mbs_sess->mbs_session_ref,
+                ContextUpdateReqData->is_leave_ind && ContextUpdateReqData->leave_ind ?
+                    ", the last one of the AMF" : "");
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        return true;
+    }
+
     if (ContextUpdateReqData->dl_tunnel_info) {
         // Genuine follow-up, not reachable today: no caller in this stack sends unicast DL tunnel info
         // yet (checked, not assumed -- this AMF's own builder never populates it).
