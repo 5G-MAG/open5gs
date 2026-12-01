@@ -146,6 +146,21 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
 bool smf_nmbsmf_handle_mbs_session_patch(
     smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 
+/* What a ContextUpdate of an AMF did to the shared delivery information of a multicast MBS session */
+typedef enum {
+    SMF_MBS_SHARED_UNCHANGED,   /* nothing was stored: the request names no NG-RAN node and carries no leave indication */
+    SMF_MBS_SHARED_STORED,      /* the NG-RAN node and the AMF are in the context */
+    SMF_MBS_SHARED_LEFT,        /* the AMF, with its NG-RAN nodes, is out of the context (leave indication) */
+} smf_nmbsmf_shared_delivery_e;
+
+/*
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1, ContextUpdate by an AMF: the information of the NG-RAN node (ranNodeId) and the
+ * AMF (nfcInstanceId) is stored in the context of the multicast MBS session, and "If the Leave indication was received
+ * in the request, the MB-SMF shall remove the information of the AMF from the context of the multicast MBS session."
+ */
+smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
+        smf_mbs_sess_t *mbs_sess, const OpenAPI_nmbsmf_context_update_req_data_t *request);
+
 /* Nmbsmf_MBSSession Service - ContextUpdate service operation (TS 29.532, TS 23.247 cl.7.2.1.4) */
 bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);

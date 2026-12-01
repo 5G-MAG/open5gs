@@ -984,6 +984,17 @@ typedef struct smf_mbs_dl_tunnel_s {
     uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1 */
 } smf_mbs_dl_tunnel_t;
 
+/* An NG-RAN node that established shared delivery of a multicast MBS session, with the AMF through which it did
+ * (TS 23.527 V18.6.0 cl. 8.4.1.2: "the MB-SMF stores, for each AMF involved in the establishment of shared delivery, the
+ * list of NG-RAN Node IDs having shared delivery established through the AMF"; cl. 8.4.1.1: "the MB-SMF stores in its
+ * multicast MBS session context the NF Instance ID of each AMF involved in the establishment of shared delivery") */
+typedef struct smf_mbs_shared_node_s {
+    ogs_lnode_t lnode;
+
+    char *amf_instance_id;      /* NF Instance ID of the AMF (nfcInstanceId of its ContextUpdate) */
+    char *ran_id;               /* the NG-RAN node: its GlobalRanNodeId as the AMF sent it (JSON text) */
+} smf_mbs_shared_node_t;
+
 /* A status subscription of an MBS session (TS 29.532 V18.6.0 cl. 5.3.2.6, StatusSubscribe), the resource
  * /mbs-sessions/subscriptions/{subscriptionId} */
 #define SMF_MBS_EVENT(type) ((uint32_t)1 << (type))
@@ -1045,6 +1056,10 @@ typedef struct smf_mbs_sess_s {
 
     /* every AMF that holds a context has reported the start complete: the session has started */
     bool started;
+
+    /* The NG-RAN nodes that established shared delivery of a multicast session and the AMFs they did it through (list
+     * of smf_mbs_shared_node_t); empty for a broadcast session, whose AMFs are in amf_list */
+    ogs_list_t shared_node_list;
 
     /* the N3mb DL tunnels the NG-RANs gave (unicast transport between the MB-UPF and the NG-RAN) */
     ogs_list_t dl_tunnel_list;
@@ -1371,6 +1386,16 @@ smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_set(smf_mbs_sess_t *mbs_sess, const 
         const ogs_ip_t *addr, uint32_t teid, bool *changed);
 smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_find(smf_mbs_sess_t *mbs_sess, const char *ran_id);
 void smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel);
+
+/* The NG-RAN node \p ran_id (GlobalRanNodeId as JSON text) has established shared delivery through the AMF instance
+ * \p amf_instance_id: one entry for each pair (each AMF has its own list of NG-RAN Node IDs). Returns true when the
+ * entry is new. */
+bool smf_mbs_sess_shared_node_set(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id);
+smf_mbs_shared_node_t *smf_mbs_sess_shared_node_find(
+        smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id);
+void smf_mbs_sess_shared_node_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_shared_node_t *node);
+/* Forgets the AMF instance and the NG-RAN nodes that are with it. Returns the number of nodes forgotten. */
+int smf_mbs_sess_shared_amf_remove(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id);
 /* The AMF reported its broadcast MBS session context released: the entry goes. */
 void smf_mbs_sess_context_released(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(ogs_tmgi_t *tmgi_to_find, bool has_area_session_id, uint16_t area_session_id);

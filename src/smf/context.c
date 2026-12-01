@@ -4980,6 +4980,71 @@ void smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t
     ogs_free(tunnel);
 }
 
+smf_mbs_shared_node_t *smf_mbs_sess_shared_node_find(
+        smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id)
+{
+    smf_mbs_shared_node_t *node = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(amf_instance_id);
+    ogs_assert(ran_id);
+
+    ogs_list_for_each(&mbs_sess->shared_node_list, node)
+        if (strcmp(node->amf_instance_id, amf_instance_id) == 0 && strcmp(node->ran_id, ran_id) == 0)
+            return node;
+
+    return NULL;
+}
+
+bool smf_mbs_sess_shared_node_set(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id)
+{
+    smf_mbs_shared_node_t *node = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(amf_instance_id);
+    ogs_assert(ran_id);
+
+    if (smf_mbs_sess_shared_node_find(mbs_sess, amf_instance_id, ran_id))
+        return false;
+
+    node = ogs_calloc(1, sizeof(*node));
+    ogs_assert(node);
+    node->amf_instance_id = ogs_strdup(amf_instance_id);
+    node->ran_id = ogs_strdup(ran_id);
+    ogs_assert(node->amf_instance_id && node->ran_id);
+    ogs_list_add(&mbs_sess->shared_node_list, node);
+    return true;
+}
+
+void smf_mbs_sess_shared_node_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_shared_node_t *node)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(node);
+
+    ogs_list_remove(&mbs_sess->shared_node_list, node);
+    ogs_free(node->amf_instance_id);
+    ogs_free(node->ran_id);
+    ogs_free(node);
+}
+
+int smf_mbs_sess_shared_amf_remove(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id)
+{
+    smf_mbs_shared_node_t *node = NULL, *next = NULL;
+    int removed = 0;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(amf_instance_id);
+
+    ogs_list_for_each_safe(&mbs_sess->shared_node_list, next, node) {
+        if (strcmp(node->amf_instance_id, amf_instance_id) != 0)
+            continue;
+        smf_mbs_sess_shared_node_remove(mbs_sess, node);
+        removed++;
+    }
+
+    return removed;
+}
+
 /* The AMF reported its broadcast MBS session context released: there is no mbsContextRef to address any more, so
  * a later release of the MBS session sends nothing to that AMF. */
 void smf_mbs_sess_context_released(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
@@ -5032,6 +5097,7 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
 
     // TS 23.247 cl.7.2.1.3 join-state tracking (mbs-join.h) -- empty until a UE joins.
     ogs_list_init(&smf_mbs_sess->joined_sess_list);
+    ogs_list_init(&smf_mbs_sess->shared_node_list);
 
     // Set mbsSessionRef
     smf_mbs_sess->mbs_session_ref = ogs_msprintf("%d", smf_mbs_sess->index);
@@ -5079,6 +5145,13 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 
         ogs_list_for_each_safe(&smf_mbs_sess->dl_tunnel_list, next_tunnel, tunnel)
             smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess, tunnel);
+    }
+
+    {
+        smf_mbs_shared_node_t *node = NULL, *next_node = NULL;
+
+        ogs_list_for_each_safe(&smf_mbs_sess->shared_node_list, next_node, node)
+            smf_mbs_sess_shared_node_remove(smf_mbs_sess, node);
     }
 
     if (smf_mbs_sess->service_type)

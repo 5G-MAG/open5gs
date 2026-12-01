@@ -29,6 +29,7 @@
 #include "mbs-pcf.h"
 #include "mbs-update.h"
 #include "mbs-subsc.h"
+#include "mbs-n3mb.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -2022,6 +2023,39 @@ static bool smf_nmbsmf_parse_geographic_area(ogs_sbi_stream_t *stream, ogs_sbi_m
     return true;
 }
 
+smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
+        smf_mbs_sess_t *mbs_sess, const OpenAPI_nmbsmf_context_update_req_data_t *request)
+{
+    char *ran_id = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(request);
+    ogs_assert(request->nfc_instance_id);
+
+    if (request->is_leave_ind && request->leave_ind) {
+        int removed = smf_mbs_sess_shared_amf_remove(mbs_sess, request->nfc_instance_id);
+
+        ogs_info("MBS session mbsSessionRef[%s]: the AMF instance [%s] left the context, %d NG-RAN node(s) forgotten",
+                mbs_sess->mbs_session_ref, request->nfc_instance_id, removed);
+        return SMF_MBS_SHARED_LEFT;
+    }
+
+    if (!request->ran_node_id) {
+        /* table 6.2.6.2.5-1: "This IE shall be included by the AMF." */
+        ogs_warn("MBS session mbsSessionRef[%s]: the ContextUpdate of the AMF instance [%s] names no NG-RAN node",
+                mbs_sess->mbs_session_ref, request->nfc_instance_id);
+        return SMF_MBS_SHARED_UNCHANGED;
+    }
+
+    ran_id = smf_mbs_ran_id_text(request->ran_node_id);
+    ogs_assert(ran_id);
+    if (smf_mbs_sess_shared_node_set(mbs_sess, request->nfc_instance_id, ran_id))
+        ogs_info("MBS session mbsSessionRef[%s]: NG-RAN node %s has established shared delivery through the AMF "
+                "instance [%s]", mbs_sess->mbs_session_ref, ran_id, request->nfc_instance_id);
+    ogs_free(ran_id);
+    return SMF_MBS_SHARED_STORED;
+}
+
 /*
  * TS 29.532 V18.6.0, Nmbsmf_MBSSession ContextUpdate: TS 23.247 cl.7.2.1.4 steps 3-6 (the AMF invokes this
  * once it receives an NG-RAN node's own Distribution Setup request; this MB-SMF selects/verifies the
@@ -2113,6 +2147,17 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return false;
     }
 
+    if (ContextUpdateReqData->is_leave_ind && ContextUpdateReqData->leave_ind) {
+        /* TS 29.532 V19.3.0 clause 5.3.2.5.1, step 2b: "the MB-SMF shall return a "204 No Content" response if no additional
+         * information needs to be returned in the response" */
+        smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        return true;
+    }
+
     if (ContextUpdateReqData->dl_tunnel_info) {
         // Genuine follow-up, not reachable today: no caller in this stack sends unicast DL tunnel info
         // yet (checked, not assumed -- this AMF's own builder never populates it).
@@ -2134,6 +2179,10 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
                 "session yet", NULL);
         return false;
     }
+
+    /* TS 23.247 V19.3.0 clause 7.2.1.4 step 5: "The MB-SMF stores the information of the AMF (e.g. AMF ID) in the Multicast
+     * MBS session context ... to enable subsequent signalling towards that AMF." */
+    smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
 
     LlSsm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
     ogs_assert(LlSsm);

@@ -1875,6 +1875,116 @@ static void test_amf_entries(void)
     smf_mbs_sess_release(mbs_sess);     /* the entries go with the session */
 }
 
+/* TS 23.527 V18.6.0 clause 8.4.1.1: "the MB-SMF stores in its multicast MBS session context the NF Instance ID of each AMF
+ * involved in the establishment of shared delivery to enable subsequent signalling towards these AMFs." and clause 8.4.1.2:
+ * "the MB-SMF stores, for each AMF involved in the establishment of shared delivery, the list of NG-RAN Node IDs having
+ * shared delivery established through the AMF." TS 29.532 V19.3.0 clause 5.3.2.5.1: "If the Leave indication was received
+ * in the request, the MB-SMF shall remove the information of the AMF from the context of the multicast MBS session." The
+ * request is parsed from its JSON as the handler receives it. */
+static OpenAPI_nmbsmf_context_update_req_data_t *context_update_request(
+        const char *amf_instance_id, const char *ran_node_id_json, bool leave)
+{
+    char text[640];
+    cJSON *json;
+    OpenAPI_nmbsmf_context_update_req_data_t *request;
+
+    snprintf(text, sizeof(text),
+            "{\"nfcInstanceId\":\"%s\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\","
+            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}%s%s%s}",
+            amf_instance_id,
+            ran_node_id_json ? ",\"ranNodeId\":" : "", ran_node_id_json ? ran_node_id_json : "",
+            leave ? ",\"leaveInd\":true" : "");
+    json = cJSON_Parse(text);
+    request = json ? OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(json) : NULL;
+    if (json) cJSON_Delete(json);
+    return request;
+}
+
+static void test_shared_delivery_of_a_multicast_session(void)
+{
+    static const char *const ran_1 =
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
+    static const char *const ran_2 =
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
+    static const char *const ran_3 =
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000003\"}}";
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    OpenAPI_nmbsmf_context_update_req_data_t *request;
+    smf_mbs_shared_node_t *node;
+    char *text;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    CHECK(ogs_list_empty(&mbs_sess->shared_node_list));
+
+    /* NG-RAN 1 and 2 establish shared delivery through AMF 1, NG-RAN 3 through AMF 2 */
+    request = context_update_request("amf-1", ran_1, false);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    request = context_update_request("amf-1", ran_2, false);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    request = context_update_request("amf-2", ran_3, false);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 3);
+
+    /* the list of NG-RAN Node IDs of an AMF, and the instance of the AMF, are the ones the requests named */
+    request = context_update_request("amf-1", ran_1, false);
+    text = request ? smf_mbs_ran_id_text(request->ran_node_id) : NULL;
+    node = text ? smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", text) : NULL;
+    CHECK(node != NULL && strcmp(node->amf_instance_id, "amf-1") == 0);
+    /* a repeated request adds nothing */
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 3);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    if (text) ogs_free(text);
+
+    /* a node that establishes through another AMF as well is in the list of that AMF too (each AMF has its list) */
+    request = context_update_request("amf-2", ran_1, false);
+    text = request ? smf_mbs_ran_id_text(request->ran_node_id) : NULL;
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    CHECK(text && smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", text) != NULL);
+    CHECK(text && smf_mbs_sess_shared_node_find(mbs_sess, "amf-2", text) != NULL);
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 4);
+    if (text) ogs_free(text);
+
+    /* a request that names no NG-RAN node and carries no leave indication stores nothing */
+    request = context_update_request("amf-1", NULL, false);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_UNCHANGED);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 4);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+
+    /* the leave indication of AMF 2 removes it and the nodes that are with it, and nothing else */
+    request = context_update_request("amf-2", NULL, true);
+    CHECK(request != NULL && request->is_leave_ind && request->leave_ind);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_LEFT);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 2);
+    ogs_list_for_each(&mbs_sess->shared_node_list, node)
+        CHECK(strcmp(node->amf_instance_id, "amf-1") == 0);
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.518 V18.14.0 cl. 5.6.2.3: the ContextUpdate "shall send a POST request targeting the individual Broadcast
  * MBS session context resource", with "N2 MBS Session Management container", "updated MBS service area, for a
  * Local broadcast MBS session; updated list of Area Session ID and related MBS service area, for a Location
@@ -6273,6 +6383,7 @@ int main(void)
     test_unicast_tunnel_modification();
     test_drop_until_dl_tunnels();
     test_context_update_request();
+    test_shared_delivery_of_a_multicast_session();
     test_local_ingress_tunnel_choose();
     test_ip_multicast_addressing_info_layout();
     test_tmgi_octets();
