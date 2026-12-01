@@ -267,6 +267,12 @@ int smf_sbi_old_discover_and_send(
         ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data),
         smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, int state, void *data);
 
+/* Sends the request that \p build makes for \p mbs_sess to the CHF whose apiRoot is \p uri (TS 32.279 clause 5.1.5, "MB-SMF
+ * locally provisioned charging characteristics"), without a discovery. \p *client is the SBI client of the CHF, made with
+ * the first request. The answer comes as the SBI response event of the transaction, with \p state. */
+int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi_client_t **client,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state, void *data);
+
 /* Namf_MBSBroadcast ContextCreate towards an AMF of the MBS session: a new entry of amf_list (kept only while the
  * request is outstanding or answered with "201 Created"). */
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess);

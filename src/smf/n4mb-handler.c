@@ -27,6 +27,7 @@
 #include "sbi-path.h"
 #include "mbs-restore.h"
 #include "mbs-charging.h"
+#include "mbs-chf.h"
 #include "mbs-n3mb.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
@@ -116,7 +117,7 @@ static void _abandon_failed_establishment(smf_mbs_sess_t *mbs_sess,
         ogs_error("Cannot delete the unused MB-UPF session");
     }
 
-    smf_mbs_sess_release(mbs_sess);
+    smf_mbs_chf_release_session(mbs_sess);
 }
 
 bool smf_n4mb_handle_session_establishment_failure(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
@@ -588,6 +589,11 @@ uint8_t smf_n4mb_handle_session_deletion_response(
         // smf_nmbsmf_handle_mbs_session_release() before this request was even dispatched.
         ogs_error("MBS Session N4mb deletion rejected by UPF, releasing local state anyway");
     }
+
+    /* TS 32.279 V19.0.0 clause 5.2.2.2.3: step "7ch-a" follows the steps "1 to 7" of TS 23.247 (the release of the MB-UPF,
+     * whose answer holds the final usage): the session is kept until the CHF has answered the Termination */
+    if (smf_mbs_chf_release_send(mbs_sess))
+        return cause_value;
 
     smf_mbs_sess_release(mbs_sess);
 

@@ -1073,6 +1073,9 @@ typedef struct smf_mbs_sess_s {
     int pcf_serial;
     char *pcf_patch_json;       /* the Update waiting for the answer of the PCF: its patch items, as a JSON array */
 
+    /* The charging session of the MBS session at the CHF (src/smf/mbs-chf.c), NULL when MBS charging does not use a CHF */
+    struct smf_mbs_chf_s *chf;
+
     /* contactPcfInd of the last Update (TS 29.532 V18.6.0 cl. 5.3.2.3.1) */
     bool has_contact_pcf_ind;
     bool contact_pcf_ind;

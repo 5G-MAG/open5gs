@@ -1492,6 +1492,65 @@ int smf_sbi_old_discover_and_send(
     return OGS_OK;
 }
 
+int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi_client_t **client,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state, void *data)
+{
+    ogs_sbi_xact_t *xact = NULL;
+    ogs_sbi_request_t *request = NULL;
+    bool sent;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(uri);
+    ogs_assert(client);
+    ogs_assert(build);
+
+    if (!*client) {
+        OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+        char *fqdn = NULL;
+        uint16_t fqdn_port = 0;
+        ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+
+        if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) ||
+                scheme == OpenAPI_uri_scheme_NULL) {
+            ogs_error("The apiRoot of the CHF [%s] is not a URI", uri);
+            return OGS_ERROR;
+        }
+        *client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!*client)
+            *client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+        ogs_free(fqdn);
+        ogs_freeaddrinfo(addr);
+        ogs_freeaddrinfo(addr6);
+        if (!*client) {
+            ogs_error("ogs_sbi_client_add() failed for the CHF [%s]", uri);
+            return OGS_ERROR;
+        }
+    }
+
+    xact = ogs_sbi_xact_add(mbs_sess->id, &mbs_sess->sbi, OpenAPI_service_name_nchf_convergedcharging, NULL,
+            (ogs_sbi_build_f)build, mbs_sess, data);
+    if (!xact) {
+        ogs_error("ogs_sbi_xact_add() failed for the CHF [%s]", uri);
+        return OGS_ERROR;
+    }
+    xact->state = state;
+
+    request = build(mbs_sess, data);
+    if (!request) {
+        ogs_sbi_xact_remove(xact);
+        return OGS_ERROR;
+    }
+    /* the client keeps its own copy of the request */
+    sent = ogs_sbi_send_request_to_client(*client, ogs_sbi_client_handler, request, OGS_UINT_TO_POINTER(xact->id));
+    ogs_sbi_request_free(request);
+    if (!sent) {
+        ogs_error("ogs_sbi_send_request_to_client() failed for the CHF [%s]", uri);
+        ogs_sbi_xact_remove(xact);
+        return OGS_ERROR;
+    }
+    return OGS_OK;
+}
+
 static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess);
 
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)

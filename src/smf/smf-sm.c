@@ -36,6 +36,7 @@
 #include "mbs-subsc.h"
 #include "mbs-restore.h"
 #include "mbs-pcf.h"
+#include "mbs-chf.h"
 
 void smf_state_initial(ogs_fsm_t *s, smf_event_t *e)
 {
@@ -466,6 +467,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         smf_mbs_pcf_timeout(e->mbs_sess_id, e->h.sbi.state);
         break;
 
+    case SMF_EVT_MBS_CHF_TIMEOUT:
+        smf_mbs_chf_timeout(e->mbs_sess_id, e->h.sbi.state);
+        break;
+
     case SMF_EVT_N4_TIMER:
     case SMF_EVT_N4_NO_HEARTBEAT:
         ogs_assert(e);
@@ -507,6 +512,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         switch (service_name_id) {
         case OpenAPI_service_name_nudm_sdm:
             api_version = OGS_SBI_API_V2;
+            break;
+        case OpenAPI_service_name_nchf_convergedcharging:
+            /* TS 32.291 V19.7.0 clause 6.1.1: "The {apiVersion} shall be "v3"." */
+            api_version = OGS_SBI_API_V3;
             break;
         default:
             api_version = OGS_SBI_API_V1;
@@ -965,6 +974,32 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             END
 	    break;
 
+        case OpenAPI_service_name_nchf_convergedcharging:
+            SWITCH(sbi_message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_CHARGING_NOTIFY)
+                SWITCH(sbi_message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    smf_mbs_chf_handle_notify(stream, &sbi_message);
+                    break;
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
+                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                END
+                break;
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        sbi_message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                        "Invalid resource name",
+                        sbi_message.h.resource.component[0], NULL));
+            END
+            break;
+
         case OpenAPI_service_name_namf_mbs_bc:
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY)
@@ -1022,6 +1057,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         switch (service_name_id) {
         case OpenAPI_service_name_nudm_sdm:
             api_version = OGS_SBI_API_V2;
+            break;
+        case OpenAPI_service_name_nchf_convergedcharging:
+            /* TS 32.291 V19.7.0 clause 6.1.1: "The {apiVersion} shall be "v3"." */
+            api_version = OGS_SBI_API_V3;
             break;
         default:
             api_version = OGS_SBI_API_V1;
@@ -1535,6 +1574,34 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         sbi_message.h.resource.component[0]);
                 ogs_assert_if_reached();
             END
+            break;
+
+        case OpenAPI_service_name_nchf_convergedcharging:
+            sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+            ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact_id <= OGS_MAX_POOL_ID);
+
+            sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+            if (!sbi_xact) {
+                /* CLIENT_WAIT timer could remove SBI transaction
+                 * before receiving SBI message */
+                ogs_error("SBI transaction has already been removed [%d]",
+                        sbi_xact_id);
+                break;
+            }
+
+            mbs_sess = smf_mbs_sess_find_by_id(sbi_xact->sbi_object_id);
+            {
+                int chf_state = sbi_xact->state;
+
+                ogs_sbi_xact_remove(sbi_xact);
+
+                if (!mbs_sess) {
+                    ogs_error("MBS Session has already been removed");
+                    break;
+                }
+                smf_mbs_chf_handle_response(mbs_sess, chf_state, &sbi_message);
+            }
             break;
 
         case OpenAPI_service_name_npcf_mbspolicycontrol:

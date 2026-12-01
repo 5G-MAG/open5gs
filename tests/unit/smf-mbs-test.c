@@ -27,6 +27,7 @@
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
+#include "mbs-chf.h"
 #include "asn_internal.h"
 
 static int checks, failures;
@@ -6228,6 +6229,554 @@ static void test_query_all_urrs(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 32.279 V19.0.0 clause 5.1.5 (the CHF selection, "in the order of the operator's policy"), TS 32.290 V19.5.0 clause 5.5.1.1
+ * (the failure handling "may be locally configured") and the rating group: smf.mbsCharging.chf holds what these leave to the
+ * operator, and all of it is required. */
+static void test_mbs_chf_config(void)
+{
+    uint32_t rg = 0;
+
+    CHECK(!smf_mbs_chf_enabled(&rg));
+    CHECK(!smf_mbs_chf_configure(NULL, NULL, "1", "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("", NULL, "1", "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("dns", NULL, "1", "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("nrf,nrf", NULL, "1", "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("nrf,local,nrf", "http://127.0.0.1:1", "1", "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("local", NULL, "1", "TERMINATE"));      /* local needs the apiRoot */
+    CHECK(!smf_mbs_chf_configure("nrf", NULL, NULL, "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("nrf", NULL, "0", "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("nrf", NULL, "-1", "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("nrf", NULL, "4294967296", "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("nrf", NULL, "7x", "TERMINATE"));
+    CHECK(!smf_mbs_chf_configure("nrf", NULL, "7", NULL));
+    CHECK(!smf_mbs_chf_configure("nrf", NULL, "7", "terminate"));
+    CHECK(!smf_mbs_chf_configure("nrf", NULL, "7", "RETRY"));
+    CHECK(!smf_mbs_chf_enabled(&rg));       /* nothing changed by the refusals */
+    CHECK(smf_mbs_chf_configure("local,nrf", "http://127.0.0.1:7790", "4294967295", "RETRY_AND_TERMINATE"));
+    CHECK(smf_mbs_chf_enabled(&rg) && rg == 4294967295u);
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "CONTINUE"));
+    CHECK(smf_mbs_chf_enabled(&rg) && rg == 7);
+}
+
+/* TS 32.291 V19.7.0 table 6.1.7.3-1 and the status of the success of each operation (tables 6.1.3.2.3.1-3,
+ * 6.1.3.3.4.2.2-2 and 6.1.3.3.4.3.2-2) */
+static void test_mbs_chf_classify(void)
+{
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 201, NULL) == SMF_MBS_CHF_OUTCOME_OK);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_UPDATE, 200, NULL) == SMF_MBS_CHF_OUTCOME_OK);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_RELEASE, 204, NULL) == SMF_MBS_CHF_OUTCOME_OK);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 200, NULL) == SMF_MBS_CHF_OUTCOME_FAILED);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_UPDATE, 201, NULL) == SMF_MBS_CHF_OUTCOME_FAILED);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 403, "CHARGING_NOT_APPLICABLE") == SMF_MBS_CHF_OUTCOME_NOT_APPLICABLE);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 403, "END_USER_REQUEST_DENIED") == SMF_MBS_CHF_OUTCOME_DENIED);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 403, "END_USER REQUEST_DENIED") == SMF_MBS_CHF_OUTCOME_DENIED);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 403, "QUOTA_LIMIT_REACHED") == SMF_MBS_CHF_OUTCOME_DENIED);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 403, "END_USER_REQUEST_REJECTED") == SMF_MBS_CHF_OUTCOME_DENIED);
+    /* the status is part of the application error: the same cause with another status is not that error */
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 400, "CHARGING_NOT_APPLICABLE") == SMF_MBS_CHF_OUTCOME_FAILED);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 400, "CHARGING_FAILED") == SMF_MBS_CHF_OUTCOME_FAILED);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 404, "USER_UNKNOWN") == SMF_MBS_CHF_OUTCOME_FAILED);
+    CHECK(smf_mbs_chf_classify(SMF_MBS_CHF_OP_CREATE, 504, "NRF_NOT_REACHABLE") == SMF_MBS_CHF_OUTCOME_FAILED);
+}
+
+/* The CHF of the tests: the requests the MB-SMF sends are built and parsed, never sent */
+static struct {
+    int sends;                  /* of the session in test */
+    smf_mbs_chf_op_e op;
+    cJSON *body;
+    char *ref;                  /* the ChargingDataRef component of the path, or NULL */
+    char *operation;            /* the custom operation component of the path, or NULL */
+    char *method;
+    bool refuse;                /* the next send cannot be made */
+    int continued;
+    smf_mbs_sess_t *continued_sess;
+} chf_test;
+
+static bool chf_test_sender(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_op_e op,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), void *data)
+{
+    ogs_sbi_request_t *request;
+
+    if (chf_test.refuse) {
+        chf_test.refuse = false;
+        return false;
+    }
+    request = build(mbs_sess, data);
+    if (!request)
+        return false;
+    chf_test.sends++;
+    chf_test.op = op;
+    if (chf_test.body)
+        cJSON_Delete(chf_test.body);
+    chf_test.body = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    if (chf_test.ref) ogs_free(chf_test.ref);
+    if (chf_test.operation) ogs_free(chf_test.operation);
+    if (chf_test.method) ogs_free(chf_test.method);
+    chf_test.ref = request->h.resource.component[1] ? ogs_strdup(request->h.resource.component[1]) : NULL;
+    chf_test.operation = request->h.resource.component[2] ? ogs_strdup(request->h.resource.component[2]) : NULL;
+    chf_test.method = ogs_strdup(request->h.method);
+    CHECK_STR("nchf-convergedcharging", request->h.service.name);
+    CHECK_STR("v3", request->h.api.version);
+    CHECK_STR("chargingdata", request->h.resource.component[0]);
+    ogs_sbi_request_free(request);
+    return true;
+}
+
+static void chf_test_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
+{
+    chf_test.continued++;
+    chf_test.continued_sess = mbs_sess;
+}
+
+static cJSON *jget(cJSON *o, const char *name)
+{
+    return o ? cJSON_GetObjectItemCaseSensitive(o, name) : NULL;
+}
+
+/* the first used unit container of the first Multiple Unit Usage of the last request, or NULL */
+static cJSON *chf_test_container(int index)
+{
+    cJSON *usage = jget(chf_test.body, "multipleUnitUsage");
+    cJSON *mu = usage ? cJSON_GetArrayItem(usage, 0) : NULL;
+
+    return cJSON_GetArrayItem(jget(mu, "usedUnitContainer"), index);
+}
+
+static void chf_test_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_op_e op, int status, const char *location,
+        const char *features, const char *triggers_json, const char *cause)
+{
+    ogs_sbi_message_t msg;
+    cJSON *json = NULL;
+
+    memset(&msg, 0, sizeof(msg));
+    msg.res_status = status;
+    msg.http.location = (char *)location;
+    if (cause) {
+        OpenAPI_problem_details_t *problem = ogs_calloc(1, sizeof(*problem));
+
+        problem->is_status = true;
+        problem->status = status;
+        problem->cause = ogs_strdup(cause);
+        msg.ProblemDetails = problem;
+    } else if (status != 204) {
+        char *text;
+
+        text = ogs_msprintf("{\"invocationTimeStamp\":\"2026-12-01T10:00:00Z\",\"invocationSequenceNumber\":1%s%s%s%s%s}",
+                features ? ",\"supportedFeatures\":\"" : "", features ? features : "", features ? "\"" : "",
+                triggers_json ? ",\"triggers\":" : "", triggers_json ? triggers_json : "");
+        json = cJSON_Parse(text);
+        ogs_free(text);
+        msg.ChargingDataResponse = OpenAPI_charging_data_response_parseFromJSON(json);
+        cJSON_Delete(json);
+        CHECK(msg.ChargingDataResponse != NULL);
+    }
+    smf_mbs_chf_handle_response(mbs_sess, (int)op, &msg);
+    if (msg.ProblemDetails) {
+        ogs_free(msg.ProblemDetails->cause);
+        ogs_free(msg.ProblemDetails);
+    }
+    if (msg.ChargingDataResponse)
+        OpenAPI_charging_data_response_free(msg.ChargingDataResponse);
+}
+
+#define RAN1 "{\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"000001\"},\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}"
+#define RAN2 "{\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"000002\"},\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}"
+#define LOC "http://chf.example:7790/nchf-convergedcharging/v3/chargingdata/42"
+
+/* A session whose charging is open at the CHF of the tests */
+static smf_mbs_sess_t *chf_test_open(const char *answer_features, const char *answer_triggers)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    bool go_on = false;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return NULL;
+    chf_test.sends = 0;
+    chf_test.continued = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+    CHECK(smf_mbs_chf_pending(mbs_sess) == SMF_MBS_CHF_OP_CREATE);
+    CHECK(chf_test.op == SMF_MBS_CHF_OP_CREATE && chf_test.sends == 1);
+    CHECK(chf_test.continued == 0);     /* the Create of the MBS session waits for the CHF */
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, LOC, answer_features, answer_triggers, NULL);
+    CHECK(smf_mbs_chf_pending(mbs_sess) == SMF_MBS_CHF_OP_NONE);
+    return mbs_sess;
+}
+
+/* TS 32.279 V19.0.0 clauses 5.2.2.2.2 (the Initial at the start of the MBS session) and 5.2.2.2.3 (the Termination at its end)
+ * and tables 6.1.1.2-1 and 6.2.2-1 (what they carry) */
+static void test_mbs_chf_create_release(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    ogs_pool_id_t id;
+    cJSON *info, *nf, *c;
+    bool go_on = false;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    chf_test.sends = 0;
+    chf_test.continued = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+
+    /* Charging Data Request [Initial] */
+    CHECK(chf_test.sends == 1 && chf_test.op == SMF_MBS_CHF_OP_CREATE);
+    CHECK_STR("POST", chf_test.method);
+    CHECK(chf_test.ref == NULL && chf_test.operation == NULL);
+    nf = jget(chf_test.body, "nfConsumerIdentification");
+    CHECK_STR("MB_SMF", jget(nf, "nodeFunctionality") ? jget(nf, "nodeFunctionality")->valuestring : NULL);
+    CHECK(jget(nf, "nFName") != NULL);
+    CHECK(jget(chf_test.body, "invocationTimeStamp") != NULL);
+    CHECK(jget(chf_test.body, "invocationSequenceNumber") && jget(chf_test.body, "invocationSequenceNumber")->valueint == 1);
+    CHECK(jget(chf_test.body, "chargingId") && jget(chf_test.body, "chargingId")->valueint > 0);
+    CHECK_STR("400000", jget(chf_test.body, "supportedFeatures") ? jget(chf_test.body, "supportedFeatures")->valuestring : NULL);
+    /* not fields of 5G MBS session charging (TS 32.290 V19.5.0 clause 7: "only common IEs ... which are applicable to the
+     * particular middle tier TS are present") */
+    CHECK(jget(chf_test.body, "subscriberIdentifier") == NULL);
+    CHECK(jget(chf_test.body, "oneTimeEvent") == NULL);
+    CHECK(jget(chf_test.body, "multipleUnitUsage") == NULL);       /* nothing used yet */
+    info = jget(chf_test.body, "mBSSessionChargingInformation");
+    CHECK(jget(info, "mBSSessionID") != NULL);
+    CHECK_STR("BROADCAST", jget(info, "mBSServiceType") ? jget(info, "mBSServiceType")->valuestring : NULL);
+    CHECK(jget(info, "mBSStartTime") != NULL);                     /* "I---" */
+    CHECK(jget(info, "mBSEndTime") == NULL);
+
+    /* "201 Created" with the Location of the charging data resource: the Create of the MBS session goes on */
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, LOC, "400000", NULL, NULL);
+    CHECK(smf_mbs_chf_active(mbs_sess));
+    CHECK(chf_test.continued == 1 && chf_test.continued_sess == mbs_sess);
+
+    /* the NG-RAN triggers are "Deferred" by default (table 5.2.1.2-1): the counts close and wait */
+    {
+        OpenAPI_trigger_category_e category = OpenAPI_trigger_category_NULL;
+
+        CHECK(smf_mbs_chf_trigger_enabled(mbs_sess, SMF_MBS_CHF_TRIGGER_NGRAN_ESTABLISHED, &category) &&
+                category == OpenAPI_trigger_category_DEFERRED_REPORT);
+        CHECK(smf_mbs_chf_trigger_enabled(mbs_sess, SMF_MBS_CHF_TRIGGER_NGRAN_RELEASED, &category) &&
+                category == OpenAPI_trigger_category_DEFERRED_REPORT);
+    }
+    smf_mbs_chf_take_volume(mbs_sess, 3000000000ULL);               /* more than 2 GiB */
+    smf_mbs_chf_take_volume(mbs_sess, 5);
+    smf_mbs_chf_connection_event(mbs_sess, true, RAN1, false);
+    CHECK(chf_test.sends == 1);                                     /* no request: a deferred report */
+    CHECK(smf_mbs_chf_containers_waiting(mbs_sess) == 1);
+    smf_mbs_chf_take_volume(mbs_sess, 7);
+    smf_mbs_chf_connection_event(mbs_sess, false, RAN1, false);
+    CHECK(chf_test.sends == 1 && smf_mbs_chf_containers_waiting(mbs_sess) == 2);
+    smf_mbs_chf_take_volume(mbs_sess, 11);
+
+    /* Charging Data Request [Termination]: the deferred counts and the last ones, trigger FINAL, with the stop time */
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_RELEASE);
+    CHECK_STR("42", chf_test.ref);
+    CHECK_STR("release", chf_test.operation);
+    CHECK(jget(chf_test.body, "invocationSequenceNumber") && jget(chf_test.body, "invocationSequenceNumber")->valueint == 2);
+    info = jget(chf_test.body, "mBSSessionChargingInformation");
+    CHECK(jget(info, "mBSEndTime") != NULL);                        /* "--T-" */
+    CHECK(jget(info, "mBSStartTime") == NULL);
+    CHECK(jget(jget(chf_test.body, "triggers") ? cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0) : NULL, "triggerType") &&
+            !strcmp(jget(cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0), "triggerType")->valuestring, "FINAL"));
+    {
+        cJSON *mu = cJSON_GetArrayItem(jget(chf_test.body, "multipleUnitUsage"), 0);
+
+        CHECK(mu && jget(mu, "ratingGroup") && jget(mu, "ratingGroup")->valueint == 7);
+        CHECK(cJSON_GetArraySize(jget(mu, "usedUnitContainer")) == 3);
+    }
+    c = chf_test_container(0);          /* the connection established with an NG-RAN */
+    CHECK(jget(c, "localSequenceNumber") && jget(c, "localSequenceNumber")->valueint == 1);
+    CHECK(jget(c, "downlinkVolume") && (long long)jget(c, "downlinkVolume")->valuedouble == 3000000005LL);
+    CHECK(jget(c, "time") != NULL && jget(c, "triggerTimestamp") != NULL);
+    CHECK(jget(c, "quotaManagementIndicator") == NULL);             /* without quota management */
+    CHECK_STR("MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN", jget(cJSON_GetArrayItem(jget(c, "triggers"), 0), "triggerType")->valuestring);
+    CHECK_STR("DEFERRED_REPORT", jget(cJSON_GetArrayItem(jget(c, "triggers"), 0), "triggerCategory")->valuestring);
+    CHECK(cJSON_GetArraySize(jget(jget(jget(c, "mBSContainerInformation"), "establishedConnectionInfo"), "ranNodeIDs")) == 1);
+    c = chf_test_container(1);          /* the connection released */
+    CHECK(jget(c, "localSequenceNumber") && jget(c, "localSequenceNumber")->valueint == 2);
+    CHECK(jget(c, "downlinkVolume") && jget(c, "downlinkVolume")->valueint == 7);
+    CHECK_STR("MBS_CONNECTION_RELEASED_WITH_NG-RAN", jget(cJSON_GetArrayItem(jget(c, "triggers"), 0), "triggerType")->valuestring);
+    CHECK(jget(jget(c, "mBSContainerInformation"), "establishedConnectionInfo") == NULL);
+    c = chf_test_container(2);          /* the end */
+    CHECK(jget(c, "localSequenceNumber") && jget(c, "localSequenceNumber")->valueint == 3);
+    CHECK(jget(c, "downlinkVolume") && jget(c, "downlinkVolume")->valueint == 11);
+    CHECK_STR("FINAL", jget(cJSON_GetArrayItem(jget(c, "triggers"), 0), "triggerType")->valuestring);
+
+    /* "204 No Content": the session is released */
+    CHECK(smf_mbs_sess_find_by_id(id) != NULL);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+}
+
+/* The CHF changes the category of the trigger to "immediate report": the Update goes out at once, with the counts of the
+ * event, its trigger and the NG-RAN node (TS 32.279 clause 5.2.2.2.4, step 8ch-a); with a Query URR the counts close when
+ * its usage report is in (TS 29.244 V19.6.0 clause 5.34.2.5) */
+static void test_mbs_chf_update(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    cJSON *c, *trig;
+    OpenAPI_trigger_category_e category = OpenAPI_trigger_category_NULL;
+
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+    mbs_sess = chf_test_open("400000",
+            "[{\"triggerType\":\"MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN\",\"triggerCategory\":\"IMMEDIATE_REPORT\"}]");
+    if (!mbs_sess) return;
+
+    /* the Triggers element enables the triggers it holds and disables the others (TS 32.290 clause 5.4.5) */
+    CHECK(smf_mbs_chf_trigger_enabled(mbs_sess, SMF_MBS_CHF_TRIGGER_NGRAN_ESTABLISHED, &category) &&
+            category == OpenAPI_trigger_category_IMMEDIATE_REPORT);
+    CHECK(!smf_mbs_chf_trigger_enabled(mbs_sess, SMF_MBS_CHF_TRIGGER_NGRAN_RELEASED, &category));
+
+    /* a connection released is not a chargeable event now */
+    smf_mbs_chf_connection_event(mbs_sess, false, RAN1, false);
+    CHECK(chf_test.sends == 1 && smf_mbs_chf_containers_waiting(mbs_sess) == 0);
+
+    /* with a Query URR: the event waits for the usage report */
+    smf_mbs_chf_take_volume(mbs_sess, 100);
+    smf_mbs_chf_connection_event(mbs_sess, true, RAN1, true);
+    CHECK(chf_test.sends == 1 && smf_mbs_chf_containers_waiting(mbs_sess) == 0);
+    smf_mbs_chf_take_volume(mbs_sess, 23);                          /* the usage report of the Query URR */
+    smf_mbs_chf_reports_taken(mbs_sess);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+    CHECK_STR("42", chf_test.ref);
+    CHECK_STR("update", chf_test.operation);
+    CHECK(smf_mbs_chf_pending(mbs_sess) == SMF_MBS_CHF_OP_UPDATE);
+    CHECK(jget(chf_test.body, "invocationSequenceNumber") && jget(chf_test.body, "invocationSequenceNumber")->valueint == 2);
+    CHECK(jget(chf_test.body, "supportedFeatures") == NULL);        /* the features are negotiated with the Initial */
+    CHECK(jget(jget(chf_test.body, "mBSSessionChargingInformation"), "mBSStartTime") == NULL);
+    CHECK(jget(jget(chf_test.body, "mBSSessionChargingInformation"), "mBSEndTime") == NULL);
+    trig = cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0);
+    CHECK_STR("MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN", jget(trig, "triggerType") ? jget(trig, "triggerType")->valuestring : NULL);
+    CHECK_STR("IMMEDIATE_REPORT", jget(trig, "triggerCategory") ? jget(trig, "triggerCategory")->valuestring : NULL);
+    c = chf_test_container(0);
+    CHECK(jget(c, "downlinkVolume") && jget(c, "downlinkVolume")->valueint == 123);   /* with the report of the query */
+    CHECK(jget(c, "localSequenceNumber") && jget(c, "localSequenceNumber")->valueint == 1);
+
+    /* another event while the Update is in flight waits for its answer: one request at a time */
+    smf_mbs_chf_connection_event(mbs_sess, true, RAN2, false);
+    CHECK(chf_test.sends == 2 && smf_mbs_chf_containers_waiting(mbs_sess) == 1);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
+    CHECK(chf_test.sends == 3 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+    CHECK(jget(chf_test.body, "invocationSequenceNumber") && jget(chf_test.body, "invocationSequenceNumber")->valueint == 3);
+    c = chf_test_container(0);
+    CHECK(jget(c, "localSequenceNumber") && jget(c, "localSequenceNumber")->valueint == 2);
+    CHECK(cJSON_GetArraySize(jget(jget(jget(c, "mBSContainerInformation"), "establishedConnectionInfo"), "ranNodeIDs")) == 1);
+
+    /* a failed Update keeps its counts for the next request; the answer without Triggers leaves them as they were */
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 500, NULL, NULL, NULL, "CHARGING_FAILED");
+    CHECK(smf_mbs_chf_pending(mbs_sess) == SMF_MBS_CHF_OP_NONE && smf_mbs_chf_containers_waiting(mbs_sess) == 1);
+    CHECK(chf_test.sends == 3);
+    CHECK(smf_mbs_chf_trigger_enabled(mbs_sess, SMF_MBS_CHF_TRIGGER_NGRAN_ESTABLISHED, &category));
+
+    /* the Termination takes them */
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    CHECK(chf_test.sends == 4 && chf_test.op == SMF_MBS_CHF_OP_RELEASE);
+    CHECK(cJSON_GetArraySize(jget(cJSON_GetArrayItem(jget(chf_test.body, "multipleUnitUsage"), 0), "usedUnitContainer")) == 2);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+
+    /* the Termination of a session that is waiting for an Update's answer follows it */
+    mbs_sess = chf_test_open("400000",
+            "[{\"triggerType\":\"MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN\",\"triggerCategory\":\"IMMEDIATE_REPORT\"}]");
+    if (!mbs_sess) return;
+    smf_mbs_chf_connection_event(mbs_sess, true, RAN1, false);
+    CHECK(chf_test.sends == 2 && smf_mbs_chf_pending(mbs_sess) == SMF_MBS_CHF_OP_UPDATE);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    CHECK(chf_test.sends == 2);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
+    CHECK(chf_test.sends == 3 && chf_test.op == SMF_MBS_CHF_OP_RELEASE);
+    {
+        ogs_pool_id_t id = mbs_sess->id;
+
+        smf_mbs_chf_timeout(id, 3);     /* no answer to the Termination: nothing is left to wait for */
+        CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+    }
+
+    /* a Triggers element with no trigger disables all of them (TS 32.290 clause 5.4.5) */
+    mbs_sess = chf_test_open("400000", "[]");
+    if (!mbs_sess) return;
+    CHECK(!smf_mbs_chf_trigger_enabled(mbs_sess, SMF_MBS_CHF_TRIGGER_NGRAN_ESTABLISHED, &category));
+    smf_mbs_chf_connection_event(mbs_sess, true, RAN1, false);
+    CHECK(chf_test.sends == 1 && smf_mbs_chf_containers_waiting(mbs_sess) == 0);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+}
+
+/* TS 29.500 V19.7.1 clause 6.6.2: an attribute that relates to a feature "shall only be sent ... if the corresponding
+ * feature is supported": the CHF that does not answer with 5MBS_CH gets no MBS attributes after the Initial */
+static void test_mbs_chf_feature_negotiation(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+    mbs_sess = chf_test_open("0", "[{\"triggerType\":\"MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN\","
+            "\"triggerCategory\":\"IMMEDIATE_REPORT\"}]");
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_chf_active(mbs_sess));
+    smf_mbs_chf_take_volume(mbs_sess, 9);
+    smf_mbs_chf_connection_event(mbs_sess, true, RAN1, false);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+    CHECK(jget(chf_test.body, "mBSSessionChargingInformation") == NULL);
+    CHECK(chf_test_container(0) && jget(chf_test_container(0), "mBSContainerInformation") == NULL);
+    CHECK(jget(chf_test_container(0), "downlinkVolume") && jget(chf_test_container(0), "downlinkVolume")->valueint == 9);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+}
+
+/* The answers to the Initial that are not the "201 Created" of an accepted charging session (TS 32.291 table 6.1.7.3-1,
+ * TS 32.290 clause 5.5.1.1 on the failure handling) */
+static void test_mbs_chf_create_failures(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    ogs_pool_id_t id;
+    bool go_on;
+
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    /* CHARGING_NOT_APPLICABLE: the service is allowed without charging */
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    chf_test.continued = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 403, NULL, NULL, NULL, "CHARGING_NOT_APPLICABLE");
+    CHECK(chf_test.continued == 1 && !smf_mbs_chf_active(mbs_sess));
+    CHECK(!smf_mbs_chf_release_send(mbs_sess));                     /* nothing to terminate */
+    smf_mbs_chf_connection_event(mbs_sess, true, RAN1, false);      /* nothing is counted */
+    CHECK(smf_mbs_chf_containers_waiting(mbs_sess) == 0);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* the CHF does not authorize the start: the MBS session is not started and is released */
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    chf_test.continued = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 403, NULL, NULL, NULL, "END_USER_REQUEST_DENIED");
+    CHECK(chf_test.continued == 0 && smf_mbs_sess_find_by_id(id) == NULL);
+
+    /* an error answer of another kind: the failure handling TERMINATE does not start the session */
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    chf_test.continued = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 400, NULL, NULL, NULL, "CHARGING_FAILED");
+    CHECK(chf_test.continued == 0 && smf_mbs_sess_find_by_id(id) == NULL);
+
+    /* no answer: TERMINATE and RETRY_AND_TERMINATE (no alternative CHF) end the Create, CONTINUE goes on */
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    chf_test.continued = 0;
+    chf_test.sends = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on));
+    smf_mbs_chf_timeout(id, 1);
+    CHECK(chf_test.continued == 0 && smf_mbs_sess_find_by_id(id) == NULL);
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "RETRY_AND_TERMINATE"));
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    chf_test.refuse = true;                                         /* the request cannot even be sent */
+    CHECK(!smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && !go_on);
+    smf_mbs_sess_release(mbs_sess);
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "CONTINUE"));
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    chf_test.continued = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on));
+    smf_mbs_chf_timeout(id, 1);
+    CHECK(chf_test.continued == 1 && !smf_mbs_chf_active(mbs_sess));
+    smf_mbs_sess_release(mbs_sess);
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    chf_test.refuse = true;
+    CHECK(!smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);   /* CONTINUE: the session starts */
+    smf_mbs_sess_release(mbs_sess);
+
+    /* after the failures, an accepted charging session is terminated as usual */
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, LOC, "400000", NULL, NULL);
+    CHECK(smf_mbs_chf_active(mbs_sess));
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+
+    /* the 201 without a Location cannot be updated or terminated later */
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    chf_test.continued = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, NULL, "400000", NULL, NULL);
+    CHECK(chf_test.continued == 0 && smf_mbs_sess_find_by_id(id) == NULL);
+}
+
+/* TS 32.279 V19.0.0 clause 5.1.4: a Charging Identifier of its own for each MBS session, the same in all its messages */
+static void test_mbs_chf_charging_id(void)
+{
+    smf_mbs_sess_t *a, *b;
+    int id_a, id_b, id_a_update;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+    a = chf_test_open("400000", "[{\"triggerType\":\"MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN\","
+            "\"triggerCategory\":\"IMMEDIATE_REPORT\"}]");
+    CHECK(a != NULL);
+    if (!a) return;
+    smf_mbs_chf_connection_event(a, true, RAN1, false);
+    id_a_update = jget(chf_test.body, "chargingId") ? jget(chf_test.body, "chargingId")->valueint : 0;
+    b = chf_test_open("400000", NULL);
+    CHECK(b != NULL);
+    if (!b) return;
+    id_b = jget(chf_test.body, "chargingId") ? jget(chf_test.body, "chargingId")->valueint : -1;
+    CHECK(smf_mbs_chf_release_send(b));
+    chf_test_answer(b, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+    id_a = id_a_update;
+    CHECK(id_a > 0 && id_b > 0 && id_a != id_b);
+    chf_test_answer(a, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
+    CHECK(smf_mbs_chf_release_send(a));
+    CHECK(jget(chf_test.body, "chargingId") && jget(chf_test.body, "chargingId")->valueint == id_a);
+    chf_test_answer(a, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+}
+
+static void test_mbs_chf_off(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    /* no charging session: the events and the usage are of no concern of the CHF client, and nothing is allocated */
+    smf_mbs_chf_take_volume(mbs_sess, 10);
+    smf_mbs_chf_connection_event(mbs_sess, true, RAN1, false);
+    smf_mbs_chf_reports_taken(mbs_sess);
+    CHECK(!smf_mbs_chf_release_send(mbs_sess));
+    CHECK(!smf_mbs_chf_active(mbs_sess) && smf_mbs_chf_pending(mbs_sess) == SMF_MBS_CHF_OP_NONE);
+    smf_mbs_sess_release(mbs_sess);
+    smf_mbs_chf_set_sender(NULL);
+    smf_mbs_chf_set_continue(NULL);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -6312,6 +6861,14 @@ int main(void)
     test_intended_service_area();
     test_mbs_pcf_update();
     test_mbs_pcf_release_continue();
+    test_mbs_chf_config();
+    test_mbs_chf_classify();
+    test_mbs_chf_create_release();
+    test_mbs_chf_update();
+    test_mbs_chf_feature_negotiation();
+    test_mbs_chf_create_failures();
+    test_mbs_chf_charging_id();
+    test_mbs_chf_off();
 
     printf("smf-mbs: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

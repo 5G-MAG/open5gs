@@ -26,6 +26,7 @@
 #include "sbi-path.h"
 #include "mbs-restore.h"
 #include "mbs-charging.h"
+#include "mbs-chf.h"
 #include "mbs-pcf.h"
 #include "mbs-update.h"
 
@@ -1248,6 +1249,12 @@ int smf_context_parse_config(void)
                      * are the operator's and required with it: no clause names a value (rule 12). */
                     ogs_yaml_iter_t charging_iter;
                     const char *enabled = NULL, *volume = NULL, *period = NULL;
+                    /* TS 32.279 V19.0.0 clause 5.2.1.1: "Converged charging may be performed by the MB-SMF interacting with
+                     * CHF using Nchf": smf.mbsCharging.chf holds what the text leaves to the operator (clause 5.1.5, the CHF
+                     * selection; TS 32.290 V19.5.0 clause 5.5.1.1, the failure handling "may be locally configured"; the
+                     * rating group) */
+                    const char *chf_selection = NULL, *chf_uri = NULL, *chf_rating_group = NULL, *chf_failure = NULL;
+                    bool has_chf = false;
 
                     ogs_yaml_iter_recurse(&smf_iter, &charging_iter);
                     while (ogs_yaml_iter_next(&charging_iter)) {
@@ -1259,6 +1266,27 @@ int smf_context_parse_config(void)
                             volume = ogs_yaml_iter_value(&charging_iter);
                         } else if (!strcmp(charging_key, "period")) {
                             period = ogs_yaml_iter_value(&charging_iter);
+                        } else if (!strcmp(charging_key, "chf")) {
+                            ogs_yaml_iter_t chf_iter;
+
+                            has_chf = true;
+                            ogs_yaml_iter_recurse(&charging_iter, &chf_iter);
+                            while (ogs_yaml_iter_next(&chf_iter)) {
+                                const char *chf_key = ogs_yaml_iter_key(&chf_iter);
+                                ogs_assert(chf_key);
+                                if (!strcmp(chf_key, "selection")) {
+                                    chf_selection = ogs_yaml_iter_value(&chf_iter);
+                                } else if (!strcmp(chf_key, "uri")) {
+                                    chf_uri = ogs_yaml_iter_value(&chf_iter);
+                                } else if (!strcmp(chf_key, "ratingGroup")) {
+                                    chf_rating_group = ogs_yaml_iter_value(&chf_iter);
+                                } else if (!strcmp(chf_key, "failureHandling")) {
+                                    chf_failure = ogs_yaml_iter_value(&chf_iter);
+                                } else {
+                                    ogs_error("unknown key `smf.mbsCharging.chf.%s`", chf_key);
+                                    return OGS_ERROR;
+                                }
+                            }
                         } else {
                             ogs_error("unknown key `smf.mbsCharging.%s`", charging_key);
                             return OGS_ERROR;
@@ -1269,6 +1297,17 @@ int smf_context_parse_config(void)
                                 "enabled is true or false; with true, volumeThreshold (octets) and period (seconds) "
                                 "are positive numbers", enabled ? enabled : "", volume ? volume : "",
                                 period ? period : "");
+                        return OGS_ERROR;
+                    }
+                    if (has_chf && (!enabled || strcmp(enabled, "true") ||
+                                !smf_mbs_chf_configure(chf_selection, chf_uri, chf_rating_group, chf_failure))) {
+                        ogs_error("`smf.mbsCharging.chf` [selection: %s, uri: %s, ratingGroup: %s, failureHandling: %s] is "
+                                "not acceptable with `enabled: %s`: with enabled true, selection is nrf, local, "
+                                "nrf,local or local,nrf (the order of priority), uri is the apiRoot of the CHF "
+                                "(required with local), ratingGroup is a positive number and failureHandling is "
+                                "TERMINATE, CONTINUE or RETRY_AND_TERMINATE", chf_selection ? chf_selection : "",
+                                chf_uri ? chf_uri : "", chf_rating_group ? chf_rating_group : "",
+                                chf_failure ? chf_failure : "", enabled ? enabled : "");
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "ngranRestoreDelay")) {
@@ -4975,6 +5014,7 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
         ogs_free(smf_mbs_sess->termination_time);
 
     smf_mbs_pcf_sess_clear(smf_mbs_sess);
+    smf_mbs_chf_sess_clear(smf_mbs_sess);
 
     if (smf_mbs_sess->mbs_serv_info_json)
         ogs_free(smf_mbs_sess->mbs_serv_info_json);

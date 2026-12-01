@@ -25,6 +25,7 @@
 #include "nmbsmf-handler.h"
 #include "n4mb-handler.h"
 #include "mbs-pcf.h"
+#include "mbs-chf.h"
 #include "mbs-update.h"
 #include "mbs-subsc.h"
 
@@ -1396,8 +1397,33 @@ cleanup:
         return false;
 }
 
-/* The rest of an MBS Session Create: the N4mb Session Establishment, whose answer answers the consumer on \p stream */
+/* The rest of an MBS Session Create: the charging of the session at the CHF when MBS charging has a CHF (TS 32.279 V19.0.0
+ * clause 5.2.2.2.2, step 13ch-a, after the derivation of the QoS and before the steps "14 to 22" of TS 23.247 V19.3.0
+ * clause 7.1.1.2), then the N4mb Session Establishment, whose answer answers the consumer on \p stream */
 void smf_nmbsmf_mbs_session_create_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
+{
+    bool go_on = true;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(stream);
+
+    if (smf_mbs_chf_enabled(NULL)) {
+        if (smf_mbs_chf_create_send(mbs_sess, stream, &go_on)) {
+            /* the Create goes on when the CHF has answered */
+            return;
+        }
+        if (!go_on) {
+            /* the consumer has been answered */
+            smf_mbs_sess_release(mbs_sess);
+            return;
+        }
+    }
+
+    smf_nmbsmf_mbs_session_charged_continue(mbs_sess, stream);
+}
+
+/* The N4mb Session Establishment of an MBS Session Create, after the charging of the session */
+void smf_nmbsmf_mbs_session_charged_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
 {
     ogs_assert(mbs_sess);
     ogs_assert(stream);
@@ -1441,10 +1467,10 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
         int r = smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess);
         if (r != OGS_OK) {
             ogs_error("Failed to send N4mb Session Deletion Request, releasing local state anyway");
-            smf_mbs_sess_release(mbs_sess);
+            smf_mbs_chf_release_session(mbs_sess);
         }
     } else {
-        smf_mbs_sess_release(mbs_sess);
+        smf_mbs_chf_release_session(mbs_sess);
     }
 
     /*********************************************************************
