@@ -700,7 +700,11 @@ int gsm_handle_pdu_session_modification_request(
                     stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,
                     n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
 
-            return OGS_ERROR;
+            /* The request is answered, with the PDU Session Modification
+             * Reject: the join is refused, the PDU session itself stays.
+             * OGS_ERROR would make the caller take the session to
+             * smf_gsm_state_exception, which releases it. */
+            return OGS_OK;
         }
 
         n1smbuf = gsm_build_pdu_session_modification_command(sess, 0, 0);
