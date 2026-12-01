@@ -6796,7 +6796,7 @@ static bool test_af_send_udp_burst(test_sess_t *sess, int count, int len)
 
 /* The QoS flow of a QoS monitoring test: an AUDIO media component with the flow of the UDP packets (flow_type 98) and the QoS monitoring subscription given as JSON */
 static test_bearer_t *test_af_qos_mon_create(abts_case *tc, test_ue_t *test_ue, test_sess_t *sess, af_sess_t *af_sess,
-        ogs_socknode_t *ngap, const char *qos_mon_json, bool in_sub_component)
+        ogs_socknode_t *ngap, const char *qos_mon_json, bool in_sub_component, bool l4s)
 {
     af_npcf_policyauthorization_param_t af_param;
     test_bearer_t *qos_flow = NULL;
@@ -6807,6 +6807,10 @@ static test_bearer_t *test_af_qos_mon_create(abts_case *tc, test_ue_t *test_ue, 
     af_param.flow_type = 98;
     af_param.qos_mon_json = qos_mon_json;
     af_param.qos_mon_sub = in_sub_component;
+    if (l4s) {
+        af_param.l4s_ind = 3;
+        af_param.ev_l4s = true;
+    }
     af_local_send_to_pcf(af_sess, &af_param,
             af_npcf_policyauthorization_build_create);
     qos_flow = test_af_complete_qos_flow_modify(tc, test_ue, sess, ngap);
@@ -6836,7 +6840,7 @@ static void test41_func(abts_case *tc, void *data)
     qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
             "{\"events\":[{\"event\":\"QOS_MONITORING\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":2}],"
             "\"reqQosMonParams\":[\"DOWNLINK\",\"UPLINK\",\"ROUND_TRIP\"],"
-            "\"qosMon\":{\"repThreshDl\":60,\"repThreshUl\":60,\"repThreshRp\":120}}", false);
+            "\"qosMon\":{\"repThreshDl\":60,\"repThreshUl\":60,\"repThreshRp\":120}}", false, false);
 
     /* the NG-RAN is asked to measure the RAN part of both directions (the round trip), as often as the Measurement Period of the UPF (10 s by default) */
     ABTS_INT_EQUAL(tc, 3, sess->qos_ext.qm_request);
@@ -6883,7 +6887,7 @@ static void test42_func(abts_case *tc, void *data)
             &test_ue, &sess, &af_sess, &ngap, &gtpu);
     qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
             "{\"events\":[{\"event\":\"QOS_MONITORING\",\"notifMethod\":\"PERIODIC\",\"repPeriod\":2}],"
-            "\"reqQosMonParams\":[\"DOWNLINK\",\"UPLINK\",\"ROUND_TRIP\"]}", false);
+            "\"reqQosMonParams\":[\"DOWNLINK\",\"UPLINK\",\"ROUND_TRIP\"]}", false, false);
 
     /* one result, then no more answers */
     ABTS_TRUE(tc, test_af_qos_monitoring_respond(gtpu, qos_flow, 7, 9, 5000));
@@ -6921,7 +6925,7 @@ static void test43_func(abts_case *tc, void *data)
     test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
             "{\"events\":[{\"event\":\"QOS_MONITORING\",\"qosMonParamType\":\"DATA_RATE\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":1}],"
             "\"reqQosMonParams\":[\"DOWNLINK_DATA_RATE\"],"
-            "\"qosMonDatRate\":{\"repThreshDatRateDl\":\"100 Kbps\"},\"avrgWndw\":1000}", false);
+            "\"qosMonDatRate\":{\"repThreshDatRateDl\":\"100 Kbps\"},\"avrgWndw\":1000}", false, false);
 
     /* nothing flows: nothing is reported */
     ogs_msleep(1200);
@@ -6960,7 +6964,7 @@ static void test44_func(abts_case *tc, void *data)
             &test_ue, &sess, &af_sess, &ngap, &gtpu);
     test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
             "{\"events\":[{\"event\":\"QOS_MONITORING\",\"qosMonParamType\":\"DATA_RATE\",\"notifMethod\":\"PERIODIC\",\"repPeriod\":1}],"
-            "\"reqQosMonParams\":[\"DOWNLINK_DATA_RATE\",\"UPLINK_DATA_RATE\"],\"avrgWndw\":1000}", false);
+            "\"reqQosMonParams\":[\"DOWNLINK_DATA_RATE\",\"UPLINK_DATA_RATE\"],\"avrgWndw\":1000}", false, false);
 
     ABTS_TRUE(tc, test_af_send_udp_burst(sess, 50, 1200));
     ogs_msleep(1500);
@@ -6996,7 +7000,7 @@ static void test45_func(abts_case *tc, void *data)
             &test_ue, &sess, &af_sess, &ngap, &gtpu);
     qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
             "{\"events\":[{\"event\":\"QOS_MONITORING\",\"qosMonParamType\":\"CONGESTION\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":1}],"
-            "\"reqQosMonParams\":[\"DOWNLINK_CONGESTION\"],\"congestMon\":{\"conThreshDl\":50}}", false);
+            "\"reqQosMonParams\":[\"DOWNLINK_CONGESTION\"],\"congestMon\":{\"conThreshDl\":50}}", false, false);
 
     /* the NG-RAN is asked for the downlink congestion information of the flow (TS 38.413 clause 9.3.1.266) */
     ABTS_INT_EQUAL(tc, 2, sess->con_request);
@@ -7040,7 +7044,7 @@ static void test46_func(abts_case *tc, void *data)
     qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
             "{\"events\":[{\"event\":\"QOS_MONITORING\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":1}],"
             "\"reqQosMonParams\":[\"DOWNLINK\",\"UPLINK\",\"ROUND_TRIP\"],"
-            "\"qosMon\":{\"repThreshDl\":40,\"repThreshUl\":40,\"repThreshRp\":40}}", true);
+            "\"qosMon\":{\"repThreshDl\":40,\"repThreshUl\":40,\"repThreshRp\":40}}", true, false);
 
     ABTS_TRUE(tc, test_af_qos_monitoring_respond(gtpu, qos_flow, 20, 30, 5000));
     ogs_msleep(500);
@@ -7048,6 +7052,93 @@ static void test46_func(abts_case *tc, void *data)
     /* the delay includes the transport time of the probe, which waits for the test to read it */
     ABTS_TRUE(tc, af_sess->notify_qm_rt >= 50);
     ABTS_INT_EQUAL(tc, 0, af_sess->notify_qm_med_comp_n);
+
+    test_af_qos_reference_delete(tc, test_ue, sess, af_sess, ngap);
+    test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
+}
+
+/* The QoS monitoring subscription as the Media AF builds it: an event entry for each type of the parameter and notification method (TS 29.514 clause 4.2.2.23.1) */
+#define AF_SHAPE_JSON \
+    "{\"events\":[" \
+    "{\"event\":\"QOS_MONITORING\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":2,\"repPeriod\":5}," \
+    "{\"event\":\"QOS_MONITORING\",\"notifMethod\":\"PERIODIC\",\"repPeriod\":5}," \
+    "{\"event\":\"QOS_MONITORING\",\"qosMonParamType\":\"DATA_RATE\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":2,\"repPeriod\":5}," \
+    "{\"event\":\"QOS_MONITORING\",\"qosMonParamType\":\"DATA_RATE\",\"notifMethod\":\"PERIODIC\",\"repPeriod\":5}," \
+    "{\"event\":\"QOS_MONITORING\",\"qosMonParamType\":\"CONGESTION\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":2,\"repPeriod\":5}]," \
+    "\"reqQosMonParams\":[\"ROUND_TRIP\",\"DOWNLINK_DATA_RATE\",\"UPLINK_DATA_RATE\",\"DOWNLINK_CONGESTION\"]," \
+    "\"qosMon\":{\"repThreshRp\":1}," \
+    "\"qosMonDatRate\":{\"repThreshDatRateDl\":\"20 Kbps\",\"repThreshDatRateUl\":\"20 Kbps\"}," \
+    "\"congestMon\":{\"conThreshDl\":10}}"
+
+/*
+ * The three types of QoS monitoring at once with the subscription of the Media AF (five event entries, one reqQosMonParams with the
+ * parameters of all three types): each type becomes its own QosMonitoringData, Session Reporting Rule and N2 request, so the packet
+ * delay, the data rate and the congestion information are all reported.
+ */
+static void test47_func(abts_case *tc, void *data)
+{
+    ogs_socknode_t *ngap = NULL;
+    ogs_socknode_t *gtpu = NULL;
+    test_ue_t *test_ue = NULL;
+    test_sess_t *sess = NULL;
+    test_bearer_t *qos_flow = NULL;
+    af_sess_t *af_sess = NULL;
+
+    test_af_qos_reference_setup(tc, "0000000047",
+            &test_ue, &sess, &af_sess, &ngap, &gtpu);
+    qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap, AF_SHAPE_JSON, false, false);
+
+    /* the NG-RAN is asked for the downlink congestion information, and for the RAN part of the round trip delay */
+    ABTS_INT_EQUAL(tc, 2, sess->con_request);
+    ABTS_INT_EQUAL(tc, 3, sess->qos_ext.qm_request);
+
+    ABTS_TRUE(tc, test_af_qos_monitoring_respond(gtpu, qos_flow, 20, 30, 5000));
+    ogs_msleep(500);
+    ABTS_TRUE(tc, af_sess->notify_qm_count >= 1);
+
+    ABTS_INT_EQUAL(tc, OGS_OK, test_gtpu_send_congestion(gtpu, qos_flow, 20000, 3000));
+    ogs_msleep(500);
+    ABTS_INT_EQUAL(tc, 1, af_sess->notify_con_count);
+    ABTS_INT_EQUAL(tc, 30, af_sess->notify_con_dl);
+
+    ABTS_TRUE(tc, test_af_send_udp_burst(sess, 50, 1200));
+    ogs_msleep(800);
+    ABTS_TRUE(tc, af_sess->notify_rate_count >= 1);
+
+    test_af_qos_reference_delete(tc, test_ue, sess, af_sess, ngap);
+    test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
+}
+
+/*
+ * TS 23.501 clause 5.45.3: the QoS monitoring of the congestion information and the ECN marking for L4S exclude each other, and the
+ * congestion information is not exposed when the SMF enables the marking. The same subscription with l4sInd in the media component: the
+ * NG-RAN gets the ECN Marking at UPF Request and no Congestion Information Request, the congestion information is not reported, and the
+ * delay and the data rate are.
+ */
+static void test48_func(abts_case *tc, void *data)
+{
+    ogs_socknode_t *ngap = NULL;
+    ogs_socknode_t *gtpu = NULL;
+    test_ue_t *test_ue = NULL;
+    test_sess_t *sess = NULL;
+    test_bearer_t *qos_flow = NULL;
+    af_sess_t *af_sess = NULL;
+
+    test_af_qos_reference_setup(tc, "0000000048",
+            &test_ue, &sess, &af_sess, &ngap, &gtpu);
+    qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap, AF_SHAPE_JSON, false, true);
+
+    ABTS_INT_EQUAL(tc, 3, sess->ecn_request);   /* both directions: ECN Marking at UPF Request */
+    ABTS_INT_EQUAL(tc, 0, sess->con_request);
+    ABTS_INT_EQUAL(tc, 3, sess->qos_ext.qm_request);
+
+    ABTS_TRUE(tc, test_af_qos_monitoring_respond(gtpu, qos_flow, 20, 30, 5000));
+    ogs_msleep(500);
+    ABTS_TRUE(tc, af_sess->notify_qm_count >= 1);
+
+    ABTS_INT_EQUAL(tc, OGS_OK, test_gtpu_send_congestion(gtpu, qos_flow, 20000, 3000));
+    ogs_msleep(800);
+    ABTS_INT_EQUAL(tc, 0, af_sess->notify_con_count);
 
     test_af_qos_reference_delete(tc, test_ue, sess, af_sess, ngap);
     test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
@@ -7110,6 +7201,8 @@ abts_suite *test_af(abts_suite *suite)
     abts_run_test(suite, test44_func, NULL);
     abts_run_test(suite, test45_func, NULL);
     abts_run_test(suite, test46_func, NULL);
+    abts_run_test(suite, test47_func, NULL);
+    abts_run_test(suite, test48_func, NULL);
 
     return suite;
 }
