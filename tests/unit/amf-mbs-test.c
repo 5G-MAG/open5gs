@@ -56,6 +56,46 @@ static amf_gnb_t *make_gnb(uint32_t gnb_id, uint8_t bit_length)
     return gnb;
 }
 
+/* TS 29.518 V19.8.0 clause 6.6.6.3.3, table 6.6.6.3.3-1: MbsNgapIeType has the values "MBS_SES_ACT_REQ", "MBS_SES_DEACT_REQ" and
+ * "MBS_SES_UPD_REQ", and table 6.6.6.2.4-1: "ngapIeType | MbsNgapIeType | M | 1". The n2MbsSmInfo of an MbsN2MessageTransferReqData
+ * is read and written with these values. */
+static void test_n2_message_transfer_ngap_ie_type(void)
+{
+    static const struct {
+        const char *text;
+        OpenAPI_mbs_ngap_ie_type_e value;
+    } types[] = {
+        { "MBS_SES_ACT_REQ", OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ },
+        { "MBS_SES_DEACT_REQ", OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ },
+        { "MBS_SES_UPD_REQ", OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ },
+    };
+    size_t i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(types); i++) {
+        char text[512];
+        cJSON *json, *back, *info;
+        OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+
+        snprintf(text, sizeof(text),
+                "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+                "\"n2MbsSmInfo\":{\"ngapIeType\":\"%s\",\"ngapData\":{\"contentId\":\"c\"}}}", types[i].text);
+        json = cJSON_Parse(text);
+        request = json ? OpenAPI_mbs_n2_message_transfer_req_data_parseFromJSON(json) : NULL;
+        if (json) cJSON_Delete(json);
+        CHECK(request != NULL && request->n2_mbs_sm_info != NULL);
+        if (!request || !request->n2_mbs_sm_info)
+            continue;
+        CHECK(request->n2_mbs_sm_info->ngap_ie_type == types[i].value);
+        back = OpenAPI_mbs_n2_message_transfer_req_data_convertToJSON(request);
+        info = back ? cJSON_GetObjectItemCaseSensitive(back, "n2MbsSmInfo") : NULL;
+        CHECK(info != NULL);
+        CHECK(info && cJSON_GetObjectItemCaseSensitive(info, "ngapIeType") &&
+                strcmp(cJSON_GetObjectItemCaseSensitive(info, "ngapIeType")->valuestring, types[i].text) == 0);
+        if (back) cJSON_Delete(back);
+        OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    }
+}
+
 /* TS 29.518 V18.14.0 cl. 5.6.2.5: "for each N2 MBS Session Management container sent towards the MB-SMF, the AMF
  * shall insert the identifier of the NG-RAN node that generated it in the corresponding entry of the
  * n2MbsSmInfoList attribute." */
@@ -2378,6 +2418,7 @@ int main(int argc, const char *argv[])
     ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
 
     test_n2_info_list();
+    test_n2_message_transfer_ngap_ie_type();
     test_gnb_value_is_right_aligned();
     test_n2_mbs_sm_info_ran_id_key();
     test_n2_info_list_limit();

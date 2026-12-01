@@ -1826,6 +1826,7 @@ libsbi_openapi_sources = files('''
     model/ext_mbs_session.c
     model/external_mbs_service_area.c
     model/ingress_tun_addr_info.c
+    model/mbs_comm_n2_mbs_sm_info.c
     model/mbs_context_info.c
     model/mbs_key_info.c
     model/mbs_media_comp.c
