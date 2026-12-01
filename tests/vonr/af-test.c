@@ -7144,6 +7144,63 @@ static void test48_func(abts_case *tc, void *data)
     test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
 }
 
+/*
+ * The datagram that the stand-in of the demo (5gms-demo/l4s/gtpu_congestion.py) sends for a downlink congestion of dl hundredths of a
+ * percent, byte by byte as that tool lays it out (TS 29.281 clause 5.2.2.7 G-PDU without T-PDU, extension header 0x85, UL PDU SESSION
+ * INFORMATION of TS 38.415 clause 5.5.2.2 with the New IE Flag and the New IE Flags octet 0x04, DL Congestion Information of two octets):
+ * 34 ff 000c <teid> 0000 00 85 | 02 | 10 <40|qfi> 04 <dl> 00 | 00
+ */
+static bool test_af_send_standin_congestion(ogs_socknode_t *gtpu, test_bearer_t *qos_flow, uint16_t dl)
+{
+    test_sess_t *sess = qos_flow->sess;
+    uint8_t d[20];
+    ogs_sockaddr_t to;
+    ssize_t sent;
+
+    memset(&to, 0, sizeof(to));
+    to.ogs_sin_port = htobe16(OGS_GTPV1_U_UDP_PORT);
+    to.ogs_sa_family = AF_INET;
+    to.sin.sin_addr.s_addr = sess->upf_n3_ip.addr;
+    d[0] = 0x34; d[1] = 0xff; d[2] = 0x00; d[3] = 0x0c;
+    d[4] = sess->upf_n3_teid >> 24; d[5] = sess->upf_n3_teid >> 16; d[6] = sess->upf_n3_teid >> 8; d[7] = sess->upf_n3_teid;
+    d[8] = 0x00; d[9] = 0x00; d[10] = 0x00; d[11] = 0x85;
+    d[12] = 0x02;
+    d[13] = 0x10; d[14] = 0x40 | qos_flow->qfi; d[15] = 0x04; d[16] = dl >> 8; d[17] = dl & 0xff; d[18] = 0x00;
+    d[19] = 0x00;
+    sent = ogs_sendto(gtpu->sock->fd, d, sizeof(d), 0, &to);
+    return sent == (ssize_t)sizeof(d);
+}
+
+/*
+ * The congestion information that the stand-in sends (see above) with the subscription of the Media AF (conThreshDl 10, waitTime 2,
+ * EVENT_DETECTION): 5.00 percent is below the threshold of 10 percent and is not reported, 30.00 percent is, as 30 in dlConInfo.
+ */
+static void test49_func(abts_case *tc, void *data)
+{
+    ogs_socknode_t *ngap = NULL;
+    ogs_socknode_t *gtpu = NULL;
+    test_ue_t *test_ue = NULL;
+    test_sess_t *sess = NULL;
+    test_bearer_t *qos_flow = NULL;
+    af_sess_t *af_sess = NULL;
+
+    test_af_qos_reference_setup(tc, "0000000049",
+            &test_ue, &sess, &af_sess, &ngap, &gtpu);
+    qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap, AF_SHAPE_JSON, false, false);
+
+    ABTS_TRUE(tc, test_af_send_standin_congestion(gtpu, qos_flow, 500));
+    ogs_msleep(500);
+    ABTS_INT_EQUAL(tc, 0, af_sess->notify_con_count);
+
+    ABTS_TRUE(tc, test_af_send_standin_congestion(gtpu, qos_flow, 3000));
+    ogs_msleep(500);
+    ABTS_INT_EQUAL(tc, 1, af_sess->notify_con_count);
+    ABTS_INT_EQUAL(tc, 30, af_sess->notify_con_dl);
+
+    test_af_qos_reference_delete(tc, test_ue, sess, af_sess, ngap);
+    test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
+}
+
 abts_suite *test_af(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -7203,6 +7260,7 @@ abts_suite *test_af(abts_suite *suite)
     abts_run_test(suite, test46_func, NULL);
     abts_run_test(suite, test47_func, NULL);
     abts_run_test(suite, test48_func, NULL);
+    abts_run_test(suite, test49_func, NULL);
 
     return suite;
 }
