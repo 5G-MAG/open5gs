@@ -22,6 +22,31 @@ libsbi_openapi_sources = files('''
     external/cJSON.c
 
     model/_application_data_influence_data_subs_to_notify_post_request_inner.c
+    model/charging_data_request.c
+    model/charging_data_response.c
+    model/charging_notification_type.c
+    model/charging_notify_request.c
+    model/charging_notify_response.c
+    model/charging_redirect_address_type.c
+    model/established_connection_info.c
+    model/failure_handling.c
+    model/final_unit_indication.c
+    model/granted_unit.c
+    model/invocation_result.c
+    model/mbs_container_information.c
+    model/mbs_session_charging_information.c
+    model/multiple_unit_information.c
+    model/multiple_unit_usage.c
+    model/nf_identification.c
+    model/node_functionality.c
+    model/quota_management_indicator.c
+    model/reauthorization_details.c
+    model/redirect_server.c
+    model/requested_unit.c
+    model/result_code.c
+    model/service_area.c
+    model/serving_network_function_id.c
+    model/session_failover.c
     model/_sm_policies_post_200_response.c
     model/a2x_capability.c
     model/a2x_context.c
@@ -1743,6 +1768,7 @@ libsbi_openapi_sources = files('''
     model/usage_monitoring_data.c
     model/usage_threshold.c
     model/usage_threshold_rm.c
+    model/used_unit_container.c
     model/user_consent.c
     model/user_data_con_order_crit.c
     model/user_data_congestion_info.c
