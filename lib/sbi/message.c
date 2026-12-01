@@ -303,6 +303,8 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_charging_data_request_free(message->ChargingDataRequest);
     if (message->ChargingDataResponse)
         OpenAPI_charging_data_response_free(message->ChargingDataResponse);
+    if (message->ChargingNotifyRequest)
+        OpenAPI_charging_notify_request_free(message->ChargingNotifyRequest);
     if (message->AcceptableMbsServInfo)
         cJSON_Delete(message->AcceptableMbsServInfo);
 
@@ -1989,6 +1991,10 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->ChargingDataResponse) {
         item = OpenAPI_charging_data_response_convertToJSON(
                 message->ChargingDataResponse);
+        ogs_assert(item);
+    } else if (message->ChargingNotifyRequest) {
+        item = OpenAPI_charging_notify_request_convertToJSON(
+                message->ChargingNotifyRequest);
         ogs_assert(item);
     }
 
@@ -3712,6 +3718,19 @@ static int parse_json(ogs_sbi_message_t *message,
                     message->ChargingDataResponse =
                         OpenAPI_charging_data_response_parseFromJSON(item);
                     if (!message->ChargingDataResponse) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                }
+                break;
+
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_CHARGING_NOTIFY)
+                /* TS 32.291 V19.7.0 clause 6.1.5.2.3.1: the POST of the CHF to the notification URI carries a
+                 * ChargingNotifyRequest */
+                if (message->res_status == 0) {
+                    message->ChargingNotifyRequest =
+                        OpenAPI_charging_notify_request_parseFromJSON(item);
+                    if (!message->ChargingNotifyRequest) {
                         rv = OGS_ERROR;
                         ogs_error("JSON parse error");
                     }

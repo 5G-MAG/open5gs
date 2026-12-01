@@ -121,6 +121,7 @@
 #include "model/mbs_policy_data.h"
 #include "model/charging_data_request.h"
 #include "model/charging_data_response.h"
+#include "model/charging_notify_request.h"
 #include "model/context_create_req_data.h"
 #include "model/context_create_rsp_data.h"
 #include "model/context_status_notification.h"

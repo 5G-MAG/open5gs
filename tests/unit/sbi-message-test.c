@@ -1210,6 +1210,32 @@ static void sbi_message_test13(abts_case *tc, void *param)
     ABTS_INT_EQUAL(tc, 1, parsed.ChargingDataResponse->invocation_sequence_number);
     ogs_sbi_message_free(&parsed);
     ogs_sbi_response_free(response);
+
+    /* the notification of the CHF to the notification URI of the consumer (clause 6.1.5.2.3.1) */
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nchf_convergedcharging);
+    message.h.api.version = (char *)OGS_SBI_API_V3;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_CHARGING_NOTIFY;
+    message.h.resource.component[1] = (char *)"ref1";
+    message.ChargingNotifyRequest = OpenAPI_charging_notify_request_create(
+            OpenAPI_charging_notification_type_ABORT_CHARGING, NULL);
+    request = ogs_sbi_build_request(&message);
+    ABTS_PTR_NOTNULL(tc, request);
+    OpenAPI_charging_notify_request_free(message.ChargingNotifyRequest);
+    ABTS_PTR_NOTNULL(tc, strstr(request->http.content, "\"notificationType\":\"ABORT_CHARGING\""));
+    ogs_sbi_header_free(&request->h);
+    memset(&request->h, 0, sizeof(request->h));
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/nchf-convergedcharging/v3/mbs-charging-notify/ref1");
+    ABTS_INT_EQUAL(tc, OGS_OK, ogs_sbi_parse_request(&parsed, request));
+    ABTS_STR_EQUAL(tc, OGS_SBI_RESOURCE_NAME_MBS_CHARGING_NOTIFY, parsed.h.resource.component[0]);
+    ABTS_STR_EQUAL(tc, "ref1", parsed.h.resource.component[1]);
+    ABTS_PTR_NOTNULL(tc, parsed.ChargingNotifyRequest);
+    ABTS_INT_EQUAL(tc, OpenAPI_charging_notification_type_ABORT_CHARGING,
+            parsed.ChargingNotifyRequest->notification_type);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
 }
 
 abts_suite *test_sbi_message(abts_suite *suite)
