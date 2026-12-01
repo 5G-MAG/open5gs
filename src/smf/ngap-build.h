@@ -59,6 +59,11 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *t
         long cause_value);
 ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess);
 
+/* Multicast Session Activation Request Transfer and Multicast Session Deactivation Request Transfer, TS 38.413 V19.4.0
+ * clauses 9.3.5.11 and 9.3.5.12: "MBS Session ID | M" and nothing else */
+ogs_pkbuf_t *ngap_build_multicast_session_activation_request_transfer(const ogs_tmgi_t *tmgi);
+ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const ogs_tmgi_t *tmgi);
+
 #ifdef __cplusplus
 }
 #endif

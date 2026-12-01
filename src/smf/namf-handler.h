@@ -62,6 +62,12 @@ void smf_namf_mt_handle_ue_reachability_info_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
 /* Namf_MT EnableGroupReachability response (TS 29.518 cl.5.4.2.4.1) */
+/*
+ * The response of an AMF to a Namf_MBSCommunication_N2MessageTransfer request (TS 29.518 V19.8.0 clause 5.7.2.2 step 2a: "On
+ * success, the AMF shall respond with a "200 OK" status code with MbsN2MessageTransferRspData data structure."): logged.
+ */
+void smf_namf_handle_mbs_multicast_n2_message_transfer_response(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg);
+
 void smf_namf_mt_handle_enable_group_reachability_response(
         smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg);
 

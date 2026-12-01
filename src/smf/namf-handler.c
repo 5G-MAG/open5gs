@@ -1006,3 +1006,20 @@ void smf_namf_mt_handle_ue_reachability_info_notify(
     ogs_assert(response);
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 }
+
+void smf_namf_handle_mbs_multicast_n2_message_transfer_response(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(recvmsg);
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK || !recvmsg->MbsN2MessageTransferRspData) {
+        ogs_error("MBS session mbsSessionRef[%s]: the AMF refused the N2MessageTransfer [%d]",
+                mbs_sess->mbs_session_ref, recvmsg->res_status);
+        return;
+    }
+
+    ogs_info("MBS session mbsSessionRef[%s]: the AMF answered the N2MessageTransfer with [%s]",
+            mbs_sess->mbs_session_ref,
+            recvmsg->MbsN2MessageTransferRspData->result == OpenAPI_n2_information_transfer_result_N2_INFO_TRANSFER_INITIATED ?
+                "N2_INFO_TRANSFER_INITIATED" : "PARTIAL_N2_INFO_TRANSFER");
+}

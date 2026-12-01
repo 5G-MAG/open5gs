@@ -93,6 +93,15 @@ typedef struct smf_namf_context_update_param_s {
 ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
         smf_mbs_sess_t *mbs_sess, void *data);
 
+/* Namf_MBSCommunication_N2MessageTransfer of a multicast MBS session (TS 29.518 V19.8.0 clause 5.7.2.2): what a request is built from
+ * (the data of the builder) */
+typedef struct smf_namf_n2_transfer_param_s {
+    OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* MBS_SES_ACT_REQ or MBS_SES_DEACT_REQ */
+} smf_namf_n2_transfer_param_t;
+
+/* POST /namf-mbs-comm/v1/n2-messages/transfer, TS 29.518 V19.8.0 table 6.6.3.1.4.1-1 */
+ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *mbs_sess, void *data);
+
 /* Namf_MT_EnableGroupReachability, TS 23.247 V18.8.0 clause 7.2.5.2 step 3, sent when a Multicast MBS
  * session activates so the AMF can page the joined UEs that are not already connected.
  *

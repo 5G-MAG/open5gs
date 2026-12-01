@@ -984,6 +984,9 @@ typedef struct smf_mbs_dl_tunnel_s {
     uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1 */
 } smf_mbs_dl_tunnel_t;
 
+/* The most AMF instances of one multicast MBS session that are sent a request at once */
+#define SMF_MBS_MAX_SHARED_AMFS 16
+
 /* An NG-RAN node that established shared delivery of a multicast MBS session, with the AMF through which it did
  * (TS 23.527 V18.6.0 cl. 8.4.1.2: "the MB-SMF stores, for each AMF involved in the establishment of shared delivery, the
  * list of NG-RAN Node IDs having shared delivery established through the AMF"; cl. 8.4.1.1: "the MB-SMF stores in its
@@ -1394,6 +1397,9 @@ bool smf_mbs_sess_shared_node_set(smf_mbs_sess_t *mbs_sess, const char *amf_inst
 smf_mbs_shared_node_t *smf_mbs_sess_shared_node_find(
         smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id);
 void smf_mbs_sess_shared_node_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_shared_node_t *node);
+/* The AMF instances of the shared delivery of the session, each once, in the order they were stored: up to \p max of
+ * them go to \p ids (owned by the session). Returns how many there are in all. */
+int smf_mbs_sess_shared_amf_instances(smf_mbs_sess_t *mbs_sess, const char **ids, int max);
 /* Forgets the AMF instance and the NG-RAN nodes that are with it. Returns the number of nodes forgotten. */
 int smf_mbs_sess_shared_amf_remove(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id);
 /* The AMF reported its broadcast MBS session context released: the entry goes. */

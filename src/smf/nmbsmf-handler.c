@@ -1731,6 +1731,9 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
     /* Set when this PATCH moves the session into ACTIVE, so that the activation procedure (the Namf_MT
      * EnableGroupReachability) is started once, after the AF has been answered, rather than inside the patch loop. */
     bool activation_started = false;
+    /* Set when this PATCH moves the session out of ACTIVE (TS 23.247 V19.3.0 clause 7.2.5.3 step 1: "AF sends MBS Deactivation
+     * request (TMGI) to the MB-SMF directly"), so that the AMFs are sent the deactivation after the AF has been answered. */
+    bool deactivation_started = false;
 
     ogs_assert(stream);
     ogs_assert(message);
@@ -1811,6 +1814,9 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
                 if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE &&
                     was != OpenAPI_mbs_session_activity_status_ACTIVE)
                     activation_started = true;
+                if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE &&
+                    was == OpenAPI_mbs_session_activity_status_ACTIVE)
+                    deactivation_started = true;
             }
             break;
         CASE("/mbsSessionId")
@@ -1928,6 +1934,20 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
         /* TS 23.247 V18.8.0 clause 7.2.5.2 step 3, issued after the AF has been answered so that a slow or unreachable
          * AMF cannot delay this Update response. The builder returns NULL, and nothing is sent, when the session carries
          * no TMGI or has no joined UE whose PDU session still resolves. */
+        /* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "If the MB-SMF finds out there are shared tunnel established, step11-15
+         * are performed. The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM Information
+         * (Activation, TMGI)) to the AMF for those NG-RAN nodes, which have shared tunnel with MB-UPF." Steps 12 to 15 are
+         * not done here: the AMF sends the NGAP message when it receives the request, and the N4mb Session Modification
+         * of step 15 is not sent. */
+        if (applied && activation_started)
+            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ);
+        /* clause 7.2.5.3 step 5: "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the
+         * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the
+         * AMFs." Steps 2 to 4 (the N4mb Session Modification Request to the MB-UPF and the notification of the SMFs) are not
+         * done. */
+        if (applied && deactivation_started)
+            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ);
+
         if (applied && activation_started) {
             int r_egr = smf_sbi_old_discover_and_send(
                     OpenAPI_service_name_namf_mt, NULL,

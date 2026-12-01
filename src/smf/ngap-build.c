@@ -1508,6 +1508,34 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *t
     return ogs_asn_encode(&asn_DEF_NGAP_BroadcastTransportFailureTransfer, &message);
 }
 
+ogs_pkbuf_t *ngap_build_multicast_session_activation_request_transfer(const ogs_tmgi_t *tmgi)
+{
+    NGAP_MulticastSessionActivationRequestTransfer_t message;
+
+    ogs_assert(tmgi);
+
+    memset(&message, 0, sizeof(message));
+    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
+    ogs_assert(message.mBS_SessionID);
+    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &message.mBS_SessionID->tMGI);
+
+    return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &message);
+}
+
+ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const ogs_tmgi_t *tmgi)
+{
+    NGAP_MulticastSessionDeactivationRequestTransfer_t message;
+
+    ogs_assert(tmgi);
+
+    memset(&message, 0, sizeof(message));
+    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
+    ogs_assert(message.mBS_SessionID);
+    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &message.mBS_SessionID->tMGI);
+
+    return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &message);
+}
+
 ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess)
 {
     /*

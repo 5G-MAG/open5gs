@@ -1985,6 +1985,125 @@ static void test_shared_delivery_of_a_multicast_session(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM
+ * Information (Activation, TMGI)) to the AMF" and clause 7.2.5.3 step 5: "the MB-SMF sends Namf_MBSCommunication_N2MessageTransfer
+ * Request (TMGI, N2 SM information (Deactivation, TMGI)) to the AMFs." TS 29.518 V19.8.0 table 6.6.6.2.2-1: mbsSessionId (M),
+ * areaSessionId (O), n2MbsSmInfo (M); TS 38.413 V19.4.0 clauses 9.3.5.11 and 9.3.5.12: the transfers hold "MBS Session ID | M".
+ * The request is read as the AMF reads it (ogs_sbi_parse_request(): the JSON part and the part n2MbsSmInfo refers to). */
+static void check_n2_transfer_request(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ie_type, bool has_area,
+        int area)
+{
+    smf_namf_n2_transfer_param_t param;
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *data;
+    ogs_pkbuf_t *transfer;
+    ogs_tmgi_t got;
+
+    memset(&param, 0, sizeof(param));
+    param.ngap_ie_type = ie_type;
+    request = smf_namf_mbs_comm_build_n2_message_transfer(mbs_sess, &param);
+    CHECK(request != NULL);
+    if (!request)
+        return;
+
+    /* the path the AMF's server receives it on (the client sets it when it sends) */
+    request->h.uri = ogs_strdup("/namf-mbs-comm/v1/n2-messages/transfer");
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    CHECK(parsed.h.method && strcmp(parsed.h.method, OGS_SBI_HTTP_METHOD_POST) == 0);
+    CHECK(parsed.h.service.name && strcmp(parsed.h.service.name, "namf-mbs-comm") == 0);
+    CHECK(parsed.h.resource.component[0] && strcmp(parsed.h.resource.component[0], "n2-messages") == 0);
+    CHECK(parsed.h.resource.component[1] && strcmp(parsed.h.resource.component[1], "transfer") == 0);
+    data = parsed.MbsN2MessageTransferReqData;
+    CHECK(data != NULL && data->mbs_session_id && data->mbs_session_id->tmgi && data->n2_mbs_sm_info);
+    if (data && data->mbs_session_id && data->mbs_session_id->tmgi && data->n2_mbs_sm_info) {
+        CHECK(strcasecmp(data->mbs_session_id->tmgi->mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0);
+        CHECK(data->mbs_session_id->ssm == NULL);
+        CHECK(data->is_area_session_id == has_area && (!has_area || data->area_session_id == area));
+        CHECK(data->ran_node_id_list == NULL && data->notify_uri == NULL);
+        CHECK(data->n2_mbs_sm_info->ngap_ie_type == ie_type);
+        CHECK(data->n2_mbs_sm_info->ngap_data && data->n2_mbs_sm_info->ngap_data->content_id);
+        transfer = data->n2_mbs_sm_info->ngap_data && data->n2_mbs_sm_info->ngap_data->content_id ?
+            ogs_sbi_find_part_by_content_id(&parsed, data->n2_mbs_sm_info->ngap_data->content_id) : NULL;
+        CHECK(transfer != NULL);
+        if (transfer) {
+            ogs_pkbuf_t *copy = ogs_pkbuf_alloc(NULL, transfer->len);
+            bool same = false;
+
+            memset(&got, 0, sizeof(got));
+            ogs_pkbuf_put_data(copy, transfer->data, transfer->len);
+            if (ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ) {
+                NGAP_MulticastSessionActivationRequestTransfer_t t;
+
+                memset(&t, 0, sizeof(t));
+                if (ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &t, sizeof(t), copy) == OGS_OK &&
+                        t.mBS_SessionID && t.mBS_SessionID->tMGI.size == 6) {
+                    ogs_ngap_ASN_to_5gs_tmgi(&t.mBS_SessionID->tMGI, &got);
+                    same = ogs_strcasecmp(got.mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0;
+                }
+                ogs_asn_free(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &t);
+            } else {
+                NGAP_MulticastSessionDeactivationRequestTransfer_t t;
+
+                memset(&t, 0, sizeof(t));
+                if (ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &t, sizeof(t), copy) == OGS_OK &&
+                        t.mBS_SessionID && t.mBS_SessionID->tMGI.size == 6) {
+                    ogs_ngap_ASN_to_5gs_tmgi(&t.mBS_SessionID->tMGI, &got);
+                    same = ogs_strcasecmp(got.mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0;
+                }
+                ogs_asn_free(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &t);
+            }
+            CHECK(same);
+            if (got.mbs_service_id)
+                ogs_free(got.mbs_service_id);
+        }
+    }
+    CHECK(parsed.num_of_part == 1);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+}
+
+static void test_multicast_n2_message_transfer(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_namf_n2_transfer_param_t param;
+    const char *ids[4];
+    smf_mbs_shared_node_t *node;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, false, 0);
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, 0);
+    /* a location dependent session names its area */
+    mbs_sess->location_dependent = true;
+    mbs_sess->area_session_id = 3;
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, true, 3);
+
+    /* the update has no transfer built: nothing is sent for it */
+    memset(&param, 0, sizeof(param));
+    param.ngap_ie_type = OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
+    CHECK(smf_namf_mbs_comm_build_n2_message_transfer(mbs_sess, &param) == NULL);
+
+    /* the AMFs of the shared delivery, each once, in the order stored */
+    CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 4) == 0);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", "ran-a");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-2", "ran-b");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", "ran-c");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-3", "ran-a");
+    CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 4) == 3);
+    CHECK(strcmp(ids[0], "amf-1") == 0 && strcmp(ids[1], "amf-2") == 0 && strcmp(ids[2], "amf-3") == 0);
+    /* more AMFs than room: all are counted, the first ones are given */
+    CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 2) == 3 && strcmp(ids[1], "amf-2") == 0);
+    node = ogs_list_first(&mbs_sess->shared_node_list);
+    CHECK(node != NULL);
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.518 V18.14.0 cl. 5.6.2.3: the ContextUpdate "shall send a POST request targeting the individual Broadcast
  * MBS session context resource", with "N2 MBS Session Management container", "updated MBS service area, for a
  * Local broadcast MBS session; updated list of Area Session ID and related MBS service area, for a Location
@@ -6384,6 +6503,7 @@ int main(void)
     test_drop_until_dl_tunnels();
     test_context_update_request();
     test_shared_delivery_of_a_multicast_session();
+    test_multicast_n2_message_transfer();
     test_local_ingress_tunnel_choose();
     test_ip_multicast_addressing_info_layout();
     test_tmgi_octets();

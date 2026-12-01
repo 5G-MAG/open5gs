@@ -284,6 +284,14 @@ bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *r
 int smf_sbi_send_mbs_broadcast_context_update_all(
         smf_mbs_sess_t *mbs_sess, bool service_area, bool n2_info_changed);
 
+/*
+ * TS 23.247 V19.3.0 clauses 7.2.5.2 step 11 and 7.2.5.3 step 5: the Namf_MBSCommunication_N2MessageTransfer of a multicast MBS
+ * session (\p ngap_ie_type MBS_SES_ACT_REQ or MBS_SES_DEACT_REQ) goes to each AMF that has the shared delivery of the session
+ * stored in the context (smf_mbs_sess_t.shared_node_list), once for each AMF. Returns the number of requests that could not be
+ * handed to the SBI, and sends nothing when no AMF is stored.
+ */
+int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+
 /* Namf_MBSBroadcast ContextUpdate towards the one AMF param->amf, built from \p param (which has to stay valid until
  * the request is built). Returns OGS_OK when the request was handed to the SBI. */
 int smf_sbi_send_mbs_broadcast_context_update(smf_mbs_sess_t *mbs_sess, smf_namf_context_update_param_t *param);

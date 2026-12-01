@@ -1625,3 +1625,45 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
 
     return failures;
 }
+
+int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+{
+    const char *amf_ids[SMF_MBS_MAX_SHARED_AMFS];
+    int num_of_amf, i, failures = 0;
+
+    ogs_assert(mbs_sess);
+
+    num_of_amf = smf_mbs_sess_shared_amf_instances(mbs_sess, amf_ids, OGS_ARRAY_SIZE(amf_ids));
+    if (num_of_amf > (int)OGS_ARRAY_SIZE(amf_ids)) {
+        ogs_error("MBS session mbsSessionRef[%s]: %d AMF instances hold shared delivery of it, the first %d are sent the "
+                "N2MessageTransfer", mbs_sess->mbs_session_ref, num_of_amf, (int)OGS_ARRAY_SIZE(amf_ids));
+        num_of_amf = OGS_ARRAY_SIZE(amf_ids);
+    }
+
+    for (i = 0; i < num_of_amf; i++) {
+        smf_namf_n2_transfer_param_t param;
+        ogs_sbi_discovery_option_t *discovery_option = NULL;
+
+        memset(&param, 0, sizeof(param));
+        param.ngap_ie_type = ngap_ie_type;
+
+        /* the instance cached for the service is the AMF of an earlier call: the AMF of this entry is addressed by its
+         * instance ID (TS 29.500 V19.7.1 clause 6.10.3.2, 3gpp-Sbi-Discovery-target-nf-instance-id) */
+        if (mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id)
+            ogs_free(mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id);
+        mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id = NULL;
+
+        discovery_option = ogs_sbi_discovery_option_new();
+        ogs_assert(discovery_option);
+        ogs_sbi_discovery_option_set_target_nf_instance_id(discovery_option, (char *)amf_ids[i]);
+
+        if (smf_sbi_old_discover_and_send(
+                OpenAPI_service_name_namf_mbs_comm, discovery_option,
+                smf_namf_mbs_comm_build_n2_message_transfer, mbs_sess, NULL, 0, &param) != OGS_OK) {
+            ogs_error("Failed to send Namf_MBSCommunication N2MessageTransfer to the AMF instance [%s]", amf_ids[i]);
+            failures++;
+        }
+    }
+
+    return failures;
+}
