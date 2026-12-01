@@ -166,7 +166,7 @@ extern "C" {
     __fEATURES |= ((uint64_t)1 << ((__n)-1))
 
 /*
- * The features above number 64 of an API (TS 29.514 V19.8.0 table 5.8-1 and TS 29.512 V19.7.0 table 5.8-1 have up to number 110) are held in a
+ * The features above number 64 of an API (TS 29.514 V19.8.0 table 5.8-1 has up to number 83 and TS 29.512 V19.7.0 table 5.8-1 up to number 119) are held in a
  * second word: number 65 is bit 0 of it. The hexadecimal string of the supported features has the low features in its last 16 digits.
  */
 #define OGS_SBI_FEATURES_HI_IS_SET(__hI, __n) \

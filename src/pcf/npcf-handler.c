@@ -25,6 +25,7 @@ static cJSON *flows_of_rules(pcf_app_t *app, OpenAPI_list_t *rule_ids);
 static void app_usage_apply(pcf_sess_t *sess, pcf_app_t *app, bool thresholds_given);
 static bool content_has_evsubsc(const char *content);
 static bool sponsored_not_authorized(pcf_sess_t *sess, cJSON *context);
+static bool qos_monitoring_not_valid(cJSON *context);
 static void app_qnc_decisions(pcf_app_t *app, OpenAPI_list_t *QosDecisionList);
 static void app_qnc_trigger(pcf_app_t *app, OpenAPI_sm_policy_decision_t *decision);
 static void app_qm_apply(pcf_app_t *app, OpenAPI_sm_policy_decision_t *decision, OpenAPI_list_t *PccRuleList);
@@ -1205,7 +1206,8 @@ static void app_qnc_trigger(pcf_app_t *app, OpenAPI_sm_policy_decision_t *decisi
 /*
  * QoS monitoring (TS 29.514 V19.8.0 clauses 4.2.2.23.1 and 4.2.2.23.2; TS 29.512 V19.7.0 clause 4.2.3.25): the subscription of the AF
  * (QOS_MONITORING events with their notification methods and parameter types, reqQosMonParams and the thresholds of qosMon, congestMon
- * and qosMonDatRate) becomes the QosMonitoringData, one for each type of the QoS monitoring parameter (packet delay, congestion
+ * and qosMonDatRate; the averaging window avrgWndw of the data rate is forwarded in the QosMonitoringData, TS 29.512 clause 4.2.3.25.1 "may include the
+ * averaging window", and is not used by the SMF) becomes the QosMonitoringData, one for each type of the QoS monitoring parameter (packet delay, congestion
  * information, data rate), that the PCC rule of the media component refers to, with the trigger QOS_MONITORING. The subscription of
  * a media component is the one of its media subcomponents (evSubsc), else the one of the application session.
  */
@@ -1284,7 +1286,7 @@ static bool qm_collect(pcf_sess_t *sess, cJSON *ev, qm_params_t *q)
         entry[t] = true;
         y = &q->t[t];
         if (method && !strcmp(method, "PERIODIC")) {
-            /* only the event triggered reporting applies to the congestion information (clause 4.2.2.23.1 NOTE 2) */
+            /* a periodic request for the congestion information is refused before (qos_monitoring_not_valid()) */
             if (t == OGS_PCC_RULE_QOS_MON_CONGESTION)
                 y->event_triggered = true;
             else
@@ -1295,8 +1297,16 @@ static bool qm_collect(pcf_sess_t *sess, cJSON *ev, qm_params_t *q)
             y->event_triggered = true;
             if (wait_time >= 0)
                 y->wait_time = wait_time;
-            /* a repPeriod of an event detection entry is the period of the measurement failure report: the one of a periodic entry wins */
-            if (rep_period >= 0 && y->rep_period < 0 && t != OGS_PCC_RULE_QOS_MON_CONGESTION)
+            /*
+             * The repPeriod of an event detection entry is the interval of the packet delay measurement failure report, which exists with the
+             * feature PacketDelayFailureReport (TS 29.512 table 5.6.2.40-1, repPeriod: "Only applicable when the "repFreqs" attribute
+             * includes the value "PERIODIC". If the feature "PacketDelayFailureReport" is supported, it also indicates the time interval at
+             * which a packet delay measurement failure needs to be reported ... (applicable when ... "PERIODIC" and/or "EVENT_TRIGGERED")"):
+             * it is taken when the feature is negotiated with the AF (44) and the SMF (73); the one of a periodic entry wins.
+             */
+            if (rep_period >= 0 && y->rep_period < 0 && t != OGS_PCC_RULE_QOS_MON_CONGESTION && sess &&
+                OGS_SBI_FEATURES_IS_SET(sess->policyauthorization_features, OGS_SBI_NPCF_POLICYAUTHORIZATION_PACKET_DELAY_FAILURE_REPORT) &&
+                OGS_SBI_FEATURES_HI_IS_SET(sess->smpolicycontrol_features_hi, OGS_SBI_NPCF_SMPOLICYCONTROL_PACKET_DELAY_FAILURE_REPORT))
                 y->rep_period = rep_period;
         }
     }
@@ -1520,6 +1530,46 @@ static void app_usage_params(pcf_sess_t *sess, cJSON *context, usage_params_t *p
  * TS 29.514 V19.8.0 clause 4.2.2.5: when the SMF does not support sponsored connectivity, the PCF rejects a request that enables
  * it. The usage thresholds need the usage monitoring control of the SMF (TS 29.512 V19.7.0 clause 4.2.4.10.1).
  */
+/* One evSubsc (of the application session or of a media subcomponent): a QOS_MONITORING event for the congestion information that asks for a periodic report */
+static bool qos_monitoring_events_not_valid(cJSON *ev)
+{
+    cJSON *event = NULL, *events = cJSON_IsObject(ev) ? cJSON_GetObjectItem(ev, "events") : NULL;
+
+    cJSON_ArrayForEach(event, events) {
+        const char *name = qm_string(event, "event"), *type = qm_string(event, "qosMonParamType"), *method = qm_string(event, "notifMethod");
+
+        if (name && !strcmp(name, "QOS_MONITORING") && type && !strcmp(type, "CONGESTION") && method && !strcmp(method, "PERIODIC"))
+            return true;
+    }
+    return false;
+}
+
+/*
+ * The request of the AF for the QoS monitoring of the congestion information with the notification method PERIODIC is refused (400): TS 29.514
+ * clause 4.2.2.23.1 NOTE 2 ("When the "reqQosMonParams" attribute indicates UL/DL congestion information, and/or UL/DL available bitrate, the
+ * "notifMethod" attribute can only indicate "EVENT_DETECTION"") and TS 29.512 clause 4.2.3.25.1 NOTE 3 (only the EVENT_TRIGGERED reporting
+ * frequency is applicable) say what the AF may ask for, not what the PCF answers to more; refusing, not changing the request into another one,
+ * is the implementation choice.
+ */
+static bool qos_monitoring_not_valid(cJSON *context)
+{
+    cJSON *asc = context ? cJSON_GetObjectItem(context, "ascReqData") : NULL, *comp = NULL, *sub = NULL;
+
+    if (!cJSON_IsObject(asc))
+        return false;
+    if (qos_monitoring_events_not_valid(cJSON_GetObjectItem(asc, "evSubsc")))
+        return true;
+    cJSON_ArrayForEach(comp, cJSON_GetObjectItem(asc, "medComponents")) {
+        cJSON *subs = cJSON_IsObject(comp) ? cJSON_GetObjectItem(comp, "medSubComps") : NULL;
+
+        cJSON_ArrayForEach(sub, subs) {
+            if (cJSON_IsObject(sub) && qos_monitoring_events_not_valid(cJSON_GetObjectItem(sub, "evSubsc")))
+                return true;
+        }
+    }
+    return false;
+}
+
 static bool sponsored_not_authorized(pcf_sess_t *sess, cJSON *context)
 {
     usage_params_t p;
@@ -2005,9 +2055,16 @@ bool pcf_npcf_policyauthorization_handle_create(pcf_sess_t *sess,
     {
         cJSON *requested = OpenAPI_app_session_context_convertToJSON(recvmsg->AppSessionContext);
         bool refused = requested && sponsored_not_authorized(sess, requested);
+        bool qm_refused = requested && qos_monitoring_not_valid(requested);
 
         if (requested)
             cJSON_Delete(requested);
+        if (qm_refused) {
+            strerror = ogs_msprintf("[%s:%d] The congestion information has only the notification method EVENT_DETECTION",
+                    pcf_ue_sm->supi, sess->psi);
+            status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+            goto cleanup;
+        }
         if (refused) {
             strerror = ogs_msprintf("[%s:%d] The SMF does not support the sponsored connectivity that the request enables",
                     pcf_ue_sm->supi, sess->psi);
@@ -2621,16 +2678,23 @@ bool pcf_npcf_policyauthorization_handle_update(
         cJSON *asc_patch = patch ? cJSON_GetObjectItem(patch, "ascReqData") : NULL;
         cJSON *after = cJSON_Duplicate(app_session->context, 1);
         cJSON *asc_after = after ? cJSON_GetObjectItem(after, "ascReqData") : NULL;
-        bool refused = false;
+        bool refused = false, qm_refused = false;
 
         if (cJSON_IsObject(asc_patch) && cJSON_IsObject(asc_after)) {
             json_merge_patch(asc_after, asc_patch);
             refused = sponsored_not_authorized(sess, after);
+            qm_refused = qos_monitoring_not_valid(after);
         }
         if (after)
             cJSON_Delete(after);
         if (patch)
             cJSON_Delete(patch);
+        if (qm_refused) {
+            strerror = ogs_msprintf("[%s:%d] The congestion information has only the notification method EVENT_DETECTION",
+                    pcf_ue_sm->supi, sess->psi);
+            status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+            goto cleanup;
+        }
         if (refused) {
             strerror = ogs_msprintf("[%s:%d] The SMF does not support the sponsored connectivity that the request enables",
                     pcf_ue_sm->supi, sess->psi);
