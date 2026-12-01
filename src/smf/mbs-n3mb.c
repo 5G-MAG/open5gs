@@ -21,6 +21,7 @@
 #include "mbs-n3mb.h"
 #include "mbs-subsc.h"
 #include "mbs-charging.h"
+#include "mbs-chf.h"
 #include "n4mb-build.h"
 #include "ngap-build.h"
 #include "pfcp-path.h"
@@ -188,6 +189,9 @@ static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const cha
     bool changed = false;
 
     tunnel = smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_id, addr, teid, &changed);
+    if (changed)
+        /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection established with NG-RAN" */
+        smf_mbs_chf_connection_event(mbs_sess, true, ran_id, smf_mbs_sess_has_charging_urr(mbs_sess));
     /* the AMF through which the NG-RAN node serves the session is the one a later ContextUpdate for it goes to */
     tunnel->amf_id = amf ? amf->id : 0;
     ogs_info("NG-RAN [%s] N3mb DL tunnel TEID[0x%x]%s", ran_id, teid, changed ? "" : " (unchanged)");
@@ -222,6 +226,8 @@ static int remove_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunne
         tc->has_remove = true;
         tc->remove_id = tunnel->unicast_params_id;
     }
+    /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection released with NG-RAN" */
+    smf_mbs_chf_connection_event(mbs_sess, false, tunnel->ran_id, smf_mbs_sess_has_charging_urr(mbs_sess));
     smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
     return 1;
 }
@@ -232,7 +238,6 @@ int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
 {
     OpenAPI_lnode_t *node;
     int changes = 0;
-    smf_mbs_tunnel_change_t *tc = NULL;
 
     if (tunnel_changes)
         memset(tunnel_changes, 0, sizeof(*tunnel_changes));
@@ -308,15 +313,8 @@ int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
             else
                 ogs_error("NG-RAN [%s] could not set up or modify the MBS session", ran_id);
             tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
-            if (tunnel) {
-                if (tunnel_changes && tunnel_changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
-                    tc = &tunnel_changes->change[tunnel_changes->count++];
-                    tc->has_remove = true;
-                    tc->remove_id = tunnel->unicast_params_id;
-                }
-                smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
-                changes++;
-            }
+            if (tunnel)
+                changes += remove_dl_tunnel(mbs_sess, tunnel, tunnel_changes);
             break;
         }
         case OpenAPI_ngap_ie_type_MBS_SES_REL_RSP: {

@@ -514,6 +514,10 @@ uint8_t smf_n4mb_handle_session_modification_response(
                     "(IE [%u])", mbs_sess->mbs_session_ref, offending_ie);
     }
 
+    /* the chargeable events that waited for the usage of the Query URR close their counts (TS 32.279 V19.0.0 table
+     * 5.2.1.2-2: "Close the counts and start new counts with time stamps"), whatever the answer was */
+    smf_mbs_chf_reports_taken(mbs_sess);
+
     /* A Local Ingress Tunnel the MB-UPF allocated for the modification (TS 29.244 V18.10.0 tables 7.5.3.2 and 7.5.3.5)
      * that is not the session's is a new ingress tunnel address: TS 29.532 V18.6.0 cl. 5.3.2.8.1 reports
      * "new ingress tunnel address used over the N6mb/Nmb9 reference point" (INGRESS_TUNNEL_ADD_CHANGE). */

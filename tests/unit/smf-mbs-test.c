@@ -6777,6 +6777,139 @@ static void test_mbs_chf_off(void)
     smf_mbs_chf_set_continue(NULL);
 }
 
+/* The chargeable events and the usage of the MB-UPF reach the CHF client through the handlers that see them: the N3mb DL
+ * tunnel of an NG-RAN node that comes ("Connection established with NG-RAN") or goes ("Connection released with NG-RAN", TS 32.279
+ * V19.0.0 table 5.2.1.2-1) and the usage reports of a Session Report Request (TS 29.244 V19.6.0 clause 5.34.2.5) */
+static void test_mbs_chf_wiring(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_mbs_amf_t *amf;
+    smf_mbs_tunnel_changes_t ch;
+    ogs_sbi_message_t answer;
+    OpenAPI_list_t *list;
+    OpenAPI_lnode_t *node;
+    ogs_pkbuf_t *rsp_a, *fail;
+    ogs_pfcp_node_t pnode;
+    ogs_pfcp_user_plane_report_t report;
+    ogs_pfcp_message_t *msg;
+    ogs_pkbuf_t *pkbuf;
+    ogs_pfcp_urr_t *urr;
+    uint16_t offending = 0;
+    cJSON *trig, *c;
+    bool go_on = false;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+    chf_test.sends = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, LOC, "400000",
+            "[{\"triggerType\":\"MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN\",\"triggerCategory\":\"IMMEDIATE_REPORT\"},"
+            "{\"triggerType\":\"MBS_CONNECTION_RELEASED_WITH_NG-RAN\",\"triggerCategory\":\"IMMEDIATE_REPORT\"}]", NULL);
+    CHECK(smf_mbs_chf_active(mbs_sess) && chf_test.sends == 1);
+
+    amf = smf_mbs_sess_amf_add(mbs_sess);
+    amf->mbs_context_ref = ogs_strdup("1");
+    rsp_a = encode_response_transfer(true, "10.20.30.40", 0xabcd0001);
+    fail = encode_failure_transfer(NGAP_CauseRadioNetwork_unspecified);
+    CHECK(rsp_a && fail);
+    if (!rsp_a || !fail) return;
+    memset(&answer, 0, sizeof(answer));
+    answer.part[0].pkbuf = rsp_a;
+    answer.part[0].content_id = (char *)"n2-a";
+    answer.part[1].pkbuf = fail;
+    answer.part[1].content_id = (char *)"n2-fail";
+    answer.num_of_part = 2;
+
+    /* the tunnel of an NG-RAN node: an Update with the trigger and the node */
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-a", ran_a_text));
+    CHECK(smf_mbs_sess_take_amf_answer(mbs_sess, amf, OpenAPI_operation_status_NULL, list, &answer, &ch) == 1);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+    trig = cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0);
+    CHECK_STR("MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN", jget(trig, "triggerType") ? jget(trig, "triggerType")->valuestring : NULL);
+    c = chf_test_container(0);
+    CHECK(cJSON_GetArraySize(jget(jget(jget(c, "mBSContainerInformation"), "establishedConnectionInfo"), "ranNodeIDs")) == 1);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
+    /* the same tunnel again is no event */
+    CHECK(smf_mbs_sess_take_amf_answer(mbs_sess, amf, OpenAPI_operation_status_NULL, list, &answer, &ch) == 0);
+    CHECK(chf_test.sends == 2);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+
+    /* its failure takes the tunnel away: the connection is released */
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_FAIL, "n2-fail", ran_a_text));
+    CHECK(smf_mbs_sess_take_amf_answer(mbs_sess, amf, OpenAPI_operation_status_NULL, list, &answer, &ch) == 1);
+    CHECK(chf_test.sends == 3 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+    trig = cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0);
+    CHECK_STR("MBS_CONNECTION_RELEASED_WITH_NG-RAN", jget(trig, "triggerType") ? jget(trig, "triggerType")->valuestring : NULL);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+
+    /* the usage of the MB-UPF (a Session Report Request with two reports) is counted into the counts that close with the
+     * end of the MBS session, the volume of downlink octets */
+    memset(&pnode, 0, sizeof(pnode));
+    pnode.up_function_features.mbsch = 1;
+    mbs_sess->pfcp_node = &pnode;
+    CHECK(smf_mbs_charging_configure("true", "1000", "60"));
+    urr = smf_mbs_sess_charging_urr(mbs_sess);
+    CHECK(urr != NULL);
+    if (urr) {
+        memset(&report, 0, sizeof(report));
+        report.type.usage_report = 1;
+        report.num_of_usage_report = 2;
+        report.usage_report[0].id = urr->id;
+        report.usage_report[0].seqn = 1;
+        report.usage_report[0].rep_trigger.periodic_reporting = 1;
+        report.usage_report[0].start_time = 1000;
+        report.usage_report[0].end_time = 1060;
+        report.usage_report[0].vol_measurement.tovol = 1;
+        report.usage_report[0].vol_measurement.dlvol = 1;
+        report.usage_report[0].vol_measurement.total_volume = 600;
+        report.usage_report[0].vol_measurement.downlink_volume = 600;
+        report.usage_report[1] = report.usage_report[0];
+        report.usage_report[1].seqn = 2;
+        report.usage_report[1].vol_measurement.total_volume = 400;
+        report.usage_report[1].vol_measurement.downlink_volume = 400;
+        pkbuf = ogs_pfcp_build_session_report_request(OGS_PFCP_SESSION_REPORT_REQUEST_TYPE, &report);
+        msg = pkbuf ? parse_session_report(pkbuf) : NULL;
+        CHECK(msg != NULL);
+        if (msg) {
+            CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &msg->pfcp_session_report_request, &offending) ==
+                    OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+            ogs_pfcp_message_free(msg);
+        }
+        /* with a URR at the MB-UPF the event of an NG-RAN waits for the usage report of the Query URR */
+        list = OpenAPI_list_create();
+        OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-a", ran_a_text));
+        CHECK(smf_mbs_sess_take_amf_answer(mbs_sess, amf, OpenAPI_operation_status_NULL, list, &answer, &ch) == 1);
+        CHECK(chf_test.sends == 3 && smf_mbs_chf_containers_waiting(mbs_sess) == 0);
+        smf_mbs_chf_reports_taken(mbs_sess);
+        CHECK(chf_test.sends == 4 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+        c = chf_test_container(0);
+        CHECK(jget(c, "downlinkVolume") && jget(c, "downlinkVolume")->valueint == 1000);
+        OpenAPI_list_for_each(list, node)
+            OpenAPI_n2_mbs_sm_info_free(node->data);
+        OpenAPI_list_free(list);
+        chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
+    }
+    mbs_sess->pfcp_node = NULL;
+    CHECK(smf_mbs_charging_configure("false", NULL, NULL));
+
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+    ogs_pkbuf_free(rsp_a);
+    ogs_pkbuf_free(fail);
+    smf_mbs_chf_set_sender(NULL);
+    smf_mbs_chf_set_continue(NULL);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -6868,6 +7001,7 @@ int main(void)
     test_mbs_chf_feature_negotiation();
     test_mbs_chf_create_failures();
     test_mbs_chf_charging_id();
+    test_mbs_chf_wiring();
     test_mbs_chf_off();
 
     printf("smf-mbs: %d checks, %d failed\n", checks, failures);
