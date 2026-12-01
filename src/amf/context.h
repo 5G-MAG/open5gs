@@ -1267,6 +1267,10 @@ typedef struct amf_mbs_multicast_gnb_context_s {
     ogs_plmn_id_t ran_plmn_id;
     uint8_t ran_gnb_id_buf[4];
     uint8_t ran_gnb_id_bit_length;
+
+    /* The MB-SMF answered the ContextUpdate of the Distribution Setup with success: the node has established shared
+     * delivery of the session through this AMF. Until then the entry is a setup under way. */
+    bool established;
 } amf_mbs_multicast_gnb_context_t;
 
 void amf_context_init(void);
@@ -1515,6 +1519,11 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
         const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
         const amf_gnb_t *gnb);
+/* TS 23.247 V19.3.0 clause 7.2.2.4 step 6: "The AMF removes the information of the RAN node from the context of the multicast
+ * MBS session (or location dependent part of the multicast MBS session if an Area Session ID was received)." Returns
+ * false when the node had no entry for the session (or area). */
+bool amf_mbs_multicast_gnb_context_release(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
 void amf_mbs_multicast_gnb_context_fail_setup(amf_mbs_multicast_gnb_context_t *ctx);
 void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);

@@ -13,6 +13,7 @@
 #include "context.h"
 #include "namf-handler.h"
 #include "ngap-build.h"
+#include "ngap-handler.h"
 #include "nmbsmf-build.h"
 
 static int checks, failures;
@@ -315,6 +316,107 @@ static void test_multicast_context_update_carries_ran_node_id(void)
     ogs_sbi_self()->nf_instance = NULL;
 }
 
+/* A DISTRIBUTION RELEASE REQUEST of the NG-RAN node \p gnb as the AMF receives it: encoded and decoded, then handed to the
+ * handler of the NGAP state machine. The node has a socket that is not open, so what the AMF answers is dropped. */
+static void receive_distribution_release_request(
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area, uint16_t area)
+{
+    ogs_ngap_message_t pdu, decoded;
+    NGAP_InitiatingMessage_t *initiating;
+    NGAP_DistributionReleaseRequest_t *request;
+    NGAP_DistributionReleaseRequestIEs_t *ie;
+    NGAP_MBS_SessionID_t *session_id;
+    ogs_pkbuf_t *pkbuf;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = ogs_calloc(1, sizeof(NGAP_InitiatingMessage_t));
+    initiating = pdu.choice.initiatingMessage;
+    initiating->procedureCode = NGAP_ProcedureCode_id_DistributionRelease;
+    initiating->criticality = NGAP_Criticality_reject;
+    initiating->value.present = NGAP_InitiatingMessage__value_PR_DistributionReleaseRequest;
+    request = ogs_calloc(1, sizeof(*request));
+    initiating->value.choice.DistributionReleaseRequest = request;
+    request->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_DistributionReleaseRequest);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_DistributionReleaseRequestIEs__value_PR_MBS_SessionID;
+    session_id = ogs_calloc(1, sizeof(*session_id));
+    ie->value.choice.MBS_SessionID = session_id;
+    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &session_id->tMGI);
+
+    if (has_area) {
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_AreaSessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_DistributionReleaseRequestIEs__value_PR_MBS_AreaSessionID;
+        ie->value.choice.MBS_AreaSessionID = ogs_calloc(1, sizeof(NGAP_MBS_AreaSessionID_t));
+        *ie->value.choice.MBS_AreaSessionID = area;
+    }
+
+    pkbuf = ogs_ngap_encode(&pdu);
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return;
+    memset(&decoded, 0, sizeof(decoded));
+    CHECK(ogs_ngap_decode(&decoded, pkbuf) == OGS_OK);
+    ogs_pkbuf_free(pkbuf);
+
+    ngap_handle_distribution_release_request(gnb, &decoded);
+    ogs_ngap_free(&decoded);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.4 step 6: "The AMF removes the information of the RAN node from the context of the multicast
+ * MBS session (or location dependent part of the multicast MBS session if an Area Session ID was received)." The entry is
+ * found by the node and the session (and area), not by the association. */
+static void test_multicast_release_removes_the_node(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
+    amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
+    amf_mbs_multicast_gnb_context_t *a1, *b1, *a1_area, *a2;
+
+    a1 = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    b1 = amf_mbs_multicast_gnb_context_create(&t1, false, 0, b);
+    a1_area = amf_mbs_multicast_gnb_context_create(&t1, true, 5, a);
+    a2 = amf_mbs_multicast_gnb_context_create(&t2, false, 0, a);
+    CHECK(a1 && b1 && a1_area && a2 && ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 4);
+    CHECK(a1 != b1 && a1 != a1_area && a1 != a2);
+
+    /* the node connects anew: another association, the same node; its DISTRIBUTION RELEASE REQUEST is the entry point */
+    a->id = 77;
+    a->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    a->sctp.sock->fd = INVALID_SOCKET;
+    b->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    b->sctp.sock->fd = INVALID_SOCKET;
+
+    receive_distribution_release_request(a, &t1, false, 0);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 3);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, false, 0, a) == NULL);
+    /* the same node for the same session has no entry any more; the other node, area and session keep theirs */
+    CHECK(!amf_mbs_multicast_gnb_context_release(&t1, false, 0, a));
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, false, 0, b) == b1);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, true, 5, a) == a1_area);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t2, false, 0, a) == a2);
+
+    /* a release for another area of the session releases nothing */
+    receive_distribution_release_request(a, &t1, true, 6);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 3);
+    receive_distribution_release_request(a, &t1, true, 5);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 2);
+    receive_distribution_release_request(b, &t1, false, 0);
+    receive_distribution_release_request(a, &t2, false, 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+
+    ogs_free(a->sctp.sock);
+    ogs_free(b->sctp.sock);
+    ogs_free(a);
+    ogs_free(b);
+}
+
 /* The shutdown of the AMF removes every context, with what each holds. */
 static void test_final_frees_contexts(void)
 {
@@ -345,6 +447,7 @@ int main(void)
     test_find_by_tmgi_ignores_the_case_of_the_service_id();
     test_notify_uri_is_replaced();
     test_multicast_context_update_carries_ran_node_id();
+    test_multicast_release_removes_the_node();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();

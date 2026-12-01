@@ -80,6 +80,7 @@ void amf_nmbsmf_mbs_session_handle_context_update(
 
         ogs_info("MBS Multicast gNB Context[%s]: ContextUpdate succeeded",
                 mc_ctx->tmgi.mbs_service_id);
+        mc_ctx->established = true;
         ngap_send_distribution_setup_response(
                 gnb, &mc_ctx->tmgi,
                 mc_ctx->has_area_session_id, mc_ctx->area_session_id, transfer_pkbuf);

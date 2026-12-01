@@ -6051,9 +6051,10 @@ void ngap_handle_distribution_setup_request(
  * TS 38.413 V18.10.0 cl.8.18.2 (Distribution Release): NG-RAN-initiated, non-UE-associated, realizing
  * TS 23.247 V18.8.0 cl.7.2.2.4 ("Release of shared delivery toward RAN node"). Unlike Distribution Setup,
  * this procedure's own "Unsuccessful Operation" is "Not applicable" (cl.8.18.2.3) -- no Failure message
- * exists at this layer at all, so the AMF always answers with a Response. This AMF's shared-delivery
- * registry (cl.7.2.1.4) does not exist yet, so there is nothing to actually release; answering that the
- * (non-existent) resource is gone is not a fabrication, it is vacuously true.
+ * exists at this layer at all, so the AMF always answers with a Response. The information of the node is removed
+ * from the shared-delivery registry (the entries of amf_mbs_multicast_gnb_context_t) before the answer. The release
+ * of a unicast shared NG-U transport at the MB-SMF (the Shared NG-U TNL Information of the Release Request Transfer,
+ * cl.8.18.2.2) and the leave indication of the last node of the AMF (TS 23.247 cl.7.2.2.4 step 3) are not sent.
  */
 void ngap_handle_distribution_release_request(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
@@ -6104,6 +6105,12 @@ void ngap_handle_distribution_release_request(
 
     if (MBS_AreaSessionID)
         ogs_debug("    MBS Area Session ID[%d]", (int)*MBS_AreaSessionID);
+
+    /* TS 38.413 V19.4.0 clause 8.18.2.2: "the AMF shall send the DISTRIBUTION RELEASE RESPONSE message after successfully
+     * removing the corresponding NG-U resource for the MBS session." The NG-U resource is the information of the
+     * node in the context of the session (TS 23.247 V19.3.0 clause 7.2.2.4 step 6). */
+    amf_mbs_multicast_gnb_context_release(&tmgi,
+            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, gnb);
 
     ngap_send_distribution_release_response(gnb, &tmgi);
 

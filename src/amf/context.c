@@ -4080,6 +4080,24 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     return ctx;
 }
 
+bool amf_mbs_multicast_gnb_context_release(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+{
+    amf_mbs_multicast_gnb_context_t *ctx = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(gnb);
+
+    if (!tmgi->mbs_service_id)
+        return false;
+    ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb);
+    if (!ctx)
+        return false;
+
+    amf_mbs_multicast_gnb_context_remove(ctx);
+    return true;
+}
+
 /*
  * The setup of the shared delivery of a Multicast session cannot go on (no Nmbsmf_MBSSession producer, no answer):
  * the gNB that asked is told with a DISTRIBUTION SETUP FAILURE, TS 38.413 clause 8.18.1.3 ("the AMF shall respond with
