@@ -298,6 +298,8 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
     if (message->MbsN2MessageTransferRspData)
         OpenAPI_mbs_n2_message_transfer_rsp_data_free(
                 message->MbsN2MessageTransferRspData);
+    if (message->MbsCommNotification)
+        OpenAPI_notification_free(message->MbsCommNotification);
     if (message->MbsPolicyCtxtData)
         OpenAPI_mbs_policy_ctxt_data_free(message->MbsPolicyCtxtData);
     if (message->MbsPolicyCtxtDataUpdate)
@@ -1992,6 +1994,9 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->MbsN2MessageTransferRspData) {
         item = OpenAPI_mbs_n2_message_transfer_rsp_data_convertToJSON(
                 message->MbsN2MessageTransferRspData);
+        ogs_assert(item);
+    } else if (message->MbsCommNotification) {
+        item = OpenAPI_notification_convertToJSON(message->MbsCommNotification);
         ogs_assert(item);
     } else if (message->MbsPolicyCtxtData) {
         item = OpenAPI_mbs_policy_ctxt_data_convertToJSON(
@@ -3842,6 +3847,26 @@ static int parse_json(ogs_sbi_message_t *message,
 
         case OpenAPI_service_name_namf_mbs_comm:
             SWITCH(message->h.resource.component[0])
+            /* The notifyUri of an N2MessageTransfer request is the consumer's own: the MB-SMF gives this resource
+             * (TS 29.518 V19.8.0 table 6.6.5.1-1, Notify, POST {notifyUri}). */
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_COMM_NOTIFY)
+                SWITCH(message->h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    if (message->res_status == 0) {
+                        message->MbsCommNotification = OpenAPI_notification_parseFromJSON(item);
+                        if (!message->MbsCommNotification) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                DEFAULT
+                    rv = OGS_ERROR;
+                    ogs_error("Unknown method [%s]", message->h.method);
+                END
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_N2_MESSAGES)
                 SWITCH(message->h.method)
                 CASE(OGS_SBI_HTTP_METHOD_POST)

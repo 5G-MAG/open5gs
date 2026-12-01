@@ -179,6 +179,9 @@ extern "C" {
  * the notifyUri is caller-defined (this SMF's own choice, per namf-build.c), named to match
  * OGS_SBI_RESOURCE_NAME_NF_STATUS_NOTIFY's own "<subject>-notify" convention. */
 #define OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY "mbs-context-status-notify"
+/* This SMF's own callback resource for Namf_MBSCommunication_Notify (TS 29.518 V19.8.0 clause 5.7.2.3, table 6.6.5.1-1: the
+ * notification is POSTed to the {notifyUri} the consumer gave in its N2MessageTransfer request). */
+#define OGS_SBI_RESOURCE_NAME_MBS_COMM_NOTIFY       "mbs-comm-notify"
 /* This SMF's own callback resource for Namf_MT_UEReachabilityInfoNotify (TS 29.518 cl.5.4.2.5.1). The
  * URI is caller-defined: the vendored TS29518_Namf_MT.yaml declares the callback path as
  * "{request.body#/reachabilityNotifyUri}", so the consumer chooses it. Named to the same
@@ -715,6 +718,8 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_nmbsmf_context_update_rsp_data_t *NmbsmfContextUpdateRspData;
     OpenAPI_mbs_n2_message_transfer_req_data_t *MbsN2MessageTransferReqData;
     OpenAPI_mbs_n2_message_transfer_rsp_data_t *MbsN2MessageTransferRspData;
+    /* Namf_MBSCommunication_Notify (TS 29.518 V19.8.0 clause 5.7.2.3), the body of a POST to the notifyUri */
+    OpenAPI_notification_t *MbsCommNotification;
     OpenAPI_mbs_policy_ctxt_data_t *MbsPolicyCtxtData;
     OpenAPI_mbs_policy_ctxt_data_update_t *MbsPolicyCtxtDataUpdate;
     OpenAPI_mbs_policy_data_t *MbsPolicyData;

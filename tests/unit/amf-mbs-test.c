@@ -96,6 +96,79 @@ static void test_n2_message_transfer_ngap_ie_type(void)
     }
 }
 
+/* TS 29.518 V19.8.0 clause 6.6.5.2.3.1: the notification is a POST to the {notifyUri} with the Notification as its body, and table
+ * 6.6.6.2.5-1: mbsSessionId (M), areaSessionId (C), failureList (M, 1..N), notifyCorrelationId (C); table 6.6.6.2.6-1: ranId (M),
+ * ranFailureCause (C), ranFailureIndication (C). The message layer builds it and reads it back on the path of the callback
+ * resource the MB-SMF gives. */
+static void test_mbs_comm_notification_message(void)
+{
+    ogs_sbi_message_t message, parsed;
+    ogs_sbi_request_t *request;
+    OpenAPI_notification_t notification;
+    OpenAPI_list_t *failure_list = OpenAPI_list_create();
+    OpenAPI_tmgi_t *tmgi;
+    OpenAPI_global_ran_node_id_t *ran_id;
+    cJSON *json;
+
+    json = cJSON_Parse("{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"000100\"}}");
+    ran_id = OpenAPI_global_ran_node_id_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(ran_id != NULL);
+    OpenAPI_list_add(failure_list, OpenAPI_ran_failure_create(ran_id, OpenAPI_ng_ap_cause_create(0, 3),
+                OpenAPI_ran_failure_indication_NULL));
+    tmgi = OpenAPI_tmgi_create(ogs_strdup("000001"), OpenAPI_plmn_id_create(ogs_strdup("999"), ogs_strdup("70")));
+
+    memset(&notification, 0, sizeof(notification));
+    notification.mbs_session_id = OpenAPI_mbs_session_id_create(tmgi, NULL, NULL);
+    notification.is_area_session_id = true;
+    notification.area_session_id = 5;
+    notification.failure_list = failure_list;
+    notification.notify_correlation_id = (char *)"corr-1";
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.uri = (char *)"http://127.0.0.30:9999/namf-mbs-comm/v1/mbs-comm-notify";
+    message.MbsCommNotification = &notification;
+    request = ogs_sbi_build_request(&message);
+    CHECK(request != NULL && request->http.content != NULL);
+
+    if (request) {
+        /* the path the MB-SMF's server receives it on */
+        ogs_free(request->h.uri);
+        request->h.uri = ogs_strdup("/namf-mbs-comm/v1/mbs-comm-notify");
+        memset(&parsed, 0, sizeof(parsed));
+        CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+        CHECK(parsed.h.service.name && strcmp(parsed.h.service.name, "namf-mbs-comm") == 0);
+        CHECK(parsed.h.resource.component[0] && strcmp(parsed.h.resource.component[0], "mbs-comm-notify") == 0);
+        CHECK(parsed.MbsCommNotification != NULL);
+        if (parsed.MbsCommNotification) {
+            OpenAPI_notification_t *got = parsed.MbsCommNotification;
+            OpenAPI_ran_failure_t *failure = got->failure_list && got->failure_list->count == 1 ? got->failure_list->first->data : NULL;
+
+            CHECK(got->mbs_session_id && got->mbs_session_id->tmgi &&
+                    strcmp(got->mbs_session_id->tmgi->mbs_service_id, "000001") == 0);
+            CHECK(got->is_area_session_id && got->area_session_id == 5);
+            CHECK(got->notify_correlation_id && strcmp(got->notify_correlation_id, "corr-1") == 0);
+            CHECK(failure != NULL && failure->ran_id && failure->ran_id->g_nb_id &&
+                    strcmp(failure->ran_id->g_nb_id->g_nb_value, "000100") == 0);
+            CHECK(failure && failure->ran_failure_cause && failure->ran_failure_cause->group == 0 &&
+                    failure->ran_failure_cause->value == 3);
+            CHECK(failure && failure->ran_failure_indication == OpenAPI_ran_failure_indication_NULL);
+        }
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+
+    OpenAPI_mbs_session_id_free(notification.mbs_session_id);
+    {
+        OpenAPI_lnode_t *node = NULL;
+
+        OpenAPI_list_for_each(failure_list, node)
+            OpenAPI_ran_failure_free(node->data);
+        OpenAPI_list_free(failure_list);
+    }
+}
+
 /* TS 29.518 V18.14.0 cl. 5.6.2.5: "for each N2 MBS Session Management container sent towards the MB-SMF, the AMF
  * shall insert the identifier of the NG-RAN node that generated it in the corresponding entry of the
  * n2MbsSmInfoList attribute." */
@@ -2419,6 +2492,7 @@ int main(int argc, const char *argv[])
 
     test_n2_info_list();
     test_n2_message_transfer_ngap_ie_type();
+    test_mbs_comm_notification_message();
     test_gnb_value_is_right_aligned();
     test_n2_mbs_sm_info_ran_id_key();
     test_n2_info_list_limit();

@@ -137,6 +137,7 @@
 #include "model/nmbsmf_context_update_rsp_data.h"
 #include "model/mbs_n2_message_transfer_req_data.h"
 #include "model/mbs_n2_message_transfer_rsp_data.h"
+#include "model/notification.h"
 
 #include "custom/links.h"
 
