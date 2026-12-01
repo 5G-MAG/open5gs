@@ -94,6 +94,10 @@ static uint64_t bitrate_to_kbps(const char *text)
  * One QosMonitoringData that a PCC rule refers to (TS 29.512 V19.7.0 clauses 4.1.4.4.6, 4.2.3.25 and 5.6.2.40): the type of the QoS
  * monitoring parameter (qosMonParamType, packet delay when it is omitted) decides which of the requested parameters, thresholds and
  * times apply. Congestion information is only reported event triggered (NOTE 3 of clause 4.2.3.25), so periodic is not taken for it.
+ *
+ * avrgWndw ("the averaging window ... may be included", TS 29.512 clause 4.2.3.25.1, table 5.6.2.40-1) is not used: the specifications give the
+ * SMF and N4 nothing to do with it, and the UPF measures the data rate over the averaging window of the QER of the flow (TS 29.244 clause
+ * 5.39.3.4). Implementation choice.
  */
 static void smf_pcc_rule_qos_monitoring(ogs_pcc_rule_t *pcc_rule, OpenAPI_qos_monitoring_data_t *Qm)
 {

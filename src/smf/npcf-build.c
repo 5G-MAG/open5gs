@@ -540,8 +540,9 @@ bool smf_npcf_smpolicycontrol_qos_mon_report_wanted(
  * qosMonReports, qosMonCongReps and qosMonDatRateReps of SmPolicyUpdateContextData are arrays of the QosMonitoringReport of TS 29.512
  * (refPccRuleIds, ulDelays, dlDelays, rtDelays, pdmf, ulCongInfo, dlCongInfo, ulDataRate, dlDataRate); the generated model of that name
  * is the one of TS 29.514 (flows), both YAML files using one schema name, so the reports are added to the JSON of the request.
- * The percentage of the congestion information is an integer (the UPF gives hundredths of a percent, rounded to the nearest), the data
- * rate is a BitRate (the UPF gives kbit/s).
+ * The percentage of the congestion information is an integer (TS 29.512 table 5.6.2.42-1 Uinteger, TS 29.514 table 5.6.2.37-1 0 to 100; both are silent on rounding; TS 29.244 clause
+ * 8.2.171 gives it "up to two decimal points"): implementation choice, the UPF value in hundredths of a percent is rounded to the nearest
+ * integer. The data rate is a BitRate (the UPF gives kbit/s).
  */
 ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_qos_mon_update(
         smf_sess_t *sess, void *data)

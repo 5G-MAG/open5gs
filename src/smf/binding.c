@@ -625,8 +625,25 @@ static bool qos_flow_burst_marking_update(smf_sess_t *sess, smf_bearer_t *qos_fl
  * What the PCC rule asks of the QoS monitoring of its flow, as the control information of one Session Reporting Rule for each type of
  * the parameter (TS 29.244 V19.6.0 table 7.5.2.9-3 and clauses 5.24.4.2, 5.39.3.3, 5.39.3.4): the Packet Delay Thresholds, the Reporting
  * Thresholds, the Minimum Wait Time (event triggered reporting) and the Measurement Period.
- * Choices of this implementation: an absent Minimum Wait Time is sent as 0 and an absent Measurement Period of a packet delay (which
- * clause 5.24.4.2 requires to be present) or of a periodic data rate as SMF_QOS_MON_DEFAULT_PERIOD seconds.
+ *
+ * Implementation choices where the specifications are silent or ask for more than the policy gives:
+ * - Reporting threshold (TS 29.244 clause 5.39.2: "a Reporting threshold for each parameter in Requested QoS Monitoring IE and a Minimum
+ *   Wait Time IE shall be provided as well, if not specified otherwise in this specification for specific QoS parameters"; table 7.5.2.9-3,
+ *   Reporting Thresholds: "shall be present if the Reporting Frequency indicates event triggered QoS monitoring reporting is used and the
+ *   Requested QoS Monitoring indicates UL and/or DL congestion information monitoring or UL and/or DL data rate monitoring"), while the
+ *   threshold attributes of TS 29.512 table 5.6.2.40-1 and TS 29.514 table 5.6.2.34-1 are optional: with an event triggered reporting every
+ *   requested parameter gets a threshold, and 0 (the least that is valid: every result matches it) when the policy gives none.
+ * - Minimum Wait Time: waitTime (TS 29.512 table 5.6.2.40-1: "the minimum waiting time between subsequent reports") has no default; a
+ *   missing one is OGS_PFCP_QOS_MONITORING_DEFAULT_MIN_WAIT seconds, not 0, which would have the UPF report on every event.
+ * - Measurement Period: table 7.5.2.9-3 asks for it with a periodic reporting and, for the packet delay, also with an event triggered one
+ *   (to detect a measurement failure), while repPeriod (TS 29.512 table 5.6.2.40-1) is optional without a default: an absent one is
+ *   SMF_QOS_MON_DEFAULT_PERIOD seconds for the packet delay and for a periodic data rate.
+ * - The percentage of the congestion information is in hundredths of a percent at the UPF (TS 29.244 clause 8.2.240, two decimal points)
+ *   and an integer percent in the policy (TS 29.512 table 5.6.2.40-1, TS 29.514 table 5.6.2.37-1: 0 to 100): the threshold is the
+ *   percent times 100, a value above 100 is taken as 100.
+ * - One Session Reporting Rule for each type of the parameter, the SRR ID being the QFI plus 64 times the type (clause 5.39.2 allows the
+ *   parameters in one control IE or in separate ones; NOTE 2: "It is up to the UPF implementation to derive how to perform the QoS
+ *   measurements for QoS monitoring if multiple SRRs are provisioned for QoS monitoring for the same QoS flow").
  */
 #define SMF_QOS_MON_DEFAULT_PERIOD 10
 
@@ -641,32 +658,42 @@ static bool qos_flow_qos_monitoring_update(smf_sess_t *sess, smf_bearer_t *qos_f
 
     for (t = 0; t < OGS_PCC_RULE_NUM_QOS_MON; t++) {
         bool wanted = pcc_rule->qos_mon[t].presence;
+        bool event = pcc_rule->qos_mon[t].event_triggered;
+        uint64_t thr_dl = pcc_rule->qos_mon[t].thr_dl_presence ? pcc_rule->qos_mon[t].thr_dl : 0;
+        uint64_t thr_ul = pcc_rule->qos_mon[t].thr_ul_presence ? pcc_rule->qos_mon[t].thr_ul : 0;
+        uint64_t thr_rt = pcc_rule->qos_mon[t].thr_rt_presence ? pcc_rule->qos_mon[t].thr_rt : 0;
 
-        /* clause 5.45.3 of TS 23.501: the congestion information is not exposed when ECN marking for L4S is on */
+        /*
+         * The congestion information is not monitored when ECN marking for L4S is on for the flow: TS 29.514 table 5.6.2.7-1 NOTE 3 ("the
+         * indication of L4S and the subscription to congestion monitoring shall not be provided simultaneously") and TS 38.413 clause 9.3.1.266
+         * (one alternative of the request for each flow). Which of the two gives way rests on TS 23.501 clause 5.45.3, which this code does not
+         * hold in its specifications: the marking is kept. It is logged, as the request is not met.
+         */
         if (wanted && t == OGS_PCC_RULE_QOS_MON_CONGESTION && pcc_rule->l4s_ind != OGS_PCC_RULE_L4S_NONE &&
-                sess->pfcp_node && sess->pfcp_node->up_function_features.eml4s)
+                sess->pfcp_node && sess->pfcp_node->up_function_features.eml4s) {
+            ogs_warn("[%s] QoS monitoring of the congestion information is not done: ECN marking for L4S is on for the flow", pcc_rule->id);
             wanted = false;
+        }
 
         if (wanted) {
             memset(&control, 0, sizeof(control));
             control.qfi = qos_flow->qfi;
-            control.event_triggered = pcc_rule->qos_mon[t].event_triggered;
+            control.event_triggered = event;
             control.periodic = pcc_rule->qos_mon[t].periodic;
-            if (control.event_triggered) {
+            if (event) {
                 control.min_wait_presence = true;
-                control.min_wait = pcc_rule->qos_mon[t].wait_time_presence ? pcc_rule->qos_mon[t].wait_time : 0;
+                control.min_wait = pcc_rule->qos_mon[t].wait_time_presence ? pcc_rule->qos_mon[t].wait_time : OGS_PFCP_QOS_MONITORING_DEFAULT_MIN_WAIT;
             }
             switch (t) {
             case OGS_PCC_RULE_QOS_MON_DELAY:
                 control.dl_delay = pcc_rule->qos_mon[t].dl;
                 control.ul_delay = pcc_rule->qos_mon[t].ul;
                 control.rt_delay = pcc_rule->qos_mon[t].rt;
-                control.thr_dl_presence = pcc_rule->qos_mon[t].thr_dl_presence;
-                control.thr_dl = pcc_rule->qos_mon[t].thr_dl;
-                control.thr_ul_presence = pcc_rule->qos_mon[t].thr_ul_presence;
-                control.thr_ul = pcc_rule->qos_mon[t].thr_ul;
-                control.thr_rt_presence = pcc_rule->qos_mon[t].thr_rt_presence;
-                control.thr_rt = pcc_rule->qos_mon[t].thr_rt;
+                if (event) {
+                    control.thr_dl_presence = control.dl_delay; control.thr_dl = thr_dl;
+                    control.thr_ul_presence = control.ul_delay; control.thr_ul = thr_ul;
+                    control.thr_rt_presence = control.rt_delay; control.thr_rt = thr_rt;
+                }
                 /* the period of the periodic reports and of the detection of a measurement failure */
                 control.period_presence = true;
                 control.period = pcc_rule->qos_mon[t].rep_period_presence ? pcc_rule->qos_mon[t].rep_period : SMF_QOS_MON_DEFAULT_PERIOD;
@@ -674,23 +701,21 @@ static bool qos_flow_qos_monitoring_update(smf_sess_t *sess, smf_bearer_t *qos_f
             case OGS_PCC_RULE_QOS_MON_CONGESTION:
                 control.dl_congestion = pcc_rule->qos_mon[t].dl;
                 control.ul_congestion = pcc_rule->qos_mon[t].ul;
-                /* percent of the AF, hundredths of a percent at the UPF; the Measurement Period is absent (clause 5.39.3.3) */
-                if (pcc_rule->qos_mon[t].thr_dl_presence) {
-                    control.thr_con_dl_presence = true;
-                    control.thr_con_dl = pcc_rule->qos_mon[t].thr_dl > 100 ? 10000 : pcc_rule->qos_mon[t].thr_dl * 100;
-                }
-                if (pcc_rule->qos_mon[t].thr_ul_presence) {
-                    control.thr_con_ul_presence = true;
-                    control.thr_con_ul = pcc_rule->qos_mon[t].thr_ul > 100 ? 10000 : pcc_rule->qos_mon[t].thr_ul * 100;
+                /* the Measurement Period is absent (clause 5.39.3.3) */
+                if (event) {
+                    control.thr_con_dl_presence = control.dl_congestion;
+                    control.thr_con_dl = thr_dl > 100 ? 10000 : thr_dl * 100;
+                    control.thr_con_ul_presence = control.ul_congestion;
+                    control.thr_con_ul = thr_ul > 100 ? 10000 : thr_ul * 100;
                 }
                 break;
             case OGS_PCC_RULE_QOS_MON_DATA_RATE:
                 control.dl_data_rate = pcc_rule->qos_mon[t].dl;
                 control.ul_data_rate = pcc_rule->qos_mon[t].ul;
-                control.thr_rate_dl_presence = pcc_rule->qos_mon[t].thr_dl_presence;
-                control.thr_rate_dl = pcc_rule->qos_mon[t].thr_dl;
-                control.thr_rate_ul_presence = pcc_rule->qos_mon[t].thr_ul_presence;
-                control.thr_rate_ul = pcc_rule->qos_mon[t].thr_ul;
+                if (event) {
+                    control.thr_rate_dl_presence = control.dl_data_rate; control.thr_rate_dl = thr_dl;
+                    control.thr_rate_ul_presence = control.ul_data_rate; control.thr_rate_ul = thr_ul;
+                }
                 if (control.periodic) {
                     control.period_presence = true;
                     control.period = pcc_rule->qos_mon[t].rep_period_presence ? pcc_rule->qos_mon[t].rep_period : SMF_QOS_MON_DEFAULT_PERIOD;
@@ -698,12 +723,14 @@ static bool qos_flow_qos_monitoring_update(smf_sess_t *sess, smf_bearer_t *qos_f
                 break;
             }
 
-            /* the NG-RAN gives the congestion information of the flow when it is asked to (clause 5.45.3 of TS 23.501) */
+            /* the NG-RAN gives the congestion information of the flow when it is asked to (TS 38.413 clause 9.3.1.266) */
             if (t == OGS_PCC_RULE_QOS_MON_CONGESTION)
                 con_req = (control.dl_congestion ? 2 : 0) | (control.ul_congestion ? 1 : 0);
             /*
-             * The NG-RAN measures its part of the packet delay (clause 5.33.3.2 of TS 23.501): the directions of the delay that the rule
-             * asks for (the round trip needs both) and, as the frequency of the RAN part, the Measurement Period of the UPF (1 to 1800 s).
+             * The NG-RAN measures its part of the packet delay: the directions of the delay that the rule asks for (the round trip needs
+             * both), and QoS Monitoring Reporting Frequency of TS 38.413 clause 9.3.1.12 ("the reporting frequency for RAN part delay for QoS
+             * monitoring", in seconds, 1 to 1800). Implementation choice, as the link to the period of the UPF rests on TS 23.501 clause
+             * 5.33.3.2, which this code does not hold: the frequency is the Measurement Period of the UPF.
              */
             if (t == OGS_PCC_RULE_QOS_MON_DELAY) {
                 ran_req = ((control.dl_delay || control.rt_delay) ? 2 : 0) | ((control.ul_delay || control.rt_delay) ? 1 : 0);
