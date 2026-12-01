@@ -57,6 +57,10 @@ extern int test_gtpu_ping_tos;
  */
 int test_gtpu_send_congestion(
         ogs_socknode_t *node, test_bearer_t *bearer, uint32_t ul, uint32_t dl);
+/* The same with the delay results given or not (the DL Delay Ind. and UL Delay Ind. fields of TS 38.415 clause 5.5.2.2) */
+int test_gtpu_send_qos_monitoring_response_ind(
+        ogs_socknode_t *node, test_bearer_t *bearer, ogs_pkbuf_t *dl,
+        ogs_time_t received_at, bool dl_ind, uint32_t dl_result, bool ul_ind, uint32_t ul_result);
 int test_gtpu_send_slacc_rs(ogs_socknode_t *node, test_bearer_t *bearer);
 int test_gtpu_send_slacc_rs_with_unspecified_source_address(
         ogs_socknode_t *node, test_bearer_t *bearer);

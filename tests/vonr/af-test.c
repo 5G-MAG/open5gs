@@ -5604,9 +5604,10 @@ static void test25_func(abts_case *tc, void *data)
     ABTS_TRUE(tc, test_af_qos_monitoring_respond(gtpu, qos_flow, 20, 30, 5000));
     ogs_msleep(500);
     ABTS_INT_EQUAL(tc, 1, af_sess->notify_qm_count);
-    ABTS_TRUE(tc, af_sess->notify_qm_dl >= 20 && af_sess->notify_qm_dl < 25);
-    ABTS_TRUE(tc, af_sess->notify_qm_ul >= 30 && af_sess->notify_qm_ul < 35);
-    ABTS_TRUE(tc, af_sess->notify_qm_rt >= 50 && af_sess->notify_qm_rt < 60);
+    /* the delay includes the transport time of the probe, which waits in the socket of the test gNB until it reads it */
+    ABTS_TRUE(tc, af_sess->notify_qm_dl >= 20);
+    ABTS_TRUE(tc, af_sess->notify_qm_ul >= 30);
+    ABTS_TRUE(tc, af_sess->notify_qm_rt >= 50);
     ABTS_INT_EQUAL(tc, 0, af_sess->notify_qm_med_comp_n);
 
     /* delays below the thresholds: the next packets are answered, and nothing is reported */
@@ -7201,6 +7202,230 @@ static void test49_func(abts_case *tc, void *data)
     test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
 }
 
+/* The next downlink packet that the test gNB gets, or false when none comes in msec; has_tpdu tells whether it carries a payload packet */
+static bool test_af_read_dl(ogs_socknode_t *gtpu, int msec, ogs_pkbuf_t **pkbuf, ogs_gtp2_header_desc_t *desc, bool *has_tpdu)
+{
+    struct pollfd fds;
+    int hlen;
+
+    memset(&fds, 0, sizeof(fds));
+    fds.fd = gtpu->sock->fd;
+    fds.events = POLLIN;
+    if (poll(&fds, 1, msec) <= 0)
+        return false;
+    *pkbuf = testgnb_gtpu_read(gtpu);
+    if (!*pkbuf)
+        return false;
+    hlen = ogs_gtpu_parse_header(desc, *pkbuf);
+    *has_tpdu = hlen > 0 && (*pkbuf)->len > hlen;
+    return hlen > 0;
+}
+
+/* The response of the test gNB to a probe that it read, with the delay results given or not */
+static void test_af_qos_monitoring_answer(test_bearer_t *qos_flow, ogs_socknode_t *gtpu, ogs_pkbuf_t *probe, ogs_time_t at,
+        bool dl_ind, uint32_t dl_result, bool ul_ind, uint32_t ul_result)
+{
+    ogs_assert(OGS_OK == test_gtpu_send_qos_monitoring_response_ind(gtpu, qos_flow, probe, at, dl_ind, dl_result, ul_ind, ul_result));
+}
+
+/*
+ * TS 29.244 V19.6.0 clause 5.24.4.3: "the UPF shall select one or more downlink payload packets pertaining to every requested QoS flow(s)
+ * whenever available or create one or more dummy downlink GTP-U packets ... otherwise". With downlink traffic on the QoS flow the probe that
+ * is due is carried by one of its payload packets (the PDU Session Container grows by the time stamp, the T-PDU follows); without it a dummy
+ * packet carries it. The measured delay is reported (no threshold: the UPF takes 0, every result matches).
+ */
+static void test50_func(abts_case *tc, void *data)
+{
+    ogs_socknode_t *ngap = NULL;
+    ogs_socknode_t *gtpu = NULL;
+    test_ue_t *test_ue = NULL;
+    test_sess_t *sess = NULL;
+    test_bearer_t *qos_flow = NULL;
+    af_sess_t *af_sess = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_gtp2_header_desc_t desc;
+    bool tpdu = false, found = false;
+    int i;
+
+    test_af_qos_reference_setup(tc, "0000000050",
+            &test_ue, &sess, &af_sess, &ngap, &gtpu);
+    qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
+            "{\"events\":[{\"event\":\"QOS_MONITORING\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":1}],"
+            "\"reqQosMonParams\":[\"DOWNLINK\",\"UPLINK\"]}", false, false);
+
+    /* no traffic yet: the first probe is a dummy packet, a G-PDU without T-PDU; it is answered */
+    ABTS_TRUE(tc, test_af_read_dl(gtpu, 5000, &pkbuf, &desc, &tpdu));
+    ABTS_TRUE(tc, desc.qm.qmp);
+    ABTS_TRUE(tc, !tpdu);
+    test_af_qos_monitoring_answer(qos_flow, gtpu, pkbuf, ogs_time_now(), true, 10, true, 20);
+    ogs_pkbuf_free(pkbuf);
+    ogs_msleep(300);
+    ABTS_INT_EQUAL(tc, 1, af_sess->notify_qm_count);
+
+    /* with downlink traffic the next probe rides on a payload packet */
+    for (i = 0; i < 200 && !found; i++) {
+        ABTS_TRUE(tc, test_af_send_udp_burst(sess, 1, 100));
+        while (test_af_read_dl(gtpu, 10, &pkbuf, &desc, &tpdu)) {
+            if (desc.qm.qmp) {
+                ABTS_TRUE(tc, tpdu);
+                ABTS_INT_EQUAL(tc, qos_flow->qfi, desc.qos_flow_identifier);
+                test_af_qos_monitoring_answer(qos_flow, gtpu, pkbuf, ogs_time_now(), true, 11, true, 21);
+                found = true;
+            }
+            ogs_pkbuf_free(pkbuf);
+            if (found)
+                break;
+        }
+    }
+    ABTS_TRUE(tc, found);
+    ogs_msleep(1500);
+    ABTS_INT_EQUAL(tc, 2, af_sess->notify_qm_count);
+    ABTS_TRUE(tc, af_sess->notify_qm_dl >= 11);
+
+    test_af_qos_reference_delete(tc, test_ue, sess, af_sess, ngap);
+    test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
+}
+
+/*
+ * TS 29.244 clause 5.39.2 and table 7.5.2.9-3: an event triggered monitoring always has a Reporting threshold for its parameters and a
+ * Minimum Wait Time. The AF gives neither for the congestion information: the threshold is 0 (every frame matches) and the Minimum Wait Time
+ * is the default of 5 s, so the second frame is reported when that time is over, not at once.
+ */
+static void test51_func(abts_case *tc, void *data)
+{
+    ogs_socknode_t *ngap = NULL;
+    ogs_socknode_t *gtpu = NULL;
+    test_ue_t *test_ue = NULL;
+    test_sess_t *sess = NULL;
+    test_bearer_t *qos_flow = NULL;
+    af_sess_t *af_sess = NULL;
+    int i;
+
+    test_af_qos_reference_setup(tc, "0000000051",
+            &test_ue, &sess, &af_sess, &ngap, &gtpu);
+    qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
+            "{\"events\":[{\"event\":\"QOS_MONITORING\",\"qosMonParamType\":\"CONGESTION\",\"notifMethod\":\"EVENT_DETECTION\"}],"
+            "\"reqQosMonParams\":[\"DOWNLINK_CONGESTION\"]}", false, false);
+
+    ABTS_INT_EQUAL(tc, OGS_OK, test_gtpu_send_congestion(gtpu, qos_flow, 20000, 500));
+    ogs_msleep(400);
+    ABTS_INT_EQUAL(tc, 1, af_sess->notify_con_count);
+    ABTS_INT_EQUAL(tc, 5, af_sess->notify_con_dl);
+
+    ABTS_INT_EQUAL(tc, OGS_OK, test_gtpu_send_congestion(gtpu, qos_flow, 20000, 700));
+    ogs_msleep(1500);
+    ABTS_INT_EQUAL(tc, 1, af_sess->notify_con_count);
+    for (i = 0; i < 100 && af_sess->notify_con_count < 2; i++)
+        ogs_msleep(100);
+    ABTS_INT_EQUAL(tc, 2, af_sess->notify_con_count);
+    ABTS_INT_EQUAL(tc, 7, af_sess->notify_con_dl);
+
+    test_af_qos_reference_delete(tc, test_ue, sess, af_sess, ngap);
+    test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
+}
+
+/*
+ * TS 38.415 clauses 5.5.3.14 and 5.5.3.16: the delay results of the NG-RAN are part of the delay of their direction. A response that gives the
+ * downlink delay result only measures the downlink delay: the uplink and the round trip delay are not reported as if they were measured.
+ */
+static void test52_func(abts_case *tc, void *data)
+{
+    ogs_socknode_t *ngap = NULL;
+    ogs_socknode_t *gtpu = NULL;
+    test_ue_t *test_ue = NULL;
+    test_sess_t *sess = NULL;
+    test_bearer_t *qos_flow = NULL;
+    af_sess_t *af_sess = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_gtp2_header_desc_t desc;
+    bool tpdu;
+
+    test_af_qos_reference_setup(tc, "0000000052",
+            &test_ue, &sess, &af_sess, &ngap, &gtpu);
+    qos_flow = test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
+            "{\"events\":[{\"event\":\"QOS_MONITORING\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":1}],"
+            "\"reqQosMonParams\":[\"DOWNLINK\",\"UPLINK\",\"ROUND_TRIP\"],"
+            "\"qosMon\":{\"repThreshDl\":0,\"repThreshUl\":0,\"repThreshRp\":0}}", false, false);
+
+    ABTS_TRUE(tc, test_af_read_dl(gtpu, 5000, &pkbuf, &desc, &tpdu));
+    test_af_qos_monitoring_answer(qos_flow, gtpu, pkbuf, ogs_time_now(), true, 40, false, 0);
+    ogs_pkbuf_free(pkbuf);
+    ogs_msleep(400);
+    ABTS_INT_EQUAL(tc, 1, af_sess->notify_qm_count);
+    ABTS_TRUE(tc, af_sess->notify_qm_dl >= 40);
+    ABTS_INT_EQUAL(tc, -1, af_sess->notify_qm_ul);
+    ABTS_INT_EQUAL(tc, -1, af_sess->notify_qm_rt);
+
+    test_af_qos_reference_delete(tc, test_ue, sess, af_sess, ngap);
+    test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
+}
+
+/*
+ * TS 29.514 clause 4.2.2.23.1 NOTE 2: the congestion information has the notification method EVENT_DETECTION only. A request for the
+ * congestion information with PERIODIC is refused with 400, as it asks for what the specification says it cannot ask.
+ */
+static void test53_func(abts_case *tc, void *data)
+{
+    ogs_socknode_t *ngap = NULL;
+    ogs_socknode_t *gtpu = NULL;
+    test_ue_t *test_ue = NULL;
+    test_sess_t *sess = NULL;
+    af_sess_t *af_sess = NULL;
+    af_npcf_policyauthorization_param_t af_param;
+
+    test_af_qos_reference_setup(tc, "0000000053",
+            &test_ue, &sess, &af_sess, &ngap, &gtpu);
+    memset(&af_param, 0, sizeof(af_param));
+    af_param.med_type = OpenAPI_media_type_AUDIO;
+    af_param.qos_type = 1;
+    af_param.flow_type = 98;
+    af_param.qos_mon_json =
+        "{\"events\":[{\"event\":\"QOS_MONITORING\",\"qosMonParamType\":\"CONGESTION\",\"notifMethod\":\"PERIODIC\",\"repPeriod\":5}],"
+        "\"reqQosMonParams\":[\"DOWNLINK_CONGESTION\"]}";
+    af_local_send_to_pcf(af_sess, &af_param,
+            af_npcf_policyauthorization_build_create);
+    ogs_msleep(500);
+    ABTS_INT_EQUAL(tc, OGS_SBI_HTTP_STATUS_BAD_REQUEST, af_sess->last_pcf_status);
+
+    test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
+}
+
+/*
+ * TS 29.512 table 5.6.2.40-1, repPeriod: for an event triggered request it is the interval of the measurement failure report and exists with
+ * the feature PacketDelayFailureReport. With the feature negotiated the 2 s of the AF reach the SMF (the NG-RAN is told that frequency); without
+ * it the SMF has none and uses its default of 10 s.
+ */
+static void test_af_repperiod(abts_case *tc, const char *msin, bool feature, int expected)
+{
+    ogs_socknode_t *ngap = NULL;
+    ogs_socknode_t *gtpu = NULL;
+    test_ue_t *test_ue = NULL;
+    test_sess_t *sess = NULL;
+    af_sess_t *af_sess = NULL;
+
+    test_af_qos_reference_setup(tc, msin,
+            &test_ue, &sess, &af_sess, &ngap, &gtpu);
+    if (!feature)
+        af_sess->policyauthorization_features &= ~((uint64_t)1 << (OGS_SBI_NPCF_POLICYAUTHORIZATION_PACKET_DELAY_FAILURE_REPORT - 1));
+    test_af_qos_mon_create(tc, test_ue, sess, af_sess, ngap,
+            "{\"events\":[{\"event\":\"QOS_MONITORING\",\"notifMethod\":\"EVENT_DETECTION\",\"waitTime\":1,\"repPeriod\":2}],"
+            "\"reqQosMonParams\":[\"DOWNLINK\"],\"qosMon\":{\"repThreshDl\":10}}", false, false);
+    ABTS_INT_EQUAL(tc, expected, sess->qos_ext.qm_freq);
+
+    test_af_qos_reference_delete(tc, test_ue, sess, af_sess, ngap);
+    test_af_qos_reference_cleanup(tc, test_ue, ngap, gtpu);
+}
+
+static void test54_func(abts_case *tc, void *data)
+{
+    test_af_repperiod(tc, "0000000054", true, 2);
+}
+
+static void test55_func(abts_case *tc, void *data)
+{
+    test_af_repperiod(tc, "0000000055", false, 10);
+}
+
 abts_suite *test_af(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -7261,6 +7486,12 @@ abts_suite *test_af(abts_suite *suite)
     abts_run_test(suite, test47_func, NULL);
     abts_run_test(suite, test48_func, NULL);
     abts_run_test(suite, test49_func, NULL);
+    abts_run_test(suite, test50_func, NULL);
+    abts_run_test(suite, test51_func, NULL);
+    abts_run_test(suite, test52_func, NULL);
+    abts_run_test(suite, test53_func, NULL);
+    abts_run_test(suite, test54_func, NULL);
+    abts_run_test(suite, test55_func, NULL);
 
     return suite;
 }

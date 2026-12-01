@@ -235,6 +235,13 @@ int test_gtpu_send_qos_monitoring_response(
         ogs_socknode_t *node, test_bearer_t *bearer, ogs_pkbuf_t *dl,
         ogs_time_t received_at, uint32_t dl_result, uint32_t ul_result)
 {
+    return test_gtpu_send_qos_monitoring_response_ind(node, bearer, dl, received_at, true, dl_result, true, ul_result);
+}
+
+int test_gtpu_send_qos_monitoring_response_ind(
+        ogs_socknode_t *node, test_bearer_t *bearer, ogs_pkbuf_t *dl,
+        ogs_time_t received_at, bool dl_ind, uint32_t dl_result, bool ul_ind, uint32_t ul_result)
+{
     ogs_gtp2_header_desc_t desc;
     ogs_pkbuf_t *ul = NULL;
     ogs_sockaddr_t to;
@@ -263,7 +270,7 @@ int test_gtpu_send_qos_monitoring_response(
 
     ul = ogs_gtpu_build_qos_monitoring_ul(sess->upf_n3_teid, desc.qos_flow_identifier,
             desc.qm.dl_sending_ts, ogs_gtpu_time_to_ntp64(received_at), ogs_gtpu_time_to_ntp64(ogs_time_now()),
-            true, dl_result, true, ul_result);
+            dl_ind, dl_result, ul_ind, ul_result);
     sent = ogs_sendto(node->sock->fd, ul->data, ul->len, 0, &to);
     ogs_pkbuf_free(ul);
     return sent > 0 ? OGS_OK : OGS_ERROR;
