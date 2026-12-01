@@ -724,10 +724,13 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
     OpenAPI_mbs_n2_message_transfer_req_data_t *ReqData = NULL;
     OpenAPI_mbs_session_id_t *mbs_session_id = NULL;
     OpenAPI_mbs_comm_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
+    OpenAPI_list_t *ran_node_id_list = NULL;
+    char *notify_uri = NULL, *supported_features = NULL;
     ogs_pkbuf_t *n2_pkbuf = NULL;
 
     ogs_assert(mbs_sess);
     ogs_assert(param);
+    ogs_assert(param->amf_instance_id);
 
     if (!mbs_sess->tmgi) {
         ogs_error("N2MessageTransfer: MBS session has no TMGI");
@@ -768,10 +771,53 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
     message.part[message.num_of_part].content_type = (char *) OGS_SBI_CONTENT_NGAP_TYPE;
     message.num_of_part++;
 
+    /* TS 23.527 V18.6.0 clause 8.4.1.2 step 3: "but with the request further including the list of NG RAN Node IDs known by the
+     * MB-SMF to have established shared delivery through the respective AMF." and: "the MB-SMF shall include a notification URI
+     * in every Namf_MBSCommunication_N2MessageTransfer Request it sends". TS 29.518 V19.8.0 table 6.6.6.2.2-1: ranNodeIdList and
+     * notifyUri apply to the feature RAN-ID-LIST, which the request indicates in supportedFeatures (TS 29.500 V19.7.1 clause
+     * 6.6.2: "The client invoking that custom operation or notification shall indicate its supported features for that API
+     * within the corresponding HTTP request."). */
+    smf_mbs_shared_node_t *node = NULL;
+
+    ogs_list_for_each(&mbs_sess->shared_node_list, node) {
+        cJSON *json = NULL;
+        OpenAPI_global_ran_node_id_t *ran = NULL;
+
+        if (strcmp(node->amf_instance_id, param->amf_instance_id) != 0)
+            continue;
+        json = cJSON_Parse(node->ran_id);
+        ran = json ? OpenAPI_global_ran_node_id_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        if (!ran) {
+            ogs_error("N2MessageTransfer: NG-RAN ID [%s] cannot be read", node->ran_id);
+            continue;
+        }
+        if (!ran_node_id_list)
+            ran_node_id_list = OpenAPI_list_create();
+        OpenAPI_list_add(ran_node_id_list, ran);
+    }
+
+    {
+        ogs_sbi_server_t *server = ogs_sbi_server_first();
+        ogs_sbi_header_t header;
+        uint64_t features = 0;
+
+        ogs_assert(server);
+        memset(&header, 0, sizeof(header));
+        header.service.name = (char *) OGS_SBI_SERVICE_NAME_NAMF_MBS_COMM;
+        header.api.version = (char *) OGS_SBI_API_V1;
+        header.resource.component[0] = (char *) OGS_SBI_RESOURCE_NAME_MBS_COMM_NOTIFY;
+        notify_uri = ogs_sbi_server_uri(server, &header);
+        ogs_assert(notify_uri);
+
+        OGS_SBI_FEATURES_SET(features, SMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST);
+        supported_features = ogs_uint64_to_string(features);
+    }
+
     ReqData = OpenAPI_mbs_n2_message_transfer_req_data_create(mbs_session_id,
             mbs_sess->location_dependent, mbs_sess->area_session_id, n2_mbs_sm_info,
-            NULL /* supported_features */, NULL /* ran_node_id_list */, NULL /* notify_uri */,
-            NULL /* notify_correlation_id */);
+            supported_features, ran_node_id_list, notify_uri, NULL /* notify_correlation_id */);
     ogs_assert(ReqData);
     message.MbsN2MessageTransferReqData = ReqData;
 

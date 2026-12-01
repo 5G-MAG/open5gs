@@ -1646,6 +1646,7 @@ int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, Ope
 
         memset(&param, 0, sizeof(param));
         param.ngap_ie_type = ngap_ie_type;
+        param.amf_instance_id = amf_ids[i];
 
         /* the instance cached for the service is the AMF of an earlier call: the AMF of this entry is addressed by its
          * instance ID (TS 29.500 V19.7.1 clause 6.10.3.2, 3gpp-Sbi-Discovery-target-nf-instance-id) */

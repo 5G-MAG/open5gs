@@ -97,7 +97,12 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
  * (the data of the builder) */
 typedef struct smf_namf_n2_transfer_param_s {
     OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* MBS_SES_ACT_REQ or MBS_SES_DEACT_REQ */
+    /* the AMF instance the request is for: the NG-RAN Node IDs stored with it are the ranNodeIdList of the request */
+    const char *amf_instance_id;
 } smf_namf_n2_transfer_param_t;
+
+/* TS 29.518 V19.8.0 table 6.6.8-1, Namf_MBSCommunication feature number 1: RAN-ID-LIST */
+#define SMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST 1
 
 /* POST /namf-mbs-comm/v1/n2-messages/transfer, TS 29.518 V19.8.0 table 6.6.3.1.4.1-1 */
 ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *mbs_sess, void *data);

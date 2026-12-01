@@ -1985,13 +1985,16 @@ static void test_shared_delivery_of_a_multicast_session(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+static const char *const ran_a_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
+static const char *const ran_b_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
+
 /* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM
  * Information (Activation, TMGI)) to the AMF" and clause 7.2.5.3 step 5: "the MB-SMF sends Namf_MBSCommunication_N2MessageTransfer
  * Request (TMGI, N2 SM information (Deactivation, TMGI)) to the AMFs." TS 29.518 V19.8.0 table 6.6.6.2.2-1: mbsSessionId (M),
  * areaSessionId (O), n2MbsSmInfo (M); TS 38.413 V19.4.0 clauses 9.3.5.11 and 9.3.5.12: the transfers hold "MBS Session ID | M".
  * The request is read as the AMF reads it (ogs_sbi_parse_request(): the JSON part and the part n2MbsSmInfo refers to). */
 static void check_n2_transfer_request(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ie_type, bool has_area,
-        int area)
+        int area, const char *amf_id, int num_of_ran, const char *first_gnb_value)
 {
     smf_namf_n2_transfer_param_t param;
     ogs_sbi_request_t *request;
@@ -2002,6 +2005,7 @@ static void check_n2_transfer_request(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap
 
     memset(&param, 0, sizeof(param));
     param.ngap_ie_type = ie_type;
+    param.amf_instance_id = amf_id;
     request = smf_namf_mbs_comm_build_n2_message_transfer(mbs_sess, &param);
     CHECK(request != NULL);
     if (!request)
@@ -2021,7 +2025,17 @@ static void check_n2_transfer_request(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap
         CHECK(strcasecmp(data->mbs_session_id->tmgi->mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0);
         CHECK(data->mbs_session_id->ssm == NULL);
         CHECK(data->is_area_session_id == has_area && (!has_area || data->area_session_id == area));
-        CHECK(data->ran_node_id_list == NULL && data->notify_uri == NULL);
+        /* TS 23.527 V18.6.0 clause 8.4.1.2: the list of the NG-RAN Node IDs of the AMF of the request, a notification URI,
+         * and RAN-ID-LIST indicated in supportedFeatures */
+        CHECK(data->ran_node_id_list != NULL && data->ran_node_id_list->count == num_of_ran);
+        if (data->ran_node_id_list && data->ran_node_id_list->count == num_of_ran && num_of_ran > 0) {
+            OpenAPI_global_ran_node_id_t *first = data->ran_node_id_list->first->data;
+
+            CHECK(first && first->g_nb_id && first->g_nb_id->g_nb_value &&
+                    strcmp(first->g_nb_id->g_nb_value, first_gnb_value) == 0);
+        }
+        CHECK(data->notify_uri != NULL && strstr(data->notify_uri, "/namf-mbs-comm/v1/mbs-comm-notify") != NULL);
+        CHECK(data->supported_features != NULL && strcmp(data->supported_features, "1") == 0);
         CHECK(data->n2_mbs_sm_info->ngap_ie_type == ie_type);
         CHECK(data->n2_mbs_sm_info->ngap_data && data->n2_mbs_sm_info->ngap_data->content_id);
         transfer = data->n2_mbs_sm_info->ngap_data && data->n2_mbs_sm_info->ngap_data->content_id ?
@@ -2076,22 +2090,27 @@ static void test_multicast_n2_message_transfer(void)
     ogs_free(mbs_sess->service_type);
     mbs_sess->service_type = ogs_strdup("MULTICAST");
 
-    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, false, 0);
-    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, 0);
+    /* NG-RAN nodes 000001 and 000002 established shared delivery through AMF 1, 000003 through AMF 2 */
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_b_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-2",
+            "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000003\"}}");
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, false, 0, "amf-1", 2, "000001");
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, 0, "amf-2", 1, "000003");
     /* a location dependent session names its area */
     mbs_sess->location_dependent = true;
     mbs_sess->area_session_id = 3;
-    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, true, 3);
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, true, 3, "amf-1", 2, "000001");
 
     /* the update has no transfer built: nothing is sent for it */
     memset(&param, 0, sizeof(param));
     param.ngap_ie_type = OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
+    param.amf_instance_id = "amf-1";
     CHECK(smf_namf_mbs_comm_build_n2_message_transfer(mbs_sess, &param) == NULL);
 
     /* the AMFs of the shared delivery, each once, in the order stored */
-    CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 4) == 0);
-    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", "ran-a");
-    smf_mbs_sess_shared_node_set(mbs_sess, "amf-2", "ran-b");
+    CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 4) == 2);
+    CHECK(strcmp(ids[0], "amf-1") == 0 && strcmp(ids[1], "amf-2") == 0);
     smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", "ran-c");
     smf_mbs_sess_shared_node_set(mbs_sess, "amf-3", "ran-a");
     CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 4) == 3);
@@ -2109,8 +2128,6 @@ static void test_multicast_n2_message_transfer(void)
  * Local broadcast MBS session; updated list of Area Session ID and related MBS service area, for a Location
  * dependent broadcast MBS session" and "the n2MbsInfoChangeInd IE set to "true" or "false""; the resource is
  * mbs-contexts/{mbsContextRef}/update (table 6.5.3.2.4.1-1, POST). */
-static const char *const ran_a_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
-static const char *const ran_b_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
 
 static void test_context_update_request(void)
 {
