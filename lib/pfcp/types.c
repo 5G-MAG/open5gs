@@ -738,6 +738,7 @@ int16_t ogs_pfcp_build_qos_monitoring_control(ogs_tlv_octet_t *octet,
     v[0] = control->qfi & 0x3f;
     size += put_ie(p + size, OGS_PFCP_QFI_TYPE, v, 1);
     v[0] = (control->dl_delay ? 0x01 : 0) | (control->ul_delay ? 0x02 : 0) | (control->rt_delay ? 0x04 : 0) |
+        (control->gtpu_path_monitoring ? 0x08 : 0) |
         (control->dl_congestion ? 0x10 : 0) | (control->ul_congestion ? 0x20 : 0) |
         (control->dl_data_rate ? 0x40 : 0) | (control->ul_data_rate ? 0x80 : 0);
     v[1] = (control->dl_avail_bitrate ? 0x01 : 0) | (control->ul_avail_bitrate ? 0x02 : 0);
@@ -797,13 +798,14 @@ int16_t ogs_pfcp_parse_qos_monitoring_control(
         }
         switch (type) {
         case OGS_PFCP_QFI_TYPE:
-            if (len >= 1) control->qfi = v[0] & 0x3f;
+            if (len >= 1 && !control->qfi) control->qfi = v[0] & 0x3f; /* the first of the QFIs; ogs_pfcp_parse_qos_monitoring_qfis() has all */
             break;
         case OGS_PFCP_REQUESTED_QOS_MONITORING_TYPE:
             if (len >= 1) {
                 control->dl_delay = v[0] & 0x01;
                 control->ul_delay = v[0] & 0x02;
                 control->rt_delay = v[0] & 0x04;
+                control->gtpu_path_monitoring = v[0] & 0x08;
                 control->dl_congestion = v[0] & 0x10;
                 control->ul_congestion = v[0] & 0x20;
                 control->dl_data_rate = v[0] & 0x40;
@@ -851,6 +853,25 @@ int16_t ogs_pfcp_parse_qos_monitoring_control(
         pos += 4 + len;
     }
     return octet->len;
+}
+
+int ogs_pfcp_parse_qos_monitoring_qfis(
+        uint8_t *qfis, int max, const ogs_tlv_octet_t *octet)
+{
+    const uint8_t *p = octet->data;
+    int pos = 0, n = 0;
+
+    while (pos + 4 <= octet->len) {
+        uint16_t type = (p[pos] << 8) | p[pos + 1];
+        uint16_t len = (p[pos + 2] << 8) | p[pos + 3];
+
+        if (pos + 4 + len > octet->len)
+            break;
+        if (type == OGS_PFCP_QFI_TYPE && len >= 1 && n < max)
+            qfis[n++] = p[pos + 4] & 0x3f;
+        pos += 4 + len;
+    }
+    return n;
 }
 
 int16_t ogs_pfcp_build_qos_monitoring_measurement(ogs_tlv_octet_t *octet,

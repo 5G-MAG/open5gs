@@ -1958,7 +1958,7 @@ typedef struct ogs_pfcp_tlv_create_srr_s {
     ogs_tlv_presence_t presence;
     ogs_pfcp_tlv_srr_id_t srr_id;
     ogs_pfcp_tlv_access_availability_control_information_t access_availability_control_information;
-    ogs_pfcp_tlv_qos_monitoring_per_qos_flow_control_information_t qos_monitoring_per_qos_flow_control_information;
+    ogs_pfcp_tlv_qos_monitoring_per_qos_flow_control_information_t qos_monitoring_per_qos_flow_control_information[4];
     ogs_pfcp_tlv_direct_reporting_information_t direct_reporting_information;
     ogs_pfcp_tlv_traffic_parameter_measurement_control_information_t traffic_parameter_measurement_control_information;
     ogs_pfcp_tlv_reporting_control_information_t reporting_control_information;
@@ -1968,7 +1968,7 @@ typedef struct ogs_pfcp_tlv_update_srr_s {
     ogs_tlv_presence_t presence;
     ogs_pfcp_tlv_srr_id_t srr_id;
     ogs_pfcp_tlv_access_availability_control_information_t access_availability_control_information;
-    ogs_pfcp_tlv_qos_monitoring_per_qos_flow_control_information_t qos_monitoring_per_qos_flow_control_information;
+    ogs_pfcp_tlv_qos_monitoring_per_qos_flow_control_information_t qos_monitoring_per_qos_flow_control_information[4];
     ogs_pfcp_tlv_direct_reporting_information_t direct_reporting_information;
     ogs_pfcp_tlv_traffic_parameter_measurement_control_information_t traffic_parameter_measurement_control_information;
 } ogs_pfcp_tlv_update_srr_t;
@@ -2376,7 +2376,7 @@ typedef struct ogs_pfcp_session_establishment_request_s {
     ogs_pfcp_tlv_create_mar_t create_mar;
     ogs_pfcp_tlv_pfcpsereq_flags_t pfcpsereq_flags;
     ogs_pfcp_tlv_create_bridge_router_info_t create_bridge_router_info;
-    ogs_pfcp_tlv_create_srr_t create_srr;
+    ogs_pfcp_tlv_create_srr_t create_srr[8];
     ogs_pfcp_tlv_provide_atsss_control_information_t provide_atsss_control_information;
     ogs_pfcp_tlv_recovery_time_stamp_t recovery_time_stamp;
     ogs_pfcp_tlv_s_nssai_t s_nssai;
@@ -2453,9 +2453,9 @@ typedef struct ogs_pfcp_session_modification_request_s {
     ogs_pfcp_tlv_create_mar_t create_mar;
     ogs_pfcp_tlv_node_id_t node_id;
     ogs_pfcp_tlv_tsc_management_information_ie_within_pfcp_session_modification_request_t tsc_management_information;
-    ogs_pfcp_tlv_remove_srr_t remove_srr;
-    ogs_pfcp_tlv_create_srr_t create_srr;
-    ogs_pfcp_tlv_update_srr_t update_srr;
+    ogs_pfcp_tlv_remove_srr_t remove_srr[8];
+    ogs_pfcp_tlv_create_srr_t create_srr[8];
+    ogs_pfcp_tlv_update_srr_t update_srr[8];
     ogs_pfcp_tlv_provide_atsss_control_information_t provide_atsss_control_information;
     ogs_pfcp_tlv_ethernet_context_information_t ethernet_context_information;
     ogs_pfcp_tlv_access_availability_information_t access_availability_information;

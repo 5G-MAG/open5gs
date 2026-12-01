@@ -313,7 +313,6 @@ typedef struct smf_bearer_s {
         int                 req;
         bool                stop;
     } qos_mon_con;
-    int                 qos_mon_building;   /* the type that the Session Reporting Rule being built is for (set by the sender, read by the builder) */
 
     /*
      * ECN marking for L4S at the UPF (TS 29.512 V19.7.0 clause 4.2.6.2.21): what the rule indicates (OGS_PCC_RULE_L4S_*), what the

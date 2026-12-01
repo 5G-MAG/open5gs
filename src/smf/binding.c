@@ -1146,17 +1146,19 @@ void smf_qos_flow_binding(smf_sess_t *sess)
         /* nothing was sent: no answer will resume the decision */
         sess->binding_install_deferred = false;
     }
-    /* the QoS monitoring of the flows that changed goes to the UP function, one Session Reporting Rule at a time */
+    /* the QoS monitoring of the flows that changed goes to the UP function, one Session Modification Request for each flow */
     {
         smf_bearer_t *qos_flow = NULL;
 
         ogs_list_for_each(&sess->bearer_list, qos_flow) {
             int type;
+            bool pending = false;
 
-            for (type = 0; type < OGS_PCC_RULE_NUM_QOS_MON; type++) {
+            for (type = 0; type < OGS_PCC_RULE_NUM_QOS_MON; type++)
                 if (qos_flow->qos_mon[type].to_send)
-                    ogs_assert(OGS_OK == smf_5gc_pfcp_send_qos_monitoring_request(sess, qos_flow, type));
-            }
+                    pending = true;
+            if (pending)
+                ogs_assert(OGS_OK == smf_5gc_pfcp_send_qos_monitoring_request(sess, qos_flow));
         }
     }
     /* what is pending for the usage monitoring control instances (create, thresholds, PDRs, query) goes to the UP function */

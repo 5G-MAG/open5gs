@@ -274,6 +274,12 @@ bool ogs_pfcp_up_handle_pdr(
                 sendhdr.pdu_set.pssize = pdr->qer->pdu_set_mark.pssize;
                 pdr->qer->pdu_set_mark.presence = false;
             }
+            /* a QoS monitoring probe in a payload packet (clause 5.24.4.3), not in one that carries a PDU Set Information Container */
+            if (pdr->qer->qmp_mark.presence && !sendhdr.pdu_set.presence) {
+                sendhdr.qm.qmp = true;
+                sendhdr.qm.dl_sending_ts = pdr->qer->qmp_mark.dl_sending_ts;
+                pdr->qer->qmp_mark.presence = false;
+            }
         } else if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS &&
                 far->dst_if == OGS_PFCP_INTERFACE_ACCESS &&
                 recvhdr->qos_flow_identifier) {
@@ -1662,13 +1668,21 @@ bool ogs_pfcp_handle_remove_bar(ogs_pfcp_sess_t *sess,
     return false;
 }
 
-/* The SRR of a Create SRR or an Update SRR: the QoS monitoring control of one QoS flow (TS 29.244 V19.6.0 clause 5.39.2) */
+/*
+ * The SRR of a Create SRR or an Update SRR with its QoS monitoring controls (TS 29.244 V19.6.0 clauses 5.39.2 and 7.5.2.9): each QoS
+ * Monitoring per QoS flow Control Information IE may carry several QFIs, and the controls of the IEs are the new list of the rule ("the UPF
+ * shall replace any earlier list by the new received list"). A rule without such an IE has none left: the on-going per QoS flow QoS
+ * monitoring stops ("the Update SRR IE within which the previous QoS Monitoring per QoS Flow Control IE is removed"), which the caller sees as
+ * num_of_qos_monitoring 0. A control that asks for what the UPF does not offer (GTP-U path monitoring without the GPQM feature, the
+ * available bitrate, which no UPF of this code advertises) is refused with a rule creation or modification failure.
+ */
 ogs_pfcp_srr_t *ogs_pfcp_handle_srr(ogs_pfcp_sess_t *sess, bool create,
-        ogs_tlv_octet_t *srr_id, ogs_tlv_octet_t *control,
+        ogs_tlv_octet_t *srr_id, ogs_tlv_octet_t *controls, int num_of_controls,
         uint8_t *cause_value, uint8_t *offending_ie_value)
 {
     ogs_pfcp_srr_t *srr = NULL;
-    ogs_pfcp_qos_monitoring_control_t parsed;
+    ogs_pfcp_qos_monitoring_control_t parsed[OGS_PFCP_MAX_NUM_OF_QOS_MONITORING];
+    int num = 0, i, k;
 
     ogs_assert(sess);
     if (!srr_id || srr_id->len < 1) {
@@ -1677,11 +1691,41 @@ ogs_pfcp_srr_t *ogs_pfcp_handle_srr(ogs_pfcp_sess_t *sess, bool create,
         *offending_ie_value = OGS_PFCP_SRR_ID_TYPE;
         return NULL;
     }
-    if (control && control->len) {
-        if (ogs_pfcp_parse_qos_monitoring_control(&parsed, control) < 0) {
+    for (i = 0; controls && i < num_of_controls; i++) {
+        ogs_pfcp_qos_monitoring_control_t control;
+        uint8_t qfis[OGS_PFCP_MAX_NUM_OF_QOS_MONITORING];
+        int n;
+
+        if (!controls[i].len)
+            continue;
+        if (ogs_pfcp_parse_qos_monitoring_control(&control, &controls[i]) < 0) {
             *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
             *offending_ie_value = OGS_PFCP_QOS_MONITORING_PER_QOS_FLOW_CONTROL_INFORMATION_TYPE;
             return NULL;
+        }
+        if (control.dl_avail_bitrate || control.ul_avail_bitrate ||
+                (control.gtpu_path_monitoring && !ogs_pfcp_self()->up_function_features.gpqm)) {
+            ogs_error("QoS monitoring of the available bitrate or with GTP-U path monitoring is not supported");
+            *cause_value = OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE;
+            *offending_ie_value = OGS_PFCP_QOS_MONITORING_PER_QOS_FLOW_CONTROL_INFORMATION_TYPE;
+            return NULL;
+        }
+        n = ogs_pfcp_parse_qos_monitoring_qfis(qfis, OGS_PFCP_MAX_NUM_OF_QOS_MONITORING, &controls[i]);
+        if (n < 1) {
+            *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+            *offending_ie_value = OGS_PFCP_QFI_TYPE;
+            return NULL;
+        }
+        for (k = 0; k < n; k++) {
+            if (num >= OGS_PFCP_MAX_NUM_OF_QOS_MONITORING) {
+                ogs_error("Too many QoS flows in the QoS monitoring of one SRR");
+                *cause_value = OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE;
+                *offending_ie_value = OGS_PFCP_QOS_MONITORING_PER_QOS_FLOW_CONTROL_INFORMATION_TYPE;
+                return NULL;
+            }
+            memcpy(&parsed[num], &control, sizeof(control));
+            parsed[num].qfi = qfis[k];
+            num++;
         }
     }
     srr = create ? ogs_pfcp_srr_find_or_add(sess, ((uint8_t *)srr_id->data)[0]) :
@@ -1692,10 +1736,8 @@ ogs_pfcp_srr_t *ogs_pfcp_handle_srr(ogs_pfcp_sess_t *sess, bool create,
         *offending_ie_value = OGS_PFCP_SRR_ID_TYPE;
         return NULL;
     }
-    if (control && control->len) {
-        srr->qos_monitoring_presence = true;
-        memcpy(&srr->qos_monitoring, &parsed, sizeof(parsed));
-    }
+    srr->num_of_qos_monitoring = num;
+    memcpy(srr->qos_monitoring, parsed, sizeof(parsed[0]) * num);
     return srr;
 }
 

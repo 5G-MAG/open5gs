@@ -37,6 +37,9 @@ void upf_qos_monitoring_remove_all(upf_sess_t *sess);
 /* A packet of the NG-RAN with the QMP field set in the UL PDU SESSION INFORMATION frame (t4: when it was received) */
 void upf_qos_monitoring_uplink(upf_sess_t *sess, ogs_gtp2_header_desc_t *header_desc, ogs_time_t t4);
 
+/* A downlink payload packet of a QoS flow goes to the NG-RAN: a probe that is due rides on it; marked() after the packet was handled */
+void upf_qos_monitoring_mark(upf_sess_t *sess, ogs_pfcp_qer_t *qer);
+void upf_qos_monitoring_marked(upf_sess_t *sess, ogs_pfcp_qer_t *qer);
 /* A packet of the data path of a QoS flow (octets of the IP packet): counted for the data rate */
 void upf_qos_monitoring_data(upf_sess_t *sess, uint8_t qfi, uint32_t octets, bool uplink);
 /* The congestion information of the NG-RAN in an uplink packet of the QoS flow */

@@ -139,17 +139,21 @@ typedef struct upf_sess_s {
 #define UPF_MAX_NUM_OF_QOSMON 24
 #define UPF_QOSMON_RATE_SLOTS 256
     bool            qosmon_data_rate;
+    bool            qosmon_probe_pending;   /* some entry waits for a downlink payload packet of its QoS flow to carry its probe */
     struct upf_qosmon_s {
         bool            used;
         ogs_pool_id_t   sess_id;        /* for the timer callback */
         uint8_t         srr_id;
         uint8_t         qfi;
+        ogs_pfcp_qos_monitoring_control_t ctl;  /* what the Session Reporting Rule asks for this QoS flow */
         ogs_timer_t     *timer;
         /* packet delay */
         ogs_time_t      result_ref;     /* the last result, or the start of the monitoring or the last failure report: a Measurement Period without a result is a failure */
         ogs_time_t      t1;             /* when the packet with QMP that waits for its response was sent, 0 if none */
         uint64_t        t1_ntp;
         ogs_time_t      last_probe;
+        bool            probe_pending;  /* a probe is due: it goes in the next downlink payload packet of the QoS flow, or as a dummy packet */
+        ogs_time_t      probe_since;
         bool            have_result;    /* a result was measured */
         bool            fresh;          /* ... and no periodic report has carried it yet */
         ogs_time_t      last_periodic;

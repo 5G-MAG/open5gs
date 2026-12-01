@@ -1569,8 +1569,9 @@ typedef struct ogs_pfcp_qos_monitoring_control_s {
     bool ul_congestion;
     bool dl_data_rate;          /* DLDR, ULDR */
     bool ul_data_rate;
-    bool dl_avail_bitrate;      /* DLAB, ULAB (coded and parsed; the UPF does not measure them) */
+    bool dl_avail_bitrate;      /* DLAB, ULAB (coded and parsed; a UPF that does not advertise QMABR refuses them) */
     bool ul_avail_bitrate;
+    bool gtpu_path_monitoring;  /* GTPUPM (a UPF that does not advertise GPQM refuses it) */
     bool event_triggered;       /* Reporting Frequency: EVETT, PERIO */
     bool periodic;
     bool thr_dl_presence;
@@ -1615,6 +1616,17 @@ int16_t ogs_pfcp_build_qos_monitoring_control(ogs_tlv_octet_t *octet,
         const ogs_pfcp_qos_monitoring_control_t *control, void *data, int data_len);
 int16_t ogs_pfcp_parse_qos_monitoring_control(
         ogs_pfcp_qos_monitoring_control_t *control, const ogs_tlv_octet_t *octet);
+/* The QFIs of a QoS Monitoring per QoS flow Control Information IE: it may carry several (table 7.5.2.9-3), one is monitored for each. Returns their number (at most max). */
+int ogs_pfcp_parse_qos_monitoring_qfis(
+        uint8_t *qfis, int max, const ogs_tlv_octet_t *octet);
+/* The QoS flows that one Session Reporting Rule monitors, one control for each QFI (clause 5.39.2: "one or more QFI IEs") */
+#define OGS_PFCP_MAX_NUM_OF_QOS_MONITORING 8
+/*
+ * The Minimum Wait Time in seconds that an event triggered monitoring gets when nothing provides one. Implementation choice: TS 29.512 table
+ * 5.6.2.40-1 (waitTime) and TS 29.514 table 5.6.2.34-1 give no default, and clause 5.39.2 of TS 29.244 asks for the Minimum Wait Time with
+ * an event triggered reporting; with 0 the UPF would report every 100 ms (data rate), every probe answer or every uplink frame (congestion).
+ */
+#define OGS_PFCP_QOS_MONITORING_DEFAULT_MIN_WAIT 5
 int16_t ogs_pfcp_build_qos_monitoring_measurement(ogs_tlv_octet_t *octet,
         const ogs_pfcp_qos_monitoring_measurement_t *measurement, void *data, int data_len);
 int16_t ogs_pfcp_parse_qos_monitoring_measurement(

@@ -1012,40 +1012,51 @@ static struct {
     ogs_pfcp_volume_measurement_t vol_meas;
 } usage_report_buf;
 
-/* Create SRR and Update SRR carry the QoS monitoring control of the rule (TS 29.244 V19.6.0 tables 7.5.2.9-1 and 7.5.4.9-1); buf outlives the building of the message */
+/*
+ * Create SRR and Update SRR carry the QoS monitoring controls of the rule, one IE for each (TS 29.244 V19.6.0 tables 7.5.2.9-1 and 7.5.4.9-1:
+ * several IEs of the type may be present); buf outlives the building of the message and holds 128 octets for each of at most four controls.
+ */
+#define QOS_MONITORING_CONTROL_BUF 128
+#define QOS_MONITORING_CONTROL_IES 4
 void ogs_pfcp_build_create_srr(
         ogs_pfcp_tlv_create_srr_t *message, ogs_pfcp_srr_t *srr, void *buf, int buf_len)
 {
+    int i;
+
     ogs_assert(message);
     ogs_assert(srr);
+    ogs_assert(buf_len >= QOS_MONITORING_CONTROL_BUF * QOS_MONITORING_CONTROL_IES);
 
     message->presence = 1;
     message->srr_id.presence = 1;
     message->srr_id.data = &srr->id;
     message->srr_id.len = 1;
-    if (srr->qos_monitoring_presence) {
-        message->qos_monitoring_per_qos_flow_control_information.presence = 1;
+    for (i = 0; i < srr->num_of_qos_monitoring && i < QOS_MONITORING_CONTROL_IES; i++) {
+        message->qos_monitoring_per_qos_flow_control_information[i].presence = 1;
         ogs_pfcp_build_qos_monitoring_control(
-                &message->qos_monitoring_per_qos_flow_control_information,
-                &srr->qos_monitoring, buf, buf_len);
+                &message->qos_monitoring_per_qos_flow_control_information[i],
+                &srr->qos_monitoring[i], (uint8_t *)buf + i * QOS_MONITORING_CONTROL_BUF, QOS_MONITORING_CONTROL_BUF);
     }
 }
 
 void ogs_pfcp_build_update_srr(
         ogs_pfcp_tlv_update_srr_t *message, ogs_pfcp_srr_t *srr, void *buf, int buf_len)
 {
+    int i;
+
     ogs_assert(message);
     ogs_assert(srr);
+    ogs_assert(buf_len >= QOS_MONITORING_CONTROL_BUF * QOS_MONITORING_CONTROL_IES);
 
     message->presence = 1;
     message->srr_id.presence = 1;
     message->srr_id.data = &srr->id;
     message->srr_id.len = 1;
-    if (srr->qos_monitoring_presence) {
-        message->qos_monitoring_per_qos_flow_control_information.presence = 1;
+    for (i = 0; i < srr->num_of_qos_monitoring && i < QOS_MONITORING_CONTROL_IES; i++) {
+        message->qos_monitoring_per_qos_flow_control_information[i].presence = 1;
         ogs_pfcp_build_qos_monitoring_control(
-                &message->qos_monitoring_per_qos_flow_control_information,
-                &srr->qos_monitoring, buf, buf_len);
+                &message->qos_monitoring_per_qos_flow_control_information[i],
+                &srr->qos_monitoring[i], (uint8_t *)buf + i * QOS_MONITORING_CONTROL_BUF, QOS_MONITORING_CONTROL_BUF);
     }
 }
 

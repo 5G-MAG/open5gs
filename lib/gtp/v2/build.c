@@ -118,6 +118,7 @@ ogs_pkbuf_t *ogs_gtp1_build_error_indication(
 }
 
 static void add_pdu_set_information(const ogs_gtp2_header_desc_t *header_desc, ogs_pkbuf_t *pkbuf);
+static void add_dl_qos_monitoring(const ogs_gtp2_header_desc_t *header_desc, ogs_pkbuf_t *pkbuf);
 
 void ogs_gtp2_encapsulate_header(
         ogs_gtp2_header_desc_t *header_desc, ogs_pkbuf_t *pkbuf)
@@ -163,10 +164,47 @@ void ogs_gtp2_encapsulate_header(
 
     ogs_gtp2_fill_header(&gtp_hdesc, &ext_hdesc, pkbuf);
 
+    /* a downlink payload packet that carries a QoS monitoring probe: the PDU Session Container grows by the time stamp */
+    if (header_desc->qm.qmp && header_desc->qos_flow_identifier && !header_desc->pdu_set.presence &&
+            header_desc->pdu_type == OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION &&
+            !header_desc->udp.presence && !header_desc->pdcp_number_presence)
+        add_dl_qos_monitoring(header_desc, pkbuf);
+
     /* the header goes after the PDU Session Container, which must be the last one so far: not with the UDP Port or PDCP Number headers */
     if (header_desc->pdu_set.presence && header_desc->qos_flow_identifier &&
             !header_desc->udp.presence && !header_desc->pdcp_number_presence)
         add_pdu_set_information(header_desc, pkbuf);
+}
+
+/*
+ * The DL PDU SESSION INFORMATION frame with the QMP field and the DL Sending Time Stamp (TS 38.415 V19.1.0 clause 5.5.2.1, TS 29.281
+ * V19.2.0 clause 5.2.2.7) in the PDU Session Container that fill_header has made: the frame is two octets and the time stamp (ten),
+ * the extension header twelve octets in all (length 3).
+ */
+static void add_dl_qos_monitoring(const ogs_gtp2_header_desc_t *header_desc, ogs_pkbuf_t *pkbuf)
+{
+    const int hlen = OGS_GTPV1U_HEADER_LEN + OGS_GTPV1U_EXTENSION_HEADER_LEN; /* the GTP-U header and its optional fields: the container follows */
+    const int old_len = 4, new_len = 12;
+    uint8_t *p;
+    uint16_t length;
+    int k;
+
+    ogs_assert(pkbuf->len >= hlen + old_len);
+    p = pkbuf->data;
+    ogs_assert(p[hlen - 1] == OGS_GTP2_EXTENSION_HEADER_TYPE_PDU_SESSION_CONTAINER);
+    ogs_pkbuf_push(pkbuf, new_len - old_len);
+    p = pkbuf->data;
+    memmove(p, p + (new_len - old_len), hlen);
+    p[hlen] = new_len / 4;
+    p[hlen + 1] = (OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION << 4) | 0x08; /* the QMP field */
+    p[hlen + 2] = header_desc->qos_flow_identifier & 0x3f;
+    for (k = 0; k < 8; k++)
+        p[hlen + 3 + k] = (header_desc->qm.dl_sending_ts >> (56 - 8 * k)) & 0xff;
+    p[hlen + new_len - 1] = OGS_GTP2_EXTENSION_HEADER_TYPE_NO_MORE_EXTENSION_HEADERS;
+    length = (p[2] << 8) | p[3];
+    length += new_len - old_len;
+    p[2] = length >> 8;
+    p[3] = length & 0xff;
 }
 
 /*

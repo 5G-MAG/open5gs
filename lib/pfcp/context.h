@@ -380,6 +380,11 @@ typedef struct ogs_pfcp_qer_s {
         bool                pssize_presence;
         uint32_t            pssize;
     } pdu_set_mark;
+    /* the QoS monitoring probe that the packet in hand carries (TS 29.244 V19.6.0 clause 5.24.4.3): set by the UPF, taken by the encapsulation, which clears presence */
+    struct {
+        bool                presence;
+        uint64_t            dl_sending_ts;
+    } qmp_mark;
 
     ogs_pfcp_sess_t         *sess;
 } ogs_pfcp_qer_t;
@@ -393,13 +398,16 @@ typedef struct ogs_pfcp_bar_s {
     ogs_pfcp_sess_t         *sess;
 } ogs_pfcp_bar_t;
 
-/* A Session Reporting Rule (TS 29.244 V19.6.0 clause 7.5.2.9): here with the QoS monitoring control of one QoS flow */
+/*
+ * A Session Reporting Rule (TS 29.244 V19.6.0 clause 7.5.2.9): here with the QoS monitoring control of its QoS flows, one entry (one QFI)
+ * for each QoS flow of its QoS Monitoring per QoS flow Control Information IEs; none when the rule has no such IE.
+ */
 typedef struct ogs_pfcp_srr_s {
     ogs_lnode_t         lnode;
     ogs_pfcp_sess_t     *sess;
     uint8_t             id;
-    bool                qos_monitoring_presence;
-    ogs_pfcp_qos_monitoring_control_t qos_monitoring;
+    int                 num_of_qos_monitoring;
+    ogs_pfcp_qos_monitoring_control_t qos_monitoring[OGS_PFCP_MAX_NUM_OF_QOS_MONITORING];
 } ogs_pfcp_srr_t;
 
 typedef struct ogs_pfcp_sess_s {

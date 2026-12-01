@@ -722,34 +722,42 @@ int smf_5gc_pfcp_send_usage_monitoring_request(smf_sess_t *sess)
     return rv;
 }
 
-/* The Session Reporting Rule for the QoS monitoring of one type of the parameter of one flow goes to the UPF in a Session Modification Request of its own */
-int smf_5gc_pfcp_send_qos_monitoring_request(smf_sess_t *sess, smf_bearer_t *qos_flow, int type)
+/* The Session Reporting Rules for the QoS monitoring of one flow go to the UPF in one Session Modification Request */
+int smf_5gc_pfcp_send_qos_monitoring_request(smf_sess_t *sess, smf_bearer_t *qos_flow)
 {
-    int rv;
+    int rv, type;
     ogs_pfcp_xact_t *xact = NULL;
-    bool supported = false;
+    bool any = false;
 
     ogs_assert(sess);
     ogs_assert(qos_flow);
-    ogs_assert(type >= 0 && type < OGS_PCC_RULE_NUM_QOS_MON);
 
     /*
      * TS 29.244 V19.6.0 clauses 5.24.4.1, 5.39.3.3 and 5.39.3.4: the SMF may request it when the UPF set the feature flag of the parameter
      * (QFQM for the packet delay, QMCON for the congestion information, QMDRM for the data rate). A rule that goes away is removed whatever.
      */
-    if (sess->pfcp_node) {
-        switch (type) {
-        case OGS_PCC_RULE_QOS_MON_DELAY: supported = sess->pfcp_node->up_function_features.qfqm; break;
-        case OGS_PCC_RULE_QOS_MON_CONGESTION: supported = sess->pfcp_node->up_function_features.qmcon; break;
-        case OGS_PCC_RULE_QOS_MON_DATA_RATE: supported = sess->pfcp_node->up_function_features.qmdrm; break;
+    for (type = 0; type < OGS_PCC_RULE_NUM_QOS_MON; type++) {
+        bool supported = false;
+
+        if (!qos_flow->qos_mon[type].to_send)
+            continue;
+        if (sess->pfcp_node) {
+            switch (type) {
+            case OGS_PCC_RULE_QOS_MON_DELAY: supported = sess->pfcp_node->up_function_features.qfqm; break;
+            case OGS_PCC_RULE_QOS_MON_CONGESTION: supported = sess->pfcp_node->up_function_features.qmcon; break;
+            case OGS_PCC_RULE_QOS_MON_DATA_RATE: supported = sess->pfcp_node->up_function_features.qmdrm; break;
+            }
         }
+        if (!supported && !qos_flow->qos_mon[type].created) {
+            ogs_warn("The UPF does not support this QoS monitoring of a QoS flow (type %d)", type);
+            qos_flow->qos_mon[type].presence = false;
+            qos_flow->qos_mon[type].to_send = false;
+            continue;
+        }
+        any = true;
     }
-    if (!supported && !qos_flow->qos_mon[type].created) {
-        ogs_warn("The UPF does not support this QoS monitoring of a QoS flow (type %d)", type);
-        qos_flow->qos_mon[type].presence = false;
-        qos_flow->qos_mon[type].to_send = false;
+    if (!any)
         return OGS_OK;
-    }
 
     xact = ogs_pfcp_xact_local_create(
             sess->pfcp_node, sess_5gc_timeout, OGS_UINT_TO_POINTER(sess->id));
@@ -761,7 +769,6 @@ int smf_5gc_pfcp_send_qos_monitoring_request(smf_sess_t *sess, smf_bearer_t *qos
     xact->local_seid = sess->smf_n4_seid;
     xact->modify_flags = OGS_PFCP_MODIFY_QOS_MONITORING;
     xact->data = OGS_UINT_TO_POINTER(qos_flow->id);
-    qos_flow->qos_mon_building = type;
 
     rv = smf_pfcp_send_modify_list(sess, smf_n4_build_qos_monitoring_request, xact, 0);
     ogs_expect(rv == OGS_OK);

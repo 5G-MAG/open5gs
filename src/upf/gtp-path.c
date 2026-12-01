@@ -240,8 +240,15 @@ static void _gtpv1_tun_recv_common_cb(
     if (pdr->qer && pdr->qer->pdu_set_marking)
         upf_pdu_set_mark(pdr, recvbuf);
 
+    /* a QoS monitoring probe that is due rides on this payload packet of the QoS flow (clause 5.24.4.3) */
+    if (pdr->qer && sess->qosmon_probe_pending)
+        upf_qos_monitoring_mark(sess, pdr->qer);
+
     ogs_assert(true == ogs_pfcp_up_handle_pdr(
                 pdr, OGS_GTPU_MSGTYPE_GPDU, 0, NULL, recvbuf, &report));
+
+    if (pdr->qer && pdr->qer->qmp_mark.presence)
+        upf_qos_monitoring_marked(sess, pdr->qer);
 
     /*
      * Issue #2210, Discussion #2208, #2209
