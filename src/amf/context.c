@@ -4105,6 +4105,8 @@ void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx)
         ogs_free(ctx->tmgi.mbs_service_id);
     if (ctx->tmgi.expiration_time)
         ogs_free(ctx->tmgi.expiration_time);
+    if (ctx->n2_transfer)
+        ogs_pkbuf_free(ctx->n2_transfer);
 
     // Same pattern as amf_sess_remove()'s own "Free SBI object memory" step.
     if (ogs_list_count(&ctx->sbi.xact_list))

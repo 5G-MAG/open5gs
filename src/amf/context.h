@@ -1259,6 +1259,16 @@ typedef struct amf_mbs_multicast_gnb_context_s {
      * amf_gnb_find_by_id() when needed, the same safe idiom amf_mbs_context_t's own stream_id
      * comment already established, since the raw gNB could disconnect while this entry exists. */
     ogs_pool_id_t gnb_id;
+
+    /*
+     * The NG-RAN node asked to release this shared delivery (TS 38.413 cl.8.18.2), and the AMF is waiting for the
+     * MB-SMF's answer to the ContextUpdate that relays it (TS 29.532 V19.3.0 cl.5.3.2.5.1). n2_transfer is the MBS
+     * Distribution Release Request Transfer of the NG-RAN node, relayed as received; leave_ind is set when no other
+     * NG-RAN node of this AMF holds a shared delivery of the session.
+     */
+    bool releasing;
+    bool leave_ind;
+    ogs_pkbuf_t *n2_transfer;
 } amf_mbs_multicast_gnb_context_t;
 
 void amf_context_init(void);

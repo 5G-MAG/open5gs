@@ -29,6 +29,21 @@ void amf_nmbsmf_mbs_session_handle_context_update(
     ogs_assert(message);
 
     gnb = amf_gnb_find_by_id(mc_ctx->gnb_id);
+    if (mc_ctx->releasing) {
+        /* TS 38.413 V17.10.0 cl.8.18.2.2: the DISTRIBUTION RELEASE RESPONSE follows the removal of the NG-U
+         * resource; the procedure has no failure message, so a failure at the MB-SMF is only logged */
+        if (message->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT &&
+                message->res_status != OGS_SBI_HTTP_STATUS_OK)
+            ogs_error("MBS Multicast gNB Context[%s]: release ContextUpdate failed [%d]",
+                    mc_ctx->tmgi.mbs_service_id, message->res_status);
+        else
+            ogs_info("MBS Multicast gNB Context[%s]: shared delivery released%s", mc_ctx->tmgi.mbs_service_id,
+                    mc_ctx->leave_ind ? " (Leave Indication)" : "");
+        if (gnb)
+            ngap_send_distribution_release_response(gnb, &mc_ctx->tmgi);
+        amf_mbs_multicast_gnb_context_remove(mc_ctx);
+        return;
+    }
     if (!gnb) {
         ogs_warn("MBS Multicast gNB Context[%s]: gNB already gone, "
                 "no Distribution Setup Response/Failure sent",

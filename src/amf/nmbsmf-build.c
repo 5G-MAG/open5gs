@@ -29,6 +29,9 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     OpenAPI_nmbsmf_context_update_req_data_t ContextUpdateReqData;
     OpenAPI_mbs_session_id_t *MbsSessionId = NULL;
     OpenAPI_tmgi_t *Tmgi = NULL;
+    OpenAPI_nmbsmf_n2_mbs_sm_info_t *N2MbsSmInfo = NULL;
+    OpenAPI_ref_to_binary_data_t *n2_ngap_data = NULL;
+    int i;
 
     ogs_assert(mc_ctx);
     ogs_assert(mc_ctx->tmgi.mbs_service_id);
@@ -54,10 +57,36 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     ContextUpdateReqData.mbs_session_id = MbsSessionId;
     ContextUpdateReqData.is_area_session_id = mc_ctx->has_area_session_id;
     ContextUpdateReqData.area_session_id = mc_ctx->area_session_id;
-    ContextUpdateReqData.requested_action = OpenAPI_context_update_action_START;
+    if (mc_ctx->releasing) {
+        /*
+         * TS 29.532 V19.3.0 cl.5.3.2.5.1: "if the NF Service Consumer is the AMF: - RAN Node ID; - N2 MBS Session
+         * Management Container (see MBS Distribution Setup Request Transfer IE and MBS Distribution Release Request
+         * Transfer IE specified in clauses 9.3.5.7 and 9.3.5.10 of 3GPP TS 38.413 [20]), if an N2 MBS Session
+         * Management Container has been received from the NG-RAN; - a Leave Indication, if it is the last NG-RAN
+         * controlled by the AMF serving the multicast MBS session." The requested action is the SMF's.
+         */
+        ogs_assert(mc_ctx->n2_transfer);
+        ContextUpdateReqData.requested_action = OpenAPI_context_update_action_NULL;
+        n2_ngap_data = OpenAPI_ref_to_binary_data_create(ogs_strdup(OGS_SBI_CONTENT_NGAP_SM_ID));
+        ogs_assert(n2_ngap_data);
+        N2MbsSmInfo = OpenAPI_nmbsmf_n2_mbs_sm_info_create(OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ, n2_ngap_data);
+        ogs_assert(N2MbsSmInfo);
+        ContextUpdateReqData.n2_mbs_sm_info = N2MbsSmInfo;
+        if (mc_ctx->leave_ind) {
+            ContextUpdateReqData.is_leave_ind = true;
+            ContextUpdateReqData.leave_ind = 1;
+        }
+        message.part[message.num_of_part].pkbuf = ogs_pkbuf_copy(mc_ctx->n2_transfer);
+        ogs_assert(message.part[message.num_of_part].pkbuf);
+        message.part[message.num_of_part].content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
+        message.part[message.num_of_part].content_type = (char *)OGS_SBI_CONTENT_NGAP_TYPE;
+        message.num_of_part++;
+    } else {
+        ContextUpdateReqData.requested_action = OpenAPI_context_update_action_START;
+    }
     /*
-     * dl_tunnel_info, n2_mbs_sm_info, ran_node_id, leave_ind: not yet populated, all optional per
-     * TS 29.532's own schema.
+     * dl_tunnel_info, ran_node_id, and for a setup n2_mbs_sm_info: not yet populated, all optional per
+     * TS 29.532's own schema. A release relays its N2 container and the Leave Indication, above.
      *
      * ran_node_id in particular is a genuine follow-up, not an oversight: building a correct
      * GlobalRanNodeId needs the requesting gNB's own gNB-ID *bit length*, which amf_gnb_t does not
@@ -76,6 +105,10 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     // OpenAPI_mbs_session_id_free() already cascades into freeing its own owned Tmgi -- a second,
     // separate OpenAPI_tmgi_free(Tmgi) here would double-free it.
     OpenAPI_mbs_session_id_free(MbsSessionId);
+    if (N2MbsSmInfo)
+        OpenAPI_nmbsmf_n2_mbs_sm_info_free(N2MbsSmInfo);
+    for (i = 0; i < message.num_of_part; i++)
+        ogs_pkbuf_free(message.part[i].pkbuf);
 
     return request;
 }
