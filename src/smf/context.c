@@ -5027,6 +5027,24 @@ void smf_mbs_sess_shared_node_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_shared_no
     ogs_free(node);
 }
 
+int smf_mbs_sess_shared_node_remove_ran(smf_mbs_sess_t *mbs_sess, const char *ran_id)
+{
+    smf_mbs_shared_node_t *node = NULL, *next = NULL;
+    int removed = 0;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(ran_id);
+
+    ogs_list_for_each_safe(&mbs_sess->shared_node_list, next, node) {
+        if (strcmp(node->ran_id, ran_id) != 0)
+            continue;
+        smf_mbs_sess_shared_node_remove(mbs_sess, node);
+        removed++;
+    }
+
+    return removed;
+}
+
 int smf_mbs_sess_shared_amf_instances(smf_mbs_sess_t *mbs_sess, const char **ids, int max)
 {
     smf_mbs_shared_node_t *node = NULL;

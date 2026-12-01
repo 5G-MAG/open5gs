@@ -1397,6 +1397,8 @@ bool smf_mbs_sess_shared_node_set(smf_mbs_sess_t *mbs_sess, const char *amf_inst
 smf_mbs_shared_node_t *smf_mbs_sess_shared_node_find(
         smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id);
 void smf_mbs_sess_shared_node_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_shared_node_t *node);
+/* Takes the NG-RAN node out of the context, whatever AMF it is with. Returns the number of entries removed. */
+int smf_mbs_sess_shared_node_remove_ran(smf_mbs_sess_t *mbs_sess, const char *ran_id);
 /* The AMF instances of the shared delivery of the session, each once, in the order they were stored: up to \p max of
  * them go to \p ids (owned by the session). Returns how many there are in all. */
 int smf_mbs_sess_shared_amf_instances(smf_mbs_sess_t *mbs_sess, const char **ids, int max);

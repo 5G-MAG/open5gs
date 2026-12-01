@@ -66,6 +66,19 @@ void smf_namf_mt_handle_ue_reachability_info_notify(
  * The response of an AMF to a Namf_MBSCommunication_N2MessageTransfer request (TS 29.518 V19.8.0 clause 5.7.2.2 step 2a: "On
  * success, the AMF shall respond with a "200 OK" status code with MbsN2MessageTransferRspData data structure."): logged.
  */
+/*
+ * The notification of an AMF about the failure of an N2 message of a multicast MBS session at NG-RAN nodes (TS 29.518 V19.8.0
+ * clause 5.7.2.3, the POST to the notification URI of the N2MessageTransfer request): for each failure the NG-RAN node is taken
+ * out of the context of the session (TS 23.527 V18.6.0 clause 8.4.1.2: "To enable the MB-SMF to be notified about this
+ * failure and to remove the NG RAN node ID from its MBS session context, the MB-SMF shall include a notification URI in every
+ * Namf_MBSCommunication_N2MessageTransfer Request it sends"). Returns the number of entries removed, or -1 when no multicast
+ * session has the MBS Session ID (and Area Session ID) of the notification.
+ */
+int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notification);
+
+/* Namf_MBSCommunication Notify, received at the notification URI the MB-SMF gave: answered "204 No Content" */
+bool smf_namf_handle_mbs_comm_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
 void smf_namf_handle_mbs_multicast_n2_message_transfer_response(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg);
 
 void smf_namf_mt_handle_enable_group_reachability_response(

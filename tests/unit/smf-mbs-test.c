@@ -2123,6 +2123,68 @@ static void test_multicast_n2_message_transfer(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 23.527 V18.6.0 clause 8.4.1.2: "To enable the MB-SMF to be notified about this failure and to remove the NG RAN node ID from
+ * its MBS session context, the MB-SMF shall include a notification URI in every Namf_MBSCommunication_N2MessageTransfer Request
+ * it sends". The notification is read as the MB-SMF receives it (ogs_sbi_parse_request() of a POST to its callback resource):
+ * TS 29.518 V19.8.0 table 6.6.6.2.5-1, mbsSessionId, areaSessionId, failureList (RanFailure: ranId, ranFailureCause or
+ * ranFailureIndication). */
+static void test_mbs_comm_notification(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+    char *mcc, *mnc, text[1200];
+    const char *ran_c =
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000003\"}}";
+    int removed;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_b_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-2", ran_b_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-2", ran_c);
+
+    mcc = ogs_plmn_id_mcc_string(&mbs_sess->tmgi->plmn_id);
+    mnc = ogs_plmn_id_mnc_string(&mbs_sess->tmgi->plmn_id);
+    snprintf(text, sizeof(text),
+            "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"%s\",\"mnc\":\"%s\"}}},"
+            "\"failureList\":[{\"ranId\":%s,\"ranFailureCause\":{\"group\":0,\"value\":3}}],"
+            "\"notifyCorrelationId\":\"corr-1\"}", mbs_sess->tmgi->mbs_service_id, mcc, mnc, ran_b_text);
+    ogs_free(mcc);
+    ogs_free(mnc);
+
+    request = ogs_sbi_request_new();
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/namf-mbs-comm/v1/mbs-comm-notify");
+    request->http.content = ogs_strdup(text);
+    request->http.content_length = strlen(text);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    CHECK(parsed.MbsCommNotification != NULL);
+    if (parsed.MbsCommNotification) {
+        /* the node is out of the lists of both AMFs; the others stay */
+        removed = smf_namf_take_mbs_comm_notification(parsed.MbsCommNotification);
+        CHECK(removed == 2);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 2);
+        CHECK(smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", ran_a_text) != NULL);
+        CHECK(smf_mbs_sess_shared_node_find(mbs_sess, "amf-2", ran_c) != NULL);
+        /* a second notification of the same node finds nothing to remove */
+        CHECK(smf_namf_take_mbs_comm_notification(parsed.MbsCommNotification) == 0);
+        /* a session that no multicast session has: not found */
+        ogs_free(parsed.MbsCommNotification->mbs_session_id->tmgi->mbs_service_id);
+        parsed.MbsCommNotification->mbs_session_id->tmgi->mbs_service_id = ogs_strdup("ABCDEF");
+        CHECK(smf_namf_take_mbs_comm_notification(parsed.MbsCommNotification) == -1);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 2);
+    }
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.518 V18.14.0 cl. 5.6.2.3: the ContextUpdate "shall send a POST request targeting the individual Broadcast
  * MBS session context resource", with "N2 MBS Session Management container", "updated MBS service area, for a
  * Local broadcast MBS session; updated list of Area Session ID and related MBS service area, for a Location
@@ -6521,6 +6583,7 @@ int main(void)
     test_context_update_request();
     test_shared_delivery_of_a_multicast_session();
     test_multicast_n2_message_transfer();
+    test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
     test_ip_multicast_addressing_info_layout();
     test_tmgi_octets();

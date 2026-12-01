@@ -1023,3 +1023,75 @@ void smf_namf_handle_mbs_multicast_n2_message_transfer_response(smf_mbs_sess_t *
             recvmsg->MbsN2MessageTransferRspData->result == OpenAPI_n2_information_transfer_result_N2_INFO_TRANSFER_INITIATED ?
                 "N2_INFO_TRANSFER_INITIATED" : "PARTIAL_N2_INFO_TRANSFER");
 }
+
+int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notification)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_tmgi_t tmgi;
+    OpenAPI_lnode_t *node = NULL;
+    int removed = 0;
+
+    ogs_assert(notification);
+
+    if (!notification->mbs_session_id || !notification->mbs_session_id->tmgi)
+        return -1;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_sbi_parse_tmgi(&tmgi, notification->mbs_session_id->tmgi);
+    mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi, notification->is_area_session_id,
+            (uint16_t)notification->area_session_id);
+    if (!mbs_sess)
+        return -1;
+
+    OpenAPI_list_for_each(notification->failure_list, node) {
+        OpenAPI_ran_failure_t *failure = node->data;
+        char *ran_id = NULL;
+        int n;
+
+        if (!failure || !failure->ran_id)
+            continue;
+        ran_id = smf_mbs_ran_id_text(failure->ran_id);
+        ogs_assert(ran_id);
+        n = smf_mbs_sess_shared_node_remove_ran(mbs_sess, ran_id);
+        ogs_warn("MBS session mbsSessionRef[%s]: the N2 message failed at NG-RAN node %s (%s), %d entr%s removed from the context",
+                mbs_sess->mbs_session_ref, ran_id,
+                failure->ran_failure_cause ? "NGAP cause" : OpenAPI_ran_failure_indication_ToString(failure->ran_failure_indication),
+                n, n == 1 ? "y" : "ies");
+        removed += n;
+        ogs_free(ran_id);
+    }
+
+    return removed;
+}
+
+bool smf_namf_handle_mbs_comm_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    /* table 6.6.6.2.5-1: mbsSessionId (M), failureList (M, 1..N) */
+    if (!recvmsg->MbsCommNotification || !recvmsg->MbsCommNotification->mbs_session_id ||
+            !recvmsg->MbsCommNotification->failure_list) {
+        ogs_error("Namf_MBSCommunication Notify: no Notification, or without mbsSessionId or failureList");
+        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                    "Bad Request", "Namf_MBSCommunication Notify without mbsSessionId or failureList", NULL));
+        return false;
+    }
+
+    if (smf_namf_take_mbs_comm_notification(recvmsg->MbsCommNotification) < 0) {
+        ogs_error("Namf_MBSCommunication Notify: no multicast MBS session of the notification");
+        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, recvmsg,
+                    "Not Found", "no multicast MBS session has the MBS Session ID of the notification", NULL));
+        return false;
+    }
+
+    /* TS 29.518 V19.8.0 clause 5.7.2.3 step 2a: "On success, the NF Service Consumer shall return a "204 No Content" response." */
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    return true;
+}
