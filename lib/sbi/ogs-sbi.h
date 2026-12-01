@@ -119,6 +119,8 @@
 #include "model/mbs_policy_ctxt_data.h"
 #include "model/mbs_policy_ctxt_data_update.h"
 #include "model/mbs_policy_data.h"
+#include "model/charging_data_request.h"
+#include "model/charging_data_response.h"
 #include "model/context_create_req_data.h"
 #include "model/context_create_rsp_data.h"
 #include "model/context_status_notification.h"

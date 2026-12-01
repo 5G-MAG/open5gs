@@ -79,6 +79,9 @@ extern "C" {
 #define OGS_SBI_API_V1_0_0                          "1.0.0"
 #define OGS_SBI_API_V2                              "v2"
 #define OGS_SBI_API_V2_0_0                          "2.0.0"
+/* TS 32.291 V19.7.0 clause 6.1.1 (Nchf_ConvergedCharging): the {apiVersion} "shall be "v3"" */
+#define OGS_SBI_API_V3                              "v3"
+#define OGS_SBI_API_V3_0_0                          "3.0.0"
 
 #define OGS_SBI_RESOURCE_NAME_NF_INSTANCES          "nf-instances"
 #define OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS         "subscriptions"
@@ -158,6 +161,9 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_MBS_SESSIONS          "mbs-sessions"
 #define OGS_SBI_RESOURCE_NAME_MBS_POLICIES          "mbs-policies"
 #define OGS_SBI_RESOURCE_NAME_MBS_CONTEXTS          "mbs-contexts"
+/* TS 32.291 V19.7.0 clause 6.1.3.1: {apiRoot}/nchf-convergedcharging/{apiVersion}/chargingdata, with the custom
+ * operations .../chargingdata/{ChargingDataRef}/update and .../release */
+#define OGS_SBI_RESOURCE_NAME_CHARGING_DATA         "chargingdata"
 #define OGS_SBI_RESOURCE_NAME_N2_MESSAGES           "n2-messages"
 /* This SMF's own callback resource for Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 cl.5.6.2.5) --
  * the notifyUri is caller-defined (this SMF's own choice, per namf-build.c), named to match
@@ -688,6 +694,8 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_mbs_policy_ctxt_data_t *MbsPolicyCtxtData;
     OpenAPI_mbs_policy_ctxt_data_update_t *MbsPolicyCtxtDataUpdate;
     OpenAPI_mbs_policy_data_t *MbsPolicyData;
+    OpenAPI_charging_data_request_t *ChargingDataRequest;
+    OpenAPI_charging_data_response_t *ChargingDataResponse;
     /* The AcceptableMbsServInfo members (accMbsServInfo, accMaxMbsBw) of a problem details body of
      * Npcf_MBSPolicyControl (TS 29.537 MbsExtProblemDetails), as the JSON object; NULL when it has none. */
     cJSON *AcceptableMbsServInfo;

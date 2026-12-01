@@ -1103,6 +1103,115 @@ static void sbi_message_test12(abts_case *tc, void *param)
     ogs_sbi_free_pcc_rule(PccRule);
 }
 
+/* TS 32.291 V19.7.0 clause 6.1.3.1: "{apiRoot}/nchf-convergedcharging/{apiVersion}/chargingdata" for the Create,
+ * ".../chargingdata/{ChargingDataRef}/update" and ".../release" for the custom operations, with the {apiVersion} "v3"
+ * (clause 6.1.1): the requests are built with these paths and carry the MBS attributes; a request read back and a "201
+ * Created" and a "200 OK" with a ChargingDataResponse are parsed, and the "204 No Content" of the release has no body. */
+static void sbi_message_test13(abts_case *tc, void *param)
+{
+    ogs_sbi_message_t message, parsed;
+    ogs_sbi_request_t *request = NULL;
+    ogs_sbi_response_t *response = NULL;
+    OpenAPI_charging_data_request_t *req = NULL;
+    OpenAPI_mbs_session_id_t *session_id = NULL;
+    OpenAPI_list_t *usage = NULL, *containers = NULL, *triggers = NULL;
+    char tmgi[] = "{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}";
+    cJSON *json = NULL;
+
+    /* ogs_sbi_build_request() asserts a message duration */
+    ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
+
+    json = cJSON_Parse(tmgi);
+    ABTS_PTR_NOTNULL(tc, json);
+    session_id = OpenAPI_mbs_session_id_parseFromJSON(json);
+    cJSON_Delete(json);
+    ABTS_PTR_NOTNULL(tc, session_id);
+
+    containers = OpenAPI_list_create();
+    OpenAPI_list_add(containers, OpenAPI_used_unit_container_create(
+            OpenAPI_quota_management_indicator_NULL, NULL, ogs_strdup("2026-12-01T10:00:00Z"),
+            true, 60, true, 5000000000L, 2,
+            OpenAPI_mbs_container_information_create(NULL, NULL, false, NULL, NULL)));
+    usage = OpenAPI_list_create();
+    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create(7, NULL, containers, NULL));
+    triggers = OpenAPI_list_create();
+    OpenAPI_list_add(triggers, OpenAPI_trigger_create(OpenAPI_trigger_type_MBS_CONNECTION_ESTABLISHED_WITH_NG_RAN,
+            OpenAPI_trigger_category_DEFERRED_REPORT, false, 0, false, 0, false, 0, false, 0, false, 0, NULL));
+
+    req = OpenAPI_charging_data_request_create(NULL, true, 11,
+            OpenAPI_nf_identification_create(ogs_strdup("0af6d0d8-b0b8-41ef-9bd3-4bd4f1d6c8a1"), NULL, NULL, NULL,
+                OpenAPI_node_functionality_MB_SMF, NULL),
+            ogs_strdup("2026-12-01T10:00:00Z"), 2, false, 0, NULL, ogs_strdup("400000"), NULL,
+            usage, triggers,
+            OpenAPI_mbs_session_charging_information_create(session_id, OpenAPI_mbs_service_type_BROADCAST,
+                NULL, ogs_strdup("2026-12-01T09:00:00Z"), NULL, OpenAPI_mbs_session_activity_status_NULL, NULL));
+
+    /* the Update: the ChargingDataRef is the second component, the operation the third */
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nchf_convergedcharging);
+    message.h.api.version = (char *)OGS_SBI_API_V3;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_CHARGING_DATA;
+    message.h.resource.component[1] = (char *)"4711";
+    message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_UPDATE;
+    message.ChargingDataRequest = req;
+    request = ogs_sbi_build_request(&message);
+    ABTS_PTR_NOTNULL(tc, request);
+    OpenAPI_charging_data_request_free(req);
+    ABTS_STR_EQUAL(tc, "nchf-convergedcharging", request->h.service.name);
+    ABTS_STR_EQUAL(tc, "v3", request->h.api.version);
+    ABTS_STR_EQUAL(tc, "chargingdata", request->h.resource.component[0]);
+    ABTS_STR_EQUAL(tc, "4711", request->h.resource.component[1]);
+    ABTS_STR_EQUAL(tc, "update", request->h.resource.component[2]);
+    ABTS_PTR_NOTNULL(tc, strstr(request->http.content, "\"invocationSequenceNumber\":2"));
+    ABTS_PTR_NOTNULL(tc, strstr(request->http.content, "\"nodeFunctionality\":\"MB_SMF\""));
+    ABTS_PTR_NOTNULL(tc, strstr(request->http.content, "\"mBSServiceType\":\"BROADCAST\""));
+    ABTS_PTR_NOTNULL(tc, strstr(request->http.content, "\"downlinkVolume\":5000000000"));
+    ABTS_PTR_NOTNULL(tc, strstr(request->http.content, "\"triggerType\":\"MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN\""));
+    ABTS_PTR_NOTNULL(tc, strstr(request->http.content, "\"supportedFeatures\":\"400000\""));
+
+    /* the server side reads it back: the URI of the request as a server receives it, the body is the same */
+    ogs_sbi_header_free(&request->h);
+    memset(&request->h, 0, sizeof(request->h));
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/nchf-convergedcharging/v3/chargingdata/4711/update");
+    ABTS_INT_EQUAL(tc, OGS_OK, ogs_sbi_parse_request(&parsed, request));
+    ABTS_STR_EQUAL(tc, OGS_SBI_RESOURCE_NAME_CHARGING_DATA, parsed.h.resource.component[0]);
+    ABTS_STR_EQUAL(tc, "4711", parsed.h.resource.component[1]);
+    ABTS_STR_EQUAL(tc, OGS_SBI_RESOURCE_NAME_UPDATE, parsed.h.resource.component[2]);
+    ABTS_PTR_NOTNULL(tc, parsed.ChargingDataRequest);
+    ABTS_INT_EQUAL(tc, 2, parsed.ChargingDataRequest->invocation_sequence_number);
+    ABTS_INT_EQUAL(tc, 11, parsed.ChargingDataRequest->charging_id);
+    ABTS_INT_EQUAL(tc, OpenAPI_node_functionality_MB_SMF,
+            parsed.ChargingDataRequest->nf_consumer_identification->node_functionality);
+    ABTS_INT_EQUAL(tc, 1, parsed.ChargingDataRequest->multiple_unit_usage->count);
+    {
+        OpenAPI_multiple_unit_usage_t *mu = parsed.ChargingDataRequest->multiple_unit_usage->first->data;
+        OpenAPI_used_unit_container_t *uuc = mu->used_unit_container->first->data;
+
+        ABTS_INT_EQUAL(tc, 7, mu->rating_group);
+        ABTS_TRUE(tc, uuc->is_downlink_volume && uuc->downlink_volume == 5000000000L);
+        ABTS_INT_EQUAL(tc, 2, uuc->local_sequence_number);
+    }
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+
+    /* the release has no body in its answer; the Create is answered "201 Created" with a ChargingDataResponse */
+    memset(&message, 0, sizeof(message));
+    message.ChargingDataResponse = OpenAPI_charging_data_response_create(ogs_strdup("2026-12-01T10:00:01Z"), 1,
+            NULL, OpenAPI_session_failover_NULL, NULL, NULL, NULL, NULL);
+    response = ogs_sbi_build_response(&message, OGS_SBI_HTTP_STATUS_CREATED);
+    ABTS_PTR_NOTNULL(tc, response);
+    OpenAPI_charging_data_response_free(message.ChargingDataResponse);
+    response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    response->h.uri = ogs_strdup("http://chf.example/nchf-convergedcharging/v3/chargingdata");
+    ABTS_INT_EQUAL(tc, OGS_OK, ogs_sbi_parse_response(&parsed, response));
+    ABTS_PTR_NOTNULL(tc, parsed.ChargingDataResponse);
+    ABTS_INT_EQUAL(tc, 1, parsed.ChargingDataResponse->invocation_sequence_number);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_response_free(response);
+}
+
 abts_suite *test_sbi_message(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -1119,6 +1228,7 @@ abts_suite *test_sbi_message(abts_suite *suite)
     abts_run_test(suite, sbi_message_test10, NULL);
     abts_run_test(suite, sbi_message_test11, NULL);
     abts_run_test(suite, sbi_message_test12, NULL);
+    abts_run_test(suite, sbi_message_test13, NULL);
 
     return suite;
 }

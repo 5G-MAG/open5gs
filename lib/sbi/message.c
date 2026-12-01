@@ -299,6 +299,10 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
                 message->MbsPolicyCtxtDataUpdate);
     if (message->MbsPolicyData)
         OpenAPI_mbs_policy_data_free(message->MbsPolicyData);
+    if (message->ChargingDataRequest)
+        OpenAPI_charging_data_request_free(message->ChargingDataRequest);
+    if (message->ChargingDataResponse)
+        OpenAPI_charging_data_response_free(message->ChargingDataResponse);
     if (message->AcceptableMbsServInfo)
         cJSON_Delete(message->AcceptableMbsServInfo);
 
@@ -1977,6 +1981,14 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->MbsPolicyData) {
         item = OpenAPI_mbs_policy_data_convertToJSON(
                 message->MbsPolicyData);
+        ogs_assert(item);
+    } else if (message->ChargingDataRequest) {
+        item = OpenAPI_charging_data_request_convertToJSON(
+                message->ChargingDataRequest);
+        ogs_assert(item);
+    } else if (message->ChargingDataResponse) {
+        item = OpenAPI_charging_data_response_convertToJSON(
+                message->ChargingDataResponse);
         ogs_assert(item);
     }
 
@@ -3667,6 +3679,41 @@ static int parse_json(ogs_sbi_message_t *message,
                             rv = OGS_ERROR;
                             ogs_error("JSON parse error");
                         }
+                    }
+                }
+                break;
+
+            DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
+        case OpenAPI_service_name_nchf_convergedcharging:
+            /* TS 32.291 V19.7.0 clause 6.1.3: POST /chargingdata (Create, "201 Created" with a ChargingDataResponse),
+             * POST /chargingdata/{ChargingDataRef}/update ("200 OK" with a ChargingDataResponse) and
+             * POST /chargingdata/{ChargingDataRef}/release ("204 No Content", no body). A body of an error response is
+             * a problem details, parsed above. */
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_CHARGING_DATA)
+                if (message->res_status == 0) {
+                    message->ChargingDataRequest =
+                        OpenAPI_charging_data_request_parseFromJSON(item);
+                    if (!message->ChargingDataRequest) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                } else if ((!message->h.resource.component[1] &&
+                            message->res_status == OGS_SBI_HTTP_STATUS_CREATED) ||
+                        (message->h.resource.component[1] && message->h.resource.component[2] &&
+                            !strcmp(message->h.resource.component[2], OGS_SBI_RESOURCE_NAME_UPDATE) &&
+                            message->res_status == OGS_SBI_HTTP_STATUS_OK)) {
+                    message->ChargingDataResponse =
+                        OpenAPI_charging_data_response_parseFromJSON(item);
+                    if (!message->ChargingDataResponse) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
                     }
                 }
                 break;
