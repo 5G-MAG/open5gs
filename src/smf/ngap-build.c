@@ -19,6 +19,7 @@
 
 #include "ngap-build.h"
 #include "mbs-nas.h"
+#include "mbs-join.h"
 
 /**
  * Fill common QoS flow level parameters: 5QI, ARP, and optional GBR/MBR.
@@ -348,8 +349,8 @@ static void l4s_modify_item_ext(NGAP_QosFlowAddOrModifyRequestItem_t *item, smf_
     item->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)container;
 }
 
-ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
-        smf_sess_t *sess)
+static ogs_pkbuf_t *build_pdu_session_resource_setup_request_transfer(
+        smf_sess_t *sess, bool handover)
 {
     smf_bearer_t *qos_flow = NULL;
     ogs_ip_t upf_n3_ip;
@@ -655,8 +656,57 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
         }
     }
 
+    /*
+     * MBS Session Setup Request List (O), criticality ignore in the module ("{ ID id-MBSSessionSetupRequestList
+     * CRITICALITY ignore TYPE MBSSessionSetupRequestList PRESENCE optional }"). TS 38.413 V17.10.0 clause 8.4.2.2: "In
+     * case there are MBS sessions the UE has joined, for all the MBS sessions the UE has joined, the SMF shall, if
+     * supported, include the MBS Session Setup Request List IE within the PDU Session Resource Setup Request Transfer IE
+     * in the HANDOVER REQUEST message." Only the mandatory MBS Session ID is filled, as in the join's Modify Request.
+     */
+    if (handover) {
+        NGAP_MBSSessionSetupRequestList_t *MBSSessionSetupRequestList = NULL;
+        smf_mbs_sess_t *mbs_sess = NULL;
+
+        ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+            NGAP_MBSSessionSetupRequestItem_t *item = NULL;
+
+            if (!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
+                continue;
+
+            if (!MBSSessionSetupRequestList) {
+                ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceSetupRequestTransferIEs_t));
+                ogs_assert(ie);
+                ASN_SEQUENCE_ADD(message.protocolIEs, ie);
+                ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList;
+                ie->criticality = NGAP_Criticality_ignore;
+                ie->value.present = NGAP_PDUSessionResourceSetupRequestTransferIEs__value_PR_MBSSessionSetupRequestList;
+                MBSSessionSetupRequestList = CALLOC(1, sizeof(*MBSSessionSetupRequestList));
+                ogs_assert(MBSSessionSetupRequestList);
+                ie->value.choice.MBSSessionSetupRequestList = MBSSessionSetupRequestList;
+            }
+
+            item = CALLOC(1, sizeof(*item));
+            ogs_assert(item);
+            ASN_SEQUENCE_ADD(&MBSSessionSetupRequestList->list, item);
+            item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
+            ogs_assert(item->mBS_SessionID);
+            ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &item->mBS_SessionID->tMGI);
+            ogs_info("[%d] HANDOVER REQUEST: with MBS session [%d], which the UE has joined", sess->psi, mbs_sess->index);
+        }
+    }
+
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
+}
+
+ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(smf_sess_t *sess)
+{
+    return build_pdu_session_resource_setup_request_transfer(sess, false);
+}
+
+ogs_pkbuf_t *ngap_build_handover_request_transfer(smf_sess_t *sess)
+{
+    return build_pdu_session_resource_setup_request_transfer(sess, true);
 }
 
 ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
