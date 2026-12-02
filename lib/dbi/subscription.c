@@ -852,6 +852,25 @@ int ogs_dbi_subscription_data(char *supi,
 
                 subscription_data->num_of_mbs_allowed_session_id++;
             }
+        } else if (!strcmp(key, OGS_QMC_CONFIG_INFO_STRING) &&
+                BSON_ITER_HOLDS_DOCUMENT(&iter)) {
+            const uint8_t *doc_data = NULL;
+            uint32_t doc_len = 0;
+            bson_t doc;
+            char *json = NULL;
+
+            bson_iter_document(&iter, &doc_len, &doc_data);
+            if (bson_init_static(&doc, doc_data, doc_len) &&
+                    (json = bson_as_relaxed_extended_json(&doc, NULL))) {
+                if (subscription_data->qmc_config_info)
+                    ogs_free(subscription_data->qmc_config_info);
+                subscription_data->qmc_config_info = ogs_strdup(json);
+                ogs_assert(subscription_data->qmc_config_info);
+                bson_free(json);
+            } else {
+                ogs_error("[%s] Cannot read %s", supi,
+                        OGS_QMC_CONFIG_INFO_STRING);
+            }
         } else if (!strcmp(key, OGS_MME_HOST_STRING) &&
             BSON_ITER_HOLDS_UTF8(&iter)) {
             utf8 = bson_iter_utf8(&iter, &length);

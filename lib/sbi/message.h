@@ -430,6 +430,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_FIELDS_GPSIS                       "gpsis"
 #define OGS_SBI_PARAM_FIELDS_SUBSCRIBED_UE_AMBR          "subscribedUeAmbr"
 #define OGS_SBI_PARAM_FIELDS_NSSAI                       "nssai"
+#define OGS_SBI_PARAM_FIELDS_QMC_CONFIG_INFO             "qmcConfigInfo"
 #define OGS_SBI_MAX_NUM_OF_FIELDS                         8
 
 #define OGS_SBI_PARAM_DATASET_NAME_AM                    "AM"

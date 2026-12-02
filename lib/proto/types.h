@@ -193,6 +193,7 @@ bool ogs_pdu_session_id_is_valid(int psi);
 #define OGS_MBS_ALLOWED_STRING "mbs_allowed"
 #define OGS_MBS_ALLOWED_SESSION_ID_STRING "mbs_allowed_session_id"
 #define OGS_MBS_SERVICE_ID_STRING "mbs_service_id"
+#define OGS_QMC_CONFIG_INFO_STRING "qmc_config_info"
 #define OGS_MCC_STRING "mcc"
 #define OGS_MNC_STRING "mnc"
 #define OGS_SST_STRING "sst"
@@ -1020,6 +1021,18 @@ typedef struct ogs_subscription_data_s {
     int num_of_mbs_allowed_session_id;
     ogs_mbs_allowed_session_id_t
         mbs_allowed_session_id[OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID];
+
+    /*
+     * The QMC job of the UE (QoE measurement collection by signalling), as
+     * the JSON text of a QmcConfigInfo of TS 29.571 V19.8.0 table 5.6.4.7-1;
+     * NULL when the subscriber has none. NON-STANDARD: the key
+     * "qmc_config_info" of the subscriber document, a document with the
+     * members of QmcConfigInfo, is how a job is provisioned here. The
+     * interface that gives a job to the UDM (the createMOI of a QMCJob,
+     * TS 28.405 V19.4.0 clause 4.6.1.1 step 1) is management plane and is
+     * not defined by the specifications held.
+     */
+    char *qmc_config_info;
 
     char *imsi;
 

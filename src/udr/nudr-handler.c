@@ -494,6 +494,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
 
     OpenAPI_access_and_mobility_subscription_data_t
         AccessAndMobilitySubscriptionData;
+    OpenAPI_qmc_config_info_t *QmcConfigInfo = NULL;
     OpenAPI_list_t *SessionManagementSubscriptionDataList = NULL;
     OpenAPI_session_management_subscription_data_t
         *SessionManagementSubscriptionData = NULL;
@@ -719,6 +720,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
         bool processGpsi = false;
         bool processUeAmbr = false;
         bool processNssai = false;
+        bool processQmcConfigInfo = false;
 
         /* Apply filtering based on fields query parameter */
         if (recvmsg->param.num_of_fields) {
@@ -733,6 +735,9 @@ bool udr_nudr_dr_handle_subscription_provisioned(
                 CASE(OGS_SBI_PARAM_FIELDS_NSSAI)
                     processNssai = true;
                     break;
+                CASE(OGS_SBI_PARAM_FIELDS_QMC_CONFIG_INFO)
+                    processQmcConfigInfo = true;
+                    break;
                 DEFAULT
                     ogs_error("Unexpected field! [%s]",
                             recvmsg->param.fields[i]);
@@ -742,6 +747,30 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             processGpsi = true;
             processUeAmbr = true;
             processNssai = true;
+            processQmcConfigInfo = true;
+        }
+
+        /*
+         * TS 29.503 V19.7.0 table 6.1.6.2.4-1: "qmcConfigInfo |
+         * QmcConfigInfo | O | 0..1": the QMC job of the subscriber.
+         * A document that is not a QmcConfigInfo gives no job and does not
+         * fail the rest of the data: the UE registers without the job.
+         */
+        if (processQmcConfigInfo && subscription_data.qmc_config_info) {
+            cJSON *json = cJSON_Parse(subscription_data.qmc_config_info);
+
+            if (json) {
+                QmcConfigInfo = OpenAPI_qmc_config_info_parseFromJSON(json);
+                cJSON_Delete(json);
+            }
+            if (QmcConfigInfo) {
+                AccessAndMobilitySubscriptionData.qmc_config_info =
+                    QmcConfigInfo;
+            } else {
+                ogs_error("[%s] %s is not a QmcConfigInfo "
+                        "(TS 29.571 table 5.6.4.7-1): no QMC job is given",
+                        supi, OGS_QMC_CONFIG_INFO_STRING);
+            }
         }
 
         if (processGpsi) {
@@ -1254,6 +1283,9 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             }
         }
         OpenAPI_list_free(SingleNssaiList);
+
+        if (QmcConfigInfo)
+            OpenAPI_qmc_config_info_free(QmcConfigInfo);
     }
     if (processSmfSel) {
         OpenAPI_lnode_t *node = NULL, *node2 = NULL;

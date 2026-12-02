@@ -29,12 +29,13 @@ test5gc_registration_sources = files('''
     reset-test.c
     multi-ue-test.c
     crash-test.c
+    qmc-test.c
 '''.split())
 
 test5gc_registration_exe = executable('registration',
     sources : test5gc_registration_sources,
     c_args : testunit_core_cc_flags,
-    dependencies : libtest5gc_dep)
+    dependencies : [libtest5gc_dep, libcurl_dep])
 
 test('registration',
     test5gc_registration_exe,
