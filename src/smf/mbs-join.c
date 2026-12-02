@@ -83,6 +83,11 @@ bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_
     return true;
 }
 
+bool smf_mbs_sess_has_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
+{
+    return smf_mbs_join_find(mbs_sess, sess_id) != NULL;
+}
+
 unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess);
