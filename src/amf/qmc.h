@@ -55,6 +55,30 @@ struct NGAP_QMCConfigInfo *amf_qmc_build_config_info(
  */
 bool amf_qmc_reference_to_octets(const OpenAPI_qmc_config_info_t *job, uint8_t reference[6]);
 
+/*
+ * What a Data Change Notification of the UDM does to the QMC job of a UE that the AMF holds.
+ *
+ * TS 28.405 V19.4.0 clause 4.6.1.1 step 3: the AMF forwards the parameters of the job "in message UE Context Modification
+ * Request to the impacted gNB"; TS 38.413 V19.4.0 clause 8.3.4.2: "If the QMC Deactivation IE is included in the UE CONTEXT
+ * MODIFICATION REQUEST message, the NG-RAN node shall, if supported, deactivate the QMC configurations therein."
+ */
+typedef struct amf_qmc_change_s {
+    bool configure;             /* the UE has a job to give (the one that the context holds after the change) */
+    bool deactivate;            /* the job that the UE had is to be deactivated, by old_reference */
+    uint8_t old_reference[6];
+} amf_qmc_change_t;
+
+/*
+ * Applies one ChangeItem of a Nudm_SDM Data Change Notification of the Access and Mobility Subscription Data to \p job
+ * (the job of the UE context, replaced or removed) and says in \p out what the NG-RAN node is to be told. The paths that
+ * concern the job are "/qmcConfigInfo" and "" (the whole data); a change below "/qmcConfigInfo" is not applied and
+ * logged. A change that gives the job it already has is no change. Anything else is no concern of the job: OGS_OK and
+ * nothing in \p out. OGS_ERROR, with the reason logged and \p job unchanged, if the item concerns the job and cannot
+ * be applied.
+ */
+int amf_qmc_apply_change(OpenAPI_qmc_config_info_t **job, const OpenAPI_change_item_t *change,
+        amf_qmc_change_t *out, const char *supi);
+
 #ifdef __cplusplus
 }
 #endif

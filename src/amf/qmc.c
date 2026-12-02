@@ -540,3 +540,93 @@ reject:
         ASN_STRUCT_FREE(asn_DEF_NGAP_QMCConfigInfo, info);
     return NULL;
 }
+
+/* The job of the UE becomes \p new_job (NULL: none). The job it had is to be deactivated if it was one that the AMF could give. */
+static void replace_job(OpenAPI_qmc_config_info_t **job, OpenAPI_qmc_config_info_t *new_job, amf_qmc_change_t *out)
+{
+    if (*job) {
+        uint8_t reference[6];
+
+        if (amf_qmc_reference_to_octets(*job, reference)) {
+            out->deactivate = true;
+            memcpy(out->old_reference, reference, sizeof(reference));
+        }
+        OpenAPI_qmc_config_info_free(*job);
+    }
+    *job = new_job;
+    out->configure = new_job != NULL;
+}
+
+int amf_qmc_apply_change(OpenAPI_qmc_config_info_t **job, const OpenAPI_change_item_t *change,
+        amf_qmc_change_t *out, const char *supi)
+{
+    const char *path;
+    bool whole_data;
+    cJSON *json = NULL;
+    OpenAPI_qmc_config_info_t *new_job = NULL;
+
+    ogs_assert(job);
+    ogs_assert(change);
+    ogs_assert(out);
+
+    path = change->path;
+    if (!path)
+        return OGS_OK;
+    whole_data = path[0] == '\0';
+    if (!whole_data && strcmp(path, "/qmcConfigInfo") != 0) {
+        if (strncmp(path, "/qmcConfigInfo/", strlen("/qmcConfigInfo/")) == 0)
+            ogs_warn("[%s] QMC job: a change below /qmcConfigInfo is not applied (path %s), the job is replaced as a "
+                    "whole", supi ? supi : "", path);
+        return OGS_OK;
+    }
+
+    switch (change->op) {
+    case OpenAPI_change_type_ADD:
+    case OpenAPI_change_type_REPLACE:
+        if (!change->new_value || !change->new_value->json) {
+            ogs_error("[%s] QMC job: no new_value in the change of %s", supi ? supi : "", path);
+            return OGS_ERROR;
+        }
+        json = change->new_value->json;
+        if (whole_data) {
+            /* the complete replacement of the data: the job is the one in it, none if it has none */
+            if (!cJSON_IsObject(json))
+                return OGS_OK;
+            json = cJSON_GetObjectItemCaseSensitive(json, "qmcConfigInfo");
+        }
+        if (json && !cJSON_IsNull(json)) {
+            new_job = OpenAPI_qmc_config_info_parseFromJSON(json);
+            if (!new_job) {
+                ogs_error("[%s] QMC job: the new value of %s is not a QmcConfigInfo", supi ? supi : "", path);
+                return OGS_ERROR;
+            }
+            if (*job) {
+                /* the same job again is no change */
+                cJSON *old_json = OpenAPI_qmc_config_info_convertToJSON(*job);
+                cJSON *new_json = OpenAPI_qmc_config_info_convertToJSON(new_job);
+                bool same = old_json && new_json && cJSON_Compare(old_json, new_json, true);
+
+                if (old_json)
+                    cJSON_Delete(old_json);
+                if (new_json)
+                    cJSON_Delete(new_json);
+                if (same) {
+                    OpenAPI_qmc_config_info_free(new_job);
+                    return OGS_OK;
+                }
+            }
+        } else if (!*job) {
+            return OGS_OK;
+        }
+        replace_job(job, new_job, out);
+        return OGS_OK;
+
+    case OpenAPI_change_type__REMOVE:
+        if (*job)
+            replace_job(job, NULL, out);
+        return OGS_OK;
+
+    default:
+        return OGS_OK;
+    }
+}

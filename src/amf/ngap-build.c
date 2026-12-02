@@ -1159,6 +1159,114 @@ ogs_pkbuf_t *ngap_build_ue_context_modification_request(amf_ue_t *amf_ue)
     return ogs_ngap_encode(&pdu);
 }
 
+/*
+ * TS 38.413 V19.4.0 clause 9.2.2.7: "QMC Configuration Information | O | | 9.3.1.223 | | YES | ignore" and "QMC
+ * Deactivation | O | | 9.3.1.222 | | YES | ignore" in the UE CONTEXT MODIFICATION REQUEST, whose other IEs are optional too.
+ * The QoE Reference List of the deactivation is the one reference of the job that the UE had.
+ */
+ogs_pkbuf_t *ngap_build_ue_context_modification_request_qmc(
+        amf_ue_t *amf_ue, bool configure, const uint8_t *old_reference)
+{
+    ran_ue_t *ran_ue = NULL;
+
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_UEContextModificationRequest_t *UEContextModificationRequest = NULL;
+
+    NGAP_UEContextModificationRequestIEs_t *ie = NULL;
+    NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
+    NGAP_RAN_UE_NGAP_ID_t *RAN_UE_NGAP_ID = NULL;
+    NGAP_QMCConfigInfo_t *QMCConfigInfo = NULL;
+    NGAP_QMCDeactivation_t *QMCDeactivation = NULL;
+
+    ogs_assert(amf_ue);
+    ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ogs_assert(ran_ue);
+
+    if (configure) {
+        QMCConfigInfo = amf_qmc_build_config_info(amf_ue->qmc_config_info, &amf_ue->nr_tai.plmn_id, amf_ue->supi);
+    }
+    if (!QMCConfigInfo && !old_reference)
+        return NULL;
+
+    ogs_debug("UEContextModificationRequest(QMC)");
+
+    memset(&pdu, 0, sizeof (NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(NGAP_InitiatingMessage_t));
+
+    initiatingMessage = pdu.choice.initiatingMessage;
+    initiatingMessage->procedureCode = NGAP_ProcedureCode_id_UEContextModification;
+    initiatingMessage->criticality = NGAP_Criticality_reject;
+    initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_UEContextModificationRequest;
+
+    UEContextModificationRequest = CALLOC(1, sizeof(*UEContextModificationRequest));
+    ogs_assert(UEContextModificationRequest);
+    initiatingMessage->value.choice.UEContextModificationRequest = UEContextModificationRequest;
+
+    UEContextModificationRequest->protocolIEs =
+        ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_UEContextModificationRequest);
+    ogs_assert(UEContextModificationRequest->protocolIEs);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_AMF_UE_NGAP_ID;
+    AMF_UE_NGAP_ID = CALLOC(1, sizeof(*AMF_UE_NGAP_ID));
+    ogs_assert(AMF_UE_NGAP_ID);
+    ie->value.choice.AMF_UE_NGAP_ID = AMF_UE_NGAP_ID;
+    asn_uint642INTEGER(AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_RAN_UE_NGAP_ID;
+    RAN_UE_NGAP_ID = CALLOC(1, sizeof(*RAN_UE_NGAP_ID));
+    ogs_assert(RAN_UE_NGAP_ID);
+    ie->value.choice.RAN_UE_NGAP_ID = RAN_UE_NGAP_ID;
+    *RAN_UE_NGAP_ID = ran_ue->ran_ue_ngap_id;
+
+    if (QMCConfigInfo) {
+        ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_QMCConfigInfo;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_QMCConfigInfo;
+        ie->value.choice.QMCConfigInfo = QMCConfigInfo;
+        ogs_info("[%s] QMC job [%s] given to the NG-RAN node in the UE CONTEXT MODIFICATION REQUEST", amf_ue->supi,
+                amf_ue->qmc_config_info->qoe_reference);
+    }
+
+    if (old_reference) {
+        NGAP_QoEReference_t *reference;
+
+        QMCDeactivation = CALLOC(1, sizeof(*QMCDeactivation));
+        ogs_assert(QMCDeactivation);
+        QMCDeactivation->qoEReferenceList = CALLOC(1, sizeof(*QMCDeactivation->qoEReferenceList));
+        ogs_assert(QMCDeactivation->qoEReferenceList);
+        reference = CALLOC(1, sizeof(*reference));
+        ogs_assert(reference);
+        ASN_SEQUENCE_ADD(&QMCDeactivation->qoEReferenceList->list, reference);
+        ogs_asn_buffer_to_OCTET_STRING((void *)old_reference, 6, reference);
+
+        ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_QMCDeactivation;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_QMCDeactivation;
+        ie->value.choice.QMCDeactivation = QMCDeactivation;
+        ogs_info("[%s] QMC job deactivated at the NG-RAN node in the UE CONTEXT MODIFICATION REQUEST", amf_ue->supi);
+    }
+
+    return ogs_ngap_encode(&pdu);
+}
+
 ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
         ran_ue_t *ran_ue, amf_sess_t *sess,
         ogs_pkbuf_t *gmmbuf, ogs_pkbuf_t *n2smbuf)

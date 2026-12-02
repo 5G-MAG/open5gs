@@ -43,6 +43,11 @@ ogs_pkbuf_t *ngap_build_downlink_nas_transport(
 ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
     amf_ue_t *amf_ue, ogs_pkbuf_t *gmmbuf);
 ogs_pkbuf_t *ngap_build_ue_context_modification_request(amf_ue_t *amf_ue);
+/* A UE CONTEXT MODIFICATION REQUEST with only the QMC IEs: the QMC Configuration Information of the job of the UE if
+ * \p configure, and the QMC Deactivation of \p old_reference (six octets) if it is not NULL. NULL, nothing to send, if
+ * neither can be built. */
+ogs_pkbuf_t *ngap_build_ue_context_modification_request_qmc(
+        amf_ue_t *amf_ue, bool configure, const uint8_t *old_reference);
 ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
     ran_ue_t *ran_ue, amf_sess_t *sess,
     ogs_pkbuf_t *gmmbuf, ogs_pkbuf_t *n2smbuf);

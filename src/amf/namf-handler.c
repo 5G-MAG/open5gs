@@ -20,6 +20,7 @@
 #include <ctype.h>
 
 #include "namf-handler.h"
+#include "qmc.h"
 #include "nsmf-handler.h"
 
 #include "nas-path.h"
@@ -974,9 +975,12 @@ int amf_namf_callback_handle_sdm_data_change_notify(
     char *res_name = NULL;
 
     bool ambr_changed = false;
+    amf_qmc_change_t qmc_change;
 
     ogs_assert(stream);
     ogs_assert(recvmsg);
+
+    memset(&qmc_change, 0, sizeof(qmc_change));
 
     ModificationNotification = recvmsg->ModificationNotification;
     if (!ModificationNotification) {
@@ -1019,7 +1023,9 @@ int amf_namf_callback_handle_sdm_data_change_notify(
                 OpenAPI_change_item_t *change_item = node_ci->data;
                 if (update_rat_res(change_item, amf_ue->rat_restrictions) ||
                         update_ambr(change_item, &amf_ue->ue_ambr,
-                            &ambr_changed)) {
+                            &ambr_changed) ||
+                        amf_qmc_apply_change(&amf_ue->qmc_config_info,
+                            change_item, &qmc_change, amf_ue->supi)) {
                     status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
                     goto cleanup;
                 }
@@ -1041,11 +1047,16 @@ int amf_namf_callback_handle_sdm_data_change_notify(
     if (amf_ue) {
         ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
         if (!ran_ue) {
-            ogs_error("NG context has already been removed");
-            /* ran_ue is required for amf_ue_is_rat_restricted() */
+            if (qmc_change.configure || qmc_change.deactivate) {
+                /* the UE is in CM-IDLE: a job it should have is given when it connects (Initial Context Setup) */
+                ogs_info("[%s] QMC job changed while the UE is in CM-IDLE, given when it connects", amf_ue->supi);
+            } else {
+                ogs_error("NG context has already been removed");
+                /* ran_ue is required for amf_ue_is_rat_restricted() */
 
-            ogs_error("Not implemented : Use Implicit De-registration");
-            state = AMF_NETWORK_INITIATED_IMPLICIT_DE_REGISTERED;
+                ogs_error("Not implemented : Use Implicit De-registration");
+                state = AMF_NETWORK_INITIATED_IMPLICIT_DE_REGISTERED;
+            }
 
         } else if (amf_ue_is_rat_restricted(amf_ue)) {
             /*
@@ -1096,6 +1107,22 @@ int amf_namf_callback_handle_sdm_data_change_notify(
             r = ngap_send_to_ran_ue(ran_ue, ngapbuf);
             ogs_expect(r == OGS_OK);
             ogs_assert(r != OGS_ERROR);
+        }
+
+        /* TS 28.405 V19.4.0 clause 4.6.1.1 step 3: the job goes to the NG-RAN node in a UE CONTEXT MODIFICATION
+         * REQUEST, and so does its deactivation (TS 38.413 V19.4.0 clause 8.3.4.2). */
+        if (ran_ue && !amf_ue_is_rat_restricted(amf_ue) &&
+                (qmc_change.configure || qmc_change.deactivate)) {
+            ogs_pkbuf_t *ngapbuf;
+
+            ngapbuf = ngap_build_ue_context_modification_request_qmc(
+                    amf_ue, qmc_change.configure,
+                    qmc_change.deactivate ? qmc_change.old_reference : NULL);
+            if (ngapbuf) {
+                r = ngap_send_to_ran_ue(ran_ue, ngapbuf);
+                ogs_expect(r == OGS_OK);
+                ogs_assert(r != OGS_ERROR);
+            }
         }
     }
 

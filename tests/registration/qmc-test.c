@@ -96,6 +96,35 @@ static char *http_get(const char *url, long *status)
     return text;
 }
 
+/* POST a JSON body over HTTP/2 with prior knowledge; the status is returned (0 if the request failed). */
+static long http_post_json(const char *url, const char *body)
+{
+    CURL *curl;
+    struct curl_slist *headers = NULL;
+    ogs_pkbuf_t *answer;
+    long status = 0;
+
+    answer = ogs_pkbuf_alloc(NULL, OGS_HUGE_LEN);
+    ogs_assert(answer);
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+
+    curl = curl_easy_init();
+    ogs_assert(curl);
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_collect);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, answer);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    if (curl_easy_perform(curl) == CURLE_OK)
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_cleanup(curl);
+    curl_slist_free_all(headers);
+    ogs_pkbuf_free(answer);
+    return status;
+}
+
 static test_ue_t *add_test_ue(const char *msin)
 {
     ogs_nas_5gs_mobile_identity_suci_t mobile_identity_suci;
@@ -419,12 +448,85 @@ typedef struct qmc_seen_s {
     long comm_service_type;
 } qmc_seen_t;
 
+/* The content of a QMC Configuration Information IE (its first item) into \p seen. */
+static void qmc_fill(NGAP_QMCConfigInfo_t *info, qmc_seen_t *seen)
+{
+    NGAP_UEAppLayerMeasInfoItem_t *item;
+    NGAP_UEAppLayerMeasConfigInfo_t *config;
+    int j;
+
+    seen->present = true;
+    seen->num_of_items = info->uEAppLayerMeasInfoList->list.count;
+    if (seen->num_of_items < 1)
+        return;
+    item = info->uEAppLayerMeasInfoList->list.array[0];
+    config = item->uEAppLayerMeasConfigInfo;
+
+    seen->qoe_reference_len = config->qoEReference.size;
+    memcpy(seen->qoe_reference, config->qoEReference.buf, ogs_min(config->qoEReference.size, 16));
+    seen->service_type = config->serviceType;
+
+    if (config->areaScopeOfQMC) {
+        seen->area_present = config->areaScopeOfQMC->present;
+        if (seen->area_present == NGAP_AreaScopeOfQMC_PR_tABased) {
+            NGAP_TAListforQMC_t *list = config->areaScopeOfQMC->choice.tABased->tAListforQMC;
+            seen->num_of_tac = ogs_min(list->list.count, 4);
+            for (j = 0; j < seen->num_of_tac; j++)
+                memcpy(seen->tac[j], list->list.array[j]->buf, 3);
+        }
+    }
+
+    seen->mce_address_len = config->measCollEntityIPAddress.size;
+    memcpy(seen->mce_address, config->measCollEntityIPAddress.buf, ogs_min(config->measCollEntityIPAddress.size, 20));
+
+    if (config->containerForAppLayerMeasConfig) {
+        seen->container_len = config->containerForAppLayerMeasConfig->size;
+        memcpy(seen->container, config->containerForAppLayerMeasConfig->buf,
+                ogs_min(config->containerForAppLayerMeasConfig->size, 64));
+    }
+
+    if (config->sliceSupportListQMC) {
+        seen->num_of_slice = ogs_min(config->sliceSupportListQMC->list.count, 4);
+        for (j = 0; j < seen->num_of_slice; j++) {
+            NGAP_S_NSSAI_t *nssai = config->sliceSupportListQMC->list.array[j]->s_NSSAI;
+            seen->sst[j] = nssai->sST.buf[0];
+            if (nssai->sD) {
+                seen->sd_present[j] = 1;
+                memcpy(seen->sd[j], nssai->sD->buf, 3);
+            }
+        }
+    }
+
+    if (config->mDT_AlignmentInfo && config->mDT_AlignmentInfo->present == NGAP_MDT_AlignmentInfo_PR_s_basedMDT) {
+        seen->trace_id_len = config->mDT_AlignmentInfo->choice.s_basedMDT.size;
+        memcpy(seen->trace_id, config->mDT_AlignmentInfo->choice.s_basedMDT.buf,
+                ogs_min(config->mDT_AlignmentInfo->choice.s_basedMDT.size, 8));
+    }
+
+    if (config->availableRANVisibleQoEMetrics) {
+        seen->buffer_level = config->availableRANVisibleQoEMetrics->applicationLayerBufferLevelList != NULL;
+        seen->playout_delay = config->availableRANVisibleQoEMetrics->playoutDelayForMediaStartup != NULL;
+    }
+
+    if (config->iE_Extensions) {
+        NGAP_ProtocolExtensionContainer_14713P438_t *ext = (NGAP_ProtocolExtensionContainer_14713P438_t *)config->iE_Extensions;
+        for (j = 0; j < ext->list.count; j++) {
+            NGAP_UEAppLayerMeasConfigInfo_ExtIEs_t *ext_ie = ext->list.array[j];
+            if (ext_ie->id == NGAP_ProtocolIE_ID_id_MBSCommServiceType) {
+                ogs_assert(ext_ie->criticality == NGAP_Criticality_ignore);
+                seen->comm_service_type_present = true;
+                seen->comm_service_type = *ext_ie->extensionValue.choice.MBSCommServiceType;
+            }
+        }
+    }
+}
+
 static void qmc_look(ogs_pkbuf_t *recvbuf, qmc_seen_t *seen)
 {
     ogs_pkbuf_t *copy;
     ogs_ngap_message_t message;
     NGAP_InitialContextSetupRequest_t *request;
-    int i, j;
+    int i;
 
     memset(seen, 0, sizeof(*seen));
     copy = ogs_pkbuf_copy(recvbuf);
@@ -436,80 +538,48 @@ static void qmc_look(ogs_pkbuf_t *recvbuf, qmc_seen_t *seen)
 
     for (i = 0; i < OGS_ASN_LIST_COUNT(request->protocolIEs); i++) {
         NGAP_InitialContextSetupRequestIEs_t *ie = OGS_ASN_LIST_GET(request->protocolIEs, i);
-        NGAP_QMCConfigInfo_t *info;
-        NGAP_UEAppLayerMeasInfoItem_t *item;
-        NGAP_UEAppLayerMeasConfigInfo_t *config;
 
         if (ie->id != NGAP_ProtocolIE_ID_id_QMCConfigInfo)
             continue;
         ogs_assert(ie->criticality == NGAP_Criticality_ignore);
-        info = ie->value.choice.QMCConfigInfo;
-        seen->present = true;
-        seen->num_of_items = info->uEAppLayerMeasInfoList->list.count;
-        if (seen->num_of_items < 1)
-            break;
-        item = info->uEAppLayerMeasInfoList->list.array[0];
-        config = item->uEAppLayerMeasConfigInfo;
+        qmc_fill(ie->value.choice.QMCConfigInfo, seen);
+    }
 
-        seen->qoe_reference_len = config->qoEReference.size;
-        memcpy(seen->qoe_reference, config->qoEReference.buf, ogs_min(config->qoEReference.size, 16));
-        seen->service_type = config->serviceType;
+    ogs_ngap_free(&message);
+    ogs_pkbuf_free(copy);
+}
 
-        if (config->areaScopeOfQMC) {
-            seen->area_present = config->areaScopeOfQMC->present;
-            if (seen->area_present == NGAP_AreaScopeOfQMC_PR_tABased) {
-                NGAP_TAListforQMC_t *list = config->areaScopeOfQMC->choice.tABased->tAListforQMC;
-                seen->num_of_tac = ogs_min(list->list.count, 4);
-                for (j = 0; j < seen->num_of_tac; j++)
-                    memcpy(seen->tac[j], list->list.array[j]->buf, 3);
-            }
-        }
+/* What a UE CONTEXT MODIFICATION REQUEST carried: the QMC Configuration Information (into \p seen), and the QoE
+ * references of the QMC Deactivation (the first into \p deactivated, six octets; \p num_deactivated of them). */
+static void qmc_look_modification(ogs_pkbuf_t *recvbuf, qmc_seen_t *seen, uint8_t deactivated[6], int *num_deactivated)
+{
+    ogs_pkbuf_t *copy;
+    ogs_ngap_message_t message;
+    NGAP_UEContextModificationRequest_t *request;
+    int i;
 
-        seen->mce_address_len = config->measCollEntityIPAddress.size;
-        memcpy(seen->mce_address, config->measCollEntityIPAddress.buf,
-                ogs_min(config->measCollEntityIPAddress.size, 20));
+    memset(seen, 0, sizeof(*seen));
+    *num_deactivated = 0;
+    copy = ogs_pkbuf_copy(recvbuf);
+    ogs_assert(copy);
+    ogs_assert(OGS_OK == ogs_ngap_decode(&message, copy));
+    ogs_assert(message.present == NGAP_NGAP_PDU_PR_initiatingMessage);
+    ogs_assert(message.choice.initiatingMessage->procedureCode == NGAP_ProcedureCode_id_UEContextModification);
+    request = message.choice.initiatingMessage->value.choice.UEContextModificationRequest;
 
-        if (config->containerForAppLayerMeasConfig) {
-            seen->container_len = config->containerForAppLayerMeasConfig->size;
-            memcpy(seen->container, config->containerForAppLayerMeasConfig->buf,
-                    ogs_min(config->containerForAppLayerMeasConfig->size, 64));
-        }
+    for (i = 0; i < OGS_ASN_LIST_COUNT(request->protocolIEs); i++) {
+        NGAP_UEContextModificationRequestIEs_t *ie = OGS_ASN_LIST_GET(request->protocolIEs, i);
 
-        if (config->sliceSupportListQMC) {
-            seen->num_of_slice = ogs_min(config->sliceSupportListQMC->list.count, 4);
-            for (j = 0; j < seen->num_of_slice; j++) {
-                NGAP_S_NSSAI_t *nssai = config->sliceSupportListQMC->list.array[j]->s_NSSAI;
-                seen->sst[j] = nssai->sST.buf[0];
-                if (nssai->sD) {
-                    seen->sd_present[j] = 1;
-                    memcpy(seen->sd[j], nssai->sD->buf, 3);
-                }
-            }
-        }
+        if (ie->id == NGAP_ProtocolIE_ID_id_QMCConfigInfo) {
+            ogs_assert(ie->criticality == NGAP_Criticality_ignore);
+            qmc_fill(ie->value.choice.QMCConfigInfo, seen);
+        } else if (ie->id == NGAP_ProtocolIE_ID_id_QMCDeactivation) {
+            NGAP_QoEReferenceList_t *list = ie->value.choice.QMCDeactivation->qoEReferenceList;
 
-        if (config->mDT_AlignmentInfo &&
-                config->mDT_AlignmentInfo->present == NGAP_MDT_AlignmentInfo_PR_s_basedMDT) {
-            seen->trace_id_len = config->mDT_AlignmentInfo->choice.s_basedMDT.size;
-            memcpy(seen->trace_id, config->mDT_AlignmentInfo->choice.s_basedMDT.buf,
-                    ogs_min(config->mDT_AlignmentInfo->choice.s_basedMDT.size, 8));
-        }
-
-        if (config->availableRANVisibleQoEMetrics) {
-            seen->buffer_level = config->availableRANVisibleQoEMetrics->applicationLayerBufferLevelList != NULL;
-            seen->playout_delay = config->availableRANVisibleQoEMetrics->playoutDelayForMediaStartup != NULL;
-        }
-
-        if (config->iE_Extensions) {
-            NGAP_ProtocolExtensionContainer_14713P438_t *ext =
-                (NGAP_ProtocolExtensionContainer_14713P438_t *)config->iE_Extensions;
-            for (j = 0; j < ext->list.count; j++) {
-                NGAP_UEAppLayerMeasConfigInfo_ExtIEs_t *ext_ie = ext->list.array[j];
-                if (ext_ie->id == NGAP_ProtocolIE_ID_id_MBSCommServiceType) {
-                    ogs_assert(ext_ie->criticality == NGAP_Criticality_ignore);
-                    seen->comm_service_type_present = true;
-                    seen->comm_service_type = *ext_ie->extensionValue.choice.MBSCommServiceType;
-                }
-            }
+            ogs_assert(ie->criticality == NGAP_Criticality_ignore);
+            *num_deactivated = list->list.count;
+            if (list->list.count > 0 && list->list.array[0]->size == 6)
+                memcpy(deactivated, list->list.array[0]->buf, 6);
         }
     }
 
@@ -914,6 +984,171 @@ static void test9_func(abts_case *tc, void *data)
     test_ue_remove(test_ue);
 }
 
+/*
+ * A job that changes while the UE is registered.
+ *
+ * TS 23.502 V19.9.0 clause 4.5.1: "Whenever the user profile is changed for a user in the UDM/UDR and the changes affect
+ * the user profile in the AMF, the UDM shall notify these changes to the affected AMF by the means of invoking
+ * Nudm_SDM_Notification service operation." TS 28.405 V19.4.0 clause 4.6.1.1 step 3 has the AMF forward the job to the
+ * gNB "in message UE Context Modification Request"; TS 38.413 V19.4.0 clause 8.3.4.2: "If the QMC Deactivation IE is
+ * included in the UE CONTEXT MODIFICATION REQUEST message, the NG-RAN node shall, if supported, deactivate the QMC
+ * configurations therein."
+ *
+ * The UDM of this tree does not send the notification (nothing here changes a subscriber's data in the database and tells
+ * the UDM), so the tests send it to the AMF the way the UDM does: HTTP/2 POST to the callback of the AMF
+ * (TS 29.503 V19.7.0 clause 5.2.2.5.2).
+ */
+#define TEST_AMF_CALLBACK_URL "http://127.0.0.5:7777/namf-callback/v1/imsi-%s/sdmsubscription-notify"
+
+/* A second job, with another reference: "999-70-0000b2", the same collection entity, no area scope. */
+#define TEST_QMC_SECOND_JSON \
+    "{\"qoeReference\":\"999-70-0000b2\",\"serviceType\":\"DASH\"," \
+    "\"qoeCollectionEntityAddress\":{\"ipv4Addr\":\"10.99.0.2\"}," \
+    "\"mbsCommunicationServiceType\":\"MULTICAST\"}"
+
+/* Sends one ChangeItem of the AM data of the UE to the AMF; the status of the answer. */
+static long notify_am_data(test_ue_t *test_ue, const char *op, const char *path, const char *new_value_json)
+{
+    char url[256], body[4096];
+
+    ogs_snprintf(url, sizeof(url), TEST_AMF_CALLBACK_URL, test_ue->imsi);
+    ogs_snprintf(body, sizeof(body),
+            "{\"notifyItems\":[{\"resourceId\":\"imsi-%s/am-data\",\"changes\":[{\"op\":\"%s\",\"path\":\"%s\"%s%s}]}]}",
+            test_ue->imsi, op, path, new_value_json ? ",\"newValue\":" : "", new_value_json ? new_value_json : "");
+    return http_post_json(url, body);
+}
+
+/* The next message of the AMF is a UE CONTEXT MODIFICATION REQUEST: what its QMC IEs hold. */
+static void expect_modification(abts_case *tc, ogs_socknode_t *ngap, bool configured, const uint8_t *configured_reference,
+        bool deactivated, const uint8_t *deactivated_reference)
+{
+    ogs_pkbuf_t *recvbuf = testgnb_ngap_read(ngap);
+    qmc_seen_t seen;
+    uint8_t old[6] = { 0 };
+    int num_deactivated = 0;
+
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    if (!recvbuf)
+        return;
+    qmc_look_modification(recvbuf, &seen, old, &num_deactivated);
+    ogs_pkbuf_free(recvbuf);
+
+    if ((configured ? 1 : 0) != (seen.present ? 1 : 0) || (deactivated ? 1 : 0) != num_deactivated)
+        fprintf(stderr, "expected modification: configure %d deactivate %d; the message had configure %d, %d deactivations\n",
+                configured, deactivated, seen.present, num_deactivated);
+    ABTS_INT_EQUAL(tc, configured ? 1 : 0, seen.present ? 1 : 0);
+    if (configured && seen.present) {
+        ABTS_INT_EQUAL(tc, 6, seen.qoe_reference_len);
+        ABTS_TRUE(tc, seen.qoe_reference_len == 6 && memcmp(seen.qoe_reference, configured_reference, 6) == 0);
+    }
+    ABTS_INT_EQUAL(tc, deactivated ? 1 : 0, num_deactivated);
+    if (deactivated && num_deactivated == 1)
+        ABTS_TRUE(tc, memcmp(old, deactivated_reference, 6) == 0);
+}
+
+/* After a notification that must give nothing to the gNB, the next message is the answer to a release request. */
+static void expect_nothing_before_release(abts_case *tc, ogs_socknode_t *ngap, test_ue_t *test_ue)
+{
+    ue_release(tc, ngap, test_ue);
+}
+
+/* A connected UE: the job is replaced (the old one deactivated, the new one given, in one message), removed (only
+ * deactivated), added again (only given); the same job again, a change below the attribute, a value that is not a job
+ * and a change of other data give nothing. */
+static void test10_func(abts_case *tc, void *data)
+{
+    /* "999-70-0000a1" and "999-70-0000b2" as the AMF codes them (see qmc_check_full_job) */
+    static const uint8_t first[6] = { 0x99, 0xf9, 0x07, 0x00, 0x00, 0xa1 };
+    static const uint8_t second[6] = { 0x99, 0xf9, 0x07, 0x00, 0x00, 0xb2 };
+    test_ue_t *test_ue = add_test_ue("0000203200");
+    ogs_socknode_t *ngap;
+    qmc_seen_t seen;
+    char json[2048];
+
+    ogs_snprintf(json, sizeof(json), TEST_QMC_FULL_JSON, test_ue->imsi);
+    ngap = gnb_connect(tc, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_insert_ue(test_ue, new_subscriber(test_ue, json)));
+    ue_register(tc, ngap, test_ue, &seen);
+    qmc_check_full_job(tc, &seen);
+
+    /* replaced: deactivation of the first and the second in one message */
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "REPLACE", "/qmcConfigInfo", TEST_QMC_SECOND_JSON));
+    expect_modification(tc, ngap, true, second, true, first);
+
+    /* removed: only the deactivation of the second */
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "REMOVE", "/qmcConfigInfo", NULL));
+    expect_modification(tc, ngap, false, NULL, true, second);
+
+    /* removed again: nothing to deactivate */
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "REMOVE", "/qmcConfigInfo", NULL));
+
+    /* added: only given */
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "ADD", "/qmcConfigInfo", TEST_QMC_SECOND_JSON));
+    expect_modification(tc, ngap, true, second, false, NULL);
+
+    /* the same job again is no change; a change below the attribute is not applied; the whole data replaced by data that
+     * has the same job is no change */
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "REPLACE", "/qmcConfigInfo", TEST_QMC_SECOND_JSON));
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "REPLACE", "/qmcConfigInfo/serviceType", "\"MTSI\""));
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "REPLACE", "", "{\"qmcConfigInfo\":" TEST_QMC_SECOND_JSON "}"));
+    /* (a replacement of the whole data makes the AMF send the UE-AMBR to the gNB, as before the QMC job: a UE CONTEXT
+     * MODIFICATION REQUEST with no QMC IE) */
+    expect_modification(tc, ngap, false, NULL, false, NULL);
+
+    /* a value that is not a job: the AMF refuses the notification and keeps the job */
+    ABTS_INT_EQUAL(tc, 400, (int)notify_am_data(test_ue, "REPLACE", "/qmcConfigInfo", "{\"serviceType\":\"DASH\"}"));
+
+    /* the whole data replaced by data without the job: the job is removed, only deactivated. The AMF takes data
+     * without subscribedUeAmbr as the end of the limit and tells the gNB first (a UE CONTEXT MODIFICATION REQUEST with
+     * no QMC IE: this is how the AMF handled a replacement of the data before the QMC job), the deactivation follows. */
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "REPLACE", "", "{\"gpsis\":[\"msisdn-1234\"]}"));
+    expect_modification(tc, ngap, false, NULL, false, NULL);
+    expect_modification(tc, ngap, false, NULL, true, second);
+
+    /* none of the above left a message behind: the next one is the answer to the release request */
+    expect_nothing_before_release(tc, ngap, test_ue);
+
+    ue_deregister(tc, ngap, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_remove_ue(test_ue));
+    testgnb_ngap_close(ngap);
+    test_ue_remove(test_ue);
+}
+
+/* A UE in CM-IDLE: nothing is sent; the job that it has when it connects is the one of the last notification. */
+static void test11_func(abts_case *tc, void *data)
+{
+    test_ue_t *test_ue = add_test_ue("0000203201");
+    ogs_socknode_t *ngap;
+    qmc_seen_t seen;
+    char json[2048];
+
+    ogs_snprintf(json, sizeof(json), TEST_QMC_FULL_JSON, test_ue->imsi);
+    ngap = gnb_connect(tc, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_insert_ue(test_ue, new_subscriber(test_ue, json)));
+    ue_register(tc, ngap, test_ue, &seen);
+    qmc_check_full_job(tc, &seen);
+    ue_release(tc, ngap, test_ue);
+
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "REPLACE", "/qmcConfigInfo", TEST_QMC_SECOND_JSON));
+    ue_service_request(tc, ngap, test_ue, NULL, &seen);
+    ABTS_TRUE(tc, seen.present);
+    ABTS_INT_EQUAL(tc, 6, seen.qoe_reference_len);
+    ABTS_INT_EQUAL(tc, 0xb2, seen.qoe_reference[5]);
+    ABTS_TRUE(tc, seen.comm_service_type_present);
+    ABTS_INT_EQUAL(tc, NGAP_MBSCommServiceType_multicast, (int)seen.comm_service_type);
+    ue_release(tc, ngap, test_ue);
+
+    ABTS_INT_EQUAL(tc, 204, (int)notify_am_data(test_ue, "REMOVE", "/qmcConfigInfo", NULL));
+    ue_service_request(tc, ngap, test_ue, NULL, &seen);
+    ABTS_TRUE(tc, !seen.present);
+    ue_release(tc, ngap, test_ue);
+
+    ue_deregister(tc, ngap, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_remove_ue(test_ue));
+    testgnb_ngap_close(ngap);
+    test_ue_remove(test_ue);
+}
+
 abts_suite *test_qmc(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -927,6 +1162,8 @@ abts_suite *test_qmc(abts_suite *suite)
     abts_run_test(suite, test7_func, NULL);
     abts_run_test(suite, test8_func, NULL);
     abts_run_test(suite, test9_func, NULL);
+    abts_run_test(suite, test10_func, NULL);
+    abts_run_test(suite, test11_func, NULL);
 
     return suite;
 }

@@ -452,6 +452,109 @@ static void test_other_ies(void)
     expect_refused("{" BASE ",\"mdtAlignmentInfo\":\"001-01-abcdef-01\"}", "MDT with a short session reference");
 }
 
+/* A ChangeItem (TS 29.503 V19.7.0, type ChangeItem) from its JSON. */
+static OpenAPI_change_item_t *change_from(const char *json)
+{
+    cJSON *root = cJSON_Parse(json);
+    OpenAPI_change_item_t *change = NULL;
+
+    CHECK(root != NULL);
+    if (root) {
+        change = OpenAPI_change_item_parseFromJSON(root);
+        cJSON_Delete(root);
+    }
+    CHECK(change != NULL);
+    return change;
+}
+
+#define JOB_A "{\"qoeReference\":\"999-70-0000a1\",\"serviceType\":\"DASH\"," \
+              "\"qoeCollectionEntityAddress\":{\"ipv4Addr\":\"10.99.0.1\"}}"
+#define JOB_B "{\"qoeReference\":\"999-70-0000b2\",\"serviceType\":\"DASH\"," \
+              "\"qoeCollectionEntityAddress\":{\"ipv4Addr\":\"10.99.0.1\"}}"
+
+/* Applies the change to \p job and returns the result; \p out is cleared first. */
+static int apply(OpenAPI_qmc_config_info_t **job, const char *change_json, amf_qmc_change_t *out)
+{
+    OpenAPI_change_item_t *change = change_from(change_json);
+    int rv = OGS_ERROR;
+
+    memset(out, 0, sizeof(*out));
+    if (change) {
+        rv = amf_qmc_apply_change(job, change, out, "imsi-999700000000001");
+        OpenAPI_change_item_free(change);
+    }
+    return rv;
+}
+
+/* A change of the AM data and what it makes of the job: given, replaced (the old one deactivated), removed, the same job
+ * again, below the attribute, a value that is not a job, other data. */
+static void test_apply_change(void)
+{
+    static const uint8_t a[6] = { 0x99, 0xf9, 0x07, 0x00, 0x00, 0xa1 };
+    static const uint8_t b[6] = { 0x99, 0xf9, 0x07, 0x00, 0x00, 0xb2 };
+    OpenAPI_qmc_config_info_t *job = NULL;
+    amf_qmc_change_t out;
+
+    /* added to a UE without a job: only given */
+    CHECK(apply(&job, "{\"op\":\"ADD\",\"path\":\"/qmcConfigInfo\",\"newValue\":" JOB_A "}", &out) == OGS_OK);
+    CHECK(job != NULL && out.configure && !out.deactivate);
+    CHECK(job && strcmp(job->qoe_reference, "999-70-0000a1") == 0);
+
+    /* the same job again: no change */
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"/qmcConfigInfo\",\"newValue\":" JOB_A "}", &out) == OGS_OK);
+    CHECK(job != NULL && !out.configure && !out.deactivate);
+
+    /* another job: the old one deactivated, the new one given */
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"/qmcConfigInfo\",\"newValue\":" JOB_B "}", &out) == OGS_OK);
+    CHECK(job && strcmp(job->qoe_reference, "999-70-0000b2") == 0);
+    CHECK(out.configure && out.deactivate && memcmp(out.old_reference, a, 6) == 0);
+
+    /* the whole data with the same job: no change; with another: replaced; the whole data without a job: removed */
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"\",\"newValue\":{\"qmcConfigInfo\":" JOB_B "}}", &out) == OGS_OK);
+    CHECK(job != NULL && !out.configure && !out.deactivate);
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"\",\"newValue\":{\"qmcConfigInfo\":" JOB_A "}}", &out) == OGS_OK);
+    CHECK(job && out.configure && out.deactivate && memcmp(out.old_reference, b, 6) == 0);
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"\",\"newValue\":{\"gpsis\":[\"msisdn-1\"]}}", &out) == OGS_OK);
+    CHECK(job == NULL && !out.configure && out.deactivate && memcmp(out.old_reference, a, 6) == 0);
+
+    /* the whole data without a job, for a UE without one: nothing */
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"\",\"newValue\":{\"gpsis\":[\"msisdn-1\"]}}", &out) == OGS_OK);
+    CHECK(job == NULL && !out.configure && !out.deactivate);
+
+    /* removed when there is none: nothing; removed when there is one: only deactivated */
+    CHECK(apply(&job, "{\"op\":\"REMOVE\",\"path\":\"/qmcConfigInfo\"}", &out) == OGS_OK);
+    CHECK(job == NULL && !out.configure && !out.deactivate);
+    CHECK(apply(&job, "{\"op\":\"ADD\",\"path\":\"/qmcConfigInfo\",\"newValue\":" JOB_B "}", &out) == OGS_OK);
+    CHECK(job != NULL && out.configure);
+    CHECK(apply(&job, "{\"op\":\"REMOVE\",\"path\":\"/qmcConfigInfo\"}", &out) == OGS_OK);
+    CHECK(job == NULL && !out.configure && out.deactivate && memcmp(out.old_reference, b, 6) == 0);
+
+    /* a value that is not a job: refused, the job it had is kept */
+    CHECK(apply(&job, "{\"op\":\"ADD\",\"path\":\"/qmcConfigInfo\",\"newValue\":" JOB_A "}", &out) == OGS_OK);
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"/qmcConfigInfo\",\"newValue\":{\"serviceType\":\"DASH\"}}", &out) == OGS_ERROR);
+    CHECK(job && strcmp(job->qoe_reference, "999-70-0000a1") == 0 && !out.configure && !out.deactivate);
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"/qmcConfigInfo\"}", &out) == OGS_ERROR);
+
+    /* below the attribute, other attributes, an operation that is not one of the three: not a concern of the job */
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"/qmcConfigInfo/serviceType\",\"newValue\":\"MTSI\"}", &out) == OGS_OK);
+    CHECK(job && job->service_type == OpenAPI_qoe_service_type_DASH && !out.configure && !out.deactivate);
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"/subscribedUeAmbr\",\"newValue\":{\"uplink\":\"1 Mbps\",\"downlink\":\"1 Mbps\"}}",
+            &out) == OGS_OK);
+    CHECK(job && !out.configure && !out.deactivate);
+    CHECK(apply(&job, "{\"op\":\"MOVE\",\"path\":\"/qmcConfigInfo\",\"from\":\"/x\"}", &out) == OGS_OK);
+    CHECK(job && !out.configure && !out.deactivate);
+
+    /* a job whose reference the AMF could never have given is replaced without a deactivation */
+    OpenAPI_qmc_config_info_free(job);
+    job = job_from("{\"qoeReference\":\"999-70-0000a1\",\"serviceType\":\"DASH\"}");
+    ogs_free(job->qoe_reference);
+    job->qoe_reference = ogs_strdup("not-a-reference");
+    CHECK(apply(&job, "{\"op\":\"REPLACE\",\"path\":\"/qmcConfigInfo\",\"newValue\":" JOB_B "}", &out) == OGS_OK);
+    CHECK(job && out.configure && !out.deactivate);
+
+    OpenAPI_qmc_config_info_free(job);
+}
+
 int main(int argc, const char *argv[])
 {
     ogs_pkbuf_config_t config;
@@ -475,6 +578,7 @@ int main(int argc, const char *argv[])
     test_list_bounds();
     test_container();
     test_other_ies();
+    test_apply_change();
 
     ogs_sbi_message_final();
     ogs_pkbuf_default_destroy();
