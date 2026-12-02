@@ -106,28 +106,20 @@ int gsm_handle_pdu_session_establishment_request(
      * that function's own comment for the full citation and this slice's
      * recorded scope.
      *
-     * Fired independently of the SM Data call above, on the SAME stream:
-     * unlike SM Data, this response's own handler
-     * (smf_nudm_sdm_handle_mbs_data(), nudm-handler.c) never drives this
-     * PDU session establishment's own accept/reject decision and never
-     * replies on `stream` -- it only caches a result (or doesn't, on
-     * failure), so nothing here waits for it and it cannot race the SM
-     * Data / SDM Subscription / PCF / PFCP chain that does. `stream` is
-     * still passed (not NULL) only because this SMF's own NUDM_SDM
-     * response dispatch (gsm-sm.c) asserts a resolvable stream id for
-     * every response landing in some of its states; every FSM state this
-     * response can plausibly land in has been given a no-op case for this
-     * resource name (see smf_gsm_state_wait_5gc_sm_policy_association(),
-     * smf_gsm_state_operational(), and the release-path states in gsm-
-     * sm.c). KNOWN LIMITATION (S12): smf_gsm_state_wait_pfcp_establishment()
-     * has no OGS_SBI_CLIENT handling at all and logs an unhandled response
-     * as a benign "Unknown event" -- a response landing in that narrow
-     * window is silently dropped (not cached), which
-     * smf_ue_mbs_join_authorized() already treats as "reject", per this
-     * slice's own recorded scope (not a new failure mode). */
+     * Fired independently of the SM Data call above and bound to NO stream
+     * (NULL below): its answer is only cached and never replies on `stream`,
+     * so it must not depend on that stream. The SMF answers the AMF on
+     * `stream` as soon as the SM Data / SDM Subscription chain is through, and
+     * the SBI library cancels every transaction still attached to a stream
+     * when the stream closes (stream_remove_xact_all(), lib/sbi/nghttp2-
+     * server.c): a fetch attached to `stream` that is answered after the
+     * chain is lost, and so is the join authorization of the UE. Its answer
+     * is dispatched by smf_state_operational() (smf-sm.c) and cached whatever
+     * state the PDU session is in; a failure to send it, or a timeout, is
+     * logged and never answered on `stream`. */
     r = smf_sbi_discover_and_send(OpenAPI_service_name_nudm_sdm, NULL,
             smf_nudm_sdm_build_get,
-            sess, stream, 0, (char *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+            sess, NULL, 0, (char *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
     ogs_expect(r == OGS_OK);
     ogs_assert(r != OGS_ERROR);
 

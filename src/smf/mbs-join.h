@@ -72,13 +72,13 @@ unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
  * join request that finds no cached data -- needs the NAS join-handling
  * path itself to become asynchronous, deliberately not attempted here. A UE
  * with no cached subscription data at join time (never fetched, the fetch
- * failed, or its response raced past this SMF's own FSM state before being
- * processed -- see the fetch call site's own comment,
- * gsm_handle_pdu_session_establishment_request(), src/smf/gsm-handler.c) is
- * therefore NOT authorized: cl.7.2.1.3 step 4's own "If authorization check
- * fails, the SMF rejects the join request" governs the absent-data case
- * exactly as it governs an explicit mbsAllowed=false, rather than this
- * function silently allowing a join it cannot actually check. */
+ * failed, or its answer has not come yet -- see the fetch call site's own
+ * comment, gsm_handle_pdu_session_establishment_request(),
+ * src/smf/gsm-handler.c) is therefore NOT authorized: cl.7.2.1.3 step 4's
+ * own "If authorization check fails, the SMF rejects the join request"
+ * governs the absent-data case exactly as it governs an explicit
+ * mbsAllowed=false, rather than this function silently allowing a join it
+ * cannot actually check. */
 bool smf_ue_mbs_join_authorized(
         smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, bool any_ue_ind);
 

@@ -31,6 +31,7 @@
 #include "nsmf-handler.h"
 #include "npcf-handler.h"
 #include "nsmf-handler.h"
+#include "nudm-handler.h"
 #include "binding.h"
 #include "nmbsmf-handler.h"
 #include "mbs-subsc.h"
@@ -1276,6 +1277,18 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             }
             smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
             ogs_assert(smf_ue);
+
+            /* The MBS subscription data fetched at the establishment of the PDU session
+             * (gsm_handle_pdu_session_establishment_request()) belongs to no stream and to no state of the session:
+             * its answer is only cached, in whatever state the session is when it comes. */
+            if (service_name_id == OpenAPI_service_name_nudm_sdm &&
+                sbi_message.h.resource.component[1] &&
+                strcmp(sbi_message.h.resource.component[1],
+                    OGS_SBI_RESOURCE_NAME_5MBS_DATA) == 0) {
+                smf_nudm_sdm_handle_mbs_data(sess, &sbi_message);
+                break;
+            }
+
             ogs_assert(OGS_FSM_STATE(&sess->sm));
 
             e->sess_id = sess->id;

@@ -13,6 +13,8 @@
 #include "ogs-sbi.h"
 #include "context.h"
 #include "n4mb-build.h"
+#include "nudm-build.h"
+#include "metrics.h"
 #include "smf-sm.h"
 #include "pfcp-path.h"
 #include "n4mb-handler.h"
@@ -6536,6 +6538,123 @@ static void test_query_all_urrs(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The MBS subscription data that the SMF fetches from the UDM at the establishment of a PDU session (Nudm_SDM_Get of
+ * "5mbs-data", TS 23.247 V19.3.0 clause 6.4.1: "The MBS subscription data is provided by the UDM to the SMF during or after
+ * the establishment procedure of PDU Session") is cached whenever the answer comes: in any state of the PDU session, and
+ * whether or not the CreateSMContext stream of the AMF is still there. The fetch is independent of that stream, so its
+ * transaction has none. The tests drive the real entry of the SMF's event handler, smf_state_operational(), with the SBI
+ * client event of the answer. */
+#define MBS_DATA_BODY "{\"mbsAllowed\":true,\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"AF0ECE\"," \
+        "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}"
+
+/* Hand the answer to the SMF as the SBI client does: the event carries the response and the id of the transaction */
+static void deliver_mbs_data_answer(ogs_pool_id_t xact_id, int status, const char *body)
+{
+    smf_event_t e;
+    ogs_fsm_t fsm;
+    ogs_sbi_response_t *response = ogs_sbi_response_new();
+
+    ogs_assert(response);
+    response->status = status;
+    response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+    response->h.uri = ogs_strdup("http://127.0.0.12:7777/nudm-sdm/v2/imsi-001011234567892/5mbs-data");
+    if (body) {
+        ogs_sbi_header_set(response->http.headers, "Content-Type", "application/json");
+        response->http.content = ogs_strdup(body);
+    }
+
+    memset(&e, 0, sizeof(e));
+    memset(&fsm, 0, sizeof(fsm));
+    e.h.id = OGS_EVENT_SBI_CLIENT;
+    e.h.sbi.response = response;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(xact_id);
+    smf_state_operational(&fsm, &e);
+}
+
+static smf_sess_t *new_unicast_session(ogs_fsm_handler_t state)
+{
+    smf_ue_t *smf_ue = smf_ue_add_by_supi((char *)"imsi-001011234567892");
+    smf_sess_t *sess;
+
+    ogs_assert(smf_ue);
+    sess = smf_sess_add_by_psi(smf_ue, 1);
+    ogs_assert(sess);
+    sess->sm.state = state;
+    return sess;
+}
+
+static void mbs_data_answer_in_state(ogs_fsm_handler_t state)
+{
+    smf_sess_t *sess = new_unicast_session(state);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+
+    xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        return;
+    }
+    CHECK(xact->assoc_stream_id == OGS_INVALID_POOL_ID); /* the fetch is bound to no stream */
+    CHECK(!smf_ue->mbs_subscription_data_valid);
+
+    deliver_mbs_data_answer(xact->id, OGS_SBI_HTTP_STATUS_OK, MBS_DATA_BODY);
+
+    CHECK(smf_ue->mbs_subscription_data_valid);
+    CHECK(smf_ue->mbs_subscription_data != NULL && smf_ue->mbs_subscription_data->is_mbs_allowed &&
+            smf_ue->mbs_subscription_data->mbs_allowed &&
+            smf_ue->mbs_subscription_data->mbs_session_id_list &&
+            smf_ue->mbs_subscription_data->mbs_session_id_list->count == 1);
+    CHECK(sess->sm.state == state); /* the answer never moves the PDU session on */
+    smf_ue_remove(smf_ue);
+}
+
+static void test_mbs_data_answer_in_every_session_state(void)
+{
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_wait_5gc_sm_policy_association);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_wait_pfcp_establishment);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_operational);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_5gc_n1_n2_reject);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_wait_pfcp_deletion);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_wait_5gc_n1_n2_release);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_5gc_session_will_deregister);
+}
+
+/* A failed answer caches nothing and leaves the PDU session as it is; an answer for a session that is gone is dropped and
+ * ends its transaction */
+static void test_mbs_data_answer_failed_or_late(void)
+{
+    smf_sess_t *sess = new_unicast_session((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+    ogs_pool_id_t xact_id;
+
+    xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        return;
+    }
+    deliver_mbs_data_answer(xact->id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL);
+    CHECK(!smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data == NULL);
+    CHECK(sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+
+    xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        return;
+    }
+    xact_id = xact->id;
+    smf_ue_remove(smf_ue); /* the session is gone, its transaction is not: it ends with its answer */
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == xact);
+    deliver_mbs_data_answer(xact_id, OGS_SBI_HTTP_STATUS_OK, MBS_DATA_BODY);
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -6543,6 +6662,8 @@ int main(void)
         fprintf(stderr, "FAIL: cannot set up the SMF context\n");
         return 2;
     }
+    /* the metrics of the SMF: the UE and the PDU session of the tests below count in them */
+    smf_metrics_init();
 
     test_pick_mbs_service_id();
     test_tmgi_pool_default_holds_a_maximal_request();
@@ -6623,6 +6744,10 @@ int main(void)
     test_intended_service_area();
     test_mbs_pcf_update();
     test_mbs_pcf_release_continue();
+    test_mbs_data_answer_in_every_session_state();
+    test_mbs_data_answer_failed_or_late();
+
+    smf_metrics_final();
 
     printf("smf-mbs: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
