@@ -18,6 +18,7 @@
  */
 
 #include "ngap-build.h"
+#include "qmc.h"
 
 static void ngap_build_plmn_support_list(NGAP_PLMNSupportList_t *PLMNSupportList)
 {
@@ -600,6 +601,37 @@ ogs_pkbuf_t *ngap_build_downlink_nas_transport(
     return ogs_ngap_encode(&pdu);
 }
 
+/*
+ * The QMC job of the UE in an INITIAL CONTEXT SETUP REQUEST. TS 38.413 V19.4.0 clause 9.2.2.1: "QMC Configuration
+ * Information | O | | 9.3.1.223 | | YES | ignore", and clause 8.3.1.2: "If the QMC Configuration Information IE is included
+ * in the INITIAL CONTEXT SETUP REQUEST message, the NG-RAN node shall, if supported, use it for QoE management, as
+ * described in TS 38.300 [8]." A job that cannot be carried is left out and the reason logged (see qmc.h).
+ */
+static void ngap_add_qmc_config_info(
+        NGAP_InitialContextSetupRequest_t *InitialContextSetupRequest, amf_ue_t *amf_ue)
+{
+    NGAP_InitialContextSetupRequestIEs_t *ie = NULL;
+    NGAP_QMCConfigInfo_t *QMCConfigInfo = NULL;
+
+    ogs_assert(InitialContextSetupRequest);
+    ogs_assert(amf_ue);
+
+    QMCConfigInfo = amf_qmc_build_config_info(amf_ue->qmc_config_info, &amf_ue->nr_tai.plmn_id, amf_ue->supi);
+    if (!QMCConfigInfo)
+        return;
+    ogs_info("[%s] QMC job [%s] given to the NG-RAN node in the INITIAL CONTEXT SETUP REQUEST", amf_ue->supi,
+            amf_ue->qmc_config_info->qoe_reference);
+
+    ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_QMCConfigInfo;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_InitialContextSetupRequestIEs__value_PR_QMCConfigInfo;
+    ie->value.choice.QMCConfigInfo = QMCConfigInfo;
+}
+
 ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
             amf_ue_t *amf_ue, ogs_pkbuf_t *gmmbuf)
 {
@@ -957,6 +989,8 @@ ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
         memcpy(NAS_PDU->buf, gmmbuf->data, NAS_PDU->size);
         ogs_pkbuf_free(gmmbuf);
     }
+
+    ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
 
     return ogs_ngap_encode(&pdu);
 }
@@ -1463,6 +1497,8 @@ ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
         MaskedIMEISV->bits_unused = 0;
         memcpy(MaskedIMEISV->buf, amf_ue->masked_imeisv, MaskedIMEISV->size);
     }
+
+    ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
 
     return ogs_ngap_encode(&pdu);
 }

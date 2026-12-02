@@ -180,6 +180,22 @@ int amf_nudm_sdm_handle_provisioned(
                     OpenAPI_list_add(amf_ue->rat_restrictions, node->data);
                 }
             }
+
+            /* TS 23.502 V19.9.0 clause 4.2.2.2.2 step 9c: "If QMC
+             * Configuration information is available at the AMF, the AMF
+             * provides the 5G-AN with QMC Configuration information in the
+             * NGAP procedure." The job is replaced by what the UDM gave:
+             * none if it gave none. */
+            if (amf_ue->qmc_config_info)
+                OpenAPI_qmc_config_info_free(amf_ue->qmc_config_info);
+            amf_ue->qmc_config_info = NULL;
+            if (recvmsg->AccessAndMobilitySubscriptionData->qmc_config_info) {
+                amf_ue->qmc_config_info = OpenAPI_qmc_config_info_copy(
+                    NULL, recvmsg->AccessAndMobilitySubscriptionData->
+                        qmc_config_info);
+                if (!amf_ue->qmc_config_info)
+                    ogs_error("[%s] Cannot keep the QMC job", amf_ue->supi);
+            }
         }
 
         if (amf_update_allowed_nssai(amf_ue) == false) {

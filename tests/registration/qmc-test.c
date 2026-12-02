@@ -383,6 +383,537 @@ static void test5_func(abts_case *tc, void *data)
     test_ue_remove(test_ue);
 }
 
+/*
+ * The AMF gives the job to the NG-RAN node.
+ *
+ * TS 23.502 V19.9.0 clause 4.2.2.2.2 (General Registration), step 9c: "If QMC Configuration information is
+ * available at the AMF, the AMF provides the 5G-AN with QMC Configuration information in the NGAP procedure."
+ * and clause 4.2.3.2 (UE Triggered Service Request), step 12: "If the subscription information includes QMC
+ * Configuration information, the AMF includes QMC Configuration information in the N2 Request."
+ * TS 38.413 V19.4.0 clause 9.2.2.1: the INITIAL CONTEXT SETUP REQUEST has "QMC Configuration Information | O |
+ * | 9.3.1.223 | | YES | ignore".
+ */
+
+/* What the INITIAL CONTEXT SETUP REQUEST carried as QMC Configuration Information (first item). */
+typedef struct qmc_seen_s {
+    bool present;               /* the IE is in the message */
+    int num_of_items;
+    uint8_t qoe_reference[16];
+    int qoe_reference_len;
+    long service_type;
+    int area_present;           /* NGAP_AreaScopeOfQMC_PR_* */
+    int num_of_tac;
+    uint8_t tac[4][3];
+    uint8_t mce_address[20];
+    int mce_address_len;        /* octets */
+    uint8_t container[64];
+    int container_len;
+    int num_of_slice;
+    uint8_t sst[4];
+    int sd_present[4];
+    uint8_t sd[4][3];
+    uint8_t trace_id[8];
+    int trace_id_len;
+    bool buffer_level, playout_delay;
+    bool comm_service_type_present;
+    long comm_service_type;
+} qmc_seen_t;
+
+static void qmc_look(ogs_pkbuf_t *recvbuf, qmc_seen_t *seen)
+{
+    ogs_pkbuf_t *copy;
+    ogs_ngap_message_t message;
+    NGAP_InitialContextSetupRequest_t *request;
+    int i, j;
+
+    memset(seen, 0, sizeof(*seen));
+    copy = ogs_pkbuf_copy(recvbuf);
+    ogs_assert(copy);
+    ogs_assert(OGS_OK == ogs_ngap_decode(&message, copy));
+    ogs_assert(message.present == NGAP_NGAP_PDU_PR_initiatingMessage);
+    ogs_assert(message.choice.initiatingMessage->procedureCode == NGAP_ProcedureCode_id_InitialContextSetup);
+    request = message.choice.initiatingMessage->value.choice.InitialContextSetupRequest;
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(request->protocolIEs); i++) {
+        NGAP_InitialContextSetupRequestIEs_t *ie = OGS_ASN_LIST_GET(request->protocolIEs, i);
+        NGAP_QMCConfigInfo_t *info;
+        NGAP_UEAppLayerMeasInfoItem_t *item;
+        NGAP_UEAppLayerMeasConfigInfo_t *config;
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_QMCConfigInfo)
+            continue;
+        ogs_assert(ie->criticality == NGAP_Criticality_ignore);
+        info = ie->value.choice.QMCConfigInfo;
+        seen->present = true;
+        seen->num_of_items = info->uEAppLayerMeasInfoList->list.count;
+        if (seen->num_of_items < 1)
+            break;
+        item = info->uEAppLayerMeasInfoList->list.array[0];
+        config = item->uEAppLayerMeasConfigInfo;
+
+        seen->qoe_reference_len = config->qoEReference.size;
+        memcpy(seen->qoe_reference, config->qoEReference.buf, ogs_min(config->qoEReference.size, 16));
+        seen->service_type = config->serviceType;
+
+        if (config->areaScopeOfQMC) {
+            seen->area_present = config->areaScopeOfQMC->present;
+            if (seen->area_present == NGAP_AreaScopeOfQMC_PR_tABased) {
+                NGAP_TAListforQMC_t *list = config->areaScopeOfQMC->choice.tABased->tAListforQMC;
+                seen->num_of_tac = ogs_min(list->list.count, 4);
+                for (j = 0; j < seen->num_of_tac; j++)
+                    memcpy(seen->tac[j], list->list.array[j]->buf, 3);
+            }
+        }
+
+        seen->mce_address_len = config->measCollEntityIPAddress.size;
+        memcpy(seen->mce_address, config->measCollEntityIPAddress.buf,
+                ogs_min(config->measCollEntityIPAddress.size, 20));
+
+        if (config->containerForAppLayerMeasConfig) {
+            seen->container_len = config->containerForAppLayerMeasConfig->size;
+            memcpy(seen->container, config->containerForAppLayerMeasConfig->buf,
+                    ogs_min(config->containerForAppLayerMeasConfig->size, 64));
+        }
+
+        if (config->sliceSupportListQMC) {
+            seen->num_of_slice = ogs_min(config->sliceSupportListQMC->list.count, 4);
+            for (j = 0; j < seen->num_of_slice; j++) {
+                NGAP_S_NSSAI_t *nssai = config->sliceSupportListQMC->list.array[j]->s_NSSAI;
+                seen->sst[j] = nssai->sST.buf[0];
+                if (nssai->sD) {
+                    seen->sd_present[j] = 1;
+                    memcpy(seen->sd[j], nssai->sD->buf, 3);
+                }
+            }
+        }
+
+        if (config->mDT_AlignmentInfo &&
+                config->mDT_AlignmentInfo->present == NGAP_MDT_AlignmentInfo_PR_s_basedMDT) {
+            seen->trace_id_len = config->mDT_AlignmentInfo->choice.s_basedMDT.size;
+            memcpy(seen->trace_id, config->mDT_AlignmentInfo->choice.s_basedMDT.buf,
+                    ogs_min(config->mDT_AlignmentInfo->choice.s_basedMDT.size, 8));
+        }
+
+        if (config->availableRANVisibleQoEMetrics) {
+            seen->buffer_level = config->availableRANVisibleQoEMetrics->applicationLayerBufferLevelList != NULL;
+            seen->playout_delay = config->availableRANVisibleQoEMetrics->playoutDelayForMediaStartup != NULL;
+        }
+
+        if (config->iE_Extensions) {
+            NGAP_ProtocolExtensionContainer_14713P438_t *ext =
+                (NGAP_ProtocolExtensionContainer_14713P438_t *)config->iE_Extensions;
+            for (j = 0; j < ext->list.count; j++) {
+                NGAP_UEAppLayerMeasConfigInfo_ExtIEs_t *ext_ie = ext->list.array[j];
+                if (ext_ie->id == NGAP_ProtocolIE_ID_id_MBSCommServiceType) {
+                    ogs_assert(ext_ie->criticality == NGAP_Criticality_ignore);
+                    seen->comm_service_type_present = true;
+                    seen->comm_service_type = *ext_ie->extensionValue.choice.MBSCommServiceType;
+                }
+            }
+        }
+    }
+
+    ogs_ngap_free(&message);
+    ogs_pkbuf_free(copy);
+}
+
+/* The job of TEST_QMC_FULL_JSON as the AMF must give it (mapping: TS 28.405 V19.4.0 clause 4.6.1.1 step 3 and
+ * TS 38.413 V19.4.0 clause 9.3.1.224). */
+static void qmc_check_full_job(abts_case *tc, const qmc_seen_t *seen)
+{
+    /* QoE reference "999-70-0000a1": MCC and MNC as the PLMN Identity of TS 38.413 clause 9.3.3.5, then the
+     * three octets of the QMC ID. NON-STANDARD reading: no clause gives the coding of MCC+MNC in the six octets. */
+    static const uint8_t reference[6] = { 0x99, 0xf9, 0x07, 0x00, 0x00, 0xa1 };
+    /* Trace reference "999-70-0102ab" and recording session reference "0007": TS 38.413 V19.4.0 clause 9.3.1.224,
+     * "NG-RAN Trace ID | M | OCTET STRING (SIZE(8)) | This IE is composed of the following: Trace Reference defined in
+     * TS 32.422 [11] (leftmost 6 octets, with PLMN information encoded as in 9.3.3.5), and Trace Recording Session
+     * Reference defined in TS 32.422 [11] (last 2 octets)." */
+    static const uint8_t trace_id[8] = { 0x99, 0xf9, 0x07, 0x01, 0x02, 0xab, 0x00, 0x07 };
+
+    ABTS_TRUE(tc, seen->present);
+    ABTS_INT_EQUAL(tc, 1, seen->num_of_items);
+    ABTS_INT_EQUAL(tc, 6, seen->qoe_reference_len);
+    ABTS_TRUE(tc, seen->qoe_reference_len == 6 && memcmp(seen->qoe_reference, reference, 6) == 0);
+    ABTS_INT_EQUAL(tc, NGAP_ServiceType_streaming, (int)seen->service_type);
+
+    ABTS_INT_EQUAL(tc, NGAP_AreaScopeOfQMC_PR_tABased, seen->area_present);
+    ABTS_INT_EQUAL(tc, 2, seen->num_of_tac);
+    if (seen->num_of_tac == 2) {
+        static const uint8_t tac1[3] = { 0, 0, 1 }, tac2[3] = { 0, 0, 2 };
+        ABTS_TRUE(tc, memcmp(seen->tac[0], tac1, 3) == 0);
+        ABTS_TRUE(tc, memcmp(seen->tac[1], tac2, 3) == 0);
+    }
+
+    /* 10.99.0.1 as a Transport Layer Address of 32 bits */
+    ABTS_INT_EQUAL(tc, 4, seen->mce_address_len);
+    if (seen->mce_address_len == 4) {
+        static const uint8_t address[4] = { 10, 99, 0, 1 };
+        ABTS_TRUE(tc, memcmp(seen->mce_address, address, 4) == 0);
+    }
+
+    ABTS_INT_EQUAL(tc, (int)sizeof(test_qmc_container), seen->container_len);
+    ABTS_TRUE(tc, seen->container_len == (int)sizeof(test_qmc_container) &&
+            memcmp(seen->container, test_qmc_container, sizeof(test_qmc_container)) == 0);
+
+    ABTS_INT_EQUAL(tc, 2, seen->num_of_slice);
+    if (seen->num_of_slice == 2) {
+        static const uint8_t sd[3] = { 0, 0, 1 };
+        ABTS_INT_EQUAL(tc, 1, seen->sst[0]);
+        ABTS_INT_EQUAL(tc, 0, seen->sd_present[0]);
+        ABTS_INT_EQUAL(tc, 2, seen->sst[1]);
+        ABTS_INT_EQUAL(tc, 1, seen->sd_present[1]);
+        ABTS_TRUE(tc, memcmp(seen->sd[1], sd, 3) == 0);
+    }
+
+    ABTS_INT_EQUAL(tc, 8, seen->trace_id_len);
+    ABTS_TRUE(tc, seen->trace_id_len == 8 && memcmp(seen->trace_id, trace_id, 8) == 0);
+
+    ABTS_TRUE(tc, seen->buffer_level);
+    ABTS_TRUE(tc, seen->playout_delay);
+
+    ABTS_TRUE(tc, seen->comm_service_type_present);
+    ABTS_INT_EQUAL(tc, NGAP_MBSCommServiceType_broadcast, (int)seen->comm_service_type);
+}
+
+/* The steps of a UE through the gNB simulator, to the receipt of the INITIAL CONTEXT SETUP REQUEST of the
+ * registration, which is looked at before the harness consumes it. Registration without a PDU session. */
+static void ue_register(abts_case *tc, ogs_socknode_t *ngap, test_ue_t *test_ue, qmc_seen_t *seen)
+{
+    int rv;
+    ogs_pkbuf_t *gmmbuf, *nasbuf, *sendbuf, *recvbuf;
+
+    test_ue->nr_cgi.cell_id = 0x40001;
+    test_ue->nas.registration.tsc = 0;
+    test_ue->nas.registration.ksi = OGS_NAS_KSI_NO_KEY_IS_AVAILABLE;
+    test_ue->nas.registration.follow_on_request = 1;
+    test_ue->nas.registration.value = OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL;
+
+    /* Send Registration request */
+    gmmbuf = testgmm_build_registration_request(test_ue, NULL, false, false);
+    ABTS_PTR_NOTNULL(tc, gmmbuf);
+    test_ue->registration_request_param.gmm_capability = 1;
+    test_ue->registration_request_param.s1_ue_network_capability = 1;
+    test_ue->registration_request_param.requested_nssai = 1;
+    test_ue->registration_request_param.last_visited_registered_tai = 1;
+    test_ue->registration_request_param.ue_usage_setting = 1;
+    nasbuf = testgmm_build_registration_request(test_ue, NULL, false, false);
+    ABTS_PTR_NOTNULL(tc, nasbuf);
+    sendbuf = testngap_build_initial_ue_message(test_ue, gmmbuf, NGAP_RRCEstablishmentCause_mo_Signalling, false, true);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Receive Authentication request */
+    recvbuf = testgnb_ngap_read(ngap);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+
+    /* Send Authentication response */
+    gmmbuf = testgmm_build_authentication_response(test_ue);
+    ABTS_PTR_NOTNULL(tc, gmmbuf);
+    sendbuf = testngap_build_uplink_nas_transport(test_ue, gmmbuf);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Receive Security mode command */
+    recvbuf = testgnb_ngap_read(ngap);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+
+    /* Send Security mode complete */
+    gmmbuf = testgmm_build_security_mode_complete(test_ue, nasbuf);
+    ABTS_PTR_NOTNULL(tc, gmmbuf);
+    sendbuf = testngap_build_uplink_nas_transport(test_ue, gmmbuf);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Receive InitialContextSetupRequest + Registration accept */
+    recvbuf = testgnb_ngap_read(ngap);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    qmc_look(recvbuf, seen);
+    testngap_recv(test_ue, recvbuf);
+    ABTS_INT_EQUAL(tc, NGAP_ProcedureCode_id_InitialContextSetup, test_ue->ngap_procedure_code);
+
+    /* Send UERadioCapabilityInfoIndication */
+    sendbuf = testngap_build_ue_radio_capability_info_indication(test_ue);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Send InitialContextSetupResponse */
+    sendbuf = testngap_build_initial_context_setup_response(test_ue, false);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Send Registration complete */
+    gmmbuf = testgmm_build_registration_complete(test_ue);
+    ABTS_PTR_NOTNULL(tc, gmmbuf);
+    sendbuf = testngap_build_uplink_nas_transport(test_ue, gmmbuf);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Receive Configuration update command */
+    recvbuf = testgnb_ngap_read(ngap);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+}
+
+static void ue_release(abts_case *tc, ogs_socknode_t *ngap, test_ue_t *test_ue)
+{
+    int rv;
+    ogs_pkbuf_t *sendbuf, *recvbuf;
+
+    /* Send UEContextReleaseRequest */
+    sendbuf = testngap_build_ue_context_release_request(test_ue,
+            NGAP_Cause_PR_radioNetwork, NGAP_CauseRadioNetwork_user_inactivity, true);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Receive UEContextReleaseCommand */
+    recvbuf = testgnb_ngap_read(ngap);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+    ABTS_INT_EQUAL(tc, NGAP_ProcedureCode_id_UEContextRelease, test_ue->ngap_procedure_code);
+
+    /* Send UEContextReleaseComplete */
+    sendbuf = testngap_build_ue_context_release_complete(test_ue);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+}
+
+/* Service request from CM-IDLE; with_session: the request names the PDU session of the UE (PSI 5), so that the AMF
+ * builds the INITIAL CONTEXT SETUP REQUEST with the session in it. */
+static void ue_service_request(abts_case *tc, ogs_socknode_t *ngap, test_ue_t *test_ue, test_sess_t *sess,
+        qmc_seen_t *seen)
+{
+    int rv;
+    ogs_pkbuf_t *gmmbuf, *nasbuf, *sendbuf, *recvbuf;
+
+    if (sess) {
+        test_ue->service_request_param.pdu_session_status = 1;
+        test_ue->service_request_param.psimask.pdu_session_status = 1 << sess->psi;
+    }
+    nasbuf = testgmm_build_service_request(test_ue, OGS_NAS_SERVICE_TYPE_SIGNALLING, NULL, false, false);
+    ABTS_PTR_NOTNULL(tc, nasbuf);
+    test_ue->service_request_param.pdu_session_status = 0;
+    gmmbuf = testgmm_build_service_request(test_ue, OGS_NAS_SERVICE_TYPE_SIGNALLING, nasbuf, true, false);
+    ABTS_PTR_NOTNULL(tc, gmmbuf);
+    sendbuf = testngap_build_initial_ue_message(test_ue, gmmbuf, NGAP_RRCEstablishmentCause_mo_Signalling, false, true);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Receive InitialContextSetupRequest + Service accept */
+    recvbuf = testgnb_ngap_read(ngap);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    qmc_look(recvbuf, seen);
+    testngap_recv(test_ue, recvbuf);
+    ABTS_INT_EQUAL(tc, NGAP_ProcedureCode_id_InitialContextSetup, test_ue->ngap_procedure_code);
+
+    /* Send InitialContextSetupResponse */
+    sendbuf = testngap_build_initial_context_setup_response(test_ue, sess != NULL);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+}
+
+static void ue_deregister(abts_case *tc, ogs_socknode_t *ngap, test_ue_t *test_ue)
+{
+    int rv;
+    ogs_pkbuf_t *gmmbuf, *sendbuf, *recvbuf;
+
+    /* Send De-registration request */
+    gmmbuf = testgmm_build_de_registration_request(test_ue, 1, true, false);
+    ABTS_PTR_NOTNULL(tc, gmmbuf);
+    sendbuf = testngap_build_initial_ue_message(test_ue, gmmbuf, NGAP_RRCEstablishmentCause_mo_Signalling, true, false);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Receive UEContextReleaseCommand */
+    recvbuf = testgnb_ngap_read(ngap);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+    ABTS_INT_EQUAL(tc, NGAP_ProcedureCode_id_UEContextRelease, test_ue->ngap_procedure_code);
+
+    /* Send UEContextReleaseComplete */
+    sendbuf = testngap_build_ue_context_release_complete(test_ue);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+    ogs_msleep(300);
+}
+
+static ogs_socknode_t *gnb_connect(abts_case *tc, test_ue_t *test_ue)
+{
+    int rv;
+    ogs_socknode_t *ngap;
+    ogs_pkbuf_t *sendbuf, *recvbuf;
+
+    ngap = testngap_client(1, AF_INET);
+    ABTS_PTR_NOTNULL(tc, ngap);
+    sendbuf = testngap_build_ng_setup_request(0x4000, 22);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+    recvbuf = testgnb_ngap_read(ngap);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+    return ngap;
+}
+
+/* A job reaches the gNB in the INITIAL CONTEXT SETUP REQUEST of the registration, and again in the one of the
+ * service request that brings the UE back from CM-IDLE (the UE of the job may have been configured by another
+ * gNB or not at all in between: the AMF gives what the subscription has). */
+static void test6_func(abts_case *tc, void *data)
+{
+    test_ue_t *test_ue = add_test_ue("0000203195");
+    ogs_socknode_t *ngap;
+    qmc_seen_t seen;
+    char json[2048];
+
+    ogs_snprintf(json, sizeof(json), TEST_QMC_FULL_JSON, test_ue->imsi);
+    ngap = gnb_connect(tc, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_insert_ue(test_ue, new_subscriber(test_ue, json)));
+
+    ue_register(tc, ngap, test_ue, &seen);
+    qmc_check_full_job(tc, &seen);
+
+    ue_release(tc, ngap, test_ue);
+    ue_service_request(tc, ngap, test_ue, NULL, &seen);
+    qmc_check_full_job(tc, &seen);
+
+    ue_release(tc, ngap, test_ue);
+    ue_deregister(tc, ngap, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_remove_ue(test_ue));
+    testgnb_ngap_close(ngap);
+    test_ue_remove(test_ue);
+}
+
+/* The same for the INITIAL CONTEXT SETUP REQUEST that carries the PDU sessions of the UE. */
+static void test7_func(abts_case *tc, void *data)
+{
+    test_ue_t *test_ue = add_test_ue("0000203196");
+    ogs_socknode_t *ngap;
+    ogs_pkbuf_t *gsmbuf, *gmmbuf, *sendbuf, *recvbuf;
+    test_sess_t *sess;
+    qmc_seen_t seen;
+    char json[2048];
+    int rv;
+
+    ogs_snprintf(json, sizeof(json), TEST_QMC_FULL_JSON, test_ue->imsi);
+    ngap = gnb_connect(tc, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_insert_ue(test_ue, new_subscriber(test_ue, json)));
+
+    ue_register(tc, ngap, test_ue, &seen);
+    qmc_check_full_job(tc, &seen);
+
+    /* PDU session establishment */
+    sess = test_sess_add_by_dnn_and_psi(test_ue, "internet", 5);
+    ogs_assert(sess);
+    sess->ul_nas_transport_param.request_type = OGS_NAS_5GS_REQUEST_TYPE_INITIAL;
+    sess->ul_nas_transport_param.dnn = 1;
+    sess->ul_nas_transport_param.s_nssai = 0;
+    sess->pdu_session_establishment_param.ssc_mode = 1;
+    sess->pdu_session_establishment_param.epco = 1;
+    gsmbuf = testgsm_build_pdu_session_establishment_request(sess);
+    ABTS_PTR_NOTNULL(tc, gsmbuf);
+    gmmbuf = testgmm_build_ul_nas_transport(sess, OGS_NAS_PAYLOAD_CONTAINER_N1_SM_INFORMATION, gsmbuf);
+    ABTS_PTR_NOTNULL(tc, gmmbuf);
+    sendbuf = testngap_build_uplink_nas_transport(test_ue, gmmbuf);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    recvbuf = testgnb_ngap_read(ngap);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+    ABTS_INT_EQUAL(tc, NGAP_ProcedureCode_id_PDUSessionResourceSetup, test_ue->ngap_procedure_code);
+
+    sendbuf = testngap_sess_build_pdu_session_resource_setup_response(sess);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+    ogs_msleep(100);
+
+    ue_release(tc, ngap, test_ue);
+    ue_service_request(tc, ngap, test_ue, sess, &seen);
+    ABTS_INT_EQUAL(tc, 0x2000, test_ue->pdu_session_status);
+    qmc_check_full_job(tc, &seen);
+    ogs_msleep(100);
+
+    ue_release(tc, ngap, test_ue);
+    ue_deregister(tc, ngap, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_remove_ue(test_ue));
+    testgnb_ngap_close(ngap);
+    test_ue_remove(test_ue);
+}
+
+/* A subscriber without a job: no QMC Configuration Information, in the registration or in the service request. */
+static void test8_func(abts_case *tc, void *data)
+{
+    test_ue_t *test_ue = add_test_ue("0000203197");
+    ogs_socknode_t *ngap;
+    qmc_seen_t seen;
+
+    ngap = gnb_connect(tc, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_insert_ue(test_ue, new_subscriber(test_ue, NULL)));
+
+    ue_register(tc, ngap, test_ue, &seen);
+    ABTS_TRUE(tc, !seen.present);
+
+    ue_release(tc, ngap, test_ue);
+    ue_service_request(tc, ngap, test_ue, NULL, &seen);
+    ABTS_TRUE(tc, !seen.present);
+
+    ue_release(tc, ngap, test_ue);
+    ue_deregister(tc, ngap, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_remove_ue(test_ue));
+    testgnb_ngap_close(ngap);
+    test_ue_remove(test_ue);
+}
+
+/* A job that cannot be given: TS 38.413 V19.4.0 clause 9.3.1.224 has "Measurement Collection Entity IP Address | M"
+ * and "Service Type | M" while TS 29.571 V19.8.0 table 5.6.4.7-1 has qoeCollectionEntityAddress and serviceType
+ * as O. The AMF gives no job (and logs an error) and the registration of the UE completes. */
+static void test9_func(abts_case *tc, void *data)
+{
+    test_ue_t *test_ue = add_test_ue("0000203198");
+    ogs_socknode_t *ngap;
+    qmc_seen_t seen;
+
+    ngap = gnb_connect(tc, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_insert_ue(test_ue, new_subscriber(test_ue,
+                    "{\"qoeReference\":\"999-70-0000a2\",\"serviceType\":\"DASH\"}")));
+
+    ue_register(tc, ngap, test_ue, &seen);
+    ABTS_TRUE(tc, !seen.present);
+    ue_release(tc, ngap, test_ue);
+    ue_deregister(tc, ngap, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_remove_ue(test_ue));
+    testgnb_ngap_close(ngap);
+    test_ue_remove(test_ue);
+
+    test_ue = add_test_ue("0000203199");
+    ngap = gnb_connect(tc, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_insert_ue(test_ue, new_subscriber(test_ue,
+                    "{\"qoeReference\":\"999-70-0000a3\",\"qoeCollectionEntityAddress\":{\"ipv4Addr\":\"10.99.0.1\"}}")));
+
+    ue_register(tc, ngap, test_ue, &seen);
+    ABTS_TRUE(tc, !seen.present);
+    ue_release(tc, ngap, test_ue);
+    ue_deregister(tc, ngap, test_ue);
+    ABTS_INT_EQUAL(tc, OGS_OK, test_db_remove_ue(test_ue));
+    testgnb_ngap_close(ngap);
+    test_ue_remove(test_ue);
+}
+
 abts_suite *test_qmc(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -392,6 +923,10 @@ abts_suite *test_qmc(abts_suite *suite)
     abts_run_test(suite, test3_func, NULL);
     abts_run_test(suite, test4_func, NULL);
     abts_run_test(suite, test5_func, NULL);
+    abts_run_test(suite, test6_func, NULL);
+    abts_run_test(suite, test7_func, NULL);
+    abts_run_test(suite, test8_func, NULL);
+    abts_run_test(suite, test9_func, NULL);
 
     return suite;
 }

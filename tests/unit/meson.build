@@ -66,6 +66,14 @@ amf_mbs_unit_exe = executable('amf-mbs',
 
 test('amf-mbs', amf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_qmc_unit_exe = executable('amf-qmc',
+    sources : files('amf-qmc-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-qmc', amf_qmc_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_mbs_context_unit_exe = executable('amf-mbs-context',
     sources : files('amf-mbs-context-test.c'),
     include_directories : include_directories('../../src/amf'),

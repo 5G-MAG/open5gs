@@ -577,6 +577,11 @@ struct amf_ue_s {
     OpenAPI_list_t *rat_restrictions;
     ogs_slice_data_t slice[OGS_MAX_NUM_OF_SLICE];
 
+    /* The QMC job of the UE, from the qmcConfigInfo of its Access and Mobility Subscription Data (TS 29.503 V19.7.0
+     * table 6.1.6.2.4-1); NULL if it has none. It is given to the NG-RAN node in the QMC Configuration Information
+     * IE (see qmc.h). */
+    OpenAPI_qmc_config_info_t *qmc_config_info;
+
     uint64_t        am_policy_control_features; /* SBI Features */
 
     /* One entry per multicast MBS session this UE is being paged for, added when the AMF answers
