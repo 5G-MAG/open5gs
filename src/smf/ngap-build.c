@@ -1527,6 +1527,40 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_response_transfer(const ogs_tmgi_t *
 }
 
 /*
+ * Multicast Session Activation Request Transfer and Multicast Session Deactivation Request Transfer, TS 38.413
+ * V17.10.0 clauses 9.3.5.11 and 9.3.5.12: each holds only "MBS Session ID | M |  | 9.3.1.206". The N2 SM information
+ * the MB-SMF hands the AMF for TS 23.247 V18.8.0 clause 7.2.5.3 step 5 ("N2 SM information (Deactivation, TMGI)"),
+ * and for activation the same way.
+ */
+ogs_pkbuf_t *ngap_build_multicast_session_activation_request_transfer(const ogs_tmgi_t *tmgi)
+{
+    NGAP_MulticastSessionActivationRequestTransfer_t message;
+
+    ogs_assert(tmgi);
+
+    memset(&message, 0, sizeof(message));
+    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
+    ogs_assert(message.mBS_SessionID);
+    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &message.mBS_SessionID->tMGI);
+
+    return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &message);
+}
+
+ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const ogs_tmgi_t *tmgi)
+{
+    NGAP_MulticastSessionDeactivationRequestTransfer_t message;
+
+    ogs_assert(tmgi);
+
+    memset(&message, 0, sizeof(message));
+    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
+    ogs_assert(message.mBS_SessionID);
+    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &message.mBS_SessionID->tMGI);
+
+    return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &message);
+}
+
+/*
  * Broadcast Transport Failure Transfer, TS 38.413 V18.8.0 clause 9.3.5.17: "MBS Session ID | M |  | 9.3.1.206",
  * "Cause | M |  | 9.3.1.2" and "Criticality Diagnostics | O |  | 9.3.1.3" (not sent).
  */
