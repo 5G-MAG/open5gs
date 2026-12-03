@@ -24,6 +24,7 @@
 #include "pfcp-path.h"
 #include "local-path.h"
 #include "gsm-handler.h"
+#include "nudm-handler.h"
 #include "nsmf-handler.h"
 
 bool smf_nsmf_handle_create_sm_context(
@@ -2738,14 +2739,58 @@ bool smf_nsmf_handle_release_data_in_hsmf(
     return true;
 }
 
-bool smf_nsmf_callback_handle_sdm_data_change_notify(
-    ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+/*
+ * The resource id of a NotifyItem is the URI of the resource that changed (TS 29.571 V19.8.0 clause 5.2.4.9): "{supi}/
+ * {resource}", with or without a leading "/", or with the API root and path in front of it. The UE and the resource are
+ * its last two segments; each is allocated, and freed by the caller.
+ */
+static bool sdm_notify_item_resource(
+        const char *resource_id, char **ueid, char **res_name)
+{
+    char *copy = NULL, *saveptr = NULL, *segment = NULL;
+    char *last = NULL, *last2 = NULL;
+
+    ogs_assert(ueid);
+    ogs_assert(res_name);
+
+    *ueid = NULL;
+    *res_name = NULL;
+
+    if (!resource_id)
+        return false;
+
+    copy = ogs_strdup(resource_id);
+    ogs_assert(copy);
+
+    for (segment = ogs_strtok_r(copy, "/", &saveptr); segment;
+            segment = ogs_strtok_r(NULL, "/", &saveptr)) {
+        last2 = last;
+        last = segment;
+    }
+
+    if (last && last2) {
+        *ueid = ogs_sbi_url_decode(last2);
+        *res_name = ogs_sbi_url_decode(last);
+        if (!*ueid || !*res_name) {
+            if (*ueid)
+                ogs_free(*ueid);
+            if (*res_name)
+                ogs_free(*res_name);
+            *ueid = NULL;
+            *res_name = NULL;
+        }
+    }
+
+    ogs_free(copy);
+
+    return *ueid && *res_name;
+}
+
+int smf_nsmf_callback_sdm_data_change_notify_status(
+    ogs_sbi_message_t *recvmsg)
 {
     int status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
     smf_ue_t *smf_ue = NULL;
-
-    ogs_sbi_message_t sendmsg;
-    ogs_sbi_response_t *response = NULL;
 
     OpenAPI_modification_notification_t *ModificationNotification;
     OpenAPI_lnode_t *node;
@@ -2753,7 +2798,6 @@ bool smf_nsmf_callback_handle_sdm_data_change_notify(
     char *ueid = NULL;
     char *res_name = NULL;
 
-    ogs_assert(stream);
     ogs_assert(recvmsg);
 
     ModificationNotification = recvmsg->ModificationNotification;
@@ -2765,12 +2809,13 @@ bool smf_nsmf_callback_handle_sdm_data_change_notify(
 
     OpenAPI_list_for_each(ModificationNotification->notify_items, node) {
         OpenAPI_notify_item_t *item = node->data;
-        char *saveptr = NULL;
 
-        ueid = ogs_sbi_parse_uri(item->resource_id, "/", &saveptr);
-        if (!ueid) {
+        ueid = NULL;
+        res_name = NULL;
+        if (!sdm_notify_item_resource(item->resource_id, &ueid, &res_name)) {
             status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
-            ogs_error("[%s] No UeId", item->resource_id);
+            ogs_error("[%s] No UeId or Resource Name",
+                    item->resource_id ? item->resource_id : "");
             goto cleanup;
         }
 
@@ -2778,13 +2823,6 @@ bool smf_nsmf_callback_handle_sdm_data_change_notify(
         if (!smf_ue) {
             status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
             ogs_error("Cannot find SUPI [%s]", ueid);
-            goto cleanup;
-        }
-
-        res_name = ogs_sbi_parse_uri(NULL, "/", &saveptr);
-        if (!res_name) {
-            status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
-            ogs_error("[%s] No Resource Name", item->resource_id);
             goto cleanup;
         }
 
@@ -2798,6 +2836,15 @@ bool smf_nsmf_callback_handle_sdm_data_change_notify(
                 OpenAPI_change_item_t *change_item = node_ci->data;
                 */
             }
+
+            break;
+        CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+            /* TS 23.247 V18.8.0 clause 7.2.1.2 step 4: the SMF subscribed to be notified when the MBS subscription data is
+             * modified. */
+            status = smf_nudm_sdm_handle_mbs_data_change(smf_ue,
+                    ModificationNotification->subscription_id, item);
+            if (status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+                goto cleanup;
 
             break;
         DEFAULT
@@ -2819,6 +2866,22 @@ cleanup:
         ogs_free(ueid);
     if (res_name)
         ogs_free(res_name);
+
+    return status;
+}
+
+bool smf_nsmf_callback_handle_sdm_data_change_notify(
+    ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    int status;
+
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    status = smf_nsmf_callback_sdm_data_change_notify_status(recvmsg);
 
     memset(&sendmsg, 0, sizeof(sendmsg));
 

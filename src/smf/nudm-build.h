@@ -36,6 +36,12 @@ ogs_sbi_request_t *smf_nudm_sdm_build_subscription(
         smf_sess_t *sess, void *data);
 ogs_sbi_request_t *smf_nudm_sdm_build_subscription_delete(
         smf_sess_t *sess, void *data);
+/* Nudm_SDM_Subscribe of the MBS subscription data of the UE of \p sess, and
+ * the Nudm_SDM_Unsubscribe of what it created; src/smf/nudm-handler.c */
+ogs_sbi_request_t *smf_nudm_sdm_build_mbs_data_subscription(
+        smf_sess_t *sess, void *data);
+ogs_sbi_request_t *smf_nudm_sdm_build_mbs_data_unsubscription(
+        const char *resource_uri);
 
 #ifdef __cplusplus
 }

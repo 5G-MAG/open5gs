@@ -46,6 +46,10 @@ bool smf_nsmf_handle_update_data_in_vsmf(
 bool smf_nsmf_handle_release_data_in_hsmf(
     smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 
+/* The HTTP status the SMF answers a Data Change Notification (TS 29.503 V19.7.0 clause 5.2.2.5.2) with, after the changes
+ * have been taken: the handler below sends it. */
+int smf_nsmf_callback_sdm_data_change_notify_status(
+    ogs_sbi_message_t *recvmsg);
 bool smf_nsmf_callback_handle_sdm_data_change_notify(
     ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 

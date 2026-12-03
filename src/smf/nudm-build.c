@@ -276,3 +276,132 @@ ogs_sbi_request_t *smf_nudm_sdm_build_subscription_delete(
 
     return request;
 }
+
+/*
+ * Nudm_SDM_Subscribe of the MBS subscription data of the UE of \p sess.
+ *
+ * TS 23.247 V18.8.0 clause 7.2.1.2, step 4: "subscribes to be notified when this subscription data is modified using
+ * Nudm_SDM_Subscribe (SUPI, MBS subscription data, selected DNN, S-NSSAI of the HPLMN or SNPN, Serving PLMN ID (or PLMN
+ * ID and NID))."; the five inputs are the ueId of the URI, monitoredResourceUris, dnn, singleNssai and plmnId.
+ *
+ * The URI of the monitored resource is an absolute-path reference (TS 29.503 V19.7.0 table 6.1.6.2.3-1: "The URI shall
+ * take the form of either an absolute URI or an absolute-path reference"), the resource name is the one of the GET
+ * (OGS_SBI_RESOURCE_NAME_5MBS_DATA). The callback URI differs from the one of the sm-data subscription ("it should use
+ * distinct callback URIs for each subscription", table 6.1.6.2.21-1).
+ *
+ * implicitUnsubscribe is true, so the expiry time may be absent. The request claims no optional feature and carries no
+ * uniqueSubscription (an IE of the LimitedSubscriptions feature): the sm-data subscription of the UE is the unique one,
+ * and the text does not say how a unique subscription of another data type is made.
+ */
+ogs_sbi_request_t *smf_nudm_sdm_build_mbs_data_subscription(
+        smf_sess_t *sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_header_t header;
+    ogs_sbi_request_t *request = NULL;
+    ogs_sbi_server_t *server = NULL;
+    smf_ue_t *smf_ue;
+
+    OpenAPI_sdm_subscription_t SDMSubscription;
+    OpenAPI_snssai_t sNSSAI;
+
+    char *monres = NULL;
+
+    ogs_assert(sess);
+
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+    ogs_assert(smf_ue->supi);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name =
+        OpenAPI_service_name_ToString(OpenAPI_service_name_nudm_sdm);
+    message.h.api.version = (char *)OGS_SBI_API_V2;
+    message.h.resource.component[0] = smf_ue->supi;
+    message.h.resource.component[1] =
+            (char *)OGS_SBI_RESOURCE_NAME_SDM_SUBSCRIPTIONS;
+
+    memset(&SDMSubscription, 0, sizeof(SDMSubscription));
+    memset(&sNSSAI, 0, sizeof(sNSSAI));
+
+    SDMSubscription.nf_instance_id =
+        NF_INSTANCE_ID(ogs_sbi_self()->nf_instance);
+
+    server = ogs_sbi_server_first();
+    if (!server) {
+        ogs_error("No server");
+        goto end;
+    }
+
+    memset(&header, 0, sizeof(header));
+    header.service.name = (char *)OGS_SBI_SERVICE_NAME_NSMF_CALLBACK;
+    header.api.version = (char *)OGS_SBI_API_V1;
+    header.resource.component[0] =
+        (char *)OGS_SBI_RESOURCE_NAME_SDMSUBSCRIPTION_NOTIFY;
+    header.resource.component[1] = smf_ue->supi;
+    header.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_5MBS_DATA;
+    SDMSubscription.callback_reference = ogs_sbi_server_uri(server, &header);
+    if (!SDMSubscription.callback_reference) {
+        ogs_error("No callback_reference");
+        goto end;
+    }
+
+    SDMSubscription.monitored_resource_uris = OpenAPI_list_create();
+
+    monres = ogs_msprintf("/%s/%s", smf_ue->supi,
+            OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    ogs_assert(monres);
+
+    OpenAPI_list_add(SDMSubscription.monitored_resource_uris, monres);
+    SDMSubscription.is_implicit_unsubscribe = true;
+    SDMSubscription.implicit_unsubscribe = 1;
+
+    SDMSubscription.dnn = sess->session.name;
+    SDMSubscription.plmn_id = ogs_sbi_build_plmn_id(&sess->serving_plmn_id);
+
+    sNSSAI.sst = sess->s_nssai.sst;
+    sNSSAI.sd = ogs_s_nssai_sd_to_string(sess->s_nssai.sd);
+    SDMSubscription.single_nssai = &sNSSAI;
+
+    message.SDMSubscription = &SDMSubscription;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+end:
+    if (sNSSAI.sd)
+        ogs_free(sNSSAI.sd);
+    if (SDMSubscription.plmn_id)
+        ogs_sbi_free_plmn_id(SDMSubscription.plmn_id);
+    if (monres)
+        ogs_free(monres);
+    OpenAPI_list_free(SDMSubscription.monitored_resource_uris);
+    if (SDMSubscription.callback_reference)
+        ogs_free(SDMSubscription.callback_reference);
+    return request;
+}
+
+/*
+ * Nudm_SDM_Unsubscribe of a subscription made by smf_nudm_sdm_build_mbs_data_subscription().
+ *
+ * TS 29.503 V19.7.0 clause 5.2.2.4.2: "The NF service consumer sends a DELETE request to the resource identified by the
+ * URI previously received during subscription creation."
+ */
+ogs_sbi_request_t *smf_nudm_sdm_build_mbs_data_unsubscription(
+        const char *resource_uri)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(resource_uri);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_DELETE;
+    message.h.uri = (char *)resource_uri;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    return request;
+}

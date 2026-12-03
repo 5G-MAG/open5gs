@@ -291,7 +291,29 @@ typedef struct smf_ue_s {
      * smf_nudm_sdm_handle_mbs_data(), src/smf/nudm-handler.c. */
     OpenAPI_mbs_subscription_data_t *mbs_subscription_data;
     bool mbs_subscription_data_valid;
+
+    /* TS 23.247 V18.8.0 clause 7.2.1.2 step 4: "subscribes to be notified when
+     * this subscription data is modified using Nudm_SDM_Subscribe". The data
+     * above is the UE's (keyed by SUPI, whatever the number of its PDU
+     * sessions), so the subscription is the UE's too: one at a time, made
+     * once the first fetch has answered (smf_nudm_sdm_handle_mbs_data(),
+     * src/smf/nudm-handler.c) and removed when the last PDU session of the UE
+     * goes (SMF_SESS_CLEAR below).
+     *
+     * pending: the request is out and not answered. resource_uri and id: the
+     * Location of the subscription at the UDM and its subscription id.
+     * client: the client of that Location, held until the UE is removed. */
+    struct {
+        bool pending;
+        char *resource_uri;
+        char *id;
+        ogs_sbi_client_t *client;
+    } mbs_data_subscription;
 } smf_ue_t;
+
+/* The Nudm_SDM_Unsubscribe of the subscription for a change of the MBS subscription data of \p smf_ue, if the UE holds one.
+ * Returns true if the request was sent. */
+bool smf_nudm_sdm_unsubscribe_mbs_data(smf_ue_t *smf_ue);
 
 #define SMF_SESS_CLEAR(__sESS) \
     do { \
@@ -301,9 +323,10 @@ typedef struct smf_ue_s {
         ogs_assert(smf_ue); \
         smf_metrics_inst_by_slice_add(&(__sESS)->serving_plmn_id, \
                 &(__sESS)->s_nssai, SMF_METR_GAUGE_SM_SESSIONNBR, -1); \
-        if (SMF_UE_IS_LAST_SESSION(smf_ue)) \
+        if (SMF_UE_IS_LAST_SESSION(smf_ue)) { \
+            smf_nudm_sdm_unsubscribe_mbs_data(smf_ue); \
             smf_ue_remove(smf_ue); \
-        else \
+        } else \
             smf_sess_remove(__sESS); \
     } while(0)
 

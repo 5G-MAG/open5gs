@@ -37,6 +37,19 @@ bool smf_nudm_sdm_handle_subscription(smf_sess_t *sess, ogs_sbi_stream_t *stream
  * them pass a stream to it. */
 bool smf_nudm_sdm_handle_mbs_data(smf_sess_t *sess, ogs_sbi_message_t *recvmsg);
 
+/* TS 23.247 V18.8.0 clause 7.2.1.2 step 4: the Nudm_SDM_Subscribe for a change of the MBS subscription data of the UE of
+ * \p sess, once the data is cached; a no-op while the UE has a subscription or a request for one. The answer is
+ * smf_nudm_sdm_handle_mbs_data_subscription(), which needs no PDU session. The removal of the subscription,
+ * smf_nudm_sdm_unsubscribe_mbs_data(), is declared with the UE in context.h. */
+void smf_nudm_sdm_subscribe_mbs_data(smf_sess_t *sess);
+bool smf_nudm_sdm_handle_mbs_data_subscription(ogs_sbi_message_t *recvmsg);
+
+/* The notification of a change of the MBS subscription data of \p smf_ue (TS 29.503 V19.7.0 clause 5.2.2.5.2): applies the
+ * changes of \p item to the cached data. Returns the HTTP status of the answer: 204, or 404 if the UE has no such
+ * subscription. A change that cannot be applied empties the cache and fetches the data again. */
+int smf_nudm_sdm_handle_mbs_data_change(smf_ue_t *smf_ue,
+        const char *subscription_id, OpenAPI_notify_item_t *item);
+
 #ifdef __cplusplus
 }
 #endif

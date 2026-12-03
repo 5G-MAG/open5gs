@@ -1832,6 +1832,13 @@ void smf_ue_remove(smf_ue_t *smf_ue)
     if (smf_ue->mbs_subscription_data)
         OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
 
+    if (smf_ue->mbs_data_subscription.resource_uri)
+        ogs_free(smf_ue->mbs_data_subscription.resource_uri);
+    if (smf_ue->mbs_data_subscription.id)
+        ogs_free(smf_ue->mbs_data_subscription.id);
+    if (smf_ue->mbs_data_subscription.client)
+        ogs_sbi_client_remove(smf_ue->mbs_data_subscription.client);
+
     if (smf_ue->supi) {
         ogs_hash_set(self.supi_hash, smf_ue->supi, strlen(smf_ue->supi), NULL);
         ogs_free(smf_ue->supi);

@@ -988,6 +988,53 @@ static int mbs_status_notify_cb(
     return OGS_OK;
 }
 
+static int mbs_data_unsubscribe_cb(
+        int status, ogs_sbi_response_t *response, void *data)
+{
+    if (status != OGS_OK) {
+        ogs_log_message(
+                status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "mbs_data_unsubscribe_cb() failed [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+
+    /* TS 29.503 V19.7.0 clause 5.2.2.4.2 step 2a: "On success, the UDM responds with "204 No Content"." The answer has no body
+     * to parse; its header carries the URI of the request. */
+    if (response->status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+        ogs_warn("Nudm_SDM_Unsubscribe of the MBS subscription data [%s] failed [%d]",
+                response->h.uri ? response->h.uri : "", response->status);
+    else
+        ogs_info("MBS subscription data subscription removed at the UDM [%s]",
+                response->h.uri ? response->h.uri : "");
+
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri)
+{
+    bool rc;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(client);
+    ogs_assert(resource_uri);
+
+    request = smf_nudm_sdm_build_mbs_data_unsubscription(resource_uri);
+    if (!request) {
+        ogs_error("smf_nudm_sdm_build_mbs_data_unsubscription() failed");
+        return false;
+    }
+
+    rc = ogs_sbi_send_request_to_client(client, mbs_data_unsubscribe_cb, request, NULL);
+    ogs_expect(rc == true);
+
+    ogs_sbi_request_free(request);
+
+    return rc;
+}
+
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request)
 {
     bool rc;

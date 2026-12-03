@@ -94,6 +94,14 @@ bool smf_sbi_send_request(
 #define SMF_UECM_STATE_DEREG_BY_N1N2        \
     (SMF_UECM_STATE_BASE + 0x03U)  /* 0x23 */
 
+/* Base offset for SMF_SDM states */
+#define SMF_SDM_STATE_BASE          0x50U           /* SDM at 0x50 */
+
+/* The Nudm_SDM_Subscribe of the MBS subscription data of a UE (TS 23.247 V18.8.0 clause 7.2.1.2 step 4): the answer belongs to
+ * the UE, not to the PDU session whose transaction carried the request */
+#define SMF_SDM_STATE_MBS_SUBSCRIBE                 \
+    (SMF_SDM_STATE_BASE + 0x00U)     /* 0x50 */
+
 /* HR variants for SMF_UECM */
 #define SMF_UECM_STATE_REGISTERED_HR                \
     (SMF_UECM_STATE_REGISTERED | SMF_STATE_HR)      /* 0xC1 */
@@ -274,6 +282,10 @@ int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess);
 /* Namf_MBSBroadcast ContextRelease towards every AMF that has a context of the MBS session. Returns the number of
  * requests that could not be sent. */
 int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess);
+
+/* The Nudm_SDM_Unsubscribe of the MBS subscription data of a UE: a DELETE of \p resource_uri through \p client, which no
+ * transaction and no PDU session is waiting for. Returns false if the request could not be sent. */
+bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri);
 
 /* A StatusNotify request to the notification URI of a status subscription */
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request);

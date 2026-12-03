@@ -1270,6 +1270,15 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
             ogs_sbi_xact_remove(sbi_xact);
 
+            /* The answer of the Nudm_SDM_Subscribe of the MBS subscription data (smf_nudm_sdm_subscribe_mbs_data()) belongs to
+             * the UE, not to the PDU session whose transaction carried the request: it is handled whether or not that session
+             * is still there. */
+            if (service_name_id == OpenAPI_service_name_nudm_sdm &&
+                e->h.sbi.state == SMF_SDM_STATE_MBS_SUBSCRIBE) {
+                smf_nudm_sdm_handle_mbs_data_subscription(&sbi_message);
+                break;
+            }
+
             sess = smf_sess_find_by_id(sbi_object_id);
             if (!sess) {
                 ogs_error("Session has already been removed");
@@ -1856,6 +1865,26 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             sbi_object_id = sbi_xact->sbi_object_id;
             ogs_assert(sbi_object_id >= OGS_MIN_POOL_ID &&
                     sbi_object_id <= OGS_MAX_POOL_ID);
+
+            if (sbi_xact->service_name == OpenAPI_service_name_nudm_sdm &&
+                sbi_xact->state == SMF_SDM_STATE_MBS_SUBSCRIBE) {
+                /* A Nudm_SDM_Subscribe of the MBS subscription data that nothing answered: the UE may take another one. The
+                 * UE is named by the request, the PDU session may be gone. */
+                smf_ue_t *timed_out_ue = NULL;
+
+                if (sbi_xact->request &&
+                        sbi_xact->request->h.resource.component[0])
+                    timed_out_ue = smf_ue_find_by_supi(
+                            sbi_xact->request->h.resource.component[0]);
+                if (timed_out_ue)
+                    timed_out_ue->mbs_data_subscription.pending = false;
+
+                ogs_sbi_xact_remove(sbi_xact);
+
+                ogs_error("Cannot receive SBI message: Nudm_SDM_Subscribe of "
+                        "the MBS subscription data");
+                break;
+            }
 
             ogs_sbi_xact_remove(sbi_xact);
 

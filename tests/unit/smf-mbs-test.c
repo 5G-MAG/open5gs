@@ -14,6 +14,10 @@
 #include "context.h"
 #include "n4mb-build.h"
 #include "nudm-build.h"
+#include "nudm-handler.h"
+#include "nsmf-handler.h"
+#include "sbi-path.h"
+#include "mbs-join.h"
 #include "metrics.h"
 #include "smf-sm.h"
 #include "pfcp-path.h"
@@ -6655,6 +6659,675 @@ static void test_mbs_data_answer_failed_or_late(void)
     CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * The subscription for a change of the MBS subscription data (TS 23.247 V18.8.0 clause 7.2.1.2 step 4: "and subscribes to be
+ * notified when this subscription data is modified using Nudm_SDM_Subscribe"), its answer, its removal, and the notification.
+ * The answers and the notification enter as the SBI client and the SBI server hand them to the SMF; the requests the SMF
+ * sends are read from its transactions (a UDM NF instance with a client makes the discovery succeed; nothing is polled, so
+ * nothing reaches a peer).
+ */
+#define MBS_SUPI "imsi-001011234567892"
+#define MBS_SUBS_URI "http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/sdm-subscriptions/7"
+
+/* The requests that were handed to the client of \p nf's nudm-sdm service and are not answered: nothing is polled, so a request
+ * that was sent stays in the connection list of its client. */
+static int udm_requests(ogs_sbi_nf_instance_t *nf)
+{
+    ogs_sbi_client_t *client = ogs_sbi_client_find_by_service(nf, OpenAPI_service_name_nudm_sdm);
+
+    ogs_assert(client);
+    return (int)ogs_list_count(&client->connection_list);
+}
+
+static ogs_sbi_nf_instance_t *add_udm_instance(void)
+{
+    ogs_sbi_nf_instance_t *nf = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_service_t *service;
+    ogs_sbi_client_t *client;
+    ogs_sockaddr_t *addr = NULL;
+
+    ogs_sbi_nf_instance_set_id(nf, (char *)"udm-of-the-subscription-test");
+    ogs_sbi_nf_instance_set_type(nf, OpenAPI_nf_type_UDM);
+    nf->nf_status = OpenAPI_nf_status_REGISTERED;
+    service = ogs_sbi_nf_service_add(nf, (char *)"nudm-sdm", OpenAPI_service_name_nudm_sdm, OpenAPI_uri_scheme_http);
+    ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V2, "2.0.0", NULL);
+    ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, "127.0.0.12", 7777, 0));
+    /* one client for the address, as the SMF finds it by the Location of a subscription */
+    client = ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    if (!client)
+        client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    ogs_assert(client);
+    OGS_SBI_SETUP_CLIENT(service, client);
+    ogs_freeaddrinfo(addr);
+    return nf;
+}
+
+static void remove_udm_instance(ogs_sbi_nf_instance_t *nf)
+{
+    ogs_sbi_nf_instance_remove(nf);
+}
+
+static smf_sess_t *new_session_with_slice(ogs_fsm_handler_t state)
+{
+    smf_sess_t *sess = new_unicast_session(state);
+
+    sess->session.name = ogs_strdup("internet");
+    sess->s_nssai.sst = 1;
+    sess->s_nssai.sd.v = 1;
+    ogs_plmn_id_build(&sess->serving_plmn_id, 1, 1, 2);
+    return sess;
+}
+
+static int count_subscribe_xacts(smf_sess_t *sess)
+{
+    int n = 0;
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_list_for_each(&sess->sbi.xact_list, xact)
+        if (xact->service_name == OpenAPI_service_name_nudm_sdm && xact->state == SMF_SDM_STATE_MBS_SUBSCRIBE)
+            n++;
+    return n;
+}
+
+static ogs_sbi_xact_t *find_subscribe_xact(smf_sess_t *sess)
+{
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_list_for_each(&sess->sbi.xact_list, xact)
+        if (xact->service_name == OpenAPI_service_name_nudm_sdm && xact->state == SMF_SDM_STATE_MBS_SUBSCRIBE)
+            return xact;
+    return NULL;
+}
+
+static int count_get_xacts(smf_sess_t *sess)
+{
+    int n = 0;
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_list_for_each(&sess->sbi.xact_list, xact)
+        if (xact->service_name == OpenAPI_service_name_nudm_sdm && xact->request &&
+                strcmp(xact->request->h.method, OGS_SBI_HTTP_METHOD_GET) == 0)
+            n++;
+    return n;
+}
+
+/* The fetch of the data (a GET of 5mbs-data) is in flight for the session: its transaction */
+static ogs_sbi_xact_t *fetch_xact(smf_sess_t *sess)
+{
+    return ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+}
+
+/* Hand an answer to the SMF as the SBI client does */
+static void deliver_answer(ogs_pool_id_t xact_id, const char *method, const char *uri, int status, const char *location,
+        const char *body)
+{
+    smf_event_t e;
+    ogs_fsm_t fsm;
+    ogs_sbi_response_t *response = ogs_sbi_response_new();
+
+    ogs_assert(response);
+    response->status = status;
+    response->h.method = ogs_strdup(method);
+    response->h.uri = ogs_strdup(uri);
+    if (location)
+        ogs_sbi_header_set(response->http.headers, "Location", location);
+    if (body) {
+        ogs_sbi_header_set(response->http.headers, "Content-Type", "application/json");
+        response->http.content = ogs_strdup(body);
+    }
+
+    memset(&e, 0, sizeof(e));
+    memset(&fsm, 0, sizeof(fsm));
+    e.h.id = OGS_EVENT_SBI_CLIENT;
+    e.h.sbi.response = response;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(xact_id);
+    smf_state_operational(&fsm, &e);
+}
+
+#define SUBSCRIBE_URI "http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/sdm-subscriptions"
+#define SUBSCRIPTION_BODY "{\"nfInstanceId\":\"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11\"," \
+        "\"callbackReference\":\"http://127.0.0.4:7777/nsmf-callback/v1/sdmsubscription-notify/" MBS_SUPI "/5mbs-data\"," \
+        "\"monitoredResourceUris\":[\"/" MBS_SUPI "/5mbs-data\"]}"
+
+static void deliver_subscribe_answer(ogs_pool_id_t xact_id, int status, const char *location)
+{
+    deliver_answer(xact_id, OGS_SBI_HTTP_METHOD_POST, SUBSCRIBE_URI, status, location,
+            status == OGS_SBI_HTTP_STATUS_CREATED ? SUBSCRIPTION_BODY : NULL);
+}
+
+static void deliver_fetch_answer(smf_sess_t *sess, int status)
+{
+    ogs_sbi_xact_t *xact = fetch_xact(sess);
+
+    CHECK(xact != NULL);
+    if (!xact)
+        return;
+    deliver_answer(xact->id, OGS_SBI_HTTP_METHOD_GET, "http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/5mbs-data", status, NULL,
+            status == OGS_SBI_HTTP_STATUS_OK ? MBS_DATA_BODY : NULL);
+}
+
+/* The request: TS 23.247 V18.8.0 clause 7.2.1.2 step 4, "Nudm_SDM_Subscribe (SUPI, MBS subscription data, selected DNN, S-NSSAI
+ * of the HPLMN or SNPN, Serving PLMN ID (or PLMN ID and NID))": the ueId of the URI, monitoredResourceUris, dnn, singleNssai,
+ * plmnId. TS 29.503 V19.7.0 table 6.1.6.2.3-1: the monitored URI is "an absolute URI or an absolute-path reference";
+ * table 6.1.6.2.21-1: "it should use distinct callback URIs for each subscription". */
+static void test_mbs_data_subscription_request(void)
+{
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_request_t *request, *sm_request;
+    cJSON *json, *item;
+    char *sm_callback;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+
+    request = smf_nudm_sdm_build_mbs_data_subscription(sess, NULL);
+    CHECK(request != NULL);
+    if (!request) {
+        smf_ue_remove(smf_ue);
+        return;
+    }
+    CHECK_STR("POST", request->h.method);
+    CHECK_STR("nudm-sdm", request->h.service.name);
+    CHECK_STR("v2", request->h.api.version);
+    CHECK_STR(MBS_SUPI, request->h.resource.component[0]);
+    CHECK_STR("sdm-subscriptions", request->h.resource.component[1]);
+    CHECK(request->h.resource.component[2] == NULL);
+
+    json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    CHECK(json != NULL);
+    if (json) {
+        item = cJSON_GetObjectItemCaseSensitive(json, "monitoredResourceUris");
+        CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1);
+        CHECK(cJSON_IsString(cJSON_GetArrayItem(item, 0)) &&
+                strcmp(cJSON_GetArrayItem(item, 0)->valuestring, "/" MBS_SUPI "/5mbs-data") == 0);
+        item = cJSON_GetObjectItemCaseSensitive(json, "callbackReference");
+        CHECK(cJSON_IsString(item) && strstr(item->valuestring,
+                    "/nsmf-callback/v1/sdmsubscription-notify/" MBS_SUPI "/5mbs-data") != NULL);
+        item = cJSON_GetObjectItemCaseSensitive(json, "nfInstanceId");
+        CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11") == 0);
+        item = cJSON_GetObjectItemCaseSensitive(json, "implicitUnsubscribe");
+        CHECK(cJSON_IsTrue(item));
+        item = cJSON_GetObjectItemCaseSensitive(json, "dnn");
+        CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "internet") == 0);
+        item = cJSON_GetObjectItemCaseSensitive(json, "singleNssai");
+        CHECK(cJSON_IsObject(item) && cJSON_GetObjectItemCaseSensitive(item, "sst") &&
+                cJSON_GetObjectItemCaseSensitive(item, "sst")->valueint == 1);
+        item = cJSON_GetObjectItemCaseSensitive(json, "plmnId");
+        CHECK(cJSON_IsObject(item) && cJSON_GetObjectItemCaseSensitive(item, "mcc") &&
+                strcmp(cJSON_GetObjectItemCaseSensitive(item, "mcc")->valuestring, "001") == 0);
+        /* the IE of the LimitedSubscriptions feature, which the request does not claim */
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "uniqueSubscription") == NULL);
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "supportedFeatures") == NULL);
+        cJSON_Delete(json);
+    }
+
+    /* the callback of the subscription of the session management data is another one */
+    sm_request = smf_nudm_sdm_build_subscription(sess, (void *)OGS_SBI_RESOURCE_NAME_SM_DATA);
+    CHECK(sm_request != NULL);
+    if (sm_request) {
+        json = cJSON_Parse(sm_request->http.content);
+        sm_callback = json && cJSON_GetObjectItemCaseSensitive(json, "callbackReference") ?
+            cJSON_GetObjectItemCaseSensitive(json, "callbackReference")->valuestring : NULL;
+        CHECK(sm_callback != NULL && strstr(sm_callback, "/5mbs-data") == NULL);
+        if (json)
+            cJSON_Delete(json);
+        ogs_sbi_request_free(sm_request);
+    }
+    ogs_sbi_request_free(request);
+
+    /* TS 29.503 V19.7.0 clause 5.2.2.4.2: "a DELETE request to the resource identified by the URI previously received during
+     * subscription creation" */
+    request = smf_nudm_sdm_build_mbs_data_unsubscription(MBS_SUBS_URI);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("DELETE", request->h.method);
+        CHECK_STR(MBS_SUBS_URI, request->h.uri);
+        CHECK(request->http.content == NULL);
+        ogs_sbi_request_free(request);
+    }
+    smf_ue_remove(smf_ue);
+}
+
+/* The subscription follows the fetch: made once the data is cached, one for the UE, bound to no stream; a failed fetch makes
+ * none. */
+static void test_mbs_data_subscribes_after_the_fetch(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_sess_t *other;
+    ogs_sbi_xact_t *xact;
+    ogs_pool_id_t xact_id;
+    int sent;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+
+    /* a fetch that failed: no data, so no subscription */
+    sent = udm_requests(udm);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(count_subscribe_xacts(sess) == 0 && !smf_ue->mbs_data_subscription.pending);
+    CHECK(udm_requests(udm) == sent);                       /* nothing was sent: no data to subscribe for */
+
+    /* a fetch that answered: the request is out (one more at the client), and no stream is waiting for it */
+    sent = udm_requests(udm);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(smf_ue->mbs_subscription_data_valid);
+    CHECK(count_subscribe_xacts(sess) == 1 && smf_ue->mbs_data_subscription.pending);
+    CHECK(udm_requests(udm) == sent + 1);                   /* the subscription went out */
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        remove_udm_instance(udm);
+        return;
+    }
+    xact_id = xact->id;
+    CHECK(xact->assoc_stream_id == OGS_INVALID_POOL_ID);
+    CHECK(xact->request && strcmp(xact->request->h.method, OGS_SBI_HTTP_METHOD_POST) == 0 &&
+            xact->request->http.content && strstr(xact->request->http.content, "/" MBS_SUPI "/5mbs-data") != NULL);
+
+    /* the data is fetched again (a second PDU session, or the same one): no second subscription while one is out */
+    other = smf_sess_add_by_psi(smf_ue, 2);
+    CHECK(other != NULL);
+    other->sm.state = (ogs_fsm_handler_t)smf_gsm_state_operational;
+    other->session.name = ogs_strdup("internet");
+    other->s_nssai.sst = 1;
+    sent = udm_requests(udm);
+    deliver_fetch_answer(other, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(count_subscribe_xacts(other) == 0 && count_subscribe_xacts(sess) == 1);
+    CHECK(udm_requests(udm) == sent);                       /* no second subscription */
+
+    /* the answer: the subscription is the UE's */
+    deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED, MBS_SUBS_URI);
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+    CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id != NULL &&
+            strcmp(smf_ue->mbs_data_subscription.id, "7") == 0);
+    CHECK(smf_ue->mbs_data_subscription.resource_uri != NULL &&
+            strcmp(smf_ue->mbs_data_subscription.resource_uri, MBS_SUBS_URI) == 0);
+    CHECK(smf_ue->mbs_data_subscription.client != NULL);
+    CHECK(sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+
+    /* a later fetch finds the subscription: none again */
+    sent = udm_requests(udm);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(count_subscribe_xacts(sess) == 0 && count_subscribe_xacts(other) == 0 && smf_ue->mbs_data_subscription.id != NULL);
+    CHECK(udm_requests(udm) == sent);
+
+    /* the removal, as the last PDU session of the UE goes: the DELETE is sent, the UE holds nothing, a second removal sends
+     * nothing */
+    sent = udm_requests(udm);
+    CHECK(smf_nudm_sdm_unsubscribe_mbs_data(smf_ue));
+    CHECK(smf_ue->mbs_data_subscription.id == NULL && smf_ue->mbs_data_subscription.resource_uri == NULL);
+    CHECK(udm_requests(udm) == sent + 1);
+    CHECK(!smf_nudm_sdm_unsubscribe_mbs_data(smf_ue));
+    CHECK(udm_requests(udm) == sent + 1);
+
+    smf_ue_remove(smf_ue);
+    remove_udm_instance(udm);
+}
+
+/* A subscription that is not made leaves the PDU session and the cached data as they are, and the UE may ask again. TS 29.503
+ * V19.7.0 clause 5.2.2.3.2: "404 Not Found" (no data of the UE), "501 Not Implemented" (a resource that cannot be monitored). */
+static void test_mbs_data_subscription_not_made(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+    ogs_pool_id_t xact_id;
+    static const int statuses[] = { OGS_SBI_HTTP_STATUS_NOT_FOUND, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
+        OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR };
+    size_t i;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    for (i = 0; i < sizeof(statuses) / sizeof(statuses[0]); i++) {
+        xact = find_subscribe_xact(sess);
+        CHECK(xact != NULL);
+        if (!xact)
+            break;
+        xact_id = xact->id;
+        deliver_subscribe_answer(xact_id, statuses[i], NULL);
+        CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+        CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id == NULL);
+        CHECK(smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data != NULL);
+        CHECK(sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+        /* the next fetch asks again */
+        deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    }
+
+    /* a 201 with no Location, or one that names no subscription, makes none */
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (xact) {
+        xact_id = xact->id;
+        deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED, NULL);
+        CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id == NULL);
+    }
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (xact) {
+        xact_id = xact->id;
+        deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED,
+                "http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/sdm-subscriptions");
+        CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id == NULL);
+    }
+
+    /* nothing answers: the timer of the transaction ends it, the UE may ask again */
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL && smf_ue->mbs_data_subscription.pending);
+    if (xact) {
+        smf_event_t e;
+        ogs_fsm_t fsm;
+
+        xact_id = xact->id;
+        memset(&e, 0, sizeof(e));
+        memset(&fsm, 0, sizeof(fsm));
+        e.h.id = OGS_EVENT_SBI_TIMER;
+        e.h.timer_id = OGS_TIMER_SBI_CLIENT_WAIT;
+        e.h.sbi.data = OGS_UINT_TO_POINTER(xact_id);
+        smf_state_operational(&fsm, &e);
+        CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+        CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id == NULL);
+        CHECK(sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+    }
+
+    /* the request cannot be sent (no UDM to discover): logged, the session and the data stay */
+    remove_udm_instance(udm);
+    udm = NULL;
+    sess->sbi.service_name_array[OpenAPI_service_name_nudm_sdm].nf_instance_id = NULL;
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(count_subscribe_xacts(sess) == 0 && !smf_ue->mbs_data_subscription.pending &&
+            smf_ue->mbs_subscription_data_valid);
+
+    smf_ue_remove(smf_ue);
+}
+
+/* The answer belongs to the UE: it is taken when the PDU session that asked is gone (its transaction is not, as the test of the
+ * fetch shows), and when the UE is gone too the subscription is removed at once. */
+static void test_mbs_data_subscription_answer_after_the_session(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_sess_t *other = smf_sess_add_by_psi(smf_ue, 2);
+    ogs_sbi_xact_t *xact;
+    ogs_pool_id_t xact_id;
+    ogs_sockaddr_t *addr = NULL;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+    CHECK(other != NULL);
+
+    /* the session that asked goes, another one of the UE stays: the answer is the UE's */
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        remove_udm_instance(udm);
+        return;
+    }
+    xact_id = xact->id;
+    smf_sess_remove(sess);
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == xact && smf_ue->mbs_data_subscription.pending);
+    deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED, MBS_SUBS_URI);
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+    CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id != NULL &&
+            strcmp(smf_ue->mbs_data_subscription.id, "7") == 0);
+    CHECK(smf_nudm_sdm_unsubscribe_mbs_data(smf_ue));
+    smf_ue_remove(smf_ue);
+
+    /* the UE goes while the request is out: the answer finds no UE and removes the subscription. The Location names an address
+     * no client exists for; the client that the answer makes for it shows that the answer took the path of the removal. */
+    sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (xact) {
+        xact_id = xact->id;
+        smf_ue_remove(smf_ue);
+        CHECK(ogs_sbi_xact_find_by_id(xact_id) == xact);
+        ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, "127.0.0.13", 7781, 0));
+        CHECK(ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7781, addr, NULL) == NULL);
+        deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED,
+                "http://127.0.0.13:7781/nudm-sdm/v2/" MBS_SUPI "/sdm-subscriptions/9");
+        CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+        {
+            ogs_sbi_client_t *client = ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7781, addr, NULL);
+
+            CHECK(client != NULL);
+            CHECK(client && ogs_list_count(&client->connection_list) == 1);        /* the DELETE */
+        }
+        ogs_freeaddrinfo(addr);
+    } else {
+        smf_ue_remove(smf_ue);
+    }
+    remove_udm_instance(udm);
+}
+
+/* The notification: TS 29.503 V19.7.0 clause 5.2.2.5.2 (ModificationNotification of NotifyItem and ChangeItem, TS 29.571
+ * V19.8.0 clauses 5.2.3.3, 5.2.4.8, 5.2.4.9), read as the SMF reads it from the wire: ogs_sbi_parse_request() of a POST to its
+ * callback resource, then the status the handler answers with. */
+static int deliver_notification(const char *resource_uri_path, const char *json)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_message_t parsed;
+    int status;
+
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup(resource_uri_path);
+    request->http.content = ogs_strdup(json);
+    request->http.content_length = strlen(json);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    status = smf_nsmf_callback_sdm_data_change_notify_status(&parsed);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+    return status;
+}
+
+#define MBS_NOTIFY_PATH "/nsmf-callback/v1/sdmsubscription-notify/" MBS_SUPI "/5mbs-data"
+
+static void make_tmgi_for_test(ogs_tmgi_t *tmgi, const char *service_id)
+{
+    memset(tmgi, 0, sizeof(*tmgi));
+    tmgi->mbs_service_id = (char *)service_id;
+    ogs_plmn_id_build(&tmgi->plmn_id, 1, 1, 2);
+}
+
+static char *change_of(const char *resource_id, const char *changes, const char *subscription_id)
+{
+    char *text = ogs_msprintf("{\"notifyItems\":[{\"resourceId\":\"%s\",\"changes\":%s}]%s%s%s}", resource_id, changes,
+            subscription_id ? ",\"subscriptionId\":\"" : "", subscription_id ? subscription_id : "",
+            subscription_id ? "\"" : "");
+    ogs_assert(text);
+    return text;
+}
+
+static int notify(const char *resource_id, const char *changes, const char *subscription_id)
+{
+    char *text = change_of(resource_id, changes, subscription_id);
+    int status = deliver_notification(MBS_NOTIFY_PATH, text);
+
+    ogs_free(text);
+    return status;
+}
+
+static smf_ue_t *ue_with_subscription(ogs_sbi_nf_instance_t *udm, smf_sess_t **out_sess)
+{
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (xact)
+        deliver_subscribe_answer(xact->id, OGS_SBI_HTTP_STATUS_CREATED, MBS_SUBS_URI);
+    CHECK(smf_ue->mbs_data_subscription.id != NULL);
+    *out_sess = sess;
+    return smf_ue;
+}
+
+static void test_mbs_data_change_notification(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = NULL;
+    smf_ue_t *smf_ue;
+    ogs_tmgi_t af0ece, af0ecf;
+    const char *rid = "/" MBS_SUPI "/5mbs-data";
+    int sent;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+    make_tmgi_for_test(&af0ece, "AF0ECE");
+    make_tmgi_for_test(&af0ecf, "AF0ECF");
+    smf_ue = ue_with_subscription(udm, &sess);
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false));
+
+    /* an item added to a list that the notification replaces: applied once, the later join is decided on it */
+    CHECK(notify(rid, "[{\"op\":\"ADD\",\"path\":\"/mbsSessionIdList/-\",\"newValue\":{\"tmgi\":{\"mbsServiceId\":\"AF0ECF\","
+                "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}]", "7") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data->mbs_session_id_list->count == 2);
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false) && smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+
+    /* the item taken out again */
+    CHECK(notify(rid, "[{\"op\":\"REMOVE\",\"path\":\"/mbsSessionIdList/1\"}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data->mbs_session_id_list->count == 1);
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false) && smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+
+    /* the multicast authorization revoked: the TMGI is in the list, the UE may not use the service */
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"origValue\":true,\"newValue\":false}]", "7") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data->is_mbs_allowed &&
+            !smf_ue->mbs_subscription_data->mbs_allowed);
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+
+    /* the whole resource replaced (path "": clause 5.2.4.8 of TS 29.571), and deleted */
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"\",\"newValue\":{\"mbsAllowed\":true,\"mbsSessionIdList\":"
+                "[{\"tmgi\":{\"mbsServiceId\":\"AF0ECF\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false) && !smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+    CHECK(notify(rid, "[{\"op\":\"REMOVE\",\"path\":\"\"}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data != NULL);
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false));
+    CHECK(notify(rid, "[{\"op\":\"ADD\",\"path\":\"\",\"newValue\":{\"mbsAllowed\":true}}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, true));       /* the Any UE indication */
+
+    /* several changes of one notification, in order; a move */
+    CHECK(notify(rid, "[{\"op\":\"ADD\",\"path\":\"/mbsSessionIdList\",\"newValue\":[{\"tmgi\":{\"mbsServiceId\":\"AF0ECE\","
+                "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]},{\"op\":\"MOVE\",\"from\":\"/mbsSessionIdList\","
+                "\"path\":\"/ueMbsAssistanceInfo\"}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data->ue_mbs_assistance_info != NULL &&
+            smf_ue->mbs_subscription_data->mbs_session_id_list == NULL);
+
+    /* the forms of the resource id: without the leading slash, and as an absolute URI with the API root */
+    CHECK(notify(MBS_SUPI "/5mbs-data", "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":false}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT && !smf_ue->mbs_subscription_data->mbs_allowed);
+    CHECK(notify("http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/5mbs-data",
+                "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":true}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT &&
+            smf_ue->mbs_subscription_data->mbs_allowed);
+
+    /* a change that cannot be applied: the cache is emptied (every join is rejected rather than decided on data known to be
+     * out of date), the data is fetched again, and the notification is answered as received */
+    CHECK(count_get_xacts(sess) == 0);
+    sent = udm_requests(udm);
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"/mbsSessionIdList/3/tmgi\",\"newValue\":{}}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(udm_requests(udm) == sent + 1);                           /* the fetch of the data */
+    CHECK(!smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data == NULL);
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ece, true));
+    CHECK(count_get_xacts(sess) == 1);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);             /* the answer of the fetch restores it */
+    CHECK(smf_ue->mbs_subscription_data_valid && smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+    CHECK(count_subscribe_xacts(sess) == 0);                         /* and does not subscribe again */
+    {
+        ogs_sbi_xact_t *get = NULL, *xact;
+
+        ogs_list_for_each(&sess->sbi.xact_list, xact)
+            if (xact->request && strcmp(xact->request->h.method, OGS_SBI_HTTP_METHOD_GET) == 0)
+                get = xact;
+        CHECK(get != NULL && get->assoc_stream_id == OGS_INVALID_POOL_ID);
+    }
+
+    /* a change for data the UE does not hold, and one that is no object: the same */
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"\",\"newValue\":[1]}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!smf_ue->mbs_subscription_data_valid);
+
+    /* the context: TS 29.503 V19.7.0 table 6.1.7.3-1, CONTEXT_NOT_FOUND, 404 "It is used when no corresponding context
+     * exists": another subscription of the UE, a UE that has none, a UE the SMF does not know */
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":false}]", "8") == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(smf_ue->mbs_subscription_data->mbs_allowed);
+    CHECK(notify("/imsi-001019999999999/5mbs-data", "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":false}]",
+                NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    smf_nudm_sdm_unsubscribe_mbs_data(smf_ue);
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":false}]", NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(smf_ue->mbs_subscription_data->mbs_allowed);
+
+    /* the notification of the session management data and a resource the SMF did not subscribe to are as before */
+    CHECK(notify(MBS_SUPI "/sm-data", "[{\"op\":\"REPLACE\",\"path\":\"/x\",\"newValue\":1}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(notify(MBS_SUPI "/am-data", "[{\"op\":\"REPLACE\",\"path\":\"/x\",\"newValue\":1}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(notify("5mbs-data", "[{\"op\":\"REPLACE\",\"path\":\"/x\",\"newValue\":1}]", NULL) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    smf_ue_remove(smf_ue);
+    remove_udm_instance(udm);
+}
+
+/* The subscription goes with the last PDU session of the UE (SMF_SESS_CLEAR, which ends every release of a PDU session):
+ * not with a session that is not the last. */
+static void test_mbs_data_subscription_goes_with_the_last_session(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = NULL, *other;
+    smf_ue_t *smf_ue;
+    ogs_pool_id_t ue_id;
+    int sent;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+    smf_ue = ue_with_subscription(udm, &sess);
+    ue_id = smf_ue->id;
+    other = smf_sess_add_by_psi(smf_ue, 2);
+    CHECK(other != NULL && smf_ue->mbs_data_subscription.id != NULL);
+
+    sent = udm_requests(udm);
+    SMF_SESS_CLEAR(sess);                                   /* one of two: the subscription stays */
+    CHECK(smf_ue_find_by_id(ue_id) == smf_ue && smf_ue->mbs_data_subscription.id != NULL);
+    CHECK(udm_requests(udm) == sent);
+
+    SMF_SESS_CLEAR(other);                                  /* the last: the DELETE goes, and the UE with it */
+    CHECK(smf_ue_find_by_id(ue_id) == NULL);
+    CHECK(udm_requests(udm) == sent + 1);
+
+    /* a UE that holds no subscription, and one whose request is still out, send nothing */
+    sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ue_id = smf_ue->id;
+    sent = udm_requests(udm);
+    SMF_SESS_CLEAR(sess);
+    CHECK(smf_ue_find_by_id(ue_id) == NULL && udm_requests(udm) == sent);
+
+    sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ue_id = smf_ue->id;
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(smf_ue->mbs_data_subscription.pending);
+    sent = udm_requests(udm);
+    SMF_SESS_CLEAR(sess);
+    CHECK(smf_ue_find_by_id(ue_id) == NULL && udm_requests(udm) == sent);
+
+    remove_udm_instance(udm);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -6746,6 +7419,12 @@ int main(void)
     test_mbs_pcf_release_continue();
     test_mbs_data_answer_in_every_session_state();
     test_mbs_data_answer_failed_or_late();
+    test_mbs_data_subscription_request();
+    test_mbs_data_subscribes_after_the_fetch();
+    test_mbs_data_subscription_not_made();
+    test_mbs_data_subscription_answer_after_the_session();
+    test_mbs_data_change_notification();
+    test_mbs_data_subscription_goes_with_the_last_session();
 
     smf_metrics_final();
 
