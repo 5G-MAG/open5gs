@@ -83,6 +83,24 @@ int smf_mbs_nas_parse_requested_mbs_container(
 /* Free every entry added by smf_mbs_nas_parse_requested_mbs_container(). */
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
 
+/*
+ * Build the contents of the Received MBS container IE (TS 24.501 V19.8.0
+ * clause 9.11.4.31) that answers the entries of a Requested MBS container, one
+ * Received MBS information per recognized entry of `list`, in its order:
+ *   - a join of an MBS Session this SMF holds (mbs_sess_found):
+ *     "MBS join is accepted";
+ *   - a join of a TMGI it holds no MBS Session for: "MBS join is rejected"
+ *     with the Rejection cause "Session context not found";
+ *   - a leave: "Remove UE from multicast MBS session".
+ * An entry that is not recognized names no TMGI and has no information.
+ *
+ * Returns the number of Received MBS informations; with at least one,
+ * *buffer is ogs_malloc()ed (the caller ogs_free()s it) and *length is its
+ * length in octets; with none, *buffer is NULL and *length 0.
+ */
+int smf_mbs_nas_build_received_mbs_container(
+        ogs_list_t *list, uint8_t **buffer, uint16_t *length);
+
 #ifdef __cplusplus
 }
 #endif

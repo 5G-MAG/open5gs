@@ -383,6 +383,109 @@ static void mbs_nas_container_test9_bad_tmgi_length(abts_case *tc, void *data)
     }
 }
 
+/* The Received MBS container that answers a Requested MBS container, written
+ * by hand from TS 24.501 V19.8.0 clause 9.11.4.31, figure 9.11.4.31.2: octet
+ * 4 is "Rejection cause | MSAI | MD" and octet 5 "0 0 0 | IPAT | MSCI | MTI |
+ * IPAE", then the TMGI from octet 2 of TS 24.008 figure 10.5.154 (length
+ * octet 06, af 0e ce, 00 f1 10 for MCC 001 and MNC 01). The MBS decision is
+ * 010 "MBS join is accepted", 011 "MBS join is rejected" and 100 "Remove UE
+ * from multicast MBS session"; the Rejection cause 101 is "Session context
+ * not found": a join that is accepted is 02 00, one that is rejected for it
+ * 1010 0011 = a3 00, a leave 04 00. The container is 9 octets for one
+ * information, as the clause gives for the IE with its IEI and two octets of
+ * length as the least. */
+static void mbs_nas_container_test10_received_accepted(abts_case *tc,
+        void *data)
+{
+    static const uint8_t request[] = {
+        0x05, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10 };
+    static const uint8_t expected[] = {
+        0x02, 0x00, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10 };
+    ogs_nas_requested_mbs_container_t container;
+    ogs_list_t list;
+    smf_mbs_nas_session_info_t *info = NULL;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+    int count;
+
+    container.length = sizeof(request);
+    container.buffer = (void *)request;
+    ABTS_INT_EQUAL(tc, 1,
+            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+    info = ogs_list_first(&list);
+    info->mbs_sess_found = true;
+
+    count = smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length);
+    ABTS_INT_EQUAL(tc, 1, count);
+    ABTS_INT_EQUAL(tc, (int)sizeof(expected), length);
+    ABTS_PTR_NOTNULL(tc, buffer);
+    if (buffer) {
+        ABTS_TRUE(tc, memcmp(buffer, expected, sizeof(expected)) == 0);
+        ogs_free(buffer);
+    }
+
+    smf_mbs_nas_session_info_list_free(&list);
+}
+
+static void mbs_nas_container_test11_received_rejected_and_leave(
+        abts_case *tc, void *data)
+{
+    static const uint8_t request[] = {
+        0x05, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10,
+        0x09, 0x06, 0x00, 0x00, 0x01, 0x00, 0xf1, 0x10 };
+    static const uint8_t expected[] = {
+        0xa3, 0x00, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10,
+        0x04, 0x00, 0x06, 0x00, 0x00, 0x01, 0x00, 0xf1, 0x10 };
+    ogs_nas_requested_mbs_container_t container;
+    ogs_list_t list;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+    int count;
+
+    container.length = sizeof(request);
+    container.buffer = (void *)request;
+    ABTS_INT_EQUAL(tc, 2,
+            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+    /* neither entry correlated: the join is for a TMGI this SMF holds no MBS
+     * Session for, the leave names none either and is still answered */
+
+    count = smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length);
+    ABTS_INT_EQUAL(tc, 2, count);
+    ABTS_INT_EQUAL(tc, (int)sizeof(expected), length);
+    ABTS_PTR_NOTNULL(tc, buffer);
+    if (buffer) {
+        ABTS_TRUE(tc, memcmp(buffer, expected, sizeof(expected)) == 0);
+        ogs_free(buffer);
+    }
+
+    smf_mbs_nas_session_info_list_free(&list);
+}
+
+/* An entry that is not recognized (here a source specific IP multicast
+ * address, which names no TMGI) has no Received MBS information, and a
+ * container of none is not built. */
+static void mbs_nas_container_test12_received_none(abts_case *tc, void *data)
+{
+    static const uint8_t request[] = {
+        0x06, 0xc0, 0x00, 0x02, 0x01, 0xe8, 0x00, 0x00, 0x45 };
+    ogs_nas_requested_mbs_container_t container;
+    ogs_list_t list;
+    uint8_t *buffer = (uint8_t *)request;
+    uint16_t length = 99;
+
+    container.length = sizeof(request);
+    container.buffer = (void *)request;
+    ABTS_INT_EQUAL(tc, 1,
+            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+
+    ABTS_INT_EQUAL(tc, 0,
+            smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length));
+    ABTS_PTR_EQUAL(tc, NULL, buffer);
+    ABTS_INT_EQUAL(tc, 0, length);
+
+    smf_mbs_nas_session_info_list_free(&list);
+}
+
 abts_suite *test_mbs_nas_container(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -396,6 +499,10 @@ abts_suite *test_mbs_nas_container(abts_suite *suite)
     abts_run_test(suite, mbs_nas_container_test7_spec_vector, NULL);
     abts_run_test(suite, mbs_nas_container_test8_tmgi_without_plmn, NULL);
     abts_run_test(suite, mbs_nas_container_test9_bad_tmgi_length, NULL);
+    abts_run_test(suite, mbs_nas_container_test10_received_accepted, NULL);
+    abts_run_test(suite, mbs_nas_container_test11_received_rejected_and_leave,
+            NULL);
+    abts_run_test(suite, mbs_nas_container_test12_received_none, NULL);
 
     return suite;
 }

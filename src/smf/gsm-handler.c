@@ -695,7 +695,8 @@ int gsm_handle_pdu_session_modification_request(
             return OGS_ERROR;
         }
 
-        n1smbuf = gsm_build_pdu_session_modification_command(sess, 0, 0);
+        n1smbuf = gsm_build_pdu_session_modification_command_mbs(
+                sess, &mbs_nas_session_info_list);
         ogs_assert(n1smbuf);
 
         n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(

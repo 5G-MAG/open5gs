@@ -33,6 +33,13 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_reject(
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
         smf_sess_t *sess,
         uint8_t qos_rule_code, uint8_t qos_flow_description_code);
+
+/* A PDU SESSION MODIFICATION COMMAND, the answer to a Requested MBS container
+ * that was parsed into `mbs_nas_session_info_list` (mbs-nas.h): it carries the
+ * Received MBS container (TS 24.501 V19.8.0 clause 6.3.2.2) and no QoS rules
+ * or QoS flow descriptions. */
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
+        smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list);
 ogs_pkbuf_t *gsm_build_pdu_session_modification_reject(
         smf_sess_t *sess, ogs_nas_5gsm_cause_t gsm_cause);
 

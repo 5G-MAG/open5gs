@@ -225,6 +225,80 @@ int smf_mbs_nas_parse_requested_mbs_container(
     return count;
 }
 
+/* TS 24.501 V19.8.0 clause 9.11.4.31, MBS decision (bits 1 to 3 of octet 4)
+ * and Rejection cause (bits 6 to 8 of octet 4). */
+#define SMF_MBS_NAS_DECISION_JOIN_ACCEPTED      0x2
+#define SMF_MBS_NAS_DECISION_JOIN_REJECTED      0x3
+#define SMF_MBS_NAS_DECISION_REMOVE_UE          0x4
+#define SMF_MBS_NAS_CAUSE_SESSION_CONTEXT_NOT_FOUND  0x5
+
+/* One Received MBS information of this SMF, in octets: octet 4, octet 5, the
+ * length octet of the TMGI, the MBMS Service ID (3) and the MCC and MNC (3).
+ * No IP address information, MBS service area, MBS timer or MBS security
+ * container is included. */
+#define SMF_MBS_NAS_RECEIVED_INFO_LEN  (2 + 1 + 3 + OGS_PLMN_ID_LEN)
+
+int smf_mbs_nas_build_received_mbs_container(
+        ogs_list_t *list, uint8_t **buffer, uint16_t *length)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+    uint8_t *buf, *p;
+    int count = 0;
+
+    ogs_assert(list);
+    ogs_assert(buffer);
+    ogs_assert(length);
+
+    *buffer = NULL;
+    *length = 0;
+
+    ogs_list_for_each(list, info) {
+        if (info->recognized)
+            count++;
+    }
+    if (!count)
+        return 0;
+
+    buf = ogs_malloc(count * SMF_MBS_NAS_RECEIVED_INFO_LEN);
+    ogs_assert(buf);
+    p = buf;
+
+    ogs_list_for_each(list, info) {
+        uint8_t decision, cause = 0;
+
+        if (!info->recognized)
+            continue;
+
+        if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
+            if (info->mbs_sess_found) {
+                decision = SMF_MBS_NAS_DECISION_JOIN_ACCEPTED;
+            } else {
+                decision = SMF_MBS_NAS_DECISION_JOIN_REJECTED;
+                cause = SMF_MBS_NAS_CAUSE_SESSION_CONTEXT_NOT_FOUND;
+            }
+        } else {
+            decision = SMF_MBS_NAS_DECISION_REMOVE_UE;
+        }
+
+        /* Octet 4: Rejection cause (bits 6 to 8), MSAI 0 (bits 4 and 5), MBS
+         * decision (bits 1 to 3). Octet 5: IPAE, MTI, MSCI and IPAT 0. */
+        *p++ = (uint8_t)((cause << 5) | decision);
+        *p++ = 0;
+        /* The TMGI from octet 2 of TS 24.008 figure 10.5.154, with the PLMN. */
+        *p++ = SMF_MBS_NAS_TMGI_CONTENT_LEN_WITH_PLMN;
+        ogs_ascii_to_hex(info->tmgi.mbs_service_id,
+                (int)strlen(info->tmgi.mbs_service_id), p, 3);
+        p += 3;
+        memcpy(p, &info->tmgi.plmn_id, OGS_PLMN_ID_LEN);
+        p += OGS_PLMN_ID_LEN;
+    }
+
+    *buffer = buf;
+    *length = (uint16_t)(p - buf);
+
+    return count;
+}
+
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list)
 {
     smf_mbs_nas_session_info_t *info = NULL, *next = NULL;
