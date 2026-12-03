@@ -552,6 +552,10 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
          * FAR by setting the Apply Action to "MBSU", together with one or more Add MBS Unicast Parameters". The flag
          * is set with the first tunnel given and cleared with the last one taken away. */
         ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
+            /* An inactive multicast session keeps dropping; the tunnel is used once it is activated again
+             * (smf_mbs_sess_set_forwarding()) */
+            if (change->has_add && mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE)
+                continue;
             if (change->has_add && !(far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
                 /* "One and only one of the DROP, FORW, BUFF, IPMA, IPMD and (FFSM and/or MBSU) flags shall be set to
                  * "1"" (TS 29.244 V18.10.0 clause 8.2.26): the DROP of a session whose DL tunnels were not known
@@ -581,6 +585,37 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
     }
 
     return failures;
+}
+
+int smf_mbs_sess_set_forwarding(smf_mbs_sess_t *mbs_sess, bool forward)
+{
+    smf_n4mb_modification_t mod;
+    ogs_pfcp_far_t *far = NULL;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
+        uint16_t action = 0;
+
+        /* The Buffered Downlink Traffic detection is not asked for: the AF activates the session directly. The data
+         * is dropped rather than buffered, so that the members do not get the data of the inactive time at once when
+         * the session is activated again. */
+        if (forward) {
+            if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6)
+                action |= OGS_PFCP_APPLY_ACTION_FSSM;
+            if (!ogs_list_empty(&mbs_sess->dl_tunnel_list))
+                action |= OGS_PFCP_APPLY_ACTION_MBSU;
+        }
+        /* "One and only one of the DROP, FORW, BUFF, IPMA, IPMD and (FFSM and/or MBSU) flags shall be set to "1""
+         * (TS 29.244 V18.10.0 clause 8.2.26) */
+        far->apply_action = action ? action : OGS_PFCP_APPLY_ACTION_DROP;
+    }
+
+    memset(&mod, 0, sizeof(mod));
+    mod.update_apply_action = true;
+    ogs_info("mbsSessionRef[%s]: the MB-UPF %s the session's data", mbs_sess->mbs_session_ref,
+            forward ? "forwards" : "stops forwarding");
+    return smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod);
 }
 
 bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_sess_t *mbs_sess)
