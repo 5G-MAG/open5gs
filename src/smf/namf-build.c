@@ -708,3 +708,77 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
 
     return request;
 }
+
+ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer_request(
+        smf_mbs_sess_t *mbs_sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *MbsN2MessageTransferReqData = NULL;
+    OpenAPI_namf_mbs_comm_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
+    OpenAPI_mbs_session_id_t *mbs_session_id = NULL;
+    OpenAPI_tmgi_t *tmgi = NULL;
+    OpenAPI_plmn_id_t *plmn_id = NULL;
+    OpenAPI_mbs_ngap_ie_type_e ngap_ie_type = (OpenAPI_mbs_ngap_ie_type_e)OGS_POINTER_TO_UINT(data);
+    ogs_pkbuf_t *n2buf = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->tmgi) {
+        /* the NGAP transfer and mbsSessionId name the session by its TMGI */
+        ogs_error("MBS N2MessageTransfer: mbsSessionRef[%s] has no TMGI", mbs_sess->mbs_session_ref);
+        return NULL;
+    }
+
+    switch (ngap_ie_type) {
+    case OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ:
+        n2buf = ngap_build_multicast_session_activation_request_transfer(mbs_sess->tmgi);
+        break;
+    case OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ:
+        n2buf = ngap_build_multicast_session_deactivation_request_transfer(mbs_sess->tmgi);
+        break;
+    default:
+        ogs_error("MBS N2MessageTransfer: unsupported ngapIeType [%d]", ngap_ie_type);
+        return NULL;
+    }
+    if (!n2buf) {
+        ogs_error("MBS N2MessageTransfer: the NGAP transfer could not be built");
+        return NULL;
+    }
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *) OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *) OGS_SBI_SERVICE_NAME_NAMF_MBS_COMM;
+    message.h.api.version = (char *) OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *) OGS_SBI_RESOURCE_NAME_N2_MESSAGES;
+    message.h.resource.component[1] = (char *) OGS_SBI_RESOURCE_NAME_TRANSFER;
+
+    /* TS 29.518 V18.14.0 cl. 5.7.2.2 step 1: "The MbsN2MessageTransferReqData shall contain: - MBS Session ID" */
+    plmn_id = OpenAPI_plmn_id_create(ogs_plmn_id_mcc_string(&mbs_sess->tmgi->plmn_id),
+            ogs_plmn_id_mnc_string(&mbs_sess->tmgi->plmn_id));
+    tmgi = OpenAPI_tmgi_create(ogs_strdup(mbs_sess->tmgi->mbs_service_id), plmn_id);
+    mbs_session_id = OpenAPI_mbs_session_id_create(tmgi, NULL,
+            mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
+
+    n2_mbs_sm_info = OpenAPI_namf_mbs_comm_n2_mbs_sm_info_create(ngap_ie_type,
+            OpenAPI_ref_to_binary_data_create(ogs_strdup((char *) OGS_SBI_CONTENT_NGAP_SM_ID)));
+
+    MbsN2MessageTransferReqData = OpenAPI_mbs_n2_message_transfer_req_data_create(
+            mbs_session_id, false, 0, n2_mbs_sm_info, NULL, NULL, NULL, NULL);
+    message.MbsN2MessageTransferReqData = MbsN2MessageTransferReqData;
+
+    message.part[message.num_of_part].pkbuf = n2buf;
+    message.part[message.num_of_part].content_id = (char *) OGS_SBI_CONTENT_NGAP_SM_ID;
+    message.part[message.num_of_part].content_type = (char *) OGS_SBI_CONTENT_NGAP_TYPE;
+    message.num_of_part++;
+
+    message.http.accept = (char *) (OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    OpenAPI_mbs_n2_message_transfer_req_data_free(MbsN2MessageTransferReqData);
+    ogs_pkbuf_free(n2buf);
+
+    return request;
+}

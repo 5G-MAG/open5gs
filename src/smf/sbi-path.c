@@ -1498,6 +1498,27 @@ int smf_sbi_old_discover_and_send(
 
 static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess);
 
+/* The multicast MBS session's activation or deactivation towards the NG-RAN nodes through the AMF, by
+ * Namf_MBSCommunication_N2MessageTransfer (TS 23.247 V18.8.0 cl. 7.2.5.3 step 5 for the deactivation). The AMF sends
+ * the NGAP request to its NG-RAN nodes. */
+int smf_sbi_send_mbs_n2_message_transfer(smf_mbs_sess_t *mbs_sess, bool activate)
+{
+    int r;
+
+    ogs_assert(mbs_sess);
+
+    r = smf_sbi_old_discover_and_send(
+            OpenAPI_service_name_namf_mbs_comm, NULL,
+            smf_namf_mbs_comm_build_n2_message_transfer_request,
+            mbs_sess, NULL, 0,
+            OGS_UINT_TO_POINTER(activate ? OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ :
+                                           OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ));
+    if (r != OGS_OK)
+        ogs_error("Failed to send MBS N2MessageTransfer (%s) for mbsSessionRef[%s]",
+                activate ? "activation" : "deactivation", mbs_sess->mbs_session_ref);
+    return r;
+}
+
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_amf_t *amf = NULL;

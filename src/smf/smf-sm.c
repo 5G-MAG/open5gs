@@ -1648,6 +1648,29 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             END
             break;
 
+        case OpenAPI_service_name_namf_mbs_comm:
+            /* Namf_MBSCommunication_N2MessageTransfer response (TS 29.518 V18.14.0 cl. 5.7.2.2 step 2a: "200 OK" with
+             * MbsN2MessageTransferRspData). The AMF has sent the NGAP request to its NG-RAN nodes; the MB-SMF keeps
+             * no state on the answer, which is logged. */
+            sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+            ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact_id <= OGS_MAX_POOL_ID);
+
+            sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+            if (!sbi_xact) {
+                ogs_error("SBI transaction has already been removed [%d]",
+                        sbi_xact_id);
+                break;
+            }
+            ogs_sbi_xact_remove(sbi_xact);
+
+            if (sbi_message.res_status != OGS_SBI_HTTP_STATUS_OK)
+                ogs_error("MBS N2MessageTransfer failed [%d]", sbi_message.res_status);
+            else if (sbi_message.MbsN2MessageTransferRspData)
+                ogs_info("MBS N2MessageTransfer: %s", OpenAPI_n2_information_transfer_result_ToString(
+                        sbi_message.MbsN2MessageTransferRspData->result));
+            break;
+
         default:
             ogs_error("Invalid service name [%s]", sbi_message.h.service.name);
             ogs_assert_if_reached();

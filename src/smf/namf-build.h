@@ -102,6 +102,12 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
 ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
         smf_mbs_sess_t *mbs_sess, void *data);
 
+/* Namf_MBSCommunication_N2MessageTransfer (TS 29.518 V18.14.0 cl. 5.7.2.2), POST /n2-messages/transfer: the N2 MBS
+ * SM information the AMF sends to the NG-RAN nodes. \p data is the MbsNgapIeType as OGS_UINT_TO_POINTER():
+ * MBS_SES_ACT_REQ or MBS_SES_DEACT_REQ (TS 23.247 V18.8.0 cl. 7.2.5.3 step 5 for the deactivation). */
+ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer_request(
+        smf_mbs_sess_t *mbs_sess, void *data);
+
 #ifdef __cplusplus
 }
 #endif
