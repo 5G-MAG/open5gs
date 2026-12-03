@@ -91,6 +91,13 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
  * FARs that asked for it (FSSM) become DROP. Returns true when a FAR changed, and the MB-UPF is then to be told. */
 bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_sess_t *mbs_sess);
 
+/* Deactivation and activation of a multicast MBS session at the MB-UPF. TS 23.247 V18.8.0 clause 7.2.5.3 step 2: "If
+ * the MBS session is to be activated via the AF request directly, the Buffered Downlink traffic detection is not
+ * needed, but the MB-SMF still instructs the MB-UPF to stop forwarding and possibly to buffer MBS data." With \p
+ * forward false the FARs drop; with true they forward again as the session's transport gives: FSSM with a low layer
+ * SSM, MBSU with N3mb DL tunnels, DROP with neither. Sends the PFCP Session Modification Request; returns its result. */
+int smf_mbs_sess_set_forwarding(smf_mbs_sess_t *mbs_sess, bool forward);
+
 #ifdef __cplusplus
 }
 #endif
