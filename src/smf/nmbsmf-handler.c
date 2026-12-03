@@ -29,6 +29,7 @@
 #include "mbs-pcf.h"
 #include "mbs-update.h"
 #include "mbs-subsc.h"
+#include "mbs-n3mb.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -1730,6 +1731,9 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
     /* Set when this PATCH moves the session into ACTIVE, so that the activation procedure (the Namf_MT
      * EnableGroupReachability) is started once, after the AF has been answered, rather than inside the patch loop. */
     bool activation_started = false;
+    /* Set when this PATCH moves an active session into INACTIVE: the deactivation procedure, TS 23.247 V18.8.0 clause
+     * 7.2.5.3, triggered by the AF */
+    bool deactivation_started = false;
 
     ogs_assert(stream);
     ogs_assert(message);
@@ -1810,6 +1814,12 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
                 if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE &&
                     was != OpenAPI_mbs_session_activity_status_ACTIVE)
                     activation_started = true;
+                /* TS 23.247 V18.8.0 clause 7.2.5.3 step 1: the procedure may be triggered when the "AF sends MBS
+                 * Deactivation request (TMGI) to the MB-SMF directly or via NEF." A session created without an
+                 * activity status is active, as one the AF never deactivated. */
+                if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE &&
+                    was != OpenAPI_mbs_session_activity_status_INACTIVE)
+                    deactivation_started = true;
             }
             break;
         CASE("/mbsSessionId")
@@ -1928,11 +1938,29 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
          * AMF cannot delay this Update response. The builder returns NULL, and nothing is sent, when the session carries
          * no TMGI or has no joined UE whose PDU session still resolves. */
         if (applied && activation_started) {
-            int r_egr = smf_sbi_old_discover_and_send(
+            int r_egr;
+
+            /* The reverse of a deactivation (TS 23.247 V18.8.0 clause 7.2.5.3 steps 2 and 5): the MB-UPF forwards
+             * again, and the NG-RAN nodes, which kept the multicast MBS Session Context and the shared tunnel, are
+             * told by the NGAP Multicast Session Activation */
+            ogs_expect(smf_mbs_sess_set_forwarding(mbs_sess, true) == OGS_OK);
+            ogs_expect(smf_sbi_send_mbs_n2_message_transfer(mbs_sess, true) == OGS_OK);
+
+            r_egr = smf_sbi_old_discover_and_send(
                     OpenAPI_service_name_namf_mt, NULL,
                     smf_namf_mt_build_enable_group_reachability_request,
                     mbs_sess, NULL, 0, NULL);
             ogs_expect(r_egr == OGS_OK);
+        }
+
+        /* TS 23.247 V18.8.0 clause 7.2.5.3 step 2, the MB-UPF stops forwarding, and step 5, "the MB-SMF sends
+         * Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the AMFs".
+         * Step 3, the ContextStatusNotify to the SMFs, has nobody to tell here: the MB-SMF is the SMF of the members,
+         * and no member uses 5GC individual MBS traffic delivery. The MB-SMF does not track which NG-RAN nodes hold a
+         * shared tunnel, so the AMF is asked in any case; it sends the request to its NG-RAN nodes. */
+        if (applied && deactivation_started) {
+            ogs_expect(smf_mbs_sess_set_forwarding(mbs_sess, false) == OGS_OK);
+            ogs_expect(smf_sbi_send_mbs_n2_message_transfer(mbs_sess, false) == OGS_OK);
         }
 
         return applied;
