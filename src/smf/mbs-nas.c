@@ -29,11 +29,17 @@
 #define SMF_MBS_NAS_TYPE_SSM_IPV4  0x2
 #define SMF_MBS_NAS_TYPE_SSM_IPV6  0x3
 
-/* Fixed entry lengths, in octets, including the 1-octet header:
- * TMGI: header(1) + 6, per the TS 24.008 10.5.6.13-style layout below.
+/* Entry lengths, in octets, including the 1-octet header:
+ * TMGI: header(1) + the TMGI as TS 24.008 clause 10.5.6.13 codes it from
+ * octet 2: the length octet (1), the MBMS Service ID (3) and, if the length
+ * is 6, the MCC and MNC (3). TS 24.501 V19.8.0 clause 9.11.4.30: "the
+ * multicast MBS session ID contains the TMGI (octet 5 to i) and is coded as
+ * described in clause 10.5.6.13 in 3GPP TS 24.008 [12] starting from octet
+ * 2".
  * SSM IPv4: header(1) + source(4) + destination(4).
  * SSM IPv6: header(1) + source(16) + destination(16). */
-#define SMF_MBS_NAS_ENTRY_LEN_TMGI      7
+#define SMF_MBS_NAS_TMGI_CONTENT_LEN_NO_PLMN    3
+#define SMF_MBS_NAS_TMGI_CONTENT_LEN_WITH_PLMN  6
 #define SMF_MBS_NAS_ENTRY_LEN_SSM_IPV4  9
 #define SMF_MBS_NAS_ENTRY_LEN_SSM_IPV6  33
 
@@ -48,10 +54,10 @@ static smf_mbs_nas_session_info_t *smf_mbs_nas_session_info_add(
     return info;
 }
 
-/* Decode one TMGI-form multicast MBS session ID (TS 24.501 V17.9.0 clause
- * 9.11.4.30: "coded as described in subclause 10.5.6.13 in 3GPP TS 24.008
- * starting from octet 2") from `buf`, which points at the first of the 6
- * octets following the header octet.
+/* Decode the contents of one TMGI-form multicast MBS session ID (TS 24.008
+ * clause 10.5.6.13, octets 3 to 8: the MBMS Service ID and the MCC and MNC)
+ * from `buf`, which points at the first of the 6 octets that follow the
+ * length octet.
  *
  * Identical wire layout to ogs_ngap_ASN_to_5gs_tmgi() (lib/ngap/conv.c),
  * re-implemented here on a raw uint8_t* so this NAS-layer parser does not
@@ -126,20 +132,49 @@ int smf_mbs_nas_parse_requested_mbs_container(
         }
 
         if (type == SMF_MBS_NAS_TYPE_TMGI) {
-            if (remain < SMF_MBS_NAS_ENTRY_LEN_TMGI) {
+            uint8_t tmgi_len;
+            uint16_t entry_len;
+
+            if (remain < 2) {
+                ogs_error("Requested MBS container: truncated TMGI entry "
+                        "(no length octet), stopping");
+                break;
+            }
+
+            /* The length octet of the TMGI (TS 24.008 figure 10.5.154,
+             * octet 2): 3 for the MBMS Service ID, 6 with the MCC and MNC.
+             * Any other value gives no entry length, so stop scanning
+             * rather than guess (rule 12: a bound needs a source). */
+            tmgi_len = buf[1];
+            if (tmgi_len != SMF_MBS_NAS_TMGI_CONTENT_LEN_NO_PLMN &&
+                tmgi_len != SMF_MBS_NAS_TMGI_CONTENT_LEN_WITH_PLMN) {
+                ogs_error("Requested MBS container: TMGI of length %u, "
+                        "stopping", (unsigned int)tmgi_len);
+                break;
+            }
+
+            entry_len = 2 + tmgi_len;
+            if (remain < entry_len) {
                 ogs_error("Requested MBS container: truncated TMGI entry "
                         "(need %u octets, have %u), stopping",
-                        (unsigned int)SMF_MBS_NAS_ENTRY_LEN_TMGI,
-                        (unsigned int)remain);
+                        (unsigned int)entry_len, (unsigned int)remain);
                 break;
             }
 
             info = smf_mbs_nas_session_info_add(list);
             count++;
 
-            if (operation_raw == SMF_MBS_NAS_OPERATION_JOIN ||
+            if (tmgi_len == SMF_MBS_NAS_TMGI_CONTENT_LEN_NO_PLMN) {
+                /* A TMGI without the PLMN names no MBS Session of this SMF:
+                 * its MBS Sessions are looked up with the PLMN too. The
+                 * entry's length is known, so skip just this entry. */
+                ogs_warn("Requested MBS container: TMGI without MCC and "
+                        "MNC not supported by this SMF, skipping this "
+                        "entry");
+                info->recognized = false;
+            } else if (operation_raw == SMF_MBS_NAS_OPERATION_JOIN ||
                 operation_raw == SMF_MBS_NAS_OPERATION_LEAVE) {
-                smf_mbs_nas_decode_tmgi(buf + 1, &info->tmgi);
+                smf_mbs_nas_decode_tmgi(buf + 2, &info->tmgi);
                 info->operation = (smf_mbs_nas_operation_e)operation_raw;
                 info->recognized = true;
             } else {
@@ -152,8 +187,8 @@ int smf_mbs_nas_parse_requested_mbs_container(
                 info->recognized = false;
             }
 
-            buf += SMF_MBS_NAS_ENTRY_LEN_TMGI;
-            remain -= SMF_MBS_NAS_ENTRY_LEN_TMGI;
+            buf += entry_len;
+            remain -= entry_len;
             continue;
         }
 

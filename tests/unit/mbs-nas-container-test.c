@@ -38,12 +38,15 @@ static uint8_t make_header(uint8_t type, uint8_t operation)
 }
 
 /*
- * Build one TMGI-form multicast MBS session information entry (7 octets: 1
- * header octet + 6 TMGI octets) into `out`, using the real NGAP-side TMGI
- * encoder (ogs_ngap_5gs_tmgi_to_ASN(), lib/ngap/conv.c) so the entry carries
- * a genuinely correctly-encoded TMGI rather than a hand-picked byte string.
- * Mirrors ngap_message_test6_tmgi_conv() in ngap-message-test.c.
+ * Build one TMGI-form multicast MBS session information entry (8 octets: 1
+ * header octet, the length octet 6 of the TMGI and its 6 octets, TS 24.008
+ * clause 10.5.6.13 from octet 2) into `out`, using the real NGAP-side TMGI
+ * encoder (ogs_ngap_5gs_tmgi_to_ASN(), lib/ngap/conv.c) for the 6 octets.
+ * Mirrors ngap_message_test6_tmgi_conv() in ngap-message-test.c. The vector
+ * of mbs_nas_container_test7_spec_vector() is written by hand from the
+ * clause instead.
  */
+#define TEST_TMGI_ENTRY_LEN 8
 static void build_tmgi_entry(uint8_t *out, const char *mbs_service_id,
         uint8_t mcc1, uint8_t mcc2, uint8_t mcc3,
         uint8_t mnc1, uint8_t mnc2, uint8_t mnc3,
@@ -66,7 +69,8 @@ static void build_tmgi_entry(uint8_t *out, const char *mbs_service_id,
     ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &asn_tmgi);
 
     out[0] = make_header(TEST_TYPE_TMGI, operation);
-    memcpy(out + 1, asn_tmgi.buf, 6);
+    out[1] = 6;
+    memcpy(out + 2, asn_tmgi.buf, 6);
 
     ogs_free(asn_tmgi.buf);
 }
@@ -91,7 +95,7 @@ static void check_tmgi_entry(abts_case *tc, smf_mbs_nas_session_info_t *info,
 /* (a) single TMGI + Join entry decodes correctly. */
 static void mbs_nas_container_test1_tmgi_join(abts_case *tc, void *data)
 {
-    uint8_t buf[7];
+    uint8_t buf[TEST_TMGI_ENTRY_LEN];
     ogs_nas_requested_mbs_container_t container;
     ogs_list_t list;
     smf_mbs_nas_session_info_t *info = NULL;
@@ -116,7 +120,7 @@ static void mbs_nas_container_test1_tmgi_join(abts_case *tc, void *data)
 /* (b) single TMGI + Leave entry decodes correctly. */
 static void mbs_nas_container_test2_tmgi_leave(abts_case *tc, void *data)
 {
-    uint8_t buf[7];
+    uint8_t buf[TEST_TMGI_ENTRY_LEN];
     ogs_nas_requested_mbs_container_t container;
     ogs_list_t list;
     smf_mbs_nas_session_info_t *info = NULL;
@@ -141,14 +145,14 @@ static void mbs_nas_container_test2_tmgi_leave(abts_case *tc, void *data)
  * multi-entry walking and ordering. */
 static void mbs_nas_container_test3_two_entries(abts_case *tc, void *data)
 {
-    uint8_t buf[14];
+    uint8_t buf[2 * TEST_TMGI_ENTRY_LEN];
     ogs_nas_requested_mbs_container_t container;
     ogs_list_t list;
     smf_mbs_nas_session_info_t *info = NULL;
     int count;
 
     build_tmgi_entry(buf, "111111", 1, 1, 1, 1, 1, 1, TEST_OP_JOIN);
-    build_tmgi_entry(buf + 7, "222222", 2, 2, 2, 2, 2, 2, TEST_OP_LEAVE);
+    build_tmgi_entry(buf + TEST_TMGI_ENTRY_LEN, "222222", 2, 2, 2, 2, 2, 2, TEST_OP_LEAVE);
 
     container.length = sizeof(buf);
     container.buffer = buf;
@@ -174,7 +178,7 @@ static void mbs_nas_container_test3_two_entries(abts_case *tc, void *data)
  * entry is still correctly recognized. */
 static void mbs_nas_container_test4_ssm_then_tmgi(abts_case *tc, void *data)
 {
-    uint8_t buf[9 + 7];
+    uint8_t buf[9 + TEST_TMGI_ENTRY_LEN];
     ogs_nas_requested_mbs_container_t container;
     ogs_list_t list;
     smf_mbs_nas_session_info_t *info = NULL;
@@ -204,18 +208,18 @@ static void mbs_nas_container_test4_ssm_then_tmgi(abts_case *tc, void *data)
     smf_mbs_nas_session_info_list_free(&list);
 }
 
-/* (e) a truncated TMGI entry (declares TMGI type but has fewer than 6
- * octets remaining) -- confirms clean stop, count reflects only entries
- * fully parsed before truncation, no crash. */
+/* (e) a truncated TMGI entry (declares TMGI type and the length 6 but has
+ * fewer than 6 octets remaining) -- confirms clean stop, count reflects only
+ * entries fully parsed before truncation, no crash. */
 static void mbs_nas_container_test5_truncated(abts_case *tc, void *data)
 {
-    uint8_t buf[4]; /* header + 3 octets: needs 7, only 4 present */
+    uint8_t buf[4]; /* header, length, 2 octets: needs 8, only 4 present */
     ogs_nas_requested_mbs_container_t container;
     ogs_list_t list;
     int count;
 
     buf[0] = make_header(TEST_TYPE_TMGI, TEST_OP_JOIN);
-    buf[1] = 0x01;
+    buf[1] = 6;
     buf[2] = 0x02;
     buf[3] = 0x03;
 
@@ -237,7 +241,7 @@ static void mbs_nas_container_test5_truncated(abts_case *tc, void *data)
 static void mbs_nas_container_test6_reserved_type_stops(abts_case *tc,
         void *data)
 {
-    uint8_t buf[1 + 7];
+    uint8_t buf[1 + TEST_TMGI_ENTRY_LEN];
     ogs_nas_requested_mbs_container_t container;
     ogs_list_t list;
     int count;
@@ -255,6 +259,130 @@ static void mbs_nas_container_test6_reserved_type_stops(abts_case *tc,
     smf_mbs_nas_session_info_list_free(&list);
 }
 
+/* The TMGI of the vector of test 7 by the digits of its PLMN, not by the
+ * names of the fields of ogs_plmn_id_t (they are laid out as Open5GS has
+ * them: mnc1 is the nibble of the MNC digit 3 of octet 7 of the figure). */
+static void check_hand_written_tmgi_entry(abts_case *tc,
+        smf_mbs_nas_session_info_t *info, smf_mbs_nas_operation_e operation)
+{
+    char *mcc, *mnc;
+
+    ABTS_TRUE(tc, info->recognized);
+    ABTS_STR_EQUAL(tc, "AF0ECE", info->tmgi.mbs_service_id);
+    mcc = ogs_plmn_id_mcc_string(&info->tmgi.plmn_id);
+    mnc = ogs_plmn_id_mnc_string(&info->tmgi.plmn_id);
+    ABTS_STR_EQUAL(tc, "001", mcc);
+    ABTS_STR_EQUAL(tc, "01", mnc);
+    ogs_free(mcc);
+    ogs_free(mnc);
+    ABTS_INT_EQUAL(tc, (int)operation, (int)info->operation);
+}
+
+/* (g) the entry written by hand from TS 24.501 V19.8.0 clause 9.11.4.30 and
+ * TS 24.008 V18.8.0 clause 10.5.6.13 (starting from octet 2): the header
+ * octet 05 (MBS operation "Join multicast MBS session" 01, type "Temporary
+ * Mobile Group Identity (TMGI)" 01), the length octet 06, the MBMS Service
+ * ID af 0e ce, and the MCC 001 and MNC 01 as octets 00 f1 10 (octet 6: MCC
+ * digit 2 and 1; octet 7: MNC digit 3, "1111" for a MNC of two digits, and
+ * MCC digit 3; octet 8: MNC digit 2 and 1). Then the same with the leave
+ * (09), in one container of 16 octets: the IE is 8 octets at least with its
+ * IEI and the two octets of length, of which 5 are octet 4 and the TMGI of
+ * length 3. */
+static void mbs_nas_container_test7_spec_vector(abts_case *tc, void *data)
+{
+    static const uint8_t buf[] = {
+        0x05, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10,
+        0x09, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10 };
+    ogs_nas_requested_mbs_container_t container;
+    ogs_list_t list;
+    smf_mbs_nas_session_info_t *info = NULL;
+    int count;
+
+    container.length = sizeof(buf);
+    container.buffer = (void *)buf;
+
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    ABTS_INT_EQUAL(tc, 2, count);
+
+    info = ogs_list_first(&list);
+    ABTS_PTR_NOTNULL(tc, info);
+    check_hand_written_tmgi_entry(tc, info, TEST_OP_JOIN);
+
+    info = ogs_list_next(info);
+    ABTS_PTR_NOTNULL(tc, info);
+    check_hand_written_tmgi_entry(tc, info, TEST_OP_LEAVE);
+
+    smf_mbs_nas_session_info_list_free(&list);
+}
+
+/* (h) a TMGI of length 3 (no MCC and MNC) is an entry of 5 octets that this
+ * SMF does not act on: it is skipped and the entry after it is parsed. */
+static void mbs_nas_container_test8_tmgi_without_plmn(abts_case *tc,
+        void *data)
+{
+    uint8_t buf[5 + TEST_TMGI_ENTRY_LEN];
+    ogs_nas_requested_mbs_container_t container;
+    ogs_list_t list;
+    smf_mbs_nas_session_info_t *info = NULL;
+    int count;
+
+    buf[0] = make_header(TEST_TYPE_TMGI, TEST_OP_JOIN);
+    buf[1] = 3;
+    buf[2] = 0xaf;
+    buf[3] = 0x0e;
+    buf[4] = 0xce;
+    build_tmgi_entry(buf + 5, "555555", 5, 5, 5, 5, 5, 5, TEST_OP_JOIN);
+
+    container.length = sizeof(buf);
+    container.buffer = buf;
+
+    count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+    ABTS_INT_EQUAL(tc, 2, count);
+
+    info = ogs_list_first(&list);
+    ABTS_PTR_NOTNULL(tc, info);
+    ABTS_TRUE(tc, !info->recognized);
+
+    info = ogs_list_next(info);
+    ABTS_PTR_NOTNULL(tc, info);
+    check_tmgi_entry(tc, info, "555555", 5, 5, 5, 5, 5, 5, TEST_OP_JOIN);
+
+    smf_mbs_nas_session_info_list_free(&list);
+}
+
+/* (i) a TMGI of a length that TS 24.008 figure 10.5.154 does not allow (4,
+ * and 0) gives no entry length: scanning stops at it, the entries before it
+ * are kept, the ones after are not parsed. */
+static void mbs_nas_container_test9_bad_tmgi_length(abts_case *tc, void *data)
+{
+    uint8_t lengths[] = { 4, 0, 7 };
+    uint8_t buf[TEST_TMGI_ENTRY_LEN + 8 + TEST_TMGI_ENTRY_LEN];
+    int i;
+
+    for (i = 0; i < (int)sizeof(lengths); i++) {
+        ogs_nas_requested_mbs_container_t container;
+        ogs_list_t list;
+        int count;
+
+        build_tmgi_entry(buf, "666666", 6, 6, 6, 6, 6, 6, TEST_OP_JOIN);
+        memset(buf + TEST_TMGI_ENTRY_LEN, 0, 8);
+        buf[TEST_TMGI_ENTRY_LEN] = make_header(TEST_TYPE_TMGI, TEST_OP_JOIN);
+        buf[TEST_TMGI_ENTRY_LEN + 1] = lengths[i];
+        build_tmgi_entry(buf + TEST_TMGI_ENTRY_LEN + 8, "777777", 7, 7, 7, 7,
+                7, 7, TEST_OP_JOIN);
+
+        container.length = sizeof(buf);
+        container.buffer = buf;
+
+        count = smf_mbs_nas_parse_requested_mbs_container(&container, &list);
+        ABTS_INT_EQUAL(tc, 1, count);
+        check_tmgi_entry(tc, ogs_list_first(&list), "666666", 6, 6, 6, 6, 6,
+                6, TEST_OP_JOIN);
+
+        smf_mbs_nas_session_info_list_free(&list);
+    }
+}
+
 abts_suite *test_mbs_nas_container(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -265,6 +393,9 @@ abts_suite *test_mbs_nas_container(abts_suite *suite)
     abts_run_test(suite, mbs_nas_container_test4_ssm_then_tmgi, NULL);
     abts_run_test(suite, mbs_nas_container_test5_truncated, NULL);
     abts_run_test(suite, mbs_nas_container_test6_reserved_type_stops, NULL);
+    abts_run_test(suite, mbs_nas_container_test7_spec_vector, NULL);
+    abts_run_test(suite, mbs_nas_container_test8_tmgi_without_plmn, NULL);
+    abts_run_test(suite, mbs_nas_container_test9_bad_tmgi_length, NULL);
 
     return suite;
 }
