@@ -38,16 +38,23 @@ ogs_sbi_request_t *smf_nudm_sdm_build_get(smf_sess_t *sess, void *data)
     message.h.resource.component[0] = smf_ue->supi;
     message.h.resource.component[1] = data;
 
-    message.param.single_nssai_presence = true;
-    memcpy(&message.param.s_nssai, &sess->s_nssai,
-            sizeof(message.param.s_nssai));
+    /* The GET of the MBS subscription data has one query parameter, supported-features: TS 29.503 V19.7.0 table 6.1.3.31.3.1-1
+     * lists only "supported-features", clause 5.2.2.2.23 says "The request contains the UE's identity (/{supi}), the type of
+     * the requested information (/mbs-data) and query parameters (supported-features)." and the OpenAPI file of the build
+     * (TS29503_Nudm_SDM.yaml, operation GetMbsData) declares no other query parameter. The SMF claims no feature, so the request
+     * has no query parameter. The GET of the session management data keeps the three that its resource defines. */
+    if (!data || strcmp((const char *)data, OGS_SBI_RESOURCE_NAME_5MBS_DATA) != 0) {
+        message.param.single_nssai_presence = true;
+        memcpy(&message.param.s_nssai, &sess->s_nssai,
+                sizeof(message.param.s_nssai));
 
-    message.param.plmn_id_presence = true;
-    memcpy(&message.param.plmn_id, &sess->serving_plmn_id,
-            sizeof(message.param.plmn_id));
+        message.param.plmn_id_presence = true;
+        memcpy(&message.param.plmn_id, &sess->serving_plmn_id,
+                sizeof(message.param.plmn_id));
 
-    if (sess->session.name)
-        message.param.dnn = sess->session.name;
+        if (sess->session.name)
+            message.param.dnn = sess->session.name;
+    }
 
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);

@@ -6962,6 +6962,44 @@ static void test_sm_data_subscription_monitored_uri(void)
     smf_ue_remove(smf_ue);
 }
 
+/* The GET of the MBS subscription data has one query parameter, supported-features (TS 29.503 V19.7.0 table 6.1.3.31.3.1-1), and
+ * the SMF claims no feature: the request has none. The GET of the session management data keeps single-nssai, plmn-id and dnn. */
+static void test_mbs_data_get_has_no_undefined_query_parameter(void)
+{
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_request_t *request;
+
+    request = smf_nudm_sdm_build_get(sess, (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("GET", request->h.method);
+        CHECK_STR("nudm-sdm", request->h.service.name);
+        CHECK_STR("v2", request->h.api.version);
+        CHECK_STR(MBS_SUPI, request->h.resource.component[0]);
+        CHECK_STR("5mbs-data", request->h.resource.component[1]);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_SINGLE_NSSAI) == NULL);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PLMN_ID) == NULL);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_DNN) == NULL);
+        CHECK(ogs_hash_count(request->http.params) == 0);
+        ogs_sbi_request_free(request);
+    }
+
+    request = smf_nudm_sdm_build_get(sess, (void *)OGS_SBI_RESOURCE_NAME_SM_DATA);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("GET", request->h.method);
+        CHECK_STR("sm-data", request->h.resource.component[1]);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_SINGLE_NSSAI) != NULL);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PLMN_ID) != NULL);
+        CHECK_STR("internet", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_DNN));
+        CHECK(ogs_hash_count(request->http.params) == 3);
+        ogs_sbi_request_free(request);
+    }
+
+    smf_ue_remove(smf_ue);
+}
+
 /* The subscription follows the fetch: made once the data is cached, one for the UE, bound to no stream; a failed fetch makes
  * none. */
 static void test_mbs_data_subscribes_after_the_fetch(void)
@@ -7847,6 +7885,7 @@ int main(void)
     test_mbs_data_answer_failed_or_late();
     test_mbs_data_subscription_request();
     test_sm_data_subscription_monitored_uri();
+    test_mbs_data_get_has_no_undefined_query_parameter();
     test_mbs_data_subscribes_after_the_fetch();
     test_mbs_data_subscription_not_made();
     test_mbs_data_subscription_answer_after_the_session();
