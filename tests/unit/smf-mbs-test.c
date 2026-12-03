@@ -7792,6 +7792,229 @@ static void test_pdu_session_is_used_after_a_refused_join(void)
     join_fixture_final(&f);
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * A Requested QoS rules or Requested QoS flow descriptions IE that is syntactically incorrect is treated as not present.
+ *
+ * TS 24.501 V19.8.0 clause 7.7.1: "The UE shall treat all optional IEs that are syntactically incorrect in a message as not present
+ * in the message." and "The network shall take the same approach." The requests enter at gsm_handle_pdu_session_modification_request(),
+ * as above; each carries a join of a TMGI that the UE may join, and the IE bytes below. A request whose IE is syntactically incorrect
+ * is processed without it: the join gets its COMMAND, the PDU session is not ended. A request whose IE the parser rejects for a reason
+ * that the text does not make a syntax error (an implementation limit, a value that the SMF does not support, an IE of length 0, octets
+ * after the last complete rule) is answered as before: PDU SESSION MODIFICATION REJECT with cause #96, HTTP 400, OGS_ERROR.
+ */
+static int qos_request(smf_sess_t *sess, const uint8_t *rules, int rules_length, const uint8_t *descriptions, int descriptions_length,
+        const char *join_service_id)
+{
+    ogs_nas_5gs_pdu_session_modification_request_t request;
+    uint8_t container[MBS_JOIN_ENTRY_LEN];
+
+    memset(&request, 0, sizeof(request));
+    if (join_service_id) {
+        join_entry(container, join_service_id, MBS_JOIN_OPERATION_JOIN);
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+        request.requested_mbs_container.length = MBS_JOIN_ENTRY_LEN;
+        request.requested_mbs_container.buffer = container;
+    }
+    if (rules) {
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT;
+        request.requested_qos_rules.length = (uint16_t)rules_length;
+        request.requested_qos_rules.buffer = (void *)rules;
+    }
+    if (descriptions) {
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT;
+        request.requested_qos_flow_descriptions.length = (uint16_t)descriptions_length;
+        request.requested_qos_flow_descriptions.buffer = (void *)descriptions;
+    }
+
+    sess->pti = MBS_JOIN_PTI;
+    join_answer_reset();
+    return gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream, &request);
+}
+
+/* The IE was treated as not present: the join of the request is answered with a COMMAND that accepts it, with N2 SM information,
+ * the UE is joined and the PDU session is as it was */
+static void qos_check_join_answered(join_fixture_t *f, int rv)
+{
+    uint8_t octet4 = 0;
+
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_answer.has_n2);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(ogs_list_count(&f->mbs_a->joined_sess_list) == 1);
+    join_check_session_kept(f);
+}
+
+/* The answer is a PDU SESSION MODIFICATION REJECT of the PDU session and the PTI of the request with the cause and the HTTP status */
+static void qos_check_rejected(int status, int cause)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+
+    CHECK(join_answer.count == 1);
+    CHECK(join_answer.status == status);
+    CHECK(!join_answer.has_n2);
+    CHECK(join_answer.n1 != NULL);
+    if (!join_answer.n1)
+        return;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    CHECK(ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+    CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REJECT);
+    CHECK(nas.gsm.h.pdu_session_identity == MBS_JOIN_PSI);
+    CHECK(nas.gsm.h.procedure_transaction_identity == MBS_JOIN_PTI);
+    CHECK(nas.gsm.pdu_session_modification_reject.gsm_cause == cause);
+    ogs_pkbuf_free(copy);
+}
+
+#define QOS_NINE_DELETE_RULES \
+    0x30, 0x00, 0x01, 0x40, 0x31, 0x00, 0x01, 0x40, 0x32, 0x00, 0x01, 0x40, 0x33, 0x00, 0x01, 0x40, 0x34, 0x00, 0x01, 0x40, \
+    0x35, 0x00, 0x01, 0x40, 0x36, 0x00, 0x01, 0x40, 0x37, 0x00, 0x01, 0x40, 0x38, 0x00, 0x01, 0x40
+
+static void test_syntactically_incorrect_qos_rules_are_treated_as_not_present(void)
+{
+    /* each: a QoS rules IE (the value part) that violates the rules of TS 24.501 V19.8.0 clause 9.11.4.13 */
+    static const uint8_t rule_beyond_ie[] = { 0x01, 0x00, 0x09 };                    /* the rule announces 9 octets, none follow */
+    static const uint8_t rule_length_0[] = { 0x01, 0x00, 0x00 };                     /* no octet 7 */
+    static const uint8_t reserved_code_0[] = { 0x01, 0x00, 0x01, 0x00 };             /* rule operation code 000 */
+    static const uint8_t reserved_code_7[] = { 0x01, 0x00, 0x01, 0xE0 };             /* rule operation code 111 */
+    static const uint8_t delete_with_filters[] = { 0x01, 0x00, 0x01, 0x41 };         /* delete, number of packet filters 1 */
+    static const uint8_t delete_with_precedence[] = { 0x01, 0x00, 0x02, 0x40, 0x10 };    /* delete, precedence included */
+    static const uint8_t create_without_qfi[] = { 0x01, 0x00, 0x01, 0x20 };          /* create, no precedence, no QFI */
+    static const uint8_t length_beyond_contents[] = { 0x01, 0x00, 0x04, 0x20, 0x10, 0x01, 0xFF };    /* create, one octet too many */
+    static const uint8_t filter_without_component[] = { 0x01, 0x00, 0x05, 0x21, 0x30, 0x00, 0x10, 0x01 };
+    static const uint8_t reserved_component[] = { 0x01, 0x00, 0x06, 0x21, 0x30, 0x01, 0x77, 0x10, 0x01 };    /* type 0x77 */
+    static const uint8_t component_value_short[] = { 0x01, 0x00, 0x09, 0x21, 0x30, 0x04, 0x10, 0x01, 0x02, 0x03, 0x10, 0x01 };
+    static const uint8_t delete_identifiers_short[] = { 0x01, 0x00, 0x02, 0xA3, 0x00 };   /* delete packet filters, 3 identifiers */
+    static const struct { const uint8_t *ie; int length; } syntactic[] = {
+        { rule_beyond_ie, sizeof(rule_beyond_ie) }, { rule_length_0, sizeof(rule_length_0) },
+        { reserved_code_0, sizeof(reserved_code_0) }, { reserved_code_7, sizeof(reserved_code_7) },
+        { delete_with_filters, sizeof(delete_with_filters) }, { delete_with_precedence, sizeof(delete_with_precedence) },
+        { create_without_qfi, sizeof(create_without_qfi) }, { length_beyond_contents, sizeof(length_beyond_contents) },
+        { filter_without_component, sizeof(filter_without_component) }, { reserved_component, sizeof(reserved_component) },
+        { component_value_short, sizeof(component_value_short) }, { delete_identifiers_short, sizeof(delete_identifiers_short) },
+    };
+    /* a QoS rules IE that the parser rejects and that the text does not make a syntax error */
+    static const uint8_t length_0_ie[] = { 0x00 };                                      /* the value part has 0 octets */
+    static const uint8_t trailing_octets[] = { 0x30, 0x00, 0x01, 0x40, 0xAA, 0xBB };    /* a rule, then two octets */
+    static const uint8_t nine_rules[] = { QOS_NINE_DELETE_RULES };                      /* more rules than the SMF holds */
+    static const uint8_t assigned_component[] = { 0x01, 0x00, 0x0A, 0x21, 0x30, 0x05, 0x60, 0x00, 0x00, 0x00, 0x01, 0x10, 0x01 };
+    static const struct { const uint8_t *ie; int length; } undecided[] = {
+        { length_0_ie, 0 }, { trailing_octets, sizeof(trailing_octets) }, { nine_rules, sizeof(nine_rules) },
+        { assigned_component, sizeof(assigned_component) },       /* security parameter index: assigned, not supported by the SMF */
+    };
+    /* a well-formed rule, not touched: a delete of a QoS rule of a QoS flow that the PDU session does not have */
+    static const uint8_t well_formed[] = { 0x3F, 0x00, 0x01, 0x40 };
+    join_fixture_t f;
+    size_t i;
+    int rv;
+
+    for (i = 0; i < sizeof(syntactic) / sizeof(syntactic[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, syntactic[i].ie, syntactic[i].length, NULL, 0, MBS_JOIN_TMGI_A);
+        qos_check_join_answered(&f, rv);
+        join_fixture_final(&f);
+    }
+
+    for (i = 0; i < sizeof(undecided) / sizeof(undecided[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, undecided[i].ie, undecided[i].length, NULL, 0, MBS_JOIN_TMGI_A);
+        CHECK(rv == OGS_ERROR);
+        qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION);
+        join_fixture_final(&f);
+    }
+
+    /* a well-formed IE is not treated as absent: the join is not answered with a COMMAND, the request is the one that names no QoS
+     * flow of the PDU session (REJECT #83, as before) */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    rv = qos_request(f.sess, well_formed, sizeof(well_formed), NULL, 0, MBS_JOIN_TMGI_A);
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
+    join_fixture_final(&f);
+
+    /* without a join, a syntactically incorrect IE leaves a request with nothing to modify: the answer of a request that names no
+     * QoS flow (REJECT #83, OGS_OK, the PDU session stays), and no longer REJECT #96 with OGS_ERROR */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    rv = qos_request(f.sess, rule_beyond_ie, sizeof(rule_beyond_ie), NULL, 0, NULL);
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
+    join_check_session_kept(&f);
+    join_fixture_final(&f);
+
+    /* the same PDU session is used after it: the leave of the TMGI is answered with a COMMAND */
+    {
+        uint8_t octet4 = 0;
+
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, rule_beyond_ie, sizeof(rule_beyond_ie), NULL, 0, MBS_JOIN_TMGI_A);
+        qos_check_join_answered(&f, rv);
+        rv = join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL);
+        CHECK(rv == OGS_OK);
+        CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REMOVE);
+        CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+        join_check_session_kept(&f);
+        join_fixture_final(&f);
+    }
+}
+
+static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present(void)
+{
+    /* each: a QoS flow descriptions IE (the value part) that violates the rules of TS 24.501 V19.8.0 clause 9.11.4.12 */
+    static const uint8_t qci_length_2[] = { 0x01, 0x20, 0x41, 0x01, 0x02, 0x09, 0x09 };  /* 5QI whose contents are two octets */
+    static const uint8_t parameter_missing[] = { 0x01, 0x20, 0x41, 0x01 };               /* one parameter announced, none follows */
+    static const uint8_t contents_short[] = { 0x01, 0x20, 0x41, 0x02, 0x03, 0x00 };      /* GFBR of three octets, one follows */
+    static const uint8_t gfbr_length_2[] = { 0x01, 0x20, 0x41, 0x02, 0x02, 0x01, 0x05 };
+    static const struct { const uint8_t *ie; int length; } syntactic[] = {
+        { qci_length_2, sizeof(qci_length_2) }, { parameter_missing, sizeof(parameter_missing) },
+        { contents_short, sizeof(contents_short) }, { gfbr_length_2, sizeof(gfbr_length_2) },
+    };
+    /* rejected by the parser, not a syntax error by the text: an unknown parameter identifier ("shall be discarded", clause
+     * 9.11.4.12), a bit rate unit that the SMF does not accept, more descriptions than the SMF holds, octets after the last one */
+    static const uint8_t unknown_parameter[] = { 0x01, 0x20, 0x41, 0x08, 0x01, 0x05 };
+    static const uint8_t unit_0[] = { 0x01, 0x20, 0x41, 0x02, 0x03, 0x00, 0x00, 0x0A };
+    static const uint8_t nine_descriptions[] = {
+        0x01, 0x40, 0x00, 0x02, 0x40, 0x00, 0x03, 0x40, 0x00, 0x04, 0x40, 0x00, 0x05, 0x40, 0x00, 0x06, 0x40, 0x00,
+        0x07, 0x40, 0x00, 0x08, 0x40, 0x00, 0x09, 0x40, 0x00 };
+    static const uint8_t trailing_octets[] = { 0x01, 0x40, 0x00, 0xAA, 0xBB };
+    static const struct { const uint8_t *ie; int length; } undecided[] = {
+        { unknown_parameter, sizeof(unknown_parameter) }, { unit_0, sizeof(unit_0) },
+        { nine_descriptions, sizeof(nine_descriptions) }, { trailing_octets, sizeof(trailing_octets) },
+    };
+    static const uint8_t rule_beyond_ie[] = { 0x01, 0x00, 0x09 };
+    join_fixture_t f;
+    size_t i;
+    int rv;
+
+    for (i = 0; i < sizeof(syntactic) / sizeof(syntactic[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, NULL, 0, syntactic[i].ie, syntactic[i].length, MBS_JOIN_TMGI_A);
+        qos_check_join_answered(&f, rv);
+        join_fixture_final(&f);
+    }
+
+    for (i = 0; i < sizeof(undecided) / sizeof(undecided[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, NULL, 0, undecided[i].ie, undecided[i].length, MBS_JOIN_TMGI_A);
+        CHECK(rv == OGS_ERROR);
+        qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION);
+        join_fixture_final(&f);
+    }
+
+    /* both IEs syntactically incorrect, in one request with the join */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    rv = qos_request(f.sess, rule_beyond_ie, sizeof(rule_beyond_ie), qci_length_2, sizeof(qci_length_2), MBS_JOIN_TMGI_A);
+    qos_check_join_answered(&f, rv);
+    join_fixture_final(&f);
+
+    /* the join that the SMF refuses is refused as it is without the IE (REJECT #29, 403, OGS_OK) */
+    join_fixture_init(&f, JOIN_DATA_REVOKED, false);
+    rv = qos_request(f.sess, rule_beyond_ie, sizeof(rule_beyond_ie), NULL, 0, MBS_JOIN_TMGI_A);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -7894,6 +8117,8 @@ int main(void)
     test_refused_join_keeps_the_pdu_session();
     test_refused_join_in_a_request_of_several_tmgis();
     test_pdu_session_is_used_after_a_refused_join();
+    test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
+    test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 
     smf_metrics_final();
 
