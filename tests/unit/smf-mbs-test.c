@@ -33,6 +33,7 @@
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
+#include "gsm-handler.h"
 #include "asn_internal.h"
 
 static int checks, failures;
@@ -7328,6 +7329,359 @@ static void test_mbs_data_subscription_goes_with_the_last_session(void)
     remove_udm_instance(udm);
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * A join of the UE that the SMF refuses leaves the PDU session as it is.
+ *
+ * The UE's PDU SESSION MODIFICATION REQUEST with a Requested MBS container is handled by gsm_handle_pdu_session_modification_
+ * request(), the function that the state of the PDU session calls for the message (gsm-sm.c, SMF_EVT_5GSM_MESSAGE); the state
+ * machine moves the PDU session to its exception state, which clears it, when the function does not return OGS_OK. The stream
+ * of the request belongs to the HTTP backend that received it and cannot be made outside of it, so the tests hand the function a
+ * stream of their own (the header that every backend stream starts with, and a server whose send action keeps the answer): the
+ * answer that the AMF would receive is parsed as the AMF parses it, and its N1 SM container is decoded as the UE decodes it.
+ */
+#define MBS_JOIN_PSI 1
+#define MBS_JOIN_PTI 7
+#define MBS_JOIN_TMGI_A "AF0ECE"
+#define MBS_JOIN_TMGI_B "AF0ECF"
+#define MBS_JOIN_TMGI_UNKNOWN "BADBAD"
+
+/* a TMGI of the request: type TMGI and the operation in the header octet, the length octet of the TMGI, its six octets (TS 24.501
+ * V19.8.0 clause 9.11.4.30) */
+#define MBS_JOIN_ENTRY_LEN 8
+#define MBS_JOIN_OPERATION_JOIN 1
+#define MBS_JOIN_OPERATION_LEAVE 2
+
+static struct {
+    ogs_sbi_stream_common_t common;
+} join_stream;
+static ogs_sbi_server_t join_server;
+static ogs_sbi_server_actions_t join_server_actions;
+
+static struct {
+    int count;              /* answers sent on the stream */
+    int status;             /* HTTP status of the last one */
+    ogs_pkbuf_t *n1;        /* its N1 SM container, kept for the checks */
+    bool has_n2;            /* it carries N2 SM information */
+} join_answer;
+
+static void join_answer_reset(void)
+{
+    if (join_answer.n1)
+        ogs_pkbuf_free(join_answer.n1);
+    memset(&join_answer, 0, sizeof(join_answer));
+}
+
+/* What the server does with an answer: the AMF's view of it */
+static bool join_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    ogs_sbi_message_t message;
+    ogs_pkbuf_t *part;
+
+    join_answer.count++;
+    join_answer.status = response->status;
+    if (join_answer.n1) {
+        ogs_pkbuf_free(join_answer.n1);
+        join_answer.n1 = NULL;
+    }
+    join_answer.has_n2 = false;
+
+    response->h.uri = ogs_strdup("/nsmf-pdusession/v1/sm-contexts/1/modify");
+    if (ogs_sbi_parse_response(&message, response) == OGS_OK) {
+        part = ogs_sbi_find_part_by_content_id(&message, (char *)OGS_SBI_CONTENT_5GNAS_SM_ID);
+        if (part)
+            join_answer.n1 = ogs_pkbuf_copy(part);
+        join_answer.has_n2 = ogs_sbi_find_part_by_content_id(&message, (char *)OGS_SBI_CONTENT_NGAP_SM_ID) != NULL;
+        ogs_sbi_message_free(&message);
+    } else {
+        CHECK(!"the answer of the SMF cannot be parsed");
+    }
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static void join_stream_init(void)
+{
+    memset(&join_server, 0, sizeof(join_server));
+    memset(&join_server_actions, 0, sizeof(join_server_actions));
+    join_server_actions.send_response = join_send_response;
+    join_server.actions = &join_server_actions;
+    memset(&join_stream, 0, sizeof(join_stream));
+    join_stream.common.server = &join_server;
+    join_answer_reset();
+}
+
+/* One TMGI of the Requested MBS container */
+static int join_entry(uint8_t *out, const char *service_id, uint8_t operation)
+{
+    ogs_tmgi_t tmgi;
+    NGAP_TMGI_t asn_tmgi;
+
+    memset(&asn_tmgi, 0, sizeof(asn_tmgi));
+    make_tmgi_for_test(&tmgi, service_id);
+    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &asn_tmgi);
+    out[0] = (uint8_t)(0x1 | ((operation & 0x03) << 2));
+    out[1] = 6;
+    memcpy(out + 2, asn_tmgi.buf, 6);
+    ogs_free(asn_tmgi.buf);
+    return MBS_JOIN_ENTRY_LEN;
+}
+
+/* The request of the UE, as the state machine hands it to the handler, and the handler's return value */
+static int join_request(smf_sess_t *sess, uint8_t operation, const char *service_id_1, const char *service_id_2)
+{
+    ogs_nas_5gs_pdu_session_modification_request_t request;
+    uint8_t container[2 * MBS_JOIN_ENTRY_LEN];
+    int length = join_entry(container, service_id_1, operation);
+
+    if (service_id_2)
+        length += join_entry(container + length, service_id_2, operation);
+
+    memset(&request, 0, sizeof(request));
+    request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+    request.requested_mbs_container.length = (uint16_t)length;
+    request.requested_mbs_container.buffer = container;
+
+    sess->pti = MBS_JOIN_PTI;
+    join_answer_reset();
+    return gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream, &request);
+}
+
+static smf_mbs_sess_t *join_mbs_session(ogs_tmgi_t *tmgi, const char *service_id)
+{
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *mbs_sess;
+
+    make_tmgi_for_test(tmgi, service_id);
+    mbs_sess = smf_mbs_sess_create(tmgi, false, NULL, "MULTICAST", NULL, NULL, false, &result);
+    CHECK(mbs_sess != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    return mbs_sess;
+}
+
+static void join_mbs_session_release(smf_mbs_sess_t *mbs_sess)
+{
+    if (!mbs_sess)
+        return;
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The MBS subscription data of the UE, cached as the answer of the UDM gives it */
+static void join_cache_subscription(smf_sess_t *sess, const char *body)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+
+    xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(xact != NULL);
+    if (!xact)
+        return;
+    if (smf_ue->mbs_subscription_data) {
+        OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
+        smf_ue->mbs_subscription_data = NULL;
+        smf_ue->mbs_subscription_data_valid = false;
+    }
+    deliver_mbs_data_answer(xact->id, OGS_SBI_HTTP_STATUS_OK, body);
+}
+
+#define JOIN_DATA_A_ONLY "{\"mbsAllowed\":true,\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"" MBS_JOIN_TMGI_A \
+        "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}"
+#define JOIN_DATA_A_AND_B "{\"mbsAllowed\":true,\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"" MBS_JOIN_TMGI_A \
+        "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},{\"tmgi\":{\"mbsServiceId\":\"" MBS_JOIN_TMGI_B \
+        "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}"
+#define JOIN_DATA_REVOKED "{\"mbsAllowed\":false,\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"" MBS_JOIN_TMGI_A \
+        "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}"
+
+/* The answer is a PDU SESSION MODIFICATION REJECT of the PDU session and the PTI of the request, 5GSM cause #29 "user
+ * authentication or authorization failed" (TS 24.501 V19.8.0 clause 6.4.2.4.1), in the HTTP status 403 that the SMF uses for a
+ * refusal by the subscription, with no N2 SM information (TS 23.247 V18.8.0 clause 7.2.1.3 step 5) */
+static void join_check_refusal(int rv)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy = NULL;
+
+    CHECK(rv == OGS_OK);    /* the state machine ends the PDU session on any other value */
+    CHECK(join_answer.count == 1);
+    CHECK(join_answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(!join_answer.has_n2);
+    CHECK(join_answer.n1 != NULL);
+    if (!join_answer.n1)
+        return;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    CHECK(ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+    CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REJECT);
+    CHECK(nas.gsm.h.pdu_session_identity == MBS_JOIN_PSI);
+    CHECK(nas.gsm.h.procedure_transaction_identity == MBS_JOIN_PTI);
+    CHECK(nas.gsm.pdu_session_modification_reject.gsm_cause == OGS_5GSM_CAUSE_USER_AUTHENTICATION_OR_AUTHORIZATION_FAILED);
+    ogs_pkbuf_free(copy);
+}
+
+typedef struct {
+    smf_sess_t *sess;
+    smf_ue_t *smf_ue;
+    ogs_pool_id_t sess_id, smf_ue_id;
+    ogs_tmgi_t tmgi_a, tmgi_b;
+    smf_mbs_sess_t *mbs_a, *mbs_b;
+    int xacts;      /* SBI transactions of the PDU session when the request is made */
+} join_fixture_t;
+
+/* The PDU session is where it was: the SMF context of the UE holds it, in its state, nothing is pending for it (no QoS flow to
+ * modify, no transaction started) */
+static void join_check_session_kept(join_fixture_t *f)
+{
+    CHECK(smf_ue_find_by_id(f->smf_ue_id) != NULL);
+    CHECK(smf_sess_find_by_id(f->sess_id) == f->sess);
+    CHECK(f->sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+    CHECK(ogs_list_empty(&f->sess->qos_flow_to_modify_list));
+    CHECK((int)ogs_list_count(&f->sess->sbi.xact_list) == f->xacts);
+}
+
+/* What the COMMAND of an accepted request says: the decision and the Rejection cause (octet 4 of the Received MBS information,
+ * TS 24.501 V19.8.0 clause 9.11.4.31) of the TMGI in position \p index */
+static int join_command_decision(int index, uint8_t *octet4)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    int ok = 0;
+
+    if (!join_answer.n1)
+        return 0;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+            (nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT) &&
+            nas.gsm.pdu_session_modification_command.received_mbs_container.length >= (index + 1) * 9) {
+        *octet4 = ((const uint8_t *)nas.gsm.pdu_session_modification_command.received_mbs_container.buffer)[index * 9];
+        ok = 1;
+    }
+    ogs_pkbuf_free(copy);
+    return ok;
+}
+
+#define JOIN_DECISION_ACCEPTED 0x2
+#define JOIN_DECISION_REMOVE 0x4
+#define JOIN_DECISION_REJECTED_NO_CONTEXT ((5 << 5) | 0x3)
+
+static void join_fixture_init(join_fixture_t *f, const char *data, bool with_b)
+{
+    memset(f, 0, sizeof(*f));
+    join_stream_init();
+    f->sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    f->smf_ue = smf_ue_find_by_id(f->sess->smf_ue_id);
+    f->sess_id = f->sess->id;
+    f->smf_ue_id = f->sess->smf_ue_id;
+    f->mbs_a = join_mbs_session(&f->tmgi_a, MBS_JOIN_TMGI_A);
+    if (with_b)
+        f->mbs_b = join_mbs_session(&f->tmgi_b, MBS_JOIN_TMGI_B);
+    if (data)
+        join_cache_subscription(f->sess, data);
+    f->xacts = (int)ogs_list_count(&f->sess->sbi.xact_list);
+}
+
+static void join_fixture_final(join_fixture_t *f)
+{
+    join_answer_reset();
+    join_mbs_session_release(f->mbs_b);
+    join_mbs_session_release(f->mbs_a);
+    smf_ue_remove(f->smf_ue);
+}
+
+/* A join of a TMGI that the data of the UE does not allow: refused, and the PDU session stays */
+static void test_refused_join_keeps_the_pdu_session(void)
+{
+    join_fixture_t f;
+    int rv;
+
+    /* the authorization is revoked (mbsAllowed false) */
+    join_fixture_init(&f, JOIN_DATA_REVOKED, false);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));      /* the UE was not added to the session */
+    join_fixture_final(&f);
+
+    /* the TMGI is not in the list of the UE */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_B, NULL);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_fixture_final(&f);
+
+    /* no subscription data of the UE is cached: refused, not allowed */
+    join_fixture_init(&f, NULL, false);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+}
+
+/* One request with a TMGI the UE may join and one it may not: the form of the answer is a labelled choice of the SMF (the text is
+ * silent, S109), the whole request is refused; none is joined and the PDU session stays. One with a TMGI the SMF holds no MBS
+ * Session for next to a refused one is refused the same way. */
+static void test_refused_join_in_a_request_of_several_tmgis(void)
+{
+    join_fixture_t f;
+    int rv;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_fixture_final(&f);
+
+    join_fixture_init(&f, JOIN_DATA_REVOKED, false);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_UNKNOWN);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+}
+
+/* The same PDU session is used after the refusal: a join of a TMGI that is allowed is accepted, the leave of it is answered, a join
+ * of a TMGI the SMF holds no MBS Session for is rejected in the COMMAND (cause 5), and the answers of these are not those of a
+ * refusal */
+static void test_pdu_session_is_used_after_a_refused_join(void)
+{
+    join_fixture_t f;
+    uint8_t octet4 = 0;
+    int rv;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_B, NULL);              /* refused */
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);              /* allowed */
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_answer.has_n2);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(ogs_list_count(&f.mbs_a->joined_sess_list) == 1);
+    join_check_session_kept(&f);
+
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_UNKNOWN, NULL);       /* no MBS Session: cause 5 */
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_CONTEXT);
+    join_check_session_kept(&f);
+
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL);             /* leave */
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REMOVE);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_check_session_kept(&f);
+
+    join_fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -7425,6 +7779,9 @@ int main(void)
     test_mbs_data_subscription_answer_after_the_session();
     test_mbs_data_change_notification();
     test_mbs_data_subscription_goes_with_the_last_session();
+    test_refused_join_keeps_the_pdu_session();
+    test_refused_join_in_a_request_of_several_tmgis();
+    test_pdu_session_is_used_after_a_refused_join();
 
     smf_metrics_final();
 

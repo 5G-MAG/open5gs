@@ -692,7 +692,18 @@ int gsm_handle_pdu_session_modification_request(
                     stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,
                     n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
 
-            return OGS_ERROR;
+            /* The request is answered and the PDU session is left as it is.
+             * Any other return value makes the state machine (SMF_EVT_5GSM_
+             * MESSAGE in gsm-sm.c) enter smf_gsm_state_exception, which
+             * clears the PDU session without a PDU SESSION RELEASE COMMAND,
+             * so that the UE (which keeps its PDU session after a PDU
+             * SESSION MODIFICATION REJECT) and the SMF no longer agree.
+             * The other refusal of a request in this function (below, no
+             * QoS flow of the request exists) returns OGS_OK for the same
+             * reason. No clause of TS 24.501 V19.8.0, TS 23.247 V18.8.0 or
+             * TS 23.502 V19.9.0 says what a refused join does to the PDU
+             * session: labelled choice, not a clause. */
+            return OGS_OK;
         }
 
         n1smbuf = gsm_build_pdu_session_modification_command_mbs(
