@@ -8,7 +8,7 @@ OpenAPI_mbs_n2_message_transfer_req_data_t *OpenAPI_mbs_n2_message_transfer_req_
     OpenAPI_mbs_session_id_t *mbs_session_id,
     bool is_area_session_id,
     int area_session_id,
-    OpenAPI_n2_mbs_sm_info_t *n2_mbs_sm_info,
+    OpenAPI_namf_mbs_comm_n2_mbs_sm_info_t *n2_mbs_sm_info,
     char *supported_features,
     OpenAPI_list_t *ran_node_id_list,
     char *notify_uri,
@@ -42,7 +42,7 @@ void OpenAPI_mbs_n2_message_transfer_req_data_free(OpenAPI_mbs_n2_message_transf
         mbs_n2_message_transfer_req_data->mbs_session_id = NULL;
     }
     if (mbs_n2_message_transfer_req_data->n2_mbs_sm_info) {
-        OpenAPI_n2_mbs_sm_info_free(mbs_n2_message_transfer_req_data->n2_mbs_sm_info);
+        OpenAPI_namf_mbs_comm_n2_mbs_sm_info_free(mbs_n2_message_transfer_req_data->n2_mbs_sm_info);
         mbs_n2_message_transfer_req_data->n2_mbs_sm_info = NULL;
     }
     if (mbs_n2_message_transfer_req_data->supported_features) {
@@ -104,7 +104,7 @@ cJSON *OpenAPI_mbs_n2_message_transfer_req_data_convertToJSON(OpenAPI_mbs_n2_mes
         ogs_error("OpenAPI_mbs_n2_message_transfer_req_data_convertToJSON() failed [n2_mbs_sm_info]");
         return NULL;
     }
-    cJSON *n2_mbs_sm_info_local_JSON = OpenAPI_n2_mbs_sm_info_convertToJSON(mbs_n2_message_transfer_req_data->n2_mbs_sm_info);
+    cJSON *n2_mbs_sm_info_local_JSON = OpenAPI_namf_mbs_comm_n2_mbs_sm_info_convertToJSON(mbs_n2_message_transfer_req_data->n2_mbs_sm_info);
     if (n2_mbs_sm_info_local_JSON == NULL) {
         ogs_error("OpenAPI_mbs_n2_message_transfer_req_data_convertToJSON() failed [n2_mbs_sm_info]");
         goto end;
@@ -164,7 +164,7 @@ OpenAPI_mbs_n2_message_transfer_req_data_t *OpenAPI_mbs_n2_message_transfer_req_
     OpenAPI_mbs_session_id_t *mbs_session_id_local_nonprim = NULL;
     cJSON *area_session_id = NULL;
     cJSON *n2_mbs_sm_info = NULL;
-    OpenAPI_n2_mbs_sm_info_t *n2_mbs_sm_info_local_nonprim = NULL;
+    OpenAPI_namf_mbs_comm_n2_mbs_sm_info_t *n2_mbs_sm_info_local_nonprim = NULL;
     cJSON *supported_features = NULL;
     cJSON *ran_node_id_list = NULL;
     OpenAPI_list_t *ran_node_id_listList = NULL;
@@ -194,9 +194,9 @@ OpenAPI_mbs_n2_message_transfer_req_data_t *OpenAPI_mbs_n2_message_transfer_req_
         ogs_error("OpenAPI_mbs_n2_message_transfer_req_data_parseFromJSON() failed [n2_mbs_sm_info]");
         goto end;
     }
-    n2_mbs_sm_info_local_nonprim = OpenAPI_n2_mbs_sm_info_parseFromJSON(n2_mbs_sm_info);
+    n2_mbs_sm_info_local_nonprim = OpenAPI_namf_mbs_comm_n2_mbs_sm_info_parseFromJSON(n2_mbs_sm_info);
     if (!n2_mbs_sm_info_local_nonprim) {
-        ogs_error("OpenAPI_n2_mbs_sm_info_parseFromJSON failed [n2_mbs_sm_info]");
+        ogs_error("OpenAPI_namf_mbs_comm_n2_mbs_sm_info_parseFromJSON failed [n2_mbs_sm_info]");
         goto end;
     }
 
@@ -266,7 +266,7 @@ end:
         mbs_session_id_local_nonprim = NULL;
     }
     if (n2_mbs_sm_info_local_nonprim) {
-        OpenAPI_n2_mbs_sm_info_free(n2_mbs_sm_info_local_nonprim);
+        OpenAPI_namf_mbs_comm_n2_mbs_sm_info_free(n2_mbs_sm_info_local_nonprim);
         n2_mbs_sm_info_local_nonprim = NULL;
     }
     if (ran_node_id_listList) {
