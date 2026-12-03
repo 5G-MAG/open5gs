@@ -6890,6 +6890,78 @@ static void test_mbs_data_subscription_request(void)
     smf_ue_remove(smf_ue);
 }
 
+/* The monitored URI of a subscription made at the UDM is an absolute-path reference: TS 29.503 V19.7.0 table 6.1.6.2.3-1 asks for
+ * "either an absolute URI or an absolute-path reference"; a reference that begins with a single slash is an absolute-path
+ * reference, one that does not begin with a slash is a relative-path reference (IETF RFC 3986 clause 4.2). */
+static bool is_absolute_path_reference(const char *uri)
+{
+    return uri && uri[0] == '/' && uri[1] != '/' && uri[1] != '\0';
+}
+
+static void test_sm_data_subscription_monitored_uri(void)
+{
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_request_t *request;
+    cJSON *json, *item;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+
+    /* the subscription of the session management data of the UE, made when the PDU session is established */
+    request = smf_nudm_sdm_build_subscription(sess, (void *)OGS_SBI_RESOURCE_NAME_SM_DATA);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("POST", request->h.method);
+        CHECK_STR(MBS_SUPI, request->h.resource.component[0]);
+        CHECK_STR("sdm-subscriptions", request->h.resource.component[1]);
+
+        json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+        CHECK(json != NULL);
+        if (json) {
+            item = cJSON_GetObjectItemCaseSensitive(json, "monitoredResourceUris");
+            CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1);
+            CHECK(cJSON_IsString(cJSON_GetArrayItem(item, 0)));
+            if (cJSON_IsString(cJSON_GetArrayItem(item, 0))) {
+                CHECK(is_absolute_path_reference(cJSON_GetArrayItem(item, 0)->valuestring));
+                CHECK_STR("/" MBS_SUPI "/sm-data", cJSON_GetArrayItem(item, 0)->valuestring);
+            }
+            /* what else the request says is not touched by the form of the monitored URI */
+            item = cJSON_GetObjectItemCaseSensitive(json, "callbackReference");
+            CHECK(cJSON_IsString(item) && strstr(item->valuestring,
+                        "/nsmf-callback/v1/sdmsubscription-notify/" MBS_SUPI) != NULL);
+            item = cJSON_GetObjectItemCaseSensitive(json, "nfInstanceId");
+            CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11") == 0);
+            item = cJSON_GetObjectItemCaseSensitive(json, "implicitUnsubscribe");
+            CHECK(cJSON_IsTrue(item));
+            item = cJSON_GetObjectItemCaseSensitive(json, "uniqueSubscription");
+            CHECK(cJSON_IsTrue(item));
+            item = cJSON_GetObjectItemCaseSensitive(json, "dnn");
+            CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "internet") == 0);
+            cJSON_Delete(json);
+        }
+        ogs_sbi_request_free(request);
+    }
+
+    /* the subscription of the MBS subscription data has the same form, with its own resource name */
+    request = smf_nudm_sdm_build_mbs_data_subscription(sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+        CHECK(json != NULL);
+        if (json) {
+            item = cJSON_GetObjectItemCaseSensitive(json, "monitoredResourceUris");
+            CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1);
+            CHECK(cJSON_IsString(cJSON_GetArrayItem(item, 0)));
+            if (cJSON_IsString(cJSON_GetArrayItem(item, 0)))
+                CHECK(is_absolute_path_reference(cJSON_GetArrayItem(item, 0)->valuestring));
+            cJSON_Delete(json);
+        }
+        ogs_sbi_request_free(request);
+    }
+
+    smf_ue_remove(smf_ue);
+}
+
 /* The subscription follows the fetch: made once the data is cached, one for the UE, bound to no stream; a failed fetch makes
  * none. */
 static void test_mbs_data_subscribes_after_the_fetch(void)
@@ -7774,6 +7846,7 @@ int main(void)
     test_mbs_data_answer_in_every_session_state();
     test_mbs_data_answer_failed_or_late();
     test_mbs_data_subscription_request();
+    test_sm_data_subscription_monitored_uri();
     test_mbs_data_subscribes_after_the_fetch();
     test_mbs_data_subscription_not_made();
     test_mbs_data_subscription_answer_after_the_session();

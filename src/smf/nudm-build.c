@@ -216,7 +216,10 @@ ogs_sbi_request_t *smf_nudm_sdm_build_subscription(
 
     SDMSubscription.monitored_resource_uris = OpenAPI_list_create();
 
-    monres = ogs_msprintf("%s/%s", smf_ue->supi, (char *)data);
+    /* The monitored URI is an absolute-path reference (it begins with a single slash): TS 29.503 V19.7.0 table
+     * 6.1.6.2.3-1 asks for "either an absolute URI or an absolute-path reference", and "{supi}/sm-data" is a relative-path
+     * reference (IETF RFC 3986 clause 4.2). The same form is used for the monitored URI of the MBS subscription data below. */
+    monres = ogs_msprintf("/%s/%s", smf_ue->supi, (char *)data);
     ogs_assert(monres);
 
     OpenAPI_list_add(SDMSubscription.monitored_resource_uris, monres);
