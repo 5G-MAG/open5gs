@@ -588,12 +588,16 @@ int ogs_nas_parse_qos_flow_descriptions(
                 }
                 memcpy(&parameter->br, buffer+size, parameter->len);
                 parameter->br.value = be16toh(parameter->br.value);
-                if (!ogs_nas_bitrate_unit_is_valid(&parameter->br)) {
-                    ogs_error("Invalid QoS flow bitrate unit [%d]",
-                            parameter->br.unit);
-                    parse_note_error(
-                            &first_error, OGS_NAS_PARSE_ERROR_UNSUPPORTED);
-                }
+                /*
+                 * The unit is kept as the text interprets it, so that
+                 * ogs_nas_bitrate_to_uint64() can use it (3GPP TS 24.501
+                 * clause 9.11.4.12): 0 as multiples of 1 kbps, a value above
+                 * 25 as multiples of 256 Pbps.
+                 */
+                if (parameter->br.unit == 0)
+                    parameter->br.unit = OGS_NAS_BR_UNIT_1K;
+                else if (parameter->br.unit > OGS_NAS_BR_UNIT_256P)
+                    parameter->br.unit = OGS_NAS_BR_UNIT_256P;
                 break;
 
             case OGS_NAX_QOS_FLOW_PARAMETER_ID_AVERAGING_WINDOW:

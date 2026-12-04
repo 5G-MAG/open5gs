@@ -242,9 +242,14 @@ static const qos_case_t descriptions_cases[] = {
     { "nine descriptions", EIGHT_DELETE_DESCRIPTIONS "094000", OGS_NAS_PARSE_ERROR_LIMIT },
     { "nine parameters", "01" "20" "49" "010109" "010109" "010109" "010109" "010109" "010109" "010109" "010109" "010109", OGS_NAS_PARSE_ERROR_LIMIT },
 
-    /* values that the SMF does not support: refused at the first release of this change, see the later commits */
-    { "bit rate unit 0", "01" "20" "41" "0203" "00000A", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
-    { "bit rate unit 26", "01" "20" "41" "0203" "1A000A", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
+    /* a bit rate unit that the table does not assign is interpreted (qos_bit_rate_unit_test), not refused */
+    { "bit rate unit 0", "01" "20" "41" "0203" "00000A", 1 },
+    { "bit rate unit 26", "01" "20" "41" "0203" "1A000A", 1 },
+    { "bit rate unit 255, MFBR downlink", "01" "20" "41" "0503" "FF000A", 1 },
+    { "bit rate unit 0, MFBR uplink, GFBR downlink", "01" "20" "42" "0403" "00000A" "0303" "00000A", 1 },
+    { "bit rate unit 25, the last the table assigns", "01" "20" "41" "0203" "19000A", 1 },
+    { "bit rate unit 26, then a short parameter", "01" "20" "42" "0203" "1A000A" "0103", OGS_NAS_PARSE_ERROR_SYNTAX },
+    { "bit rate unit 0 in the ninth description", EIGHT_DELETE_DESCRIPTIONS "09" "20" "41" "0203" "00000A", OGS_NAS_PARSE_ERROR_LIMIT },
     { "unknown parameter identifier 0x08", "01" "20" "41" "080105", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
     { "averaging window", "01" "20" "41" "06020000", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
     { "EPS bearer identity", "01" "20" "41" "070150", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
@@ -291,6 +296,70 @@ static void qos_flow_descriptions_class_test(abts_case *tc, void *data)
     }
 }
 
+/* What the V-SMF of a home-routed session does after the parse (gsm-build.c): the descriptions are built again and the IE is what the UE gets */
+static void check_rebuilt(abts_case *tc, const char *name, ogs_nas_qos_flow_description_t *descriptions, int n, const char *expected_hex)
+{
+    ogs_nas_qos_flow_descriptions_t rebuilt;
+    char hexbuf[256];
+
+    ABTS_INT_EQUAL(tc, OGS_OK, ogs_nas_build_qos_flow_descriptions(&rebuilt, descriptions, n));
+    ogs_hex_to_ascii(rebuilt.buffer, rebuilt.length, hexbuf, sizeof(hexbuf));
+    if (strcasecmp(hexbuf, expected_hex))
+        fprintf(stderr, "rebuilt: %s: expected %s, got %s\n", name, expected_hex, hexbuf);
+    ABTS_TRUE(tc, !strcasecmp(hexbuf, expected_hex));
+    ogs_free(rebuilt.buffer);
+}
+
+/* The bit rate unit is kept as clause 9.11.4.12 of TS 24.501 V19.8.0 interprets it: 0 as multiples of 1 kbps, above 25 as multiples of 256 Pbps */
+static void qos_bit_rate_unit_test(abts_case *tc, void *data)
+{
+    static const struct { uint8_t unit; uint8_t stored; uint64_t bps_of_10; } units[] = {
+        { 0, OGS_NAS_BR_UNIT_1K, 10ULL * 1000 },
+        { 1, OGS_NAS_BR_UNIT_1K, 10ULL * 1000 },
+        { 2, OGS_NAS_BR_UNIT_4K, 10ULL * 4 * 1000 },
+        /* ogs_nas_bitrate_to_uint64() computes in 32 bits from the unit 256 Mbps on (not part of this change): not checked */
+        { 25, OGS_NAS_BR_UNIT_256P, 0 },
+        { 26, OGS_NAS_BR_UNIT_256P, 0 },
+        { 255, OGS_NAS_BR_UNIT_256P, 0 },
+    };
+    static const uint8_t ids[] = { OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK, OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK,
+        OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_UPLINK, OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK };
+    size_t u, k;
+
+    for (u = 0; u < sizeof(units) / sizeof(units[0]); u++) {
+        for (k = 0; k < sizeof(ids) / sizeof(ids[0]); k++) {
+            char ie[64];
+            ogs_nas_5gs_message_t message;
+            ogs_nas_qos_flow_description_t descriptions[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+            ogs_pkbuf_t *pkbuf;
+            int rv;
+
+            /* QFI 1, create, one parameter: the identifier, 3 octets of contents, the unit and the value 10 */
+            snprintf(ie, sizeof(ie), "012041%02X03%02X000A", ids[k], units[u].unit);
+            pkbuf = wire_message(MSG_MODIFICATION_REQUEST, 0, ie, &message);
+            rv = ogs_nas_parse_qos_flow_descriptions(descriptions,
+                    &message.gsm.pdu_session_modification_request.requested_qos_flow_descriptions);
+            ogs_pkbuf_free(pkbuf);
+
+            check_class(tc, "bit rate unit", ie, 1, rv);
+            if (rv != 1)
+                continue;
+            ABTS_INT_EQUAL(tc, 1, descriptions[0].num_of_parameter);
+            ABTS_INT_EQUAL(tc, ids[k], descriptions[0].param[0].identifier);
+            ABTS_INT_EQUAL(tc, units[u].stored, descriptions[0].param[0].br.unit);
+            ABTS_INT_EQUAL(tc, 10, descriptions[0].param[0].br.value);
+            if (units[u].bps_of_10)
+                ABTS_TRUE(tc, ogs_nas_bitrate_to_uint64(&descriptions[0].param[0].br) == units[u].bps_of_10);
+            {
+                char rebuilt[32];
+
+                snprintf(rebuilt, sizeof(rebuilt), "012041%02X03%02X000A", ids[k], units[u].stored);
+                check_rebuilt(tc, ie, descriptions, 1, rebuilt);
+            }
+        }
+    }
+}
+
 /* The IEs of the messages that the network sends to the UE decode and parse as those of the request */
 static void qos_ies_of_every_message_test(abts_case *tc, void *data)
 {
@@ -321,6 +390,7 @@ abts_suite *test_nas_qos_parse(abts_suite *suite)
 
     abts_run_test(suite, qos_rules_class_test, NULL);
     abts_run_test(suite, qos_flow_descriptions_class_test, NULL);
+    abts_run_test(suite, qos_bit_rate_unit_test, NULL);
     abts_run_test(suite, qos_ies_of_every_message_test, NULL);
 
     return suite;

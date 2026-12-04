@@ -7987,16 +7987,22 @@ static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_no
         { contents_short, sizeof(contents_short) }, { gfbr_length_2, sizeof(gfbr_length_2) },
     };
     /* rejected by the parser, not a syntax error by the text: an unknown parameter identifier ("shall be discarded", clause
-     * 9.11.4.12), a bit rate unit that the SMF does not accept, more descriptions than the SMF holds, octets after the last one */
+     * 9.11.4.12), more descriptions than the SMF holds, octets after the last one */
     static const uint8_t unknown_parameter[] = { 0x01, 0x20, 0x41, 0x08, 0x01, 0x05 };
-    static const uint8_t unit_0[] = { 0x01, 0x20, 0x41, 0x02, 0x03, 0x00, 0x00, 0x0A };
     static const uint8_t nine_descriptions[] = {
         0x01, 0x40, 0x00, 0x02, 0x40, 0x00, 0x03, 0x40, 0x00, 0x04, 0x40, 0x00, 0x05, 0x40, 0x00, 0x06, 0x40, 0x00,
         0x07, 0x40, 0x00, 0x08, 0x40, 0x00, 0x09, 0x40, 0x00 };
     static const uint8_t trailing_octets[] = { 0x01, 0x40, 0x00, 0xAA, 0xBB };
     static const struct { const uint8_t *ie; int length; } undecided[] = {
-        { unknown_parameter, sizeof(unknown_parameter) }, { unit_0, sizeof(unit_0) },
+        { unknown_parameter, sizeof(unknown_parameter) },
         { nine_descriptions, sizeof(nine_descriptions) }, { trailing_octets, sizeof(trailing_octets) },
+    };
+    /* parsed, TS 24.501 V19.8.0 clause 9.11.4.12: a bit rate unit that the table does not assign is interpreted, 0 as multiples of
+     * 1 kbps (NOTE 2), above 25 as multiples of 256 Pbps; the QoS flow of the IE (QFI 63) is not one of the PDU session */
+    static const uint8_t unit_0[] = { 0x3F, 0x20, 0x41, 0x02, 0x03, 0x00, 0x00, 0x0A };
+    static const uint8_t unit_26[] = { 0x3F, 0x20, 0x41, 0x05, 0x03, 0x1A, 0x00, 0x0A };
+    static const struct { const uint8_t *ie; int length; } interpreted[] = {
+        { unit_0, sizeof(unit_0) }, { unit_26, sizeof(unit_26) },
     };
     static const uint8_t rule_beyond_ie[] = { 0x01, 0x00, 0x09 };
     join_fixture_t f;
@@ -8015,6 +8021,15 @@ static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_no
         rv = qos_request(f.sess, NULL, 0, undecided[i].ie, undecided[i].length, MBS_JOIN_TMGI_A);
         CHECK(rv == OGS_ERROR);
         qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION);
+        join_fixture_final(&f);
+    }
+
+    for (i = 0; i < sizeof(interpreted) / sizeof(interpreted[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, NULL, 0, interpreted[i].ie, interpreted[i].length, MBS_JOIN_TMGI_A);
+        CHECK(rv == OGS_OK);
+        qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
+        join_check_session_kept(&f);
         join_fixture_final(&f);
     }
 
