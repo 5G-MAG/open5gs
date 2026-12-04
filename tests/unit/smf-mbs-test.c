@@ -7805,30 +7805,48 @@ static void test_pdu_session_is_used_after_a_refused_join(void)
 static int qos_request(smf_sess_t *sess, const uint8_t *rules, int rules_length, const uint8_t *descriptions, int descriptions_length,
         const char *join_service_id)
 {
-    ogs_nas_5gs_pdu_session_modification_request_t request;
+    ogs_nas_5gs_message_t message;
     uint8_t container[MBS_JOIN_ENTRY_LEN];
+    uint8_t wire[256];
+    ogs_pkbuf_t *pkbuf;
+    int n = 0, rv;
 
-    memset(&request, 0, sizeof(request));
+    /* the 5GSM message as the UE sends it, decoded as the SMF decodes it (smf-sm.c): the IEs are TLV-E */
+    wire[n++] = OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM;
+    wire[n++] = MBS_JOIN_PSI;
+    wire[n++] = MBS_JOIN_PTI;
+    wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST;
     if (join_service_id) {
         join_entry(container, join_service_id, MBS_JOIN_OPERATION_JOIN);
-        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
-        request.requested_mbs_container.length = MBS_JOIN_ENTRY_LEN;
-        request.requested_mbs_container.buffer = container;
+        wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_TYPE;
+        wire[n++] = 0; wire[n++] = MBS_JOIN_ENTRY_LEN;
+        memcpy(wire + n, container, MBS_JOIN_ENTRY_LEN); n += MBS_JOIN_ENTRY_LEN;
     }
     if (rules) {
-        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT;
-        request.requested_qos_rules.length = (uint16_t)rules_length;
-        request.requested_qos_rules.buffer = (void *)rules;
+        wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_TYPE;
+        wire[n++] = (uint8_t)(rules_length >> 8); wire[n++] = (uint8_t)rules_length;
+        memcpy(wire + n, rules, (size_t)rules_length); n += rules_length;
     }
     if (descriptions) {
-        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT;
-        request.requested_qos_flow_descriptions.length = (uint16_t)descriptions_length;
-        request.requested_qos_flow_descriptions.buffer = (void *)descriptions;
+        wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_TYPE;
+        wire[n++] = (uint8_t)(descriptions_length >> 8); wire[n++] = (uint8_t)descriptions_length;
+        memcpy(wire + n, descriptions, (size_t)descriptions_length); n += descriptions_length;
     }
+    ogs_assert(n <= (int)sizeof(wire));
+    pkbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+    ogs_assert(pkbuf);
+    ogs_pkbuf_put(pkbuf, OGS_MAX_SDU_LEN);
+    ogs_pkbuf_trim(pkbuf, n);
+    memcpy(pkbuf->data, wire, (size_t)n);
+    rv = ogs_nas_5gsm_decode(&message, pkbuf);
+    ogs_assert(rv == OGS_OK);
 
     sess->pti = MBS_JOIN_PTI;
     join_answer_reset();
-    return gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream, &request);
+    rv = gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream,
+            &message.gsm.pdu_session_modification_request);
+    ogs_pkbuf_free(pkbuf);
+    return rv;
 }
 
 /* The IE was treated as not present: the join of the request is answered with a COMMAND that accepts it, with N2 SM information,

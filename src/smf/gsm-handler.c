@@ -485,208 +485,35 @@ int gsm_handle_pdu_session_modification_qos_flow_descriptions(
  *
  * TS 24.501 V19.8.0 clause 7.7.1: "The UE shall treat all optional IEs that are syntactically incorrect in a message as not present
  * in the message." followed by "The network shall take the same approach." Both IEs are optional in the PDU SESSION MODIFICATION
- * REQUEST (table 8.3.7.1.1). TS 24.007 V19.5.0 clause 11.4.2: "An IE is defined to be syntactically incorrect in a message if it
- * contains at least one value defined as "reserved", or if its value part violates syntactic rules given in the specification of
- * the value part."
- *
- * ogs_nas_parse_qos_rules() and ogs_nas_parse_qos_flow_descriptions() (lib/nas/5gs/types.c) return 0 for every failure alike: for
- * an IE that is syntactically incorrect, and for one that only exceeds a limit of this implementation (more than OGS_NAS_MAX_NUM_OF_
- * QOS_RULE rules, more than OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION descriptions or OGS_NAS_MAX_NUM_OF_QOS_FLOW_PARAMETER
- * parameters, more than OGS_NAS_MAX_NUM_OF_PACKET_FILTER_COMPONENT components), or that holds a value it does not support (an
- * assigned packet filter component type it has no case for, an unknown parameter identifier, a bit rate unit it does not accept).
- * The text does not make these an error of the IE: TS 24.007 V19.5.0 clause 11.4.2: "A message is defined to have semantically
- * incorrect contents if it contains information which, possibly dependant on the state of the receiver, is in contradiction to the
- * resources of the receiver and/or to the procedural part." The functions below decide the first class only, from the rules of the
- * value part (TS 24.501 V19.8.0 clauses 9.11.4.13 and 9.11.4.12): a length field of the value part that the contents do not fit, a
- * value that the table defines as reserved, a field that the table says shall or shall not be included. They are asked only after
- * the parser failed: what the parser accepts is not changed, and what they do not decide is handled as before.
- *
- * Not decided here, handled as before: an IE of length 0, and octets after the last complete rule or description that are too few
- * to hold its header (TS 24.007 V19.5.0 clause 11.4.2: "extra bits shall be ignored" for a length indicator greater than possible).
+ * REQUEST (table 8.3.7.1.1). The parsers (lib/nas/5gs/types.c) return the class of a failure. OGS_NAS_PARSE_ERROR_SYNTAX is an IE
+ * whose value part violates the rules of TS 24.501 clauses 9.11.4.12 and 9.11.4.13 or holds a value defined as reserved (TS 24.007
+ * V19.5.0 clause 11.4.2: "or if its value part violates syntactic rules given in the specification of the value part."). The text
+ * does not make the other classes an error of the IE (an implementation limit, a value that is not supported, an IE without a value
+ * part, octets after the last complete rule or description that are too few for its header): for them the request is rejected as
+ * before, by the handlers below.
  */
-#define QOS_IE_SYNTAX_ERROR(reason) do { *why = (reason); return true; } while (0)
 
-/* Length of the value field that follows the packet filter component type identifier (TS 24.501 V19.8.0 table 9.11.4.13.1): -1 for a
- * value that the table does not assign (all other values are reserved), -2 where the length is not fixed */
-static int qos_pf_component_value_length(uint8_t type)
-{
-    switch (type) {
-    case 0x01: return 0;                            /* match-all */
-    case 0x10: case 0x11: return 8;                 /* IPv4 remote, local address and mask */
-    case 0x21: case 0x23: return 17;                /* IPv6 remote, local address and prefix length */
-    case 0x30: return 1;                            /* protocol identifier, next header */
-    case 0x40: case 0x50: return 2;                 /* single local, remote port */
-    case 0x41: case 0x51: return 4;                 /* local, remote port range */
-    case 0x60: return 4;                            /* security parameter index */
-    case 0x70: return 2;                            /* type of service, traffic class and mask */
-    case 0x80: return 3;                            /* flow label */
-    case 0x81: case 0x82: return 6;                 /* destination, source MAC address */
-    case 0x83: case 0x84: return 2;                 /* 802.1Q C-TAG, S-TAG VID */
-    case 0x85: case 0x86: case 0x8A: case 0x8B: return 1;   /* 802.1Q C-TAG, S-TAG PCP/DEI, extended */
-    case 0x87: return 2;                            /* ethertype */
-    case 0x88: case 0x89: return 12;                /* destination, source MAC address range */
-    case 0x91: return -2;                           /* (S)RTP multiplexed media identification information */
-    default: return -1;
-    }
-}
-
-static bool qos_rules_ie_is_syntactically_incorrect(const uint8_t *buffer, uint16_t length, const char **why)
-{
-    uint32_t size = 0;
-
-    while (size < length) {
-        const uint8_t *p;
-        uint32_t rest, rule_length;
-        uint8_t code, num_of_pf;
-        int i;
-
-        /* the identifier and the length of a QoS rule (figure 9.11.4.13.2) do not fit: not decided */
-        if (length - size < 3)
-            return false;
-        rule_length = ((uint32_t)buffer[size + 1] << 8) | buffer[size + 2];
-        size += 3;
-        if (rule_length == 0)
-            QOS_IE_SYNTAX_ERROR("the length of a QoS rule is 0, the rule has no octet 7");
-        if (rule_length > length - size)
-            QOS_IE_SYNTAX_ERROR("a QoS rule is longer than the IE");
-
-        p = buffer + size;
-        size += rule_length;
-        code = p[0] >> 5;
-        num_of_pf = p[0] & 0x0f;
-        p++;
-        rest = rule_length - 1;
-
-        if (code == 0 || code == 7)
-            QOS_IE_SYNTAX_ERROR("reserved rule operation code");
-        if ((code == OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE ||
-             code == OGS_NAS_QOS_CODE_MODIFY_EXISTING_QOS_RULE_WITHOUT_MODIFYING_PACKET_FILTERS) && num_of_pf != 0)
-            QOS_IE_SYNTAX_ERROR("a number of packet filters other than 0 for an operation that has none");
-
-        if (code == OGS_NAS_QOS_CODE_MODIFY_EXISTING_QOS_RULE_AND_DELETE_PACKET_FILTERS) {
-            /* the packet filter list is the packet filter identifiers, one octet each */
-            if (num_of_pf > rest)
-                QOS_IE_SYNTAX_ERROR("the packet filter identifiers do not fit in the QoS rule");
-            p += num_of_pf;
-            rest -= num_of_pf;
-        } else {
-            for (i = 0; i < num_of_pf; i++) {
-                uint32_t remaining;
-                uint8_t contents_length;
-                const uint8_t *c;
-
-                if (rest < 2)
-                    QOS_IE_SYNTAX_ERROR("a packet filter does not fit in the QoS rule");
-                contents_length = p[1];
-                if (contents_length == 0)
-                    QOS_IE_SYNTAX_ERROR("a packet filter has no packet filter component");
-                if ((uint32_t)contents_length + 2 > rest)
-                    QOS_IE_SYNTAX_ERROR("the contents of a packet filter do not fit in the QoS rule");
-
-                c = p + 2;
-                remaining = contents_length;
-                while (remaining) {
-                    int value_length = qos_pf_component_value_length(c[0]);
-
-                    if (value_length == -1)
-                        QOS_IE_SYNTAX_ERROR("a packet filter component type identifier that is reserved");
-                    if (value_length == -2)
-                        break;
-                    if (remaining < 1 + (uint32_t)value_length)
-                        QOS_IE_SYNTAX_ERROR("the value of a packet filter component does not fit in the packet filter contents");
-                    c += 1 + value_length;
-                    remaining -= 1 + value_length;
-                }
-                p += 2 + contents_length;
-                rest -= 2 + contents_length;
-            }
-        }
-
-        /* what follows the packet filter list is the QoS rule precedence (octet m+1) and the QFI (octet m+2) */
-        if (code == OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE) {
-            if (rest != 0)
-                QOS_IE_SYNTAX_ERROR("a delete operation with the precedence or the QFI included, or with a length that is too large");
-        } else {
-            if (rest > 2)
-                QOS_IE_SYNTAX_ERROR("the length of a QoS rule exceeds its contents");
-            if (code == OGS_NAS_QOS_CODE_CREATE_NEW_QOS_RULE && rest != 2)
-                QOS_IE_SYNTAX_ERROR("a create operation without the precedence and the QFI");
-        }
-    }
-    return false;
-}
-
-static bool qos_flow_descriptions_ie_is_syntactically_incorrect(const uint8_t *buffer, uint16_t length, const char **why)
-{
-    uint32_t size = 0;
-
-    while (size < length) {
-        uint8_t num_of_parameter;
-        int j;
-
-        /* the header of a QoS flow description (figure 9.11.4.12.2) does not fit: not decided */
-        if (length - size < 3)
-            return false;
-        num_of_parameter = buffer[size + 2] & 0x3f;
-        size += 3;
-
-        for (j = 0; j < num_of_parameter; j++) {
-            uint8_t identifier, contents_length;
-            int expected;
-
-            if (length - size < 2)
-                QOS_IE_SYNTAX_ERROR("a parameter does not fit in the IE");
-            identifier = buffer[size];
-            contents_length = buffer[size + 1];
-            size += 2;
-            if (contents_length > length - size)
-                QOS_IE_SYNTAX_ERROR("the contents of a parameter do not fit in the IE");
-
-            switch (identifier) {
-            case 0x01: expected = 1; break;                         /* 5QI */
-            case 0x02: case 0x03: case 0x04: case 0x05: expected = 3; break;    /* GFBR, MFBR: unit and value */
-            case 0x06: expected = 2; break;                         /* averaging window */
-            case 0x07: expected = 1; break;                         /* EPS bearer identity */
-            default: expected = -1; break;                          /* not supported: discarded, not an error of the IE */
-            }
-            if (expected >= 0 && contents_length != expected)
-                QOS_IE_SYNTAX_ERROR("the length of the contents of a parameter is not the one that the parameter defines");
-            size += contents_length;
-        }
-    }
-    return false;
-}
-
-#undef QOS_IE_SYNTAX_ERROR
-
-/* Clears the presence of the optional QoS IEs of the request that the parser rejected and that are syntactically incorrect */
+/* Clears the presence of the optional QoS IEs of the request that are syntactically incorrect */
 static void ignore_syntactically_incorrect_qos_ies(smf_ue_t *smf_ue, smf_sess_t *sess,
         ogs_nas_5gs_pdu_session_modification_request_t *request)
 {
-    const char *why = NULL;
-
-    if ((request->presencemask & OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) &&
-            request->requested_qos_rules.buffer) {
+    if (request->presencemask & OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) {
         ogs_nas_qos_rule_t rules[OGS_NAS_MAX_NUM_OF_QOS_RULE];
 
-        if (ogs_nas_parse_qos_rules(rules, &request->requested_qos_rules) < 0 &&
-                qos_rules_ie_is_syntactically_incorrect(request->requested_qos_rules.buffer,
-                    request->requested_qos_rules.length, &why)) {
-            ogs_warn("[%s:%d] Requested QoS rules IE is syntactically incorrect (%s), treated as not present "
-                    "(TS 24.501 clause 7.7.1)", smf_ue->supi, sess->psi, why);
+        if (ogs_nas_parse_qos_rules(rules, &request->requested_qos_rules) == OGS_NAS_PARSE_ERROR_SYNTAX) {
+            ogs_warn("[%s:%d] Requested QoS rules IE is syntactically incorrect, treated as not present "
+                    "(TS 24.501 clause 7.7.1)", smf_ue->supi, sess->psi);
             request->presencemask &= ~OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT;
         }
     }
 
-    if ((request->presencemask & OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT) &&
-            request->requested_qos_flow_descriptions.buffer) {
+    if (request->presencemask & OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT) {
         ogs_nas_qos_flow_description_t descriptions[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
 
-        if (ogs_nas_parse_qos_flow_descriptions(descriptions, &request->requested_qos_flow_descriptions) < 0 &&
-                qos_flow_descriptions_ie_is_syntactically_incorrect(request->requested_qos_flow_descriptions.buffer,
-                    request->requested_qos_flow_descriptions.length, &why)) {
-            ogs_warn("[%s:%d] Requested QoS flow descriptions IE is syntactically incorrect (%s), treated as not present "
-                    "(TS 24.501 clause 7.7.1)", smf_ue->supi, sess->psi, why);
+        if (ogs_nas_parse_qos_flow_descriptions(descriptions, &request->requested_qos_flow_descriptions) ==
+                OGS_NAS_PARSE_ERROR_SYNTAX) {
+            ogs_warn("[%s:%d] Requested QoS flow descriptions IE is syntactically incorrect, treated as not present "
+                    "(TS 24.501 clause 7.7.1)", smf_ue->supi, sess->psi);
             request->presencemask &= ~OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT;
         }
     }
