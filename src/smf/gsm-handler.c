@@ -257,7 +257,7 @@ int gsm_handle_pdu_session_modification_qos_rules(
     ogs_assert(smf_ue);
 
     num_of_rule = ogs_nas_parse_qos_rules(qos_rule, requested_qos_rules);
-    if (!num_of_rule) {
+    if (num_of_rule < 0) {
         ogs_error("[%s:%d] Invalid modification request",
                 smf_ue->supi, sess->psi);
         return OGS_ERROR;
@@ -425,7 +425,7 @@ int gsm_handle_pdu_session_modification_qos_flow_descriptions(
 
     num_of_description = ogs_nas_parse_qos_flow_descriptions(
             qos_flow_description, requested_qos_flow_descriptions);
-    if (!num_of_description) {
+    if (num_of_description < 0) {
         ogs_error("[%s:%d] Invalid modification request",
                 smf_ue->supi, sess->psi);
         return OGS_ERROR;
@@ -669,7 +669,7 @@ static void ignore_syntactically_incorrect_qos_ies(smf_ue_t *smf_ue, smf_sess_t 
             request->requested_qos_rules.buffer) {
         ogs_nas_qos_rule_t rules[OGS_NAS_MAX_NUM_OF_QOS_RULE];
 
-        if (ogs_nas_parse_qos_rules(rules, &request->requested_qos_rules) == 0 &&
+        if (ogs_nas_parse_qos_rules(rules, &request->requested_qos_rules) < 0 &&
                 qos_rules_ie_is_syntactically_incorrect(request->requested_qos_rules.buffer,
                     request->requested_qos_rules.length, &why)) {
             ogs_warn("[%s:%d] Requested QoS rules IE is syntactically incorrect (%s), treated as not present "
@@ -682,7 +682,7 @@ static void ignore_syntactically_incorrect_qos_ies(smf_ue_t *smf_ue, smf_sess_t 
             request->requested_qos_flow_descriptions.buffer) {
         ogs_nas_qos_flow_description_t descriptions[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
 
-        if (ogs_nas_parse_qos_flow_descriptions(descriptions, &request->requested_qos_flow_descriptions) == 0 &&
+        if (ogs_nas_parse_qos_flow_descriptions(descriptions, &request->requested_qos_flow_descriptions) < 0 &&
                 qos_flow_descriptions_ie_is_syntactically_incorrect(request->requested_qos_flow_descriptions.buffer,
                     request->requested_qos_flow_descriptions.length, &why)) {
             ogs_warn("[%s:%d] Requested QoS flow descriptions IE is syntactically incorrect (%s), treated as not present "

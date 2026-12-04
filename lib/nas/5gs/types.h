@@ -1136,6 +1136,35 @@ int ogs_nas_build_qos_flow_descriptions(
     ogs_nas_qos_flow_description_t *flow_description,
     int num_of_flow_description);
 
+/*
+ * Result of ogs_nas_parse_qos_flow_descriptions() and ogs_nas_parse_qos_rules():
+ * the number of QoS flow descriptions or QoS rules parsed (at least 1), or, when
+ * the parse fails, one of the following negative values: the class of the
+ * failure. 0 is not returned. A caller that only needs to know whether the parse
+ * failed tests for a value below 0.
+ *
+ * The IE is parsed to its end, so that a failure of the first class found does
+ * not hide a syntax error further on: OGS_NAS_PARSE_ERROR_SYNTAX is returned
+ * whenever the IE holds one; of the other classes the one met first is returned.
+ */
+
+/* The value part violates the syntactic rules of 3GPP TS 24.501 clause 9.11.4.12
+ * or 9.11.4.13, or holds a value that is defined as reserved: the IE is
+ * syntactically incorrect (3GPP TS 24.007 clause 11.4.2). */
+#define OGS_NAS_PARSE_ERROR_SYNTAX      (-1)
+/* The IE holds more QoS rules, QoS flow descriptions, QoS flow parameters or
+ * packet filter components than this implementation keeps
+ * (OGS_NAS_MAX_NUM_OF_QOS_RULE, OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION,
+ * OGS_NAS_MAX_NUM_OF_QOS_FLOW_PARAMETER,
+ * OGS_NAS_MAX_NUM_OF_PACKET_FILTER_COMPONENT). */
+#define OGS_NAS_PARSE_ERROR_LIMIT       (-2)
+/* The IE holds a value that the specification assigns and that this
+ * implementation does not support. */
+#define OGS_NAS_PARSE_ERROR_UNSUPPORTED (-3)
+/* The IE has no value part, or the octets after its last complete QoS rule or
+ * QoS flow description are too few to hold the header of another one. */
+#define OGS_NAS_PARSE_ERROR_LENGTH      (-4)
+
 int ogs_nas_parse_qos_flow_descriptions(
         ogs_nas_qos_flow_description_t *description,
         ogs_nas_qos_flow_descriptions_t *descriptions);

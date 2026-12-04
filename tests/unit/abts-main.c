@@ -39,6 +39,7 @@ void ogs_sbi_message_final(void);
 abts_suite *test_proto_message(abts_suite *suite);
 abts_suite *test_s1ap_message(abts_suite *suite);
 abts_suite *test_nas_message(abts_suite *suite);
+abts_suite *test_nas_qos_parse(abts_suite *suite);
 abts_suite *test_gtp_message(abts_suite *suite);
 abts_suite *test_ngap_message(abts_suite *suite);
 abts_suite *test_sbi_message(abts_suite *suite);
@@ -58,6 +59,7 @@ const struct testlist {
     {test_proto_message},
     {test_s1ap_message},
     {test_nas_message},
+    {test_nas_qos_parse},
     {test_gtp_message},
     {test_ngap_message},
     {test_sbi_message},

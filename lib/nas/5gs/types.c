@@ -477,26 +477,40 @@ int ogs_nas_build_qos_flow_descriptions(
     return OGS_OK;
 }
 
+/*
+ * Records the first failure of the parse that does not make the IE
+ * syntactically incorrect. The parse goes on after it, so that a syntax error
+ * further on is still found (see OGS_NAS_PARSE_ERROR_SYNTAX).
+ */
+static void parse_note_error(int *first_error, int error)
+{
+    if (*first_error == 0)
+        *first_error = error;
+}
+
 int ogs_nas_parse_qos_flow_descriptions(
         ogs_nas_qos_flow_description_t *description,
         ogs_nas_qos_flow_descriptions_t *descriptions)
 {
     ogs_nas_qos_flow_description_t *first = description;
+    /* what an item beyond the limit is parsed into, to check the rest of the IE */
+    ogs_nas_qos_flow_description_t beyond_limit;
+    ogs_nas_qos_flow_parameter_t beyond_limit_parameter;
 
     char *buffer;
     uint16_t length, size = 0;
-    int i;
+    int i, num_of_description = 0, first_error = 0;
 
     ogs_assert(description);
     ogs_assert(descriptions);
 
     if (descriptions->length == 0) {
         ogs_error("Length is 0");
-        goto cleanup;
+        return OGS_NAS_PARSE_ERROR_LENGTH;
     }
     if (descriptions->buffer == NULL) {
         ogs_error("Buffer is NULL");
-        goto cleanup;
+        return OGS_NAS_PARSE_ERROR_LENGTH;
     }
 
     length = descriptions->length;
@@ -504,17 +518,20 @@ int ogs_nas_parse_qos_flow_descriptions(
 
     size = 0;
     while (size < length) {
-        if ((description - first) >=
-                OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION) {
+        if (num_of_description >= OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION) {
             ogs_error("Too many QoS flow descriptions");
-            goto cleanup;
+            parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_LIMIT);
+            description = &beyond_limit;
+        } else {
+            description = first + num_of_description;
         }
 
         memset(description, 0, sizeof(*description));
 
         if (size+3 > length) {
             ogs_error("Overflow : size[%d] length[%d]", size, length);
-            goto cleanup;
+            parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_LENGTH);
+            break;
         }
         memcpy(description, buffer+size, 3);
         size += 3;
@@ -523,81 +540,99 @@ int ogs_nas_parse_qos_flow_descriptions(
                 OGS_NAS_MAX_NUM_OF_QOS_FLOW_PARAMETER) {
             ogs_error("Too many QoS flow parameters [%d]",
                     description->num_of_parameter);
-            goto cleanup;
+            parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_LIMIT);
         }
 
         for (i = 0; i < description->num_of_parameter; i++) {
-            if (size+sizeof(description->param[i].identifier) > length) {
-                ogs_error("Overflow : size[%d] length[%d]", size, length);
-                goto cleanup;
-            }
-            memcpy(&description->param[i].identifier, buffer+size,
-                    sizeof(description->param[i].identifier));
-            size += sizeof(description->param[i].identifier);
+            ogs_nas_qos_flow_parameter_t *parameter =
+                (i < OGS_NAS_MAX_NUM_OF_QOS_FLOW_PARAMETER) ?
+                    &description->param[i] : &beyond_limit_parameter;
 
-            if (size+sizeof(description->param[i].len) > length) {
+            if (size+sizeof(parameter->identifier) > length) {
                 ogs_error("Overflow : size[%d] length[%d]", size, length);
-                goto cleanup;
+                return OGS_NAS_PARSE_ERROR_SYNTAX;
             }
-            memcpy(&description->param[i].len, buffer+size,
-                    sizeof(description->param[i].len));
-            size += sizeof(description->param[i].len);
+            memcpy(&parameter->identifier, buffer+size,
+                    sizeof(parameter->identifier));
+            size += sizeof(parameter->identifier);
 
-            switch(description->param[i].identifier) {
+            if (size+sizeof(parameter->len) > length) {
+                ogs_error("Overflow : size[%d] length[%d]", size, length);
+                return OGS_NAS_PARSE_ERROR_SYNTAX;
+            }
+            memcpy(&parameter->len, buffer+size, sizeof(parameter->len));
+            size += sizeof(parameter->len);
+
+            if (size+parameter->len > length) {
+                ogs_error("Overflow: len[%d] length[%d]",
+                        parameter->len, length);
+                return OGS_NAS_PARSE_ERROR_SYNTAX;
+            }
+
+            switch(parameter->identifier) {
             case OGS_NAX_QOS_FLOW_PARAMETER_ID_5QI:
-                if (description->param[i].len != 1) {
-                    ogs_error("Invalid len[%d]", description->param[i].len);
-                    goto cleanup;
+                if (parameter->len != 1) {
+                    ogs_error("Invalid len[%d]", parameter->len);
+                    return OGS_NAS_PARSE_ERROR_SYNTAX;
                 }
-                if (size+description->param[i].len > length) {
-                    ogs_error("Overflow: len[%d] length[%d]",
-                            description->param[i].len, length);
-                    goto cleanup;
-                }
-                memcpy(&description->param[i].qos_index,
-                        buffer+size, description->param[i].len);
-                size += description->param[i].len;
+                memcpy(&parameter->qos_index, buffer+size, parameter->len);
                 break;
 
             case OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK:
             case OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK:
             case OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_UPLINK:
             case OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK:
-                if (description->param[i].len != 3) {
-                    ogs_error("Invalid len[%d]", description->param[i].len);
-                    goto cleanup;
+                if (parameter->len != 3) {
+                    ogs_error("Invalid len[%d]", parameter->len);
+                    return OGS_NAS_PARSE_ERROR_SYNTAX;
                 }
-                if (size+description->param[i].len > length) {
-                    ogs_error("Overflow: len[%d] length[%d]",
-                            description->param[i].len, length);
-                    goto cleanup;
-                }
-                memcpy(&description->param[i].br,
-                        buffer+size, description->param[i].len);
-                description->param[i].br.value =
-                    be16toh(description->param[i].br.value);
-                if (!ogs_nas_bitrate_unit_is_valid(
-                        &description->param[i].br)) {
+                memcpy(&parameter->br, buffer+size, parameter->len);
+                parameter->br.value = be16toh(parameter->br.value);
+                if (!ogs_nas_bitrate_unit_is_valid(&parameter->br)) {
                     ogs_error("Invalid QoS flow bitrate unit [%d]",
-                            description->param[i].br.unit);
-                    goto cleanup;
+                            parameter->br.unit);
+                    parse_note_error(
+                            &first_error, OGS_NAS_PARSE_ERROR_UNSUPPORTED);
                 }
-                size += description->param[i].len;
                 break;
+
+            case OGS_NAX_QOS_FLOW_PARAMETER_ID_AVERAGING_WINDOW:
+                if (parameter->len != 2) {
+                    ogs_error("Invalid len[%d]", parameter->len);
+                    return OGS_NAS_PARSE_ERROR_SYNTAX;
+                }
+                ogs_error("QoS flow parameter identifier [%d] not supported",
+                        parameter->identifier);
+                parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_UNSUPPORTED);
+                break;
+
+            case OGS_NAX_QOS_FLOW_PARAMETER_ID_EPS_BEARER_IDENTITY:
+                if (parameter->len != 1) {
+                    ogs_error("Invalid len[%d]", parameter->len);
+                    return OGS_NAS_PARSE_ERROR_SYNTAX;
+                }
+                ogs_error("QoS flow parameter identifier [%d] not supported",
+                        parameter->identifier);
+                parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_UNSUPPORTED);
+                break;
+
             default:
                 ogs_error("Unknown qos_flow parameter identifier [%d]",
-                        description->param[i].identifier);
-                goto cleanup;
+                        parameter->identifier);
+                parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_UNSUPPORTED);
+                break;
             }
+            size += parameter->len;
         }
 
-        description++;
+        if (description != &beyond_limit)
+            num_of_description++;
     }
 
-    return (int)(description-first);
+    if (first_error)
+        return first_error;
 
-cleanup:
-    return 0;
+    return num_of_description;
 }
 
 int ogs_nas_build_qos_rules(ogs_nas_qos_rules_t *rules,
@@ -824,9 +859,52 @@ int ogs_nas_build_qos_rules(ogs_nas_qos_rules_t *rules,
     return OGS_OK;
 }
 
+/*
+ * Length of the value field that follows the packet filter component type
+ * identifier, 3GPP TS 24.501 table 9.11.4.13.1 and the text after it.
+ */
+#define PF_COMPONENT_RESERVED   (-1)    /* a value that the table does not assign */
+#define PF_COMPONENT_VARIABLE   (-2)    /* the length is not fixed */
+static int qos_rules_pf_component_value_length(uint8_t type)
+{
+    switch (type) {
+    case 0x01: return 0;                            /* match-all */
+    case 0x10: case 0x11: return 8;                 /* IPv4 remote, local address and mask */
+    case 0x21: case 0x23: return 17;                /* IPv6 remote, local address and prefix length */
+    case 0x30: return 1;                            /* protocol identifier, next header */
+    case 0x40: case 0x50: return 2;                 /* single local, remote port */
+    case 0x41: case 0x51: return 4;                 /* local, remote port range */
+    case 0x60: return 4;                            /* security parameter index */
+    case 0x70: return 2;                            /* type of service, traffic class and mask */
+    case 0x80: return 3;                            /* flow label */
+    case 0x81: case 0x82: return 6;                 /* destination, source MAC address */
+    case 0x83: case 0x84: return 2;                 /* 802.1Q C-TAG, S-TAG VID */
+    case 0x85: case 0x86: case 0x8A: case 0x8B: return 1;   /* 802.1Q C-TAG, S-TAG PCP/DEI, extended */
+    case 0x87: return 2;                            /* ethertype */
+    case 0x88: case 0x89: return 12;                /* destination, source MAC address range */
+    case 0x91: return PF_COMPONENT_VARIABLE;        /* (S)RTP multiplexed media identification information */
+    default: return PF_COMPONENT_RESERVED;
+    }
+}
+
+/* What the parse of the QoS rules has found besides the number of rules */
+typedef struct parse_qos_rules_state_s {
+    /* the first failure that is not a syntax error, 0 if none */
+    int first_error;
+    /*
+     * A packet filter component type that the table does not assign (it is
+     * reserved) and that is accepted as the parser did before, as the IPv6
+     * address and mask of the EPS coding (types 0x20 and 0x22). It does not make
+     * the parse fail; an IE that fails for another reason and holds one is
+     * reported as syntactically incorrect.
+     */
+    bool reserved_type_accepted;
+} parse_qos_rules_state_t;
+
 /* Parse "Packet filter list", 3GPP TS 24.501 Figure 9.11.4.13.3 and Figure 9.11.4.13. */
 static int parse_qos_rules_packet_filter_list(
-        ogs_nas_qos_rule_t *rule, const uint8_t *buffer, uint16_t length)
+        ogs_nas_qos_rule_t *rule, const uint8_t *buffer, uint16_t length,
+        parse_qos_rules_state_t *state)
 {
     uint16_t size = 0;
     int i, j, len = 0;
@@ -851,6 +929,24 @@ static int parse_qos_rules_packet_filter_list(
                     rule->pf[i].content.length, length); \
             goto cleanup; \
         } \
+    } while (0)
+
+/*
+ * Skips the value of the packet filter component whose type identifier has just
+ * been read, to check the rest of the packet filter contents.
+ */
+#define SKIP_PF_COMPONENT_VALUE(type) \
+    do { \
+        int value_length = qos_rules_pf_component_value_length(type); \
+        if (value_length == PF_COMPONENT_RESERVED) { \
+            ogs_error("RuleId[%u] PF[%d] Reserved Packet Filter Type(%d)", \
+                    rule->identifier, i, type); \
+            goto cleanup; \
+        } \
+        if (value_length == PF_COMPONENT_VARIABLE) \
+            value_length = rule->pf[i].content.length - len; \
+        CHECK_PF_CONTENT_ROOM(value_length); \
+        len += value_length; \
     } while (0)
 
     ogs_assert(rule);
@@ -892,9 +988,19 @@ static int parse_qos_rules_packet_filter_list(
         len = 0;
         while(len < rule->pf[i].content.length) {
             if (j >= OGS_NAS_MAX_NUM_OF_PACKET_FILTER_COMPONENT) {
+                uint8_t type;
+
                 ogs_error("RuleId[%u] PF[%d] Too many packet filter "
                         "components", rule->identifier, i);
-                goto cleanup;
+                parse_note_error(
+                        &state->first_error, OGS_NAS_PARSE_ERROR_LIMIT);
+
+                /* The component is not kept */
+                CHECK_PF_CONTENT_ROOM(sizeof(type));
+                type = buffer[size+len];
+                len += sizeof(type);
+                SKIP_PF_COMPONENT_VALUE(type);
+                continue;
             }
 
             CHECK_PF_CONTENT_ROOM(
@@ -948,6 +1054,7 @@ static int parse_qos_rules_packet_filter_list(
                 break;
             case OGS_PACKET_FILTER_IPV6_LOCAL_ADDRESS_TYPE:
             case OGS_PACKET_FILTER_IPV6_REMOTE_ADDRESS_TYPE:
+                state->reserved_type_accepted = true;
                 CHECK_PF_CONTENT_ROOM(
                         sizeof(rule->pf[i].content.component[j].ipv6_mask.addr));
                 memcpy(&rule->pf[i].content.component[j].ipv6_mask.addr,
@@ -994,9 +1101,25 @@ static int parse_qos_rules_packet_filter_list(
                 len += sizeof(rule->pf[i].content.component[j].port.high);
                 break;
             default:
-                ogs_error("PF[%d] Unknown Packet Filter Type(%d)",
+                /*
+                 * A type that the table assigns and that has no case above is
+                 * not supported: its value is skipped. Any other value is
+                 * reserved.
+                 */
+                if (qos_rules_pf_component_value_length(
+                            rule->pf[i].content.component[j].type) ==
+                        PF_COMPONENT_RESERVED) {
+                    ogs_error("PF[%d] Unknown Packet Filter Type(%d)",
+                              i, rule->pf[i].content.component[j].type);
+                    goto cleanup;
+                }
+                ogs_error("PF[%d] Packet Filter Type(%d) not supported",
                           i, rule->pf[i].content.component[j].type);
-                goto cleanup;
+                parse_note_error(
+                        &state->first_error, OGS_NAS_PARSE_ERROR_UNSUPPORTED);
+                SKIP_PF_COMPONENT_VALUE(
+                        rule->pf[i].content.component[j].type);
+                continue;
             }
             j++;
         }
@@ -1004,13 +1127,15 @@ static int parse_qos_rules_packet_filter_list(
         size += len;
     }
 
+#undef SKIP_PF_COMPONENT_VALUE
 #undef CHECK_PF_CONTENT_ROOM
 
     return size;
 
 cleanup:
+#undef SKIP_PF_COMPONENT_VALUE
 #undef CHECK_PF_CONTENT_ROOM
-    return -1;
+    return OGS_NAS_PARSE_ERROR_SYNTAX;
 }
 
 /* Parse "QoS rules", 3GPP TS 24.501 Figure 9.11.4.13.1. */
@@ -1018,47 +1143,55 @@ int ogs_nas_parse_qos_rules(
         ogs_nas_qos_rule_t *rule, ogs_nas_qos_rules_t *rules)
 {
     ogs_nas_qos_rule_t *first = rule;
+    /* what a rule beyond the limit is parsed into, to check the rest of the IE */
+    ogs_nas_qos_rule_t beyond_limit;
+    parse_qos_rules_state_t state;
 
     uint8_t *buffer;
     uint16_t length, size;
-    int rc;
+    int rc, num_of_rule = 0;
 
     ogs_assert(rule);
     ogs_assert(rules);
 
     if (rules->length == 0) {
         ogs_error("Length is 0");
-        goto cleanup;
+        return OGS_NAS_PARSE_ERROR_LENGTH;
     }
     if (rules->buffer == NULL) {
         ogs_error("Buffer is NULL");
-        goto cleanup;
+        return OGS_NAS_PARSE_ERROR_LENGTH;
     }
 
     length = rules->length;
     buffer = rules->buffer;
     size = 0;
+    memset(&state, 0, sizeof(state));
 
     while (size < length) {
         bool have_octet_m1, have_octet_m2;
 
-        if ((rule - first) >= OGS_NAS_MAX_NUM_OF_QOS_RULE) {
+        if (num_of_rule >= OGS_NAS_MAX_NUM_OF_QOS_RULE) {
             ogs_error("Too many QoS rules");
-            goto cleanup;
+            parse_note_error(&state.first_error, OGS_NAS_PARSE_ERROR_LIMIT);
+            rule = &beyond_limit;
+        } else {
+            rule = first + num_of_rule;
         }
 
         memset(rule, 0, sizeof(*rule));
 
         if (size+sizeof(rule->identifier) > length) {
             ogs_error("Overflow : size[%d] length[%d]", size, length);
-            goto cleanup;
+            return OGS_NAS_PARSE_ERROR_SYNTAX;
         }
         memcpy(&rule->identifier, buffer+size, sizeof(rule->identifier));
         size += sizeof(rule->identifier);
 
         if (size+sizeof(rule->length) > length) {
             ogs_error("RuleId[%u] Overflow: size[%d] length[%d]", rule->identifier, size, length);
-            goto cleanup;
+            parse_note_error(&state.first_error, OGS_NAS_PARSE_ERROR_LENGTH);
+            break;
         }
         memcpy(&rule->length, buffer+size, sizeof(rule->length));
         rule->length = be16toh(rule->length);
@@ -1066,19 +1199,20 @@ int ogs_nas_parse_qos_rules(
 
         if (rule->length == 0) {
             ogs_error("RuleId[%u] Wrong 'Length of QoS rule' (0)", rule->identifier);
-            goto cleanup;
+            return OGS_NAS_PARSE_ERROR_SYNTAX;
         }
 
-        if (size+sizeof(rule->flags) > length) {
-            ogs_error("RuleId[%u] Overflow: size[%d] length[%d]", rule->identifier, size, length);
-            goto cleanup;
+        if (rule->length > length - size) {
+            ogs_error("RuleId[%u] Overflow: 'Length of QoS rule' (%d) size[%d] length[%d]",
+                      rule->identifier, rule->length, size, length);
+            return OGS_NAS_PARSE_ERROR_SYNTAX;
         }
         memcpy(&rule->flags, buffer+size, sizeof(rule->flags));
         size += sizeof(rule->flags);
 
         if (rule->code == 0 || rule->code == 7) { /* Reserved */
             ogs_error("RuleId[%u] Reserved Rule Code [%d]", rule->identifier, rule->code);
-            goto cleanup;
+            return OGS_NAS_PARSE_ERROR_SYNTAX;
         }
 
         if (rule->code == OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE ||
@@ -1086,13 +1220,13 @@ int ogs_nas_parse_qos_rules(
             if (rule->num_of_packet_filter != 0) {
                 ogs_error("RuleId[%u] Invalid QoS rule code[%d] and number of packet filter[%d]",
                           rule->identifier, rule->code, rule->num_of_packet_filter);
-                goto cleanup;
+                return OGS_NAS_PARSE_ERROR_SYNTAX;
             }
         }
 
-        rc = parse_qos_rules_packet_filter_list(rule, buffer + size, rule->length - 1);
+        rc = parse_qos_rules_packet_filter_list(rule, buffer + size, rule->length - 1, &state);
         if (rc < 0)
-            goto cleanup;
+            return OGS_NAS_PARSE_ERROR_SYNTAX;
         size += rc;
 
         if (rule->length == (sizeof(rule->flags) + rc)) {
@@ -1109,13 +1243,13 @@ int ogs_nas_parse_qos_rules(
                           rule->identifier, rule->length,
                           sizeof(rule->flags) + rc,
                           sizeof(rule->flags) + rc + sizeof(rule->precedence) + sizeof(rule->flow.flags));
-                goto cleanup;
+                return OGS_NAS_PARSE_ERROR_SYNTAX;
         }
 
         if (have_octet_m1) {
             if ((size + sizeof(rule->precedence)) > length) {
                 ogs_error("RuleId[%u] Overflow m+1: size[%d] length[%d]", rule->identifier, size, length);
-                goto cleanup;
+                return OGS_NAS_PARSE_ERROR_SYNTAX;
             }
             memcpy(&rule->precedence, buffer+size, sizeof(rule->precedence));
             size += sizeof(rule->precedence);
@@ -1125,13 +1259,13 @@ int ogs_nas_parse_qos_rules(
             if (rule->code == OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE) {
                 ogs_error("RuleId[%u] Invalid QoS rule code[%d] and presence of Precedence octet [%u]",
                           rule->identifier, rule->code, rule->precedence);
-                goto cleanup;
+                return OGS_NAS_PARSE_ERROR_SYNTAX;
             }
 
             if (have_octet_m2) {
                 if ((size + sizeof(rule->flow.flags)) > length) {
                     ogs_error("RuleId[%u] Overflow m+2: size[%d] length[%d]", rule->identifier, size, length);
-                    goto cleanup;
+                    return OGS_NAS_PARSE_ERROR_SYNTAX;
                 }
                 memcpy(&rule->flow.flags, buffer+size, sizeof(rule->flow.flags));
                 size += sizeof(rule->flow.flags);
@@ -1141,28 +1275,30 @@ int ogs_nas_parse_qos_rules(
                 if (rule->code == OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE) {
                     ogs_error("RuleId[%u] Invalid QoS rule code[%d] and presence of QFI octet [%u]",
                             rule->identifier, rule->code, rule->flow.flags);
-                    goto cleanup;
+                    return OGS_NAS_PARSE_ERROR_SYNTAX;
                 }
             } else if (rule->code == OGS_NAS_QOS_CODE_CREATE_NEW_QOS_RULE) {
                 /* 'For the "create new QoS rule" operation, the QoS flow identifier value field shall
                  * be included.' */
                 ogs_error("RuleId[%u] Invalid QoS rule code[%d] without QFI octet",
                           rule->identifier, rule->code);
-                goto cleanup;
+                return OGS_NAS_PARSE_ERROR_SYNTAX;
             }
         } else if (rule->code == OGS_NAS_QOS_CODE_CREATE_NEW_QOS_RULE) {
                 /* 'For the "create new QoS rule" operation, the QoS rule precedence value field shall
                  * be included.' */
                 ogs_error("RuleId[%u] Invalid QoS rule code[%d] without Precedence octet",
                           rule->identifier, rule->code);
-                goto cleanup;
+                return OGS_NAS_PARSE_ERROR_SYNTAX;
         }
 
-        rule++;
+        if (rule != &beyond_limit)
+            num_of_rule++;
     }
 
-    return (int)(rule-first);
+    if (state.first_error)
+        return state.reserved_type_accepted ?
+            OGS_NAS_PARSE_ERROR_SYNTAX : state.first_error;
 
-cleanup:
-    return 0;
+    return num_of_rule;
 }

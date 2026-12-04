@@ -20,6 +20,7 @@ testunit_unit_sources = files('''
     proto-message-test.c
     s1ap-message-test.c
     nas-message-test.c
+    nas-qos-parse-test.c
     gtp-message-test.c
     ngap-message-test.c
     sbi-message-test.c
