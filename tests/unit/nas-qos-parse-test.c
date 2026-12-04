@@ -250,13 +250,19 @@ static const qos_case_t descriptions_cases[] = {
     { "bit rate unit 25, the last the table assigns", "01" "20" "41" "0203" "19000A", 1 },
     { "bit rate unit 26, then a short parameter", "01" "20" "42" "0203" "1A000A" "0103", OGS_NAS_PARSE_ERROR_SYNTAX },
     { "bit rate unit 0 in the ninth description", EIGHT_DELETE_DESCRIPTIONS "09" "20" "41" "0203" "00000A", OGS_NAS_PARSE_ERROR_LIMIT },
-    { "unknown parameter identifier 0x08", "01" "20" "41" "080105", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
+    { "unknown parameter identifier 0x08 is discarded", "01" "20" "41" "080105", 1 },
+    { "unknown parameter identifier 0x00, no contents", "01" "20" "41" "0000", 1 },
+    { "unknown parameter identifier 0xFF, five octets of contents", "01" "20" "41" "FF050102030405", 1 },
+    { "unknown parameters among known ones", "01" "20" "44" "080102" "010109" "0000" "0203" "010064", 1 },
+    { "only unknown parameters in two descriptions", "01" "20" "42" "080105" "090200" "02" "02" "20" "41" "0A00", 2 },
+    { "nine parameters announced, all unknown: the limit is on the number announced", "01" "20" "49" "0800" "0800" "0800" "0800" "0800" "0800" "0800" "0800" "0800", OGS_NAS_PARSE_ERROR_LIMIT },
     { "averaging window", "01" "20" "41" "06020000", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
     { "EPS bearer identity", "01" "20" "41" "070150", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
 
     /* the class met first */
     { "nine descriptions, then two octets", EIGHT_DELETE_DESCRIPTIONS "094000" "AABB", OGS_NAS_PARSE_ERROR_LIMIT },
-    { "unknown parameter, then two octets", "01" "20" "41" "080105" "AABB", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
+    { "unknown parameter, then two octets", "01" "20" "41" "080105" "AABB", OGS_NAS_PARSE_ERROR_LENGTH },
+    { "averaging window, then an unknown parameter and two octets", "01" "20" "42" "06020000" "080105" "AABB", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
 
     /* no value part, octets that do not make a description header */
     { "one octet after a description", "01" "20" "41" "010109" "AA", OGS_NAS_PARSE_ERROR_LENGTH },
@@ -360,6 +366,33 @@ static void qos_bit_rate_unit_test(abts_case *tc, void *data)
     }
 }
 
+/* A parameter whose identifier is not specified is discarded: the others are kept, in order, and num_of_parameter counts them */
+static void qos_unknown_parameter_is_discarded_test(abts_case *tc, void *data)
+{
+    /* QFI 1, create, four parameters: unknown 08H with one octet of contents, 5QI 9, unknown 00H without contents, GFBR uplink (unit 1, value 100) */
+    const char *ie = "01" "20" "44" "080102" "010109" "0000" "0203" "010064";
+    ogs_nas_5gs_message_t message;
+    ogs_nas_qos_flow_description_t descriptions[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+    ogs_pkbuf_t *pkbuf;
+    int rv;
+
+    pkbuf = wire_message(MSG_MODIFICATION_REQUEST, 0, ie, &message);
+    rv = ogs_nas_parse_qos_flow_descriptions(descriptions,
+            &message.gsm.pdu_session_modification_request.requested_qos_flow_descriptions);
+    ogs_pkbuf_free(pkbuf);
+
+    ABTS_INT_EQUAL(tc, 1, rv);
+    ABTS_INT_EQUAL(tc, 1, descriptions[0].identifier);
+    ABTS_INT_EQUAL(tc, 2, descriptions[0].num_of_parameter);
+    ABTS_INT_EQUAL(tc, OGS_NAX_QOS_FLOW_PARAMETER_ID_5QI, descriptions[0].param[0].identifier);
+    ABTS_INT_EQUAL(tc, 9, descriptions[0].param[0].qos_index);
+    ABTS_INT_EQUAL(tc, OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK, descriptions[0].param[1].identifier);
+    ABTS_INT_EQUAL(tc, 100, descriptions[0].param[1].br.value);
+    ABTS_INT_EQUAL(tc, OGS_NAS_BR_UNIT_1K, descriptions[0].param[1].br.unit);
+    /* built again, the IE announces the two parameters that it holds */
+    check_rebuilt(tc, ie, descriptions, 1, "012042" "010109" "0203010064");
+}
+
 /* The IEs of the messages that the network sends to the UE decode and parse as those of the request */
 static void qos_ies_of_every_message_test(abts_case *tc, void *data)
 {
@@ -391,6 +424,7 @@ abts_suite *test_nas_qos_parse(abts_suite *suite)
     abts_run_test(suite, qos_rules_class_test, NULL);
     abts_run_test(suite, qos_flow_descriptions_class_test, NULL);
     abts_run_test(suite, qos_bit_rate_unit_test, NULL);
+    abts_run_test(suite, qos_unknown_parameter_is_discarded_test, NULL);
     abts_run_test(suite, qos_ies_of_every_message_test, NULL);
 
     return suite;

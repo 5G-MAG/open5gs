@@ -499,7 +499,7 @@ int ogs_nas_parse_qos_flow_descriptions(
 
     char *buffer;
     uint16_t length, size = 0;
-    int i, num_of_description = 0, first_error = 0;
+    int i, num_of_description = 0, num_of_parameter, num_of_kept, first_error = 0;
 
     ogs_assert(description);
     ogs_assert(descriptions);
@@ -536,17 +536,18 @@ int ogs_nas_parse_qos_flow_descriptions(
         memcpy(description, buffer+size, 3);
         size += 3;
 
-        if (description->num_of_parameter >
-                OGS_NAS_MAX_NUM_OF_QOS_FLOW_PARAMETER) {
-            ogs_error("Too many QoS flow parameters [%d]",
-                    description->num_of_parameter);
+        num_of_parameter = description->num_of_parameter;
+        if (num_of_parameter > OGS_NAS_MAX_NUM_OF_QOS_FLOW_PARAMETER) {
+            ogs_error("Too many QoS flow parameters [%d]", num_of_parameter);
             parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_LIMIT);
         }
 
-        for (i = 0; i < description->num_of_parameter; i++) {
+        for (i = 0, num_of_kept = 0; i < num_of_parameter; i++) {
+            /* a parameter that is discarded is not kept: the next one is parsed in its place */
             ogs_nas_qos_flow_parameter_t *parameter =
-                (i < OGS_NAS_MAX_NUM_OF_QOS_FLOW_PARAMETER) ?
-                    &description->param[i] : &beyond_limit_parameter;
+                (num_of_kept < OGS_NAS_MAX_NUM_OF_QOS_FLOW_PARAMETER) ?
+                    &description->param[num_of_kept] : &beyond_limit_parameter;
+            bool discard = false;
 
             if (size+sizeof(parameter->identifier) > length) {
                 ogs_error("Overflow : size[%d] length[%d]", size, length);
@@ -621,13 +622,23 @@ int ogs_nas_parse_qos_flow_descriptions(
                 break;
 
             default:
-                ogs_error("Unknown qos_flow parameter identifier [%d]",
-                        parameter->identifier);
-                parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_UNSUPPORTED);
+                /*
+                 * 3GPP TS 24.501 clause 9.11.4.12: a parameter whose
+                 * identifier the receiver does not support is discarded.
+                 */
+                ogs_warn("Unknown qos_flow parameter identifier [%d], "
+                        "discarded", parameter->identifier);
+                discard = true;
                 break;
             }
             size += parameter->len;
+
+            if (discard)
+                memset(parameter, 0, sizeof(*parameter));
+            else
+                num_of_kept++;
         }
+        description->num_of_parameter = num_of_kept;
 
         if (description != &beyond_limit)
             num_of_description++;
