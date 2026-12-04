@@ -256,13 +256,15 @@ static const qos_case_t descriptions_cases[] = {
     { "unknown parameters among known ones", "01" "20" "44" "080102" "010109" "0000" "0203" "010064", 1 },
     { "only unknown parameters in two descriptions", "01" "20" "42" "080105" "090200" "02" "02" "20" "41" "0A00", 2 },
     { "nine parameters announced, all unknown: the limit is on the number announced", "01" "20" "49" "0800" "0800" "0800" "0800" "0800" "0800" "0800" "0800" "0800", OGS_NAS_PARSE_ERROR_LIMIT },
-    { "averaging window", "01" "20" "41" "06020000", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
-    { "EPS bearer identity", "01" "20" "41" "070150", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
+    { "averaging window is discarded", "01" "20" "41" "06020000", 1 },
+    { "EPS bearer identity is discarded", "01" "20" "41" "070150", 1 },
+    { "averaging window and EPS bearer identity among known parameters", "01" "20" "44" "010109" "06020064" "070150" "0203010064", 1 },
+    { "averaging window, EPS bearer identity and an unknown parameter, in two descriptions", "01" "20" "43" "06020064" "070150" "080105" "02" "20" "41" "06020064", 2 },
 
     /* the class met first */
     { "nine descriptions, then two octets", EIGHT_DELETE_DESCRIPTIONS "094000" "AABB", OGS_NAS_PARSE_ERROR_LIMIT },
     { "unknown parameter, then two octets", "01" "20" "41" "080105" "AABB", OGS_NAS_PARSE_ERROR_LENGTH },
-    { "averaging window, then an unknown parameter and two octets", "01" "20" "42" "06020000" "080105" "AABB", OGS_NAS_PARSE_ERROR_UNSUPPORTED },
+    { "averaging window, then an unknown parameter and two octets", "01" "20" "42" "06020000" "080105" "AABB", OGS_NAS_PARSE_ERROR_LENGTH },
 
     /* no value part, octets that do not make a description header */
     { "one octet after a description", "01" "20" "41" "010109" "AA", OGS_NAS_PARSE_ERROR_LENGTH },
@@ -393,6 +395,29 @@ static void qos_unknown_parameter_is_discarded_test(abts_case *tc, void *data)
     check_rebuilt(tc, ie, descriptions, 1, "012042" "010109" "0203010064");
 }
 
+/* The averaging window (06H, two octets) and the EPS bearer identity (07H, one octet) are not supported: discarded after their length is checked */
+static void qos_averaging_window_and_eps_bearer_identity_test(abts_case *tc, void *data)
+{
+    /* QFI 1, create, four parameters: 5QI 9, averaging window 100 ms, EPS bearer identity 5, GFBR downlink (unit 1, value 100) */
+    const char *ie = "01" "20" "44" "010109" "06020064" "070150" "0303010064";
+    ogs_nas_5gs_message_t message;
+    ogs_nas_qos_flow_description_t descriptions[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+    ogs_pkbuf_t *pkbuf;
+    int rv;
+
+    pkbuf = wire_message(MSG_MODIFICATION_REQUEST, 0, ie, &message);
+    rv = ogs_nas_parse_qos_flow_descriptions(descriptions,
+            &message.gsm.pdu_session_modification_request.requested_qos_flow_descriptions);
+    ogs_pkbuf_free(pkbuf);
+
+    ABTS_INT_EQUAL(tc, 1, rv);
+    ABTS_INT_EQUAL(tc, 2, descriptions[0].num_of_parameter);
+    ABTS_INT_EQUAL(tc, OGS_NAX_QOS_FLOW_PARAMETER_ID_5QI, descriptions[0].param[0].identifier);
+    ABTS_INT_EQUAL(tc, OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK, descriptions[0].param[1].identifier);
+    ABTS_INT_EQUAL(tc, 100, descriptions[0].param[1].br.value);
+    check_rebuilt(tc, ie, descriptions, 1, "012042" "010109" "0303010064");
+}
+
 /* The IEs of the messages that the network sends to the UE decode and parse as those of the request */
 static void qos_ies_of_every_message_test(abts_case *tc, void *data)
 {
@@ -425,6 +450,7 @@ abts_suite *test_nas_qos_parse(abts_suite *suite)
     abts_run_test(suite, qos_flow_descriptions_class_test, NULL);
     abts_run_test(suite, qos_bit_rate_unit_test, NULL);
     abts_run_test(suite, qos_unknown_parameter_is_discarded_test, NULL);
+    abts_run_test(suite, qos_averaging_window_and_eps_bearer_identity_test, NULL);
     abts_run_test(suite, qos_ies_of_every_message_test, NULL);
 
     return suite;

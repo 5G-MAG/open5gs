@@ -606,9 +606,10 @@ int ogs_nas_parse_qos_flow_descriptions(
                     ogs_error("Invalid len[%d]", parameter->len);
                     return OGS_NAS_PARSE_ERROR_SYNTAX;
                 }
-                ogs_error("QoS flow parameter identifier [%d] not supported",
-                        parameter->identifier);
-                parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_UNSUPPORTED);
+                /* Not supported: discarded, as an identifier that is not specified (below) */
+                ogs_warn("QoS flow parameter identifier [%d] not supported, "
+                        "discarded", parameter->identifier);
+                discard = true;
                 break;
 
             case OGS_NAX_QOS_FLOW_PARAMETER_ID_EPS_BEARER_IDENTITY:
@@ -616,9 +617,9 @@ int ogs_nas_parse_qos_flow_descriptions(
                     ogs_error("Invalid len[%d]", parameter->len);
                     return OGS_NAS_PARSE_ERROR_SYNTAX;
                 }
-                ogs_error("QoS flow parameter identifier [%d] not supported",
-                        parameter->identifier);
-                parse_note_error(&first_error, OGS_NAS_PARSE_ERROR_UNSUPPORTED);
+                ogs_warn("QoS flow parameter identifier [%d] not supported, "
+                        "discarded", parameter->identifier);
+                discard = true;
                 break;
 
             default:

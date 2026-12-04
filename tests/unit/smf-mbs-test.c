@@ -7995,13 +7995,17 @@ static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_no
         { nine_descriptions, sizeof(nine_descriptions) }, { trailing_octets, sizeof(trailing_octets) },
     };
     /* parsed, TS 24.501 V19.8.0 clause 9.11.4.12: a bit rate unit that the table does not assign is interpreted, 0 as multiples of
-     * 1 kbps (NOTE 2), above 25 as multiples of 256 Pbps; a parameter whose identifier the receiver does not support is discarded;
-     * the QoS flow of the IE (QFI 63) is not one of the PDU session */
+     * 1 kbps (NOTE 2), above 25 as multiples of 256 Pbps; a parameter whose identifier the receiver does not support is discarded,
+     * the averaging window (06H) and the EPS bearer identity (07H) among them; the QoS flow of the IE (QFI 63) is not one of the
+     * PDU session */
+    static const uint8_t averaging_window[] = { 0x3F, 0x20, 0x41, 0x06, 0x02, 0x00, 0x64 };
+    static const uint8_t eps_bearer_identity[] = { 0x3F, 0x20, 0x41, 0x07, 0x01, 0x50 };
     static const uint8_t unknown_parameter[] = { 0x3F, 0x20, 0x41, 0x08, 0x01, 0x05 };
     static const uint8_t unit_0[] = { 0x3F, 0x20, 0x41, 0x02, 0x03, 0x00, 0x00, 0x0A };
     static const uint8_t unit_26[] = { 0x3F, 0x20, 0x41, 0x05, 0x03, 0x1A, 0x00, 0x0A };
     static const struct { const uint8_t *ie; int length; } interpreted[] = {
         { unit_0, sizeof(unit_0) }, { unit_26, sizeof(unit_26) }, { unknown_parameter, sizeof(unknown_parameter) },
+        { averaging_window, sizeof(averaging_window) }, { eps_bearer_identity, sizeof(eps_bearer_identity) },
     };
     static const uint8_t rule_beyond_ie[] = { 0x01, 0x00, 0x09 };
     join_fixture_t f;
