@@ -18,6 +18,8 @@ OpenAPI_status_subscribe_req_data_t *OpenAPI_status_subscribe_req_data_create(
 
 void OpenAPI_status_subscribe_req_data_free(OpenAPI_status_subscribe_req_data_t *status_subscribe_req_data)
 {
+    OpenAPI_lnode_t *node = NULL;
+
     if (NULL == status_subscribe_req_data) {
         return;
     }
@@ -31,6 +33,7 @@ void OpenAPI_status_subscribe_req_data_free(OpenAPI_status_subscribe_req_data_t 
 cJSON *OpenAPI_status_subscribe_req_data_convertToJSON(OpenAPI_status_subscribe_req_data_t *status_subscribe_req_data)
 {
     cJSON *item = NULL;
+    OpenAPI_lnode_t *node = NULL;
 
     if (status_subscribe_req_data == NULL) {
         ogs_error("OpenAPI_status_subscribe_req_data_convertToJSON() failed [StatusSubscribeReqData]");
@@ -60,6 +63,7 @@ end:
 OpenAPI_status_subscribe_req_data_t *OpenAPI_status_subscribe_req_data_parseFromJSON(cJSON *status_subscribe_req_dataJSON)
 {
     OpenAPI_status_subscribe_req_data_t *status_subscribe_req_data_local_var = NULL;
+    OpenAPI_lnode_t *node = NULL;
     cJSON *subscription = NULL;
     OpenAPI_mbs_session_subscription_t *subscription_local_nonprim = NULL;
     subscription = cJSON_GetObjectItemCaseSensitive(status_subscribe_req_dataJSON, "subscription");

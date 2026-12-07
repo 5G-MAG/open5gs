@@ -20,6 +20,8 @@ OpenAPI_status_subscribe_rsp_data_t *OpenAPI_status_subscribe_rsp_data_create(
 
 void OpenAPI_status_subscribe_rsp_data_free(OpenAPI_status_subscribe_rsp_data_t *status_subscribe_rsp_data)
 {
+    OpenAPI_lnode_t *node = NULL;
+
     if (NULL == status_subscribe_rsp_data) {
         return;
     }
@@ -37,6 +39,7 @@ void OpenAPI_status_subscribe_rsp_data_free(OpenAPI_status_subscribe_rsp_data_t 
 cJSON *OpenAPI_status_subscribe_rsp_data_convertToJSON(OpenAPI_status_subscribe_rsp_data_t *status_subscribe_rsp_data)
 {
     cJSON *item = NULL;
+    OpenAPI_lnode_t *node = NULL;
 
     if (status_subscribe_rsp_data == NULL) {
         ogs_error("OpenAPI_status_subscribe_rsp_data_convertToJSON() failed [StatusSubscribeRspData]");
@@ -79,6 +82,7 @@ end:
 OpenAPI_status_subscribe_rsp_data_t *OpenAPI_status_subscribe_rsp_data_parseFromJSON(cJSON *status_subscribe_rsp_dataJSON)
 {
     OpenAPI_status_subscribe_rsp_data_t *status_subscribe_rsp_data_local_var = NULL;
+    OpenAPI_lnode_t *node = NULL;
     cJSON *subscription = NULL;
     OpenAPI_mbs_session_subscription_t *subscription_local_nonprim = NULL;
     cJSON *event_list = NULL;
