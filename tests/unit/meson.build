@@ -98,3 +98,10 @@ upf_mbs_tunnel_unit_exe = executable('upf-mbs-tunnel',
     dependencies : libupf_dep)
 
 test('upf-mbs-tunnel', upf_mbs_tunnel_unit_exe, is_parallel : false, suite: 'unit')
+
+nas_bitrate_unit_exe = executable('nas-bitrate',
+    sources : files('nas-bitrate-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libnas_5gs_dep)
+
+test('nas-bitrate', nas_bitrate_unit_exe, is_parallel : false, suite: 'unit')
