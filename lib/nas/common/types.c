@@ -427,21 +427,50 @@ void eps_qos_build(ogs_nas_eps_quality_of_service_t *eps_qos, uint8_t qci,
     eps_qos->length = length*4+1;
 }
 
+/* The bit rate of one step of a unit, as ogs_nas_bitrate_to_uint64() has it */
+static uint64_t nas_bitrate_unit_step(int unit)
+{
+    ogs_nas_bitrate_t one;
+
+    one.unit = unit;
+    one.value = 1;
+    return ogs_nas_bitrate_to_uint64(&one);
+}
+
 void ogs_nas_bitrate_from_uint64(ogs_nas_bitrate_t *nas, uint64_t bitrate)
 {
+    uint64_t step;
+    int unit;
+
     ogs_assert(nas);
     ogs_assert(bitrate);
 
-    bitrate /= 1000; /* bps to Kbps */
-
-    for (nas->unit = OGS_NAS_BR_UNIT_1K;
-            nas->unit < OGS_NAS_BR_UNIT_256P; nas->unit++) {
-        if (bitrate <= 0xFFFFUL) {
-            break;
+    /*
+     * A bit rate that a unit and a 16-bit value express exactly is given
+     * that unit and value, the finest unit that does, so that
+     * ogs_nas_bitrate_to_uint64() returns the same bit rate. The steps are
+     * those of ogs_nas_bitrate_to_uint64(): they are not powers of four
+     * across the prefixes (1 Mbps is 1000 Kbps, not 1024).
+     */
+    for (unit = OGS_NAS_BR_UNIT_1K; unit <= OGS_NAS_BR_UNIT_256P; unit++) {
+        step = nas_bitrate_unit_step(unit);
+        if (bitrate % step == 0 && bitrate / step <= 0xFFFFUL) {
+            nas->unit = unit;
+            nas->value = bitrate / step;
+            return;
         }
-        bitrate >>= 2;
     }
-    nas->value = bitrate;
+
+    /*
+     * Otherwise the bit rate is rounded down, in the finest unit whose
+     * value fits in 16 bits.
+     */
+    for (unit = OGS_NAS_BR_UNIT_1K; unit < OGS_NAS_BR_UNIT_256P; unit++) {
+        if (bitrate / nas_bitrate_unit_step(unit) <= 0xFFFFUL)
+            break;
+    }
+    nas->unit = unit;
+    nas->value = bitrate / nas_bitrate_unit_step(unit);
 }
 
 bool ogs_nas_bitrate_unit_is_valid(ogs_nas_bitrate_t *nas_bitrate)
