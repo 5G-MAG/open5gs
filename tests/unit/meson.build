@@ -105,3 +105,10 @@ nas_bitrate_unit_exe = executable('nas-bitrate',
     dependencies : libnas_5gs_dep)
 
 test('nas-bitrate', nas_bitrate_unit_exe, is_parallel : false, suite: 'unit')
+
+pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
+    sources : files('pfcp-bitrate-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libpfcp_dep)
+
+test('pfcp-bitrate', pfcp_bitrate_unit_exe, is_parallel : false, suite: 'unit')

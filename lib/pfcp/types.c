@@ -440,15 +440,13 @@ mpx_error:
 int16_t ogs_pfcp_build_bitrate(ogs_tlv_octet_t *octet,
         ogs_pfcp_bitrate_t *bitrate, void *data, int data_len)
 {
-    uint64_t target;
+    uint64_t uplink, downlink;
     int16_t size = 0;
 
     ogs_assert(bitrate);
     ogs_assert(octet);
     ogs_assert(data);
     ogs_assert(data_len >= OGS_PFCP_BITRATE_LEN);
-
-    octet->data = data;
 
     /*
      * Ch 8.15 Bearer QoS in TS 29.274 v15.9.0
@@ -461,13 +459,29 @@ int16_t ogs_pfcp_build_bitrate(ogs_tlv_octet_t *octet,
      * interface. If such conversions result in fractions, then
      * the value of UL/DL MBR and GBR fields shall be rounded upwards.
      */
-    target = (bitrate->uplink / 1000) + ((bitrate->uplink % 1000) ? 1 : 0);
-    ogs_uint64_to_buffer(target, 5,
+    uplink = (bitrate->uplink / 1000) + ((bitrate->uplink % 1000) ? 1 : 0);
+    downlink = (bitrate->downlink / 1000) + ((bitrate->downlink % 1000) ? 1 : 0);
+
+    /*
+     * Each field is 5 octets (octets 5 to 9 and 10 to 14 of the MBR and
+     * GBR IEs of TS 29.244 clauses 8.2.8 and 8.2.9), so a value above
+     * 2^40 - 1 kbps has no encoding: report it, write nothing.
+     */
+    if (uplink > ((UINT64_C(1) << (5 * 8)) - 1) ||
+        downlink > ((UINT64_C(1) << (5 * 8)) - 1)) {
+        ogs_error("The bit rate does not fit the 5 octets of kbps "
+                "[UL:%lld bps, DL:%lld bps]",
+                (long long)bitrate->uplink, (long long)bitrate->downlink);
+        return OGS_ERROR;
+    }
+
+    octet->data = data;
+
+    ogs_uint64_to_buffer(uplink, 5,
             (unsigned char *)octet->data + size);
     size += 5;
 
-    target = (bitrate->downlink / 1000) + ((bitrate->downlink % 1000) ? 1 : 0);
-    ogs_uint64_to_buffer(target, 5,
+    ogs_uint64_to_buffer(downlink, 5,
             (unsigned char *)octet->data + size);
     size += 5;
 

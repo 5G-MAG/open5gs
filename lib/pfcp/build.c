@@ -983,15 +983,23 @@ void ogs_pfcp_build_create_qer(
 
     if (qer->mbr.uplink || qer->mbr.downlink) {
         message->maximum_bitrate.presence = 1;
-        ogs_pfcp_build_bitrate(
+        if (ogs_pfcp_build_bitrate(
                 &message->maximum_bitrate,
-                &qer->mbr, create_qer_buf[i].mbr, OGS_PFCP_BITRATE_LEN);
+                &qer->mbr, create_qer_buf[i].mbr,
+                OGS_PFCP_BITRATE_LEN) < 0) {
+            ogs_error("QER ID[%d] Maximum Bitrate not sent", qer->id);
+            message->maximum_bitrate.presence = 0;
+        }
     }
     if (qer->gbr.uplink || qer->gbr.downlink) {
         message->guaranteed_bitrate.presence = 1;
-        ogs_pfcp_build_bitrate(
+        if (ogs_pfcp_build_bitrate(
                 &message->guaranteed_bitrate,
-                &qer->gbr, create_qer_buf[i].gbr, OGS_PFCP_BITRATE_LEN);
+                &qer->gbr, create_qer_buf[i].gbr,
+                OGS_PFCP_BITRATE_LEN) < 0) {
+            ogs_error("QER ID[%d] Guaranteed Bitrate not sent", qer->id);
+            message->guaranteed_bitrate.presence = 0;
+        }
     }
 
     if (qer->qfi) {
@@ -1036,15 +1044,23 @@ void ogs_pfcp_build_update_qer(
 
         if (qer->mbr.uplink || qer->mbr.downlink) {
             message->maximum_bitrate.presence = 1;
-            ogs_pfcp_build_bitrate(
+            if (ogs_pfcp_build_bitrate(
                     &message->maximum_bitrate,
-                    &qer->mbr, update_qer_buf[i].mbr, OGS_PFCP_BITRATE_LEN);
+                    &qer->mbr, update_qer_buf[i].mbr,
+                    OGS_PFCP_BITRATE_LEN) < 0) {
+                ogs_error("QER ID[%d] Maximum Bitrate not sent", qer->id);
+                message->maximum_bitrate.presence = 0;
+            }
         }
         if (qer->gbr.uplink || qer->gbr.downlink) {
             message->guaranteed_bitrate.presence = 1;
-            ogs_pfcp_build_bitrate(
+            if (ogs_pfcp_build_bitrate(
                     &message->guaranteed_bitrate,
-                    &qer->gbr, update_qer_buf[i].gbr, OGS_PFCP_BITRATE_LEN);
+                    &qer->gbr, update_qer_buf[i].gbr,
+                    OGS_PFCP_BITRATE_LEN) < 0) {
+                ogs_error("QER ID[%d] Guaranteed Bitrate not sent", qer->id);
+                message->guaranteed_bitrate.presence = 0;
+            }
         }
 
         /*
