@@ -484,14 +484,19 @@ bool ogs_nas_bitrate_unit_is_valid(ogs_nas_bitrate_t *nas_bitrate)
 uint64_t ogs_nas_bitrate_to_uint64(ogs_nas_bitrate_t *nas_bitrate)
 {
     uint64_t step;
-    int i;
+    int unit, i;
 
     ogs_assert(nas_bitrate);
 
-    if (!ogs_nas_bitrate_unit_is_valid(nas_bitrate)) {
-        ogs_error("Invalid bitrate unit [%d]", nas_bitrate->unit);
-        return 0;
-    }
+    /*
+     * A unit that is not one of the 25 of the table is received as the
+     * specification says: unit 0 is read as 1 Kbps, and every unit above
+     * 25 as 256 Pbps.
+     */
+    unit = nas_bitrate->unit;
+    if (!ogs_nas_bitrate_unit_is_valid(nas_bitrate))
+        unit = unit < OGS_NAS_BR_UNIT_1K ?
+            OGS_NAS_BR_UNIT_1K : OGS_NAS_BR_UNIT_256P;
 
     /*
      * Units 1 to 25 are 1, 4, 16, 64 and 256 Kbps, then 1, 4, 16, 64
@@ -501,9 +506,9 @@ uint64_t ogs_nas_bitrate_to_uint64(ogs_nas_bitrate_t *nas_bitrate)
      * reported as an error and 0 is returned, not a truncated value.
      */
     step = 1000; /* bps in 1 Kbps */
-    for (i = (nas_bitrate->unit - OGS_NAS_BR_UNIT_1K) / 5; i > 0; i--)
+    for (i = (unit - OGS_NAS_BR_UNIT_1K) / 5; i > 0; i--)
         step *= 1000;
-    for (i = (nas_bitrate->unit - OGS_NAS_BR_UNIT_1K) % 5; i > 0; i--)
+    for (i = (unit - OGS_NAS_BR_UNIT_1K) % 5; i > 0; i--)
         step *= 4;
 
     if (nas_bitrate->value > UINT64_MAX / step) {

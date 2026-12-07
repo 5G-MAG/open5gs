@@ -576,12 +576,6 @@ int ogs_nas_parse_qos_flow_descriptions(
                         buffer+size, description->param[i].len);
                 description->param[i].br.value =
                     be16toh(description->param[i].br.value);
-                if (!ogs_nas_bitrate_unit_is_valid(
-                        &description->param[i].br)) {
-                    ogs_error("Invalid QoS flow bitrate unit [%d]",
-                            description->param[i].br.unit);
-                    goto cleanup;
-                }
                 size += description->param[i].len;
                 break;
             default:

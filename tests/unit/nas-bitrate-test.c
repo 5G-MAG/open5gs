@@ -154,23 +154,75 @@ static void test_units_and_values(void)
 }
 
 /*
- * Units outside 1 to 25. TS 24.501 V19.8.0 clause 9.11.4.12 gives unit 0 the interpretation of 1 Kbps and says
- * "Other values shall be interpreted as multiples of 256 Pbps in this version of the protocol."; this function
- * returns 0 for them and ogs_nas_bitrate_unit_is_valid() is false (the parser refuses such a unit before it
- * gets here). That differs from the table; the decision belongs to ogs_nas_bitrate_unit_is_valid() and the
- * parser, so this test only pins the current result.
+ * The bit rate of value 1 for the units 0 to 26, computed from the unit table by tools/gen_unit_expected.py: unit 0
+ * is read as unit 1 and every unit above 25 as unit 25.
+ */
+static const uint64_t unit_one_rates[] = {
+    UINT64_C(1000),   /* unit 0 */
+    UINT64_C(1000),   /* unit 1 */
+    UINT64_C(4000),   /* unit 2 */
+    UINT64_C(16000),   /* unit 3 */
+    UINT64_C(64000),   /* unit 4 */
+    UINT64_C(256000),   /* unit 5 */
+    UINT64_C(1000000),   /* unit 6 */
+    UINT64_C(4000000),   /* unit 7 */
+    UINT64_C(16000000),   /* unit 8 */
+    UINT64_C(64000000),   /* unit 9 */
+    UINT64_C(256000000),   /* unit 10 */
+    UINT64_C(1000000000),   /* unit 11 */
+    UINT64_C(4000000000),   /* unit 12 */
+    UINT64_C(16000000000),   /* unit 13 */
+    UINT64_C(64000000000),   /* unit 14 */
+    UINT64_C(256000000000),   /* unit 15 */
+    UINT64_C(1000000000000),   /* unit 16 */
+    UINT64_C(4000000000000),   /* unit 17 */
+    UINT64_C(16000000000000),   /* unit 18 */
+    UINT64_C(64000000000000),   /* unit 19 */
+    UINT64_C(256000000000000),   /* unit 20 */
+    UINT64_C(1000000000000000),   /* unit 21 */
+    UINT64_C(4000000000000000),   /* unit 22 */
+    UINT64_C(16000000000000000),   /* unit 23 */
+    UINT64_C(64000000000000000),   /* unit 24 */
+    UINT64_C(256000000000000000),   /* unit 25 */
+    UINT64_C(256000000000000000),   /* unit 26 */
+};
+
+static uint64_t unit_one_rate(unsigned unit)
+{
+    /* the units 27 to 255 are read as 256 Pbps like the unit 26 */
+    return unit_one_rates[unit < OGS_ARRAY_SIZE(unit_one_rates) ?
+        unit : OGS_ARRAY_SIZE(unit_one_rates) - 1];
+}
+
+/*
+ * Units outside 1 to 25, the function itself. TS 24.501 V19.8.0 clause 9.11.4.12 gives unit 0 the interpretation of
+ * 1 Kbps ("In this release of the specifications if received it shall be interpreted as value is incremented in
+ * multiples of 1 Kbps.") and for the units 26 to 255 says "Other values shall be interpreted as multiples of
+ * 256 Pbps in this version of the protocol."; clause 9.11.4.14 has the same table for the Session-AMBR. A bit rate
+ * that does not fit in 64 bits is reported as an error and 0 is returned, as for the units 1 to 25.
  */
 static void test_units_outside_the_table(void)
 {
-    static const uint8_t units[] = { 0, 26, 27, 100, 255 };
     ogs_nas_bitrate_t br;
-    size_t i;
+    unsigned unit;
 
-    for (i = 0; i < OGS_ARRAY_SIZE(units); i++) {
-        br.unit = units[i];
-        br.value = 10;
-        CHECK_U64(0, ogs_nas_bitrate_to_uint64(&br));
+    for (unit = 0; unit <= 255; unit++) {
+        br.unit = unit;
+        br.value = 1;
+        CHECK_U64(unit_one_rate(unit), ogs_nas_bitrate_to_uint64(&br));
     }
+
+    /* the largest value that fits in 64 bits at 256 Pbps and the next one, and the largest 16-bit value */
+    br.unit = 26; br.value = 72;
+    CHECK_U64(UINT64_C(18432000000000000000), ogs_nas_bitrate_to_uint64(&br));
+    br.unit = 26; br.value = 73;
+    CHECK_U64(0, ogs_nas_bitrate_to_uint64(&br));
+    br.unit = 255; br.value = 65535;
+    CHECK_U64(0, ogs_nas_bitrate_to_uint64(&br));
+    br.unit = 0; br.value = 65535;
+    CHECK_U64(UINT64_C(65535000), ogs_nas_bitrate_to_uint64(&br));
+    br.unit = 0; br.value = 0;
+    CHECK_U64(0, ogs_nas_bitrate_to_uint64(&br));
 }
 
 /*
@@ -207,6 +259,187 @@ static void test_parsed_description(void)
             ogs_nas_bitrate_to_uint64(&description[0].param[2].br));
     CHECK_U64(UINT64_C(4660000000),
             ogs_nas_bitrate_to_uint64(&description[0].param[3].br));
+}
+
+/*
+ * Through the IE decode entry points. A 5GSM PDU session modification request carries the requested QoS flow
+ * descriptions of the UE: ogs_nas_5gsm_decode() decodes the message and ogs_nas_parse_qos_flow_descriptions() is
+ * what the SMF calls on the IE (gsm_handle_pdu_session_modification_qos_flow_descriptions()). A bit rate in a unit
+ * that the table gives an interpretation must not make the IE refused.
+ *
+ * description: QFI 1, "modify existing", E bit 1, four parameters (GFBR uplink, GFBR downlink, MFBR uplink, MFBR
+ * downlink), each a unit octet and a two-octet value.
+ */
+static int parse_through_message(const uint8_t *description, uint16_t length,
+        ogs_nas_qos_flow_description_t *parsed)
+{
+    ogs_nas_5gs_message_t message;
+    ogs_nas_qos_flow_descriptions_t *ie;
+    ogs_pkbuf_t *pkbuf;
+    const uint8_t header[] = {
+        OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM, 5, 1,
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST,
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_TYPE,
+        length >> 8, length & 0xff
+    };
+    int rv = -1;
+
+    memset(parsed, 0, sizeof(*parsed));
+
+    pkbuf = ogs_pkbuf_alloc(NULL, sizeof(header) + length);
+    ogs_pkbuf_put_data(pkbuf, header, sizeof(header));
+    ogs_pkbuf_put_data(pkbuf, description, length);
+
+    if (ogs_nas_5gsm_decode(&message, pkbuf) == OGS_OK &&
+        (message.gsm.pdu_session_modification_request.presencemask &
+         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT)) {
+        ie = &message.gsm.pdu_session_modification_request.requested_qos_flow_descriptions;
+        rv = ogs_nas_parse_qos_flow_descriptions(parsed, ie);
+    }
+
+    ogs_pkbuf_free(pkbuf);
+    return rv;
+}
+
+static void test_message_with_units_outside_the_table(void)
+{
+    /* GFBR uplink unit 0 value 7, GFBR downlink unit 26 value 3, MFBR uplink unit 255 value 72, MFBR downlink unit 0
+     * value 65535 */
+    static const uint8_t ie[] = {
+        0x01, 0x60, 0x44,
+        OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK, 3, 0, 0x00, 0x07,
+        OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK, 3, 26, 0x00, 0x03,
+        OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_UPLINK, 3, 255, 0x00, 0x48,
+        OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK, 3, 0, 0xff, 0xff
+    };
+    ogs_nas_qos_flow_description_t description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+
+    CHECK_U64(1, parse_through_message(ie, sizeof(ie), description));
+    CHECK_U64(4, description[0].num_of_parameter);
+    CHECK_U64(UINT64_C(7000), ogs_nas_bitrate_to_uint64(&description[0].param[0].br));
+    CHECK_U64(UINT64_C(768000000000000000), ogs_nas_bitrate_to_uint64(&description[0].param[1].br));
+    CHECK_U64(UINT64_C(18432000000000000000), ogs_nas_bitrate_to_uint64(&description[0].param[2].br));
+    CHECK_U64(UINT64_C(65535000), ogs_nas_bitrate_to_uint64(&description[0].param[3].br));
+}
+
+/*
+ * Every unit octet 0 to 255, value 1, in each of the four rate parameters: the IE is parsed (one description,
+ * one parameter) and the rate is the one of the unit table.
+ */
+static void test_message_every_unit_octet(void)
+{
+    static const uint8_t parameters[] = {
+        OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK, OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK,
+        OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_UPLINK, OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK
+    };
+    ogs_nas_qos_flow_description_t description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+    uint8_t ie[8];
+    unsigned unit, p;
+
+    for (p = 0; p < OGS_ARRAY_SIZE(parameters); p++) {
+        for (unit = 0; unit <= 255; unit++) {
+            ie[0] = 0x01; ie[1] = 0x60; ie[2] = 0x41;
+            ie[3] = parameters[p]; ie[4] = 3; ie[5] = unit; ie[6] = 0x00; ie[7] = 0x01;
+
+            CHECK_U64(1, parse_through_message(ie, sizeof(ie), description));
+            CHECK_U64(1, description[0].num_of_parameter);
+            CHECK_U64(parameters[p], description[0].param[0].identifier);
+            CHECK_U64(unit, description[0].param[0].br.unit);
+            CHECK_U64(unit_one_rate(unit), ogs_nas_bitrate_to_uint64(&description[0].param[0].br));
+        }
+    }
+}
+
+/*
+ * The QoS flow description is passed on as received (the SMF parses the descriptions of the H-SMF and builds them
+ * again for the UE, src/smf/gsm-build.c): parse then build gives back the octets, including a unit 0 and a unit
+ * above 25.
+ */
+static void test_parse_then_build_keeps_the_octets(void)
+{
+    static const uint8_t ie[] = {
+        0x01, 0x60, 0x42,
+        OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK, 3, 0, 0x00, 0x07,
+        OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK, 3, 200, 0x12, 0x34
+    };
+    ogs_nas_qos_flow_description_t description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+    ogs_nas_qos_flow_descriptions_t built;
+    int parsed;
+
+    parsed = parse_through_message(ie, sizeof(ie), description);
+    CHECK_U64(1, parsed);
+    if (parsed != 1)
+        return; /* refused, nothing to build */
+    CHECK_U64(2, description[0].num_of_parameter);
+
+    CHECK_U64(OGS_OK, ogs_nas_build_qos_flow_descriptions(&built, description, 1));
+    CHECK_U64(sizeof(ie), built.length);
+    CHECK_U64(0, built.length == sizeof(ie) ? memcmp(built.buffer, ie, sizeof(ie)) : 1);
+    ogs_free(built.buffer);
+}
+
+/*
+ * The Session-AMBR, both directions, in a 5GSM PDU session modification command (IEI 0x2A, length 6, downlink unit
+ * and value, uplink unit and value). Received: ogs_nas_5gsm_decode() keeps the unit and value as coded, whatever the
+ * unit, and the rate is read as for the QoS flow descriptions. Sent: ogs_nas_bitrate_from_uint64() and
+ * ogs_nas_5gsm_encode() produce the octets of the unit table.
+ */
+static void test_session_ambr(void)
+{
+    /* downlink unit 0 value 7, uplink unit 26 value 3 */
+    static const uint8_t wire[] = {
+        OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM, 5, 1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND,
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_SESSION_AMBR_TYPE, 6, 0, 0x00, 0x07, 26, 0x00, 0x03
+    };
+    static const uint8_t sent[] = {
+        OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM, 5, 1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND,
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_SESSION_AMBR_TYPE, 6,
+        7, 0x61, 0xa8,      /* 100 Gbps downlink: unit 7 (4 Mbps), value 25000 */
+        6, 0x27, 0x10       /* 10 Gbps uplink: unit 6 (1 Mbps), value 10000 */
+    };
+    ogs_nas_5gs_message_t message, back;
+    ogs_nas_session_ambr_t *ambr;
+    ogs_pkbuf_t *pkbuf, *encoded;
+
+    pkbuf = ogs_pkbuf_alloc(NULL, sizeof(wire));
+    ogs_pkbuf_put_data(pkbuf, wire, sizeof(wire));
+    CHECK_U64(OGS_OK, ogs_nas_5gsm_decode(&message, pkbuf));
+    CHECK_U64(OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_SESSION_AMBR_PRESENT,
+            message.gsm.pdu_session_modification_command.presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_SESSION_AMBR_PRESENT);
+    ambr = &message.gsm.pdu_session_modification_command.session_ambr;
+    CHECK_U64(0, ambr->downlink.unit);
+    CHECK_U64(7, ambr->downlink.value);
+    CHECK_U64(26, ambr->uplink.unit);
+    CHECK_U64(3, ambr->uplink.value);
+    CHECK_U64(UINT64_C(7000), ogs_nas_bitrate_to_uint64(&ambr->downlink));
+    CHECK_U64(UINT64_C(768000000000000000), ogs_nas_bitrate_to_uint64(&ambr->uplink));
+    ogs_pkbuf_free(pkbuf);
+
+    /* sent: 100 Gbps downlink, 10 Gbps uplink */
+    memset(&message, 0, sizeof(message));
+    message.gsm.h.extended_protocol_discriminator = OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM;
+    message.gsm.h.pdu_session_identity = 5;
+    message.gsm.h.procedure_transaction_identity = 1;
+    message.gsm.h.message_type = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND;
+    message.gsm.pdu_session_modification_command.presencemask |=
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_SESSION_AMBR_PRESENT;
+    ambr = &message.gsm.pdu_session_modification_command.session_ambr;
+    ambr->length = 6;
+    ogs_nas_bitrate_from_uint64(&ambr->downlink, UINT64_C(100000000000));
+    ogs_nas_bitrate_from_uint64(&ambr->uplink, UINT64_C(10000000000));
+
+    encoded = ogs_nas_5gsm_encode(&message);
+    CHECK_U64(1, encoded != NULL);
+    if (encoded) {
+        CHECK_U64(sizeof(sent), encoded->len);
+        CHECK_U64(0, encoded->len == sizeof(sent) ? memcmp(encoded->data, sent, sizeof(sent)) : 1);
+        CHECK_U64(OGS_OK, ogs_nas_5gsm_decode(&back, encoded));
+        ambr = &back.gsm.pdu_session_modification_command.session_ambr;
+        CHECK_U64(UINT64_C(100000000000), ogs_nas_bitrate_to_uint64(&ambr->downlink));
+        CHECK_U64(UINT64_C(10000000000), ogs_nas_bitrate_to_uint64(&ambr->uplink));
+        ogs_pkbuf_free(encoded);
+    }
 }
 
 /*
@@ -373,6 +606,10 @@ int main(void)
     test_units_and_values();
     test_units_outside_the_table();
     test_parsed_description();
+    test_message_with_units_outside_the_table();
+    test_message_every_unit_octet();
+    test_parse_then_build_keeps_the_octets();
+    test_session_ambr();
     test_from_uint64_rows();
     test_from_uint64_round_trip();
 
