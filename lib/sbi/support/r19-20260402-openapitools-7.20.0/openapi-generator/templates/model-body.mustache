@@ -177,8 +177,6 @@ char *value
 
 void OpenAPI_{{classname}}_free(OpenAPI_{{classname}}_t *{{classname}})
 {
-    OpenAPI_lnode_t *node = NULL;
-
     if (NULL == {{classname}}) {
         return;
     }
@@ -259,6 +257,8 @@ void OpenAPI_{{classname}}_free(OpenAPI_{{classname}}_t *{{classname}})
         {{#isArray}}
     if ({{{classname}}}->{{{name}}}) {
             {{^isEnum}}
+        OpenAPI_lnode_t *node = NULL;
+
         OpenAPI_list_for_each({{classname}}->{{name}}, node) {
                 {{#isPrimitiveType}}
             ogs_free(node->data);
@@ -279,6 +279,8 @@ void OpenAPI_{{classname}}_free(OpenAPI_{{classname}}_t *{{classname}})
         {{/isArray}}
         {{#isMap}}
     if ({{{classname}}}->{{{name}}}) {
+        OpenAPI_lnode_t *node = NULL;
+
         OpenAPI_list_for_each({{classname}}->{{name}}, node) {
             OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
             ogs_free(localKeyValue->key);
@@ -327,7 +329,6 @@ void OpenAPI_{{classname}}_free(OpenAPI_{{classname}}_t *{{classname}})
 cJSON *OpenAPI_{{classname}}_convertToJSON(OpenAPI_{{classname}}_t *{{classname}})
 {
     cJSON *item = NULL;
-    OpenAPI_lnode_t *node = NULL;
 
     if ({{classname}} == NULL) {
         ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
@@ -508,60 +509,63 @@ cJSON *OpenAPI_{{classname}}_convertToJSON(OpenAPI_{{classname}}_t *{{classname}
         ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
         goto end;
     }
-    OpenAPI_list_for_each({{classname}}->{{{name}}}, node) {
+    {
+        OpenAPI_lnode_t *node = NULL;
+        OpenAPI_list_for_each({{classname}}->{{{name}}}, node) {
             {{#isEnum}}
-        if (cJSON_AddStringToObject({{{name}}}List, "", OpenAPI_{{{complexType}}}_ToString((intptr_t)node->data)) == NULL) {
-            ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
-            goto end;
-        }
+            if (cJSON_AddStringToObject({{{name}}}List, "", OpenAPI_{{{complexType}}}_ToString((intptr_t)node->data)) == NULL) {
+                ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
+                goto end;
+            }
             {{/isEnum}}
             {{^isEnum}}
                 {{#items}}
                     {{#isPrimitiveType}}
                         {{#isString}}
-        if (cJSON_AddStringToObject({{{name}}}List, "", (char*)node->data) == NULL) {
-            ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
-            goto end;
-        }
+            if (cJSON_AddStringToObject({{{name}}}List, "", (char*)node->data) == NULL) {
+                ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
+                goto end;
+            }
                         {{/isString}}
                         {{#isByteArray}}
-        if (cJSON_AddStringToObject({{{name}}}List, "", (char*)node->data) == NULL) {
-            ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
-            goto end;
-        }
+            if (cJSON_AddStringToObject({{{name}}}List, "", (char*)node->data) == NULL) {
+                ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
+                goto end;
+            }
                         {{/isByteArray}}
                         {{#isNumeric}}
-        if (node->data == NULL) {
-            ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
-            goto end;
-        }
-        if (cJSON_AddNumberToObject({{{name}}}List, "", *(double *)node->data) == NULL) {
-            ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
-            goto end;
-        }
+            if (node->data == NULL) {
+                ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
+                goto end;
+            }
+            if (cJSON_AddNumberToObject({{{name}}}List, "", *(double *)node->data) == NULL) {
+                ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
+                goto end;
+            }
                         {{/isNumeric}}
                         {{#isBoolean}}
-        if (cJSON_AddBoolToObject({{{name}}}List, "", (uintptr_t)node->data) == NULL) {
-            ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
-            goto end;
-        }
+            if (cJSON_AddBoolToObject({{{name}}}List, "", (uintptr_t)node->data) == NULL) {
+                ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
+                goto end;
+            }
                         {{/isBoolean}}
                     {{/isPrimitiveType}}
                     {{^isPrimitiveType}}
         {{#complexType}}
-        cJSON *itemLocal = OpenAPI_{{complexType}}_convertToJSON(node->data);
+            cJSON *itemLocal = OpenAPI_{{complexType}}_convertToJSON(node->data);
         {{/complexType}}
         {{^complexType}}
-        cJSON *itemLocal = node->data ? cJSON_Duplicate(node->data, 1) : cJSON_CreateNull();
+            cJSON *itemLocal = node->data ? cJSON_Duplicate(node->data, 1) : cJSON_CreateNull();
         {{/complexType}}
-        if (itemLocal == NULL) {
-            ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
-            goto end;
-        }
-        cJSON_AddItemToArray({{{name}}}List, itemLocal);
+            if (itemLocal == NULL) {
+                ogs_error("OpenAPI_{{classname}}_convertToJSON() failed [{{{name}}}]");
+                goto end;
+            }
+            cJSON_AddItemToArray({{{name}}}List, itemLocal);
                     {{/isPrimitiveType}}
                 {{/items}}
             {{/isEnum}}
+        }
     }
         {{/isArray}}
         {{#isMap}}
@@ -572,6 +576,7 @@ cJSON *OpenAPI_{{classname}}_convertToJSON(OpenAPI_{{classname}}_t *{{classname}
     }
     cJSON *localMapObject = {{{name}}};
     if ({{{classname}}}->{{{name}}}) {
+        OpenAPI_lnode_t *node = NULL;
         OpenAPI_list_for_each({{{classname}}}->{{{name}}}, node) {
             OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
             if (localKeyValue == NULL) {
@@ -677,7 +682,6 @@ end:
 OpenAPI_{{classname}}_t *OpenAPI_{{classname}}_parseFromJSON(cJSON *{{classname}}JSON)
 {
     OpenAPI_{{classname}}_t *{{classname}}_local_var = NULL;
-    OpenAPI_lnode_t *node = NULL;
 {{#vars}}
     cJSON *{{{name}}} = NULL;
     {{^isContainer}}
@@ -1158,6 +1162,8 @@ end:
         {{#isArray}}
     if ({{{name}}}List) {
             {{^isEnum}}
+        OpenAPI_lnode_t *node = NULL;
+
         OpenAPI_list_for_each({{{name}}}List, node) {
                 {{#isPrimitiveType}}
             ogs_free(node->data);
@@ -1178,6 +1184,8 @@ end:
         {{/isArray}}
         {{#isMap}}
     if ({{{name}}}List) {
+        OpenAPI_lnode_t *node = NULL;
+
         OpenAPI_list_for_each({{{name}}}List, node) {
             OpenAPI_map_t *localKeyValue = (OpenAPI_map_t*)node->data;
             ogs_free(localKeyValue->key);
