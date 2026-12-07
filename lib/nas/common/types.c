@@ -454,6 +454,9 @@ bool ogs_nas_bitrate_unit_is_valid(ogs_nas_bitrate_t *nas_bitrate)
 
 uint64_t ogs_nas_bitrate_to_uint64(ogs_nas_bitrate_t *nas_bitrate)
 {
+    uint64_t step;
+    int i;
+
     ogs_assert(nas_bitrate);
 
     if (!ogs_nas_bitrate_unit_is_valid(nas_bitrate)) {
@@ -461,56 +464,24 @@ uint64_t ogs_nas_bitrate_to_uint64(ogs_nas_bitrate_t *nas_bitrate)
         return 0;
     }
 
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_1K)
-        return nas_bitrate->value * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_4K)
-        return nas_bitrate->value * 4 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_16K)
-        return nas_bitrate->value * 16 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_64K)
-        return nas_bitrate->value * 64 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_256K)
-        return nas_bitrate->value * 256 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_1M)
-        return nas_bitrate->value * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_4M)
-        return nas_bitrate->value * 4 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_16M)
-        return nas_bitrate->value * 16 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_64M)
-        return nas_bitrate->value * 64 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_256M)
-        return nas_bitrate->value * 256 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_1G)
-        return nas_bitrate->value * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_4G)
-        return nas_bitrate->value * 4 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_16G)
-        return nas_bitrate->value * 16 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_64G)
-        return nas_bitrate->value * 64 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_256G)
-        return nas_bitrate->value * 256 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_1T)
-        return nas_bitrate->value * 1000 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_4T)
-        return nas_bitrate->value * 4 * 1000 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_16T)
-        return nas_bitrate->value * 16 * 1000 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_64T)
-        return nas_bitrate->value * 64 * 1000 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_256T)
-        return nas_bitrate->value * 256 * 1000 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_1P)
-        return nas_bitrate->value * 1000 * 1000 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_4P)
-        return nas_bitrate->value * 4 * 1000 * 1000 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_16P)
-        return nas_bitrate->value * 16 * 1000 * 1000 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_64P)
-        return nas_bitrate->value * 64 * 1000 * 1000 * 1000 * 1000 * 1000;
-    if (nas_bitrate->unit == OGS_NAS_BR_UNIT_256P)
-        return nas_bitrate->value * 256 * 1000 * 1000 * 1000 * 1000 * 1000;
+    /*
+     * Units 1 to 25 are 1, 4, 16, 64 and 256 Kbps, then 1, 4, 16, 64
+     * and 256 Mbps, and so on up to 256 Pbps: five units to each prefix,
+     * each four times the one before. The product is computed in 64 bits;
+     * a bit rate that does not fit (possible from the 1 Pbps unit on) is
+     * reported as an error and 0 is returned, not a truncated value.
+     */
+    step = 1000; /* bps in 1 Kbps */
+    for (i = (nas_bitrate->unit - OGS_NAS_BR_UNIT_1K) / 5; i > 0; i--)
+        step *= 1000;
+    for (i = (nas_bitrate->unit - OGS_NAS_BR_UNIT_1K) % 5; i > 0; i--)
+        step *= 4;
 
-    return 0;
+    if (nas_bitrate->value > UINT64_MAX / step) {
+        ogs_error("Bitrate unit [%d] value [%d] does not fit in 64 bits",
+                nas_bitrate->unit, nas_bitrate->value);
+        return 0;
+    }
+
+    return (uint64_t)nas_bitrate->value * step;
 }
