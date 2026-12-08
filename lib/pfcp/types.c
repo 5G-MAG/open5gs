@@ -463,13 +463,17 @@ int16_t ogs_pfcp_build_bitrate(ogs_tlv_octet_t *octet,
     downlink = (bitrate->downlink / 1000) + ((bitrate->downlink % 1000) ? 1 : 0);
 
     /*
-     * Each field is 5 octets (octets 5 to 9 and 10 to 14 of the MBR and
-     * GBR IEs of TS 29.244 clauses 8.2.8 and 8.2.9), so a value above
-     * 2^40 - 1 kbps has no encoding: report it, write nothing.
+     * TS 29.244 V19.6.0 clause 8.2.8: "The range of UL/DL MBR is specified in TS 36.413 [10]."
+     * Clause 8.2.9 says the same of the GBR. In bit/s, the range of TS 36.413 V19.2.0 is
+     * TS 36.413 V19.2.0 clause 9.2.1.19: "INTEGER (0..10,000,000,000)"
+     * followed by the Extended Bit Rate of clause 9.2.1.126,
+     * TS 36.413 V19.2.0 clause 9.2.1.126: "INTEGER (10,000,000,001..4,000,000,000,000, ...)"
+     * so the largest value is 4,000,000,000 kbps (it fits the 5 octets of each field).
+     * A rate above it is out of range: report it, write nothing.
      */
-    if (uplink > ((UINT64_C(1) << (5 * 8)) - 1) ||
-        downlink > ((UINT64_C(1) << (5 * 8)) - 1)) {
-        ogs_error("The bit rate does not fit the 5 octets of kbps "
+    if (uplink > OGS_PFCP_BITRATE_MAX_KBPS ||
+        downlink > OGS_PFCP_BITRATE_MAX_KBPS) {
+        ogs_error("The bit rate is above the range of TS 36.413 "
                 "[UL:%lld bps, DL:%lld bps]",
                 (long long)bitrate->uplink, (long long)bitrate->downlink);
         return OGS_ERROR;

@@ -3,9 +3,16 @@
  * ogs_pfcp_build_bitrate(), and of the Create QER and Update QER that carry them.
  *
  * TS 29.244 V19.6.0 clause 8.2.8 (MBR) and clause 8.2.9 (GBR): figures 8.2.8-1 and 8.2.9-1 give the UL value in octets 5
- * to 9 and the DL value in octets 10 to 14, so each is a field of 5 octets, and "The UL/DL MBR fields shall be encoded
- * as kilobits per second (1 kbps = 1000 bps) in binary value." (the GBR clause says the same), a fraction rounded
- * upwards. A bit rate whose value in kbps is above 2^40 - 1 does not fit the field and has no encoding.
+ * to 9 and the DL value in octets 10 to 14, and "The UL/DL MBR fields shall be encoded as kilobits per second
+ * (1 kbps = 1000 bps) in binary value." (the GBR clause says the same), a fraction rounded upwards.
+ *
+ * TS 29.244 V19.6.0 clause 8.2.8: "The range of UL/DL MBR is specified in TS 36.413 [10]." (clause 8.2.9 says the same
+ * of the GBR). In bit/s, that range is
+ * TS 36.413 V19.2.0 clause 9.2.1.19: "INTEGER (0..10,000,000,000)"
+ * followed by the Extended Bit Rate,
+ * TS 36.413 V19.2.0 clause 9.2.1.126: "INTEGER (10,000,000,001..4,000,000,000,000, ...)"
+ * A bit rate whose value in kbps, rounded upwards, is above 4,000,000,000 is out of that range and has no encoding,
+ * although the 5 octets could hold it.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test pfcp-bitrate`.
  */
@@ -35,7 +42,7 @@ static int checks, failures;
 } while (0)
 
 /*
- * { uplink bit/s, downlink bit/s, fits in the field, uplink read back, downlink read back, the 10 octets }, computed by
+ * { uplink bit/s, downlink bit/s, in range, uplink read back, downlink read back, the 10 octets }, computed by
  * tools/gen_pfcp_expected.py from the text above and python integer arithmetic.
  */
 static const struct {
@@ -49,15 +56,17 @@ static const struct {
     { UINT64_C(999), UINT64_C(1000), 1, UINT64_C(1000), UINT64_C(1000), { 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01 } },   /* 999 bit/s rounds up, 1000 bit/s is 1 kbps */
     { UINT64_C(1001), UINT64_C(1999), 1, UINT64_C(2000), UINT64_C(2000), { 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02 } },   /* 1001 and 1999 bit/s round up to 2 kbps */
     { UINT64_C(5000000000), UINT64_C(100000000000), 1, UINT64_C(5000000000), UINT64_C(100000000000), { 0x00, 0x00, 0x4c, 0x4b, 0x40, 0x00, 0x05, 0xf5, 0xe1, 0x00 } },   /* 5 Gbps and 100 Gbps */
-    { UINT64_C(1099511627775000), UINT64_C(1099511627775000), 1, UINT64_C(1099511627775000), UINT64_C(1099511627775000), { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff } },   /* the largest value of the field, both directions */
-    { UINT64_C(1099511627775000), UINT64_C(0), 1, UINT64_C(1099511627775000), UINT64_C(0), { 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00 } },   /* the largest value of the field, uplink */
-    { UINT64_C(0), UINT64_C(1099511627775000), 1, UINT64_C(0), UINT64_C(1099511627775000), { 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff } },   /* the largest value of the field, downlink */
-    { UINT64_C(1099511627775001), UINT64_C(0), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* one bit/s above the largest value: rounds up to 2^40 kbps */
-    { UINT64_C(0), UINT64_C(1099511627775001), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* the same, downlink */
-    { UINT64_C(1099511627776000), UINT64_C(1000), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* 2^40 kbps uplink, valid downlink */
-    { UINT64_C(5000000000), UINT64_C(1099511627776000), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* valid uplink, 2^40 kbps downlink */
+    { UINT64_C(10000000000), UINT64_C(10000000001), 1, UINT64_C(10000000000), UINT64_C(10000001000), { 0x00, 0x00, 0x98, 0x96, 0x80, 0x00, 0x00, 0x98, 0x96, 0x81 } },   /* the end of the Bit Rate range and the first value of the Extended Bit Rate range */
+    { UINT64_C(4000000000000), UINT64_C(4000000000000), 1, UINT64_C(4000000000000), UINT64_C(4000000000000), { 0x00, 0xee, 0x6b, 0x28, 0x00, 0x00, 0xee, 0x6b, 0x28, 0x00 } },   /* the largest value of the range, both directions */
+    { UINT64_C(4000000000000), UINT64_C(0), 1, UINT64_C(4000000000000), UINT64_C(0), { 0x00, 0xee, 0x6b, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 } },   /* the largest value of the range, uplink */
+    { UINT64_C(0), UINT64_C(4000000000000), 1, UINT64_C(0), UINT64_C(4000000000000), { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xee, 0x6b, 0x28, 0x00 } },   /* the largest value of the range, downlink */
+    { UINT64_C(4000000000001), UINT64_C(0), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* one bit/s above the range: rounds up to 4,000,000,001 kbps */
+    { UINT64_C(0), UINT64_C(4000000000001), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* the same, downlink */
+    { UINT64_C(4000000001000), UINT64_C(1000), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* 4,000,000,001 kbps uplink, valid downlink */
+    { UINT64_C(5000000000), UINT64_C(4000000001000), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* valid uplink, 4,000,000,001 kbps downlink */
+    { UINT64_C(1099511627775000), UINT64_C(1099511627775000), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* the largest value of the 5 octets, above the range */
     { UINT64_C(18446744073709551615), UINT64_C(18446744073709551615), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* 2^64 - 1 bit/s */
-    { UINT64_C(2000000000000000), UINT64_C(1000), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* 2 Pbps uplink: more than 2^40 kbps */
+    { UINT64_C(2000000000000000), UINT64_C(1000), 0, UINT64_C(0), UINT64_C(0), { 0 } },   /* 2 Pbps uplink: above the range */
 };
 
 #define NUM_ROWS ((int)OGS_ARRAY_SIZE(rows))
@@ -98,7 +107,7 @@ static void test_build_bitrate(void)
 
 /*
  * Create QER and Update QER, as the SMF and the SGW-C call them: a bit rate that fits is in the IE with the octets of
- * the table; one that does not fit is not sent (the IE is not present), the other IE and the rest of the QER are as
+ * the table; one that is out of range is not sent (the IE is not present), the other IE and the rest of the QER are as
  * they were. The two IEs are independent: MBR over the range with a valid GBR and the other way round.
  */
 static void check_ie(const ogs_tlv_octet_t *ie, const uint8_t *expected_octets)
@@ -176,7 +185,7 @@ static void test_qer_builders(void)
 
 /*
  * On the wire: a PFCP Session Establishment Request with a Create QER is encoded with ogs_pfcp_build_msg() and parsed
- * with ogs_pfcp_parse_msg() as the UPF receives it. A bit rate that does not fit the field is not on the wire, so it is
+ * with ogs_pfcp_parse_msg() as the UPF receives it. A bit rate that is out of range is not on the wire, so it is
  * not read back as another bit rate; the Guaranteed Bit Rate in the same Create QER is.
  */
 static ogs_pfcp_message_t *wire_round_trip(ogs_pfcp_qer_t *qer, ogs_pkbuf_t **parsed_pkbuf)
@@ -245,7 +254,7 @@ static void test_wire(void)
     if (pkbuf)
         ogs_pkbuf_free(pkbuf);
 
-    /* the Maximum Bit Rate uplink is 2 Pbps (2^40 kbps and more does not fit): the IE is not sent, the GBR is */
+    /* the Maximum Bit Rate uplink is 2 Pbps (above 4,000,000,000 kbps, out of range): the IE is not sent, the GBR is */
     qer.mbr.uplink = UINT64_C(2000000000000000);
     pkbuf = NULL;
     message = wire_round_trip(&qer, &pkbuf);
