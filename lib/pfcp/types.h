@@ -1013,6 +1013,8 @@ int16_t ogs_pfcp_parse_sdf_filter(
  */
 
 #define OGS_PFCP_BITRATE_LEN 10
+/* The largest UL/DL MBR or GBR in kbps: 4,000,000,000,000 bit/s, the end of the range of TS 36.413 */
+#define OGS_PFCP_BITRATE_MAX_KBPS UINT64_C(4000000000)
 typedef struct ogs_pfcp_bitrate_s {
     uint64_t    uplink;
     uint64_t    downlink;
