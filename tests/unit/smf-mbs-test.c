@@ -8004,7 +8004,7 @@ static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_no
     static const uint8_t unit_0[] = { 0x3F, 0x20, 0x41, 0x02, 0x03, 0x00, 0x00, 0x0A };
     static const uint8_t unit_26[] = { 0x3F, 0x20, 0x41, 0x05, 0x03, 0x1A, 0x00, 0x0A };
     static const struct { const uint8_t *ie; int length; } interpreted[] = {
-        { unit_0, sizeof(unit_0) }, { unit_26, sizeof(unit_26) }, { unknown_parameter, sizeof(unknown_parameter) },
+        { unit_0, sizeof(unit_0) }, { unknown_parameter, sizeof(unknown_parameter) },
         { averaging_window, sizeof(averaging_window) }, { eps_bearer_identity, sizeof(eps_bearer_identity) },
     };
     static const uint8_t rule_beyond_ie[] = { 0x01, 0x00, 0x09 };
@@ -8035,6 +8035,18 @@ static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_no
         join_check_session_kept(&f);
         join_fixture_final(&f);
     }
+
+    /*
+     * unit 26 is interpreted as multiples of 256 Pbps (see above), a rate above the range of the N2 interface
+     * (TS 38.413 V19.4.0 clause 9.3.1.4): the request is refused with the 5GSM cause #37 before the QoS flow is looked up,
+     * and the PDU session is kept
+     */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    rv = qos_request(f.sess, NULL, 0, unit_26, sizeof(unit_26), MBS_JOIN_TMGI_A);
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_5GS_QOS_NOT_ACCEPTED);
+    join_check_session_kept(&f);
+    join_fixture_final(&f);
 
     /* both IEs syntactically incorrect, in one request with the join */
     join_fixture_init(&f, JOIN_DATA_A_ONLY, false);

@@ -91,6 +91,17 @@ smf_mbs_unit_exe = executable('smf-mbs',
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_qos_modify_unit_exe = executable('smf-qos-modify',
+    sources : files('smf-qos-modify-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_sbi_send_sm_context_update_error',
+                 '-Wl,--wrap=smf_sbi_send_hsmf_update_error',
+                 '-Wl,--wrap=smf_5gc_pfcp_send_qos_flow_list_modification_request'],
+    dependencies : libsmf_dep)
+
+test('smf-qos-modify', smf_qos_modify_unit_exe, is_parallel : false, suite: 'unit')
+
 upf_mbs_tunnel_unit_exe = executable('upf-mbs-tunnel',
     sources : files('upf-mbs-tunnel-test.c'),
     include_directories : include_directories('../../src/upf'),

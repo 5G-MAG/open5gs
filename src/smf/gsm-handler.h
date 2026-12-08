@@ -35,6 +35,10 @@ int gsm_handle_pdu_session_modification_qos_rules(
         smf_sess_t *sess,
         ogs_nas_qos_rules_t *requested_qos_rules,
         uint64_t *pfcp_flags);
+int gsm_check_requested_qos_flow_descriptions(
+        smf_sess_t *sess,
+        ogs_nas_qos_flow_descriptions_t *requested_qos_flow_descriptions,
+        uint8_t *gsm_cause);
 int gsm_handle_pdu_session_modification_qos_flow_descriptions(
         smf_sess_t *sess,
         ogs_nas_qos_flow_descriptions_t *requested_qos_flow_descriptions,

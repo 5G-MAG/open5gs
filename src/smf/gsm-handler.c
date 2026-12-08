@@ -405,6 +405,75 @@ int gsm_handle_pdu_session_modification_qos_rules(
     return OGS_OK;
 }
 
+/*
+ * Refuse a Requested QoS flow descriptions IE whose GFBR or MFBR cannot be
+ * accepted, before any part of the request is applied.
+ *
+ * TS 24.501 V19.8.0 clause 6.4.2.4.1: "The SMF shall set the 5GSM cause IE of the PDU SESSION MODIFICATION REJECT message to indicate the reason for rejecting the PDU session modification."
+ * TS 24.501 V19.8.0 clause B.1: "This 5GSM cause is used by the network if the new 5GS QoS that was indicated in the UE request cannot be accepted."
+ * The N2 message that the SMF builds for the request carries these rates as a
+ * Bit Rate (ngap-build.c asserts the range):
+ * TS 38.413 V19.4.0 clause 9.3.1.4: "INTEGER (0..4,000,000,000,000, …)" (bit/s)
+ * which is OGS_MAX_BITRATE_NGAP. A rate above it, or one that does not fit in
+ * 64 bits (ogs_nas_bitrate_to_uint64() then returns 0 although the value is
+ * not 0: with a step of at least 1000 bit/s, every other non-zero value gives
+ * at least 1000), is not accepted: *gsm_cause is the 5GSM cause #37.
+ *
+ * An IE that cannot be parsed is not judged here, the handler that applies
+ * the request reports it.
+ */
+int gsm_check_requested_qos_flow_descriptions(
+        smf_sess_t *sess,
+        ogs_nas_qos_flow_descriptions_t *requested_qos_flow_descriptions,
+        uint8_t *gsm_cause)
+{
+    smf_ue_t *smf_ue = NULL;
+    int i, j, num_of_description = 0;
+
+    ogs_nas_qos_flow_description_t
+        qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+
+    ogs_assert(sess);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+    ogs_assert(requested_qos_flow_descriptions);
+    ogs_assert(gsm_cause);
+
+    num_of_description = ogs_nas_parse_qos_flow_descriptions(
+            qos_flow_description, requested_qos_flow_descriptions);
+
+    for (i = 0; i < num_of_description; i++) {
+        for (j = 0; j < qos_flow_description[i].num_of_parameter; j++) {
+            ogs_nas_bitrate_t *br = &qos_flow_description[i].param[j].br;
+            uint64_t rate;
+
+            switch (qos_flow_description[i].param[j].identifier) {
+            case OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK:
+            case OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK:
+            case OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_UPLINK:
+            case OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK:
+                rate = ogs_nas_bitrate_to_uint64(br);
+                if ((rate == 0 && br->value != 0) ||
+                    rate > OGS_MAX_BITRATE_NGAP) {
+                    ogs_error("[%s:%d] QFI[%d] Bit rate not accepted "
+                            "[parameter:%d, unit:%d, value:%d]",
+                            smf_ue->supi, sess->psi,
+                            qos_flow_description[i].identifier,
+                            qos_flow_description[i].param[j].identifier,
+                            br->unit, br->value);
+                    *gsm_cause = OGS_5GSM_CAUSE_5GS_QOS_NOT_ACCEPTED;
+                    return OGS_ERROR;
+                }
+                break;
+            default:
+                break;
+            }
+        }
+    }
+
+    return OGS_OK;
+}
+
 int gsm_handle_pdu_session_modification_qos_flow_descriptions(
         smf_sess_t *sess,
         ogs_nas_qos_flow_descriptions_t *requested_qos_flow_descriptions,
@@ -567,6 +636,31 @@ int gsm_handle_pdu_session_modification_request(
     if (pdu_session_modification_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_5GSM_CAUSE_PRESENT) {
         /* Nothing to do */
+    }
+
+    /*
+     * A rate that cannot be accepted is refused before any part of the
+     * request is applied; the PDU session stays.
+     */
+    if (pdu_session_modification_request->presencemask &
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT) {
+        uint8_t gsm_cause = OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION;
+
+        rv = gsm_check_requested_qos_flow_descriptions(
+                sess, requested_qos_flow_descriptions, &gsm_cause);
+        if (rv != OGS_OK) {
+            ogs_warn("[%s:%d] Requested QoS flow descriptions not accepted",
+                    smf_ue->supi, sess->psi);
+            n1smbuf = gsm_build_pdu_session_modification_reject(
+                    sess, gsm_cause);
+            ogs_assert(n1smbuf);
+
+            smf_sbi_send_sm_context_update_error_n1_n2_message(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
+
+            return OGS_OK;
+        }
     }
 
     if (pdu_session_modification_request->presencemask &
