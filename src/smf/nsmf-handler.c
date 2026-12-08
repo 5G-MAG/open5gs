@@ -2272,6 +2272,27 @@ bool smf_nsmf_handle_update_data_in_hsmf(
              OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT))
             ogs_list_init(&sess->qos_flow_to_modify_list);
 
+        /* A rate that cannot be accepted is refused before any part of the request is applied */
+        if (pdu_session_modification_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT) {
+            uint8_t gsm_cause = OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION;
+
+            rv = gsm_check_requested_qos_flow_descriptions(
+                    sess,
+                    &pdu_session_modification_request->
+                        requested_qos_flow_descriptions,
+                    &gsm_cause);
+            if (rv != OGS_OK) {
+                ogs_error("[%s:%d] Requested QoS flow descriptions not "
+                        "accepted", smf_ue->supi, sess->psi);
+                smf_sbi_send_hsmf_update_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_SBI_APP_ERRNO_NULL,
+                        gsm_cause,
+                        "Invalid qos_flow_descriptions", smf_ue->supi, NULL);
+                return false;
+            }
+        }
+
         if (pdu_session_modification_request->presencemask &
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) {
             rv = gsm_handle_pdu_session_modification_qos_rules(
