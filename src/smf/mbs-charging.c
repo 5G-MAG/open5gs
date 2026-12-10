@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "mbs-charging.h"
+#include "mbs-chf.h"
 
 static bool charging_on;
 static uint64_t charging_volume;
@@ -169,8 +170,10 @@ uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *sou
     mbs_sess->usage_reports++;
     if (has_volume && vm.tovol)
         mbs_sess->usage_total_volume += vm.total_volume;
-    if (has_volume && vm.dlvol)
+    if (has_volume && vm.dlvol) {
         mbs_sess->usage_downlink_volume += vm.downlink_volume;
+        smf_mbs_chf_take_volume(mbs_sess, vm.downlink_volume);
+    }
     ogs_info("MBS Session mbsSessionRef[%s]: usage report [%s] URR [%u] UR-SEQN [%u] trigger [%02x %02x %02x] "
             "start [%u] end [%u] total [%" PRIu64 "] downlink [%" PRIu64 "] octets (session so far: [%" PRIu64
             "] total, [%" PRIu64 "] downlink in [%u] reports)", mbs_sess->mbs_session_ref, source, urr_id->u32,

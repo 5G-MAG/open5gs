@@ -66,6 +66,8 @@ const char *smf_event_get_name(smf_event_t *e)
         return "SMF_EVT_MBS_CONTEXT_RETRY";
     case SMF_EVT_MBS_PCF_TIMEOUT:
         return "SMF_EVT_MBS_PCF_TIMEOUT";
+    case SMF_EVT_MBS_CHF_TIMEOUT:
+        return "SMF_EVT_MBS_CHF_TIMEOUT";
 
     case OGS_EVENT_SBI_SERVER:
         return OGS_EVENT_NAME_SBI_SERVER;

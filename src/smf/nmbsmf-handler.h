@@ -132,6 +132,7 @@ bool smf_nmbsmf_handle_mbs_session_release(
 /* The rest of an MBS Session Create once the MBS Policy Association is made (or none is needed): the N4mb Session
  * Establishment, whose answer is the answer to the consumer on \p stream. */
 void smf_nmbsmf_mbs_session_create_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
+void smf_nmbsmf_mbs_session_charged_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
 
 /* The release of an MBS session once the MBS Policy Association is deleted (or none was made): the AMFs, the MB-UPF, and
  * the answer to the consumer on \p stream, which is NULL when the consumer is gone. */
