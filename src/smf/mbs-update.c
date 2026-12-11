@@ -515,6 +515,27 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
         flow->five_qi = 9;
         ogs_list_add(flows, flow);
     }
+
+    /* TS 29.244 clause 7.5.2.5: the MBR of a QER may be the Session-AMBR, "for a QER that is referenced by all the
+     * PDRs of the non-GBR QoS flows"; a PDR has a single QER here, so that is the QER of the only non-GBR flow. */
+    if (mbs_serv_info && mbs_serv_info->mbs_session_ambr) {
+        smf_mbs_qos_flow_t *flow, *non_gbr = NULL;
+        uint64_t ambr = 0;
+        int num_non_gbr = 0;
+
+        ogs_assert(smf_mbs_bitrate_parse(mbs_serv_info->mbs_session_ambr, &ambr));
+        ogs_list_for_each(flows, flow) {
+            if (!flow->gbr) {
+                non_gbr = flow;
+                num_non_gbr++;
+            }
+        }
+        if (num_non_gbr == 1)
+            non_gbr->session_ambr = ambr;
+        else if (num_non_gbr > 1)
+            ogs_warn("The MBS Session-AMBR [%s] is not enforced: %d non-GBR QoS flows would share one QER",
+                    mbs_serv_info->mbs_session_ambr, num_non_gbr);
+    }
 }
 
 bool smf_mbs_5qi_is_gbr(int five_qi)

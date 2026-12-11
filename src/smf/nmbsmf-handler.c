@@ -370,7 +370,14 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
     OpenAPI_lnode_t *node;
     int flows = 0;
 
-    if (!mbs_serv_info || !mbs_serv_info->mbs_media_comps)
+    if (!mbs_serv_info)
+        return true;
+    if (mbs_serv_info->mbs_session_ambr && !smf_mbs_bitrate_parse(mbs_serv_info->mbs_session_ambr, NULL)) {
+        if (detail)
+            *detail = "[mbsSessionAmbr] is not a BitRate";
+        return false;
+    }
+    if (!mbs_serv_info->mbs_media_comps)
         return true;
 
     OpenAPI_list_for_each(mbs_serv_info->mbs_media_comps, node) {
@@ -1733,7 +1740,7 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
 
     /* TS 23.247 V18.8.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
      * created, or existing MBS QoS Flow is to be deleted." */
-    if (update.flow_change.num_added || update.flow_change.num_removed) {
+    if (update.flow_change.num_added || update.flow_change.num_removed || update.flow_change.num_updated) {
         smf_n4mb_modification_t mod;
 
         memset(&mod, 0, sizeof(mod));

@@ -558,6 +558,10 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->create_qer[i].qer_indications.len = sizeof(qer_indications);
     }
 
+    /* A flow that stays with other bit rates (TS 29.244 table 7.5.4.1-1, Update QER). */
+    for (i = 0; flows && i < flows->num_updated; i++)
+        ogs_pfcp_build_update_qer(&req->update_qer[i], i, flows->updated[i]->qer, OGS_PFCP_MODIFY_QOS_MODIFY);
+
     /* TS 29.244 V18.10.0 clause 5.34.2.5: "The MB-SMF may request the MB-UPF, in a PFCP Session Modification Request, to
      * report its ongoing volume measurement for one or multiple URRs of the PFCP session, by including one or more
      * Query URR IEs or by setting the QAURR (Query All URRs) flag, as defined in clause 5.2.2.3.1" */

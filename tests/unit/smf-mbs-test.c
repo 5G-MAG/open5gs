@@ -1683,6 +1683,120 @@ static void test_requested_flow_bit_rates(void)
                 "\"maxBitRate\":\".5 Mbps\"}}}}", &detail));
 }
 
+/* The Maximum and Guaranteed Bitrate in the downlink of the Create QER of the flow qfi in the N4mb Session
+ * Establishment Request of mbs_sess; 0 for one that is not there. */
+static int create_qer_bit_rates(smf_mbs_sess_t *mbs_sess, uint8_t qfi, uint64_t *mbr, uint64_t *gbr)
+{
+    ogs_pfcp_message_t *msg = build_and_parse_establishment(mbs_sess);
+    ogs_pfcp_session_establishment_request_t *req;
+    ogs_pfcp_bitrate_t rate;
+    int i;
+
+    if (!msg)
+        return 0;
+    req = &msg->pfcp_session_establishment_request;
+    for (i = 0; i < OGS_MAX_NUM_OF_QER && req->create_qer[i].presence; i++) {
+        if (req->create_qer[i].qos_flow_identifier.u8 != qfi)
+            continue;
+        *mbr = *gbr = 0;
+        if (req->create_qer[i].maximum_bitrate.presence) {
+            ogs_pfcp_parse_bitrate(&rate, &req->create_qer[i].maximum_bitrate);
+            *mbr = rate.downlink;
+        }
+        if (req->create_qer[i].guaranteed_bitrate.presence) {
+            ogs_pfcp_parse_bitrate(&rate, &req->create_qer[i].guaranteed_bitrate);
+            *gbr = rate.downlink;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* The Maximum Bitrate in the downlink of the Update QER of the QER qer_id in the N4mb Session Modification Request of
+ * the flow change; 0 for none. */
+static int update_qer_mbr(smf_mbs_sess_t *mbs_sess, const smf_mbs_flow_change_t *change, uint32_t qer_id,
+        uint64_t *mbr)
+{
+    ogs_pfcp_message_t *msg = build_and_parse_modification(mbs_sess, change);
+    ogs_pfcp_session_modification_request_t *req;
+    ogs_pfcp_bitrate_t rate;
+    int i;
+
+    if (!msg)
+        return 0;
+    req = &msg->pfcp_session_modification_request;
+    for (i = 0; i < OGS_MAX_NUM_OF_QER && req->update_qer[i].presence; i++) {
+        if (req->update_qer[i].qer_id.u32 != qer_id || !req->update_qer[i].maximum_bitrate.presence)
+            continue;
+        ogs_pfcp_parse_bitrate(&rate, &req->update_qer[i].maximum_bitrate);
+        *mbr = rate.downlink;
+        return 1;
+    }
+    return 0;
+}
+
+/* The MB-UPF enforces the MFBR of a GBR flow and the MBS Session-AMBR on the only non-GBR flow.
+ * - TS 23.247 V19.3.0 clause 6.6: "Session-AMBR if provided is enforced at MB-UPF but not communicated to NG-RAN."
+ */
+static void test_enforced_bit_rates(void)
+{
+    static const char *const gbr_and_non_gbr =
+        "{\"mbsSessionAmbr\":\"1 Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":4,"
+        "\"guarBitRate\":\"2 Mbps\",\"maxBitRate\":\"4.5 Mbps\"}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    static const char *const two_non_gbr =
+        "{\"mbsSessionAmbr\":\"1 Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":8}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(gbr_and_non_gbr, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    uint64_t mbr = 0, gbr = 0;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    CHECK(create_qer_bit_rates(mbs_sess, 1, &mbr, &gbr));
+    CHECK(mbr == 4500000 && gbr == 2000000);
+    CHECK(create_qer_bit_rates(mbs_sess, 2, &mbr, &gbr));
+    CHECK(mbr == 1000000 && gbr == 0);
+    /* the Session-AMBR is not in the N2 information of the non-GBR flow */
+    CHECK(qos_parameters_of_flow(mbs_sess, false, 2) && !qos_parameters_of_flow(mbs_sess, false, 2)->gBR_QosInformation);
+
+    /* another maxBitRate: an Update QER of the GBR flow */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/1/mbsQoSReq/maxBitRate", "\"8 Mbps\"") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_updated == 1 && update.flow_change.updated[0] == flow_of(mbs_sess, "1")->pdr);
+    CHECK(update_qer_mbr(mbs_sess, &update.flow_change, flow_of(mbs_sess, "1")->pdr->qer->id, &mbr));
+    CHECK(mbr == 8000000);
+
+    /* another Session-AMBR: an Update QER of the non-GBR flow, nothing for NG-RAN */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsSessionAmbr", "\"3 Mbps\"") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_updated == 1 && update.flow_change.updated[0] == flow_of(mbs_sess, "2")->pdr);
+    CHECK(!update.flow_change.qos_changed && !update.n2_info_changed);
+    CHECK(update_qer_mbr(mbs_sess, &update.flow_change, flow_of(mbs_sess, "2")->pdr->qer->id, &mbr));
+    CHECK(mbr == 3000000);
+
+    /* the same again: nothing to update */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsSessionAmbr", "\"3000 Kbps\"") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_updated == 0);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* two non-GBR flows would have to share a QER: none of them takes the Session-AMBR */
+    mbs_sess = make_session(two_non_gbr, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    CHECK(create_qer_bit_rates(mbs_sess, 1, &mbr, &gbr) && mbr == 0);
+    CHECK(create_qer_bit_rates(mbs_sess, 2, &mbr, &gbr) && mbr == 0);
+    smf_mbs_sess_release(mbs_sess);
+
+    CHECK(!service_info_is_valid("{\"mbsSessionAmbr\":\"1Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"
+                "\"mbsQoSReq\":{\"5qi\":9}}}}", &detail));
+    CHECK(detail && strstr(detail, "mbsSessionAmbr") != NULL);
+}
+
 static void test_update(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
@@ -8896,6 +9010,7 @@ int main(void)
     test_per_flow_user_plane();
     test_requested_arp();
     test_requested_flow_bit_rates();
+    test_enforced_bit_rates();
     test_json_patch();
     test_update();
     test_update_reduced_area();

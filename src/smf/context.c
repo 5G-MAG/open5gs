@@ -5745,9 +5745,26 @@ void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
     OGS_SETUP_PFCP_NODE(mbs_sess, ogs_pfcp_self()->pfcp_node);
 }
 
+/* The bit rates the MB-UPF enforces on a flow: the MFBR and GFBR of a GBR flow, the MBS Session-AMBR of the only
+ * non-GBR flow (TS 29.244 clause 7.5.2.5, Maximum Bitrate and Guaranteed Bitrate of the Create QER). Returns whether
+ * they changed. */
+static bool smf_mbs_qos_flow_set_qer_bit_rates(const smf_mbs_qos_flow_t *flow, ogs_pfcp_qer_t *qer)
+{
+    uint64_t mbr = flow->gbr ? flow->mfbr : flow->session_ambr;
+    uint64_t gbr = flow->gbr ? flow->gfbr : 0;
+    bool changed = qer->mbr.downlink != mbr || qer->gbr.downlink != gbr;
+
+    if (qer->mbr.downlink && !mbr)
+        ogs_warn("QER[%d]: the MB-UPF keeps its Maximum Bitrate, a PFCP Update QER cannot take it away", qer->id);
+    qer->mbr.downlink = mbr;
+    qer->gbr.downlink = gbr;
+    return changed;
+}
+
 /* The downlink PDR, FAR and QER of one MBS QoS flow (see below). precedence is the ordinal of the flow, from 1: a
  * Precedence of 0 is not sent (ogs_pfcp_build_create_pdr() leaves it out) and the MB-UPF requires the IE. */
-static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(smf_mbs_sess_t *mbs_sess, uint8_t qfi, uint32_t precedence)
+static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
+        smf_mbs_sess_t *mbs_sess, const smf_mbs_qos_flow_t *flow, uint32_t precedence)
 {
     ogs_pfcp_pdr_t *dl_pdr = NULL;
     ogs_pfcp_far_t *dl_far = NULL;
@@ -5833,7 +5850,8 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(smf_mbs_sess_t *mbs_sess
         // the QER and the FAR associated with the PDR. This is that set for one flow, with the QFI of the flow.
     dl_qer = ogs_pfcp_qer_add(&mbs_sess->pfcp);
     ogs_assert(dl_qer);
-    dl_qer->qfi = qfi;
+    dl_qer->qfi = flow->qfi;
+    smf_mbs_qos_flow_set_qer_bit_rates(flow, dl_qer);
     ogs_pfcp_pdr_associate_qer(dl_pdr, dl_qer);
 
     return dl_pdr;
@@ -5886,7 +5904,7 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
     }
 
     ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, flow)
-        flow->pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow->qfi, ordinal++);
+        flow->pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow, ordinal++);
 
     return true;
 }
@@ -5979,12 +5997,16 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
         used_qfi |= (uint64_t)1 << qfi;
     }
 
-    /* From here nothing can fail but the allocation of the rules: those of the flows that come are added
-     * first. */
+    /* From here nothing can fail. The flows that stay with other bit rates get an Update QER. */
+    ogs_list_for_each(new_flows, flow)
+        if (flow->pdr && smf_mbs_qos_flow_set_qer_bit_rates(flow, flow->pdr->qer))
+            change->updated[change->num_updated++] = flow->pdr;
+
+    /* The rules of the flows that come are added first. */
     ogs_list_for_each(new_flows, flow) {
         if (flow->pdr)
             continue;
-        pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow->qfi, ++precedence);
+        pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow, ++precedence);
         flow->pdr = pdr;
         change->added[change->num_added++] = pdr;
     }
