@@ -2185,6 +2185,38 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return true;
     }
 
+    /* The AMF relays the Distribution Release of one NG-RAN node that is not its last one for the session (TS 23.247
+     * V19.3.0 clause 7.2.2.4): only that node leaves the context. The shared delivery uses the session's low layer SSM,
+     * which the MB-UPF keeps for the session, so nothing is removed at the MB-UPF for one node. Answered with 204 No
+     * Content, as the Leave Indication above (TS 29.532 V19.3.0 clause 5.3.2.5.1, step 2b). */
+    if (ContextUpdateReqData->n2_mbs_sm_info &&
+            ContextUpdateReqData->n2_mbs_sm_info->ngap_ie_type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ) {
+        smf_mbs_shared_node_t *node = NULL;
+        char *ran_id = NULL;
+
+        if (ContextUpdateReqData->ran_node_id && ContextUpdateReqData->nfc_instance_id) {
+            ran_id = smf_mbs_ran_id_text(ContextUpdateReqData->ran_node_id);
+            ogs_assert(ran_id);
+            node = smf_mbs_sess_shared_node_find(mbs_sess, ContextUpdateReqData->nfc_instance_id, ran_id);
+        }
+        if (node) {
+            smf_mbs_sess_shared_node_remove(mbs_sess, node);
+            ogs_info("MBS session mbsSessionRef[%s]: NG-RAN node %s has released shared delivery through the AMF "
+                    "instance [%s]", mbs_sess->mbs_session_ref, ran_id, ContextUpdateReqData->nfc_instance_id);
+        } else {
+            ogs_warn("MBS session mbsSessionRef[%s]: Distribution Release of an NG-RAN node not in the context [%s]",
+                    mbs_sess->mbs_session_ref, ran_id ? ran_id : "no RAN node ID");
+        }
+        if (ran_id)
+            ogs_free(ran_id);
+
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        return true;
+    }
+
     if (ContextUpdateReqData->dl_tunnel_info) {
         // Genuine follow-up, not reachable today: no caller in this stack sends unicast DL tunnel info
         // yet (checked, not assumed -- this AMF's own builder never populates it).
