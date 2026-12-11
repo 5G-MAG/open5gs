@@ -4115,7 +4115,15 @@ void amf_mbs_multicast_gnb_context_fail_setup(amf_mbs_multicast_gnb_context_t *c
     ogs_assert(ctx);
 
     gnb = amf_gnb_find_by_id(ctx->gnb_id);
-    if (gnb)
+    if (ctx->releasing) {
+        /* A release that cannot reach the MB-SMF: the Distribution Release procedure has no failure message, TS 38.413
+         * V19.4.0 clause 8.18.2.3 (Unsuccessful Operation): "Not applicable." The node gets its response, and the entry
+         * goes. */
+        ogs_error("MBS Multicast gNB Context[%s]: the release cannot be relayed to the MB-SMF",
+                ctx->tmgi.mbs_service_id);
+        if (gnb)
+            ngap_send_distribution_release_response(gnb, &ctx->tmgi);
+    } else if (gnb)
         ngap_send_distribution_setup_failure(
                 gnb, &ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
     else
@@ -4139,6 +4147,8 @@ void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx)
         ogs_free(ctx->tmgi.mbs_service_id);
     if (ctx->tmgi.expiration_time)
         ogs_free(ctx->tmgi.expiration_time);
+    if (ctx->n2_transfer)
+        ogs_pkbuf_free(ctx->n2_transfer);
 
     // Same pattern as amf_sess_remove()'s own "Free SBI object memory" step.
     if (ogs_list_count(&ctx->sbi.xact_list))

@@ -1277,6 +1277,14 @@ typedef struct amf_mbs_multicast_gnb_context_s {
     /* The MB-SMF answered the ContextUpdate of the Distribution Setup with success: the node has established shared
      * delivery of the session through this AMF. Until then the entry is a setup under way. */
     bool established;
+
+    /* The node asked to release the shared delivery (TS 38.413 clause 8.18.2), and the AMF waits for the MB-SMF's answer
+     * to the ContextUpdate that relays it (TS 29.532 V19.3.0 clause 5.3.2.5.1); the entry goes with that answer.
+     * n2_transfer is the node's MBS Distribution Release Request Transfer, relayed as received; leave_ind is set when no
+     * other node has established shared delivery of the session through this AMF. */
+    bool releasing;
+    bool leave_ind;
+    ogs_pkbuf_t *n2_transfer;
 } amf_mbs_multicast_gnb_context_t;
 
 /*
