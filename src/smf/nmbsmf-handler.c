@@ -1814,8 +1814,10 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
                 if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE &&
                     was != OpenAPI_mbs_session_activity_status_ACTIVE)
                     activation_started = true;
+                /* A session created without an activity status counts as active, as one the AF never deactivated:
+                 * the MB-UPF forwards it (only INACTIVE drops), so an Update to INACTIVE has to deactivate it too. */
                 if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE &&
-                    was == OpenAPI_mbs_session_activity_status_ACTIVE)
+                    was != OpenAPI_mbs_session_activity_status_INACTIVE)
                     deactivation_started = true;
             }
             break;
@@ -1936,17 +1938,22 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
          * no TMGI or has no joined UE whose PDU session still resolves. */
         /* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "If the MB-SMF finds out there are shared tunnel established, step11-15
          * are performed. The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM Information
-         * (Activation, TMGI)) to the AMF for those NG-RAN nodes, which have shared tunnel with MB-UPF." Steps 12 to 15 are
-         * not done here: the AMF sends the NGAP message when it receives the request, and the N4mb Session Modification
-         * of step 15 is not sent. */
-        if (applied && activation_started)
+         * (Activation, TMGI)) to the AMF for those NG-RAN nodes, which have shared tunnel with MB-UPF." Steps 12 to 14 are
+         * not done here: the AMF sends the NGAP message when it receives the request. The N4mb Session Modification of
+         * step 15, which makes the MB-UPF forward again, is sent before the request, so that the NG-RAN nodes receive data
+         * as soon as they activate the session. */
+        if (applied && activation_started) {
+            ogs_expect(smf_mbs_sess_set_forwarding(mbs_sess, true) == OGS_OK);
             smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ);
-        /* clause 7.2.5.3 step 5: "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the
-         * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the
-         * AMFs." Steps 2 to 4 (the N4mb Session Modification Request to the MB-UPF and the notification of the SMFs) are not
-         * done. */
-        if (applied && deactivation_started)
+        }
+        /* clause 7.2.5.3 step 2, the N4mb Session Modification Request that makes the MB-UPF stop forwarding, and step 5:
+         * "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the MB-SMF sends
+         * Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the AMFs."
+         * Steps 3 and 4 (the notification of the SMFs) are not done. */
+        if (applied && deactivation_started) {
+            ogs_expect(smf_mbs_sess_set_forwarding(mbs_sess, false) == OGS_OK);
             smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ);
+        }
 
         if (applied && activation_started) {
             int r_egr = smf_sbi_old_discover_and_send(
@@ -2171,6 +2178,38 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         /* TS 29.532 V19.3.0 clause 5.3.2.5.1, step 2b: "the MB-SMF shall return a "204 No Content" response if no additional
          * information needs to be returned in the response" */
         smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        return true;
+    }
+
+    /* The AMF relays the Distribution Release of one NG-RAN node that is not its last one for the session (TS 23.247
+     * V19.3.0 clause 7.2.2.4): only that node leaves the context. The shared delivery uses the session's low layer SSM,
+     * which the MB-UPF keeps for the session, so nothing is removed at the MB-UPF for one node. Answered with 204 No
+     * Content, as the Leave Indication above (TS 29.532 V19.3.0 clause 5.3.2.5.1, step 2b). */
+    if (ContextUpdateReqData->n2_mbs_sm_info &&
+            ContextUpdateReqData->n2_mbs_sm_info->ngap_ie_type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ) {
+        smf_mbs_shared_node_t *node = NULL;
+        char *ran_id = NULL;
+
+        if (ContextUpdateReqData->ran_node_id && ContextUpdateReqData->nfc_instance_id) {
+            ran_id = smf_mbs_ran_id_text(ContextUpdateReqData->ran_node_id);
+            ogs_assert(ran_id);
+            node = smf_mbs_sess_shared_node_find(mbs_sess, ContextUpdateReqData->nfc_instance_id, ran_id);
+        }
+        if (node) {
+            smf_mbs_sess_shared_node_remove(mbs_sess, node);
+            ogs_info("MBS session mbsSessionRef[%s]: NG-RAN node %s has released shared delivery through the AMF "
+                    "instance [%s]", mbs_sess->mbs_session_ref, ran_id, ContextUpdateReqData->nfc_instance_id);
+        } else {
+            ogs_warn("MBS session mbsSessionRef[%s]: Distribution Release of an NG-RAN node not in the context [%s]",
+                    mbs_sess->mbs_session_ref, ran_id ? ran_id : "no RAN node ID");
+        }
+        if (ran_id)
+            ogs_free(ran_id);
+
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
