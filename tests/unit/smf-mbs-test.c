@@ -1599,6 +1599,90 @@ static void test_requested_arp(void)
         OpenAPI_mbs_service_info_free(info);
 }
 
+/* The GBR QoS Flow Information of a GBR flow: its Maximum and Guaranteed Flow Bit Rates (TS 38.413 clause 9.3.1.10)
+ * are the maxBitRate and guarBitRate of the mbsQoSReq of the flow, in the downlink.
+ * - TS 38.413 V19.4.0 clause 9.3.1.12: "This IE shall be present for GBR QoS flows and is ignored otherwise."
+ */
+static int gbr_of_flow(smf_mbs_sess_t *mbs_sess, bool multicast, long qfi, uint64_t *mfbr_dl, uint64_t *gfbr_dl,
+        uint64_t *mfbr_ul, uint64_t *gfbr_ul)
+{
+    NGAP_QosFlowLevelQosParameters_t *params = qos_parameters_of_flow(mbs_sess, multicast, qfi);
+    NGAP_GBR_QosInformation_t *gbr = params ? params->gBR_QosInformation : NULL;
+
+    if (!gbr)
+        return 0;
+    asn_INTEGER2uint64(&gbr->maximumFlowBitRateDL, mfbr_dl);
+    asn_INTEGER2uint64(&gbr->guaranteedFlowBitRateDL, gfbr_dl);
+    asn_INTEGER2uint64(&gbr->maximumFlowBitRateUL, mfbr_ul);
+    asn_INTEGER2uint64(&gbr->guaranteedFlowBitRateUL, gfbr_ul);
+    return 1;
+}
+
+static bool service_info_is_valid(const char *text, const char **detail)
+{
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_mbs_service_info_t *info = OpenAPI_mbs_service_info_parseFromJSON(json);
+    bool valid;
+
+    cJSON_Delete(json);
+    CHECK(info != NULL);
+    if (!info)
+        return false;
+    *detail = NULL;
+    valid = smf_nmbsmf_mbs_service_info_is_valid(info, detail);
+    OpenAPI_mbs_service_info_free(info);
+    return valid;
+}
+
+static void test_requested_flow_bit_rates(void)
+{
+    static const char *const gbr_and_non_gbr =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":4,"
+        "\"guarBitRate\":\"2 Mbps\",\"maxBitRate\":\"4.5 Mbps\"}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":9,\"maxBitRate\":\"1 Mbps\"}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(gbr_and_non_gbr, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    uint64_t mfbr = 0, gfbr = 0, mfbr_ul = 1, gfbr_ul = 1;
+    int multicast;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    for (multicast = 0; multicast <= 1; multicast++) {
+        CHECK(gbr_of_flow(mbs_sess, multicast, 1, &mfbr, &gfbr, &mfbr_ul, &gfbr_ul));
+        CHECK(mfbr == 4500000 && gfbr == 2000000 && mfbr_ul == 0 && gfbr_ul == 0);
+        /* a non-GBR flow has no GBR QoS Flow Information, whatever its mbsQoSReq says */
+        CHECK(qos_parameters_of_flow(mbs_sess, multicast, 2) != NULL);
+        CHECK(!gbr_of_flow(mbs_sess, multicast, 2, &mfbr, &gfbr, &mfbr_ul, &gfbr_ul));
+    }
+
+    /* another maxBitRate of the GBR flow is a change of its QoS: other N2 information */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/1/mbsQoSReq/maxBitRate", "\"8 Mbps\"") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.qos_changed && update.n2_info_changed);
+    CHECK(gbr_of_flow(mbs_sess, false, 1, &mfbr, &gfbr, &mfbr_ul, &gfbr_ul));
+    CHECK(mfbr == 8000000 && gfbr == 2000000);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* a GBR 5QI without its flow bit rates cannot give the GBR QoS Flow Information */
+    CHECK(!service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":82,"
+                "\"maxBitRate\":\"4 Mbps\"}}}}", &detail));
+    CHECK(detail && strstr(detail, "guarBitRate") != NULL);
+    /* TS 29.571 clause 5.5.2, BitRate: two of its examples are 0.125 Gbps and 125000 Kbps */
+    CHECK(service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":1,"
+                "\"guarBitRate\":\"0.125 Gbps\",\"maxBitRate\":\"125000 Kbps\"}}}}", &detail));
+    CHECK(!service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":1,"
+                "\"guarBitRate\":\"2 mbps\",\"maxBitRate\":\"4 Mbps\"}}}}", &detail));
+    CHECK(detail && strstr(detail, "BitRate") != NULL);
+    CHECK(!service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9,"
+                "\"maxBitRate\":\"4Mbps\"}}}}", &detail));
+    CHECK(!service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9,"
+                "\"maxBitRate\":\".5 Mbps\"}}}}", &detail));
+}
+
 static void test_update(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
@@ -8811,6 +8895,7 @@ int main(void)
     test_flow_description_restrictions();
     test_per_flow_user_plane();
     test_requested_arp();
+    test_requested_flow_bit_rates();
     test_json_patch();
     test_update();
     test_update_reduced_area();

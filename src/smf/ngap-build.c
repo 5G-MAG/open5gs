@@ -1165,7 +1165,8 @@ ogs_pkbuf_t *ngap_build_handover_command_transfer(smf_sess_t *sess)
 
 /* The MBS QoS Flow Level QoS Parameters of one MBS QoS flow (TS 38.413 clause 9.3.1.236), of type QoS Flow Level
  * QoS Parameters (clause 9.3.1.12). The Allocation and Retention Priority is the reqMbsArp of the mbsQoSReq when the
- * AF gave one (no PCF decides the MBS policy here); otherwise priority 8, no pre-emption either way. */
+ * AF gave one (no PCF decides the MBS policy here); otherwise priority 8, no pre-emption either way. A GBR flow carries
+ * the guarBitRate and maxBitRate of its mbsQoSReq. */
 static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const smf_mbs_qos_flow_t *qos_flow)
 {
     NGAP_QosFlowLevelQosParameters_t *params = NULL;
@@ -1193,6 +1194,18 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
         NGAP_Pre_emptionCapability_may_trigger_pre_emption : NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption;
     arp->pre_emptionVulnerability = qos_flow->arp_present && qos_flow->arp_preemptable ?
         NGAP_Pre_emptionVulnerability_pre_emptable : NGAP_Pre_emptionVulnerability_not_pre_emptable;
+
+    // GBR QoS Flow Information - 9.3.1.10 (O), present for GBR QoS flows; an MBS session has no uplink traffic.
+    if (qos_flow->gbr) {
+        NGAP_GBR_QosInformation_t *gbr = CALLOC(1, sizeof(*gbr));
+
+        ogs_assert(gbr);
+        params->gBR_QosInformation = gbr;
+        asn_uint642INTEGER(&gbr->maximumFlowBitRateDL, qos_flow->mfbr);
+        asn_uint642INTEGER(&gbr->maximumFlowBitRateUL, 0);
+        asn_uint642INTEGER(&gbr->guaranteedFlowBitRateDL, qos_flow->gfbr);
+        asn_uint642INTEGER(&gbr->guaranteedFlowBitRateUL, 0);
+    }
 
     return params;
 }

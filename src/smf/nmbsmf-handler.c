@@ -396,6 +396,21 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
                 return false;
             }
         }
+        if ((media_comp->mbs_qo_s_req->guar_bit_rate &&
+                    !smf_mbs_bitrate_parse(media_comp->mbs_qo_s_req->guar_bit_rate, NULL)) ||
+                (media_comp->mbs_qo_s_req->max_bit_rate &&
+                    !smf_mbs_bitrate_parse(media_comp->mbs_qo_s_req->max_bit_rate, NULL))) {
+            if (detail)
+                *detail = "[guarBitRate] or [maxBitRate] of an [mbsQoSReq] is not a BitRate";
+            return false;
+        }
+        /* The GBR QoS Flow Information of a GBR flow carries its MFBR and GFBR (TS 38.413 clause 9.3.1.10). */
+        if (smf_mbs_5qi_is_gbr(media_comp->mbs_qo_s_req->_5qi) &&
+                (!media_comp->mbs_qo_s_req->guar_bit_rate || !media_comp->mbs_qo_s_req->max_bit_rate)) {
+            if (detail)
+                *detail = "an [mbsQoSReq] with a GBR [5qi] has no [guarBitRate] or no [maxBitRate]";
+            return false;
+        }
         flows++;
     }
 

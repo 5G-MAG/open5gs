@@ -929,6 +929,10 @@ typedef struct smf_mbs_qos_flow_s {
     uint8_t arp_priority_level;
     bool arp_may_preempt;
     bool arp_preemptable;
+    /* A GBR flow, and its MFBR and GFBR in the downlink in bit/s (guarBitRate and maxBitRate of the mbsQoSReq) */
+    bool gbr;
+    uint64_t mfbr;
+    uint64_t gfbr;
     /* The key of the media component in mbsMediaComps (the mbsMedCompNum attribute) that gave the flow, NULL
      * for the default flow of a session without MBS service information. An update keeps the QFI and the user
      * plane rules of the flow with the same key. */
@@ -1459,7 +1463,7 @@ typedef struct smf_mbs_flow_change_s {
         uint32_t far_id;
         uint32_t qer_id;
     } removed[OGS_MAX_NUM_OF_PDR];
-    bool qos_changed;       /* a flow that stays has another 5QI */
+    bool qos_changed;       /* a flow that stays has another 5QI, ARP or flow bit rate */
 } smf_mbs_flow_change_t;
 
 bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *change);
