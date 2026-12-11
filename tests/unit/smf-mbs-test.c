@@ -1497,38 +1497,60 @@ static ogs_pfcp_message_t *build_and_parse_modification(smf_mbs_sess_t *mbs_sess
 /* TS 29.571 MbsQoSReq: "reqMbsArp | Arp | O | 0..1". The MBS QoS Flow Level QoS Parameters of the N2 SM information
  * carry the ARP the AF requested for the flow, and priority 8 without pre-emption for a flow without one. TS 38.413
  * clause 9.3.1.19: Priority Level, Pre-emption Capability and Pre-emption Vulnerability are mandatory. */
-static int arp_of_flow(smf_mbs_sess_t *mbs_sess, long qfi, long *level, long *cap, long *vuln)
+/* The MBS QoS Flow Level QoS Parameters of the flow qfi in the N2 SM information of mbs_sess: the MBS Session Setup or
+ * Modification Request Transfer of a broadcast session, or the MBS Distribution Setup Response Transfer of a multicast
+ * one. NULL when the flow is not there; valid until the next call. */
+static NGAP_QosFlowLevelQosParameters_t *qos_parameters_of_flow(smf_mbs_sess_t *mbs_sess, bool multicast, long qfi)
 {
-    ogs_pkbuf_t *pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
-    NGAP_MBSSessionSetupOrModRequestTransfer_t message;
-    int i, n, found = 0;
+    static NGAP_MBSSessionSetupOrModRequestTransfer_t broadcast;
+    static NGAP_MBS_DistributionSetupResponseTransfer_t distribution;
+    NGAP_MBS_QoSFlowsToBeSetupList_t *list = NULL;
+    ogs_pkbuf_t *pkbuf;
+    int i, n;
 
-    if (!pkbuf)
-        return 0;
-    memset(&message, 0, sizeof(message));
-    CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message, sizeof(message), pkbuf) ==
-            OGS_OK);
-    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
-        NGAP_MBSSessionSetupOrModRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+    ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &broadcast);
+    ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &distribution);
+    memset(&broadcast, 0, sizeof(broadcast));
+    memset(&distribution, 0, sizeof(distribution));
 
-        if (ie->id != NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupModList)
-            continue;
-        for (n = 0; n < ie->value.choice.MBS_QoSFlowsToBeSetupList->list.count; n++) {
-            NGAP_MBS_QoSFlowsToBeSetupItem_t *item = ie->value.choice.MBS_QoSFlowsToBeSetupList->list.array[n];
-            NGAP_AllocationAndRetentionPriority_t *arp =
-                item->mBSqosFlowLevelQosParameters->allocationAndRetentionPriority;
+    if (multicast) {
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess);
+        if (!pkbuf)
+            return NULL;
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &distribution,
+                    sizeof(distribution), pkbuf) == OGS_OK);
+        list = distribution.mBS_QoSFlowsToBeSetupList;
+    } else {
+        pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
+        if (!pkbuf)
+            return NULL;
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &broadcast, sizeof(broadcast), pkbuf) ==
+                OGS_OK);
+        for (i = 0; i < OGS_ASN_LIST_COUNT(broadcast.protocolIEs); i++) {
+            NGAP_MBSSessionSetupOrModRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(broadcast.protocolIEs, i);
 
-            if (item->mBSqosFlowIdentifier != qfi)
-                continue;
-            *level = arp->priorityLevelARP;
-            *cap = arp->pre_emptionCapability;
-            *vuln = arp->pre_emptionVulnerability;
-            found = 1;
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupModList)
+                list = ie->value.choice.MBS_QoSFlowsToBeSetupList;
         }
     }
-    ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message);
     ogs_pkbuf_free(pkbuf);
-    return found;
+
+    for (n = 0; list && n < list->list.count; n++)
+        if (list->list.array[n]->mBSqosFlowIdentifier == qfi)
+            return list->list.array[n]->mBSqosFlowLevelQosParameters;
+    return NULL;
+}
+
+static int arp_of_flow(smf_mbs_sess_t *mbs_sess, bool multicast, long qfi, long *level, long *cap, long *vuln)
+{
+    NGAP_QosFlowLevelQosParameters_t *params = qos_parameters_of_flow(mbs_sess, multicast, qfi);
+
+    if (!params)
+        return 0;
+    *level = params->allocationAndRetentionPriority->priorityLevelARP;
+    *cap = params->allocationAndRetentionPriority->pre_emptionCapability;
+    *vuln = params->allocationAndRetentionPriority->pre_emptionVulnerability;
+    return 1;
 }
 
 static void test_requested_arp(void)
@@ -1549,10 +1571,19 @@ static void test_requested_arp(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
-    CHECK(arp_of_flow(mbs_sess, 1, &level, &cap, &vuln));
+    CHECK(arp_of_flow(mbs_sess, false, 1, &level, &cap, &vuln));
     CHECK(level == 3 && cap == NGAP_Pre_emptionCapability_may_trigger_pre_emption &&
             vuln == NGAP_Pre_emptionVulnerability_pre_emptable);
-    CHECK(arp_of_flow(mbs_sess, 2, &level, &cap, &vuln));
+    CHECK(arp_of_flow(mbs_sess, false, 2, &level, &cap, &vuln));
+    CHECK(level == 8 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    /* the same in the MBS Distribution Setup Response Transfer of a multicast session */
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    CHECK(arp_of_flow(mbs_sess, true, 1, &level, &cap, &vuln));
+    CHECK(level == 3 && cap == NGAP_Pre_emptionCapability_may_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_pre_emptable);
+    CHECK(arp_of_flow(mbs_sess, true, 2, &level, &cap, &vuln));
     CHECK(level == 8 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
             vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
     smf_mbs_sess_release(mbs_sess);

@@ -1163,6 +1163,40 @@ ogs_pkbuf_t *ngap_build_handover_command_transfer(smf_sess_t *sess)
     return ogs_asn_encode(&asn_DEF_NGAP_HandoverCommandTransfer, &message);
 }
 
+/* The MBS QoS Flow Level QoS Parameters of one MBS QoS flow (TS 38.413 clause 9.3.1.236), of type QoS Flow Level
+ * QoS Parameters (clause 9.3.1.12). The Allocation and Retention Priority is the reqMbsArp of the mbsQoSReq when the
+ * AF gave one (no PCF decides the MBS policy here); otherwise priority 8, no pre-emption either way. */
+static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const smf_mbs_qos_flow_t *qos_flow)
+{
+    NGAP_QosFlowLevelQosParameters_t *params = NULL;
+    NGAP_AllocationAndRetentionPriority_t *arp = NULL;
+    NGAP_NonDynamic5QIDescriptor_t *nonDynamic5QI = NULL;
+
+    params = CALLOC(1, sizeof(*params));
+    ogs_assert(params);
+
+    // Non Dynamic 5QI Descriptor - 9.3.1.28 (M)
+    params->qosCharacteristics = CALLOC(1, sizeof(*params->qosCharacteristics));
+    ogs_assert(params->qosCharacteristics);
+    nonDynamic5QI = CALLOC(1, sizeof(*nonDynamic5QI));
+    ogs_assert(nonDynamic5QI);
+    params->qosCharacteristics->present = NGAP_QosCharacteristics_PR_nonDynamic5QI;
+    params->qosCharacteristics->choice.nonDynamic5QI = nonDynamic5QI;
+    nonDynamic5QI->fiveQI = qos_flow->five_qi;
+
+    // Allocation and Retention Priority - 9.3.1.19 (M)
+    arp = CALLOC(1, sizeof(*arp));
+    ogs_assert(arp);
+    params->allocationAndRetentionPriority = arp;
+    arp->priorityLevelARP = qos_flow->arp_present ? qos_flow->arp_priority_level : 8;
+    arp->pre_emptionCapability = qos_flow->arp_present && qos_flow->arp_may_preempt ?
+        NGAP_Pre_emptionCapability_may_trigger_pre_emption : NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption;
+    arp->pre_emptionVulnerability = qos_flow->arp_present && qos_flow->arp_preemptable ?
+        NGAP_Pre_emptionVulnerability_pre_emptable : NGAP_Pre_emptionVulnerability_not_pre_emptable;
+
+    return params;
+}
+
 ogs_pkbuf_t *ngap_build_mbs_session_setup_or_modification_request_transfer(smf_mbs_sess_t *mbs_sess)
 {
     return ngap_build_mbs_session_modification_request_transfer(mbs_sess, false);
@@ -1191,14 +1225,6 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
     NGAP_MBS_QoSFlowsToBeSetupList_t *mBS_QoSFlowsToBeSetupList = NULL;
 
     NGAP_MBS_QoSFlowsToBeSetupItem_t *mBS_QoSFlowsToBeSetupItem = NULL;
-
-    NGAP_QosFlowIdentifier_t *mBS_QoSFlowIdentifier = NULL;
-	NGAP_QosFlowLevelQosParameters_t *mBS_QoSFlowLevelQoSParameters = NULL;
-
-    NGAP_QosCharacteristics_t *qoSCharacteristics = NULL;
-    NGAP_NonDynamic5QIDescriptor_t *nonDynamic5QIDescriptor = NULL;
-
-    NGAP_AllocationAndRetentionPriority_t *allocationAndRetentionPriority = NULL;
 
     ogs_assert(mbs_sess);
 
@@ -1276,8 +1302,6 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
 
         // The QoS flows come from what the AF requested: TS 29.571 MbsSession.mbsServInfo.mbsMediaComps[*].
         // mbsQoSReq, which smf_nmbsmf_handle_mbs_session_create() parses into mbs_sess->mbs_qos_flow_list.
-        // The Allocation and Retention Priority is the reqMbsArp of the mbsQoSReq when the AF gave one (no PCF
-        // decides the MBS policy here); otherwise priority 8, no pre-emption either way.
     {
         smf_mbs_qos_flow_t *qos_flow = NULL;
         ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, qos_flow) {
@@ -1286,46 +1310,10 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
             ASN_SEQUENCE_ADD(&mBS_QoSFlowsToBeSetupList->list, mBS_QoSFlowsToBeSetupItem);
 
             // QoS Flow Identifier - 9.3.1.51 (M)
-            mBS_QoSFlowIdentifier = &mBS_QoSFlowsToBeSetupItem->mBSqosFlowIdentifier;
+            mBS_QoSFlowsToBeSetupItem->mBSqosFlowIdentifier = qos_flow->qfi;
 
             // QoS Flow Level QoS Parameters - 9.3.1.12 (M)
-            mBS_QoSFlowLevelQoSParameters = CALLOC(1, sizeof(*mBS_QoSFlowLevelQoSParameters));
-            ogs_assert(mBS_QoSFlowLevelQoSParameters);
-            mBS_QoSFlowsToBeSetupItem->mBSqosFlowLevelQosParameters = mBS_QoSFlowLevelQoSParameters;
-
-            // Allocation and Retention Priority - 9.3.1.19 (M)
-            allocationAndRetentionPriority = CALLOC(1, sizeof(*allocationAndRetentionPriority));
-            ogs_assert(allocationAndRetentionPriority);
-            mBS_QoSFlowLevelQoSParameters->allocationAndRetentionPriority = allocationAndRetentionPriority;
-            qoSCharacteristics = CALLOC(1, sizeof(*qoSCharacteristics));
-            ogs_assert(qoSCharacteristics);
-            mBS_QoSFlowLevelQoSParameters->qosCharacteristics = qoSCharacteristics;
-
-            // Non Dynamic 5QI Descriptor - 9.3.1.28 (M)
-            nonDynamic5QIDescriptor = CALLOC(1, sizeof(struct NGAP_NonDynamic5QIDescriptor));
-            ogs_assert(nonDynamic5QIDescriptor);
-            qoSCharacteristics->choice.nonDynamic5QI = nonDynamic5QIDescriptor;
-            qoSCharacteristics->present = NGAP_QosCharacteristics_PR_nonDynamic5QI;
-
-            *mBS_QoSFlowIdentifier = qos_flow->qfi;
-
-            // 5QI - INTEGER (M)
-            nonDynamic5QIDescriptor->fiveQI = qos_flow->five_qi;
-
-            // Priority Level - INTEGER (M)
-            allocationAndRetentionPriority->priorityLevelARP = qos_flow->arp_present ? qos_flow->arp_priority_level : 8;
-
-            // Pre-emption Capability - ENUMERATED (M)
-            allocationAndRetentionPriority->pre_emptionCapability =
-                qos_flow->arp_present && qos_flow->arp_may_preempt ?
-                    NGAP_Pre_emptionCapability_may_trigger_pre_emption :
-                    NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption;
-
-            // Pre-emption Vulnerability - ENUMERATED (M)
-            allocationAndRetentionPriority->pre_emptionVulnerability =
-                qos_flow->arp_present && qos_flow->arp_preemptable ?
-                    NGAP_Pre_emptionVulnerability_pre_emptable :
-                    NGAP_Pre_emptionVulnerability_not_pre_emptable;
+            mBS_QoSFlowsToBeSetupItem->mBSqosFlowLevelQosParameters = mbs_qos_flow_level_qos_parameters(qos_flow);
         }
     }
 
@@ -1551,10 +1539,6 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
 
     NGAP_MBS_QoSFlowsToBeSetupList_t *mBS_QoSFlowsToBeSetupList = NULL;
     NGAP_MBS_QoSFlowsToBeSetupItem_t *mBS_QoSFlowsToBeSetupItem = NULL;
-    NGAP_QosFlowLevelQosParameters_t *mBS_QoSFlowLevelQoSParameters = NULL;
-    NGAP_QosCharacteristics_t *qoSCharacteristics = NULL;
-    NGAP_NonDynamic5QIDescriptor_t *nonDynamic5QIDescriptor = NULL;
-    NGAP_AllocationAndRetentionPriority_t *allocationAndRetentionPriority = NULL;
 
     smf_mbs_qos_flow_t *qos_flow = NULL;
 
@@ -1618,8 +1602,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
     gTP_TEID = &sharedNGU_MulticastTNLInformation->gTP_TEID;
     ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, gTP_TEID);
 
-    // MBS QoS Flows To Be Setup List (M) -- 9.3.1.236, the same per-flow construction as the Broadcast transfer above;
-    // no per-flow Allocation and Retention Priority source exists in this SMF's own schema either, same fixed defaults.
+    // MBS QoS Flows To Be Setup List (M) -- 9.3.1.236, as in the broadcast transfer above
     mBS_QoSFlowsToBeSetupList = CALLOC(1, sizeof(*mBS_QoSFlowsToBeSetupList));
     ogs_assert(mBS_QoSFlowsToBeSetupList);
     message.mBS_QoSFlowsToBeSetupList = mBS_QoSFlowsToBeSetupList;
@@ -1630,31 +1613,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
         ASN_SEQUENCE_ADD(&mBS_QoSFlowsToBeSetupList->list, mBS_QoSFlowsToBeSetupItem);
 
         mBS_QoSFlowsToBeSetupItem->mBSqosFlowIdentifier = qos_flow->qfi;
-
-        mBS_QoSFlowLevelQoSParameters = CALLOC(1, sizeof(*mBS_QoSFlowLevelQoSParameters));
-        ogs_assert(mBS_QoSFlowLevelQoSParameters);
-        mBS_QoSFlowsToBeSetupItem->mBSqosFlowLevelQosParameters = mBS_QoSFlowLevelQoSParameters;
-
-        allocationAndRetentionPriority = CALLOC(1, sizeof(*allocationAndRetentionPriority));
-        ogs_assert(allocationAndRetentionPriority);
-        mBS_QoSFlowLevelQoSParameters->allocationAndRetentionPriority = allocationAndRetentionPriority;
-
-        qoSCharacteristics = CALLOC(1, sizeof(*qoSCharacteristics));
-        ogs_assert(qoSCharacteristics);
-        mBS_QoSFlowLevelQoSParameters->qosCharacteristics = qoSCharacteristics;
-
-        nonDynamic5QIDescriptor = CALLOC(1, sizeof(struct NGAP_NonDynamic5QIDescriptor));
-        ogs_assert(nonDynamic5QIDescriptor);
-        qoSCharacteristics->choice.nonDynamic5QI = nonDynamic5QIDescriptor;
-        qoSCharacteristics->present = NGAP_QosCharacteristics_PR_nonDynamic5QI;
-
-        nonDynamic5QIDescriptor->fiveQI = qos_flow->five_qi;
-
-        allocationAndRetentionPriority->priorityLevelARP = 8;
-        allocationAndRetentionPriority->pre_emptionCapability =
-            NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption;
-        allocationAndRetentionPriority->pre_emptionVulnerability =
-            NGAP_Pre_emptionVulnerability_not_pre_emptable;
+        mBS_QoSFlowsToBeSetupItem->mBSqosFlowLevelQosParameters = mbs_qos_flow_level_qos_parameters(qos_flow);
     }
 
     // MBS Session Status (M) -- 9.3.1.217, ENUMERATED (activated, deactivated). mbs_sess->activity_status
