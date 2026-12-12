@@ -79,6 +79,9 @@ amf_mbs_context_unit_exe = executable('amf-mbs-context',
     sources : files('amf-mbs-context-test.c'),
     include_directories : include_directories('../../src/amf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=amf_mbs_multicast_gnb_context_sbi_discover_and_send',
+                 '-Wl,--wrap=ngap_send_distribution_release_response',
+                 '-Wl,--wrap=ngap_send_distribution_setup_failure'],
     dependencies : libamf_dep)
 
 test('amf-mbs-context', amf_mbs_context_unit_exe, is_parallel : false, suite: 'unit')

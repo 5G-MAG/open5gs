@@ -247,7 +247,7 @@ void amf_nnrf_handle_nf_discover(
                         mc_ctx->tmgi.mbs_service_id,
                         OpenAPI_service_name_ToString(service_name));
 
-            amf_mbs_multicast_gnb_context_fail_setup(mc_ctx);
+            amf_mbs_multicast_gnb_context_fail_update(mc_ctx);
             break;
         default:
             ogs_fatal("(NF discover) Not implemented [%s:%d]",
@@ -372,7 +372,7 @@ void amf_nnrf_handle_failed_amf_discovery(
         ogs_error("MBS Multicast gNB Context[%s] Cannot receive SBI message",
                 mc_ctx->tmgi.mbs_service_id);
 
-        amf_mbs_multicast_gnb_context_fail_setup(mc_ctx);
+        amf_mbs_multicast_gnb_context_fail_update(mc_ctx);
         break;
 
     default:

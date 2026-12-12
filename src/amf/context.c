@@ -4007,15 +4007,23 @@ amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
  * services..." sentence); has_area_session_id false means a non-location-dependent session, matched only
  * against other non-location-dependent entries for the same TMGI.
  */
-static bool __multicast_gnb_context_matches(
+static bool __multicast_gnb_context_is_session(
         const amf_mbs_multicast_gnb_context_t *ctx,
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
 {
     if (!ctx->tmgi.mbs_service_id) return false;
     if (strcmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
     if (memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0) return false;
     if (ctx->has_area_session_id != has_area_session_id) return false;
     if (has_area_session_id && ctx->area_session_id != area_session_id) return false;
+    return true;
+}
+
+static bool __multicast_gnb_context_matches(
+        const amf_mbs_multicast_gnb_context_t *ctx,
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+{
+    if (!__multicast_gnb_context_is_session(ctx, tmgi, has_area_session_id, area_session_id)) return false;
     /* the node by its Global RAN Node ID, as for the records of a Broadcast context (amf_mbs_gnb_has_ran_id()) */
     if (ctx->ran_gnb_id_bit_length != gnb->gnb_id_bit_length) return false;
     if (memcmp(&ctx->ran_plmn_id, &gnb->plmn_id, sizeof(ogs_plmn_id_t)) != 0) return false;
@@ -4053,6 +4061,11 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     // Setup Request for the same (session, gNB, area) must not leak a second pool slot. The node that connects
     // anew sets the session up again over its new association.
     ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb);
+    if (ctx && ctx->leaving) {
+        ogs_error("MBS Multicast gNB Context[%s]: the node is still leaving the shared delivery",
+                tmgi->mbs_service_id);
+        return NULL;
+    }
     if (ctx) {
         ctx->gnb_id = gnb->id;
         return ctx;
@@ -4103,31 +4116,66 @@ bool amf_mbs_multicast_gnb_context_release(
     return true;
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.2.4: "If it is the last RAN node controlled by the AMF serving the multicast MBS session
+ * identified by the MBS Session ID or both the MBS Session ID and Area Session ID (if exists), the leave indication is
+ * included." A node still leaving has already told the MB-SMF. */
+bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t *ctx)
+{
+    amf_mbs_multicast_gnb_context_t *other = NULL;
+
+    ogs_assert(ctx);
+    ogs_assert(ctx->tmgi.mbs_service_id);
+
+    ogs_list_for_each(&self.amf_mbs_multicast_gnb_context_list, other) {
+        if (other == ctx || other->leaving)
+            continue;
+        if (__multicast_gnb_context_is_session(
+                    other, &ctx->tmgi, ctx->has_area_session_id, ctx->area_session_id))
+            return false;
+    }
+    return true;
+}
+
 /*
  * The setup of the shared delivery of a Multicast session cannot go on (no Nmbsmf_MBSSession producer, no answer):
  * the gNB that asked is told with a DISTRIBUTION SETUP FAILURE, TS 38.413 clause 8.18.1.3 ("the AMF shall respond with
  * the DISTRIBUTION SETUP FAILURE message to the NG-RAN node with an appropriate cause value."), and the record goes.
+ * A release has no failure message (TS 38.413 V19.4.0 clause 8.18.2.3: "Not applicable."): it is answered all the same.
  */
-void amf_mbs_multicast_gnb_context_fail_setup(amf_mbs_multicast_gnb_context_t *ctx)
+void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *ctx)
+{
+    amf_gnb_t *gnb = NULL;
+
+    ogs_assert(ctx);
+
+    if (ctx->leaving) {
+        amf_mbs_multicast_gnb_context_end_release(ctx);
+        return;
+    }
+
+    gnb = amf_gnb_find_by_id(ctx->gnb_id);
+    if (gnb)
+        ngap_send_distribution_setup_failure(
+                gnb, &ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+    else
+        ogs_warn("MBS Multicast gNB Context: gNB already gone, no Distribution Setup Failure sent");
+
+    amf_mbs_multicast_gnb_context_remove(ctx);
+}
+
+/* The AMF removes the information of the RAN node and answers it (steps 6 and 7 of TS 23.247 V19.3.0 clause 7.2.2.4) */
+void amf_mbs_multicast_gnb_context_end_release(amf_mbs_multicast_gnb_context_t *ctx)
 {
     amf_gnb_t *gnb = NULL;
 
     ogs_assert(ctx);
 
     gnb = amf_gnb_find_by_id(ctx->gnb_id);
-    if (ctx->releasing) {
-        /* A release that cannot reach the MB-SMF: the Distribution Release procedure has no failure message, TS 38.413
-         * V19.4.0 clause 8.18.2.3 (Unsuccessful Operation): "Not applicable." The node gets its response, and the entry
-         * goes. */
-        ogs_error("MBS Multicast gNB Context[%s]: the release cannot be relayed to the MB-SMF",
-                ctx->tmgi.mbs_service_id);
-        if (gnb)
-            ngap_send_distribution_release_response(gnb, &ctx->tmgi);
-    } else if (gnb)
-        ngap_send_distribution_setup_failure(
-                gnb, &ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+    if (gnb)
+        ngap_send_distribution_release_response(gnb, &ctx->tmgi);
     else
-        ogs_warn("MBS Multicast gNB Context: gNB already gone, no Distribution Setup Failure sent");
+        ogs_warn("MBS Multicast gNB Context[%s]: gNB already gone, no Distribution Release Response sent",
+                ctx->tmgi.mbs_service_id);
 
     amf_mbs_multicast_gnb_context_remove(ctx);
 }

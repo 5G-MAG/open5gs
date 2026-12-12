@@ -1278,11 +1278,12 @@ typedef struct amf_mbs_multicast_gnb_context_s {
      * delivery of the session through this AMF. Until then the entry is a setup under way. */
     bool established;
 
-    /* The node asked to release the shared delivery (TS 38.413 clause 8.18.2), and the AMF waits for the MB-SMF's answer
-     * to the ContextUpdate that relays it (TS 29.532 V19.3.0 clause 5.3.2.5.1); the entry goes with that answer.
-     * n2_transfer is the node's MBS Distribution Release Request Transfer, relayed as received; leave_ind is set when no
-     * other node has established shared delivery of the session through this AMF. */
-    bool releasing;
+    /* The node asked to release the shared delivery (TS 38.413 V19.4.0 clause 8.18.2) and the AMF waits for the MB-SMF's
+     * answer to the ContextUpdate that tells it: the entry goes, and the node is answered, with that answer (TS 23.247
+     * V19.3.0 clause 7.2.2.4 steps 3 to 7). leave_ind: the ContextUpdate carries the leave indication, as the node is the
+     * last one of the AMF for the session (and area). n2_transfer: the node's MBS Distribution Release Request Transfer,
+     * relayed as received (TS 29.532 V19.3.0 clause 5.3.2.5.1). */
+    bool leaving;
     bool leave_ind;
     ogs_pkbuf_t *n2_transfer;
 } amf_mbs_multicast_gnb_context_t;
@@ -1561,8 +1562,13 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
  * false when the node had no entry for the session (or area). */
 bool amf_mbs_multicast_gnb_context_release(
         const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb);
+/* Whether no other entry of the AMF, but those leaving, is for the session (and area) of \p ctx */
+bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t *ctx);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
-void amf_mbs_multicast_gnb_context_fail_setup(amf_mbs_multicast_gnb_context_t *ctx);
+/* The ContextUpdate of the entry got no answer from an MB-SMF: a setup fails, a release is answered all the same */
+void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *ctx);
+/* The node of the entry is answered with a DISTRIBUTION RELEASE RESPONSE and the entry goes */
+void amf_mbs_multicast_gnb_context_end_release(amf_mbs_multicast_gnb_context_t *ctx);
 void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);
 
 /* Records that an N2 message of the session (and area) was handed to \p gnb for a request with \p notify_uri (and the

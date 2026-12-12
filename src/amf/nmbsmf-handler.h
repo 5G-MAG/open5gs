@@ -28,7 +28,8 @@ extern "C" {
 
 /*
  * TS 23.247 cl.7.2.1.4 steps 6/7: the MB-SMF's own Nmbsmf_MBSSession_ContextUpdate response, completing
- * the Distribution Setup this AMF is holding open for \p mc_ctx's own gNB. Called with \p mc_ctx already
+ * the Distribution Setup this AMF is holding open for \p mc_ctx's own gNB, or the Distribution Release of a
+ * leaving node (cl.7.2.2.4 steps 5 to 7). Called with \p mc_ctx already
  * resolved and its transaction already removed by the caller (amf-sm.c), the same convention this file's
  * sibling amf_ue/amf_sess response handlers already use.
  */

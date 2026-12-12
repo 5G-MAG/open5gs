@@ -28,23 +28,20 @@ void amf_nmbsmf_mbs_session_handle_context_update(
     ogs_assert(mc_ctx);
     ogs_assert(message);
 
-    gnb = amf_gnb_find_by_id(mc_ctx->gnb_id);
-    if (mc_ctx->releasing) {
-        /* TS 38.413 V19.4.0 clause 8.18.2.2: "Upon receipt of the DISTRIBUTION RELEASE REQUEST message, the AMF shall
-         * send the DISTRIBUTION RELEASE RESPONSE message after successfully removing the corresponding NG-U resource for
-         * the MBS session." The procedure has no failure message, so a failure at the MB-SMF is only logged. */
+    if (mc_ctx->leaving) {
+        /* TS 23.247 V19.3.0 clause 7.2.2.4 steps 5 to 7; the release has no failure message to the node */
         if (message->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT &&
                 message->res_status != OGS_SBI_HTTP_STATUS_OK)
-            ogs_error("MBS Multicast gNB Context[%s]: release ContextUpdate failed [%d]",
+            ogs_error("MBS Multicast gNB Context[%s]: the ContextUpdate of the release failed [%d]",
                     mc_ctx->tmgi.mbs_service_id, message->res_status);
         else
             ogs_info("MBS Multicast gNB Context[%s]: shared delivery released%s", mc_ctx->tmgi.mbs_service_id,
                     mc_ctx->leave_ind ? " (Leave Indication)" : "");
-        if (gnb)
-            ngap_send_distribution_release_response(gnb, &mc_ctx->tmgi);
-        amf_mbs_multicast_gnb_context_remove(mc_ctx);
+        amf_mbs_multicast_gnb_context_end_release(mc_ctx);
         return;
     }
+
+    gnb = amf_gnb_find_by_id(mc_ctx->gnb_id);
     if (!gnb) {
         ogs_warn("MBS Multicast gNB Context[%s]: gNB already gone, "
                 "no Distribution Setup Response/Failure sent",
