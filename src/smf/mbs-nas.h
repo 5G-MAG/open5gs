@@ -66,6 +66,9 @@ typedef struct smf_mbs_nas_session_info_s {
      * spec-incoherent content sent to a real gNB, not merely an internal
      * bookkeeping gap. */
     bool mbs_sess_found;
+    /* Set by the caller: a join the UE is authorized for, or a leave, of a
+     * session found. Applied only once the request is accepted. */
+    bool accepted;
 } smf_mbs_nas_session_info_t;
 
 /*

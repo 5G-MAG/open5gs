@@ -730,10 +730,7 @@ int gsm_handle_pdu_session_modification_request(
                     if (smf_ue_mbs_join_authorized(smf_ue,
                                 &mbs_nas_session_info->tmgi,
                                 mbs_sess->any_ue_ind)) {
-                        smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
-                        ogs_info("[%s:%d] MBS Session[%d]: joined "
-                                "(authorized)",
-                                smf_ue->supi, sess->psi, mbs_sess->index);
+                        mbs_nas_session_info->accepted = true;
                     } else {
                         /* Do not add this UE as joined. Whether the whole
                          * PDU Session Modification Request is rejected (not
@@ -746,9 +743,7 @@ int gsm_handle_pdu_session_modification_request(
                                 smf_ue->supi, sess->psi, mbs_sess->index);
                     }
                 } else { /* SMF_MBS_NAS_OPERATION_LEAVE */
-                    smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
-                    ogs_info("[%s:%d] MBS Session[%d]: left",
-                            smf_ue->supi, sess->psi, mbs_sess->index);
+                    mbs_nas_session_info->accepted = true;
                 }
             } else {
                 ogs_warn("[%s:%d] Requested MBS container: skipped an "
@@ -761,6 +756,35 @@ int gsm_handle_pdu_session_modification_request(
         /* mbs_nas_session_info_list is freed below, once it is known whether
          * the MBS-only response branch needs it first -- not here, since
          * that branch (immediately following this block) still reads it. */
+    }
+
+    /* A rejected join request leaves the UE as it was: its joins and leaves
+     * are applied only when the request is not refused below.
+     * TS 23.247 V19.3.0, clause 7.2.1.3, step 4. */
+    if (has_mbs_container && !(any_join_unauthorized &&
+            !(pdu_session_modification_request->presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) &&
+            !(pdu_session_modification_request->presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT))) {
+        smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
+
+        ogs_list_for_each(&mbs_nas_session_info_list, mbs_nas_session_info) {
+            smf_mbs_sess_t *mbs_sess;
+
+            if (!mbs_nas_session_info->accepted)
+                continue;
+            mbs_sess = smf_mbs_sess_find_by_tmgi(&mbs_nas_session_info->tmgi);
+            ogs_assert(mbs_sess);
+            if (mbs_nas_session_info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
+                smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+                ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
+                        smf_ue->supi, sess->psi, mbs_sess->index);
+            } else {
+                smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+                ogs_info("[%s:%d] MBS Session[%d]: left",
+                        smf_ue->supi, sess->psi, mbs_sess->index);
+            }
+        }
     }
 
     if (has_mbs_container &&

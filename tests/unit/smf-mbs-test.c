@@ -7972,6 +7972,7 @@ static void test_refused_join_in_a_request_of_several_tmgis(void)
     rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B);
     join_check_refusal(rv);
     join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));      /* nor the TMGI that alone would be accepted */
     CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
     join_fixture_final(&f);
 
