@@ -28,6 +28,16 @@ void amf_nmbsmf_mbs_session_handle_context_update(
     ogs_assert(mc_ctx);
     ogs_assert(message);
 
+    if (mc_ctx->leaving) {
+        /* TS 23.247 V19.3.0 clause 7.2.2.4 steps 5 to 7; the release has no failure message to the node */
+        if (message->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT &&
+                message->res_status != OGS_SBI_HTTP_STATUS_OK)
+            ogs_error("MBS Multicast gNB Context[%s]: ContextUpdate with the leave indication failed [%d]",
+                    mc_ctx->tmgi.mbs_service_id, message->res_status);
+        amf_mbs_multicast_gnb_context_end_release(mc_ctx);
+        return;
+    }
+
     gnb = amf_gnb_find_by_id(mc_ctx->gnb_id);
     if (!gnb) {
         ogs_warn("MBS Multicast gNB Context[%s]: gNB already gone, "

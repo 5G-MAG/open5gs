@@ -15,6 +15,11 @@
 #include "ngap-build.h"
 #include "ngap-handler.h"
 #include "nmbsmf-build.h"
+#include "nmbsmf-handler.h"
+#include "nnrf-handler.h"
+#include "sbi-path.h"
+#include "ngap-path.h"
+#include "metrics.h"
 
 static int checks, failures;
 
@@ -91,6 +96,7 @@ static int amf_context_setup(void)
     rmdir(dir);
 
     if (ogs_app_parse_local_conf("amf") != OGS_OK) return OGS_ERROR;
+    amf_metrics_init();
     ogs_sbi_context_init(OpenAPI_nf_type_AMF);
     amf_context_init();
     if (ogs_sbi_context_parse_config("amf", "nrf", "scp") != OGS_OK) return OGS_ERROR;
@@ -415,6 +421,163 @@ static void test_multicast_release_removes_the_node(void)
     ogs_free(b->sctp.sock);
     ogs_free(a);
     ogs_free(b);
+}
+
+/* What the AMF sent for the shared delivery of a multicast session: the ContextUpdate requests to the MB-SMF (caught by
+ * wrapping their sending, ld --wrap) and the answers to the nodes */
+static amf_mbs_multicast_gnb_context_t *updated[4];
+static int num_updated;
+static amf_gnb_t *released_to[4];
+static int num_released;
+static int num_setup_failures;
+
+int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+        OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(void *context, void *data), amf_mbs_multicast_gnb_context_t *mc_ctx, void *data);
+int __wrap_ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi);
+int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+
+int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+        OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(void *context, void *data), amf_mbs_multicast_gnb_context_t *mc_ctx, void *data)
+{
+    CHECK(service_name == OpenAPI_service_name_nmbsmf_mbssession);
+    CHECK(build == amf_nmbsmf_mbs_session_build_context_update);
+    if (num_updated < (int)OGS_ARRAY_SIZE(updated))
+        updated[num_updated++] = mc_ctx;
+    return OGS_OK;
+}
+
+int __wrap_ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi)
+{
+    if (num_released < (int)OGS_ARRAY_SIZE(released_to))
+        released_to[num_released++] = gnb;
+    return OGS_OK;
+}
+
+int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+{
+    num_setup_failures++;
+    return OGS_OK;
+}
+
+/* An NG-RAN node connected to the AMF, with its own association */
+static amf_gnb_t *add_gnb(uint32_t gnb_id, uint16_t port)
+{
+    amf_gnb_t *node = make_gnb(gnb_id), *gnb;
+    ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
+
+    addr->ogs_sa_family = AF_INET;
+    addr->ogs_sin_port = htobe16(port);
+    gnb = amf_gnb_add(ogs_sock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), addr);
+    ogs_assert(gnb);
+    gnb->plmn_id = node->plmn_id;
+    gnb->gnb_id = node->gnb_id;
+    gnb->gnb_id_bit_length = node->gnb_id_bit_length;
+    memcpy(gnb->gnb_id_buf, node->gnb_id_buf, sizeof(gnb->gnb_id_buf));
+    ogs_free(node);
+    return gnb;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.4: "If it is the last RAN node controlled by the AMF serving the multicast MBS session
+ * identified by the MBS Session ID or both the MBS Session ID and Area Session ID (if exists), the leave indication is
+ * included." In steps 5 to 7 the MB-SMF responds, then the AMF removes the node and answers it. The release has no
+ * failure message, TS 38.413 V19.4.0 clause 8.18.2.3: "Not applicable." */
+static void test_release_of_the_last_node_waits_for_the_mb_smf(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = add_gnb(0x100, 1001), *b = add_gnb(0x200, 1002);
+    amf_mbs_multicast_gnb_context_t *ctx, *next;
+    ogs_pool_id_t a1, a1_area;
+    ogs_sbi_nf_instance_t *instance;
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t answer;
+    ogs_sbi_xact_t *xact;
+    cJSON *json;
+
+    instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    instance->nf_type = OpenAPI_nf_type_AMF;
+    ogs_sbi_self()->nf_instance = instance;
+    num_updated = num_released = num_setup_failures = 0;
+
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    ctx->established = true;
+    a1 = ctx->id;
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, true, 5, a);
+    ctx->established = true;
+    a1_area = ctx->id;
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, b);
+    ctx->established = true;
+
+    /* another node of the AMF still serves the session: the node is answered at once, the MB-SMF is not told */
+    receive_distribution_release_request(b, &t1, false, 0);
+    CHECK(num_updated == 0);
+    CHECK(num_released == 1 && released_to[0] == b);
+    CHECK(amf_mbs_multicast_gnb_context_find(&t1, false, 0, b) == NULL);
+
+    /* the last node: the leave indication goes to the MB-SMF and the node waits for its answer */
+    receive_distribution_release_request(a, &t1, false, 0);
+    ctx = amf_mbs_multicast_gnb_context_find_by_id(a1);
+    CHECK(num_updated == 1 && ctx && updated[0] == ctx);
+    CHECK(num_released == 1);
+    if (ctx) {
+        request = amf_nmbsmf_mbs_session_build_context_update(ctx, NULL);
+        CHECK(request && request->http.content);
+        json = request && request->http.content ? cJSON_Parse(request->http.content) : NULL;
+        CHECK(json && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "leaveInd")));
+        /* requestedAction, TS 29.532 V19.3.0 table 6.2.6.2.5-1: "This IE shall be set by an SMF." */
+        CHECK(json && !cJSON_GetObjectItemCaseSensitive(json, "requestedAction"));
+        CHECK(json && cJSON_GetObjectItemCaseSensitive(json, "ranNodeId"));
+        if (json) cJSON_Delete(json);
+        if (request) ogs_sbi_request_free(request);
+    }
+
+    /* a repeated release, or a setup of the node before the answer, starts nothing */
+    receive_distribution_release_request(a, &t1, false, 0);
+    CHECK(num_updated == 1 && num_released == 1);
+    CHECK(amf_mbs_multicast_gnb_context_create(&t1, false, 0, a) == NULL);
+
+    /* the MB-SMF answers "204 No Content": the node is removed and answered */
+    memset(&answer, 0, sizeof(answer));
+    answer.res_status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
+    ctx = amf_mbs_multicast_gnb_context_find_by_id(a1);
+    if (ctx)
+        amf_nmbsmf_mbs_session_handle_context_update(ctx, &answer);
+    CHECK(amf_mbs_multicast_gnb_context_find_by_id(a1) == NULL);
+    CHECK(num_released == 2 && released_to[1] == a);
+    CHECK(num_setup_failures == 0);
+
+    /* the location dependent part of the session has its own last node; without an answer of the MB-SMF the node is
+     * answered all the same, with no DISTRIBUTION SETUP FAILURE */
+    receive_distribution_release_request(a, &t1, true, 5);
+    ctx = amf_mbs_multicast_gnb_context_find_by_id(a1_area);
+    CHECK(num_updated == 2 && ctx && updated[1] == ctx);
+    CHECK(num_released == 2);
+    if (ctx) {
+        xact = ogs_sbi_xact_add(ctx->id, &ctx->sbi, OpenAPI_service_name_nmbsmf_mbssession, NULL, NULL, NULL, NULL);
+        CHECK(xact != NULL);
+        if (xact)
+            amf_nnrf_handle_failed_amf_discovery(xact);
+    }
+    CHECK(amf_mbs_multicast_gnb_context_find_by_id(a1_area) == NULL);
+    CHECK(num_released == 3 && released_to[2] == a);
+    CHECK(num_setup_failures == 0);
+
+    /* a node whose setup is under way is answered at once, as before */
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, b);
+    CHECK(ctx != NULL);
+    receive_distribution_release_request(b, &t1, false, 0);
+    CHECK(num_updated == 2);
+    CHECK(num_released == 4 && released_to[3] == b);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_multicast_gnb_context_list, next, ctx)
+        amf_mbs_multicast_gnb_context_remove(ctx);
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
 }
 
 /* The nodes an N2 message was handed to */
@@ -922,11 +1085,13 @@ int main(void)
     test_notify_uri_is_replaced();
     test_multicast_context_update_carries_ran_node_id();
     test_multicast_release_removes_the_node();
+    test_release_of_the_last_node_waits_for_the_mb_smf();
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();
+    amf_metrics_final();
     ogs_app_terminate();
 
     printf("amf-mbs-context: %d checks, %d failures\n", checks, failures);

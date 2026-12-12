@@ -296,7 +296,6 @@ int amf_mbs_multicast_gnb_context_sbi_discover_and_send(
 {
     int rv;
     ogs_sbi_xact_t *xact = NULL;
-    amf_gnb_t *gnb = NULL;
 
     ogs_assert(service_name);
     ogs_assert(mc_ctx);
@@ -314,15 +313,7 @@ int amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         ogs_error("amf_mbs_multicast_gnb_context_sbi_discover_and_send() failed");
         if (xact)
             ogs_sbi_xact_remove(xact);
-        // No NAS message applies here (this is non-UE-associated NGAP signalling) -- the honest
-        // response this failure needs is the same DistributionSetupFailure the caller would have
-        // sent without ever trying, matching ngap_handle_distribution_setup_request()'s own
-        // reasoning before this client existed.
-        gnb = amf_gnb_find_by_id(mc_ctx->gnb_id);
-        if (gnb)
-            ngap_send_distribution_setup_failure(
-                    gnb, &mc_ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
-        amf_mbs_multicast_gnb_context_remove(mc_ctx);
+        amf_mbs_multicast_gnb_context_fail_update(mc_ctx);
         return rv;
     }
 
