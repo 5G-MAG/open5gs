@@ -6136,7 +6136,8 @@ void ngap_handle_distribution_release_request(
     amf_mbs_multicast_gnb_context_release(&tmgi,
             MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, gnb);
 
-    ngap_send_distribution_release_response(gnb, &tmgi);
+    ngap_send_distribution_release_response(gnb, &tmgi,
+            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0);
 
     ogs_free(tmgi.mbs_service_id);
 }

@@ -920,7 +920,8 @@ int ngap_send_distribution_setup_response(
     return rv;
 }
 
-int ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi)
+int ngap_send_distribution_release_response(
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
 {
     int rv;
     ogs_pkbuf_t *ngap_buffer;
@@ -930,7 +931,7 @@ int ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi)
 
     ogs_debug("DISTRIBUTION RELEASE RESPONSE");
 
-    ngap_buffer = ngap_build_distribution_release_response(tmgi);
+    ngap_buffer = ngap_build_distribution_release_response(tmgi, has_area_session_id, area_session_id);
     if (!ngap_buffer) {
         ogs_error("ngap_build_distribution_release_response() failed");
         return OGS_ERROR;

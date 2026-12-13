@@ -143,7 +143,8 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
  * answers with a Response, whether or not it held any state to release (this AMF's shared-delivery registry, TS 23.247 cl.7.2.1.4, is not
  * built yet -- releasing nothing it never tracked is not a fabrication, it is vacuously correct).
  */
-ogs_pkbuf_t *ngap_build_distribution_release_response(ogs_tmgi_t *tmgi);
+ogs_pkbuf_t *ngap_build_distribution_release_response(
+        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
 
 /* MULTICAST GROUP PAGING (TS 38.413 cl.8.5.2); see the definition for what is and is not built. */
 ogs_pkbuf_t *ngap_build_multicast_group_paging(

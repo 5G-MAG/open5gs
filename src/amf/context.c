@@ -4172,7 +4172,7 @@ void amf_mbs_multicast_gnb_context_end_release(amf_mbs_multicast_gnb_context_t *
 
     gnb = amf_gnb_find_by_id(ctx->gnb_id);
     if (gnb)
-        ngap_send_distribution_release_response(gnb, &ctx->tmgi);
+        ngap_send_distribution_release_response(gnb, &ctx->tmgi, ctx->has_area_session_id, ctx->area_session_id);
     else
         ogs_warn("MBS Multicast gNB Context[%s]: gNB already gone, no Distribution Release Response sent",
                 ctx->tmgi.mbs_service_id);
