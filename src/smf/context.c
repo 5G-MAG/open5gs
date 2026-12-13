@@ -5306,11 +5306,8 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 
     {
         smf_mbs_qos_flow_t *qos_flow = NULL, *next_qos_flow = NULL;
-        ogs_list_for_each_safe(&smf_mbs_sess->mbs_qos_flow_list, next_qos_flow, qos_flow) {
-            if (qos_flow->med_comp_num)
-                ogs_free(qos_flow->med_comp_num);
-            ogs_free(qos_flow);
-        }
+        ogs_list_for_each_safe(&smf_mbs_sess->mbs_qos_flow_list, next_qos_flow, qos_flow)
+            smf_mbs_qos_flow_free(qos_flow);
     }
 
     {
@@ -5761,14 +5758,19 @@ static bool smf_mbs_qos_flow_set_qer_bit_rates(const smf_mbs_qos_flow_t *flow, o
     return changed;
 }
 
-/* The downlink PDR, FAR and QER of one MBS QoS flow (see below). precedence is the ordinal of the flow, from 1: a
+/* Added to the Precedence of the PDR of a flow without SDF filters, which matches every packet: the PDRs with
+ * filters are looked up first (TS 29.244 clause 5.2.1). */
+#define SMF_MBS_UNFILTERED_PRECEDENCE (UINT32_C(1) << 31)
+
+/* The downlink PDR, FAR and QER of one MBS QoS flow (see below). ordinal is the ordinal of the flow, from 1: a
  * Precedence of 0 is not sent (ogs_pfcp_build_create_pdr() leaves it out) and the MB-UPF requires the IE. */
 static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
-        smf_mbs_sess_t *mbs_sess, const smf_mbs_qos_flow_t *flow, uint32_t precedence)
+        smf_mbs_sess_t *mbs_sess, const smf_mbs_qos_flow_t *flow, uint32_t ordinal)
 {
     ogs_pfcp_pdr_t *dl_pdr = NULL;
     ogs_pfcp_far_t *dl_far = NULL;
     ogs_pfcp_qer_t *dl_qer = NULL;
+    int i;
 
     ogs_assert(mbs_sess);
 
@@ -5776,7 +5778,15 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
     dl_pdr = ogs_pfcp_pdr_add(&mbs_sess->pfcp);
     ogs_assert(dl_pdr);
     dl_pdr->src_if = OGS_PFCP_INTERFACE_CORE;
-    dl_pdr->precedence = precedence;
+    dl_pdr->precedence = ordinal + (flow->num_of_flow_desc ? 0 : SMF_MBS_UNFILTERED_PRECEDENCE);
+
+    /* TS 29.244 table 7.5.2.2-2, SDF Filter: "this IE shall identify the SDF filter to match for the incoming
+     * packet"; the PDR points to the descriptions of the flow. */
+    for (i = 0; i < flow->num_of_flow_desc; i++) {
+        dl_pdr->flow[i].fd = 1;
+        dl_pdr->flow[i].description = flow->flow_desc[i];
+    }
+    dl_pdr->num_of_flow = flow->num_of_flow_desc;
 
     // For the PDR in MBS
     if (mbs_sess->ssm) {
@@ -5917,6 +5927,39 @@ static bool smf_mbs_qos_flow_same_media_component(
     return strcmp(a->med_comp_num, b->med_comp_num) == 0;
 }
 
+/* The flow that stays, flow, takes over the descriptions its PDR points to from old. The MB-UPF is not told of
+ * other descriptions (that needs an Update PDR), so it keeps those it has. */
+static void smf_mbs_qos_flow_keep_sdf_filters(smf_mbs_qos_flow_t *flow, smf_mbs_qos_flow_t *old)
+{
+    bool same = flow->num_of_flow_desc == old->num_of_flow_desc;
+    char *swap[OGS_MAX_NUM_OF_FLOW_IN_PDR];
+    int i, num;
+
+    for (i = 0; same && i < flow->num_of_flow_desc; i++)
+        same = strcmp(flow->flow_desc[i], old->flow_desc[i]) == 0;
+    if (!same)
+        ogs_warn("MBS QoS flow [QFI:%d]: the MB-UPF keeps the SDF filters of the flow, the new mbsFlowDescs of media "
+                "component %s are not applied", old->qfi, old->med_comp_num ? old->med_comp_num : "?");
+
+    memcpy(swap, flow->flow_desc, sizeof(swap));
+    num = flow->num_of_flow_desc;
+    memcpy(flow->flow_desc, old->flow_desc, sizeof(swap));
+    flow->num_of_flow_desc = old->num_of_flow_desc;
+    memcpy(old->flow_desc, swap, sizeof(swap));
+    old->num_of_flow_desc = num;
+}
+
+void smf_mbs_qos_flow_free(smf_mbs_qos_flow_t *flow)
+{
+    int i;
+
+    if (flow->med_comp_num)
+        ogs_free(flow->med_comp_num);
+    for (i = 0; i < flow->num_of_flow_desc; i++)
+        ogs_free(flow->flow_desc[i]);
+    ogs_free(flow);
+}
+
 /* Replaces the QoS flows of an MBS session by new_flows (their key and 5QI set, QFI and PDR not), and the
  * user plane rules with them: a flow with the key of a flow of the session keeps its QFI and its rules, another
  * flow gets the lowest free QFI and a PDR, a FAR and a QER, a flow of the session that is not in new_flows is
@@ -5961,8 +6004,8 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     }
 
     ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old)
-        if (old->pdr && old->pdr->precedence > precedence)
-            precedence = old->pdr->precedence;
+        if (old->pdr && old->pdr->precedence % SMF_MBS_UNFILTERED_PRECEDENCE > precedence)
+            precedence = old->pdr->precedence % SMF_MBS_UNFILTERED_PRECEDENCE;
 
     /* flows that stay */
     ogs_list_for_each(new_flows, flow) {
@@ -6003,6 +6046,13 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     ogs_list_for_each(new_flows, flow)
         if (flow->pdr && smf_mbs_qos_flow_set_qer_bit_rates(flow, flow->pdr->qer))
             change->updated[change->num_updated++] = flow->pdr;
+    ogs_list_for_each(new_flows, flow) {
+        if (!flow->pdr)
+            continue;
+        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old)
+            if (old->pdr == flow->pdr)
+                smf_mbs_qos_flow_keep_sdf_filters(flow, old);
+    }
 
     /* The rules of the flows that come are added first. */
     ogs_list_for_each(new_flows, flow) {
@@ -6034,9 +6084,7 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
             ogs_pfcp_qer_remove(old->pdr->qer);
             ogs_pfcp_pdr_remove(old->pdr);
         }
-        if (old->med_comp_num)
-            ogs_free(old->med_comp_num);
-        ogs_free(old);
+        smf_mbs_qos_flow_free(old);
     }
 
     ogs_list_for_each_safe(new_flows, next, flow) {

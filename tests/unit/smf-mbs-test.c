@@ -2032,6 +2032,142 @@ static void test_update(void)
 /* TS 29.532 V18.6.0 cl. 5.3.2.3.1 step 2b: "If the MBS service area received in the request cannot be entirely
  * covered by the MB-SMF service area, the MB-SMF shall reduce the MBS service area to be within the MB-SMF service
  * area and continue the Update service operation using the reduced MBS service area." */
+/* The Flow Description of SDF filter j of a Create PDR, or "" */
+static const char *create_pdr_flow_description(ogs_pfcp_tlv_create_pdr_t *create_pdr, int j)
+{
+    static char text[256];
+    ogs_pfcp_sdf_filter_t sdf;
+
+    text[0] = '\0';
+    if (!create_pdr->pdi.sdf_filter[j].presence)
+        return text;
+    memset(&sdf, 0, sizeof(sdf));
+    if (ogs_pfcp_parse_sdf_filter(&sdf, (ogs_tlv_octet_t *)&create_pdr->pdi.sdf_filter[j]) > 0 && sdf.fd &&
+            sdf.flow_description_len < sizeof(text)) {
+        memcpy(text, sdf.flow_description, sdf.flow_description_len);
+        text[sdf.flow_description_len] = '\0';
+    }
+    return text;
+}
+
+/* The Create PDR of the PDR pdr_id in the parsed request, or NULL */
+static ogs_pfcp_tlv_create_pdr_t *create_pdr_of(ogs_pfcp_tlv_create_pdr_t *create_pdr, int max, uint16_t pdr_id)
+{
+    int i;
+
+    for (i = 0; i < max && create_pdr[i].presence; i++)
+        if (create_pdr[i].pdr_id.presence && create_pdr[i].pdr_id.u16 == pdr_id)
+            return &create_pdr[i];
+    return NULL;
+}
+
+/* TS 29.571 MbsMediaComp, mbsFlowDescs: "Contains the flow description for the MBS Downlink IP flow(s)." The PDR of
+ * each MBS QoS flow carries them as SDF filters (TS 29.244 table 7.5.2.2-2), and a PDR without filters, which matches
+ * every packet, is looked up after those with filters (TS 29.244 clause 5.2.1: "Only the highest precedence PDR
+ * matching the packet shall be selected"). */
+static void test_flow_sdf_filters(void)
+{
+    static const char *const serv_info =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 232.1.1.1 5004\"],"
+        "\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"3\":{\"mbsMedCompNum\":3,\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 232.1.1.1 5006\","
+        "\"permit out 17 from 10.0.0.1 to 232.1.1.1 5008\"],\"mbsQoSReq\":{\"5qi\":9}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_tlv_create_pdr_t *pdr1, *pdr2, *pdr3;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(count_flows(mbs_sess) == 3);
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_establishment_request_t *req = &msg->pfcp_session_establishment_request;
+
+        pdr1 = create_pdr_of(req->create_pdr, OGS_ARRAY_SIZE(req->create_pdr), flow_of(mbs_sess, "1")->pdr->id);
+        pdr2 = create_pdr_of(req->create_pdr, OGS_ARRAY_SIZE(req->create_pdr), flow_of(mbs_sess, "2")->pdr->id);
+        pdr3 = create_pdr_of(req->create_pdr, OGS_ARRAY_SIZE(req->create_pdr), flow_of(mbs_sess, "3")->pdr->id);
+        CHECK(pdr1 && pdr2 && pdr3);
+        if (pdr1 && pdr2 && pdr3) {
+            CHECK(!pdr1->pdi.sdf_filter[0].presence);
+            CHECK(strcmp(create_pdr_flow_description(pdr2, 0), "permit out 17 from 10.0.0.1 to 232.1.1.1 5004") == 0);
+            CHECK(!pdr2->pdi.sdf_filter[1].presence);
+            CHECK(strcmp(create_pdr_flow_description(pdr3, 0), "permit out 17 from 10.0.0.1 to 232.1.1.1 5006") == 0);
+            CHECK(strcmp(create_pdr_flow_description(pdr3, 1), "permit out 17 from 10.0.0.1 to 232.1.1.1 5008") == 0);
+            CHECK(!pdr3->pdi.sdf_filter[2].presence);
+            /* a lower value is a higher precedence */
+            CHECK(pdr2->precedence.u32 < pdr1->precedence.u32 && pdr3->precedence.u32 < pdr1->precedence.u32);
+            CHECK(pdr2->precedence.u32 != pdr3->precedence.u32);
+        }
+    }
+
+    /* a media component with a flow description comes: its Create PDR carries it, before the PDR without filters */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/4",
+            "{\"mbsMedCompNum\":4,\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 232.1.1.1 5010\"],"
+            "\"mbsQoSReq\":{\"5qi\":9}}") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_added == 1);
+    if (update.flow_change.num_added == 1) {
+        ogs_pfcp_tlv_create_pdr_t *pdr4;
+
+        msg = build_and_parse_modification(mbs_sess, &update.flow_change);
+        CHECK(msg != NULL);
+        pdr4 = msg ? &msg->pfcp_session_modification_request.create_pdr[0] : NULL;
+        CHECK(pdr4 && pdr4->presence);
+        if (pdr4 && pdr4->presence)
+            CHECK(strcmp(create_pdr_flow_description(pdr4, 0), "permit out 17 from 10.0.0.1 to 232.1.1.1 5010") == 0);
+        CHECK(flow_of(mbs_sess, "4")->pdr->precedence < flow_of(mbs_sess, "1")->pdr->precedence);
+        CHECK(flow_of(mbs_sess, "4")->pdr->precedence > flow_of(mbs_sess, "3")->pdr->precedence);
+    }
+
+    /* a flow that stays keeps the filters the MB-UPF has, and its PDR still points to them */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "8") == SMF_MBS_UPDATE_OK);
+    {
+        smf_mbs_qos_flow_t *flow = flow_of(mbs_sess, "2");
+
+        CHECK(flow && flow->num_of_flow_desc == 1 && flow->pdr->num_of_flow == 1 &&
+                flow->pdr->flow[0].description == flow->flow_desc[0] &&
+                strcmp(flow->flow_desc[0], "permit out 17 from 10.0.0.1 to 232.1.1.1 5004") == 0);
+    }
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/2/mbsFlowDescs/0", "\"permit out 17 from 10.0.0.1 to 232.1.1.1 6000\"") ==
+            SMF_MBS_UPDATE_OK);
+    {
+        smf_mbs_qos_flow_t *flow = flow_of(mbs_sess, "2");
+
+        CHECK(flow && flow->num_of_flow_desc == 1 && flow->pdr->flow[0].description == flow->flow_desc[0] &&
+                strcmp(flow->flow_desc[0], "permit out 17 from 10.0.0.1 to 232.1.1.1 5004") == 0);
+    }
+
+    smf_mbs_sess_release(mbs_sess);
+
+    /* more flow descriptions in one media component than the SDF filters of one PDR */
+    {
+        char text[2048];
+        size_t len;
+        int i;
+        cJSON *json;
+        OpenAPI_mbs_service_info_t *info;
+
+        len = (size_t)snprintf(text, sizeof(text), "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsFlowDescs\":[");
+        for (i = 0; i <= OGS_MAX_NUM_OF_FLOW_IN_PDR; i++)
+            len += (size_t)snprintf(text + len, sizeof(text) - len, "%s\"permit out 17 from 10.0.0.1 to 232.1.1.1 %d\"",
+                    i ? "," : "", 5000 + i);
+        snprintf(text + len, sizeof(text) - len, "],\"mbsQoSReq\":{\"5qi\":9}}}}");
+        json = cJSON_Parse(text);
+        info = OpenAPI_mbs_service_info_parseFromJSON(json);
+        cJSON_Delete(json);
+        CHECK(info != NULL);
+        if (info) {
+            CHECK(smf_nmbsmf_mbs_flow_descriptions_check(info, &detail) == SMF_NMBSMF_FLOW_DESC_TOO_MANY);
+            OpenAPI_mbs_service_info_free(info);
+        }
+    }
+}
+
 static void test_update_reduced_area(void)
 {
     ogs_mbs_service_area_t *saved = smf_self()->mbs_service_area;
@@ -9367,6 +9503,7 @@ int main(void)
     test_enforced_bit_rates();
     test_json_patch();
     test_update();
+    test_flow_sdf_filters();
     test_update_reduced_area();
     test_amf_entries();
     test_status_subscription();

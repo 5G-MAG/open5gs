@@ -100,6 +100,7 @@ typedef enum smf_nmbsmf_flow_desc_result_e {
     SMF_NMBSMF_FLOW_DESC_OK = 0,
     SMF_NMBSMF_FLOW_DESC_RESTRICTION,
     SMF_NMBSMF_FLOW_DESC_MALFORMED,
+    SMF_NMBSMF_FLOW_DESC_TOO_MANY,      /* more in one media component than the SDF filters of one PDR */
 } smf_nmbsmf_flow_desc_result_e;
 
 smf_nmbsmf_flow_desc_result_e smf_nmbsmf_flow_description_check(const char *flow_desc, const char **detail);

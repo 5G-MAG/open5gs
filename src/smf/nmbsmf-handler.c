@@ -593,6 +593,14 @@ smf_nmbsmf_flow_desc_result_e smf_nmbsmf_mbs_flow_descriptions_check(
 
         if (!media_comp || !media_comp->mbs_flow_descs)
             continue;
+        if (media_comp->mbs_flow_descs->count > OGS_MAX_NUM_OF_FLOW_IN_PDR) {
+            if (detail) {
+                snprintf(message, sizeof(message), "[mbsFlowDescs] of media component %s: more than %d",
+                        pair->key ? pair->key : "?", OGS_MAX_NUM_OF_FLOW_IN_PDR);
+                *detail = message;
+            }
+            return SMF_NMBSMF_FLOW_DESC_TOO_MANY;
+        }
         OpenAPI_list_for_each(media_comp->mbs_flow_descs, desc_node) {
             const char *fault = NULL;
             smf_nmbsmf_flow_desc_result_e result =

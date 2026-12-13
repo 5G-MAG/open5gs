@@ -501,6 +501,13 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
             }
             if (pair->key)
                 flow->med_comp_num = ogs_strdup(pair->key);
+            /* checked: no more than the SDF filters of one PDR */
+            if (media_comp->mbs_flow_descs) {
+                OpenAPI_lnode_t *desc_node;
+
+                OpenAPI_list_for_each(media_comp->mbs_flow_descs, desc_node)
+                    flow->flow_desc[flow->num_of_flow_desc++] = ogs_strdup(desc_node->data);
+            }
             ogs_list_add(flows, flow);
         }
     }
@@ -592,9 +599,7 @@ static void qos_flows_free(ogs_list_t *flows)
 
     ogs_list_for_each_safe(flows, next, flow) {
         ogs_list_remove(flows, flow);
-        if (flow->med_comp_num)
-            ogs_free(flow->med_comp_num);
-        ogs_free(flow);
+        smf_mbs_qos_flow_free(flow);
     }
 }
 

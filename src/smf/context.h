@@ -939,9 +939,15 @@ typedef struct smf_mbs_qos_flow_s {
      * for the default flow of a session without MBS service information. An update keeps the QFI and the user
      * plane rules of the flow with the same key. */
     char *med_comp_num;
+    /* The mbsFlowDescs of the media component: the SDF filters of the PDR of the flow. A flow without them matches
+     * every packet of the session. */
+    int num_of_flow_desc;
+    char *flow_desc[OGS_MAX_NUM_OF_FLOW_IN_PDR];
     /* The downlink PDR of the flow in the PFCP session (its FAR and QER are the PDR's own) */
     ogs_pfcp_pdr_t *pdr;
 } smf_mbs_qos_flow_t;
+
+void smf_mbs_qos_flow_free(smf_mbs_qos_flow_t *flow);
 
 /* TS 29.571 MbsFsaId (a 24-bit value, hex-encoded on the wire), as carried in TS 29.532's
  * MbsSession.mbsFsaIdList (MBS Session Create/Update request). */
