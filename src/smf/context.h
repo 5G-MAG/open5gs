@@ -1464,10 +1464,13 @@ typedef struct smf_mbs_flow_change_s {
         uint16_t pdr_id;
         uint32_t far_id;
         uint32_t qer_id;
+        uint8_t qfi;
     } removed[OGS_MAX_NUM_OF_PDR];
     int num_updated;        /* flows that stay and whose QER has other bit rates */
     ogs_pfcp_pdr_t *updated[OGS_MAX_NUM_OF_PDR];
     bool qos_changed;       /* a flow that stays has another 5QI, ARP or flow bit rate */
+    int num_modified;       /* those flows */
+    uint8_t modified_qfi[OGS_MAX_NUM_OF_PDR];
 } smf_mbs_flow_change_t;
 
 bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *change);

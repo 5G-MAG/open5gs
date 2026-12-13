@@ -96,9 +96,12 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
 /* Namf_MBSCommunication_N2MessageTransfer of a multicast MBS session (TS 29.518 V19.8.0 clause 5.7.2.2): what a request is built from
  * (the data of the builder) */
 typedef struct smf_namf_n2_transfer_param_s {
-    OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* MBS_SES_ACT_REQ or MBS_SES_DEACT_REQ */
+    OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* MBS_SES_ACT_REQ, MBS_SES_DEACT_REQ or MBS_SES_UPD_REQ */
     /* the AMF instance the request is for: the NG-RAN Node IDs stored with it are the ranNodeIdList of the request */
     const char *amf_instance_id;
+    /* MBS_SES_UPD_REQ: whether it carries the MBS service area, and the MBS QoS flow changes it carries (NULL for none) */
+    bool area;
+    const smf_mbs_flow_change_t *flows;
 } smf_namf_n2_transfer_param_t;
 
 /* TS 29.518 V19.8.0 table 6.6.8-1, Namf_MBSCommunication feature number 1: RAN-ID-LIST */

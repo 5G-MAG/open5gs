@@ -308,7 +308,8 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
  * stored in the context (smf_mbs_sess_t.shared_node_list), once for each AMF. Returns the number of requests that could not be
  * handed to the SBI, and sends nothing when no AMF is stored.
  */
-int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
+        bool area, const smf_mbs_flow_change_t *flows);
 
 /* Namf_MBSBroadcast ContextUpdate towards the one AMF param->amf, built from \p param (which has to stay valid until
  * the request is built). Returns OGS_OK when the request was handed to the SBI. */

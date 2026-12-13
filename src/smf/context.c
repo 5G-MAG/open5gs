@@ -5974,8 +5974,10 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
             if (flow->five_qi != old->five_qi || flow->arp_present != old->arp_present ||
                     flow->arp_priority_level != old->arp_priority_level ||
                     flow->arp_may_preempt != old->arp_may_preempt || flow->arp_preemptable != old->arp_preemptable ||
-                    flow->gbr != old->gbr || flow->mfbr != old->mfbr || flow->gfbr != old->gfbr)
+                    flow->gbr != old->gbr || flow->mfbr != old->mfbr || flow->gfbr != old->gfbr) {
                 change->qos_changed = true;
+                change->modified_qfi[change->num_modified++] = flow->qfi;
+            }
             used_qfi |= (uint64_t)1 << flow->qfi;
             break;
         }
@@ -6026,6 +6028,7 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
             change->removed[change->num_removed].pdr_id = old->pdr->id;
             change->removed[change->num_removed].far_id = old->pdr->far->id;
             change->removed[change->num_removed].qer_id = old->pdr->qer->id;
+            change->removed[change->num_removed].qfi = old->qfi;
             change->num_removed++;
             ogs_pfcp_far_remove(old->pdr->far);
             ogs_pfcp_qer_remove(old->pdr->qer);

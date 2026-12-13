@@ -2281,6 +2281,7 @@ static void check_n2_transfer_request(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap
     memset(&param, 0, sizeof(param));
     param.ngap_ie_type = ie_type;
     param.amf_instance_id = amf_id;
+    param.area = ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
     request = smf_namf_mbs_comm_build_n2_message_transfer(mbs_sess, &param);
     CHECK(request != NULL);
     if (!request)
@@ -9103,13 +9104,23 @@ static void test_mbs_chf_wiring(void)
 static struct {
     int count;
     OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;
+    bool area;
+    bool flows;
+    int num_added, num_removed, num_modified;
 } n2_transfer_sent;
 
-int __wrap_smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
-int __wrap_smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+int __wrap_smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
+        bool area, const smf_mbs_flow_change_t *flows);
+int __wrap_smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
+        bool area, const smf_mbs_flow_change_t *flows)
 {
     n2_transfer_sent.count++;
     n2_transfer_sent.ngap_ie_type = ngap_ie_type;
+    n2_transfer_sent.area = area;
+    n2_transfer_sent.flows = flows != NULL;
+    n2_transfer_sent.num_added = flows ? flows->num_added : 0;
+    n2_transfer_sent.num_removed = flows ? flows->num_removed : 0;
+    n2_transfer_sent.num_modified = flows ? flows->num_modified : 0;
     return 0;
 }
 
@@ -9148,6 +9159,7 @@ static void test_multicast_area_update_goes_to_the_amfs(void)
     CHECK(patch_area(mbs_sess, "2"));
     CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(n2_transfer_sent.count == 1 && n2_transfer_sent.ngap_ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ);
+    CHECK(n2_transfer_sent.area && !n2_transfer_sent.flows);
 
     /* the same area: nothing to tell the NG-RAN */
     CHECK(patch_area(mbs_sess, "2"));
@@ -9158,6 +9170,159 @@ static void test_multicast_area_update_goes_to_the_amfs(void)
     mbs_sess->service_type = ogs_strdup("BROADCAST");
     CHECK(patch_area(mbs_sess, "3"));
     CHECK(join_answer.count == 3 && n2_transfer_sent.count == 1);
+
+    join_answer_reset();
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* What a Multicast Session Update Request Transfer carries: the TMGI, whether it has an MBS Service Area, the MBS QoS
+ * flows to set up or modify (QFI and 5QI) and the MBS QoS flows to release (QFI and cause) */
+typedef struct {
+    bool decoded, has_session_id, has_area;
+    int num_setup;
+    long setup_qfi[4], setup_5qi[4];
+    int num_release;
+    long release_qfi[4];
+    bool release_cause_is_normal_release;
+} update_transfer_t;
+
+static void read_update_transfer(ogs_pkbuf_t *pkbuf, update_transfer_t *out)
+{
+    NGAP_MulticastSessionUpdateRequestTransfer_t t;
+    int i, j;
+
+    memset(out, 0, sizeof(*out));
+    memset(&t, 0, sizeof(t));
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return;
+    out->decoded = ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &t, sizeof(t), pkbuf) == OGS_OK;
+    ogs_pkbuf_free(pkbuf);
+    if (!out->decoded)
+        return;
+    out->release_cause_is_normal_release = true;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(t.protocolIEs); i++) {
+        NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(t.protocolIEs, i);
+
+        switch (ie->value.present) {
+        case NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_SessionID:
+            out->has_session_id = true;
+            break;
+        case NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_ServiceArea:
+            out->has_area = true;
+            break;
+        case NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_QoSFlowsToBeSetupList:
+            CHECK(ie->id == NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupModList);
+            for (j = 0; j < ie->value.choice.MBS_QoSFlowsToBeSetupList->list.count && j < 4; j++) {
+                NGAP_MBS_QoSFlowsToBeSetupItem_t *item = ie->value.choice.MBS_QoSFlowsToBeSetupList->list.array[j];
+
+                out->setup_qfi[j] = item->mBSqosFlowIdentifier;
+                out->setup_5qi[j] = item->mBSqosFlowLevelQosParameters->qosCharacteristics->choice.nonDynamic5QI->fiveQI;
+                out->num_setup++;
+            }
+            break;
+        case NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_QosFlowListWithCause:
+            CHECK(ie->id == NGAP_ProtocolIE_ID_id_MBS_QoSFlowToReleaseList);
+            for (j = 0; j < ie->value.choice.QosFlowListWithCause->list.count && j < 4; j++) {
+                NGAP_QosFlowWithCauseItem_t *item = ie->value.choice.QosFlowListWithCause->list.array[j];
+
+                out->release_qfi[j] = item->qosFlowIdentifier;
+                if (!item->cause || item->cause->present != NGAP_Cause_PR_nas ||
+                        item->cause->choice.nas != NGAP_CauseNas_normal_release)
+                    out->release_cause_is_normal_release = false;
+                out->num_release++;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    ogs_asn_free(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &t);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.6: "For QoS updates steps 3 to 7 are performed." with, in step 3, "[QoS profile(s) for multicast
+ * MBS session]"; TS 38.413 V19.4.0 clause 9.3.5.13: the MBS QoS Flows To Be Setup or Modified List and the MBS QoS Flow To
+ * Release List of the Multicast Session Update Request Transfer. */
+static void test_multicast_qos_update_transfer(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    update_transfer_t got;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+
+    /* the 5QI of flow 2 changes: that flow is modified, with its new 5QI; no area */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "7") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_modified == 1 && update.flow_change.modified_qfi[0] == 2);
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change),
+            &got);
+    CHECK(got.decoded && got.has_session_id && !got.has_area);
+    CHECK(got.num_setup == 1 && got.setup_qfi[0] == 2 && got.setup_5qi[0] == 7 && got.num_release == 0);
+
+    /* a media component comes: its flow is set up; the area goes along when asked for */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/3",
+            "{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":8}}") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_added == 1 && update.flow_change.num_modified == 0);
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, true, &update.flow_change),
+            &got);
+    CHECK(got.decoded && got.has_area);
+    CHECK(got.num_setup == 1 && got.setup_qfi[0] == 3 && got.setup_5qi[0] == 8 && got.num_release == 0);
+
+    /* a media component goes: its flow is released */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove,
+            "/mbsServInfo/mbsMediaComps/1", NULL) == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_removed == 1 && update.flow_change.removed[0].qfi == 1);
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change),
+            &got);
+    CHECK(got.decoded && got.num_setup == 0 && got.num_release == 1 && got.release_qfi[0] == 1 &&
+            got.release_cause_is_normal_release);
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The PATCH of one attribute of a session, answered on the test stream */
+static bool patch_session(smf_mbs_sess_t *mbs_sess, OpenAPI_patch_operation_e op, const char *path, const char *value)
+{
+    OpenAPI_list_t *items = OpenAPI_list_create();
+    ogs_sbi_message_t message;
+    bool applied;
+
+    memset(&message, 0, sizeof(message));
+    OpenAPI_list_add(items, patch_item(op, path, NULL, value));
+    applied = smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&join_stream, &message, items, true);
+    free_patch_items(items);
+    return applied;
+}
+
+/* The QoS update of a multicast session goes to the AMFs of the shared delivery (TS 23.247 V19.3.0 clause 7.2.6 step 3);
+ * a change the NG-RAN does not see (the Session-AMBR, enforced at the MB-UPF) does not. */
+static void test_multicast_qos_update_goes_to_the_amfs(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    join_stream_init();
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+
+    CHECK(patch_session(mbs_sess, OpenAPI_patch_operation_replace, "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "7"));
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(n2_transfer_sent.count == 1 && n2_transfer_sent.ngap_ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ);
+    CHECK(!n2_transfer_sent.area && n2_transfer_sent.flows && n2_transfer_sent.num_modified == 1);
+
+    CHECK(patch_session(mbs_sess, OpenAPI_patch_operation__remove, "/mbsServInfo/mbsMediaComps/1", NULL));
+    CHECK(n2_transfer_sent.count == 2 && n2_transfer_sent.num_removed == 1 && n2_transfer_sent.num_modified == 0);
+
+    CHECK(patch_session(mbs_sess, OpenAPI_patch_operation_add, "/mbsServInfo/mbsSessionAmbr", "\"3 Mbps\""));
+    CHECK(join_answer.count == 3 && n2_transfer_sent.count == 2);
 
     join_answer_reset();
     smf_mbs_sess_release(mbs_sess);
@@ -9215,7 +9380,9 @@ int main(void)
     test_context_update_request();
     test_shared_delivery_of_a_multicast_session();
     test_multicast_n2_message_transfer();
+    test_multicast_qos_update_transfer();
     test_multicast_area_update_goes_to_the_amfs();
+    test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
     test_ip_multicast_addressing_info_layout();

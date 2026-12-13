@@ -1732,7 +1732,8 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
     return failures;
 }
 
-int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
+        bool area, const smf_mbs_flow_change_t *flows)
 {
     const char *amf_ids[SMF_MBS_MAX_SHARED_AMFS];
     int num_of_amf, i, failures = 0;
@@ -1753,6 +1754,8 @@ int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, Ope
         memset(&param, 0, sizeof(param));
         param.ngap_ie_type = ngap_ie_type;
         param.amf_instance_id = amf_ids[i];
+        param.area = area;
+        param.flows = flows;
 
         /* the instance cached for the service is the AMF of an earlier call: the AMF of this entry is addressed by its
          * instance ID (TS 29.500 V19.7.1 clause 6.10.3.2, 3gpp-Sbi-Discovery-target-nf-instance-id) */

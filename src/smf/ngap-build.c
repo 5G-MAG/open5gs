@@ -1537,7 +1537,85 @@ ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const og
     return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &message);
 }
 
-ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(smf_mbs_sess_t *mbs_sess)
+/* A flow of \p flows to set up or modify: one it adds, or one that stays with another QoS */
+static bool mbs_qos_flow_is_set_up_or_modified(const smf_mbs_qos_flow_t *qos_flow, const smf_mbs_flow_change_t *flows)
+{
+    int i;
+
+    for (i = 0; i < flows->num_added; i++)
+        if (qos_flow->pdr && qos_flow->pdr == flows->added[i])
+            return true;
+    for (i = 0; i < flows->num_modified; i++)
+        if (qos_flow->qfi == flows->modified_qfi[i])
+            return true;
+    return false;
+}
+
+static void update_request_transfer_add_flows(
+        NGAP_MulticastSessionUpdateRequestTransfer_t *message, smf_mbs_sess_t *mbs_sess,
+        const smf_mbs_flow_change_t *flows)
+{
+    NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = NULL;
+    NGAP_MBS_QoSFlowsToBeSetupList_t *setup_list = NULL;
+    NGAP_QosFlowListWithCause_t *release_list = NULL;
+    smf_mbs_qos_flow_t *qos_flow = NULL;
+    int i;
+
+    ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, qos_flow) {
+        NGAP_MBS_QoSFlowsToBeSetupItem_t *item = NULL;
+
+        if (!mbs_qos_flow_is_set_up_or_modified(qos_flow, flows))
+            continue;
+        if (!setup_list) {
+            setup_list = CALLOC(1, sizeof(*setup_list));
+            ogs_assert(setup_list);
+        }
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        item->mBSqosFlowIdentifier = qos_flow->qfi;
+        item->mBSqosFlowLevelQosParameters = mbs_qos_flow_level_qos_parameters(qos_flow);
+        ASN_SEQUENCE_ADD(&setup_list->list, item);
+    }
+    if (setup_list) {
+        ie = CALLOC(1, sizeof(*ie));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupModList;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_QoSFlowsToBeSetupList;
+        ie->value.choice.MBS_QoSFlowsToBeSetupList = setup_list;
+    }
+
+    for (i = 0; i < flows->num_removed; i++) {
+        NGAP_QosFlowWithCauseItem_t *item = NULL;
+
+        if (!release_list) {
+            release_list = CALLOC(1, sizeof(*release_list));
+            ogs_assert(release_list);
+        }
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        item->qosFlowIdentifier = flows->removed[i].qfi;
+        /* no clause names the cause: the one the SMF gives to the QoS flows of a PDU session it releases */
+        item->cause = CALLOC(1, sizeof(*item->cause));
+        ogs_assert(item->cause);
+        item->cause->present = NGAP_Cause_PR_nas;
+        item->cause->choice.nas = NGAP_CauseNas_normal_release;
+        ASN_SEQUENCE_ADD(&release_list->list, item);
+    }
+    if (release_list) {
+        ie = CALLOC(1, sizeof(*ie));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_QoSFlowToReleaseList;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_QosFlowListWithCause;
+        ie->value.choice.QosFlowListWithCause = release_list;
+    }
+}
+
+ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
+        smf_mbs_sess_t *mbs_sess, bool area, const smf_mbs_flow_change_t *flows)
 {
     NGAP_MulticastSessionUpdateRequestTransfer_t message;
     NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = NULL;
@@ -1547,7 +1625,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(smf_mbs_sess_t
 
     ogs_assert(mbs_sess);
     ogs_assert(mbs_sess->tmgi);
-    ogs_assert(mbs_sess->mbs_service_area);
+    ogs_assert(!area || mbs_sess->mbs_service_area);
 
     memset(&message, 0, sizeof(message));
     message.protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer);
@@ -1563,6 +1641,11 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(smf_mbs_sess_t
     ogs_assert(MBS_SessionID);
     ie->value.choice.MBS_SessionID = MBS_SessionID;
     ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &MBS_SessionID->tMGI);
+
+    if (flows)
+        update_request_transfer_add_flows(&message, mbs_sess, flows);
+    if (!area)
+        return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &message);
 
     ie = CALLOC(1, sizeof(*ie));
     ogs_assert(ie);

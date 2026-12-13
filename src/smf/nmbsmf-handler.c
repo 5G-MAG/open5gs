@@ -1760,10 +1760,18 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
             (update.area_changed || update.n2_info_changed))
         smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, update.area_changed, update.n2_info_changed);
 
-    /* TS 23.247 V19.3.0 clause 7.2.6: "For MBS Service Area update steps 3 to 7 may be performed to allow NG-RAN to
-     * terminate data transmission in the area which is no longer in the MBS Service Area." */
-    if (ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") == 0 && update.area_changed && mbs_sess->mbs_service_area)
-        smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ);
+    /* TS 23.247 V19.3.0 clause 7.2.6: "For QoS updates steps 3 to 7 are performed." and "For MBS Service Area update
+     * steps 3 to 7 may be performed to allow NG-RAN to terminate data transmission in the area which is no longer in the
+     * MBS Service Area." One update carries both. */
+    if (ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") == 0) {
+        bool area = update.area_changed && mbs_sess->mbs_service_area;
+        bool flows = update.flow_change.num_added || update.flow_change.num_removed ||
+            update.flow_change.num_modified;
+
+        if (area || flows)
+            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ,
+                    area, flows ? &update.flow_change : NULL);
+    }
 
     ogs_assert(response);
 
@@ -2004,12 +2012,12 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
          * (Activation, TMGI)) to the AMF for those NG-RAN nodes, which have shared tunnel with MB-UPF." Steps 12 to 14 are
          * the AMF's. */
         if (applied && activation_started)
-            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ);
+            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, false, NULL);
         /* clause 7.2.5.3 step 5: "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the
          * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the
          * AMFs." Steps 3 and 4 (the notification of the SMFs, for 5GC individual MBS traffic delivery) are not done. */
         if (applied && deactivation_started)
-            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ);
+            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, NULL);
         /* clause 7.2.5.2 step 15: "The MB-SMF sends N4mb Session Modification Request to the MB-UPF to forward the
          * received MBS packets." Sent without waiting for the AMFs (NOTE 6 leaves it to the implementation): at the
          * deactivation the NG-RAN node keeps the context and the N3mb shared tunnel (clause 7.2.5.3 step 7). */

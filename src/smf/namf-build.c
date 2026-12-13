@@ -745,7 +745,7 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
         n2_pkbuf = ngap_build_multicast_session_deactivation_request_transfer(mbs_sess->tmgi);
         break;
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ:
-        n2_pkbuf = ngap_build_multicast_session_update_request_transfer(mbs_sess);
+        n2_pkbuf = ngap_build_multicast_session_update_request_transfer(mbs_sess, param->area, param->flows);
         break;
     default:
         ogs_error("N2MessageTransfer: ngapIeType [%d] is not built", (int)param->ngap_ie_type);
