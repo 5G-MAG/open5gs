@@ -1760,6 +1760,11 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
             (update.area_changed || update.n2_info_changed))
         smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, update.area_changed, update.n2_info_changed);
 
+    /* TS 23.247 V19.3.0 clause 7.2.6: "For MBS Service Area update steps 3 to 7 may be performed to allow NG-RAN to
+     * terminate data transmission in the area which is no longer in the MBS Service Area." */
+    if (ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") == 0 && update.area_changed && mbs_sess->mbs_service_area)
+        smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ);
+
     ogs_assert(response);
 
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));

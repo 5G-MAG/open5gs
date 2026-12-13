@@ -64,6 +64,9 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
 ogs_pkbuf_t *ngap_build_multicast_session_activation_request_transfer(const ogs_tmgi_t *tmgi);
 ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const ogs_tmgi_t *tmgi);
 
+/* Multicast Session Update Request Transfer (TS 38.413 clause 9.3.5.13) with the MBS service area of \p mbs_sess */
+ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(smf_mbs_sess_t *mbs_sess);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1537,6 +1537,66 @@ ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const og
     return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &message);
 }
 
+ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(smf_mbs_sess_t *mbs_sess)
+{
+    NGAP_MulticastSessionUpdateRequestTransfer_t message;
+    NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_MBS_ServiceArea_t *MBS_ServiceArea = NULL;
+    NGAP_MBS_ServiceAreaInformation_t *info = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->tmgi);
+    ogs_assert(mbs_sess->mbs_service_area);
+
+    memset(&message, 0, sizeof(message));
+    message.protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer);
+    ogs_assert(message.protocolIEs);
+
+    ie = CALLOC(1, sizeof(*ie));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(message.protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_SessionID;
+    MBS_SessionID = CALLOC(1, sizeof(*MBS_SessionID));
+    ogs_assert(MBS_SessionID);
+    ie->value.choice.MBS_SessionID = MBS_SessionID;
+    ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &MBS_SessionID->tMGI);
+
+    ie = CALLOC(1, sizeof(*ie));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(message.protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_ServiceArea;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_ServiceArea;
+    MBS_ServiceArea = CALLOC(1, sizeof(*MBS_ServiceArea));
+    ogs_assert(MBS_ServiceArea);
+    ie->value.choice.MBS_ServiceArea = MBS_ServiceArea;
+    info = CALLOC(1, sizeof(*info));
+    ogs_assert(info);
+    ogs_ngap_mbs_service_area_information_to_ASN(mbs_sess->mbs_service_area, info);
+
+    /* The area of a location dependent session goes with its Area Session ID (TS 38.413 clause 9.3.1.208). */
+    if (mbs_sess->location_dependent) {
+        NGAP_MBS_ServiceAreaInformationList_t *list = CALLOC(1, sizeof(*list));
+        NGAP_MBS_ServiceAreaInformationItem_t *item = CALLOC(1, sizeof(*item));
+
+        ogs_assert(list);
+        ogs_assert(item);
+        item->mBS_AreaSessionID = mbs_sess->area_session_id;
+        item->mBS_ServiceAreaInformation = info;
+        ASN_SEQUENCE_ADD(list, item);
+        MBS_ServiceArea->present = NGAP_MBS_ServiceArea_PR_locationdependent;
+        MBS_ServiceArea->choice.locationdependent = list;
+    } else {
+        MBS_ServiceArea->present = NGAP_MBS_ServiceArea_PR_locationindependent;
+        MBS_ServiceArea->choice.locationindependent = info;
+    }
+
+    return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &message);
+}
+
 ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess)
 {
     /*

@@ -2225,6 +2225,44 @@ static void test_shared_delivery_of_a_multicast_session(void)
 static const char *const ran_a_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
 static const char *const ran_b_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
 
+/* TS 38.413 V19.4.0 clause 9.3.5.13: the Multicast Session Update Request Transfer holds the MBS Session ID and the MBS
+ * Service Area, in the arm of a location dependent session with its Area Session ID (clause 9.3.1.208). Whether \p transfer
+ * carries the TMGI and the TAIs of \p mbs_sess; the TMGI read goes to \p got. */
+static bool update_transfer_has_area(ogs_pkbuf_t *transfer, smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *got)
+{
+    NGAP_MulticastSessionUpdateRequestTransfer_t t;
+    NGAP_MBS_SessionID_t *session_id = NULL;
+    NGAP_MBS_ServiceArea_t *area = NULL;
+    NGAP_MBS_ServiceAreaInformation_t *info = NULL;
+    bool ok = false;
+    int i;
+
+    memset(&t, 0, sizeof(t));
+    if (ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &t, sizeof(t), transfer) != OGS_OK)
+        return false;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(t.protocolIEs); i++) {
+        NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(t.protocolIEs, i);
+
+        if (ie->value.present == NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_SessionID)
+            session_id = ie->value.choice.MBS_SessionID;
+        else if (ie->value.present == NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_ServiceArea)
+            area = ie->value.choice.MBS_ServiceArea;
+    }
+    if (area && mbs_sess->location_dependent && area->present == NGAP_MBS_ServiceArea_PR_locationdependent &&
+            area->choice.locationdependent->list.count == 1 &&
+            area->choice.locationdependent->list.array[0]->mBS_AreaSessionID == mbs_sess->area_session_id)
+        info = area->choice.locationdependent->list.array[0]->mBS_ServiceAreaInformation;
+    if (area && !mbs_sess->location_dependent && area->present == NGAP_MBS_ServiceArea_PR_locationindependent)
+        info = area->choice.locationindependent;
+    if (session_id && session_id->tMGI.size == 6 && info && info->mBS_ServiceAreaTAIList &&
+            info->mBS_ServiceAreaTAIList->list.count == count_tais(mbs_sess)) {
+        ogs_ngap_ASN_to_5gs_tmgi(&session_id->tMGI, got);
+        ok = ogs_strcasecmp(got->mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &t);
+    return ok;
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM
  * Information (Activation, TMGI)) to the AMF" and clause 7.2.5.3 step 5: "the MB-SMF sends Namf_MBSCommunication_N2MessageTransfer
  * Request (TMGI, N2 SM information (Deactivation, TMGI)) to the AMFs." TS 29.518 V19.8.0 table 6.6.6.2.2-1: mbsSessionId (M),
@@ -2294,6 +2332,8 @@ static void check_n2_transfer_request(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap
                     same = ogs_strcasecmp(got.mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0;
                 }
                 ogs_asn_free(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &t);
+            } else if (ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ) {
+                same = update_transfer_has_area(copy, mbs_sess, &got);
             } else {
                 NGAP_MulticastSessionDeactivationRequestTransfer_t t;
 
@@ -2334,14 +2374,16 @@ static void test_multicast_n2_message_transfer(void)
             "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000003\"}}");
     check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, false, 0, "amf-1", 2, "000001");
     check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, 0, "amf-2", 1, "000003");
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, false, 0, "amf-1", 2, "000001");
     /* a location dependent session names its area */
     mbs_sess->location_dependent = true;
     mbs_sess->area_session_id = 3;
     check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, true, 3, "amf-1", 2, "000001");
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, true, 3, "amf-1", 2, "000001");
 
-    /* the update has no transfer built: nothing is sent for it */
+    /* a type with no transfer: nothing is sent for it */
     memset(&param, 0, sizeof(param));
-    param.ngap_ie_type = OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
+    param.ngap_ie_type = OpenAPI_mbs_ngap_ie_type_NULL;
     param.amf_instance_id = "amf-1";
     CHECK(smf_namf_mbs_comm_build_n2_message_transfer(mbs_sess, &param) == NULL);
 
@@ -9058,6 +9100,69 @@ static void test_mbs_chf_wiring(void)
     smf_mbs_chf_set_continue(NULL);
 }
 
+static struct {
+    int count;
+    OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;
+} n2_transfer_sent;
+
+int __wrap_smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+int __wrap_smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+{
+    n2_transfer_sent.count++;
+    n2_transfer_sent.ngap_ie_type = ngap_ie_type;
+    return 0;
+}
+
+/* The PATCH of the service area of a session, answered on the test stream */
+static bool patch_area(smf_mbs_sess_t *mbs_sess, const char *tac)
+{
+    OpenAPI_list_t *items = OpenAPI_list_create();
+    ogs_sbi_message_t message;
+    char *value = ogs_msprintf("{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"%s\"}", tac);
+    bool applied;
+
+    memset(&message, 0, sizeof(message));
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServiceArea/taiList/0", NULL, value));
+    applied = smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&join_stream, &message, items, true);
+    free_patch_items(items);
+    ogs_free(value);
+    return applied;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.6, step 3: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer service operation (MBS
+ * Session ID, [Area Session ID], N2 SM message container (TMGI, [QoS profile(s) for multicast MBS session], [MBS Service Area],
+ * [Area Session Id])) to the AMF(s)." */
+static void test_multicast_area_update_goes_to_the_amfs(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    join_stream_init();
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+
+    /* another area: the update goes to the AMFs, and the consumer is answered */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(n2_transfer_sent.count == 1 && n2_transfer_sent.ngap_ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ);
+
+    /* the same area: nothing to tell the NG-RAN */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(join_answer.count == 2 && n2_transfer_sent.count == 1);
+
+    /* a broadcast session is updated by the Namf_MBSBroadcast ContextUpdate instead */
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("BROADCAST");
+    CHECK(patch_area(mbs_sess, "3"));
+    CHECK(join_answer.count == 3 && n2_transfer_sent.count == 1);
+
+    join_answer_reset();
+    smf_mbs_sess_release(mbs_sess);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -9110,6 +9215,7 @@ int main(void)
     test_context_update_request();
     test_shared_delivery_of_a_multicast_session();
     test_multicast_n2_message_transfer();
+    test_multicast_area_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
     test_ip_multicast_addressing_info_layout();
