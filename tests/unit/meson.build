@@ -94,6 +94,14 @@ amf_inactive_unit_exe = executable('amf-inactive',
 
 test('amf-inactive', amf_inactive_unit_exe, is_parallel : false, suite: 'unit')
 
+mme_s1ap_unit_exe = executable('mme-s1ap',
+    sources : files('mme-s1ap-test.c'),
+    include_directories : include_directories('../../src/mme'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libmme_dep)
+
+test('mme-s1ap', mme_s1ap_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_unit_exe = executable('smf-mbs',
     sources : files('smf-mbs-test.c'),
     include_directories : include_directories('../../src/smf'),
