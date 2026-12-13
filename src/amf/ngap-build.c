@@ -632,6 +632,142 @@ static void ngap_add_qmc_config_info(
     ie->value.choice.QMCConfigInfo = QMCConfigInfo;
 }
 
+/*
+ * The 5G-TMSI the NG-RAN node pages the UE by: the one of the 5G-GUTI being
+ * given to the UE, if any, else the current one.
+ */
+static uint32_t cn_assist_info_m_tmsi(amf_ue_t *amf_ue)
+{
+    return amf_ue->next.m_tmsi ?
+        amf_ue->next.guti.m_tmsi : amf_ue->current.guti.m_tmsi;
+}
+
+/*
+ * TS 38.413 V19.4.0 clause 9.3.1.15: the mandatory IEs, with the
+ * registration area of the UE as the TAI List for RRC Inactive.
+ * Records on the NG connection the 5G-TMSI the information was given for.
+ */
+static NGAP_CoreNetworkAssistanceInformationForInactive_t *
+    cn_assist_info_for_inactive(ran_ue_t *ran_ue, amf_ue_t *amf_ue)
+{
+    NGAP_CoreNetworkAssistanceInformationForInactive_t *info = NULL;
+    BIT_STRING_t *index = NULL;
+    ogs_nas_gprs_timer_t t3512;
+    ogs_5gs_tai_t tai[OGS_MAX_NUM_OF_TAI];
+    int served_tai_index, num_of_tai = 0, i, j;
+    uint32_t m_tmsi, ue_id;
+
+    served_tai_index = amf_find_served_tai(&amf_ue->nr_tai);
+    if (served_tai_index < 0) {
+        ogs_error("[%s] TAI[PLMN_ID:%06x,TAC:%d] not served: no Core Network "
+                "Assistance Information for RRC INACTIVE", amf_ue->supi,
+                ogs_plmn_id_hexdump(&amf_ue->nr_tai.plmn_id),
+                amf_ue->nr_tai.tac.v);
+        return NULL;
+    }
+    if (ogs_nas_gprs_timer_3_from_sec(
+                &t3512, amf_self()->time.t3512.value) != OGS_OK) {
+        ogs_error("[%s] T3512 not codable: no Core Network Assistance "
+                "Information for RRC INACTIVE", amf_ue->supi);
+        return NULL;
+    }
+
+    /* maxnoofTAIforInactive is 16: the first TAIs of the registration area */
+#define ADD_TAI(__pLMN, __tAC) \
+    if (num_of_tai < OGS_MAX_NUM_OF_TAI) { \
+        tai[num_of_tai].plmn_id = (__pLMN); \
+        tai[num_of_tai].tac = (__tAC); \
+        num_of_tai++; \
+    }
+    {
+        ogs_5gs_tai0_list_t *list0 = &amf_self()->served_tai[served_tai_index].list0;
+        ogs_5gs_tai1_list_t *list1 = &amf_self()->served_tai[served_tai_index].list1;
+        ogs_5gs_tai2_list_t *list2 = &amf_self()->served_tai[served_tai_index].list2;
+
+        for (i = 0; i < OGS_MAX_NUM_OF_TAI && list0->tai[i].num; i++)
+            for (j = 0; j < list0->tai[i].num; j++)
+                ADD_TAI(list0->tai[i].plmn_id, list0->tai[i].tac[j]);
+        for (i = 0; i < OGS_MAX_NUM_OF_TAI && list1->tai[i].num; i++)
+            for (j = 0; j < list1->tai[i].num; j++) {
+                ogs_uint24_t tac = { .v = list1->tai[i].tac.v + j };
+                ADD_TAI(list1->tai[i].plmn_id, tac);
+            }
+        for (i = 0; i < list2->num; i++)
+            ADD_TAI(list2->tai[i].plmn_id, list2->tai[i].tac);
+    }
+#undef ADD_TAI
+
+    info = CALLOC(1, sizeof(*info));
+    ogs_assert(info);
+
+    /* TS 38.304 V19.3.0 clause 7.1: UE_ID "5G-S-TMSI mod 1024", the least
+     * significant bits of the 5G-TMSI (TS 23.003 clause 2.11) */
+    m_tmsi = cn_assist_info_m_tmsi(amf_ue);
+    ue_id = m_tmsi % 1024;
+    info->uEIdentityIndexValue = CALLOC(1, sizeof(*info->uEIdentityIndexValue));
+    ogs_assert(info->uEIdentityIndexValue);
+    info->uEIdentityIndexValue->present =
+        NGAP_UEIdentityIndexValue_PR_indexLength10;
+    index = &info->uEIdentityIndexValue->choice.indexLength10;
+    index->size = 2;
+    index->buf = CALLOC(index->size, sizeof(uint8_t));
+    ogs_assert(index->buf);
+    index->bits_unused = 6;
+    index->buf[0] = ue_id >> 2;
+    index->buf[1] = (ue_id & 0x03) << 6;
+
+    /* TS 38.413 V19.4.0 clause 9.3.3.24: the coding of the GPRS Timer 3 */
+    info->periodicRegistrationUpdateTimer.size = 1;
+    info->periodicRegistrationUpdateTimer.buf = CALLOC(1, sizeof(uint8_t));
+    ogs_assert(info->periodicRegistrationUpdateTimer.buf);
+    info->periodicRegistrationUpdateTimer.bits_unused = 0;
+    info->periodicRegistrationUpdateTimer.buf[0] =
+        (t3512.unit << 5) | t3512.value;
+
+    info->tAIListForInactive = CALLOC(1, sizeof(*info->tAIListForInactive));
+    ogs_assert(info->tAIListForInactive);
+    for (i = 0; i < num_of_tai; i++) {
+        NGAP_TAIListForInactiveItem_t *item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        item->tAI = CALLOC(1, sizeof(*item->tAI));
+        ogs_assert(item->tAI);
+        ogs_ngap_5gs_tai_to_ASN(&tai[i], item->tAI);
+        ASN_SEQUENCE_ADD(&info->tAIListForInactive->list, item);
+    }
+
+    ran_ue->cn_assist_info_sent = true;
+    ran_ue->cn_assist_info_m_tmsi = m_tmsi;
+
+    ogs_info("[%s] Core Network Assistance Information for RRC INACTIVE: "
+            "UE Identity Index Value %u", amf_ue->supi, ue_id);
+    return info;
+}
+
+/*
+ * TS 23.501 V19.9.0 clause 5.3.3.2.5: provided "during N2 activation with
+ * the (new) serving NG-RAN node"
+ */
+static void ngap_add_cn_assist_info_for_inactive(
+        NGAP_InitialContextSetupRequest_t *InitialContextSetupRequest,
+        ran_ue_t *ran_ue, amf_ue_t *amf_ue)
+{
+    NGAP_InitialContextSetupRequestIEs_t *ie = NULL;
+    NGAP_CoreNetworkAssistanceInformationForInactive_t *info = NULL;
+
+    info = cn_assist_info_for_inactive(ran_ue, amf_ue);
+    if (!info)
+        return;
+
+    ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_InitialContextSetupRequestIEs__value_PR_CoreNetworkAssistanceInformationForInactive;
+    ie->value.choice.CoreNetworkAssistanceInformationForInactive = info;
+}
+
 ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
             amf_ue_t *amf_ue, ogs_pkbuf_t *gmmbuf)
 {
@@ -990,6 +1126,8 @@ ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
         ogs_pkbuf_free(gmmbuf);
     }
 
+    ngap_add_cn_assist_info_for_inactive(
+            InitialContextSetupRequest, ran_ue, amf_ue);
     ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
 
     return ogs_ngap_encode(&pdu);
@@ -1263,6 +1401,90 @@ ogs_pkbuf_t *ngap_build_ue_context_modification_request_qmc(
         ie->value.choice.QMCDeactivation = QMCDeactivation;
         ogs_info("[%s] QMC job deactivated at the NG-RAN node in the UE CONTEXT MODIFICATION REQUEST", amf_ue->supi);
     }
+
+    return ogs_ngap_encode(&pdu);
+}
+
+/*
+ * TS 23.501 V19.9.0 clause 5.3.3.2.5: "If any of the parameters included in
+ * the RRC Inactive Assistance Information changes as the result of NAS
+ * procedure, the AMF shall update the RRC Inactive Assistance Information to
+ * the NG-RAN node." The UE CONTEXT MODIFICATION REQUEST that does it when the
+ * 5G-TMSI of the UE is no longer the one the NG-RAN node was given, NULL when
+ * nothing was given on this NG connection or nothing changed.
+ */
+ogs_pkbuf_t *ngap_build_ue_context_modification_request_cn_assist(
+        amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = NULL;
+
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_UEContextModificationRequest_t *UEContextModificationRequest = NULL;
+
+    NGAP_UEContextModificationRequestIEs_t *ie = NULL;
+    NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
+    NGAP_RAN_UE_NGAP_ID_t *RAN_UE_NGAP_ID = NULL;
+    NGAP_CoreNetworkAssistanceInformationForInactive_t *info = NULL;
+
+    ogs_assert(amf_ue);
+    ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    if (!ran_ue || !ran_ue->cn_assist_info_sent ||
+            ran_ue->cn_assist_info_m_tmsi == cn_assist_info_m_tmsi(amf_ue))
+        return NULL;
+
+    info = cn_assist_info_for_inactive(ran_ue, amf_ue);
+    if (!info)
+        return NULL;
+
+    ogs_debug("UEContextModificationRequest(Inactive)");
+
+    memset(&pdu, 0, sizeof (NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(NGAP_InitiatingMessage_t));
+
+    initiatingMessage = pdu.choice.initiatingMessage;
+    initiatingMessage->procedureCode = NGAP_ProcedureCode_id_UEContextModification;
+    initiatingMessage->criticality = NGAP_Criticality_reject;
+    initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_UEContextModificationRequest;
+
+    UEContextModificationRequest = CALLOC(1, sizeof(*UEContextModificationRequest));
+    ogs_assert(UEContextModificationRequest);
+    initiatingMessage->value.choice.UEContextModificationRequest = UEContextModificationRequest;
+
+    UEContextModificationRequest->protocolIEs =
+        ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_UEContextModificationRequest);
+    ogs_assert(UEContextModificationRequest->protocolIEs);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_AMF_UE_NGAP_ID;
+    AMF_UE_NGAP_ID = CALLOC(1, sizeof(*AMF_UE_NGAP_ID));
+    ogs_assert(AMF_UE_NGAP_ID);
+    ie->value.choice.AMF_UE_NGAP_ID = AMF_UE_NGAP_ID;
+    asn_uint642INTEGER(AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_RAN_UE_NGAP_ID;
+    RAN_UE_NGAP_ID = CALLOC(1, sizeof(*RAN_UE_NGAP_ID));
+    ogs_assert(RAN_UE_NGAP_ID);
+    ie->value.choice.RAN_UE_NGAP_ID = RAN_UE_NGAP_ID;
+    *RAN_UE_NGAP_ID = ran_ue->ran_ue_ngap_id;
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_CoreNetworkAssistanceInformationForInactive;
+    ie->value.choice.CoreNetworkAssistanceInformationForInactive = info;
 
     return ogs_ngap_encode(&pdu);
 }
@@ -1606,6 +1828,8 @@ ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
         memcpy(MaskedIMEISV->buf, amf_ue->masked_imeisv, MaskedIMEISV->size);
     }
 
+    ngap_add_cn_assist_info_for_inactive(
+            InitialContextSetupRequest, ran_ue, amf_ue);
     ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
 
     return ogs_ngap_encode(&pdu);

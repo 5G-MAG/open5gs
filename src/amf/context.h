@@ -242,6 +242,10 @@ struct ran_ue_s {
      initial_context_setup_response_received == true)
     bool            initial_context_setup_response_received;
     bool            ue_ambr_sent;
+    /* The 5G-TMSI of the Core Network Assistance Information for RRC
+     * INACTIVE given to the NG-RAN node, if given */
+    bool            cn_assist_info_sent;
+    uint32_t        cn_assist_info_m_tmsi;
 
     /* Handover Info */
     ogs_pool_id_t   source_ue_id;

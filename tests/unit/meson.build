@@ -86,6 +86,14 @@ amf_mbs_context_unit_exe = executable('amf-mbs-context',
 
 test('amf-mbs-context', amf_mbs_context_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_inactive_unit_exe = executable('amf-inactive',
+    sources : files('amf-inactive-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-inactive', amf_inactive_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_unit_exe = executable('smf-mbs',
     sources : files('smf-mbs-test.c'),
     include_directories : include_directories('../../src/smf'),
