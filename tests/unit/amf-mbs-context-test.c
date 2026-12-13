@@ -427,14 +427,16 @@ static void test_multicast_release_removes_the_node(void)
  * wrapping their sending, ld --wrap) and the answers to the nodes */
 static amf_mbs_multicast_gnb_context_t *updated[4];
 static int num_updated;
-static amf_gnb_t *released_to[4];
+static amf_gnb_t *released_to[8];
+static int released_area[8];        /* the MBS Area Session ID of each answer, -1 without one */
 static int num_released;
 static int num_setup_failures;
 
 int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
         ogs_sbi_request_t *(*build)(void *context, void *data), amf_mbs_multicast_gnb_context_t *mc_ctx, void *data);
-int __wrap_ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi);
+int __wrap_ngap_send_distribution_release_response(
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
 int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
 
 int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
@@ -448,10 +450,13 @@ int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
     return OGS_OK;
 }
 
-int __wrap_ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi)
+int __wrap_ngap_send_distribution_release_response(
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
 {
-    if (num_released < (int)OGS_ARRAY_SIZE(released_to))
+    if (num_released < (int)OGS_ARRAY_SIZE(released_to)) {
+        released_area[num_released] = has_area_session_id ? area_session_id : -1;
         released_to[num_released++] = gnb;
+    }
     return OGS_OK;
 }
 
@@ -513,7 +518,7 @@ static void test_release_of_the_last_node_waits_for_the_mb_smf(void)
     /* another node of the AMF still serves the session: the node is answered at once, the MB-SMF is not told */
     receive_distribution_release_request(b, &t1, false, 0);
     CHECK(num_updated == 0);
-    CHECK(num_released == 1 && released_to[0] == b);
+    CHECK(num_released == 1 && released_to[0] == b && released_area[0] == -1);
     CHECK(amf_mbs_multicast_gnb_context_find(&t1, false, 0, b) == NULL);
 
     /* the last node: the leave indication goes to the MB-SMF and the node waits for its answer */
@@ -545,7 +550,7 @@ static void test_release_of_the_last_node_waits_for_the_mb_smf(void)
     if (ctx)
         amf_nmbsmf_mbs_session_handle_context_update(ctx, &answer);
     CHECK(amf_mbs_multicast_gnb_context_find_by_id(a1) == NULL);
-    CHECK(num_released == 2 && released_to[1] == a);
+    CHECK(num_released == 2 && released_to[1] == a && released_area[1] == -1);
     CHECK(num_setup_failures == 0);
 
     /* the location dependent part of the session has its own last node; without an answer of the MB-SMF the node is
@@ -561,7 +566,8 @@ static void test_release_of_the_last_node_waits_for_the_mb_smf(void)
             amf_nnrf_handle_failed_amf_discovery(xact);
     }
     CHECK(amf_mbs_multicast_gnb_context_find_by_id(a1_area) == NULL);
-    CHECK(num_released == 3 && released_to[2] == a);
+    /* the answer gives the MBS Area Session ID of the request back */
+    CHECK(num_released == 3 && released_to[2] == a && released_area[2] == 5);
     CHECK(num_setup_failures == 0);
 
     /* a node whose setup is under way is answered at once, as before */
@@ -569,7 +575,13 @@ static void test_release_of_the_last_node_waits_for_the_mb_smf(void)
     CHECK(ctx != NULL);
     receive_distribution_release_request(b, &t1, false, 0);
     CHECK(num_updated == 2);
-    CHECK(num_released == 4 && released_to[3] == b);
+    CHECK(num_released == 4 && released_to[3] == b && released_area[3] == -1);
+    /* and with its area, which goes back in the answer */
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, true, 7, b);
+    CHECK(ctx != NULL);
+    receive_distribution_release_request(b, &t1, true, 7);
+    CHECK(num_updated == 2);
+    CHECK(num_released == 5 && released_area[4] == 7);
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
 
     ogs_list_for_each_safe(&amf_self()->amf_mbs_multicast_gnb_context_list, next, ctx)
@@ -578,6 +590,50 @@ static void test_release_of_the_last_node_waits_for_the_mb_smf(void)
     amf_gnb_remove(b);
     ogs_sbi_nf_instance_remove(instance);
     ogs_sbi_self()->nf_instance = NULL;
+}
+
+/* TS 38.413 V19.4.0 clause 8.18.2.2: "For location dependent multicast session, the NG-RAN node shall include the MBS Area
+ * Session ID IE in the DISTRIBUTION RELEASE REQUEST message, and the AMF shall provide the same value of the MBS Area
+ * Session ID IE in the DISTRIBUTION RELEASE RESPONSE message." */
+static void test_distribution_release_response_carries_the_area(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    int pass;
+
+    for (pass = 0; pass < 2; pass++) {
+        ogs_ngap_message_t decoded;
+        NGAP_DistributionReleaseResponse_t *response;
+        NGAP_DistributionReleaseResponseIEs_t *ie;
+        ogs_pkbuf_t *pkbuf = ngap_build_distribution_release_response(&t1, pass == 1, 5);
+        bool has_session = false, has_area = false;
+        long area = -1;
+        int i;
+
+        CHECK(pkbuf != NULL);
+        if (!pkbuf)
+            continue;
+        memset(&decoded, 0, sizeof(decoded));
+        CHECK(ogs_ngap_decode(&decoded, pkbuf) == OGS_OK);
+        ogs_pkbuf_free(pkbuf);
+        CHECK(decoded.present == NGAP_NGAP_PDU_PR_successfulOutcome);
+        if (decoded.present == NGAP_NGAP_PDU_PR_successfulOutcome) {
+            CHECK(decoded.choice.successfulOutcome->procedureCode == NGAP_ProcedureCode_id_DistributionRelease);
+            response = decoded.choice.successfulOutcome->value.choice.DistributionReleaseResponse;
+            for (i = 0; response && i < OGS_ASN_LIST_COUNT(response->protocolIEs); i++) {
+                ie = OGS_ASN_LIST_GET(response->protocolIEs, i);
+                if (ie->value.present == NGAP_DistributionReleaseResponseIEs__value_PR_MBS_SessionID)
+                    has_session = true;
+                if (ie->value.present == NGAP_DistributionReleaseResponseIEs__value_PR_MBS_AreaSessionID) {
+                    has_area = true;
+                    area = *ie->value.choice.MBS_AreaSessionID;
+                }
+            }
+        }
+        CHECK(has_session);
+        CHECK(has_area == (pass == 1));
+        CHECK(pass == 0 || area == 5);
+        ogs_ngap_free(&decoded);
+    }
 }
 
 /* The nodes an N2 message was handed to */
@@ -1086,6 +1142,7 @@ int main(void)
     test_multicast_context_update_carries_ran_node_id();
     test_multicast_release_removes_the_node();
     test_release_of_the_last_node_waits_for_the_mb_smf();
+    test_distribution_release_response_carries_the_area();
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();
     test_final_frees_contexts();

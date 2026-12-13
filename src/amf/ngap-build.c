@@ -4480,7 +4480,8 @@ ogs_pkbuf_t *ngap_build_distribution_setup_failure(
     return ogs_ngap_encode(&pdu);
 }
 
-ogs_pkbuf_t *ngap_build_distribution_release_response(ogs_tmgi_t *tmgi)
+ogs_pkbuf_t *ngap_build_distribution_release_response(
+        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
@@ -4522,6 +4523,21 @@ ogs_pkbuf_t *ngap_build_distribution_release_response(ogs_tmgi_t *tmgi)
     ogs_assert(ie->value.choice.MBS_SessionID);
     mBS_SessionID = ie->value.choice.MBS_SessionID;
     ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+
+    /* MBS Area Session ID (O), TS 38.413 V19.4.0 clause 8.18.2.2: "the AMF shall provide the same value of the MBS
+     * Area Session ID IE in the DISTRIBUTION RELEASE RESPONSE message." */
+    if (has_area_session_id) {
+        ie = CALLOC(1, sizeof(NGAP_DistributionReleaseResponseIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(DistributionReleaseResponse->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_AreaSessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_DistributionReleaseResponseIEs__value_PR_MBS_AreaSessionID;
+        ie->value.choice.MBS_AreaSessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_AreaSessionID));
+        ogs_assert(ie->value.choice.MBS_AreaSessionID);
+        *ie->value.choice.MBS_AreaSessionID = area_session_id;
+    }
 
     return ogs_ngap_encode(&pdu);
 }
