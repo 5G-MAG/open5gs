@@ -3417,6 +3417,89 @@ static void test_drop_until_dl_tunnels(void)
     }
 }
 
+/* TS 29.244 V19.6.0 clause 5.34.2.4: at the deactivation of a multicast MBS session requested by the AF the MB-SMF asks the
+ * MB-UPF "to change the Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
+ * corresponding to the MBS session, if the deactivation is requested by the AF;", and at the (re)activation "by setting the
+ * Apply Action IE from "BUFF" (with or without NOCP") or "DROP" to "FSSM and/or MBSU" in the FAR of the PFCP session;" */
+static void test_deactivation_stops_forwarding(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_n4mb_modification_t mod;
+    smf_mbs_tunnel_change_t change;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_far_t *far;
+    int n;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(!smf_mbs_sess_forwarding_stopped(mbs_sess));
+
+    /* inactive: every Update FAR drops; the FARs of the MB-SMF keep what they forward with */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(smf_mbs_sess_forwarding_stopped(mbs_sess));
+    memset(&mod, 0, sizeof(mod));
+    mod.update_apply_action = true;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_modification_request_t *req = &msg->pfcp_session_modification_request;
+
+        for (n = 0; n < 2; n++)
+            CHECK(req->update_far[n].presence && req->update_far[n].apply_action.presence &&
+                    req->update_far[n].apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP);
+        CHECK(!req->update_far[2].presence);
+    }
+    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
+        CHECK(far->apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
+
+    /* a DL tunnel given while inactive: the MB-UPF keeps it, and the FARs still drop */
+    memset(&change, 0, sizeof(change));
+    change.has_add = true;
+    change.add_addr.ipv4 = 1;
+    change.add_addr.len = OGS_IPV4_LEN;
+    change.add_addr.addr = htonl(0x0a141e28);
+    change.add_teid = 0x11;
+    change.add_id = 1;
+    mod.tunnel = &change;
+    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
+        far->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_modification_request_t *req = &msg->pfcp_session_modification_request;
+
+        for (n = 0; n < 2; n++)
+            CHECK(req->update_far[n].apply_action.presence &&
+                    req->update_far[n].apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP &&
+                    req->update_far[n].add_mbs_unicast_parameters[0].presence);
+    }
+
+    /* active again: the FARs forward as before, by multicast and unicast transport */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    mod.tunnel = NULL;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_modification_request_t *req = &msg->pfcp_session_modification_request;
+
+        for (n = 0; n < 2; n++)
+            CHECK(req->update_far[n].apply_action.presence &&
+                    req->update_far[n].apply_action.u16 == (OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU) &&
+                    !req->update_far[n].add_mbs_unicast_parameters[0].presence);
+    }
+
+    /* the activity status is of multicast sessions only */
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("BROADCAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(!smf_mbs_sess_forwarding_stopped(mbs_sess));
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
 static void test_unicast_tunnel_modification(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
@@ -8109,6 +8192,7 @@ int main(void)
     test_release_response_transfer();
     test_unicast_tunnel_modification();
     test_drop_until_dl_tunnels();
+    test_deactivation_stops_forwarding();
     test_context_update_request();
     test_shared_delivery_of_a_multicast_session();
     test_multicast_n2_message_transfer();
