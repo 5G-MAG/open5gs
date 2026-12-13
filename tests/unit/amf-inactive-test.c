@@ -2,7 +2,8 @@
  * Unit tests of the Core Network Assistance Information for RRC INACTIVE that the AMF gives to the NG-RAN node
  * (src/amf/ngap-build.c): in the INITIAL CONTEXT SETUP REQUEST, the HANDOVER REQUEST and the PATH SWITCH REQUEST
  * ACKNOWLEDGE, and again in a UE CONTEXT MODIFICATION REQUEST when a new 5G-GUTI changes the UE identity the node pages
- * the UE by. Runs on its own with `meson test amf-inactive`.
+ * the UE by. Also the UE Security Capabilities of the PATH SWITCH REQUEST ACKNOWLEDGE, built in the same message.
+ * Runs on its own with `meson test amf-inactive`.
  */
 
 #include <unistd.h>
@@ -313,6 +314,69 @@ static void test_path_switch_ack_carries_the_information(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* The UE Security Capabilities the PATH SWITCH REQUEST ACKNOWLEDGE gives when the PATH SWITCH REQUEST brought other
+ * ones: the message keeps all its IEs and carries the capabilities stored for the UE. */
+static void test_path_switch_ack_carries_the_ue_security_capabilities(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 7);
+    ran_ue_t *old_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ran_ue_t *new_ue = ran_ue_add(gnb, 8);
+    amf_sess_t *sess = amf_sess_add(amf_ue, 1);
+    NGAP_NGAP_PDU_t decoded;
+    NGAP_PathSwitchRequestAcknowledge_t *ack = NULL;
+    NGAP_UESecurityCapabilities_t *caps = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    int i, num_of_ies = 0;
+
+    ogs_assert(new_ue);
+    sess->transfer.path_switch_request_ack = ogs_pkbuf_alloc(NULL, 1);
+    ogs_assert(sess->transfer.path_switch_request_ack);
+    ogs_pkbuf_put_u8(sess->transfer.path_switch_request_ack, 0);
+    amf_ue_new_guti(amf_ue);
+    amf_ue_confirm_guti(amf_ue);
+    amf_ue_associate_ran_ue(amf_ue, new_ue);
+    ran_ue_remove(old_ue);
+    amf_ue->ue_security_capability.nr_ea = 0xe0;
+    amf_ue->ue_security_capability.nr_ia = 0x60;
+    amf_ue->ue_security_capability.eutra_ea = 0x70;
+    amf_ue->ue_security_capability.eutra_ia = 0x30;
+    amf_ue->send_ue_security_capability_in_path_switch_ack = true;
+
+    pkbuf = ngap_build_path_switch_ack(amf_ue);
+    CHECK(pkbuf != NULL);
+    CHECK(!amf_ue->send_ue_security_capability_in_path_switch_ack);
+    if (!pkbuf) {
+        remove_ue(amf_ue);
+        return;
+    }
+    memset(&decoded, 0, sizeof(decoded));
+    CHECK(ogs_ngap_decode(&decoded, pkbuf) == OGS_OK);
+    ogs_pkbuf_free(pkbuf);
+
+    ack = decoded.choice.successfulOutcome->value.choice.PathSwitchRequestAcknowledge;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(ack->protocolIEs); i++) {
+        NGAP_PathSwitchRequestAcknowledgeIEs_t *ie = OGS_ASN_LIST_GET(ack->protocolIEs, i);
+        num_of_ies++;
+        if (ie->id == NGAP_ProtocolIE_ID_id_UESecurityCapabilities)
+            caps = ie->value.choice.UESecurityCapabilities;
+    }
+    /* AMF and RAN UE NGAP IDs, UE Security Capabilities, Security Context, PDU Session Resource Switched List,
+     * Allowed NSSAI and Core Network Assistance Information for RRC INACTIVE */
+    CHECK(num_of_ies == 7);
+    CHECK(caps != NULL);
+    if (caps) {
+        CHECK(caps->nRencryptionAlgorithms.size == 2 && caps->nRencryptionAlgorithms.buf[0] == 0xc0);
+        CHECK(caps->nRintegrityProtectionAlgorithms.size == 2 &&
+                caps->nRintegrityProtectionAlgorithms.buf[0] == 0xc0);
+        CHECK(caps->eUTRAencryptionAlgorithms.size == 2 && caps->eUTRAencryptionAlgorithms.buf[0] == 0xe0);
+        CHECK(caps->eUTRAintegrityProtectionAlgorithms.size == 2 &&
+                caps->eUTRAintegrityProtectionAlgorithms.buf[0] == 0x60);
+    }
+    ogs_ngap_free(&decoded);
+
+    remove_ue(amf_ue);
+}
+
 int main(void)
 {
     amf_gnb_t *gnb = NULL;
@@ -334,6 +398,7 @@ int main(void)
     test_new_5g_guti_updates_the_information(gnb);
     test_handover_request_carries_the_information(gnb);
     test_path_switch_ack_carries_the_information(gnb);
+    test_path_switch_ack_carries_the_ue_security_capabilities(gnb);
 
     amf_gnb_remove(gnb);
     amf_context_final();
