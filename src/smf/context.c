@@ -5650,6 +5650,84 @@ OpenAPI_list_t *smf_mbs_sess_build_fsa_id_list(const smf_mbs_sess_t *mbs_sess)
     return list;
 }
 
+/* The MBS session of the Create (201) and Update (200) responses. The attributes the AF writes (tmgiAllocReq,
+ * ingressTunAddrReq, ssm, mbsServiceArea, extMbsServiceArea, dnn, snssai, anyUeInd) are not given back:
+ * TS 29.571 table 5.9.4.6-1 marks them Write-Only. serviceType is Write-Only too, but the generated encoder
+ * refuses an MbsSession without it. red_mbs_serv_area and mbs_session_subsc go into the result. */
+OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_t *mbs_sess,
+        OpenAPI_mbs_service_area_t *red_mbs_serv_area, OpenAPI_mbs_session_subscription_t *mbs_session_subsc)
+{
+    OpenAPI_mbs_session_id_t *mbs_session_id = NULL;
+    OpenAPI_tmgi_t *tmgi = NULL;
+    OpenAPI_list_t *ingress_tun_addr = NULL;
+    char *expiration_time = NULL;
+
+    ogs_assert(mbs_sess);
+
+    tmgi = ogs_sbi_build_tmgi(mbs_sess->tmgi);
+    if (mbs_sess->mbs_session_id.is_tmgi)
+        mbs_session_id = OpenAPI_mbs_session_id_create(OpenAPI_tmgi_copy(NULL, tmgi), NULL,
+                mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
+    if (mbs_sess->mbs_session_id.is_ssm) {
+        if (mbs_session_id)
+            OpenAPI_mbs_session_id_free(mbs_session_id);
+        mbs_session_id = OpenAPI_mbs_session_id_create(
+                NULL, ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm), NULL /* nid */);
+    }
+
+    if (mbs_sess->ingress_tun_addr) {
+        char buf[OGS_ADDRSTRLEN];
+        char *ipv4_str = NULL;
+        char *ipv6_str = NULL;
+
+        if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET)
+            ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
+        else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6)
+            ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
+        ingress_tun_addr = OpenAPI_list_create();
+        OpenAPI_list_add(ingress_tun_addr,
+                OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->ingress_tun_addr)));
+    }
+
+    if (mbs_sess->tmgi)
+        expiration_time = ogs_strdup(mbs_sess->tmgi->expiration_time);
+
+    return OpenAPI_ext_mbs_session_create(
+            false            /* is_mbs_session_id_null */,
+            mbs_session_id   /* mbs_session_id */,
+            false            /* is_tmgi_alloc_req */, 0 /* tmgi_alloc_req */,
+            tmgi             /* tmgi */,
+            expiration_time  /* expiration_time */,
+            OpenAPI_mbs_service_type_FromString(mbs_sess->service_type) /* service_type */,
+            /* the allocation made (TS 29.532 clause 5.3.2.2.1) */
+            mbs_sess->location_dependent /* is_location_dependent */, mbs_sess->location_dependent /* location_dependent */,
+            mbs_sess->location_dependent /* is_area_session_id */, mbs_sess->area_session_id /* area_session_id */,
+            false            /* is_ingress_tun_addr_req */, 0 /* ingress_tun_addr_req */,
+            ingress_tun_addr /* ingress_tun_addr */,
+            NULL             /* ssm */,
+            false            /* is_mbs_service_area_null */,
+            NULL             /* mbs_service_area */,
+            NULL             /* ext_mbs_service_area */,
+            false            /* is_red_mbs_serv_area_null */,
+            red_mbs_serv_area /* red_mbs_serv_area */,
+            NULL             /* ext_red_mbs_serv_area */,
+            NULL             /* dnn */,
+            NULL             /* snssai */,
+            NULL             /* activation_time */,
+            mbs_sess->start_time ? ogs_strdup(mbs_sess->start_time) : NULL /* start_time */,
+            mbs_sess->termination_time ? ogs_strdup(mbs_sess->termination_time) : NULL /* termination_time */,
+            NULL             /* mbs_serv_info */,
+            mbs_session_subsc /* mbs_session_subsc */,
+            mbs_sess->activity_status /* activity_status */,
+            false            /* is_any_ue_ind */, 0 /* any_ue_ind */,
+            smf_mbs_sess_build_fsa_id_list(mbs_sess) /* mbs_fsa_id_list */,
+            NULL             /* associated_session_id */,
+            OpenAPI_nr_red_cap_ue_info_NULL /* nr_red_cap_ue_info */,
+            NULL             /* mbs_security_context */,
+            false            /* is_contact_pcf_ind */, 0 /* contact_pcf_ind */,
+            false            /* is_area_session_policy_id */, 0 /* area_session_policy_id */);
+}
+
 smf_mbs_nr_red_cap_e smf_mbs_nr_red_cap_from_string(const char *value)
 {
     if (!value)

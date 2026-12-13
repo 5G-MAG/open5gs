@@ -1651,93 +1651,11 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     if (!area_reduced) {
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
     } else {
-        OpenAPI_mbs_session_id_t *Mbs_session_id = NULL;
-        OpenAPI_tmgi_t *Tmgi = NULL;
-        OpenAPI_tmgi_t *Tmgi_copy = NULL;
-        OpenAPI_ssm_t *Ssm = NULL;
-        OpenAPI_ssm_t *Ssm_copy = NULL;
-        char *expiration_time = NULL;
-        OpenAPI_mbs_service_type_e Mbs_service_type = OpenAPI_mbs_service_type_NULL;
-        OpenAPI_list_t *ingress_tun_addr = NULL;
-        OpenAPI_ext_mbs_session_t *Ext_mbs_session = NULL;
         OpenAPI_update_rsp_data_t *UpdateRspData = NULL;
 
         Red_mbs_service_area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
-
-        /* Same field population as smf_n4mb_handle_session_establishment_response()'s own Create
-         * response (n4mb-handler.c) -- kept identical rather than inventing new field coverage
-         * this item does not need; see that function's own comments for why each field is (or is
-         * not) populated. */
-        Tmgi = ogs_sbi_build_tmgi(mbs_sess->tmgi);
-        if (mbs_sess->mbs_session_id.is_tmgi) {
-            Tmgi_copy = OpenAPI_tmgi_copy(Tmgi_copy, Tmgi);
-            Mbs_session_id = OpenAPI_mbs_session_id_create(Tmgi_copy, NULL,
-                    mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
-        }
-        if (mbs_sess->mbs_session_id.is_ssm) {
-            Ssm = ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm);
-            Ssm_copy = OpenAPI_ssm_copy(Ssm_copy, Ssm);
-            Mbs_session_id = OpenAPI_mbs_session_id_create(NULL, Ssm_copy, NULL /* nid */);
-        }
-
-        Mbs_service_type = OpenAPI_mbs_service_type_FromString(mbs_sess->service_type);
-
-        if (mbs_sess->ingress_tun_addr) {
-            char *ipv4_str = NULL;
-            char *ipv6_str = NULL;
-            int port;
-            ingress_tun_addr = OpenAPI_list_create();
-            if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET) {
-                char buf[OGS_ADDRSTRLEN];
-                ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-            } else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6) {
-                char buf[OGS_ADDRSTRLEN];
-                ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-            }
-            port = OGS_PORT(mbs_sess->ingress_tun_addr);
-            OpenAPI_list_add(ingress_tun_addr, OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, port));
-        }
-
-        if (mbs_sess->tmgi)
-            expiration_time = ogs_strdup(mbs_sess->tmgi->expiration_time);
-
-        Ext_mbs_session = OpenAPI_ext_mbs_session_create(
-            false            /* is_mbs_session_id_null */,
-            Mbs_session_id   /* mbs_session_id */,
-            false            /* is_tmgi_alloc_req */, 0 /* tmgi_alloc_req */,
-            Tmgi             /* tmgi */,
-            expiration_time  /* expiration_time */,
-            Mbs_service_type /* service_type */,
-            /* These report the allocation actually made, not a fixed false/0; see
-             * smf_nmbsmf_handle_mbs_session_create() (TS 29.532 cl.5.3.2.2.1). */
-            mbs_sess->location_dependent /* is_location_dependent */, mbs_sess->location_dependent /* location_dependent */,
-            mbs_sess->location_dependent /* is_area_session_id */, mbs_sess->area_session_id /* area_session_id */,
-            false            /* is_ingress_tun_addr_req */, 0 /* ingress_tun_addr_req */,
-            ingress_tun_addr /* ingress_tun_addr */,
-            Ssm              /* ssm */,
-            false            /* is_mbs_service_area_null */,
-            NULL             /* mbs_service_area */,
-            NULL             /* ext_mbs_service_area */,
-            false            /* is_red_mbs_serv_area_null */,
-            Red_mbs_service_area /* red_mbs_serv_area */,
-            NULL             /* ext_red_mbs_serv_area */,
-            mbs_sess->dnn ? ogs_strdup(mbs_sess->dnn) : NULL /* dnn */,
-            smf_mbs_sess_build_snssai(mbs_sess) /* snssai */,
-            NULL             /* activation_time */,
-            mbs_sess->start_time ? ogs_strdup(mbs_sess->start_time) : NULL /* start_time */,
-            mbs_sess->termination_time ? ogs_strdup(mbs_sess->termination_time) : NULL /* termination_time */,
-            NULL             /* mbs_serv_info */,
-            NULL             /* mbs_session_subsc */,
-            mbs_sess->activity_status /* activity_status */,
-            false            /* is_any_ue_ind */, 0 /* any_ue_ind */,
-            smf_mbs_sess_build_fsa_id_list(mbs_sess) /* mbs_fsa_id_list */,
-            NULL             /* associated_session_id */,
-            OpenAPI_nr_red_cap_ue_info_NULL /* nr_red_cap_ue_info */,
-            NULL             /* mbs_security_context */,
-            false            /* is_contact_pcf_ind */, 0 /* contact_pcf_ind */,
-            false            /* is_area_session_policy_id */, 0 /* area_session_policy_id */);
-
-        UpdateRspData = OpenAPI_update_rsp_data_create(Ext_mbs_session);
+        UpdateRspData = OpenAPI_update_rsp_data_create(
+                smf_mbs_sess_build_representation(mbs_sess, Red_mbs_service_area, NULL));
         sendmsg.UpdateRspData = UpdateRspData;
 
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);

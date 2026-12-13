@@ -2795,6 +2795,60 @@ static smf_mbs_sess_t *session_with_ssm(const char *dest, const char *src)
     return mbs_sess;
 }
 
+/* TS 29.571 table 5.9.4.6-1: "Represents the DNN Write-Only: true", and so the S-NSSAI, the SSM and anyUeInd: the
+ * MBS session of the Create response leaves them out. serviceType, Write-Only too, stays (the encoder needs it). */
+static void test_representation_leaves_out_write_only_attributes(void)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    ogs_ssm_t *ssm = ogs_calloc(1, sizeof(*ssm));
+    smf_mbs_sess_t *mbs_sess;
+    OpenAPI_ext_mbs_session_t *rep;
+    cJSON *json, *id;
+
+    CHECK(tmgi != NULL);
+    if (!tmgi) return;
+    ssm->dest_ip_addr.ipv4 = 1;
+    ssm->dest_ip_addr.len = OGS_IPV4_LEN;
+    ssm->dest_ip_addr.addr = htobe32(0xe8010101);
+    ssm->src_ip_addr.ipv4 = 1;
+    ssm->src_ip_addr.len = OGS_IPV4_LEN;
+    ssm->src_ip_addr.addr = htobe32(0x0a000001);
+    mbs_sess = smf_mbs_sess_create(tmgi, false, ssm, "MULTICAST", NULL, NULL, false, NULL);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_list_init(&mbs_sess->mbs_qos_flow_list);
+    ogs_list_init(&mbs_sess->mbs_fsa_id_list);
+    CHECK(mbs_sess->mbs_session_id.is_ssm);
+    mbs_sess->dnn = ogs_strdup("mbs");
+    mbs_sess->has_s_nssai = true;
+    mbs_sess->s_nssai.sst = 1;
+    mbs_sess->s_nssai.sd = ogs_s_nssai_sd_from_string("000001");
+    mbs_sess->any_ue_ind = true;
+
+    rep = smf_mbs_sess_build_representation(mbs_sess, NULL, NULL);
+    CHECK(rep != NULL);
+    json = rep ? OpenAPI_ext_mbs_session_convertToJSON(rep) : NULL;
+    CHECK(json != NULL);
+    if (json) {
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "dnn"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "snssai"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "ssm"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "anyUeInd"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "tmgiAllocReq"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "ingressTunAddrReq"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "mbsServiceArea"));
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "serviceType"));
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "tmgi"));
+        /* the SSM that identifies the session is not the ssm attribute */
+        id = cJSON_GetObjectItemCaseSensitive(json, "mbsSessionId");
+        CHECK(id && cJSON_GetObjectItemCaseSensitive(id, "ssm"));
+        cJSON_Delete(json);
+    }
+    if (rep)
+        OpenAPI_ext_mbs_session_free(rep);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.244 V18.10.0 figures 8.2.137-1 (IP Multicast Address) and 8.2.138-1 (Source IP Address): octet 5 holds the
  * flags (IP Multicast Address: V6 bit 1, V4 bit 2; Source IP Address: V6 bit 1, V4 bit 2, MPL bit 3), and the
  * address fields follow it with no gap; an IPv6 address is 16 octets starting at octet 6. */
@@ -9504,6 +9558,7 @@ int main(void)
     test_json_patch();
     test_update();
     test_flow_sdf_filters();
+    test_representation_leaves_out_write_only_attributes();
     test_update_reduced_area();
     test_amf_entries();
     test_status_subscription();
