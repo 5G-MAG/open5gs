@@ -20,6 +20,7 @@
 
 #include "context.h"
 #include "n4mb-build.h"
+#include "mbs-n3mb.h"
 #include "mbs-charging.h"
 
 /* TS 29.244 V18.10.0 clause 8.2.206: "The NID field shall be encoded with 11 hexadecimal digits, bit 8 to bit 5
@@ -487,7 +488,11 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
             req->update_far[i].far_id.u32 = far->id;
             if (mod->update_apply_action) {
                 req->update_far[i].apply_action.presence = 1;
-                req->update_far[i].apply_action.u16 = far->apply_action;
+                /* TS 29.244 V19.6.0 clause 5.34.2.4: at deactivation the MB-SMF requests the MB-UPF "to change the
+                 * Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
+                 * corresponding to the MBS session, if the deactivation is requested by the AF;" */
+                req->update_far[i].apply_action.u16 = smf_mbs_sess_forwarding_stopped(mbs_sess) ?
+                        OGS_PFCP_APPLY_ACTION_DROP : far->apply_action;
             }
             if (mod->tunnel && mod->tunnel->has_add) {
                 memset(&outer_header_creation, 0, sizeof(outer_header_creation));
