@@ -2666,6 +2666,8 @@ ogs_pkbuf_t *ngap_build_path_switch_ack(amf_ue_t *amf_ue)
     NGAP_UESecurityCapabilities_t *UESecurityCapabilities = NULL;
     NGAP_PDUSessionResourceSwitchedList_t *PDUSessionResourceSwitchedList;
     NGAP_AllowedNSSAI_t *AllowedNSSAI = NULL;
+    NGAP_CoreNetworkAssistanceInformationForInactive_t
+        *CoreNetworkAssistanceInformationForInactive = NULL;
     bool send_ue_security_capability = false;
 
     ogs_assert(amf_ue);
@@ -2879,6 +2881,21 @@ ogs_pkbuf_t *ngap_build_path_switch_ack(amf_ue_t *amf_ue)
         ASN_SEQUENCE_ADD(&AllowedNSSAI->list, NGAP_AllowedNSSAI_Item);
     }
 
+    /* TS 23.501 V19.9.0 clause 5.3.3.2.5: also given on handover */
+    CoreNetworkAssistanceInformationForInactive =
+        cn_assist_info_for_inactive(ran_ue, amf_ue);
+    if (CoreNetworkAssistanceInformationForInactive) {
+        ie = CALLOC(1, sizeof(NGAP_PathSwitchRequestAcknowledgeIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(PathSwitchRequestAcknowledge->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_PathSwitchRequestAcknowledgeIEs__value_PR_CoreNetworkAssistanceInformationForInactive;
+        ie->value.choice.CoreNetworkAssistanceInformationForInactive =
+            CoreNetworkAssistanceInformationForInactive;
+    }
+
     return ogs_ngap_encode(&pdu);
 }
 
@@ -2907,6 +2924,8 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
     NGAP_SourceToTarget_TransparentContainer_t
         *SourceToTarget_TransparentContainer = NULL;
     NGAP_GUAMI_t *GUAMI = NULL;
+    NGAP_CoreNetworkAssistanceInformationForInactive_t
+        *CoreNetworkAssistanceInformationForInactive = NULL;
 
     ogs_assert(target_ue);
     amf_ue = amf_ue_find_by_id(target_ue->amf_ue_id);
@@ -3008,6 +3027,21 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
                 amf_ue->ue_ambr.downlink);
 
         target_ue->ue_ambr_sent = true;
+    }
+
+    /* TS 23.501 V19.9.0 clause 5.3.3.2.5: also given on handover */
+    CoreNetworkAssistanceInformationForInactive =
+        cn_assist_info_for_inactive(target_ue, amf_ue);
+    if (CoreNetworkAssistanceInformationForInactive) {
+        ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_HandoverRequestIEs__value_PR_CoreNetworkAssistanceInformationForInactive;
+        ie->value.choice.CoreNetworkAssistanceInformationForInactive =
+            CoreNetworkAssistanceInformationForInactive;
     }
 
     ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));

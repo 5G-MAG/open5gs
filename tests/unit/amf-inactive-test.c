@@ -1,7 +1,8 @@
 /*
  * Unit tests of the Core Network Assistance Information for RRC INACTIVE that the AMF gives to the NG-RAN node
- * (src/amf/ngap-build.c): in the INITIAL CONTEXT SETUP REQUEST, and again in a UE CONTEXT MODIFICATION REQUEST when a
- * new 5G-GUTI changes the UE identity the node pages the UE by. Runs on its own with `meson test amf-inactive`.
+ * (src/amf/ngap-build.c): in the INITIAL CONTEXT SETUP REQUEST, the HANDOVER REQUEST and the PATH SWITCH REQUEST
+ * ACKNOWLEDGE, and again in a UE CONTEXT MODIFICATION REQUEST when a new 5G-GUTI changes the UE identity the node pages
+ * the UE by. Runs on its own with `meson test amf-inactive`.
  */
 
 #include <unistd.h>
@@ -130,7 +131,29 @@ static NGAP_CoreNetworkAssistanceInformationForInactive_t *cn_assist_info_of(NGA
     NGAP_InitiatingMessage_t *msg = pdu->choice.initiatingMessage;
     int i;
 
-    if (msg->procedureCode == NGAP_ProcedureCode_id_InitialContextSetup) {
+    if (pdu->present == NGAP_NGAP_PDU_PR_successfulOutcome) {
+        NGAP_SuccessfulOutcome_t *outcome = pdu->choice.successfulOutcome;
+        NGAP_PathSwitchRequestAcknowledge_t *ack = NULL;
+
+        if (outcome->procedureCode != NGAP_ProcedureCode_id_PathSwitchRequest)
+            return NULL;
+        ack = outcome->value.choice.PathSwitchRequestAcknowledge;
+        for (i = 0; i < OGS_ASN_LIST_COUNT(ack->protocolIEs); i++) {
+            NGAP_PathSwitchRequestAcknowledgeIEs_t *ie = OGS_ASN_LIST_GET(ack->protocolIEs, i);
+            if (ie->id == NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive)
+                return ie->value.choice.CoreNetworkAssistanceInformationForInactive;
+        }
+        return NULL;
+    }
+
+    if (msg->procedureCode == NGAP_ProcedureCode_id_HandoverResourceAllocation) {
+        NGAP_HandoverRequest_t *req = msg->value.choice.HandoverRequest;
+        for (i = 0; i < OGS_ASN_LIST_COUNT(req->protocolIEs); i++) {
+            NGAP_HandoverRequestIEs_t *ie = OGS_ASN_LIST_GET(req->protocolIEs, i);
+            if (ie->id == NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive)
+                return ie->value.choice.CoreNetworkAssistanceInformationForInactive;
+        }
+    } else if (msg->procedureCode == NGAP_ProcedureCode_id_InitialContextSetup) {
         NGAP_InitialContextSetupRequest_t *req = msg->value.choice.InitialContextSetupRequest;
         for (i = 0; i < OGS_ASN_LIST_COUNT(req->protocolIEs); i++) {
             NGAP_InitialContextSetupRequestIEs_t *ie = OGS_ASN_LIST_GET(req->protocolIEs, i);
@@ -232,6 +255,64 @@ static void test_new_5g_guti_updates_the_information(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* TS 38.413 V19.4.0 clause 8.4.2.2: the HANDOVER REQUEST carries the information to the target NG-RAN node; after the
+ * handover, a new 5G-GUTI updates it there. */
+static void test_handover_request_carries_the_information(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 3);
+    ran_ue_t *source_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ran_ue_t *target_ue = ran_ue_add(gnb, 4);
+    uint8_t container[] = { 0x40 };
+
+    ogs_assert(target_ue);
+    amf_ue_new_guti(amf_ue);
+    amf_ue_confirm_guti(amf_ue);
+    source_ue_associate_target_ue(source_ue, target_ue);
+    ogs_asn_buffer_to_OCTET_STRING(container, sizeof(container), &amf_ue->handover.container);
+    amf_ue->handover.type = NGAP_HandoverType_intra5gs;
+    amf_ue->handover.group = NGAP_Cause_PR_radioNetwork;
+    amf_ue->handover.cause = NGAP_CauseRadioNetwork_handover_desirable_for_radio_reason;
+
+    check_cn_assist_info(ngap_build_handover_request(target_ue), amf_ue->current.guti.m_tmsi);
+    CHECK(target_ue->cn_assist_info_sent);
+
+    /* Handover Notify: the UE is now on the target NG connection */
+    source_ue_deassociate_target_ue(source_ue);
+    ran_ue_remove(source_ue);
+    amf_ue_associate_ran_ue(amf_ue, target_ue);
+
+    amf_ue_new_guti(amf_ue);
+    amf_ue_confirm_guti(amf_ue);
+    check_cn_assist_info(ngap_build_ue_context_modification_request_cn_assist(amf_ue), amf_ue->current.guti.m_tmsi);
+
+    remove_ue(amf_ue);
+}
+
+/* TS 38.413 V19.4.0 clause 8.4.4.2: the PATH SWITCH REQUEST ACKNOWLEDGE carries the information to the new serving
+ * NG-RAN node. */
+static void test_path_switch_ack_carries_the_information(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 5);
+    ran_ue_t *old_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ran_ue_t *new_ue = ran_ue_add(gnb, 6);
+    amf_sess_t *sess = amf_sess_add(amf_ue, 1);
+
+    ogs_assert(new_ue);
+    /* the PDU Session Resource Switched List needs one session */
+    sess->transfer.path_switch_request_ack = ogs_pkbuf_alloc(NULL, 1);
+    ogs_assert(sess->transfer.path_switch_request_ack);
+    ogs_pkbuf_put_u8(sess->transfer.path_switch_request_ack, 0);
+    amf_ue_new_guti(amf_ue);
+    amf_ue_confirm_guti(amf_ue);
+    amf_ue_associate_ran_ue(amf_ue, new_ue);
+    ran_ue_remove(old_ue);
+
+    check_cn_assist_info(ngap_build_path_switch_ack(amf_ue), amf_ue->current.guti.m_tmsi);
+    CHECK(new_ue->cn_assist_info_sent);
+
+    remove_ue(amf_ue);
+}
+
 int main(void)
 {
     amf_gnb_t *gnb = NULL;
@@ -251,6 +332,8 @@ int main(void)
 
     test_initial_context_setup_carries_the_information(gnb);
     test_new_5g_guti_updates_the_information(gnb);
+    test_handover_request_carries_the_information(gnb);
+    test_path_switch_ack_carries_the_information(gnb);
 
     amf_gnb_remove(gnb);
     amf_context_final();
