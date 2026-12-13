@@ -160,6 +160,7 @@ typedef struct amf_context_s {
     ogs_list_t      amf_mbs_context_list;
     ogs_list_t      amf_mbs_multicast_gnb_context_list;
     ogs_list_t      amf_mbs_comm_pending_list;  /* amf_mbs_comm_pending_t */
+    ogs_list_t      amf_mbs_comm_transfer_list; /* amf_mbs_comm_transfer_t */
 
 } amf_context_t;
 
@@ -1311,6 +1312,29 @@ typedef struct amf_mbs_comm_pending_s {
     char *notify_correlation_id;    /* NULL when the request had none */
 } amf_mbs_comm_pending_t;
 
+/*
+ * An N2MessageTransfer request of a multicast MBS session whose response waits for the NG-RAN nodes it was handed to
+ * (TS 29.518 V19.8.0 clause 5.7.2.2: "The AMF should respond success when it receives the first successful response
+ * from the NG-RAN(s).").
+ */
+typedef struct amf_mbs_comm_transfer_s {
+    ogs_lnode_t lnode;
+
+    ogs_pool_id_t stream_id;
+    ogs_tmgi_t tmgi;
+    OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* the N2 message the answers are to */
+
+    /* what the response says once it is sent */
+    OpenAPI_n2_information_transfer_result_e result;
+    uint64_t features;
+    bool responded;
+
+    /* the NG-RAN nodes (amf_gnb_t ids) that have not answered yet */
+    ogs_pool_id_t *awaited;
+    int num_of_awaited;
+    int max_num_of_awaited;
+} amf_mbs_comm_transfer_t;
+
 void amf_context_init(void);
 void amf_context_final(void);
 amf_context_t *amf_self(void);
@@ -1578,6 +1602,10 @@ void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, 
 /* The record of \p gnb for the session, the latest set when the node has several areas of it; NULL for none */
 amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb);
 void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending);
+/* A transfer for the request on \p stream_id that can wait for each NG-RAN node connected now */
+amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
+        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer);
 
 #ifdef __cplusplus
 }
