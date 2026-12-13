@@ -3254,129 +3254,6 @@ ogs_pkbuf_t *ngap_build_downlink_ran_status_transfer(
 }
 
 /*
- * The number of NR CGIs in \p service_area's NCGI-TAI list (the wire's MBS-ServiceAreaCellList is a flat NR-CGI list).
- */
-static int mbs_service_area_num_cells(const ogs_mbs_service_area_t *service_area)
-{
-    ogs_ncgi_tai_t *ncgi_tai = NULL;
-    int count = 0;
-
-    if (!service_area || !service_area->ncgi_tai_list)
-        return 0;
-
-    ogs_list_for_each(service_area->ncgi_tai_list, ncgi_tai)
-        count += ogs_list_count(&ncgi_tai->cell_list);
-
-    return count;
-}
-
-/*
- * Adds the TAI list and the cell list of \p service_area to \p info. TS 38.413 V18.8.0 cl. 9.3.1.209 makes both lists
- * optional ("MBS Service Area Cell List ... 0..<maxnoofCellsforMBS>", "MBS Service Area TAI List ...
- * 0..<maxnoofTAIforMBS>"): a list that the request does not carry is left out, not replaced by the gNBs the AMF
- * knows.
- */
-static void mbs_service_area_information_set(
-        NGAP_MBS_ServiceAreaInformation_t *info, const ogs_mbs_service_area_t *service_area)
-{
-    ogs_assert(info);
-
-    if (service_area && service_area->tai_list && ogs_list_count(service_area->tai_list) > 0) {
-        NGAP_MBS_ServiceAreaTAIList_t *tai_list = CALLOC(1, sizeof(NGAP_MBS_ServiceAreaTAIList_t));
-        ogs_tai_t *tai_entry = NULL;
-
-        ogs_assert(tai_list);
-        info->mBS_ServiceAreaTAIList = tai_list;
-
-        ogs_list_for_each(service_area->tai_list, tai_entry) {
-            ogs_5gs_tai_t tai;
-            NGAP_TAI_t *tAI = CALLOC(1, sizeof(NGAP_TAI_t));
-            ogs_assert(tAI);
-            ASN_SEQUENCE_ADD(tai_list, tAI);
-
-            tai.plmn_id = tai_entry->plmn_id;
-            tai.tac = ogs_uint24_from_string_hexadecimal(tai_entry->tac ? tai_entry->tac : (char *)"0");
-
-            ogs_ngap_5gs_tai_to_ASN(&tai, tAI);
-        }
-    }
-
-    if (mbs_service_area_num_cells(service_area) > 0) {
-        NGAP_MBS_ServiceAreaCellList_t *cell_list = CALLOC(1, sizeof(NGAP_MBS_ServiceAreaCellList_t));
-        ogs_ncgi_tai_t *ncgi_tai = NULL;
-
-        ogs_assert(cell_list);
-        info->mBS_ServiceAreaCellList = cell_list;
-
-        ogs_list_for_each(service_area->ncgi_tai_list, ncgi_tai) {
-            ogs_ncgi_t *ncgi_entry = NULL;
-
-            ogs_list_for_each(&ncgi_tai->cell_list, ncgi_entry) {
-                ogs_nr_cgi_t nr_cgi;
-                NGAP_NR_CGI_t *nR_CGI = CALLOC(1, sizeof(NGAP_NR_CGI_t));
-                ogs_assert(nR_CGI);
-                ASN_SEQUENCE_ADD(cell_list, nR_CGI);
-
-                nr_cgi.plmn_id = ncgi_entry->plmn_id;
-                // NrCellId (TS 29.571): 9 hex chars, 36 bits -- same encoding ogs_nr_cgi_t.cell_id
-                // already expects.
-                nr_cgi.cell_id = ncgi_entry->nr_cell_id ?
-                    ogs_uint64_from_string_hexadecimal((char *)ncgi_entry->nr_cell_id) : 0;
-
-                ogs_ngap_nr_cgi_to_ASN(&nr_cgi, nR_CGI);
-            }
-        }
-    }
-
-    /* The NR NTN Intended Service Areas: TS 38.413 V19.4.0 clause 9.3.1.209, "MBS Intended Service Area List | O |
-     * 0..<maxnoofIntendedAreasforMBS> | | | YES | ignore", each "Intended Service Area Coordinates | M | OCTET STRING |
-     * Includes the areaCoordinates contained in the IntendedServiceAreaInfo IE as defined in TS 38.331" (clause 9.3.1.273);
-     * the Intended Service Area of the SBI is those octets in base64 (TS 29.571 V19.8.0 clause 5.9.4.4). */
-    if (ogs_mbs_service_area_intended_count(service_area) > 0) {
-        NGAP_ProtocolExtensionContainer_14713P201_t *ext = NULL;
-        NGAP_MBS_ServiceAreaInformation_ExtIEs_t *extIe = NULL;
-        NGAP_MBS_IntendedServiceAreaList_t *isa_list = NULL;
-        ogs_intended_service_area_t *isa = NULL;
-
-        ext = CALLOC(1, sizeof(*ext));
-        ogs_assert(ext);
-        extIe = CALLOC(1, sizeof(*extIe));
-        ogs_assert(extIe);
-        ASN_SEQUENCE_ADD(&ext->list, extIe);
-        extIe->id = NGAP_ProtocolIE_ID_id_MBS_IntendedServiceAreaList;
-        extIe->criticality = NGAP_Criticality_ignore;
-        extIe->extensionValue.present =
-            NGAP_MBS_ServiceAreaInformation_ExtIEs__extensionValue_PR_MBS_IntendedServiceAreaList;
-        isa_list = CALLOC(1, sizeof(*isa_list));
-        ogs_assert(isa_list);
-        extIe->extensionValue.choice.MBS_IntendedServiceAreaList = isa_list;
-
-        ogs_list_for_each(service_area->intended_area_list, isa) {
-            NGAP_IntendedServiceAreaCoordinates_t *coordinates = NULL;
-            uint8_t octets[OGS_MAX_SDU_LEN];
-            int len;
-
-            len = ogs_base64_decode_to_buffer(octets, sizeof(octets), isa->bytes);
-            if (len <= 0) {
-                ogs_error("MBS Intended Service Area: not base64 octets, left out [%.40s]", isa->bytes);
-                continue;
-            }
-            coordinates = CALLOC(1, sizeof(*coordinates));
-            ogs_assert(coordinates);
-            ogs_asn_buffer_to_OCTET_STRING(octets, len, coordinates);
-            ASN_SEQUENCE_ADD(&isa_list->list, coordinates);
-        }
-
-        if (isa_list->list.count > 0) {
-            info->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)ext;
-        } else {
-            /* nothing to carry: no empty list (the IE is 1..N) */
-            ASN_STRUCT_FREE(asn_DEF_NGAP_ProtocolExtensionContainer_14713P201, ext);
-        }
-    }
-}
-
-/*
  * Fills the MBS Service Area IE \p mBS_ServiceArea of a Broadcast Session Setup or Modification Request from \p mbs_context.
  * A session with an mbsServiceAreaInfoList takes the "locationdependent" arm with one item for each Area Session ID and its
  * MBS service area, in the order received (TS 38.413 V18.11.0 cl. 9.3.1.208: "maxnoofMBSServiceAreaInformation ... Value is
@@ -3407,7 +3284,7 @@ static void mbs_service_area_arm_set(NGAP_MBS_ServiceArea_t *mBS_ServiceArea, am
             service_area_info_item->mBS_ServiceAreaInformation =
                 CALLOC(1, sizeof(*service_area_info_item->mBS_ServiceAreaInformation));
             ogs_assert(service_area_info_item->mBS_ServiceAreaInformation);
-            mbs_service_area_information_set(service_area_info_item->mBS_ServiceAreaInformation, item->area);
+            ogs_ngap_mbs_service_area_information_to_ASN(item->area, service_area_info_item->mBS_ServiceAreaInformation);
         }
     } else {
         NGAP_MBS_ServiceAreaInformation_t *mBS_ServiceAreaInformation =
@@ -3416,7 +3293,7 @@ static void mbs_service_area_arm_set(NGAP_MBS_ServiceArea_t *mBS_ServiceArea, am
         ogs_assert(mBS_ServiceAreaInformation);
         mBS_ServiceArea->present = NGAP_MBS_ServiceArea_PR_locationindependent;
         mBS_ServiceArea->choice.locationindependent = mBS_ServiceAreaInformation;
-        mbs_service_area_information_set(mBS_ServiceAreaInformation, mbs_context->mbs_service_area);
+        ogs_ngap_mbs_service_area_information_to_ASN(mbs_context->mbs_service_area, mBS_ServiceAreaInformation);
     }
 }
 
