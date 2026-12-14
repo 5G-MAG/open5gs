@@ -134,6 +134,10 @@ bool smf_nmbsmf_handle_mbs_session_release(
 void smf_nmbsmf_mbs_session_create_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
 void smf_nmbsmf_mbs_session_charged_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
 
+/* The release of an MBS session that is not being released and has no exchange with the PCF going on: the MBS Policy
+ * Association, then the AMFs and the MB-UPF; the consumer is answered on \p stream (NULL: none). */
+void smf_nmbsmf_mbs_session_release_start(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
+
 /* The release of an MBS session once the MBS Policy Association is deleted (or none was made): the AMFs, the MB-UPF, and
  * the answer to the consumer on \p stream, which is NULL when the consumer is gone. */
 void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
