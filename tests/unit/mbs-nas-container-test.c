@@ -566,6 +566,57 @@ static void mbs_nas_container_test13_received_accepted_with_area(
     smf_mbs_nas_session_info_list_free(&list);
 }
 
+/* The Received MBS information of an MBS service area update: MD 001 with the
+ * area; none when there is no area or it does not fit (17 TAIs, more than a
+ * 5GS TAI list holds). */
+static void mbs_nas_container_test14_service_area_update(
+        abts_case *tc, void *data)
+{
+    static const uint8_t expected[] = {
+        0x09, 0x00, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10,
+        0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x2a };
+    ogs_tmgi_t tmgi;
+    ogs_list_t tai_list;
+    ogs_mbs_service_area_t area;
+    ogs_tai_t tai[17];
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+    int i;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"AF0ECE";
+    ogs_plmn_id_build(&tmgi.plmn_id, 1, 1, 2);
+    memset(tai, 0, sizeof(tai));
+    ogs_list_init(&tai_list);
+    for (i = 0; i < 17; i++) {
+        tai[i].plmn_id = tmgi.plmn_id;
+        tai[i].tac = (char *)"2a";
+    }
+    ogs_list_add(&tai_list, &tai[0]);
+    memset(&area, 0, sizeof(area));
+    area.tai_list = &tai_list;
+
+    ABTS_INT_EQUAL(tc, 1, smf_mbs_nas_build_service_area_update(
+                &tmgi, &area, &buffer, &length));
+    ABTS_INT_EQUAL(tc, (int)sizeof(expected), length);
+    ABTS_PTR_NOTNULL(tc, buffer);
+    if (buffer) {
+        ABTS_TRUE(tc, length == sizeof(expected) &&
+                memcmp(buffer, expected, sizeof(expected)) == 0);
+        ogs_free(buffer);
+    }
+
+    ABTS_INT_EQUAL(tc, 0, smf_mbs_nas_build_service_area_update(
+                &tmgi, NULL, &buffer, &length));
+    ABTS_PTR_EQUAL(tc, NULL, buffer);
+    for (i = 1; i < 17; i++)
+        ogs_list_add(&tai_list, &tai[i]);
+    ABTS_INT_EQUAL(tc, 0, smf_mbs_nas_build_service_area_update(
+                &tmgi, &area, &buffer, &length));
+    ABTS_PTR_EQUAL(tc, NULL, buffer);
+    ABTS_INT_EQUAL(tc, 0, length);
+}
+
 abts_suite *test_mbs_nas_container(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -585,6 +636,7 @@ abts_suite *test_mbs_nas_container(abts_suite *suite)
     abts_run_test(suite, mbs_nas_container_test12_received_none, NULL);
     abts_run_test(suite, mbs_nas_container_test13_received_accepted_with_area,
             NULL);
+    abts_run_test(suite, mbs_nas_container_test14_service_area_update, NULL);
 
     return suite;
 }

@@ -9423,6 +9423,126 @@ static void test_multicast_area_update_goes_to_the_amfs(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The last N1N2MessageTransfer of a PDU session: its state, PDU session, N1 SM container and N2 SM information */
+static struct {
+    int count;
+    int state;
+    uint8_t psi;
+    ogs_pkbuf_t *n1, *n2;
+} n1n2_sent;
+
+static void n1n2_sent_reset(void)
+{
+    if (n1n2_sent.n1)
+        ogs_pkbuf_free(n1n2_sent.n1);
+    if (n1n2_sent.n2)
+        ogs_pkbuf_free(n1n2_sent.n2);
+    memset(&n1n2_sent, 0, sizeof(n1n2_sent));
+}
+
+void __wrap_smf_namf_comm_send_n1_n2_message_transfer(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, smf_n1_n2_message_transfer_param_t *param);
+void __wrap_smf_namf_comm_send_n1_n2_message_transfer(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, smf_n1_n2_message_transfer_param_t *param)
+{
+    int count = n1n2_sent.count + 1;
+
+    n1n2_sent_reset();
+    n1n2_sent.count = count;
+    n1n2_sent.state = param->state;
+    n1n2_sent.psi = sess->psi;
+    n1n2_sent.n1 = param->n1smbuf;
+    n1n2_sent.n2 = param->n2smbuf;
+}
+
+/* Whether a PDU Session Resource Modify Request Transfer names an MBS session in its MBS Session Setup or Modify Request
+ * List */
+static bool modify_transfer_names_mbs_session(ogs_pkbuf_t *pkbuf)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    bool found = false;
+    int i;
+
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+                &message, sizeof(message), pkbuf) != OGS_OK)
+        return false;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+        if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList &&
+                ie->value.choice.MBSSessionSetuporModifyRequestList &&
+                ie->value.choice.MBSSessionSetuporModifyRequestList->list.count == 1)
+            found = true;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    return found;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.6, step 12: "For MBS Service Area update, the SMF triggers the PDU Session Modification
+ * procedure as defined in TS 23.502 [6] with the following enhancement:" and "Towards the UE, the SMF provides the MBS
+ * service area in N1 SM container to the UE."; TS 24.501 V19.8.0 clause 6.3.2.2: "If the SMF wants to update the MBS
+ * service area of an multicast MBS session that the UE has joined, the SMF shall include the corresponding multicast MBS
+ * session ID and the updated MBS service area in the Received MBS container IE in the PDU SESSION MODIFICATION COMMAND
+ * message, and shall set the MBS decision to "MBS service area update" in the Received MBS information." Each joined UE
+ * gets a network-requested COMMAND (no PTI) with the new area and N2 SM information that names the session; an update
+ * that leaves the area as it was sends none. */
+static void test_multicast_area_update_goes_to_the_joined_ues(void)
+{
+    static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x02 };
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue1 = smf_ue_add_by_supi((char *)"imsi-001011234567801");
+    smf_ue_t *ue2 = smf_ue_add_by_supi((char *)"imsi-001011234567802");
+    smf_sess_t *sess1 = ue1 ? smf_sess_add_by_psi(ue1, 5) : NULL;
+    smf_sess_t *sess2 = ue2 ? smf_sess_add_by_psi(ue2, 6) : NULL;
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+
+    CHECK(mbs_sess && sess1 && sess2);
+    if (!mbs_sess || !sess1 || !sess2) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess1->id);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess2->id);
+    join_stream_init();
+    n1n2_sent_reset();
+
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(n1n2_sent.count == 2 && n1n2_sent.state == SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION);
+    CHECK(n1n2_sent.psi == 6 && n1n2_sent.n1 && n1n2_sent.n2);
+    if (n1n2_sent.n1) {
+        const uint8_t *container;
+
+        copy = ogs_pkbuf_copy(n1n2_sent.n1);
+        memset(&nas, 0, sizeof(nas));
+        CHECK(ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+        CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND);
+        CHECK(nas.gsm.h.pdu_session_identity == 6);
+        CHECK(nas.gsm.h.procedure_transaction_identity == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED);
+        CHECK(nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT);
+        container = nas.gsm.pdu_session_modification_command.received_mbs_container.buffer;
+        CHECK(nas.gsm.pdu_session_modification_command.received_mbs_container.length == 9 + sizeof(area_octets));
+        /* MSAI "MBS TAI list", MD "MBS service area update" */
+        CHECK(container && container[0] == ((0x1 << 3) | 0x1));
+        CHECK(container && nas.gsm.pdu_session_modification_command.received_mbs_container.length ==
+                9 + sizeof(area_octets) && memcmp(container + 9, area_octets, sizeof(area_octets)) == 0);
+        ogs_pkbuf_free(copy);
+    }
+    CHECK(modify_transfer_names_mbs_session(n1n2_sent.n2));
+
+    /* the same area: the UEs are not told again */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(n1n2_sent.count == 2);
+
+    n1n2_sent_reset();
+    join_answer_reset();
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue1);
+    smf_ue_remove(ue2);
+}
+
 /* What a Multicast Session Update Request Transfer carries: the TMGI, whether it has an MBS Service Area, the MBS QoS
  * flows to set up or modify (QFI and 5QI) and the MBS QoS flows to release (QFI and cause) */
 typedef struct {
@@ -9747,6 +9867,7 @@ int main(void)
     test_multicast_n2_message_transfer();
     test_multicast_qos_update_transfer();
     test_multicast_area_update_goes_to_the_amfs();
+    test_multicast_area_update_goes_to_the_joined_ues();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();

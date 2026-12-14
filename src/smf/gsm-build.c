@@ -20,6 +20,9 @@
 #include "gsm-build.h"
 #include "mbs-nas.h"
 
+static ogs_pkbuf_t *build_modification_command_mbs(
+        smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length);
+
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __gsm_log_domain
 
@@ -604,10 +607,6 @@ cleanup:
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
         smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list)
 {
-    ogs_nas_5gs_message_t message;
-    ogs_nas_5gs_pdu_session_modification_command_t
-        *pdu_session_modification_command =
-            &message.gsm.pdu_session_modification_command;
     ogs_pkbuf_t *pkbuf = NULL;
     uint8_t *buffer = NULL;
     uint16_t length = 0;
@@ -615,18 +614,59 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
     ogs_assert(sess);
     ogs_assert(mbs_nas_session_info_list);
 
+    smf_mbs_nas_build_received_mbs_container(
+            mbs_nas_session_info_list, &buffer, &length);
+    /* TS 24.501 V19.8.0 clause 6.3.2.2: "the SMF shall set the PTI IE of the
+     * PDU SESSION MODIFICATION COMMAND message to the PTI of the PDU SESSION
+     * MODIFICATION REQUEST message received" */
+    pkbuf = build_modification_command_mbs(sess, sess->pti, buffer, length);
+
+    if (buffer)
+        ogs_free(buffer);
+
+    return pkbuf;
+}
+
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_area_update(
+        smf_sess_t *sess, const ogs_tmgi_t *tmgi,
+        const ogs_mbs_service_area_t *area)
+{
+    ogs_pkbuf_t *pkbuf = NULL;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    ogs_assert(sess);
+    ogs_assert(tmgi);
+
+    if (!smf_mbs_nas_build_service_area_update(tmgi, area, &buffer, &length))
+        return NULL;
+    /* not triggered by the UE: no procedure transaction identity assigned
+     * (TS 24.501 V19.8.0 clause 6.3.2.2) */
+    pkbuf = build_modification_command_mbs(sess,
+            OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED, buffer, length);
+    ogs_free(buffer);
+
+    return pkbuf;
+}
+
+/* A PDU SESSION MODIFICATION COMMAND whose only content is the Received MBS
+ * container (none when length is 0) */
+static ogs_pkbuf_t *build_modification_command_mbs(
+        smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length)
+{
+    ogs_nas_5gs_message_t message;
+    ogs_nas_5gs_pdu_session_modification_command_t
+        *pdu_session_modification_command =
+            &message.gsm.pdu_session_modification_command;
+
     memset(&message, 0, sizeof(message));
     message.gsm.h.extended_protocol_discriminator =
             OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM;
     message.gsm.h.pdu_session_identity = sess->psi;
-    /* TS 24.501 V19.8.0 clause 6.3.2.2: "the SMF shall set the PTI IE of the
-     * PDU SESSION MODIFICATION COMMAND message to the PTI of the PDU SESSION
-     * MODIFICATION REQUEST message received" */
-    message.gsm.h.procedure_transaction_identity = sess->pti;
+    message.gsm.h.procedure_transaction_identity = pti;
     message.gsm.h.message_type = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND;
 
-    if (smf_mbs_nas_build_received_mbs_container(
-                mbs_nas_session_info_list, &buffer, &length) > 0) {
+    if (length) {
         pdu_session_modification_command->received_mbs_container.length =
             length;
         pdu_session_modification_command->received_mbs_container.buffer =
@@ -635,13 +675,7 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT;
     }
 
-    pkbuf = ogs_nas_5gs_plain_encode(&message);
-    ogs_assert(pkbuf);
-
-    if (buffer)
-        ogs_free(buffer);
-
-    return pkbuf;
+    return ogs_nas_5gs_plain_encode(&message);
 }
 
 ogs_pkbuf_t *gsm_build_pdu_session_modification_reject(

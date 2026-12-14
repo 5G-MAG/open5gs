@@ -107,7 +107,8 @@ smf_mbs_unit_exe = executable('smf-mbs',
     include_directories : include_directories('../../src/smf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
     link_args : ['-Wl,--wrap=smf_sbi_send_mbs_multicast_n2_message_transfer',
-                 '-Wl,--wrap=smf_sbi_send_mbs_status_notify'],
+                 '-Wl,--wrap=smf_sbi_send_mbs_status_notify',
+                 '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer'],
     dependencies : libsmf_dep)
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')

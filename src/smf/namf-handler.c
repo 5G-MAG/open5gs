@@ -60,6 +60,7 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
         break;
 
     case SMF_NETWORK_TRIGGERED_SERVICE_REQUEST:
+    case SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION:
     case SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION:
     /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h): the
      * response to this trigger's own smf_namf_comm_send_n1_n2_message_
@@ -888,6 +889,50 @@ void smf_mbs_send_activation_n2_transfer(
                     smf_ue->supi, sess->psi);
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
         }
+    }
+}
+
+/* For step 12, TS 23.247 V19.3.0 clause 7.2.6: "Towards the UE, the SMF provides the MBS service area in N1 SM
+ * container to the UE." The N2 SM information names the multicast MBS session: the MBS Session Setup or Modify Request
+ * Item has no area (TS 38.413 V19.4.0 clause 9.3.1.212), which the NG-RAN has from steps 3 to 7. The UEs stay joined
+ * whatever their location: their removal is optional and needs the location of each UE. */
+void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->tmgi);
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+        smf_mbs_nas_session_info_t info;
+        ogs_list_t mbs_list;
+        smf_n1_n2_message_transfer_param_t param;
+
+        if (!sess)
+            continue;
+
+        memset(&param, 0, sizeof(param));
+        param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
+        param.n1smbuf = gsm_build_pdu_session_modification_command_mbs_area_update(
+                sess, mbs_sess->tmgi, mbs_sess->mbs_service_area);
+        if (!param.n1smbuf) {
+            ogs_error("[%d] MBS service area update: the area cannot be given to the UE", sess->psi);
+            return;
+        }
+
+        memset(&info, 0, sizeof(info));
+        info.recognized = true;
+        info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+        info.mbs_sess_found = true;
+        info.tmgi = *mbs_sess->tmgi;
+        ogs_list_init(&mbs_list);
+        ogs_list_add(&mbs_list, &info.lnode);
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &mbs_list);
+        ogs_assert(param.n2smbuf);
+
+        ogs_info("[%d] MBS service area update: PDU Session Modification sent", sess->psi);
+        smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
     }
 }
 

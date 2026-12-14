@@ -32,6 +32,7 @@
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-tmgi.h"
+#include "namf-handler.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -1710,6 +1711,8 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
         if (area || flows)
             smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ,
                     area, flows ? &update.flow_change : NULL);
+        if (area)
+            smf_mbs_send_service_area_update(mbs_sess);
     }
 
     ogs_assert(response);

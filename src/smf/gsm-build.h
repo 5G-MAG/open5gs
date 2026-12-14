@@ -40,6 +40,12 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
  * or QoS flow descriptions. */
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
         smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list);
+/* A network-requested PDU SESSION MODIFICATION COMMAND that gives the UE the
+ * updated MBS service area of the multicast MBS session of `tmgi`; NULL when
+ * the area cannot be given. */
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_area_update(
+        smf_sess_t *sess, const ogs_tmgi_t *tmgi,
+        const ogs_mbs_service_area_t *area);
 ogs_pkbuf_t *gsm_build_pdu_session_modification_reject(
         smf_sess_t *sess, ogs_nas_5gsm_cause_t gsm_cause);
 

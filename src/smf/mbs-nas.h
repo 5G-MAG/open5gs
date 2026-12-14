@@ -107,6 +107,17 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
 int smf_mbs_nas_build_received_mbs_container(
         ogs_list_t *list, uint8_t **buffer, uint16_t *length);
 
+/*
+ * Build the contents of the Received MBS container IE that gives a UE the
+ * updated MBS service area of the multicast MBS session of `tmgi`: one
+ * Received MBS information with "MBS service area update".
+ *
+ * Returns 1 with *buffer ogs_malloc()ed and *length set; 0, with *buffer NULL,
+ * when there is no area or it does not fit in the IE.
+ */
+int smf_mbs_nas_build_service_area_update(const ogs_tmgi_t *tmgi,
+        const ogs_mbs_service_area_t *area, uint8_t **buffer, uint16_t *length);
+
 #ifdef __cplusplus
 }
 #endif

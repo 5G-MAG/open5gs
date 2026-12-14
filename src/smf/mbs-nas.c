@@ -227,6 +227,7 @@ int smf_mbs_nas_parse_requested_mbs_container(
 
 /* TS 24.501 V19.8.0 clause 9.11.4.31, MBS decision (bits 1 to 3 of octet 4)
  * and Rejection cause (bits 6 to 8 of octet 4). */
+#define SMF_MBS_NAS_DECISION_SERVICE_AREA_UPDATE 0x1
 #define SMF_MBS_NAS_DECISION_JOIN_ACCEPTED      0x2
 #define SMF_MBS_NAS_DECISION_JOIN_REJECTED      0x3
 #define SMF_MBS_NAS_DECISION_REMOVE_UE          0x4
@@ -248,6 +249,9 @@ int smf_mbs_nas_parse_requested_mbs_container(
 #define SMF_MBS_NAS_MAX_AREA_LEN \
     (1 + OGS_NAS_5GS_MAX_TAI_LIST_LEN + 1 + SMF_MBS_NAS_MAX_NR_CGIS * SMF_MBS_NAS_NR_CGI_LEN)
 
+static uint8_t *put_received_info(uint8_t *p, uint8_t decision, uint8_t cause,
+        const ogs_tmgi_t *tmgi, const ogs_mbs_service_area_t *service_area,
+        bool *has_area);
 static int encode_tai_list(const ogs_mbs_service_area_t *area, uint8_t *out);
 static int encode_nr_cgi_list(const ogs_mbs_service_area_t *area, uint8_t *out);
 
@@ -371,9 +375,7 @@ int smf_mbs_nas_build_received_mbs_container(
     p = buf;
 
     ogs_list_for_each(list, info) {
-        uint8_t decision, cause = 0, msai = 0;
-        uint8_t area[SMF_MBS_NAS_MAX_AREA_LEN];
-        int area_len = 0;
+        uint8_t decision, cause = 0;
 
         if (!info->recognized)
             continue;
@@ -393,28 +395,74 @@ int smf_mbs_nas_build_received_mbs_container(
          * Received MBS container IE the MBS service area for each multicast
          * MBS session and include in it the MBS TAI list, the NR CGI list or
          * both, that identify the service area(s) for the local MBS service;" */
-        if (decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED)
-            area_len = encode_service_area(info->service_area, area, &msai);
-
-        /* Octet 4: Rejection cause (bits 6 to 8), MSAI (bits 4 and 5), MBS
-         * decision (bits 1 to 3). Octet 5: IPAE, MTI, MSCI and IPAT 0. */
-        *p++ = (uint8_t)((cause << 5) | (msai << 3) | decision);
-        *p++ = 0;
-        /* The TMGI from octet 2 of TS 24.008 figure 10.5.154, with the PLMN. */
-        *p++ = SMF_MBS_NAS_TMGI_CONTENT_LEN_WITH_PLMN;
-        ogs_ascii_to_hex(info->tmgi.mbs_service_id,
-                (int)strlen(info->tmgi.mbs_service_id), p, 3);
-        p += 3;
-        memcpy(p, &info->tmgi.plmn_id, OGS_PLMN_ID_LEN);
-        p += OGS_PLMN_ID_LEN;
-        memcpy(p, area, area_len);
-        p += area_len;
+        p = put_received_info(p, decision, cause, &info->tmgi,
+                decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED ?
+                    info->service_area : NULL, NULL);
     }
 
     *buffer = buf;
     *length = (uint16_t)(p - buf);
 
     return count;
+}
+
+int smf_mbs_nas_build_service_area_update(const ogs_tmgi_t *tmgi,
+        const ogs_mbs_service_area_t *area, uint8_t **buffer, uint16_t *length)
+{
+    uint8_t *buf, *p;
+    bool has_area = false;
+
+    ogs_assert(tmgi);
+    ogs_assert(buffer);
+    ogs_assert(length);
+
+    *buffer = NULL;
+    *length = 0;
+
+    buf = ogs_malloc(SMF_MBS_NAS_RECEIVED_INFO_LEN + SMF_MBS_NAS_MAX_AREA_LEN);
+    ogs_assert(buf);
+    p = put_received_info(buf, SMF_MBS_NAS_DECISION_SERVICE_AREA_UPDATE, 0,
+            tmgi, area, &has_area);
+    if (!has_area) {
+        ogs_free(buf);
+        return 0;
+    }
+
+    *buffer = buf;
+    *length = (uint16_t)(p - buf);
+
+    return 1;
+}
+
+/* One Received MBS information at p, with the MBS service area if one is
+ * given and fits (*has_area, when not NULL, says whether it did); returns
+ * where it ends. */
+static uint8_t *put_received_info(uint8_t *p, uint8_t decision, uint8_t cause,
+        const ogs_tmgi_t *tmgi, const ogs_mbs_service_area_t *service_area,
+        bool *has_area)
+{
+    uint8_t area[SMF_MBS_NAS_MAX_AREA_LEN];
+    uint8_t msai = 0;
+    int area_len = encode_service_area(service_area, area, &msai);
+
+    if (has_area)
+        *has_area = msai != 0;
+
+    /* Octet 4: Rejection cause (bits 6 to 8), MSAI (bits 4 and 5), MBS
+     * decision (bits 1 to 3). Octet 5: IPAE, MTI, MSCI and IPAT 0. */
+    *p++ = (uint8_t)((cause << 5) | (msai << 3) | decision);
+    *p++ = 0;
+    /* The TMGI from octet 2 of TS 24.008 figure 10.5.154, with the PLMN. */
+    *p++ = SMF_MBS_NAS_TMGI_CONTENT_LEN_WITH_PLMN;
+    ogs_ascii_to_hex(tmgi->mbs_service_id,
+            (int)strlen(tmgi->mbs_service_id), p, 3);
+    p += 3;
+    memcpy(p, &tmgi->plmn_id, OGS_PLMN_ID_LEN);
+    p += OGS_PLMN_ID_LEN;
+    memcpy(p, area, area_len);
+    p += area_len;
+
+    return p;
 }
 
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list)
