@@ -543,3 +543,8 @@ void smf_mbs_sess_report_ingress_tunnel_change(smf_mbs_sess_t *mbs_sess)
     report_event(mbs_sess, OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE,
             OpenAPI_broadcast_delivery_status_NULL);
 }
+
+void smf_mbs_sess_report_tmgi_expiry(smf_mbs_sess_t *mbs_sess)
+{
+    report_event(mbs_sess, OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY, OpenAPI_broadcast_delivery_status_NULL);
+}

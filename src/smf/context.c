@@ -5267,14 +5267,16 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
     if (smf_mbs_sess->mbs_service_area_json)
         ogs_free(smf_mbs_sess->mbs_service_area_json);
 
-    // If not allocated with MBS session, TMGI is allocated/freed separately. Location dependent sessions of
-    // one TMGI share it: it goes with the last of them.
-    if (smf_mbs_sess->tmgi_allocated && smf_mbs_sess->tmgi) {
+    // If not allocated with MBS session, TMGI is allocated/freed separately, unless it has expired. Location
+    // dependent sessions of one TMGI share it: it goes with the last of them.
+    if (smf_mbs_sess->tmgi) {
         smf_mbs_sess_t *sharing = smf_mbs_sess_find_by_tmgi(smf_mbs_sess->tmgi);
-        if (sharing)
-            sharing->tmgi_allocated = true;     /* the TMGI now goes with that session */
-        else
+        if (sharing) {
+            if (smf_mbs_sess->tmgi_allocated)
+                sharing->tmgi_allocated = true;     /* the TMGI now goes with that session */
+        } else if (smf_mbs_sess->tmgi_allocated || smf_tmgi_is_expired(smf_mbs_sess->tmgi)) {
             smf_tmgi_deallocate(smf_mbs_sess->tmgi);
+        }
     }
 
     if (smf_mbs_sess->mbs_session_id.is_ssm) {

@@ -31,6 +31,7 @@
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
+#include "mbs-tmgi.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
 #include "gsm-handler.h"
@@ -2964,20 +2965,21 @@ static void test_status_subscription(void)
     CHECK(mbs_sess != NULL && other != NULL);
     if (!mbs_sess || !other) return;
 
-    /* the events: the two this MB-SMF reports; MBS_REL_TMGI_EXPIRY is not reported */
+    /* the events: the three of MbsSessionEventType; an entry without a type is not one of them */
     list = OpenAPI_list_create();
     OpenAPI_list_add(list, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS));
     events = smf_mbs_subsc_events_from_list(list, &unsupported);
     CHECK(events == SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS) && !unsupported);
     OpenAPI_list_add(list, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY));
     events = smf_mbs_subsc_events_from_list(list, &unsupported);
-    CHECK(events == SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS) && unsupported);
+    CHECK(events == (SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS) |
+                SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY)) && !unsupported);
     {
-        OpenAPI_list_t *only_expiry = OpenAPI_list_create();
+        OpenAPI_list_t *no_type = OpenAPI_list_create();
 
-        OpenAPI_list_add(only_expiry, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY));
-        CHECK(smf_mbs_subsc_events_from_list(only_expiry, &unsupported) == 0 && unsupported);
-        free_event_list(only_expiry);
+        OpenAPI_list_add(no_type, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_NULL));
+        CHECK(smf_mbs_subsc_events_from_list(no_type, &unsupported) == 0 && unsupported);
+        free_event_list(no_type);
     }
     CHECK(smf_mbs_subsc_events_from_list(NULL, &unsupported) == 0);
     free_event_list(list);
@@ -9518,6 +9520,120 @@ static void test_multicast_qos_update_goes_to_the_amfs(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The StatusNotify requests sent: how many name each event */
+static struct {
+    int tmgi_expiry, terminated;
+} status_notify_sent;
+
+bool __wrap_smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request);
+bool __wrap_smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request)
+{
+    if (request->http.content && strstr(request->http.content, "\"MBS_REL_TMGI_EXPIRY\""))
+        status_notify_sent.tmgi_expiry++;
+    if (request->http.content && strstr(request->http.content, "\"TERMINATED\""))
+        status_notify_sent.terminated++;
+    return true;
+}
+
+/* A TMGI of this MB-SMF that expired at the given time */
+static ogs_tmgi_t *expired_tmgi(const char *expiration_time)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+
+    CHECK(tmgi != NULL);
+    if (!tmgi) return NULL;
+    ogs_free(tmgi->expiration_time);
+    tmgi->expiration_time = ogs_strdup(expiration_time);
+    return tmgi;
+}
+
+/* TS 23.247 V19.3.0 clause 9.1.3.1: "(between MBSF/NEF/AF and MB-SMF) MBS session release due to TMGI expiry;". When a
+ * TMGI expires, its sessions are released, the subscribers of MBS_REL_TMGI_EXPIRY are told, and the TMGI is given up; a
+ * session whose PCF exchange is going on is released later, and the timer stays at the nearest expiration time. */
+static void test_tmgi_expiry_releases_its_sessions(void)
+{
+    smf_mbs_sess_t *own = make_session(NULL, NULL);     /* broadcast, TMGI allocated with the session */
+    smf_mbs_sess_t *live = make_session(NULL, NULL);    /* TMGI not expired */
+    smf_mbs_sess_t *shared = NULL, *waiting = NULL;
+    ogs_tmgi_t *alone = expired_tmgi("2020-01-01T00:00:00Z");
+    ogs_tmgi_t *apart = expired_tmgi("2020-01-01T00:00:00Z");     /* allocated before the session */
+    ogs_tmgi_t own_id, alone_id, apart_id, live_id;
+    ogs_pool_id_t own_sess_id, shared_sess_id, live_sess_id;
+    smf_mbs_sess_create_result_e result;
+
+    CHECK(own && live && alone && apart);
+    if (!own || !live || !alone || !apart) return;
+    shared = smf_mbs_sess_create(apart, false, NULL, "MULTICAST", NULL, NULL, false, &result);
+    CHECK(shared != NULL);
+    if (!shared) return;
+
+    own_id = *own->tmgi;
+    alone_id = *alone;
+    apart_id = *apart;
+    live_id = *live->tmgi;
+    own_id.mbs_service_id = ogs_strdup(own->tmgi->mbs_service_id);
+    alone_id.mbs_service_id = ogs_strdup(alone->mbs_service_id);
+    apart_id.mbs_service_id = ogs_strdup(apart->mbs_service_id);
+    live_id.mbs_service_id = ogs_strdup(live->tmgi->mbs_service_id);
+    ogs_free(own->tmgi->expiration_time);
+    own->tmgi->expiration_time = ogs_strdup("2020-01-01T00:00:00Z");
+    own_sess_id = own->id;
+    shared_sess_id = shared->id;
+    live_sess_id = live->id;
+    own->pfcp_node = shared->pfcp_node = live->pfcp_node = NULL;
+
+    CHECK(smf_mbs_subsc_add(own, SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY) |
+                SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS),
+                "http://127.0.91.50:9000/notify", NULL, NULL, NULL) != NULL);
+    CHECK(smf_mbs_subsc_add(shared, SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY),
+                "http://127.0.91.50:9000/notify", NULL, NULL, NULL) != NULL);
+    CHECK(smf_mbs_subsc_add(live, SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY),
+                "http://127.0.91.50:9000/notify", NULL, NULL, NULL) != NULL);
+    memset(&status_notify_sent, 0, sizeof(status_notify_sent));
+
+    smf_tmgi_expiry_schedule();
+    CHECK(smf_tmgi_expiry_scheduled());
+
+    smf_tmgi_expiry_expired();
+
+    /* the sessions of the expired TMGIs are released, each told to its subscribers, the broadcast one also TERMINATED */
+    CHECK(smf_mbs_sess_find_by_id(own_sess_id) == NULL);
+    CHECK(smf_mbs_sess_find_by_id(shared_sess_id) == NULL);
+    CHECK(status_notify_sent.tmgi_expiry == 2 && status_notify_sent.terminated == 1);
+    /* the expired TMGIs are given up, with or without a session */
+    CHECK(smf_tmgi_find_by_tmgi(&own_id) == NULL);
+    CHECK(smf_tmgi_find_by_tmgi(&alone_id) == NULL);
+    CHECK(smf_tmgi_find_by_tmgi(&apart_id) == NULL);
+    /* the TMGI that has not expired stays, with its session, and the timer waits for it */
+    CHECK(smf_mbs_sess_find_by_id(live_sess_id) == live && smf_tmgi_find_by_tmgi(&live_id) == live->tmgi);
+    CHECK(smf_tmgi_expiry_scheduled());
+
+    /* a session whose PCF exchange is going on is released once it is over */
+    waiting = make_session(NULL, NULL);
+    CHECK(waiting != NULL);
+    if (waiting) {
+        ogs_pool_id_t waiting_id = waiting->id;
+
+        waiting->pfcp_node = NULL;
+        ogs_free(waiting->tmgi->expiration_time);
+        waiting->tmgi->expiration_time = ogs_strdup("2020-01-01T00:00:00Z");
+        waiting->pcf_pending = 1;
+        smf_tmgi_expiry_expired();
+        CHECK(smf_mbs_sess_find_by_id(waiting_id) == waiting && !waiting->release_triggered);
+        CHECK(smf_tmgi_expiry_scheduled());
+        waiting->pcf_pending = 0;
+        smf_tmgi_expiry_expired();
+        CHECK(smf_mbs_sess_find_by_id(waiting_id) == NULL);
+    }
+
+    smf_mbs_sess_release(live);
+    smf_tmgi_expiry_schedule();
+    ogs_free(own_id.mbs_service_id);
+    ogs_free(alone_id.mbs_service_id);
+    ogs_free(apart_id.mbs_service_id);
+    ogs_free(live_id.mbs_service_id);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -9562,6 +9678,7 @@ int main(void)
     test_update_reduced_area();
     test_amf_entries();
     test_status_subscription();
+    test_tmgi_expiry_releases_its_sessions();
     test_amf_answer();
     test_transport_requests();
     test_transport_request_bound();

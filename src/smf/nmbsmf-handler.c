@@ -31,6 +31,7 @@
 #include "mbs-update.h"
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
+#include "mbs-tmgi.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -225,6 +226,8 @@ bool smf_nmbsmf_handle_tmgi_allocate(
      * MB-SMF belongs to an SNPN (smf.nid), absent for a PLMN. */
     TmgiAllocated = OpenAPI_tmgi_allocated_create(tmgi_list, ogs_strdup(expiration_time),
             smf_own_nid() ? ogs_strdup(smf_own_nid()) : NULL);
+
+    smf_tmgi_expiry_schedule();
 
     /*********************************************************************
      * Send HTTP_STATUS_OK (/nmbsmf-tmgi/v1/tmgi) to the consumer NF
@@ -997,6 +1000,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
             goto cleanup;
         }
         tmgi_allocated = true;
+        smf_tmgi_expiry_schedule();
     }
 
     // Grab the provided TMGI as MBS Session ID
