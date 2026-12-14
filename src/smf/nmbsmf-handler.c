@@ -167,7 +167,7 @@ bool smf_nmbsmf_handle_tmgi_allocate(
         }
     }
 
-    expiration_time = smf_tmgi_gen_expiration_time(OGS_DEFAULT_EXPIRATION_TIME_VALIDITY);
+    expiration_time = smf_tmgi_gen_expiration_time(smf_mbs_tmgi_validity());
 
     tmgi_list = OpenAPI_list_create();
 
@@ -988,7 +988,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
 
         // TMGI allocate
-        expiration_time = smf_tmgi_gen_expiration_time(OGS_DEFAULT_EXPIRATION_TIME_VALIDITY);
+        expiration_time = smf_tmgi_gen_expiration_time(smf_mbs_tmgi_validity());
         tmgi = smf_tmgi_allocate(expiration_time);
         if (!tmgi) {
             ogs_error("MBS Session Create: smf_tmgi_allocate() failed");

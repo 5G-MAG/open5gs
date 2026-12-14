@@ -164,6 +164,7 @@ static const char *test_config =
     "  dns:\n"
     "    - 8.8.8.8\n"
     "  mbsAcceptForeignTmgi: true\n"
+    "  mbsTmgiValidity: 600\n"
     "  mbsFsaIds:\n"
     "    - 00A001\n"
     "    - 00a002\n"
@@ -537,6 +538,65 @@ static void test_tmgi_index_after_refresh(void)
         smf_mbs_sess_release(third);
 
     smf_tmgi_deallocate(tmgi);
+}
+
+/* The expiration time of an allocated TMGI comes from smf.mbsTmgiValidity, 600 seconds in the test configuration.
+ * TS 29.532 V19.3.0 clause 5.2.2.2.1: "On success, the MB-SMF shall return a 200 OK response with a content (TmgiAllocated data structure), which contains the allocated TMGI(s) and their expiration time, i.e. one expiration time for all TMGIs." */
+static struct {
+    ogs_sbi_stream_common_t common;
+} tmgi_stream;
+static ogs_sbi_server_t tmgi_server;
+static ogs_sbi_server_actions_t tmgi_server_actions;
+static int tmgi_answer_status;
+
+static bool tmgi_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    tmgi_answer_status = response->status;
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static void test_tmgi_validity(void)
+{
+    static const char *invalid[] = { "0", "-600", "abc", "600s", "", "99999999999" };
+    OpenAPI_tmgi_allocate_t allocate;
+    ogs_sbi_message_t message;
+    ogs_tmgi_t *tmgi;
+    ogs_time_t now, expiry = 0, wanted;
+    size_t i;
+
+    CHECK(smf_mbs_tmgi_validity() == 600);
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+
+    memset(&allocate, 0, sizeof(allocate));
+    allocate.is_tmgi_number = true;
+    allocate.tmgi_number = 1;
+    memset(&message, 0, sizeof(message));
+    message.TmgiAllocate = &allocate;
+
+    now = ogs_time_now();
+    CHECK(smf_nmbsmf_handle_tmgi_allocate((ogs_sbi_stream_t *)&tmgi_stream, &message));
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
+
+    tmgi = ogs_list_last(&smf_self()->tmgi_list);
+    CHECK(tmgi && tmgi->expiration_time && ogs_sbi_time_from_string(&expiry, tmgi->expiration_time));
+    wanted = now + ogs_time_from_sec(600);
+    CHECK(expiry > wanted - ogs_time_from_sec(2) && expiry < wanted + ogs_time_from_sec(2));
+    if (tmgi)
+        smf_tmgi_deallocate(tmgi);
+
+    /* a value that is not a positive number of seconds is refused and the validity stays */
+    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+        CHECK(!smf_mbs_tmgi_validity_configure(invalid[i]));
+    CHECK(!smf_mbs_tmgi_validity_configure(NULL));
+    CHECK(smf_mbs_tmgi_validity() == 600);
 }
 
 static ogs_mbs_service_area_t *area_of_tacs(const char *tac1, const char *tac2)
@@ -9827,6 +9887,7 @@ int main(void)
     test_dnn_snssai();
     test_default_s_nssai();
     test_tmgi_index_after_refresh();
+    test_tmgi_validity();
     test_create_outcomes();
     test_own_service_area();
     test_reduced_area_is_used();

@@ -226,6 +226,9 @@ typedef struct smf_context_s {
      * session, a TMGI that another MB-SMF allocated. Off unless configured. */
     bool mbs_accept_foreign_tmgi;
 
+    /* Seconds a TMGI stays allocated from its allocation or refresh (smf.yaml `mbsTmgiValidity`) */
+    int mbs_tmgi_validity;
+
     /* Whether the MB-SMF requests MBS policies of a PCF (smf.yaml `mbsPolicyControl`), and what it does with an
      * MBS session the PCF denies (`failureAction`). Off unless configured. */
     bool mbs_pcf_enabled;
@@ -1389,6 +1392,8 @@ bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_a
  * text. */
 bool smf_mbs_foreign_tmgi_configure(const char *value);
 bool smf_mbs_accepts_foreign_tmgi(void);
+bool smf_mbs_tmgi_validity_configure(const char *value);
+int smf_mbs_tmgi_validity(void);
 /* Adds a TMGI that another MB-SMF allocated, as received in a Create request, to the TMGIs of this MB-SMF (it has no
  * expiration time here). Returns NULL, with nothing added, when the MBS Service ID is not six hexadecimal digits or
  * the pool of TMGIs is full; \p invalid says which. */

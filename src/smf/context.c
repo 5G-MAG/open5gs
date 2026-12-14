@@ -124,6 +124,7 @@ void smf_context_init(void)
     /* Initialize SMF context */
     memset(&self, 0, sizeof(smf_context_t));
     smf_ctf_config_init(&self.ctf_config);
+    self.mbs_tmgi_validity = OGS_DEFAULT_EXPIRATION_TIME_VALIDITY;
     self.diam_config = &g_diam_conf;
 
     ogs_log_install_domain(&__ogs_ngap_domain, "ngap", ogs_core()->log.level);
@@ -1219,6 +1220,16 @@ int smf_context_parse_config(void)
                         ogs_error("`smf.mbsAcceptForeignTmgi` [%s] is not true or false", value ? value : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsTmgiValidity")) {
+                    /* The MB-SMF sets the expiration time of the TMGIs it allocates or refreshes; no clause names
+                     * a value, so it is this key, in seconds. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_tmgi_validity_configure(value)) {
+                        ogs_error("`smf.mbsTmgiValidity` [%s] is not a positive number of seconds",
+                                value ? value : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsPolicyControl")) {
                     /* TS 23.247 V18.8.0 cl. 7.1.1.3: "Deployment of dynamic PCC is optional." Off unless
                      * `enabled: true`; `failureAction` (reject or allow) is required with it, no clause names a
@@ -1529,7 +1540,7 @@ int smf_context_parse_config(void)
                                                 strlen(mnc));
                                         test_only_tmgi->expiration_time =
                                             smf_tmgi_gen_expiration_time(
-                                                OGS_DEFAULT_EXPIRATION_TIME_VALIDITY);
+                                                smf_mbs_tmgi_validity());
                                     } else {
                                         ogs_error("test_only_mbs_join.tmgi: "
                                             "could not pre-register TMGI "
@@ -4599,6 +4610,22 @@ bool smf_mbs_foreign_tmgi_configure(const char *value)
 bool smf_mbs_accepts_foreign_tmgi(void)
 {
     return self.mbs_accept_foreign_tmgi;
+}
+
+bool smf_mbs_tmgi_validity_configure(const char *value)
+{
+    char *end = NULL;
+    long seconds = value ? strtol(value, &end, 10) : 0;
+
+    if (!value || !*value || *end || seconds <= 0 || seconds > INT_MAX)
+        return false;
+    self.mbs_tmgi_validity = (int)seconds;
+    return true;
+}
+
+int smf_mbs_tmgi_validity(void)
+{
+    return self.mbs_tmgi_validity;
 }
 
 ogs_tmgi_t *smf_tmgi_add_foreign(const ogs_tmgi_t *received, bool *invalid)
