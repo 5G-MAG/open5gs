@@ -1573,6 +1573,17 @@ bool smf_nmbsmf_handle_mbs_session_release(
         return false;
     }
 
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, stream);
+
+    return true;
+}
+
+void smf_nmbsmf_mbs_session_release_start(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(!mbs_sess->release_triggered);
+    ogs_assert(!mbs_sess->pcf_pending);
+
     mbs_sess->release_triggered = true;
 
     /* TS 23.247 V18.8.0 clause 7.1.1.5 (MBS Session Deletion with PCC): "The MB-SMF sends the Npcf_MBSPolicyControl_Delete
@@ -1580,11 +1591,9 @@ bool smf_nmbsmf_handle_mbs_session_release(
      * Figure 7.1.1.4-1": the release of the AMFs and the MB-UPF, and the answer to the consumer. The release goes on
      * whatever the PCF answers. */
     if (mbs_sess->pcf_policy_id && smf_mbs_pcf_delete_send(mbs_sess, stream))
-        return true;
+        return;
 
     smf_nmbsmf_mbs_session_release_continue(mbs_sess, stream);
-
-    return true;
 }
 
 /* Answers the consumer when the result of an Update is not acceptable; returns whether it did. */
