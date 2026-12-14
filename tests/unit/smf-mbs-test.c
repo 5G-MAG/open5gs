@@ -8302,6 +8302,62 @@ static void test_refused_join_in_a_request_of_several_tmgis(void)
     join_fixture_final(&f);
 }
 
+/* The Received MBS container of the COMMAND, as the UE decodes it; 0 when there is none */
+static int join_command_container(uint8_t *out, int size)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    int length = 0;
+
+    if (!join_answer.n1)
+        return 0;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+            (nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT) &&
+            nas.gsm.pdu_session_modification_command.received_mbs_container.length <= size) {
+        length = nas.gsm.pdu_session_modification_command.received_mbs_container.length;
+        memcpy(out, nas.gsm.pdu_session_modification_command.received_mbs_container.buffer, length);
+    }
+    ogs_pkbuf_free(copy);
+    return length;
+}
+
+/* TS 24.501 V19.8.0 clause 6.3.2.2: the SMF "may include in the Received MBS container IE the MBS service area for each
+ * multicast MBS session and include in it the MBS TAI list, the NR CGI list or both, that identify the service area(s) for
+ * the local MBS service;". The accepted join of a session with an area gets it as an MBS TAI list (MSAI 01); a location
+ * dependent session, whose areas are given by the service announcement (NOTE 2), gets none. */
+static void test_join_gives_the_service_area(void)
+{
+    static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x01 };
+    join_fixture_t f;
+    uint8_t container[64];
+    int length;
+    cJSON *json = cJSON_Parse(area_1_text);
+    OpenAPI_mbs_service_area_t *api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+
+    cJSON_Delete(json);
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    CHECK(smf_mbs_service_area_from_openapi(api_area, &f.mbs_a->mbs_service_area));
+    OpenAPI_mbs_service_area_free(api_area);
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(container, sizeof(container));
+    CHECK(length == 9 + (int)sizeof(area_octets));
+    CHECK(length > 0 && container[0] == ((0x1 << 3) | JOIN_DECISION_ACCEPTED));
+    CHECK(length == 9 + (int)sizeof(area_octets) && memcmp(container + 9, area_octets, sizeof(area_octets)) == 0);
+
+    f.mbs_a->location_dependent = true;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(container, sizeof(container));
+    CHECK(length == 9 && container[0] == JOIN_DECISION_ACCEPTED);
+    f.mbs_a->location_dependent = false;
+
+    join_fixture_final(&f);
+}
+
 /* The same PDU session is used after the refusal: a join of a TMGI that is allowed is accepted, the leave of it is answered, a join
  * of a TMGI the SMF holds no MBS Session for is rejected in the COMMAND (cause 5), and the answers of these are not those of a
  * refusal */
@@ -9745,6 +9801,7 @@ int main(void)
     test_refused_join_keeps_the_pdu_session();
     test_refused_join_in_a_request_of_several_tmgis();
     test_pdu_session_is_used_after_a_refused_join();
+    test_join_gives_the_service_area();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
     test_mbs_chf_config();

@@ -731,6 +731,15 @@ int gsm_handle_pdu_session_modification_request(
                                 &mbs_nas_session_info->tmgi,
                                 mbs_sess->any_ue_ind)) {
                         mbs_nas_session_info->accepted = true;
+                        /* TS 24.501 V19.8.0 clause 6.3.2.2: "For an
+                         * multicast MBS session that has multiple MBS service
+                         * areas, the MBS service areas are indicated to the UE
+                         * using MBS service announcement as described in 3GPP
+                         * TS 23.247 [53], which is out of scope of this
+                         * specification." */
+                        if (!mbs_sess->location_dependent)
+                            mbs_nas_session_info->service_area =
+                                mbs_sess->mbs_service_area;
                     } else {
                         /* Do not add this UE as joined. Whether the whole
                          * PDU Session Modification Request is rejected (not

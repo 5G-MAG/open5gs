@@ -69,6 +69,9 @@ typedef struct smf_mbs_nas_session_info_s {
     /* Set by the caller: a join the UE is authorized for, or a leave, of a
      * session found. Applied only once the request is accepted. */
     bool accepted;
+    /* Set by the caller for an accepted join: the MBS service area given to
+     * the UE (NULL: none). */
+    const ogs_mbs_service_area_t *service_area;
 } smf_mbs_nas_session_info_t;
 
 /*
@@ -91,7 +94,7 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
  * clause 9.11.4.31) that answers the entries of a Requested MBS container, one
  * Received MBS information per recognized entry of `list`, in its order:
  *   - a join of an MBS Session this SMF holds (mbs_sess_found):
- *     "MBS join is accepted";
+ *     "MBS join is accepted", with the service_area of the entry, if any;
  *   - a join of a TMGI it holds no MBS Session for: "MBS join is rejected"
  *     with the Rejection cause "Session context not found";
  *   - a leave: "Remove UE from multicast MBS session".

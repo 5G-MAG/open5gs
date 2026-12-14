@@ -486,6 +486,86 @@ static void mbs_nas_container_test12_received_none(abts_case *tc, void *data)
     smf_mbs_nas_session_info_list_free(&list);
 }
 
+/* TS 24.501 V19.8.0 clause 6.3.2.2: the SMF "may include in the Received MBS
+ * container IE the MBS service area for each multicast MBS session and include
+ * in it the MBS TAI list, the NR CGI list or both, that identify the service
+ * area(s) for the local MBS service;". An accepted join carries the area of
+ * its session: the MSAI says both lists, the TAI list is a 5GS TAI list from
+ * its length octet, the NR CGI list a length and NR CGIs of 8 octets. A
+ * rejected join carries none. */
+static void mbs_nas_container_test13_received_accepted_with_area(
+        abts_case *tc, void *data)
+{
+    static const uint8_t request[] = {
+        0x05, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10,
+        0x05, 0x06, 0x00, 0x00, 0x01, 0x00, 0xf1, 0x10 };
+    static const uint8_t expected[] = {
+        0x1a, 0x00, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10,
+        /* MBS TAI list: length, type 2 with one TAI, PLMN, TAC 000001 */
+        0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x01,
+        /* NR CGI list: length, NR Cell ID 123456789 and 00000000A, PLMN */
+        0x10, 0x12, 0x34, 0x56, 0x78, 0x90, 0x00, 0xf1, 0x10,
+              0x00, 0x00, 0x00, 0x00, 0xa0, 0x00, 0xf1, 0x10,
+        /* the join that is rejected */
+        0xa3, 0x00, 0x06, 0x00, 0x00, 0x01, 0x00, 0xf1, 0x10 };
+    ogs_nas_requested_mbs_container_t container;
+    ogs_list_t list, tai_list, ncgi_tai_list;
+    ogs_mbs_service_area_t area;
+    ogs_tai_t tai;
+    ogs_ncgi_tai_t ncgi_tai;
+    ogs_ncgi_t cell1, cell2;
+    ogs_plmn_id_t plmn_id;
+    smf_mbs_nas_session_info_t *info = NULL;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    ogs_plmn_id_build(&plmn_id, 1, 1, 2);
+    memset(&tai, 0, sizeof(tai));
+    tai.plmn_id = plmn_id;
+    tai.tac = (char *)"1";
+    memset(&cell1, 0, sizeof(cell1));
+    cell1.plmn_id = plmn_id;
+    cell1.nr_cell_id = (char *)"123456789";
+    memset(&cell2, 0, sizeof(cell2));
+    cell2.plmn_id = plmn_id;
+    cell2.nr_cell_id = (char *)"00000000a";
+    memset(&ncgi_tai, 0, sizeof(ncgi_tai));
+    ncgi_tai.tai = tai;
+    ogs_list_init(&ncgi_tai.cell_list);
+    ogs_list_add(&ncgi_tai.cell_list, &cell1);
+    ogs_list_add(&ncgi_tai.cell_list, &cell2);
+    ogs_list_init(&tai_list);
+    ogs_list_add(&tai_list, &tai);
+    ogs_list_init(&ncgi_tai_list);
+    ogs_list_add(&ncgi_tai_list, &ncgi_tai);
+    memset(&area, 0, sizeof(area));
+    area.tai_list = &tai_list;
+    area.ncgi_tai_list = &ncgi_tai_list;
+
+    container.length = sizeof(request);
+    container.buffer = (void *)request;
+    ABTS_INT_EQUAL(tc, 2,
+            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+    info = ogs_list_first(&list);
+    info->mbs_sess_found = true;
+    info->service_area = &area;
+    /* the second join names no MBS Session: no area even if one is given */
+    info = ogs_list_next(info);
+    info->service_area = &area;
+
+    ABTS_INT_EQUAL(tc, 2,
+            smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length));
+    ABTS_INT_EQUAL(tc, (int)sizeof(expected), length);
+    ABTS_PTR_NOTNULL(tc, buffer);
+    if (buffer) {
+        ABTS_TRUE(tc, length == sizeof(expected) &&
+                memcmp(buffer, expected, sizeof(expected)) == 0);
+        ogs_free(buffer);
+    }
+
+    smf_mbs_nas_session_info_list_free(&list);
+}
+
 abts_suite *test_mbs_nas_container(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -503,6 +583,8 @@ abts_suite *test_mbs_nas_container(abts_suite *suite)
     abts_run_test(suite, mbs_nas_container_test11_received_rejected_and_leave,
             NULL);
     abts_run_test(suite, mbs_nas_container_test12_received_none, NULL);
+    abts_run_test(suite, mbs_nas_container_test13_received_accepted_with_area,
+            NULL);
 
     return suite;
 }
