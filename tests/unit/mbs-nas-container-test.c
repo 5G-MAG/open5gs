@@ -17,7 +17,6 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "ogs-ngap.h"
 #include "core/abts.h"
 
 #include "mbs-nas.h"
@@ -40,10 +39,10 @@ static uint8_t make_header(uint8_t type, uint8_t operation)
 /*
  * Build one TMGI-form multicast MBS session information entry (8 octets: 1
  * header octet, the length octet 6 of the TMGI and its 6 octets, TS 24.008
- * clause 10.5.6.13 from octet 2) into `out`, using the real NGAP-side TMGI
- * encoder (ogs_ngap_5gs_tmgi_to_ASN(), lib/ngap/conv.c) for the 6 octets.
- * Mirrors ngap_message_test6_tmgi_conv() in ngap-message-test.c. The vector
- * of mbs_nas_container_test7_spec_vector() is written by hand from the
+ * clause 10.5.6.13 from octet 2) into `out`, with the MCC and MNC in NAS
+ * order (ogs_nas_from_plmn_id()). The vectors of
+ * mbs_nas_container_test7_spec_vector() and
+ * mbs_nas_container_test15_three_digit_mnc() are written by hand from the
  * clause instead.
  */
 #define TEST_TMGI_ENTRY_LEN 8
@@ -52,27 +51,22 @@ static void build_tmgi_entry(uint8_t *out, const char *mbs_service_id,
         uint8_t mnc1, uint8_t mnc2, uint8_t mnc3,
         uint8_t operation)
 {
-    ogs_tmgi_t tmgi;
-    NGAP_TMGI_t asn_tmgi;
+    ogs_plmn_id_t plmn_id;
+    ogs_nas_plmn_id_t nas_plmn_id;
 
-    memset(&tmgi, 0, sizeof(tmgi));
-    memset(&asn_tmgi, 0, sizeof(asn_tmgi));
-
-    tmgi.mbs_service_id = (char *)mbs_service_id;
-    tmgi.plmn_id.mcc1 = mcc1;
-    tmgi.plmn_id.mcc2 = mcc2;
-    tmgi.plmn_id.mcc3 = mcc3;
-    tmgi.plmn_id.mnc1 = mnc1;
-    tmgi.plmn_id.mnc2 = mnc2;
-    tmgi.plmn_id.mnc3 = mnc3;
-
-    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &asn_tmgi);
+    plmn_id.mcc1 = mcc1;
+    plmn_id.mcc2 = mcc2;
+    plmn_id.mcc3 = mcc3;
+    plmn_id.mnc1 = mnc1;
+    plmn_id.mnc2 = mnc2;
+    plmn_id.mnc3 = mnc3;
 
     out[0] = make_header(TEST_TYPE_TMGI, operation);
     out[1] = 6;
-    memcpy(out + 2, asn_tmgi.buf, 6);
-
-    ogs_free(asn_tmgi.buf);
+    ogs_ascii_to_hex((char *)mbs_service_id, (int)strlen(mbs_service_id),
+            out + 2, 3);
+    ogs_nas_from_plmn_id(&nas_plmn_id, &plmn_id);
+    memcpy(out + 5, &nas_plmn_id, OGS_PLMN_ID_LEN);
 }
 
 static void check_tmgi_entry(abts_case *tc, smf_mbs_nas_session_info_t *info,
@@ -617,6 +611,87 @@ static void mbs_nas_container_test14_service_area_update(
     ABTS_INT_EQUAL(tc, 0, length);
 }
 
+/* MCC 310 and MNC 410, of three digits, as octets 13 00 14 (TS 24.008
+ * figure 10.5.154: octet 7 MNC digit 3 and MCC digit 3; octet 8 MNC digit 2
+ * and 1): decoded from the join and encoded back in the answer. */
+static void mbs_nas_container_test15_three_digit_mnc(abts_case *tc,
+        void *data)
+{
+    static const uint8_t request[] = {
+        0x05, 0x06, 0xaf, 0x0e, 0xce, 0x13, 0x00, 0x14 };
+    static const uint8_t expected[] = {
+        0x02, 0x00, 0x06, 0xaf, 0x0e, 0xce, 0x13, 0x00, 0x14 };
+    ogs_nas_requested_mbs_container_t container;
+    ogs_list_t list;
+    smf_mbs_nas_session_info_t *info = NULL;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+    char *mcc, *mnc;
+
+    container.length = sizeof(request);
+    container.buffer = (void *)request;
+    ABTS_INT_EQUAL(tc, 1,
+            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+    info = ogs_list_first(&list);
+    ABTS_PTR_NOTNULL(tc, info);
+    mcc = ogs_plmn_id_mcc_string(&info->tmgi.plmn_id);
+    mnc = ogs_plmn_id_mnc_string(&info->tmgi.plmn_id);
+    ABTS_STR_EQUAL(tc, "310", mcc);
+    ABTS_STR_EQUAL(tc, "410", mnc);
+    ogs_free(mcc);
+    ogs_free(mnc);
+    info->mbs_sess_found = true;
+
+    ABTS_INT_EQUAL(tc, 1,
+            smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length));
+    ABTS_INT_EQUAL(tc, (int)sizeof(expected), length);
+    ABTS_PTR_NOTNULL(tc, buffer);
+    if (buffer) {
+        ABTS_TRUE(tc, length == sizeof(expected) &&
+                memcmp(buffer, expected, sizeof(expected)) == 0);
+        ogs_free(buffer);
+    }
+
+    smf_mbs_nas_session_info_list_free(&list);
+}
+
+/* The same PLMN, built by the SMF, encoded as octets 13 00 14 in the TMGI and
+ * in the TAI of the area of an MBS service area update. */
+static void mbs_nas_container_test16_three_digit_mnc_encode(abts_case *tc,
+        void *data)
+{
+    static const uint8_t expected[] = {
+        0x09, 0x00, 0x06, 0xaf, 0x0e, 0xce, 0x13, 0x00, 0x14,
+        0x07, 0x40, 0x13, 0x00, 0x14, 0x00, 0x00, 0x2a };
+    ogs_tmgi_t tmgi;
+    ogs_list_t tai_list;
+    ogs_mbs_service_area_t area;
+    ogs_tai_t tai;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"AF0ECE";
+    ogs_plmn_id_build(&tmgi.plmn_id, 310, 410, 3);
+    memset(&tai, 0, sizeof(tai));
+    tai.plmn_id = tmgi.plmn_id;
+    tai.tac = (char *)"2a";
+    ogs_list_init(&tai_list);
+    ogs_list_add(&tai_list, &tai);
+    memset(&area, 0, sizeof(area));
+    area.tai_list = &tai_list;
+
+    ABTS_INT_EQUAL(tc, 1, smf_mbs_nas_build_service_area_update(
+                &tmgi, &area, &buffer, &length));
+    ABTS_INT_EQUAL(tc, (int)sizeof(expected), length);
+    ABTS_PTR_NOTNULL(tc, buffer);
+    if (buffer) {
+        ABTS_TRUE(tc, length == sizeof(expected) &&
+                memcmp(buffer, expected, sizeof(expected)) == 0);
+        ogs_free(buffer);
+    }
+}
+
 abts_suite *test_mbs_nas_container(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -637,6 +712,9 @@ abts_suite *test_mbs_nas_container(abts_suite *suite)
     abts_run_test(suite, mbs_nas_container_test13_received_accepted_with_area,
             NULL);
     abts_run_test(suite, mbs_nas_container_test14_service_area_update, NULL);
+    abts_run_test(suite, mbs_nas_container_test15_three_digit_mnc, NULL);
+    abts_run_test(suite, mbs_nas_container_test16_three_digit_mnc_encode,
+            NULL);
 
     return suite;
 }

@@ -57,11 +57,7 @@ static smf_mbs_nas_session_info_t *smf_mbs_nas_session_info_add(
 /* Decode the contents of one TMGI-form multicast MBS session ID (TS 24.008
  * clause 10.5.6.13, octets 3 to 8: the MBMS Service ID and the MCC and MNC)
  * from `buf`, which points at the first of the 6 octets that follow the
- * length octet.
- *
- * Identical wire layout to ogs_ngap_ASN_to_5gs_tmgi() (lib/ngap/conv.c),
- * re-implemented here on a raw uint8_t* so this NAS-layer parser does not
- * depend on any NGAP/ASN.1 type. */
+ * length octet. */
 static void smf_mbs_nas_decode_tmgi(const uint8_t *buf, ogs_tmgi_t *tmgi)
 {
     char mbs_service_id[7];
@@ -76,17 +72,8 @@ static void smf_mbs_nas_decode_tmgi(const uint8_t *buf, ogs_tmgi_t *tmgi)
         mbs_service_id[i] = (char)toupper((unsigned char)mbs_service_id[i]);
     tmgi->mbs_service_id = ogs_strdup(mbs_service_id);
 
-    /* BUG FIX (found live, 2026-08-29): hand-packing each nibble here
-     * (mcc1<<4|mcc2 etc.) matched ogs_ngap_ASN_to_5gs_tmgi()'s own nibble
-     * order exactly, as this function's doc comment above intends -- but
-     * that function's packing was itself backwards relative to
-     * ogs_plmn_id_t's own bitfield layout (ED2() declarations,
-     * lib/proto/types.h), the same layout ogs_nas_to_plmn_id() (a real,
-     * working NAS PLMN decoder) already treats as correct. Fixed the same
-     * way: memcpy the 3 octets directly onto the packed struct, keeping
-     * this function's own doc comment true (still identical wire layout to
-     * the now-corrected ogs_ngap_ASN_to_5gs_tmgi()). */
-    memcpy(&tmgi->plmn_id, &buf[3], OGS_PLMN_ID_LEN);
+    /* MCC and MNC in the NAS order of TS 24.008 figure 10.5.154 */
+    ogs_nas_to_plmn_id(&tmgi->plmn_id, (const ogs_nas_plmn_id_t *)&buf[3]);
 
     tmgi->expiration_time = NULL;
 }
@@ -442,6 +429,7 @@ static uint8_t *put_received_info(uint8_t *p, uint8_t decision, uint8_t cause,
         bool *has_area)
 {
     uint8_t area[SMF_MBS_NAS_MAX_AREA_LEN];
+    ogs_nas_plmn_id_t nas_plmn_id;
     uint8_t msai = 0;
     int area_len = encode_service_area(service_area, area, &msai);
 
@@ -457,7 +445,8 @@ static uint8_t *put_received_info(uint8_t *p, uint8_t decision, uint8_t cause,
     ogs_ascii_to_hex(tmgi->mbs_service_id,
             (int)strlen(tmgi->mbs_service_id), p, 3);
     p += 3;
-    memcpy(p, &tmgi->plmn_id, OGS_PLMN_ID_LEN);
+    ogs_nas_from_plmn_id(&nas_plmn_id, &tmgi->plmn_id);
+    memcpy(p, &nas_plmn_id, OGS_PLMN_ID_LEN);
     p += OGS_PLMN_ID_LEN;
     memcpy(p, area, area_len);
     p += area_len;
