@@ -309,6 +309,8 @@ static void test_multicast_context_update_carries_ran_node_id(void)
             }
             CHECK(ran && strcmp(cJSON_GetObjectItemCaseSensitive(
                             cJSON_GetObjectItemCaseSensitive(ran, "plmnId"), "mcc")->valuestring, "999") == 0);
+            /* TS 29.532 V19.3.0 table 6.2.6.2.5-1, requestedAction: "This IE shall be set by an SMF." */
+            CHECK(json && !cJSON_GetObjectItemCaseSensitive(json, "requestedAction"));
             if (json) cJSON_Delete(json);
         }
         if (request) ogs_sbi_request_free(request);

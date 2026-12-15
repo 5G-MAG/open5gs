@@ -56,13 +56,11 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     ContextUpdateReqData.mbs_session_id = MbsSessionId;
     ContextUpdateReqData.is_area_session_id = mc_ctx->has_area_session_id;
     ContextUpdateReqData.area_session_id = mc_ctx->area_session_id;
+    /* leaveInd, TS 29.532 V19.3.0 table 6.2.6.2.5-1: "true: the AMF does not control any more NG-RAN node for the
+     * multicast MBS session." No requestedAction, which the same table leaves to the SMF. */
     if (mc_ctx->leaving) {
-        /* leaveInd and requestedAction, TS 29.532 V19.3.0 table 6.2.6.2.5-1: "true: the AMF does not control any more
-         * NG-RAN node for the multicast MBS session." and "This IE shall be set by an SMF." */
         ContextUpdateReqData.is_leave_ind = true;
         ContextUpdateReqData.leave_ind = 1;
-    } else {
-        ContextUpdateReqData.requested_action = OpenAPI_context_update_action_START;
     }
     /*
      * TS 29.532 V19.3.0 table 6.2.6.2.5-1, ranNodeId: "This IE shall be included by the AMF. When present, it shall
