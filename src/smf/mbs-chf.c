@@ -798,6 +798,7 @@ static const char *problem_cause(ogs_sbi_message_t *recvmsg)
 }
 
 static void send_next(smf_mbs_sess_t *mbs_sess);
+static bool termination_send(smf_mbs_sess_t *mbs_sess);
 
 static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
 {
@@ -1128,7 +1129,7 @@ static void send_next(smf_mbs_sess_t *mbs_sess)
         return;
     if (chf->release_wanted) {
         chf->release_wanted = false;
-        if (!smf_mbs_chf_release_send(mbs_sess))
+        if (!termination_send(mbs_sess))
             release_done(mbs_sess);
         return;
     }
@@ -1184,6 +1185,14 @@ void smf_mbs_chf_reports_taken(smf_mbs_sess_t *mbs_sess)
 /* The end of the charging */
 
 bool smf_mbs_chf_release_send(smf_mbs_sess_t *mbs_sess)
+{
+    /* the release of the MBS session: it goes also when the CHF has aborted the charging */
+    if (mbs_sess->chf)
+        mbs_sess->chf->keep_session = false;
+    return termination_send(mbs_sess);
+}
+
+static bool termination_send(smf_mbs_sess_t *mbs_sess)
 {
     struct smf_mbs_chf_s *chf = mbs_sess->chf;
     event_t *ev, *next;
@@ -1289,8 +1298,10 @@ void smf_mbs_chf_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *mess
          * charging session by sending a Nchf_ConvergedCharging_Release." The MBS session goes on. */
         ogs_warn("MBS session mbsSessionRef[%s]: the CHF aborts the charging session [%s]: Charging Data Request "
                 "[Termination]", mbs_sess->mbs_session_ref, chf->data_ref);
+        if (chf->pending == SMF_MBS_CHF_OP_RELEASE || chf->release_wanted)
+            return;     /* the Termination is already under way */
         chf->keep_session = true;
-        if (!smf_mbs_chf_release_send(mbs_sess))
+        if (!termination_send(mbs_sess))
             release_done(mbs_sess);
         return;
     }

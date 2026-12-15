@@ -9259,6 +9259,98 @@ static void test_mbs_chf_charging_id(void)
     chf_test_answer(a, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
 }
 
+/* The abort notification of the CHF for a session, answered on the test stream: the status of the answer */
+static int chf_test_abort(smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_charging_notify_request_t notify;
+    ogs_sbi_message_t message;
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+
+    memset(&notify, 0, sizeof(notify));
+    notify.notification_type = OpenAPI_charging_notification_type_ABORT_CHARGING;
+    memset(&message, 0, sizeof(message));
+    message.h.resource.component[1] = mbs_sess->mbs_session_ref;
+    message.ChargingNotifyRequest = &notify;
+    smf_mbs_chf_handle_notify((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    return tmgi_answer_status;
+}
+
+/* TS 32.290 V19.5.0 clause 5.4.4: "On reception of an abort notification, the NF consumer shall terminate the associated
+ * charging session by sending a Nchf_ConvergedCharging_Release." The abort ends the charging, the MBS session goes on; the
+ * release of the MBS session (TS 29.532 V19.3.0 clause 5.3.2.4.1) ends it whichever of the two comes first. */
+static void test_mbs_chf_abort_and_release(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    ogs_pool_id_t id;
+    ogs_tmgi_t tmgi;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    /* the abort alone: Termination, and the MBS session stays without a charging session */
+    mbs_sess = chf_test_open("400000", NULL);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    CHECK(chf_test_abort(mbs_sess) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_RELEASE);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+    CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess && !smf_mbs_chf_active(mbs_sess));
+    smf_mbs_sess_release(mbs_sess);
+
+    /* the abort, then the release of the MBS session while the Termination is in flight */
+    mbs_sess = chf_test_open("400000", NULL);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    tmgi = *mbs_sess->tmgi;
+    CHECK(chf_test_abort(mbs_sess) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_RELEASE);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));                      /* the session waits for the answer */
+    CHECK(chf_test.sends == 2);                                     /* one Termination */
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+    CHECK(smf_mbs_sess_find_by_tmgi(&tmgi) == NULL);
+
+    /* the release of the MBS session, then the abort while its Termination is in flight */
+    mbs_sess = chf_test_open("400000", NULL);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    tmgi = *mbs_sess->tmgi;
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_RELEASE);
+    CHECK(chf_test_abort(mbs_sess) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(chf_test.sends == 2);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+    CHECK(smf_mbs_sess_find_by_tmgi(&tmgi) == NULL);
+
+    /* the abort while an Update is in flight, then the release of the MBS session: one Termination after the Update */
+    mbs_sess = chf_test_open("400000", "[{\"triggerType\":\"MBS_CONNECTION_ESTABLISHED_WITH_NG-RAN\","
+            "\"triggerCategory\":\"IMMEDIATE_REPORT\"}]");
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    smf_mbs_chf_connection_event(mbs_sess, true, RAN1, false);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+    CHECK(chf_test_abort(mbs_sess) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    CHECK(chf_test.sends == 2);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
+    CHECK(chf_test.sends == 3 && chf_test.op == SMF_MBS_CHF_OP_RELEASE);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+}
+
 static void test_mbs_chf_off(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
@@ -9993,6 +10085,7 @@ int main(void)
     test_mbs_chf_feature_negotiation();
     test_mbs_chf_create_failures();
     test_mbs_chf_charging_id();
+    test_mbs_chf_abort_and_release();
     test_mbs_chf_wiring();
     test_mbs_chf_off();
 
