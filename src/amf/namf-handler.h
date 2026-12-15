@@ -235,7 +235,7 @@ uint64_t amf_namf_mbs_comm_distribute_request(const OpenAPI_mbs_n2_message_trans
 /*
  * An N2MessageTransfer request received on \p stream_id: \p pdu is distributed and the response waits for the first
  * successful answer of the NG-RAN nodes it was handed to, or for all of them to fail; with no node handed it, the
- * response is sent at once.
+ * response is sent at once: 404 when no node of the session is known, else a failure.
  */
 void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_message_transfer_req_data_t *request,
         const ogs_tmgi_t *tmgi, ogs_pkbuf_t *pdu);

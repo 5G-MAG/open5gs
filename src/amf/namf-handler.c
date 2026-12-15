@@ -4657,9 +4657,14 @@ static void send_transfer_response(ogs_pool_id_t stream_id, int status,
         return;
     }
 
+    if (status == OGS_SBI_HTTP_STATUS_NOT_FOUND) {
+        ogs_sbi_server_send_error(stream, status, NULL, "Requested N2MessageTransfer failed",
+                "No NG-RAN node of the MBS session is known", "MBS_SESSION_NOT_FOUND");
+        return;
+    }
     if (status != OGS_SBI_HTTP_STATUS_OK) {
         ogs_sbi_server_send_error(stream, status, NULL, "Requested N2MessageTransfer failed",
-                "Every NG-RAN node the N2 message was handed to failed it", NULL);
+                "No NG-RAN node the N2 message was handed to took it", NULL);
         return;
     }
 
@@ -4709,19 +4714,24 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
     transfer->features = distribute_request(request, tmgi, pdu, &result, transfer);
     transfer->result = amf_namf_mbs_comm_result_code(&result);
 
-    if (!result.known)
+    if (!result.known) {
+        // TS 29.518 V19.8.0 table 6.6.7.3-1: MBS_SESSION_NOT_FOUND, 404
         ogs_warn("N2MessageTransfer: no NG-RAN node of the MBS session TMGI[%s] is named or stored, nothing was sent",
                 tmgi->mbs_service_id);
-    else
-        ogs_info("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: handed to %d NG-RAN node(s), %d with no "
-                "association, %d failed", tmgi->mbs_service_id,
-                OpenAPI_mbs_ngap_ie_type_ToString(transfer->ngap_ie_type),
-                result.sent, result.not_connected, result.send_failed);
+        mbs_comm_transfer_responder(stream_id, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                OpenAPI_n2_information_transfer_result_NULL, transfer->features);
+        amf_mbs_comm_transfer_remove(transfer);
+        return;
+    }
+    ogs_info("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: handed to %d NG-RAN node(s), %d with no "
+            "association, %d failed", tmgi->mbs_service_id, OpenAPI_mbs_ngap_ie_type_ToString(transfer->ngap_ie_type),
+            result.sent, result.not_connected, result.send_failed);
 
-    // TS 23.247 V19.3.0 clauses 7.2.5.2, 7.2.5.3 and 7.2.6 put the response after the NG-RAN responses. With no node
-    // to wait for, the transfer has been initiated as far as it can be.
+    // TS 23.247 V19.3.0 clauses 7.2.5.2, 7.2.5.3 and 7.2.6 put the response after the NG-RAN responses. Handed to no
+    // node, the transfer was not initiated: a failure, as when every node fails.
     if (transfer->num_of_awaited == 0) {
-        mbs_comm_transfer_responder(stream_id, OGS_SBI_HTTP_STATUS_OK, transfer->result, transfer->features);
+        mbs_comm_transfer_responder(stream_id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                OpenAPI_n2_information_transfer_result_NULL, transfer->features);
         amf_mbs_comm_transfer_remove(transfer);
     }
 }
@@ -4773,7 +4783,7 @@ static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t g
         ogs_warn("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: every NG-RAN node failed the N2 message",
                 transfer->tmgi.mbs_service_id, OpenAPI_mbs_ngap_ie_type_ToString(transfer->ngap_ie_type));
         mbs_comm_transfer_responder(transfer->stream_id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-                transfer->result, transfer->features);
+                OpenAPI_n2_information_transfer_result_NULL, transfer->features);
     }
     amf_mbs_comm_transfer_remove(transfer);
 }

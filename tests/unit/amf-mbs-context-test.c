@@ -1133,7 +1133,7 @@ static void record_responder(ogs_pool_id_t stream_id, int status, OpenAPI_n2_inf
  * Response ()." after the NG-RAN responses of step 13. */
 static void test_n2_message_transfer_response_waits_for_the_ran(void)
 {
-    ogs_tmgi_t t1 = make_tmgi("000001");
+    ogs_tmgi_t t1 = make_tmgi("000001"), t9 = make_tmgi("000009");
     amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
     OpenAPI_mbs_n2_message_transfer_req_data_t *request;
     ogs_pkbuf_t *pdu = ogs_pkbuf_alloc(NULL, 8);
@@ -1209,16 +1209,34 @@ static void test_n2_message_transfer_response_waits_for_the_ran(void)
     amf_namf_mbs_comm_gnb_lost(a);
     amf_namf_mbs_comm_gnb_lost(b);
     CHECK(num_responses == 1 && response_status[0] == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
-    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
 
-    /* nothing handed to any node (B of the list has no association): the response goes at once, and says so */
-    ogs_list_remove(&amf_self()->gnb_list, a);
+    /* B of the list has no association: the success of A is answered, and the result says the transfer failed for a
+     * node (TS 29.518 V19.8.0 table 6.1.6.3.8-1) */
     ogs_list_remove(&amf_self()->gnb_list, b);
     num_responses = 0;
-    request = n2_message_transfer_request("1", "[" RAN_ID_JSON("000200") "]");
     amf_namf_mbs_comm_transfer(18, request, &t1, pdu);
-    CHECK(num_responses == 1 && response_status[0] == OGS_SBI_HTTP_STATUS_OK &&
+    CHECK(was_sent_to(a));
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_stream[0] == 18 && response_status[0] == OGS_SBI_HTTP_STATUS_OK &&
             response_result[0] == OpenAPI_n2_information_transfer_result_PARTIAL_N2_INFO_TRANSFER);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* nothing handed to any node (B of the list has no association): the transfer was not initiated, a failure at once */
+    ogs_list_remove(&amf_self()->gnb_list, a);
+    num_responses = 0;
+    request = n2_message_transfer_request("1", "[" RAN_ID_JSON("000200") "]");
+    amf_namf_mbs_comm_transfer(19, request, &t1, pdu);
+    CHECK(num_responses == 1 && response_stream[0] == 19 &&
+            response_status[0] == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* no node named and none stored for the session: 404 (TS 29.518 V19.8.0 table 6.6.7.3-1, MBS_SESSION_NOT_FOUND) */
+    num_responses = 0;
+    request = n2_message_transfer_request("1", NULL);
+    amf_namf_mbs_comm_transfer(20, request, &t9, pdu);
+    CHECK(num_responses == 1 && response_stream[0] == 20 && response_status[0] == OGS_SBI_HTTP_STATUS_NOT_FOUND);
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
 
