@@ -969,5 +969,7 @@ cleanup:
             stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
 
-    return OGS_ERROR;
+    /* The REJECT leaves the PDU session as it is: an error return would
+     * clear it without a PDU SESSION RELEASE COMMAND (TS 24.501 6.3.3.2) */
+    return OGS_OK;
 }

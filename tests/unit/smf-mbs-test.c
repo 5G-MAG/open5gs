@@ -8602,7 +8602,7 @@ static void test_syntactically_incorrect_qos_rules_are_treated_as_not_present(vo
     for (i = 0; i < sizeof(undecided) / sizeof(undecided[0]); i++) {
         join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
         rv = qos_request(f.sess, undecided[i].ie, undecided[i].length, NULL, 0, MBS_JOIN_TMGI_A);
-        CHECK(rv == OGS_ERROR);
+        CHECK(rv == OGS_OK);                                        /* the REJECT leaves the PDU session */
         qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION);
         join_fixture_final(&f);
     }
@@ -8687,7 +8687,7 @@ static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_no
     for (i = 0; i < sizeof(undecided) / sizeof(undecided[0]); i++) {
         join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
         rv = qos_request(f.sess, NULL, 0, undecided[i].ie, undecided[i].length, MBS_JOIN_TMGI_A);
-        CHECK(rv == OGS_ERROR);
+        CHECK(rv == OGS_OK);                                        /* the REJECT leaves the PDU session */
         qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION);
         join_fixture_final(&f);
     }
