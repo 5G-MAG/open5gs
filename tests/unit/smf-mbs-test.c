@@ -3151,6 +3151,58 @@ static void free_event_list(OpenAPI_list_t *list)
 
 /* TS 29.532 V18.6.0 cl. 5.3.2.6.2 / 5.3.2.8.1 and TS 29.571 V18.12.0 5.9.4.7 to 5.9.4.10: a status subscription of
  * an MBS session, the events it can be about, and the StatusNotify that reports one. */
+/* TS 29.571 V19.8.0 table 5.9.4.7-1: “It shall be present for a location dependent MBS session, except for an MBS session subscription request that is sent within an MBS session creation request” */
+
+static int subscribe_to(smf_mbs_sess_t *mbs_sess, bool with_area_session_id, uint16_t area_session_id)
+{
+    OpenAPI_list_t *events = OpenAPI_list_create();
+    OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, NULL);
+    OpenAPI_mbs_session_subscription_t *subscription;
+    ogs_sbi_message_t message;
+    ogs_sockaddr_t *addr = NULL;
+
+    OpenAPI_list_add(events, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY));
+    subscription = OpenAPI_mbs_session_subscription_create(false, id, with_area_session_id, area_session_id, events,
+            ogs_strdup("http://127.0.91.50:9000/notify"), NULL, NULL, NULL, NULL);
+    memset(&message, 0, sizeof(message));
+    message.StatusSubscribeReqData = OpenAPI_status_subscribe_req_data_create(subscription);
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    tmgi_server.scheme = OpenAPI_uri_scheme_http;
+    ogs_assert(ogs_getaddrinfo(&addr, AF_UNSPEC, "127.0.0.4", 7777, 0) == OGS_OK);
+    tmgi_server.node.addr = addr;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+
+    smf_nmbsmf_handle_status_subscribe((ogs_sbi_stream_t *)&tmgi_stream, &message);
+
+    ogs_freeaddrinfo(addr);
+    OpenAPI_status_subscribe_req_data_free(message.StatusSubscribeReqData);
+    return tmgi_answer_status;
+}
+
+static void test_status_subscription_to_a_location_dependent_session_names_its_area(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    int before = ogs_list_count(&smf_self()->smf_mbs_subsc_list);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    mbs_sess->location_dependent = true;
+    mbs_sess->area_session_id = 3;
+
+    CHECK(subscribe_to(mbs_sess, false, 0) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before);
+
+    CHECK(subscribe_to(mbs_sess, true, 3) == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before + 1);
+}
+
 static void test_status_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
@@ -10138,6 +10190,7 @@ int main(void)
     test_ssm_addresses_are_ip_addresses();
     test_create_with_an_ssm_prefix_is_refused();
     test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused();
+    test_status_subscription_to_a_location_dependent_session_names_its_area();
     test_service_info_validity();
     test_flow_description_restrictions();
     test_per_flow_user_plane();
