@@ -1520,3 +1520,24 @@ void ogs_ext_mbs_service_area_free(ogs_ext_mbs_service_area_t *ext_mbs_service_a
     }
     ogs_free(ext_mbs_service_area);
 }
+
+static bool ip_equal(const ogs_ip_t *a, const ogs_ip_t *b)
+{
+    if (a->ipv4 != b->ipv4 || a->ipv6 != b->ipv6)
+        return false;
+    if (a->ipv4 && a->addr != b->addr)
+        return false;
+    if (a->ipv6 && memcmp(a->addr6, b->addr6, OGS_IPV6_LEN) != 0)
+        return false;
+    return true;
+}
+
+/* The same source and destination address */
+bool ogs_ssm_equal(const ogs_ssm_t *a, const ogs_ssm_t *b)
+{
+    ogs_assert(a);
+    ogs_assert(b);
+
+    return ip_equal(&a->src_ip_addr, &b->src_ip_addr) &&
+        ip_equal(&a->dest_ip_addr, &b->dest_ip_addr);
+}

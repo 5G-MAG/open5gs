@@ -3151,6 +3151,38 @@ static void free_event_list(OpenAPI_list_t *list)
 
 /* TS 29.532 V18.6.0 cl. 5.3.2.6.2 / 5.3.2.8.1 and TS 29.571 V18.12.0 5.9.4.7 to 5.9.4.10: a status subscription of
  * an MBS session, the events it can be about, and the StatusNotify that reports one. */
+/* The MBS session that a UE names by its SSM in the Requested MBS container: the source and the destination
+ * address both match. */
+static void test_mbs_session_found_by_its_ssm(void)
+{
+    smf_mbs_sess_t *v4 = session_with_ssm("232.1.2.3", "10.0.0.9");
+    smf_mbs_sess_t *v6 = session_with_ssm("ff3e::1234", "2001:db8::1");
+    ogs_ssm_t ssm;
+
+    CHECK(v4 != NULL && v6 != NULL);
+    if (!v4 || !v6) return;
+
+    memset(&ssm, 0, sizeof(ssm));
+    ssm = *v4->ssm;
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == v4);
+    ssm = *v6->ssm;
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == v6);
+
+    /* another source, another destination, and the source and the destination swapped */
+    ssm = *v4->ssm;
+    ssm.src_ip_addr.addr ^= htobe32(1);
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == NULL);
+    ssm = *v6->ssm;
+    ssm.dest_ip_addr.addr6[15] ^= 1;
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == NULL);
+    ssm.src_ip_addr = v4->ssm->dest_ip_addr;
+    ssm.dest_ip_addr = v4->ssm->src_ip_addr;
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == NULL);
+
+    smf_mbs_sess_release(v4);
+    smf_mbs_sess_release(v6);
+}
+
 /* TS 29.571 V19.8.0 table 5.9.4.7-1: “It shall be present for a location dependent MBS session, except for an MBS session subscription request that is sent within an MBS session creation request” */
 
 static int subscribe_to(smf_mbs_sess_t *mbs_sess, bool with_area_session_id, uint16_t area_session_id)
@@ -8100,38 +8132,38 @@ static void test_mbs_data_change_notification(void)
     make_tmgi_for_test(&af0ece, "AF0ECE");
     make_tmgi_for_test(&af0ecf, "AF0ECF");
     smf_ue = ue_with_subscription(udm, &sess);
-    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
-    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false));
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false));
 
     /* an item added to a list that the notification replaces: applied once, the later join is decided on it */
     CHECK(notify(rid, "[{\"op\":\"ADD\",\"path\":\"/mbsSessionIdList/-\",\"newValue\":{\"tmgi\":{\"mbsServiceId\":\"AF0ECF\","
                 "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}]", "7") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(smf_ue->mbs_subscription_data->mbs_session_id_list->count == 2);
-    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false) && smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false) && smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
 
     /* the item taken out again */
     CHECK(notify(rid, "[{\"op\":\"REMOVE\",\"path\":\"/mbsSessionIdList/1\"}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(smf_ue->mbs_subscription_data->mbs_session_id_list->count == 1);
-    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false) && smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false) && smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
 
     /* the multicast authorization revoked: the TMGI is in the list, the UE may not use the service */
     CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"origValue\":true,\"newValue\":false}]", "7") ==
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data->is_mbs_allowed &&
             !smf_ue->mbs_subscription_data->mbs_allowed);
-    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
 
     /* the whole resource replaced (path "": clause 5.2.4.8 of TS 29.571), and deleted */
     CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"\",\"newValue\":{\"mbsAllowed\":true,\"mbsSessionIdList\":"
                 "[{\"tmgi\":{\"mbsServiceId\":\"AF0ECF\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}}]", NULL) ==
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
-    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false) && !smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false) && !smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
     CHECK(notify(rid, "[{\"op\":\"REMOVE\",\"path\":\"\"}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data != NULL);
-    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, false));
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false));
     CHECK(notify(rid, "[{\"op\":\"ADD\",\"path\":\"\",\"newValue\":{\"mbsAllowed\":true}}]", NULL) ==
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
-    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, true));       /* the Any UE indication */
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, true));       /* the Any UE indication */
 
     /* several changes of one notification, in order; a move */
     CHECK(notify(rid, "[{\"op\":\"ADD\",\"path\":\"/mbsSessionIdList\",\"newValue\":[{\"tmgi\":{\"mbsServiceId\":\"AF0ECE\","
@@ -8155,10 +8187,10 @@ static void test_mbs_data_change_notification(void)
             OGS_SBI_HTTP_STATUS_NO_CONTENT);
     CHECK(udm_requests(udm) == sent + 1);                           /* the fetch of the data */
     CHECK(!smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data == NULL);
-    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ece, true));
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, true));
     CHECK(count_get_xacts(sess) == 1);
     deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);             /* the answer of the fetch restores it */
-    CHECK(smf_ue->mbs_subscription_data_valid && smf_ue_mbs_join_authorized(smf_ue, &af0ece, false));
+    CHECK(smf_ue->mbs_subscription_data_valid && smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
     CHECK(count_subscribe_xacts(sess) == 0);                         /* and does not subscribe again */
     {
         ogs_sbi_xact_t *get = NULL, *xact;
@@ -10191,6 +10223,7 @@ int main(void)
     test_create_with_an_ssm_prefix_is_refused();
     test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused();
     test_status_subscription_to_a_location_dependent_session_names_its_area();
+    test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
     test_flow_description_restrictions();
     test_per_flow_user_plane();

@@ -679,6 +679,21 @@ int gsm_handle_pdu_session_modification_request(
                 smf_ue->supi, sess->psi, num_of_mbs_nas_session_info);
 
         ogs_list_for_each(&mbs_nas_session_info_list, mbs_nas_session_info) {
+            if (mbs_nas_session_info->has_ssm) {
+                smf_mbs_sess_t *by_ssm =
+                    smf_mbs_sess_find_by_ssm(&mbs_nas_session_info->ssm);
+
+                /* Design choice, not set by the standard: the Received MBS
+                 * information names its session by a TMGI, so an SSM of no
+                 * MBS session gets none. */
+                if (by_ssm && by_ssm->tmgi)
+                    smf_mbs_nas_session_info_set_tmgi(
+                            mbs_nas_session_info, by_ssm->tmgi);
+                else
+                    ogs_warn("[%s:%d] Requested MBS container: SSM of no MBS "
+                            "session, no Received MBS information for it",
+                            smf_ue->supi, sess->psi);
+            }
             if (mbs_nas_session_info->recognized) {
                 smf_mbs_sess_t *mbs_sess;
                 char *mcc = ogs_plmn_id_mcc_string(
@@ -728,7 +743,7 @@ int gsm_handle_pdu_session_modification_request(
                      * and this slice's own recorded scope (the proactive
                      * UDM fetch only, no on-demand retry). */
                     if (smf_ue_mbs_join_authorized(smf_ue,
-                                &mbs_nas_session_info->tmgi,
+                                &mbs_nas_session_info->tmgi, mbs_sess->ssm,
                                 mbs_sess->any_ue_ind)) {
                         mbs_nas_session_info->accepted = true;
                         /* TS 24.501 V19.8.0 clause 6.3.2.2: "For an

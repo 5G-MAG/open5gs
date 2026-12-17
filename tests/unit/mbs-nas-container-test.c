@@ -167,9 +167,9 @@ static void mbs_nas_container_test3_two_entries(abts_case *tc, void *data)
     smf_mbs_nas_session_info_list_free(&list);
 }
 
-/* (d) SSM-IPv4 entry followed by a TMGI entry -- confirms skip-and-continue
- * and that the SSM entry is marked unrecognized while the following TMGI
- * entry is still correctly recognized. */
+/* (d) SSM-IPv4 entry followed by a TMGI entry: the SSM entry has its
+ * addresses and is not recognized until it has a TMGI; the following TMGI
+ * entry is recognized. */
 static void mbs_nas_container_test4_ssm_then_tmgi(abts_case *tc, void *data)
 {
     uint8_t buf[9 + TEST_TMGI_ENTRY_LEN];
@@ -179,9 +179,9 @@ static void mbs_nas_container_test4_ssm_then_tmgi(abts_case *tc, void *data)
     int count;
 
     buf[0] = make_header(TEST_TYPE_SSM_IPV4, TEST_OP_JOIN);
-    /* 4 octets source + 4 octets destination IPv4, content irrelevant --
-     * this SMF does not act on SSM session IDs (TMGI only). */
-    memset(buf + 1, 0xAA, 8);
+    /* 4 octets source + 4 octets destination IPv4 */
+    memset(buf + 1, 0xAA, 4);
+    memset(buf + 5, 0xBB, 4);
 
     build_tmgi_entry(buf + 9, "333333", 3, 3, 3, 3, 3, 3, TEST_OP_JOIN);
 
@@ -194,6 +194,12 @@ static void mbs_nas_container_test4_ssm_then_tmgi(abts_case *tc, void *data)
     info = ogs_list_first(&list);
     ABTS_PTR_NOTNULL(tc, info);
     ABTS_TRUE(tc, !info->recognized);
+    ABTS_TRUE(tc, info->has_ssm);
+    ABTS_INT_EQUAL(tc, TEST_OP_JOIN, info->operation);
+    ABTS_TRUE(tc, info->ssm.src_ip_addr.ipv4 && !info->ssm.src_ip_addr.ipv6);
+    ABTS_TRUE(tc, info->ssm.src_ip_addr.addr == 0xAAAAAAAA);
+    ABTS_TRUE(tc, info->ssm.dest_ip_addr.ipv4 &&
+            info->ssm.dest_ip_addr.addr == 0xBBBBBBBB);
 
     info = ogs_list_next(info);
     ABTS_PTR_NOTNULL(tc, info);
@@ -692,6 +698,66 @@ static void mbs_nas_container_test16_three_digit_mnc_encode(abts_case *tc,
     }
 }
 
+/* TS 24.501 V19.8.0 clause 6.3.2.2: “If the UE has set the Type of multicast MBS session ID to "Source specific IP multicast address" in the Requested MBS container IE for certain multicast MBS session(s) in the PDU SESSION MODIFICATION REQUEST message, the SMF shall include the Source IP address information and Destination IP address information in the Received MBS information together with the TMGI for each of those multicast MBS sessions.” */
+
+/* (q) a join by an IPv4 SSM and a leave by an IPv6 SSM, each given the TMGI
+ * of its session, and a join by an SSM of no session: octet 5 carries IPAE
+ * (bit 1) and, for IPv6, IPAT (bit 5); the addresses follow the TMGI; the
+ * SSM without a TMGI gets no Received MBS information. */
+static void mbs_nas_container_test17_received_for_ssm(abts_case *tc,
+        void *data)
+{
+    static const uint8_t request[] = {
+        0x06, 0x0a, 0x00, 0x00, 0x09, 0xe8, 0x01, 0x02, 0x03,
+        0x0b,
+        0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
+        0xff, 0x3e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34,
+        0x06, 0x0a, 0x00, 0x00, 0x0a, 0xe8, 0x01, 0x02, 0x04 };
+    static const uint8_t expected[] = {
+        0x02, 0x01, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10,
+        0x0a, 0x00, 0x00, 0x09, 0xe8, 0x01, 0x02, 0x03,
+        0x04, 0x11, 0x06, 0xaf, 0x0e, 0xcf, 0x00, 0xf1, 0x10,
+        0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
+        0xff, 0x3e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34 };
+    ogs_nas_requested_mbs_container_t container;
+    ogs_list_t list;
+    smf_mbs_nas_session_info_t *info = NULL;
+    ogs_tmgi_t tmgi;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    container.length = sizeof(request);
+    container.buffer = (void *)request;
+    ABTS_INT_EQUAL(tc, 3,
+            smf_mbs_nas_parse_requested_mbs_container(&container, &list));
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_plmn_id_build(&tmgi.plmn_id, 1, 1, 2);
+    info = ogs_list_first(&list);
+    ABTS_TRUE(tc, info->has_ssm && !info->recognized);
+    tmgi.mbs_service_id = (char *)"af0ece";
+    smf_mbs_nas_session_info_set_tmgi(info, &tmgi);
+    ABTS_TRUE(tc, info->recognized);
+    info->mbs_sess_found = true;
+    info = ogs_list_next(info);
+    ABTS_TRUE(tc, info->has_ssm && info->ssm.src_ip_addr.ipv6);
+    ABTS_INT_EQUAL(tc, TEST_OP_LEAVE, info->operation);
+    tmgi.mbs_service_id = (char *)"af0ecf";
+    smf_mbs_nas_session_info_set_tmgi(info, &tmgi);
+
+    ABTS_INT_EQUAL(tc, 2,
+            smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length));
+    ABTS_INT_EQUAL(tc, (int)sizeof(expected), length);
+    ABTS_PTR_NOTNULL(tc, buffer);
+    if (buffer) {
+        ABTS_TRUE(tc, length == sizeof(expected) &&
+                memcmp(buffer, expected, sizeof(expected)) == 0);
+        ogs_free(buffer);
+    }
+
+    smf_mbs_nas_session_info_list_free(&list);
+}
+
 abts_suite *test_mbs_nas_container(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -715,6 +781,7 @@ abts_suite *test_mbs_nas_container(abts_suite *suite)
     abts_run_test(suite, mbs_nas_container_test15_three_digit_mnc, NULL);
     abts_run_test(suite, mbs_nas_container_test16_three_digit_mnc_encode,
             NULL);
+    abts_run_test(suite, mbs_nas_container_test17_received_for_ssm, NULL);
 
     return suite;
 }

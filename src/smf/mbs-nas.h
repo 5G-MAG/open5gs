@@ -38,11 +38,15 @@ typedef enum {
 typedef struct smf_mbs_nas_session_info_s {
     ogs_lnode_t lnode;
 
-    /* true only for a parsed TMGI-form entry with a valid (non-reserved)
-     * MBS operation; false for any entry this SMF does not act on
-     * (SSM IPv4/IPv6 session ID, or a TMGI entry with a reserved
-     * operation value). */
+    /* true for an entry with a valid (non-reserved) MBS operation and a
+     * TMGI: a TMGI-form entry, or an SSM-form entry once
+     * smf_mbs_nas_session_info_set_tmgi() gave it the TMGI of its session. */
     bool recognized;
+
+    /* An SSM-form entry with a valid MBS operation: its source and
+     * destination IP addresses. */
+    bool has_ssm;
+    ogs_ssm_t ssm;
 
     smf_mbs_nas_operation_e operation;   /* valid only when recognized */
     ogs_tmgi_t tmgi;                     /* valid only when recognized;
@@ -87,6 +91,11 @@ int smf_mbs_nas_parse_requested_mbs_container(
         ogs_list_t *list);
 
 /* Free every entry added by smf_mbs_nas_parse_requested_mbs_container(). */
+/* Gives an SSM-form entry the TMGI of the MBS session of its SSM, which
+ * makes it recognized. */
+void smf_mbs_nas_session_info_set_tmgi(smf_mbs_nas_session_info_t *info,
+        const ogs_tmgi_t *tmgi);
+
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
 
 /*

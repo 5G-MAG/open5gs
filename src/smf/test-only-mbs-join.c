@@ -60,7 +60,7 @@ ogs_pkbuf_t *test_only_mbs_join_decide(
      * for this UE), not a fault -- there is no real join request to reject a
      * response to, so nothing is sent back, matching this file's own header
      * comment. */
-    if (!smf_ue_mbs_join_authorized(smf_ue, tmgi, mbs_sess->any_ue_ind)) {
+    if (!smf_ue_mbs_join_authorized(smf_ue, tmgi, mbs_sess->ssm, mbs_sess->any_ue_ind)) {
         ogs_warn("[%s:%d] TEST-ONLY multicast join trigger: MBS Session[%d] "
                 "join REJECTED, not authorized (TS 23.247 cl.7.2.1.3 step 4)",
                 smf_ue->supi, sess->psi, mbs_sess->index);

@@ -61,7 +61,8 @@ unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
  * Modification Request is included in the MBS subscription data or Any UE
  * indication is received." Checks smf_ue's own cached UDM subscription
  * data (smf_ue->mbs_subscription_data, fetched at PDU Session Establishment
- * time -- see context.h's own comment on that field) against `tmgi`, or
+ * time -- see context.h's own comment on that field) against `tmgi` and,
+ * for a session with one, its `ssm` (NULL otherwise), or
  * authorizes unconditionally if `any_ue_ind` is true (the MBS session's own
  * smf_mbs_sess_t.any_ue_ind, TS 29.532 ExtMbsSession.anyUeInd).
  *
@@ -80,7 +81,8 @@ unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
  * mbsAllowed=false, rather than this function silently allowing a join it
  * cannot actually check. */
 bool smf_ue_mbs_join_authorized(
-        smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, bool any_ue_ind);
+        smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm,
+        bool any_ue_ind);
 
 #ifdef __cplusplus
 }

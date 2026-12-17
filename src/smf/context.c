@@ -4960,6 +4960,21 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find)
     return NULL;
 }
 
+/* The MBS session of an SSM */
+smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(ssm);
+
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
+        if (mbs_sess->ssm && ogs_ssm_equal(mbs_sess->ssm, ssm))
+            return mbs_sess;
+    }
+
+    return NULL;
+}
+
 smf_mbs_amf_t *smf_mbs_sess_amf_add(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_amf_t *amf = NULL;

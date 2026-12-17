@@ -90,13 +90,14 @@ unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess)
     return ogs_list_count(&mbs_sess->joined_sess_list);
 }
 
-/* Same TMGI-match shape as smf_tmgi_find_by_tmgi()/smf_mbs_sess_find_by_tmgi()
- * (src/smf/context.c): MBS Service ID string, then MCC/MNC as strings -- the
+/* Whether the list names the MBS session by its TMGI or by its SSM (ssm NULL:
+ * a session without one). The TMGI is matched as smf_mbs_sess_find_by_tmgi()
+ * does: MBS Service ID string, then MCC/MNC as strings -- the
  * OpenAPI_tmgi_t's own plmn_id is already {mcc, mnc} strings (no
  * ogs_plmn_id_mcc_string()-style conversion needed on that side), unlike the
  * native ogs_tmgi_t's binary-encoded ogs_plmn_id_t. */
-static bool session_id_list_has_tmgi(
-        OpenAPI_list_t *mbs_session_id_list, ogs_tmgi_t *tmgi)
+static bool session_id_list_has_session(OpenAPI_list_t *mbs_session_id_list,
+        ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm)
 {
     OpenAPI_lnode_t *node = NULL;
     char *mcc = NULL, *mnc = NULL;
@@ -113,9 +114,18 @@ static bool session_id_list_has_tmgi(
     OpenAPI_list_for_each(mbs_session_id_list, node) {
         OpenAPI_mbs_session_id_t *session_id = node->data;
 
-        /* SSM-form entries (session_id->tmgi == NULL) are out of scope --
-         * matches this SMF's own existing TMGI-only convention throughout
-         * its MBS code (smf_mbs_sess_find_by_tmgi()). */
+        if (ssm && session_id && session_id->ssm &&
+                session_id->ssm->source_ip_addr &&
+                session_id->ssm->dest_ip_addr) {
+            ogs_ssm_t listed;
+
+            if (ogs_sbi_parse_ssm(&listed, session_id->ssm) &&
+                    ogs_ssm_equal(&listed, ssm)) {
+                found = true;
+                break;
+            }
+        }
+
         if (!session_id || !session_id->tmgi ||
                 !session_id->tmgi->mbs_service_id || !session_id->tmgi->plmn_id)
             continue;
@@ -136,7 +146,8 @@ static bool session_id_list_has_tmgi(
 }
 
 bool smf_ue_mbs_join_authorized(
-        smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, bool any_ue_ind)
+        smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm,
+        bool any_ue_ind)
 {
     ogs_assert(smf_ue);
     ogs_assert(tmgi);
@@ -161,6 +172,6 @@ bool smf_ue_mbs_join_authorized(
     if (any_ue_ind)
         return true;
 
-    return session_id_list_has_tmgi(
-            smf_ue->mbs_subscription_data->mbs_session_id_list, tmgi);
+    return session_id_list_has_session(
+            smf_ue->mbs_subscription_data->mbs_session_id_list, tmgi, ssm);
 }
