@@ -935,14 +935,26 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
     // Extract the SSM
     is_multicast_service = (ogs_strcasecmp(service_type, "MULTICAST") == 0);
-    if (CreateReqData->mbs_session->mbs_session_id && CreateReqData->mbs_session->mbs_session_id->ssm && is_multicast_service) {
-        ssm = ogs_malloc(sizeof(*ssm));
-        ogs_assert(ssm);
-        ogs_sbi_parse_ssm(ssm, CreateReqData->mbs_session->mbs_session_id->ssm);
-    } else if (CreateReqData->mbs_session->ssm) {
-        ssm = ogs_malloc(sizeof(*ssm));
-        ogs_assert(ssm);
-        ogs_sbi_parse_ssm(ssm, CreateReqData->mbs_session->ssm);
+    {
+        OpenAPI_ssm_t *Ssm = NULL;
+
+        if (CreateReqData->mbs_session->mbs_session_id && CreateReqData->mbs_session->mbs_session_id->ssm && is_multicast_service)
+            Ssm = CreateReqData->mbs_session->mbs_session_id->ssm;
+        else if (CreateReqData->mbs_session->ssm)
+            Ssm = CreateReqData->mbs_session->ssm;
+        if (Ssm) {
+            ssm = ogs_malloc(sizeof(*ssm));
+            ogs_assert(ssm);
+            if (!ogs_sbi_parse_ssm(ssm, Ssm)) {
+                ogs_error("MBS Session Create: the source or the destination of the SSM is not an IP address");
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    message, "Error input parameters",
+                    "MBS Session Create failed, [sourceIpAddr] and [destIpAddr] of an SSM must be IPv4 or IPv6 addresses",
+                    NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+                rv = OGS_ERROR;
+                goto cleanup;
+            }
+        }
     }
 
     // Perform the TMGI allocate operation

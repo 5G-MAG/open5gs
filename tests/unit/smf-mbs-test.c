@@ -548,10 +548,12 @@ static struct {
 static ogs_sbi_server_t tmgi_server;
 static ogs_sbi_server_actions_t tmgi_server_actions;
 static int tmgi_answer_status;
+static char tmgi_answer_body[1024];
 
 static bool tmgi_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
     tmgi_answer_status = response->status;
+    ogs_cpystrn(tmgi_answer_body, response->http.content ? response->http.content : "", sizeof(tmgi_answer_body));
     ogs_sbi_response_free(response);
     return true;
 }
@@ -1114,6 +1116,77 @@ static void test_context_create_optional_ids(void)
         ogs_sbi_nf_service_remove(service);
 
     smf_mbs_sess_release(mbs_sess);
+}
+
+/* TS 29.571 V19.8.0 table 5.9.4.3-1: “IP multicast address used as destination address in related IP packets for identifying the multicast service associated with the source.” */
+static void test_ssm_addresses_are_ip_addresses(void)
+{
+    static const struct {
+        const char *json;
+        bool valid;
+    } cases[] = {
+        { "{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}", true },
+        { "{\"sourceIpAddr\":{\"ipv6Addr\":\"2001:db8::1\"},\"destIpAddr\":{\"ipv6Addr\":\"ff3e::1\"}}", true },
+        { "{\"sourceIpAddr\":{\"ipv6Prefix\":\"2001:db8::/64\"},\"destIpAddr\":{\"ipv6Addr\":\"ff3e::1\"}}", false },
+        { "{\"sourceIpAddr\":{\"ipv6Addr\":\"2001:db8::1\"},\"destIpAddr\":{\"ipv6Prefix\":\"ff3e::/96\"}}", false },
+        { "{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}", false },
+        { "{\"sourceIpAddr\":{\"ipv6Addr\":\"2001:db8::1\"},\"destIpAddr\":{\"ipv6Addr\":\"ff3e::1::2\"}}", false },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        cJSON *json = cJSON_Parse(cases[i].json);
+        OpenAPI_ssm_t *Ssm = OpenAPI_ssm_parseFromJSON(json);
+        ogs_ssm_t ssm;
+
+        cJSON_Delete(json);
+        CHECK(Ssm != NULL);
+        if (!Ssm)
+            continue;
+        memset(&ssm, 0xff, sizeof(ssm));
+        CHECK(ogs_sbi_parse_ssm(&ssm, Ssm) == cases[i].valid);
+        if (i == 0)
+            CHECK(ssm.src_ip_addr.ipv4 && !ssm.src_ip_addr.ipv6 && ssm.src_ip_addr.len == OGS_IPV4_LEN &&
+                    ssm.dest_ip_addr.ipv4 && !ssm.dest_ip_addr.ipv6 &&
+                    ssm.dest_ip_addr.addr == htobe32(0xe8010101));
+        OpenAPI_ssm_free(Ssm);
+    }
+}
+
+/* An SSM that is not two IP addresses is refused before anything is allocated: 400 ERROR_INPUT_PARAMETERS
+ * (TS 29.532 V19.3.0 table 6.2.7.3-1). */
+static void test_create_with_an_ssm_prefix_is_refused(void)
+{
+    static const char *const body =
+        "{\"mbsSession\":{\"mbsSessionId\":{\"ssm\":{\"sourceIpAddr\":{\"ipv6Prefix\":\"2001:db8::/64\"},"
+        "\"destIpAddr\":{\"ipv6Addr\":\"ff3e::1\"}}},\"tmgiAllocReq\":true,\"serviceType\":\"MULTICAST\","
+        "\"snssai\":{\"sst\":1}}}";
+    cJSON *json = cJSON_Parse(body);
+    OpenAPI_create_req_data_t *req = OpenAPI_create_req_data_parseFromJSON(json);
+    ogs_sbi_message_t message;
+    int sessions = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    int tmgis = smf_tmgi_count();
+
+    cJSON_Delete(json);
+    CHECK(req != NULL);
+    if (!req)
+        return;
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    memset(&message, 0, sizeof(message));
+    message.CreateReqData = req;
+
+    smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "ERROR_INPUT_PARAMETERS") != NULL);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions);
+    CHECK(smf_tmgi_count() == tmgis);
+    OpenAPI_create_req_data_free(req);
 }
 
 /* TS 29.571 V18.12.0 DateTime (RFC 3339 date-time): the MBS start and termination times of a Create request */
@@ -9994,6 +10067,8 @@ int main(void)
     test_fsa_id_pattern();
     test_context_create_optional_ids();
     test_date_time();
+    test_ssm_addresses_are_ip_addresses();
+    test_create_with_an_ssm_prefix_is_refused();
     test_service_info_validity();
     test_flow_description_restrictions();
     test_per_flow_user_plane();
