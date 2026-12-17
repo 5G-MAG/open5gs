@@ -813,6 +813,18 @@ bool smf_nmbsmf_handle_mbs_session_create(
         goto cleanup;
     }
 
+    /* TS 29.571 V19.8.0 table 5.9.4.1-1: "At least one of the tmgi IE and ssm IE shall be present." */
+    if (CreateReqData->mbs_session->mbs_session_id &&
+            !CreateReqData->mbs_session->mbs_session_id->tmgi &&
+            !CreateReqData->mbs_session->mbs_session_id->ssm) {
+        ogs_error("MBS Session Create: mbsSessionId has neither a TMGI nor an SSM");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            message, "Error input parameters", "MBS Session Create failed, [mbsSessionId] has neither [tmgi] nor [ssm]",
+            NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+        rv = OGS_ERROR;
+        goto cleanup;
+    }
+
     /* TS 29.571 V18.12.0 Nid, pattern '^[A-Fa-f0-9]{11}$': a NID that is not 11 hexadecimal digits is an
      * erroneous input (TS 29.532 V18.6.0 table 6.2.7.3-1, ERROR_INPUT_PARAMETERS: "the provided set of input
      * parameters are incomplete, erroneous or missing necessary information"). */

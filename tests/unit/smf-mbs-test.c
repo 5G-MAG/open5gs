@@ -1189,6 +1189,48 @@ static void test_create_with_an_ssm_prefix_is_refused(void)
     OpenAPI_create_req_data_free(req);
 }
 
+/* TS 29.571 V19.8.0 table 5.9.4.1-1: “At least one of the tmgi IE and ssm IE shall be present.” */
+
+static void check_create_is_refused_as_erroneous(const char *body)
+{
+    cJSON *json = cJSON_Parse(body);
+    OpenAPI_create_req_data_t *req = OpenAPI_create_req_data_parseFromJSON(json);
+    ogs_sbi_message_t message;
+    int sessions = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    int tmgis = smf_tmgi_count();
+
+    cJSON_Delete(json);
+    CHECK(req != NULL);
+    if (!req)
+        return;
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    memset(&message, 0, sizeof(message));
+    message.CreateReqData = req;
+
+    smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "ERROR_INPUT_PARAMETERS") != NULL);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions);
+    CHECK(smf_tmgi_count() == tmgis);
+    OpenAPI_create_req_data_free(req);
+}
+
+static void test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused(void)
+{
+    check_create_is_refused_as_erroneous(
+        "{\"mbsSession\":{\"mbsSessionId\":{\"nid\":\"00000000001\"},\"serviceType\":\"BROADCAST\","
+        "\"snssai\":{\"sst\":1}}}");
+    check_create_is_refused_as_erroneous(
+        "{\"mbsSession\":{\"mbsSessionId\":{\"nid\":\"00000000001\"},\"tmgiAllocReq\":true,"
+        "\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1}}}");
+}
+
 /* TS 29.571 V18.12.0 DateTime (RFC 3339 date-time): the MBS start and termination times of a Create request */
 static void test_date_time(void)
 {
@@ -10095,6 +10137,7 @@ int main(void)
     test_date_time();
     test_ssm_addresses_are_ip_addresses();
     test_create_with_an_ssm_prefix_is_refused();
+    test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused();
     test_service_info_validity();
     test_flow_description_restrictions();
     test_per_flow_user_plane();
