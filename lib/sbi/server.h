@@ -193,6 +193,8 @@ bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
 
 bool ogs_sbi_server_send_problem(
         ogs_sbi_stream_t *stream, OpenAPI_problem_details_t *problem);
+bool ogs_sbi_server_send_method_not_allowed(ogs_sbi_stream_t *stream,
+        ogs_sbi_message_t *message, const char *allow);
 
 ogs_sbi_server_t *ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
 

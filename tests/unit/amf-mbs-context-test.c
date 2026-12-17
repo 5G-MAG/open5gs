@@ -1252,6 +1252,73 @@ static void test_n2_message_transfer_response_waits_for_the_ran(void)
 }
 
 /* The shutdown of the AMF removes every context, with what each holds. */
+/* A request on /mbs-contexts, answered on a recorded stream */
+static struct {
+    ogs_sbi_stream_common_t common;
+} bc_stream;
+static ogs_sbi_server_t bc_server;
+static ogs_sbi_server_actions_t bc_server_actions;
+static int bc_status;
+static char bc_allow[32];
+
+static bool bc_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    const char *allow = ogs_sbi_header_get(response->http.headers, "Allow");
+
+    bc_status = response->status;
+    ogs_cpystrn(bc_allow, allow ? allow : "", sizeof(bc_allow));
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static int broadcast_request(const char *method, const char *ref, const char *operation)
+{
+    ogs_sbi_message_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = (char *)OGS_SBI_SERVICE_NAME_NAMF_MBS_BC;
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.method = (char *)method;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_CONTEXTS;
+    message.h.resource.component[1] = (char *)ref;
+    message.h.resource.component[2] = ref ? (char *)operation : NULL;
+
+    memset(&bc_server_actions, 0, sizeof(bc_server_actions));
+    bc_server_actions.send_response = bc_send_response;
+    memset(&bc_server, 0, sizeof(bc_server));
+    bc_server.actions = &bc_server_actions;
+    memset(&bc_stream, 0, sizeof(bc_stream));
+    bc_stream.common.server = &bc_server;
+    bc_status = 0;
+    bc_allow[0] = 0;
+
+    amf_namf_handle_mbs_broadcast_request((ogs_sbi_stream_t *)&bc_stream, &message);
+    return bc_status;
+}
+
+/* TS 29.500 V19.7.1 clause 5.2.7.2:
+ * - “A request using an HTTP method which is not supported by any resource of a given 5GC SBI API shall be rejected with the HTTP status code "501 Not Implemented".”
+ * - “If the NF supports the HTTP method for several resources in the API, but not for the target resource of a given HTTP request, the NF shall reject the request with the HTTP status code "405 Method Not Allowed" and shall include in the response an Allow header field containing the supported method(s) for that resource.”
+ */
+
+static void test_method_not_taken_by_an_mbs_broadcast_resource(void)
+{
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_GET, NULL, NULL) == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED);
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_PATCH, "ref-1", NULL) == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED);
+
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL) == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
+    CHECK(strcmp(bc_allow, "POST") == 0);
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_POST, "ref-1", NULL) == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
+    CHECK(strcmp(bc_allow, "DELETE") == 0);
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_DELETE, "ref-1", "update") == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
+    CHECK(strcmp(bc_allow, "POST") == 0);
+
+    /* a path that names no resource, and a method a resource takes */
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_POST, "ref-1", "other") == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_DELETE, "no-such-ref", NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(bc_allow[0] == 0);
+}
+
 static void test_final_frees_contexts(void)
 {
     ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
@@ -1287,6 +1354,7 @@ int main(void)
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();
     test_n2_message_transfer_response_waits_for_the_ran();
+    test_method_not_taken_by_an_mbs_broadcast_resource();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();

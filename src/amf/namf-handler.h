@@ -56,6 +56,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
 /* Namf_MBSBroadcast Service - MBS Broadcast ContextDelete service operation */
+void amf_namf_handle_mbs_broadcast_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 int amf_namf_handle_mbs_broadcast_context_delete(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
@@ -174,6 +175,7 @@ void amf_namf_send_mbs_broadcast_context_release_response(amf_mbs_context_t *mbs
         amf_gnb_t *gnb, const OCTET_STRING_t *transfer);
 
 /* Namf_MBSCommunication Service - N2MessageTransfer service operation (TS 29.518 cl.5.7.2.2) */
+
 int amf_namf_mbs_comm_handle_n2_message_transfer(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 

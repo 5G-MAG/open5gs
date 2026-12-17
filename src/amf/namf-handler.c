@@ -4356,6 +4356,51 @@ bool amf_namf_handle_mbs_broadcast_required_release_response(amf_mbs_context_t *
  * NGAP BroadcastSessionRelease was ever sent, leaving the gNB's MCCH content and MAC/scheduler resources
  * permanently allocated for a session the SMF believes has been released.
  */
+/* A request on /mbs-contexts of Namf_MBSBroadcast, routed by its target resource and method. TS 29.518 V19.8.0
+ * table 6.5.3.1-1: POST on /mbs-contexts (ContextCreate), POST on /mbs-contexts/{mbsContextRef}/update
+ * (ContextUpdate), DELETE on /mbs-contexts/{mbsContextRef} (ContextRelease). Another method is answered as
+ * TS 29.500 V19.7.1 clause 5.2.7.2 sets: 501 if no resource of the API takes it, otherwise 405 with an Allow
+ * header field. */
+void amf_namf_handle_mbs_broadcast_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
+{
+    char **component;
+    const char *method;
+    const char *allow;
+
+    ogs_assert(stream);
+    ogs_assert(message);
+    component = message->h.resource.component;
+    method = message->h.method ? message->h.method : "";
+
+    if (component[1] && component[2] &&
+            (strcmp(component[2], OGS_SBI_RESOURCE_NAME_UPDATE) != 0 || component[3])) {
+        ogs_error("MBS Broadcast: no resource /mbs-contexts/%s/%s", component[1], component[2]);
+        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message, "Not Found",
+                    component[2], NULL));
+        return;
+    }
+
+    allow = component[1] && !component[2] ? OGS_SBI_HTTP_METHOD_DELETE : OGS_SBI_HTTP_METHOD_POST;
+    if (strcmp(method, allow) == 0) {
+        if (!component[1])
+            amf_namf_handle_mbs_broadcast_context_create(stream, message);
+        else if (component[2])
+            amf_namf_handle_mbs_broadcast_context_update(stream, message);
+        else
+            amf_namf_handle_mbs_broadcast_context_delete(stream, message);
+        return;
+    }
+
+    if (strcmp(method, OGS_SBI_HTTP_METHOD_POST) != 0 && strcmp(method, OGS_SBI_HTTP_METHOD_DELETE) != 0) {
+        ogs_error("MBS Broadcast: HTTP method [%s] is not implemented by the API", method);
+        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, message,
+                    "Not Implemented", method, NULL));
+        return;
+    }
+    ogs_error("MBS Broadcast: HTTP method [%s] is not allowed on the resource, which takes %s", method, allow);
+    ogs_assert(true == ogs_sbi_server_send_method_not_allowed(stream, message, allow));
+}
+
 int amf_namf_handle_mbs_broadcast_context_delete(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {

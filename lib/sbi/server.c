@@ -299,6 +299,35 @@ bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
     return true;
 }
 
+/* 405 with the methods of the target resource in an Allow header field (TS 29.500 clause 5.2.7.2). */
+bool ogs_sbi_server_send_method_not_allowed(ogs_sbi_stream_t *stream,
+        ogs_sbi_message_t *message, const char *allow)
+{
+    OpenAPI_problem_details_t problem;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(allow);
+
+    memset(&problem, 0, sizeof(problem));
+    problem.is_status = true;
+    problem.status = OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED;
+    problem.title = (char *)"Method Not Allowed";
+    if (message)
+        problem.detail = message->h.method;
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    sendmsg.http.content_type = (char *)"application/problem+json";
+    sendmsg.ProblemDetails = &problem;
+
+    response = ogs_sbi_build_response(&sendmsg, problem.status);
+    ogs_assert(response);
+    ogs_sbi_header_set(response->http.headers, OGS_SBI_ALLOW, allow);
+
+    return ogs_sbi_server_send_response(stream, response);
+}
+
 ogs_sbi_server_t *ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream)
 {
     ogs_sbi_stream_common_t *common = (ogs_sbi_stream_common_t *)stream;
