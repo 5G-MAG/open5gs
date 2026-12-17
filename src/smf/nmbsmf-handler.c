@@ -388,7 +388,22 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
         OpenAPI_map_t *pair = (OpenAPI_map_t *)node->data;
         OpenAPI_mbs_media_comp_rm_t *media_comp = pair ? (OpenAPI_mbs_media_comp_rm_t *)pair->value : NULL;
 
-        if (!media_comp || !media_comp->mbs_qo_s_req)
+        if (!media_comp)
+            continue;
+        /* TS 29.571 table 5.9.4.17-1 NOTE 1: one of mbsMediaInfo, qosRef and mbsQoSReq at most. */
+        if (!!media_comp->mbs_media_info + !!media_comp->qos_ref + !!media_comp->mbs_qo_s_req > 1) {
+            if (detail)
+                *detail = "an MBS media component has more than one of [mbsMediaInfo], [qosRef] and [mbsQoSReq]";
+            return false;
+        }
+        /* Design choice, not set by the standard: the MB-SMF derives the QoS locally (TS 23.247 clause 7.1.1.2) from
+         * mbsQoSReq only; it has no pre-defined QoS for a qosRef and no rule to map mbsMediaInfo to QoS. */
+        if (media_comp->qos_ref || media_comp->mbs_media_info) {
+            if (detail)
+                *detail = "the QoS of an MBS media component is taken from [mbsQoSReq] only, not from [qosRef] or [mbsMediaInfo]";
+            return false;
+        }
+        if (!media_comp->mbs_qo_s_req)
             continue;
         if (media_comp->mbs_qo_s_req->_5qi < 0 || media_comp->mbs_qo_s_req->_5qi > 255) {
             if (detail)

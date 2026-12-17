@@ -1768,6 +1768,32 @@ static bool service_info_is_valid(const char *text, const char **detail)
     return valid;
 }
 
+/* The MB-SMF takes the QoS of an MBS media component from its mbsQoSReq; the other two ways to give it are refused
+ * with INVALID_MBS_SERVICE_INFO, and so is a component with more than one of them.
+ * - TS 29.571 V19.8.0 table 5.9.4.17-1: “Only one of these attributes may be present.”
+ */
+static void test_media_component_takes_its_qos_from_mbs_qos_req(void)
+{
+    static const char *const qos_req = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    static const char *const no_qos = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1}}}";
+    static const char *const qos_ref = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"qosRef\":\"tv\"}}}";
+    static const char *const media_info =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsMediaInfo\":{\"mbsMedType\":\"VIDEO\"}}}}";
+    static const char *const two_ways =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"qosRef\":\"tv\",\"mbsQoSReq\":{\"5qi\":9}}}}";
+    static const char *const second_without =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"qosRef\":\"tv\"}}}";
+    const char *detail = NULL;
+
+    CHECK(service_info_is_valid(qos_req, &detail));
+    CHECK(service_info_is_valid(no_qos, &detail));
+    CHECK(!service_info_is_valid(qos_ref, &detail) && detail && strstr(detail, "[qosRef]") != NULL);
+    CHECK(!service_info_is_valid(media_info, &detail) && detail && strstr(detail, "[mbsMediaInfo]") != NULL);
+    CHECK(!service_info_is_valid(second_without, &detail) && detail && strstr(detail, "[qosRef]") != NULL);
+    CHECK(!service_info_is_valid(two_ways, &detail) && detail && strstr(detail, "more than one") != NULL);
+}
+
 static void test_requested_flow_bit_rates(void)
 {
     static const char *const gbr_and_non_gbr =
@@ -10074,6 +10100,7 @@ int main(void)
     test_per_flow_user_plane();
     test_requested_arp();
     test_requested_flow_bit_rates();
+    test_media_component_takes_its_qos_from_mbs_qos_req();
     test_enforced_bit_rates();
     test_json_patch();
     test_update();
