@@ -2571,8 +2571,8 @@ static void test_shared_delivery_of_a_multicast_session(void)
 }
 
 /* The answer of the MB-SMF to a ContextUpdate of the AMF "amf-1" for NG-RAN node 000001, of the MBS session of TMGI
- * C0DE01, with the Area Session ID \p area_session_id (none when negative) */
-static void context_update_for_area(int area_session_id)
+ * C0DE01, with the Area Session ID \p area_session_id (none when negative) and the leave indication if \p leave */
+static void context_update_for_area(int area_session_id, bool leave)
 {
     char text[512], area[32] = "";
     cJSON *json;
@@ -2583,7 +2583,7 @@ static void context_update_for_area(int area_session_id)
     snprintf(text, sizeof(text),
             "{\"nfcInstanceId\":\"amf-1\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"C0DE01\","
             "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},\"ranNodeId\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
-            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}%s}", area);
+            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}%s%s}", area, leave ? ",\"leaveInd\":true" : "");
     json = cJSON_Parse(text);
     memset(&message, 0, sizeof(message));
     message.NmbsmfContextUpdateReqData = json ? OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(json) : NULL;
@@ -2648,19 +2648,37 @@ static void test_context_update_takes_the_part_of_its_area_session_id(void)
     }
     OpenAPI_mbs_service_info_free(info);
 
-    context_update_for_area(2);
+    context_update_for_area(2, false);
     CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
     CHECK(strstr(tmgi_answer_body, "\"cTeid\":258") != NULL);
     CHECK(ogs_list_count(&part[1]->shared_node_list) == 1 && ogs_list_empty(&part[0]->shared_node_list));
 
-    context_update_for_area(3);
+    context_update_for_area(3, false);
     CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
     CHECK(strstr(tmgi_answer_body, "UNKNOWN_MBS_SERVICE_AREA") != NULL);
 
-    context_update_for_area(-1);
+    context_update_for_area(-1, false);
     CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
     CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
     CHECK(ogs_list_count(&part[1]->shared_node_list) == 1 && ogs_list_empty(&part[0]->shared_node_list));
+
+    /* TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the
+     * MB-SMF." A part in release, or a part that is not multicast, is answered so and its AMF is not stored; the leave
+     * of an AMF from a part in release is taken. */
+    part[0]->release_triggered = true;
+    context_update_for_area(1, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(strstr(tmgi_answer_body, "UNKNOWN_MBS_SESSION") != NULL);
+    CHECK(ogs_list_empty(&part[0]->shared_node_list));
+    context_update_for_area(1, true);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    part[0]->release_triggered = false;
+    ogs_free(part[0]->service_type);
+    part[0]->service_type = ogs_strdup("BROADCAST");
+    context_update_for_area(1, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(strstr(tmgi_answer_body, "UNKNOWN_MBS_SESSION") != NULL);
+    CHECK(ogs_list_empty(&part[0]->shared_node_list));
 
     smf_mbs_sess_release(part[0]);
     smf_mbs_sess_release(part[1]);

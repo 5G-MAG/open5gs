@@ -2163,6 +2163,17 @@ static smf_mbs_sess_t *context_update_session(OpenAPI_nmbsmf_context_update_req_
         *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
         *cause = "UNKNOWN_MBS_SERVICE_AREA";
         *detail = "Requested ContextUpdate failed, the Area Session ID is not that of a part of the MBS session";
+        return NULL;
+    }
+    /* [Implementation-defined] An MBS session that is not multicast, or one in release other than for a leave, is not
+     * the multicast MBS session indicated: TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2, "UNKNOWN_MBS_SESSION, if the
+     * indicated MBS session is not found in the MB-SMF." */
+    if (ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") ||
+            (mbs_sess->release_triggered && !(request->is_leave_ind && request->leave_ind))) {
+        *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+        *cause = NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION;
+        *detail = "Requested ContextUpdate failed, no multicast MBS session of the TMGI";
+        return NULL;
     }
     return mbs_sess;
 }
