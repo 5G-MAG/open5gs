@@ -11,6 +11,7 @@
 #include "ogs-sbi.h"
 #include "context.h"
 #include "namf-handler.h"
+#include "nas-path.h"
 #include "metrics.h"
 
 static int checks, failures;
@@ -259,6 +260,61 @@ static void test_n2_only_modification_is_taken(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* The UEReachabilityInfoNotify of a UE: how many times it was sent */
+static int reachability_notified;
+
+void __wrap_amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue);
+void __wrap_amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue)
+{
+    reachability_notified++;
+    amf_ue_remove_all_mbs_reachability(amf_ue);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2: "Based on the received UE reachability Notification Address in step 3, the AMF
+ * identifies and notifies the related SMF of the UE(s), which are reachable now and the Location Information, by using
+ * the Namf_MT_UEReachabilityInfoNotify message." and TS 24.501 V19.8.0 clause 4.4.4.3: "If a SERVICE REQUEST or CONTROL
+ * PLANE SERVICE REQUEST message fails the integrity check and the UE has only non-emergency PDU sessions established, the
+ * AMF shall send the SERVICE REJECT message with 5GMM cause #9 "UE identity cannot be derived by the network" and keep the
+ * 5GMM-context and 5G NAS security context unchanged." A UE paged for a multicast MBS session is not reported reachable
+ * when an NG connection names it, before its Service Request is checked, but when the Service Request is accepted. */
+static void test_reachability_is_notified_at_the_service_accept(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 2);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ogs_tmgi_t tmgi;
+    ogs_pkbuf_t *pkbuf;
+
+    /* CM-IDLE, paged for the MBS session */
+    amf_ue_deassociate_ran_ue(amf_ue, ran_ue);
+    ran_ue_remove(ran_ue);
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+    tmgi.mbs_service_id = (char *)"000001";
+    amf_ue_add_mbs_reachability(amf_ue, &tmgi, (char *)"http://127.0.0.4:7777/namf-mt/v1/ue-reachability-info-notify/1");
+    reachability_notified = 0;
+
+    /* an NG connection names the UE */
+    ran_ue = ran_ue_add(gnb, 3);
+    ogs_assert(ran_ue);
+    amf_ue_associate_ran_ue(amf_ue, ran_ue);
+    CHECK(reachability_notified == 0);
+    CHECK(ogs_list_count(&amf_ue->mbs_reachability_list) == 1);
+
+    /* its Service Request is accepted */
+    CHECK(nas_5gs_send_service_accept(amf_ue) == OGS_OK);
+    CHECK(reachability_notified == 1);
+    while ((pkbuf = sent_to_gnb(gnb)) != NULL)
+        ogs_pkbuf_free(pkbuf);
+
+    /* nothing pending: nothing sent */
+    CHECK(nas_5gs_send_service_accept(amf_ue) == OGS_OK);
+    CHECK(reachability_notified == 1);
+    while ((pkbuf = sent_to_gnb(gnb)) != NULL)
+        ogs_pkbuf_free(pkbuf);
+
+    remove_ue(amf_ue);
+}
+
 int main(void)
 {
     amf_gnb_t *gnb = NULL;
@@ -277,6 +333,7 @@ int main(void)
     gnb->max_num_of_ostreams = 2;
 
     test_n2_only_modification_is_taken(gnb);
+    test_reachability_is_notified_at_the_service_accept(gnb);
 
     amf_gnb_remove(gnb);
     amf_context_final();

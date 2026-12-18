@@ -98,6 +98,7 @@ amf_mbs_ue_unit_exe = executable('amf-mbs-ue',
     sources : files('amf-mbs-ue-test.c'),
     include_directories : include_directories('../../src/amf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=amf_sbi_send_ue_reachability_info_notify'],
     dependencies : libamf_dep)
 
 test('amf-mbs-ue', amf_mbs_ue_unit_exe, is_parallel : false, suite: 'unit')

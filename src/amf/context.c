@@ -2904,13 +2904,6 @@ void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
     ogs_assert(amf_ue);
     ogs_assert(ran_ue);
 
-    /* TS 23.247 cl.7.2.5.2 step 6: a UE that was paged for a multicast MBS session answers with a
-     * Service Request, and this association is where that becomes CM-CONNECTED. Tested before the
-     * assignment, so a handover, which associates a UE that was already connected, reports nothing. */
-    if (CM_IDLE(amf_ue) &&
-        ogs_list_first(&amf_ue->mbs_reachability_list))
-        amf_sbi_send_ue_reachability_info_notify(amf_ue);
-
     amf_ue->ran_ue_id = ran_ue->id;
     ran_ue->amf_ue_id = amf_ue->id;
 }
