@@ -10109,6 +10109,40 @@ static void test_multicast_area_update_goes_to_the_joined_ues(void)
     smf_ue_remove(ue2);
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.5.2, step 4b: "For each UE in the UE list included in step 4a, if the QoS profile(s) for
+ * associated PDU Session has not yet been provided, the SMF invokes Namf_Communication_N1N2MessageTransfer (N2 SM
+ * information (PDU Session ID, MBS Session ID, [QoS profile(s) for associated QoS flow(s)], [mapping information between
+ * the unicast QoS flow and multicast QoS flow])) to the AMF for the UE which is identified in step 4a." A UE joined by two
+ * PDU sessions, named twice in the list (once per joined PDU session), gets one transfer per PDU session. */
+static void test_activation_goes_once_to_each_joined_pdu_session(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue = smf_ue_add_by_supi((char *)"imsi-001011234567803");
+    smf_sess_t *sess1 = ue ? smf_sess_add_by_psi(ue, 5) : NULL;
+    smf_sess_t *sess2 = ue ? smf_sess_add_by_psi(ue, 6) : NULL;
+    OpenAPI_list_t *supi_list = OpenAPI_list_create();
+
+    CHECK(mbs_sess && sess1 && sess2 && supi_list);
+    if (!mbs_sess || !sess1 || !sess2 || !supi_list) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess1->id);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess2->id);
+    OpenAPI_list_add(supi_list, (char *)"imsi-001011234567803");
+    OpenAPI_list_add(supi_list, (char *)"imsi-001011234567803");
+    n1n2_sent_reset();
+
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 2 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(modify_transfer_names_mbs_session(n1n2_sent.n2));
+
+    n1n2_sent_reset();
+    OpenAPI_list_free(supi_list);
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue);
+}
+
 /* What a Multicast Session Update Request Transfer carries: the TMGI, whether it has an MBS Service Area, the MBS QoS
  * flows to set up or modify (QFI and 5QI) and the MBS QoS flows to release (QFI and cause) */
 typedef struct {
@@ -10441,6 +10475,7 @@ int main(void)
     test_multicast_qos_update_transfer();
     test_multicast_area_update_goes_to_the_amfs();
     test_multicast_area_update_goes_to_the_joined_ues();
+    test_activation_goes_once_to_each_joined_pdu_session();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();

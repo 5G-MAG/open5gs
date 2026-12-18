@@ -825,7 +825,7 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
 void smf_mbs_send_activation_n2_transfer(
         smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *supi_list)
 {
-    OpenAPI_lnode_t *supi_node = NULL;
+    OpenAPI_lnode_t *supi_node = NULL, *before = NULL;
     smf_mbs_join_t *join = NULL;
 
     ogs_assert(mbs_sess);
@@ -844,6 +844,15 @@ void smf_mbs_send_activation_n2_transfer(
         char *supi = supi_node->data;
 
         if (!supi)
+            continue;
+
+        /* a UE named again (one per joined PDU session) is sent nothing more */
+        for (before = supi_list->first; before != supi_node;
+                before = before->next) {
+            if (before->data && !strcmp(before->data, supi))
+                break;
+        }
+        if (before != supi_node)
             continue;
 
         ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
