@@ -1901,10 +1901,7 @@ ogs_pfcp_qer_t *ogs_pfcp_handle_update_qer(ogs_pfcp_sess_t *sess,
         qer->time_to_next_burst_marking = (((uint8_t *)message->qer_indications.data)[0] & 0x20) ? true : false;
     }
 
-    /* QER Indications, octet 5 bit 1: IQFISN (TS 29.244 cl. 8.2.216) */
-    qer->insert_mbs_qfi_sn = false;
-    if (message->qer_indications.presence && message->qer_indications.len >= 1)
-        qer->insert_mbs_qfi_sn = *(const uint8_t *)message->qer_indications.data & 0x01;
+    /* IQFISN is set by the Create QER only: TS 29.244 table 7.5.4.5-1 has no such indication in the Update QER */
 
     return qer;
 }

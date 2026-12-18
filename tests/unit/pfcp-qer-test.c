@@ -137,6 +137,52 @@ static void pfcp_qer_burst_update(abts_case *tc, void *data)
     qer_indications_teardown();
 }
 
+/*
+ * IQFISN, bit 1 of the QER Indications (TS 29.244 V19.6.0 clause 8.2.216), comes in the Create QER only; an Update QER,
+ * which has no such indication (table 7.5.4.5-1), leaves it as it was.
+ */
+static void pfcp_qer_mbs_qfi_sn_kept(abts_case *tc, void *data)
+{
+    ogs_pfcp_qer_t *qer = NULL, *out = NULL;
+    ogs_pfcp_tlv_create_qer_t create;
+    ogs_pfcp_tlv_update_qer_t update;
+    uint8_t cause = 0, offending = 0;
+    uint8_t iqfisn = 0x01;
+
+    qer_indications_setup();
+    qer = ogs_pfcp_qer_add(&sess);
+    ABTS_PTR_NOTNULL(tc, qer);
+
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_qer(&create, 0, qer);
+    create.qer_indications.presence = 1;
+    create.qer_indications.data = &iqfisn;
+    create.qer_indications.len = 1;
+    out = ogs_pfcp_handle_create_qer(&sess, &create, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_TRUE(tc, out->insert_mbs_qfi_sn);
+
+    /* only the QER ID and the Gate Status */
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.qer_id.presence = 1;
+    update.qer_id.u32 = qer->id;
+    update.gate_status.presence = 1;
+    update.gate_status.u8 = 0;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_TRUE(tc, out->insert_mbs_qfi_sn);
+
+    /* with QER Indications whose bit 1 is 0 */
+    memset(&update, 0, sizeof(update));
+    ogs_pfcp_build_update_qer(&update, 0, qer, OGS_PFCP_MODIFY_QOS_MODIFY);
+    ABTS_INT_EQUAL(tc, 1, update.qer_indications.presence);
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_TRUE(tc, out->insert_mbs_qfi_sn);
+
+    qer_indications_teardown();
+}
 
 /*
  * Maximum bit rate of a QER (TS 29.244 V19.6.0 clause 7.5.2.5, Maximum Bitrate; clause 8.2.115, Averaging Window) in the Create QER and
@@ -253,6 +299,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
 
     abts_run_test(suite, pfcp_qer_burst_create, NULL);
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
+    abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);
     abts_run_test(suite, pfcp_qer_rate_allow, NULL);
 
