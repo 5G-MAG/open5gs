@@ -27,7 +27,7 @@ struct OpenAPI_mbs_context_info_s {
     int any_ue_ind;
     struct OpenAPI_ssm_s *ll_ssm;
     bool is_c_teid;
-    int c_teid;
+    long c_teid;
     bool is_mbs_service_area_null;
     struct OpenAPI_mbs_service_area_s *mbs_service_area;
     OpenAPI_list_t* mbs_service_area_info_list;
@@ -39,7 +39,7 @@ OpenAPI_mbs_context_info_t *OpenAPI_mbs_context_info_create(
     int any_ue_ind,
     OpenAPI_ssm_t *ll_ssm,
     bool is_c_teid,
-    int c_teid,
+    long c_teid,
     bool is_mbs_service_area_null,
     OpenAPI_mbs_service_area_t *mbs_service_area,
     OpenAPI_list_t* mbs_service_area_info_list

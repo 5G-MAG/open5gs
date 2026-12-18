@@ -857,7 +857,10 @@ components:
         llSsm:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/Ssm'
         cTeid:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Uint32'
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967295
         n2MbsSmInfo:
           $ref: '#/components/schemas/NmbsmfN2MbsSmInfo'
 
@@ -938,7 +941,10 @@ components:
         llSsm:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/Ssm'
         cTeid:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Uint32'
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967295
         mbsServiceArea:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/MbsServiceArea'
         mbsServiceAreaInfoList:
@@ -1042,7 +1048,10 @@ components:
         llSsm:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/Ssm'
         cTeid:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Uint32'
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 4294967295
         areaSessionId:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/AreaSessionId'
       required:

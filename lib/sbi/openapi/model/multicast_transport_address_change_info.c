@@ -6,7 +6,7 @@
 
 OpenAPI_multicast_transport_address_change_info_t *OpenAPI_multicast_transport_address_change_info_create(
     OpenAPI_ssm_t *ll_ssm,
-    int c_teid,
+    long c_teid,
     bool is_area_session_id,
     int area_session_id
 )

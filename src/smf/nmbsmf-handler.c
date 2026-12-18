@@ -2361,7 +2361,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_assert(n2_mbs_sm_info);
 
     ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
-            LlSsm, true /* is_c_teid */, (int)mbs_sess->c_teid, n2_mbs_sm_info);
+            LlSsm, true /* is_c_teid */, mbs_sess->c_teid, n2_mbs_sm_info);
     ogs_assert(ContextUpdateRspData);
 
     sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;

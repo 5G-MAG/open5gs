@@ -2644,13 +2644,13 @@ static void test_context_update_takes_the_part_of_its_area_session_id(void)
         part[i]->ll_ssm.dest_ip_addr.ipv4 = 1;
         part[i]->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
         part[i]->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001 + i);
-        part[i]->c_teid = 0x101 + i;
+        part[i]->c_teid = i ? 0x9a3b0001 : 0x101;
     }
     OpenAPI_mbs_service_info_free(info);
 
     context_update_for_area(2, false);
     CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
-    CHECK(strstr(tmgi_answer_body, "\"cTeid\":258") != NULL);
+    CHECK(strstr(tmgi_answer_body, "\"cTeid\":2587557889") != NULL);
     CHECK(ogs_list_count(&part[1]->shared_node_list) == 1 && ogs_list_empty(&part[0]->shared_node_list));
 
     context_update_for_area(3, false);
@@ -2682,6 +2682,29 @@ static void test_context_update_takes_the_part_of_its_area_session_id(void)
 
     smf_mbs_sess_release(part[0]);
     smf_mbs_sess_release(part[1]);
+}
+
+/* TS 29.532 V19.3.0 clause 6.2.6.2.6, cTeid (Uint32): "When present, it shall contain the Common TEID allocated by the
+ * MB-UPF."; TS 29.571 V19.8.0 clause 5.2.2, Uint32: "Integer where the allowed values correspond to the value range of an
+ * unsigned 32-bit integer". The largest C-TEID is written and read as it is. */
+static void test_context_update_answer_keeps_a_c_teid_of_32_bits(void)
+{
+    OpenAPI_nmbsmf_context_update_rsp_data_t *answer, *read = NULL;
+    cJSON *json;
+    char *text = NULL;
+
+    answer = OpenAPI_nmbsmf_context_update_rsp_data_create(NULL, true, 0xffffffffU, NULL);
+    json = answer ? OpenAPI_nmbsmf_context_update_rsp_data_convertToJSON(answer) : NULL;
+    if (json) {
+        text = cJSON_PrintUnformatted(json);
+        read = OpenAPI_nmbsmf_context_update_rsp_data_parseFromJSON(json);
+        cJSON_Delete(json);
+    }
+    CHECK(text && strstr(text, "\"cTeid\":4294967295") != NULL);
+    CHECK(read && read->is_c_teid && (uint32_t)read->c_teid == 0xffffffffU && read->c_teid > 0);
+    if (text) cJSON_free(text);
+    if (read) OpenAPI_nmbsmf_context_update_rsp_data_free(read);
+    if (answer) OpenAPI_nmbsmf_context_update_rsp_data_free(answer);
 }
 
 static const char *const ran_a_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
@@ -10670,6 +10693,7 @@ int main(void)
     test_context_update_request();
     test_shared_delivery_of_a_multicast_session();
     test_context_update_takes_the_part_of_its_area_session_id();
+    test_context_update_answer_keeps_a_c_teid_of_32_bits();
     test_multicast_n2_message_transfer();
     test_multicast_qos_update_transfer();
     test_multicast_area_update_goes_to_the_amfs();
