@@ -19,6 +19,7 @@
 
 #include "ngap-build.h"
 #include "mbs-nas.h"
+#include "mbs-join.h"
 
 /**
  * Fill common QoS flow level parameters: 5QI, ARP, and optional GBR/MBR.
@@ -348,6 +349,48 @@ static void l4s_modify_item_ext(NGAP_QosFlowAddOrModifyRequestItem_t *item, smf_
     item->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)container;
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.8: "When the service request procedure is executed, the SMF provides the MBS session
+ * information indicating that the UE joined the MBS session to the NG-RAN within N2 SM container for the associated PDU
+ * Session." The MBS Session Setup Request List (TS 38.413 V19.4.0 clause 9.3.1.211) names the MBS sessions that the PDU
+ * session joined; without any, the IE is left out. */
+static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_t *message, smf_sess_t *sess)
+{
+    NGAP_PDUSessionResourceSetupRequestTransferIEs_t *ie = NULL;
+    NGAP_MBSSessionSetupRequestList_t *list = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        NGAP_MBSSessionSetupRequestItem_t *item = NULL;
+
+        if (!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
+            continue;
+        if (list && list->list.count == NGAP_maxnoofMBSSessions)
+            break;
+
+        if (!list) {
+            ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceSetupRequestTransferIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList;
+            ie->criticality = NGAP_Criticality_ignore;
+            ie->value.present = NGAP_PDUSessionResourceSetupRequestTransferIEs__value_PR_MBSSessionSetupRequestList;
+
+            list = CALLOC(1, sizeof(*list));
+            ogs_assert(list);
+            ie->value.choice.MBSSessionSetupRequestList = list;
+        }
+
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        ASN_SEQUENCE_ADD(&list->list, item);
+
+        item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
+        ogs_assert(item->mBS_SessionID);
+        ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &item->mBS_SessionID->tMGI);
+    }
+}
+
 ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
         smf_sess_t *sess)
 {
@@ -654,6 +697,8 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
             l4s_setup_item_ext(QosFlowSetupRequestItem, qos_flow);
         }
     }
+
+    joined_mbs_sessions_add(&message, sess);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
