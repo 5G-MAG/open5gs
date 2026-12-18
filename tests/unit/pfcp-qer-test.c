@@ -234,6 +234,76 @@ static void pfcp_qer_rate_parse(abts_case *tc, void *data)
     qer_indications_teardown();
 }
 
+/*
+ * MBR and GBR are Extendable (TS 29.244 V19.6.0 table 8.1.2-1): the octets after the 10 fixed ones are ignored. In an
+ * Update QER a null length removes them (clause 5.6.3); fewer than 10 octets are refused.
+ */
+static void pfcp_qer_bitrate_length(abts_case *tc, void *data)
+{
+    ogs_pfcp_qer_t *qer = NULL, *out = NULL;
+    ogs_pfcp_tlv_create_qer_t create;
+    ogs_pfcp_tlv_update_qer_t update;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+    /* 1000 kbps uplink, 2000 kbps downlink and two more octets */
+    uint8_t rate[12] = { 0, 0, 0, 0x03, 0xe8, 0, 0, 0, 0x07, 0xd0, 0xff, 0xff };
+
+    qer_indications_setup();
+    qer = ogs_pfcp_qer_add(&sess);
+    ABTS_PTR_NOTNULL(tc, qer);
+
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_qer(&create, 0, qer);
+    create.maximum_bitrate.presence = 1;
+    create.maximum_bitrate.data = rate;
+    create.maximum_bitrate.len = sizeof(rate);
+    create.guaranteed_bitrate = create.maximum_bitrate;
+    out = ogs_pfcp_handle_create_qer(&sess, &create, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_INT_EQUAL(tc, 1000000, (int)out->mbr.uplink);
+    ABTS_INT_EQUAL(tc, 2000000, (int)out->mbr.downlink);
+    ABTS_INT_EQUAL(tc, 2000000, (int)out->gbr.downlink);
+
+    /* null length: the MBR goes, the GBR stays */
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.qer_id.presence = 1;
+    update.qer_id.u32 = qer->id;
+    update.maximum_bitrate.presence = 1;
+    update.maximum_bitrate.len = 0;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 0, (int)qer->mbr.uplink);
+    ABTS_INT_EQUAL(tc, 0, (int)qer->mbr.downlink);
+    ABTS_INT_EQUAL(tc, 2000000, (int)qer->gbr.downlink);
+
+    /* and then the GBR */
+    update.maximum_bitrate.presence = 0;
+    update.guaranteed_bitrate.presence = 1;
+    update.guaranteed_bitrate.len = 0;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 0, (int)qer->gbr.downlink);
+
+    /* 12 octets */
+    update.guaranteed_bitrate.presence = 0;
+    update.maximum_bitrate.presence = 1;
+    update.maximum_bitrate.data = rate;
+    update.maximum_bitrate.len = sizeof(rate);
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 2000000, (int)qer->mbr.downlink);
+
+    /* 8 octets */
+    update.maximum_bitrate.len = 8;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, NULL, out);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_INVALID_LENGTH, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_MBR_TYPE, offending);
+
+    qer_indications_teardown();
+}
+
 static void pfcp_qer_rate_allow(abts_case *tc, void *data)
 {
     ogs_pfcp_qer_t qer;
@@ -301,6 +371,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
     abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);
+    abts_run_test(suite, pfcp_qer_bitrate_length, NULL);
     abts_run_test(suite, pfcp_qer_rate_allow, NULL);
 
     return suite;

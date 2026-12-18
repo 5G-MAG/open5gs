@@ -1870,7 +1870,10 @@ ogs_pfcp_qer_t *ogs_pfcp_handle_update_qer(ogs_pfcp_sess_t *sess,
     if (message->averaging_window.presence)
         qer->averaging_window = message->averaging_window.u32;
 
-    if (message->maximum_bitrate.presence) {
+    /* an MBR or GBR of null length removes it (TS 29.244 clause 5.6.3) */
+    if (message->maximum_bitrate.presence && message->maximum_bitrate.len == 0) {
+        memset(&qer->mbr, 0, sizeof(qer->mbr));
+    } else if (message->maximum_bitrate.presence) {
         rv = ogs_pfcp_parse_bitrate(&qer->mbr, &message->maximum_bitrate);
         if (rv != OGS_PFCP_BITRATE_LEN) {
             ogs_error("MBR: ogs_pfcp_parse_bitrate() failed");
@@ -1879,7 +1882,9 @@ ogs_pfcp_qer_t *ogs_pfcp_handle_update_qer(ogs_pfcp_sess_t *sess,
             return NULL;
         }
     }
-    if (message->guaranteed_bitrate.presence) {
+    if (message->guaranteed_bitrate.presence && message->guaranteed_bitrate.len == 0) {
+        memset(&qer->gbr, 0, sizeof(qer->gbr));
+    } else if (message->guaranteed_bitrate.presence) {
         rv = ogs_pfcp_parse_bitrate(&qer->gbr, &message->guaranteed_bitrate);
         if (rv != OGS_PFCP_BITRATE_LEN) {
             ogs_error("GBR: ogs_pfcp_parse_bitrate() failed");

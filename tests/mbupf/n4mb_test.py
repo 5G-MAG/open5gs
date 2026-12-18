@@ -2269,7 +2269,7 @@ def t_create_far_and_qer_that_no_create_pdr_names():
 
 
 T_UPDATE_PDR, T_UPDATE_QER, T_OHR = 9, 14, 95
-T_MBR = 26
+T_MBR, T_GBR = 26, 27
 
 
 def update_pdr(n, precedence=None, far_id=None, qer_id=None, pdi=None, drop=(), extra=()):
@@ -2428,6 +2428,23 @@ def t_update_qer_changes_gate_status_bitrate_and_qfi():
         m = modify(s, update_pdr(2, qer_id=1), update_qer(2, gate=0x00))
         assert m and cause(m) == CAUSE_ACCEPTED
         assert tunnel_packet_qfi(r, 5000) == 9
+    finally:
+        U.delete(s)
+
+
+@test
+def t_update_qer_takes_an_extended_or_null_bit_rate():
+    """TS 29.244 table 8.1.2-1: MBR and GBR are Extendable, and "The legacy receiving entity shall ignore the unknown
+    octets"; cl. 8.1.2: an IE of null length "shall not be considered as an error", and cl. 5.6.3 removes a parameter
+    that way."""
+    r = U.establish(smf_session(0xf321))
+    s = accepted(r, 'session of the MB-SMF')
+    try:
+        m = modify(s, ie(T_UPDATE_QER, [ie(T_QER_ID, struct.pack('>I', 1)), ie(T_MBR, b'\x00\x00\x00\x03\xe8' * 2 + b'\xff\xff')]))
+        assert m and cause(m) == CAUSE_ACCEPTED, 'MBR of 12 octets: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        m = modify(s, ie(T_UPDATE_QER, [ie(T_QER_ID, struct.pack('>I', 1)), ie(T_MBR, b''), ie(T_GBR, b'')]))
+        assert m and cause(m) == CAUSE_ACCEPTED, 'MBR and GBR of null length: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        assert tunnel_packet_qfi(r, 5000) == 1
     finally:
         U.delete(s)
 
