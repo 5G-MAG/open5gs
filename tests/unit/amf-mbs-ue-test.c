@@ -1,0 +1,289 @@
+/*
+ * Unit tests of the AMF (src/amf) for one UE joined to a multicast MBS session: the N2 SM information the SMF sends it
+ * at the activation of the session. The NGAP messages the AMF sends are read back from the write queue of the gNB.
+ * Runs on its own with `meson test amf-mbs-ue`.
+ */
+
+#include <unistd.h>
+
+#include "ogs-core.h"
+#include "ogs-app.h"
+#include "ogs-sbi.h"
+#include "context.h"
+#include "namf-handler.h"
+#include "metrics.h"
+
+static int checks, failures;
+
+#define CHECK(cond) do { \
+    checks++; \
+    if (!(cond)) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+static const char *test_config =
+    "logger:\n"
+    "  level: error\n"
+    "global:\n"
+    "  max:\n"
+    "    ue: 64\n"
+    "amf:\n"
+    "  sbi:\n"
+    "    server:\n"
+    "      - address: 127.0.0.5\n"
+    "        port: 7777\n"
+    "    client:\n"
+    "      nrf:\n"
+    "        - uri: http://127.0.0.201:7777\n"
+    "  ngap:\n"
+    "    server:\n"
+    "      - address: 127.0.0.5\n"
+    "  guami:\n"
+    "    - plmn_id:\n"
+    "        mcc: 999\n"
+    "        mnc: 70\n"
+    "      amf_id:\n"
+    "        region: 2\n"
+    "        set: 1\n"
+    "  tai:\n"
+    "    - plmn_id:\n"
+    "        mcc: 999\n"
+    "        mnc: 70\n"
+    "      tac: 1\n"
+    "  plmn_support:\n"
+    "    - plmn_id:\n"
+    "        mcc: 999\n"
+    "        mnc: 70\n"
+    "      s_nssai:\n"
+    "        - sst: 1\n"
+    "  security:\n"
+    "    integrity_order : [ NIA2, NIA1, NIA0 ]\n"
+    "    ciphering_order : [ NEA0, NEA1, NEA2 ]\n"
+    "  network_name:\n"
+    "    full: Open5GS\n"
+    "  amf_name: open5gs-amf-test\n"
+    "  time:\n"
+    "    t3512:\n"
+    "      value: 540\n";
+
+static int amf_context_setup(void)
+{
+    char dir[] = "/tmp/amf-mbs-ue-test-XXXXXX";
+    char path[64];
+    FILE *fp;
+    const char *argv[] = { "amf-mbs-ue", "-c", path, NULL };
+
+    if (!mkdtemp(dir)) return OGS_ERROR;
+    snprintf(path, sizeof(path), "%s/amf.yaml", dir);
+    fp = fopen(path, "w");
+    if (!fp) return OGS_ERROR;
+    fputs(test_config, fp);
+    fclose(fp);
+
+    if (ogs_app_initialize(NULL, path, argv) != OGS_OK) return OGS_ERROR;
+    unlink(path);
+    rmdir(dir);
+
+    if (ogs_app_parse_local_conf("amf") != OGS_OK) return OGS_ERROR;
+    amf_metrics_init();
+    ogs_sbi_context_init(OpenAPI_nf_type_AMF);
+    amf_context_init();
+    if (ogs_sbi_context_parse_config("amf", "nrf", "scp") != OGS_OK) return OGS_ERROR;
+    if (amf_context_parse_config() != OGS_OK) return OGS_ERROR;
+    return OGS_OK;
+}
+
+#define TEST_SUPI "imsi-999700000000001"
+#define TEST_PSI 5
+
+/* A registered UE on an NG connection, with the PDU session TEST_PSI */
+static amf_ue_t *add_ue(amf_gnb_t *gnb, uint64_t ran_ue_ngap_id)
+{
+    ran_ue_t *ran_ue = ran_ue_add(gnb, ran_ue_ngap_id);
+    amf_ue_t *amf_ue = NULL;
+
+    ogs_assert(ran_ue);
+    amf_ue = amf_ue_add(ran_ue);
+    ogs_assert(amf_ue);
+    amf_ue_associate_ran_ue(amf_ue, ran_ue);
+    amf_ue_set_supi(amf_ue, (char *)TEST_SUPI);
+    ogs_assert(amf_sess_add(amf_ue, TEST_PSI));
+    return amf_ue;
+}
+
+static void remove_ue(amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+    amf_ue_remove(amf_ue);
+    if (ran_ue)
+        ran_ue_remove(ran_ue);
+}
+
+/* The NGAP messages the AMF wrote for the gNB, oldest first: the next one, or NULL */
+static ogs_pkbuf_t *sent_to_gnb(amf_gnb_t *gnb)
+{
+    ogs_pkbuf_t *pkbuf = ogs_list_first(&gnb->sctp.write_queue);
+
+    if (pkbuf)
+        ogs_list_remove(&gnb->sctp.write_queue, pkbuf);
+    return pkbuf;
+}
+
+/* A request on a recorded stream: the status of its answer */
+static struct {
+    ogs_sbi_stream_common_t common;
+} test_stream;
+static ogs_sbi_server_t test_server;
+static ogs_sbi_server_actions_t test_server_actions;
+static int test_status;
+
+static bool test_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    test_status = response->status;
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static ogs_sbi_stream_t *test_stream_init(void)
+{
+    memset(&test_server_actions, 0, sizeof(test_server_actions));
+    test_server_actions.send_response = test_send_response;
+    memset(&test_server, 0, sizeof(test_server));
+    test_server.actions = &test_server_actions;
+    memset(&test_stream, 0, sizeof(test_stream));
+    test_stream.common.server = &test_server;
+    test_status = 0;
+    return (ogs_sbi_stream_t *)&test_stream;
+}
+
+static const uint8_t test_transfer[] = { 0x00, 0x00, 0x00 };
+
+/* An N1N2MessageTransfer of the PDU session TEST_PSI with N2 SM information of type PDU_RES_MOD_REQ and no N1 SM
+ * information, as the SMF sends it for the activation of a multicast MBS session; the value the AMF returns */
+static int n2_only_modification(void)
+{
+    ogs_sbi_message_t message;
+    OpenAPI_n1_n2_message_transfer_req_data_t req;
+    OpenAPI_n2_info_container_t container;
+    OpenAPI_n2_sm_information_t sm_info;
+    OpenAPI_n2_info_content_t content;
+    OpenAPI_ref_to_binary_data_t ngap_data;
+    int rv;
+
+    memset(&ngap_data, 0, sizeof(ngap_data));
+    ngap_data.content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
+    memset(&content, 0, sizeof(content));
+    content.ngap_ie_type = OpenAPI_ngap_ie_type_PDU_RES_MOD_REQ;
+    content.ngap_data = &ngap_data;
+    memset(&sm_info, 0, sizeof(sm_info));
+    sm_info.pdu_session_id = TEST_PSI;
+    sm_info.n2_info_content = &content;
+    memset(&container, 0, sizeof(container));
+    container.n2_information_class = OpenAPI_n2_information_class_SM;
+    container.sm_info = &sm_info;
+    memset(&req, 0, sizeof(req));
+    req.is_pdu_session_id = true;
+    req.pdu_session_id = TEST_PSI;
+    req.n2_info_container = &container;
+
+    memset(&message, 0, sizeof(message));
+    message.h.resource.component[1] = (char *)TEST_SUPI;
+    message.N1N2MessageTransferReqData = &req;
+    message.part[0].content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
+    message.part[0].pkbuf = ogs_pkbuf_alloc(NULL, sizeof(test_transfer));
+    ogs_assert(message.part[0].pkbuf);
+    ogs_pkbuf_put_data(message.part[0].pkbuf, test_transfer, sizeof(test_transfer));
+    message.num_of_part = 1;
+
+    rv = amf_namf_comm_handle_n1_n2_message_transfer(test_stream_init(), &message);
+    ogs_pkbuf_free(message.part[0].pkbuf);
+    return rv;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 4b: "the SMF invokes Namf_Communication_N1N2MessageTransfer (N2 SM information (PDU
+ * Session ID, MBS Session ID, [QoS profile(s) for associated QoS flow(s)], [mapping information between the unicast QoS flow
+ * and multicast QoS flow])) to the AMF for the UE which is identified in step 4a." and TS 38.413 V19.4.0 clause 9.2.1.5: the
+ * NAS-PDU of a PDU Session Resource Modify Request Item is optional. The AMF takes the N2 SM information without N1 SM
+ * information: it sends a PDU SESSION RESOURCE MODIFY REQUEST without NAS-PDU to a UE whose context is set up, keeps it for
+ * one whose context is not yet, and answers 200. */
+static void test_n2_only_modification_is_taken(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 1);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    amf_sess_t *sess = amf_sess_find_by_psi(amf_ue, TEST_PSI);
+    NGAP_NGAP_PDU_t pdu;
+    ogs_pkbuf_t *pkbuf;
+
+    /* the context of the UE is not set up yet: the N2 SM information is kept */
+    CHECK(n2_only_modification() == OGS_OK);
+    CHECK(test_status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(sess->gsm_message.type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND);
+    CHECK(sess->gsm_message.n1buf == NULL && sess->gsm_message.n2buf != NULL);
+    CHECK(sent_to_gnb(gnb) == NULL);
+    AMF_SESS_CLEAR_5GSM_MESSAGE(sess);
+
+    /* set up: sent */
+    ran_ue->initial_context_setup_response_received = true;
+    CHECK(n2_only_modification() == OGS_OK);
+    CHECK(test_status == OGS_SBI_HTTP_STATUS_OK);
+    pkbuf = sent_to_gnb(gnb);
+    CHECK(pkbuf != NULL);
+    if (pkbuf) {
+        memset(&pdu, 0, sizeof(pdu));
+        CHECK(ogs_ngap_decode(&pdu, pkbuf) == OGS_OK);
+        if (pdu.present == NGAP_NGAP_PDU_PR_initiatingMessage &&
+                pdu.choice.initiatingMessage->procedureCode == NGAP_ProcedureCode_id_PDUSessionResourceModify) {
+            NGAP_PDUSessionResourceModifyRequest_t *request =
+                pdu.choice.initiatingMessage->value.choice.PDUSessionResourceModifyRequest;
+            NGAP_PDUSessionResourceModifyItemModReq_t *item = NULL;
+            int i;
+
+            for (i = 0; i < OGS_ASN_LIST_COUNT(request->protocolIEs); i++) {
+                NGAP_PDUSessionResourceModifyRequestIEs_t *ie = OGS_ASN_LIST_GET(request->protocolIEs, i);
+
+                if (ie->id == NGAP_ProtocolIE_ID_id_PDUSessionResourceModifyListModReq)
+                    item = ie->value.choice.PDUSessionResourceModifyListModReq->list.array[0];
+            }
+            CHECK(item && item->pDUSessionID == TEST_PSI && item->nAS_PDU == NULL);
+            CHECK(item && item->pDUSessionResourceModifyRequestTransfer.size == sizeof(test_transfer));
+        } else {
+            CHECK(!"not a PDU SESSION RESOURCE MODIFY REQUEST");
+        }
+        ogs_ngap_free(&pdu);
+        ogs_pkbuf_free(pkbuf);
+    }
+
+    remove_ue(amf_ue);
+}
+
+int main(void)
+{
+    amf_gnb_t *gnb = NULL;
+    ogs_sockaddr_t *addr = NULL;
+
+    if (amf_context_setup() != OGS_OK) {
+        fprintf(stderr, "FAIL: cannot set up the AMF context\n");
+        return 2;
+    }
+
+    addr = ogs_calloc(1, sizeof(*addr));
+    addr->ogs_sa_family = AF_INET;
+    addr->ogs_sin_port = htobe16(1001);
+    gnb = amf_gnb_add(ogs_sock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), addr);
+    ogs_assert(gnb);
+    gnb->max_num_of_ostreams = 2;
+
+    test_n2_only_modification_is_taken(gnb);
+
+    amf_gnb_remove(gnb);
+    amf_context_final();
+    ogs_sbi_context_final();
+    amf_metrics_final();
+    ogs_app_terminate();
+
+    printf("amf-mbs-ue: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

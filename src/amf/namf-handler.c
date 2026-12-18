@@ -330,10 +330,7 @@ int amf_namf_comm_handle_n1_n2_message_transfer(
         break;
 
     case OpenAPI_ngap_ie_type_PDU_RES_MOD_REQ:
-        if (!n1buf) {
-            ogs_error("[%s] No N1 SM Content", amf_ue->supi);
-            return OGS_ERROR;
-        }
+        /* N1 SM information is optional: TS 23.247 V19.3.0 clause 7.2.5.2 step 4b sends N2 SM information only */
         if (!n2buf) {
             ogs_error("[%s] No N2 SM Content", amf_ue->supi);
             return OGS_ERROR;
