@@ -399,6 +399,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
         ogs_pfcp_session_modification_response_t *rsp)
 {
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    uint64_t modify_flags;
 
     ogs_assert(mbs_sess);
     ogs_assert(xact);
@@ -406,6 +407,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
 
     ogs_debug("N4mb Session Modification Response");
 
+    modify_flags = xact->modify_flags;
     ogs_pfcp_xact_commit(xact);
 
     if (rsp->cause.presence) {
@@ -417,6 +419,27 @@ uint8_t smf_n4mb_handle_session_modification_response(
     } else {
         ogs_error("N4mb Session Modification Response: No Cause");
         cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+    }
+
+    /* [Implementation-defined] Jaime (UPV): what the CP function does when the UP function refuses a PFCP Session
+     * Modification is not specified: TS 29.244 V19.6.0 clause 6.3.3.3 has the UP function keep its context "as if the
+     * PFCP Session Modification Request had not been received", and clause 6.3.3.2 only covers the success. The Apply
+     * Action alone (activation, deactivation) is sent once more, as the session has it now: sending it again does no
+     * harm. A second refusal is only logged. "Session context not found" is not answered with it: the MB-UPF has no
+     * session to apply it to. A Modification left without answer after the PFCP retransmissions is not sent again: a
+     * restarted MB-UPF has the session restored with the state of the MB-SMF, or released (pfcp_mbs_restoration()). */
+    /* [Implementation-defined] Jaime (UPV): a refused change of the QoS flows is only logged. The MB-SMF keeps its
+     * flows, and the MB-UPF keeps the ones it had until a later modification of those rules or a restoration. */
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED && cause_value != OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND &&
+            (modify_flags & OGS_PFCP_MODIFY_MBS_APPLY_ACTION)) {
+        smf_n4mb_modification_t mod;
+
+        /* not marked: a second refusal is only logged */
+        memset(&mod, 0, sizeof(mod));
+        mod.update_apply_action = true;
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+            ogs_error("The refused Apply Action of mbsSessionRef[%s] could not be sent again",
+                    mbs_sess->mbs_session_ref);
     }
 
     /* the usage reports of a Query URR (Usage Report Trigger IMMER) or of a removed URR (TS 29.244 V18.10.0 clause

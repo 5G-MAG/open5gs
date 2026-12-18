@@ -619,6 +619,7 @@ int smf_mbs_sess_send_apply_action(smf_mbs_sess_t *mbs_sess)
 
     memset(&mod, 0, sizeof(mod));
     mod.update_apply_action = true;
+    mod.modify_flags = OGS_PFCP_MODIFY_MBS_APPLY_ACTION;
     rv = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod);
     if (rv != OGS_OK)
         ogs_error("The MB-UPF could not be told of the Apply Action of the FARs of mbsSessionRef[%s]",
