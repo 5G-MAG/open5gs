@@ -418,8 +418,11 @@ int smf_mbs_nas_build_received_mbs_container(
          * Received MBS container IE the MBS service area for each multicast
          * MBS session and include in it the MBS TAI list, the NR CGI list or
          * both, that identify the service area(s) for the local MBS service;" */
+        /* no source and destination IP address information with Remove UE
+         * (TS 24.501 clause 9.11.4.31, NOTE 1) */
         p = put_received_info(p, decision, cause, &info->tmgi,
-                info->has_ssm ? &info->ssm : NULL,
+                info->has_ssm && decision != SMF_MBS_NAS_DECISION_REMOVE_UE ?
+                    &info->ssm : NULL,
                 decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED ?
                     info->service_area : NULL, NULL);
     }

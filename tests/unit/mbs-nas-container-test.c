@@ -701,9 +701,11 @@ static void mbs_nas_container_test16_three_digit_mnc_encode(abts_case *tc,
 /* TS 24.501 V19.8.0 clause 6.3.2.2: “If the UE has set the Type of multicast MBS session ID to "Source specific IP multicast address" in the Requested MBS container IE for certain multicast MBS session(s) in the PDU SESSION MODIFICATION REQUEST message, the SMF shall include the Source IP address information and Destination IP address information in the Received MBS information together with the TMGI for each of those multicast MBS sessions.” */
 
 /* (q) a join by an IPv4 SSM and a leave by an IPv6 SSM, each given the TMGI
- * of its session, and a join by an SSM of no session: octet 5 carries IPAE
- * (bit 1) and, for IPv6, IPAT (bit 5); the addresses follow the TMGI; the
- * SSM without a TMGI gets no Received MBS information. */
+ * of its session, and a join by an SSM of no session: for a join octet 5
+ * carries IPAE (bit 1) and, for IPv6, IPAT (bit 5), and the addresses follow
+ * the TMGI; the leave (Remove UE) carries neither (TS 24.501 clause
+ * 9.11.4.31, NOTE 1); the SSM without a TMGI gets no Received MBS
+ * information. */
 static void mbs_nas_container_test17_received_for_ssm(abts_case *tc,
         void *data)
 {
@@ -716,7 +718,11 @@ static void mbs_nas_container_test17_received_for_ssm(abts_case *tc,
     static const uint8_t expected[] = {
         0x02, 0x01, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10,
         0x0a, 0x00, 0x00, 0x09, 0xe8, 0x01, 0x02, 0x03,
-        0x04, 0x11, 0x06, 0xaf, 0x0e, 0xcf, 0x00, 0xf1, 0x10,
+        0x04, 0x00, 0x06, 0xaf, 0x0e, 0xcf, 0x00, 0xf1, 0x10 };
+    static const uint8_t expected_joins[] = {
+        0x02, 0x01, 0x06, 0xaf, 0x0e, 0xce, 0x00, 0xf1, 0x10,
+        0x0a, 0x00, 0x00, 0x09, 0xe8, 0x01, 0x02, 0x03,
+        0x02, 0x11, 0x06, 0xaf, 0x0e, 0xcf, 0x00, 0xf1, 0x10,
         0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01,
         0xff, 0x3e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34 };
     ogs_nas_requested_mbs_container_t container;
@@ -752,6 +758,19 @@ static void mbs_nas_container_test17_received_for_ssm(abts_case *tc,
     if (buffer) {
         ABTS_TRUE(tc, length == sizeof(expected) &&
                 memcmp(buffer, expected, sizeof(expected)) == 0);
+        ogs_free(buffer);
+    }
+
+    /* the IPv6 SSM as a join */
+    info->operation = TEST_OP_JOIN;
+    info->mbs_sess_found = true;
+    buffer = NULL;
+    ABTS_INT_EQUAL(tc, 2,
+            smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length));
+    ABTS_INT_EQUAL(tc, (int)sizeof(expected_joins), length);
+    if (buffer) {
+        ABTS_TRUE(tc, length == sizeof(expected_joins) &&
+                memcmp(buffer, expected_joins, sizeof(expected_joins)) == 0);
         ogs_free(buffer);
     }
 
