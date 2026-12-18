@@ -147,6 +147,13 @@ nas_bitrate_unit_exe = executable('nas-bitrate',
 
 test('nas-bitrate', nas_bitrate_unit_exe, is_parallel : false, suite: 'unit')
 
+dbi_mbs_unit_exe = executable('dbi-mbs',
+    sources : files('dbi-mbs-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libdbi_dep)
+
+test('dbi-mbs', dbi_mbs_unit_exe, is_parallel : false, suite: 'unit')
+
 pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     sources : files('pfcp-bitrate-test.c'),
     c_args : testunit_core_cc_flags,
