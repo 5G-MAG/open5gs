@@ -874,6 +874,37 @@ void smf_mbs_send_activation_n2_transfer(
     }
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 2: "If the SMF determines the user plane of the associated PDU session(s) of the
+ * UE(s) with respect to the TMGI are activated already, steps 3-8a will be skipped for those UE(s), i.e. executed from step
+ * 8b." The joined PDU sessions whose user plane is active get the N2 SM information of step 8b now; for the others the
+ * AMF is asked, in step 3, to reach their UEs. */
+void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    bool reach = false;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+        if (!sess || !smf_ue_find_by_id(sess->smf_ue_id))
+            continue;
+        if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED)
+            reach = true;
+        else
+            send_activation_n2_transfer(mbs_sess, sess);
+    }
+
+    if (reach) {
+        int r = smf_sbi_old_discover_and_send(
+                OpenAPI_service_name_namf_mt, NULL,
+                smf_namf_mt_build_enable_group_reachability_request,
+                mbs_sess, NULL, 0, NULL);
+        ogs_expect(r == OGS_OK);
+    }
+}
+
 /* The N2 SM information of step 4b or 8b for the joined PDU session \p sess */
 static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess)
 {

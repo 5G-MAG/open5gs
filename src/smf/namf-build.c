@@ -642,6 +642,8 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
          * ids and not pointers. */
         sess = smf_sess_find_by_id(join->sess_id);
         if (!sess) continue;
+        /* a user plane already active goes to step 8b without step 3 (TS 23.247 V19.3.0 clause 7.2.5.2 step 2) */
+        if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED) continue;
 
         smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
         if (!smf_ue || !smf_ue->supi) continue;

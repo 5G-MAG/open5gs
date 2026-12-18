@@ -56,6 +56,9 @@ ogs_sbi_response_t *smf_namf_build_transport_answers_response(
  * steps 4b and 8b) */
 void smf_mbs_send_activation_n2_transfer(
         smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *supi_list);
+/* The joined UEs of a multicast MBS session that is activated: step 8b, or step 3 for a deactivated user plane (TS
+ * 23.247 V19.3.0 clause 7.2.5.2) */
+void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess);
 /* PDU Session Modification of every UE joined to a multicast MBS session whose MBS service area was updated (TS 23.247
  * V19.3.0 clause 7.2.6 step 12) */
 void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess);

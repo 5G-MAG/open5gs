@@ -1719,9 +1719,6 @@ static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patc
     if (stop_forwarding)
         smf_mbs_sess_send_apply_action(mbs_sess);
 
-    /* TS 23.247 V18.8.0 clause 7.2.5.2 step 3, issued after the AF has been answered so that a slow or unreachable
-     * AMF cannot delay this Update response. The builder returns NULL, and nothing is sent, when the session carries
-     * no TMGI or has no joined UE whose PDU session still resolves. */
     /* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "If the MB-SMF finds out there are shared tunnel established, step11-15
      * are performed. The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM Information
      * (Activation, TMGI)) to the AMF for those NG-RAN nodes, which have shared tunnel with MB-UPF." Steps 12 to 14 are
@@ -1739,13 +1736,10 @@ static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patc
     if (resume_forwarding)
         smf_mbs_sess_send_apply_action(mbs_sess);
 
-    if (activation_started) {
-        int r_egr = smf_sbi_old_discover_and_send(
-                OpenAPI_service_name_namf_mt, NULL,
-                smf_namf_mt_build_enable_group_reachability_request,
-                mbs_sess, NULL, 0, NULL);
-        ogs_expect(r_egr == OGS_OK);
-    }
+    /* TS 23.247 V19.3.0 clause 7.2.5.2 steps 3 and 8b, issued after the AF has been answered so that a slow or
+     * unreachable AMF cannot delay this Update response */
+    if (activation_started)
+        smf_mbs_activate_joined_ues(mbs_sess);
 }
 
 /* The Update applied to the session, the user plane and the AMFs, and the answer to the consumer on \p stream */

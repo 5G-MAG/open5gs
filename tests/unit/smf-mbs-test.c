@@ -10504,6 +10504,101 @@ static void test_activation_sets_up_a_deactivated_user_plane(void)
     smf_ue_remove(ue);
 }
 
+/* A registered AMF that offers Namf_MT at \p address */
+static ogs_sbi_nf_instance_t *add_amf_mt_instance(const char *id, const char *address)
+{
+    ogs_sbi_nf_instance_t *nf = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_service_t *service;
+    ogs_sbi_client_t *client;
+    ogs_sockaddr_t *addr = NULL;
+
+    ogs_sbi_nf_instance_set_id(nf, (char *)id);
+    ogs_sbi_nf_instance_set_type(nf, OpenAPI_nf_type_AMF);
+    nf->nf_status = OpenAPI_nf_status_REGISTERED;
+    service = ogs_sbi_nf_service_add(nf, (char *)"namf-mt", OpenAPI_service_name_namf_mt, OpenAPI_uri_scheme_http);
+    ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V1, "1.0.0", NULL);
+    ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, address, 7777, 0));
+    client = ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    if (!client)
+        client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    ogs_assert(client);
+    OGS_SBI_SETUP_CLIENT(service, client);
+    ogs_freeaddrinfo(addr);
+    return nf;
+}
+
+/* The EnableGroupReachability requests of \p mbs_sess: how many, and whether one of them names \p supi */
+static int reachability_requests(smf_mbs_sess_t *mbs_sess, const char *supi, bool *names)
+{
+    ogs_sbi_xact_t *xact = NULL;
+    int count = 0;
+
+    *names = false;
+    ogs_list_for_each(&mbs_sess->sbi.xact_list, xact) {
+        if (xact->service_name != OpenAPI_service_name_namf_mt || !xact->request)
+            continue;
+        count++;
+        if (xact->request->http.content && strstr(xact->request->http.content, supi))
+            *names = true;
+    }
+    return count;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 2: "If the SMF determines the user plane of the associated PDU session(s) of the
+ * UE(s) with respect to the TMGI are activated already, steps 3-8a will be skipped for those UE(s), i.e. executed from step
+ * 8b." At the activation of a multicast MBS session, a joined PDU session whose user plane is active gets the N2 SM
+ * information at once and is left out of the EnableGroupReachability; one whose user plane is deactivated is in it. With
+ * no deactivated user plane, no EnableGroupReachability is sent. */
+static void test_activation_reaches_only_the_deactivated_user_planes(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue1 = smf_ue_add_by_supi((char *)"imsi-001011234567806");
+    smf_ue_t *ue2 = smf_ue_add_by_supi((char *)"imsi-001011234567807");
+    smf_sess_t *active = ue1 ? smf_sess_add_by_psi(ue1, 5) : NULL;
+    smf_sess_t *idle = ue2 ? smf_sess_add_by_psi(ue2, 6) : NULL;
+    ogs_sbi_nf_instance_t *amf = add_amf_mt_instance("amf-mt-of-the-activation-test", "127.0.0.5");
+    OpenAPI_list_t *items;
+    bool names_active, names_idle;
+
+    CHECK(mbs_sess && active && idle);
+    if (!mbs_sess || !active || !idle) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    smf_mbs_sess_add_joined_ue(mbs_sess, active->id);
+    smf_mbs_sess_add_joined_ue(mbs_sess, idle->id);
+    active->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    idle->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    n1n2_sent_reset();
+
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.psi == 5 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(reachability_requests(mbs_sess, "imsi-001011234567807", &names_idle) == 1 && names_idle);
+    CHECK(reachability_requests(mbs_sess, "imsi-001011234567806", &names_active) == 1 && !names_active);
+    ogs_sbi_xact_remove_all(&mbs_sess->sbi);
+
+    /* every user plane active: no EnableGroupReachability */
+    idle->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(n1n2_sent.count == 3);
+    CHECK(reachability_requests(mbs_sess, "imsi-001011234567807", &names_idle) == 0);
+
+    n1n2_sent_reset();
+    ogs_sbi_xact_remove_all(&mbs_sess->sbi);
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue1);
+    smf_ue_remove(ue2);
+    ogs_sbi_nf_instance_remove(amf);
+}
+
 /* What a Multicast Session Update Request Transfer carries: the TMGI, whether it has an MBS Service Area, the MBS QoS
  * flows to set up or modify (QFI and 5QI) and the MBS QoS flows to release (QFI and cause) */
 typedef struct {
@@ -10841,6 +10936,7 @@ int main(void)
     test_multicast_area_update_goes_to_the_joined_ues();
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();
+    test_activation_reaches_only_the_deactivated_user_planes();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
