@@ -754,6 +754,16 @@ int gsm_handle_pdu_session_modification_request(
 
                 mbs_sess = smf_mbs_sess_find_by_tmgi(
                         &mbs_nas_session_info->tmgi);
+                /* [Implementation-defined] Only a multicast MBS session is
+                 * joined or left (TS 24.501 clause 9.11.4.30): another one is
+                 * answered as one the SMF holds no context for. */
+                if (mbs_sess && ogs_strcasecmp(
+                            mbs_sess->service_type, "MULTICAST")) {
+                    ogs_warn("[%s:%d] Requested MBS container: MBS "
+                            "Session[%d] is not multicast",
+                            smf_ue->supi, sess->psi, mbs_sess->index);
+                    mbs_sess = NULL;
+                }
                 /* [Implementation-defined] An MBS session named again in the
                  * container is answered for its first entry only. */
                 if (mbs_sess && mbs_sess_named_before(

@@ -8663,6 +8663,34 @@ static void test_join_gives_the_service_area(void)
     join_fixture_final(&f);
 }
 
+/* TS 24.501 V19.8.0 clause 9.11.4.30: "The purpose of the Requested MBS container information element is for UE to
+ * request to join or leave one or more multicast MBS sessions." A join of a broadcast MBS session, even one that any UE may
+ * join, is rejected as one of no session context (cause 5) and the UE does not join it. */
+static void test_join_of_a_broadcast_session_is_rejected(void)
+{
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *broadcast;
+    ogs_tmgi_t tmgi;
+    uint8_t octet4 = 0;
+    join_fixture_t f;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    make_tmgi_for_test(&tmgi, "B0ADCA");
+    broadcast = smf_mbs_sess_create(&tmgi, false, NULL, "BROADCAST", NULL, NULL, false, &result);
+    CHECK(broadcast != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    if (broadcast)
+        broadcast->any_ue_ind = true;
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, "B0ADCA", NULL) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_CONTEXT);
+    CHECK(broadcast && ogs_list_empty(&broadcast->joined_sess_list));
+    join_check_session_kept(&f);
+
+    join_mbs_session_release(broadcast);
+    join_fixture_final(&f);
+}
+
 /* The number of items of the MBS Session Setup or Modify Request List and of the MBS Session To Release List in the N2 SM
  * information of the answer; -1 when it cannot be decoded */
 static void join_n2_mbs_items(int *setup, int *release)
@@ -10469,6 +10497,7 @@ int main(void)
     test_pdu_session_is_used_after_a_refused_join();
     test_join_gives_the_service_area();
     test_join_more_mbs_sessions_than_a_pdu_session_takes();
+    test_join_of_a_broadcast_session_is_rejected();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
     test_mbs_chf_config();
