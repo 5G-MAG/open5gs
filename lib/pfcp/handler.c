@@ -671,21 +671,18 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
 
             rv = ogs_ipfw_compile_rule(&rule->ipfw, flow_description);
 
+            /* A semantically invalid value refuses the request (TS 29.244 V19.6.0 clause 7.6.8) */
             if (rv != OGS_OK) {
-                ogs_error("ogs_ipfw_compile_rule() failed [%s]",
+                ogs_error("Invalid Flow Description in the SDF Filter [%s]",
                         flow_description);
                 ogs_free(flow_description);
                 ogs_pfcp_rule_remove(rule);
-                continue;
-            }
-
-            ogs_free(flow_description);
-            if (rv != OGS_OK) {
-                ogs_error("Invalid Flow Description in the SDF Filter");
                 *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
                 *offending_ie_value = OGS_PFCP_SDF_FILTER_TYPE;
                 return NULL;
             }
+
+            ogs_free(flow_description);
 /*
  *
  * TS29.244 Ch 5.2.1A.2A
@@ -1102,21 +1099,19 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
                         sdf_filter.flow_description_len+1);
 
                 rv = ogs_ipfw_compile_rule(&rule->ipfw, flow_description);
+
+                /* A semantically invalid value refuses the request (TS 29.244 V19.6.0 clause 7.6.8) */
                 if (rv != OGS_OK) {
-                    ogs_error("ogs_ipfw_compile_rule() failed [%s]",
+                    ogs_error("Invalid Flow Description in the SDF Filter [%s]",
                             flow_description);
                     ogs_free(flow_description);
                     ogs_pfcp_rule_remove(rule);
-                    continue;
-                }
-
-                ogs_free(flow_description);
-                if (rv != OGS_OK) {
-                    ogs_error("Invalid Flow Description in the SDF Filter");
                     *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
                     *offending_ie_value = OGS_PFCP_SDF_FILTER_TYPE;
                     return NULL;
                 }
+
+                ogs_free(flow_description);
     /*
      *
      * TS29.244 Ch 5.2.1A.2A
