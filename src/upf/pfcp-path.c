@@ -108,8 +108,19 @@ static void pfcp_recv_cb(short when, ogs_socket_t fd, void *data)
                 ogs_sockaddr_to_string_static(&from));
         break;
 
-    case OGS_PFCP_ERROR_SEMANTIC_INCORRECT_MESSAGE:
     case OGS_PFCP_ERROR_NODE_ID_NOT_PRESENT:
+        /* TS 29.244 V19.6.0 clause 7.6.6: a Request without a mandatory IE is answered with "Mandatory IE missing". A
+         * Session Establishment Request of an associated peer, found by its address, goes on to its handler, which
+         * answers it. */
+        if (message->h.type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE)
+            break;
+        ogs_error("ogs_pfcp_extract_node_id() failed "
+                "type [%d] pfcp_status [%d] from %s",
+                message->h.type, pfcp_status,
+                ogs_sockaddr_to_string_static(&from));
+        goto cleanup;
+
+    case OGS_PFCP_ERROR_SEMANTIC_INCORRECT_MESSAGE:
     case OGS_PFCP_ERROR_NODE_ID_NOT_FOUND:
     case OGS_PFCP_ERROR_UNKNOWN_MESSAGE:
         ogs_error("ogs_pfcp_extract_node_id() failed "

@@ -290,6 +290,14 @@ void upf_pfcp_state_associated(ogs_fsm_t *s, upf_event_t *e)
                 break;
             }
 
+            /* Node ID, M (TS 29.244 V19.6.0 table 7.5.2.1-1) */
+            if (!message->pfcp_session_establishment_request.node_id.presence) {
+                ogs_error("No Node ID in Session Establishment Request");
+                ogs_pfcp_send_error_message(xact, 0,
+                        OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
+                        OGS_PFCP_CAUSE_MANDATORY_IE_MISSING, OGS_PFCP_NODE_ID_TYPE);
+                break;
+            }
             sess = upf_sess_add_by_message(message);
             if (sess)
                 OGS_SETUP_PFCP_NODE(sess, node);
