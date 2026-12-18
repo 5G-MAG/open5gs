@@ -10068,6 +10068,90 @@ static bool patch_area(smf_mbs_sess_t *mbs_sess, const char *tac)
     return applied;
 }
 
+/* The status of the answer of the MB-SMF to a PATCH of \p mbs_sess with \p items, which are freed */
+static int patch_answer_status(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *items)
+{
+    ogs_sbi_message_t message;
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    memset(&message, 0, sizeof(message));
+    message.PatchItemList = items;
+    smf_nmbsmf_handle_mbs_session_patch(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, &message);
+    free_patch_items(items);
+    return tmgi_answer_status;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.3: "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the
+ * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the AMFs."
+ * TS 29.532 V19.3.0 clause 5.3.2.3.1: "On failure or redirection, one of the HTTP status code listed in Table
+ * 6.2.3.3.3.1-3 shall be returned." The activity status of a PATCH is taken with the rest of the Update: a refused PATCH
+ * leaves it, so that the same deactivation sent again is done; an Update applied after the PCF takes it too; a value that
+ * is not ACTIVE or INACTIVE is refused with 400. */
+static void test_activity_status_is_taken_with_the_update(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    const char *new_info = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    OpenAPI_list_t *items;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+
+    /* refused for the other item: the session stays active */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/dnn", NULL, "\"internet\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+    CHECK(n2_transfer_sent.count == 0);
+
+    /* the deactivation alone: done, and the AMFs are told */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE);
+    CHECK(n2_transfer_sent.count == 1 && n2_transfer_sent.ngap_ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ);
+
+    /* an Update applied after the answer of the PCF: the deactivation goes with the new service information */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, new_info));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE);
+    CHECK(n2_transfer_sent.ngap_ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ);
+
+    /* no value, a value that is not a string, a removal: 400, nothing changes */
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVATED\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, NULL));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "5"));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation__remove, "/activityStatus", NULL, NULL));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE && n2_transfer_sent.count == 0);
+
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.6, step 3: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer service operation (MBS
  * Session ID, [Area Session ID], N2 SM message container (TMGI, [QoS profile(s) for multicast MBS session], [MBS Service Area],
  * [Area Session Id])) to the AMF(s)." */
@@ -10589,6 +10673,7 @@ int main(void)
     test_multicast_n2_message_transfer();
     test_multicast_qos_update_transfer();
     test_multicast_area_update_goes_to_the_amfs();
+    test_activity_status_is_taken_with_the_update();
     test_multicast_area_update_goes_to_the_joined_ues();
     test_activation_goes_once_to_each_joined_pdu_session();
     test_multicast_qos_update_goes_to_the_amfs();

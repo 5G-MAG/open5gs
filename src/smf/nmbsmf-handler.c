@@ -1671,6 +1671,83 @@ static bool patch_update_refused(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
     }
 }
 
+/* The activity status a patch item sets: "ACTIVE" or "INACTIVE" by "add" or "replace"; NULL otherwise */
+static OpenAPI_mbs_session_activity_status_e patch_item_activity_status(OpenAPI_patch_item_t *item)
+{
+    char *value;
+
+    if (item->op != OpenAPI_patch_operation_add && item->op != OpenAPI_patch_operation_replace)
+        return OpenAPI_mbs_session_activity_status_NULL;
+    value = item->value ? cJSON_GetStringValue(item->value->json) : NULL;
+    return value ? OpenAPI_mbs_session_activity_status_FromString(value) : OpenAPI_mbs_session_activity_status_NULL;
+}
+
+/* The activity status of an Update that was applied: the session takes it, then the MB-UPF and the AMFs are told */
+static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patch_items)
+{
+    OpenAPI_mbs_session_activity_status_e was = mbs_sess->activity_status;
+    OpenAPI_mbs_session_activity_status_e status = OpenAPI_mbs_session_activity_status_NULL;
+    bool forwarding_stopped = smf_mbs_sess_forwarding_stopped(mbs_sess);
+    bool activation_started, deactivation_started, stop_forwarding, resume_forwarding;
+    OpenAPI_lnode_t *node;
+
+    OpenAPI_list_for_each(patch_items, node) {
+        OpenAPI_patch_item_t *item = node->data;
+
+        if (item && item->path && !strcmp(item->path, "/activityStatus"))
+            status = patch_item_activity_status(item);
+    }
+    if (!status)
+        return;
+    mbs_sess->activity_status = status;
+
+    /* Only the transition into ACTIVE starts the activation procedure, not every PATCH
+     * naming activityStatus. TS 23.247 V18.8.0 clause 7.2.5.1 describes it as the state
+     * change: "The multicast session state transits from Inactive to Active after MBS
+     * Session activation procedure". Acting on an ACTIVE-to-ACTIVE write would page the
+     * UEs again for a session that is already active. */
+    activation_started = status == OpenAPI_mbs_session_activity_status_ACTIVE &&
+        was != OpenAPI_mbs_session_activity_status_ACTIVE;
+    /* TS 23.247 V19.3.0 clause 7.2.5.3 step 1: "AF sends MBS Deactivation request (TMGI) to the MB-SMF directly" */
+    deactivation_started = status == OpenAPI_mbs_session_activity_status_INACTIVE &&
+        was == OpenAPI_mbs_session_activity_status_ACTIVE;
+    stop_forwarding = !forwarding_stopped && smf_mbs_sess_forwarding_stopped(mbs_sess);
+    resume_forwarding = forwarding_stopped && !smf_mbs_sess_forwarding_stopped(mbs_sess);
+
+    /* TS 23.247 V19.3.0 clause 7.2.5.3 step 2: "the MB-SMF still instructs the MB-UPF to stop forwarding and
+     * possibly to buffer MBS data." */
+    if (stop_forwarding)
+        smf_mbs_sess_send_apply_action(mbs_sess);
+
+    /* TS 23.247 V18.8.0 clause 7.2.5.2 step 3, issued after the AF has been answered so that a slow or unreachable
+     * AMF cannot delay this Update response. The builder returns NULL, and nothing is sent, when the session carries
+     * no TMGI or has no joined UE whose PDU session still resolves. */
+    /* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "If the MB-SMF finds out there are shared tunnel established, step11-15
+     * are performed. The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM Information
+     * (Activation, TMGI)) to the AMF for those NG-RAN nodes, which have shared tunnel with MB-UPF." Steps 12 to 14 are
+     * the AMF's. */
+    if (activation_started)
+        smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, false, NULL);
+    /* clause 7.2.5.3 step 5: "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the
+     * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the
+     * AMFs." Steps 3 and 4 (the notification of the SMFs, for 5GC individual MBS traffic delivery) are not done. */
+    if (deactivation_started)
+        smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, NULL);
+    /* clause 7.2.5.2 step 15: "The MB-SMF sends N4mb Session Modification Request to the MB-UPF to forward the
+     * received MBS packets." Sent without waiting for the AMFs (NOTE 6 leaves it to the implementation): at the
+     * deactivation the NG-RAN node keeps the context and the N3mb shared tunnel (clause 7.2.5.3 step 7). */
+    if (resume_forwarding)
+        smf_mbs_sess_send_apply_action(mbs_sess);
+
+    if (activation_started) {
+        int r_egr = smf_sbi_old_discover_and_send(
+                OpenAPI_service_name_namf_mt, NULL,
+                smf_namf_mt_build_enable_group_reachability_request,
+                mbs_sess, NULL, 0, NULL);
+        ogs_expect(r_egr == OGS_OK);
+    }
+}
+
 /* The Update applied to the session, the user plane and the AMFs, and the answer to the consumer on \p stream */
 bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *message, OpenAPI_list_t *patch_items, bool has_modifications)
@@ -1758,6 +1835,9 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
 
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 
+    /* the activity status is taken with the rest of the Update, after the PCF if it was asked */
+    activity_status_apply(mbs_sess, patch_items);
+
     return true;
 }
 
@@ -1773,18 +1853,9 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
     // TODO (davidjw): Not handling the 307 Temporary Redirect and 308 Permanent Redirect errors for now
     ogs_debug("MBS Session update request received");
 
-    /* Set when this PATCH moves the session into ACTIVE, so that the activation procedure (the Namf_MT
-     * EnableGroupReachability) is started once, after the AF has been answered, rather than inside the patch loop. */
-    bool activation_started = false;
-    /* Set when this PATCH moves the session out of ACTIVE (TS 23.247 V19.3.0 clause 7.2.5.3 step 1: "AF sends MBS Deactivation
-     * request (TMGI) to the MB-SMF directly"), so that the AMFs are sent the deactivation after the AF has been answered. */
-    bool deactivation_started = false;
-    bool forwarding_stopped;
-
     ogs_assert(stream);
     ogs_assert(message);
     ogs_assert(mbs_sess);
-    forwarding_stopped = smf_mbs_sess_forwarding_stopped(mbs_sess);
 
     /* A session whose release has begun is no longer there to be updated: TS 29.532 V18.6.0 table 6.2.3.3.3.1-3,
      * 404: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the MB-SMF." */
@@ -1849,21 +1920,14 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
                         "MODIFICATION_NOT_ALLOWED");
                 return false;
             }
-            {
-                OpenAPI_mbs_session_activity_status_e was = mbs_sess->activity_status;
-                mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_FromString(
-                        cJSON_GetStringValue(patch_item->value->json));
-                /* Only the transition into ACTIVE starts the activation procedure, not every PATCH
-                 * naming activityStatus. TS 23.247 V18.8.0 clause 7.2.5.1 describes it as the state
-                 * change: "The multicast session state transits from Inactive to Active after MBS
-                 * Session activation procedure". Acting on an ACTIVE-to-ACTIVE write would page the
-                 * UEs again for a session that is already active. */
-                if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE &&
-                    was != OpenAPI_mbs_session_activity_status_ACTIVE)
-                    activation_started = true;
-                if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE &&
-                    was == OpenAPI_mbs_session_activity_status_ACTIVE)
-                    deactivation_started = true;
+            /* Taken once the whole Update is accepted (activity_status_apply()). A value that is not of
+             * MbsSessionActivityStatus: 400 INVALID_MSG_FORMAT (TS 29.500 clause 5.2.7.2). */
+            /* [Implementation-defined] The same for an operation other than "add" or "replace". */
+            if (!patch_item_activity_status(patch_item)) {
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad activity status",
+                        "Requested MBS Session Update failed, activityStatus is not set to ACTIVE or INACTIVE",
+                        "INVALID_MSG_FORMAT");
+                return false;
             }
             break;
         CASE("/mbsSessionId")
@@ -1974,47 +2038,7 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
         return sent;
     }
 
-    {
-        bool applied = smf_nmbsmf_mbs_session_patch_apply(
-                mbs_sess, stream, message, message->PatchItemList, has_modifications);
-        bool stop_forwarding = applied && !forwarding_stopped && smf_mbs_sess_forwarding_stopped(mbs_sess);
-        bool resume_forwarding = applied && forwarding_stopped && !smf_mbs_sess_forwarding_stopped(mbs_sess);
-
-        /* TS 23.247 V19.3.0 clause 7.2.5.3 step 2: "the MB-SMF still instructs the MB-UPF to stop forwarding and
-         * possibly to buffer MBS data." */
-        if (stop_forwarding)
-            smf_mbs_sess_send_apply_action(mbs_sess);
-
-        /* TS 23.247 V18.8.0 clause 7.2.5.2 step 3, issued after the AF has been answered so that a slow or unreachable
-         * AMF cannot delay this Update response. The builder returns NULL, and nothing is sent, when the session carries
-         * no TMGI or has no joined UE whose PDU session still resolves. */
-        /* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "If the MB-SMF finds out there are shared tunnel established, step11-15
-         * are performed. The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM Information
-         * (Activation, TMGI)) to the AMF for those NG-RAN nodes, which have shared tunnel with MB-UPF." Steps 12 to 14 are
-         * the AMF's. */
-        if (applied && activation_started)
-            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, false, NULL);
-        /* clause 7.2.5.3 step 5: "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the
-         * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the
-         * AMFs." Steps 3 and 4 (the notification of the SMFs, for 5GC individual MBS traffic delivery) are not done. */
-        if (applied && deactivation_started)
-            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, NULL);
-        /* clause 7.2.5.2 step 15: "The MB-SMF sends N4mb Session Modification Request to the MB-UPF to forward the
-         * received MBS packets." Sent without waiting for the AMFs (NOTE 6 leaves it to the implementation): at the
-         * deactivation the NG-RAN node keeps the context and the N3mb shared tunnel (clause 7.2.5.3 step 7). */
-        if (resume_forwarding)
-            smf_mbs_sess_send_apply_action(mbs_sess);
-
-        if (applied && activation_started) {
-            int r_egr = smf_sbi_old_discover_and_send(
-                    OpenAPI_service_name_namf_mt, NULL,
-                    smf_namf_mt_build_enable_group_reachability_request,
-                    mbs_sess, NULL, 0, NULL);
-            ogs_expect(r_egr == OGS_OK);
-        }
-
-        return applied;
-    }
+    return smf_nmbsmf_mbs_session_patch_apply(mbs_sess, stream, message, message->PatchItemList, has_modifications);
 }
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai)
