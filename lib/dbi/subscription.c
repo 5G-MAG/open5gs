@@ -876,8 +876,8 @@ void ogs_dbi_read_mbs_allowed_session_id(bson_iter_t *iter,
     while (bson_iter_next(&child1_iter)) {
         ogs_mbs_allowed_session_id_t *session_id = NULL;
 
-        /* [Implementation-defined] the entries beyond the room of the
-         * subscription data are left out */
+        /* [Implementation-defined] Jaime (UPV): the entries beyond the room of
+         * the subscription data are left out */
         if (subscription_data->num_of_mbs_allowed_session_id >=
                 OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID) {
             ogs_error("More than %d %s, the rest is ignored",

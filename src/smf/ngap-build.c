@@ -1669,8 +1669,8 @@ static void update_request_transfer_add_flows(
         item = CALLOC(1, sizeof(*item));
         ogs_assert(item);
         item->qosFlowIdentifier = flows->removed[i].qfi;
-        /* [Implementation-defined] No clause names the cause: the one the SMF gives to the QoS flows of a PDU
-         * session it releases */
+        /* [Implementation-defined] Jaime (UPV): No clause names the cause: the one the SMF gives to the QoS flows of a
+         * PDU session it releases */
         item->cause = CALLOC(1, sizeof(*item->cause));
         ogs_assert(item->cause);
         item->cause->present = NGAP_Cause_PR_nas;

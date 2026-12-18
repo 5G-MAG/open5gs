@@ -396,8 +396,8 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
                 *detail = "an MBS media component has more than one of [mbsMediaInfo], [qosRef] and [mbsQoSReq]";
             return false;
         }
-        /* [Implementation-defined] The MB-SMF derives the QoS locally (TS 23.247 clause 7.1.1.2) from mbsQoSReq only;
-         * it has no pre-defined QoS for a qosRef and no rule to map mbsMediaInfo to QoS. */
+        /* [Implementation-defined] Jaime (UPV): The MB-SMF derives the QoS locally (TS 23.247 clause 7.1.1.2) from
+         * mbsQoSReq only; it has no pre-defined QoS for a qosRef and no rule to map mbsMediaInfo to QoS. */
         if (media_comp->qos_ref || media_comp->mbs_media_info) {
             if (detail)
                 *detail = "the QoS of an MBS media component is taken from [mbsQoSReq] only, not from [qosRef] or [mbsMediaInfo]";
@@ -1921,7 +1921,7 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
             }
             /* Taken once the whole Update is accepted (activity_status_apply()). A value that is not of
              * MbsSessionActivityStatus: 400 INVALID_MSG_FORMAT (TS 29.500 clause 5.2.7.2). */
-            /* [Implementation-defined] The same for an operation other than "add" or "replace". */
+            /* [Implementation-defined] Jaime (UPV): The same for an operation other than "add" or "replace". */
             if (!patch_item_activity_status(patch_item)) {
                 ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad activity status",
                         "Requested MBS Session Update failed, activityStatus is not set to ACTIVE or INACTIVE",
@@ -2188,9 +2188,9 @@ static smf_mbs_sess_t *context_update_session(OpenAPI_nmbsmf_context_update_req_
         *detail = "Requested ContextUpdate failed, the Area Session ID is not that of a part of the MBS session";
         return NULL;
     }
-    /* [Implementation-defined] An MBS session that is not multicast, or one in release other than for a leave, is not
-     * the multicast MBS session indicated: TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2, "UNKNOWN_MBS_SESSION, if the
-     * indicated MBS session is not found in the MB-SMF." */
+    /* [Implementation-defined] Jaime (UPV): An MBS session that is not multicast, or one in release other than for a
+     * leave, is not the multicast MBS session indicated: TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2, "UNKNOWN_MBS_SESSION,
+     * if the indicated MBS session is not found in the MB-SMF." */
     if (ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") ||
             (mbs_sess->release_triggered && !(request->is_leave_ind && request->leave_ind))) {
         *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;

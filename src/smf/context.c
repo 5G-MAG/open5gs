@@ -1222,8 +1222,8 @@ int smf_context_parse_config(void)
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsTmgiValidity")) {
-                    /* [Implementation-defined] The MB-SMF sets the expiration time of the TMGIs it allocates or
-                     * refreshes; no clause names a value, so it is this key, in seconds. */
+                    /* [Implementation-defined] Jaime (UPV): The MB-SMF sets the expiration time of the TMGIs it
+                     * allocates or refreshes; no clause names a value, so it is this key, in seconds. */
                     const char *value = ogs_yaml_iter_value(&smf_iter);
 
                     if (!smf_mbs_tmgi_validity_configure(value)) {

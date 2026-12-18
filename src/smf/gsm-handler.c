@@ -713,10 +713,11 @@ int gsm_handle_pdu_session_modification_request(
                 "session information entries",
                 smf_ue->supi, sess->psi, num_of_mbs_nas_session_info);
 
-        /* [Implementation-defined] At most twice maxnoofMBSSessions entries
-         * (TS 38.413 clause 9.3.1.212), the joins and the leaves of the MBS
-         * sessions of one PDU session, so that the Received MBS information
-         * of each fits in the PDU SESSION MODIFICATION COMMAND. */
+        /* [Implementation-defined] Jaime (UPV): At most twice
+         * maxnoofMBSSessions entries (TS 38.413 clause 9.3.1.212), the joins
+         * and the leaves of the MBS sessions of one PDU session, so that the
+         * Received MBS information of each fits in the PDU SESSION MODIFICATION
+         * COMMAND. */
         if (num_of_mbs_nas_session_info > 2 * NGAP_maxnoofMBSSessions) {
             ogs_warn("[%s:%d] Requested MBS container: more than %d entries",
                     smf_ue->supi, sess->psi, 2 * NGAP_maxnoofMBSSessions);
@@ -740,9 +741,9 @@ int gsm_handle_pdu_session_modification_request(
                 smf_mbs_sess_t *by_ssm =
                     smf_mbs_sess_find_by_ssm(&mbs_nas_session_info->ssm);
 
-                /* [Implementation-defined] The Received MBS information names
-                 * its session by a TMGI, so an SSM of no MBS session gets
-                 * none. */
+                /* [Implementation-defined] Jaime (UPV): The Received MBS
+                 * information names its session by a TMGI, so an SSM of no MBS
+                 * session gets none. */
                 if (by_ssm && by_ssm->tmgi)
                     smf_mbs_nas_session_info_set_tmgi(
                             mbs_nas_session_info, by_ssm->tmgi);
@@ -770,9 +771,9 @@ int gsm_handle_pdu_session_modification_request(
 
                 mbs_sess = smf_mbs_sess_find_by_tmgi(
                         &mbs_nas_session_info->tmgi);
-                /* [Implementation-defined] Only a multicast MBS session is
-                 * joined or left (TS 24.501 clause 9.11.4.30): another one is
-                 * answered as one the SMF holds no context for. */
+                /* [Implementation-defined] Jaime (UPV): Only a multicast MBS
+                 * session is joined or left (TS 24.501 clause 9.11.4.30):
+                 * another one is answered as one the SMF holds no context for. */
                 if (mbs_sess && ogs_strcasecmp(
                             mbs_sess->service_type, "MULTICAST")) {
                     ogs_warn("[%s:%d] Requested MBS container: MBS "
@@ -780,8 +781,8 @@ int gsm_handle_pdu_session_modification_request(
                             smf_ue->supi, sess->psi, mbs_sess->index);
                     mbs_sess = NULL;
                 }
-                /* [Implementation-defined] An MBS session named again in the
-                 * container is answered for its first entry only. */
+                /* [Implementation-defined] Jaime (UPV): An MBS session named
+                 * again in the container is answered for its first entry only. */
                 if (mbs_sess && mbs_sess_named_before(
                             &mbs_nas_session_info_list,
                             mbs_nas_session_info, mbs_sess)) {
@@ -807,8 +808,8 @@ int gsm_handle_pdu_session_modification_request(
                  * service areas received from the NRF." A join takes the
                  * part of the TMGI that covers the UE, a leave the part the
                  * PDU session joined. */
-                /* [Implementation-defined] The location is checked before the
-                 * authorization. */
+                /* [Implementation-defined] Jaime (UPV): The location is checked
+                 * before the authorization. */
                 if (mbs_sess && mbs_sess->location_dependent) {
                     smf_mbs_sess_t *part =
                         mbs_nas_session_info->operation ==
@@ -865,10 +866,10 @@ int gsm_handle_pdu_session_modification_request(
 
                     if (authorized && !joined &&
                             num_joined >= NGAP_maxnoofMBSSessions) {
-                        /* [Implementation-defined] A PDU session joins up to
-                         * maxnoofMBSSessions MBS sessions (TS 38.413 clause
-                         * 9.3.1.212); a join beyond is rejected with
-                         * "Insufficient resources". */
+                        /* [Implementation-defined] Jaime (UPV): A PDU session
+                         * joins up to maxnoofMBSSessions MBS sessions
+                         * (TS 38.413 clause 9.3.1.212); a join beyond is
+                         * rejected with "Insufficient resources". */
                         mbs_nas_session_info->rejection_cause =
                             SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES;
                         ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the "
