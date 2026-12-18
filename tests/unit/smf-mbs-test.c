@@ -8831,8 +8831,11 @@ static void test_join_of_a_broadcast_session_is_rejected(void)
 /* What the PDU Session Resource Setup Request Transfer of \p sess needs: its type, the N3 address of the UPF and a QoS flow */
 static void setup_transfer_ready(smf_sess_t *sess)
 {
-    smf_bearer_t *qos_flow = smf_qos_flow_add(sess);
+    smf_bearer_t *qos_flow = NULL;
 
+    if (!sess->session.name)
+        sess->session.name = ogs_strdup("internet");
+    qos_flow = smf_qos_flow_add(sess);
     ogs_assert(qos_flow);
     qos_flow->qos.index = 9;
     qos_flow->qos.arp.priority_level = 8;
@@ -8840,12 +8843,11 @@ static void setup_transfer_ready(smf_sess_t *sess)
     ogs_assert(ogs_getaddrinfo(&sess->local_ul_addr, AF_INET, "127.0.0.7", OGS_GTPV1_U_UDP_PORT, 0) == OGS_OK);
 }
 
-/* The MBS Session Setup Request List of the PDU Session Resource Setup Request Transfer of \p sess: the number of items,
- * -1 when the transfer cannot be built or decoded; the MBS Service ID of item i goes to ids[i] (up to max) */
-static int setup_transfer_mbs_sessions(smf_sess_t *sess, char ids[][7], int max)
+/* The MBS Session Setup Request List of a PDU Session Resource Setup Request Transfer: the number of items, -1 when it
+ * cannot be decoded; the MBS Service ID of item i goes to ids[i] (up to max) */
+static int setup_transfer_mbs_items(ogs_pkbuf_t *pkbuf, char ids[][7], int max)
 {
     NGAP_PDUSessionResourceSetupRequestTransfer_t message;
-    ogs_pkbuf_t *pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
     int i, j, count = -1;
 
     if (!pkbuf)
@@ -8871,7 +8873,17 @@ static int setup_transfer_mbs_sessions(smf_sess_t *sess, char ids[][7], int max)
         }
         ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
     }
-    ogs_pkbuf_free(pkbuf);
+    return count;
+}
+
+/* The same, of the transfer that the SMF builds for \p sess; -1 when it cannot be built */
+static int setup_transfer_mbs_sessions(smf_sess_t *sess, char ids[][7], int max)
+{
+    ogs_pkbuf_t *pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    int count = setup_transfer_mbs_items(pkbuf, ids, max);
+
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
     return count;
 }
 
@@ -10452,6 +10464,46 @@ static void test_activation_goes_once_to_each_joined_pdu_session(void)
     smf_ue_remove(ue);
 }
 
+/* TS 23.502 V19.10.0 clause 4.2.3.3: "The SMF needs to setup N3 tunnel to deliver downlink packet to the UE for a PDU
+ * Session and the UE is in CM-CONNECTED state: Step 3a contains an N2 message and Step 4a (UP reactivation) is performed."
+ * A PDU Session Resource Modify Request needs the PDU session resources at NG-RAN: for a joined PDU session whose user
+ * plane is deactivated, the activation of the MBS session sends a PDU Session Resource Setup Request Transfer that names
+ * it, as a network triggered Service Request; a PDU session whose user plane is active gets the Modify Request Transfer. */
+static void test_activation_sets_up_a_deactivated_user_plane(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue = smf_ue_add_by_supi((char *)"imsi-001011234567805");
+    smf_sess_t *sess = ue ? smf_sess_add_by_psi(ue, 5) : NULL;
+    OpenAPI_list_t *supi_list = OpenAPI_list_create();
+    char ids[2][7];
+
+    CHECK(mbs_sess && sess && supi_list);
+    if (!mbs_sess || !sess || !supi_list) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    setup_transfer_ready(sess);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+    OpenAPI_list_add(supi_list, (char *)"imsi-001011234567805");
+    n1n2_sent_reset();
+
+    sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.state == SMF_NETWORK_TRIGGERED_SERVICE_REQUEST && n1n2_sent.n1 == NULL);
+    CHECK(setup_transfer_mbs_items(n1n2_sent.n2, ids, 2) == 1 &&
+            ogs_strcasecmp(ids[0], mbs_sess->tmgi->mbs_service_id) == 0);
+
+    sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 2 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(modify_transfer_names_mbs_session(n1n2_sent.n2));
+
+    n1n2_sent_reset();
+    OpenAPI_list_free(supi_list);
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue);
+}
+
 /* What a Multicast Session Update Request Transfer carries: the TMGI, whether it has an MBS Service Area, the MBS QoS
  * flows to set up or modify (QFI and 5QI) and the MBS QoS flows to release (QFI and cause) */
 typedef struct {
@@ -10788,6 +10840,7 @@ int main(void)
     test_activity_status_is_taken_with_the_update();
     test_multicast_area_update_goes_to_the_joined_ues();
     test_activation_goes_once_to_each_joined_pdu_session();
+    test_activation_sets_up_a_deactivated_user_plane();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();

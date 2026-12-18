@@ -792,6 +792,8 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
     return true;
 }
 
+static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess);
+
 /*
  * Namf_MT EnableGroupReachability response (TS 29.518 V18.14.0 cl.5.4.2.4.1).
  *
@@ -858,9 +860,6 @@ void smf_mbs_send_activation_n2_transfer(
         ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
             smf_sess_t *sess = NULL;
             smf_ue_t *smf_ue = NULL;
-            smf_mbs_nas_session_info_t info;
-            ogs_list_t mbs_list;
-            smf_n1_n2_message_transfer_param_t param;
 
             sess = smf_sess_find_by_id(join->sess_id);
             if (!sess) continue;
@@ -870,36 +869,58 @@ void smf_mbs_send_activation_n2_transfer(
 
             if (strcmp(smf_ue->supi, supi) != 0) continue;
 
-            /* The fields ngap_build_pdu_session_resource_modify_request_transfer() gates the MBS
-             * Session Setup or Modify Request List on, set here from established facts rather than
-             * from a parsed NAS container: this SUPI is on this session's joined list, so the join is
-             * recognised and its session found by construction. */
-            memset(&info, 0, sizeof(info));
-            info.recognized = true;
-            info.operation = SMF_MBS_NAS_OPERATION_JOIN;
-            info.mbs_sess_found = true;
-            info.accepted = true;
-            info.tmgi = *mbs_sess->tmgi;
-
-            ogs_list_init(&mbs_list);
-            ogs_list_add(&mbs_list, &info.lnode);
-
-            memset(&param, 0, sizeof(param));
-            param.state = SMF_MBS_SESSION_ACTIVATION;
-            param.n2smbuf =
-                ngap_build_pdu_session_resource_modify_request_transfer(
-                        sess, false, &mbs_list);
-            if (!param.n2smbuf) {
-                ogs_error("[%s:%d] MBS activation transfer: build failed",
-                        smf_ue->supi, sess->psi);
-                continue;
-            }
-
-            ogs_info("[%s:%d] MBS activation: N2 SM information sent",
-                    smf_ue->supi, sess->psi);
-            smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+            send_activation_n2_transfer(mbs_sess, sess);
         }
     }
+}
+
+/* The N2 SM information of step 4b or 8b for the joined PDU session \p sess */
+static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_nas_session_info_t info;
+    ogs_list_t mbs_list;
+    smf_n1_n2_message_transfer_param_t param;
+
+    memset(&param, 0, sizeof(param));
+
+    if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED) {
+        /* A Modify Request needs the PDU session resources at NG-RAN; without them the user plane is activated, TS 23.502
+         * V19.10.0 clause 4.2.3.3: "The SMF needs to setup N3 tunnel to deliver downlink packet to the UE for a PDU Session
+         * and the UE is in CM-CONNECTED state: Step 3a contains an N2 message and Step 4a (UP reactivation) is performed."
+         * Its PDU Session Resource Setup Request Transfer names the joined MBS sessions. */
+        param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
+        param.n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+        param.n1n2_failure_txf_notif_uri = true;
+    } else {
+        /* The fields ngap_build_pdu_session_resource_modify_request_transfer() gates the MBS
+         * Session Setup or Modify Request List on, set here from established facts rather than
+         * from a parsed NAS container: this SUPI is on this session's joined list, so the join is
+         * recognised and its session found by construction. */
+        memset(&info, 0, sizeof(info));
+        info.recognized = true;
+        info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+        info.mbs_sess_found = true;
+        info.accepted = true;
+        info.tmgi = *mbs_sess->tmgi;
+
+        ogs_list_init(&mbs_list);
+        ogs_list_add(&mbs_list, &info.lnode);
+
+        param.state = SMF_MBS_SESSION_ACTIVATION;
+        param.n2smbuf =
+            ngap_build_pdu_session_resource_modify_request_transfer(
+                    sess, false, &mbs_list);
+    }
+    if (!param.n2smbuf) {
+        ogs_error("[%s:%d] MBS activation transfer: build failed",
+                smf_ue->supi, sess->psi);
+        return;
+    }
+
+    ogs_info("[%s:%d] MBS activation: N2 SM information sent",
+            smf_ue->supi, sess->psi);
+    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
 }
 
 /* For step 12, TS 23.247 V19.3.0 clause 7.2.6: "Towards the UE, the SMF provides the MBS service area in N1 SM
