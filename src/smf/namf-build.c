@@ -599,6 +599,11 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
  * single pduSessionId, and the clause asks for the PDU Session ID of each UE's associated PDU
  * session, which differs per UE.
  */
+bool smf_namf_mt_same_amf(const char *a, const char *b)
+{
+    return a == b || (a && b && strcmp(a, b) == 0);
+}
+
 ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
         smf_mbs_sess_t *mbs_sess, void *data)
 {
@@ -644,6 +649,8 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
         if (!sess) continue;
         /* a user plane already active goes to step 8b without step 3 (TS 23.247 V19.3.0 clause 7.2.5.2 step 2) */
         if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED) continue;
+        /* the UEs of the AMF \p data (an AMF NF instance ID, NULL for those of no known AMF) */
+        if (!smf_namf_mt_same_amf(sess->amf_nf_id, data)) continue;
 
         smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
         if (!smf_ue || !smf_ue->supi) continue;

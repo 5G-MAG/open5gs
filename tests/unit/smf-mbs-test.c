@@ -10684,6 +10684,71 @@ static void test_activation_reaches_only_the_deactivated_user_planes(void)
     ogs_sbi_nf_instance_remove(amf);
 }
 
+/* The EnableGroupReachability request of \p mbs_sess addressed to the AMF \p amf_nf_id: whether there is one and it names
+ * \p supi and not \p other_supi */
+static bool reachability_request_to(smf_mbs_sess_t *mbs_sess, const char *amf_nf_id, const char *supi,
+        const char *other_supi)
+{
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_list_for_each(&mbs_sess->sbi.xact_list, xact) {
+        if (xact->service_name != OpenAPI_service_name_namf_mt || !xact->request || !xact->request->http.content ||
+                !xact->discovery_option || !xact->discovery_option->target_nf_instance_id ||
+                strcmp(xact->discovery_option->target_nf_instance_id, amf_nf_id) != 0)
+            continue;
+        return strstr(xact->request->http.content, supi) && !strstr(xact->request->http.content, other_supi);
+    }
+    return false;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2: "The SMF invokes Namf_MT_EnableGroupReachability Request (List of UEs, [PDU Session ID
+ * of the associated PDU Sessions], TMGI, [UE reachability Notification Address], [most demanding ARP, 5QI of all MBS QoS
+ * Flow within MBS session], [MBS service area]) to AMF(s)." and "If there are UEs involved in the multicast MBS Session and
+ * in CM-CONNECTED state, the AMF indicates those UEs to the SMF, using Namf_MT_EnableGroupReachability Response (UE list)."
+ * Two UEs served by two AMFs: each AMF gets one request, addressed to it, with its UE. */
+static void test_reachability_goes_to_the_amf_of_each_ue(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue1 = smf_ue_add_by_supi((char *)"imsi-001011234567808");
+    smf_ue_t *ue2 = smf_ue_add_by_supi((char *)"imsi-001011234567809");
+    smf_sess_t *sess1 = ue1 ? smf_sess_add_by_psi(ue1, 5) : NULL;
+    smf_sess_t *sess2 = ue2 ? smf_sess_add_by_psi(ue2, 5) : NULL;
+    ogs_sbi_nf_instance_t *amf1 = add_amf_mt_instance("amf-mt-1-of-the-reachability-test", "127.0.0.5");
+    ogs_sbi_nf_instance_t *amf2 = add_amf_mt_instance("amf-mt-2-of-the-reachability-test", "127.0.0.15");
+    OpenAPI_list_t *items;
+
+    CHECK(mbs_sess && sess1 && sess2);
+    if (!mbs_sess || !sess1 || !sess2) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    sess1->amf_nf_id = ogs_strdup("amf-mt-1-of-the-reachability-test");
+    sess2->amf_nf_id = ogs_strdup("amf-mt-2-of-the-reachability-test");
+    sess1->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    sess2->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess1->id);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess2->id);
+    n1n2_sent_reset();
+
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_list_count(&mbs_sess->sbi.xact_list) == 2);
+    CHECK(reachability_request_to(mbs_sess, "amf-mt-1-of-the-reachability-test",
+                "imsi-001011234567808", "imsi-001011234567809"));
+    CHECK(reachability_request_to(mbs_sess, "amf-mt-2-of-the-reachability-test",
+                "imsi-001011234567809", "imsi-001011234567808"));
+    CHECK(n1n2_sent.count == 0);
+
+    ogs_sbi_xact_remove_all(&mbs_sess->sbi);
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue1);
+    smf_ue_remove(ue2);
+    ogs_sbi_nf_instance_remove(amf1);
+    ogs_sbi_nf_instance_remove(amf2);
+}
+
 /* The PFCP modification of the QoS operations of a UE request */
 static struct {
     int count;
@@ -11136,6 +11201,7 @@ int main(void)
     test_activation_sets_up_a_deactivated_user_plane();
     test_activation_reaches_only_the_deactivated_user_planes();
     test_join_with_qos_operations_is_answered_with_them();
+    test_reachability_goes_to_the_amf_of_each_ue();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();

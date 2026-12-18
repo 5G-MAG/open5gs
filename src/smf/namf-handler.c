@@ -896,13 +896,8 @@ void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess)
             send_activation_n2_transfer(mbs_sess, sess);
     }
 
-    if (reach) {
-        int r = smf_sbi_old_discover_and_send(
-                OpenAPI_service_name_namf_mt, NULL,
-                smf_namf_mt_build_enable_group_reachability_request,
-                mbs_sess, NULL, 0, NULL);
-        ogs_expect(r == OGS_OK);
-    }
+    if (reach)
+        ogs_expect(smf_sbi_send_enable_group_reachability(mbs_sess) == 0);
 }
 
 /* The N2 SM information of step 4b or 8b for the joined PDU session \p sess */

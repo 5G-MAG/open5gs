@@ -311,6 +311,11 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
 int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
         bool area, const smf_mbs_flow_change_t *flows);
 
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 3: one Namf_MT_EnableGroupReachability to each AMF that serves a UE joined to
+ * \p mbs_sess by a PDU session whose user plane is deactivated, naming those UEs. Returns the number of requests that
+ * could not be handed to the SBI. */
+int smf_sbi_send_enable_group_reachability(smf_mbs_sess_t *mbs_sess);
+
 /* Namf_MBSBroadcast ContextUpdate towards the one AMF param->amf, built from \p param (which has to stay valid until
  * the request is built). Returns OGS_OK when the request was handed to the SBI. */
 int smf_sbi_send_mbs_broadcast_context_update(smf_mbs_sess_t *mbs_sess, smf_namf_context_update_param_t *param);

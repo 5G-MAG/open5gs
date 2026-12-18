@@ -21,6 +21,7 @@
 #include "ngap-path.h"
 #include "sbi-path.h"
 #include "namf-build.h"
+#include "mbs-join.h"
 
 int smf_sbi_open(void)
 {
@@ -1725,6 +1726,67 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
                 smf_namf_build_mbs_broadcast_context_update_request,
                 mbs_sess, NULL, amf->id, &param) != OGS_OK) {
             ogs_error("Failed to send MBS Broadcast ContextUpdate for mbsContextRef[%s]", amf->mbs_context_ref);
+            failures++;
+        }
+    }
+
+    return failures;
+}
+
+/* Whether a PDU session joined to \p mbs_sess before \p join, whose user plane is deactivated, has the AMF \p amf_nf_id */
+static bool reachability_amf_named_before(smf_mbs_sess_t *mbs_sess, smf_mbs_join_t *join, const char *amf_nf_id)
+{
+    smf_mbs_join_t *earlier = NULL;
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, earlier) {
+        smf_sess_t *sess = NULL;
+
+        if (earlier == join)
+            return false;
+        sess = smf_sess_find_by_id(earlier->sess_id);
+        if (sess && sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED &&
+                smf_namf_mt_same_amf(sess->amf_nf_id, amf_nf_id))
+            return true;
+    }
+    return false;
+}
+
+int smf_sbi_send_enable_group_reachability(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    int failures = 0;
+
+    ogs_assert(mbs_sess);
+
+    /* TS 23.247 V19.3.0 clause 7.2.5.2: "If there are UEs involved in the multicast MBS Session and in CM-CONNECTED state,
+     * the AMF indicates those UEs to the SMF, using Namf_MT_EnableGroupReachability Response (UE list)." Each AMF answers for
+     * its own UEs: each gets the UEs it serves. */
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+        ogs_sbi_discovery_option_t *discovery_option = NULL;
+
+        if (!sess || sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED)
+            continue;
+        if (reachability_amf_named_before(mbs_sess, join, sess->amf_nf_id))
+            continue;
+
+        /* the instance cached for the service is the AMF of an earlier request */
+        if (mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mt].nf_instance_id)
+            ogs_free(mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mt].nf_instance_id);
+        mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mt].nf_instance_id = NULL;
+
+        if (sess->amf_nf_id) {
+            discovery_option = ogs_sbi_discovery_option_new();
+            ogs_assert(discovery_option);
+            ogs_sbi_discovery_option_set_target_nf_instance_id(discovery_option, sess->amf_nf_id);
+        }
+
+        if (smf_sbi_old_discover_and_send(
+                OpenAPI_service_name_namf_mt, discovery_option,
+                smf_namf_mt_build_enable_group_reachability_request,
+                mbs_sess, NULL, 0, sess->amf_nf_id) != OGS_OK) {
+            ogs_error("Failed to send Namf_MT_EnableGroupReachability to the AMF instance [%s]",
+                    sess->amf_nf_id ? sess->amf_nf_id : "any");
             failures++;
         }
     }
