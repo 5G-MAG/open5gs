@@ -889,7 +889,14 @@ void ogs_dbi_read_mbs_allowed_session_id(bson_iter_t *iter,
         session_id = &subscription_data->mbs_allowed_session_id[
             subscription_data->num_of_mbs_allowed_session_id];
 
-        bson_iter_recurse(&child1_iter, &child2_iter);
+        /* an entry that is not a document has no member to read: it is
+         * left out */
+        if (!BSON_ITER_HOLDS_DOCUMENT(&child1_iter) ||
+                !bson_iter_recurse(&child1_iter, &child2_iter)) {
+            ogs_error("An entry of %s is not a document, it is ignored",
+                    OGS_MBS_ALLOWED_SESSION_ID_STRING);
+            continue;
+        }
         while (bson_iter_next(&child2_iter)) {
             const char *child2_key = bson_iter_key(&child2_iter);
 

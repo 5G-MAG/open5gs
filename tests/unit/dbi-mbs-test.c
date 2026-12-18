@@ -74,12 +74,40 @@ static void test_allowed_sessions_are_read_up_to_the_room(void)
     CHECK(read_allowed_sessions(255, &subscription_data) == OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID);
 }
 
+/* An entry of the array that is not a document is left out, and the entries after it are read */
+static void test_an_entry_that_is_not_a_document_is_left_out(void)
+{
+    static ogs_subscription_data_t subscription_data;
+    bson_t *document = bson_new();
+    bson_t array, entry;
+    bson_iter_t iter;
+
+    bson_append_array_begin(document, OGS_MBS_ALLOWED_SESSION_ID_STRING, -1, &array);
+    bson_append_document_begin(&array, "0", -1, &entry);
+    BSON_APPEND_UTF8(&entry, OGS_MBS_SERVICE_ID_STRING, "000001");
+    bson_append_document_end(&array, &entry);
+    BSON_APPEND_INT32(&array, "1", 7);
+    bson_append_document_begin(&array, "2", -1, &entry);
+    BSON_APPEND_UTF8(&entry, OGS_MBS_SERVICE_ID_STRING, "000003");
+    bson_append_document_end(&array, &entry);
+    bson_append_array_end(document, &array);
+
+    memset(&subscription_data, 0, sizeof(subscription_data));
+    CHECK(bson_iter_init_find(&iter, document, OGS_MBS_ALLOWED_SESSION_ID_STRING));
+    ogs_dbi_read_mbs_allowed_session_id(&iter, &subscription_data);
+    CHECK(subscription_data.num_of_mbs_allowed_session_id == 2);
+    CHECK(!strcmp(subscription_data.mbs_allowed_session_id[0].mbs_service_id, "000001"));
+    CHECK(!strcmp(subscription_data.mbs_allowed_session_id[1].mbs_service_id, "000003"));
+    bson_destroy(document);
+}
+
 int main(void)
 {
     ogs_core_initialize();
     ogs_log_install_domain(&__ogs_dbi_domain, "dbi", OGS_LOG_ERROR);
 
     test_allowed_sessions_are_read_up_to_the_room();
+    test_an_entry_that_is_not_a_document_is_left_out();
 
     printf("dbi-mbs: %d checks, %d failures\n", checks, failures);
     ogs_core_terminate();
