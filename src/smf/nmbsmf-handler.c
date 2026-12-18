@@ -1354,8 +1354,13 @@ bool smf_nmbsmf_handle_mbs_session_create(
         // sets the first and allocates the Area Session ID (TS 29.532 V18.6.0 cl. 5.3.2.2.1: "the MB-SMF shall
         // allocate a unique Area Session ID within the MBS session for the MBS Service Area").
 
+    /* [Implementation-defined] Jaime (UPV): without activityStatus a multicast MBS session is created active.
+     * TS 29.571 V19.8.0 clause 5.9.4.6 gives the attribute no default (“This IE may be provided if the "serviceType"
+     * attribute indicates a multicast MBS session.”). This one value is what the MB-UPF, the NG-RAN and the consumer
+     * are given. */
     if (is_multicast_service) {
-        mbs_sess->activity_status = CreateReqData->mbs_session->activity_status;
+        mbs_sess->activity_status = CreateReqData->mbs_session->activity_status ?
+            CreateReqData->mbs_session->activity_status : OpenAPI_mbs_session_activity_status_ACTIVE;
     }
 
         // MBS QoS Flow information supplied by the AF is read here: TS 29.571

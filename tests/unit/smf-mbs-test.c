@@ -10363,6 +10363,83 @@ static void test_activity_status_is_taken_with_the_update(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 29.571 V19.8.0 clause 5.9.4.6, activityStatus of MbsSession: “This IE may be provided if the "serviceType" attribute
+ * indicates a multicast MBS session.” It has no default: a multicast MBS session created without it is active for all,
+ * the MB-UPF that is not told to drop, the NG-RAN (MBS Session Status "activated") and the representation. */
+static void test_multicast_session_created_without_activity_status_is_active(void)
+{
+    static const char *const body =
+        "{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"MULTICAST\",\"snssai\":{\"sst\":1},"
+        "\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}}}";
+    cJSON *json = cJSON_Parse(body);
+    OpenAPI_create_req_data_t *req = OpenAPI_create_req_data_parseFromJSON(json);
+    int sessions = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    ogs_sbi_message_t message;
+    smf_mbs_sess_t *mbs_sess;
+    OpenAPI_ext_mbs_session_t *representation;
+    NGAP_MBS_DistributionSetupResponseTransfer_t transfer;
+    ogs_pkbuf_t *pkbuf;
+
+    cJSON_Delete(json);
+    CHECK(req != NULL);
+    if (!req)
+        return;
+    /* the N4mb Session Establishment Request is made; without a PFCP socket it goes nowhere */
+    ogs_pfcp_xact_init();
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    memset(&message, 0, sizeof(message));
+    message.CreateReqData = req;
+
+    smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    OpenAPI_create_req_data_free(req);
+    /* the Create waits for the MB-UPF */
+    CHECK(tmgi_answer_status == 0);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions + 1);
+    mbs_sess = ogs_list_last(&smf_self()->smf_mbs_sess_list);
+    CHECK(mbs_sess && mbs_sess->service_type && !strcmp(mbs_sess->service_type, "MULTICAST"));
+    if (mbs_sess && ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions + 1) {
+        CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+        /* the answer of the MB-UPF sends no DROP */
+        CHECK(!smf_mbs_sess_forwarding_stopped(mbs_sess));
+
+        /* the representation of the 201 Created */
+        representation = smf_mbs_sess_build_representation(mbs_sess, NULL, NULL);
+        CHECK(representation && representation->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+        if (representation)
+            OpenAPI_ext_mbs_session_free(representation);
+
+        /* the LL SSM and the C-TEID that the MB-UPF gives */
+        mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+        mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        mbs_sess->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
+        mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+        mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        mbs_sess->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
+        mbs_sess->c_teid = 0x01020304;
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess);
+        CHECK(pkbuf != NULL);
+        if (pkbuf) {
+            memset(&transfer, 0, sizeof(transfer));
+            CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer, sizeof(transfer),
+                        pkbuf) == OGS_OK);
+            CHECK(transfer.mBSSessionStatus == NGAP_MBSSessionStatus_activated);
+            ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
+            ogs_pkbuf_free(pkbuf);
+        }
+
+        ogs_pfcp_xact_delete_all(mbs_sess->pfcp_node);
+        mbs_sess->pfcp_node = NULL;
+        smf_mbs_sess_release(mbs_sess);
+    }
+    ogs_pfcp_xact_final();
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.6, step 3: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer service operation (MBS
  * Session ID, [Area Session ID], N2 SM message container (TMGI, [QoS profile(s) for multicast MBS session], [MBS Service Area],
  * [Area Session Id])) to the AMF(s)." */
@@ -11318,6 +11395,7 @@ int main(void)
     test_multicast_qos_update_transfer();
     test_multicast_area_update_goes_to_the_amfs();
     test_activity_status_is_taken_with_the_update();
+    test_multicast_session_created_without_activity_status_is_active();
     test_multicast_area_update_goes_to_the_joined_ues();
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();
