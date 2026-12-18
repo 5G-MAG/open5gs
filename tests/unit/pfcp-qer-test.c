@@ -138,6 +138,41 @@ static void pfcp_qer_burst_update(abts_case *tc, void *data)
 }
 
 /*
+ * QoS flow identifier of an Update QER (TS 29.244 V19.6.0 table 7.5.4.5-1: "This IE shall be present if it needs to be
+ * modified."): present, it is the new QFI of the QER; absent, the QFI stays.
+ */
+static void pfcp_qer_update_qfi(abts_case *tc, void *data)
+{
+    ogs_pfcp_qer_t *qer = NULL, *out = NULL;
+    ogs_pfcp_tlv_update_qer_t update;
+    uint8_t cause = 0, offending = 0;
+
+    qer_indications_setup();
+    qer = ogs_pfcp_qer_add(&sess);
+    ABTS_PTR_NOTNULL(tc, qer);
+    qer->qfi = 1;
+
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.qer_id.presence = 1;
+    update.qer_id.u32 = qer->id;
+    update.qos_flow_identifier.presence = 1;
+    update.qos_flow_identifier.u8 = 9;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 9, qer->qfi);
+
+    update.qos_flow_identifier.presence = 0;
+    update.gate_status.presence = 1;
+    update.gate_status.u8 = 0;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 9, qer->qfi);
+
+    qer_indications_teardown();
+}
+
+/*
  * IQFISN, bit 1 of the QER Indications (TS 29.244 V19.6.0 clause 8.2.216), comes in the Create QER only; an Update QER,
  * which has no such indication (table 7.5.4.5-1), leaves it as it was.
  */
@@ -369,6 +404,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
 
     abts_run_test(suite, pfcp_qer_burst_create, NULL);
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
+    abts_run_test(suite, pfcp_qer_update_qfi, NULL);
     abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);
     abts_run_test(suite, pfcp_qer_bitrate_length, NULL);
