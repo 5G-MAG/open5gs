@@ -9379,6 +9379,89 @@ static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_no
     join_fixture_final(&f);
 }
 
+/* A PDU SESSION MODIFICATION REQUEST with a Requested MBS container (the join of \p join_id, then the leave of \p leave_id;
+ * either NULL) and the Requested QoS rules and QoS flow descriptions given (NULL: absent) */
+static int mixed_request(smf_sess_t *sess, const char *join_id, const char *leave_id, const uint8_t *rules, int rules_length,
+        const uint8_t *descriptions, int descriptions_length)
+{
+    ogs_nas_5gs_pdu_session_modification_request_t request;
+    uint8_t container[2 * MBS_JOIN_ENTRY_LEN];
+    int length = 0;
+
+    if (join_id)
+        length += join_entry(container + length, join_id, MBS_JOIN_OPERATION_JOIN);
+    if (leave_id)
+        length += join_entry(container + length, leave_id, MBS_JOIN_OPERATION_LEAVE);
+
+    memset(&request, 0, sizeof(request));
+    if (length) {
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+        request.requested_mbs_container.length = (uint16_t)length;
+        request.requested_mbs_container.buffer = container;
+    }
+    if (rules) {
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT;
+        request.requested_qos_rules.length = (uint16_t)rules_length;
+        request.requested_qos_rules.buffer = (void *)rules;
+    }
+    if (descriptions) {
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT;
+        request.requested_qos_flow_descriptions.length = (uint16_t)descriptions_length;
+        request.requested_qos_flow_descriptions.buffer = (void *)descriptions;
+    }
+
+    sess->pti = MBS_JOIN_PTI;
+    join_answer_reset();
+    return gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream, &request);
+}
+
+/* TS 24.501 V19.8.0 clause 6.4.2.4.1: "If the PDU SESSION MODIFICATION REQUEST message was sent with the Requested MBS
+ * container IE included and the MBS operation set to "Join MBS session", and the UE receives a PDU SESSION MODIFICATION REJECT
+ * message, then the UE shall consider the requested MBS join as rejected." and "If the PDU SESSION MODIFICATION REQUEST
+ * message was sent with the Requested MBS container IE included and the MBS operation set to "Leave MBS session", and the UE
+ * receives a PDU SESSION MODIFICATION REJECT message, then the UE shall locally leave the multicast MBS session(s)
+ * corresponding to the TMGI(s) in the Requested MBS container IE of the PDU SESSION MODIFICATION REQUEST message." A request
+ * is decided before its joins and leaves are applied: after a REJECT, for its QoS, for a rate or for a join that the UE may
+ * not make, the PDU session has not joined and has left. */
+static void test_rejected_request_applies_the_leaves_and_no_join(void)
+{
+    /* a delete of a QoS rule of a QoS flow that the PDU session does not have: REJECT #83 */
+    static const uint8_t no_such_flow[] = { 0x3F, 0x00, 0x01, 0x40 };
+    /* a rate above the range of the N2 interface: REJECT #37 */
+    static const uint8_t unit_26[] = { 0x3F, 0x20, 0x41, 0x05, 0x03, 0x1A, 0x00, 0x0A };
+    join_fixture_t f;
+    int rv;
+
+    /* the join of A and the leave of B, with a QoS operation that is rejected */
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    smf_mbs_sess_add_joined_ue(f.mbs_b, f.sess->id);
+    rv = mixed_request(f.sess, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B, no_such_flow, sizeof(no_such_flow), NULL, 0);
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_check_session_kept(&f);
+    join_fixture_final(&f);
+
+    /* the leave of A, with a rate that is rejected */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
+    rv = mixed_request(f.sess, NULL, MBS_JOIN_TMGI_A, NULL, 0, unit_26, sizeof(unit_26));
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_5GS_QOS_NOT_ACCEPTED);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+
+    /* the join of B, which the UE may not make, and the leave of A: REJECT #29 */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
+    rv = mixed_request(f.sess, MBS_JOIN_TMGI_B, MBS_JOIN_TMGI_A, NULL, 0, NULL, 0);
+    join_check_refusal(rv);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_fixture_final(&f);
+}
+
 /* TS 32.279 V19.0.0 clause 5.1.5 (the CHF selection, "in the order of the operator's policy"), TS 32.290 V19.5.0 clause 5.5.1.1
  * (the failure handling "may be locally configured") and the rating group: smf.mbsCharging.chf holds what these leave to the
  * operator, and all of it is required. */
@@ -10997,6 +11080,7 @@ int main(void)
     test_setup_transfer_names_the_joined_mbs_sessions();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
+    test_rejected_request_applies_the_leaves_and_no_join();
     test_mbs_chf_config();
     test_mbs_chf_classify();
     test_mbs_chf_create_release();

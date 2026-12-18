@@ -605,6 +605,44 @@ static bool mbs_sess_named_before(ogs_list_t *list,
     return false;
 }
 
+/* The joins and the leaves that the SMF accepted in a Requested MBS container, applied once the request is decided; the
+ * container is freed. After a PDU SESSION MODIFICATION REJECT (\p joins false), only the leaves: TS 24.501 V19.8.0 clause
+ * 6.4.2.4.1: "If the PDU SESSION MODIFICATION REQUEST message was sent with the Requested MBS container IE included and
+ * the MBS operation set to "Leave MBS session", and the UE receives a PDU SESSION MODIFICATION REJECT message, then the UE
+ * shall locally leave the multicast MBS session(s) corresponding to the TMGI(s) in the Requested MBS container IE of the
+ * PDU SESSION MODIFICATION REQUEST message." */
+static void mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool joins)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    if (!mbs_list)
+        return;
+
+    ogs_list_for_each(mbs_list, info) {
+        smf_mbs_sess_t *mbs_sess;
+
+        if (!info->accepted)
+            continue;
+        if (info->operation == SMF_MBS_NAS_OPERATION_JOIN && !joins)
+            continue;
+        mbs_sess = smf_mbs_sess_find_by_tmgi(&info->tmgi);
+        if (!mbs_sess)
+            continue;
+        if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
+            smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+            ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
+                    smf_ue->supi, sess->psi, mbs_sess->index);
+        } else {
+            smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+            ogs_info("[%s:%d] MBS Session[%d]: left",
+                    smf_ue->supi, sess->psi, mbs_sess->index);
+        }
+    }
+
+    smf_mbs_nas_session_info_list_free(mbs_list);
+}
+
 int gsm_handle_pdu_session_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_nas_5gs_pdu_session_modification_request_t *
@@ -630,6 +668,8 @@ int gsm_handle_pdu_session_modification_request(
      * initialized in that case. */
     bool has_mbs_container = false;
     ogs_list_t mbs_nas_session_info_list;
+    /* the Requested MBS container, NULL without one */
+    ogs_list_t *mbs_list = NULL;
 
     /* Set when any recognized, correlated JOIN entry in this same Requested
      * MBS container fails TS 23.247 V18.8.0 cl.7.2.1.3 step 4's own
@@ -655,31 +695,6 @@ int gsm_handle_pdu_session_modification_request(
     if (pdu_session_modification_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_5GSM_CAUSE_PRESENT) {
         /* Nothing to do */
-    }
-
-    /*
-     * A rate that cannot be accepted is refused before any part of the
-     * request is applied; the PDU session stays.
-     */
-    if (pdu_session_modification_request->presencemask &
-        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT) {
-        uint8_t gsm_cause = OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION;
-
-        rv = gsm_check_requested_qos_flow_descriptions(
-                sess, requested_qos_flow_descriptions, &gsm_cause);
-        if (rv != OGS_OK) {
-            ogs_warn("[%s:%d] Requested QoS flow descriptions not accepted",
-                    smf_ue->supi, sess->psi);
-            n1smbuf = gsm_build_pdu_session_modification_reject(
-                    sess, gsm_cause);
-            ogs_assert(n1smbuf);
-
-            smf_sbi_send_sm_context_update_error_n1_n2_message(
-                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
-
-            return OGS_OK;
-        }
     }
 
     if (pdu_session_modification_request->presencemask &
@@ -864,32 +879,35 @@ int gsm_handle_pdu_session_modification_request(
          * that branch (immediately following this block) still reads it. */
     }
 
-    /* A rejected join request leaves the UE as it was: its joins and leaves
-     * are applied only when the request is not refused below.
-     * TS 23.247 V19.3.0, clause 7.2.1.3, step 4. */
-    if (has_mbs_container && !(any_join_unauthorized &&
-            !(pdu_session_modification_request->presencemask &
-                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) &&
-            !(pdu_session_modification_request->presencemask &
-                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT))) {
-        smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
+    /* The joins and the leaves of the Requested MBS container are applied
+     * once the request is decided: a rejected join leaves the UE as it was
+     * (TS 23.247 V19.3.0 clause 7.2.1.3 step 4). */
+    if (has_mbs_container)
+        mbs_list = &mbs_nas_session_info_list;
 
-        ogs_list_for_each(&mbs_nas_session_info_list, mbs_nas_session_info) {
-            smf_mbs_sess_t *mbs_sess;
+    /*
+     * A rate that cannot be accepted is refused before any part of the
+     * request is applied; the PDU session stays.
+     */
+    if (pdu_session_modification_request->presencemask &
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT) {
+        uint8_t gsm_cause = OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION;
 
-            if (!mbs_nas_session_info->accepted)
-                continue;
-            mbs_sess = smf_mbs_sess_find_by_tmgi(&mbs_nas_session_info->tmgi);
-            ogs_assert(mbs_sess);
-            if (mbs_nas_session_info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
-                smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
-                ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
-                        smf_ue->supi, sess->psi, mbs_sess->index);
-            } else {
-                smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
-                ogs_info("[%s:%d] MBS Session[%d]: left",
-                        smf_ue->supi, sess->psi, mbs_sess->index);
-            }
+        rv = gsm_check_requested_qos_flow_descriptions(
+                sess, requested_qos_flow_descriptions, &gsm_cause);
+        if (rv != OGS_OK) {
+            ogs_warn("[%s:%d] Requested QoS flow descriptions not accepted",
+                    smf_ue->supi, sess->psi);
+            mbs_joins_and_leaves_apply(sess, mbs_list, false);
+            n1smbuf = gsm_build_pdu_session_modification_reject(
+                    sess, gsm_cause);
+            ogs_assert(n1smbuf);
+
+            smf_sbi_send_sm_context_update_error_n1_n2_message(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
+
+            return OGS_OK;
         }
     }
 
@@ -942,7 +960,7 @@ int gsm_handle_pdu_session_modification_request(
                 OGS_5GSM_CAUSE_USER_AUTHENTICATION_OR_AUTHORIZATION_FAILED);
             ogs_assert(n1smbuf);
 
-            smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
+            mbs_joins_and_leaves_apply(sess, mbs_list, false);
 
             /* TS 29.502's own SmContextUpdateError does not carry a 5GSM-
              * cause-specific status code table this SMF's reading found;
@@ -983,13 +1001,10 @@ int gsm_handle_pdu_session_modification_request(
                 sess, stream, n1smbuf,
                 OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
 
-        smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
+        mbs_joins_and_leaves_apply(sess, mbs_list, true);
 
         return OGS_OK;
     }
-
-    if (has_mbs_container)
-        smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
 
     if (pdu_session_modification_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) {
@@ -1021,6 +1036,7 @@ int gsm_handle_pdu_session_modification_request(
         ogs_warn("[%s:%d] Invalid modification request [modify:%d]",
                 smf_ue->supi, sess->psi,
                 ogs_list_count(&sess->qos_flow_to_modify_list));
+        mbs_joins_and_leaves_apply(sess, mbs_list, false);
         n1smbuf = gsm_build_pdu_session_modification_reject(sess,
             OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
         ogs_assert(n1smbuf);
@@ -1050,6 +1066,8 @@ int gsm_handle_pdu_session_modification_request(
         ogs_assert_if_reached();
     }
 
+    mbs_joins_and_leaves_apply(sess, mbs_list, true);
+
     ogs_assert(OGS_OK ==
             smf_5gc_pfcp_send_qos_flow_list_modification_request(
                 sess, stream,
@@ -1058,6 +1076,7 @@ int gsm_handle_pdu_session_modification_request(
     return OGS_OK;
 
 cleanup:
+    mbs_joins_and_leaves_apply(sess, mbs_list, false);
     n1smbuf = gsm_build_pdu_session_modification_reject(sess,
         OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION);
     ogs_assert(n1smbuf);
