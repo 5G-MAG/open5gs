@@ -134,13 +134,16 @@ static void test_pick_mbs_service_id(void)
 
 
 /* A configuration that gives the SMF context what the MBS functions read: two tracking areas of two
- * PLMNs (the first listed is 001/01), one slice. No socket is opened. */
+ * PLMNs (the first listed is 001/01), one slice, room for the MBS sessions of a PDU session that joins more than 32.
+ * No socket is opened. */
 static const char *test_config =
     "logger:\n"
     "  level: error\n"
     "global:\n"
     "  max:\n"
     "    ue: 1024\n"
+    "    mbs:\n"
+    "      mbs_sessions: 48\n"
     "smf:\n"
     "  sbi:\n"
     "    server:\n"
@@ -8312,12 +8315,15 @@ static struct {
     int status;             /* HTTP status of the last one */
     ogs_pkbuf_t *n1;        /* its N1 SM container, kept for the checks */
     bool has_n2;            /* it carries N2 SM information */
+    ogs_pkbuf_t *n2;        /* which is kept for the checks */
 } join_answer;
 
 static void join_answer_reset(void)
 {
     if (join_answer.n1)
         ogs_pkbuf_free(join_answer.n1);
+    if (join_answer.n2)
+        ogs_pkbuf_free(join_answer.n2);
     memset(&join_answer, 0, sizeof(join_answer));
 }
 
@@ -8334,13 +8340,20 @@ static bool join_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *res
         join_answer.n1 = NULL;
     }
     join_answer.has_n2 = false;
+    if (join_answer.n2) {
+        ogs_pkbuf_free(join_answer.n2);
+        join_answer.n2 = NULL;
+    }
 
     response->h.uri = ogs_strdup("/nsmf-pdusession/v1/sm-contexts/1/modify");
     if (ogs_sbi_parse_response(&message, response) == OGS_OK) {
         part = ogs_sbi_find_part_by_content_id(&message, (char *)OGS_SBI_CONTENT_5GNAS_SM_ID);
         if (part)
             join_answer.n1 = ogs_pkbuf_copy(part);
-        join_answer.has_n2 = ogs_sbi_find_part_by_content_id(&message, (char *)OGS_SBI_CONTENT_NGAP_SM_ID) != NULL;
+        part = ogs_sbi_find_part_by_content_id(&message, (char *)OGS_SBI_CONTENT_NGAP_SM_ID);
+        join_answer.has_n2 = part != NULL;
+        if (part)
+            join_answer.n2 = ogs_pkbuf_copy(part);
         ogs_sbi_message_free(&message);
     } else {
         CHECK(!"the answer of the SMF cannot be parsed");
@@ -8647,6 +8660,147 @@ static void test_join_gives_the_service_area(void)
     CHECK(length == 9 && container[0] == JOIN_DECISION_ACCEPTED);
     f.mbs_a->location_dependent = false;
 
+    join_fixture_final(&f);
+}
+
+/* The number of items of the MBS Session Setup or Modify Request List and of the MBS Session To Release List in the N2 SM
+ * information of the answer; -1 when it cannot be decoded */
+static void join_n2_mbs_items(int *setup, int *release)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    ogs_pkbuf_t *copy;
+    int i;
+
+    *setup = *release = -1;
+    if (!join_answer.n2)
+        return;
+    copy = ogs_pkbuf_copy(join_answer.n2);
+    memset(&message, 0, sizeof(message));
+    if (ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message), copy) == OGS_OK) {
+        *setup = *release = 0;
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList)
+                *setup = ie->value.choice.MBSSessionSetuporModifyRequestList->list.count;
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList)
+                *release = ie->value.choice.MBSSessionToReleaseList->list.count;
+        }
+        ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    }
+    ogs_pkbuf_free(copy);
+}
+
+#define JOIN_MANY 33
+#define JOIN_DECISION_REJECTED_NO_RESOURCES ((1 << 5) | 0x3)
+
+/* A Requested MBS container of n entries, entry i naming the MBS session of service ID ids[i % JOIN_MANY] with the
+ * operation op[i] */
+static int join_request_many(smf_sess_t *sess, char ids[][7], const uint8_t *op, int n)
+{
+    ogs_nas_5gs_pdu_session_modification_request_t request;
+    uint8_t container[2 * 2 * JOIN_MANY * MBS_JOIN_ENTRY_LEN];
+    int i, length = 0;
+
+    for (i = 0; i < n; i++)
+        length += join_entry(container + length, ids[i % JOIN_MANY], op[i]);
+    memset(&request, 0, sizeof(request));
+    request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+    request.requested_mbs_container.length = (uint16_t)length;
+    request.requested_mbs_container.buffer = container;
+
+    sess->pti = MBS_JOIN_PTI;
+    join_answer_reset();
+    return gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream, &request);
+}
+
+/* The MBS sessions of one PDU session, TS 38.413 V19.4.0 clause 9.3.1.212: "Maximum no. of MBS sessions allowed within one
+ * PDU session. Value is 32." The lists of the N2 SM information have at most 32 items, and the Received MBS container of the
+ * COMMAND answers each MBS session once (TS 24.501 V19.8.0 clause 6.3.2.2). */
+static void test_join_more_mbs_sessions_than_a_pdu_session_takes(void)
+{
+    char ids[JOIN_MANY][7];
+    smf_mbs_sess_t *mbs[JOIN_MANY];
+    ogs_tmgi_t tmgi[JOIN_MANY];
+    uint8_t op[2 * 2 * JOIN_MANY];
+    uint8_t octet4 = 0;
+    join_fixture_t f;
+    int i, setup, release, joined;
+    uint8_t reject_cause;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    for (i = 0; i < JOIN_MANY; i++) {
+        snprintf(ids[i], sizeof(ids[i]), "B000%02X", i);
+        mbs[i] = join_mbs_session(&tmgi[i], ids[i]);
+        if (mbs[i])
+            mbs[i]->any_ue_ind = true;
+    }
+
+    /* 33 joins: 32 taken, the last one rejected with "Insufficient resources" (Rejection cause 1, clause 9.11.4.31) */
+    for (i = 0; i < JOIN_MANY; i++)
+        op[i] = MBS_JOIN_OPERATION_JOIN;
+    CHECK(join_request_many(f.sess, ids, op, JOIN_MANY) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 32 && release == 0);
+    CHECK(join_command_decision(31, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(join_command_decision(32, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_RESOURCES);
+    for (i = 0, joined = 0; i < JOIN_MANY; i++)
+        joined += mbs[i] && smf_mbs_sess_has_joined_ue(mbs[i], f.sess_id);
+    CHECK(joined == 32 && smf_mbs_num_sessions_joined_by(f.sess_id) == 32);
+    CHECK(!smf_mbs_sess_has_joined_ue(mbs[32], f.sess_id));
+
+    /* the joins again: the 32 joined are taken, the last one is rejected again */
+    CHECK(join_request_many(f.sess, ids, op, JOIN_MANY) == OGS_OK);
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 32);
+    CHECK(join_command_decision(32, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_RESOURCES);
+
+    /* the same MBS session named 33 times: answered once */
+    {
+        char same[JOIN_MANY][7];
+
+        for (i = 0; i < JOIN_MANY; i++)
+            memcpy(same[i], ids[0], sizeof(same[i]));
+        CHECK(join_request_many(f.sess, same, op, JOIN_MANY) == OGS_OK);
+    }
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 1 && release == 0);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(!join_command_decision(1, &octet4));
+
+    /* 33 leaves: each answered, the 32 joined released at NG-RAN, not the one the PDU session did not join */
+    for (i = 0; i < JOIN_MANY; i++)
+        op[i] = MBS_JOIN_OPERATION_LEAVE;
+    CHECK(join_request_many(f.sess, ids, op, JOIN_MANY) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 0 && release == 32);
+    CHECK(join_command_decision(32, &octet4) && octet4 == JOIN_DECISION_REMOVE);
+    CHECK(smf_mbs_num_sessions_joined_by(f.sess_id) == 0);
+
+    /* more entries than twice maxnoofMBSSessions: the request is refused with #26 and nothing is applied */
+    for (i = 0; i < 2 * 32 + 1; i++)
+        op[i] = MBS_JOIN_OPERATION_JOIN;
+    CHECK(join_request_many(f.sess, ids, op, 2 * 32 + 1) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && !join_answer.has_n2);
+    reject_cause = 0;
+    if (join_answer.n1) {
+        ogs_nas_5gs_message_t nas;
+        ogs_pkbuf_t *copy = ogs_pkbuf_copy(join_answer.n1);
+
+        memset(&nas, 0, sizeof(nas));
+        if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+                nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REJECT)
+            reject_cause = nas.gsm.pdu_session_modification_reject.gsm_cause;
+        ogs_pkbuf_free(copy);
+    }
+    CHECK(reject_cause == OGS_5GSM_CAUSE_INSUFFICIENT_RESOURCES);
+    CHECK(smf_mbs_num_sessions_joined_by(f.sess_id) == 0);
+    join_check_session_kept(&f);
+
+    for (i = 0; i < JOIN_MANY; i++)
+        join_mbs_session_release(mbs[i]);
     join_fixture_final(&f);
 }
 
@@ -10314,6 +10468,7 @@ int main(void)
     test_refused_join_in_a_request_of_several_tmgis();
     test_pdu_session_is_used_after_a_refused_join();
     test_join_gives_the_service_area();
+    test_join_more_mbs_sessions_than_a_pdu_session_takes();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
     test_mbs_chf_config();

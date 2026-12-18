@@ -861,7 +861,7 @@ void smf_mbs_send_activation_n2_transfer(
 
             if (strcmp(smf_ue->supi, supi) != 0) continue;
 
-            /* The three fields ngap_build_pdu_session_resource_modify_request_transfer() gates the MBS
+            /* The fields ngap_build_pdu_session_resource_modify_request_transfer() gates the MBS
              * Session Setup or Modify Request List on, set here from established facts rather than
              * from a parsed NAS container: this SUPI is on this session's joined list, so the join is
              * recognised and its session found by construction. */
@@ -869,6 +869,7 @@ void smf_mbs_send_activation_n2_transfer(
             info.recognized = true;
             info.operation = SMF_MBS_NAS_OPERATION_JOIN;
             info.mbs_sess_found = true;
+            info.accepted = true;
             info.tmgi = *mbs_sess->tmgi;
 
             ogs_list_init(&mbs_list);
@@ -925,6 +926,7 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
         info.recognized = true;
         info.operation = SMF_MBS_NAS_OPERATION_JOIN;
         info.mbs_sess_found = true;
+        info.accepted = true;
         info.tmgi = *mbs_sess->tmgi;
         ogs_list_init(&mbs_list);
         ogs_list_add(&mbs_list, &info.lnode);

@@ -834,10 +834,11 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         ogs_list_for_each(mbs_nas_session_info_list, mbs_nas_session_info) {
             /* mbs_sess_found (mbs-nas.h) is set by the caller's correlation step only when smf_mbs_sess_find_by_tmgi() found a
              * live MBS Session Context for the entry: a well-formed JOIN for a TMGI this SMF holds no session for must not be
-             * reported to the gNB. */
+             * reported to the gNB. Nor is a join the caller does not take (accepted). */
             if (!mbs_nas_session_info->recognized ||
                 mbs_nas_session_info->operation != SMF_MBS_NAS_OPERATION_JOIN ||
-                !mbs_nas_session_info->mbs_sess_found)
+                !mbs_nas_session_info->mbs_sess_found ||
+                !mbs_nas_session_info->accepted)
                 continue;
 
             if (!mbs_ie) {
@@ -887,12 +888,14 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
 
         ogs_list_for_each(mbs_nas_session_info_list, mbs_nas_session_info) {
-            /* Identical three-way gate to the JOIN block above, for LEAVE:
+            /* The same gate as the JOIN block above, for LEAVE:
              * recognized, LEAVE, and correlated to a live MBS Session
-             * Context this SMF actually holds. */
+             * Context this SMF actually holds; and of a session the PDU
+             * session joined (accepted). */
             if (!mbs_nas_session_info->recognized ||
                 mbs_nas_session_info->operation != SMF_MBS_NAS_OPERATION_LEAVE ||
-                !mbs_nas_session_info->mbs_sess_found)
+                !mbs_nas_session_info->mbs_sess_found ||
+                !mbs_nas_session_info->accepted)
                 continue;
 
             if (!mbs_release_ie) {

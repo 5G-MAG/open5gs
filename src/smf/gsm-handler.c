@@ -588,6 +588,23 @@ static void ignore_syntactically_incorrect_qos_ies(smf_ue_t *smf_ue, smf_sess_t 
     }
 }
 
+/* Whether an entry before info names the MBS session mbs_sess */
+static bool mbs_sess_named_before(ogs_list_t *list,
+        smf_mbs_nas_session_info_t *info, smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_nas_session_info_t *before = NULL;
+
+    ogs_list_for_each(list, before) {
+        if (before == info)
+            return false;
+        if (before->recognized && before->mbs_sess_found &&
+                smf_mbs_sess_find_by_tmgi(&before->tmgi) == mbs_sess)
+            return true;
+    }
+
+    return false;
+}
+
 int gsm_handle_pdu_session_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_nas_5gs_pdu_session_modification_request_t *
@@ -622,6 +639,8 @@ int gsm_handle_pdu_session_modification_request(
      * own comment for why a whole-message reject was chosen over a
      * per-entry silent drop. */
     bool any_join_unauthorized = false;
+    /* MBS sessions the PDU session has joined, and those it joins */
+    unsigned int num_joined = 0;
 
     ogs_assert(sess);
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
@@ -678,6 +697,28 @@ int gsm_handle_pdu_session_modification_request(
                 "session information entries",
                 smf_ue->supi, sess->psi, num_of_mbs_nas_session_info);
 
+        /* [Implementation-defined] At most twice maxnoofMBSSessions entries
+         * (TS 38.413 clause 9.3.1.212), the joins and the leaves of the MBS
+         * sessions of one PDU session, so that the Received MBS information
+         * of each fits in the PDU SESSION MODIFICATION COMMAND. */
+        if (num_of_mbs_nas_session_info > 2 * NGAP_maxnoofMBSSessions) {
+            ogs_warn("[%s:%d] Requested MBS container: more than %d entries",
+                    smf_ue->supi, sess->psi, 2 * NGAP_maxnoofMBSSessions);
+            smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
+
+            n1smbuf = gsm_build_pdu_session_modification_reject(
+                    sess, OGS_5GSM_CAUSE_INSUFFICIENT_RESOURCES);
+            ogs_assert(n1smbuf);
+
+            smf_sbi_send_sm_context_update_error_n1_n2_message(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
+
+            return OGS_OK;
+        }
+
+        num_joined = smf_mbs_num_sessions_joined_by(sess->id);
+
         ogs_list_for_each(&mbs_nas_session_info_list, mbs_nas_session_info) {
             if (mbs_nas_session_info->has_ssm) {
                 smf_mbs_sess_t *by_ssm =
@@ -713,6 +754,17 @@ int gsm_handle_pdu_session_modification_request(
 
                 mbs_sess = smf_mbs_sess_find_by_tmgi(
                         &mbs_nas_session_info->tmgi);
+                /* [Implementation-defined] An MBS session named again in the
+                 * container is answered for its first entry only. */
+                if (mbs_sess && mbs_sess_named_before(
+                            &mbs_nas_session_info_list,
+                            mbs_nas_session_info, mbs_sess)) {
+                    ogs_warn("[%s:%d] Requested MBS container: MBS "
+                            "Session[%d] named again, entry skipped",
+                            smf_ue->supi, sess->psi, mbs_sess->index);
+                    mbs_nas_session_info->recognized = false;
+                    continue;
+                }
                 if (mbs_sess) {
                     /* Recorded so a downstream NGAP-transfer builder
                      * (ngap_build_pdu_session_resource_modify_request_
@@ -742,9 +794,27 @@ int gsm_handle_pdu_session_modification_request(
                      * join.h) for the verbatim citation, what it checks,
                      * and this slice's own recorded scope (the proactive
                      * UDM fetch only, no on-demand retry). */
-                    if (smf_ue_mbs_join_authorized(smf_ue,
+                    bool authorized = smf_ue_mbs_join_authorized(smf_ue,
                                 &mbs_nas_session_info->tmgi, mbs_sess->ssm,
-                                mbs_sess->any_ue_ind)) {
+                                mbs_sess->any_ue_ind);
+                    bool joined =
+                        smf_mbs_sess_has_joined_ue(mbs_sess, sess->id);
+
+                    if (authorized && !joined &&
+                            num_joined >= NGAP_maxnoofMBSSessions) {
+                        /* [Implementation-defined] A PDU session joins up to
+                         * maxnoofMBSSessions MBS sessions (TS 38.413 clause
+                         * 9.3.1.212); a join beyond is rejected with
+                         * "Insufficient resources". */
+                        mbs_nas_session_info->rejection_cause =
+                            SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES;
+                        ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the "
+                                "PDU session has joined %d MBS sessions",
+                                smf_ue->supi, sess->psi, mbs_sess->index,
+                                NGAP_maxnoofMBSSessions);
+                    } else if (authorized) {
+                        if (!joined)
+                            num_joined++;
                         mbs_nas_session_info->accepted = true;
                         /* TS 24.501 V19.8.0 clause 6.3.2.2: "For an
                          * multicast MBS session that has multiple MBS service
@@ -767,7 +837,9 @@ int gsm_handle_pdu_session_modification_request(
                                 smf_ue->supi, sess->psi, mbs_sess->index);
                     }
                 } else { /* SMF_MBS_NAS_OPERATION_LEAVE */
-                    mbs_nas_session_info->accepted = true;
+                    /* NG-RAN releases only a session the PDU session joined */
+                    mbs_nas_session_info->accepted =
+                        smf_mbs_sess_has_joined_ue(mbs_sess, sess->id);
                 }
             } else {
                 ogs_warn("[%s:%d] Requested MBS container: skipped an "

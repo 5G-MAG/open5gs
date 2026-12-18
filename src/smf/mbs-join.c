@@ -90,6 +90,26 @@ unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess)
     return ogs_list_count(&mbs_sess->joined_sess_list);
 }
 
+bool smf_mbs_sess_has_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
+{
+    ogs_assert(mbs_sess);
+
+    return smf_mbs_join_find(mbs_sess, sess_id) != NULL;
+}
+
+unsigned int smf_mbs_num_sessions_joined_by(ogs_pool_id_t sess_id)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    unsigned int n = 0;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        if (smf_mbs_join_find(mbs_sess, sess_id))
+            n++;
+    }
+
+    return n;
+}
+
 /* Whether the list names the MBS session by its TMGI or by its SSM (ssm NULL:
  * a session without one). The TMGI is matched as smf_mbs_sess_find_by_tmgi()
  * does: MBS Service ID string, then MCC/MNC as strings -- the

@@ -102,6 +102,7 @@ ogs_pkbuf_t *test_only_mbs_join_decide(
     info.recognized = true;
     info.operation = SMF_MBS_NAS_OPERATION_JOIN;
     info.mbs_sess_found = true;
+    info.accepted = true;
     info.tmgi = *tmgi;
 
     ogs_list_init(&mbs_list);

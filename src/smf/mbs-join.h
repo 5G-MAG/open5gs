@@ -54,6 +54,9 @@ typedef struct smf_mbs_join_s {
 bool smf_mbs_sess_add_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
 bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
 unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
+bool smf_mbs_sess_has_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
+/* The number of MBS sessions that the PDU session sess_id has joined */
+unsigned int smf_mbs_num_sessions_joined_by(ogs_pool_id_t sess_id);
 
 /* TS 23.247 V18.8.0 cl.7.2.1.3 step 4: "The SMF ... considers the UE as
  * authorized to the Multicast MBS session if the UE is authorized to use
