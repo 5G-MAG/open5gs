@@ -21,6 +21,7 @@
 #include "ngap-path.h"
 #include "sbi-path.h"
 #include "namf-build.h"
+#include "mbs-join.h"
 
 int smf_sbi_open(void)
 {
@@ -1543,6 +1544,65 @@ int smf_sbi_old_discover_and_send(
     return OGS_OK;
 }
 
+int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi_client_t **client,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state, void *data)
+{
+    ogs_sbi_xact_t *xact = NULL;
+    ogs_sbi_request_t *request = NULL;
+    bool sent;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(uri);
+    ogs_assert(client);
+    ogs_assert(build);
+
+    if (!*client) {
+        OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+        char *fqdn = NULL;
+        uint16_t fqdn_port = 0;
+        ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+
+        if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) ||
+                scheme == OpenAPI_uri_scheme_NULL) {
+            ogs_error("The apiRoot of the CHF [%s] is not a URI", uri);
+            return OGS_ERROR;
+        }
+        *client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!*client)
+            *client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+        ogs_free(fqdn);
+        ogs_freeaddrinfo(addr);
+        ogs_freeaddrinfo(addr6);
+        if (!*client) {
+            ogs_error("ogs_sbi_client_add() failed for the CHF [%s]", uri);
+            return OGS_ERROR;
+        }
+    }
+
+    xact = ogs_sbi_xact_add(mbs_sess->id, &mbs_sess->sbi, OpenAPI_service_name_nchf_convergedcharging, NULL,
+            (ogs_sbi_build_f)build, mbs_sess, data);
+    if (!xact) {
+        ogs_error("ogs_sbi_xact_add() failed for the CHF [%s]", uri);
+        return OGS_ERROR;
+    }
+    xact->state = state;
+
+    request = build(mbs_sess, data);
+    if (!request) {
+        ogs_sbi_xact_remove(xact);
+        return OGS_ERROR;
+    }
+    /* the client keeps its own copy of the request */
+    sent = ogs_sbi_send_request_to_client(*client, ogs_sbi_client_handler, request, OGS_UINT_TO_POINTER(xact->id));
+    ogs_sbi_request_free(request);
+    if (!sent) {
+        ogs_error("ogs_sbi_send_request_to_client() failed for the CHF [%s]", uri);
+        ogs_sbi_xact_remove(xact);
+        return OGS_ERROR;
+    }
+    return OGS_OK;
+}
+
 static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess);
 
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
@@ -1673,7 +1733,69 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
     return failures;
 }
 
-int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+/* Whether a PDU session joined to \p mbs_sess before \p join, whose user plane is deactivated, has the AMF \p amf_nf_id */
+static bool reachability_amf_named_before(smf_mbs_sess_t *mbs_sess, smf_mbs_join_t *join, const char *amf_nf_id)
+{
+    smf_mbs_join_t *earlier = NULL;
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, earlier) {
+        smf_sess_t *sess = NULL;
+
+        if (earlier == join)
+            return false;
+        sess = smf_sess_find_by_id(earlier->sess_id);
+        if (sess && sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED &&
+                smf_namf_mt_same_amf(sess->amf_nf_id, amf_nf_id))
+            return true;
+    }
+    return false;
+}
+
+int smf_sbi_send_enable_group_reachability(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    int failures = 0;
+
+    ogs_assert(mbs_sess);
+
+    /* TS 23.247 V19.3.0 clause 7.2.5.2: "If there are UEs involved in the multicast MBS Session and in CM-CONNECTED state,
+     * the AMF indicates those UEs to the SMF, using Namf_MT_EnableGroupReachability Response (UE list)." Each AMF answers for
+     * its own UEs: each gets the UEs it serves. */
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+        ogs_sbi_discovery_option_t *discovery_option = NULL;
+
+        if (!sess || sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED)
+            continue;
+        if (reachability_amf_named_before(mbs_sess, join, sess->amf_nf_id))
+            continue;
+
+        /* the instance cached for the service is the AMF of an earlier request */
+        if (mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mt].nf_instance_id)
+            ogs_free(mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mt].nf_instance_id);
+        mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mt].nf_instance_id = NULL;
+
+        if (sess->amf_nf_id) {
+            discovery_option = ogs_sbi_discovery_option_new();
+            ogs_assert(discovery_option);
+            ogs_sbi_discovery_option_set_target_nf_instance_id(discovery_option, sess->amf_nf_id);
+        }
+
+        if (smf_sbi_old_discover_and_send(
+                OpenAPI_service_name_namf_mt, discovery_option,
+                smf_namf_mt_build_enable_group_reachability_request,
+                mbs_sess, NULL, 0, sess->amf_nf_id) != OGS_OK) {
+            ogs_error("Failed to send Namf_MT_EnableGroupReachability to the AMF instance [%s]",
+                    sess->amf_nf_id ? sess->amf_nf_id : "any");
+            failures++;
+        }
+    }
+
+    return failures;
+}
+
+int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
+        bool area, const smf_mbs_flow_change_t *flows)
 {
     const char *amf_ids[SMF_MBS_MAX_SHARED_AMFS];
     int num_of_amf, i, failures = 0;
@@ -1694,6 +1816,8 @@ int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, Ope
         memset(&param, 0, sizeof(param));
         param.ngap_ie_type = ngap_ie_type;
         param.amf_instance_id = amf_ids[i];
+        param.area = area;
+        param.flows = flows;
 
         /* the instance cached for the service is the AMF of an earlier call: the AMF of this entry is addressed by its
          * instance ID (TS 29.500 V19.7.1 clause 6.10.3.2, 3gpp-Sbi-Discovery-target-nf-instance-id) */

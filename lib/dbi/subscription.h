@@ -47,6 +47,9 @@ int ogs_dbi_update_mme(char *supi, char *mme_host, char *mme_realm,
 
 int ogs_dbi_subscription_data(char *supi,
         ogs_subscription_data_t *subscription_data);
+/* The "mbs_allowed_session_id" array of a subscriber document, at iter */
+void ogs_dbi_read_mbs_allowed_session_id(bson_iter_t *iter,
+        ogs_subscription_data_t *subscription_data);
 
 #ifdef __cplusplus
 }

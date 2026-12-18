@@ -75,6 +75,7 @@ void testngap_recv(test_ue_t *test_ue, ogs_pkbuf_t *pkbuf)
             break;
         case NGAP_ProcedureCode_id_ErrorIndication:
         case NGAP_ProcedureCode_id_Paging:
+        case NGAP_ProcedureCode_id_UEContextModification:
             /* Nothing */
             break;
         default:

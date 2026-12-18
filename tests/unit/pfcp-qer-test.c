@@ -137,6 +137,126 @@ static void pfcp_qer_burst_update(abts_case *tc, void *data)
     qer_indications_teardown();
 }
 
+/*
+ * A Create PDR whose SDF Filter has a Flow Description that cannot be compiled is refused with "Mandatory IE incorrect"
+ * and the SDF Filter as the offending IE (TS 29.244 V19.6.0 clause 7.6.8), on N4 as on N4mb.
+ */
+static void pfcp_pdr_invalid_flow_description(abts_case *tc, void *data)
+{
+    static const char description[] = "garbage";
+    uint8_t octets[4 + sizeof(description)];
+    ogs_pfcp_tlv_create_pdr_t create;
+    ogs_pfcp_pdr_t *out = NULL;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    memset(octets, 0, sizeof(octets));
+    octets[0] = 0x01;       /* FD */
+    octets[3] = (uint8_t)strlen(description);
+    memcpy(octets + 4, description, strlen(description));
+
+    memset(&create, 0, sizeof(create));
+    create.presence = 1;
+    create.pdr_id.presence = 1;
+    create.pdr_id.u16 = 1;
+    create.far_id.presence = 1;
+    create.far_id.u32 = 1;
+    create.pdi.presence = 1;
+    create.pdi.source_interface.presence = 1;
+    create.pdi.source_interface.u8 = OGS_PFCP_INTERFACE_CORE;
+    create.pdi.sdf_filter[0].presence = 1;
+    create.pdi.sdf_filter[0].data = octets;
+    create.pdi.sdf_filter[0].len = (uint16_t)(4 + strlen(description));
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, NULL, out);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_SDF_FILTER_TYPE, offending);
+
+    qer_indications_teardown();
+}
+
+/*
+ * QoS flow identifier of an Update QER (TS 29.244 V19.6.0 table 7.5.4.5-1: "This IE shall be present if it needs to be
+ * modified."): present, it is the new QFI of the QER; absent, the QFI stays.
+ */
+static void pfcp_qer_update_qfi(abts_case *tc, void *data)
+{
+    ogs_pfcp_qer_t *qer = NULL, *out = NULL;
+    ogs_pfcp_tlv_update_qer_t update;
+    uint8_t cause = 0, offending = 0;
+
+    qer_indications_setup();
+    qer = ogs_pfcp_qer_add(&sess);
+    ABTS_PTR_NOTNULL(tc, qer);
+    qer->qfi = 1;
+
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.qer_id.presence = 1;
+    update.qer_id.u32 = qer->id;
+    update.qos_flow_identifier.presence = 1;
+    update.qos_flow_identifier.u8 = 9;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 9, qer->qfi);
+
+    update.qos_flow_identifier.presence = 0;
+    update.gate_status.presence = 1;
+    update.gate_status.u8 = 0;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 9, qer->qfi);
+
+    qer_indications_teardown();
+}
+
+/*
+ * IQFISN, bit 1 of the QER Indications (TS 29.244 V19.6.0 clause 8.2.216), comes in the Create QER only; an Update QER,
+ * which has no such indication (table 7.5.4.5-1), leaves it as it was.
+ */
+static void pfcp_qer_mbs_qfi_sn_kept(abts_case *tc, void *data)
+{
+    ogs_pfcp_qer_t *qer = NULL, *out = NULL;
+    ogs_pfcp_tlv_create_qer_t create;
+    ogs_pfcp_tlv_update_qer_t update;
+    uint8_t cause = 0, offending = 0;
+    uint8_t iqfisn = 0x01;
+
+    qer_indications_setup();
+    qer = ogs_pfcp_qer_add(&sess);
+    ABTS_PTR_NOTNULL(tc, qer);
+
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_qer(&create, 0, qer);
+    create.qer_indications.presence = 1;
+    create.qer_indications.data = &iqfisn;
+    create.qer_indications.len = 1;
+    out = ogs_pfcp_handle_create_qer(&sess, &create, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_TRUE(tc, out->insert_mbs_qfi_sn);
+
+    /* only the QER ID and the Gate Status */
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.qer_id.presence = 1;
+    update.qer_id.u32 = qer->id;
+    update.gate_status.presence = 1;
+    update.gate_status.u8 = 0;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_TRUE(tc, out->insert_mbs_qfi_sn);
+
+    /* with QER Indications whose bit 1 is 0 */
+    memset(&update, 0, sizeof(update));
+    ogs_pfcp_build_update_qer(&update, 0, qer, OGS_PFCP_MODIFY_QOS_MODIFY);
+    ABTS_INT_EQUAL(tc, 1, update.qer_indications.presence);
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_TRUE(tc, out->insert_mbs_qfi_sn);
+
+    qer_indications_teardown();
+}
 
 /*
  * Maximum bit rate of a QER (TS 29.244 V19.6.0 clause 7.5.2.5, Maximum Bitrate; clause 8.2.115, Averaging Window) in the Create QER and
@@ -184,6 +304,76 @@ static void pfcp_qer_rate_parse(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, 2000000, (int)out->mbr.uplink);
     ABTS_INT_EQUAL(tc, 5000000, (int)out->mbr.downlink);
     ABTS_INT_EQUAL(tc, 200, (int)out->averaging_window);
+
+    qer_indications_teardown();
+}
+
+/*
+ * MBR and GBR are Extendable (TS 29.244 V19.6.0 table 8.1.2-1): the octets after the 10 fixed ones are ignored. In an
+ * Update QER a null length removes them (clause 5.6.3); fewer than 10 octets are refused.
+ */
+static void pfcp_qer_bitrate_length(abts_case *tc, void *data)
+{
+    ogs_pfcp_qer_t *qer = NULL, *out = NULL;
+    ogs_pfcp_tlv_create_qer_t create;
+    ogs_pfcp_tlv_update_qer_t update;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+    /* 1000 kbps uplink, 2000 kbps downlink and two more octets */
+    uint8_t rate[12] = { 0, 0, 0, 0x03, 0xe8, 0, 0, 0, 0x07, 0xd0, 0xff, 0xff };
+
+    qer_indications_setup();
+    qer = ogs_pfcp_qer_add(&sess);
+    ABTS_PTR_NOTNULL(tc, qer);
+
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_qer(&create, 0, qer);
+    create.maximum_bitrate.presence = 1;
+    create.maximum_bitrate.data = rate;
+    create.maximum_bitrate.len = sizeof(rate);
+    create.guaranteed_bitrate = create.maximum_bitrate;
+    out = ogs_pfcp_handle_create_qer(&sess, &create, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_INT_EQUAL(tc, 1000000, (int)out->mbr.uplink);
+    ABTS_INT_EQUAL(tc, 2000000, (int)out->mbr.downlink);
+    ABTS_INT_EQUAL(tc, 2000000, (int)out->gbr.downlink);
+
+    /* null length: the MBR goes, the GBR stays */
+    memset(&update, 0, sizeof(update));
+    update.presence = 1;
+    update.qer_id.presence = 1;
+    update.qer_id.u32 = qer->id;
+    update.maximum_bitrate.presence = 1;
+    update.maximum_bitrate.len = 0;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 0, (int)qer->mbr.uplink);
+    ABTS_INT_EQUAL(tc, 0, (int)qer->mbr.downlink);
+    ABTS_INT_EQUAL(tc, 2000000, (int)qer->gbr.downlink);
+
+    /* and then the GBR */
+    update.maximum_bitrate.presence = 0;
+    update.guaranteed_bitrate.presence = 1;
+    update.guaranteed_bitrate.len = 0;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 0, (int)qer->gbr.downlink);
+
+    /* 12 octets */
+    update.guaranteed_bitrate.presence = 0;
+    update.maximum_bitrate.presence = 1;
+    update.maximum_bitrate.data = rate;
+    update.maximum_bitrate.len = sizeof(rate);
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, qer, out);
+    ABTS_INT_EQUAL(tc, 2000000, (int)qer->mbr.downlink);
+
+    /* 8 octets */
+    update.maximum_bitrate.len = 8;
+    out = ogs_pfcp_handle_update_qer(&sess, &update, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, NULL, out);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_INVALID_LENGTH, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_MBR_TYPE, offending);
 
     qer_indications_teardown();
 }
@@ -253,7 +443,11 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
 
     abts_run_test(suite, pfcp_qer_burst_create, NULL);
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
+    abts_run_test(suite, pfcp_qer_update_qfi, NULL);
+    abts_run_test(suite, pfcp_pdr_invalid_flow_description, NULL);
+    abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);
+    abts_run_test(suite, pfcp_qer_bitrate_length, NULL);
     abts_run_test(suite, pfcp_qer_rate_allow, NULL);
 
     return suite;

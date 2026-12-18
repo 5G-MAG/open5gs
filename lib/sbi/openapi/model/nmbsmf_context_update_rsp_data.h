@@ -23,14 +23,14 @@ extern "C" {
 struct OpenAPI_nmbsmf_context_update_rsp_data_s {
     struct OpenAPI_ssm_s *ll_ssm;
     bool is_c_teid;
-    int c_teid;
+    long c_teid;
     struct OpenAPI_nmbsmf_n2_mbs_sm_info_s *n2_mbs_sm_info;
 };
 
 OpenAPI_nmbsmf_context_update_rsp_data_t *OpenAPI_nmbsmf_context_update_rsp_data_create(
     OpenAPI_ssm_t *ll_ssm,
     bool is_c_teid,
-    int c_teid,
+    long c_teid,
     OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info
 );
 void OpenAPI_nmbsmf_context_update_rsp_data_free(OpenAPI_nmbsmf_context_update_rsp_data_t *nmbsmf_context_update_rsp_data);

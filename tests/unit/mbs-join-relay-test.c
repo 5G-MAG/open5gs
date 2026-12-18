@@ -188,6 +188,7 @@ static void mbs_join_relay_test2_mbs_only_join(abts_case *tc, void *data)
                                  * live MBS Session Context for this TMGI --
                                  * see test4 below for the case where it did
                                  * not. */
+    info.accepted = true;
     info.tmgi.mbs_service_id = (char *)"0A1B2C";
     info.tmgi.plmn_id.mcc1 = 1;
     info.tmgi.plmn_id.mcc2 = 2;
@@ -272,6 +273,7 @@ static void mbs_join_relay_test3_leave_relayed(abts_case *tc, void *data)
                                  * live MBS Session Context for this TMGI --
                                  * see test5 below for the case where it did
                                  * not. */
+    info.accepted = true;
     info.tmgi.mbs_service_id = (char *)"FEDCBA";
     info.tmgi.plmn_id.mcc1 = 7;
     info.tmgi.plmn_id.mcc2 = 8;
@@ -457,6 +459,7 @@ static void mbs_join_relay_test6_mixed_join_and_leave(abts_case *tc, void *data)
     join_info.recognized = true;
     join_info.operation = SMF_MBS_NAS_OPERATION_JOIN;
     join_info.mbs_sess_found = true;
+    join_info.accepted = true;
     join_info.tmgi.mbs_service_id = (char *)"111111";
     join_info.tmgi.plmn_id.mcc1 = 1;
     join_info.tmgi.plmn_id.mcc2 = 1;
@@ -469,6 +472,7 @@ static void mbs_join_relay_test6_mixed_join_and_leave(abts_case *tc, void *data)
     leave_info.recognized = true;
     leave_info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
     leave_info.mbs_sess_found = true;
+    leave_info.accepted = true;
     leave_info.tmgi.mbs_service_id = (char *)"222222";
     leave_info.tmgi.plmn_id.mcc1 = 2;
     leave_info.tmgi.plmn_id.mcc2 = 2;

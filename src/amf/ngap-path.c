@@ -562,6 +562,20 @@ int ngap_send_paging(amf_ue_t *amf_ue)
     return OGS_OK;
 }
 
+/* After a new 5G-GUTI: the update of the Core Network Assistance Information
+ * for RRC INACTIVE, if the NG-RAN node has one for another 5G-TMSI */
+int ngap_send_ue_context_modification_cn_assist(amf_ue_t *amf_ue)
+{
+    ogs_pkbuf_t *ngapbuf = NULL;
+
+    ogs_assert(amf_ue);
+    ngapbuf = ngap_build_ue_context_modification_request_cn_assist(amf_ue);
+    if (!ngapbuf)
+        return OGS_OK;
+
+    return ngap_send_to_ran_ue(ran_ue_find_by_id(amf_ue->ran_ue_id), ngapbuf);
+}
+
 int ngap_send_downlink_ran_configuration_transfer(
         amf_gnb_t *target_gnb, NGAP_SONConfigurationTransfer_t *transfer)
 {
@@ -920,7 +934,8 @@ int ngap_send_distribution_setup_response(
     return rv;
 }
 
-int ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi)
+int ngap_send_distribution_release_response(
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
 {
     int rv;
     ogs_pkbuf_t *ngap_buffer;
@@ -930,7 +945,7 @@ int ngap_send_distribution_release_response(amf_gnb_t *gnb, ogs_tmgi_t *tmgi)
 
     ogs_debug("DISTRIBUTION RELEASE RESPONSE");
 
-    ngap_buffer = ngap_build_distribution_release_response(tmgi);
+    ngap_buffer = ngap_build_distribution_release_response(tmgi, has_area_session_id, area_session_id);
     if (!ngap_buffer) {
         ogs_error("ngap_build_distribution_release_response() failed");
         return OGS_ERROR;

@@ -79,14 +79,46 @@ amf_mbs_context_unit_exe = executable('amf-mbs-context',
     sources : files('amf-mbs-context-test.c'),
     include_directories : include_directories('../../src/amf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=amf_mbs_multicast_gnb_context_sbi_discover_and_send',
+                 '-Wl,--wrap=ngap_send_distribution_release_response',
+                 '-Wl,--wrap=ngap_send_distribution_setup_failure'],
     dependencies : libamf_dep)
 
 test('amf-mbs-context', amf_mbs_context_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_inactive_unit_exe = executable('amf-inactive',
+    sources : files('amf-inactive-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-inactive', amf_inactive_unit_exe, is_parallel : false, suite: 'unit')
+
+amf_mbs_ue_unit_exe = executable('amf-mbs-ue',
+    sources : files('amf-mbs-ue-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=amf_sbi_send_ue_reachability_info_notify'],
+    dependencies : libamf_dep)
+
+test('amf-mbs-ue', amf_mbs_ue_unit_exe, is_parallel : false, suite: 'unit')
+
+mme_s1ap_unit_exe = executable('mme-s1ap',
+    sources : files('mme-s1ap-test.c'),
+    include_directories : include_directories('../../src/mme'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libmme_dep)
+
+test('mme-s1ap', mme_s1ap_unit_exe, is_parallel : false, suite: 'unit')
 
 smf_mbs_unit_exe = executable('smf-mbs',
     sources : files('smf-mbs-test.c'),
     include_directories : include_directories('../../src/smf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_sbi_send_mbs_multicast_n2_message_transfer',
+                 '-Wl,--wrap=smf_sbi_send_mbs_status_notify',
+                 '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer',
+                 '-Wl,--wrap=smf_5gc_pfcp_send_qos_flow_list_modification_request'],
     dependencies : libsmf_dep)
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')
@@ -102,6 +134,14 @@ smf_qos_modify_unit_exe = executable('smf-qos-modify',
 
 test('smf-qos-modify', smf_qos_modify_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_n4_unit_exe = executable('smf-n4',
+    sources : files('smf-n4-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-n4', smf_n4_unit_exe, is_parallel : false, suite: 'unit')
+
 upf_mbs_tunnel_unit_exe = executable('upf-mbs-tunnel',
     sources : files('upf-mbs-tunnel-test.c'),
     include_directories : include_directories('../../src/upf'),
@@ -116,6 +156,13 @@ nas_bitrate_unit_exe = executable('nas-bitrate',
     dependencies : libnas_5gs_dep)
 
 test('nas-bitrate', nas_bitrate_unit_exe, is_parallel : false, suite: 'unit')
+
+dbi_mbs_unit_exe = executable('dbi-mbs',
+    sources : files('dbi-mbs-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libdbi_dep)
+
+test('dbi-mbs', dbi_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
 pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     sources : files('pfcp-bitrate-test.c'),

@@ -127,6 +127,7 @@ typedef struct ogs_pfcp_xact_s {
 #define OGS_PFCP_MODIFY_L4S ((uint64_t)1<<38) /* the ECN marking for L4S of a QER changes (the QoS flow is not modified) */
 #define OGS_PFCP_MODIFY_USAGE_MONITORING ((uint64_t)1<<36) /* usage monitoring control instances change (create, update or query URR) */
 #define OGS_PFCP_MODIFY_PDR_PROTO_DESC ((uint64_t)1<<39) /* the Protocol Description of a PDR changes */
+#define OGS_PFCP_MODIFY_MBS_APPLY_ACTION ((uint64_t)1<<40) /* N4mb: the Apply Action of an MBS session alone, sent once more if refused */
     uint64_t        modify_flags;
 
 #define OGS_PFCP_DELETE_TRIGGER_LOCAL_INITIATED 1

@@ -27,6 +27,7 @@
 #include "sbi-path.h"
 #include "mbs-restore.h"
 #include "mbs-charging.h"
+#include "mbs-chf.h"
 #include "mbs-n3mb.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
@@ -116,7 +117,7 @@ static void _abandon_failed_establishment(smf_mbs_sess_t *mbs_sess,
         ogs_error("Cannot delete the unused MB-UPF session");
     }
 
-    smf_mbs_sess_release(mbs_sess);
+    smf_mbs_chf_release_session(mbs_sess);
 }
 
 bool smf_n4mb_handle_session_establishment_failure(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
@@ -149,12 +150,6 @@ uint8_t smf_n4mb_handle_session_establishment_response(
 
     /* SBI response structures */
     OpenAPI_create_rsp_data_t *CreateRspData = NULL;
-    OpenAPI_tmgi_t *Tmgi = NULL;
-    OpenAPI_tmgi_t *Tmgi_copy = NULL;
-    OpenAPI_ssm_t * Ssm = NULL;
-    OpenAPI_ssm_t * Ssm_copy = NULL;
-    OpenAPI_mbs_session_id_t *Mbs_session_id = NULL;
-    OpenAPI_mbs_service_type_e Mbs_service_type = OpenAPI_mbs_service_type_NULL;
     OpenAPI_ext_mbs_session_t *Ext_mbs_session = NULL;
     ogs_sbi_server_t *server = NULL;
     ogs_sbi_response_t *response = NULL;
@@ -300,57 +295,13 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     }
 
     /* TS 29.244 V18.10.0 clause 5.34.2.2: the MB-UPF gave no low layer SSM, so only unicast transport can be used and
-     * its DL F-TEIDs are not known yet: the FARs drop until a tunnel is given. */
-    if (smf_mbs_sess_drop_until_dl_tunnels(mbs_sess)) {
-        smf_n4mb_modification_t drop_mod;
-
-        memset(&drop_mod, 0, sizeof(drop_mod));
-        drop_mod.update_apply_action = true;
-        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &drop_mod) != OGS_OK)
-            ogs_error("The MB-UPF could not be told that the FARs of mbsSessionRef[%s] drop until a tunnel is given",
-                    mbs_sess->mbs_session_ref);
-    }
+     * its DL F-TEIDs are not known yet: the FARs drop until a tunnel is given. A session created inactive drops too. */
+    if (smf_mbs_sess_drop_until_dl_tunnels(mbs_sess) || smf_mbs_sess_forwarding_stopped(mbs_sess))
+        smf_mbs_sess_send_apply_action(mbs_sess);
 
     // Send response to SBI session
     memset(&sendmsg, 0, sizeof(sendmsg));
     memset(&header, 0, sizeof(header));
-
-    Tmgi = ogs_sbi_build_tmgi(mbs_sess->tmgi);
-    if (mbs_sess->mbs_session_id.is_tmgi) {
-        Tmgi_copy = OpenAPI_tmgi_copy(Tmgi_copy, Tmgi);
-        Mbs_session_id = OpenAPI_mbs_session_id_create(Tmgi_copy, NULL,
-                mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
-    }
-
-    if (mbs_sess->mbs_session_id.is_ssm) {
-        Ssm = ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm);
-        Ssm_copy = OpenAPI_ssm_copy(Ssm_copy, Ssm);
-        Mbs_session_id = OpenAPI_mbs_session_id_create(NULL, Ssm_copy, NULL /* nid */);
-    }
-
-    Mbs_service_type = OpenAPI_mbs_service_type_FromString(mbs_sess->service_type);
-
-    OpenAPI_list_t *ingress_tunnel_list = NULL;
-    if (mbs_sess->ingress_tun_addr) {
-        char *ipv4_str = NULL;
-        char *ipv6_str = NULL;
-        int port;
-        ingress_tunnel_list = OpenAPI_list_create();
-        if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET) {
-            char buf[OGS_ADDRSTRLEN];
-            ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-	} else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6) {
-            char buf[OGS_ADDRSTRLEN];
-            ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-	}
-        port = OGS_PORT(mbs_sess->ingress_tun_addr);
-        OpenAPI_list_add(ingress_tunnel_list, OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, port));
-    }
-
-    char *expiration_time = NULL;
-    if (mbs_sess->tmgi) {
-        expiration_time = ogs_strdup(mbs_sess->tmgi->expiration_time);
-    }
 
     /* TS 29.532 V18.6.0 cl. 5.3.2.2.1 step 2a: the response contains "a representation of the created MBS session
      * status subscription, including the list of MBS session events successfully subscribed, the URI of the created
@@ -379,41 +330,7 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     if (mbs_sess->service_area_reduced && mbs_sess->mbs_service_area)
         Red_mbs_service_area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
 
-    Ext_mbs_session = OpenAPI_ext_mbs_session_create(
-            false            /* is_mbs_session_id_null */,
-            Mbs_session_id   /* mbs_session_id */,
-            false            /* is_tmgi_alloc_req */, 0 /* tmgi_alloc_req */,
-            Tmgi             /* tmgi */,
-            expiration_time  /* expiration_time */,
-            Mbs_service_type /* service_type */,
-            /* These report the allocation actually made, not a fixed false/0; see
-             * smf_nmbsmf_handle_mbs_session_create() (TS 29.532 cl.5.3.2.2.1). */
-            mbs_sess->location_dependent /* is_location_dependent */, mbs_sess->location_dependent /* location_dependent */,
-            mbs_sess->location_dependent /* is_area_session_id */, mbs_sess->area_session_id /* area_session_id */,
-            false            /* is_ingress_tun_addr_req */, 0 /* ingress_tun_addr_req */,
-            ingress_tunnel_list /* ingress_tun_addr */,
-            Ssm              /* ssm */,
-            false            /* is_mbs_service_area_null */,
-            NULL             /* mbs_service_area */,
-            NULL             /* ext_mbs_service_area */,
-            false            /* is_red_mbs_serv_area_null */,
-            Red_mbs_service_area /* red_mbs_serv_area */,
-            NULL             /* ext_red_mbs_serv_area */,
-            mbs_sess->dnn ? ogs_strdup(mbs_sess->dnn) : NULL /* dnn */,
-            smf_mbs_sess_build_snssai(mbs_sess) /* snssai */,
-            NULL             /* activation_time */,
-            mbs_sess->start_time ? ogs_strdup(mbs_sess->start_time) : NULL /* start_time */,
-            mbs_sess->termination_time ? ogs_strdup(mbs_sess->termination_time) : NULL /* termination_time */,
-            NULL             /* mbs_serv_info */,
-            mbs_session_subsc /* mbs_session_subsc */,
-            mbs_sess->activity_status /* activity_status */,
-            mbs_sess->any_ue_ind /* is_any_ue_ind */, mbs_sess->any_ue_ind /* any_ue_ind */,
-            smf_mbs_sess_build_fsa_id_list(mbs_sess) /* mbs_fsa_id_list */,
-            NULL             /* associated_session_id */,
-            OpenAPI_nr_red_cap_ue_info_NULL /* nr_red_cap_ue_info */,
-            NULL             /* mbs_security_context */,
-            false            /* is_contact_pcf_ind */, 0 /* contact_pcf_ind */,
-            false            /* is_area_session_policy_id */, 0 /* area_session_policy_id */);
+    Ext_mbs_session = smf_mbs_sess_build_representation(mbs_sess, Red_mbs_service_area, mbs_session_subsc);
 
     CreateRspData = OpenAPI_create_rsp_data_create(Ext_mbs_session, NULL, NULL);
 
@@ -482,6 +399,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
         ogs_pfcp_session_modification_response_t *rsp)
 {
     uint8_t cause_value = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    uint64_t modify_flags;
 
     ogs_assert(mbs_sess);
     ogs_assert(xact);
@@ -489,6 +407,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
 
     ogs_debug("N4mb Session Modification Response");
 
+    modify_flags = xact->modify_flags;
     ogs_pfcp_xact_commit(xact);
 
     if (rsp->cause.presence) {
@@ -502,6 +421,27 @@ uint8_t smf_n4mb_handle_session_modification_response(
         cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
     }
 
+    /* [Implementation-defined] Jaime (UPV): what the CP function does when the UP function refuses a PFCP Session
+     * Modification is not specified: TS 29.244 V19.6.0 clause 6.3.3.3 has the UP function keep its context "as if the
+     * PFCP Session Modification Request had not been received", and clause 6.3.3.2 only covers the success. The Apply
+     * Action alone (activation, deactivation) is sent once more, as the session has it now: sending it again does no
+     * harm. A second refusal is only logged. "Session context not found" is not answered with it: the MB-UPF has no
+     * session to apply it to. A Modification left without answer after the PFCP retransmissions is not sent again: a
+     * restarted MB-UPF has the session restored with the state of the MB-SMF, or released (pfcp_mbs_restoration()). */
+    /* [Implementation-defined] Jaime (UPV): a refused change of the QoS flows is only logged. The MB-SMF keeps its
+     * flows, and the MB-UPF keeps the ones it had until a later modification of those rules or a restoration. */
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED && cause_value != OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND &&
+            (modify_flags & OGS_PFCP_MODIFY_MBS_APPLY_ACTION)) {
+        smf_n4mb_modification_t mod;
+
+        /* not marked: a second refusal is only logged */
+        memset(&mod, 0, sizeof(mod));
+        mod.update_apply_action = true;
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+            ogs_error("The refused Apply Action of mbsSessionRef[%s] could not be sent again",
+                    mbs_sess->mbs_session_ref);
+    }
+
     /* the usage reports of a Query URR (Usage Report Trigger IMMER) or of a removed URR (TS 29.244 V18.10.0 clause
      * 5.2.2.3.1) */
     if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
@@ -512,6 +452,10 @@ uint8_t smf_n4mb_handle_session_modification_response(
             ogs_error("MBS Session mbsSessionRef[%s]: a usage report of the modification response is malformed "
                     "(IE [%u])", mbs_sess->mbs_session_ref, offending_ie);
     }
+
+    /* the chargeable events that waited for the usage of the Query URR close their counts (TS 32.279 V19.0.0 table
+     * 5.2.1.2-2: "Close the counts and start new counts with time stamps"), whatever the answer was */
+    smf_mbs_chf_reports_taken(mbs_sess);
 
     /* A Local Ingress Tunnel the MB-UPF allocated for the modification (TS 29.244 V18.10.0 tables 7.5.3.2 and 7.5.3.5)
      * that is not the session's is a new ingress tunnel address: TS 29.532 V18.6.0 cl. 5.3.2.8.1 reports
@@ -588,6 +532,11 @@ uint8_t smf_n4mb_handle_session_deletion_response(
         // smf_nmbsmf_handle_mbs_session_release() before this request was even dispatched.
         ogs_error("MBS Session N4mb deletion rejected by UPF, releasing local state anyway");
     }
+
+    /* TS 32.279 V19.0.0 clause 5.2.2.2.3: step "7ch-a" follows the steps "1 to 7" of TS 23.247 (the release of the MB-UPF,
+     * whose answer holds the final usage): the session is kept until the CHF has answered the Termination */
+    if (smf_mbs_chf_release_send(mbs_sess))
+        return cause_value;
 
     smf_mbs_sess_release(mbs_sess);
 
@@ -794,6 +743,9 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         }
         if (changes.count > 0)
             smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
+        /* the Create FAR gives the Apply Action of an active session: an inactive one is told to drop again */
+        if (smf_mbs_sess_forwarding_stopped(mbs_sess))
+            smf_mbs_sess_send_apply_action(mbs_sess);
 
         if (relocating) {
             /* Clause 8.2.3: "the MB-SMF shall update the AMFs handling the ... broadcast MBS session ... about the

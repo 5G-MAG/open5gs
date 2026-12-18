@@ -33,16 +33,28 @@ typedef enum {
     SMF_MBS_NAS_OPERATION_LEAVE = 2,
 } smf_mbs_nas_operation_e;
 
+/* Rejection cause "Insufficient resources" of a Received MBS information
+ * (TS 24.501 clause 9.11.4.31, bits 6 to 8 of octet 4) */
+#define SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES 0x1
+/* "User is not authorized to use MBS service" */
+#define SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED 0x2
+/* "User is outside of local MBS service area" */
+#define SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA 0x4
+
 /* One "multicast MBS session information" entry (TS 24.501 clause 9.11.4.30)
  * out of the Requested MBS container IE. */
 typedef struct smf_mbs_nas_session_info_s {
     ogs_lnode_t lnode;
 
-    /* true only for a parsed TMGI-form entry with a valid (non-reserved)
-     * MBS operation; false for any entry this SMF does not act on
-     * (SSM IPv4/IPv6 session ID, or a TMGI entry with a reserved
-     * operation value). */
+    /* true for an entry with a valid (non-reserved) MBS operation and a
+     * TMGI: a TMGI-form entry, or an SSM-form entry once
+     * smf_mbs_nas_session_info_set_tmgi() gave it the TMGI of its session. */
     bool recognized;
+
+    /* An SSM-form entry with a valid MBS operation: its source and
+     * destination IP addresses. */
+    bool has_ssm;
+    ogs_ssm_t ssm;
 
     smf_mbs_nas_operation_e operation;   /* valid only when recognized */
     ogs_tmgi_t tmgi;                     /* valid only when recognized;
@@ -66,6 +78,21 @@ typedef struct smf_mbs_nas_session_info_s {
      * spec-incoherent content sent to a real gNB, not merely an internal
      * bookkeeping gap. */
     bool mbs_sess_found;
+    /* Set by the caller: a join of a session found that the UE is authorized
+     * for and that the caller takes, or a leave of a session found that the
+     * PDU session joined. Applied only once the request is accepted, and the
+     * only entries the N2 SM information names. */
+    bool accepted;
+    /* Set by the caller for a join of a session found that it rejects: the
+     * Rejection cause of its Received MBS information (0: none). */
+    uint8_t rejection_cause;
+    /* Set by the caller for an accepted join: the MBS service area given to
+     * the UE (NULL: none). */
+    const ogs_mbs_service_area_t *service_area;
+    /* Set by the caller for an entry of a location dependent MBS session:
+     * the Area Session ID of the part the UE joins or leaves. */
+    bool has_area_session_id;
+    uint16_t area_session_id;
 } smf_mbs_nas_session_info_t;
 
 /*
@@ -81,6 +108,11 @@ int smf_mbs_nas_parse_requested_mbs_container(
         ogs_list_t *list);
 
 /* Free every entry added by smf_mbs_nas_parse_requested_mbs_container(). */
+/* Gives an SSM-form entry the TMGI of the MBS session of its SSM, which
+ * makes it recognized. */
+void smf_mbs_nas_session_info_set_tmgi(smf_mbs_nas_session_info_t *info,
+        const ogs_tmgi_t *tmgi);
+
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
 
 /*
@@ -88,7 +120,7 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
  * clause 9.11.4.31) that answers the entries of a Requested MBS container, one
  * Received MBS information per recognized entry of `list`, in its order:
  *   - a join of an MBS Session this SMF holds (mbs_sess_found):
- *     "MBS join is accepted";
+ *     "MBS join is accepted", with the service_area of the entry, if any;
  *   - a join of a TMGI it holds no MBS Session for: "MBS join is rejected"
  *     with the Rejection cause "Session context not found";
  *   - a leave: "Remove UE from multicast MBS session".
@@ -100,6 +132,17 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
  */
 int smf_mbs_nas_build_received_mbs_container(
         ogs_list_t *list, uint8_t **buffer, uint16_t *length);
+
+/*
+ * Build the contents of the Received MBS container IE that gives a UE the
+ * updated MBS service area of the multicast MBS session of `tmgi`: one
+ * Received MBS information with "MBS service area update".
+ *
+ * Returns 1 with *buffer ogs_malloc()ed and *length set; 0, with *buffer NULL,
+ * when there is no area or it does not fit in the IE.
+ */
+int smf_mbs_nas_build_service_area_update(const ogs_tmgi_t *tmgi,
+        const ogs_mbs_service_area_t *area, uint8_t **buffer, uint16_t *length);
 
 #ifdef __cplusplus
 }

@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "n4mb-handler.h"
+#include "mbs-chf.h"
 
 /* Converts PFCP "Usage Report" "Report Trigger" bitmask to Gy "Reporting-Reason" AVP enum value.
  * PFCP: 3GPP TS 29.244 sec 8.2.41
@@ -1281,7 +1282,7 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
         ogs_free(strerror);
 
         // TODO (borieher): Check if it should be done here or no
-        smf_mbs_sess_release(mbs_sess);
+        smf_mbs_chf_release_session(mbs_sess);
         break;
     default:
         ogs_error("Not implemented [type:%d]", type);
@@ -1364,6 +1365,7 @@ int smf_5gc_pfcp_n4mb_send_session_modification_request(
     }
 
     xact->local_seid = mbs_sess->smf_n4mb_seid;
+    xact->modify_flags = mod->modify_flags;
 
     memset(&h, 0, sizeof(ogs_pfcp_header_t));
     h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;

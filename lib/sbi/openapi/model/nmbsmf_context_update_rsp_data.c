@@ -7,7 +7,7 @@
 OpenAPI_nmbsmf_context_update_rsp_data_t *OpenAPI_nmbsmf_context_update_rsp_data_create(
     OpenAPI_ssm_t *ll_ssm,
     bool is_c_teid,
-    int c_teid,
+    long c_teid,
     OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info
 )
 {

@@ -45,6 +45,10 @@ ssize_t upf_mbs_tunnel_recv(ogs_socket_t fd, void *buf, unsigned int mtu, unsign
  * to "1", this indicates a request to drop the packets.") */
 bool upf_mbs_far_drops_packets(const ogs_pfcp_far_t *far);
 
+/* Whether a packet of \p octets of the MBS data of a flow, at the monotonic time \p now, is within the Maximum Bitrate of
+ * its QER, measured over the averaging window as for a unicast flow (TS 23.501 V19.9.0 clause 5.7.3.6) */
+bool upf_mbs_qer_admits(ogs_pfcp_qer_t *qer, uint32_t octets, ogs_time_t now);
+
 void upf_n4mb_handle_session_deletion_request(
         upf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_deletion_request_t *req);

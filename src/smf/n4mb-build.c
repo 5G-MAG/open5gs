@@ -20,6 +20,7 @@
 
 #include "context.h"
 #include "n4mb-build.h"
+#include "mbs-n3mb.h"
 #include "mbs-charging.h"
 
 /* TS 29.244 V18.10.0 clause 8.2.206: "The NID field shall be encoded with 11 hexadecimal digits, bit 8 to bit 5
@@ -487,7 +488,11 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
             req->update_far[i].far_id.u32 = far->id;
             if (mod->update_apply_action) {
                 req->update_far[i].apply_action.presence = 1;
-                req->update_far[i].apply_action.u16 = far->apply_action;
+                /* TS 29.244 V19.6.0 clause 5.34.2.4: at deactivation the MB-SMF requests the MB-UPF "to change the
+                 * Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
+                 * corresponding to the MBS session, if the deactivation is requested by the AF;" */
+                req->update_far[i].apply_action.u16 = smf_mbs_sess_forwarding_stopped(mbs_sess) ?
+                        OGS_PFCP_APPLY_ACTION_DROP : far->apply_action;
             }
             if (mod->tunnel && mod->tunnel->has_add) {
                 memset(&outer_header_creation, 0, sizeof(outer_header_creation));
@@ -556,6 +561,13 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->create_qer[i].qer_indications.presence = 1;
         req->create_qer[i].qer_indications.data = &qer_indications;
         req->create_qer[i].qer_indications.len = sizeof(qer_indications);
+    }
+
+    /* A flow that stays with other bit rates (TS 29.244 table 7.5.4.1-1, Update QER). */
+    for (i = 0; flows && i < flows->num_updated; i++) {
+        ogs_pfcp_build_update_qer(&req->update_qer[i], i, flows->updated[i]->qer, OGS_PFCP_MODIFY_QOS_MODIFY);
+        /* QER Indications are not in the Update QER of N4mb (TS 29.244 table 7.5.4.5-1) */
+        req->update_qer[i].qer_indications.presence = 0;
     }
 
     /* TS 29.244 V18.10.0 clause 5.34.2.5: "The MB-SMF may request the MB-UPF, in a PFCP Session Modification Request, to

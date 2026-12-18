@@ -21,6 +21,7 @@
 #include "sbi-path.h"
 #include "ngap-path.h"
 #include "nsmf-handler.h"
+#include "namf-handler.h"
 
 /*
  * Returns true if duplicate found, false otherwise
@@ -115,6 +116,7 @@ static int count_unique_plmns(void)
             ogs_warn("[OAM] Disconnecting gNB [%s, PLMN=%s] - using deleted PLMN %s",
                 gnb->sctp.addr ? OGS_ADDR(&gnb->sctp.addr->sa, buf) : "unknown",
                 gnb_plmn_str, deleted_plmn_str);
+            amf_namf_mbs_comm_gnb_lost(gnb);
             amf_gnb_remove(gnb);
             disconnected++;
         }

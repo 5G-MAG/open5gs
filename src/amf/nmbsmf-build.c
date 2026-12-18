@@ -56,12 +56,17 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     ContextUpdateReqData.mbs_session_id = MbsSessionId;
     ContextUpdateReqData.is_area_session_id = mc_ctx->has_area_session_id;
     ContextUpdateReqData.area_session_id = mc_ctx->area_session_id;
-    ContextUpdateReqData.requested_action = OpenAPI_context_update_action_START;
+    /* leaveInd, TS 29.532 V19.3.0 table 6.2.6.2.5-1: "true: the AMF does not control any more NG-RAN node for the
+     * multicast MBS session." No requestedAction, which the same table leaves to the SMF. */
+    if (mc_ctx->leaving) {
+        ContextUpdateReqData.is_leave_ind = true;
+        ContextUpdateReqData.leave_ind = 1;
+    }
     /*
      * TS 29.532 V19.3.0 table 6.2.6.2.5-1, ranNodeId: "This IE shall be included by the AMF. When present, it shall
      * indicate the RAN Node ID of the RAN having sent the N2 information." The node is the one of this entry.
      *
-     * dl_tunnel_info, n2_mbs_sm_info, leave_ind: not populated here, all optional per TS 29.532's own schema.
+     * dl_tunnel_info, n2_mbs_sm_info: not populated here, both optional per TS 29.532's own schema.
      */
     ran_node_id = amf_namf_build_ran_node_id(&mc_ctx->ran_plmn_id, mc_ctx->ran_gnb_id_buf,
             sizeof(mc_ctx->ran_gnb_id_buf), mc_ctx->ran_gnb_id_bit_length);

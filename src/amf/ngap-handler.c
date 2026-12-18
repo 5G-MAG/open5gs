@@ -6052,9 +6052,9 @@ void ngap_handle_distribution_setup_request(
  * TS 23.247 V18.8.0 cl.7.2.2.4 ("Release of shared delivery toward RAN node"). Unlike Distribution Setup,
  * this procedure's own "Unsuccessful Operation" is "Not applicable" (cl.8.18.2.3) -- no Failure message
  * exists at this layer at all, so the AMF always answers with a Response. The information of the node is removed
- * from the shared-delivery registry (the entries of amf_mbs_multicast_gnb_context_t) before the answer. The release
- * of a unicast shared NG-U transport at the MB-SMF (the Shared NG-U TNL Information of the Release Request Transfer,
- * cl.8.18.2.2) and the leave indication of the last node of the AMF (TS 23.247 cl.7.2.2.4 step 3) are not sent.
+ * from the shared-delivery registry (the entries of amf_mbs_multicast_gnb_context_t) before the answer. The Release
+ * Request Transfer is not relayed: the Setup Request Transfer is not either, so no unicast shared NG-U transport is
+ * established through this AMF.
  */
 void ngap_handle_distribution_release_request(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
@@ -6068,6 +6068,7 @@ void ngap_handle_distribution_release_request(
     NGAP_MBS_AreaSessionID_t *MBS_AreaSessionID = NULL;
 
     ogs_tmgi_t tmgi;
+    amf_mbs_multicast_gnb_context_t *mc_ctx = NULL;
 
     ogs_assert(gnb);
     ogs_assert(gnb->sctp.sock);
@@ -6106,13 +6107,37 @@ void ngap_handle_distribution_release_request(
     if (MBS_AreaSessionID)
         ogs_debug("    MBS Area Session ID[%d]", (int)*MBS_AreaSessionID);
 
+    mc_ctx = amf_mbs_multicast_gnb_context_find(&tmgi,
+            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, gnb);
+    if (mc_ctx && mc_ctx->leaving) {
+        ogs_warn("DISTRIBUTION RELEASE REQUEST: the release of the node is under way");
+        ogs_free(tmgi.mbs_service_id);
+        return;
+    }
+    if (mc_ctx && mc_ctx->established && amf_mbs_multicast_gnb_context_is_last(mc_ctx)) {
+        /* Step 3, TS 23.247 V19.3.0 clause 7.2.2.4: "If it is the last RAN node controlled by the AMF serving the
+         * multicast MBS session identified by the MBS Session ID or both the MBS Session ID and Area Session ID (if
+         * exists), the leave indication is included." The node is answered after the MB-SMF (steps 5 to 7). */
+        int rv;
+
+        mc_ctx->leaving = true;
+        mc_ctx->gnb_id = gnb->id;
+        rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+                OpenAPI_service_name_nmbsmf_mbssession, NULL,
+                amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL);
+        ogs_expect(rv == OGS_OK);
+        ogs_free(tmgi.mbs_service_id);
+        return;
+    }
+
     /* TS 38.413 V19.4.0 clause 8.18.2.2: "the AMF shall send the DISTRIBUTION RELEASE RESPONSE message after successfully
      * removing the corresponding NG-U resource for the MBS session." The NG-U resource is the information of the
      * node in the context of the session (TS 23.247 V19.3.0 clause 7.2.2.4 step 6). */
     amf_mbs_multicast_gnb_context_release(&tmgi,
             MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, gnb);
 
-    ngap_send_distribution_release_response(gnb, &tmgi);
+    ngap_send_distribution_release_response(gnb, &tmgi,
+            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0);
 
     ogs_free(tmgi.mbs_service_id);
 }
@@ -6124,10 +6149,8 @@ void ngap_handle_distribution_release_request(
  * V18.10.0 cl.8.18.3-5 (Multicast Session Activation/Deactivation/Update): AMF-initiated, so these are
  * responses/failures, not new requests.
  *
- * Correlating a response back to the SBI caller that asked for it (an AMF-initiated Namf_MBSCommunication
- * Notify towards MB-SMF, TS 29.518's own "Notify operation") needs a per-transaction record this AMF does
- * not keep yet -- not built here, its own later item. This increment parses each message correctly and
- * logs it, rather than leaving it to ngap-sm.c's own "Not implemented" default case, which does neither.
+ * Each answer goes to amf_namf_mbs_comm_ran_answered(): the N2MessageTransfer waiting for it is answered,
+ * and a failure is notified to the MB-SMF when the request gave a notification URI.
  */
 void ngap_handle_multicast_session_activation_response(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
@@ -6164,7 +6187,7 @@ void ngap_handle_multicast_session_activation_response(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6216,7 +6239,7 @@ void ngap_handle_multicast_session_activation_failure(
     else
         ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
     /* the Cause is mandatory in the failure (TS 38.413 V19.4.0 clause 9.2.17.8); without it nothing is notified */
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, Cause);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, Cause);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6255,7 +6278,7 @@ void ngap_handle_multicast_session_deactivation_response(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, NULL);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6306,7 +6329,7 @@ void ngap_handle_multicast_session_update_response(
                 tmgi.mbs_service_id, (int)*MBS_AreaSessionID);
     else
         ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, NULL);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6358,6 +6381,6 @@ void ngap_handle_multicast_session_update_failure(
     else
         ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
     /* the Cause is mandatory in the failure (TS 38.413 V19.4.0 clause 9.2.17.13); without it nothing is notified */
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, Cause);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, Cause);
     ogs_free(tmgi.mbs_service_id);
 }

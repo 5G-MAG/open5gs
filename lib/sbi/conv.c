@@ -20,6 +20,8 @@
 #include "ogs-sbi.h"
 #include "yuarel.h"
 
+static bool parse_ssm_ip_addr(ogs_ip_t *ip, OpenAPI_ip_addr_t *IpAddr);
+
 static int parse_scheme_output(
         char *_protection_scheme_id, char *_scheme_output,
         ogs_datum_t *ecckey, ogs_datum_t *cipher_text, uint8_t *mactag)
@@ -2192,6 +2194,8 @@ OpenAPI_tmgi_t *ogs_sbi_build_tmgi(ogs_tmgi_t *tmgi)
     return Tmgi;
 }
 
+/* The source and the destination of an SSM are IP addresses (TS 29.571 table 5.9.4.3-1): an IPv6 prefix or an
+ * address that does not parse makes the SSM invalid. */
 bool ogs_sbi_parse_ssm(ogs_ssm_t *ssm, OpenAPI_ssm_t *Ssm)
 {
     ogs_assert(ssm);
@@ -2199,35 +2203,28 @@ bool ogs_sbi_parse_ssm(ogs_ssm_t *ssm, OpenAPI_ssm_t *Ssm)
     ogs_assert(Ssm->source_ip_addr);
     ogs_assert(Ssm->dest_ip_addr);
 
-    if (Ssm->source_ip_addr->ipv4_addr) {
-        ogs_ipv4_from_string(&ssm->src_ip_addr.addr, Ssm->source_ip_addr->ipv4_addr);
-        ssm->src_ip_addr.ipv4 = 1;
-        ssm->src_ip_addr.len = OGS_IPV4_LEN;
-    } else if (Ssm->source_ip_addr->ipv6_addr) {
-        ogs_ipv6addr_from_string(ssm->src_ip_addr.addr6, Ssm->source_ip_addr->ipv6_addr);
-        ssm->src_ip_addr.ipv6 = 1;
-        ssm->src_ip_addr.len = OGS_IPV6_LEN;
-    } else if (Ssm->source_ip_addr->ipv6_prefix) {
-        // TODO (borieher): What to do with the IPv6 prefix?
-        //ogs_ipv6prefix_from_string(ssm->src_ip_addr.addr6, OGS_IPV6_128_PREFIX_LEN, Ssm->source_ip_addr->ipv6_prefix);
-        ogs_error("SSM with IPv6 prefix is not implemented");
-    }
+    memset(ssm, 0, sizeof(*ssm));
+    return parse_ssm_ip_addr(&ssm->src_ip_addr, Ssm->source_ip_addr) &&
+        parse_ssm_ip_addr(&ssm->dest_ip_addr, Ssm->dest_ip_addr);
+}
 
-    if (Ssm->dest_ip_addr->ipv4_addr) {
-        ogs_ipv4_from_string(&ssm->dest_ip_addr.addr, Ssm->dest_ip_addr->ipv4_addr);
-        ssm->dest_ip_addr.ipv4 = 1;
-        ssm->dest_ip_addr.len = OGS_IPV4_LEN;
-    } else if (Ssm->dest_ip_addr->ipv6_addr) {
-        ogs_ipv6addr_from_string(ssm->dest_ip_addr.addr6, Ssm->dest_ip_addr->ipv6_addr);
-        ssm->dest_ip_addr.ipv6 = 1;
-        ssm->dest_ip_addr.len = OGS_IPV6_LEN;
-    } else if (Ssm->dest_ip_addr->ipv6_prefix) {
-        // TODO (borieher): What to do with the IPv6 prefix?
-        //ogs_ipv6prefix_from_string(ssm->dst_ip_addr.addr6, OGS_IPV6_128_PREFIX_LEN, Ssm->dest_ip_addr->ipv6_prefix);
-        ogs_error("SSM with IPv6 prefix is not implemented");
+static bool parse_ssm_ip_addr(ogs_ip_t *ip, OpenAPI_ip_addr_t *IpAddr)
+{
+    if (IpAddr->ipv4_addr) {
+        if (ogs_ipv4_from_string(&ip->addr, IpAddr->ipv4_addr) != OGS_OK)
+            return false;
+        ip->ipv4 = 1;
+        ip->len = OGS_IPV4_LEN;
+        return true;
     }
-
-    return true;
+    if (IpAddr->ipv6_addr) {
+        if (ogs_ipv6addr_from_string(ip->addr6, IpAddr->ipv6_addr) != OGS_OK)
+            return false;
+        ip->ipv6 = 1;
+        ip->len = OGS_IPV6_LEN;
+        return true;
+    }
+    return false;
 }
 
 OpenAPI_ssm_t *ogs_sbi_build_ssm(ogs_ssm_t *ssm)

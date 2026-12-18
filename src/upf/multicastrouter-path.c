@@ -63,7 +63,7 @@ static int determine_input_interface(char *input_interface){
     }
 
     // otherwise, use the one available if there is only one in the host (other than lo or ogstun)
-    int number_of_interfaces;
+    int number_of_interfaces = ZERO_INTERFACES;
     int error = find_interface_name(input_interface, &number_of_interfaces);
     if(error == OGS_ERROR){
         ogs_error("Could not list network interfaces errno: %d", errno);
