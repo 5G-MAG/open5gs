@@ -5215,6 +5215,76 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(
     return NULL;
 }
 
+static bool mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi)
+{
+    return mbs_sess->tmgi && strcasecmp(mbs_sess->tmgi->mbs_service_id, tmgi->mbs_service_id) == 0 &&
+        ogs_plmn_id_mcc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mcc(&tmgi->plmn_id) &&
+        ogs_plmn_id_mnc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc(&tmgi->plmn_id) &&
+        ogs_plmn_id_mnc_len(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc_len(&tmgi->plmn_id);
+}
+
+/* Whether the TAI or the NR cell lies in the MBS service area (its TAIs and its cells) */
+static bool mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tai,
+        const ogs_nr_cgi_t *cgi)
+{
+    ogs_tai_t *area_tai = NULL;
+    ogs_ncgi_tai_t *ncgi_tai = NULL;
+
+    if (!area)
+        return false;
+    if (area->tai_list) {
+        ogs_list_for_each(area->tai_list, area_tai) {
+            if (memcmp(&area_tai->plmn_id, &tai->plmn_id, OGS_PLMN_ID_LEN) == 0 && area_tai->tac &&
+                    ogs_uint24_from_string_hexadecimal(area_tai->tac).v == tai->tac.v)
+                return true;
+        }
+    }
+    if (area->ncgi_tai_list) {
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai) {
+            ogs_ncgi_t *ncgi = NULL;
+
+            ogs_list_for_each(&ncgi_tai->cell_list, ncgi) {
+                if (memcmp(&ncgi->plmn_id, &cgi->plmn_id, OGS_PLMN_ID_LEN) == 0 && ncgi->nr_cell_id &&
+                        ogs_uint64_from_string_hexadecimal(ncgi->nr_cell_id) == cgi->cell_id)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
+        const ogs_nr_cgi_t *cgi)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tai);
+    ogs_assert(cgi);
+
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
+        if (mbs_sess->location_dependent && mbs_sess_has_tmgi(mbs_sess, tmgi) &&
+                mbs_service_area_covers(mbs_sess->mbs_service_area, tai, cgi))
+            return mbs_sess;
+    }
+
+    return NULL;
+}
+
+smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(tmgi);
+
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
+        if (mbs_sess_has_tmgi(mbs_sess, tmgi) && smf_mbs_sess_has_joined_ue(mbs_sess, sess_id))
+            return mbs_sess;
+    }
+
+    return NULL;
+}
+
 static smf_mbs_sess_t *smf_mbs_sess_add(void)
 {
     smf_mbs_sess_t *smf_mbs_sess = NULL;

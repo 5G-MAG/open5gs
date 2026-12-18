@@ -388,6 +388,13 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
         item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
         ogs_assert(item->mBS_SessionID);
         ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &item->mBS_SessionID->tMGI);
+
+        /* MBS Area Session ID (O, TS 38.413 V19.4.0 clause 9.3.1.211) of the part of a location dependent session */
+        if (mbs_sess->location_dependent) {
+            item->mBS_AreaSessionID = CALLOC(1, sizeof(*item->mBS_AreaSessionID));
+            ogs_assert(item->mBS_AreaSessionID);
+            *item->mBS_AreaSessionID = mbs_sess->area_session_id;
+        }
     }
 }
 
@@ -711,8 +718,9 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
     /*
      * MBS Session Setup or Modify Request List (O, TS 38.413 clause 9.3.1.212), criticality ignore in the module ("{ ID
      * id-MBSSessionSetuporModifyRequestList CRITICALITY ignore TYPE MBSSessionSetuporModifyRequestList PRESENCE optional }").
-     * Only the mandatory MBS Session ID of each recognized JOIN is filled; the Area Session ID, the QoS flow mapping and the MBS
-     * assistance information have no source in this SMF yet and stay absent.
+     * The MBS Session ID of each recognized JOIN is filled, and the MBS Area Session ID of a location dependent session (TS 23.247
+     * V19.3.0 clause 7.2.4.2.1); the QoS flow mapping and the MBS assistance information have no source in this SMF yet and stay
+     * absent.
      */
     if (mbs_nas_session_info_list) {
         NGAP_PDUSessionResourceModifyRequestTransferIEs_t *mbs_ie = NULL;
@@ -757,6 +765,13 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
             ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_SessionID);
             ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
                     &MBSSessionSetuporModifyRequestItem->mBS_SessionID->tMGI);
+
+            if (mbs_nas_session_info->has_area_session_id) {
+                MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID =
+                    CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID));
+                ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID);
+                *MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID = mbs_nas_session_info->area_session_id;
+            }
         }
     }
 

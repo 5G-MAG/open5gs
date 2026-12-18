@@ -626,7 +626,8 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
             continue;
         if (info->operation == SMF_MBS_NAS_OPERATION_JOIN && !joins)
             continue;
-        mbs_sess = smf_mbs_sess_find_by_tmgi(&info->tmgi);
+        mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&info->tmgi,
+                info->has_area_session_id, info->area_session_id);
         if (!mbs_sess)
             continue;
         if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
@@ -798,6 +799,43 @@ int gsm_handle_pdu_session_modification_request(
                      * merely parsed but holds no MBS Session Context for --
                      * see mbs_sess_found's own doc comment, mbs-nas.h. */
                     mbs_nas_session_info->mbs_sess_found = true;
+                }
+                /* TS 23.247 V19.3.0 clause 7.2.4.2.1: "The SMF check
+                 * whether the UE is inside MBS service areas of the location
+                 * dependent MBS session by comparing the User Location
+                 * Information of the UE provided by the AMF with the MBS
+                 * service areas received from the NRF." A join takes the
+                 * part of the TMGI that covers the UE, a leave the part the
+                 * PDU session joined. */
+                /* [Implementation-defined] The location is checked before the
+                 * authorization. */
+                if (mbs_sess && mbs_sess->location_dependent) {
+                    smf_mbs_sess_t *part =
+                        mbs_nas_session_info->operation ==
+                                SMF_MBS_NAS_OPERATION_JOIN ?
+                        smf_mbs_sess_find_by_tmgi_and_location(
+                                &mbs_nas_session_info->tmgi,
+                                &sess->nr_tai, &sess->nr_cgi) :
+                        smf_mbs_sess_find_joined_by_tmgi(
+                                &mbs_nas_session_info->tmgi, sess->id);
+
+                    if (part) {
+                        mbs_sess = part;
+                        mbs_nas_session_info->has_area_session_id = true;
+                        mbs_nas_session_info->area_session_id =
+                            part->area_session_id;
+                    } else if (mbs_nas_session_info->operation ==
+                            SMF_MBS_NAS_OPERATION_JOIN) {
+                        /* "If the UE is out of all MBS service area of the
+                         * location dependent MBS session, the SMF reject the
+                         * multicast session join request." */
+                        mbs_nas_session_info->rejection_cause =
+                            SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                        ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the "
+                                "UE is outside of all its MBS service areas",
+                                smf_ue->supi, sess->psi, mbs_sess->index);
+                        continue;
+                    }
                 }
                 if (!mbs_sess) {
                     /* TS 23.247 V18.8.0 cl.7.2.1.3 step 2's own "[Conditional]"

@@ -1455,6 +1455,12 @@ int smf_mbs_sess_shared_amf_remove(smf_mbs_sess_t *mbs_sess, const char *amf_ins
 /* The AMF reported its broadcast MBS session context released: the entry goes. */
 void smf_mbs_sess_context_released(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(ogs_tmgi_t *tmgi_to_find, bool has_area_session_id, uint16_t area_session_id);
+/* The part of a location dependent MBS session of \p tmgi whose MBS service area covers the TAI \p tai or the NR cell
+ * \p cgi (TS 23.247 V19.3.0 clause 7.2.4.2.1); NULL when none does */
+smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
+        const ogs_nr_cgi_t *cgi);
+/* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
+smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
 
 smf_mbs_subsc_t *smf_mbs_subsc_add(smf_mbs_sess_t *mbs_sess, uint32_t events, const char *notify_uri,

@@ -38,6 +38,8 @@ typedef enum {
 #define SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES 0x1
 /* "User is not authorized to use MBS service" */
 #define SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED 0x2
+/* "User is outside of local MBS service area" */
+#define SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA 0x4
 
 /* One "multicast MBS session information" entry (TS 24.501 clause 9.11.4.30)
  * out of the Requested MBS container IE. */
@@ -87,6 +89,10 @@ typedef struct smf_mbs_nas_session_info_s {
     /* Set by the caller for an accepted join: the MBS service area given to
      * the UE (NULL: none). */
     const ogs_mbs_service_area_t *service_area;
+    /* Set by the caller for an entry of a location dependent MBS session:
+     * the Area Session ID of the part the UE joins or leaves. */
+    bool has_area_session_id;
+    uint16_t area_session_id;
 } smf_mbs_nas_session_info_t;
 
 /*

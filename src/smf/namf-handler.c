@@ -929,6 +929,8 @@ static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *se
         info.mbs_sess_found = true;
         info.accepted = true;
         info.tmgi = *mbs_sess->tmgi;
+        info.has_area_session_id = mbs_sess->location_dependent;
+        info.area_session_id = mbs_sess->area_session_id;
 
         ogs_list_init(&mbs_list);
         ogs_list_add(&mbs_list, &info.lnode);
@@ -984,6 +986,8 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
         info.mbs_sess_found = true;
         info.accepted = true;
         info.tmgi = *mbs_sess->tmgi;
+        info.has_area_session_id = mbs_sess->location_dependent;
+        info.area_session_id = mbs_sess->area_session_id;
         ogs_list_init(&mbs_list);
         ogs_list_add(&mbs_list, &info.lnode);
         param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &mbs_list);

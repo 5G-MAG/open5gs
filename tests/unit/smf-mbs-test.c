@@ -8794,6 +8794,9 @@ static void test_join_gives_the_service_area(void)
     CHECK(length == 9 + (int)sizeof(area_octets) && memcmp(container + 9, area_octets, sizeof(area_octets)) == 0);
 
     f.mbs_a->location_dependent = true;
+    /* the UE is in the area of the part */
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
     CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
     length = join_command_container(container, sizeof(container));
     CHECK(length == 9 && container[0] == JOIN_DECISION_ACCEPTED);
@@ -10749,6 +10752,125 @@ static void test_reachability_goes_to_the_amf_of_each_ue(void)
     ogs_sbi_nf_instance_remove(amf2);
 }
 
+/* The MBS Area Session ID of the item of the MBS Session Setup or Modify Request List of a PDU Session Resource Modify Request
+ * Transfer: -1 without an item, -2 when the item has none */
+static long modify_transfer_area_session_id(ogs_pkbuf_t *pkbuf)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    long id = -1;
+    int i;
+
+    memset(&message, 0, sizeof(message));
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+                &message, sizeof(message), pkbuf) != OGS_OK)
+        return -1;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+        NGAP_MBSSessionSetuporModifyRequestList_t *list;
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList)
+            continue;
+        list = ie->value.choice.MBSSessionSetuporModifyRequestList;
+        if (list && list->list.count == 1)
+            id = list->list.array[0]->mBS_AreaSessionID ? *list->list.array[0]->mBS_AreaSessionID : -2;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    return id;
+}
+
+/* The same, of the item of the MBS Session Setup Request List of the PDU Session Resource Setup Request Transfer of \p sess */
+static long setup_transfer_area_session_id(smf_sess_t *sess)
+{
+    NGAP_PDUSessionResourceSetupRequestTransfer_t message;
+    ogs_pkbuf_t *pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    long id = -1;
+    int i;
+
+    memset(&message, 0, sizeof(message));
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer,
+                &message, sizeof(message), pkbuf) != OGS_OK) {
+        if (pkbuf)
+            ogs_pkbuf_free(pkbuf);
+        return -1;
+    }
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceSetupRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+        NGAP_MBSSessionSetupRequestList_t *list;
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList)
+            continue;
+        list = ie->value.choice.MBSSessionSetupRequestList;
+        if (list && list->list.count == 1)
+            id = list->list.array[0]->mBS_AreaSessionID ? *list->list.array[0]->mBS_AreaSessionID : -2;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
+    ogs_pkbuf_free(pkbuf);
+    return id;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.1: "The SMF check whether the UE is inside MBS service areas of the location dependent MBS
+ * session by comparing the User Location Information of the UE provided by the AMF with the MBS service areas received from
+ * the NRF." and "The SMF requests the AMF to transfer an N2 message to the RAN node using the Nsmf_PDUSession_UpdateSMContext
+ * response, to provide the NG-RAN with Multicast MBS session information which additionally includes the Area Session ID."
+ * and "If the UE is out of all MBS service area of the location dependent MBS session, the SMF reject the multicast session
+ * join request." A TMGI with parts in TAC 1 and TAC 2: a UE in TAC 2 joins the part of TAC 2, and its N2 SM information
+ * carries the Area Session ID of that part; the UE leaves that part; in TAC 3 its join is rejected with "User is outside of
+ * local MBS service area" (TS 24.501 V19.8.0 clause 9.11.4.31). */
+static void test_location_dependent_join_takes_the_part_of_the_ue(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    uint8_t octet4 = 0;
+    int rv;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    part[0] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result);
+    part[1] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("2", NULL), NULL, true, &result);
+    CHECK(part[0] && part[1]);
+    if (!part[0] || !part[1]) {
+        join_mbs_session_release(part[0]);
+        join_fixture_final(&f);
+        return;
+    }
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 2;
+
+    /* in TAC 2: the part of TAC 2, with its Area Session ID */
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    CHECK(!smf_mbs_sess_has_joined_ue(part[0], f.sess->id));
+    CHECK(modify_transfer_area_session_id(join_answer.n2) == part[1]->area_session_id);
+    /* the Service Request and the activation name the same part */
+    setup_transfer_ready(f.sess);
+    CHECK(setup_transfer_area_session_id(f.sess) == part[1]->area_session_id);
+    n1n2_sent_reset();
+    smf_mbs_activate_joined_ues(part[1]);
+    CHECK(n1n2_sent.count == 1 && modify_transfer_area_session_id(n1n2_sent.n2) == part[1]->area_session_id);
+    n1n2_sent_reset();
+
+    /* it leaves the part it joined, wherever it is now */
+    f.sess->nr_tai.tac.v = 3;
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK);
+    CHECK(ogs_list_empty(&part[1]->joined_sess_list));
+
+    /* in TAC 3, outside of both parts: rejected, cause "User is outside of local MBS service area" */
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == ((SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA << 5) | 0x3));
+    CHECK(ogs_list_empty(&part[0]->joined_sess_list));
+    CHECK(ogs_list_empty(&part[1]->joined_sess_list));
+
+    join_mbs_session_release(part[1]);
+    join_mbs_session_release(part[0]);
+    join_fixture_final(&f);
+}
+
 /* The PFCP modification of the QoS operations of a UE request */
 static struct {
     int count;
@@ -11202,6 +11324,7 @@ int main(void)
     test_activation_reaches_only_the_deactivated_user_planes();
     test_join_with_qos_operations_is_answered_with_them();
     test_reachability_goes_to_the_amf_of_each_ue();
+    test_location_dependent_join_takes_the_part_of_the_ue();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
