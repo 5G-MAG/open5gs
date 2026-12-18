@@ -2466,6 +2466,11 @@ def t_update_qer_that_is_not_valid_changes_nothing():
         bad('same QER twice', CAUSE_MANDATORY_INCORRECT, T_QER_ID, update_qer(1, gate=0x01), update_qer(1, qfi=4))
         bad('the second Update QER is not valid', CAUSE_MANDATORY_INCORRECT, T_QER_ID, update_qer(1, gate=0x01), update_qer(9, gate=0x01))
         bad('Update QER and a failing Update FAR', CAUSE_CONDITIONAL_MISSING, T_ADD_UNICAST, update_qer(1, gate=0x01), update_far(apply=APPLY_MBSU))
+        # fewer than the 10 fixed octets of an MBR or GBR (TS 29.244 table 8.1.2-1)
+        bad('MBR of 8 octets', CAUSE_INVALID_LENGTH, T_MBR,
+            ie(T_UPDATE_QER, [ie(T_QER_ID, struct.pack('>I', 1)), ie(T_GATE, b'\x01'), ie(T_MBR, b'\x00\x00\x00\x03\xe8' + b'\x00' * 3)]))
+        bad('GBR of 9 octets', CAUSE_INVALID_LENGTH, T_GBR,
+            ie(T_UPDATE_QER, [ie(T_QER_ID, struct.pack('>I', 1)), ie(T_GATE, b'\x01'), ie(T_GBR, b'\x00' * 9)]))
     finally:
         U.delete(s)
 
