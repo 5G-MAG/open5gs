@@ -1449,6 +1449,12 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         for (j = 0; j < i; j++)
             if (req->update_qer[j].qer_id.u32 == u->qer_id.u32)
                 FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
+        /* fewer than the 10 fixed octets of TS 29.244 table 8.1.2-1; a null length removes the bit rate */
+        if (u->maximum_bitrate.presence && u->maximum_bitrate.len && u->maximum_bitrate.len < OGS_PFCP_BITRATE_LEN)
+            FAIL(OGS_PFCP_CAUSE_INVALID_LENGTH, OGS_PFCP_MBR_TYPE);
+        if (u->guaranteed_bitrate.presence && u->guaranteed_bitrate.len &&
+                u->guaranteed_bitrate.len < OGS_PFCP_BITRATE_LEN)
+            FAIL(OGS_PFCP_CAUSE_INVALID_LENGTH, OGS_PFCP_GBR_TYPE);
     }
 
     /* A FAR or a QER that is removed is not used by a PDR that stays (after its Update PDR) */
