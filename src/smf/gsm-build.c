@@ -605,6 +605,20 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
 
     /* the answer to the Requested MBS container of the request, TS 24.501
      * V19.8.0 clause 6.3.2.2 */
+    /* [Not implemented] Jaime (UPV): an accepted join creates no QoS flows
+     * dedicated for multicast (Authorized QoS flow descriptions and QoS rules),
+     * though TS 24.501 V19.8.0 clauses 6.3.2.2 and 6.4.1.3: “shall use separate
+     * QoS flows dedicated for multicast”. They serve the 5GC Individual MBS
+     * traffic delivery and its fall-back, which is not implemented (the UE
+     * receives over the shared delivery):
+     * TS 23.247 V19.3.0 clause 3.1: “A unicast QoS Flow that belongs to the
+     * associated PDU Session and is used for 5GC Individual MBS traffic delivery
+     * method.”
+     * TS 23.247 V19.3.0 clause 6.6: “If 5GC Individual MBS traffic delivery
+     * method is used to deliver multicast data packets, the network may use
+     * dedicated QoS Flows for multicast data packets in a PDU session.”
+     * TS 23.247 V19.3.0 clause 7.2.1.3: “Based on operator policy, the SMF may
+     * prepare for 5GC Individual MBS traffic delivery fall-back.” */
     if (mbs_nas_session_info_list) {
         smf_mbs_nas_build_received_mbs_container(
                 mbs_nas_session_info_list, &mbs_buffer, &mbs_length);
@@ -642,6 +656,8 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
     ogs_assert(sess);
     ogs_assert(mbs_nas_session_info_list);
 
+    /* [Not implemented] Jaime (UPV): no QoS flows dedicated for multicast, as
+     * in gsm_build_pdu_session_modification_command_with_mbs() */
     smf_mbs_nas_build_received_mbs_container(
             mbs_nas_session_info_list, &buffer, &length);
     /* TS 24.501 V19.8.0 clause 6.3.2.2: "the SMF shall set the PTI IE of the
