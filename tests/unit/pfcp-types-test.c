@@ -253,6 +253,42 @@ static void sdf_filter_flow_description_func(abts_case *tc, void *data)
     }
 }
 
+/* TS 29.244 V19.6.0 clause 8.1.1: "Length: this field contains the length of the IE excluding the first four octets, which
+ * are common for all IEs (Type and Length) and is denoted "n" in Figure 8.1.1-1 and in Figure 8.1.1-2." A grouped IE of
+ * length 0 is present with no member, and the message is parsed, the IEs after it too: its handler answers the missing
+ * members (clause 7.6.6). */
+static void empty_grouped_ie_func(abts_case *tc, void *data)
+{
+    static const uint8_t octets[] = {
+        0x21, 50, 0x00, 37,                         /* Session Establishment Request with a SEID, length */
+        0, 0, 0, 0, 0, 0, 0, 0,                     /* SEID */
+        0x00, 0x00, 0x01, 0x00,                     /* sequence number, spare */
+        0x00, 60, 0x00, 5, 0x00, 127, 0, 0, 1,      /* Node ID: IPv4 127.0.0.1 */
+        0x00, 1, 0x00, 0,                           /* Create PDR of length 0 */
+        0x00, 3, 0x00, 8, 0x00, 108, 0x00, 4, 0, 0, 0, 1,  /* Create FAR: FAR ID 1 */
+    };
+    ogs_pkbuf_t *pkbuf = ogs_pkbuf_alloc(NULL, sizeof(octets));
+    ogs_pfcp_message_t *message = NULL;
+
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+    ogs_pkbuf_put_data(pkbuf, octets, sizeof(octets));
+    message = ogs_pfcp_parse_msg(pkbuf);
+    ABTS_PTR_NOTNULL(tc, message);
+    if (message) {
+        ogs_pfcp_session_establishment_request_t *req = &message->pfcp_session_establishment_request;
+
+        ABTS_INT_EQUAL(tc, 1, req->node_id.presence);
+        ABTS_INT_EQUAL(tc, 1, req->create_pdr[0].presence);
+        ABTS_INT_EQUAL(tc, 0, req->create_pdr[0].pdr_id.presence);
+        ABTS_INT_EQUAL(tc, 0, req->create_pdr[0].pdi.presence);
+        ABTS_INT_EQUAL(tc, 1, req->create_far[0].presence);
+        ABTS_INT_EQUAL(tc, 1, req->create_far[0].far_id.presence);
+        ABTS_INT_EQUAL(tc, 1, req->create_far[0].far_id.u32);
+        ogs_pfcp_message_free(message);
+    }
+    ogs_pkbuf_free(pkbuf);
+}
+
 abts_suite *test_pfcp_types(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -262,6 +298,7 @@ abts_suite *test_pfcp_types(abts_suite *suite)
     abts_run_test(suite, path_failure_report_peers_func, NULL);
     abts_run_test(suite, up_function_features_func, NULL);
     abts_run_test(suite, sdf_filter_flow_description_func, NULL);
+    abts_run_test(suite, empty_grouped_ie_func, NULL);
 
     return suite;
 }
