@@ -1970,6 +1970,13 @@ static void test_enforced_bit_rates(void)
     CHECK(update.flow_change.num_updated == 1 && update.flow_change.updated[0] == flow_of(mbs_sess, "1")->pdr);
     CHECK(update_qer_mbr(mbs_sess, &update.flow_change, flow_of(mbs_sess, "1")->pdr->qer->id, &mbr));
     CHECK(mbr == 8000000);
+    /* without QER Indications, which N4mb has not in the Update QER (TS 29.244 table 7.5.4.5-1) */
+    {
+        ogs_pfcp_message_t *msg = build_and_parse_modification(mbs_sess, &update.flow_change);
+
+        CHECK(msg && msg->pfcp_session_modification_request.update_qer[0].presence &&
+                !msg->pfcp_session_modification_request.update_qer[0].qer_indications.presence);
+    }
 
     /* another Session-AMBR: an Update QER of the non-GBR flow, nothing for NG-RAN */
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
