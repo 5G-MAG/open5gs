@@ -2133,6 +2133,40 @@ smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
     return SMF_MBS_SHARED_STORED;
 }
 
+/* The MBS session a ContextUpdate names: by TMGI, and for a location dependent multicast MBS session the part of
+ * its Area Session ID. Otherwise NULL, with the status, cause and detail of the error response. TS 29.532 V19.3.0
+ * clause 5.3.2.5.1: "The ContextUpdate service operation shall be used to start or terminate MBS data reception of a
+ * multicast MBS session, or for a location dependent multicast MBS session, for the part of an MBS session within an
+ * MBS service area." */
+static smf_mbs_sess_t *context_update_session(OpenAPI_nmbsmf_context_update_req_data_t *request, ogs_tmgi_t *tmgi,
+        int *status, const char **cause, const char **detail)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_tmgi(tmgi);
+
+    if (!mbs_sess) {
+        *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+        *cause = NMBSMF_MBSSESSION_UNKNOWN_TMGI;
+        *detail = "Requested ContextUpdate failed, unknown MBS session";
+        return NULL;
+    }
+    /* TS 29.532 V19.3.0 clause 6.2.6.2.5, areaSessionId: "This IE shall be present if this is a location dependent
+     * multicast MBS session." */
+    if (mbs_sess->location_dependent && !request->is_area_session_id) {
+        *status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        *cause = NMBSMF_MBSSESSION_MANDATORY_IE_MISSING;
+        *detail = "Requested ContextUpdate failed, no [areaSessionId] for a location dependent MBS session";
+        return NULL;
+    }
+    mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(tmgi, request->is_area_session_id,
+            (uint16_t)request->area_session_id);
+    if (!mbs_sess) {
+        *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+        *cause = "UNKNOWN_MBS_SERVICE_AREA";
+        *detail = "Requested ContextUpdate failed, the Area Session ID is not that of a part of the MBS session";
+    }
+    return mbs_sess;
+}
+
 /*
  * TS 29.532 V18.6.0, Nmbsmf_MBSSession ContextUpdate: TS 23.247 cl.7.2.1.4 steps 3-6 (the AMF invokes this
  * once it receives an NG-RAN node's own Distribution Setup request; this MB-SMF selects/verifies the
@@ -2159,6 +2193,8 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     OpenAPI_nmbsmf_context_update_req_data_t *ContextUpdateReqData = NULL;
     ogs_tmgi_t tmgi;
     smf_mbs_sess_t *mbs_sess = NULL;
+    int status = 0;
+    const char *cause = NULL, *detail = NULL;
 
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
@@ -2201,7 +2237,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_sbi_parse_tmgi(&tmgi, ContextUpdateReqData->mbs_session_id->tmgi);
 
-    mbs_sess = smf_mbs_sess_find_by_tmgi(&tmgi);
+    mbs_sess = context_update_session(ContextUpdateReqData, &tmgi, &status, &cause, &detail);
     /* UNCOMMITTED FIX: this used to free tmgi.mbs_service_id here, but
      * ogs_sbi_parse_tmgi() (lib/sbi/conv.c) does not duplicate the string --
      * "tmgi->mbs_service_id = Tmgi->mbs_service_id;" -- it aliases the same
@@ -2217,10 +2253,9 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
      * free precisely. code-derived, no spec claim. */
 
     if (!mbs_sess) {
-        ogs_warn("ContextUpdate: Unknown TMGI");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
-                message, "Not Found", "Requested ContextUpdate failed, unknown MBS session",
-                NMBSMF_MBSSESSION_UNKNOWN_TMGI);
+        ogs_warn("ContextUpdate: %s", detail);
+        ogs_sbi_server_send_error(stream, status, message,
+                status == OGS_SBI_HTTP_STATUS_BAD_REQUEST ? "Bad Request" : "Not Found", detail, cause);
         return false;
     }
 

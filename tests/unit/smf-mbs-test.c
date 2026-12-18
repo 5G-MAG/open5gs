@@ -2570,6 +2570,102 @@ static void test_shared_delivery_of_a_multicast_session(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The answer of the MB-SMF to a ContextUpdate of the AMF "amf-1" for NG-RAN node 000001, of the MBS session of TMGI
+ * C0DE01, with the Area Session ID \p area_session_id (none when negative) */
+static void context_update_for_area(int area_session_id)
+{
+    char text[512], area[32] = "";
+    cJSON *json;
+    ogs_sbi_message_t message;
+
+    if (area_session_id >= 0)
+        snprintf(area, sizeof(area), ",\"areaSessionId\":%d", area_session_id);
+    snprintf(text, sizeof(text),
+            "{\"nfcInstanceId\":\"amf-1\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"C0DE01\","
+            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},\"ranNodeId\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}%s}", area);
+    json = cJSON_Parse(text);
+    memset(&message, 0, sizeof(message));
+    message.NmbsmfContextUpdateReqData = json ? OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(json) : NULL;
+    if (json) cJSON_Delete(json);
+    CHECK(message.NmbsmfContextUpdateReqData != NULL);
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    tmgi_answer_body[0] = 0;
+    if (message.NmbsmfContextUpdateReqData) {
+        smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&tmgi_stream, &message);
+        OpenAPI_nmbsmf_context_update_req_data_free(message.NmbsmfContextUpdateReqData);
+    }
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.5.1: "The ContextUpdate service operation shall be used to start or terminate MBS data
+ * reception of a multicast MBS session, or for a location dependent multicast MBS session, for the part of an MBS session
+ * within an MBS service area."; clause 6.2.6.2.5, areaSessionId: "This IE shall be present if this is a location dependent
+ * multicast MBS session."; clause 6.2.3.2.4.2.2: "UNKNOWN_MBS_SERVICE_AREA, if the MBS Area Session ID in the request cannot
+ * be found for a location dependent MBS session." Two parts of one location dependent multicast MBS session, with Area
+ * Session IDs 1 and 2: the request for Area Session ID 2 is answered with the C-TEID of that part and its AMF is stored
+ * there; Area Session ID 3 is answered 404 UNKNOWN_MBS_SERVICE_AREA, no Area Session ID 400 MANDATORY_IE_MISSING. */
+static void test_context_update_takes_the_part_of_its_area_session_id(void)
+{
+    static ogs_tmgi_t tmgi;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    cJSON *json = cJSON_Parse(serv_info_2_text);
+    OpenAPI_mbs_service_info_t *info = OpenAPI_mbs_service_info_parseFromJSON(json);
+    smf_mbs_qos_flow_t *flow;
+    int i;
+
+    cJSON_Delete(json);
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"C0DE01";
+    ogs_plmn_id_build(&tmgi.plmn_id, 1, 1, 2);
+    part[0] = create_session(&tmgi, false, true, "1", NULL, &result);
+    part[1] = create_session(&tmgi, false, true, "2", NULL, &result);
+    CHECK(part[0] && part[1] && part[0]->area_session_id == 1 && part[1]->area_session_id == 2);
+    if (!part[0] || !part[1]) {
+        OpenAPI_mbs_service_info_free(info);
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        ogs_free(part[i]->service_type);
+        part[i]->service_type = ogs_strdup("MULTICAST");
+        smf_mbs_qos_flows_from_service_info(info, &part[i]->mbs_qos_flow_list);
+        ogs_list_for_each(&part[i]->mbs_qos_flow_list, flow)
+            flow->qfi = 1;
+        part[i]->ll_ssm.src_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+        part[i]->ll_ssm.dest_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001 + i);
+        part[i]->c_teid = 0x101 + i;
+    }
+    OpenAPI_mbs_service_info_free(info);
+
+    context_update_for_area(2);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(strstr(tmgi_answer_body, "\"cTeid\":258") != NULL);
+    CHECK(ogs_list_count(&part[1]->shared_node_list) == 1 && ogs_list_empty(&part[0]->shared_node_list));
+
+    context_update_for_area(3);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(strstr(tmgi_answer_body, "UNKNOWN_MBS_SERVICE_AREA") != NULL);
+
+    context_update_for_area(-1);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
+    CHECK(ogs_list_count(&part[1]->shared_node_list) == 1 && ogs_list_empty(&part[0]->shared_node_list));
+
+    smf_mbs_sess_release(part[0]);
+    smf_mbs_sess_release(part[1]);
+}
+
 static const char *const ran_a_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
 static const char *const ran_b_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
 
@@ -10471,6 +10567,7 @@ int main(void)
     test_deactivation_stops_forwarding();
     test_context_update_request();
     test_shared_delivery_of_a_multicast_session();
+    test_context_update_takes_the_part_of_its_area_session_id();
     test_multicast_n2_message_transfer();
     test_multicast_qos_update_transfer();
     test_multicast_area_update_goes_to_the_amfs();
