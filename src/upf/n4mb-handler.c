@@ -1670,8 +1670,15 @@ static void _release_buffered_packets(upf_mbs_sess_t *mbs_sess, ogs_pfcp_far_t *
         ogs_pfcp_pdr_t *pdr = ogs_pfcp_pdr_find(&mbs_sess->pfcp, far->buffered_gtpu_pdr_id[i]);
 
         if (pdr && pdr->far == far && (far->apply_action & (OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU))) {
-            uint32_t octets = buf->len;
+            /* the buffer holds the G-PDU: the MBS data is what follows the GTP-U header (TS 29.244 V19.6.0 clause
+             * 5.34.2.5, NOTE: "The measured volume corresponds to the volume of MBS data received from the AF or MBSTF
+             * that is transmitted downstreams towards at least one NG-RAN or UPF.") */
+            int header_len = ogs_gtpu_parse_header(NULL, buf);
+            uint32_t octets;
             bool counted = upf_mbs_far_has_destination(far);
+
+            ogs_assert(header_len > 0 && (uint32_t)header_len <= buf->len);     /* the G-PDU this UPF built */
+            octets = buf->len - header_len;
 
             ogs_pfcp_send_g_pdu_mbs(pdr, buf);
             if (counted)
