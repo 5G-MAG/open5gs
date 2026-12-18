@@ -227,6 +227,32 @@ static void up_function_features_func(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc, 0, f.octet5 | f.octet11 | f.octet12 | f.octet13);
 }
 
+/* An SDF Filter whose Flow Description cannot be compiled is a semantically invalid value (TS 29.244 V19.6.0 clause 7.6.8:
+ * "the receiver of a PFCP signalling message Request including a mandatory or a verifiable conditional information element
+ * with a semantically invalid Value shall discard the request"): it is reported, also when the Flow Description is empty */
+static void sdf_filter_flow_description_func(abts_case *tc, void *data)
+{
+    static const char *const invalid[] = { "", "permit", "garbage" };
+    uint8_t octets[64];
+    ogs_pfcp_tlv_pdi_t pdi;
+    size_t i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(invalid); i++) {
+        size_t len = strlen(invalid[i]);
+
+        memset(octets, 0, sizeof(octets));
+        octets[0] = 0x01;       /* FD */
+        octets[2] = (uint8_t)(len >> 8);
+        octets[3] = (uint8_t)len;
+        memcpy(octets + 4, invalid[i], len);
+        memset(&pdi, 0, sizeof(pdi));
+        pdi.sdf_filter[0].presence = 1;
+        pdi.sdf_filter[0].data = octets;
+        pdi.sdf_filter[0].len = (uint16_t)(4 + len);
+        ABTS_INT_EQUAL(tc, OGS_ERROR, ogs_pfcp_check_sdf_filters(&pdi));
+    }
+}
+
 abts_suite *test_pfcp_types(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -235,6 +261,7 @@ abts_suite *test_pfcp_types(abts_suite *suite)
     abts_run_test(suite, multicast_transport_information_c_teid_func, NULL);
     abts_run_test(suite, path_failure_report_peers_func, NULL);
     abts_run_test(suite, up_function_features_func, NULL);
+    abts_run_test(suite, sdf_filter_flow_description_func, NULL);
 
     return suite;
 }
