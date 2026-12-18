@@ -138,6 +138,45 @@ static void pfcp_qer_burst_update(abts_case *tc, void *data)
 }
 
 /*
+ * A Create PDR whose SDF Filter has a Flow Description that cannot be compiled is refused with "Mandatory IE incorrect"
+ * and the SDF Filter as the offending IE (TS 29.244 V19.6.0 clause 7.6.8), on N4 as on N4mb.
+ */
+static void pfcp_pdr_invalid_flow_description(abts_case *tc, void *data)
+{
+    static const char description[] = "garbage";
+    uint8_t octets[4 + sizeof(description)];
+    ogs_pfcp_tlv_create_pdr_t create;
+    ogs_pfcp_pdr_t *out = NULL;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    memset(octets, 0, sizeof(octets));
+    octets[0] = 0x01;       /* FD */
+    octets[3] = (uint8_t)strlen(description);
+    memcpy(octets + 4, description, strlen(description));
+
+    memset(&create, 0, sizeof(create));
+    create.presence = 1;
+    create.pdr_id.presence = 1;
+    create.pdr_id.u16 = 1;
+    create.far_id.presence = 1;
+    create.far_id.u32 = 1;
+    create.pdi.presence = 1;
+    create.pdi.source_interface.presence = 1;
+    create.pdi.source_interface.u8 = OGS_PFCP_INTERFACE_CORE;
+    create.pdi.sdf_filter[0].presence = 1;
+    create.pdi.sdf_filter[0].data = octets;
+    create.pdi.sdf_filter[0].len = (uint16_t)(4 + strlen(description));
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, NULL, out);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_SDF_FILTER_TYPE, offending);
+
+    qer_indications_teardown();
+}
+
+/*
  * QoS flow identifier of an Update QER (TS 29.244 V19.6.0 table 7.5.4.5-1: "This IE shall be present if it needs to be
  * modified."): present, it is the new QFI of the QER; absent, the QFI stays.
  */
@@ -405,6 +444,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_burst_create, NULL);
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
     abts_run_test(suite, pfcp_qer_update_qfi, NULL);
+    abts_run_test(suite, pfcp_pdr_invalid_flow_description, NULL);
     abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);
     abts_run_test(suite, pfcp_qer_bitrate_length, NULL);
