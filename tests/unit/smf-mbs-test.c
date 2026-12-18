@@ -8146,6 +8146,94 @@ static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_no
     join_fixture_final(&f);
 }
 
+/* What the PDU Session Resource Setup Request Transfer of \p sess needs: its type, the N3 address of the UPF and a QoS flow */
+static void setup_transfer_ready(smf_sess_t *sess)
+{
+    smf_bearer_t *qos_flow = smf_qos_flow_add(sess);
+
+    ogs_assert(qos_flow);
+    qos_flow->qos.index = 9;
+    qos_flow->qos.arp.priority_level = 8;
+    sess->session.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    ogs_assert(ogs_getaddrinfo(&sess->local_ul_addr, AF_INET, "127.0.0.7", OGS_GTPV1_U_UDP_PORT, 0) == OGS_OK);
+}
+
+/* The MBS Session Setup Request List of the PDU Session Resource Setup Request Transfer of \p sess: the number of items,
+ * -1 when the transfer cannot be built or decoded; the MBS Service ID of item i goes to ids[i] (up to max) */
+static int setup_transfer_mbs_sessions(smf_sess_t *sess, char ids[][7], int max)
+{
+    NGAP_PDUSessionResourceSetupRequestTransfer_t message;
+    ogs_pkbuf_t *pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    int i, j, count = -1;
+
+    if (!pkbuf)
+        return -1;
+    memset(&message, 0, sizeof(message));
+    if (ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message, sizeof(message), pkbuf) == OGS_OK) {
+        count = 0;
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_PDUSessionResourceSetupRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+            NGAP_MBSSessionSetupRequestList_t *list;
+
+            if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList)
+                continue;
+            list = ie->value.choice.MBSSessionSetupRequestList;
+            count = list->list.count;
+            for (j = 0; j < count && j < max; j++) {
+                ogs_tmgi_t tmgi;
+
+                ogs_ngap_ASN_to_5gs_tmgi(&list->list.array[j]->mBS_SessionID->tMGI, &tmgi);
+                ogs_cpystrn(ids[j], tmgi.mbs_service_id, 7);
+                ogs_free(tmgi.mbs_service_id);
+            }
+        }
+        ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
+    }
+    ogs_pkbuf_free(pkbuf);
+    return count;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.8: "When the service request procedure is executed, the SMF provides the MBS session
+ * information indicating that the UE joined the MBS session to the NG-RAN within N2 SM container for the associated PDU
+ * Session." The PDU Session Resource Setup Request Transfer of a PDU session names, in its MBS Session Setup Request List
+ * (TS 38.413 V19.4.0 clause 9.3.1.211), the MBS sessions the PDU session joined and no other. */
+static void test_setup_transfer_names_the_joined_mbs_sessions(void)
+{
+    join_fixture_t f;
+    smf_ue_t *other_ue;
+    smf_sess_t *other;
+    char ids[2][7];
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    setup_transfer_ready(f.sess);
+    other_ue = smf_ue_add_by_supi((char *)"imsi-001011234567804");
+    other = other_ue ? smf_sess_add_by_psi(other_ue, 1) : NULL;
+    CHECK(other != NULL);
+    if (!other) {
+        join_fixture_final(&f);
+        return;
+    }
+
+    /* joined to none */
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 0);
+
+    /* joined to B by its Requested MBS container; another PDU session joined to A */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_B, NULL) == OGS_OK);
+    smf_mbs_sess_add_joined_ue(f.mbs_a, other->id);
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 1 && strcmp(ids[0], MBS_JOIN_TMGI_B) == 0);
+
+    /* joined to both */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 2);
+
+    /* left both */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B) == OGS_OK);
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 0);
+
+    smf_ue_remove(other_ue);
+    join_fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -8249,6 +8337,7 @@ int main(void)
     test_refused_join_keeps_the_pdu_session();
     test_refused_join_in_a_request_of_several_tmgis();
     test_pdu_session_is_used_after_a_refused_join();
+    test_setup_transfer_names_the_joined_mbs_sessions();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 
