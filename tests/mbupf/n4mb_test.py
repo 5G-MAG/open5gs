@@ -365,6 +365,10 @@ def t_U01_3_missing_node_id():
     r = U.establish(replace_ie(good(), T_NODE_ID, None))
     assert r and cause(r) == CAUSE_MANDATORY_MISSING, 'cause %s' % (cause(r) if r else None)
     assert offending(r) == T_NODE_ID, 'offending IE %s, want %d' % (offending(r), T_NODE_ID)
+    # an N4 session (no MBS Session N4mb Control Information) is answered the same way
+    r = U.establish(replace_ie(replace_ie(good(0x1001), T_NODE_ID, None), T_N4MB_CTRL, None))
+    assert r and cause(r) == CAUSE_MANDATORY_MISSING and offending(r) == T_NODE_ID, \
+        'N4 session: cause %s offending %s' % (cause(r) if r else None, offending(r) if r else None)
     # the rejected request leaves nothing behind: the same CP F-SEID can be used again
     accepted_and_deleted(U.establish(good()), 'after the rejection')
 
