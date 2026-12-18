@@ -302,6 +302,42 @@ static void test_transport_level_marking(int family)
     close(tx);
 }
 
+/* TS 23.501 V19.9.0 clause 5.7.3.6: "The Averaging window represents the duration over which the GFBR and MFBR shall be
+ * calculated (e.g. in the (R)AN, UPF, UE)." The Maximum Bitrate of the QER of an MBS flow is measured over the window
+ * configured in the UPF, on the monotonic clock: at 1 Mbit/s and 2000 ms, a burst of 1400-octet packets passes up to
+ * 250 000 octets, the next one is dropped, and the rate refills the window. */
+static void test_mbs_maximum_bitrate_window(void)
+{
+    ogs_pfcp_qer_t qer;
+    ogs_time_t now = ogs_time_from_sec(1000);
+    int i, passed = 0;
+
+    memset(&qer, 0, sizeof(qer));
+    qer.mbr.downlink = 1000000;
+    upf_self()->qer_averaging_window = 2000;
+
+    /* a QER without a Maximum Bitrate lets everything through */
+    {
+        ogs_pfcp_qer_t open;
+
+        memset(&open, 0, sizeof(open));
+        CHECK(upf_mbs_qer_admits(&open, 1400, now));
+    }
+
+    for (i = 0; i < 10; i++)
+        passed += upf_mbs_qer_admits(&qer, 1400, now);
+    CHECK(passed == 10);
+    for (i = 10; i < 200; i++)
+        passed += upf_mbs_qer_admits(&qer, 1400, now);
+    CHECK(passed == 250000 / 1400);
+
+    /* one second later the rate has given 125 000 octets back */
+    passed = 0;
+    for (i = 0; i < 200; i++)
+        passed += upf_mbs_qer_admits(&qer, 1400, now + ogs_time_from_sec(1));
+    CHECK(passed == (125000 + 250000 % 1400) / 1400);
+}
+
 int main(void)
 {
     ogs_core_initialize();
@@ -311,6 +347,7 @@ int main(void)
     ogs_log_install_domain(&__ogs_gtp_domain, "gtp", ogs_core()->log.level);
     test_tunnel_recv();
     test_far_drop();
+    test_mbs_maximum_bitrate_window();
     test_gate_status();
     test_transport_level_marking(AF_INET);
     test_transport_level_marking(AF_INET6);

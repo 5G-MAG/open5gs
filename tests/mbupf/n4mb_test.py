@@ -1128,8 +1128,10 @@ def mbr_qer(mbr_kbps):
 @test
 def t_U13_4_maximum_bitrate_is_enforced_on_the_mbs_data():
     # TS 29.244 V18.10.0 Table 7.5.2.5-1, Maximum Bitrate: "This IE shall be present if an MBR enforcement action shall be
-    # applied to packets matching this PDR." Without it all packets of a burst pass; with 1 kbps (a packet of the test takes
-    # far longer than the burst lasts) the first and a second on credit pass and the rest are discarded.
+    # applied to packets matching this PDR." Without it all packets of a burst pass; with 1 kbps, measured over the averaging
+    # window of the UPF (2000 ms by default, a burst of at least 3000 octets), two packets of 1028 octets pass and the rest
+    # are discarded.
+    payload = b'mbs-data' + bytes(992)
     seen = {}
     for name, mbr in (('no MBR', 0), ('1 kbps', 1)):
         r = U.establish(replace_ie(mc_request(0xd011 + mbr, b'\x02' + V4G, None), T_CREATE_QER, mbr_qer(mbr)))
@@ -1137,14 +1139,14 @@ def t_U13_4_maximum_bitrate_is_enforced_on_the_mbs_data():
         lst = N3mbListener(mc_group_of(r))
         try:
             for _ in range(6):
-                send_multicast('10.46.0.1', '232.1.1.1')
+                send_multicast('10.46.0.1', '232.1.1.1', payload=payload)
             time.sleep(0.5)
             seen[name] = sum(1 for p in lst.packets() if b'mbs-data' in p)
         finally:
             lst.close()
             U.delete(s)
     assert seen['no MBR'] == 6, 'without a Maximum Bitrate %d of 6 packets passed' % seen['no MBR']
-    assert 1 <= seen['1 kbps'] <= 2, 'with 1 kbps %d of 6 packets passed' % seen['1 kbps']
+    assert seen['1 kbps'] == 2, 'with 1 kbps %d of 6 packets passed' % seen['1 kbps']
 
 
 def gtpu_parse(p):

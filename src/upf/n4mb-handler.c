@@ -2063,6 +2063,14 @@ bool upf_mbs_far_drops_packets(const ogs_pfcp_far_t *far)
     return far && (far->apply_action & OGS_PFCP_APPLY_ACTION_DROP);
 }
 
+bool upf_mbs_qer_admits(ogs_pfcp_qer_t *qer, uint32_t octets, ogs_time_t now)
+{
+    /* No averaging window comes over N4mb. TS 29.244 V19.6.0 clause 7.5.2.5: "For a GBR QoS flow, as 5QI is not signalled
+     * over N4, one default averaging window shall be pre-configured in the UPF." [Implementation-defined] For the
+     * Session-AMBR of a non-GBR flow the same configured window (upf.qer_averaging_window), as for the unicast flows. */
+    return ogs_pfcp_qer_rate_allow(qer, true, octets, now, upf_self()->qer_averaging_window);
+}
+
 static void _mbs_tunnel_poll_handler(short when, ogs_socket_t fd, void *data)
 {
     upf_mbs_sess_t *mbs_sess = data;
