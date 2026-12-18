@@ -36,7 +36,8 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
                                                 * if this transfer carries no
                                                 * MBS join/leave content */);
 ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
-        smf_sess_t *sess, NGAP_Cause_PR group, long cause);
+        smf_sess_t *sess, NGAP_Cause_PR group, long cause,
+        ogs_list_t *mbs_nas_session_info_list /* or NULL */);
 
 ogs_pkbuf_t *ngap_build_pdu_session_resource_release_command_transfer(
         smf_sess_t *sess, int state, NGAP_Cause_PR group, long cause);

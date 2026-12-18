@@ -30,6 +30,7 @@
 #include "mbs-pcf.h"
 #include "mbs-update.h"
 #include "mbs-join.h"
+#include "mbs-nas.h"
 
 static smf_context_t self;
 static ogs_diam_config_t g_diam_conf;
@@ -2628,6 +2629,8 @@ void smf_sess_remove(smf_sess_t *sess)
     OGS_TLV_CLEAR_DATA(&sess->gtp.v1.qos);
 
     OGS_NAS_CLEAR_DATA(&sess->nas.ue_epco);
+
+    smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
 
     for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
         OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);

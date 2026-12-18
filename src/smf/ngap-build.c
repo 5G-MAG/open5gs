@@ -704,6 +704,134 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
             &asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
 }
 
+/* The MBS sessions that a Requested MBS container joins and leaves, in a PDU Session Resource Modify Request Transfer */
+static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t *message,
+        ogs_list_t *mbs_nas_session_info_list)
+{
+    /*
+     * MBS Session Setup or Modify Request List (O, TS 38.413 clause 9.3.1.212), criticality ignore in the module ("{ ID
+     * id-MBSSessionSetuporModifyRequestList CRITICALITY ignore TYPE MBSSessionSetuporModifyRequestList PRESENCE optional }").
+     * Only the mandatory MBS Session ID of each recognized JOIN is filled; the Area Session ID, the QoS flow mapping and the MBS
+     * assistance information have no source in this SMF yet and stay absent.
+     */
+    if (mbs_nas_session_info_list) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *mbs_ie = NULL;
+        NGAP_MBSSessionSetuporModifyRequestList_t *MBSSessionSetuporModifyRequestList = NULL;
+        NGAP_MBSSessionSetuporModifyRequestItem_t *MBSSessionSetuporModifyRequestItem = NULL;
+        smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
+
+        ogs_list_for_each(mbs_nas_session_info_list, mbs_nas_session_info) {
+            /* mbs_sess_found (mbs-nas.h) is set by the caller's correlation step only when smf_mbs_sess_find_by_tmgi() found a
+             * live MBS Session Context for the entry: a well-formed JOIN for a TMGI this SMF holds no session for must not be
+             * reported to the gNB. Nor is a join the caller does not take (accepted). */
+            if (!mbs_nas_session_info->recognized ||
+                mbs_nas_session_info->operation != SMF_MBS_NAS_OPERATION_JOIN ||
+                !mbs_nas_session_info->mbs_sess_found ||
+                !mbs_nas_session_info->accepted)
+                continue;
+
+            if (!mbs_ie) {
+                mbs_ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
+                ogs_assert(mbs_ie);
+                ASN_SEQUENCE_ADD(message->protocolIEs, mbs_ie);
+
+                mbs_ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList;
+                mbs_ie->criticality = NGAP_Criticality_ignore;
+                mbs_ie->value.present =
+                    NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_MBSSessionSetuporModifyRequestList;
+
+                MBSSessionSetuporModifyRequestList =
+                    CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestList));
+                ogs_assert(MBSSessionSetuporModifyRequestList);
+                mbs_ie->value.choice.MBSSessionSetuporModifyRequestList = MBSSessionSetuporModifyRequestList;
+            }
+
+            MBSSessionSetuporModifyRequestItem =
+                CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem));
+            ogs_assert(MBSSessionSetuporModifyRequestItem);
+            ASN_SEQUENCE_ADD(&MBSSessionSetuporModifyRequestList->list, MBSSessionSetuporModifyRequestItem);
+
+            /* MBS Session ID (M), clause 9.3.1.206, TMGI form only, as the Broadcast transfers above */
+            MBSSessionSetuporModifyRequestItem->mBS_SessionID =
+                CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_SessionID));
+            ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_SessionID);
+            ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
+                    &MBSSessionSetuporModifyRequestItem->mBS_SessionID->tMGI);
+        }
+    }
+
+    /* MBS Session To Release List -- TS 38.413 cl.9.3.4.3 (O), cl.9.3.1.215:
+     * both MBS Session ID and Cause are mandatory on the item (no optional
+     * fields). Cause: this SMF has no MBS-specific cause source (none exists
+     * in TS 38.413's own Cause CHOICE for this); NGAP_Cause_PR_nas /
+     * NGAP_CauseNas_normal_release is used as the closest existing,
+     * standardized cause for an expected, UE-initiated release, not a
+     * failure -- the same reasoning already used for this SMF's own
+     * 5GSM-cause choice on the analogous "no MBS-specific value exists" join-
+     * authorization-reject case (smf_ue_mbs_join_authorized() call site,
+     * gsm-handler.c). */
+    if (mbs_nas_session_info_list) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *mbs_release_ie = NULL;
+        NGAP_MBSSessionToReleaseList_t *MBSSessionToReleaseList = NULL;
+        NGAP_MBSSessionToReleaseItem_t *MBSSessionToReleaseItem = NULL;
+        smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
+
+        ogs_list_for_each(mbs_nas_session_info_list, mbs_nas_session_info) {
+            /* The same gate as the JOIN block above, for LEAVE:
+             * recognized, LEAVE, and correlated to a live MBS Session
+             * Context this SMF actually holds; and of a session the PDU
+             * session joined (accepted). */
+            if (!mbs_nas_session_info->recognized ||
+                mbs_nas_session_info->operation != SMF_MBS_NAS_OPERATION_LEAVE ||
+                !mbs_nas_session_info->mbs_sess_found ||
+                !mbs_nas_session_info->accepted)
+                continue;
+
+            if (!mbs_release_ie) {
+                mbs_release_ie = CALLOC(1,
+                        sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
+                ogs_assert(mbs_release_ie);
+                ASN_SEQUENCE_ADD(message->protocolIEs, mbs_release_ie);
+
+                mbs_release_ie->id = NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList;
+                /* 38413-h30.asn: "{ ID id-MBSSessionToReleaseList
+                 * CRITICALITY ignore TYPE MBSSessionToReleaseList
+                 * PRESENCE optional }" -- confirmed independently of the
+                 * JOIN IE above, not assumed to match it. */
+                mbs_release_ie->criticality = NGAP_Criticality_ignore;
+                mbs_release_ie->value.present =
+                    NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_MBSSessionToReleaseList;
+
+                MBSSessionToReleaseList =
+                    CALLOC(1, sizeof(*MBSSessionToReleaseList));
+                ogs_assert(MBSSessionToReleaseList);
+                mbs_release_ie->value.choice.MBSSessionToReleaseList = MBSSessionToReleaseList;
+            }
+
+            MBSSessionToReleaseItem =
+                CALLOC(1, sizeof(*MBSSessionToReleaseItem));
+            ogs_assert(MBSSessionToReleaseItem);
+            ASN_SEQUENCE_ADD(&MBSSessionToReleaseList->list,
+                    MBSSessionToReleaseItem);
+
+            /* MBS Session ID (M) -- 9.3.1.206, TMGI form only, same encoding
+             * call as the JOIN item above. */
+            MBSSessionToReleaseItem->mBS_SessionID =
+                CALLOC(1, sizeof(*MBSSessionToReleaseItem->mBS_SessionID));
+            ogs_assert(MBSSessionToReleaseItem->mBS_SessionID);
+            ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
+                    &MBSSessionToReleaseItem->mBS_SessionID->tMGI);
+
+            /* Cause (M) -- see this block's own comment above. */
+            MBSSessionToReleaseItem->cause = CALLOC(1, sizeof(*MBSSessionToReleaseItem->cause));
+            ogs_assert(MBSSessionToReleaseItem->cause);
+            MBSSessionToReleaseItem->cause->present = NGAP_Cause_PR_nas;
+            MBSSessionToReleaseItem->cause->choice.nas =
+                NGAP_CauseNas_normal_release;
+        }
+    }
+}
+
 ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         smf_sess_t *sess, bool include_gbr,
         ogs_list_t *mbs_nas_session_info_list)
@@ -864,135 +992,15 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         }
     }
 
-    /*
-     * MBS Session Setup or Modify Request List (O, TS 38.413 clause 9.3.1.212), criticality ignore in the module ("{ ID
-     * id-MBSSessionSetuporModifyRequestList CRITICALITY ignore TYPE MBSSessionSetuporModifyRequestList PRESENCE optional }").
-     * Only the mandatory MBS Session ID of each recognized JOIN is filled; the Area Session ID, the QoS flow mapping and the MBS
-     * assistance information have no source in this SMF yet and stay absent.
-     */
-    if (mbs_nas_session_info_list) {
-        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *mbs_ie = NULL;
-        NGAP_MBSSessionSetuporModifyRequestList_t *MBSSessionSetuporModifyRequestList = NULL;
-        NGAP_MBSSessionSetuporModifyRequestItem_t *MBSSessionSetuporModifyRequestItem = NULL;
-        smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
-
-        ogs_list_for_each(mbs_nas_session_info_list, mbs_nas_session_info) {
-            /* mbs_sess_found (mbs-nas.h) is set by the caller's correlation step only when smf_mbs_sess_find_by_tmgi() found a
-             * live MBS Session Context for the entry: a well-formed JOIN for a TMGI this SMF holds no session for must not be
-             * reported to the gNB. Nor is a join the caller does not take (accepted). */
-            if (!mbs_nas_session_info->recognized ||
-                mbs_nas_session_info->operation != SMF_MBS_NAS_OPERATION_JOIN ||
-                !mbs_nas_session_info->mbs_sess_found ||
-                !mbs_nas_session_info->accepted)
-                continue;
-
-            if (!mbs_ie) {
-                mbs_ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
-                ogs_assert(mbs_ie);
-                ASN_SEQUENCE_ADD(message.protocolIEs, mbs_ie);
-
-                mbs_ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList;
-                mbs_ie->criticality = NGAP_Criticality_ignore;
-                mbs_ie->value.present =
-                    NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_MBSSessionSetuporModifyRequestList;
-
-                MBSSessionSetuporModifyRequestList =
-                    CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestList));
-                ogs_assert(MBSSessionSetuporModifyRequestList);
-                mbs_ie->value.choice.MBSSessionSetuporModifyRequestList = MBSSessionSetuporModifyRequestList;
-            }
-
-            MBSSessionSetuporModifyRequestItem =
-                CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem));
-            ogs_assert(MBSSessionSetuporModifyRequestItem);
-            ASN_SEQUENCE_ADD(&MBSSessionSetuporModifyRequestList->list, MBSSessionSetuporModifyRequestItem);
-
-            /* MBS Session ID (M), clause 9.3.1.206, TMGI form only, as the Broadcast transfers above */
-            MBSSessionSetuporModifyRequestItem->mBS_SessionID =
-                CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_SessionID));
-            ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_SessionID);
-            ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
-                    &MBSSessionSetuporModifyRequestItem->mBS_SessionID->tMGI);
-        }
-    }
-
-    /* MBS Session To Release List -- TS 38.413 cl.9.3.4.3 (O), cl.9.3.1.215:
-     * both MBS Session ID and Cause are mandatory on the item (no optional
-     * fields). Cause: this SMF has no MBS-specific cause source (none exists
-     * in TS 38.413's own Cause CHOICE for this); NGAP_Cause_PR_nas /
-     * NGAP_CauseNas_normal_release is used as the closest existing,
-     * standardized cause for an expected, UE-initiated release, not a
-     * failure -- the same reasoning already used for this SMF's own
-     * 5GSM-cause choice on the analogous "no MBS-specific value exists" join-
-     * authorization-reject case (smf_ue_mbs_join_authorized() call site,
-     * gsm-handler.c). */
-    if (mbs_nas_session_info_list) {
-        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *mbs_release_ie = NULL;
-        NGAP_MBSSessionToReleaseList_t *MBSSessionToReleaseList = NULL;
-        NGAP_MBSSessionToReleaseItem_t *MBSSessionToReleaseItem = NULL;
-        smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
-
-        ogs_list_for_each(mbs_nas_session_info_list, mbs_nas_session_info) {
-            /* The same gate as the JOIN block above, for LEAVE:
-             * recognized, LEAVE, and correlated to a live MBS Session
-             * Context this SMF actually holds; and of a session the PDU
-             * session joined (accepted). */
-            if (!mbs_nas_session_info->recognized ||
-                mbs_nas_session_info->operation != SMF_MBS_NAS_OPERATION_LEAVE ||
-                !mbs_nas_session_info->mbs_sess_found ||
-                !mbs_nas_session_info->accepted)
-                continue;
-
-            if (!mbs_release_ie) {
-                mbs_release_ie = CALLOC(1,
-                        sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
-                ogs_assert(mbs_release_ie);
-                ASN_SEQUENCE_ADD(message.protocolIEs, mbs_release_ie);
-
-                mbs_release_ie->id = NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList;
-                /* 38413-h30.asn: "{ ID id-MBSSessionToReleaseList
-                 * CRITICALITY ignore TYPE MBSSessionToReleaseList
-                 * PRESENCE optional }" -- confirmed independently of the
-                 * JOIN IE above, not assumed to match it. */
-                mbs_release_ie->criticality = NGAP_Criticality_ignore;
-                mbs_release_ie->value.present =
-                    NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_MBSSessionToReleaseList;
-
-                MBSSessionToReleaseList =
-                    CALLOC(1, sizeof(*MBSSessionToReleaseList));
-                ogs_assert(MBSSessionToReleaseList);
-                mbs_release_ie->value.choice.MBSSessionToReleaseList = MBSSessionToReleaseList;
-            }
-
-            MBSSessionToReleaseItem =
-                CALLOC(1, sizeof(*MBSSessionToReleaseItem));
-            ogs_assert(MBSSessionToReleaseItem);
-            ASN_SEQUENCE_ADD(&MBSSessionToReleaseList->list,
-                    MBSSessionToReleaseItem);
-
-            /* MBS Session ID (M) -- 9.3.1.206, TMGI form only, same encoding
-             * call as the JOIN item above. */
-            MBSSessionToReleaseItem->mBS_SessionID =
-                CALLOC(1, sizeof(*MBSSessionToReleaseItem->mBS_SessionID));
-            ogs_assert(MBSSessionToReleaseItem->mBS_SessionID);
-            ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
-                    &MBSSessionToReleaseItem->mBS_SessionID->tMGI);
-
-            /* Cause (M) -- see this block's own comment above. */
-            MBSSessionToReleaseItem->cause = CALLOC(1, sizeof(*MBSSessionToReleaseItem->cause));
-            ogs_assert(MBSSessionToReleaseItem->cause);
-            MBSSessionToReleaseItem->cause->present = NGAP_Cause_PR_nas;
-            MBSSessionToReleaseItem->cause->choice.nas =
-                NGAP_CauseNas_normal_release;
-        }
-    }
+    mbs_session_lists_add(&message, mbs_nas_session_info_list);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
 }
 
 ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
-        smf_sess_t *sess, NGAP_Cause_PR group, long cause)
+        smf_sess_t *sess, NGAP_Cause_PR group, long cause,
+        ogs_list_t *mbs_nas_session_info_list)
 {
     NGAP_PDUSessionResourceModifyRequestTransfer_t message;
 
@@ -1071,6 +1079,8 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
 
         }
     }
+
+    mbs_session_lists_add(&message, mbs_nas_session_info_list);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);

@@ -36,6 +36,8 @@ typedef enum {
 /* Rejection cause "Insufficient resources" of a Received MBS information
  * (TS 24.501 clause 9.11.4.31, bits 6 to 8 of octet 4) */
 #define SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES 0x1
+/* "User is not authorized to use MBS service" */
+#define SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED 0x2
 
 /* One "multicast MBS session information" entry (TS 24.501 clause 9.11.4.30)
  * out of the Requested MBS container IE. */

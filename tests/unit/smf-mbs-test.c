@@ -35,6 +35,8 @@
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
 #include "gsm-handler.h"
+#include "gsm-build.h"
+#include "mbs-nas.h"
 #include "mbs-chf.h"
 #include "asn_internal.h"
 
@@ -10682,6 +10684,119 @@ static void test_activation_reaches_only_the_deactivated_user_planes(void)
     ogs_sbi_nf_instance_remove(amf);
 }
 
+/* The PFCP modification of the QoS operations of a UE request */
+static struct {
+    int count;
+    uint64_t flags;
+} qos_pfcp_sent;
+
+int __wrap_smf_5gc_pfcp_send_qos_flow_list_modification_request(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, uint64_t flags, ogs_time_t duration);
+int __wrap_smf_5gc_pfcp_send_qos_flow_list_modification_request(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, uint64_t flags, ogs_time_t duration)
+{
+    qos_pfcp_sent.count++;
+    qos_pfcp_sent.flags = flags;
+    return OGS_OK;
+}
+
+/* TS 24.501 V19.8.0 clause 6.3.2.2: "If the network-requested PDU session modification procedure is triggered by a
+ * UE-requested PDU session modification procedure and the UE has included the Requested MBS container IE in the PDU SESSION
+ * MODIFICATION REQUEST message with the MBS operation set to "Join multicast MBS session", the SMF:" includes the TMGIs that
+ * the UE may join and those that it may not, with the reason, in the Received MBS container IE. A request with QoS
+ * operations and a Requested MBS container is answered once the UPF takes the QoS operations: the PDU SESSION MODIFICATION
+ * COMMAND carries the Received MBS container (A accepted, B rejected as not authorized) and the N2 SM information names A.
+ * Until then the PDU session has not joined. */
+static void test_join_with_qos_operations_is_answered_with_them(void)
+{
+    join_fixture_t f;
+    smf_bearer_t *flow;
+    uint8_t descriptions[8];
+    ogs_pkbuf_t *n1, *n2;
+    ogs_nas_5gs_message_t nas;
+    int rv;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    flow = smf_qos_flow_add(f.sess);
+    ogs_assert(flow);
+    flow->qos.index = 9;
+    flow->qos.arp.priority_level = 8;
+    /* modify the QoS flow: MFBR uplink 10 Mbps */
+    descriptions[0] = flow->qfi;
+    descriptions[1] = OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION << 5;
+    descriptions[2] = 0x41;
+    descriptions[3] = 0x04;
+    descriptions[4] = 3;
+    descriptions[5] = 0x06;
+    descriptions[6] = 0x00;
+    descriptions[7] = 0x0A;
+    memset(&qos_pfcp_sent, 0, sizeof(qos_pfcp_sent));
+
+    rv = mixed_request(f.sess, MBS_JOIN_TMGI_A, NULL, NULL, 0, descriptions, sizeof(descriptions));
+    CHECK(rv == OGS_OK);
+    CHECK(qos_pfcp_sent.count == 1 && (qos_pfcp_sent.flags & OGS_PFCP_MODIFY_UE_REQUESTED));
+    CHECK(join_answer.count == 0);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+
+    /* the request again, with the join of B that the UE may not make: it replaces the first one */
+    {
+        uint8_t container[2 * MBS_JOIN_ENTRY_LEN];
+        ogs_nas_5gs_pdu_session_modification_request_t request;
+
+        join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN);
+        join_entry(container + MBS_JOIN_ENTRY_LEN, MBS_JOIN_TMGI_B, MBS_JOIN_OPERATION_JOIN);
+        memset(&request, 0, sizeof(request));
+        request.presencemask = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT |
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT;
+        request.requested_mbs_container.length = sizeof(container);
+        request.requested_mbs_container.buffer = container;
+        request.requested_qos_flow_descriptions.length = sizeof(descriptions);
+        request.requested_qos_flow_descriptions.buffer = descriptions;
+        f.sess->pti = MBS_JOIN_PTI;
+        join_answer_reset();
+        rv = gsm_handle_pdu_session_modification_request(f.sess, (ogs_sbi_stream_t *)&join_stream, &request);
+    }
+    CHECK(rv == OGS_OK && qos_pfcp_sent.count == 2 && join_answer.count == 0);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list) && ogs_list_empty(&f.mbs_b->joined_sess_list));
+
+    /* what the answer of the UPF sends */
+    n1 = gsm_build_pdu_session_modification_command_with_mbs(f.sess, 0, OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION,
+            &f.sess->mbs_request_list);
+    CHECK(n1 != NULL);
+    if (n1) {
+        memset(&nas, 0, sizeof(nas));
+        CHECK(ogs_nas_5gsm_decode(&nas, n1) == OGS_OK);
+        CHECK(nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT);
+        CHECK(nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT);
+        if (nas.gsm.pdu_session_modification_command.received_mbs_container.length >= 18) {
+            const uint8_t *c = nas.gsm.pdu_session_modification_command.received_mbs_container.buffer;
+
+            CHECK(c[0] == JOIN_DECISION_ACCEPTED);
+            CHECK(c[9] == ((SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED << 5) | 0x3));
+        } else {
+            CHECK(!"no two Received MBS information");
+        }
+        ogs_pkbuf_free(n1);
+    }
+    n2 = ngap_build_pdu_session_resource_modify_request_transfer(f.sess, false, &f.sess->mbs_request_list);
+    CHECK(modify_transfer_names_mbs_session(n2));
+    if (n2)
+        ogs_pkbuf_free(n2);
+    n2 = ngap_build_pdu_session_resource_release_request_transfer(f.sess, NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release,
+            &f.sess->mbs_request_list);
+    CHECK(modify_transfer_names_mbs_session(n2));
+    if (n2)
+        ogs_pkbuf_free(n2);
+    gsm_mbs_joins_and_leaves_apply(f.sess, &f.sess->mbs_request_list, true);
+    CHECK(ogs_list_count(&f.mbs_a->joined_sess_list) == 1 && ogs_list_empty(&f.mbs_b->joined_sess_list));
+    CHECK(ogs_list_empty(&f.sess->mbs_request_list));
+
+    ogs_list_init(&f.sess->qos_flow_to_modify_list);
+    join_fixture_final(&f);
+}
+
 /* What a Multicast Session Update Request Transfer carries: the TMGI, whether it has an MBS Service Area, the MBS QoS
  * flows to set up or modify (QFI and 5QI) and the MBS QoS flows to release (QFI and cause) */
 typedef struct {
@@ -11020,6 +11135,7 @@ int main(void)
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();
     test_activation_reaches_only_the_deactivated_user_planes();
+    test_join_with_qos_operations_is_answered_with_them();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();

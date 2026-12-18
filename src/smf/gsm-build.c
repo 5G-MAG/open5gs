@@ -359,9 +359,20 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
         smf_sess_t *sess,
         uint8_t qos_rule_code, uint8_t qos_flow_description_code)
 {
+    return gsm_build_pdu_session_modification_command_with_mbs(
+            sess, qos_rule_code, qos_flow_description_code, NULL);
+}
+
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
+        smf_sess_t *sess,
+        uint8_t qos_rule_code, uint8_t qos_flow_description_code,
+        ogs_list_t *mbs_nas_session_info_list)
+{
     ogs_pkbuf_t *pkbuf = NULL;
     smf_bearer_t *qos_flow = NULL;
     int rv, i, len;
+    uint8_t *mbs_buffer = NULL;
+    uint16_t mbs_length = 0;
 
     ogs_nas_5gs_message_t message;
     ogs_nas_5gs_pdu_session_modification_command_t
@@ -592,6 +603,21 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
     }
 
+    /* the answer to the Requested MBS container of the request, TS 24.501
+     * V19.8.0 clause 6.3.2.2 */
+    if (mbs_nas_session_info_list) {
+        smf_mbs_nas_build_received_mbs_container(
+                mbs_nas_session_info_list, &mbs_buffer, &mbs_length);
+        if (mbs_length) {
+            pdu_session_modification_command->received_mbs_container.length =
+                mbs_length;
+            pdu_session_modification_command->received_mbs_container.buffer =
+                mbs_buffer;
+            pdu_session_modification_command->presencemask |=
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT;
+        }
+    }
+
     pkbuf = ogs_nas_5gs_plain_encode(&message);
     ogs_assert(pkbuf);
 
@@ -600,6 +626,8 @@ cleanup:
         ogs_free(authorized_qos_rules->buffer);
     if (authorized_qos_flow_descriptions->buffer)
         ogs_free(authorized_qos_flow_descriptions->buffer);
+    if (mbs_buffer)
+        ogs_free(mbs_buffer);
 
     return pkbuf;
 }

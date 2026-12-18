@@ -864,6 +864,8 @@ typedef struct smf_sess_s {
 
     ogs_list_t      pdr_to_modify_list;
     ogs_list_t      qos_flow_to_modify_list;
+    /* the Requested MBS container (mbs-nas.h) of a request with QoS operations, until the UPF takes them */
+    ogs_list_t      mbs_request_list;
     bool            binding_install_deferred; /* a decision that removed and created flows: the creations follow the removal */
 
     ogs_gtp_node_t  *gnode;
