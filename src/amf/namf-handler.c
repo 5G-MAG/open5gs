@@ -4803,9 +4803,10 @@ static amf_mbs_comm_transfer_t *transfer_awaiting(
 /*
  * The node \p gnb_id has answered \p transfer, or will not. The first success is answered with 200 OK (TS 29.518
  * V19.8.0 clause 5.7.2.2: "The AMF should respond success when it receives the first successful response from the
- * NG-RAN(s)."). When every node has failed, no clause names the status for a multicast MBS session; as for a broadcast
- * one (TS 23.247 V19.3.0 clause 7.3.1: "And if all NG-RAN(s) report failure, the AMF should respond failure."), it
- * is a failure.
+ * NG-RAN(s).").
+ * [Implementation-defined] When every node has failed, no clause names the status for a multicast MBS session; it is
+ * a failure, as for a broadcast one (TS 23.247 V19.3.0 clause 7.3.1:
+ * "And if all NG-RAN(s) report failure, the AMF should respond failure.").
  */
 static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t gnb_id, bool success)
 {

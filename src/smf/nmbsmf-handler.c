@@ -396,8 +396,8 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
                 *detail = "an MBS media component has more than one of [mbsMediaInfo], [qosRef] and [mbsQoSReq]";
             return false;
         }
-        /* Design choice, not set by the standard: the MB-SMF derives the QoS locally (TS 23.247 clause 7.1.1.2) from
-         * mbsQoSReq only; it has no pre-defined QoS for a qosRef and no rule to map mbsMediaInfo to QoS. */
+        /* [Implementation-defined] The MB-SMF derives the QoS locally (TS 23.247 clause 7.1.1.2) from mbsQoSReq only;
+         * it has no pre-defined QoS for a qosRef and no rule to map mbsMediaInfo to QoS. */
         if (media_comp->qos_ref || media_comp->mbs_media_info) {
             if (detail)
                 *detail = "the QoS of an MBS media component is taken from [mbsQoSReq] only, not from [qosRef] or [mbsMediaInfo]";

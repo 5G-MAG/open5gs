@@ -683,9 +683,9 @@ int gsm_handle_pdu_session_modification_request(
                 smf_mbs_sess_t *by_ssm =
                     smf_mbs_sess_find_by_ssm(&mbs_nas_session_info->ssm);
 
-                /* Design choice, not set by the standard: the Received MBS
-                 * information names its session by a TMGI, so an SSM of no
-                 * MBS session gets none. */
+                /* [Implementation-defined] The Received MBS information names
+                 * its session by a TMGI, so an SSM of no MBS session gets
+                 * none. */
                 if (by_ssm && by_ssm->tmgi)
                     smf_mbs_nas_session_info_set_tmgi(
                             mbs_nas_session_info, by_ssm->tmgi);
