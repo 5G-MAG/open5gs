@@ -326,8 +326,8 @@ static void test_multicast_context_update_carries_ran_node_id(void)
 
 /* A DISTRIBUTION RELEASE REQUEST of the NG-RAN node \p gnb as the AMF receives it: encoded and decoded, then handed to the
  * handler of the NGAP state machine. The node has a socket that is not open, so what the AMF answers is dropped. */
-static void receive_distribution_release_request(
-        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area, uint16_t area)
+static void receive_distribution_release_request_with_transfer(
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area, uint16_t area, bool has_transfer)
 {
     ogs_ngap_message_t pdu, decoded;
     NGAP_InitiatingMessage_t *initiating;
@@ -366,6 +366,20 @@ static void receive_distribution_release_request(
         *ie->value.choice.MBS_AreaSessionID = area;
     }
 
+    if (has_transfer) {
+        /* the MBS Distribution Release Request Transfer of the node, opaque to the AMF */
+        static const uint8_t transfer[] = { 0x00, 0x01, 0x02, 0x03 };
+
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionReleaseRequestTransfer;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present =
+            NGAP_DistributionReleaseRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_;
+        ogs_asn_buffer_to_OCTET_STRING((void *)transfer, sizeof(transfer),
+                &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_);
+    }
+
     pkbuf = ogs_ngap_encode(&pdu);
     CHECK(pkbuf != NULL);
     if (!pkbuf)
@@ -376,6 +390,12 @@ static void receive_distribution_release_request(
 
     ngap_handle_distribution_release_request(gnb, &decoded);
     ogs_ngap_free(&decoded);
+}
+
+static void receive_distribution_release_request(
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area, uint16_t area)
+{
+    receive_distribution_release_request_with_transfer(gnb, tmgi, has_area, area, false);
 }
 
 /* TS 23.247 V19.3.0 clause 7.2.2.4 step 6: "The AMF removes the information of the RAN node from the context of the multicast
@@ -584,6 +604,122 @@ static void test_release_of_the_last_node_waits_for_the_mb_smf(void)
     receive_distribution_release_request(b, &t1, true, 7);
     CHECK(num_updated == 2);
     CHECK(num_released == 5 && released_area[4] == 7);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_multicast_gnb_context_list, next, ctx)
+        amf_mbs_multicast_gnb_context_remove(ctx);
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
+}
+
+/* The ContextUpdate as the MB-SMF receives it: the JSON and the part n2MbsSmInfo refers to (ogs_sbi_parse_request()) */
+static int parse_context_update(ogs_sbi_message_t *parsed, ogs_sbi_request_t *request)
+{
+    request->h.uri = ogs_strdup("/" OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION "/v1/mbs-sessions/contexts/update");
+    memset(parsed, 0, sizeof(*parsed));
+    return ogs_sbi_parse_request(parsed, request);
+}
+
+/* The AMF relays the MBS Distribution Release Request Transfer as received, and sets no requestedAction, which TS 29.532
+ * V19.3.0 table 6.2.6.2.5-1 leaves to the SMF: "This IE shall be set by an SMF." */
+static void check_release_container(const OpenAPI_nmbsmf_context_update_req_data_t *data, const ogs_sbi_message_t *parsed)
+{
+    static const uint8_t sent[] = { 0x00, 0x01, 0x02, 0x03 };
+
+    CHECK(data != NULL);
+    if (!data)
+        return;
+    CHECK(data->requested_action == OpenAPI_context_update_action_NULL);
+    CHECK(data->ran_node_id != NULL);
+    CHECK(data->n2_mbs_sm_info != NULL);
+    if (data->n2_mbs_sm_info)
+        CHECK(data->n2_mbs_sm_info->ngap_ie_type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ);
+    CHECK(parsed->num_of_part == 1);
+    CHECK(parsed->part[0].pkbuf && parsed->part[0].pkbuf->len == sizeof(sent) &&
+            memcmp(parsed->part[0].pkbuf->data, sent, sizeof(sent)) == 0);
+}
+
+/* Step 3, TS 23.247 V19.3.0 clause 7.2.2.4: "If the N2 SM information is received or it is the last RAN node controlled by
+ * the AMF serving the multicast MBS session, the AMF invokes Nmbsmf_MBSSession_ContextUpdate request". The container of
+ * the node goes to the MB-SMF whether or not the node is the last one (TS 29.532 V19.3.0 clause 5.3.2.5.1), the leave
+ * indication only when it is. */
+static void test_release_relays_the_container_of_the_node(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = add_gnb(0x100, 1001), *b = add_gnb(0x200, 1002);
+    amf_mbs_multicast_gnb_context_t *ctx, *next;
+    ogs_pool_id_t a1, b1;
+    ogs_sbi_nf_instance_t *instance;
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t answer, parsed;
+
+    instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    instance->nf_type = OpenAPI_nf_type_AMF;
+    ogs_sbi_self()->nf_instance = instance;
+    num_updated = num_released = num_setup_failures = 0;
+
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    ctx->established = true;
+    a1 = ctx->id;
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, b);
+    ctx->established = true;
+    b1 = ctx->id;
+
+    /* the node is not the last one and sent its container: the MB-SMF gets the container and no leave indication, and
+     * the node is answered after the MB-SMF, steps 5 to 7 */
+    receive_distribution_release_request_with_transfer(b, &t1, false, 0, true);
+    ctx = amf_mbs_multicast_gnb_context_find_by_id(b1);
+    CHECK(num_updated == 1 && ctx && updated[0] == ctx);
+    CHECK(num_released == 0);
+    if (ctx) {
+        request = amf_nmbsmf_mbs_session_build_context_update(ctx, NULL);
+        CHECK(request != NULL);
+        if (request) {
+            CHECK(parse_context_update(&parsed, request) == OGS_OK);
+            CHECK(parsed.NmbsmfContextUpdateReqData && !parsed.NmbsmfContextUpdateReqData->is_leave_ind);
+            check_release_container(parsed.NmbsmfContextUpdateReqData, &parsed);
+            ogs_sbi_message_free(&parsed);
+            ogs_sbi_request_free(request);
+        }
+    }
+
+    /* a repeated release before the answer starts nothing */
+    receive_distribution_release_request_with_transfer(b, &t1, false, 0, true);
+    CHECK(num_updated == 1 && num_released == 0);
+
+    memset(&answer, 0, sizeof(answer));
+    answer.res_status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
+    ctx = amf_mbs_multicast_gnb_context_find_by_id(b1);
+    if (ctx)
+        amf_nmbsmf_mbs_session_handle_context_update(ctx, &answer);
+    CHECK(amf_mbs_multicast_gnb_context_find_by_id(b1) == NULL);
+    CHECK(num_released == 1 && released_to[0] == b && released_area[0] == -1);
+    CHECK(amf_mbs_multicast_gnb_context_find_by_id(a1) != NULL);
+
+    /* the last node with its container: both go in one request */
+    receive_distribution_release_request_with_transfer(a, &t1, false, 0, true);
+    ctx = amf_mbs_multicast_gnb_context_find_by_id(a1);
+    CHECK(num_updated == 2 && ctx && updated[1] == ctx);
+    CHECK(num_released == 1);
+    if (ctx) {
+        request = amf_nmbsmf_mbs_session_build_context_update(ctx, NULL);
+        CHECK(request != NULL);
+        if (request) {
+            CHECK(parse_context_update(&parsed, request) == OGS_OK);
+            CHECK(parsed.NmbsmfContextUpdateReqData && parsed.NmbsmfContextUpdateReqData->is_leave_ind &&
+                    parsed.NmbsmfContextUpdateReqData->leave_ind);
+            check_release_container(parsed.NmbsmfContextUpdateReqData, &parsed);
+            ogs_sbi_message_free(&parsed);
+            ogs_sbi_request_free(request);
+        }
+        amf_nmbsmf_mbs_session_handle_context_update(ctx, &answer);
+    }
+    CHECK(amf_mbs_multicast_gnb_context_find_by_id(a1) == NULL);
+    CHECK(num_released == 2 && released_to[1] == a);
+    CHECK(num_setup_failures == 0);
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
 
     ogs_list_for_each_safe(&amf_self()->amf_mbs_multicast_gnb_context_list, next, ctx)
@@ -1144,6 +1280,7 @@ int main(void)
     test_multicast_context_update_carries_ran_node_id();
     test_multicast_release_removes_the_node();
     test_release_of_the_last_node_waits_for_the_mb_smf();
+    test_release_relays_the_container_of_the_node();
     test_distribution_release_response_carries_the_area();
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();
