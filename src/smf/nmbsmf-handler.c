@@ -2060,6 +2060,15 @@ static bool smf_nmbsmf_parse_geographic_area(ogs_sbi_stream_t *stream, ogs_sbi_m
     return true;
 }
 
+/* The request relays the release of the shared delivery of an NG-RAN node: it carries its MBS Distribution Release Request
+ * Transfer, TS 29.532 V19.3.0 clause 5.3.2.5.1 ("N2 MBS Session Management Container (see MBS Distribution Setup Request
+ * Transfer IE and MBS Distribution Release Request Transfer IE specified in clauses 9.3.5.7 and 9.3.5.10 of 3GPP TS 38.413
+ * [20])"). */
+static bool context_update_is_release(const OpenAPI_nmbsmf_context_update_req_data_t *request)
+{
+    return request->n2_mbs_sm_info && request->n2_mbs_sm_info->ngap_ie_type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ;
+}
+
 smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
         smf_mbs_sess_t *mbs_sess, const OpenAPI_nmbsmf_context_update_req_data_t *request)
 {
@@ -2075,6 +2084,31 @@ smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
         ogs_info("MBS session mbsSessionRef[%s]: the AMF instance [%s] left the context, %d NG-RAN node(s) forgotten",
                 mbs_sess->mbs_session_ref, request->nfc_instance_id, removed);
         return SMF_MBS_SHARED_LEFT;
+    }
+
+    if (context_update_is_release(request)) {
+        /* The AMF relays the Distribution Release of one NG-RAN node that is not its last one for the session (step 3,
+         * TS 23.247 V19.3.0 clause 7.2.2.4): only that node leaves the context. The shared delivery uses the session's
+         * low layer SSM, which the MB-UPF keeps for the session, so nothing is removed at the MB-UPF for one node. Without
+         * this, the request would run into the setup below, which stores the node again. */
+        smf_mbs_shared_node_t *node = NULL;
+
+        if (request->ran_node_id) {
+            ran_id = smf_mbs_ran_id_text(request->ran_node_id);
+            ogs_assert(ran_id);
+            node = smf_mbs_sess_shared_node_find(mbs_sess, request->nfc_instance_id, ran_id);
+        }
+        if (node) {
+            smf_mbs_sess_shared_node_remove(mbs_sess, node);
+            ogs_info("MBS session mbsSessionRef[%s]: NG-RAN node %s has released shared delivery through the AMF "
+                    "instance [%s]", mbs_sess->mbs_session_ref, ran_id, request->nfc_instance_id);
+        } else {
+            ogs_warn("MBS session mbsSessionRef[%s]: Distribution Release of an NG-RAN node not in the context [%s]",
+                    mbs_sess->mbs_session_ref, ran_id ? ran_id : "no RAN node ID");
+        }
+        if (ran_id)
+            ogs_free(ran_id);
+        return SMF_MBS_SHARED_RELEASED;
     }
 
     if (!request->ran_node_id) {
@@ -2184,42 +2218,12 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return false;
     }
 
-    if (ContextUpdateReqData->is_leave_ind && ContextUpdateReqData->leave_ind) {
-        /* TS 29.532 V19.3.0 clause 5.3.2.5.1, step 2b: "the MB-SMF shall return a "204 No Content" response if no additional
-         * information needs to be returned in the response" */
+    if ((ContextUpdateReqData->is_leave_ind && ContextUpdateReqData->leave_ind) ||
+            context_update_is_release(ContextUpdateReqData)) {
+        /* The Leave Indication, or the release of one NG-RAN node of the AMF. Step 2b, TS 29.532 V19.3.0 clause 5.3.2.5.1:
+         * “the MB-SMF shall return a "204 No Content" response if no additional information needs to be returned in the
+         * response” */
         smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
-        memset(&sendmsg, 0, sizeof(sendmsg));
-        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
-        ogs_assert(response);
-        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
-        return true;
-    }
-
-    /* The AMF relays the Distribution Release of one NG-RAN node that is not its last one for the session (TS 23.247
-     * V19.3.0 clause 7.2.2.4): only that node leaves the context. The shared delivery uses the session's low layer SSM,
-     * which the MB-UPF keeps for the session, so nothing is removed at the MB-UPF for one node. Answered with 204 No
-     * Content, as the Leave Indication above (TS 29.532 V19.3.0 clause 5.3.2.5.1, step 2b). */
-    if (ContextUpdateReqData->n2_mbs_sm_info &&
-            ContextUpdateReqData->n2_mbs_sm_info->ngap_ie_type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ) {
-        smf_mbs_shared_node_t *node = NULL;
-        char *ran_id = NULL;
-
-        if (ContextUpdateReqData->ran_node_id && ContextUpdateReqData->nfc_instance_id) {
-            ran_id = smf_mbs_ran_id_text(ContextUpdateReqData->ran_node_id);
-            ogs_assert(ran_id);
-            node = smf_mbs_sess_shared_node_find(mbs_sess, ContextUpdateReqData->nfc_instance_id, ran_id);
-        }
-        if (node) {
-            smf_mbs_sess_shared_node_remove(mbs_sess, node);
-            ogs_info("MBS session mbsSessionRef[%s]: NG-RAN node %s has released shared delivery through the AMF "
-                    "instance [%s]", mbs_sess->mbs_session_ref, ran_id, ContextUpdateReqData->nfc_instance_id);
-        } else {
-            ogs_warn("MBS session mbsSessionRef[%s]: Distribution Release of an NG-RAN node not in the context [%s]",
-                    mbs_sess->mbs_session_ref, ran_id ? ran_id : "no RAN node ID");
-        }
-        if (ran_id)
-            ogs_free(ran_id);
-
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);

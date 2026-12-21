@@ -1888,23 +1888,30 @@ static void test_amf_entries(void)
  * shared delivery established through the AMF." TS 29.532 V19.3.0 clause 5.3.2.5.1: "If the Leave indication was received
  * in the request, the MB-SMF shall remove the information of the AMF from the context of the multicast MBS session." The
  * request is parsed from its JSON as the handler receives it. */
-static OpenAPI_nmbsmf_context_update_req_data_t *context_update_request(
-        const char *amf_instance_id, const char *ran_node_id_json, bool leave)
+static OpenAPI_nmbsmf_context_update_req_data_t *context_update_request_with(
+        const char *amf_instance_id, const char *ran_node_id_json, bool leave, bool release)
 {
-    char text[640];
+    char text[768];
     cJSON *json;
     OpenAPI_nmbsmf_context_update_req_data_t *request;
 
     snprintf(text, sizeof(text),
             "{\"nfcInstanceId\":\"%s\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\","
-            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}%s%s%s}",
+            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}%s%s%s%s}",
             amf_instance_id,
             ran_node_id_json ? ",\"ranNodeId\":" : "", ran_node_id_json ? ran_node_id_json : "",
-            leave ? ",\"leaveInd\":true" : "");
+            leave ? ",\"leaveInd\":true" : "",
+            release ? ",\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_DIS_REL_REQ\",\"ngapData\":{\"contentId\":\"n2SmInfo\"}}" : "");
     json = cJSON_Parse(text);
     request = json ? OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(json) : NULL;
     if (json) cJSON_Delete(json);
     return request;
+}
+
+static OpenAPI_nmbsmf_context_update_req_data_t *context_update_request(
+        const char *amf_instance_id, const char *ran_node_id_json, bool leave)
+{
+    return context_update_request_with(amf_instance_id, ran_node_id_json, leave, false);
 }
 
 static void test_shared_delivery_of_a_multicast_session(void)
@@ -1977,6 +1984,37 @@ static void test_shared_delivery_of_a_multicast_session(void)
         CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 4);
         OpenAPI_nmbsmf_context_update_req_data_free(request);
     }
+
+    /* Step 6, TS 23.247 V19.3.0 clause 7.2.2.4: "The AMF removes the information of the RAN node from the context of the
+     * multicast MBS session". The ContextUpdate that relays the MBS Distribution Release Request Transfer of NG-RAN 1 through
+     * AMF 2, which still has NG-RAN 3, takes that node out and keeps the AMF, its other node and the nodes of AMF 1. */
+    request = context_update_request_with("amf-2", ran_1, false, true);
+    CHECK(request != NULL && request->n2_mbs_sm_info && !request->is_leave_ind);
+    text = request ? smf_mbs_ran_id_text(request->ran_node_id) : NULL;
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_RELEASED);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 3);
+        CHECK(text && smf_mbs_sess_shared_node_find(mbs_sess, "amf-2", text) == NULL);
+        CHECK(text && smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", text) != NULL);
+        /* a node that is not in the context stays out, nothing else changes */
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_RELEASED);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 3);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    if (text) ogs_free(text);
+    request = context_update_request_with("amf-2", ran_3, false, true);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_RELEASED);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 2);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    /* the node comes back through AMF 2 */
+    request = context_update_request("amf-2", ran_3, false);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 3);
 
     /* the leave indication of AMF 2 removes it and the nodes that are with it, and nothing else */
     request = context_update_request("amf-2", NULL, true);

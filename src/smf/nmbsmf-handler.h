@@ -151,12 +151,16 @@ typedef enum {
     SMF_MBS_SHARED_UNCHANGED,   /* nothing was stored: the request names no NG-RAN node and carries no leave indication */
     SMF_MBS_SHARED_STORED,      /* the NG-RAN node and the AMF are in the context */
     SMF_MBS_SHARED_LEFT,        /* the AMF, with its NG-RAN nodes, is out of the context (leave indication) */
+    SMF_MBS_SHARED_RELEASED,    /* the NG-RAN node of a Distribution Release is out of the context, the AMF stays */
 } smf_nmbsmf_shared_delivery_e;
 
 /*
  * TS 29.532 V19.3.0 clause 5.3.2.5.1, ContextUpdate by an AMF: the information of the NG-RAN node (ranNodeId) and the
  * AMF (nfcInstanceId) is stored in the context of the multicast MBS session, and "If the Leave indication was received
  * in the request, the MB-SMF shall remove the information of the AMF from the context of the multicast MBS session."
+ * A ContextUpdate that relays the MBS Distribution Release Request Transfer of one NG-RAN node, without a leave
+ * indication (the node is not the last one of the AMF for the session), removes only that node (TS 23.247 V19.3.0
+ * clause 7.2.2.4 steps 3 and 6).
  */
 smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
         smf_mbs_sess_t *mbs_sess, const OpenAPI_nmbsmf_context_update_req_data_t *request);
