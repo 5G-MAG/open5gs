@@ -59,6 +59,15 @@ int gmm_handle_ul_nas_transport(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue,
         ogs_nas_5gs_ul_nas_transport_t *ul_nas_transport);
 
+/* Returns the number of PDU sessions that the AMF released and asked the SMF to release */
+int gmm_handle_notification_response(
+        ran_ue_t *ran_ue, amf_ue_t *amf_ue,
+        ogs_nas_5gs_notification_response_t *notification_response);
+
+/* The request to the SMF to release a PDU session is amf_sbi_send_release_session(); a test replaces it */
+void amf_gmm_set_release_session(
+        void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data));
+
 #ifdef __cplusplus
 }
 #endif

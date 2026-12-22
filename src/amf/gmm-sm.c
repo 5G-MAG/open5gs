@@ -2055,6 +2055,19 @@ static void common_register_state(ogs_fsm_t *s, amf_event_t *e,
                     ran_ue, amf_ue, &nas_message->gmm.ul_nas_transport);
             break;
 
+        case OGS_NAS_5GS_NOTIFICATION_RESPONSE:
+            ogs_info("[%s] Notification response", amf_ue->supi);
+
+            if (!h.integrity_protected || !SECURITY_CONTEXT_IS_VALID(amf_ue)) {
+                ogs_error("No Security Context");
+                AMF_RESTORE_CONTEXT_ON_FAILURE(amf_ue, s);
+                break;
+            }
+
+            gmm_handle_notification_response(
+                    ran_ue, amf_ue, &nas_message->gmm.notification_response);
+            break;
+
         case OGS_NAS_5GS_REGISTRATION_COMPLETE:
             ogs_error("[%s] Registration complete in INVALID-STATE",
                         amf_ue->supi);

@@ -1918,3 +1918,50 @@ static uint8_t gmm_cause_from_access_control(ogs_plmn_id_t *plmn_id)
 
     return OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED;
 }
+
+static void (*release_session)(
+        ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data) =
+    amf_sbi_send_release_session;
+
+void amf_gmm_set_release_session(
+        void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data))
+{
+    release_session = fn ? fn : amf_sbi_send_release_session;
+}
+
+int gmm_handle_notification_response(ran_ue_t *ran_ue, amf_ue_t *amf_ue,
+        ogs_nas_5gs_notification_response_t *notification_response)
+{
+    amf_sess_t *sess = NULL;
+    ogs_nas_pdu_session_status_t *pdu_session_status = NULL;
+    uint16_t psimask = 0;
+    int released = 0;
+
+    ogs_assert(amf_ue);
+    ogs_assert(notification_response);
+
+    if ((notification_response->presencemask &
+        OGS_NAS_5GS_NOTIFICATION_RESPONSE_PDU_SESSION_STATUS_PRESENT) == 0)
+        return 0;
+
+    pdu_session_status = &notification_response->pdu_session_status;
+    psimask |= pdu_session_status->psi << 8;
+    psimask |= pdu_session_status->psi >> 8;
+
+    /* A PDU session that the UE holds INACTIVE but the AMF does not is released, and the SMF releases it too.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 5.6.3.3. */
+    ogs_list_for_each(&amf_ue->sess_list, sess) {
+        if ((psimask & (1 << sess->psi)) == 0 && SESSION_CONTEXT_IN_SMF(sess)) {
+            amf_nsmf_pdusession_sm_context_param_t param;
+
+            memset(&param, 0, sizeof(param));
+            param.ue_location = true;
+            param.ue_timezone = true;
+
+            release_session(ran_ue, sess, AMF_RELEASE_SM_CONTEXT_NO_STATE, &param);
+            released++;
+        }
+    }
+
+    return released;
+}

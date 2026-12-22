@@ -83,6 +83,14 @@ amf_mbs_paging_area_unit_exe = executable('amf-mbs-paging-area',
 
 test('amf-mbs-paging-area', amf_mbs_paging_area_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_notification_response_unit_exe = executable('amf-notification-response',
+    sources : files('amf-notification-response-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-notification-response', amf_notification_response_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_qmc_unit_exe = executable('amf-qmc',
     sources : files('amf-qmc-test.c'),
     include_directories : include_directories('../../src/amf'),
