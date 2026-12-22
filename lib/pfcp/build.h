@@ -91,6 +91,12 @@ ogs_pkbuf_t *ogs_pfcp_build_session_deletion_response_n4(uint8_t type, uint8_t c
 /* Fills the IE from the information, which has to stay until the message is built */
 void ogs_pfcp_build_mbs_session_n4_information(
         ogs_pfcp_tlv_mbs_session_n4_information_t *message, ogs_pfcp_mbs_session_n4_info_t *info);
+/* Reads the IE into the information; -1 if one of its fields is not as long as it has to be */
+int ogs_pfcp_parse_mbs_session_n4_information(
+        ogs_pfcp_mbs_session_n4_info_t *info, ogs_pfcp_tlv_mbs_session_n4_information_t *message);
+/* Fills the IE of a Session Establishment or Modification Request, which has to stay until the message is built */
+void ogs_pfcp_build_mbs_session_n4_control_information(
+        ogs_pfcp_tlv_mbs_session_n4_control_information_t *message, ogs_pfcp_mbs_session_n4_ctrl_t *ctrl);
 
 
 #ifdef __cplusplus
