@@ -276,6 +276,7 @@ static struct {
     } protocol_description;
     uint8_t ip_multicast_address[OGS_PFCP_IP_MULTICAST_ADDRESS_MAX_LEN];
     uint8_t source_ip_address[OGS_PFCP_SOURCE_IP_ADDRESS_MAX_LEN];
+    uint16_t area_session_id;
 } pdrbuf[OGS_MAX_NUM_OF_PDR];
 
 void ogs_pfcp_pdrbuf_init(void)
@@ -442,6 +443,20 @@ void ogs_pfcp_build_create_pdr(
         message->pdi.local_f_teid.presence = 1;
         message->pdi.local_f_teid.data = &pdrbuf[i].f_teid;
         message->pdi.local_f_teid.len = pdr->f_teid_len;
+    }
+
+    /* A PDR that receives the data of an MBS session names it in its PDI, with its Area Session ID for a location dependent service.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
+    if (pdr->mbs.presence) {
+        message->pdi.mbs_session_identifier.presence = 1;
+        message->pdi.mbs_session_identifier.data = pdr->mbs.id;
+        message->pdi.mbs_session_identifier.len = pdr->mbs.id_len;
+        if (pdr->mbs.area_session_id_presence) {
+            pdrbuf[i].area_session_id = htobe16(pdr->mbs.area_session_id);
+            message->pdi.area_session_id.presence = 1;
+            message->pdi.area_session_id.data = &pdrbuf[i].area_session_id;
+            message->pdi.area_session_id.len = sizeof(pdrbuf[i].area_session_id);
+        }
     }
 
     if (pdr->qfi) {
@@ -1411,6 +1426,86 @@ void ogs_pfcp_build_mbs_session_n4_information(
         message->mbsn4resp_flags.presence = 1;
         message->mbsn4resp_flags.data = &info->flags;
         message->mbsn4resp_flags.len = sizeof(info->flags);
+    }
+}
+
+int ogs_pfcp_parse_mbs_session_n4_information(
+        ogs_pfcp_mbs_session_n4_info_t *info, ogs_pfcp_tlv_mbs_session_n4_information_t *message)
+{
+    ogs_assert(info);
+    ogs_assert(message);
+
+    memset(info, 0, sizeof(*info));
+
+    if (!message->mbs_session_identifier.presence || !message->mbs_session_identifier.len ||
+        message->mbs_session_identifier.len > sizeof(info->id)) {
+        ogs_error("MBS Session N4 Information without a valid MBS Session Identifier");
+        return -1;
+    }
+    info->id_len = message->mbs_session_identifier.len;
+    memcpy(info->id, message->mbs_session_identifier.data, info->id_len);
+
+    if (message->area_session_id.presence) {
+        if (message->area_session_id.len != sizeof(info->area_session_id)) {
+            ogs_error("MBS Session N4 Information with an Area Session ID of %d octets", message->area_session_id.len);
+            return -1;
+        }
+        info->area_session_id_presence = true;
+        memcpy(info->area_session_id, message->area_session_id.data, sizeof(info->area_session_id));
+    }
+
+    if (message->n19mb_dl_tunnel_id.presence) {
+        ogs_pfcp_f_teid_t tunnel;
+        int len = message->n19mb_dl_tunnel_id.len;
+
+        if (len < 1 || len > (int)sizeof(tunnel)) {
+            ogs_error("MBS Session N4 Information with an N19mb DL Tunnel ID of %d octets", len);
+            return -1;
+        }
+        memset(&tunnel, 0, sizeof(tunnel));
+        memcpy(&tunnel, message->n19mb_dl_tunnel_id.data, len);
+        /* The F-TEID the UPF allocated: not CHOOSE, with the TEID and the address of each family that is flagged */
+        if (tunnel.ch || (!tunnel.ipv4 && !tunnel.ipv6) ||
+            len != 1 + (int)sizeof(tunnel.teid) + (tunnel.ipv4 ? OGS_IPV4_LEN : 0) + (tunnel.ipv6 ? OGS_IPV6_LEN : 0)) {
+            ogs_error("MBS Session N4 Information with an N19mb DL Tunnel ID that is not an allocated F-TEID");
+            return -1;
+        }
+        info->n19mb_dl_tunnel_presence = true;
+        info->n19mb_dl_tunnel_len = len;
+        memcpy(&info->n19mb_dl_tunnel, &tunnel, sizeof(tunnel));
+    }
+
+    if (message->mbsn4resp_flags.presence) {
+        if (message->mbsn4resp_flags.len < sizeof(info->flags)) {
+            ogs_error("MBS Session N4 Information with MBSN4Resp-Flags of %d octets", message->mbsn4resp_flags.len);
+            return -1;
+        }
+        memcpy(&info->flags, message->mbsn4resp_flags.data, sizeof(info->flags));
+    }
+
+    return 0;
+}
+
+void ogs_pfcp_build_mbs_session_n4_control_information(
+        ogs_pfcp_tlv_mbs_session_n4_control_information_t *message, ogs_pfcp_mbs_session_n4_ctrl_t *ctrl)
+{
+    ogs_assert(message);
+    ogs_assert(ctrl);
+
+    message->presence = 1;
+    message->mbs_session_identifier.presence = 1;
+    message->mbs_session_identifier.data = ctrl->id;
+    message->mbs_session_identifier.len = ctrl->id_len;
+    if (ctrl->area_session_id_presence) {
+        message->area_session_id.presence = 1;
+        message->area_session_id.data = ctrl->area_session_id;
+        message->area_session_id.len = sizeof(ctrl->area_session_id);
+    }
+    if (ctrl->multicast_transport_information_presence) {
+        message->multicast_transport_information.presence = 1;
+        ogs_pfcp_build_multicast_transport_information(&message->multicast_transport_information,
+                &ctrl->multicast_transport_information, ctrl->multicast_transport_information_octets,
+                sizeof(ctrl->multicast_transport_information_octets));
     }
 }
 

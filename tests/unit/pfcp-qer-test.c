@@ -230,6 +230,73 @@ static void pfcp_pdr_mbs_session_identifier(abts_case *tc, void *data)
 }
 
 /*
+ * The SMF builds the PDI of a downlink PDR that receives the data of an MBS session with the MBS Session Identifier and, for a
+ * location dependent MBS service, the Area Session ID (TS 29.244 V19.6.0 clause 7.5.2.2: “When present, it shall contain the Area
+ * Session ID, which together with the MBS Session Identifier, uniquely identify the service area part of the content data of the MBS
+ * service.”), and the UPF reads the same session from it.
+ */
+static void pfcp_pdr_mbs_session_identifier_build(abts_case *tc, void *data)
+{
+    static const uint8_t mbs_id[] = { 0x01, 0x00, 0x00, 0x2a, 0x00, 0xf1, 0x10 };
+    ogs_pfcp_pdr_t *pdr = NULL, *out = NULL;
+    ogs_pfcp_far_t *far = NULL;
+    ogs_pfcp_tlv_create_pdr_t create;
+    uint8_t wire_id[sizeof(mbs_id)], wire_area[2];
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    ogs_pfcp_pdrbuf_init();
+    pdr = ogs_pfcp_pdr_add(&sess);
+    far = ogs_pfcp_far_add(&sess);
+    ABTS_PTR_NOTNULL(tc, pdr);
+    ABTS_PTR_NOTNULL(tc, far);
+    if (!pdr || !far)
+        return;
+    ogs_pfcp_pdr_associate_far(pdr, far);
+    pdr->src_if = OGS_PFCP_INTERFACE_CORE;
+    pdr->mbs.presence = true;
+    pdr->mbs.id_len = sizeof(mbs_id);
+    memcpy(pdr->mbs.id, mbs_id, sizeof(mbs_id));
+    pdr->mbs.area_session_id_presence = true;
+    pdr->mbs.area_session_id = 0x0102;
+
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_pdr(&create, 0, pdr);
+    ABTS_INT_EQUAL(tc, 1, create.pdi.mbs_session_identifier.presence);
+    ABTS_INT_EQUAL(tc, (int)sizeof(mbs_id), create.pdi.mbs_session_identifier.len);
+    ABTS_INT_EQUAL(tc, 2, create.pdi.area_session_id.len);
+    ABTS_INT_EQUAL(tc, 0x01, ((uint8_t *)create.pdi.area_session_id.data)[0]);
+    ABTS_INT_EQUAL(tc, 0x02, ((uint8_t *)create.pdi.area_session_id.data)[1]);
+
+    /* the receiver reads what was built, from its own copy as the wire gives it: the PDR it finds by its ID has the MBS session again */
+    memcpy(wire_id, create.pdi.mbs_session_identifier.data, sizeof(wire_id));
+    create.pdi.mbs_session_identifier.data = wire_id;
+    memcpy(wire_area, create.pdi.area_session_id.data, sizeof(wire_area));
+    create.pdi.area_session_id.data = wire_area;
+    memset(&pdr->mbs, 0, sizeof(pdr->mbs));
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, pdr, out);
+    if (out) {
+        ABTS_TRUE(tc, out->mbs.presence);
+        ABTS_INT_EQUAL(tc, (int)sizeof(mbs_id), out->mbs.id_len);
+        ABTS_TRUE(tc, memcmp(out->mbs.id, mbs_id, sizeof(mbs_id)) == 0);
+        ABTS_INT_EQUAL(tc, 0x0102, out->mbs.area_session_id);
+    }
+
+    /* a PDR that receives no MBS session has no such IE */
+    pdr->mbs.presence = false;
+    pdr->mbs.area_session_id_presence = false;
+    memset(&create, 0, sizeof(create));
+    ogs_pfcp_build_create_pdr(&create, 0, pdr);
+    ABTS_INT_EQUAL(tc, 0, create.pdi.mbs_session_identifier.presence);
+    ABTS_INT_EQUAL(tc, 0, create.pdi.area_session_id.presence);
+
+    ogs_pfcp_pdrbuf_clear();
+    qer_indications_teardown();
+}
+
+/*
  * An MBS Session Identifier that does not parse, or an Area Session ID that is not two octets long, is a semantically invalid
  * value. TS 29.244 V19.6.0 clause 8.2.213: “The Area Session ID value shall be encoded as an Unsigned16 binary integer value.”
  * TS 29.244 V19.6.0 clause 7.6.8: “the receiver of a PFCP signalling message Request including a mandatory or a verifiable
@@ -548,6 +615,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_update_qfi, NULL);
     abts_run_test(suite, pfcp_pdr_invalid_flow_description, NULL);
     abts_run_test(suite, pfcp_pdr_mbs_session_identifier, NULL);
+    abts_run_test(suite, pfcp_pdr_mbs_session_identifier_build, NULL);
     abts_run_test(suite, pfcp_pdr_mbs_session_identifier_invalid, NULL);
     abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);

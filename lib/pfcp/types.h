@@ -2151,6 +2151,20 @@ typedef struct ogs_pfcp_mbs_session_n4_info_s {
     ogs_pfcp_mbsn4resp_flags_t  flags;                                  /* MBSN4Resp-Flags, present if one is set */
 } ogs_pfcp_mbs_session_n4_info_t;
 
+/*
+ * One MBS Session N4 Control Information IE of a Session Establishment or Modification Request (TS 29.244 V19.6.0
+ * table 7.5.2.1-1), kept in the form of the wire for the time that the message is built.
+ */
+typedef struct ogs_pfcp_mbs_session_n4_ctrl_s {
+    uint8_t     id[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];    /* MBS Session Identifier */
+    int         id_len;
+    bool        area_session_id_presence;
+    uint8_t     area_session_id[2];                     /* Area Session ID */
+    bool        multicast_transport_information_presence;   /* IP multicast transport applies over N19mb */
+    ogs_pfcp_multicast_transport_information_t multicast_transport_information;
+    uint8_t     multicast_transport_information_octets[64]; /* the IE as it goes on the wire */
+} ogs_pfcp_mbs_session_n4_ctrl_t;
+
 #ifdef __cplusplus
 }
 #endif
