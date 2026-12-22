@@ -1,0 +1,69 @@
+/*
+ * Copyright (C) 2026 by 5G-MAG
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef NEF_RELAY_H
+#define NEF_RELAY_H
+
+#define NEF_HTTP_STATUS_BAD_GATEWAY 502
+
+#include "context.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* A request of the NEF to a producer, handed to nef_relay_build_request() as the data of the transaction */
+typedef struct nef_relay_s {
+    const char *method;         /* OGS_SBI_HTTP_METHOD_* */
+    const char *service_name;   /* e.g. "nmbsf-mbs-us" */
+    const char *resource;       /* first resource component, e.g. "mbs-user-services" */
+    const char *res_id;         /* the id of the resource at the producer, NULL for a collection */
+    const char *content_type;   /* NULL when the request has no body */
+    const char *body;
+} nef_relay_t;
+
+ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data);
+
+/* Whether the first segment of the path of \p uri is the API name of a NEF northbound API of the MBS */
+bool nef_uri_is_northbound(const char *uri);
+/* Whether the first segment of the path of \p uri is the service name \p service_name of a producer */
+bool nef_uri_is_service(const char *uri, const char *service_name);
+/* The last path segment of \p uri (a Location value), as a new string; NULL if it has none */
+char *nef_uri_last_segment(const char *uri);
+
+/*
+ * The first member of \p names that \p doc, a JSON object, lacks; NULL if it has all of them.
+ * (An AF representation is checked for the mandatory attributes of its data type before it is relayed.)
+ */
+const char *nef_json_missing_member(cJSON *doc, const char *const names[]);
+
+/* Send \p body (JSON text, may be NULL) with \p status to the AF, with a Location header when \p location is not NULL */
+void nef_relay_send(ogs_sbi_stream_t *stream, int status, const char *content_type, const char *location, const char *body);
+
+/*
+ * Answer the AF with what a producer answered: its status, its body (a representation or a ProblemDetails with its "cause")
+ * and its content type. A failure of the producer without a body is answered with an empty ProblemDetails of that status.
+ */
+void nef_relay_producer_error(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NEF_RELAY_H */

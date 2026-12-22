@@ -1,5 +1,6 @@
 /*
- * Unit test of the NEF: the NF profile it registers at the NRF, the resources it manages for an AF and the AF check.
+ * Unit test of the NEF: the NF profile it registers at the NRF, the resources it manages for an AF, the AF check, and the
+ * helpers that relay the bodies of the northbound APIs of TS 29.522 V19.7.0 (clauses 5.26 and 5.27) to the MBSF.
  * Self-contained (its own main): it runs on its own with `meson test nef`.
  *
  * The case ids are those of the board (ProjectTrackers board 84, function NEF, task #523 and #847).
@@ -11,6 +12,8 @@
 #include "ogs-sbi.h"
 #include "context.h"
 #include "sbi-path.h"
+#include "relay.h"
+#include "nnef-relay-api.h"
 
 static int checks, failures;
 
@@ -108,6 +111,159 @@ static void test_nf_profile(void)
 }
 
 /*
+ * TS 29.522 V19.7.0 clause 5.26.1: “"apiName" shall be set to "3gpp-mbs-us".”
+ * TS 29.522 V19.7.0 clause 5.27.1: “"apiName" shall be set to "3gpp-mbs-ud-ingest".”
+ */
+static void test_api_names(void)
+{
+    CHECK(nef_uri_is_northbound("/3gpp-mbs-us/v1/mbs-user-services"));
+    CHECK(nef_uri_is_northbound("http://127.0.0.16:7777/3gpp-mbs-ud-ingest/v1/sessions"));
+    CHECK(nef_uri_is_northbound("/3gpp-mbs-us"));
+    /* the spelling of the ServiceName enumeration of TS 29.510 is not an apiName of TS 29.522 */
+    CHECK(!nef_uri_is_northbound("/3gpp-mb-us/v1/mbs-user-services"));
+    CHECK(!nef_uri_is_northbound("/3gpp-mbs-usx/v1/mbs-user-services"));
+    CHECK(!nef_uri_is_northbound("/nnrf-nfm/v1/nf-status-notify"));
+    CHECK(!nef_uri_is_northbound(NULL));
+    CHECK(nef_uri_is_service("/nmbsf-mbs-us/v1/mbs-user-services/1", "nmbsf-mbs-us"));
+    CHECK(!nef_uri_is_service("/nmbsf-mbs-ud-ingest/v1/sessions", "nmbsf-mbs-us"));
+}
+
+/*
+ * Cases ec75666e500f, 30967a5ae728, 182620187119, b792d16cda3a, 54d63c8f6ca0 and 3496cbb9f9a5. The API of a collection is
+ * found by the API name and the collection name.
+ * TS 29.522 V19.7.0 clause 5.26.2.2.2: “Resource URI: {apiRoot}/3gpp-mbs-us/v1/mbs-user-services”
+ */
+static void test_api_lookup(void)
+{
+    CHECK(nef_api_find("3gpp-mbs-us", "mbs-user-services") == &nef_api_mbs_us);
+    CHECK(nef_api_find("3gpp-mbs-us", "sessions") == NULL);
+    CHECK(nef_api_find("3gpp-mbs-ud-ingest", "mbs-user-services") == NULL);
+    CHECK(nef_api_find(NULL, "mbs-user-services") == NULL);
+    CHECK(nef_api_find_by_kind(NEF_RES_MBS_USER_SERVICE) == &nef_api_mbs_us);
+    CHECK_STR("nmbsf-mbs-us", nef_api_mbs_us.sbi_name);
+}
+
+/*
+ * The Location of the producer names the resource by its last path segment.
+ * TS 29.522 V19.7.0 clause 5.26.2.3.2: “Resource URI: {apiRoot}/3gpp-mbs-us/v1/mbs-user-services/{mbsUserServId}”
+ */
+static void test_location_segment(void)
+{
+    char *id;
+
+    id = nef_uri_last_segment("http://127.0.0.67:7777/nmbsf-mbs-us/v1/mbs-user-services/7");
+    CHECK_STR("7", id);
+    if (id) ogs_free(id);
+    id = nef_uri_last_segment("/nmbsf-mbs-us/v1/mbs-user-services/abc-1/");
+    CHECK_STR("abc-1", id);
+    if (id) ogs_free(id);
+    id = nef_uri_last_segment("/nmbsf-mbs-us/v1/mbs-user-services/42?x=1");
+    CHECK_STR("42", id);
+    if (id) ogs_free(id);
+    CHECK(nef_uri_last_segment("http://host") == NULL);
+    CHECK(nef_uri_last_segment(NULL) == NULL);
+}
+
+/*
+ * The request of the creation carries an MBSUserService; its required attributes are those of the schema in TS 29.580 V19.6.0.
+ * TS 29.522 V19.7.0 clause 5.26.2.2.3.2: “Contains the parameters to request the creation of a new MBS User Service at the NEF.”
+ */
+static void test_required_attributes(void)
+{
+    cJSON *doc;
+
+    doc = cJSON_Parse("{\"extServiceIds\":[\"a\"],\"servType\":\"BROADCAST\",\"servClass\":\"c\","
+            "\"servAnnModes\":[\"m\"],\"servNameDescs\":[]}");
+    CHECK(doc != NULL);
+    CHECK(nef_json_missing_member(doc, nef_api_mbs_us.required) == NULL);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"extServiceIds\":[\"a\"],\"servType\":\"BROADCAST\",\"servAnnModes\":[],\"servNameDescs\":[]}");
+    CHECK_STR("servClass", nef_json_missing_member(doc, nef_api_mbs_us.required));
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{}");
+    CHECK_STR("extServiceIds", nef_json_missing_member(doc, nef_api_mbs_us.required));
+    cJSON_Delete(doc);
+}
+
+/*
+ * Case 54d63c8f6ca0: PATCH with an application/merge-patch+json body (RFC 7386).
+ * TS 29.522 V19.7.0 clause 5.26.2.3.3.3: “Successful case. The concerned Individual MBS User Service resource is successfully modified and a representation of the updated resource is returned in the response body.”
+ */
+static void test_merge_patch(void)
+{
+    cJSON *target = cJSON_Parse("{\"servClass\":\"c\",\"mainServLang\":\"en\",\"servNameDescs\":[1,2]}");
+    cJSON *patch = cJSON_Parse("{\"servClass\":\"d\",\"mainServLang\":null,\"extra\":{\"a\":1}}");
+    cJSON *expected = cJSON_Parse("{\"servClass\":\"d\",\"servNameDescs\":[1,2],\"extra\":{\"a\":1}}");
+
+    target = nef_json_merge_patch(target, patch);
+    CHECK(cJSON_Compare(target, expected, 1));
+    cJSON_Delete(expected);
+    cJSON_Delete(target);
+    cJSON_Delete(patch);
+}
+
+/*
+ * Case 3496cbb9f9a5: the NEF triggers the Nmbsf_MBSUserService service API of the MBSF with the method of the AF's request, on
+ * the resource of the producer, with the body as it is.
+ * TS 29.522 V19.7.0 clause 4.4.29.5.4: “If the AF is authorized, the NEF shall then trigger the Nmbsf_MBSUserService service API of the MBSF to request the update/modification of the corresponding MBS User Service at the MBSF, as specified in 3GPP TS 29.580 [66].”
+ */
+static void test_build_producer_request(void)
+{
+    nef_relay_t relay;
+    ogs_sbi_request_t *request;
+
+    memset(&relay, 0, sizeof(relay));
+    relay.method = OGS_SBI_HTTP_METHOD_POST;
+    relay.service_name = "nmbsf-mbs-us";
+    relay.resource = "mbs-user-services";
+    relay.content_type = OGS_SBI_CONTENT_JSON_TYPE;
+    relay.body = "{\"servType\":\"BROADCAST\"}";
+    request = nef_relay_build_request(NULL, &relay);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("POST", request->h.method);
+        CHECK_STR("nmbsf-mbs-us", request->h.service.name);
+        CHECK_STR("v1", request->h.api.version);
+        CHECK_STR("mbs-user-services", request->h.resource.component[0]);
+        CHECK(request->h.resource.component[1] == NULL);
+        CHECK_STR("{\"servType\":\"BROADCAST\"}", request->http.content);
+        CHECK_STR(OGS_SBI_CONTENT_JSON_TYPE, ogs_sbi_header_get(request->http.headers, OGS_SBI_CONTENT_TYPE));
+        ogs_sbi_request_free(request);
+    }
+
+    memset(&relay, 0, sizeof(relay));
+    relay.method = OGS_SBI_HTTP_METHOD_PATCH;
+    relay.service_name = "nmbsf-mbs-us";
+    relay.resource = "mbs-user-services";
+    relay.res_id = "9";
+    relay.content_type = OGS_SBI_CONTENT_MERGE_PATCH_TYPE;
+    relay.body = "{\"servClass\":\"x\"}";
+    request = nef_relay_build_request(NULL, &relay);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("PATCH", request->h.method);
+        CHECK_STR("mbs-user-services", request->h.resource.component[0]);
+        CHECK_STR("9", request->h.resource.component[1]);
+        CHECK_STR(OGS_SBI_CONTENT_MERGE_PATCH_TYPE, ogs_sbi_header_get(request->http.headers, OGS_SBI_CONTENT_TYPE));
+        ogs_sbi_request_free(request);
+    }
+
+    memset(&relay, 0, sizeof(relay));
+    relay.method = OGS_SBI_HTTP_METHOD_DELETE;
+    relay.service_name = "nmbsf-mbs-us";
+    relay.resource = "mbs-user-services";
+    relay.res_id = "9";
+    request = nef_relay_build_request(NULL, &relay);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(request->http.content == NULL);
+        ogs_sbi_request_free(request);
+    }
+}
+
+/*
  * Case 10ec72f4fc09. The NEF keeps what it manages: a resource is found by the id the NEF assigned, and is gone after its
  * deletion.
  * TS 29.522 V19.7.0 clause 5.26.2.2.3.1: “Successful case. All the active MBS User Services managed by the NEF are returned.”
@@ -163,6 +319,12 @@ int main(void)
     }
 
     test_nf_profile();
+    test_api_names();
+    test_api_lookup();
+    test_location_segment();
+    test_required_attributes();
+    test_merge_patch();
+    test_build_producer_request();
     test_resources();
     test_af_authorization();
 

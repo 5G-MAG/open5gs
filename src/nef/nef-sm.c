@@ -19,6 +19,8 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "relay.h"
+#include "nnef-relay-api.h"
 
 void nef_state_initial(ogs_fsm_t *s, nef_event_t *e)
 {
@@ -41,6 +43,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
     int rv;
     int service_name_id = OpenAPI_service_name_NULL;
 
+    nef_res_t *res = NULL;
+    const nef_api_t *api = NULL;
 
     ogs_sbi_stream_t *stream = NULL;
     ogs_pool_id_t stream_id = OGS_INVALID_POOL_ID;
@@ -75,6 +79,45 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
         stream = ogs_sbi_stream_find_by_id(stream_id);
         if (!stream) {
             ogs_error("STREAM has already been removed [%d]", stream_id);
+            break;
+        }
+
+        /*
+         * The apiNames of the northbound APIs are not in the ServiceName enumeration, so only the header is parsed.
+         * Basis: 3GPP TS 29.522 V19.7.0, clause 5.26.1.
+         */
+        if (nef_uri_is_northbound(request->h.uri)) {
+            rv = ogs_sbi_parse_header(&message, &request->h);
+            if (rv != OGS_OK) {
+                ogs_error("cannot parse HTTP header");
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                        NULL, "cannot parse HTTP sbi_message", NULL, NULL));
+                break;
+            }
+
+            if (strcmp(message.h.api.version, OGS_SBI_API_V1) != 0) {
+                ogs_error("Not supported version [%s]", message.h.api.version);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                        &message, "Not supported version", NULL, NULL));
+                break;
+            }
+
+            api = nef_api_find(message.h.service.name, message.h.resource.component[0]);
+            if (!api) {
+                ogs_error("Invalid resource name [%s]", message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_NOT_FOUND, &message,
+                        "Invalid resource name",
+                        message.h.resource.component[0], NULL));
+                break;
+            }
+
+            nef_api_handle_request(api, stream, &message, request);
             break;
         }
 
@@ -148,6 +191,38 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
 
         response = e->h.sbi.response;
         ogs_assert(response);
+        /* The answers of the producers the NEF relays to carry the bodies of TS 29.580 and are not parsed here */
+        if (response->h.uri && (nef_uri_is_service(response->h.uri, "nmbsf-mbs-us") ||
+                                nef_uri_is_service(response->h.uri, "nmbsf-mbs-ud-ingest"))) {
+            sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+            ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact_id <= OGS_MAX_POOL_ID);
+
+            sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+            if (!sbi_xact) {
+                /* CLIENT_WAIT timer could remove SBI transaction before receiving SBI message */
+                ogs_error("SBI transaction has already been removed [%d]", sbi_xact_id);
+                ogs_sbi_response_free(response);
+                break;
+            }
+
+            res = nef_res_find_by_id(sbi_xact->sbi_object_id);
+            stream = NULL;
+            if (sbi_xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
+                sbi_xact->assoc_stream_id <= OGS_MAX_POOL_ID)
+                stream = ogs_sbi_stream_find_by_id(sbi_xact->assoc_stream_id);
+
+            ogs_sbi_xact_remove(sbi_xact);
+
+            if (res && (api = nef_api_find_by_kind(res->kind)) != NULL)
+                nef_api_handle_response(api, res, stream, response);
+            else
+                ogs_error("The resource of the answer has already gone");
+
+            ogs_sbi_response_free(response);
+            break;
+        }
+
         rv = ogs_sbi_parse_response(&message, response);
         if (rv != OGS_OK) {
             ogs_error("cannot parse HTTP response");

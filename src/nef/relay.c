@@ -1,0 +1,158 @@
+/*
+ * Copyright (C) 2026 by 5G-MAG
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "relay.h"
+
+ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data)
+{
+    nef_relay_t *relay = data;
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(relay);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)relay->method;
+    message.h.service.name = (char *)relay->service_name;
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)relay->resource;
+    message.h.resource.component[1] = (char *)relay->res_id;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_assert(request);
+
+    if (relay->body) {
+        request->http.content = ogs_strdup(relay->body);
+        ogs_assert(request->http.content);
+        request->http.content_length = strlen(relay->body);
+        ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE,
+                relay->content_type ? relay->content_type : OGS_SBI_CONTENT_JSON_TYPE);
+    }
+
+    return request;
+}
+
+/* The path of \p uri, without scheme and authority, and without its first '/' */
+static const char *path_start(const char *uri)
+{
+    const char *p = uri;
+
+    if (!p)
+        return NULL;
+    if (*p != '/') {
+        p = strstr(p, "://");
+        if (!p)
+            return NULL;
+        p = strchr(p + 3, '/');
+        if (!p)
+            return NULL;
+    }
+    return p + 1;
+}
+
+bool nef_uri_is_service(const char *uri, const char *service_name)
+{
+    const char *p = path_start(uri);
+    size_t len;
+
+    if (!p || !service_name)
+        return false;
+    len = strlen(service_name);
+
+    return !strncmp(p, service_name, len) && (p[len] == '/' || p[len] == '\0' || p[len] == '?');
+}
+
+bool nef_uri_is_northbound(const char *uri)
+{
+    return nef_uri_is_service(uri, NEF_API_NAME_MBS_US) ||
+           nef_uri_is_service(uri, NEF_API_NAME_MBS_UD_INGEST);
+}
+
+char *nef_uri_last_segment(const char *uri)
+{
+    const char *p = path_start(uri), *end = NULL, *start = NULL;
+
+    if (!p)
+        return NULL;
+
+    end = p + strcspn(p, "?#");
+    while (end > p && end[-1] == '/')
+        end--;
+    start = end;
+    while (start > p && start[-1] != '/')
+        start--;
+    if (start == end)
+        return NULL;
+
+    return ogs_strndup(start, end - start);
+}
+
+const char *nef_json_missing_member(cJSON *doc, const char *const names[])
+{
+    int i;
+
+    for (i = 0; names[i]; i++) {
+        if (!cJSON_GetObjectItemCaseSensitive(doc, names[i]))
+            return names[i];
+    }
+
+    return NULL;
+}
+
+void nef_relay_send(ogs_sbi_stream_t *stream, int status, const char *content_type, const char *location, const char *body)
+{
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(stream);
+
+    response = ogs_sbi_response_new();
+    ogs_assert(response);
+    response->status = status;
+
+    if (location)
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_LOCATION, location);
+    if (body) {
+        response->http.content = ogs_strdup(body);
+        ogs_assert(response->http.content);
+        response->http.content_length = strlen(body);
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_CONTENT_TYPE,
+                content_type ? content_type : OGS_SBI_CONTENT_JSON_TYPE);
+    }
+
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+}
+
+void nef_relay_producer_error(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    const char *content_type = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(response);
+
+    if (response->http.content && response->http.content_length) {
+        content_type = ogs_sbi_header_get(response->http.headers, OGS_SBI_CONTENT_TYPE);
+        nef_relay_send(stream, response->status, content_type, NULL, response->http.content);
+    } else {
+        char *problem = ogs_msprintf("{\"status\":%d}", response->status);
+
+        ogs_assert(problem);
+        nef_relay_send(stream, response->status, OGS_SBI_CONTENT_PROBLEM_TYPE, NULL, problem);
+        ogs_free(problem);
+    }
+}
