@@ -75,6 +75,14 @@ pcf_mbs_auth_unit_exe = executable('pcf-mbs-auth',
 
 test('pcf-mbs-auth', pcf_mbs_auth_unit_exe, is_parallel : false, suite: 'unit')
 
+pcf_mbs_udr_data_unit_exe = executable('pcf-mbs-udr-data',
+    sources : files('pcf-mbs-udr-data-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-udr-data', pcf_mbs_udr_data_unit_exe, is_parallel : false, suite: 'unit')
+
 bsf_mbs_binding_unit_exe = executable('bsf-mbs-binding',
     sources : files('bsf-mbs-binding-test.c'),
     include_directories : include_directories('../../src/bsf'),

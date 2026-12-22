@@ -32,6 +32,7 @@
 #include "model/mbs_app_session_ctxt.h"
 #include "model/mbs_app_session_ctxt_patch.h"
 #include "model/mbs_policy_decision.h"
+#include "model/mbs_sess_pol_ctrl_data.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -124,10 +125,26 @@ pcf_mbs_policy_t *pcf_mbs_policy_find_by_session(const char *session_key);
 pcf_mbs_result_e pcf_mbs_policy_authorize(const OpenAPI_mbs_service_info_t *info,
         const OpenAPI_mbs_policy_decision_t *previous, OpenAPI_mbs_policy_decision_t **decision, cJSON **acceptable);
 
+/* The same with the MBS Session policy control data that the UDR holds for the session (NULL: none), which the authorization
+ * respects next to the operator policies (TS 29.537 V19.4.0 clause 5.2.2.2.2, TS 29.519 V19.9.0 clause 5.4.2.31) */
+pcf_mbs_result_e pcf_mbs_policy_authorize_with(const OpenAPI_mbs_service_info_t *info,
+        const OpenAPI_mbs_sess_pol_ctrl_data_t *udr, const OpenAPI_mbs_policy_decision_t *previous,
+        OpenAPI_mbs_policy_decision_t **decision, cJSON **acceptable);
+
+/* The polSessionId (an MbsSessPolDataId as JSON) of the MBS Session policy control data of an MBS session, or NULL when
+ * the session has no key: "which" 0 names the MBS session by its source specific multicast address, 1 the AF application
+ * of the service information (TS 29.519 V19.9.0 clause 5.4.2.32). The caller frees it. */
+char *pcf_mbs_udr_key(const OpenAPI_mbs_session_id_t *id, const char *af_app_id, int which);
+
 /* The three service operations of TS 29.537 clause 5.2.2 */
 void pcf_mbs_policy_create(const OpenAPI_mbs_policy_ctxt_data_t *request, pcf_mbs_answer_t *answer);
 void pcf_mbs_policy_update(const char *id, const OpenAPI_mbs_policy_ctxt_data_update_t *request,
         pcf_mbs_answer_t *answer);
+/* The same with the MBS Session policy control data of the UDR (NULL: none) */
+void pcf_mbs_policy_create_with(const OpenAPI_mbs_policy_ctxt_data_t *request, const OpenAPI_mbs_sess_pol_ctrl_data_t *udr,
+        pcf_mbs_answer_t *answer);
+void pcf_mbs_policy_update_with(const char *id, const OpenAPI_mbs_policy_ctxt_data_update_t *request,
+        const OpenAPI_mbs_sess_pol_ctrl_data_t *udr, pcf_mbs_answer_t *answer);
 void pcf_mbs_policy_delete(const char *id, pcf_mbs_answer_t *answer);
 void pcf_mbs_policy_get(const char *id, pcf_mbs_answer_t *answer);
 
@@ -139,6 +156,10 @@ pcf_mbs_appctx_t *pcf_mbs_appctx_find(const char *id);
 void pcf_mbs_appctx_create(const OpenAPI_mbs_app_session_ctxt_t *request, pcf_mbs_answer_t *answer);
 void pcf_mbs_appctx_update(const char *id, const OpenAPI_mbs_app_session_ctxt_patch_t *request,
         pcf_mbs_answer_t *answer);
+void pcf_mbs_appctx_create_with(const OpenAPI_mbs_app_session_ctxt_t *request, const OpenAPI_mbs_sess_pol_ctrl_data_t *udr,
+        pcf_mbs_answer_t *answer);
+void pcf_mbs_appctx_update_with(const char *id, const OpenAPI_mbs_app_session_ctxt_patch_t *request,
+        const OpenAPI_mbs_sess_pol_ctrl_data_t *udr, pcf_mbs_answer_t *answer);
 void pcf_mbs_appctx_delete(const char *id, pcf_mbs_answer_t *answer);
 void pcf_mbs_appctx_get(const char *id, pcf_mbs_answer_t *answer);
 
