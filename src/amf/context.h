@@ -1470,6 +1470,10 @@ bool amf_paging_ongoing(amf_ue_t *amf_ue);
 bool amf_downlink_signalling_pending(amf_ue_t *amf_ue);
 
 int amf_find_served_tai(ogs_5gs_tai_t *nr_tai);
+/* The TAIs of the registration area of a UE last seen in \p nr_tai: those of the served TAI entry that holds it, the TAI list
+ * that the Registration Accept gives. At most \p max are written to \p out; returns their number, -1 when no served TAI
+ * holds \p nr_tai. */
+int amf_registration_area_tais(const ogs_5gs_tai_t *nr_tai, ogs_5gs_tai_t *out, int max);
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai);
 

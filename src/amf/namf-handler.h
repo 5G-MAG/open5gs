@@ -237,6 +237,19 @@ uint64_t amf_namf_mbs_comm_distribute_request(const OpenAPI_mbs_n2_message_trans
 int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
+/*
+ * The paging area of the Multicast Group Paging for the CM-IDLE UEs of an EnableGroupReachability request (TS 23.247
+ * V19.3.0 clause 7.2.5.2 step 5): the registration areas of the UEs, restricted to the MBS service area of the request
+ * (mbsServiceArea and the areas of mbsServiceAreaInfoList) when it names TAIs. At most \p max TAIs.
+ */
+typedef struct amf_mt_paging_s amf_mt_paging_t;
+amf_mt_paging_t *amf_namf_mt_paging_create(const OpenAPI_enable_group_reachability_req_data_t *request, int max);
+/* Adds the registration area of a CM-IDLE UE last seen in \p ue_tai, inside the service area if there is one. Returns false
+ * when a TAI of it did not fit within the maximum (the UE is then not paged everywhere it should be). */
+bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_tai);
+ogs_5gs_tai_t *amf_namf_mt_paging_tais(const amf_mt_paging_t *paging, int *num);
+void amf_namf_mt_paging_free(amf_mt_paging_t *paging);
+
 #ifdef __cplusplus
 }
 #endif

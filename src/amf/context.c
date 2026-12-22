@@ -3230,6 +3230,49 @@ int amf_find_served_tai(ogs_5gs_tai_t *nr_tai)
     return -1;
 }
 
+int amf_registration_area_tais(const ogs_5gs_tai_t *nr_tai, ogs_5gs_tai_t *out, int max)
+{
+    ogs_5gs_tai_t tai;
+    int index, j, k, n = 0;
+    ogs_5gs_tai0_list_t *list0;
+    ogs_5gs_tai1_list_t *list1;
+    ogs_5gs_tai2_list_t *list2;
+
+    ogs_assert(nr_tai);
+    ogs_assert(out);
+
+    tai = *nr_tai;
+    index = amf_find_served_tai(&tai);
+    if (index < 0)
+        return -1;
+
+    list0 = &self.served_tai[index].list0;
+    list1 = &self.served_tai[index].list1;
+    list2 = &self.served_tai[index].list2;
+
+#define AMF_RA_ADD(plmn, tac_value) do { \
+        if (n < max) { \
+            memset(&out[n], 0, sizeof(out[n])); \
+            out[n].plmn_id = (plmn); \
+            out[n].tac.v = (tac_value); \
+            n++; \
+        } \
+    } while (0)
+
+    for (j = 0; list0->tai[j].num; j++)
+        for (k = 0; k < list0->tai[j].num; k++)
+            AMF_RA_ADD(list0->tai[j].plmn_id, list0->tai[j].tac[k].v);
+    for (j = 0; list1->tai[j].num; j++)
+        for (k = 0; k < list1->tai[j].num; k++)
+            AMF_RA_ADD(list1->tai[j].plmn_id, list1->tai[j].tac.v + k);
+    for (j = 0; j < list2->num; j++)
+        AMF_RA_ADD(list2->tai[j].plmn_id, list2->tai[j].tac.v);
+
+#undef AMF_RA_ADD
+
+    return n;
+}
+
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai)
 {

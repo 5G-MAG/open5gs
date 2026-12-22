@@ -4983,6 +4983,144 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
  * UE stops being CM-IDLE. Without the URI nothing is recorded: the attribute is optional, and an AMF
  * with nowhere to report to has nothing to remember.
  */
+struct amf_mt_paging_s {
+    ogs_5gs_tai_t *tai;
+    int num;
+    int max;
+    ogs_list_t areas;   /* ogs_mbs_service_area_t of the request that name TAIs, joined by their lnode */
+};
+
+amf_mt_paging_t *amf_namf_mt_paging_create(const OpenAPI_enable_group_reachability_req_data_t *request, int max)
+{
+    amf_mt_paging_t *paging = ogs_calloc(1, sizeof(*paging));
+    OpenAPI_list_t *info_list = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    ogs_mbs_service_area_t *area = NULL;
+
+    ogs_assert(paging);
+    ogs_assert(request);
+    ogs_assert(max > 0);
+
+    paging->tai = ogs_calloc(max, sizeof(*paging->tai));
+    ogs_assert(paging->tai);
+    paging->max = max;
+    ogs_list_init(&paging->areas);
+
+    /* The paging stays within the MBS service area of the request: mbsServiceArea, or the union of mbsServiceAreaInfoList.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2. */
+    if (request->mbs_service_area) {
+        area = NULL;
+        amf_namf_parse_mbs_service_area(&area, request->mbs_service_area);
+        if (area && amf_namf_area_names_tais(area))
+            ogs_list_add(&paging->areas, area);
+        else if (area)
+            ogs_mbs_service_area_free(area);
+    }
+    info_list = request->mbs_service_area_info_list;
+    if (info_list) {
+        OpenAPI_list_for_each(info_list, node) {
+            OpenAPI_mbs_service_area_info_t *info = node->data;
+
+            if (!info || !info->mbs_service_area)
+                continue;
+            area = NULL;
+            amf_namf_parse_mbs_service_area(&area, info->mbs_service_area);
+            if (area && amf_namf_area_names_tais(area))
+                ogs_list_add(&paging->areas, area);
+            else if (area)
+                ogs_mbs_service_area_free(area);
+        }
+    }
+
+    return paging;
+}
+
+/* Whether the TAI \p tai is inside one of the areas of the request, or the request has no area to stay within */
+static bool amf_namf_mt_paging_inside(const amf_mt_paging_t *paging, const ogs_5gs_tai_t *tai)
+{
+    ogs_mbs_service_area_t *area = NULL;
+    ogs_tai_t other;
+    char tac[8];
+
+    if (ogs_list_empty(&paging->areas))
+        return true;
+
+    memset(&other, 0, sizeof(other));
+    other.plmn_id = tai->plmn_id;
+    snprintf(tac, sizeof(tac), "%06X", tai->tac.v);
+    other.tac = tac;
+    ogs_list_for_each(&paging->areas, area)
+        if (amf_namf_area_has_tai(area, &other))
+            return true;
+    return false;
+}
+
+bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_tai)
+{
+    ogs_5gs_tai_t *area = NULL;
+    int count, i, j;
+    bool fits = true;
+
+    ogs_assert(paging);
+    ogs_assert(ue_tai);
+
+    /* The paging area covers the registration areas of the CM-IDLE UEs, not only the TAI they were last seen in.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2. */
+    area = ogs_calloc(paging->max + 1, sizeof(*area));
+    ogs_assert(area);
+    count = amf_registration_area_tais(ue_tai, area, paging->max + 1);
+    if (count < 0) {
+        area[0] = *ue_tai;
+        count = 1;
+    }
+
+    for (i = 0; i < count; i++) {
+        bool already = false;
+
+        if (!amf_namf_mt_paging_inside(paging, &area[i]))
+            continue;
+        for (j = 0; j < paging->num; j++) {
+            if (memcmp(&paging->tai[j], &area[i], sizeof(ogs_5gs_tai_t)) == 0) {
+                already = true;
+                break;
+            }
+        }
+        if (already)
+            continue;
+        if (paging->num >= paging->max) {
+            fits = false;
+            continue;
+        }
+        paging->tai[paging->num++] = area[i];
+    }
+    ogs_free(area);
+
+    return fits;
+}
+
+ogs_5gs_tai_t *amf_namf_mt_paging_tais(const amf_mt_paging_t *paging, int *num)
+{
+    ogs_assert(paging);
+    ogs_assert(num);
+
+    *num = paging->num;
+    return paging->tai;
+}
+
+void amf_namf_mt_paging_free(amf_mt_paging_t *paging)
+{
+    ogs_mbs_service_area_t *area = NULL, *next = NULL;
+
+    if (!paging)
+        return;
+    ogs_list_for_each_safe(&paging->areas, next, area) {
+        ogs_list_remove(&paging->areas, area);
+        ogs_mbs_service_area_free(area);
+    }
+    ogs_free(paging->tai);
+    ogs_free(paging);
+}
+
 int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -4995,6 +5133,7 @@ int amf_namf_mt_handle_enable_group_reachability(
     ogs_sbi_response_t *response = NULL;
 
     ogs_tmgi_t tmgi;
+    amf_mt_paging_t *paging = NULL;
     ogs_5gs_tai_t *idle_tai = NULL;
     int num_of_idle_tai = 0;
 
@@ -5029,8 +5168,8 @@ int amf_namf_mt_handle_enable_group_reachability(
     ue_connected_list = OpenAPI_list_create();
     ogs_assert(ue_connected_list);
 
-    idle_tai = ogs_calloc(max_idle_tai, sizeof(ogs_5gs_tai_t));
-    ogs_assert(idle_tai);
+    paging = amf_namf_mt_paging_create(EnableGroupReachabilityReqData, max_idle_tai);
+    ogs_assert(paging);
 
     OpenAPI_list_for_each(EnableGroupReachabilityReqData->ue_info_list, node) {
         OpenAPI_ue_info_t *ue_info = node->data;
@@ -5069,38 +5208,11 @@ int amf_namf_mt_handle_enable_group_reachability(
                         EnableGroupReachabilityReqData->reachability_notify_uri);
             }
 
-            /* CM-IDLE: its last known TAI joins the paging area. One entry per distinct TAI, since
-             * the area is a set of TAIs and not a list of UEs.
-             *
-             * Known limitation. TS 23.247 cl.7.2.5.2 step 5 puts the paging area at the union of the
-             * registration areas of the CM-IDLE UEs. This AMF keeps no registration area per UE,
-             * only nr_tai, so the area built here is narrower: a UE that moved within its
-             * registration area since going idle may not be paged. */
-            {
-                int t;
-                bool already = false;
-
-                for (t = 0; t < num_of_idle_tai; t++) {
-                    if (memcmp(&idle_tai[t], &amf_ue->nr_tai,
-                                sizeof(ogs_5gs_tai_t)) == 0) {
-                        already = true;
-                        break;
-                    }
-                }
-                if (already)
-                    continue;
-
-                if (num_of_idle_tai >= max_idle_tai) {
-                    ogs_error("EnableGroupReachability: paging area already "
-                            "holds %d TAIs, UE [%s] not paged",
-                            max_idle_tai, supi);
-                    continue;
-                }
-
-                memcpy(&idle_tai[num_of_idle_tai], &amf_ue->nr_tai,
-                        sizeof(ogs_5gs_tai_t));
-                num_of_idle_tai++;
-            }
+            /* CM-IDLE: the registration area of the UE joins the paging area, within the MBS service area if the request
+             * has one. One entry per distinct TAI, since the area is a set of TAIs and not a list of UEs. */
+            if (!amf_namf_mt_paging_add_ue(paging, &amf_ue->nr_tai))
+                ogs_error("EnableGroupReachability: paging area already holds %d TAIs, UE [%s] not paged "
+                        "everywhere", max_idle_tai, supi);
         }
     }
 
@@ -5121,6 +5233,7 @@ int amf_namf_mt_handle_enable_group_reachability(
         ogs_free(node->data);
     OpenAPI_list_free(ue_connected_list);
 
+    idle_tai = amf_namf_mt_paging_tais(paging, &num_of_idle_tai);
     if (num_of_idle_tai) {
         /* ogs_sbi_parse_tmgi() aliases the request's strings rather than copying them, and recvmsg
          * outlives this call, so tmgi stays valid for the send below and owns nothing to free. */
@@ -5135,7 +5248,7 @@ int amf_namf_mt_handle_enable_group_reachability(
             ogs_error("ngap_send_multicast_group_paging() failed");
     }
 
-    ogs_free(idle_tai);
+    amf_namf_mt_paging_free(paging);
 
     return OGS_OK;
 }
