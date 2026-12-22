@@ -1383,8 +1383,44 @@ void ogs_pfcp_build_usage_report_modification_response(
     }
 }
 
+void ogs_pfcp_build_mbs_session_n4_information(
+        ogs_pfcp_tlv_mbs_session_n4_information_t *message, ogs_pfcp_mbs_session_n4_info_t *info)
+{
+    ogs_assert(message);
+    ogs_assert(info);
+
+    message->presence = 1;
+    message->mbs_session_identifier.presence = 1;
+    message->mbs_session_identifier.data = info->id;
+    message->mbs_session_identifier.len = info->id_len;
+    if (info->area_session_id_presence) {
+        message->area_session_id.presence = 1;
+        message->area_session_id.data = info->area_session_id;
+        message->area_session_id.len = sizeof(info->area_session_id);
+    }
+    if (info->n19mb_dl_tunnel_presence) {
+        message->n19mb_dl_tunnel_id.presence = 1;
+        message->n19mb_dl_tunnel_id.data = &info->n19mb_dl_tunnel;
+        message->n19mb_dl_tunnel_id.len = info->n19mb_dl_tunnel_len;
+    }
+    /* The flags IE is left out when no flag is set.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.3.1. */
+    if (info->flags.value) {
+        message->mbsn4resp_flags.presence = 1;
+        message->mbsn4resp_flags.data = &info->flags;
+        message->mbsn4resp_flags.len = sizeof(info->flags);
+    }
+}
+
 ogs_pkbuf_t *ogs_pfcp_build_session_deletion_response( uint8_t type, uint8_t cause,
         ogs_pfcp_user_plane_report_t *report)
+{
+    return ogs_pfcp_build_session_deletion_response_n4(type, cause, report, NULL, 0);
+}
+
+ogs_pkbuf_t *ogs_pfcp_build_session_deletion_response_n4(uint8_t type, uint8_t cause,
+        ogs_pfcp_user_plane_report_t *report,
+        ogs_pfcp_mbs_session_n4_info_t *n4_info, int num_of_n4_info)
 {
     ogs_pfcp_message_t *pfcp_message = NULL;
     ogs_pfcp_session_deletion_response_t *rsp = NULL;
@@ -1456,6 +1492,9 @@ ogs_pkbuf_t *ogs_pfcp_build_session_deletion_response( uint8_t type, uint8_t cau
             }
         }
     }
+    for (i = 0; i < (unsigned int)num_of_n4_info && i < OGS_ARRAY_SIZE(rsp->mbs_session_n4_information); i++)
+        ogs_pfcp_build_mbs_session_n4_information(&rsp->mbs_session_n4_information[i], &n4_info[i]);
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);

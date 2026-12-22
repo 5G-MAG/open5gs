@@ -84,6 +84,13 @@ void ogs_pfcp_build_usage_report_modification_response(
 
 ogs_pkbuf_t *ogs_pfcp_build_session_deletion_response( uint8_t type, uint8_t cause,
         ogs_pfcp_user_plane_report_t *report);
+/* The same with the MBS Session N4 Information IEs of a PFCP session that is associated with MBS sessions */
+ogs_pkbuf_t *ogs_pfcp_build_session_deletion_response_n4(uint8_t type, uint8_t cause,
+        ogs_pfcp_user_plane_report_t *report,
+        ogs_pfcp_mbs_session_n4_info_t *n4_info, int num_of_n4_info);
+/* Fills the IE from the information, which has to stay until the message is built */
+void ogs_pfcp_build_mbs_session_n4_information(
+        ogs_pfcp_tlv_mbs_session_n4_information_t *message, ogs_pfcp_mbs_session_n4_info_t *info);
 
 
 #ifdef __cplusplus

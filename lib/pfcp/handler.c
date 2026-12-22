@@ -777,6 +777,37 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         pdr->qfi = message->pdi.qfi.u8;
     }
 
+    /* The PDR of a PFCP session associated with an MBS session names it in its PDI, whose data it receives over N19mb.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+    memset(&pdr->mbs, 0, sizeof(pdr->mbs));
+
+    if (message->pdi.mbs_session_identifier.presence) {
+        ogs_pfcp_mbs_session_identifier_t mbs_session_identifier;
+
+        if (message->pdi.mbs_session_identifier.len > sizeof(pdr->mbs.id) ||
+            ogs_pfcp_parse_mbs_session_identifier(&mbs_session_identifier, &message->pdi.mbs_session_identifier) < 0) {
+            ogs_error("Invalid MBS Session Identifier in PDI");
+            *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+            *offending_ie_value = OGS_PFCP_MBS_SESSION_IDENTIFIER_TYPE;
+            return NULL;
+        }
+        if (message->pdi.area_session_id.presence && message->pdi.area_session_id.len != sizeof(pdr->mbs.area_session_id)) {
+            ogs_error("Invalid Area Session ID in PDI");
+            *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+            *offending_ie_value = OGS_PFCP_AREA_SESSION_ID_TYPE;
+            return NULL;
+        }
+
+        pdr->mbs.presence = true;
+        pdr->mbs.id_len = message->pdi.mbs_session_identifier.len;
+        memcpy(pdr->mbs.id, message->pdi.mbs_session_identifier.data, pdr->mbs.id_len);
+        if (message->pdi.area_session_id.presence) {
+            pdr->mbs.area_session_id_presence = true;
+            memcpy(&pdr->mbs.area_session_id, message->pdi.area_session_id.data, sizeof(pdr->mbs.area_session_id));
+            pdr->mbs.area_session_id = be16toh(pdr->mbs.area_session_id);
+        }
+    }
+
     handle_protocol_description(pdr, &message->pdi.protocol_description);
 
     memset(&pdr->ue_ip_addr, 0, sizeof(pdr->ue_ip_addr));
