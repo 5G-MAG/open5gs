@@ -33,6 +33,7 @@ ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data)
     message.h.api.version = (char *)OGS_SBI_API_V1;
     message.h.resource.component[0] = (char *)relay->resource;
     message.h.resource.component[1] = (char *)relay->res_id;
+    message.h.resource.component[2] = (char *)relay->res_id2;
 
     request = ogs_sbi_build_request(&message);
     ogs_assert(request);
@@ -82,7 +83,8 @@ bool nef_uri_is_northbound(const char *uri)
 {
     return nef_uri_is_service(uri, NEF_API_NAME_MBS_US) ||
            nef_uri_is_service(uri, NEF_API_NAME_MBS_UD_INGEST) ||
-           nef_uri_is_service(uri, NEF_API_NAME_MBS_TMGI);
+           nef_uri_is_service(uri, NEF_API_NAME_MBS_TMGI) ||
+           nef_uri_is_service(uri, NEF_API_NAME_MBS_SESSION);
 }
 
 bool nef_uri_is_callback(const char *uri)
@@ -92,15 +94,21 @@ bool nef_uri_is_callback(const char *uri)
 
 char *nef_callback_uri(ogs_sbi_server_t *server, const char *res_id)
 {
+    return nef_callback_uri_of(server, NEF_CALLBACK_RESOURCE_INGEST_STATUS, res_id);
+}
+
+char *nef_callback_uri_of(ogs_sbi_server_t *server, const char *resource, const char *res_id)
+{
     ogs_sbi_header_t h;
 
     ogs_assert(server);
+    ogs_assert(resource);
     ogs_assert(res_id);
 
     memset(&h, 0, sizeof(h));
     h.service.name = (char *)NEF_CALLBACK_API_NAME;
     h.api.version = (char *)OGS_SBI_API_V1;
-    h.resource.component[0] = (char *)NEF_CALLBACK_RESOURCE_INGEST_STATUS;
+    h.resource.component[0] = (char *)resource;
     h.resource.component[1] = (char *)res_id;
 
     return ogs_sbi_server_uri(server, &h);

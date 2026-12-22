@@ -15,6 +15,7 @@
 #include "relay.h"
 #include "nnef-relay-api.h"
 #include "nnef-tmgi.h"
+#include "nnef-session.h"
 
 static int checks, failures;
 
@@ -725,6 +726,294 @@ static void test_tmgi_expiry_timer(void)
     nef_res_remove_all();
 }
 
+static cJSON *parsed(const char *text)
+{
+    return text ? cJSON_Parse(text) : NULL;
+}
+
+/* whether the JSON text \p got is the document \p want */
+static bool json_is(char *got, const char *want)
+{
+    cJSON *a = parsed(got), *b = parsed(want);
+    bool same = a && b && cJSON_Compare(a, b, 1);
+
+    cJSON_Delete(a);
+    cJSON_Delete(b);
+    if (got)
+        cJSON_free(got);
+
+    return same;
+}
+
+/*
+ * The resources of the MBSSession API are the MBS sessions collection, its individual resources, and under the same
+ * collection the subscriptions.
+ * TS 29.522 V19.7.0 clause 5.20.2.5.2: “Resource URI: {apiRoot}/3gpp-mbs-session/v1/mbs-sessions/subscriptions/{subscriptionId}”
+ */
+static void test_session_route(void)
+{
+    CHECK(nef_session_route("mbs-sessions", NULL, NULL) == NEF_SESSION_ROUTE_SESSIONS);
+    CHECK(nef_session_route("mbs-sessions", "5e6f", NULL) == NEF_SESSION_ROUTE_SESSION);
+    CHECK(nef_session_route("mbs-sessions", "subscriptions", NULL) == NEF_SESSION_ROUTE_SUBSCS);
+    CHECK(nef_session_route("mbs-sessions", "subscriptions", "7a") == NEF_SESSION_ROUTE_SUBSC);
+    CHECK(nef_session_route("mbs-sessions", "5e6f", "x") == NEF_SESSION_ROUTE_NONE);
+    CHECK(nef_session_route("mbs-pp", NULL, NULL) == NEF_SESSION_ROUTE_PP);
+    CHECK(nef_session_route("mbs-pp", "9", NULL) == NEF_SESSION_ROUTE_PP);
+    CHECK(nef_session_route("sessions", NULL, NULL) == NEF_SESSION_ROUTE_NONE);
+    CHECK(nef_session_route(NULL, NULL, NULL) == NEF_SESSION_ROUTE_NONE);
+}
+
+/*
+ * The creation request of an AF names the AF and describes the session.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “within the "afId" attribute, the identifier of the AF that is sending the request; and”
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “within the "mbsSession" attribute, the characteristics of the MBS session that is to be created.”
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “within the "serviceType" attribute, the MBS service type (i.e. multicast or broadcast);”
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “within the "tmgiAllocReq" attribute, the TMGI allocation request indication, if the "mbsSessionId" attribute is either absent or does not contain a TMGI; and”
+ */
+static void test_session_checks(void)
+{
+    const char *detail = NULL, *cause = NULL;
+    cJSON *doc;
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsSessionId\":{\"ssm\":{}}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("afId", detail);
+    CHECK_STR("MANDATORY_IE_MISSING", cause);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":1,\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("afId", detail);
+    CHECK_STR("MANDATORY_IE_INCORRECT", cause);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\"}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("mbsSession", detail);
+    CHECK_STR("MANDATORY_IE_MISSING", cause);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":[]}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("MANDATORY_IE_INCORRECT", cause);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"tmgiAllocReq\":true}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("mbsSession.serviceType", detail);
+    cJSON_Delete(doc);
+
+    /* an identifier or the request to allocate one: the MbsSession type has it as anyOf */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("mbsSession.mbsSessionId", detail);
+    CHECK_STR("MANDATORY_IE_MISSING", cause);
+    cJSON_Delete(doc);
+
+    /* the attributes the NEF cannot serve (service area translation, the features of the API) are refused, not dropped */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"extMbsServiceArea\":{}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 501);
+    CHECK_STR("mbsSession.extMbsServiceArea", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"associatedSessionId\":\"a\"}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 501);
+    CHECK_STR("mbsSession.associatedSessionId", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"nrRedCapUeInfo\":\"ONLY_REDCAP\"}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 501);
+    CHECK_STR("mbsSession.nrRedCapUeInfo", detail);
+    cJSON_Delete(doc);
+
+    /*
+     * A status subscription of the creation request needs the notification URI to send the reports to.
+     * TS 29.522 V19.7.0 clause 4.4.29.3.2: “within the "mbsSessionSubsc" attribute, the parameters to request the creation of a subscription to MBS session status event(s) reporting;”
+     */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"mbsSessionSubsc\":{\"eventList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("mbsSession.mbsSessionSubsc.notifyUri", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"mbsSessionSubsc\":{\"eventList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}],\"notifyUri\":\"http://af/n\"}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    /*
+     * The subscription request of the AF is the MbsSessionSubsc data structure.
+     * TS 29.522 V19.7.0 clause 4.4.29.3.5: “with the request body including the MbsSessionSubsc data structure.”
+     */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"subscription\":{\"mbsSessionId\":{\"tmgi\":{}},\"eventList\":[{}],\"notifyUri\":\"http://af/n\"}}");
+    CHECK(nef_session_check_subsc(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"subscription\":{\"mbsSessionId\":{},\"eventList\":[{}],\"notifyUri\":\"http://af/n\"}}");
+    CHECK(nef_session_check_subsc(doc, &detail, &cause) == 400);
+    CHECK_STR("afId", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\"}");
+    CHECK(nef_session_check_subsc(doc, &detail, &cause) == 400);
+    CHECK_STR("subscription", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"subscription\":{\"mbsSessionId\":{},\"notifyUri\":\"http://af/n\"}}");
+    CHECK(nef_session_check_subsc(doc, &detail, &cause) == 400);
+    CHECK_STR("subscription.eventList", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"subscription\":{\"mbsSessionId\":{},\"eventList\":[{}]}}");
+    CHECK(nef_session_check_subsc(doc, &detail, &cause) == 400);
+    CHECK_STR("subscription.notifyUri", detail);
+    cJSON_Delete(doc);
+
+    /* the identifier of the session is required except in a creation request (TS 29.571 V19.8.0 table 5.9.4.7-1) */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"subscription\":{\"eventList\":[{}],\"notifyUri\":\"http://af/n\"}}");
+    CHECK(nef_session_check_subsc(doc, &detail, &cause) == 400);
+    CHECK_STR("subscription.mbsSessionId", detail);
+    cJSON_Delete(doc);
+}
+
+/*
+ * The features the NEF offers in the MBSSession API are negotiated with those of the AF.
+ * TS 29.522 V19.7.0 clause 5.20.6: “This feature indicates the support of the MBS Service Area reduction functionality.”
+ */
+static void test_session_features(void)
+{
+    CHECK(nef_session_negotiate(NULL) == 0);
+    CHECK(nef_session_negotiate("0") == 0);
+    CHECK(nef_session_negotiate("1") == 0);
+    CHECK(nef_session_negotiate("2") == NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA);
+    CHECK(nef_session_negotiate("7") == NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA);
+    CHECK(nef_session_negotiate("zz") == 0);
+}
+
+/*
+ * What the NEF sends the MB-SMF is the MbsSession of the AF in the CreateReqData of TS 29.532: the AF and the features of the
+ * NEF API stay with the NEF, and the attributes the MB-SMF API adds to the data type are not the AF's to set.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “the NEF shall interact with the MB-SMF using the Nmbsmf_MBSSession service API to request the creation of a corresponding MBS session at the MB-SMF as specified in 3GPP TS 29.532 [52];”
+ */
+static void test_session_translation(void)
+{
+    cJSON *af = cJSON_Parse("{\"afId\":\"af\",\"suppFeat\":\"3\",\"mbsSession\":{\"serviceType\":\"BROADCAST\","
+            "\"tmgiAllocReq\":true,\"contactPcfInd\":true,\"mbsSecurityContext\":{},\"areaSessionPolicyId\":3,"
+            "\"mbsSessionSubsc\":{\"eventList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}],\"notifyUri\":\"http://af/n\"}}}");
+
+    CHECK(json_is(nef_session_build_create(af, "http://nef/cb/1"),
+            "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"mbsSessionSubsc\":{\"eventList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}],\"notifyUri\":\"http://nef/cb/1\"}}}"));
+    /* the document of the AF is left as it was */
+    CHECK(cJSON_GetObjectItemCaseSensitive(af, "afId") != NULL);
+    cJSON_Delete(af);
+
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsSessionId\":{\"ssm\":{}}}}");
+    CHECK(json_is(nef_session_build_create(af, NULL),
+            "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsSessionId\":{\"ssm\":{}}}}"));
+    cJSON_Delete(af);
+
+    /*
+     * The answer to the AF has the created session, and the reduced service area only when the AF and the NEF support it.
+     * TS 29.522 V19.7.0 clause 4.4.29.3.2: “if the "ReducedMbsServArea" feature is supported and the MB-SMF reduced the MBS Service Area initially requested by the AF, the reduced MBS Service Area that can be supported by the MB-SMF within either the "redMbsServArea" attribute or the "extRedMbsServArea" attribute; and”
+     */
+    {
+        const char *rsp = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
+                "\"redMbsServArea\":{\"taiList\":[]},\"contactPcfInd\":false,\"areaSessionPolicyId\":3,\"mbsSecurityContext\":{}},"
+                "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]},\"supportedFeatures\":\"3\"}";
+
+        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, true, NULL),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"}},"
+                "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]},\"suppFeat\":\"0\"}"));
+        CHECK(json_is(nef_session_af_create_rsp(rsp, NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA, true, NULL),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
+                "\"redMbsServArea\":{\"taiList\":[]}},"
+                "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]},\"suppFeat\":\"2\"}"));
+        /* no suppFeat when the AF named no feature */
+        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, false, NULL),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"}},"
+                "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]}}"));
+        CHECK(nef_session_af_create_rsp("{}", 0, false, NULL) == NULL);
+        CHECK(nef_session_af_create_rsp("not json", 0, false, NULL) == NULL);
+    }
+
+    /*
+     * The URI of the subscription created with the session is that of the resource of the NEF.
+     * TS 29.571 V19.8.0 clause 5.9.4.7: “When present, it shall contain the URI of the individual subscription resource.”
+     */
+    CHECK(json_is(nef_session_af_create_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsSessionSubsc\":"
+                    "{\"eventList\":[{}],\"mbsSessionSubscUri\":\"http://smf/mbs-sessions/subscriptions/7\"}}}", 0, false,
+                    "http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1"),
+            "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsSessionSubsc\":"
+            "{\"eventList\":[{}],\"mbsSessionSubscUri\":\"http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1\"}}}"));
+
+    /*
+     * The update answer carries the reduced MBS service area, if the MB-SMF reduced it.
+     * TS 29.522 V19.7.0 clause 4.4.29.3.3: “an HTTP "200 OK" status code with the response body including the reduced MBS Service Area information within the MbsSessionUpdateResp data structure.”
+     */
+    CHECK(json_is(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[]}}}"),
+            "{\"reducedMbsServArea\":{\"taiList\":[]}}"));
+    CHECK(json_is(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"extRedMbsServArea\":{}}}"),
+            "{\"reducedExtMbsServArea\":{}}"));
+    CHECK(nef_session_af_update_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}") == NULL);
+    CHECK(nef_session_af_update_rsp(NULL) == NULL);
+
+    /*
+     * The subscription request goes to the MB-SMF with the NEF as its notification URI, and the AF has the resource back with the
+     * identifier the NEF assigned (the notification URI is write-only).
+     * TS 29.522 V19.7.0 clause 4.4.29.3.5: “with the request body including the MbsSessionSubsc data structure.”
+     */
+    af = cJSON_Parse("{\"afId\":\"af\",\"subscription\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\"}},"
+            "\"eventList\":[{\"eventType\":\"MBS_REL_TMGI_EXPIRY\"}],\"notifyUri\":\"http://af/n\",\"notifyCorrelationId\":\"c\"}}");
+    CHECK(json_is(nef_session_build_subscribe(af, "http://nef/cb/2"),
+            "{\"subscription\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\"}},"
+            "\"eventList\":[{\"eventType\":\"MBS_REL_TMGI_EXPIRY\"}],\"notifyUri\":\"http://nef/cb/2\",\"notifyCorrelationId\":\"c\"}}"));
+    cJSON_Delete(af);
+    CHECK(json_is(nef_session_af_subsc("{\"afId\":\"af\",\"subscription\":{\"mbsSessionId\":{},\"eventList\":[{}],"
+                    "\"notifyUri\":\"http://af/n\",\"notifyCorrelationId\":\"c\",\"expiryTime\":\"2030-01-01T00:00:00Z\"}}", "u2"),
+            "{\"afId\":\"af\",\"subscription\":{\"mbsSessionId\":{},\"eventList\":[{}],"
+            "\"expiryTime\":\"2030-01-01T00:00:00Z\"},\"subscriptionId\":\"u2\"}"));
+
+    /*
+     * The events the MB-SMF subscribed and the expiry of the subscription are those the AF is told.
+     * TS 29.532 V19.3.0 clause 5.3.2.6.2: “the list of MBS session events successfully subscribed; and”
+     */
+    CHECK(json_is(nef_session_subsc_answer("{\"afId\":\"af\",\"subscription\":{\"mbsSessionId\":{},\"eventList\":[{\"eventType\":\"A\"},{\"eventType\":\"B\"}],"
+                    "\"notifyUri\":\"http://af/n\"}}",
+                    "{\"subscription\":{\"eventList\":[{\"eventType\":\"A\"}],\"expiryTime\":\"2030-01-01T00:00:00Z\",\"notifyUri\":\"http://nef/cb\"},"
+                    "\"eventList\":{\"eventReportList\":[{\"eventType\":\"A\"}]}}"),
+            "{\"afId\":\"af\",\"subscription\":{\"mbsSessionId\":{},\"eventList\":[{\"eventType\":\"A\"}],"
+            "\"notifyUri\":\"http://af/n\",\"expiryTime\":\"2030-01-01T00:00:00Z\"}}"));
+    CHECK(nef_session_subsc_answer("not json", "{}") == NULL);
+
+    /*
+     * The notification of the MB-SMF reaches the AF as the status notification of the NEF API.
+     * TS 29.522 V19.7.0 clause 4.4.29.3.7: “within the "eventList" attribute, the reported MBS session event(s) ) and the related information, encoded via the MbsSessionEventReportList data structure that shall contain:”
+     */
+    {
+        cJSON *n = cJSON_Parse("{\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\","
+                "\"broadcastDelStatus\":\"STARTED\"}]},\"other\":1}");
+
+        CHECK(json_is(nef_session_af_notif(n),
+                "{\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\",\"broadcastDelStatus\":\"STARTED\"}]}}"));
+        cJSON_Delete(n);
+        n = cJSON_Parse("{\"other\":1}");
+        CHECK(nef_session_af_notif(n) == NULL);
+        cJSON_Delete(n);
+    }
+}
+
 int main(void)
 {
     if (nef_setup() != OGS_OK) {
@@ -746,6 +1035,10 @@ int main(void)
     test_tmgi_checks();
     test_tmgi_expiry_tracking();
     test_tmgi_expiry_timer();
+    test_session_route();
+    test_session_checks();
+    test_session_features();
+    test_session_translation();
     test_location_segment();
     test_required_attributes();
     test_merge_patch();

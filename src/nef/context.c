@@ -221,6 +221,8 @@ void nef_res_remove(nef_res_t *res)
         ogs_free(res->body);
     if (res->pending_body)
         ogs_free(res->pending_body);
+    if (res->af_id)
+        ogs_free(res->af_id);
     if (res->af_notif_uri)
         ogs_free(res->af_notif_uri);
     if (res->pending_notif_uri)

@@ -42,14 +42,19 @@ extern int __nef_log_domain;
 #define NEF_API_NAME_MBS_US "3gpp-mbs-us"
 #define NEF_API_NAME_MBS_UD_INGEST "3gpp-mbs-ud-ingest"
 #define NEF_API_NAME_MBS_TMGI "3gpp-mbs-tmgi"
+#define NEF_API_NAME_MBS_SESSION "3gpp-mbs-session"
 
 #define NEF_RESOURCE_NAME_MBS_USER_SERVICES "mbs-user-services"
 #define NEF_RESOURCE_NAME_SESSIONS "sessions"
 #define NEF_RESOURCE_NAME_STATUS_SUBSCRIPTIONS "status-subscriptions"
+#define NEF_RESOURCE_NAME_MBS_SESSIONS "mbs-sessions"
+#define NEF_RESOURCE_NAME_MBS_SESSION_SUBSCS "subscriptions"
+#define NEF_RESOURCE_NAME_MBS_PP "mbs-pp"
 
 /* The callback URIs the NEF hands to a producer: {apiRoot}/nnef-callback/v1/<resource>/<id of the resource of the NEF> */
 #define NEF_CALLBACK_API_NAME "nnef-callback"
 #define NEF_CALLBACK_RESOURCE_INGEST_STATUS "mbs-ud-ingest-status-notify"
+#define NEF_CALLBACK_RESOURCE_SESSION_STATUS "mbs-session-status-notify"
 
 /* The kinds of resource the NEF manages for an AF */
 typedef enum {
@@ -57,6 +62,8 @@ typedef enum {
     NEF_RES_MBS_USER_SERVICE,
     NEF_RES_MBS_INGEST_SESSION,
     NEF_RES_MBS_INGEST_SUBSC,
+    NEF_RES_MBS_SESSION,        /* an MBS session the AF created through the MBSSession API, held by the MB-SMF */
+    NEF_RES_MBS_SESSION_SUBSC,  /* a status subscription of the MBSSession API, held by the MB-SMF */
     NEF_RES_TMGI_ALLOC,         /* the TMGIs of an allocation whose expiry the NEF reports to the AF */
     NEF_RES_TMGI_OP,            /* a TMGI allocation or deallocation of an AF while the MB-SMF has not answered */
     NEF_RES_MAX,
@@ -88,9 +95,12 @@ typedef struct nef_res_s {
     char *producer_uri;
     char *body;                 /* the last representation the producer returned, as JSON text */
     char *pending_body;         /* the body of the PUT or PATCH sent to the producer and not answered yet */
+    char *af_id;                /* the AF that created the resource, which is checked again by later requests of the MBSSession API */
     char *af_notif_uri;         /* the notification URI of the AF, for a subscription; the producer holds the NEF's own */
     char *pending_notif_uri;    /* the one of the PUT or PATCH not answered yet */
     ogs_timer_t *timer;         /* the expiry of the TMGIs of a NEF_RES_TMGI_ALLOC */
+    unsigned supp_feat;         /* the features negotiated with the AF for a NEF_RES_MBS_SESSION */
+    ogs_pool_id_t link_id;      /* the subscription created with an MBS session, and the session of that subscription */
 } nef_res_t;
 
 void nef_context_init(void);

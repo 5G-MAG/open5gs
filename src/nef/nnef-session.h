@@ -1,0 +1,92 @@
+/*
+ * Copyright (C) 2026 by 5G-MAG
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef NEF_NNEF_SESSION_H
+#define NEF_NNEF_SESSION_H
+
+#include "relay.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The MBSSession API of the NEF (TS 29.522 V19.7.0 clause 5.20) is served by translation to the Nmbsmf_MBSSession service API
+ * of the MB-SMF (TS 29.532 V19.3.0 clause 5.3.2): creation, modification and deletion of an MBS session, and the status
+ * subscriptions with their notifications.
+ */
+
+/* The resources of the API below the API URI */
+typedef enum {
+    NEF_SESSION_ROUTE_NONE = 0,
+    NEF_SESSION_ROUTE_SESSIONS,     /* /mbs-sessions */
+    NEF_SESSION_ROUTE_SESSION,      /* /mbs-sessions/{mbsSessionRef} */
+    NEF_SESSION_ROUTE_SUBSCS,       /* /mbs-sessions/subscriptions */
+    NEF_SESSION_ROUTE_SUBSC,        /* /mbs-sessions/subscriptions/{subscriptionId} */
+    NEF_SESSION_ROUTE_PP,           /* /mbs-pp and /mbs-pp/{mbsPpId}, the MBS parameters provisioning */
+} nef_session_route_e;
+
+/* The features of the API (TS 29.522 V19.7.0 table 5.20.6-1) the NEF supports, as bits of the negotiated feature set */
+#define NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA 0x2
+
+nef_session_route_e nef_session_route(const char *seg0, const char *seg1, const char *seg2);
+
+/*
+ * The checks of the body of a request before it is relayed: 0 if it can be, else the HTTP status of the answer, with the
+ * attribute (detail) and the application or protocol cause.
+ */
+int nef_session_check_create(cJSON *doc, const char **detail, const char **cause);
+int nef_session_check_subsc(cJSON *doc, const char **detail, const char **cause);
+
+/* The features both the AF (its suppFeat, may be NULL) and the NEF support */
+unsigned nef_session_negotiate(const char *supp_feat);
+
+/* The body of the creation request for the MB-SMF (CreateReqData) from the MbsSessionCreateReq \p af; the notification URI of a
+ * subscription in it is \p callback when that is not NULL. JSON text for cJSON_free(). */
+char *nef_session_build_create(cJSON *af, const char *callback);
+/*
+ * The MbsSessionCreateRsp for the AF from the CreateRspData the MB-SMF answered (JSON text), or NULL if that is not one; the
+ * features the AF named are answered when \p af_named_features; the URI of the subscription created with the session is
+ * \p subsc_uri when that is not NULL.
+ */
+char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bool af_named_features, const char *subsc_uri);
+/* The MbsSessionUpdateResp for the AF from the UpdateRspData the MB-SMF answered; NULL if the service area was not reduced */
+char *nef_session_af_update_rsp(const char *producer_body);
+
+/* The StatusSubscribeReqData for the MB-SMF from the MbsSessionSubsc \p af, with \p callback as the notification URI */
+char *nef_session_build_subscribe(cJSON *af, const char *callback);
+/* The AF representation \p af_text of a subscription brought up to what the MB-SMF subscribed (StatusSubscribeRspData text) */
+char *nef_session_subsc_answer(const char *af_text, const char *producer_body);
+/* The MbsSessionSubsc of the subscription \p id for the AF from its representation \p stored_text (the URI to notify is write-only) */
+char *nef_session_af_subsc(const char *stored_text, const char *id);
+/* The MbsSessionStatusNotif for the AF from the StatusNotifyReqData \p producer of the MB-SMF; NULL if it has no eventList */
+char *nef_session_af_notif(cJSON *producer);
+
+/* The AF request on the API (the API name has been checked) */
+void nef_session_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request);
+/* The answer of the MB-SMF to a request that nef_session_handle_request() relayed for \p res */
+void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+/* A notification of the MB-SMF at a callback URI of the NEF (NEF_CALLBACK_RESOURCE_SESSION_STATUS) */
+void nef_session_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NEF_NNEF_SESSION_H */

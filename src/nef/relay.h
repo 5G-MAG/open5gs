@@ -34,6 +34,7 @@ typedef struct nef_relay_s {
     const char *service_name;   /* e.g. "nmbsf-mbs-us" */
     const char *resource;       /* first resource component, e.g. "mbs-user-services" */
     const char *res_id;         /* the id of the resource at the producer, NULL for a collection */
+    const char *res_id2;        /* a second id below res_id, e.g. the subscription of the MBS sessions collection, or NULL */
     const char *content_type;   /* NULL when the request has no body */
     const char *body;
 } nef_relay_t;
@@ -48,6 +49,8 @@ bool nef_uri_is_service(const char *uri, const char *service_name);
 bool nef_uri_is_callback(const char *uri);
 /* The callback URI of \p server for the notifications of the subscription \p res_id of the NEF, as a new string */
 char *nef_callback_uri(ogs_sbi_server_t *server, const char *res_id);
+/* The same for the callback resource \p resource (NEF_CALLBACK_RESOURCE_*) */
+char *nef_callback_uri_of(ogs_sbi_server_t *server, const char *resource, const char *res_id);
 /* The request that relays a notification to the AF: POST of \p body to \p uri */
 ogs_sbi_request_t *nef_relay_build_notification(const char *uri, const char *body);
 /* Send \p body, a notification, to the notification URI \p uri of an AF; false if it cannot be sent (the answer is only logged) */
