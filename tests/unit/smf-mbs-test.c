@@ -8288,6 +8288,43 @@ static void test_setup_transfer_names_the_joined_mbs_sessions(void)
     join_fixture_final(&f);
 }
 
+/* The release of a PDU session removes the UE from the multicast MBS sessions it joined with that PDU session.
+ * TS 24.501 V19.8.0 clause 5.6.1.4.1:
+ * “2) request the SMF to perform a local release of all those PDU sessions. If any of those PDU sessions is associated with one or more multicast MBS sessions, the SMF shall consider the UE as removed from the associated multicast MBS sessions; and”
+ * TS 24.501 V19.8.0 clause 5.6.1.4.1:
+ * “i) for all those MA PDU sessions without a PDN connection established as a user-plane resource, perform a local release of all those MA PDU sessions and request the SMF to perform a local release of all those MA PDU sessions. If the MA PDU session is associated with one or more multicast MBS sessions, the SMF shall consider the UE as removed from the associated multicast MBS sessions; and”
+ * The PDU session of another UE stays joined. */
+static void test_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions(void)
+{
+    join_fixture_t f;
+    smf_ue_t *other_ue;
+    smf_sess_t *other;
+    ogs_pool_id_t id;
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    other_ue = smf_ue_add_by_supi((char *)"imsi-001011234567805");
+    other = other_ue ? smf_sess_add_by_psi(other_ue, 1) : NULL;
+    CHECK(other != NULL);
+    if (!other) {
+        join_fixture_final(&f);
+        return;
+    }
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B) == OGS_OK);
+    smf_mbs_sess_add_joined_ue(f.mbs_a, other->id);
+    id = f.sess->id;
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, id) && smf_mbs_sess_has_joined_ue(f.mbs_b, id));
+    CHECK(smf_mbs_sess_num_joined_ues(f.mbs_a) == 2 && smf_mbs_sess_num_joined_ues(f.mbs_b) == 1);
+
+    smf_sess_remove(f.sess);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, id) && !smf_mbs_sess_has_joined_ue(f.mbs_b, id));
+    CHECK(smf_mbs_sess_num_joined_ues(f.mbs_a) == 1 && smf_mbs_sess_has_joined_ue(f.mbs_a, other->id));
+    CHECK(smf_mbs_sess_num_joined_ues(f.mbs_b) == 0);
+
+    smf_ue_remove(other_ue);
+    join_fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -8392,6 +8429,7 @@ int main(void)
     test_refused_join_in_a_request_of_several_tmgis();
     test_pdu_session_is_used_after_a_refused_join();
     test_setup_transfer_names_the_joined_mbs_sessions();
+    test_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 
