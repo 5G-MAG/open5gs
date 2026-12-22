@@ -1,0 +1,109 @@
+/*
+ * Copyright (C) 2026 by 5G-MAG
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef NEF_CONTEXT_H
+#define NEF_CONTEXT_H
+
+#include "ogs-sbi.h"
+#include "ogs-app.h"
+
+#include "nef-sm.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+extern int __nef_log_domain;
+
+#undef OGS_LOG_DOMAIN
+#define OGS_LOG_DOMAIN __nef_log_domain
+
+/*
+ * The API names of the NEF northbound APIs of the MBS are the first segment of the URI an AF calls; two of them are spelled
+ * differently from the ServiceName enumeration of TS 29.510.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 5.26.1.
+ */
+#define NEF_API_NAME_MBS_US "3gpp-mbs-us"
+#define NEF_API_NAME_MBS_UD_INGEST "3gpp-mbs-ud-ingest"
+
+#define NEF_RESOURCE_NAME_MBS_USER_SERVICES "mbs-user-services"
+
+/* The kinds of resource the NEF manages for an AF */
+typedef enum {
+    NEF_RES_NONE = 0,
+    NEF_RES_MBS_USER_SERVICE,
+    NEF_RES_MAX,
+} nef_res_kind_e;
+
+typedef struct nef_context_s {
+    ogs_hash_t *res_hash;       /* NEF-assigned resource id -> nef_res_t */
+    ogs_list_t res_list[NEF_RES_MAX];
+    ogs_list_t af_list;         /* the AF identifiers that are authorised, empty: every AF is */
+} nef_context_t;
+
+typedef struct nef_af_s {
+    ogs_lnode_t lnode;
+    char *id;
+} nef_af_t;
+
+/*
+ * A resource managed by the NEF on behalf of an AF. The id is the one the NEF assigns in the AF-facing URI; producer_uri is
+ * the URI of the resource at the producer (MBSF or MB-SMF) as that returned in its Location header.
+ */
+typedef struct nef_res_s {
+    ogs_sbi_object_t sbi;
+    ogs_pool_id_t id;
+
+    ogs_lnode_t lnode;
+    nef_res_kind_e kind;
+
+    char *res_id;
+    char *producer_uri;
+    char *body;                 /* the last representation the producer returned, as JSON text */
+    char *pending_body;         /* the body of the PUT or PATCH sent to the producer and not answered yet */
+} nef_res_t;
+
+void nef_context_init(void);
+void nef_context_final(void);
+nef_context_t *nef_self(void);
+
+int nef_context_parse_config(void);
+
+nef_res_t *nef_res_add(nef_res_kind_e kind, const char *producer_uri, const char *body);
+void nef_res_remove(nef_res_t *res);
+void nef_res_remove_all(void);
+nef_res_t *nef_res_find_by_id(ogs_pool_id_t id);
+nef_res_t *nef_res_find(nef_res_kind_e kind, const char *res_id);
+void nef_res_set_body(nef_res_t *res, const char *body);
+int nef_res_count(nef_res_kind_e kind);
+
+/*
+ * The AF check of the procedures: "The NEF shall then check whether the AF is authorized to perform this operation or not."
+ * An empty list of authorised AF identifiers authorises every AF; a request without an AF identifier is authorised only then.
+ */
+bool nef_af_is_authorized(const char *af_id);
+bool nef_af_add(const char *af_id);
+
+int get_sess_load(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NEF_CONTEXT_H */
