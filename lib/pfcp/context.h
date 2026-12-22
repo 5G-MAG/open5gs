@@ -194,6 +194,18 @@ typedef struct ogs_pfcp_pdr_s {
     bool                    chid;
     uint8_t                 choose_id;
 
+    /*
+     * MBS Session Identifier and Area Session ID of the PDI of a downlink PDR that receives the data of an MBS session
+     * over N19mb: the octets as the SMF sent them, which identify the MBS session.
+     */
+    struct {
+        bool                presence;
+        uint8_t             id[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
+        int                 id_len;
+        bool                area_session_id_presence;   /* a location dependent MBS service */
+        uint16_t            area_session_id;
+    } mbs;
+
     ogs_pfcp_outer_header_removal_t outer_header_removal;
     int                     outer_header_removal_len;
 

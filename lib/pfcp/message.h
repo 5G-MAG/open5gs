@@ -2399,7 +2399,7 @@ typedef struct ogs_pfcp_session_establishment_request_s {
     ogs_pfcp_tlv_l2tp_session_information_t l2tp_session_information;
     ogs_pfcp_tlv_group_id_t group_id;
     ogs_pfcp_tlv_mbs_session_n4mb_control_information_t mbs_session_n4mb_control_information;
-    ogs_pfcp_tlv_mbs_session_n4_control_information_t mbs_session_n4_control_information;
+    ogs_pfcp_tlv_mbs_session_n4_control_information_t mbs_session_n4_control_information[8];
     ogs_pfcp_tlv_dscp_to_ppi_control_information_t dscp_to_ppi_control_information;
     ogs_pfcp_tlv_tl_container_t tl_container;
     ogs_pfcp_tlv_uri_t trace_collection_entity_uri;
@@ -2425,7 +2425,7 @@ typedef struct ogs_pfcp_session_establishment_response_s {
     ogs_pfcp_tlv_partial_failure_information_t partial_failure_information;
     ogs_pfcp_tlv_created_l2tp_session_t created_l2tp_session;
     ogs_pfcp_tlv_mbs_session_n4mb_information_t mbs_session_n4mb_information;
-    ogs_pfcp_tlv_mbs_session_n4_information_t mbs_session_n4_information;
+    ogs_pfcp_tlv_mbs_session_n4_information_t mbs_session_n4_information[8];
     ogs_pfcp_tlv_tl_container_t tl_container;
     ogs_pfcp_tlv_moq_information_t moq_information;
 } ogs_pfcp_session_establishment_response_t;
@@ -2477,7 +2477,7 @@ typedef struct ogs_pfcp_session_modification_request_s {
     ogs_pfcp_tlv_apn_dnn_t dnn;
     ogs_pfcp_tlv_rat_type_t rat_type;
     ogs_pfcp_tlv_group_id_t group_id;
-    ogs_pfcp_tlv_mbs_session_n4_control_information_t mbs_session_n4_control_information;
+    ogs_pfcp_tlv_mbs_session_n4_control_information_t mbs_session_n4_control_information[8];
     ogs_pfcp_tlv_dscp_to_ppi_control_information_t dscp_to_ppi_control_information;
     ogs_pfcp_tlv_tl_container_t tl_container;
     ogs_pfcp_tlv_uri_t trace_collection_entity_uri;
@@ -2501,7 +2501,7 @@ typedef struct ogs_pfcp_session_modification_response_s {
     ogs_pfcp_tlv_updated_pdr_t updated_pdr;
     ogs_pfcp_tlv_packet_rate_status_report_t packet_rate_status_report;
     ogs_pfcp_tlv_partial_failure_information_t partial_failure_information;
-    ogs_pfcp_tlv_mbs_session_n4_information_t mbs_session_n4_information;
+    ogs_pfcp_tlv_mbs_session_n4_information_t mbs_session_n4_information[8];
     ogs_pfcp_tlv_tl_container_t tl_container;
     ogs_pfcp_tlv_moq_information_t moq_information;
 } ogs_pfcp_session_modification_response_t;
@@ -2517,7 +2517,7 @@ typedef struct ogs_pfcp_session_deletion_response_s {
     ogs_pfcp_tlv_usage_report_session_deletion_response_t usage_report[8];
     ogs_pfcp_tlv_additional_usage_reports_information_t additional_usage_reports_information;
     ogs_pfcp_tlv_packet_rate_status_report_t packet_rate_status_report;
-    ogs_pfcp_tlv_mbs_session_n4_information_t mbs_session_n4_information;
+    ogs_pfcp_tlv_mbs_session_n4_information_t mbs_session_n4_information[8];
     ogs_pfcp_tlv_pfcpsdrsp_flags_t pfcpsdrsp_flags;
     ogs_pfcp_tlv_tl_container_t tl_container;
     ogs_pfcp_tlv_session_report_t session_report;

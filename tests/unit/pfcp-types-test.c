@@ -326,11 +326,11 @@ static void mbsn4resp_flags_func(abts_case *tc, void *data)
     /* the three IEs of the MBS Session N4 Information of a Session Modification Response survive the codec */
     r->cause.presence = 1;
     r->cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
-    r->mbs_session_n4_information.presence = 1;
+    r->mbs_session_n4_information[0].presence = 1;
     octet = 0x07;
-    r->mbs_session_n4_information.mbsn4resp_flags.presence = 1;
-    r->mbs_session_n4_information.mbsn4resp_flags.data = &octet;
-    r->mbs_session_n4_information.mbsn4resp_flags.len = 1;
+    r->mbs_session_n4_information[0].mbsn4resp_flags.presence = 1;
+    r->mbs_session_n4_information[0].mbsn4resp_flags.data = &octet;
+    r->mbs_session_n4_information[0].mbsn4resp_flags.len = 1;
     rsp->h.type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
     pkbuf = ogs_pfcp_build_msg(rsp);
     ABTS_PTR_NOTNULL(tc, pkbuf);
@@ -348,7 +348,7 @@ static void mbsn4resp_flags_func(abts_case *tc, void *data)
     message = ogs_pfcp_parse_msg(pkbuf);
     ABTS_PTR_NOTNULL(tc, message);
     if (message) {
-        ogs_pfcp_tlv_mbsn4resp_flags_t *f = &message->pfcp_session_modification_response.mbs_session_n4_information.mbsn4resp_flags;
+        ogs_pfcp_tlv_mbsn4resp_flags_t *f = &message->pfcp_session_modification_response.mbs_session_n4_information[0].mbsn4resp_flags;
 
         ABTS_INT_EQUAL(tc, 1, f->presence);
         ABTS_INT_EQUAL(tc, 1, f->len);
@@ -358,6 +358,120 @@ static void mbsn4resp_flags_func(abts_case *tc, void *data)
             ABTS_INT_EQUAL(tc, 1, flags.jmti);
             ABTS_INT_EQUAL(tc, 1, flags.n19dtr);
         }
+        ogs_pfcp_message_free(message);
+    }
+    ogs_pkbuf_free(pkbuf);
+}
+
+/* The codec wraps the body in the header the transaction layer adds, and the message is read back */
+static ogs_pfcp_message_t *mbs_roundtrip(ogs_pkbuf_t *pkbuf, uint8_t type)
+{
+    ogs_pfcp_header_t h;
+
+    memset(&h, 0, sizeof(h));
+    h.version = 1;
+    h.seid_presence = 1;
+    h.type = type;
+    h.length = htobe16(pkbuf->len + OGS_PFCP_HEADER_LEN - 4);
+    ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+    memcpy(pkbuf->data, &h, OGS_PFCP_HEADER_LEN);
+
+    return ogs_pfcp_parse_msg(pkbuf);
+}
+
+/*
+ * A PFCP session can be associated with several MBS sessions, so the IEs of the MBS Session N4 Control Information and of the MBS Session
+ * N4 Information are present as many times as there are MBS sessions:
+ * TS 29.244 V19.6.0 clause 7.5.2.1: “Several IEs with the same IE type may be present to provide N4 control information for several MBS sessions, e.g., when the UE requests to join several MBS sessions.”
+ *
+ * TS 29.244 V19.6.0 clause 7.5.3.1: “Several IE with the same IE type may be present to contain N4 Information for several MBS Sessions respectively.”
+ *
+ * TS 29.244 V19.6.0 clause 7.5.7.1: “Several IE with the same IE type may be present to contain N4 Information for several MBS Sessions.”
+ */
+static void mbs_session_n4_ies_repeat_func(abts_case *tc, void *data)
+{
+    static const uint8_t tmgi1[] = { 0x01, 0x00, 0x00, 0x01, 0x00, 0xf1, 0x10 };
+    static const uint8_t tmgi2[] = { 0x01, 0x00, 0x00, 0x02, 0x00, 0xf1, 0x10 };
+    static const uint8_t area[] = { 0x00, 0x07 };
+    ogs_pfcp_message_t *rsp = ogs_calloc(1, sizeof(*rsp));
+    ogs_pfcp_message_t *message = NULL;
+    ogs_pfcp_session_establishment_request_t *req = &rsp->pfcp_session_establishment_request;
+    ogs_pfcp_mbs_session_n4_info_t info[2];
+    ogs_pfcp_user_plane_report_t report;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_log_install_domain(&__ogs_pfcp_domain, "pfcp", ogs_core()->log.level);
+
+    /* two MBS Session N4 Control Information IEs of a Session Establishment Request */
+    req->mbs_session_n4_control_information[0].presence = 1;
+    req->mbs_session_n4_control_information[0].mbs_session_identifier.presence = 1;
+    req->mbs_session_n4_control_information[0].mbs_session_identifier.data = (void *)tmgi1;
+    req->mbs_session_n4_control_information[0].mbs_session_identifier.len = sizeof(tmgi1);
+    req->mbs_session_n4_control_information[1].presence = 1;
+    req->mbs_session_n4_control_information[1].mbs_session_identifier.presence = 1;
+    req->mbs_session_n4_control_information[1].mbs_session_identifier.data = (void *)tmgi2;
+    req->mbs_session_n4_control_information[1].mbs_session_identifier.len = sizeof(tmgi2);
+    req->mbs_session_n4_control_information[1].area_session_id.presence = 1;
+    req->mbs_session_n4_control_information[1].area_session_id.data = (void *)area;
+    req->mbs_session_n4_control_information[1].area_session_id.len = sizeof(area);
+    rsp->h.type = OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE;
+    pkbuf = ogs_pfcp_build_msg(rsp);
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+    ogs_free(rsp);
+    if (!pkbuf)
+        return;
+    message = mbs_roundtrip(pkbuf, OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE);
+    ABTS_PTR_NOTNULL(tc, message);
+    if (message) {
+        ogs_pfcp_tlv_mbs_session_n4_control_information_t *c = message->pfcp_session_establishment_request.mbs_session_n4_control_information;
+
+        ABTS_INT_EQUAL(tc, 1, c[0].presence);
+        ABTS_INT_EQUAL(tc, (int)sizeof(tmgi1), c[0].mbs_session_identifier.len);
+        ABTS_INT_EQUAL(tc, 0, c[0].area_session_id.presence);
+        ABTS_INT_EQUAL(tc, 1, c[1].presence);
+        ABTS_INT_EQUAL(tc, (int)sizeof(tmgi2), c[1].mbs_session_identifier.len);
+        if (c[1].mbs_session_identifier.len == sizeof(tmgi2))
+            ABTS_TRUE(tc, memcmp(c[1].mbs_session_identifier.data, tmgi2, sizeof(tmgi2)) == 0);
+        ABTS_INT_EQUAL(tc, 1, c[1].area_session_id.presence);
+        ogs_pfcp_message_free(message);
+    }
+    ogs_pkbuf_free(pkbuf);
+
+    /* two MBS Session N4 Information IEs of a Session Deletion Response, the second without flags */
+    memset(info, 0, sizeof(info));
+    info[0].id_len = sizeof(tmgi1);
+    memcpy(info[0].id, tmgi1, sizeof(tmgi1));
+    info[0].flags.n19dtr = 1;
+    info[1].id_len = sizeof(tmgi2);
+    memcpy(info[1].id, tmgi2, sizeof(tmgi2));
+    info[1].area_session_id_presence = true;
+    memcpy(info[1].area_session_id, area, sizeof(area));
+    info[1].n19mb_dl_tunnel_presence = true;
+    info[1].n19mb_dl_tunnel.ipv4 = 1;
+    info[1].n19mb_dl_tunnel.teid = htobe32(0x01020304);
+    info[1].n19mb_dl_tunnel.addr = htobe32(0x7f00001f);
+    info[1].n19mb_dl_tunnel_len = 9;
+    memset(&report, 0, sizeof(report));
+    pkbuf = ogs_pfcp_build_session_deletion_response_n4(OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE,
+            OGS_PFCP_CAUSE_REQUEST_ACCEPTED, &report, info, 2);
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+    if (!pkbuf)
+        return;
+    message = mbs_roundtrip(pkbuf, OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE);
+    ABTS_PTR_NOTNULL(tc, message);
+    if (message) {
+        ogs_pfcp_tlv_mbs_session_n4_information_t *n = message->pfcp_session_deletion_response.mbs_session_n4_information;
+
+        ABTS_INT_EQUAL(tc, 1, n[0].presence);
+        ABTS_INT_EQUAL(tc, 1, n[0].mbsn4resp_flags.presence);
+        if (n[0].mbsn4resp_flags.presence)
+            ABTS_INT_EQUAL(tc, 0x04, ((uint8_t *)n[0].mbsn4resp_flags.data)[0]);
+        ABTS_INT_EQUAL(tc, 0, n[0].n19mb_dl_tunnel_id.presence);
+        ABTS_INT_EQUAL(tc, 1, n[1].presence);
+        ABTS_INT_EQUAL(tc, 0, n[1].mbsn4resp_flags.presence);
+        ABTS_INT_EQUAL(tc, 1, n[1].area_session_id.presence);
+        ABTS_INT_EQUAL(tc, 1, n[1].n19mb_dl_tunnel_id.presence);
+        ABTS_INT_EQUAL(tc, 9, n[1].n19mb_dl_tunnel_id.len);
         ogs_pfcp_message_free(message);
     }
     ogs_pkbuf_free(pkbuf);
@@ -374,6 +488,7 @@ abts_suite *test_pfcp_types(abts_suite *suite)
     abts_run_test(suite, sdf_filter_flow_description_func, NULL);
     abts_run_test(suite, empty_grouped_ie_func, NULL);
     abts_run_test(suite, mbsn4resp_flags_func, NULL);
+    abts_run_test(suite, mbs_session_n4_ies_repeat_func, NULL);
 
     return suite;
 }

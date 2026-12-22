@@ -376,6 +376,9 @@ def get_cells(cells):
         tlv_more = "3"
     if ie_type == 'User Plane IP Resource Information':
         tlv_more = "3"
+    # TS 29.244 tables 7.5.2.1-1, 7.5.3.1-1, 7.5.4.1-1, 7.5.5.1-1 and 7.5.7.1-1: "Several IEs with the same IE type may be present" for several MBS sessions
+    if ie_type == 'MBS Session N4 Control Information' or ie_type == 'MBS Session N4 Information':
+        tlv_more = "7"
     if ie_type == 'SDF Filter':
         tlv_more = "7"
     if (ie_type == 'Framed-Route' or

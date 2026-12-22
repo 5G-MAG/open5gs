@@ -177,6 +177,108 @@ static void pfcp_pdr_invalid_flow_description(abts_case *tc, void *data)
 }
 
 /*
+ * The MBS session whose data a downlink PDR receives over N19mb is named in its PDI by the MBS Session Identifier and, for a
+ * location dependent MBS service, the Area Session ID (TS 29.244 V19.6.0 clause 7.5.2.2: “When present, it shall contain the
+ * Area Session ID, which together with the MBS Session Identifier, uniquely identify the service area part of the content data
+ * of the MBS service.”); the PDR keeps both, the Area Session ID in host order.
+ */
+static void pfcp_pdr_mbs_session_identifier(abts_case *tc, void *data)
+{
+    static const uint8_t mbs_id[] = { 0x01, 0x00, 0x00, 0x2a, 0x00, 0xf1, 0x10 };
+    static const uint8_t area[] = { 0x01, 0x02 };
+    ogs_pfcp_tlv_create_pdr_t create;
+    ogs_pfcp_pdr_t *out = NULL;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    memset(&create, 0, sizeof(create));
+    create.presence = 1;
+    create.pdr_id.presence = 1;
+    create.pdr_id.u16 = 1;
+    create.far_id.presence = 1;
+    create.far_id.u32 = 1;
+    create.pdi.presence = 1;
+    create.pdi.source_interface.presence = 1;
+    create.pdi.source_interface.u8 = OGS_PFCP_INTERFACE_CORE;
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_TRUE(tc, !out->mbs.presence);
+
+    create.pdr_id.u16 = 2;
+    create.pdi.mbs_session_identifier.presence = 1;
+    create.pdi.mbs_session_identifier.data = (void *)mbs_id;
+    create.pdi.mbs_session_identifier.len = sizeof(mbs_id);
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_TRUE(tc, out->mbs.presence);
+    ABTS_INT_EQUAL(tc, sizeof(mbs_id), out->mbs.id_len);
+    ABTS_TRUE(tc, memcmp(out->mbs.id, mbs_id, sizeof(mbs_id)) == 0);
+    ABTS_TRUE(tc, !out->mbs.area_session_id_presence);
+
+    create.pdr_id.u16 = 3;
+    create.pdi.area_session_id.presence = 1;
+    create.pdi.area_session_id.data = (void *)area;
+    create.pdi.area_session_id.len = sizeof(area);
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_NOTNULL(tc, out);
+    ABTS_TRUE(tc, out->mbs.presence);
+    ABTS_TRUE(tc, out->mbs.area_session_id_presence);
+    ABTS_INT_EQUAL(tc, 0x0102, out->mbs.area_session_id);
+
+    qer_indications_teardown();
+}
+
+/*
+ * An MBS Session Identifier that does not parse, or an Area Session ID that is not two octets long, is a semantically invalid
+ * value. TS 29.244 V19.6.0 clause 8.2.213: “The Area Session ID value shall be encoded as an Unsigned16 binary integer value.”
+ * TS 29.244 V19.6.0 clause 7.6.8: “the receiver of a PFCP signalling message Request including a mandatory or a verifiable
+ * conditional information element with a semantically invalid Value shall discard the request”; it is reported with the IE as
+ * the offending one.
+ */
+static void pfcp_pdr_mbs_session_identifier_invalid(abts_case *tc, void *data)
+{
+    static const uint8_t mbs_id[] = { 0x01, 0x00, 0x00, 0x2a, 0x00, 0xf1, 0x10 };
+    static const uint8_t short_id[] = { 0x01, 0x00, 0x00 };
+    static const uint8_t area[] = { 0x01, 0x02, 0x03 };
+    ogs_pfcp_tlv_create_pdr_t create;
+    ogs_pfcp_pdr_t *out = NULL;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    memset(&create, 0, sizeof(create));
+    create.presence = 1;
+    create.pdr_id.presence = 1;
+    create.pdr_id.u16 = 1;
+    create.far_id.presence = 1;
+    create.far_id.u32 = 1;
+    create.pdi.presence = 1;
+    create.pdi.source_interface.presence = 1;
+    create.pdi.source_interface.u8 = OGS_PFCP_INTERFACE_CORE;
+
+    create.pdi.mbs_session_identifier.presence = 1;
+    create.pdi.mbs_session_identifier.data = (void *)short_id;
+    create.pdi.mbs_session_identifier.len = sizeof(short_id);
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, NULL, out);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_MBS_SESSION_IDENTIFIER_TYPE, offending);
+
+    create.pdi.mbs_session_identifier.data = (void *)mbs_id;
+    create.pdi.mbs_session_identifier.len = sizeof(mbs_id);
+    create.pdi.area_session_id.presence = 1;
+    create.pdi.area_session_id.data = (void *)area;
+    create.pdi.area_session_id.len = sizeof(area);
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, NULL, out);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_AREA_SESSION_ID_TYPE, offending);
+
+    qer_indications_teardown();
+}
+
+/*
  * QoS flow identifier of an Update QER (TS 29.244 V19.6.0 table 7.5.4.5-1: "This IE shall be present if it needs to be
  * modified."): present, it is the new QFI of the QER; absent, the QFI stays.
  */
@@ -445,6 +547,8 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
     abts_run_test(suite, pfcp_qer_update_qfi, NULL);
     abts_run_test(suite, pfcp_pdr_invalid_flow_description, NULL);
+    abts_run_test(suite, pfcp_pdr_mbs_session_identifier, NULL);
+    abts_run_test(suite, pfcp_pdr_mbs_session_identifier_invalid, NULL);
     abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);
     abts_run_test(suite, pfcp_qer_bitrate_length, NULL);

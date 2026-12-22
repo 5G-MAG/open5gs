@@ -2131,6 +2131,26 @@ ED4(uint8_t     spare:5;,
     };
 } __attribute__ ((packed)) ogs_pfcp_mbsn4resp_flags_t;
 
+/* Longest MBS Session Identifier (clause 8.2.206): flags, TMGI, SSM with two IPv6 addresses, NID; and how many MBS sessions
+ * a PFCP session is associated with at most */
+#define OGS_PFCP_MAX_MBS_SESSION_ID_LEN     64
+#define OGS_PFCP_MAX_NUM_OF_MBS_N4_INFO     8
+
+/*
+ * One MBS Session N4 Information IE of a Session Establishment, Modification or Deletion Response (TS 29.244 V19.6.0
+ * table 7.5.3.1-5), kept in the form of the wire for the time that the message is built.
+ */
+typedef struct ogs_pfcp_mbs_session_n4_info_s {
+    uint8_t                     id[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];    /* MBS Session Identifier */
+    int                         id_len;
+    bool                        area_session_id_presence;
+    uint8_t                     area_session_id[2];                     /* Area Session ID */
+    bool                        n19mb_dl_tunnel_presence;
+    ogs_pfcp_f_teid_t           n19mb_dl_tunnel;                        /* N19mb DL Tunnel ID: F-TEID, the TEID in network order */
+    int                         n19mb_dl_tunnel_len;
+    ogs_pfcp_mbsn4resp_flags_t  flags;                                  /* MBSN4Resp-Flags, present if one is set */
+} ogs_pfcp_mbs_session_n4_info_t;
+
 #ifdef __cplusplus
 }
 #endif
