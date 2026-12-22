@@ -273,6 +273,14 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_mbs_session_subscription_free(message->MbsSessionSubscription);
     if (message->StatusNotifyReqData)
         OpenAPI_status_notify_req_data_free(message->StatusNotifyReqData);
+    if (message->ContextStatusSubscribeReqData)
+        OpenAPI_context_status_subscribe_req_data_free(message->ContextStatusSubscribeReqData);
+    if (message->ContextStatusSubscribeRspData)
+        OpenAPI_context_status_subscribe_rsp_data_free(message->ContextStatusSubscribeRspData);
+    if (message->ContextStatusSubscription)
+        OpenAPI_context_status_subscription_free(message->ContextStatusSubscription);
+    if (message->ContextStatusNotifyReqData)
+        OpenAPI_context_status_notify_req_data_free(message->ContextStatusNotifyReqData);
     if (message->ContextCreateReqData)
         OpenAPI_context_create_req_data_free(message->ContextCreateReqData);
         // ContextCreateRspData is parsed on every 201-Created Namf_MBSBroadcast ContextCreate response and needs
@@ -1955,6 +1963,22 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_status_notify_req_data_convertToJSON(
                 message->StatusNotifyReqData);
         ogs_assert(item);
+    } else if (message->ContextStatusSubscribeReqData) {
+        item = OpenAPI_context_status_subscribe_req_data_convertToJSON(
+                message->ContextStatusSubscribeReqData);
+        ogs_assert(item);
+    } else if (message->ContextStatusSubscribeRspData) {
+        item = OpenAPI_context_status_subscribe_rsp_data_convertToJSON(
+                message->ContextStatusSubscribeRspData);
+        ogs_assert(item);
+    } else if (message->ContextStatusSubscription) {
+        item = OpenAPI_context_status_subscription_convertToJSON(
+                message->ContextStatusSubscription);
+        ogs_assert(item);
+    } else if (message->ContextStatusNotifyReqData) {
+        item = OpenAPI_context_status_notify_req_data_convertToJSON(
+                message->ContextStatusNotifyReqData);
+        ogs_assert(item);
     } else if (message->ContextCreateReqData) {
         item = OpenAPI_context_create_req_data_convertToJSON(
                 message->ContextCreateReqData);
@@ -3527,6 +3551,48 @@ static int parse_json(ogs_sbi_message_t *message,
                 /* POST /mbs-sessions/contexts/update (ContextUpdate) is a distinct sub-resource of /mbs-sessions, not the
                  * bare collection Create uses: component[1] tells them apart before the method-level switch below. Its
                  * models carry their own names (see the Nmbsmf_MBSSession YAML), not those of Namf_MBSBroadcast. */
+                if (message->h.resource.component[1] &&
+                        !strcmp(message->h.resource.component[1],
+                            OGS_SBI_RESOURCE_NAME_CONTEXTS) &&
+                        message->h.resource.component[2] &&
+                        !strcmp(message->h.resource.component[2],
+                            OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS)) {
+                    /* The subscriptions to the events of a multicast MBS session context (TS 29.532 V19.3.0 cl.
+                     * 6.2.3.6 and 6.2.3.7): POST /mbs-sessions/contexts/subscriptions (ContextStatusSubscribeReqData,
+                     * the 201 answer ContextStatusSubscribeRspData) and PATCH
+                     * /mbs-sessions/contexts/subscriptions/{subscriptionId} (the patch is parsed above, the 200 answer
+                     * is the ContextStatusSubscription). */
+                    if (!strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
+                        if (message->res_status == 0) {
+                            message->ContextStatusSubscribeReqData =
+                                OpenAPI_context_status_subscribe_req_data_parseFromJSON(item);
+                            if (!message->ContextStatusSubscribeReqData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        } else if (message->res_status ==
+                                OGS_SBI_HTTP_STATUS_CREATED) {
+                            message->ContextStatusSubscribeRspData =
+                                OpenAPI_context_status_subscribe_rsp_data_parseFromJSON(item);
+                            if (!message->ContextStatusSubscribeRspData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                    } else if (!strcmp(message->h.method,
+                                OGS_SBI_HTTP_METHOD_PATCH)) {
+                        if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                            message->ContextStatusSubscription =
+                                OpenAPI_context_status_subscription_parseFromJSON(item);
+                            if (!message->ContextStatusSubscription) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                    }
+                    break;
+                }
+
                 if (message->h.resource.component[1] &&
                         !strcmp(message->h.resource.component[1],
                             OGS_SBI_RESOURCE_NAME_CONTEXTS)) {

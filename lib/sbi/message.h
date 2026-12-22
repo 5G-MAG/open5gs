@@ -706,6 +706,11 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_status_subscribe_rsp_data_t *StatusSubscribeRspData;
     OpenAPI_mbs_session_subscription_t *MbsSessionSubscription;
     OpenAPI_status_notify_req_data_t *StatusNotifyReqData;
+    /* Nmbsmf_MBSSession ContextStatusSubscribe and ContextStatusNotify (TS 29.532 V19.3.0 cl. 5.3.2.9 to 5.3.2.11) */
+    OpenAPI_context_status_subscribe_req_data_t *ContextStatusSubscribeReqData;
+    OpenAPI_context_status_subscribe_rsp_data_t *ContextStatusSubscribeRspData;
+    OpenAPI_context_status_subscription_t *ContextStatusSubscription;
+    OpenAPI_context_status_notify_req_data_t *ContextStatusNotifyReqData;
     OpenAPI_context_create_req_data_t *ContextCreateReqData;
     OpenAPI_context_create_rsp_data_t *ContextCreateRspData;
     OpenAPI_context_status_notification_t *ContextStatusNotification;

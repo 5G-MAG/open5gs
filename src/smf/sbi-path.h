@@ -293,6 +293,7 @@ bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *res
 
 /* A StatusNotify request to the notification URI of a status subscription */
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request);
+bool smf_sbi_send_mbs_context_status_notify(smf_mbs_ctx_subsc_t *subsc, ogs_sbi_request_t *request);
 
 /* Namf_MBSBroadcast ContextUpdate towards every AMF that has a context of the MBS session: with the updated MBS
  * service area if service_area, and telling whether the N2 information changed. Returns the number of requests that

@@ -1131,6 +1131,24 @@ bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *r
     return rc;
 }
 
+bool smf_sbi_send_mbs_context_status_notify(smf_mbs_ctx_subsc_t *subsc, ogs_sbi_request_t *request)
+{
+    bool rc;
+
+    ogs_assert(subsc);
+    ogs_assert(request);
+
+    if (!subsc->client) {
+        ogs_error("The subscription [%s] has no client to notify", subsc->id);
+        return false;
+    }
+
+    rc = ogs_sbi_send_request_to_client(subsc->client, mbs_status_notify_cb, request, NULL);
+    ogs_expect(rc == true);
+
+    return rc;
+}
+
 bool smf_sbi_send_sm_context_status_notify(smf_sess_t *sess)
 {
     bool rc;

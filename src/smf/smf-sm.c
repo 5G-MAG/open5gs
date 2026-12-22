@@ -35,6 +35,7 @@
 #include "binding.h"
 #include "nmbsmf-handler.h"
 #include "mbs-subsc.h"
+#include "mbs-ctxsubsc.h"
 #include "mbs-restore.h"
 #include "mbs-pcf.h"
 
@@ -67,6 +68,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
     smf_mbs_sess_t *mbs_sess = NULL;
     smf_mbs_amf_t *mbs_amf = NULL;
     smf_mbs_subsc_t *mbs_subsc = NULL;
+    smf_mbs_ctx_subsc_t *mbs_ctx_subsc = NULL;
 
     ogs_gtp_xact_t *gtp_xact = NULL;
     ogs_gtp2_message_t gtp2_message;
@@ -877,6 +879,52 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 // TS 29.532 ContextUpdate: POST /mbs-sessions/contexts/update, a fixed sub-resource of
                 // /mbs-sessions, not a session ref -- checked before the SWITCH below, which otherwise
                 // treats any non-NULL component[1] as an unknown session's own mbsSessionRef.
+                if (sbi_message.h.resource.component[1] &&
+                        ogs_strcasecmp(sbi_message.h.resource.component[1],
+                            OGS_SBI_RESOURCE_NAME_CONTEXTS) == 0 &&
+                        sbi_message.h.resource.component[2] &&
+                        ogs_strcasecmp(sbi_message.h.resource.component[2],
+                            OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS) == 0) {
+                    /* the subscriptions to the events of multicast MBS session contexts (TS 29.532 V19.3.0 cl. 6.2.3.6
+                     * and 6.2.3.7): /mbs-sessions/contexts/subscriptions and
+                     * /mbs-sessions/contexts/subscriptions/{subscriptionId} */
+                    if (!sbi_message.h.resource.component[3]) {
+                        SWITCH(sbi_message.h.method)
+                        CASE(OGS_SBI_HTTP_METHOD_POST)
+                            smf_nmbsmf_handle_context_status_subscribe(stream, &sbi_message);
+                            break;
+                        DEFAULT
+                            ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                            ogs_assert(true ==
+                                ogs_sbi_server_send_error(stream,
+                                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
+                                        "Invalid HTTP method", sbi_message.h.method, NULL));
+                        END
+                        break;
+                    }
+                    mbs_ctx_subsc = smf_mbs_ctx_subsc_find_by_id(sbi_message.h.resource.component[3]);
+                    if (!mbs_ctx_subsc) {
+                        ogs_warn("Not found [%s]", sbi_message.h.uri);
+                        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                                &sbi_message, "Not Found", "Unknown MBS context subscription", NULL);
+                        break;
+                    }
+                    SWITCH(sbi_message.h.method)
+                    CASE(OGS_SBI_HTTP_METHOD_PATCH)
+                        smf_nmbsmf_handle_context_status_subscribe_patch(mbs_ctx_subsc, stream, &sbi_message);
+                        break;
+                    CASE(OGS_SBI_HTTP_METHOD_DELETE)
+                        smf_nmbsmf_handle_context_status_unsubscribe(mbs_ctx_subsc, stream, &sbi_message);
+                        break;
+                    DEFAULT
+                        ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                        ogs_assert(true ==
+                            ogs_sbi_server_send_error(stream,
+                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
+                                    "Invalid HTTP method", sbi_message.h.method, NULL));
+                    END
+                    break;
+                }
                 if (sbi_message.h.resource.component[1] &&
                         ogs_strcasecmp(sbi_message.h.resource.component[1],
                             OGS_SBI_RESOURCE_NAME_CONTEXTS) == 0) {

@@ -25,6 +25,7 @@
 #include "n4mb-handler.h"
 #include "n4mb-handler.h"
 #include "ngap-build.h"
+#include "mbs-ctxsubsc.h"
 #include "namf-build.h"
 #include "namf-handler.h"
 #include "nmbsmf-handler.h"
@@ -2536,6 +2537,267 @@ static void free_event_list(OpenAPI_list_t *list)
     OpenAPI_list_for_each(list, node)
         OpenAPI_mbs_session_event_free(node->data);
     OpenAPI_list_free(list);
+}
+
+/* Cases 2ff5e3d2117c, 05f7b9c143b0, 2eab3d1a7018, 16bffdde1a9f, 1b644ccf896e, 10201ab729aa, ee513134a20a, 012b56b4e9d3,
+ * 39d83cc7c5b7, e1cf22a60390, 59eb65d026ea, acba172f0154: the subscription to the events of a multicast MBS session
+ * context, and the ContextStatusNotify that reports one.
+ *
+ * “- Notification Correlation ID, if available in the subscription;” (TS 29.532 V19.3.0, clause 5.3.2.11.1)
+ *
+ * “- List of event(s) which occurred;” (TS 29.532 V19.3.0, clause 5.3.2.11.1)
+ *
+ * “- list of MBS QoS flows to add, modify and/or release (in the qosFlowsAddModRequestList IE and/or
+ * qosFlowsRelRequestList) for the multicast MBS session.” (TS 29.532 V19.3.0, clause 5.3.2.11.1)
+ */
+static cJSON *ctx_notify_report(ogs_sbi_request_t *request, cJSON **json_out)
+{
+    cJSON *json = request && request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    cJSON *reports = json ? cJSON_GetObjectItemCaseSensitive(json, "reportList") : NULL;
+
+    *json_out = json;
+    return reports ? cJSON_GetArrayItem(reports, 0) : NULL;
+}
+
+static void test_context_status_subscription(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_sess_t *other = make_session(NULL, area_1_text);
+    smf_mbs_ctx_subsc_t *subsc, *dead, *gone;
+    smf_mbs_ctx_qos_snapshot_t before;
+    OpenAPI_list_t *list;
+    OpenAPI_context_status_event_report_t *report;
+    OpenAPI_context_status_subscription_t *answer;
+    OpenAPI_mbs_context_info_t *info;
+    uint32_t events, one_time, immediate;
+    bool unsupported;
+    ogs_sbi_request_t *request;
+    cJSON *json = NULL, *rep;
+    smf_mbs_qos_flow_t *flow;
+    int count = ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list);
+
+    CHECK(mbs_sess != NULL && other != NULL);
+    if (!mbs_sess || !other) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    ogs_free(other->service_type);
+    other->service_type = ogs_strdup("MULTICAST");
+
+    /* the events of the list: all six are accepted; the reporting mode and the immediate report are told apart */
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, OpenAPI_context_status_event_create(OpenAPI_context_status_event_type_QOS_INFO, true, 1,
+            OpenAPI_reporting_mode_ONE_TIME));
+    OpenAPI_list_add(list, OpenAPI_context_status_event_create(OpenAPI_context_status_event_type_STATUS_INFO, false, 0,
+            OpenAPI_reporting_mode_CONTINUOUS));
+    OpenAPI_list_add(list, OpenAPI_context_status_event_create(OpenAPI_context_status_event_type_SECURITY_INFO, false, 0,
+            OpenAPI_reporting_mode_NULL));
+    events = smf_mbs_ctx_subsc_events_from_list(list, &one_time, &immediate, &unsupported);
+    CHECK(events == (SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_QOS_INFO) |
+            SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_STATUS_INFO) |
+            SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_SECURITY_INFO)) && !unsupported);
+    CHECK(one_time == SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_QOS_INFO));
+    CHECK(immediate == SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_QOS_INFO));
+    OpenAPI_list_add(list, OpenAPI_context_status_event_create(OpenAPI_context_status_event_type_NULL, false, 0,
+            OpenAPI_reporting_mode_NULL));
+    smf_mbs_ctx_subsc_events_from_list(list, NULL, NULL, &unsupported);
+    CHECK(unsupported);
+    {
+        OpenAPI_lnode_t *node;
+
+        OpenAPI_list_for_each(list, node)
+            OpenAPI_context_status_event_free(node->data);
+        OpenAPI_list_free(list);
+    }
+    CHECK(smf_mbs_ctx_subsc_events_from_list(NULL, NULL, NULL, &unsupported) == 0);
+
+    /* the subscription is about the MBS session (its TMGI), found by id, and ends when removed */
+    subsc = smf_mbs_ctx_subsc_add(mbs_sess->tmgi, NULL,
+            SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_QOS_INFO) |
+            SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_STATUS_INFO),
+            SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_STATUS_INFO),
+            "http://127.0.91.51:9000/notify", "corr-2", NULL, "6d8e1b4a-0000-4000-8000-000000000001");
+    CHECK(subsc != NULL);
+    if (!subsc) return;
+    CHECK(smf_mbs_ctx_subsc_find_by_id(subsc->id) == subsc && smf_mbs_ctx_subsc_find_by_id("nothing") == NULL);
+    CHECK(smf_mbs_ctx_subsc_is_about(subsc, mbs_sess) && !smf_mbs_ctx_subsc_is_about(subsc, other));
+    CHECK(!smf_mbs_ctx_subsc_is_expired(subsc));
+    CHECK(smf_mbs_ctx_subsc_add(mbs_sess->tmgi, NULL, SMF_MBS_CTX_EVENT(1), 0, "not a uri", NULL, NULL, NULL) == NULL);
+    dead = smf_mbs_ctx_subsc_add(mbs_sess->tmgi, NULL, SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_STATUS_INFO), 0,
+            "http://127.0.91.51:9000/dead", NULL, "2000-01-01T00:00:00Z", NULL);
+    CHECK(dead != NULL && smf_mbs_ctx_subsc_is_expired(dead));
+    gone = smf_mbs_ctx_subsc_add(other->tmgi, NULL, SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_SESSION_RELEASE), 0,
+            "http://127.0.91.51:9000/other", NULL, "2099-01-01T00:00:00Z", NULL);
+    CHECK(gone != NULL && !smf_mbs_ctx_subsc_is_expired(gone));
+
+    /* the representation: the consumer, the session, the events with their reporting mode, the URI, the correlation id */
+    answer = smf_mbs_ctx_subsc_build(subsc);
+    CHECK(answer != NULL);
+    if (answer) {
+        cJSON *item = OpenAPI_context_status_subscription_convertToJSON(answer);
+        cJSON *event_list = item ? cJSON_GetObjectItemCaseSensitive(item, "eventList") : NULL;
+
+        CHECK(item && cJSON_GetObjectItemCaseSensitive(item, "nfcInstanceId") &&
+                cJSON_GetObjectItemCaseSensitive(item, "mbsSessionId") &&
+                cJSON_GetObjectItemCaseSensitive(item, "notifyUri") &&
+                strcmp(cJSON_GetObjectItemCaseSensitive(item, "notifyCorrelationId")->valuestring, "corr-2") == 0);
+        CHECK(event_list && cJSON_GetArraySize(event_list) == 2);
+        if (event_list && cJSON_GetArraySize(event_list) == 2) {
+            CHECK_STR("QOS_INFO", cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(event_list, 0), "eventType")->valuestring);
+            CHECK_STR("CONTINUOUS", cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(event_list, 0), "reportingMode")->valuestring);
+            CHECK_STR("STATUS_INFO", cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(event_list, 1), "eventType")->valuestring);
+            CHECK_STR("ONE_TIME", cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(event_list, 1), "reportingMode")->valuestring);
+        }
+        if (item) cJSON_Delete(item);
+        OpenAPI_context_status_subscription_free(answer);
+    }
+
+    /* STATUS_INFO: statusInfo of the session, the correlation id, the time stamp */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_STATUS_INFO, NULL);
+    CHECK(report != NULL);
+    request = report ? smf_mbs_ctx_subsc_build_notify(subsc, report) : NULL;
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(request->h.method && strcmp(request->h.method, OGS_SBI_HTTP_METHOD_POST) == 0);
+        CHECK(request->h.uri && strcmp(request->h.uri, "http://127.0.91.51:9000/notify") == 0);
+        rep = ctx_notify_report(request, &json);
+        CHECK(json && cJSON_GetObjectItemCaseSensitive(json, "notifyCorrelationId") &&
+                strcmp(cJSON_GetObjectItemCaseSensitive(json, "notifyCorrelationId")->valuestring, "corr-2") == 0);
+        CHECK(rep != NULL);
+        if (rep) {
+            CHECK_STR("STATUS_INFO", cJSON_GetObjectItemCaseSensitive(rep, "eventType")->valuestring);
+            CHECK_STR("INACTIVE", cJSON_GetObjectItemCaseSensitive(rep, "statusInfo")->valuestring);
+            CHECK(cJSON_GetObjectItemCaseSensitive(rep, "timeStamp") != NULL);
+            CHECK(cJSON_GetObjectItemCaseSensitive(rep, "qosInfo") == NULL);
+        }
+        if (json) cJSON_Delete(json);
+        ogs_sbi_request_free(request);
+    }
+
+    /* an event that was not subscribed, an expired subscription: no request */
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_SESSION_RELEASE, NULL);
+    CHECK(report != NULL && smf_mbs_ctx_subsc_build_notify(subsc, report) == NULL);
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_STATUS_INFO, NULL);
+    CHECK(report != NULL && smf_mbs_ctx_subsc_build_notify(dead, report) == NULL);
+
+    /* QOS_INFO: the flow that is new and the one whose 5QI changed are to add or modify, the one that went is released */
+    smf_mbs_ctx_qos_snapshot(mbs_sess, &before);
+    CHECK(before.num == 2);
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_QOS_INFO, &before);
+    CHECK(report == NULL);      /* nothing changed: nothing to report */
+    flow = ogs_list_first(&mbs_sess->mbs_qos_flow_list);
+    flow->five_qi = 8;
+    flow = ogs_list_next(flow);
+    ogs_list_remove(&mbs_sess->mbs_qos_flow_list, flow);
+    {
+        smf_mbs_qos_flow_t *added = ogs_calloc(1, sizeof(*added));
+
+        added->qfi = 7;
+        added->five_qi = 6;
+        added->arp_present = true;
+        added->arp_priority_level = 3;
+        added->arp_may_preempt = true;
+        ogs_list_add(&mbs_sess->mbs_qos_flow_list, added);
+    }
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_QOS_INFO, &before);
+    CHECK(report != NULL);
+    request = report ? smf_mbs_ctx_subsc_build_notify(subsc, report) : NULL;
+    CHECK(request != NULL);
+    if (request) {
+        cJSON *qos;
+
+        rep = ctx_notify_report(request, &json);
+        qos = rep ? cJSON_GetObjectItemCaseSensitive(rep, "qosInfo") : NULL;
+        CHECK(qos != NULL);
+        if (qos) {
+            cJSON *add_mod = cJSON_GetObjectItemCaseSensitive(qos, "qosFlowsAddModRequestList");
+            cJSON *rel = cJSON_GetObjectItemCaseSensitive(qos, "qosFlowsRelRequestList");
+
+            CHECK(add_mod && cJSON_GetArraySize(add_mod) == 2);
+            if (add_mod && cJSON_GetArraySize(add_mod) == 2) {
+                cJSON *modified = cJSON_GetArrayItem(add_mod, 0), *new_flow = cJSON_GetArrayItem(add_mod, 1);
+
+                CHECK(cJSON_GetObjectItemCaseSensitive(modified, "qfi")->valueint == 1);
+                CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(modified, "qosFlowProfile"),
+                            "5qi")->valueint == 8);
+                CHECK(cJSON_GetObjectItemCaseSensitive(new_flow, "qfi")->valueint == 7);
+                CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(new_flow, "qosFlowProfile"),
+                            "arp") != NULL);
+            }
+            CHECK(rel && cJSON_GetArraySize(rel) == 1 && cJSON_GetArrayItem(rel, 0)->valueint == 2);
+        }
+        if (json) cJSON_Delete(json);
+        ogs_sbi_request_free(request);
+    }
+
+    /* SERVICE_AREA_INFO of a local MBS session: the area; MULT_TRANS_ADD_CHANGE: the new address and C-TEID */
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_SERVICE_AREA_INFO, NULL);
+    CHECK(report != NULL && report->mbs_service_area != NULL && report->mbs_service_area_info_list == NULL);
+    if (report) OpenAPI_context_status_event_report_free(report);
+    CHECK(smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE, NULL) == NULL);
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001);
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+    mbs_sess->c_teid = 0x1234;
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE, NULL);
+    CHECK(report != NULL && report->multicast_trans_add_info != NULL &&
+            report->multicast_trans_add_info->c_teid == 0x1234 && report->multicast_trans_add_info->ll_ssm != NULL &&
+            !report->multicast_trans_add_info->is_area_session_id);
+    if (report) OpenAPI_context_status_event_report_free(report);
+
+    /* the MbsContextInfo of the answer: the Low Layer SSM and the C-TEID of the MB-UPF, the service area of a local session */
+    info = smf_mbs_ctx_info_build(mbs_sess);
+    CHECK(info != NULL && info->is_c_teid && info->c_teid == 0x1234 && info->ll_ssm != NULL &&
+            info->mbs_service_area != NULL && info->mbs_service_area_info_list == NULL);
+    if (info) OpenAPI_mbs_context_info_free(info);
+
+    /* SECURITY_INFO: no security protection is applied, nothing to report */
+    CHECK(smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_SECURITY_INFO, NULL) == NULL);
+
+    /* the release: the subscriptions about the session end with it, those about another session stay */
+    smf_mbs_ctx_report_release(mbs_sess);
+    CHECK(smf_mbs_ctx_subsc_find_by_id(dead->id) == NULL);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list) == count + 1);
+    smf_mbs_ctx_subsc_remove(gone);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list) == count);
+}
+
+/* The request of a ContextStatusSubscribe as the MB-SMF reads it from the wire (TS 29.532 V19.3.0 clause 6.2.3.6): a POST to
+ * /mbs-sessions/contexts/subscriptions is a ContextStatusSubscribeReqData, not the ContextUpdateReqData of
+ * /mbs-sessions/contexts/update that shares the resource /mbs-sessions/contexts. */
+static void test_context_status_subscribe_wire(void)
+{
+    static const char *const subscribe =
+        "{\"subscription\":{\"nfcInstanceId\":\"6d8e1b4a-0000-4000-8000-000000000002\","
+        "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+        "\"eventList\":[{\"eventType\":\"QOS_INFO\",\"immediateReportInd\":true,\"reportingMode\":\"CONTINUOUS\"}],"
+        "\"notifyUri\":\"http://127.0.91.52:9000/n\",\"notifyCorrelationId\":\"c\"}}";
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_message_t parsed;
+
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/nmbsmf-mbssession/v1/mbs-sessions/contexts/subscriptions");
+    request->http.content = ogs_strdup(subscribe);
+    request->http.content_length = strlen(subscribe);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    CHECK(parsed.ContextStatusSubscribeReqData != NULL && parsed.NmbsmfContextUpdateReqData == NULL);
+    if (parsed.ContextStatusSubscribeReqData && parsed.ContextStatusSubscribeReqData->subscription) {
+        OpenAPI_context_status_subscription_t *sub = parsed.ContextStatusSubscribeReqData->subscription;
+        uint32_t one_time, immediate;
+        bool unsupported;
+
+        CHECK(sub->event_list != NULL && smf_mbs_ctx_subsc_events_from_list(sub->event_list, &one_time, &immediate,
+                    &unsupported) == SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_QOS_INFO));
+        CHECK(immediate == SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_QOS_INFO) && one_time == 0);
+        CHECK(sub->mbs_session_id && sub->mbs_session_id->tmgi && sub->notify_uri);
+    }
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
 }
 
 /* TS 29.532 V18.6.0 cl. 5.3.2.6.2 / 5.3.2.8.1 and TS 29.571 V18.12.0 5.9.4.7 to 5.9.4.10: a status subscription of
@@ -8365,6 +8627,8 @@ int main(void)
     test_update_reduced_area();
     test_amf_entries();
     test_status_subscription();
+    test_context_status_subscription();
+    test_context_status_subscribe_wire();
     test_amf_answer();
     test_transport_requests();
     test_transport_request_bound();

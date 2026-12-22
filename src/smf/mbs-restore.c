@@ -20,6 +20,7 @@
 #include "context.h"
 #include "mbs-restore.h"
 #include "mbs-n3mb.h"
+#include "mbs-ctxsubsc.h"
 #include "sbi-path.h"
 #include "event.h"
 #include "mbs-subsc.h"
@@ -719,6 +720,7 @@ void smf_mbs_sess_release_lost(smf_mbs_sess_t *mbs_sess)
      * TERMINATED)" */
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0)
         smf_mbs_sess_report_broadcast_delivery_status(mbs_sess, OpenAPI_broadcast_delivery_status_TERMINATED);
+    smf_mbs_ctx_report_release(mbs_sess);
 
     smf_sbi_send_mbs_broadcast_context_delete_all(mbs_sess);
     smf_mbs_sess_release(mbs_sess);

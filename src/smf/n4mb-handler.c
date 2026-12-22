@@ -21,6 +21,7 @@
 #include "context.h"
 #include "n4mb-handler.h"
 #include "mbs-subsc.h"
+#include "mbs-ctxsubsc.h"
 #include "pfcp-path.h"
 
 // NOTE (borieher): Needed for the SBI request
@@ -648,7 +649,7 @@ uint8_t smf_n4mb_handle_node_report_request(
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
-bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet)
+static bool take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet)
 {
     ogs_pfcp_multicast_transport_information_t mti;
 
@@ -692,6 +693,30 @@ bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs
     if (mti.c_teid)
         mbs_sess->c_teid = be32toh(mti.c_teid);
     return true;
+}
+
+bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet)
+{
+    ogs_ssm_t old_ll_ssm;
+    uint32_t old_c_teid;
+    bool had, taken, changed;
+
+    ogs_assert(mbs_sess);
+
+    had = mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6;
+    old_ll_ssm = mbs_sess->ll_ssm;
+    old_c_teid = mbs_sess->c_teid;
+    taken = take_multicast_transport_information(mbs_sess, octet);
+
+    /* A new N19mb multicast transport address is reported (MULT_TRANS_ADD_CHANGE); the first one is not a change.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.3.4. */
+    changed = taken && had && (mbs_sess->c_teid != old_c_teid ||
+            memcmp(&old_ll_ssm.dest_ip_addr, &mbs_sess->ll_ssm.dest_ip_addr, sizeof(old_ll_ssm.dest_ip_addr)) != 0 ||
+            memcmp(&old_ll_ssm.src_ip_addr, &mbs_sess->ll_ssm.src_ip_addr, sizeof(old_ll_ssm.src_ip_addr)) != 0);
+    if (changed)
+        smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE, NULL);
+
+    return taken;
 }
 
 uint8_t smf_n4mb_handle_session_restoration_response(

@@ -190,6 +190,8 @@ typedef struct smf_context_s {
     ogs_list_t      smf_mbs_sess_list; /* list of smf_mbs_sess_t */
     ogs_list_t      smf_mbs_subsc_list; /* list of smf_mbs_subsc_t, the status subscriptions of MBS sessions */
     uint32_t        next_mbs_subsc_id;
+    ogs_list_t      smf_mbs_ctx_subsc_list; /* list of smf_mbs_ctx_subsc_t, the subscriptions to the events of multicast MBS session contexts */
+    uint32_t        next_mbs_ctx_subsc_id;
 
     /* This MB-SMF instance's own configured coverage (smf.yaml mbs.serviceArea.taiList), TAI-list
      * only -- see smf_mbs_service_area_reduce()'s own scope note. NULL (the default) means
@@ -1037,6 +1039,28 @@ typedef struct smf_mbs_subsc_s {
     ogs_sbi_client_t *client;       /* of the notification URI */
 } smf_mbs_subsc_t;
 
+/* A subscription to the events of a multicast MBS session context (ContextStatusSubscribe), the resource
+ * /mbs-sessions/contexts/subscriptions/{subscriptionId}. It is about the MBS session (its TMGI or SSM), so for a location
+ * dependent session it covers all its parts.
+ * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.9.2. */
+#define SMF_MBS_CTX_EVENT(type) ((uint32_t)1 << (type))
+typedef struct smf_mbs_ctx_subsc_s {
+    ogs_lnode_t lnode;
+
+    char *id;                       /* subscriptionId */
+    bool has_tmgi;
+    ogs_tmgi_t tmgi;                /* mbs_service_id is a copy */
+    bool has_ssm;
+    ogs_ssm_t ssm;
+    uint32_t events;                /* SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_e) of the events subscribed */
+    uint32_t one_time;              /* the events of that mask subscribed with the ONE_TIME reporting mode */
+    char *notify_uri;
+    char *notify_correlation_id;
+    char *expiry_time;              /* DateTime, NULL for none */
+    char *nf_instance_id;           /* of the subscribing NF */
+    ogs_sbi_client_t *client;       /* of the notification URI */
+} smf_mbs_ctx_subsc_t;
+
 /* What the N3mb DL tunnels of an MBS session changed by, for the MB-UPF to be told (one entry for each NG-RAN node
  * whose tunnel came, went or changed). */
 typedef struct smf_mbs_tunnel_change_s {
@@ -1441,6 +1465,20 @@ void smf_mbs_subsc_remove_all(smf_mbs_sess_t *mbs_sess);
 bool smf_mbs_subsc_is_expired(const smf_mbs_subsc_t *subsc);
 /* Sets the notification URI (and its client); false if it is not a URI a client can be made for */
 bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri);
+
+/* The subscriptions to the events of a multicast MBS session context. \p tmgi or \p ssm, whichever the request gave,
+ * names the MBS session (the TMGI is copied). Returns NULL, with nothing added, when \p notify_uri is not a URI to notify. */
+smf_mbs_ctx_subsc_t *smf_mbs_ctx_subsc_add(const ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm, uint32_t events,
+        uint32_t one_time, const char *notify_uri, const char *notify_correlation_id, const char *expiry_time,
+        const char *nf_instance_id);
+smf_mbs_ctx_subsc_t *smf_mbs_ctx_subsc_find_by_id(const char *id);
+void smf_mbs_ctx_subsc_remove(smf_mbs_ctx_subsc_t *subsc);
+bool smf_mbs_ctx_subsc_is_expired(const smf_mbs_ctx_subsc_t *subsc);
+bool smf_mbs_ctx_subsc_set_notify_uri(smf_mbs_ctx_subsc_t *subsc, const char *notify_uri);
+/* Whether \p mbs_sess is (a part of) the MBS session the subscription is about */
+bool smf_mbs_ctx_subsc_is_about(const smf_mbs_ctx_subsc_t *subsc, const smf_mbs_sess_t *mbs_sess);
+/* The MBS session of the SSM \p ssm (the first part of it for a location dependent one), NULL when none */
+smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm);
 /* Provisions the user plane of the session: a PDR, a FAR and a QER for each MBS QoS flow. Returns false, with
  * nothing provisioned, when there are more flows than the QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess);

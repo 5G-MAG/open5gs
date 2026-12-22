@@ -29,6 +29,7 @@
 #include "mbs-pcf.h"
 #include "mbs-update.h"
 #include "mbs-subsc.h"
+#include "mbs-ctxsubsc.h"
 #include "mbs-n3mb.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
@@ -1430,6 +1431,9 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
      * session has been STARTED or TERMINATED)" */
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0)
         smf_mbs_sess_report_broadcast_delivery_status(mbs_sess, OpenAPI_broadcast_delivery_status_TERMINATED);
+    /* The subscribers to the multicast context are told of the release (SESSION_RELEASE).
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
+    smf_mbs_ctx_report_release(mbs_sess);
 
         // Fires both real release triggers, to the AMF and the UPF, while mbs_sess is still valid; releasing
         // the local smf_mbs_sess_t here instead would make the release chain local bookkeeping only and fill
@@ -1569,6 +1573,7 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
     smf_mbs_update_t update;
+    smf_mbs_ctx_qos_snapshot_t qos_before;
     smf_mbs_update_result_e update_result = SMF_MBS_UPDATE_OK;
     const char *update_detail = NULL;
 
@@ -1580,6 +1585,7 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
      * table 6.2.3.3.3.1-3 (INVALID_MBS_SERVICE_INFO, ERROR_INPUT_PARAMETERS) and of TS 29.500 table 5.2.7.2-1
      * (INVALID_MSG_FORMAT, INSUFFICIENT_RESOURCES). */
     memset(&update, 0, sizeof(update));
+    smf_mbs_ctx_qos_snapshot(mbs_sess, &qos_before);
     if (has_modifications)
         update_result = smf_mbs_sess_update(mbs_sess, patch_items, &update, &update_detail);
     if (patch_update_refused(stream, message, update_result, update_detail))
@@ -1715,6 +1721,13 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     ogs_assert(response);
 
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+    /* The subscribers to the multicast context are told of the QoS flows and the MBS service area an Update changed.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
+    if (update.flow_change.num_added || update.flow_change.num_removed || update.flow_change.qos_changed)
+        smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_QOS_INFO, &qos_before);
+    if (update.area_changed)
+        smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_SERVICE_AREA_INFO, NULL);
 
     return true;
 }
@@ -1964,6 +1977,11 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
          * deactivation the NG-RAN node keeps the context and the N3mb shared tunnel (clause 7.2.5.3 step 7). */
         if (resume_forwarding)
             smf_mbs_sess_send_apply_action(mbs_sess);
+
+        /* The subscribers to the multicast context are told of the activation or deactivation (STATUS_INFO).
+         * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
+        if (applied && (activation_started || deactivation_started))
+            smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_STATUS_INFO, NULL);
 
         if (applied && activation_started) {
             int r_egr = smf_sbi_old_discover_and_send(

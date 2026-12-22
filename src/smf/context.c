@@ -27,6 +27,7 @@
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
+#include "mbs-ctxsubsc.h"
 #include "mbs-update.h"
 #include "mbs-join.h"
 
@@ -5191,7 +5192,10 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 {
     if (!smf_mbs_sess) return;
 
-    /* the subscriptions of the session end with it */
+    /* The subscriptions of the session end with it; the subscribers to its multicast context are told once, with the
+     * last part, if no release did.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
+    smf_mbs_ctx_report_release(smf_mbs_sess);
     smf_mbs_subsc_remove_all(smf_mbs_sess);
 
     if (smf_mbs_sess->mbs_session_ref)
@@ -6429,7 +6433,8 @@ static bool smf_ncgi_equal(const ogs_ncgi_t *a, const ogs_ncgi_t *b)
 
 /* ---- the status subscriptions of MBS sessions ---- */
 
-bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri)
+/* The SBI client of a notification URI (found or added); false when the URI is not one to notify */
+static bool mbs_notify_client_of(const char *notify_uri, ogs_sbi_client_t **client_out)
 {
     OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
     char *fqdn = NULL;
@@ -6438,8 +6443,8 @@ bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri
     ogs_sbi_client_t *client = NULL;
     bool rc;
 
-    ogs_assert(subsc);
     ogs_assert(notify_uri);
+    ogs_assert(client_out);
 
     rc = ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)notify_uri);
     if (rc == false || scheme == OpenAPI_uri_scheme_NULL) {
@@ -6453,11 +6458,7 @@ bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri
             ogs_error("ogs_sbi_client_add() failed for the notification URI [%s]", notify_uri);
             rc = false;
         } else {
-            /* the client holds the address only; the target of a notification is the whole URI */
-            if (subsc->notify_uri)
-                ogs_free(subsc->notify_uri);
-            subsc->notify_uri = ogs_strdup(notify_uri);
-            subsc->client = client;
+            *client_out = client;
             rc = true;
         }
     }
@@ -6467,6 +6468,24 @@ bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri
     ogs_freeaddrinfo(addr6);
 
     return rc;
+}
+
+bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri)
+{
+    ogs_sbi_client_t *client = NULL;
+
+    ogs_assert(subsc);
+    ogs_assert(notify_uri);
+
+    if (!mbs_notify_client_of(notify_uri, &client))
+        return false;
+    /* the client holds the address only; the target of a notification is the whole URI */
+    if (subsc->notify_uri)
+        ogs_free(subsc->notify_uri);
+    subsc->notify_uri = ogs_strdup(notify_uri);
+    subsc->client = client;
+
+    return true;
 }
 
 smf_mbs_subsc_t *smf_mbs_subsc_add(smf_mbs_sess_t *mbs_sess, uint32_t events, const char *notify_uri,
@@ -6551,4 +6570,157 @@ bool smf_mbs_subsc_is_expired(const smf_mbs_subsc_t *subsc)
         return false;
 
     return expiry <= ogs_time_now();
+}
+
+/* ---- the subscriptions to the events of multicast MBS session contexts ---- */
+
+bool smf_mbs_ctx_subsc_set_notify_uri(smf_mbs_ctx_subsc_t *subsc, const char *notify_uri)
+{
+    ogs_sbi_client_t *client = NULL;
+
+    ogs_assert(subsc);
+    ogs_assert(notify_uri);
+
+    if (!mbs_notify_client_of(notify_uri, &client))
+        return false;
+    if (subsc->notify_uri)
+        ogs_free(subsc->notify_uri);
+    subsc->notify_uri = ogs_strdup(notify_uri);
+    subsc->client = client;
+
+    return true;
+}
+
+smf_mbs_ctx_subsc_t *smf_mbs_ctx_subsc_add(const ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm, uint32_t events,
+        uint32_t one_time, const char *notify_uri, const char *notify_correlation_id, const char *expiry_time,
+        const char *nf_instance_id)
+{
+    smf_mbs_ctx_subsc_t *subsc = NULL;
+
+    ogs_assert(tmgi || ssm);
+    ogs_assert(notify_uri);
+
+    subsc = ogs_calloc(1, sizeof(*subsc));
+    ogs_assert(subsc);
+    subsc->id = ogs_msprintf("%u", ++self.next_mbs_ctx_subsc_id);
+    if (tmgi && tmgi->mbs_service_id) {
+        subsc->has_tmgi = true;
+        subsc->tmgi = *tmgi;
+        subsc->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    }
+    if (ssm) {
+        subsc->has_ssm = true;
+        subsc->ssm = *ssm;
+        memset(&subsc->ssm.lnode, 0, sizeof(subsc->ssm.lnode));
+    }
+    subsc->events = events;
+    subsc->one_time = one_time & events;
+    if (!smf_mbs_ctx_subsc_set_notify_uri(subsc, notify_uri)) {
+        if (subsc->has_tmgi)
+            ogs_free(subsc->tmgi.mbs_service_id);
+        ogs_free(subsc->id);
+        ogs_free(subsc);
+        return NULL;
+    }
+    if (notify_correlation_id)
+        subsc->notify_correlation_id = ogs_strdup(notify_correlation_id);
+    if (expiry_time)
+        subsc->expiry_time = ogs_strdup(expiry_time);
+    if (nf_instance_id)
+        subsc->nf_instance_id = ogs_strdup(nf_instance_id);
+    ogs_list_add(&self.smf_mbs_ctx_subsc_list, subsc);
+
+    return subsc;
+}
+
+smf_mbs_ctx_subsc_t *smf_mbs_ctx_subsc_find_by_id(const char *id)
+{
+    smf_mbs_ctx_subsc_t *subsc = NULL;
+
+    if (!id)
+        return NULL;
+    ogs_list_for_each(&self.smf_mbs_ctx_subsc_list, subsc)
+        if (strcmp(subsc->id, id) == 0)
+            return subsc;
+
+    return NULL;
+}
+
+void smf_mbs_ctx_subsc_remove(smf_mbs_ctx_subsc_t *subsc)
+{
+    ogs_assert(subsc);
+
+    ogs_list_remove(&self.smf_mbs_ctx_subsc_list, subsc);
+    ogs_free(subsc->id);
+    if (subsc->has_tmgi && subsc->tmgi.mbs_service_id)
+        ogs_free(subsc->tmgi.mbs_service_id);
+    if (subsc->notify_uri)
+        ogs_free(subsc->notify_uri);
+    if (subsc->notify_correlation_id)
+        ogs_free(subsc->notify_correlation_id);
+    if (subsc->expiry_time)
+        ogs_free(subsc->expiry_time);
+    if (subsc->nf_instance_id)
+        ogs_free(subsc->nf_instance_id);
+    ogs_free(subsc);
+}
+
+bool smf_mbs_ctx_subsc_is_expired(const smf_mbs_ctx_subsc_t *subsc)
+{
+    ogs_time_t expiry;
+
+    ogs_assert(subsc);
+
+    if (!subsc->expiry_time)
+        return false;
+    if (ogs_sbi_time_from_string(&expiry, subsc->expiry_time) == false)
+        return false;
+
+    return expiry <= ogs_time_now();
+}
+
+static bool ip_equal(const ogs_ip_t *a, const ogs_ip_t *b)
+{
+    if (a->ipv4 != b->ipv4 || a->ipv6 != b->ipv6)
+        return false;
+    if (a->ipv4 && a->addr != b->addr)
+        return false;
+    if (a->ipv6 && memcmp(a->addr6, b->addr6, OGS_IPV6_LEN) != 0)
+        return false;
+    return true;
+}
+
+static bool ssm_equal(const ogs_ssm_t *a, const ogs_ssm_t *b)
+{
+    return ip_equal(&a->src_ip_addr, &b->src_ip_addr) && ip_equal(&a->dest_ip_addr, &b->dest_ip_addr);
+}
+
+bool smf_mbs_ctx_subsc_is_about(const smf_mbs_ctx_subsc_t *subsc, const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(subsc);
+    ogs_assert(mbs_sess);
+
+    if (subsc->has_tmgi && mbs_sess->tmgi && mbs_sess->tmgi->mbs_service_id &&
+            strcasecmp(mbs_sess->tmgi->mbs_service_id, subsc->tmgi.mbs_service_id) == 0 &&
+            ogs_plmn_id_mcc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mcc(&subsc->tmgi.plmn_id) &&
+            ogs_plmn_id_mnc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc(&subsc->tmgi.plmn_id) &&
+            ogs_plmn_id_mnc_len(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc_len(&subsc->tmgi.plmn_id))
+        return true;
+    if (subsc->has_ssm && mbs_sess->ssm && ssm_equal(mbs_sess->ssm, &subsc->ssm))
+        return true;
+
+    return false;
+}
+
+smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(ssm);
+
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess)
+        if (mbs_sess->ssm && ssm_equal(mbs_sess->ssm, ssm))
+            return mbs_sess;
+
+    return NULL;
 }
