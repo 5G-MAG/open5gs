@@ -2109,6 +2109,28 @@ typedef struct ogs_pfcp_local_ingress_tunnel_s {
     };
 } __attribute__ ((packed)) ogs_pfcp_local_ingress_tunnel_t;
 
+/*
+ * 8.2.211 MBSN4Resp-Flags
+ *
+ * The answer of the UPF to a PFCP session that is associated with an MBS session (clause 5.34.3.2).
+ * The following bits within Octet 5 shall indicate:
+ * - Bit 1 – NN19DT (New N19mb Downlink Tunnel): the UPF has allocated a new N19mb DL Tunnel ID for the MBS Session;
+ * - Bit 2 – JMTI (Joined N19mb Multicast Tree Indication): the UPF has joined the multicast tree from the MB-UPF;
+ * - Bit 3 – N19DTR (N19mb Downlink Tunnel Removal): the UPF is going to remove the N19mb DL Tunnel for receiving the MBS
+ *   session data, because the PFCP session removing the PDR is the last one associated with the N19mb DL Tunnel in the UPF.
+ */
+typedef struct ogs_pfcp_mbsn4resp_flags_s {
+    union {
+        struct {
+ED4(uint8_t     spare:5;,
+    uint8_t     n19dtr:1;,
+    uint8_t     jmti:1;,
+    uint8_t     nn19dt:1;)
+        };
+        uint8_t value;
+    };
+} __attribute__ ((packed)) ogs_pfcp_mbsn4resp_flags_t;
+
 #ifdef __cplusplus
 }
 #endif
