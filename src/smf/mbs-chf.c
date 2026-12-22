@@ -344,12 +344,14 @@ static OpenAPI_mbs_session_id_t *build_mbs_session_id(const smf_mbs_sess_t *mbs_
 
 /* TS 32.279 V19.0.0 table 6.1.1.2-1, "NF Consumer Identification | M" with "NF Functionality | M": the MB-SMF; TS 32.291
  * V19.7.0 clause 6.1.6.2.1.4: "At least one of the nFName or nFIPv4Address or nFIPv6Address shall be present." The
- * NF Name is the NF instance ID of this MB-SMF. */
+ * NF Name is the NF instance ID of this MB-SMF (that of the SMF process when no MB-SMF instance is registered). */
 static OpenAPI_nf_identification_t *build_nf_consumer(void)
 {
-    ogs_sbi_nf_instance_t *self = ogs_sbi_self()->nf_instance;
+    ogs_sbi_nf_instance_t *self = smf_sbi_mbs_nf_instance();
     OpenAPI_plmn_id_t *plmn = NULL;
 
+    if (!self)
+        self = ogs_sbi_self()->nf_instance;
     ogs_assert(self);
     if (self->num_of_plmn_id > 0)
         plmn = ogs_sbi_build_plmn_id(&self->plmn_id[0]);

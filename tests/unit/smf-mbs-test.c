@@ -14,6 +14,7 @@
 #include "context.h"
 #include "n4mb-build.h"
 #include "smf-sm.h"
+#include "sbi-path.h"
 #include "pfcp-path.h"
 #include "n4mb-handler.h"
 #include "n4mb-handler.h"
@@ -1006,11 +1007,12 @@ static void test_fsa_id_list(void)
 }
 
 /* TS 29.518 V18.14.0 cl. 5.6.2.2: the ContextCreate "may also include the maxResponseTime IE" and "the MB-SMF
- * instance ID and MB-SMF service instance ID". */
+ * instance ID and MB-SMF service instance ID". Both are those of the MB-SMF instance registered at the NRF. */
 static void test_context_create_optional_ids(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
     ogs_sbi_nf_instance_t *self_nf = ogs_sbi_self()->nf_instance;
+    ogs_sbi_nf_instance_t *mbs_nf;
     ogs_sbi_nf_service_t *service;
     ogs_sbi_request_t *request;
     char expected[200];
@@ -1018,32 +1020,46 @@ static void test_context_create_optional_ids(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
 
-    /* no service registered yet, no time configured: the SMF's instance ID only */
+    /* no MB-SMF instance registered, no time configured: neither identity is given */
     request = smf_namf_build_mbs_broadcast_context_create_request(mbs_sess, NULL);
     CHECK(request != NULL);
     if (request) {
-        snprintf(expected, sizeof(expected), "\"mbsmfId\":\"%s\"", self_nf->id);
-        CHECK(request->http.content && strstr(request->http.content, expected) != NULL);
+        CHECK(request->http.content && strstr(request->http.content, "mbsmfId") == NULL);
         CHECK(request->http.content && strstr(request->http.content, "mbsmfServiceInstId") == NULL);
         CHECK(request->http.content && strstr(request->http.content, "maxResponseTime") == NULL);
         ogs_sbi_request_free(request);
     }
 
-    service = ogs_sbi_nf_service_build_default(self_nf, OpenAPI_service_name_nmbsmf_mbssession);
+    /* the MB-SMF instance of the process: its own ID, and the ID of its Nmbsmf_MBSSession service, not the SMF's */
+    smf_sbi_build_nf_instances();
+    mbs_nf = smf_sbi_mbs_nf_instance();
+    CHECK(mbs_nf != NULL);
+    service = mbs_nf ? ogs_sbi_nf_service_find_by_name(mbs_nf, OpenAPI_service_name_nmbsmf_mbssession) : NULL;
     CHECK(service != NULL);
     smf_self()->has_mbs_max_response_time = true;
     smf_self()->mbs_max_response_time = 7;
     request = smf_namf_build_mbs_broadcast_context_create_request(mbs_sess, NULL);
     CHECK(request != NULL);
-    if (request && service) {
+    if (request && mbs_nf && service) {
+        snprintf(expected, sizeof(expected), "\"mbsmfId\":\"%s\"", mbs_nf->id);
+        CHECK(request->http.content && strstr(request->http.content, expected) != NULL);
+        snprintf(expected, sizeof(expected), "\"mbsmfId\":\"%s\"", self_nf->id);
+        CHECK(request->http.content && strstr(request->http.content, expected) == NULL);
         snprintf(expected, sizeof(expected), "\"mbsmfServiceInstId\":\"%s\"", service->id);
         CHECK(request->http.content && strstr(request->http.content, expected) != NULL);
         CHECK(request->http.content && strstr(request->http.content, "\"maxResponseTime\":7") != NULL);
-        ogs_sbi_request_free(request);
     }
+    if (request)
+        ogs_sbi_request_free(request);
     smf_self()->has_mbs_max_response_time = false;
-    if (service)
-        ogs_sbi_nf_service_remove(service);
+
+    /* take the NF instances built here away again */
+    if (mbs_nf) {
+        ogs_sbi_nf_service_remove_all(mbs_nf);
+        ogs_sbi_nf_instance_remove(mbs_nf);
+    }
+    ogs_sbi_nf_service_remove_all(self_nf);
+    ogs_sbi_nf_instance_clear(self_nf);
 
     smf_mbs_sess_release(mbs_sess);
 }

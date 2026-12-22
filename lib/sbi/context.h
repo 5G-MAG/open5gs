@@ -124,6 +124,18 @@ typedef struct ogs_sbi_nf_instance_s {
     ogs_fsm_t sm;                           /* A state machine */
     ogs_timer_t *t_registration_interval;   /* timer to retry
                                                to register peer node */
+
+    /*
+     * Only for an NRF instance: the NF instance of this process that is
+     * registered, kept alive and deregistered through it. NULL means the NF
+     * instance of the process itself (ogs_sbi_self()->nf_instance).
+     *
+     * A process that has a second NF instance (the MB-SMF collocated with
+     * the SMF) gets one more NRF instance, set up by
+     * ogs_sbi_nrf_instance_add_for(), because every NF instance has its own
+     * NFRegister, heart-beat and NFDeregister (TS 29.510 V19.8.0 clause 5.2.2).
+     */
+    struct ogs_sbi_nf_instance_s *registrant;
     struct {
         int heartbeat_interval;
         int validity_duration;
@@ -536,6 +548,10 @@ OpenAPI_collocated_nf_type_e ogs_collocated_nf_type_from_nf_type(OpenAPI_nf_type
 OpenAPI_nf_type_e ogs_nf_type_from_collocated_nf_type(OpenAPI_collocated_nf_type_e);
 
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_add(void);
+ogs_sbi_nf_instance_t *ogs_sbi_nrf_instance_add_for(
+        ogs_sbi_nf_instance_t *registrant);
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_registrant(
+        ogs_sbi_nf_instance_t *nrf_instance);
 void ogs_sbi_nf_instance_set_id(ogs_sbi_nf_instance_t *nf_instance, char *id);
 void ogs_sbi_nf_instance_set_type(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e nf_type);

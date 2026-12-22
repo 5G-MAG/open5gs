@@ -34,6 +34,10 @@ extern "C" {
 int smf_sbi_open(void);
 void smf_sbi_close(void);
 
+/* Fill the NF instance(s) this process registers at the NRF; the NF instance of the MB-SMF is NULL when not offered. */
+void smf_sbi_build_nf_instances(void);
+ogs_sbi_nf_instance_t *smf_sbi_mbs_nf_instance(void);
+
 bool smf_sbi_send_request(
         ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_xact_t *xact);
 

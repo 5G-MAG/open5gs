@@ -20,6 +20,7 @@
 #include "namf-build.h"
 #include "gsm-build.h"
 #include "ngap-build.h"
+#include "sbi-path.h"
 
 ogs_sbi_request_t *smf_namf_comm_build_n1_n2_message_transfer(
         smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param)
@@ -385,19 +386,21 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_create_request(
     /* TS 29.518 V18.14.0 cl. 5.6.2.2: "The NF Service Consumer may also include the maxResponseTime IE" and "The
      * NF Service Consumer may also include the MB-SMF instance ID and MB-SMF service instance ID to enable the AMF
      * subscribing to the MB-SMF status notifications." The time is the operator's setting (smf.maxResponseTime);
-     * the instance ID is this SMF's, the service instance ID that of its Nmbsmf_MBSSession service. */
+     * the instance ID is that of the MB-SMF instance registered at the NRF, the service instance ID that of its
+     * Nmbsmf_MBSSession service. */
     {
         int max_response_time = 0;
         bool has_max_response_time = smf_mbs_max_response_time(&max_response_time);
         ogs_sbi_nf_service_t *mbs_session_service = NULL;
 
-        nf_instance = ogs_sbi_self()->nf_instance;
-        ogs_assert(nf_instance);
-        mbs_session_service = ogs_sbi_nf_service_find_by_name(nf_instance, OpenAPI_service_name_nmbsmf_mbssession);
+        /* the MB-SMF is an NF instance of its own, the one that registered the Nmbsmf services */
+        nf_instance = smf_sbi_mbs_nf_instance();
+        if (nf_instance)
+            mbs_session_service = ogs_sbi_nf_service_find_by_name(nf_instance, OpenAPI_service_name_nmbsmf_mbssession);
 
         ContextCreateReqData = OpenAPI_context_create_req_data_create(mbs_session_id, mbs_service_area_info_list,
             false, mbs_service_area, n2_mbs_sm_info, notify_uri, has_max_response_time, max_response_time, snssai,
-            nf_instance->id ? ogs_strdup(nf_instance->id) : NULL,
+            (nf_instance && nf_instance->id) ? ogs_strdup(nf_instance->id) : NULL,
             (mbs_session_service && mbs_session_service->id) ? ogs_strdup(mbs_session_service->id) : NULL,
             mbs_sess->associated_session_id ? OpenAPI_associated_session_id_copy(NULL, mbs_sess->associated_session_id) : NULL);
     }

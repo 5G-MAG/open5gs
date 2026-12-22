@@ -26,7 +26,8 @@ bool ogs_nnrf_nfm_send_nf_register(ogs_sbi_nf_instance_t *nf_instance)
 
     ogs_assert(nf_instance);
 
-    request = ogs_nnrf_nfm_build_register();
+    request = ogs_nnrf_nfm_build_register_for(
+            ogs_sbi_nf_instance_registrant(nf_instance));
     if (!request) {
         ogs_error("No Request");
         return false;
@@ -49,7 +50,8 @@ bool ogs_nnrf_nfm_send_nf_update(ogs_sbi_nf_instance_t *nf_instance)
 
     ogs_assert(nf_instance);
 
-    request = ogs_nnrf_nfm_build_update();
+    request = ogs_nnrf_nfm_build_update_for(
+            ogs_sbi_nf_instance_registrant(nf_instance));
     if (!request) {
         ogs_error("No Request");
         return false;
@@ -72,7 +74,8 @@ bool ogs_nnrf_nfm_send_nf_de_register(ogs_sbi_nf_instance_t *nf_instance)
 
     ogs_assert(nf_instance);
 
-    request = ogs_nnrf_nfm_build_de_register();
+    request = ogs_nnrf_nfm_build_de_register_for(
+            ogs_sbi_nf_instance_registrant(nf_instance));
     if (!request) {
         ogs_error("No Request");
         return false;

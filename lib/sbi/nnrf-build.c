@@ -33,14 +33,17 @@ static void free_sepp_info(OpenAPI_sepp_info_t *SeppInfo);
 
 ogs_sbi_request_t *ogs_nnrf_nfm_build_register(void)
 {
-    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    return ogs_nnrf_nfm_build_register_for(ogs_sbi_self()->nf_instance);
+}
 
+ogs_sbi_request_t *ogs_nnrf_nfm_build_register_for(
+        ogs_sbi_nf_instance_t *nf_instance)
+{
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = NULL;
 
     OpenAPI_nf_profile_t *NFProfile = NULL;
 
-    nf_instance = ogs_sbi_self()->nf_instance;
     ogs_assert(nf_instance);
     ogs_assert(nf_instance->id);
 
@@ -56,7 +59,7 @@ ogs_sbi_request_t *ogs_nnrf_nfm_build_register(void)
     message.http.content_encoding = (char*)ogs_sbi_self()->content_encoding;
 
     NFProfile = ogs_nnrf_nfm_build_nf_profile(
-                    ogs_sbi_self()->nf_instance,
+                    nf_instance,
                     OpenAPI_service_name_NULL, NULL, true);
     if (!NFProfile) {
         ogs_error("No NFProfile");
@@ -1589,8 +1592,12 @@ static void free_sepp_info(OpenAPI_sepp_info_t *SeppInfo)
 
 ogs_sbi_request_t *ogs_nnrf_nfm_build_update(void)
 {
-    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    return ogs_nnrf_nfm_build_update_for(ogs_sbi_self()->nf_instance);
+}
 
+ogs_sbi_request_t *ogs_nnrf_nfm_build_update_for(
+        ogs_sbi_nf_instance_t *nf_instance)
+{
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = NULL;
 
@@ -1598,7 +1605,6 @@ ogs_sbi_request_t *ogs_nnrf_nfm_build_update(void)
     OpenAPI_patch_item_t StatusItem;
     OpenAPI_patch_item_t LoadItem;
 
-    nf_instance = ogs_sbi_self()->nf_instance;
     ogs_assert(nf_instance);
     ogs_assert(nf_instance->id);
 
@@ -1661,12 +1667,15 @@ end:
 
 ogs_sbi_request_t *ogs_nnrf_nfm_build_de_register(void)
 {
-    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    return ogs_nnrf_nfm_build_de_register_for(ogs_sbi_self()->nf_instance);
+}
 
+ogs_sbi_request_t *ogs_nnrf_nfm_build_de_register_for(
+        ogs_sbi_nf_instance_t *nf_instance)
+{
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = NULL;
 
-    nf_instance = ogs_sbi_self()->nf_instance;
     ogs_assert(nf_instance);
     ogs_assert(nf_instance->id);
 

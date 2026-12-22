@@ -1333,6 +1333,38 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_add(void)
     return nf_instance;
 }
 
+/*
+ * An NRF instance through which `registrant`, a second NF instance of this
+ * process, is registered. It has no client of its own: the requests go the
+ * way of ogs_sbi_self()->nrf_instance (the NRF or the SCP).
+ */
+ogs_sbi_nf_instance_t *ogs_sbi_nrf_instance_add_for(
+        ogs_sbi_nf_instance_t *registrant)
+{
+    ogs_sbi_nf_instance_t *nrf_instance = NULL;
+
+    ogs_assert(registrant);
+
+    nrf_instance = ogs_sbi_nf_instance_add();
+    if (!nrf_instance)
+        return NULL;
+
+    ogs_sbi_nf_instance_set_type(nrf_instance, OpenAPI_nf_type_NRF);
+    nrf_instance->registrant = registrant;
+
+    return nrf_instance;
+}
+
+/* The NF instance that a registration through this NRF instance is for */
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_registrant(
+        ogs_sbi_nf_instance_t *nrf_instance)
+{
+    if (nrf_instance && nrf_instance->registrant)
+        return nrf_instance->registrant;
+
+    return ogs_sbi_self()->nf_instance;
+}
+
 void ogs_sbi_nf_instance_set_id(ogs_sbi_nf_instance_t *nf_instance, char *id)
 {
     ogs_assert(nf_instance);
@@ -2561,9 +2593,11 @@ bool ogs_sbi_discovery_param_is_matched(
     if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
         return false;
 
-    if (nf_instance->nf_type != target_nf_type &&
-        !ogs_sbi_nf_instance_is_collocated_nf_type(
-		nf_instance, ogs_collocated_nf_type_from_nf_type(target_nf_type)))
+    /*
+     * Only NF instances of the target NF type satisfy the filter criteria.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 5.3.2.2.2.
+     */
+    if (nf_instance->nf_type != target_nf_type)
         return false;
 
     /*
