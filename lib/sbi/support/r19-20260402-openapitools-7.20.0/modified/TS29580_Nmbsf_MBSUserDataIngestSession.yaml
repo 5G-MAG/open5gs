@@ -2,7 +2,7 @@ openapi: 3.0.0
 
 info:
   title: nmbsf-mbs-ud-ingest
-  version: 1.2.1
+  version: 1.2.2
   description: |
     API for MBS User Data Ingest Session Service.  
     © 2026, 3GPP Organizational Partners (ARIB, ATIS, CCSA, ETSI, TSDSI, TTA, TTC).  
@@ -10,7 +10,7 @@ info:
 
 externalDocs:
   description: >
-    3GPP TS 29.580 V19.5.0; 5G System; Multicast/Broadcast Service Function Services.
+    3GPP TS 29.580 V19.6.0; 5G System; Multicast/Broadcast Service Function Services.
   url: 'https://www.3gpp.org/ftp/Specs/archive/29_series/29.580/'
 
 servers:
@@ -276,6 +276,9 @@ paths:
         description: >
           Contains the parameters to request the modification of the Individual MBS User Data Ingest 
           Session resource.
+          When the MBSPatchEnh feature is supported, the MBSUserDataIngSessionPatch data type is
+          deprecated as a representation of this HTTP PATCH request body and the
+          MBSUserDataIngSessionPatchEnh should be used instead.
         required: true
         content:
           application/merge-patch+json:
@@ -928,6 +931,8 @@ components:
       description: >
         Represents the requested modifications to an MBS User Data Ingest Session Status 
         Subscription.
+        When the MBSPatchEnh feature is supported, this data type is deprecated and the
+        MBSUserDataIngSessionPatchEnh should be used instead.
       type: object
       properties:
         actPeriods:
