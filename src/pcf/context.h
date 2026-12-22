@@ -24,6 +24,7 @@
 #include "ogs-crypt.h"
 #include "ogs-sbi.h"
 #include "mbs-policy.h"
+#include "mbs-sbi.h"
 #include "ogs-dbi.h"
 
 #include "pcf-sm.h"

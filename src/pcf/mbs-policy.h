@@ -60,6 +60,8 @@ typedef struct pcf_mbs_config_s {
     OpenAPI_preemption_vulnerability_e arp_preempt_vuln;
     char    *session_ambr;              /* authMbsSessAmbr; NULL = none */
     bool     deny;                      /* operator policy: no MBS policy association is created */
+    bool     bsf_binding;               /* the PCF binds the MBS sessions it serves at the BSF (pcf.mbsPolicy.bsfBinding) */
+    bool     udr_policy_data;           /* the PCF retrieves the MBS Session policy control data from the UDR (pcf.mbsPolicy.udrPolicyData) */
 } pcf_mbs_config_t;
 
 typedef enum {
@@ -105,6 +107,7 @@ typedef struct pcf_mbs_answer_s {
     OpenAPI_mbs_policy_data_t *data;    /* MbsPolicyData of a 201 or 200 answer; the caller frees it */
     OpenAPI_mbs_app_session_ctxt_t *app_data;   /* MbsAppSessionCtxt of a 201 or 200 answer; the caller frees it */
     cJSON *acceptable;                  /* AcceptableMbsServInfo members of a 403 answer; the caller frees it */
+    char *location;                     /* the apiRoot of the PCF that serves the session, for a 308 answer; the caller frees it */
 } pcf_mbs_answer_t;
 
 int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent);   /* the pcf.mbsPolicy section */
@@ -119,6 +122,13 @@ char *pcf_mbs_session_key(const OpenAPI_mbs_session_id_t *id, bool is_area, int 
 
 pcf_mbs_policy_t *pcf_mbs_policy_find(const char *id);
 pcf_mbs_policy_t *pcf_mbs_policy_find_by_session(const char *session_key);
+
+/* True when an MBS Policy Association or an MBS Application Session Context of this PCF is for the MBS session, whatever its
+ * Area Session Policy ID: the key is the MBS Session ID without it (pcf_mbs_session_key with no area) */
+bool pcf_mbs_session_in_use(const char *base_key);
+
+/* The MBS Session ID names a TMGI of the right length or a source specific multicast address */
+bool pcf_mbs_session_id_valid(const OpenAPI_mbs_session_id_t *id);
 
 /* The MBS Policy Decision of an MBS Service Information (TS 29.513 clause 7.5.2, TS 29.537 clause 5.2.3). Returns
  * PCF_MBS_OK and the decision, or the failure that the PCF answers with (and an acceptable set for NOT_AUTHORIZED). */

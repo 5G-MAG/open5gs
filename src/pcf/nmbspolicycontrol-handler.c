@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "mbs-sbi.h"
 #include "nmbspolicycontrol-handler.h"
 
 void pcf_mbs_send_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, pcf_mbs_answer_t *answer,
@@ -30,7 +31,15 @@ void pcf_mbs_send_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, p
     ogs_assert(answer);
     memset(&sendmsg, 0, sizeof(sendmsg));
 
-    if (answer->cause) {
+    if (answer->location) {
+        /* Another PCF already serves the MBS session: the answer is a redirect to it, with its apiRoot as Location.
+         * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.2.3.1. */
+        sendmsg.http.location = answer->location;
+        response = ogs_sbi_build_response(&sendmsg, answer->status);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        sendmsg.http.location = NULL;
+    } else if (answer->cause) {
         /* An error is a ProblemDetails with the cause, and a 403 for service information not authorized carries the
          * acceptable service information too.
          * Basis: 3GPP TS 29.537 V19.4.0, clause 6.2.6.4.1. */
@@ -98,9 +107,7 @@ bool pcf_nmbspolicycontrol_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *r
                         "No MbsPolicyCtxtData", NULL, "ERROR_INPUT_PARAMETERS"));
                 return false;
             }
-            pcf_mbs_policy_create(recvmsg->MbsPolicyCtxtData, &answer);
-            pcf_mbs_send_answer(stream, recvmsg, &answer, OpenAPI_service_name_npcf_mbspolicycontrol,
-                    OGS_SBI_RESOURCE_NAME_MBS_POLICIES, answer.policy ? answer.policy->id : NULL);
+            pcf_mbs_ex_policy_create(stream, recvmsg->MbsPolicyCtxtData);
             return true;
         }
         if (recvmsg->h.resource.component[2] &&
@@ -111,9 +118,7 @@ bool pcf_nmbspolicycontrol_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *r
                         "No MbsPolicyCtxtDataUpdate", NULL, "ERROR_INPUT_PARAMETERS"));
                 return false;
             }
-            pcf_mbs_policy_update(id, recvmsg->MbsPolicyCtxtDataUpdate, &answer);
-            pcf_mbs_send_answer(stream, recvmsg, &answer, OpenAPI_service_name_npcf_mbspolicycontrol,
-                    OGS_SBI_RESOURCE_NAME_MBS_POLICIES, id);
+            pcf_mbs_ex_policy_update(stream, id, recvmsg->MbsPolicyCtxtDataUpdate);
             return true;
         }
         break;
@@ -127,9 +132,7 @@ bool pcf_nmbspolicycontrol_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *r
         break;
     CASE(OGS_SBI_HTTP_METHOD_DELETE)
         if (id && !recvmsg->h.resource.component[2]) {
-            pcf_mbs_policy_delete(id, &answer);
-            pcf_mbs_send_answer(stream, recvmsg, &answer, OpenAPI_service_name_npcf_mbspolicycontrol,
-                    OGS_SBI_RESOURCE_NAME_MBS_POLICIES, id);
+            pcf_mbs_ex_policy_delete(stream, id);
             return true;
         }
         break;

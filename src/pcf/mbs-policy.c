@@ -148,6 +148,23 @@ char *pcf_mbs_session_key(const OpenAPI_mbs_session_id_t *id, bool is_area, int 
     return key;
 }
 
+bool pcf_mbs_session_in_use(const char *base_key)
+{
+    pcf_mbs_policy_t *policy;
+    pcf_mbs_appctx_t *appctx;
+    size_t len;
+
+    if (!base_key) return false;
+    len = strlen(base_key);
+    /* the key of a location-dependent session is the key of the MBS session with "#" and the Area Session Policy ID */
+    ogs_list_for_each(&policy_list, policy)
+        if (!strncmp(policy->session_key, base_key, len) && (!policy->session_key[len] || policy->session_key[len] == '#'))
+            return true;
+    ogs_list_for_each(&appctx_list, appctx)
+        if (!strncmp(appctx->session_key, base_key, len) && (!appctx->session_key[len] || appctx->session_key[len] == '#'))
+            return true;
+    return false;
+}
 
 /* The key of the MBS Session policy control data: the source specific multicast address that is the MBS session ID, or the
  * AF application identifier of the service information.
@@ -684,6 +701,7 @@ void pcf_mbs_answer_clear(pcf_mbs_answer_t *answer)
     if (answer->data) OpenAPI_mbs_policy_data_free(answer->data);
     if (answer->app_data) OpenAPI_mbs_app_session_ctxt_free(answer->app_data);
     if (answer->acceptable) cJSON_Delete(answer->acceptable);
+    if (answer->location) ogs_free(answer->location);
     memset(answer, 0, sizeof(*answer));
 }
 
@@ -749,6 +767,11 @@ static bool session_id_ok(const OpenAPI_mbs_session_id_t *id)
     if (id->ssm) return id->ssm->dest_ip_addr &&
             (id->ssm->dest_ip_addr->ipv4_addr || id->ssm->dest_ip_addr->ipv6_addr);
     return false;
+}
+
+bool pcf_mbs_session_id_valid(const OpenAPI_mbs_session_id_t *id)
+{
+    return session_id_ok(id);
 }
 
 /* The features of the answer are those of the request that this PCF supports.
@@ -956,6 +979,10 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
             config->session_ambr = ogs_strdup(value);
         } else if (!strcmp(key, "deny")) {
             config->deny = ogs_yaml_iter_bool(&iter);
+        } else if (!strcmp(key, "bsfBinding")) {
+            config->bsf_binding = ogs_yaml_iter_bool(&iter);
+        } else if (!strcmp(key, "udrPolicyData")) {
+            config->udr_policy_data = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "qi")) {
             ogs_yaml_iter_t qi_iter;
 

@@ -55,16 +55,27 @@ void pcf_nnrf_handle_nf_discover(
     discovery_option = xact->discovery_option;
 
     SearchResult = recvmsg->SearchResult;
-    if (!SearchResult) {
-        ogs_error("No SearchResult");
+    if (!SearchResult || !SearchResult->validity_period || !SearchResult->nf_instances) {
+        ogs_error("No SearchResult with validity period and NF instances");
+        if (sbi_object->type == PCF_MBS_SBI_OBJ_TYPE)
+            pcf_mbs_ex_handle_discovered(xact, false);
         return;
     }
-    if (!SearchResult->validity_period) {
-        ogs_error("No SearchResult->validity_period");
-        return;
-    }
-    if (!SearchResult->nf_instances) {
-        ogs_error("No SearchResult->nf_instances");
+
+    if (sbi_object->type == PCF_MBS_SBI_OBJ_TYPE) {
+        /* An MBS policy exchange with the BSF or the UDR: no instance found means that the PCF does without it */
+        ogs_sbi_nf_instance_t *found;
+
+        ogs_nnrf_disc_handle_nf_discover_search_result(SearchResult);
+        found = ogs_sbi_nf_instance_find_by_discovery_param(target_nf_type, requester_nf_type, discovery_option);
+        if (!found) {
+            ogs_warn("(NF discover) No [%s] for an MBS policy exchange", OpenAPI_service_name_ToString(service_name));
+            pcf_mbs_ex_handle_discovered(xact, false);
+            return;
+        }
+        OGS_SBI_SETUP_NF_INSTANCE(sbi_object->service_name_array[service_name], found);
+        ogs_assert(xact->request);
+        ogs_expect(true == pcf_sbi_send_request(found, xact));
         return;
     }
 

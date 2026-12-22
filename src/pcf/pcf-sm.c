@@ -22,6 +22,7 @@
 #include "bdt.h"
 #include "nmbspolicycontrol-handler.h"
 #include "nmbspolicyauth-handler.h"
+#include "mbs-sbi.h"
 
 void pcf_state_initial(ogs_fsm_t *s, pcf_event_t *e)
 {
@@ -508,11 +509,15 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
 
                 SWITCH(message.h.method)
                 CASE(OGS_SBI_HTTP_METHOD_GET)
-                    if (message.res_status == OGS_SBI_HTTP_STATUS_OK)
+                    if (message.res_status == OGS_SBI_HTTP_STATUS_OK) {
                         pcf_nnrf_handle_nf_discover(sbi_xact, &message);
-                    else
+                    } else {
                         ogs_error("HTTP response error [%d]",
                                 message.res_status);
+                        /* an MBS policy exchange does without the BSF or the UDR that the NRF does not give */
+                        if (sbi_xact->sbi_object->type == PCF_MBS_SBI_OBJ_TYPE)
+                            pcf_mbs_ex_handle_discovered(sbi_xact, false);
+                    }
                     break;
 
                 DEFAULT
@@ -531,6 +536,19 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
         case OpenAPI_service_name_nudr_dr:
             SWITCH(message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_POLICY_DATA)
+                if (message.h.resource.component[1] &&
+                        !strcmp(message.h.resource.component[1], OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA)) {
+                    /* The MBS Session policy control data that an MBS policy exchange asked the UDR for */
+                    sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+                    ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                            sbi_xact_id <= OGS_MAX_POOL_ID);
+                    sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+                    if (!sbi_xact)
+                        ogs_error("SBI transaction has already been removed [%d]", sbi_xact_id);
+                    else
+                        pcf_mbs_ex_handle_response(sbi_xact, &message);
+                    break;
+                }
                 SWITCH(message.h.resource.component[3])
                 CASE(OGS_SBI_RESOURCE_NAME_AM_DATA)
                     sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
@@ -639,6 +657,18 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
         case OpenAPI_service_name_nbsf_management:
 
             SWITCH(message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS)
+                /* The binding of an MBS session that the PCF registered, or removes, at the BSF */
+                sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+                ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                        sbi_xact_id <= OGS_MAX_POOL_ID);
+                sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+                if (!sbi_xact)
+                    ogs_error("SBI transaction has already been removed [%d]", sbi_xact_id);
+                else
+                    pcf_mbs_ex_handle_response(sbi_xact, &message);
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_PCF_BINDINGS)
                 sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
                 ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
@@ -795,6 +825,13 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
 
             sbi_object = sbi_xact->sbi_object;
             ogs_assert(sbi_object);
+
+            if (sbi_object->type == PCF_MBS_SBI_OBJ_TYPE) {
+                /* The BSF or the UDR did not answer an MBS policy exchange in time: the PCF goes on without it */
+                ogs_error("Cannot receive SBI message");
+                pcf_mbs_ex_handle_timeout(sbi_xact);
+                break;
+            }
 
             ogs_assert(sbi_xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
                     sbi_xact->assoc_stream_id <= OGS_MAX_POOL_ID);

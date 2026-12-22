@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "mbs-sbi.h"
 #include "nmbspolicycontrol-handler.h"
 #include "nmbspolicyauth-handler.h"
 
@@ -48,9 +49,7 @@ bool pcf_nmbspolicyauth_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recv
                         "No MbsAppSessionCtxt", NULL, "MANDATORY_IE_MISSING"));
                 return false;
             }
-            pcf_mbs_appctx_create(recvmsg->MbsAppSessionCtxt, &answer);
-            pcf_mbs_send_answer(stream, recvmsg, &answer, OpenAPI_service_name_npcf_mbspolicyauth,
-                    OGS_SBI_RESOURCE_NAME_CONTEXTS, answer.appctx ? answer.appctx->id : NULL);
+            pcf_mbs_ex_appctx_create(stream, recvmsg->MbsAppSessionCtxt);
             return true;
         }
         break;
@@ -69,17 +68,13 @@ bool pcf_nmbspolicyauth_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recv
                         "No MbsAppSessionCtxtPatch", NULL, "MANDATORY_IE_MISSING"));
                 return false;
             }
-            pcf_mbs_appctx_update(id, recvmsg->MbsAppSessionCtxtPatch, &answer);
-            pcf_mbs_send_answer(stream, recvmsg, &answer, OpenAPI_service_name_npcf_mbspolicyauth,
-                    OGS_SBI_RESOURCE_NAME_CONTEXTS, id);
+            pcf_mbs_ex_appctx_update(stream, id, recvmsg->MbsAppSessionCtxtPatch);
             return true;
         }
         break;
     CASE(OGS_SBI_HTTP_METHOD_DELETE)
         if (id && !recvmsg->h.resource.component[2]) {
-            pcf_mbs_appctx_delete(id, &answer);
-            pcf_mbs_send_answer(stream, recvmsg, &answer, OpenAPI_service_name_npcf_mbspolicyauth,
-                    OGS_SBI_RESOURCE_NAME_CONTEXTS, id);
+            pcf_mbs_ex_appctx_delete(stream, id);
             return true;
         }
         break;

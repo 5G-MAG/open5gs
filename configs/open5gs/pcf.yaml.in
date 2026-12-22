@@ -113,6 +113,13 @@ pcf:
 #   deny               true: every request is rejected with 403 MBS_POLICY_CONTEXT_DENIED
 #   qi                 5QI of the media types audio, video, application and other, and of a component that cites only a qosRef
 #   arp                Allocation and Retention Priority of every QoS decision
+#   bsfBinding         true: the PCF registers the MBS sessions it serves at the BSF (Nbsf_Management_Register, TS 29.521 clause 4.2.2.4) and
+#                      deregisters them when the last association or context of a session goes; a Create for a session that another PCF
+#                      serves is answered 308 with that PCF as Location. Not needed with a single PCF (default false). Needs an NRF or an
+#                      SCP to find the BSF.
+#   udrPolicyData      true: the PCF retrieves the MBS Session policy control data from the UDR (TS 29.519 clause 5.2.16) and authorizes within
+#                      it (the allowed 5QIs, the maximum aggregated GBR, the maximum MBS Session-AMBR). Not needed where the data is local
+#                      to the PCF (default false). Needs an NRF or an SCP to find the UDR.
 #
 #  mbsPolicy:
 #    defaultMaxBitRate: 10 Mbps
@@ -120,6 +127,8 @@ pcf:
 #    guaranteedBitRate: 2 Mbps
 #    sessionAmbr: 100 Mbps
 #    deny: false
+#    bsfBinding: false
+#    udrPolicyData: false
 #    qi:
 #      audio: 1
 #      video: 2
