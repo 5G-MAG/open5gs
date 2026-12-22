@@ -46,11 +46,24 @@ static void parse_qos_monitoring(ogs_gtp2_header_desc_t *header_desc, const uint
     } while (0)
 
     if (pdu_type == OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION) {
-        if (!header_desc->qm.qmp)
+        bool snp = (c[0] & 0x04) ? true : false;
+        bool msnp = (c[0] & 0x02) ? true : false;
+
+        if (!header_desc->qm.qmp && !msnp)
             return;
         if (c[1] & 0x80) /* PPP: the PPI octet */
             pos++;
-        GET64(header_desc->qm.dl_sending_ts);
+        if (header_desc->qm.qmp)
+            GET64(header_desc->qm.dl_sending_ts);
+        if (snp)
+            pos += 3; /* DL QFI Sequence Number */
+        /* The UPF forwards the DL MBS QFI Sequence Number of MBS data from the MB-UPF, which follows the fields before it in the frame.
+         * Basis: 3GPP TS 38.415 V19.2.0, clause 5.5.2.1. */
+        if (msnp && pos + 4 <= len) {
+            header_desc->mbs_sequence_number_presence = true;
+            header_desc->mbs_sequence_number = ((uint32_t)c[pos] << 24) | ((uint32_t)c[pos + 1] << 16) |
+                ((uint32_t)c[pos + 2] << 8) | c[pos + 3];
+        }
     } else if (pdu_type == OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_UL_PDU_SESSION_INFORMATION) {
         bool snp = (c[0] & 0x01) ? true : false;
         bool n3n9 = (c[1] & 0x80) ? true : false;
