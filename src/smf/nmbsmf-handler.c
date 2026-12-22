@@ -2145,6 +2145,64 @@ smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
     return SMF_MBS_SHARED_STORED;
 }
 
+smf_mbs_sess_t *smf_nmbsmf_find_context_session(OpenAPI_mbs_session_id_t *id, bool has_area_session_id,
+        int area_session_id, int *status, const char **cause, const char **detail)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(id);
+    ogs_assert(status);
+    ogs_assert(cause);
+    ogs_assert(detail);
+
+    *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+    *cause = NULL;
+
+    /* The session is found by its TMGI or, when it has none, by its SSM; for a location dependent session the Area
+     * Session ID names the part, and one that is not a part of the session is an error of its own.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.3.2.4.2.2. */
+    if (id->tmgi) {
+        ogs_tmgi_t tmgi;
+
+        memset(&tmgi, 0, sizeof(tmgi));
+        ogs_sbi_parse_tmgi(&tmgi, id->tmgi);
+        if (!tmgi.mbs_service_id) {
+            *detail = "Requested ContextUpdate failed, unknown MBS session";
+            *cause = NMBSMF_MBSSESSION_UNKNOWN_TMGI;
+            return NULL;
+        }
+        mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi, has_area_session_id, (uint16_t)area_session_id);
+        if (mbs_sess && has_area_session_id &&
+                (!mbs_sess->location_dependent || mbs_sess->area_session_id != area_session_id))
+            mbs_sess = NULL;
+        if (!mbs_sess && has_area_session_id && smf_mbs_sess_find_by_tmgi(&tmgi)) {
+            *detail = "Requested ContextUpdate failed, the Area Session ID is not that of a part of the MBS session";
+            *cause = "UNKNOWN_MBS_SERVICE_AREA";
+            return NULL;
+        }
+        if (!mbs_sess) {
+            *detail = "Requested ContextUpdate failed, unknown MBS session";
+            *cause = NMBSMF_MBSSESSION_UNKNOWN_TMGI;
+        }
+    } else if (id->ssm) {
+        ogs_ssm_t ssm;
+
+        memset(&ssm, 0, sizeof(ssm));
+        if (ogs_sbi_parse_ssm(&ssm, id->ssm))
+            mbs_sess = smf_mbs_sess_find_by_ssm(&ssm);
+        if (!mbs_sess) {
+            *detail = "Requested ContextUpdate failed, unknown MBS session";
+            *cause = NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION;
+        }
+    } else {
+        *status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        *detail = "Requested ContextUpdate failed, [mbsSessionId] carries neither a TMGI nor an SSM";
+        *cause = NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT;
+    }
+
+    return mbs_sess;
+}
+
 /*
  * TS 29.532 V18.6.0, Nmbsmf_MBSSession ContextUpdate: TS 23.247 cl.7.2.1.4 steps 3-6 (the AMF invokes this
  * once it receives an NG-RAN node's own Distribution Setup request; this MB-SMF selects/verifies the
@@ -2169,8 +2227,9 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
     OpenAPI_nmbsmf_context_update_req_data_t *ContextUpdateReqData = NULL;
-    ogs_tmgi_t tmgi;
     smf_mbs_sess_t *mbs_sess = NULL;
+    int error_status = 0;
+    const char *error_cause = NULL, *error_detail = NULL;
 
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
@@ -2200,39 +2259,13 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return false;
     }
 
-    if (!ContextUpdateReqData->mbs_session_id->tmgi) {
-        // The AMF's own client (this fork, item 1) always sends a TMGI-form mbsSessionId; an SSM-form
-        // one would need this MB-SMF's own SSM-keyed session lookup instead, not built here.
-        ogs_error("ContextUpdate: mbsSessionId carries no [tmgi]");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
-                message, "Not Implemented",
-                "Requested ContextUpdate failed, SSM-form mbsSessionId lookup is not implemented", NULL);
-        return false;
-    }
-
-    memset(&tmgi, 0, sizeof(tmgi));
-    ogs_sbi_parse_tmgi(&tmgi, ContextUpdateReqData->mbs_session_id->tmgi);
-
-    mbs_sess = smf_mbs_sess_find_by_tmgi(&tmgi);
-    /* UNCOMMITTED FIX: this used to free tmgi.mbs_service_id here, but
-     * ogs_sbi_parse_tmgi() (lib/sbi/conv.c) does not duplicate the string --
-     * "tmgi->mbs_service_id = Tmgi->mbs_service_id;" -- it aliases the same
-     * heap block ContextUpdateReqData->mbs_session_id->tmgi->mbs_service_id
-     * already owns. Freeing it here was a double free: this same request's
-     * own cleanup (ogs_sbi_message_free() -> OpenAPI_nmbsmf_context_update_
-     * req_data_free() -> ... -> OpenAPI_tmgi_free()) frees the identical
-     * pointer again once this handler returns, corrupting the heap. Found
-     * live: every ContextUpdate this SMF received aborted the whole process
-     * in libtalloc's own consistency check, inside OpenAPI_tmgi_free(), a
-     * few statements after this function had already sent its own real
-     * response. Reproduced 4/4 times, gdb backtrace confirmed the double
-     * free precisely. code-derived, no spec claim. */
-
+    mbs_sess = smf_nmbsmf_find_context_session(ContextUpdateReqData->mbs_session_id,
+            ContextUpdateReqData->is_area_session_id, ContextUpdateReqData->area_session_id,
+            &error_status, &error_cause, &error_detail);
     if (!mbs_sess) {
-        ogs_warn("ContextUpdate: Unknown TMGI");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
-                message, "Not Found", "Requested ContextUpdate failed, unknown MBS session",
-                NMBSMF_MBSSESSION_UNKNOWN_TMGI);
+        ogs_warn("ContextUpdate: %s", error_detail);
+        ogs_sbi_server_send_error(stream, error_status, message, error_status == OGS_SBI_HTTP_STATUS_NOT_FOUND ?
+                "Not Found" : "Mandatory IE incorrect", error_detail, error_cause);
         return false;
     }
 

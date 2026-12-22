@@ -169,6 +169,11 @@ smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
 bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 
+/* The multicast MBS session a ContextUpdate names (TMGI or SSM, and the Area Session ID of a location dependent session);
+ * NULL with the HTTP status, the cause and the detail of the error answer when there is none */
+smf_mbs_sess_t *smf_nmbsmf_find_context_session(OpenAPI_mbs_session_id_t *id, bool has_area_session_id,
+        int area_session_id, int *status, const char **cause, const char **detail);
+
 #ifdef __cplusplus
 }
 #endif

@@ -26,6 +26,7 @@
 #include "n4mb-handler.h"
 #include "ngap-build.h"
 #include "mbs-ctxsubsc.h"
+#include "nmbsmf-handler.h"
 #include "namf-build.h"
 #include "namf-handler.h"
 #include "nmbsmf-handler.h"
@@ -2543,9 +2544,8 @@ static void free_event_list(OpenAPI_list_t *list)
  * 39d83cc7c5b7, e1cf22a60390, 59eb65d026ea, acba172f0154: the subscription to the events of a multicast MBS session
  * context, and the ContextStatusNotify that reports one.
  *
- * “- Notification Correlation ID, if available in the subscription;” (TS 29.532 V19.3.0, clause 5.3.2.11.1)
- *
- * “- List of event(s) which occurred;” (TS 29.532 V19.3.0, clause 5.3.2.11.1)
+ * TS 29.532 V19.3.0 clause 5.3.2.11.1: “The ContextStatusNotify service operation shall be invoked by the MB-SMF to send a
+ * notification about event(s), when events about the multicast MBS session context included in the subscription occur.”
  *
  * “- list of MBS QoS flows to add, modify and/or release (in the qosFlowsAddModRequestList IE and/or
  * qosFlowsRelRequestList) for the multicast MBS session.” (TS 29.532 V19.3.0, clause 5.3.2.11.1)
@@ -2798,6 +2798,72 @@ static void test_context_status_subscribe_wire(void)
     }
     ogs_sbi_message_free(&parsed);
     ogs_sbi_request_free(request);
+}
+
+/* Cases 60abc42fd688 and e3a81ce9aaab: the MBS session a ContextUpdate names is found by its TMGI or its SSM, and the Area
+ * Session ID tells the part of a location dependent session.
+ *
+ * TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2: “UNKNOWN_MBS_SERVICE_AREA, if the MBS Area Session ID in the request cannot be
+ * found for a location dependent MBS session.”
+ */
+static void test_context_update_finds_the_session(void)
+{
+    smf_mbs_sess_t *plain = make_session(NULL, area_1_text);
+    smf_mbs_sess_t *part_1 = make_session(NULL, area_1_text);
+    smf_mbs_sess_t *part_2 = make_session(NULL, area_1_text);
+    smf_mbs_sess_t *by_ssm = make_session(NULL, area_1_text);
+    OpenAPI_mbs_session_id_t *id;
+    int status = 0;
+    const char *cause = NULL, *detail = NULL;
+
+    CHECK(plain && part_1 && part_2 && by_ssm);
+    if (!plain || !part_1 || !part_2 || !by_ssm) return;
+
+    /* the two parts of a location dependent session: the same TMGI, the Area Session IDs 1 and 2 */
+    ogs_free(part_2->tmgi->mbs_service_id);
+    part_2->tmgi->mbs_service_id = ogs_strdup(part_1->tmgi->mbs_service_id);
+    part_2->tmgi->plmn_id = part_1->tmgi->plmn_id;
+    part_1->location_dependent = true;
+    part_1->area_session_id = 1;
+    part_2->location_dependent = true;
+    part_2->area_session_id = 2;
+
+    id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(plain->tmgi), NULL, NULL);
+    CHECK(smf_nmbsmf_find_context_session(id, false, 0, &status, &cause, &detail) == plain);
+    CHECK(smf_nmbsmf_find_context_session(id, true, 1, &status, &cause, &detail) == NULL &&
+            status == OGS_SBI_HTTP_STATUS_NOT_FOUND && cause && strcmp(cause, "UNKNOWN_MBS_SERVICE_AREA") == 0);
+    OpenAPI_mbs_session_id_free(id);
+
+    id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(part_1->tmgi), NULL, NULL);
+    CHECK(smf_nmbsmf_find_context_session(id, true, 1, &status, &cause, &detail) == part_1);
+    CHECK(smf_nmbsmf_find_context_session(id, true, 2, &status, &cause, &detail) == part_2);
+    CHECK(smf_nmbsmf_find_context_session(id, true, 3, &status, &cause, &detail) == NULL &&
+            cause && strcmp(cause, "UNKNOWN_MBS_SERVICE_AREA") == 0);
+    OpenAPI_mbs_session_id_free(id);
+
+    /* a session found by its SSM */
+    by_ssm->ssm = ogs_calloc(1, sizeof(*by_ssm->ssm));
+    by_ssm->ssm->src_ip_addr.ipv4 = 1;
+    by_ssm->ssm->src_ip_addr.len = OGS_IPV4_LEN;
+    by_ssm->ssm->src_ip_addr.addr = htobe32(0x0a000007);
+    by_ssm->ssm->dest_ip_addr.ipv4 = 1;
+    by_ssm->ssm->dest_ip_addr.len = OGS_IPV4_LEN;
+    by_ssm->ssm->dest_ip_addr.addr = htobe32(0xe8000007);
+    id = OpenAPI_mbs_session_id_create(NULL, ogs_sbi_build_ssm(by_ssm->ssm), NULL);
+    CHECK(smf_nmbsmf_find_context_session(id, false, 0, &status, &cause, &detail) == by_ssm);
+    OpenAPI_mbs_session_id_free(id);
+    by_ssm->ssm->dest_ip_addr.addr = htobe32(0xe8000008);
+    id = OpenAPI_mbs_session_id_create(NULL, ogs_sbi_build_ssm(by_ssm->ssm), NULL);
+    by_ssm->ssm->dest_ip_addr.addr = htobe32(0xe8000009);
+    CHECK(smf_nmbsmf_find_context_session(id, false, 0, &status, &cause, &detail) == NULL &&
+            cause && strcmp(cause, "UNKNOWN_MBS_SESSION") == 0);
+    OpenAPI_mbs_session_id_free(id);
+
+    /* neither a TMGI nor an SSM */
+    id = OpenAPI_mbs_session_id_create(NULL, NULL, NULL);
+    CHECK(smf_nmbsmf_find_context_session(id, false, 0, &status, &cause, &detail) == NULL &&
+            status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    OpenAPI_mbs_session_id_free(id);
 }
 
 /* TS 29.532 V18.6.0 cl. 5.3.2.6.2 / 5.3.2.8.1 and TS 29.571 V18.12.0 5.9.4.7 to 5.9.4.10: a status subscription of
@@ -8629,6 +8695,7 @@ int main(void)
     test_status_subscription();
     test_context_status_subscription();
     test_context_status_subscribe_wire();
+    test_context_update_finds_the_session();
     test_amf_answer();
     test_transport_requests();
     test_transport_request_bound();
