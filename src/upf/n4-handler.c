@@ -21,6 +21,7 @@
 #include "pfcp-path.h"
 #include "gtp-path.h"
 #include "qos-monitoring.h"
+#include "mbs-n19mb.h"
 #include "n4-handler.h"
 
 /* Create SRR and Update SRR: start or change the QoS monitoring of a QoS flow (TS 29.244 V19.6.0 clause 5.39.2) */
@@ -181,7 +182,8 @@ void upf_n4_handle_session_establishment_request(
      * a new TEID for the first time, so performing a swap is not appropriate
      * in this case.
      */
-            if (pdr->f_teid_len > 0 && pdr->f_teid.ch == false) {
+            /* the TEID of a PDR that receives MBS data is the one of the N19mb DL tunnel, which the PDR does not own */
+            if (pdr->f_teid_len > 0 && pdr->f_teid.ch == false && !pdr->mbs.presence) {
                 cause_value = ogs_pfcp_pdr_swap_teid(pdr);
                 if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
                     goto cleanup;
@@ -221,14 +223,21 @@ void upf_n4_handle_session_establishment_request(
                 goto cleanup;
         }
 
-        /* Setup UPF-N3-TEID & QFI Hash */
-        if (pdr->f_teid_len) {
+        /* Setup UPF-N3-TEID & QFI Hash: not for the N19mb DL tunnel, which the MBS session owns */
+        if (pdr->f_teid_len && !pdr->mbs.presence) {
             cause_value = ogs_pfcp_object_teid_hash_set(
                     OGS_PFCP_OBJ_SESS_TYPE, pdr, restoration_indication);
             if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
                 goto cleanup;
         }
     }
+
+    /* The PFCP session receives the MBS data of the MBS sessions its DL PDRs name, over one N19mb DL tunnel for each.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+    cause_value = upf_n19mb_sess_sync(sess, req->mbs_session_n4_control_information,
+            OGS_ARRAY_SIZE(req->mbs_session_n4_control_information), &offending_ie_value);
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        goto cleanup;
 
     /* Send Buffered Packet to gNB/SGW */
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
@@ -456,14 +465,21 @@ void upf_n4_handle_session_modification_request(
         pdr = created_pdr[i];
         ogs_assert(pdr);
 
-        /* Setup UPF-N3-TEID & QFI Hash */
-        if (pdr->f_teid_len) {
+        /* Setup UPF-N3-TEID & QFI Hash: not for the N19mb DL tunnel, which the MBS session owns */
+        if (pdr->f_teid_len && !pdr->mbs.presence) {
             cause_value = ogs_pfcp_object_teid_hash_set(
                     OGS_PFCP_OBJ_SESS_TYPE, pdr, false);
             if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
                 goto cleanup;
         }
     }
+
+    /* The PFCP session receives the MBS data of the MBS sessions its DL PDRs name, over one N19mb DL tunnel for each.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+    cause_value = upf_n19mb_sess_sync(sess, req->mbs_session_n4_control_information,
+            OGS_ARRAY_SIZE(req->mbs_session_n4_control_information), &offending_ie_value);
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        goto cleanup;
 
     /* Send Buffered Packet to gNB/SGW */
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
@@ -520,6 +536,9 @@ void upf_n4_handle_session_deletion_request(
                 OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND, 0);
         return;
     }
+    /* The last PFCP session that was associated with an N19mb DL tunnel tells the SMF that it is removed.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+    upf_n19mb_sess_remove(sess);
     upf_pfcp_send_session_deletion_response(xact, sess);
 
     ogs_list_for_each(&sess->pfcp.qer_list, qer) {

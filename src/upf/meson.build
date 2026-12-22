@@ -64,6 +64,7 @@ libupf_sources = files('''
     path-management.h
     mbs-report.h
     mbs-charging.h
+    mbs-n19mb.h
 
     rule-match.c
     init.c
@@ -86,6 +87,7 @@ libupf_sources = files('''
     path-management.c
     mbs-report.c
     mbs-charging.c
+    mbs-n19mb.c
 '''.split())
 
 libtins_dep = dependency('libtins',

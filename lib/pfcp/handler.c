@@ -316,6 +316,20 @@ bool ogs_pfcp_up_handle_pdr(
             sendhdr.qos_flow_identifier = recvhdr->qos_flow_identifier;
         }
 
+        /* MBS data over N19mb keeps the QFI of its flow, unless a QER names the QFI of the associated flow, and its sequence number.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        if (pdr->mbs.presence && recvhdr) {
+            if (!sendhdr.qos_flow_identifier && recvhdr->qos_flow_identifier) {
+                sendhdr.pdu_type =
+                    OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION;
+                sendhdr.qos_flow_identifier = recvhdr->qos_flow_identifier;
+            }
+            if (sendhdr.qos_flow_identifier && recvhdr->mbs_sequence_number_presence) {
+                sendhdr.mbs_sequence_number_presence = true;
+                sendhdr.mbs_sequence_number = recvhdr->mbs_sequence_number;
+            }
+        }
+
         if (recvhdr) {
             /*
              * Issue #2584

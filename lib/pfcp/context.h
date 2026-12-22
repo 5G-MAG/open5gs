@@ -134,6 +134,7 @@ typedef enum {
 
     OGS_PFCP_OBJ_SESS_TYPE,
     OGS_PFCP_OBJ_PDR_TYPE,
+    OGS_PFCP_OBJ_MBS_N19MB_TYPE,    /* the N19mb DL tunnel of an MBS session */
 
     OGS_PFCP_OBJ_TOP,
 } ogs_pfcp_object_type_e;
@@ -581,6 +582,20 @@ ogs_pfcp_pdr_t *ogs_pfcp_pdr_find_or_add(
         ogs_pfcp_sess_t *sess, ogs_pfcp_pdr_id_t id);
 
 int ogs_pfcp_pdr_swap_teid(ogs_pfcp_pdr_t *pdr);
+
+/*
+ * Fills the Local F-TEID the UP function allocates for a CHOOSE request: the address of the GTP-U resource (or of the
+ * GTP-U socket) of the address families that are requested, and the TEID derived from the one of the pool.
+ */
+uint8_t ogs_pfcp_local_f_teid_choose(ogs_pfcp_f_teid_t *f_teid, int *f_teid_len,
+        char *dnn, uint8_t src_if, uint32_t teid);
+/* A TEID of the pool that does not belong to a PDR, e.g. the N19mb DL tunnel of an MBS session shared by PFCP sessions */
+bool ogs_pfcp_teid_alloc(ogs_pool_id_t **node, uint32_t *teid);
+void ogs_pfcp_teid_free(ogs_pool_id_t *node);
+/* The object that receives the packets of a TEID that is not one of a PDR; the hash keeps the pointer to the TEID, which has to stay
+ * where it is until the entry is deleted */
+void ogs_pfcp_object_teid_hash_add(const uint32_t *teid, ogs_pfcp_object_t *object);
+void ogs_pfcp_object_teid_hash_del(const uint32_t *teid);
 
 uint8_t ogs_pfcp_object_teid_hash_set(
         ogs_pfcp_object_type_e type, ogs_pfcp_pdr_t *pdr,

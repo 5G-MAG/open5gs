@@ -1490,6 +1490,98 @@ int ogs_pfcp_pdr_swap_teid(ogs_pfcp_pdr_t *pdr)
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
+uint8_t ogs_pfcp_local_f_teid_choose(ogs_pfcp_f_teid_t *f_teid, int *f_teid_len,
+        char *dnn, uint8_t src_if, uint32_t teid)
+{
+    ogs_gtpu_resource_t *resource = NULL;
+
+    ogs_assert(f_teid);
+    ogs_assert(f_teid_len);
+
+    resource = ogs_pfcp_find_gtpu_resource(
+            &ogs_gtp_self()->gtpu_resource_list, dnn, src_if);
+    if (resource) {
+        if (!((resource->info.v4 && f_teid->ipv4) ||
+              (resource->info.v6 && f_teid->ipv6))) {
+            ogs_error("CH F-TEID address family mismatch: "
+                    "resource[v4:%d v6:%d] fteid[v4:%d v6:%d]",
+                    resource->info.v4, resource->info.v6,
+                    f_teid->ipv4, f_teid->ipv6);
+            return OGS_PFCP_CAUSE_REQUEST_REJECTED;
+        }
+        if (OGS_OK != ogs_pfcp_user_plane_ip_resource_info_to_f_teid(
+                &resource->info, f_teid, f_teid_len)) {
+            ogs_error("user_plane_ip_resource_info_to_f_teid() "
+                    "failed in CH path");
+            return OGS_PFCP_CAUSE_REQUEST_REJECTED;
+        }
+        if (resource->info.teidri)
+            f_teid->teid = OGS_PFCP_GTPU_INDEX_TO_TEID(
+                    teid, resource->info.teidri,
+                    resource->info.teid_range);
+        else
+            f_teid->teid = teid;
+    } else {
+        if (!((ogs_gtp_self()->gtpu_addr && f_teid->ipv4) ||
+            (ogs_gtp_self()->gtpu_addr6 && f_teid->ipv6))) {
+            ogs_error("CH F-TEID address family mismatch with local "
+                    "GTP-U address: gtpu[v4:%p v6:%p] "
+                    "fteid[v4:%d v6:%d]",
+                    ogs_gtp_self()->gtpu_addr,
+                    ogs_gtp_self()->gtpu_addr6,
+                    f_teid->ipv4, f_teid->ipv6);
+            return OGS_PFCP_CAUSE_REQUEST_REJECTED;
+        }
+        if (OGS_OK != ogs_pfcp_sockaddr_to_f_teid(
+                f_teid->ipv4 ?
+                    ogs_gtp_self()->gtpu_addr : NULL,
+                f_teid->ipv6 ?
+                    ogs_gtp_self()->gtpu_addr6 : NULL,
+                f_teid, f_teid_len)) {
+            ogs_error("ogs_pfcp_sockaddr_to_f_teid() "
+                    "failed in CH path");
+            return OGS_PFCP_CAUSE_REQUEST_REJECTED;
+        }
+        f_teid->teid = teid;
+    }
+
+    return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+}
+
+bool ogs_pfcp_teid_alloc(ogs_pool_id_t **node, uint32_t *teid)
+{
+    ogs_assert(node);
+    ogs_assert(teid);
+
+    ogs_pool_alloc(&ogs_pfcp_pdr_teid_pool, node);
+    if (*node == NULL)
+        return false;
+
+    *teid = **node;
+    return true;
+}
+
+void ogs_pfcp_teid_free(ogs_pool_id_t *node)
+{
+    if (node)
+        ogs_pool_free(&ogs_pfcp_pdr_teid_pool, node);
+}
+
+void ogs_pfcp_object_teid_hash_add(const uint32_t *teid, ogs_pfcp_object_t *object)
+{
+    ogs_assert(teid);
+    ogs_assert(object);
+
+    ogs_hash_set(self.object_teid_hash, teid, sizeof(*teid), object);
+}
+
+void ogs_pfcp_object_teid_hash_del(const uint32_t *teid)
+{
+    ogs_assert(teid);
+
+    ogs_hash_set(self.object_teid_hash, teid, sizeof(*teid), NULL);
+}
+
 uint8_t ogs_pfcp_object_teid_hash_set(
         ogs_pfcp_object_type_e type, ogs_pfcp_pdr_t *pdr,
         bool restoration_indication)
@@ -1515,54 +1607,11 @@ uint8_t ogs_pfcp_object_teid_hash_set(
             memcpy(&pdr->f_teid, &choosed_pdr->f_teid, pdr->f_teid_len);
 
         } else {
-            ogs_gtpu_resource_t *resource = NULL;
-            resource = ogs_pfcp_find_gtpu_resource(
-                    &ogs_gtp_self()->gtpu_resource_list,
-                    pdr->dnn, pdr->src_if);
-            if (resource) {
-                if (!((resource->info.v4 && pdr->f_teid.ipv4) ||
-                      (resource->info.v6 && pdr->f_teid.ipv6))) {
-                    ogs_error("CH F-TEID address family mismatch: "
-                            "resource[v4:%d v6:%d] fteid[v4:%d v6:%d]",
-                            resource->info.v4, resource->info.v6,
-                            pdr->f_teid.ipv4, pdr->f_teid.ipv6);
-                    return OGS_PFCP_CAUSE_REQUEST_REJECTED;
-                }
-                if (OGS_OK != ogs_pfcp_user_plane_ip_resource_info_to_f_teid(
-                        &resource->info, &pdr->f_teid, &pdr->f_teid_len)) {
-                    ogs_error("user_plane_ip_resource_info_to_f_teid() "
-                            "failed in CH path");
-                    return OGS_PFCP_CAUSE_REQUEST_REJECTED;
-                }
-                if (resource->info.teidri)
-                    pdr->f_teid.teid = OGS_PFCP_GTPU_INDEX_TO_TEID(
-                            pdr->teid, resource->info.teidri,
-                            resource->info.teid_range);
-                else
-                    pdr->f_teid.teid = pdr->teid;
-            } else {
-                if (!((ogs_gtp_self()->gtpu_addr && pdr->f_teid.ipv4) ||
-                    (ogs_gtp_self()->gtpu_addr6 && pdr->f_teid.ipv6))) {
-                    ogs_error("CH F-TEID address family mismatch with local "
-                            "GTP-U address: gtpu[v4:%p v6:%p] "
-                            "fteid[v4:%d v6:%d]",
-                            ogs_gtp_self()->gtpu_addr,
-                            ogs_gtp_self()->gtpu_addr6,
-                            pdr->f_teid.ipv4, pdr->f_teid.ipv6);
-                    return OGS_PFCP_CAUSE_REQUEST_REJECTED;
-                }
-                if (OGS_OK != ogs_pfcp_sockaddr_to_f_teid(
-                        pdr->f_teid.ipv4 ?
-                            ogs_gtp_self()->gtpu_addr : NULL,
-                        pdr->f_teid.ipv6 ?
-                            ogs_gtp_self()->gtpu_addr6 : NULL,
-                        &pdr->f_teid, &pdr->f_teid_len)) {
-                    ogs_error("ogs_pfcp_sockaddr_to_f_teid() "
-                            "failed in CH path");
-                    return OGS_PFCP_CAUSE_REQUEST_REJECTED;
-                }
-                pdr->f_teid.teid = pdr->teid;
-            }
+            uint8_t cause = ogs_pfcp_local_f_teid_choose(&pdr->f_teid,
+                    &pdr->f_teid_len, pdr->dnn, pdr->src_if, pdr->teid);
+
+            if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+                return cause;
         }
     }
 
