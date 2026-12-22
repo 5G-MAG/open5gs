@@ -776,10 +776,50 @@ bool pcf_mbs_session_id_valid(const OpenAPI_mbs_session_id_t *id)
 
 /* The features of the answer are those of the request that this PCF supports.
  * Basis: 3GPP TS 29.500 V19.7.1, clause 6.6.2. */
-static uint64_t negotiate(const char *requested)
+static uint64_t negotiate(const char *requested, uint64_t supported)
 {
     if (!requested) return 0;
-    return ogs_uint64_from_string_hexadecimal((char *)requested) & PCF_MBS_FEATURES_SUPPORTED;
+    return ogs_uint64_from_string_hexadecimal((char *)requested) & supported;
+}
+
+/* The MBS Charging Data is offered only when the operator set the rating group to provision.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.3.2.6. */
+static uint64_t control_features(void)
+{
+    return PCF_MBS_FEATURES_SUPPORTED | (pcf_mbs_config()->charging ? PCF_MBS_FEATURE_5MBS2 : 0);
+}
+
+/* With the 5MBS2 feature negotiated every MBS PCC rule of the decision refers to the one MBS Charging Data of the operator.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.3.2.6. */
+static void decision_charge(OpenAPI_mbs_policy_decision_t *decision, uint64_t features)
+{
+    const pcf_mbs_config_t *config = pcf_mbs_config();
+    OpenAPI_mbs_charging_data_t *chg;
+    OpenAPI_lnode_t *node;
+    bool any = false;
+
+    if (!decision || !config->charging || !(features & PCF_MBS_FEATURE_5MBS2) || !decision->mbs_pcc_rules) return;
+    OpenAPI_list_for_each(decision->mbs_pcc_rules, node) {
+        OpenAPI_mbs_pcc_rule_t *rule = ((OpenAPI_map_t *)node->data)->value;
+
+        if (!rule) continue;
+        any = true;
+        if (rule->ref_mbs_chg_data) continue;
+        rule->ref_mbs_chg_data = OpenAPI_list_create();
+        ogs_assert(rule->ref_mbs_chg_data);
+        OpenAPI_list_add(rule->ref_mbs_chg_data, ogs_strdup("chg-1"));
+    }
+    if (!any || decision->mbs_charging_data) return;
+
+    chg = ogs_calloc(1, sizeof(*chg));
+    ogs_assert(chg);
+    chg->mbs_chg_id = ogs_strdup("chg-1");
+    chg->is_mbs_rating_grp = true;
+    chg->mbs_rating_grp = config->charging_rating_group;
+    chg->metering_method = config->charging_metering;
+    decision->mbs_charging_data = OpenAPI_list_create();
+    ogs_assert(decision->mbs_charging_data);
+    OpenAPI_list_add(decision->mbs_charging_data, OpenAPI_map_create(ogs_strdup("chg-1"), chg));
 }
 
 static OpenAPI_mbs_policy_data_t *policy_data(const pcf_mbs_policy_t *policy, OpenAPI_mbs_policy_decision_t *decisions)
@@ -788,6 +828,7 @@ static OpenAPI_mbs_policy_data_t *policy_data(const pcf_mbs_policy_t *policy, Op
 
     ogs_assert(data);
     data->mbs_policy_ctxt_data = DUP(mbs_policy_ctxt_data, policy->ctxt);
+    decision_charge(decisions, policy->features);
     data->mbs_policies = decisions;
     if (policy->ctxt->supp_feat)
         data->supp_feat = ogs_msprintf("%llx", (unsigned long long)policy->features);
@@ -826,7 +867,7 @@ void pcf_mbs_policy_create_with(const OpenAPI_mbs_policy_ctxt_data_t *request, c
 
     policy = ogs_calloc(1, sizeof(*policy));
     ogs_assert(policy);
-    policy->features = negotiate(request->supp_feat);
+    policy->features = negotiate(request->supp_feat, control_features());
     is_area = request->is_area_sess_pol_id && (policy->features & PCF_MBS_FEATURE_AREA_SESS_POLICY);
     policy->session_key = pcf_mbs_session_key(request->mbs_session_id, is_area, request->area_sess_pol_id);
     ogs_assert(policy->session_key);
@@ -1007,6 +1048,37 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
                     return OGS_ERROR;
                 }
             }
+        } else if (!strcmp(key, "charging")) {
+            ogs_yaml_iter_t chg_iter;
+
+            ogs_yaml_iter_recurse(&iter, &chg_iter);
+            while (ogs_yaml_iter_next(&chg_iter)) {
+                const char *chg_key = ogs_yaml_iter_key(&chg_iter);
+
+                value = ogs_yaml_iter_value(&chg_iter);
+                if (!strcmp(chg_key, "ratingGroup")) {
+                    long group = value ? atol(value) : -1;
+
+                    if (!value || group < 0 || group > 2147483647L) {
+                        ogs_error("`pcf.mbsPolicy.charging.ratingGroup` [%s] is not a rating group", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                    config->charging_rating_group = (int)group;
+                    config->charging = true;
+                } else if (!strcmp(chg_key, "meteringMethod")) {
+                    OpenAPI_metering_method_e method = value ? OpenAPI_metering_method_FromString((char *)value) : 0;
+
+                    if (!method) {
+                        ogs_error("`pcf.mbsPolicy.charging.meteringMethod` [%s] is DURATION, VOLUME, DURATION_VOLUME or EVENT",
+                                value ? value : "");
+                        return OGS_ERROR;
+                    }
+                    config->charging_metering = method;
+                } else {
+                    ogs_error("unknown key `pcf.mbsPolicy.charging.%s`", chg_key);
+                    return OGS_ERROR;
+                }
+            }
         } else if (!strcmp(key, "arp")) {
             ogs_yaml_iter_t arp_iter;
 
@@ -1165,7 +1237,7 @@ void pcf_mbs_appctx_create_with(const OpenAPI_mbs_app_session_ctxt_t *request, c
         }
     }
 
-    features = negotiate(request->supp_feat);
+    features = negotiate(request->supp_feat, PCF_MBS_FEATURES_SUPPORTED);
     /* An Area Session Policy ID is assigned to an instance of a location-dependent MBS service.
      * Basis: 3GPP TS 29.537 V19.4.0, clause 5.3.2.2.2. */
     is_area = (features & PCF_MBS_FEATURE_AREA_SESS_POLICY) && request->is_req_for_loc_dep_mbs &&

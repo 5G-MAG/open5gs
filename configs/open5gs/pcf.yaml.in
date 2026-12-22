@@ -117,6 +117,9 @@ pcf:
 #                      deregisters them when the last association or context of a session goes; a Create for a session that another PCF
 #                      serves is answered 308 with that PCF as Location. Not needed with a single PCF (default false). Needs an NRF or an
 #                      SCP to find the BSF.
+#   charging           ratingGroup (a number) and meteringMethod (DURATION, VOLUME, DURATION_VOLUME or EVENT; not set: left to the MB-SMF) of
+#                      the MBS Charging Data that the PCF provisions to an MB-SMF that offers the 5MBS2 feature (TS 29.537 clause 5.2.3.2.6);
+#                      every MBS PCC rule refers to it. Not set: no charging data, and 5MBS2 is not offered.
 #   udrPolicyData      true: the PCF retrieves the MBS Session policy control data from the UDR (TS 29.519 clause 5.2.16) and authorizes within
 #                      it (the allowed 5QIs, the maximum aggregated GBR, the maximum MBS Session-AMBR). Not needed where the data is local
 #                      to the PCF (default false). Needs an NRF or an SCP to find the UDR.
@@ -129,6 +132,9 @@ pcf:
 #    deny: false
 #    bsfBinding: false
 #    udrPolicyData: false
+#    charging:
+#      ratingGroup: 5000
+#      meteringMethod: VOLUME
 #    qi:
 #      audio: 1
 #      video: 2
