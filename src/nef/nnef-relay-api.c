@@ -266,7 +266,10 @@ static void forward(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stre
     relay.content_type = content_type;
     relay.body = body;
 
-    nef_sbi_discover_and_send(api->sbi_service, NULL, nef_relay_build_request, res, stream, &relay);
+    /* the AF has been answered when this fails; a creation leaves nothing behind */
+    if (nef_sbi_discover_and_send(api->sbi_service, NULL, nef_relay_build_request, res, stream, &relay) != OGS_OK &&
+        !res->producer_uri)
+        nef_res_remove(res);
 
     if (producer_id)
         ogs_free(producer_id);

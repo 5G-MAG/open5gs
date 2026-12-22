@@ -20,8 +20,9 @@ nef:
         - uri: http://127.0.0.200:7777
 
   # The NEF relays the MBS northbound APIs of TS 29.522 (3gpp-mbs-us, 3gpp-mbs-ud-ingest) to the MBSF it
-  # discovers at the NRF. With no list of AF identifiers every AF is authorised; with one, the APIs that carry
-  # an afId are open to those AFs only, and the APIs that carry none are closed.
+  # discovers at the NRF, and 3gpp-mbs-tmgi to the Nmbsmf_TMGI service of the MB-SMF it discovers at the NRF.
+  # With no list of AF identifiers every AF is authorised; with one, the APIs that carry an afId (3gpp-mbs-tmgi)
+  # are open to those AFs only, and the APIs that carry none (3gpp-mbs-us, 3gpp-mbs-ud-ingest) are closed.
   #af_list:
   #  - af-1
 

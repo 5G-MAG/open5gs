@@ -21,6 +21,7 @@
 #include "nnrf-handler.h"
 #include "relay.h"
 #include "nnef-relay-api.h"
+#include "nnef-tmgi.h"
 
 void nef_state_initial(ogs_fsm_t *s, nef_event_t *e)
 {
@@ -121,6 +122,11 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
                 break;
             }
 
+            if (!strcmp(message.h.service.name, NEF_API_NAME_MBS_TMGI)) {
+                nef_tmgi_handle_request(stream, &message, request);
+                break;
+            }
+
             api = nef_api_find(message.h.service.name, message.h.resource.component[0]);
             if (!api) {
                 ogs_error("Invalid resource name [%s]", message.h.resource.component[0]);
@@ -208,7 +214,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
         ogs_assert(response);
         /* The answers of the producers the NEF relays to carry the bodies of TS 29.580 and are not parsed here */
         if (response->h.uri && (nef_uri_is_service(response->h.uri, "nmbsf-mbs-us") ||
-                                nef_uri_is_service(response->h.uri, "nmbsf-mbs-ud-ingest"))) {
+                                nef_uri_is_service(response->h.uri, "nmbsf-mbs-ud-ingest") ||
+                                nef_uri_is_service(response->h.uri, OGS_SBI_SERVICE_NAME_NMBSMF_TMGI))) {
             sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
             ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
                     sbi_xact_id <= OGS_MAX_POOL_ID);
@@ -229,7 +236,9 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
 
             ogs_sbi_xact_remove(sbi_xact);
 
-            if (res && (api = nef_api_find_by_kind(res->kind)) != NULL)
+            if (res && res->kind == NEF_RES_TMGI_OP)
+                nef_tmgi_handle_response(res, stream, response);
+            else if (res && (api = nef_api_find_by_kind(res->kind)) != NULL)
                 nef_api_handle_response(api, res, stream, response);
             else
                 ogs_error("The resource of the answer has already gone");

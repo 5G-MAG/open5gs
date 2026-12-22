@@ -14,6 +14,7 @@
 #include "sbi-path.h"
 #include "relay.h"
 #include "nnef-relay-api.h"
+#include "nnef-tmgi.h"
 
 static int checks, failures;
 
@@ -475,6 +476,141 @@ static void test_notification_request(void)
     nef_res_remove_all();
 }
 
+/*
+ * Cases 76af33c03e38 and a13fa1f87ec3: the MBSTMGI API is not a relay of the same data types: the NEF takes the tmgiParams of the
+ * TmgiAllocRequest to the Nmbsmf_TMGI allocation (POST /tmgi of the MB-SMF) and the tmgis of the TmgiDeallocRequest to its
+ * deallocation (DELETE /tmgi with the tmgi-list query parameter).
+ * TS 29.522 V19.7.0 clause 4.4.29.2.3: “If the AF is authorized, the NEF shall convey this MBS TMGI(s) deallocation request to the MB-SMF using the Nmbsmf_TMGI service API as defined in 3GPP TS 29.532 [52].”
+ */
+static void test_tmgi_requests(void)
+{
+    ogs_sbi_request_t *request;
+    cJSON *doc, *want, *got;
+    const char *list;
+
+    CHECK(nef_uri_is_northbound("/3gpp-mbs-tmgi/v1/allocate"));
+    CHECK(!nef_uri_is_northbound("/3gpp-mbs-tmgi-x/v1/allocate"));
+
+    request = nef_tmgi_build_allocate(NULL, (void *)"{\"tmgiNumber\":2}");
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("POST", request->h.method);
+        CHECK_STR("nmbsmf-tmgi", request->h.service.name);
+        CHECK_STR("tmgi", request->h.resource.component[0]);
+        CHECK_STR("{\"tmgiNumber\":2}", request->http.content);
+        ogs_sbi_request_free(request);
+    }
+
+    doc = cJSON_Parse("[{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}]");
+    request = nef_tmgi_build_deallocate(NULL, doc);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("DELETE", request->h.method);
+        CHECK_STR("tmgi", request->h.resource.component[0]);
+        CHECK(request->http.content == NULL);
+        list = ogs_sbi_header_get(request->http.params, "tmgi-list");
+        CHECK(list != NULL);
+        got = list ? cJSON_Parse(list) : NULL;
+        want = cJSON_Parse("[{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}]");
+        CHECK(got && cJSON_Compare(got, want, 1));
+        cJSON_Delete(got);
+        cJSON_Delete(want);
+        ogs_sbi_request_free(request);
+    }
+    cJSON_Delete(doc);
+}
+
+/*
+ * Case cbe359d82313: what the MB-SMF allocated goes to the AF in the tmgiInfo attribute of a TmgiAllocResponse, with the supported
+ * features of the AF and NEF only when the AF named some.
+ * TS 29.522 V19.7.0 clause 4.4.29.2.2: “within the "tmgiInfo" attribute, the MBS TMGI(s) allocation information or the refreshed expiry time for already allocated MBS TMGI(s); and”
+ */
+static void test_tmgi_response_wrap(void)
+{
+    char *text;
+    cJSON *got, *want;
+
+    text = nef_tmgi_wrap_allocated("{\"tmgiList\":[]}", NULL);
+    CHECK(text != NULL);
+    got = text ? cJSON_Parse(text) : NULL;
+    want = cJSON_Parse("{\"tmgiInfo\":{\"tmgiList\":[]}}");
+    CHECK(got && cJSON_Compare(got, want, 1));
+    cJSON_Delete(got);
+    cJSON_Delete(want);
+    if (text)
+        cJSON_free(text);
+
+    text = nef_tmgi_wrap_allocated("{\"tmgiList\":[]}", "3");
+    got = text ? cJSON_Parse(text) : NULL;
+    want = cJSON_Parse("{\"tmgiInfo\":{\"tmgiList\":[]},\"suppFeat\":\"0\"}");
+    CHECK(got && cJSON_Compare(got, want, 1));
+    cJSON_Delete(got);
+    cJSON_Delete(want);
+    if (text)
+        cJSON_free(text);
+
+    CHECK(nef_tmgi_wrap_allocated("not json", NULL) == NULL);
+}
+
+/*
+ * Cases 76af33c03e38 and a13fa1f87ec3: an allocation request carries afId and tmgiParams, a deallocation request afId and tmgis;
+ * the attributes the NEF does not serve yet are refused 501 and not ignored.
+ * TS 29.522 V19.7.0 clause 4.4.29.2.2: “within the "afId" attribute, the identifier of the AF that is sending the request;”
+ */
+static void test_tmgi_checks(void)
+{
+    const char *detail = NULL, *cause = NULL;
+    cJSON *doc;
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{\"tmgiNumber\":1}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"tmgiParams\":{}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
+    CHECK_STR("afId", detail);
+    CHECK_STR("MANDATORY_IE_MISSING", cause);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\"}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
+    CHECK_STR("tmgiParams", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":1}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
+    CHECK_STR("MANDATORY_IE_INCORRECT", cause);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"mbsServiceArea\":{},\"extMbsServiceArea\":{}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"mbsServiceArea\":{}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 501);
+    CHECK_STR("mbsServiceArea", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"notificationUri\":\"http://af/n\"}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 501);
+    CHECK_STR("notificationUri", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgis\":[{\"mbsServiceId\":\"000001\"}]}");
+    CHECK(nef_tmgi_check_deallocate(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgis\":[]}");
+    CHECK(nef_tmgi_check_deallocate(doc, &detail, &cause) == 400);
+    CHECK_STR("tmgis", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"tmgis\":[{}]}");
+    CHECK(nef_tmgi_check_deallocate(doc, &detail, &cause) == 400);
+    CHECK_STR("afId", detail);
+    cJSON_Delete(doc);
+}
+
 int main(void)
 {
     if (nef_setup() != OGS_OK) {
@@ -491,6 +627,9 @@ int main(void)
     test_status_subscription_api();
     test_callback_uri();
     test_notification_request();
+    test_tmgi_requests();
+    test_tmgi_response_wrap();
+    test_tmgi_checks();
     test_location_segment();
     test_required_attributes();
     test_merge_patch();

@@ -23,6 +23,7 @@ libnef_sources = files('''
 
     relay.c
     nnef-relay-api.c
+    nnef-tmgi.c
 
     sbi-path.c
     nef-sm.c

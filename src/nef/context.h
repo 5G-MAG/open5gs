@@ -41,6 +41,7 @@ extern int __nef_log_domain;
  */
 #define NEF_API_NAME_MBS_US "3gpp-mbs-us"
 #define NEF_API_NAME_MBS_UD_INGEST "3gpp-mbs-ud-ingest"
+#define NEF_API_NAME_MBS_TMGI "3gpp-mbs-tmgi"
 
 #define NEF_RESOURCE_NAME_MBS_USER_SERVICES "mbs-user-services"
 #define NEF_RESOURCE_NAME_SESSIONS "sessions"
@@ -56,6 +57,7 @@ typedef enum {
     NEF_RES_MBS_USER_SERVICE,
     NEF_RES_MBS_INGEST_SESSION,
     NEF_RES_MBS_INGEST_SUBSC,
+    NEF_RES_TMGI_OP,            /* a TMGI allocation or deallocation of an AF while the MB-SMF has not answered */
     NEF_RES_MAX,
 } nef_res_kind_e;
 
