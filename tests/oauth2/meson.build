@@ -22,3 +22,12 @@ oauth2_unit_exe = executable('oauth2',
     dependencies : libsbi_dep)
 
 test('oauth2', oauth2_unit_exe, is_parallel : false, suite: 'unit')
+
+# The authorization server of the NRF (Nnrf_AccessToken): the token endpoint and the Retrieve Key Request custom operation
+nrf_oauth2_unit_exe = executable('nrf-oauth2',
+    sources : files('nrf-oauth2-test.c'),
+    include_directories : include_directories('../../src/nrf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libnrf_dep)
+
+test('nrf-oauth2', nrf_oauth2_unit_exe, is_parallel : false, suite: 'unit')

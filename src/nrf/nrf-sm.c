@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "oauth2-handler.h"
 
 void nrf_state_initial(ogs_fsm_t *s, nrf_event_t *e)
 {
@@ -43,6 +44,7 @@ void nrf_state_operational(ogs_fsm_t *s, nrf_event_t *e)
     ogs_sbi_stream_t *stream = NULL;
     ogs_pool_id_t stream_id = OGS_INVALID_POOL_ID;
     ogs_sbi_request_t *request = NULL;
+    const char *oauth2_resource = NULL;
 
     ogs_sbi_nf_instance_t *nf_instance = NULL;
     ogs_sbi_subscription_data_t *subscription_data = NULL;
@@ -72,6 +74,17 @@ void nrf_state_operational(ogs_fsm_t *s, nrf_event_t *e)
         stream = ogs_sbi_stream_find_by_id(stream_id);
         if (!stream) {
             ogs_error("STREAM has already been removed [%d]", stream_id);
+            break;
+        }
+
+        /*
+         * The endpoints of the Nnrf_AccessToken service have no API version in their URI, so they are served before the
+         * request is parsed; only when "nrf.oauth2.enabled" is set, the NRF answers any other request as it always did.
+         * Basis: 3GPP TS 29.510 V19.8.0, clause 6.3.4.1.
+         */
+        oauth2_resource = nrf_oauth2_resource(request);
+        if (oauth2_resource) {
+            nrf_nnrf_handle_oauth2(stream, request, oauth2_resource);
             break;
         }
 
