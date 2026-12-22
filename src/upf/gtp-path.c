@@ -59,6 +59,7 @@
 #include "pdu-set.h"
 #include "pfcp-path.h"
 #include "rule-match.h"
+#include "mbs-n19mb.h"
 
 #define UPF_GTP_HANDLED     1
 
@@ -409,6 +410,156 @@ static void _gtpv1_tun_recv_eth_cb(short when, ogs_socket_t fd, void *data)
     _gtpv1_tun_recv_common_cb(when, fd, true, data);
 }
 
+/* A copy of the packet with the room for the headers the copy gets, which does not share its memory with the packet */
+static ogs_pkbuf_t *n19mb_clone(const ogs_pkbuf_t *pkbuf)
+{
+    ogs_pkbuf_t *copy = NULL;
+
+    if (pkbuf->len > OGS_MAX_PKT_LEN - OGS_TUN_MAX_HEADROOM - 40) {
+        ogs_error("[DROP] MBS data of %d octets is too long to be copied", pkbuf->len);
+        return NULL;
+    }
+    copy = ogs_pkbuf_alloc(packet_pool, OGS_MAX_PKT_LEN);
+    if (!copy) {
+        ogs_error("ogs_pkbuf_alloc() failed");
+        return NULL;
+    }
+    ogs_pkbuf_reserve(copy, OGS_TUN_MAX_HEADROOM + 40);
+    ogs_pkbuf_put_data(copy, pkbuf->data, pkbuf->len);
+
+    return copy;
+}
+
+/* The downlink packet of the PDR of a PFCP session, as it is for the packets that come from the TUN device */
+static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pkbuf, ogs_gtp2_header_desc_t *header_desc)
+{
+    ogs_pfcp_user_plane_report_t report;
+    int i;
+
+    /* A closed downlink gate of the QER drops the packet of the MBS session as it does a packet of a PDU session.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.4.3. */
+    if (pdr->qer && pdr->qer->gate_status.downlink == OGS_PFCP_GATE_CLOSE) {
+        ogs_debug("MBS data dropped, the gate of QER[%d] is closed", pdr->qer->id);
+        ogs_pkbuf_free(pkbuf);
+        return;
+    }
+
+    /* The maximum bit rate of the QER holds for the packet of the MBS session too, a packet above it is dropped.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.5. */
+    if (pdr->qer && !ogs_pfcp_qer_rate_allow(pdr->qer, true, pkbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window)) {
+        ogs_debug("MBS data dropped, QER[%d] is above its maximum bit rate", pdr->qer->id);
+        ogs_pkbuf_free(pkbuf);
+        return;
+    }
+
+    /* The volume is measured for the PFCP session, which is the one the MBS data is sent to */
+    for (i = 0; i < pdr->num_of_urr; i++)
+        upf_sess_urr_acc_add(sess, pdr->urr[i], pkbuf->len, false);
+
+    if (pdr->qer && pdr->qer->ecn_marking_l4s)
+        upf_l4s_mark(pkbuf, pdr->qer->ecn_dl);
+    if (pdr->qer && pdr->qer->pdu_set_marking)
+        upf_pdu_set_mark(pdr, pkbuf);
+
+    ogs_assert(true == ogs_pfcp_up_handle_pdr(
+                pdr, OGS_GTPU_MSGTYPE_GPDU, 0, header_desc, pkbuf, &report));
+
+    if (report.type.downlink_data_report) {
+        report.downlink_data.pdr_id = pdr->id;
+        if (pdr->qer && pdr->qer->qfi)
+            report.downlink_data.qfi = pdr->qer->qfi;
+        else
+            report.downlink_data.qfi = header_desc->qos_flow_identifier;
+
+        ogs_assert(OGS_OK == upf_pfcp_send_session_report_request(sess, &report));
+    }
+}
+
+/*
+ * The MBS data that the UPF receives for an MBS session, from the N19mb DL tunnel or the multicast group, is replicated to all the PFCP
+ * sessions that are associated with the MBS session, each of which forwards it by its DL PDR for the flow.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2.
+ */
+static void n19mb_receive(upf_n19mb_t *n19mb, ogs_gtp2_header_desc_t *header_desc, ogs_pkbuf_t *pkbuf)
+{
+    upf_n19mb_assoc_t *assoc = NULL;
+
+    ogs_debug("MBS data of QFI[%d] for the N19mb DL tunnel TEID[0x%x]", header_desc->qos_flow_identifier, n19mb->teid);
+
+    ogs_list_for_each(&n19mb->assoc_list, assoc) {
+        upf_sess_t *sess = assoc->sess;
+        ogs_pfcp_pdr_t *pdr = NULL;
+        ogs_pkbuf_t *copy = NULL;
+
+        /* The PDR with the highest precedence that matches the packet receives it.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.2.1. */
+        ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+            if (!upf_n19mb_pdr_receives(n19mb, pdr))
+                continue;
+            if (pdr->qfi && pdr->qfi != header_desc->qos_flow_identifier)
+                continue;
+            if (ogs_list_first(&pdr->rule_list) && ogs_pfcp_pdr_rule_find_by_packet(pdr, pkbuf) == NULL)
+                continue;
+            break;
+        }
+        if (!pdr) {
+            ogs_debug("MBS data not for a PDR of the PFCP session");
+            continue;
+        }
+        ogs_assert(pdr->far);
+
+        copy = n19mb_clone(pkbuf);
+        if (!copy)
+            continue;
+        n19mb_forward(sess, pdr, copy, header_desc);
+    }
+
+    ogs_pkbuf_free(pkbuf);
+}
+
+/* A G-PDU that comes by the multicast group the UPF has joined for an MBS session: the packets are the ones with the C-TEID */
+void upf_n19mb_mc_recv_cb(short when, ogs_socket_t fd, void *data)
+{
+    upf_n19mb_t *n19mb = data;
+    ogs_gtp2_header_desc_t header_desc;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_sockaddr_t from;
+    ssize_t size;
+    int len;
+
+    ogs_assert(fd != INVALID_SOCKET);
+    ogs_assert(n19mb);
+
+    pkbuf = ogs_pkbuf_alloc(packet_pool, OGS_MAX_PKT_LEN);
+    ogs_assert(pkbuf);
+    ogs_pkbuf_reserve(pkbuf, OGS_TUN_MAX_HEADROOM);
+    ogs_pkbuf_put(pkbuf, OGS_MAX_PKT_LEN-OGS_TUN_MAX_HEADROOM);
+
+    size = ogs_recvfrom(fd, pkbuf->data, pkbuf->len, 0, &from);
+    if (size <= 0) {
+        ogs_log_message(OGS_LOG_ERROR, ogs_socket_errno, "ogs_recvfrom() failed");
+        goto cleanup;
+    }
+    ogs_pkbuf_trim(pkbuf, size);
+
+    len = ogs_gtpu_parse_header(&header_desc, pkbuf);
+    if (len < 0 || pkbuf->len <= len) {
+        ogs_error("[DROP] Cannot decode GTPU packet of the multicast group");
+        goto cleanup;
+    }
+    if (header_desc.type != OGS_GTPU_MSGTYPE_GPDU || header_desc.teid != n19mb->mc.c_teid) {
+        ogs_debug("[DROP] Not a G-PDU with the C-TEID [type:%d TEID:0x%x]", header_desc.type, header_desc.teid);
+        goto cleanup;
+    }
+    ogs_assert(ogs_pkbuf_pull(pkbuf, len));
+
+    n19mb_receive(n19mb, &header_desc, pkbuf);
+    return;
+
+cleanup:
+    ogs_pkbuf_free(pkbuf);
+}
+
 static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
 {
     int len;
@@ -692,6 +843,10 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
             }
 
             break;
+        case OGS_PFCP_OBJ_MBS_N19MB_TYPE:
+            /* the tunnel the UPF allocated to receive the MBS data of an MBS session */
+            n19mb_receive((upf_n19mb_t *)pfcp_object, &header_desc, pkbuf);
+            return;
         default:
             ogs_fatal("Unknown type [%d]", pfcp_object->type);
             ogs_assert_if_reached();

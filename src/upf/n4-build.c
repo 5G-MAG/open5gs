@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "n4-build.h"
+#include "mbs-n19mb.h"
 
 ogs_pkbuf_t *upf_n4_build_session_establishment_response(uint8_t type,
     upf_sess_t *sess, ogs_pfcp_pdr_t *created_pdr[], int num_of_created_pdr)
@@ -69,10 +70,14 @@ ogs_pkbuf_t *upf_n4_build_session_establishment_response(uint8_t type,
         if (pdr_presence == true) j++;
     }
 
+    /* MBS Session N4 Information: the N19mb DL tunnel of the MBS sessions the PFCP session is associated with */
+    upf_n19mb_sess_fill_info(sess, rsp->mbs_session_n4_information, OGS_ARRAY_SIZE(rsp->mbs_session_n4_information));
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
 
+    upf_n19mb_sess_clear_info(sess);
     ogs_pfcp_pdrbuf_clear();
     ogs_free(pfcp_message);
 
@@ -116,10 +121,14 @@ ogs_pkbuf_t *upf_n4_build_session_modification_response(uint8_t type,
     if (report && report->type.usage_report)
         ogs_pfcp_build_usage_report_modification_response(rsp, report);
 
+    /* MBS Session N4 Information: the N19mb DL tunnel of the MBS sessions the PFCP session is associated with, or no more with */
+    upf_n19mb_sess_fill_info(sess, rsp->mbs_session_n4_information, OGS_ARRAY_SIZE(rsp->mbs_session_n4_information));
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
 
+    upf_n19mb_sess_clear_info(sess);
     ogs_pfcp_pdrbuf_clear();
     ogs_free(pfcp_message);
 
@@ -131,7 +140,11 @@ ogs_pkbuf_t *upf_n4_build_session_deletion_response(uint8_t type,
 {
     ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_user_plane_report_t report;
+    ogs_pfcp_mbs_session_n4_info_t n19mb_info[OGS_PFCP_MAX_NUM_OF_MBS_N4_INFO];
+    int num_of_n19mb_info = 0;
+    ogs_pkbuf_t *rsp = NULL;
     size_t num_of_reports = 0;
+    int i;
     ogs_debug("Session Deletion Response");
 
     memset(&report, 0, sizeof(report));
@@ -144,6 +157,15 @@ ogs_pkbuf_t *upf_n4_build_session_deletion_response(uint8_t type,
     }
     report.num_of_usage_report = num_of_reports;
 
-    return ogs_pfcp_build_session_deletion_response(type, OGS_PFCP_CAUSE_REQUEST_ACCEPTED,
-                                                    &report);
+    /* MBS Session N4 Information: the N19mb DL tunnel that is removed with the last PFCP session associated with it */
+    for (i = 0; i < sess->n19mb_num_info; i++) {
+        if (!sess->n19mb_info[i].n19mb_dl_tunnel_presence && !sess->n19mb_info[i].flags.value)
+            continue;
+        n19mb_info[num_of_n19mb_info++] = sess->n19mb_info[i];
+    }
+    rsp = ogs_pfcp_build_session_deletion_response_n4(type, OGS_PFCP_CAUSE_REQUEST_ACCEPTED,
+                                                    &report, n19mb_info, num_of_n19mb_info);
+    upf_n19mb_sess_clear_info(sess);
+
+    return rsp;
 }

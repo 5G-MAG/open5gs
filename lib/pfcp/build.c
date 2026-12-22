@@ -532,7 +532,9 @@ bool ogs_pfcp_build_created_pdr(
 
     ogs_assert(pdr);
 
-    if (pdr->f_teid_len) {
+    /* The N19mb DL tunnel of a PDR that receives MBS data is told in the MBS Session N4 Information, as it is one for the PFCP sessions.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.3.1. */
+    if (pdr->f_teid_len && !pdr->mbs.presence) {
         memcpy(&pdrbuf[i].f_teid, &pdr->f_teid, pdr->f_teid_len);
         pdrbuf[i].f_teid.teid = htobe32(pdr->f_teid.teid);
 

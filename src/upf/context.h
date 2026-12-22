@@ -159,6 +159,14 @@ typedef struct upf_sess_s {
     upf_sess_urr_acc_t urr_acc[OGS_MAX_NUM_OF_URR]; /* FIXME: This probably needs to be mved to a hashtable or alike */
     char            *apn_dnn;            /* APN/DNN Item */
 
+    /*
+     * The MBS sessions whose data the PFCP session receives over N19mb (mbs-n19mb.c), and what the response of the request
+     * that has just been handled says about them in its MBS Session N4 Information IEs.
+     */
+    ogs_list_t      n19mb_assoc_list;
+    ogs_pfcp_mbs_session_n4_info_t n19mb_info[OGS_PFCP_MAX_NUM_OF_MBS_N4_INFO];
+    int             n19mb_num_info;
+
     /* QoS monitoring of the packet delay, one entry per Session Reporting Rule (qos-monitoring.c) */
 #define UPF_MAX_NUM_OF_QOSMON 8
     struct upf_qosmon_s {

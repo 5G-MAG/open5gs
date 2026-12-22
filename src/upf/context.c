@@ -21,6 +21,7 @@
 #include "context.h"
 #include "path-management.h"
 #include "mbs-charging.h"
+#include "mbs-n19mb.h"
 #include "pfcp-path.h"
 #include "qos-monitoring.h"
 #include "multicastrouter/multicastrouter.h"
@@ -71,6 +72,9 @@ void upf_context_init(void)
     /* MBS charging (TS 29.244 cl. 5.34.2.5: "The MB-UPF shall set the MBSCH feature flag in the UP Function Features IE ... if it supports MBS charging"),
      * octet 14 bit 1: the IE is sent up to that octet */
     ogs_pfcp_self()->up_function_features.mbsch = 1;
+    /* The UPF sends the MBS data it receives over N19mb to the PDU sessions that are associated with the MBS session.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.25. */
+    ogs_pfcp_self()->up_function_features.mbsn4 = 1;
     ogs_pfcp_self()->up_function_features_len = 10;
 
     ogs_list_init(&self.sess_list);
@@ -118,6 +122,7 @@ void upf_context_final(void)
 
     upf_gtpu_path_final();
     upf_sess_remove_all();
+    upf_n19mb_final();
     upf_mbs_sess_remove_all();
 
     ogs_assert(self.upf_n4_seid_hash);
@@ -584,6 +589,7 @@ int upf_sess_remove(upf_sess_t *sess)
 {
     ogs_assert(sess);
 
+    upf_n19mb_sess_remove(sess);
     upf_sess_urr_acc_remove_all(sess);
     upf_qos_monitoring_remove_all(sess);
 
