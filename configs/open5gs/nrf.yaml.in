@@ -99,3 +99,34 @@ nrf:
 #  sbi:
 #    server:
 #      - address: nrf.localdomain
+#
+################################################################################
+# OAuth 2.0 (TS 33.501 clause 13.4.1, TS 29.510 clause 5.4, TS 29.500 clause 6.7.3)
+################################################################################
+#  All of it is off unless set. The section is "<nf>.oauth2" of the NF concerned.
+#
+#  o The NRF issues access tokens (Nnrf_AccessToken, POST /oauth2/token) and hands
+#    out its public key (POST /oauth2/retrieve-key); the tokens are ES256 signed.
+#  nrf:
+#    oauth2:
+#      enabled: true
+#      private_key: @sysconfdir@/open5gs/oauth2/nrf-ec-private.pem  # P-256 key (PEM)
+#      public_key: @sysconfdir@/open5gs/oauth2/nrf-ec-public.pem    # its public key (PEM)
+#      kid: nrf-key-1
+#      token_lifetime: 3600       # seconds, 3600 if not set
+#
+#  o An NF service producer (any NF) that rejects a request without a valid access
+#    token with 401 or 403; it checks the token with the public key of the NRF.
+#    The NRF services, the notify operations and the callback services are not
+#    protected.
+#  udm:
+#    oauth2:
+#      require_token: true
+#      issuer: 5a0e0d8a-0000-4000-8000-000000000001                   # the NF instance id of the NRF
+#      issuer_public_key: @sysconfdir@/open5gs/oauth2/nrf-ec-public.pem
+#
+#  o An NF service consumer (any NF) that asks the NRF for an access token before a
+#    request to the API of a service, and sends it as a Bearer token.
+#  amf:
+#    oauth2:
+#      use_token: true
