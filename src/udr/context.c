@@ -101,6 +101,8 @@ int udr_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(udr_key, "discovery")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(udr_key, "oauth2")) {
+                    /* handle config in sbi library */
                 } else if (!strcmp(udr_key, "mbsSessionPolicy")) {
                     rv = udr_mbs_sess_pol_parse_config(&udr_iter);
                     if (rv != OGS_OK) return rv;

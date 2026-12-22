@@ -1498,6 +1498,8 @@ int amf_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(amf_key, "discovery")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(amf_key, "oauth2")) {
+                    /* handle config in sbi library */
                 } else if (!strcmp(amf_key, "metrics")) {
                     /* handle config in metrics library */
                 } else

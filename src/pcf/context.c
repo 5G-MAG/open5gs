@@ -565,6 +565,8 @@ int pcf_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(pcf_key, "discovery")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(pcf_key, "oauth2")) {
+                    /* handle config in sbi library */
                 } else if (!strcmp(pcf_key, "metrics")) {
                     /* handle config in metrics library */
                 } else if (!strcmp(pcf_key, "qos_profiles")) {

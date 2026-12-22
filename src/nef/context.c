@@ -252,7 +252,8 @@ int nef_context_parse_config(void)
                     !strcmp(nef_key, "nrf") ||
                     !strcmp(nef_key, "scp") ||
                     !strcmp(nef_key, "service_name") ||
-                    !strcmp(nef_key, "discovery")) {
+                    !strcmp(nef_key, "discovery") ||
+                    !strcmp(nef_key, "oauth2")) {
                     /* handle config in sbi library */
                 } else if (!strcmp(nef_key, "mbs_policy_authorization")) {
                     const char *v = ogs_yaml_iter_value(&nef_iter);

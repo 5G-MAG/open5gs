@@ -39,3 +39,10 @@ oauth2_consumer_unit_exe = executable('oauth2-consumer',
     dependencies : libsbi_dep)
 
 test('oauth2-consumer', oauth2_consumer_unit_exe, is_parallel : false, suite: 'unit')
+
+# The configuration parser of every NF with an sbi section leaves the "oauth2" section to the sbi library (no "unknown key" warning)
+oauth2_nf_keys_unit_exe = executable('oauth2-nf-keys',
+    sources : files('oauth2-nf-keys-test.c'))
+
+test('oauth2-nf-keys', oauth2_nf_keys_unit_exe,
+    args : [join_paths(meson.project_source_root(), 'src')], is_parallel : false, suite: 'unit')
