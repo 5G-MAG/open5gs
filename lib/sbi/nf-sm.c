@@ -256,7 +256,8 @@ void ogs_sbi_nf_state_will_register(ogs_fsm_t *s, ogs_event_t *e)
                     OGS_FSM_TRAN(s, &ogs_sbi_nf_state_registered);
                 } else {
                     ogs_error("[%s] HTTP Response Status Code [%d]",
-                            NF_INSTANCE_ID(ogs_sbi_self()->nf_instance),
+                            NF_INSTANCE_ID(
+                                ogs_sbi_nf_instance_registrant(nf_instance)),
                             message->res_status);
                     OGS_FSM_TRAN(s, &ogs_sbi_nf_state_exception);
                 }
@@ -280,7 +281,8 @@ void ogs_sbi_nf_state_will_register(ogs_fsm_t *s, ogs_event_t *e)
         switch(e->timer_id) {
         case OGS_TIMER_NF_INSTANCE_REGISTRATION_INTERVAL:
             ogs_warn("[%s] Retry registration with NRF",
-                    NF_INSTANCE_ID(ogs_sbi_self()->nf_instance));
+                    NF_INSTANCE_ID(
+                        ogs_sbi_nf_instance_registrant(nf_instance)));
 
             ogs_timer_start(nf_instance->t_registration_interval,
                 ogs_local_conf()->time.message.sbi.reconnect_interval);
@@ -366,7 +368,8 @@ void ogs_sbi_nf_state_registered(ogs_fsm_t *s, ogs_event_t *e)
             ogs_sbi_subscription_spec_t *subscription_spec = NULL;
 
             ogs_info("[%s] NF registered [Heartbeat:%ds]",
-                    NF_INSTANCE_ID(ogs_sbi_self()->nf_instance),
+                    NF_INSTANCE_ID(
+                        ogs_sbi_nf_instance_registrant(nf_instance)),
                     nf_instance->time.heartbeat_interval);
 
             if (nf_instance->time.heartbeat_interval) {
@@ -378,6 +381,14 @@ void ogs_sbi_nf_state_registered(ogs_fsm_t *s, ogs_event_t *e)
                         ogs_local_conf()->time.nf_instance.
                         no_heartbeat_margin));
             }
+
+            /*
+             * The subscriptions and the NF list of the process belong to its
+             * own NF instance, not to a second one registered through
+             * ogs_sbi_nrf_instance_add_for().
+             */
+            if (nf_instance->registrant)
+                break;
 
             ogs_list_for_each(
                 &ogs_sbi_self()->subscription_spec_list, subscription_spec) {
@@ -404,7 +415,8 @@ void ogs_sbi_nf_state_registered(ogs_fsm_t *s, ogs_event_t *e)
     case OGS_FSM_EXIT_SIG:
         if (NF_INSTANCE_TYPE_IS_NRF(nf_instance)) {
             ogs_info("[%s] NF de-registered",
-                    NF_INSTANCE_ID(ogs_sbi_self()->nf_instance));
+                    NF_INSTANCE_ID(
+                        ogs_sbi_nf_instance_registrant(nf_instance)));
 
             if (nf_instance->time.heartbeat_interval) {
                 ogs_timer_stop(nf_instance->t_heartbeat_interval);
@@ -513,9 +525,11 @@ void ogs_sbi_nf_state_registered(ogs_fsm_t *s, ogs_event_t *e)
 
         case OGS_TIMER_NF_INSTANCE_NO_HEARTBEAT:
             ogs_error("[%s] No heartbeat [type:%s]",
-                    NF_INSTANCE_ID(ogs_sbi_self()->nf_instance),
+                    NF_INSTANCE_ID(
+                        ogs_sbi_nf_instance_registrant(nf_instance)),
                     OpenAPI_nf_type_ToString(
-                        NF_INSTANCE_TYPE(ogs_sbi_self()->nf_instance)));
+                        NF_INSTANCE_TYPE(
+                            ogs_sbi_nf_instance_registrant(nf_instance))));
 
 
         /*
@@ -526,7 +540,8 @@ void ogs_sbi_nf_state_registered(ogs_fsm_t *s, ogs_event_t *e)
          * re-registration and re-subscription loops happen (e.g., docker-compose
          * timing/race), which could otherwise exhaust subscription_data_pool.
          */
-            if (ogs_sbi_self()->nf_instance && ogs_sbi_self()->nf_instance->id)
+            if (!nf_instance->registrant &&
+                ogs_sbi_self()->nf_instance && ogs_sbi_self()->nf_instance->id)
                 ogs_sbi_subscription_data_delete_and_remove_all_by_nf_instance_id(
                         ogs_sbi_self()->nf_instance->id);
 

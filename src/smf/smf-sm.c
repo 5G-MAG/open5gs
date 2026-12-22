@@ -1753,6 +1753,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             ogs_assert(OGS_FSM_STATE(&nf_instance->sm));
 
             ogs_sbi_self()->nf_instance->load = smf_instance_get_load();
+            /* the MB-SMF is in the same process: the same load */
+            if (nf_instance->registrant)
+                nf_instance->registrant->load =
+                    ogs_sbi_self()->nf_instance->load;
 
             ogs_fsm_dispatch(&nf_instance->sm, e);
             if (OGS_FSM_CHECK(&nf_instance->sm, ogs_sbi_nf_state_exception))

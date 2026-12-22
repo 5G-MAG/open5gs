@@ -430,6 +430,45 @@ static void nrf_discovery_test13(abts_case *tc, void *data)
     test_nf_instance_free(nf);
 }
 
+/* ----------------------------------------------------------------
+ * Test 14 – an SMF that lists a collocated MB-SMF does not answer a query
+ * for MB_SMF: the MB-SMF is an NF instance of its own and registers its
+ * own profile; the query for SMF does not return it either.
+ *
+ * TS 29.510 V19.8.0 clause 5.3.2.2.2: "an array of NF Profile objects, and/or a map of NFInstanceInfo objects of NF instances (if the NF service consumer indicated support of the Enh-NF-Discovery feature in the request) that satisfy the search filter criteria"
+ * ---------------------------------------------------------------- */
+static void nrf_discovery_test14(abts_case *tc, void *data)
+{
+    ogs_sbi_nf_instance_t *smf, *mbs;
+
+    smf = test_nf_instance_new(OpenAPI_nf_type_SMF);
+    smf->id = (char *)"smf-instance-id";
+    ogs_list_add(&smf->collocated_nf_list,
+            ogs_collocated_nf_instance_create(
+                "mbsmf-instance-id", OpenAPI_collocated_nf_type_MB_SMF));
+
+    mbs = test_nf_instance_new(OpenAPI_nf_type_MB_SMF);
+    mbs->id = (char *)"mbsmf-instance-id";
+    ogs_list_add(&mbs->collocated_nf_list,
+            ogs_collocated_nf_instance_create(
+                "smf-instance-id", OpenAPI_collocated_nf_type_SMF));
+
+    ABTS_TRUE(tc, ogs_sbi_discovery_param_is_matched(
+                smf, OpenAPI_nf_type_SMF, OpenAPI_nf_type_MBSF, NULL));
+    ABTS_TRUE(tc, !ogs_sbi_discovery_param_is_matched(
+                smf, OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_MBSF, NULL));
+
+    ABTS_TRUE(tc, ogs_sbi_discovery_param_is_matched(
+                mbs, OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_MBSF, NULL));
+    ABTS_TRUE(tc, !ogs_sbi_discovery_param_is_matched(
+                mbs, OpenAPI_nf_type_SMF, OpenAPI_nf_type_MBSF, NULL));
+
+    ogs_sbi_nf_instance_clear(smf);
+    ogs_sbi_nf_instance_clear(mbs);
+    test_nf_instance_free(smf);
+    test_nf_instance_free(mbs);
+}
+
 abts_suite *test_nrf_discovery(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -447,6 +486,7 @@ abts_suite *test_nrf_discovery(abts_suite *suite)
     abts_run_test(suite, nrf_discovery_test11, NULL);
     abts_run_test(suite, nrf_discovery_test12, NULL);
     abts_run_test(suite, nrf_discovery_test13, NULL);
+    abts_run_test(suite, nrf_discovery_test14, NULL);
 
     return suite;
 }
