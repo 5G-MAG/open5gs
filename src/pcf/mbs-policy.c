@@ -1,0 +1,883 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "mbs-policy.h"
+#include "ogs-app.h"
+
+static ogs_list_t policy_list;
+
+typedef struct authorized_s {
+    ogs_lnode_t lnode;
+    char *key;
+    OpenAPI_mbs_policy_decision_t *decision;
+} authorized_t;
+static ogs_list_t authorized_list;
+
+static pcf_mbs_config_t self_config;
+
+/* A copy of a model object through its JSON form, which every generated model supports */
+#define DUP(name, src) ({ \
+    cJSON *json_ = (src) ? OpenAPI_##name##_convertToJSON((OpenAPI_##name##_t *)(src)) : NULL; \
+    OpenAPI_##name##_t *copy_ = json_ ? OpenAPI_##name##_parseFromJSON(json_) : NULL; \
+    if (json_) cJSON_Delete(json_); \
+    copy_; })
+
+void pcf_mbs_config_default(pcf_mbs_config_t *config)
+{
+    ogs_assert(config);
+    if (config->session_ambr)
+        ogs_free(config->session_ambr);
+    memset(config, 0, sizeof(*config));
+
+    /* "as set by the operator": the values below are the operator's when pcf.yaml gives none */
+    config->default_max_bitrate = 10 * 1000 * 1000;
+    config->qi_audio = 1;           /* TS 29.513 V19.7.0 table 7.5.2-1: audio 5QI 1, video 5QI 2, others 5QI 9 */
+    config->qi_video = 2;
+    config->qi_application = 2;     /* "1 OR 2": the operator's choice */
+    config->qi_other = 9;
+    config->qi_qos_ref = 9;
+    config->arp_priority_level = 9; /* the levels 1 to 8 are for prioritized services (table 7.5.2-2 NOTE 1) */
+    config->arp_preempt_cap = OpenAPI_preemption_capability_NOT_PREEMPT;
+    config->arp_preempt_vuln = OpenAPI_preemption_vulnerability_PREEMPTABLE;
+}
+
+pcf_mbs_config_t *pcf_mbs_config(void)
+{
+    return &self_config;
+}
+
+void pcf_mbs_policy_init(void)
+{
+    ogs_list_init(&policy_list);
+    ogs_list_init(&authorized_list);
+    pcf_mbs_config_default(&self_config);
+}
+
+static void policy_free(pcf_mbs_policy_t *policy)
+{
+    if (policy->id) ogs_free(policy->id);
+    if (policy->session_key) ogs_free(policy->session_key);
+    if (policy->ctxt) OpenAPI_mbs_policy_ctxt_data_free(policy->ctxt);
+    if (policy->decision) OpenAPI_mbs_policy_decision_free(policy->decision);
+    ogs_free(policy);
+}
+
+void pcf_mbs_policy_final(void)
+{
+    pcf_mbs_policy_t *policy, *next;
+    authorized_t *authorized, *anext;
+
+    ogs_list_for_each_safe(&policy_list, next, policy) {
+        ogs_list_remove(&policy_list, policy);
+        policy_free(policy);
+    }
+    ogs_list_for_each_safe(&authorized_list, anext, authorized) {
+        ogs_list_remove(&authorized_list, authorized);
+        ogs_free(authorized->key);
+        OpenAPI_mbs_policy_decision_free(authorized->decision);
+        ogs_free(authorized);
+    }
+    if (self_config.session_ambr) {
+        ogs_free(self_config.session_ambr);
+        self_config.session_ambr = NULL;
+    }
+}
+
+/* The MBS Session ID as a string key: a TMGI, or a source specific IP multicast address.
+ * Basis: 3GPP TS 29.571 V19.7.0, clause 5.9.4.1. */
+char *pcf_mbs_session_key(const OpenAPI_mbs_session_id_t *id, bool is_area, int area_sess_pol_id)
+{
+    char *key = NULL;
+    const char *nid = (id && id->nid) ? id->nid : "";
+
+    if (!id) return NULL;
+    if (id->tmgi && id->tmgi->mbs_service_id && id->tmgi->plmn_id &&
+            id->tmgi->plmn_id->mcc && id->tmgi->plmn_id->mnc) {
+        key = ogs_msprintf("tmgi-%s-%s%s-%s", id->tmgi->mbs_service_id, id->tmgi->plmn_id->mcc,
+                id->tmgi->plmn_id->mnc, nid);
+    } else if (id->ssm && id->ssm->dest_ip_addr) {
+        OpenAPI_ip_addr_t *src = id->ssm->source_ip_addr, *dst = id->ssm->dest_ip_addr;
+        key = ogs_msprintf("ssm-%s-%s-%s",
+                src ? (src->ipv4_addr ? src->ipv4_addr : (src->ipv6_addr ? src->ipv6_addr : "")) : "",
+                dst->ipv4_addr ? dst->ipv4_addr : (dst->ipv6_addr ? dst->ipv6_addr : ""), nid);
+    }
+    if (key && is_area) {
+        char *with_area = ogs_msprintf("%s#%d", key, area_sess_pol_id);
+        ogs_free(key);
+        key = with_area;
+    }
+    return key;
+}
+
+pcf_mbs_policy_t *pcf_mbs_policy_find(const char *id)
+{
+    pcf_mbs_policy_t *policy;
+
+    if (!id) return NULL;
+    ogs_list_for_each(&policy_list, policy)
+        if (!strcmp(policy->id, id)) return policy;
+    return NULL;
+}
+
+pcf_mbs_policy_t *pcf_mbs_policy_find_by_session(const char *session_key)
+{
+    pcf_mbs_policy_t *policy;
+
+    if (!session_key) return NULL;
+    ogs_list_for_each(&policy_list, policy)
+        if (!strcmp(policy->session_key, session_key)) return policy;
+    return NULL;
+}
+
+const OpenAPI_mbs_policy_decision_t *pcf_mbs_authorized_decision(const char *session_key)
+{
+    authorized_t *authorized;
+
+    if (!session_key) return NULL;
+    ogs_list_for_each(&authorized_list, authorized)
+        if (!strcmp(authorized->key, session_key)) return authorized->decision;
+    return NULL;
+}
+
+void pcf_mbs_authorized_decision_set(const char *session_key, OpenAPI_mbs_policy_decision_t *decision)
+{
+    authorized_t *authorized;
+
+    ogs_assert(session_key);
+    ogs_list_for_each(&authorized_list, authorized) {
+        if (strcmp(authorized->key, session_key)) continue;
+        OpenAPI_mbs_policy_decision_free(authorized->decision);
+        if (decision) {
+            authorized->decision = decision;
+        } else {
+            ogs_list_remove(&authorized_list, authorized);
+            ogs_free(authorized->key);
+            ogs_free(authorized);
+        }
+        return;
+    }
+    if (!decision) return;
+    authorized = ogs_calloc(1, sizeof(*authorized));
+    ogs_assert(authorized);
+    authorized->key = ogs_strdup(session_key);
+    authorized->decision = decision;
+    ogs_list_add(&authorized_list, authorized);
+}
+
+/* TS 23.501 V19.9.0 table 5.7.4-1: the 5QIs of the GBR and the delay critical GBR resource types */
+static bool qi_is_gbr(int qi)
+{
+    switch (qi) {
+    case 1: case 2: case 3: case 4: case 65: case 66: case 67: case 71: case 72: case 73: case 74: case 75: case 76:
+        return true;
+    default:
+        return qi >= 82 && qi <= 90;
+    }
+}
+
+/* The entry of a map list with the key, NULL when there is none */
+static OpenAPI_map_t *map_entry(OpenAPI_list_t *list, const char *key)
+{
+    OpenAPI_lnode_t *node;
+
+    if (!list || !key) return NULL;
+    OpenAPI_list_for_each(list, node) {
+        OpenAPI_map_t *kv = node->data;
+        if (kv->key && !strcmp(kv->key, key)) return kv;
+    }
+    return NULL;
+}
+
+/* A flow description that the PCF cannot handle is rejected, so only a "permit out" filter that compiles is accepted.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.2.2.2. */
+static bool flow_description_ok(const char *description)
+{
+    ogs_ipfw_rule_t rule;
+
+    if (!description || ogs_strncasecmp(description, "permit out ", 11)) return false;
+    memset(&rule, 0, sizeof(rule));
+    return ogs_ipfw_compile_rule(&rule, (char *)description) == OGS_OK;
+}
+
+typedef struct comp_qos_s {
+    int num;
+    int qi;
+    uint64_t max;
+    uint64_t gbr;
+    bool has_gbr;
+    bool has_aver_window;
+    int aver_window;
+    OpenAPI_arp_t arp;
+} comp_qos_t;
+
+/* The 5QI of a component that is already in the session, or of any component of it */
+static int previous_qi(const OpenAPI_mbs_policy_decision_t *previous, int num, bool *found)
+{
+    OpenAPI_map_t *kv;
+    OpenAPI_mbs_qos_dec_t *dec = NULL;
+    char id[32];
+
+    *found = false;
+    if (!previous || !previous->mbs_qos_decs) return 0;
+    snprintf(id, sizeof(id), "qos-%d", num);
+    kv = map_entry(previous->mbs_qos_decs, id);
+    if (kv) dec = kv->value;
+    if (!dec && previous->mbs_qos_decs->first)
+        dec = ((OpenAPI_map_t *)previous->mbs_qos_decs->first->data)->value;
+    if (dec && dec->is__5qi) {
+        *found = true;
+        return dec->_5qi;
+    }
+    return 0;
+}
+
+/* The 5QI, the data rates and the ARP of a media component come from its service information, else from the operator.
+ * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+static void derive_component(const pcf_mbs_config_t *config, const OpenAPI_mbs_media_comp_t *comp,
+        const OpenAPI_mbs_policy_decision_t *previous, comp_qos_t *qos)
+{
+    memset(qos, 0, sizeof(*qos));
+    qos->num = comp->mbs_med_comp_num;
+
+    if (comp->mbs_media_info) {
+        const OpenAPI_mbs_media_info_t *info = comp->mbs_media_info;
+        bool found;
+        int prev;
+
+        switch (info->mbs_med_type) {
+        case OpenAPI_media_type_AUDIO: qos->qi = config->qi_audio; break;
+        case OpenAPI_media_type_VIDEO: qos->qi = config->qi_video; break;
+        case OpenAPI_media_type_APPLICATION:
+            /* A flow that stays keeps its 5QI, and a flow that is added is derived with the flows of the session in mind.
+             * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+            prev = previous_qi(previous, comp->mbs_med_comp_num, &found);
+            qos->qi = found ? prev : config->qi_application;
+            break;
+        default: qos->qi = config->qi_other; break;
+        }
+        qos->max = info->max_req_mbs_bw_dl ? ogs_sbi_bitrate_from_string(info->max_req_mbs_bw_dl) :
+                config->default_max_bitrate;
+        if (qi_is_gbr(qos->qi)) {
+            qos->has_gbr = true;
+            if (info->min_req_mbs_bw_dl) qos->gbr = ogs_sbi_bitrate_from_string(info->min_req_mbs_bw_dl);
+            else if (config->gbr_bitrate) qos->gbr = config->gbr_bitrate;
+            else qos->gbr = qos->max;
+        }
+    } else if (comp->mbs_qo_s_req) {
+        const OpenAPI_mbs_qo_s_req_t *req = comp->mbs_qo_s_req;
+
+        qos->qi = req->_5qi;
+        qos->max = req->max_bit_rate ? ogs_sbi_bitrate_from_string(req->max_bit_rate) : config->default_max_bitrate;
+        if (qi_is_gbr(qos->qi)) {
+            qos->has_gbr = true;
+            if (req->guar_bit_rate) qos->gbr = ogs_sbi_bitrate_from_string(req->guar_bit_rate);
+            else if (config->gbr_bitrate) qos->gbr = config->gbr_bitrate;
+            else qos->gbr = qos->max;
+        }
+        if (req->is_aver_window) {
+            qos->has_aver_window = true;
+            qos->aver_window = req->aver_window;
+        }
+    } else {
+        /* A component that cites only a qosRef takes the 5QI and the rates that the operator configured.
+         * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+        qos->qi = config->qi_qos_ref;
+        qos->max = config->default_max_bitrate;
+        if (qi_is_gbr(qos->qi)) {
+            qos->has_gbr = true;
+            qos->gbr = config->gbr_bitrate ? config->gbr_bitrate : qos->max;
+        }
+    }
+
+    /* The guaranteed rate stays within the limit that the network supports, so it is never above the maximum.
+     * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+    if (qos->has_gbr && qos->gbr > qos->max) qos->gbr = qos->max;
+
+    if (comp->mbs_qo_s_req && comp->mbs_qo_s_req->req_mbs_arp) {
+        qos->arp = *comp->mbs_qo_s_req->req_mbs_arp;
+    } else {
+        qos->arp.priority_level = config->arp_priority_level;
+        qos->arp.preempt_cap = config->arp_preempt_cap;
+        qos->arp.preempt_vuln = config->arp_preempt_vuln;
+    }
+}
+
+/* Service information that the PCF cannot authorize from is rejected as invalid, and a bad flow description is its own cause.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.2.2.2. */
+static bool service_info_valid(const OpenAPI_mbs_service_info_t *info, pcf_mbs_result_e *result)
+{
+    OpenAPI_lnode_t *node;
+
+    if (!info->mbs_media_comps || !info->mbs_media_comps->count) {
+        *result = PCF_MBS_INVALID_MBS_SERVICE_INFO;
+        return false;
+    }
+    OpenAPI_list_for_each(info->mbs_media_comps, node) {
+        OpenAPI_map_t *kv = node->data;
+        OpenAPI_mbs_media_comp_t *comp = kv->value;
+        char key[32];
+
+        if (!comp || comp->mbs_med_comp_num < 0) {
+            *result = PCF_MBS_INVALID_MBS_SERVICE_INFO;
+            return false;
+        }
+        /* the key of the map is the mbsMedCompNum of its value */
+        snprintf(key, sizeof(key), "%d", comp->mbs_med_comp_num);
+        if (!kv->key || strcmp(kv->key, key)) {
+            *result = PCF_MBS_INVALID_MBS_SERVICE_INFO;
+            return false;
+        }
+        /* nothing to derive the QoS of the component from: insufficient */
+        if (!comp->mbs_media_info && !comp->mbs_qo_s_req && !comp->qos_ref) {
+            *result = PCF_MBS_INVALID_MBS_SERVICE_INFO;
+            return false;
+        }
+        if (comp->mbs_qo_s_req && (comp->mbs_qo_s_req->_5qi < 0 || comp->mbs_qo_s_req->_5qi > 255)) {
+            *result = PCF_MBS_INVALID_MBS_SERVICE_INFO;
+            return false;
+        }
+    }
+    /* the flow descriptions are checked after the rest, so that a bad component is reported as invalid first */
+    OpenAPI_list_for_each(info->mbs_media_comps, node) {
+        OpenAPI_mbs_media_comp_t *comp = ((OpenAPI_map_t *)node->data)->value;
+        OpenAPI_lnode_t *flow;
+
+        if (!comp->mbs_flow_descs) continue;
+        OpenAPI_list_for_each(comp->mbs_flow_descs, flow) {
+            if (!flow_description_ok(flow->data)) {
+                *result = PCF_MBS_FILTER_RESTRICTIONS_NOT_RESPECTED;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static void decision_add_comp(OpenAPI_mbs_policy_decision_t *decision, const comp_qos_t *qos,
+        const OpenAPI_mbs_media_comp_t *comp)
+{
+    OpenAPI_mbs_pcc_rule_t *rule;
+    OpenAPI_mbs_qos_dec_t *dec;
+    OpenAPI_list_t *flows, *refs;
+    OpenAPI_lnode_t *node;
+    char id[32];
+
+    snprintf(id, sizeof(id), "qos-%d", qos->num);
+    dec = ogs_calloc(1, sizeof(*dec));
+    ogs_assert(dec);
+    dec->mbs_qos_id = ogs_strdup(id);
+    dec->is__5qi = true;
+    dec->_5qi = qos->qi;
+    dec->mbr_dl = ogs_sbi_bitrate_to_string(qos->max, OGS_SBI_BITRATE_BPS);
+    if (qos->has_gbr)
+        dec->gbr_dl = ogs_sbi_bitrate_to_string(qos->gbr, OGS_SBI_BITRATE_BPS);
+    dec->arp = ogs_calloc(1, sizeof(*dec->arp));
+    ogs_assert(dec->arp);
+    *dec->arp = qos->arp;
+    if (qos->has_aver_window) {
+        dec->is_aver_window = true;
+        dec->aver_window = qos->aver_window;
+    }
+    OpenAPI_list_add(decision->mbs_qos_decs, OpenAPI_map_create(ogs_strdup(id), dec));
+
+    flows = OpenAPI_list_create();
+    ogs_assert(flows);
+    if (comp->mbs_flow_descs)
+        OpenAPI_list_for_each(comp->mbs_flow_descs, node)
+            OpenAPI_list_add(flows, ogs_strdup(node->data));
+    refs = OpenAPI_list_create();
+    ogs_assert(refs);
+    OpenAPI_list_add(refs, ogs_strdup(id));
+    snprintf(id, sizeof(id), "rule-%d", qos->num);
+    rule = ogs_calloc(1, sizeof(*rule));
+    ogs_assert(rule);
+    rule->mbs_pcc_rule_id = ogs_strdup(id);
+    rule->mbs_dl_ip_flow_info = flows;
+    rule->is_precedence = true;
+    rule->precedence = qos->num;
+    rule->ref_mbs_qos_dec = refs;
+    OpenAPI_list_add(decision->mbs_pcc_rules, OpenAPI_map_create(ogs_strdup(id), rule));
+}
+
+static OpenAPI_mbs_policy_decision_t *decision_new(void)
+{
+    OpenAPI_mbs_policy_decision_t *decision = ogs_calloc(1, sizeof(*decision));
+
+    ogs_assert(decision);
+    decision->mbs_pcc_rules = OpenAPI_list_create();
+    decision->mbs_qos_decs = OpenAPI_list_create();
+    ogs_assert(decision->mbs_pcc_rules && decision->mbs_qos_decs);
+    return decision;
+}
+
+pcf_mbs_result_e pcf_mbs_policy_authorize(const OpenAPI_mbs_service_info_t *info,
+        const OpenAPI_mbs_policy_decision_t *previous, OpenAPI_mbs_policy_decision_t **decision, cJSON **acceptable)
+{
+    const pcf_mbs_config_t *config = pcf_mbs_config();
+    pcf_mbs_result_e result = PCF_MBS_OK;
+    OpenAPI_mbs_policy_decision_t *out;
+    OpenAPI_lnode_t *node;
+    uint64_t total = 0;
+
+    ogs_assert(info);
+    ogs_assert(decision);
+    *decision = NULL;
+    if (acceptable) *acceptable = NULL;
+
+    if (!service_info_valid(info, &result)) return result;
+
+    out = decision_new();
+    OpenAPI_list_for_each(info->mbs_media_comps, node) {
+        OpenAPI_mbs_media_comp_t *comp = ((OpenAPI_map_t *)node->data)->value;
+        comp_qos_t qos;
+
+        derive_component(config, comp, previous, &qos);
+        total += qos.max;
+        decision_add_comp(out, &qos, comp);
+    }
+
+    /* The service information is not authorized beyond what the operator allows, and the acceptable value is returned.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.2.2.2. */
+    if (config->max_bitrate && total > config->max_bitrate) {
+        if (acceptable) {
+            char *rate = ogs_sbi_bitrate_to_string(config->max_bitrate, OGS_SBI_BITRATE_BPS);
+
+            *acceptable = cJSON_CreateObject();
+            ogs_assert(*acceptable);
+            cJSON_AddStringToObject(*acceptable, "accMaxMbsBw", rate);
+            ogs_free(rate);
+        }
+        OpenAPI_mbs_policy_decision_free(out);
+        return PCF_MBS_SERVICE_INFO_NOT_AUTHORIZED;
+    }
+
+    /* The MBS Session-AMBR is not derived from the mapping tables but from the operator's policy.
+     * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+    if (config->session_ambr) out->auth_mbs_sess_ambr = ogs_strdup(config->session_ambr);
+    else if (info->mbs_session_ambr) out->auth_mbs_sess_ambr = ogs_strdup(info->mbs_session_ambr);
+
+    *decision = out;
+    return PCF_MBS_OK;
+}
+
+/* The entries of "next" that are not in "previous" or differ from it, and a NULL entry for what "previous" has and
+ * "next" has not. NULL when nothing changed.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.3.2.2. */
+static bool same_entry(OpenAPI_map_t *a, OpenAPI_map_t *b, bool rule)
+{
+    cJSON *ja = rule ? OpenAPI_mbs_pcc_rule_convertToJSON(a->value) : OpenAPI_mbs_qos_dec_convertToJSON(a->value);
+    cJSON *jb = rule ? OpenAPI_mbs_pcc_rule_convertToJSON(b->value) : OpenAPI_mbs_qos_dec_convertToJSON(b->value);
+    char *ta = ja ? cJSON_PrintUnformatted(ja) : NULL, *tb = jb ? cJSON_PrintUnformatted(jb) : NULL;
+    bool same = ta && tb && !strcmp(ta, tb);
+
+    if (ja) cJSON_Delete(ja);
+    if (jb) cJSON_Delete(jb);
+    if (ta) cJSON_free(ta);
+    if (tb) cJSON_free(tb);
+    return same;
+}
+
+static void diff_maps(OpenAPI_list_t *previous, OpenAPI_list_t *next, OpenAPI_list_t *out, bool rule)
+{
+    OpenAPI_lnode_t *node;
+
+    if (next)
+        OpenAPI_list_for_each(next, node) {
+            OpenAPI_map_t *kv = node->data, *old = map_entry(previous, kv->key);
+
+            if (old && same_entry(old, kv, rule)) continue;
+            if (rule)
+                OpenAPI_list_add(out, OpenAPI_map_create(ogs_strdup(kv->key), DUP(mbs_pcc_rule, kv->value)));
+            else
+                OpenAPI_list_add(out, OpenAPI_map_create(ogs_strdup(kv->key), DUP(mbs_qos_dec, kv->value)));
+        }
+    if (previous)
+        OpenAPI_list_for_each(previous, node) {
+            OpenAPI_map_t *kv = node->data;
+
+            if (!map_entry(next, kv->key))
+                OpenAPI_list_add(out, OpenAPI_map_create(ogs_strdup(kv->key), NULL));
+        }
+}
+
+static OpenAPI_mbs_policy_decision_t *decision_diff(const OpenAPI_mbs_policy_decision_t *previous,
+        const OpenAPI_mbs_policy_decision_t *next)
+{
+    OpenAPI_mbs_policy_decision_t *delta = decision_new();
+
+    diff_maps(previous ? previous->mbs_pcc_rules : NULL, next ? next->mbs_pcc_rules : NULL, delta->mbs_pcc_rules, true);
+    diff_maps(previous ? previous->mbs_qos_decs : NULL, next ? next->mbs_qos_decs : NULL, delta->mbs_qos_decs, false);
+    if (next && next->auth_mbs_sess_ambr &&
+            (!previous || !previous->auth_mbs_sess_ambr || strcmp(previous->auth_mbs_sess_ambr, next->auth_mbs_sess_ambr)))
+        delta->auth_mbs_sess_ambr = ogs_strdup(next->auth_mbs_sess_ambr);
+
+    /* A rule whose MBS QoS decision changed is provisioned again, so that the MB-SMF binds it again.
+     * Basis: 3GPP TS 29.513 V19.7.0, clause 6.5.3. */
+    if (next && next->mbs_pcc_rules) {
+        OpenAPI_lnode_t *node;
+
+        OpenAPI_list_for_each(next->mbs_pcc_rules, node) {
+            OpenAPI_map_t *kv = node->data;
+            OpenAPI_mbs_pcc_rule_t *rule = kv->value;
+            OpenAPI_lnode_t *ref;
+
+            if (!rule || !rule->ref_mbs_qos_dec || map_entry(delta->mbs_pcc_rules, kv->key)) continue;
+            OpenAPI_list_for_each(rule->ref_mbs_qos_dec, ref) {
+                OpenAPI_map_t *changed = map_entry(delta->mbs_qos_decs, ref->data);
+
+                if (changed && changed->value) {
+                    OpenAPI_list_add(delta->mbs_pcc_rules,
+                            OpenAPI_map_create(ogs_strdup(kv->key), DUP(mbs_pcc_rule, rule)));
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!delta->mbs_pcc_rules->count && !delta->mbs_qos_decs->count && !delta->auth_mbs_sess_ambr) {
+        OpenAPI_mbs_policy_decision_free(delta);
+        return NULL;
+    }
+    if (!delta->mbs_pcc_rules->count) { OpenAPI_list_free(delta->mbs_pcc_rules); delta->mbs_pcc_rules = NULL; }
+    if (!delta->mbs_qos_decs->count) { OpenAPI_list_free(delta->mbs_qos_decs); delta->mbs_qos_decs = NULL; }
+    return delta;
+}
+
+void pcf_mbs_answer_clear(pcf_mbs_answer_t *answer)
+{
+    ogs_assert(answer);
+    if (answer->data) OpenAPI_mbs_policy_data_free(answer->data);
+    if (answer->acceptable) cJSON_Delete(answer->acceptable);
+    memset(answer, 0, sizeof(*answer));
+}
+
+static void fail(pcf_mbs_answer_t *answer, pcf_mbs_result_e result, cJSON *acceptable)
+{
+    /* Each failure has its own status and cause, and a 403 for service information not authorized carries the acceptable one.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.2.2.2. */
+    switch (result) {
+    case PCF_MBS_INVALID_MBS_SERVICE_INFO:
+        answer->status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        answer->cause = "INVALID_MBS_SERVICE_INFO";
+        answer->title = "Invalid MBS service information";
+        break;
+    case PCF_MBS_FILTER_RESTRICTIONS_NOT_RESPECTED:
+        answer->status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        answer->cause = "FILTER_RESTRICTIONS_NOT_RESPECTED";
+        answer->title = "Filter restrictions not respected";
+        break;
+    case PCF_MBS_ERROR_INPUT_PARAMETERS:
+        answer->status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        answer->cause = "ERROR_INPUT_PARAMETERS";
+        answer->title = "Error input parameters";
+        break;
+    case PCF_MBS_SERVICE_INFO_NOT_AUTHORIZED:
+        answer->status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
+        answer->cause = "MBS_SERVICE_INFO_NOT_AUTHORIZED";
+        answer->title = "MBS service information not authorized";
+        answer->acceptable = acceptable;
+        return;
+    case PCF_MBS_POLICY_CONTEXT_DENIED:
+        answer->status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
+        answer->cause = "MBS_POLICY_CONTEXT_DENIED";
+        answer->title = "MBS policy context denied";
+        break;
+    default:
+        answer->status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+        answer->cause = "MBS_POLICY_ASSOCIATION_NOT_FOUND";
+        answer->title = "MBS policy association not found";
+        break;
+    }
+    if (acceptable) cJSON_Delete(acceptable);
+}
+
+static bool session_id_ok(const OpenAPI_mbs_session_id_t *id)
+{
+    if (!id) return false;
+    if (id->tmgi) return id->tmgi->mbs_service_id && strlen(id->tmgi->mbs_service_id) == OGS_MAX_MBS_SERVICE_ID_LEN &&
+            id->tmgi->plmn_id && id->tmgi->plmn_id->mcc && id->tmgi->plmn_id->mnc;
+    if (id->ssm) return id->ssm->dest_ip_addr &&
+            (id->ssm->dest_ip_addr->ipv4_addr || id->ssm->dest_ip_addr->ipv6_addr);
+    return false;
+}
+
+/* The features of the answer are those of the request that this PCF supports.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 6.6.2. */
+static uint64_t negotiate(const char *requested)
+{
+    if (!requested) return 0;
+    return ogs_uint64_from_string_hexadecimal((char *)requested) & PCF_MBS_FEATURES_SUPPORTED;
+}
+
+static OpenAPI_mbs_policy_data_t *policy_data(const pcf_mbs_policy_t *policy, OpenAPI_mbs_policy_decision_t *decisions)
+{
+    OpenAPI_mbs_policy_data_t *data = ogs_calloc(1, sizeof(*data));
+
+    ogs_assert(data);
+    data->mbs_policy_ctxt_data = DUP(mbs_policy_ctxt_data, policy->ctxt);
+    data->mbs_policies = decisions;
+    if (policy->ctxt->supp_feat)
+        data->supp_feat = ogs_msprintf("%llx", (unsigned long long)policy->features);
+    return data;
+}
+
+void pcf_mbs_policy_create(const OpenAPI_mbs_policy_ctxt_data_t *request, pcf_mbs_answer_t *answer)
+{
+    const pcf_mbs_config_t *config = pcf_mbs_config();
+    OpenAPI_mbs_policy_decision_t *decision = NULL;
+    pcf_mbs_policy_t *policy;
+    pcf_mbs_result_e result;
+    cJSON *acceptable = NULL;
+    ogs_uuid_t uuid;
+    char id[OGS_UUID_FORMATTED_LENGTH + 1];
+    bool is_area;
+
+    ogs_assert(request);
+    ogs_assert(answer);
+    memset(answer, 0, sizeof(*answer));
+
+    if (!session_id_ok(request->mbs_session_id)) {
+        fail(answer, PCF_MBS_ERROR_INPUT_PARAMETERS, NULL);
+        return;
+    }
+    if (config->deny) {
+        fail(answer, PCF_MBS_POLICY_CONTEXT_DENIED, NULL);
+        return;
+    }
+
+    policy = ogs_calloc(1, sizeof(*policy));
+    ogs_assert(policy);
+    policy->features = negotiate(request->supp_feat);
+    is_area = request->is_area_sess_pol_id && (policy->features & PCF_MBS_FEATURE_AREA_SESS_POLICY);
+    policy->session_key = pcf_mbs_session_key(request->mbs_session_id, is_area, request->area_sess_pol_id);
+    ogs_assert(policy->session_key);
+
+    if (request->mbs_serv_info) {
+        result = pcf_mbs_policy_authorize(request->mbs_serv_info, NULL, &decision, &acceptable);
+        if (result != PCF_MBS_OK) {
+            fail(answer, result, acceptable);
+            ogs_free(policy->session_key);
+            ogs_free(policy);
+            return;
+        }
+    } else {
+        /* the policies that an MBS Application Session Context derived for the session, if any */
+        decision = DUP(mbs_policy_decision, pcf_mbs_authorized_decision(policy->session_key));
+    }
+
+    ogs_uuid_get(&uuid);
+    ogs_uuid_format(id, &uuid);
+    policy->id = ogs_strdup(id);
+    policy->ctxt = DUP(mbs_policy_ctxt_data, request);
+    policy->decision = decision;
+    ogs_list_add(&policy_list, policy);
+
+    answer->status = OGS_SBI_HTTP_STATUS_CREATED;
+    answer->policy = policy;
+    answer->data = policy_data(policy, DUP(mbs_policy_decision, decision));
+}
+
+void pcf_mbs_policy_update(const char *id, const OpenAPI_mbs_policy_ctxt_data_update_t *request,
+        pcf_mbs_answer_t *answer)
+{
+    pcf_mbs_policy_t *policy = pcf_mbs_policy_find(id);
+    OpenAPI_mbs_policy_decision_t *next = NULL, *delta;
+    pcf_mbs_result_e result;
+    cJSON *acceptable = NULL;
+
+    ogs_assert(request);
+    ogs_assert(answer);
+    memset(answer, 0, sizeof(*answer));
+
+    if (!policy) {
+        fail(answer, PCF_MBS_POLICY_ASSOCIATION_NOT_FOUND, NULL);
+        return;
+    }
+    if (pcf_mbs_config()->deny) {
+        fail(answer, PCF_MBS_POLICY_CONTEXT_DENIED, NULL);
+        return;
+    }
+
+    if (request->mbs_serv_info) {
+        result = pcf_mbs_policy_authorize(request->mbs_serv_info, policy->decision, &next, &acceptable);
+        if (result != PCF_MBS_OK) {
+            fail(answer, result, acceptable);
+            return;
+        }
+        if (policy->ctxt->mbs_serv_info) OpenAPI_mbs_service_info_free(policy->ctxt->mbs_serv_info);
+        policy->ctxt->mbs_serv_info = DUP(mbs_service_info, request->mbs_serv_info);
+    } else {
+        /* no updated service information: the policies that an MBS Application Session Context holds, if they changed */
+        next = DUP(mbs_policy_decision, pcf_mbs_authorized_decision(policy->session_key));
+        if (!next) next = DUP(mbs_policy_decision, policy->decision);
+    }
+
+    delta = decision_diff(policy->decision, next);
+    if (policy->decision) OpenAPI_mbs_policy_decision_free(policy->decision);
+    policy->decision = next;
+
+    answer->status = OGS_SBI_HTTP_STATUS_OK;
+    answer->policy = policy;
+    answer->data = policy_data(policy, delta);
+}
+
+void pcf_mbs_policy_delete(const char *id, pcf_mbs_answer_t *answer)
+{
+    pcf_mbs_policy_t *policy = pcf_mbs_policy_find(id);
+
+    ogs_assert(answer);
+    memset(answer, 0, sizeof(*answer));
+    if (!policy) {
+        fail(answer, PCF_MBS_POLICY_ASSOCIATION_NOT_FOUND, NULL);
+        return;
+    }
+    ogs_list_remove(&policy_list, policy);
+    policy_free(policy);
+    answer->status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
+}
+
+void pcf_mbs_policy_get(const char *id, pcf_mbs_answer_t *answer)
+{
+    pcf_mbs_policy_t *policy = pcf_mbs_policy_find(id);
+
+    ogs_assert(answer);
+    memset(answer, 0, sizeof(*answer));
+    if (!policy) {
+        fail(answer, PCF_MBS_POLICY_ASSOCIATION_NOT_FOUND, NULL);
+        return;
+    }
+    answer->status = OGS_SBI_HTTP_STATUS_OK;
+    answer->policy = policy;
+    answer->data = policy_data(policy, DUP(mbs_policy_decision, policy->decision));
+}
+
+/* pcf.mbsPolicy: what "as set by the operator" means in TS 29.513 V19.7.0 clause 7.5.2 (see configs/open5gs/pcf.yaml.in) */
+static bool parse_rate(const char *value, uint64_t *rate)
+{
+    if (!value || !strchr(value, ' ')) return false;
+    *rate = ogs_sbi_bitrate_from_string((char *)value);
+    return *rate > 0;
+}
+
+int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
+{
+    pcf_mbs_config_t *config = pcf_mbs_config();
+    ogs_yaml_iter_t iter;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    while (ogs_yaml_iter_next(&iter)) {
+        const char *key = ogs_yaml_iter_key(&iter);
+        const char *value;
+
+        ogs_assert(key);
+        if (!strcmp(key, "defaultMaxBitRate") || !strcmp(key, "maxBitRate") || !strcmp(key, "guaranteedBitRate")) {
+            uint64_t rate = 0;
+
+            value = ogs_yaml_iter_value(&iter);
+            if (!parse_rate(value, &rate)) {
+                ogs_error("`pcf.mbsPolicy.%s` [%s] is not a bit rate with its unit, for example 10 Mbps", key,
+                        value ? value : "");
+                return OGS_ERROR;
+            }
+            if (!strcmp(key, "defaultMaxBitRate")) config->default_max_bitrate = rate;
+            else if (!strcmp(key, "maxBitRate")) config->max_bitrate = rate;
+            else config->gbr_bitrate = rate;
+        } else if (!strcmp(key, "sessionAmbr")) {
+            uint64_t rate = 0;
+
+            value = ogs_yaml_iter_value(&iter);
+            if (!parse_rate(value, &rate)) {
+                ogs_error("`pcf.mbsPolicy.sessionAmbr` [%s] is not a bit rate with its unit", value ? value : "");
+                return OGS_ERROR;
+            }
+            if (config->session_ambr) ogs_free(config->session_ambr);
+            config->session_ambr = ogs_strdup(value);
+        } else if (!strcmp(key, "deny")) {
+            config->deny = ogs_yaml_iter_bool(&iter);
+        } else if (!strcmp(key, "qi")) {
+            ogs_yaml_iter_t qi_iter;
+
+            ogs_yaml_iter_recurse(&iter, &qi_iter);
+            while (ogs_yaml_iter_next(&qi_iter)) {
+                const char *qi_key = ogs_yaml_iter_key(&qi_iter);
+                int qi;
+
+                value = ogs_yaml_iter_value(&qi_iter);
+                qi = value ? atoi(value) : -1;
+                if (qi < 0 || qi > 255) {
+                    ogs_error("`pcf.mbsPolicy.qi.%s` [%s] is not a 5QI", qi_key, value ? value : "");
+                    return OGS_ERROR;
+                }
+                if (!strcmp(qi_key, "audio")) config->qi_audio = qi;
+                else if (!strcmp(qi_key, "video")) config->qi_video = qi;
+                else if (!strcmp(qi_key, "application")) config->qi_application = qi;
+                else if (!strcmp(qi_key, "other")) config->qi_other = qi;
+                else if (!strcmp(qi_key, "qosRef")) config->qi_qos_ref = qi;
+                else {
+                    ogs_error("unknown key `pcf.mbsPolicy.qi.%s`", qi_key);
+                    return OGS_ERROR;
+                }
+            }
+        } else if (!strcmp(key, "arp")) {
+            ogs_yaml_iter_t arp_iter;
+
+            ogs_yaml_iter_recurse(&iter, &arp_iter);
+            while (ogs_yaml_iter_next(&arp_iter)) {
+                const char *arp_key = ogs_yaml_iter_key(&arp_iter);
+
+                value = ogs_yaml_iter_value(&arp_iter);
+                if (!strcmp(arp_key, "priorityLevel")) {
+                    int level = value ? atoi(value) : 0;
+
+                    if (level < 1 || level > 15) {
+                        ogs_error("`pcf.mbsPolicy.arp.priorityLevel` [%s] is not 1 to 15", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                    config->arp_priority_level = level;
+                } else if (!strcmp(arp_key, "preemptCap")) {
+                    if (value && !strcmp(value, "NOT_PREEMPT"))
+                        config->arp_preempt_cap = OpenAPI_preemption_capability_NOT_PREEMPT;
+                    else if (value && !strcmp(value, "MAY_PREEMPT"))
+                        config->arp_preempt_cap = OpenAPI_preemption_capability_MAY_PREEMPT;
+                    else {
+                        ogs_error("`pcf.mbsPolicy.arp.preemptCap` [%s] is NOT_PREEMPT or MAY_PREEMPT", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(arp_key, "preemptVuln")) {
+                    if (value && !strcmp(value, "NOT_PREEMPTABLE"))
+                        config->arp_preempt_vuln = OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE;
+                    else if (value && !strcmp(value, "PREEMPTABLE"))
+                        config->arp_preempt_vuln = OpenAPI_preemption_vulnerability_PREEMPTABLE;
+                    else {
+                        ogs_error("`pcf.mbsPolicy.arp.preemptVuln` [%s] is NOT_PREEMPTABLE or PREEMPTABLE",
+                                value ? value : "");
+                        return OGS_ERROR;
+                    }
+                } else {
+                    ogs_error("unknown key `pcf.mbsPolicy.arp.%s`", arp_key);
+                    return OGS_ERROR;
+                }
+            }
+        } else {
+            ogs_error("unknown key `pcf.mbsPolicy.%s`", key);
+            return OGS_ERROR;
+        }
+    }
+    return OGS_OK;
+}

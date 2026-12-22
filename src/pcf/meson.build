@@ -30,6 +30,8 @@ libpcf_sources = files('''
     nbsf-build.c
     nbsf-handler.c
 
+    mbs-policy.c
+
     namf-build.c
     nsmf-build.c
     naf-build.c
@@ -47,6 +49,7 @@ libpcf = static_library('pcf',
     sources : libpcf_sources,
     dependencies : [libdbi_dep,
                     libmetrics_dep,
+                    libipfw_dep,
                     libsbi_dep],
     install : false)
 
@@ -54,6 +57,7 @@ libpcf_dep = declare_dependency(
     link_with : libpcf,
     dependencies : [libdbi_dep,
                     libmetrics_dep,
+                    libipfw_dep,
                     libsbi_dep])
 
 pcf_sources = files('''

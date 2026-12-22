@@ -1,0 +1,127 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef PCF_MBS_POLICY_H
+#define PCF_MBS_POLICY_H
+
+#include "ogs-app.h"
+#include "ogs-sbi.h"
+#include "ipfw/ogs-ipfw.h"
+#include "model/mbs_service_info.h"
+#include "model/mbs_media_comp.h"
+#include "model/mbs_media_info.h"
+#include "model/mbs_qo_s_req.h"
+#include "model/mbs_pcc_rule.h"
+#include "model/mbs_qos_dec.h"
+#include "model/mbs_policy_decision.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * MBS policy control at the PCF (TS 29.537 V19.4.0 clause 5.2, the Npcf_MBSPolicyControl service, and the MBS policy
+ * derivation of TS 29.513 V19.7.0 clause 7.5.2). The functions take their input as arguments and answer with a
+ * pcf_mbs_answer_t, so that they run without a peer; src/pcf/nmbspolicycontrol-handler.c puts them on the SBI.
+ */
+
+/* Optional features of the Npcf_MBSPolicyControl API (TS 29.537 V19.4.0 table 6.1.8-1) */
+#define PCF_MBS_FEATURE_AREA_SESS_POLICY    0x1     /* 1 AreaSessPolicy */
+#define PCF_MBS_FEATURE_5MBS2               0x2     /* 2 5MBS2 */
+#define PCF_MBS_FEATURES_SUPPORTED          PCF_MBS_FEATURE_AREA_SESS_POLICY
+
+/* What "as set by the operator" means in TS 29.513 table 7.5.2-1 and 7.5.2-2 */
+typedef struct pcf_mbs_config_s {
+    uint64_t default_max_bitrate;       /* bit/s: Max_DR_DL when the request gives none */
+    uint64_t max_bitrate;               /* bit/s: ceiling of the sum of all Max_DR_DL; 0 = none */
+    uint64_t gbr_bitrate;               /* bit/s: Gua_DR_DL "as set by the operator" for a GBR 5QI; 0 = none */
+    int      qi_audio, qi_video, qi_application, qi_other, qi_qos_ref;
+    int      arp_priority_level;
+    OpenAPI_preemption_capability_e arp_preempt_cap;
+    OpenAPI_preemption_vulnerability_e arp_preempt_vuln;
+    char    *session_ambr;              /* authMbsSessAmbr; NULL = none */
+    bool     deny;                      /* operator policy: no MBS policy association is created */
+} pcf_mbs_config_t;
+
+typedef enum {
+    PCF_MBS_OK = 0,
+    PCF_MBS_INVALID_MBS_SERVICE_INFO,
+    PCF_MBS_FILTER_RESTRICTIONS_NOT_RESPECTED,
+    PCF_MBS_ERROR_INPUT_PARAMETERS,
+    PCF_MBS_SERVICE_INFO_NOT_AUTHORIZED,
+    PCF_MBS_POLICY_CONTEXT_DENIED,
+    PCF_MBS_POLICY_ASSOCIATION_NOT_FOUND,
+} pcf_mbs_result_e;
+
+/* An Individual MBS Policy resource (an MBS Policy Association) */
+typedef struct pcf_mbs_policy_s {
+    ogs_lnode_t lnode;
+    char *id;                                   /* mbsPolicyId */
+    char *session_key;                          /* the MBS Session ID as a string, with the Area Session Policy ID */
+    OpenAPI_mbs_policy_ctxt_data_t *ctxt;       /* the complete list of input parameters, as stored */
+    OpenAPI_mbs_policy_decision_t *decision;    /* the MBS policies provisioned to the consumer so far */
+    uint64_t features;                          /* the negotiated features */
+} pcf_mbs_policy_t;
+
+typedef struct pcf_mbs_answer_s {
+    int status;                         /* HTTP status code of the response */
+    const char *cause;                  /* ProblemDetails "cause"; NULL on success */
+    const char *title;
+    pcf_mbs_policy_t *policy;           /* the resource the answer is about (do not free) */
+    OpenAPI_mbs_policy_data_t *data;    /* MbsPolicyData of a 201 or 200 answer; the caller frees it */
+    cJSON *acceptable;                  /* AcceptableMbsServInfo members of a 403 answer; the caller frees it */
+} pcf_mbs_answer_t;
+
+int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent);   /* the pcf.mbsPolicy section */
+void pcf_mbs_policy_init(void);
+void pcf_mbs_policy_final(void);
+
+pcf_mbs_config_t *pcf_mbs_config(void);
+void pcf_mbs_config_default(pcf_mbs_config_t *config);
+
+/* The MBS Session ID as one string (TMGI or source specific multicast address; NID included) */
+char *pcf_mbs_session_key(const OpenAPI_mbs_session_id_t *id, bool is_area, int area_sess_pol_id);
+
+pcf_mbs_policy_t *pcf_mbs_policy_find(const char *id);
+pcf_mbs_policy_t *pcf_mbs_policy_find_by_session(const char *session_key);
+
+/* The MBS Policy Decision of an MBS Service Information (TS 29.513 clause 7.5.2, TS 29.537 clause 5.2.3). Returns
+ * PCF_MBS_OK and the decision, or the failure that the PCF answers with (and an acceptable set for NOT_AUTHORIZED). */
+pcf_mbs_result_e pcf_mbs_policy_authorize(const OpenAPI_mbs_service_info_t *info,
+        const OpenAPI_mbs_policy_decision_t *previous, OpenAPI_mbs_policy_decision_t **decision, cJSON **acceptable);
+
+/* The three service operations of TS 29.537 clause 5.2.2 */
+void pcf_mbs_policy_create(const OpenAPI_mbs_policy_ctxt_data_t *request, pcf_mbs_answer_t *answer);
+void pcf_mbs_policy_update(const char *id, const OpenAPI_mbs_policy_ctxt_data_update_t *request,
+        pcf_mbs_answer_t *answer);
+void pcf_mbs_policy_delete(const char *id, pcf_mbs_answer_t *answer);
+void pcf_mbs_policy_get(const char *id, pcf_mbs_answer_t *answer);
+
+void pcf_mbs_answer_clear(pcf_mbs_answer_t *answer);
+
+/* The MBS policies that the PCF holds for an MBS session from an MBS Application Session Context (TS 29.537 clause
+ * 5.3.2.2): NULL when it holds none. Set and cleared by the Npcf_MBSPolicyAuthorization handling. */
+const OpenAPI_mbs_policy_decision_t *pcf_mbs_authorized_decision(const char *session_key);
+void pcf_mbs_authorized_decision_set(const char *session_key, OpenAPI_mbs_policy_decision_t *decision);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PCF_MBS_POLICY_H */

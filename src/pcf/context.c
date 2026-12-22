@@ -77,6 +77,7 @@ void pcf_context_init(void)
     ogs_pool_init(&pcf_ue_sm_pool, ogs_global_conf()->max.ue);
     ogs_pool_init(&pcf_sess_pool, ogs_app()->pool.sess);
     ogs_pool_init(&pcf_app_pool, ogs_app()->pool.sess);
+    pcf_mbs_policy_init();
 
     ogs_list_init(&self.pcf_ue_am_list);
     ogs_list_init(&self.pcf_ue_sm_list);
@@ -102,6 +103,7 @@ void pcf_context_final(void)
 
     pcf_qos_profile_clear();
     pcf_bdt_final();
+    pcf_mbs_policy_final();
 
     ogs_assert(self.supi_am_hash);
     ogs_hash_destroy(self.supi_am_hash);
@@ -567,6 +569,12 @@ int pcf_context_parse_config(void)
                     rv = parse_qos_profiles_conf(&pcf_iter);
                     if (rv != OGS_OK) {
                         ogs_error("parse_qos_profiles_conf() failed");
+                        return rv;
+                    }
+                } else if (!strcmp(pcf_key, "mbsPolicy")) {
+                    rv = pcf_mbs_policy_parse_config(&pcf_iter);
+                    if (rv != OGS_OK) {
+                        ogs_error("pcf_mbs_policy_parse_config() failed");
                         return rv;
                     }
                 } else if (!strcmp(pcf_key, "bdt")) {
