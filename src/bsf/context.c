@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "mbs-binding.h"
 
 /*
  * The IPv6 prefixes are kept by length and masked address: the key is the length byte and the bytes of the prefix, so that
@@ -129,6 +130,7 @@ void bsf_context_init(void)
     self.mac_hash = ogs_hash_make();
     ogs_assert(self.mac_hash);
     ogs_list_init(&self.secondary_list);
+    bsf_mbs_binding_init();
 
     context_initialized = 1;
 }
@@ -138,6 +140,7 @@ void bsf_context_final(void)
     ogs_assert(context_initialized == 1);
 
     bsf_sess_remove_all();
+    bsf_mbs_binding_final();
 
     ogs_assert(self.ipv4addr_hash);
     ogs_hash_destroy(self.ipv4addr_hash);

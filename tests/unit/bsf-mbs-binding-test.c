@@ -1,0 +1,729 @@
+/*
+ * Unit tests of the PCF for an MBS Session bindings of the Nbsf_Management service of the BSF (src/bsf/mbs-binding.c and
+ * the message handling of lib/sbi): the operations of TS 29.521 clauses 4.2.2.4 to 4.2.5.4 and the resources of clauses
+ * 5.3.9 and 5.3.10. They need no peer.
+ *
+ * This file is self-contained (its own main): it runs on its own with `meson test bsf-mbs-binding`. A test carries the
+ * board case id of the sentence it checks in its name.
+ */
+
+#include <unistd.h>
+#include "ogs-core.h"
+#include "ogs-app.h"
+#include "ogs-sbi.h"
+#include "mbs-binding.h"
+
+static int checks, failures;
+
+#define CHECK(cond) do { \
+    checks++; \
+    if (!(cond)) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+#define CHECK_INT(expected, actual) do { \
+    long e_ = (long)(expected), a_ = (long)(actual); \
+    checks++; \
+    if (e_ != a_) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: expected %ld got %ld\n", __FILE__, __LINE__, e_, a_); \
+    } \
+} while (0)
+
+#define CHECK_STR(expected, actual) do { \
+    const char *a_ = (actual); \
+    checks++; \
+    if (!a_ || strcmp((expected), a_) != 0) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: expected [%s] got [%s]\n", \
+                __FILE__, __LINE__, (expected), a_ ? a_ : "(null)"); \
+    } \
+} while (0)
+
+#define PLMN "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}"
+#define TMGI(service) "{\"tmgi\":{\"mbsServiceId\":\"" service "\"," PLMN "}}"
+#define TMGI_NID(service, nid) "{\"tmgi\":{\"mbsServiceId\":\"" service "\"," PLMN "},\"nid\":\"" nid "\"}"
+#define SSM "{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}"
+#define ENDPOINT "{\"ipv4Address\":\"10.1.1.1\",\"transport\":\"TCP\",\"port\":7777}"
+#define PCF_ID "8f2b7b88-1111-4aaa-bbbb-000000000001"
+
+static cJSON *json_or_die(const char *json)
+{
+    cJSON *item = cJSON_Parse(json);
+
+    if (!item) {
+        fprintf(stderr, "bad test JSON: %s\n", json);
+        exit(2);
+    }
+    return item;
+}
+
+static OpenAPI_pcf_mbs_binding_t *binding(const char *json)
+{
+    cJSON *item = json_or_die(json);
+    OpenAPI_pcf_mbs_binding_t *data = OpenAPI_pcf_mbs_binding_parseFromJSON(item);
+
+    cJSON_Delete(item);
+    if (!data) {
+        fprintf(stderr, "test JSON is not a PcfMbsBinding: %s\n", json);
+        exit(2);
+    }
+    return data;
+}
+
+static OpenAPI_pcf_mbs_binding_patch_t *patch(const char *json)
+{
+    cJSON *item = json_or_die(json);
+    OpenAPI_pcf_mbs_binding_patch_t *data = OpenAPI_pcf_mbs_binding_patch_parseFromJSON(item);
+
+    cJSON_Delete(item);
+    if (!data) {
+        fprintf(stderr, "test JSON is not a PcfMbsBindingPatch: %s\n", json);
+        exit(2);
+    }
+    return data;
+}
+
+/* Registers the binding of the JSON and returns its bindingId (NULL when the BSF refuses); the answer stays in *answer */
+static char *register_json(const char *json, bsf_mbs_answer_t *answer)
+{
+    OpenAPI_pcf_mbs_binding_t *req = binding(json);
+    char *id = NULL;
+
+    bsf_mbs_binding_register(req, answer);
+    OpenAPI_pcf_mbs_binding_free(req);
+    if (answer->binding) id = ogs_strdup(answer->binding->id);
+    return id;
+}
+
+static OpenAPI_pcf_mbs_binding_t *first(bsf_mbs_answer_t *answer)
+{
+    if (!answer->list || answer->list->count < 1) return NULL;
+    return answer->list->first->data;
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.2.4: “If there is not existing MBS Session Binding information for the provided "mbsSessionId" attribute, the BSF shall create a new "Individual PCF for an MBS Session Binding" resource to store the requested PCF for an MBS Session binding.” (case 8528d009f34d)
+ * TS 29.521 V19.7.0 clause 4.2.2.4: “The BSF shall then respond to the NF service consumer with an HTTP "201 Created" status code including an HTTP Location header field containing the URI of the created "Individual PCF for an MBS Session Binding" resource, and the response body containing a representation of the created resource within the PcfMbsBinding data structure.” (case 5bb1f00f716b)
+ * TS 29.521 V19.7.0 clause 4.2.2.4: “The BSF shall then respond to the NF service consumer with an HTTP "201 Created" status code including an HTTP Location header field containing the URI of the created "Individual PCF for an MBS Session Binding" resource, and the response body containing a representation of the created resource within the PcfMbsBinding data structure.” (case d0b0cdd58822)
+ * TS 29.521 V19.7.0 clause 5.6.2.15: “This attribute may be present only in the HTTP POST request.”
+ * TS 29.521 V19.7.0 clause 5.6.2.15: “It shall be present in the HTTP POST response, if it is included in the corresponding HTTP POST request”
+ * The 201 answer carries the binding with the identifier of the Individual PCF for an MBS Session Binding in its Location; the
+ * recovery timestamp is not answered, and the features that both sides support are.
+ */
+static void test_register_201_representation_5bb1f00f716b(void)
+{
+    bsf_mbs_answer_t answer;
+    OpenAPI_pcf_mbs_binding_t *data;
+    char *id;
+
+    id = register_json("{\"mbsSessionId\":" TMGI("000002") ",\"pcfFqdn\":\"pcf.example\",\"pcfIpEndPoints\":[" ENDPOINT "],"
+            "\"pcfId\":\"" PCF_ID "\",\"bindLevel\":\"NF_INSTANCE\",\"recoveryTime\":\"2026-01-01T00:00:00Z\","
+            "\"suppFeat\":\"3\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    CHECK(answer.cause == NULL);
+    CHECK(id != NULL);
+    CHECK(id && bsf_mbs_binding_find(id) == answer.binding);
+    data = answer.data;
+    CHECK(data != NULL);
+    if (data) {
+        CHECK(data->mbs_session_id && data->mbs_session_id->tmgi);
+        CHECK_STR("000002", data->mbs_session_id->tmgi->mbs_service_id);
+        CHECK_STR("pcf.example", data->pcf_fqdn);
+        CHECK(data->pcf_ip_end_points && data->pcf_ip_end_points->count == 1);
+        CHECK_STR(PCF_ID, data->pcf_id);
+        CHECK_INT(OpenAPI_binding_level_NF_INSTANCE, data->bind_level);
+        CHECK(data->recovery_time == NULL);
+        CHECK_STR("0", data->supp_feat);        /* the BSF supports no optional feature of its own for the MBS bindings */
+    }
+    bsf_mbs_answer_clear(&answer);
+    if (id) ogs_free(id);
+
+    /* without the features in the request, the answer has none */
+    id = register_json("{\"mbsSessionId\":" TMGI("000003") ",\"pcfFqdn\":\"pcf.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    CHECK(answer.data && answer.data->supp_feat == NULL);
+    bsf_mbs_answer_clear(&answer);
+    if (id) ogs_free(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.2.4: “- at least one of:- the FQDN of the PCF handling the MBS Session, if available, within the "pcfFqdn" attribute; and” (case a1d5aa986695)
+ * TS 29.521 V19.7.0 clause 4.2.2.4: “- the IP end point(s) of the PCF handling the MBS Session, if available, within the "pcfIpEndPoints" attribute;” (case 75aa0068214d)
+ * TS 29.521 V19.7.0 clause 5.6.2.15: “NOTE: At least one of the "pcfFqdn" attribute or the "pcfIpEndPoints" attribute shall be present.” (case a1d5aa986695)
+ * TS 29.521 V19.7.0 clause 5.6.2.15: “Contains the identifier of the MBS Session to which the MBS Session binding is related.” (case 17774739eb52)
+ * A registration with an address of the PCF (the FQDN, the IP end points, or both) is accepted; one without is a conditional
+ * IE that is mandatory required and missing, and one without a usable MBS Session ID has an incorrect mandatory IE.
+ */
+static void test_register_needs_session_and_address_a1d5aa986695(void)
+{
+    bsf_mbs_answer_t answer;
+    char *id;
+
+    id = register_json("{\"mbsSessionId\":" TMGI("000010") ",\"pcfFqdn\":\"pcf.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (id) ogs_free(id);
+
+    id = register_json("{\"mbsSessionId\":" TMGI("000011") ",\"pcfIpEndPoints\":[" ENDPOINT "]}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (id) ogs_free(id);
+
+    id = register_json("{\"mbsSessionId\":" TMGI("000012") ",\"pcfId\":\"" PCF_ID "\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, answer.status);
+    CHECK_STR("MANDATORY_IE_MISSING", answer.cause);
+    CHECK(id == NULL);
+    bsf_mbs_answer_clear(&answer);
+
+    /* the session of the rejected registration is not bound */
+    bsf_mbs_binding_discover("{\"tmgi\":{\"mbsServiceId\":\"000012\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}", NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.list && answer.list->count == 0);
+    bsf_mbs_answer_clear(&answer);
+
+    /* an MBS Session ID names a TMGI or an SSM address, nothing else */
+    id = register_json("{\"mbsSessionId\":{\"nid\":\"000000000001\"},\"pcfFqdn\":\"pcf.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, answer.status);
+    CHECK_STR("MANDATORY_IE_INCORRECT", answer.cause);
+    CHECK(id == NULL);
+    bsf_mbs_answer_clear(&answer);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.2.4: “Upon successful processing of the received HTTP POST request, the BSF shall check if there is an existing MBS Session Binding information with the same "mbsSessionId" attribute value.” (case 776485a24374)
+ * TS 29.521 V19.7.0 clause 4.2.2.4: “If it is the case, the the BSF shall reject the request with an HTTP "403 Forbidden" status code with the response body containing the MbsExtProblemDetails data structure that shall include the FQDN of the existing PCF within the "pcfFqdn" attribute or the description of the IP endpoints of the existing PCF within the "pcfIpEndPoints" attribute of the MbsBindingResp data structure, and the "cause" attribute of the ProblemDetails data structure set to "EXISTING_BINDING_INFO_FOUND".” (case f92d3f91105c)
+ * TS 29.521 V19.7.0 clause 5.7.3: “Indicates that the BSF found an existing PCF binding information for the indicated combination or for the applicable MBS Session.” (case f92d3f91105c)
+ * The second registration of the same MBS Session ID (a TMGI, an SSM address, or a TMGI with the same NID) is refused with
+ * the PCF of the existing binding, and the existing binding is unchanged; another NID is another value.
+ */
+static void test_register_existing_403_f92d3f91105c(void)
+{
+    bsf_mbs_answer_t answer, other;
+    char *id, *id2;
+    cJSON *member;
+
+    id = register_json("{\"mbsSessionId\":" TMGI("000020") ",\"pcfFqdn\":\"first.example\",\"pcfIpEndPoints\":[" ENDPOINT "]}",
+            &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+
+    id2 = register_json("{\"mbsSessionId\":" TMGI("000020") ",\"pcfFqdn\":\"second.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_FORBIDDEN, answer.status);
+    CHECK_STR("EXISTING_BINDING_INFO_FOUND", answer.cause);
+    CHECK(answer.binding != NULL);
+    CHECK(answer.data == NULL);
+    CHECK(answer.existing != NULL);
+    if (answer.existing) {
+        member = cJSON_GetObjectItemCaseSensitive(answer.existing, "pcfFqdn");
+        CHECK(member && cJSON_IsString(member) && !strcmp(member->valuestring, "first.example"));
+        member = cJSON_GetObjectItemCaseSensitive(answer.existing, "pcfIpEndPoints");
+        CHECK(member && cJSON_IsArray(member) && cJSON_GetArraySize(member) == 1);
+    }
+    /* the binding that the 403 names is the first one, and it is the one that stays */
+    CHECK(id && answer.binding && !strcmp(answer.binding->id, id));
+    CHECK_STR("first.example", answer.binding ? answer.binding->binding->pcf_fqdn : NULL);
+    bsf_mbs_answer_clear(&answer);
+    if (id2) ogs_free(id2);
+
+    /* an SSM address is a value of its own, and so is a TMGI with another NID */
+    id2 = register_json("{\"mbsSessionId\":" SSM ",\"pcfFqdn\":\"ssm.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (id2) ogs_free(id2);
+    id2 = register_json("{\"mbsSessionId\":" SSM ",\"pcfFqdn\":\"ssm2.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_FORBIDDEN, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (id2) ogs_free(id2);
+
+    id2 = register_json("{\"mbsSessionId\":" TMGI_NID("000021", "000000000001") ",\"pcfFqdn\":\"nid1.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (id2) ogs_free(id2);
+    id2 = register_json("{\"mbsSessionId\":" TMGI_NID("000021", "000000000002") ",\"pcfFqdn\":\"nid2.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (id2) ogs_free(id2);
+    id2 = register_json("{\"mbsSessionId\":" TMGI_NID("000021", "000000000002") ",\"pcfFqdn\":\"nid2b.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_FORBIDDEN, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (id2) ogs_free(id2);
+
+    /* the existing binding is still the first one */
+    bsf_mbs_binding_discover(TMGI("000020"), NULL, &other);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, other.status);
+    CHECK(first(&other) != NULL);
+    if (first(&other)) CHECK_STR("first.example", first(&other)->pcf_fqdn);
+    bsf_mbs_answer_clear(&other);
+    if (id) ogs_free(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.4.4: “Upon reception of the HTTP GET request with: "{apiRoot}/nbsf-management/<apiVersion>/pcf-mbs-bindings" as Resource URI, the BSF shall search the corresponding binding information.” (case 768c13d35d9f)
+ * TS 29.521 V19.7.0 clause 4.2.4.4: “- if the HTTP GET request from the NF service consumer is accepted and a corresponding "Individual PCF for an MBS Session Binding" resource matching the provided query parameters exists, the BSF shall respond with an HTTP "200 OK" response” (case 1a25547aec22)
+ * TS 29.521 V19.7.0 clause 4.2.4.4: “- if there is no PCF binding information for an MBS Session matching the received query parameters, the BSF shall respond with an HTTP "200 OK" response with an empty array (i.e. "[ ]" in JSON).” (case 419a1da9573a)
+ * TS 29.521 V19.7.0 clause 5.3.9.3.2: “NOTE 2: In this release of the specification, only a single element shall be provided within the array.” (case a0c42b99cd40)
+ * TS 29.521 V19.7.0 clause 5.6.2.15: “or in the HTTP GET response, if the "supp-feat" query parameter is included”
+ * A discovery of a bound session answers an array of the one binding, with the features that both sides support when the
+ * query offers some; one of an unbound session answers 200 with an empty array.
+ */
+static void test_discover_200_array_1a25547aec22(void)
+{
+    bsf_mbs_answer_t answer;
+    char *id;
+
+    id = register_json("{\"mbsSessionId\":" TMGI("000030") ",\"pcfFqdn\":\"pcf.example\",\"pcfId\":\"" PCF_ID "\","
+            "\"recoveryTime\":\"2026-01-01T00:00:00Z\"}", &answer);
+    bsf_mbs_answer_clear(&answer);
+
+    bsf_mbs_binding_discover(TMGI("000030"), NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.cause == NULL);
+    CHECK(answer.list && answer.list->count == 1);
+    if (first(&answer)) {
+        CHECK_STR("pcf.example", first(&answer)->pcf_fqdn);
+        CHECK_STR(PCF_ID, first(&answer)->pcf_id);
+        CHECK(first(&answer)->recovery_time == NULL);
+        CHECK(first(&answer)->supp_feat == NULL);
+    }
+    bsf_mbs_answer_clear(&answer);
+
+    bsf_mbs_binding_discover(TMGI("000030"), "1", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(first(&answer) != NULL);
+    if (first(&answer)) CHECK_STR("0", first(&answer)->supp_feat);
+    bsf_mbs_answer_clear(&answer);
+
+    bsf_mbs_binding_discover(TMGI("000031"), NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.cause == NULL);
+    CHECK(answer.list != NULL);
+    CHECK(answer.list && answer.list->count == 0);
+    CHECK(answer.binding == NULL);
+    bsf_mbs_answer_clear(&answer);
+    if (id) ogs_free(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.4.4: “If an invalid combination of query parameters (i.e. a combination without MBS Session Id) is contained in the request URI, the BSF shall respond with an HTTP "400 Bad Request" error code containing "MANDATORY_QUERY_PARAM_MISSING" as application error within the ProblemDetails IE.” (case f934c5515038)
+ * TS 29.521 V19.7.0 clause 5.3.9.3.2: “Contains the identifier of the MBS Session to which the requested MBS Session binding is related.”
+ */
+static void test_discover_without_session_f934c5515038(void)
+{
+    bsf_mbs_answer_t answer;
+
+    bsf_mbs_binding_discover(NULL, NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, answer.status);
+    CHECK_STR("MANDATORY_QUERY_PARAM_MISSING", answer.cause);
+    CHECK(answer.list == NULL);
+    bsf_mbs_answer_clear(&answer);
+
+    /* only with the offered features, still no MBS Session ID */
+    bsf_mbs_binding_discover(NULL, "1", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, answer.status);
+    CHECK_STR("MANDATORY_QUERY_PARAM_MISSING", answer.cause);
+    bsf_mbs_answer_clear(&answer);
+
+    /* a value that is no MbsSessionId is incorrect, not missing */
+    bsf_mbs_binding_discover("not json", NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, answer.status);
+    CHECK_STR("MANDATORY_QUERY_PARAM_INCORRECT", answer.cause);
+    bsf_mbs_answer_clear(&answer);
+    bsf_mbs_binding_discover("{\"nid\":\"000000000001\"}", NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, answer.status);
+    CHECK_STR("MANDATORY_QUERY_PARAM_INCORRECT", answer.cause);
+    bsf_mbs_answer_clear(&answer);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.4.4: “If more than one Individual PCF for an MBS Session Binding resources are found, the BSF shall respond with an HTTP "400 Bad Request" error code containing "MULTIPLE_BINDING_INFO_FOUND" as application error within the ProblemDetails IE.” (case 4d6e6460213e)
+ * TS 29.521 V19.7.0 clause 4.2.4.4: “If more than one Individual PCF for an MBS Session Binding resources are found, the BSF shall respond with an HTTP "400 Bad Request" error code containing "MULTIPLE_BINDING_INFO_FOUND" as application error within the ProblemDetails IE.” (case 81e4871c1762)
+ * TS 29.521 V19.7.0 clause 5.7.3: “Indicates that the BSF found more than one binding resource so it cannot provide the selected PCF to the consumer.”
+ * The same TMGI is bound under two NIDs; a query without the NID finds both, one with a NID finds that one.
+ */
+static void test_discover_multiple_4d6e6460213e(void)
+{
+    bsf_mbs_answer_t answer;
+    char *a, *b;
+
+    a = register_json("{\"mbsSessionId\":" TMGI_NID("000040", "000000000001") ",\"pcfFqdn\":\"a.example\"}", &answer);
+    bsf_mbs_answer_clear(&answer);
+    b = register_json("{\"mbsSessionId\":" TMGI_NID("000040", "000000000002") ",\"pcfFqdn\":\"b.example\"}", &answer);
+    bsf_mbs_answer_clear(&answer);
+
+    bsf_mbs_binding_discover(TMGI("000040"), NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, answer.status);
+    CHECK_STR("MULTIPLE_BINDING_INFO_FOUND", answer.cause);
+    CHECK(answer.list == NULL);
+    bsf_mbs_answer_clear(&answer);
+
+    bsf_mbs_binding_discover(TMGI_NID("000040", "000000000002"), NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.list && answer.list->count == 1);
+    if (first(&answer)) CHECK_STR("b.example", first(&answer)->pcf_fqdn);
+    bsf_mbs_answer_clear(&answer);
+
+    bsf_mbs_binding_discover(TMGI_NID("000040", "000000000003"), NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.list && answer.list->count == 0);
+    bsf_mbs_answer_clear(&answer);
+    if (a) ogs_free(a);
+    if (b) ogs_free(b);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.3.4: “2. Upon success, the BSF shall delete the concerned "Individual PCF for an MBS Session Binding" resource and respond to the NF service consumer with an HTTP "204 No Content" status code.” (case c6c035d9124a)
+ * TS 29.521 V19.7.0 clause 4.2.3.4: “If the "Individual PCF for an MBS Session Binding" resource does not exist, the BSF shall respond with "404 Not Found" error code.” (case 8b5b0888d236)
+ */
+static void test_deregister_204_404_c6c035d9124a(void)
+{
+    bsf_mbs_answer_t answer;
+    char *id;
+
+    id = register_json("{\"mbsSessionId\":" TMGI("000050") ",\"pcfFqdn\":\"pcf.example\"}", &answer);
+    bsf_mbs_answer_clear(&answer);
+    CHECK(id != NULL);
+    if (!id) return;
+
+    bsf_mbs_binding_deregister(id, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, answer.status);
+    CHECK(answer.data == NULL);
+    bsf_mbs_answer_clear(&answer);
+    CHECK(bsf_mbs_binding_find(id) == NULL);
+
+    bsf_mbs_binding_deregister(id, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NOT_FOUND, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    bsf_mbs_binding_deregister("no-such-binding", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NOT_FOUND, answer.status);
+    bsf_mbs_answer_clear(&answer);
+
+    /* the session is free again: it can be bound anew and is no longer discovered */
+    bsf_mbs_binding_discover(TMGI("000050"), NULL, &answer);
+    CHECK(answer.list && answer.list->count == 0);
+    bsf_mbs_answer_clear(&answer);
+    ogs_free(id);
+    id = register_json("{\"mbsSessionId\":" TMGI("000050") ",\"pcfFqdn\":\"again.example\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (id) ogs_free(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 4.2.5.4: “2. Upon successful modification of the PCF for an MBS Session binding, the BSF shall respond with either:” (case b46944f74ece)
+ * TS 29.521 V19.7.0 clause 4.2.5.4: “- an HTTP "200 OK" status code with the response body containing a representation of the updated "Individual PCF for an MBS Session Binding" resource wihin the PcfMbsBinding data structure; or”
+ * TS 29.521 V19.7.0 clause 4.2.5.4: “- an HTTP "204 No Content" status code.”
+ * TS 29.521 V19.7.0 clause 5.6.2.16: “Contains the updated FQDN of the PCF handling the MBS Session.”
+ * TS 29.521 V19.7.0 clause 5.6.2.16: “Contains the updated IP end points of the PCF handling the MBS Session.”
+ * A modification that changes the binding answers 200 with the updated binding, an empty one answers 204, and a binding
+ * is never left without an address of the PCF; an unknown binding is 404.
+ */
+static void test_update_200_204_404_b46944f74ece(void)
+{
+    bsf_mbs_answer_t answer;
+    OpenAPI_pcf_mbs_binding_patch_t *req;
+    char *id;
+
+    id = register_json("{\"mbsSessionId\":" TMGI("000060") ",\"pcfFqdn\":\"old.example\",\"pcfIpEndPoints\":[" ENDPOINT "],"
+            "\"recoveryTime\":\"2026-01-01T00:00:00Z\"}", &answer);
+    bsf_mbs_answer_clear(&answer);
+    CHECK(id != NULL);
+    if (!id) return;
+
+    req = patch("{\"pcfFqdn\":\"new.example\",\"pcfId\":\"" PCF_ID "\"}");
+    bsf_mbs_binding_update(id, req, &answer);
+    OpenAPI_pcf_mbs_binding_patch_free(req);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.data != NULL);
+    if (answer.data) {
+        CHECK_STR("new.example", answer.data->pcf_fqdn);
+        CHECK_STR(PCF_ID, answer.data->pcf_id);
+        CHECK(answer.data->pcf_ip_end_points && answer.data->pcf_ip_end_points->count == 1);   /* not mentioned: kept */
+        CHECK(answer.data->mbs_session_id && answer.data->mbs_session_id->tmgi);
+        CHECK(answer.data->recovery_time == NULL);
+    }
+    bsf_mbs_answer_clear(&answer);
+
+    /* the new end points replace the old ones, and the discovery finds the updated binding */
+    req = patch("{\"pcfIpEndPoints\":[{\"ipv4Address\":\"10.2.2.2\",\"transport\":\"TCP\",\"port\":8888},"
+            "{\"ipv4Address\":\"10.2.2.3\",\"transport\":\"TCP\",\"port\":8888}]}");
+    bsf_mbs_binding_update(id, req, &answer);
+    OpenAPI_pcf_mbs_binding_patch_free(req);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.data && answer.data->pcf_ip_end_points && answer.data->pcf_ip_end_points->count == 2);
+    bsf_mbs_answer_clear(&answer);
+    bsf_mbs_binding_discover(TMGI("000060"), NULL, &answer);
+    CHECK(first(&answer) != NULL);
+    if (first(&answer)) {
+        CHECK_STR("new.example", first(&answer)->pcf_fqdn);
+        CHECK(first(&answer)->pcf_ip_end_points && first(&answer)->pcf_ip_end_points->count == 2);
+    }
+    bsf_mbs_answer_clear(&answer);
+
+    /* nothing to modify */
+    req = patch("{}");
+    bsf_mbs_binding_update(id, req, &answer);
+    OpenAPI_pcf_mbs_binding_patch_free(req);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, answer.status);
+    CHECK(answer.data == NULL);
+    bsf_mbs_answer_clear(&answer);
+
+    /* an empty list of end points would leave the FQDN: it stays valid; with no FQDN left it would leave no address */
+    req = patch("{\"pcfIpEndPoints\":[]}");
+    bsf_mbs_binding_update(id, req, &answer);
+    OpenAPI_pcf_mbs_binding_patch_free(req);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.data && answer.data->pcf_fqdn != NULL);
+    bsf_mbs_answer_clear(&answer);
+    ogs_free(id);
+    id = register_json("{\"mbsSessionId\":" TMGI("000061") ",\"pcfIpEndPoints\":[" ENDPOINT "]}", &answer);
+    bsf_mbs_answer_clear(&answer);
+    req = patch("{\"pcfIpEndPoints\":[]}");
+    bsf_mbs_binding_update(id, req, &answer);
+    OpenAPI_pcf_mbs_binding_patch_free(req);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_BAD_REQUEST, answer.status);
+    CHECK_STR("MANDATORY_IE_INCORRECT", answer.cause);
+    bsf_mbs_answer_clear(&answer);
+    bsf_mbs_binding_discover(TMGI("000061"), NULL, &answer);
+    CHECK(first(&answer) && first(&answer)->pcf_ip_end_points && first(&answer)->pcf_ip_end_points->count == 1);
+    bsf_mbs_answer_clear(&answer);
+
+    req = patch("{\"pcfFqdn\":\"x.example\"}");
+    bsf_mbs_binding_update("no-such-binding", req, &answer);
+    OpenAPI_pcf_mbs_binding_patch_free(req);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NOT_FOUND, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (id) ogs_free(id);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.9.3.1: “The existing PCF binding information stored in the BSF for the MBS session and/or a ProblemDetails object shall be returned within the MbsExtProblemDetails data structure.”
+ * TS 29.521 V19.7.0 clause 5.3.9.3.2: “This method shall support the URI query parameters specified in table 5.3.9.3.2-1.” (case bcb151ad2b36)
+ * TS 29.521 V19.7.0 clause 5.3.9.3.1: “Contains the parameters to request to register a new PCF for an MBS Session Binding.” (case fe7bb2c1053e)
+ * TS 29.521 V19.7.0 clause 5.3.9.3.1: “Successful case. A new "Individual PCF for an MBS Session Binding" resource is created and the corresponding URI is returned in an HTTP Location header.” (case d27ba208586d)
+ * The bodies of the resource and the query: the registration, the discovery query parameter mbs-session-id (the MbsSessionId as JSON),
+ * the array of the answer, the modification, and the 403 with the PCF of the existing binding in the problem body.
+ */
+static void test_wire_pcf_mbs_bindings_fe7bb2c1053e(void)
+{
+    ogs_sbi_message_t message, parsed;
+    ogs_sbi_request_t *request;
+    ogs_sbi_response_t *response;
+    OpenAPI_pcf_mbs_binding_t *req;
+    OpenAPI_pcf_mbs_binding_patch_t *pat;
+    OpenAPI_problem_details_t problem;
+    bsf_mbs_answer_t answer;
+    char *session;
+
+    ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
+
+    /* POST {apiRoot}/nbsf-management/v1/pcf-mbs-bindings */
+    req = binding("{\"mbsSessionId\":" TMGI("000070") ",\"pcfFqdn\":\"pcf.example\",\"pcfIpEndPoints\":[" ENDPOINT "],"
+            "\"pcfId\":\"" PCF_ID "\",\"recoveryTime\":\"2026-01-01T00:00:00Z\",\"suppFeat\":\"1\"}");
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS;
+    message.PcfMbsBinding = req;
+    request = ogs_sbi_build_request(&message);
+    CHECK(request != NULL);
+    OpenAPI_pcf_mbs_binding_free(req);
+    if (!request) return;
+    CHECK_STR("nbsf-management", request->h.service.name);
+    CHECK_STR("pcf-mbs-bindings", request->h.resource.component[0]);
+    CHECK(request->http.content && strstr(request->http.content, "\"mbsSessionId\""));
+    ogs_sbi_header_free(&request->h);
+    memset(&request->h, 0, sizeof(request->h));
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/nbsf-management/v1/pcf-mbs-bindings");
+    CHECK_INT(OGS_OK, ogs_sbi_parse_request(&parsed, request));
+    CHECK(parsed.PcfMbsBinding != NULL);
+    CHECK(parsed.PcfMbsBindingPatch == NULL);
+    CHECK(parsed.PcfBinding == NULL);
+    if (parsed.PcfMbsBinding) {
+        CHECK(parsed.PcfMbsBinding->mbs_session_id && parsed.PcfMbsBinding->mbs_session_id->tmgi);
+        CHECK_STR("pcf.example", parsed.PcfMbsBinding->pcf_fqdn);
+        CHECK_STR("1", parsed.PcfMbsBinding->supp_feat);
+        bsf_mbs_binding_register(parsed.PcfMbsBinding, &answer);
+        CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+        bsf_mbs_answer_clear(&answer);
+    }
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+
+    /* GET {apiRoot}/nbsf-management/v1/pcf-mbs-bindings?mbs-session-id=...&supp-feat=1 */
+    session = ogs_strdup(TMGI("000070"));
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_GET;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS;
+    message.param.mbs_session_id = session;
+    message.param.supp_feat = (char *)"1";
+    request = ogs_sbi_build_request(&message);
+    CHECK(request != NULL);
+    ogs_free(session);
+    if (!request) return;
+    ogs_sbi_header_free(&request->h);
+    memset(&request->h, 0, sizeof(request->h));
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+    request->h.uri = ogs_strdup("/nbsf-management/v1/pcf-mbs-bindings");
+    CHECK_INT(OGS_OK, ogs_sbi_parse_request(&parsed, request));
+    CHECK(parsed.param.mbs_session_id != NULL);
+    CHECK_STR("1", parsed.param.supp_feat);
+    if (parsed.param.mbs_session_id) {
+        bsf_mbs_binding_discover(parsed.param.mbs_session_id, parsed.param.supp_feat, &answer);
+        CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+        CHECK(answer.list && answer.list->count == 1);
+
+        /* the 200 answer is an array of the binding */
+        memset(&message, 0, sizeof(message));
+        message.PcfMbsBindingList = answer.list;
+        response = ogs_sbi_build_response(&message, OGS_SBI_HTTP_STATUS_OK);
+        CHECK(response != NULL);
+        if (response) {
+            CHECK(response->http.content && response->http.content[0] == '[');
+            ogs_sbi_message_free(&parsed);
+            response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+            response->h.uri = ogs_strdup("http://bsf.example/nbsf-management/v1/pcf-mbs-bindings");
+            CHECK_INT(OGS_OK, ogs_sbi_parse_response(&parsed, response));
+            CHECK(parsed.PcfMbsBindingList != NULL);
+            CHECK(parsed.PcfMbsBindingList && parsed.PcfMbsBindingList->count == 1);
+            if (parsed.PcfMbsBindingList && parsed.PcfMbsBindingList->count == 1) {
+                OpenAPI_pcf_mbs_binding_t *got = parsed.PcfMbsBindingList->first->data;
+
+                CHECK_STR("pcf.example", got->pcf_fqdn);
+                CHECK_STR("0", got->supp_feat);
+            }
+            ogs_sbi_response_free(response);
+        }
+        bsf_mbs_answer_clear(&answer);
+    }
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+
+    /* the empty array of a session without binding */
+    bsf_mbs_binding_discover(TMGI("000071"), NULL, &answer);
+    memset(&message, 0, sizeof(message));
+    message.PcfMbsBindingList = answer.list;
+    response = ogs_sbi_build_response(&message, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(response != NULL);
+    if (response) {
+        CHECK_STR("[]", response->http.content);
+        response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+        response->h.uri = ogs_strdup("http://bsf.example/nbsf-management/v1/pcf-mbs-bindings");
+        CHECK_INT(OGS_OK, ogs_sbi_parse_response(&parsed, response));
+        CHECK(parsed.PcfMbsBindingList != NULL);
+        CHECK(parsed.PcfMbsBindingList && parsed.PcfMbsBindingList->count == 0);
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_response_free(response);
+    }
+    bsf_mbs_answer_clear(&answer);
+
+    /* PATCH {apiRoot}/nbsf-management/v1/pcf-mbs-bindings/{bindingId} with the merge patch of the PcfMbsBindingPatch */
+    pat = patch("{\"pcfFqdn\":\"new.example\"}");
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_PATCH;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS;
+    message.h.resource.component[1] = (char *)"4711";
+    message.http.content_type = (char *)OGS_SBI_CONTENT_MERGE_PATCH_TYPE;
+    message.PcfMbsBindingPatch = pat;
+    request = ogs_sbi_build_request(&message);
+    CHECK(request != NULL);
+    OpenAPI_pcf_mbs_binding_patch_free(pat);
+    if (!request) return;
+    ogs_sbi_header_free(&request->h);
+    memset(&request->h, 0, sizeof(request->h));
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_PATCH);
+    request->h.uri = ogs_strdup("/nbsf-management/v1/pcf-mbs-bindings/4711");
+    CHECK_INT(OGS_OK, ogs_sbi_parse_request(&parsed, request));
+    CHECK_STR("4711", parsed.h.resource.component[1]);
+    CHECK(parsed.PcfMbsBindingPatch != NULL);
+    CHECK(parsed.PcfMbsBinding == NULL);
+    if (parsed.PcfMbsBindingPatch) CHECK_STR("new.example", parsed.PcfMbsBindingPatch->pcf_fqdn);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+
+    /* the 403 of a second registration: ProblemDetails with the cause and the existing PCF as one body */
+    req = binding("{\"mbsSessionId\":" TMGI("000070") ",\"pcfFqdn\":\"other.example\"}");
+    bsf_mbs_binding_register(req, &answer);
+    OpenAPI_pcf_mbs_binding_free(req);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_FORBIDDEN, answer.status);
+    memset(&problem, 0, sizeof(problem));
+    problem.is_status = true;
+    problem.status = answer.status;
+    problem.title = (char *)answer.title;
+    problem.cause = (char *)answer.cause;
+    memset(&message, 0, sizeof(message));
+    message.http.content_type = (char *)"application/problem+json";
+    message.ProblemDetails = &problem;
+    message.AcceptableMbsServInfo = answer.existing;
+    response = ogs_sbi_build_response(&message, answer.status);
+    CHECK(response != NULL);
+    if (response) {
+        CHECK(response->http.content && strstr(response->http.content, "\"cause\":\"EXISTING_BINDING_INFO_FOUND\""));
+        CHECK(response->http.content && strstr(response->http.content, "\"pcfFqdn\":\"pcf.example\""));
+        CHECK(response->http.content && strstr(response->http.content, "\"pcfIpEndPoints\""));
+        response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+        response->h.uri = ogs_strdup("http://bsf.example/nbsf-management/v1/pcf-mbs-bindings");
+        CHECK_INT(OGS_OK, ogs_sbi_parse_response(&parsed, response));
+        CHECK_INT(OGS_SBI_HTTP_STATUS_FORBIDDEN, parsed.res_status);
+        CHECK(parsed.ProblemDetails != NULL);
+        if (parsed.ProblemDetails) CHECK_STR("EXISTING_BINDING_INFO_FOUND", parsed.ProblemDetails->cause);
+        CHECK(parsed.AcceptableMbsServInfo != NULL);
+        if (parsed.AcceptableMbsServInfo) {
+            cJSON *fqdn = cJSON_GetObjectItemCaseSensitive(parsed.AcceptableMbsServInfo, "pcfFqdn");
+
+            CHECK(fqdn && cJSON_IsString(fqdn) && !strcmp(fqdn->valuestring, "pcf.example"));
+            CHECK(cJSON_GetObjectItemCaseSensitive(parsed.AcceptableMbsServInfo, "pcfIpEndPoints") != NULL);
+        }
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_response_free(response);
+    }
+    bsf_mbs_answer_clear(&answer);
+}
+
+int main(void)
+{
+    char dir[] = "/tmp/bsf-mbs-binding-test-XXXXXX";
+    char path[64];
+    FILE *fp;
+    const char *argv[] = { "bsf-mbs-binding", "-c", path, NULL };
+
+    if (!mkdtemp(dir)) return 2;
+    snprintf(path, sizeof(path), "%s/bsf.yaml", dir);
+    fp = fopen(path, "w");
+    if (!fp) return 2;
+    fputs("logger:\n  level: error\n", fp);
+    fclose(fp);
+    if (ogs_app_initialize(NULL, path, argv) != OGS_OK) {
+        fprintf(stderr, "FAIL: cannot initialise the application\n");
+        return 2;
+    }
+    unlink(path);
+    rmdir(dir);
+
+    bsf_mbs_binding_init();
+    ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_ERROR);
+    ogs_sbi_message_init(32, 32);
+
+    test_register_201_representation_5bb1f00f716b();
+    test_register_needs_session_and_address_a1d5aa986695();
+    test_register_existing_403_f92d3f91105c();
+    test_discover_200_array_1a25547aec22();
+    test_discover_without_session_f934c5515038();
+    test_discover_multiple_4d6e6460213e();
+    test_deregister_204_404_c6c035d9124a();
+    test_update_200_204_404_b46944f74ece();
+    test_wire_pcf_mbs_bindings_fe7bb2c1053e();
+
+    ogs_sbi_message_final();
+    bsf_mbs_binding_final();
+    printf("bsf-mbs-binding: %d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}

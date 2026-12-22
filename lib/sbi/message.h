@@ -154,6 +154,7 @@ extern "C" {
                                                     "network-slice-information"
 
 #define OGS_SBI_RESOURCE_NAME_PCF_BINDINGS          "pcfBindings"
+#define OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS      "pcf-mbs-bindings"
 
 #define OGS_SBI_RESOURCE_NAME_EXCHANGE_CAPABILITY   "exchange-capability"
 
@@ -408,6 +409,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_IP_DOMAIN                     "ipDomain"
 #define OGS_SBI_PARAM_MAC_ADDR48                    "macAddr48"
 #define OGS_SBI_PARAM_SUPP_FEAT                     "supp-feat"
+#define OGS_SBI_PARAM_MBS_SESSION_ID                "mbs-session-id"
 #define OGS_SBI_PARAM_BSF_SUPI                      "supi"
 #define OGS_SBI_PARAM_BSF_GPSI                      "gpsi"
 #define OGS_SBI_PARAM_HOME_PLMN_ID                  "home-plmn-id"
@@ -589,6 +591,7 @@ typedef struct ogs_sbi_message_s {
         char *supp_feat;
         char *bsf_supi;
         char *bsf_gpsi;
+        char *mbs_session_id;   /* Nbsf_Management query "mbs-session-id", the MbsSessionId as JSON (TS 29.521 table 5.3.9.3.2-1) */
 
         bool home_plmn_id_presence;
         ogs_plmn_id_t home_plmn_id;
@@ -662,6 +665,9 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_authorized_network_slice_info_t *AuthorizedNetworkSliceInfo;
     OpenAPI_pcf_binding_t *PcfBinding;
     OpenAPI_pcf_binding_patch_t *PcfBindingPatch;
+    OpenAPI_pcf_mbs_binding_t *PcfMbsBinding;
+    OpenAPI_pcf_mbs_binding_patch_t *PcfMbsBindingPatch;
+    OpenAPI_list_t *PcfMbsBindingList;      /* the array(PcfMbsBinding) of a GET answer, of OpenAPI_pcf_mbs_binding_t */
     OpenAPI_app_session_context_t *AppSessionContext;
     OpenAPI_app_session_context_update_data_patch_t
         *AppSessionContextUpdateDataPatch;
@@ -703,8 +709,9 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_charging_data_request_t *ChargingDataRequest;
     OpenAPI_charging_data_response_t *ChargingDataResponse;
     OpenAPI_charging_notify_request_t *ChargingNotifyRequest;
-    /* The AcceptableMbsServInfo members (accMbsServInfo, accMaxMbsBw) of a problem details body of
-     * Npcf_MBSPolicyControl (TS 29.537 MbsExtProblemDetails), as the JSON object; NULL when it has none. */
+    /* The members that MbsExtProblemDetails adds to a problem details body, as one JSON object; NULL when it has none:
+     * accMbsServInfo and accMaxMbsBw (Npcf_MBSPolicyControl, TS 29.537) or pcfFqdn and pcfIpEndPoints
+     * (Nbsf_Management, TS 29.521). */
     cJSON *AcceptableMbsServInfo;
 
     ogs_sbi_links_t *links;

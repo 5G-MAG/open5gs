@@ -218,6 +218,17 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_pcf_binding_free(message->PcfBinding);
     if (message->PcfBindingPatch)
         OpenAPI_pcf_binding_patch_free(message->PcfBindingPatch);
+    if (message->PcfMbsBinding)
+        OpenAPI_pcf_mbs_binding_free(message->PcfMbsBinding);
+    if (message->PcfMbsBindingPatch)
+        OpenAPI_pcf_mbs_binding_patch_free(message->PcfMbsBindingPatch);
+    if (message->PcfMbsBindingList) {
+        OpenAPI_lnode_t *node;
+
+        OpenAPI_list_for_each(message->PcfMbsBindingList, node)
+            OpenAPI_pcf_mbs_binding_free(node->data);
+        OpenAPI_list_free(message->PcfMbsBindingList);
+    }
     if (message->AppSessionContext)
         OpenAPI_app_session_context_free(message->AppSessionContext);
     if (message->AppSessionContextUpdateDataPatch)
@@ -857,6 +868,10 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_SUPP_FEAT, message->param.supp_feat);
     }
+    if (message->param.mbs_session_id) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_MBS_SESSION_ID, message->param.mbs_session_id);
+    }
     if (message->param.bsf_supi) {
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_BSF_SUPI, message->param.bsf_supi);
@@ -1353,6 +1368,8 @@ int ogs_sbi_parse_request(
             message->param.mac_addr48 = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_SUPP_FEAT)) {
             message->param.supp_feat = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_MBS_SESSION_ID)) {
+            message->param.mbs_session_id = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_BSF_SUPI)) {
             message->param.bsf_supi = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_BSF_GPSI)) {
@@ -1865,6 +1882,26 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_pcf_binding_patch_convertToJSON(
                 message->PcfBindingPatch);
         ogs_assert(item);
+    } else if (message->PcfMbsBinding) {
+        item = OpenAPI_pcf_mbs_binding_convertToJSON(message->PcfMbsBinding);
+        ogs_assert(item);
+    } else if (message->PcfMbsBindingPatch) {
+        item = OpenAPI_pcf_mbs_binding_patch_convertToJSON(
+                message->PcfMbsBindingPatch);
+        ogs_assert(item);
+    } else if (message->PcfMbsBindingList) {
+        OpenAPI_lnode_t *node;
+
+        /* The answer to a discovery is an array, an empty one when no binding matches.
+         * Basis: 3GPP TS 29.521 V19.7.0, clause 4.2.4.4. */
+        item = cJSON_CreateArray();
+        ogs_assert(item);
+        OpenAPI_list_for_each(message->PcfMbsBindingList, node) {
+            cJSON *binding = OpenAPI_pcf_mbs_binding_convertToJSON(node->data);
+
+            ogs_assert(binding);
+            cJSON_AddItemToArray(item, binding);
+        }
     } else if (message->AppSessionContext) {
         item = OpenAPI_app_session_context_convertToJSON(
                 message->AppSessionContext);
@@ -2056,22 +2093,24 @@ static int parse_json(ogs_sbi_message_t *message,
         !strncmp(content_type, OGS_SBI_CONTENT_PROBLEM_TYPE,
             strlen(OGS_SBI_CONTENT_PROBLEM_TYPE))) {
         message->ProblemDetails = OpenAPI_problem_details_parseFromJSON(item);
-        /* The members accMbsServInfo and accMaxMbsBw of the ProblemDetails body are the acceptable service information.
+        /* The members accMbsServInfo and accMaxMbsBw of the ProblemDetails body are the acceptable service information,
+         * and pcfFqdn and pcfIpEndPoints the existing PCF of a binding.
          * Basis: 3GPP TS 29.537 V19.4.0, clause 6.2.6.4.1. */
-        if (cJSON_GetObjectItemCaseSensitive(item, "accMbsServInfo") ||
-                cJSON_GetObjectItemCaseSensitive(item, "accMaxMbsBw")) {
-            cJSON *member;
+        {
+            static const char *const names[] = { "accMbsServInfo", "accMaxMbsBw", "pcfFqdn", "pcfIpEndPoints" };
+            size_t i;
 
-            message->AcceptableMbsServInfo = cJSON_CreateObject();
-            ogs_assert(message->AcceptableMbsServInfo);
-            member = cJSON_GetObjectItemCaseSensitive(item, "accMbsServInfo");
-            if (member)
-                cJSON_AddItemToObject(message->AcceptableMbsServInfo, "accMbsServInfo",
-                        cJSON_Duplicate(member, 1));
-            member = cJSON_GetObjectItemCaseSensitive(item, "accMaxMbsBw");
-            if (member)
-                cJSON_AddItemToObject(message->AcceptableMbsServInfo, "accMaxMbsBw",
-                        cJSON_Duplicate(member, 1));
+            for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+                cJSON *member = cJSON_GetObjectItemCaseSensitive(item, names[i]);
+
+                if (!member)
+                    continue;
+                if (!message->AcceptableMbsServInfo) {
+                    message->AcceptableMbsServInfo = cJSON_CreateObject();
+                    ogs_assert(message->AcceptableMbsServInfo);
+                }
+                cJSON_AddItemToObject(message->AcceptableMbsServInfo, names[i], cJSON_Duplicate(member, 1));
+            }
         }
     } else if (content_type &&
                 !strncmp(content_type, OGS_SBI_CONTENT_PATCH_TYPE,
@@ -3189,6 +3228,56 @@ static int parse_json(ogs_sbi_message_t *message,
                     END
                     break;
                 }
+
+            CASE(OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS)
+                /* The bodies of the resources are PcfMbsBinding, PcfMbsBindingPatch and the array of a discovery.
+                 * Basis: 3GPP TS 29.521 V19.7.0, clause 5.3.9.3.1. */
+                if (message->h.resource.component[1]) {
+                    if (message->res_status == 0 && message->h.method &&
+                            !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_PATCH)) {
+                        message->PcfMbsBindingPatch =
+                            OpenAPI_pcf_mbs_binding_patch_parseFromJSON(item);
+                        if (!message->PcfMbsBindingPatch) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    } else if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                        message->PcfMbsBinding =
+                            OpenAPI_pcf_mbs_binding_parseFromJSON(item);
+                        if (!message->PcfMbsBinding) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                } else if (message->h.method &&
+                        !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_GET)) {
+                    if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                        cJSON *element = NULL;
+
+                        message->PcfMbsBindingList = OpenAPI_list_create();
+                        ogs_assert(message->PcfMbsBindingList);
+                        cJSON_ArrayForEach(element, item) {
+                            OpenAPI_pcf_mbs_binding_t *binding =
+                                OpenAPI_pcf_mbs_binding_parseFromJSON(element);
+
+                            if (!binding) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                                break;
+                            }
+                            OpenAPI_list_add(message->PcfMbsBindingList, binding);
+                        }
+                    }
+                } else if (message->res_status == 0 ||
+                        message->res_status == OGS_SBI_HTTP_STATUS_CREATED) {
+                    message->PcfMbsBinding =
+                        OpenAPI_pcf_mbs_binding_parseFromJSON(item);
+                    if (!message->PcfMbsBinding) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                }
+                break;
 
             DEFAULT
                 rv = OGS_ERROR;

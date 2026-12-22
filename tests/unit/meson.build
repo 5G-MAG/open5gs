@@ -75,6 +75,14 @@ pcf_mbs_auth_unit_exe = executable('pcf-mbs-auth',
 
 test('pcf-mbs-auth', pcf_mbs_auth_unit_exe, is_parallel : false, suite: 'unit')
 
+bsf_mbs_binding_unit_exe = executable('bsf-mbs-binding',
+    sources : files('bsf-mbs-binding-test.c'),
+    include_directories : include_directories('../../src/bsf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libbsf_dep)
+
+test('bsf-mbs-binding', bsf_mbs_binding_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_unit_exe = executable('smf-mbs',
     sources : files('smf-mbs-test.c'),
     include_directories : include_directories('../../src/smf'),
