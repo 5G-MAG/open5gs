@@ -381,12 +381,62 @@ static void gtp_qos_monitoring_test(abts_case *tc, void *data)
     ogs_pkbuf_free(pkbuf);
 }
 
+/*
+ * The DL MBS QFI Sequence Number that the MB-UPF puts in the PDU Session Container of the MBS data it sends over N19mb is read by the
+ * UPF, which forwards it unmodified:
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall forward the MBS DL QFI Sequence Number in the PDU Session Container (see TS 38.415 [34]) of MBS data packets received from the MB-UPF unmodified.”
+ * TS 38.415 V19.2.0 clause 5.5.3.24: “This parameter indicates the sequence number as assigned by the MB-UPF associated with a given MBS QoS Flow.”
+ */
+static void gtp_mbs_sequence_number_test(abts_case *tc, void *data)
+{
+    static const uint8_t payload[] = { 0x45, 0x00, 0x00, 0x14 };
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_gtp2_header_desc_t send, desc;
+    int len;
+
+    /* the number and the QFI come back from what the encoder wrote */
+    pkbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_PKT_LEN);
+    ogs_pkbuf_reserve(pkbuf, 64);
+    ogs_pkbuf_put_data(pkbuf, payload, sizeof(payload));
+    memset(&send, 0, sizeof(send));
+    send.type = OGS_GTPU_MSGTYPE_GPDU;
+    send.pdu_type = OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION;
+    send.qos_flow_identifier = 9;
+    send.mbs_sequence_number_presence = true;
+    send.mbs_sequence_number = 0x01020304;
+    ogs_gtp2_encapsulate_header(&send, pkbuf);
+
+    len = ogs_gtpu_parse_header(&desc, pkbuf);
+    ABTS_INT_EQUAL(tc, (int)(pkbuf->len - sizeof(payload)), len);
+    ABTS_INT_EQUAL(tc, OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION, desc.pdu_type);
+    ABTS_INT_EQUAL(tc, 9, desc.qos_flow_identifier);
+    ABTS_TRUE(tc, desc.mbs_sequence_number_presence);
+    ABTS_TRUE(tc, desc.mbs_sequence_number == 0x01020304);
+    ABTS_TRUE(tc, !desc.qm.qmp);
+    ogs_pkbuf_free(pkbuf);
+
+    /* without the number, the frame of four octets is as it was */
+    pkbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_PKT_LEN);
+    ogs_pkbuf_reserve(pkbuf, 64);
+    ogs_pkbuf_put_data(pkbuf, payload, sizeof(payload));
+    send.mbs_sequence_number_presence = false;
+    send.mbs_sequence_number = 0;
+    ogs_gtp2_encapsulate_header(&send, pkbuf);
+
+    len = ogs_gtpu_parse_header(&desc, pkbuf);
+    ABTS_INT_EQUAL(tc, (int)(pkbuf->len - sizeof(payload)), len);
+    ABTS_INT_EQUAL(tc, 9, desc.qos_flow_identifier);
+    ABTS_TRUE(tc, !desc.mbs_sequence_number_presence);
+    ogs_pkbuf_free(pkbuf);
+}
+
 abts_suite *test_gtp_message(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
 
     abts_run_test(suite, gtp_message_test1, NULL);
     abts_run_test(suite, gtp_qos_monitoring_test, NULL);
+    abts_run_test(suite, gtp_mbs_sequence_number_test, NULL);
 
     return suite;
 }
