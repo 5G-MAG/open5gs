@@ -48,6 +48,26 @@ ogs_sbi_request_t *nef_tmgi_build_deallocate(nef_res_t *res, void *data);
 /* The TmgiAllocResponse for \p content, the TmgiAllocated of the MB-SMF; NULL if it is not JSON. \p supp_feat is the AF's. */
 char *nef_tmgi_wrap_allocated(const char *content, const char *supp_feat);
 
+/*
+ * The MB-SMF has no notification of the expiry of a TMGI, so the NEF watches the expiry time of the TMGIs of an allocation for
+ * the AF that gave a notification URI, and notifies it (ExpiryNotif, POST to the URI) when the time has come.
+ */
+
+/*
+ * Watch \p tmgis (a JSON array of Tmgi) until \p expiration_time (a DateTime). The TMGIs leave the records that watch them
+ * (the refresh of a TMGI moves it to the new time), and \p notif_uri, or the one of a record they left when it is NULL, is
+ * where the notification goes. NULL, with nothing watched, if there is no URI or no valid time.
+ */
+nef_res_t *nef_tmgi_track(const char *notif_uri, cJSON *tmgis, const char *expiration_time);
+/* Stop watching \p tmgis, a JSON array of Tmgi (they were deallocated) */
+void nef_tmgi_untrack(cJSON *tmgis);
+/* The ExpiryNotif of the record \p rec as JSON text (cJSON_free), NULL if it has no TMGI */
+char *nef_tmgi_expiry_notif(nef_res_t *rec);
+/* The time from \p now to \p expiration_time: 0 if it has passed, negative if it is not a DateTime */
+ogs_time_t nef_tmgi_expiry_delay(const char *expiration_time, ogs_time_t now);
+/* The timer of \p rec has run out: the AF is notified and the record ends */
+void nef_tmgi_expired(nef_res_t *rec);
+
 /* POST /allocate and POST /deallocate of the AF */
 void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request);
 

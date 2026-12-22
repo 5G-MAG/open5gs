@@ -592,8 +592,17 @@ static void test_tmgi_checks(void)
     cJSON_Delete(doc);
 
     doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"notificationUri\":\"http://af/n\"}");
-    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 501);
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"notificationUri\":1}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
     CHECK_STR("notificationUri", detail);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"requestTestNotification\":true}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 501);
+    CHECK_STR("requestTestNotification", detail);
     cJSON_Delete(doc);
 
     doc = cJSON_Parse("{\"afId\":\"af\",\"tmgis\":[{\"mbsServiceId\":\"000001\"}]}");
@@ -609,6 +618,111 @@ static void test_tmgi_checks(void)
     CHECK(nef_tmgi_check_deallocate(doc, &detail, &cause) == 400);
     CHECK_STR("afId", detail);
     cJSON_Delete(doc);
+}
+
+/*
+ * Cases 316c3dd4a086, ef825b833bfa and 9f3550d7c50e: the MB-SMF has no notification of the expiry of a TMGI, so the NEF watches the
+ * expiry time the MB-SMF returned and notifies the AF that gave a notification URI; a refresh moves the TMGIs it names to the new
+ * time, a deallocation ends the watch.
+ * TS 29.522 V19.7.0 clause 4.4.29.2.4: “This procedure is used by the NEF to notify an already subscribed AF of timer expiry for previously allocated MBS TMGI(s).”
+ */
+static void test_tmgi_expiry_tracking(void)
+{
+    ogs_time_t now = ogs_time_now();
+    char *later = ogs_sbi_gmtime_string(now + ogs_time_from_sec(60));
+    char *text = NULL;
+    cJSON *x = cJSON_Parse("{\"mbsServiceId\":\"AB0001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}");
+    cJSON *y = cJSON_Parse("{\"mbsServiceId\":\"AB0002\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}");
+    cJSON *z = cJSON_Parse("{\"mbsServiceId\":\"AB0003\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}");
+    cJSON *list = cJSON_CreateArray(), *got = NULL, *want = NULL;
+    nef_res_t *a, *b;
+    ogs_time_t delay;
+
+    CHECK(later != NULL);
+    cJSON_AddItemToArray(list, cJSON_Duplicate(x, 1));
+    cJSON_AddItemToArray(list, cJSON_Duplicate(y, 1));
+    a = nef_tmgi_track("http://af/n", list, later);
+    CHECK(a != NULL);
+    CHECK(nef_res_count(NEF_RES_TMGI_ALLOC) == 1);
+
+    /* the refresh of x, with no URI of its own, keeps the URI of the AF; y stays with the first record */
+    cJSON_Delete(list);
+    list = cJSON_CreateArray();
+    cJSON_AddItemToArray(list, cJSON_Duplicate(x, 1));
+    b = nef_tmgi_track(NULL, list, later);
+    CHECK(b != NULL && b != a);
+    CHECK(nef_res_count(NEF_RES_TMGI_ALLOC) == 2);
+    CHECK(b && b->af_notif_uri && !strcmp(b->af_notif_uri, "http://af/n"));
+    text = a ? nef_tmgi_expiry_notif(a) : NULL;
+    got = text ? cJSON_Parse(text) : NULL;
+    want = cJSON_CreateObject();
+    cJSON_AddItemToObject(want, "tmgis", cJSON_CreateArray());
+    cJSON_AddItemToArray(cJSON_GetObjectItemCaseSensitive(want, "tmgis"), cJSON_Duplicate(y, 1));
+    CHECK(got && cJSON_Compare(got, want, 1));
+    cJSON_Delete(got);
+    cJSON_Delete(want);
+    if (text)
+        cJSON_free(text);
+
+    /* a TMGI nobody asked a notification for is not watched */
+    cJSON_Delete(list);
+    list = cJSON_CreateArray();
+    cJSON_AddItemToArray(list, cJSON_Duplicate(z, 1));
+    CHECK(nef_tmgi_track(NULL, list, later) == NULL);
+    CHECK(nef_res_count(NEF_RES_TMGI_ALLOC) == 2);
+
+    /* the deallocation of y ends the first record, that of x the second */
+    cJSON_Delete(list);
+    list = cJSON_CreateArray();
+    cJSON_AddItemToArray(list, cJSON_Duplicate(y, 1));
+    nef_tmgi_untrack(list);
+    CHECK(nef_res_count(NEF_RES_TMGI_ALLOC) == 1);
+    cJSON_Delete(list);
+    list = cJSON_CreateArray();
+    cJSON_AddItemToArray(list, cJSON_Duplicate(x, 1));
+    nef_tmgi_untrack(list);
+    CHECK(nef_res_count(NEF_RES_TMGI_ALLOC) == 0);
+
+    delay = nef_tmgi_expiry_delay(later, now);
+    CHECK(delay > ogs_time_from_sec(58) && delay <= ogs_time_from_sec(61));
+    CHECK(nef_tmgi_expiry_delay("2001-01-01T00:00:00Z", now) == 0);
+    CHECK(nef_tmgi_expiry_delay("not a time", now) < 0);
+
+    cJSON_Delete(list);
+    cJSON_Delete(x);
+    cJSON_Delete(y);
+    cJSON_Delete(z);
+    ogs_free(later);
+    nef_res_remove_all();
+}
+
+static void test_tmgi_expiry_timer(void)
+{
+    cJSON *x = cJSON_Parse("{\"mbsServiceId\":\"AB0001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}");
+    cJSON *list = cJSON_CreateArray();
+    nef_res_t *rec;
+    ogs_event_t *e = NULL;
+    ogs_pool_id_t id = 0;
+
+    /* a time that has passed is the notification of the AF at once: the timer queues the event that ends the record */
+    cJSON_AddItemToArray(list, x);
+    rec = nef_tmgi_track("http://127.77.0.99:9/n", list, "2001-01-01T00:00:00Z");
+    CHECK(rec != NULL);
+    id = rec ? rec->id : 0;
+    ogs_msleep(20);
+    ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+    CHECK(ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK && e != NULL);
+    CHECK(e && e->id == NEF_EVT_TMGI_EXPIRY);
+    CHECK(e && OGS_POINTER_TO_UINT(e->sbi.data) == id);
+    CHECK(nef_res_find_by_id(id) == rec);
+    if (rec)
+        nef_tmgi_expired(rec);
+    CHECK(nef_res_find_by_id(id) == NULL);
+    CHECK(nef_res_count(NEF_RES_TMGI_ALLOC) == 0);
+    if (e)
+        ogs_event_free(e);
+    cJSON_Delete(list);
+    nef_res_remove_all();
 }
 
 int main(void)
@@ -630,6 +744,8 @@ int main(void)
     test_tmgi_requests();
     test_tmgi_response_wrap();
     test_tmgi_checks();
+    test_tmgi_expiry_tracking();
+    test_tmgi_expiry_timer();
     test_location_segment();
     test_required_attributes();
     test_merge_patch();

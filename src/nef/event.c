@@ -50,6 +50,9 @@ const char *nef_event_get_name(nef_event_t *e)
     case OGS_EVENT_SBI_TIMER:
         return OGS_EVENT_NAME_SBI_TIMER;
 
+    case NEF_EVT_TMGI_EXPIRY:
+        return "NEF_EVT_TMGI_EXPIRY";
+
     default:
         break;
     }

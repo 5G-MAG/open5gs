@@ -28,6 +28,14 @@ extern "C" {
 
 typedef struct nef_res_s nef_res_t;
 
+typedef enum {
+    NEF_EVT_BASE = OGS_MAX_NUM_OF_PROTO_EVENT,
+
+    NEF_EVT_TMGI_EXPIRY,        /* the timer of the TMGIs of a NEF_RES_TMGI_ALLOC; h.sbi.data is the id of the resource */
+
+    NEF_EVT_TOP,
+} nef_event_e;
+
 typedef struct nef_event_s {
     ogs_event_t h;
     nef_res_t *res;

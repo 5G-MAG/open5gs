@@ -515,6 +515,16 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
         }
         break;
 
+    case NEF_EVT_TMGI_EXPIRY:
+        ogs_assert(e);
+
+        res = nef_res_find_by_id(OGS_POINTER_TO_UINT(e->h.sbi.data));
+        if (res && res->kind == NEF_RES_TMGI_ALLOC)
+            nef_tmgi_expired(res);
+        else
+            ogs_error("The TMGI expiry record has already gone");
+        break;
+
     default:
         ogs_error("No handler for event %s", nef_event_get_name(e));
         break;

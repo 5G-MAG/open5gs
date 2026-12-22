@@ -225,6 +225,8 @@ void nef_res_remove(nef_res_t *res)
         ogs_free(res->af_notif_uri);
     if (res->pending_notif_uri)
         ogs_free(res->pending_notif_uri);
+    if (res->timer)
+        ogs_timer_delete(res->timer);
 
     ogs_pool_id_free(&nef_res_pool, res);
 }

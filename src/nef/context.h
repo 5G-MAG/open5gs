@@ -57,6 +57,7 @@ typedef enum {
     NEF_RES_MBS_USER_SERVICE,
     NEF_RES_MBS_INGEST_SESSION,
     NEF_RES_MBS_INGEST_SUBSC,
+    NEF_RES_TMGI_ALLOC,         /* the TMGIs of an allocation whose expiry the NEF reports to the AF */
     NEF_RES_TMGI_OP,            /* a TMGI allocation or deallocation of an AF while the MB-SMF has not answered */
     NEF_RES_MAX,
 } nef_res_kind_e;
@@ -89,6 +90,7 @@ typedef struct nef_res_s {
     char *pending_body;         /* the body of the PUT or PATCH sent to the producer and not answered yet */
     char *af_notif_uri;         /* the notification URI of the AF, for a subscription; the producer holds the NEF's own */
     char *pending_notif_uri;    /* the one of the PUT or PATCH not answered yet */
+    ogs_timer_t *timer;         /* the expiry of the TMGIs of a NEF_RES_TMGI_ALLOC */
 } nef_res_t;
 
 void nef_context_init(void);
