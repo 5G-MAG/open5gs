@@ -299,6 +299,10 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
                 message->MbsPolicyCtxtDataUpdate);
     if (message->MbsPolicyData)
         OpenAPI_mbs_policy_data_free(message->MbsPolicyData);
+    if (message->MbsAppSessionCtxt)
+        OpenAPI_mbs_app_session_ctxt_free(message->MbsAppSessionCtxt);
+    if (message->MbsAppSessionCtxtPatch)
+        OpenAPI_mbs_app_session_ctxt_patch_free(message->MbsAppSessionCtxtPatch);
     if (message->ChargingDataRequest)
         OpenAPI_charging_data_request_free(message->ChargingDataRequest);
     if (message->ChargingDataResponse)
@@ -1991,6 +1995,14 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->MbsPolicyData) {
         item = OpenAPI_mbs_policy_data_convertToJSON(
                 message->MbsPolicyData);
+        ogs_assert(item);
+    } else if (message->MbsAppSessionCtxt) {
+        item = OpenAPI_mbs_app_session_ctxt_convertToJSON(
+                message->MbsAppSessionCtxt);
+        ogs_assert(item);
+    } else if (message->MbsAppSessionCtxtPatch) {
+        item = OpenAPI_mbs_app_session_ctxt_patch_convertToJSON(
+                message->MbsAppSessionCtxtPatch);
         ogs_assert(item);
     } else if (message->ChargingDataRequest) {
         item = OpenAPI_charging_data_request_convertToJSON(
@@ -3694,6 +3706,39 @@ static int parse_json(ogs_sbi_message_t *message,
                             rv = OGS_ERROR;
                             ogs_error("JSON parse error");
                         }
+                    }
+                }
+                break;
+
+            DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
+        case OpenAPI_service_name_npcf_mbspolicyauth:
+            /* The MbsAppSessionCtxt of a Create request and of a 201, 200 answer, and the MbsAppSessionCtxtPatch of a
+             * Modify request; a body of an error response is a problem details, parsed above.
+             * Basis: 3GPP TS 29.537 V19.4.0, clause 6.2.3.2.3.1. */
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_CONTEXTS)
+                if (message->res_status == 0 && message->h.method &&
+                        !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_PATCH)) {
+                    message->MbsAppSessionCtxtPatch =
+                        OpenAPI_mbs_app_session_ctxt_patch_parseFromJSON(item);
+                    if (!message->MbsAppSessionCtxtPatch) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                } else if (message->res_status == 0 ||
+                        message->res_status == OGS_SBI_HTTP_STATUS_CREATED ||
+                        message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                    message->MbsAppSessionCtxt =
+                        OpenAPI_mbs_app_session_ctxt_parseFromJSON(item);
+                    if (!message->MbsAppSessionCtxt) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
                     }
                 }
                 break;

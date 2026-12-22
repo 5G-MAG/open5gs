@@ -67,6 +67,14 @@ pcf_mbs_policy_unit_exe = executable('pcf-mbs-policy',
 
 test('pcf-mbs-policy', pcf_mbs_policy_unit_exe, is_parallel : false, suite: 'unit')
 
+pcf_mbs_auth_unit_exe = executable('pcf-mbs-auth',
+    sources : files('pcf-mbs-auth-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-auth', pcf_mbs_auth_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_unit_exe = executable('smf-mbs',
     sources : files('smf-mbs-test.c'),
     include_directories : include_directories('../../src/smf'),

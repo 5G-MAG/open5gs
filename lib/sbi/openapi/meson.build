@@ -1890,6 +1890,8 @@ libsbi_openapi_sources = files('''
     model/tmgi_allocated.c
     model/tunnel_address.c
     model/update_rsp_data.c
+    model/mbs_app_session_ctxt.c
+    model/mbs_app_session_ctxt_patch.c
     model/mbs_charging_data.c
     model/mbs_error_report.c
     model/mbs_failure_code.c

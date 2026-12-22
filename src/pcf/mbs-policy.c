@@ -21,6 +21,8 @@
 #include "ogs-app.h"
 
 static ogs_list_t policy_list;
+static ogs_list_t appctx_list;
+static int area_sess_pol_id_last;
 
 typedef struct authorized_s {
     ogs_lnode_t lnode;
@@ -65,7 +67,9 @@ pcf_mbs_config_t *pcf_mbs_config(void)
 void pcf_mbs_policy_init(void)
 {
     ogs_list_init(&policy_list);
+    ogs_list_init(&appctx_list);
     ogs_list_init(&authorized_list);
+    area_sess_pol_id_last = 0;
     pcf_mbs_config_default(&self_config);
 }
 
@@ -78,10 +82,25 @@ static void policy_free(pcf_mbs_policy_t *policy)
     ogs_free(policy);
 }
 
+static void appctx_free(pcf_mbs_appctx_t *appctx)
+{
+    if (appctx->id) ogs_free(appctx->id);
+    if (appctx->session_key) ogs_free(appctx->session_key);
+    if (appctx->ctxt) OpenAPI_mbs_app_session_ctxt_free(appctx->ctxt);
+    if (appctx->decision) OpenAPI_mbs_policy_decision_free(appctx->decision);
+    ogs_free(appctx);
+}
+
 void pcf_mbs_policy_final(void)
 {
     pcf_mbs_policy_t *policy, *next;
+    pcf_mbs_appctx_t *appctx, *actx_next;
     authorized_t *authorized, *anext;
+
+    ogs_list_for_each_safe(&appctx_list, actx_next, appctx) {
+        ogs_list_remove(&appctx_list, appctx);
+        appctx_free(appctx);
+    }
 
     ogs_list_for_each_safe(&policy_list, next, policy) {
         ogs_list_remove(&policy_list, policy);
@@ -563,6 +582,7 @@ void pcf_mbs_answer_clear(pcf_mbs_answer_t *answer)
 {
     ogs_assert(answer);
     if (answer->data) OpenAPI_mbs_policy_data_free(answer->data);
+    if (answer->app_data) OpenAPI_mbs_app_session_ctxt_free(answer->app_data);
     if (answer->acceptable) cJSON_Delete(answer->acceptable);
     memset(answer, 0, sizeof(*answer));
 }
@@ -597,6 +617,20 @@ static void fail(pcf_mbs_answer_t *answer, pcf_mbs_result_e result, cJSON *accep
         answer->status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
         answer->cause = "MBS_POLICY_CONTEXT_DENIED";
         answer->title = "MBS policy context denied";
+        break;
+    case PCF_MBS_MANDATORY_IE_INCORRECT:
+        /* A mandatory attribute with a value that cannot be handled is the incorrect mandatory IE of a 400 answer.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+        answer->status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        answer->cause = "MANDATORY_IE_INCORRECT";
+        answer->title = "Mandatory IE incorrect";
+        break;
+    case PCF_MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND:
+        /* The cause of a context that does not exist is its own.
+         * Basis: 3GPP TS 29.537 V19.4.0, clause 5.3.2.3.2. */
+        answer->status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+        answer->cause = "MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND";
+        answer->title = "MBS application session context not found";
         break;
     default:
         answer->status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
@@ -880,4 +914,230 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
         }
     }
     return OGS_OK;
+}
+
+/* An MBS Application Session Context (Npcf_MBSPolicyAuthorization) */
+
+pcf_mbs_appctx_t *pcf_mbs_appctx_find(const char *id)
+{
+    pcf_mbs_appctx_t *appctx;
+
+    if (!id) return NULL;
+    ogs_list_for_each(&appctx_list, appctx)
+        if (!strcmp(appctx->id, id)) return appctx;
+    return NULL;
+}
+
+/* The representation of a context: reqForLocDepMbs is only in a request, areaSessPolId only in the answer to the
+ * creation and contactPcfInd only in the answer to an update.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.2.6.2.2. */
+static OpenAPI_mbs_app_session_ctxt_t *appctx_representation(const pcf_mbs_appctx_t *appctx, bool created, bool contact)
+{
+    OpenAPI_mbs_app_session_ctxt_t *copy = DUP(mbs_app_session_ctxt, appctx->ctxt);
+
+    ogs_assert(copy);
+    copy->is_req_for_loc_dep_mbs = false;
+    copy->is_area_sess_pol_id = created && appctx->is_area_sess_pol_id;
+    copy->area_sess_pol_id = copy->is_area_sess_pol_id ? appctx->area_sess_pol_id : 0;
+    copy->is_contact_pcf_ind = contact;
+    copy->contact_pcf_ind = contact;
+    return copy;
+}
+
+/* RFC 7396: the members of the patch replace those of the target, an object is merged, a null removes */
+static void json_merge_patch(cJSON *target, const cJSON *patch)
+{
+    const cJSON *member;
+
+    cJSON_ArrayForEach(member, patch) {
+        cJSON *current = cJSON_GetObjectItemCaseSensitive(target, member->string);
+
+        if (cJSON_IsNull(member)) {
+            if (current) cJSON_DeleteItemFromObjectCaseSensitive(target, member->string);
+        } else if (cJSON_IsObject(member) && cJSON_IsObject(current)) {
+            json_merge_patch(current, member);
+        } else if (current) {
+            cJSON_ReplaceItemInObjectCaseSensitive(target, member->string, cJSON_Duplicate(member, 1));
+        } else {
+            cJSON_AddItemToObject(target, member->string, cJSON_Duplicate(member, 1));
+        }
+    }
+}
+
+/* The service information that a patch makes of the stored one: the requested modifications, as a merge patch, so that
+ * a media component that the patch does not mention stays.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.3.2.3.2. */
+static OpenAPI_mbs_service_info_t *service_info_patched(const OpenAPI_mbs_service_info_t *stored,
+        const OpenAPI_mbs_service_info_t *patch)
+{
+    cJSON *target, *modifications;
+    OpenAPI_mbs_service_info_t *merged;
+
+    if (!stored) return DUP(mbs_service_info, patch);
+    target = OpenAPI_mbs_service_info_convertToJSON((OpenAPI_mbs_service_info_t *)stored);
+    modifications = OpenAPI_mbs_service_info_convertToJSON((OpenAPI_mbs_service_info_t *)patch);
+    ogs_assert(target && modifications);
+    json_merge_patch(target, modifications);
+    merged = OpenAPI_mbs_service_info_parseFromJSON(target);
+    cJSON_Delete(target);
+    cJSON_Delete(modifications);
+    return merged;
+}
+
+/* The MBS policies of the context are those that the MB-SMF is given for the MBS session, so another context of the
+ * same MBS session leaves them as they are */
+static void appctx_policies_hold(pcf_mbs_appctx_t *appctx, OpenAPI_mbs_policy_decision_t *decision)
+{
+    if (appctx->decision) OpenAPI_mbs_policy_decision_free(appctx->decision);
+    appctx->decision = decision;
+    pcf_mbs_authorized_decision_set(appctx->session_key, DUP(mbs_policy_decision, decision));
+}
+
+void pcf_mbs_appctx_create(const OpenAPI_mbs_app_session_ctxt_t *request, pcf_mbs_answer_t *answer)
+{
+    OpenAPI_mbs_policy_decision_t *decision = NULL;
+    pcf_mbs_appctx_t *appctx;
+    pcf_mbs_result_e result;
+    cJSON *acceptable = NULL;
+    ogs_uuid_t uuid;
+    char id[OGS_UUID_FORMATTED_LENGTH + 1];
+    uint64_t features;
+    bool is_area;
+
+    ogs_assert(request);
+    ogs_assert(answer);
+    memset(answer, 0, sizeof(*answer));
+
+    if (!session_id_ok(request->mbs_session_id)) {
+        fail(answer, PCF_MBS_MANDATORY_IE_INCORRECT, NULL);
+        return;
+    }
+    if (request->mbs_serv_info) {
+        result = pcf_mbs_policy_authorize(request->mbs_serv_info, NULL, &decision, &acceptable);
+        if (result != PCF_MBS_OK) {
+            fail(answer, result, acceptable);
+            return;
+        }
+    }
+
+    features = negotiate(request->supp_feat);
+    /* An Area Session Policy ID is assigned to an instance of a location-dependent MBS service.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.3.2.2.2. */
+    is_area = (features & PCF_MBS_FEATURE_AREA_SESS_POLICY) && request->is_req_for_loc_dep_mbs &&
+            request->req_for_loc_dep_mbs;
+
+    appctx = ogs_calloc(1, sizeof(*appctx));
+    ogs_assert(appctx);
+    appctx->features = features;
+    if (is_area) {
+        appctx->is_area_sess_pol_id = true;
+        appctx->area_sess_pol_id = ++area_sess_pol_id_last;
+    }
+    appctx->session_key = pcf_mbs_session_key(request->mbs_session_id, is_area, appctx->area_sess_pol_id);
+    ogs_assert(appctx->session_key);
+    ogs_uuid_get(&uuid);
+    ogs_uuid_format(id, &uuid);
+    appctx->id = ogs_strdup(id);
+
+    /* what is stored is the request without what only a request or an answer carries, and with the negotiated features */
+    appctx->ctxt = DUP(mbs_app_session_ctxt, request);
+    ogs_assert(appctx->ctxt);
+    appctx->ctxt->is_req_for_loc_dep_mbs = false;
+    appctx->ctxt->is_area_sess_pol_id = false;
+    appctx->ctxt->is_contact_pcf_ind = false;
+    if (appctx->ctxt->supp_feat) ogs_free(appctx->ctxt->supp_feat);
+    appctx->ctxt->supp_feat = request->supp_feat ? ogs_msprintf("%llx", (unsigned long long)features) : NULL;
+
+    ogs_list_add(&appctx_list, appctx);
+    if (decision) appctx_policies_hold(appctx, decision);
+
+    answer->status = OGS_SBI_HTTP_STATUS_CREATED;
+    answer->appctx = appctx;
+    answer->app_data = appctx_representation(appctx, true, false);
+}
+
+void pcf_mbs_appctx_update(const char *id, const OpenAPI_mbs_app_session_ctxt_patch_t *request,
+        pcf_mbs_answer_t *answer)
+{
+    pcf_mbs_appctx_t *appctx = pcf_mbs_appctx_find(id);
+    OpenAPI_mbs_service_info_t *info;
+    OpenAPI_mbs_policy_decision_t *next = NULL, *delta;
+    pcf_mbs_result_e result;
+    cJSON *acceptable = NULL;
+
+    ogs_assert(request);
+    ogs_assert(answer);
+    memset(answer, 0, sizeof(*answer));
+
+    if (!appctx) {
+        fail(answer, PCF_MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND, NULL);
+        return;
+    }
+    answer->appctx = appctx;
+    if (!request->mbs_serv_info) {
+        answer->status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
+        return;
+    }
+
+    info = service_info_patched(appctx->ctxt->mbs_serv_info, request->mbs_serv_info);
+    if (!info) {
+        fail(answer, PCF_MBS_INVALID_MBS_SERVICE_INFO, NULL);
+        return;
+    }
+    result = pcf_mbs_policy_authorize(info, appctx->decision, &next, &acceptable);
+    if (result != PCF_MBS_OK) {
+        OpenAPI_mbs_service_info_free(info);
+        fail(answer, result, acceptable);
+        return;
+    }
+
+    if (appctx->ctxt->mbs_serv_info) OpenAPI_mbs_service_info_free(appctx->ctxt->mbs_serv_info);
+    appctx->ctxt->mbs_serv_info = info;
+    delta = decision_diff(appctx->decision, next);
+    appctx_policies_hold(appctx, next);
+
+    /* The consumer is told to contact the PCF when the authorized MBS policies have been changed.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.3.2.3.2. */
+    if (delta) {
+        OpenAPI_mbs_policy_decision_free(delta);
+        answer->status = OGS_SBI_HTTP_STATUS_OK;
+        answer->app_data = appctx_representation(appctx, false, true);
+    } else {
+        answer->status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
+    }
+}
+
+void pcf_mbs_appctx_delete(const char *id, pcf_mbs_answer_t *answer)
+{
+    pcf_mbs_appctx_t *appctx = pcf_mbs_appctx_find(id), *other;
+    bool shared = false;
+
+    ogs_assert(answer);
+    memset(answer, 0, sizeof(*answer));
+    if (!appctx) {
+        fail(answer, PCF_MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND, NULL);
+        return;
+    }
+    ogs_list_remove(&appctx_list, appctx);
+    /* the policies that the context derived for the MBS session go with it, unless another context holds the same session */
+    ogs_list_for_each(&appctx_list, other)
+        if (!strcmp(other->session_key, appctx->session_key)) shared = true;
+    if (!shared) pcf_mbs_authorized_decision_set(appctx->session_key, NULL);
+    appctx_free(appctx);
+    answer->status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
+}
+
+void pcf_mbs_appctx_get(const char *id, pcf_mbs_answer_t *answer)
+{
+    pcf_mbs_appctx_t *appctx = pcf_mbs_appctx_find(id);
+
+    ogs_assert(answer);
+    memset(answer, 0, sizeof(*answer));
+    if (!appctx) {
+        fail(answer, PCF_MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND, NULL);
+        return;
+    }
+    answer->status = OGS_SBI_HTTP_STATUS_OK;
+    answer->appctx = appctx;
+    answer->app_data = appctx_representation(appctx, false, false);
 }

@@ -160,6 +160,7 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_TMGI                  "tmgi"
 #define OGS_SBI_RESOURCE_NAME_MBS_SESSIONS          "mbs-sessions"
 #define OGS_SBI_RESOURCE_NAME_MBS_POLICIES          "mbs-policies"
+#define OGS_SBI_RESOURCE_NAME_CONTEXTS              "contexts"
 #define OGS_SBI_RESOURCE_NAME_MBS_CONTEXTS          "mbs-contexts"
 /* TS 32.291 V19.7.0 clause 6.1.3.1: {apiRoot}/nchf-convergedcharging/{apiVersion}/chargingdata, with the custom
  * operations .../chargingdata/{ChargingDataRef}/update and .../release */
@@ -697,6 +698,8 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_mbs_policy_ctxt_data_t *MbsPolicyCtxtData;
     OpenAPI_mbs_policy_ctxt_data_update_t *MbsPolicyCtxtDataUpdate;
     OpenAPI_mbs_policy_data_t *MbsPolicyData;
+    OpenAPI_mbs_app_session_ctxt_t *MbsAppSessionCtxt;
+    OpenAPI_mbs_app_session_ctxt_patch_t *MbsAppSessionCtxtPatch;
     OpenAPI_charging_data_request_t *ChargingDataRequest;
     OpenAPI_charging_data_response_t *ChargingDataResponse;
     OpenAPI_charging_notify_request_t *ChargingNotifyRequest;

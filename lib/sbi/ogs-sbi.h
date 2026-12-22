@@ -116,6 +116,8 @@
 #include "model/status_notify_req_data.h"
 #include "model/mbs_session_subscription.h"
 #include "model/mbs_ngap_ie_type.h"
+#include "model/mbs_app_session_ctxt.h"
+#include "model/mbs_app_session_ctxt_patch.h"
 #include "model/mbs_policy_ctxt_data.h"
 #include "model/mbs_policy_ctxt_data_update.h"
 #include "model/mbs_policy_data.h"

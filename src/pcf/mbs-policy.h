@@ -29,6 +29,8 @@
 #include "model/mbs_qo_s_req.h"
 #include "model/mbs_pcc_rule.h"
 #include "model/mbs_qos_dec.h"
+#include "model/mbs_app_session_ctxt.h"
+#include "model/mbs_app_session_ctxt_patch.h"
 #include "model/mbs_policy_decision.h"
 
 #ifdef __cplusplus
@@ -67,6 +69,8 @@ typedef enum {
     PCF_MBS_SERVICE_INFO_NOT_AUTHORIZED,
     PCF_MBS_POLICY_CONTEXT_DENIED,
     PCF_MBS_POLICY_ASSOCIATION_NOT_FOUND,
+    PCF_MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND,
+    PCF_MBS_MANDATORY_IE_INCORRECT,
 } pcf_mbs_result_e;
 
 /* An Individual MBS Policy resource (an MBS Policy Association) */
@@ -79,12 +83,26 @@ typedef struct pcf_mbs_policy_s {
     uint64_t features;                          /* the negotiated features */
 } pcf_mbs_policy_t;
 
+/* An Individual MBS Application Session Context (TS 29.537 clause 5.3) */
+typedef struct pcf_mbs_appctx_s {
+    ogs_lnode_t lnode;
+    char *id;                                   /* contextId */
+    char *session_key;                          /* the MBS Session ID as a string, with the Area Session Policy ID */
+    OpenAPI_mbs_app_session_ctxt_t *ctxt;       /* the resource as stored (mbsServInfo as last authorized) */
+    OpenAPI_mbs_policy_decision_t *decision;    /* the MBS policies derived from its service information; NULL if none */
+    bool is_area_sess_pol_id;                   /* an Area Session Policy ID was assigned */
+    int area_sess_pol_id;
+    uint64_t features;                          /* the negotiated features */
+} pcf_mbs_appctx_t;
+
 typedef struct pcf_mbs_answer_s {
     int status;                         /* HTTP status code of the response */
     const char *cause;                  /* ProblemDetails "cause"; NULL on success */
     const char *title;
     pcf_mbs_policy_t *policy;           /* the resource the answer is about (do not free) */
+    pcf_mbs_appctx_t *appctx;           /* the context the answer is about, for Npcf_MBSPolicyAuthorization (do not free) */
     OpenAPI_mbs_policy_data_t *data;    /* MbsPolicyData of a 201 or 200 answer; the caller frees it */
+    OpenAPI_mbs_app_session_ctxt_t *app_data;   /* MbsAppSessionCtxt of a 201 or 200 answer; the caller frees it */
     cJSON *acceptable;                  /* AcceptableMbsServInfo members of a 403 answer; the caller frees it */
 } pcf_mbs_answer_t;
 
@@ -114,6 +132,15 @@ void pcf_mbs_policy_delete(const char *id, pcf_mbs_answer_t *answer);
 void pcf_mbs_policy_get(const char *id, pcf_mbs_answer_t *answer);
 
 void pcf_mbs_answer_clear(pcf_mbs_answer_t *answer);
+
+/* The service operations of TS 29.537 clause 5.3 (Npcf_MBSPolicyAuthorization): Create (201), Update (200 with the
+ * contactPcfInd, or 204), Delete (204) and the retrieval (200) of an MBS Application Session Context */
+pcf_mbs_appctx_t *pcf_mbs_appctx_find(const char *id);
+void pcf_mbs_appctx_create(const OpenAPI_mbs_app_session_ctxt_t *request, pcf_mbs_answer_t *answer);
+void pcf_mbs_appctx_update(const char *id, const OpenAPI_mbs_app_session_ctxt_patch_t *request,
+        pcf_mbs_answer_t *answer);
+void pcf_mbs_appctx_delete(const char *id, pcf_mbs_answer_t *answer);
+void pcf_mbs_appctx_get(const char *id, pcf_mbs_answer_t *answer);
 
 /* The MBS policies that the PCF holds for an MBS session from an MBS Application Session Context (TS 29.537 clause
  * 5.3.2.2): NULL when it holds none. Set and cleared by the Npcf_MBSPolicyAuthorization handling. */
