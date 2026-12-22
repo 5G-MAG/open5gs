@@ -97,7 +97,8 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             ogs_assert(true ==
                 ogs_sbi_server_send_error(
                     stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    NULL, "cannot parse HTTP message", NULL, NULL));
+                    NULL, "cannot parse HTTP message", NULL,
+                    pcf_mbs_unparsed_cause(request->h.method, request->h.uri)));
             break;
         }
 

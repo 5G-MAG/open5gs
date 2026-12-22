@@ -769,6 +769,16 @@ static bool session_id_ok(const OpenAPI_mbs_session_id_t *id)
     return false;
 }
 
+/* A body that lacks a mandatory attribute is input that is incomplete for MBS policy control: its own cause, not a bare 400.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.2.2.2. */
+const char *pcf_mbs_unparsed_cause(const char *method, const char *uri)
+{
+    if (!method || !uri) return NULL;
+    if (strcmp(method, OGS_SBI_HTTP_METHOD_POST)) return NULL;
+    if (!strstr(uri, "/npcf-mbspolicycontrol/")) return NULL;
+    return "ERROR_INPUT_PARAMETERS";
+}
+
 bool pcf_mbs_session_id_valid(const OpenAPI_mbs_session_id_t *id)
 {
     return session_id_ok(id);

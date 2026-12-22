@@ -314,6 +314,16 @@ static void test_create_rejections_400_eca89b394327(void)
             OGS_SBI_HTTP_STATUS_BAD_REQUEST, "FILTER_RESTRICTIONS_NOT_RESPECTED");
     /* an MBS Session ID with neither a TMGI nor a source specific multicast address: erroneous input */
     create_fails("{\"mbsSessionId\":{}}", OGS_SBI_HTTP_STATUS_BAD_REQUEST, "ERROR_INPUT_PARAMETERS");
+
+    /* a body that lacks mbsSessionId altogether does not parse; the Create and the Update of an association answer it with
+     * the cause of incomplete input, and no other request of the PCF is given that cause */
+    CHECK_STR("ERROR_INPUT_PARAMETERS", pcf_mbs_unparsed_cause("POST", "/npcf-mbspolicycontrol/v1/mbs-policies"));
+    CHECK_STR("ERROR_INPUT_PARAMETERS", pcf_mbs_unparsed_cause("POST", "/npcf-mbspolicycontrol/v1/mbs-policies/1/update"));
+    CHECK(pcf_mbs_unparsed_cause("PATCH", "/npcf-mbspolicycontrol/v1/mbs-policies/1") == NULL);
+    CHECK(pcf_mbs_unparsed_cause("POST", "/npcf-mbspolicyauth/v1/contexts") == NULL);
+    CHECK(pcf_mbs_unparsed_cause("DELETE", "/npcf-mbspolicycontrol/v1/mbs-policies/1") == NULL);
+    CHECK(pcf_mbs_unparsed_cause("POST", "/npcf-am-policy-control/v1/policies") == NULL);
+    CHECK(pcf_mbs_unparsed_cause(NULL, NULL) == NULL);
 }
 
 /*

@@ -138,6 +138,10 @@ bool pcf_mbs_session_id_valid(const OpenAPI_mbs_session_id_t *id);
 pcf_mbs_result_e pcf_mbs_policy_authorize(const OpenAPI_mbs_service_info_t *info,
         const OpenAPI_mbs_policy_decision_t *previous, OpenAPI_mbs_policy_decision_t **decision, cJSON **acceptable);
 
+/* The cause of the 400 answer to a request of Npcf_MBSPolicyControl whose body cannot be parsed (a Create or an Update, both POST, that
+ * lacks a mandatory attribute such as mbsSessionId), or NULL when the service defines none for the request */
+const char *pcf_mbs_unparsed_cause(const char *method, const char *uri);
+
 /* The same with the MBS Session policy control data that the UDR holds for the session (NULL: none), which the authorization
  * respects next to the operator policies (TS 29.537 V19.4.0 clause 5.2.2.2.2, TS 29.519 V19.9.0 clause 5.4.2.31) */
 pcf_mbs_result_e pcf_mbs_policy_authorize_with(const OpenAPI_mbs_service_info_t *info,
