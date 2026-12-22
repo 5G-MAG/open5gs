@@ -132,3 +132,6 @@ nrf:
 #  amf:
 #    oauth2:
 #      use_token: true
+#      token_per_instance: true   # ask for a token for the producer instance of the request, not for its NF type
+#                                 # (off if not set; the token of an NF type is used for a producer that has no
+#                                 # instance of its own known to the consumer)

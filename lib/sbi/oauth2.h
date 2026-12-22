@@ -178,6 +178,7 @@ typedef struct ogs_sbi_oauth2_config_s {
     const char *issuer_public_key;  /* PEM file of the public key (or certificate) of that NRF */
     /* <nf>.oauth2: the client */
     bool use_token;                 /* obtain a token before a request to another NF */
+    bool token_per_instance;        /* ask for the token of the producer instance of a request, not of its NF type */
 } ogs_sbi_oauth2_config_t;
 
 ogs_sbi_oauth2_config_t *ogs_sbi_oauth2_config(void);
@@ -254,6 +255,8 @@ bool ogs_sbi_oauth2_server_reject(ogs_sbi_request_t *request, void *data);
  * The URI is left for the sender: {nrfApiRoot}/oauth2/token.
  */
 ogs_sbi_request_t *ogs_sbi_oauth2_build_token_request(OpenAPI_nf_type_e target_nf_type, const char *scope);
+/* The same for a specific producer instance: its NF Instance Id and the consumer's, the scope; no NF type of either */
+ogs_sbi_request_t *ogs_sbi_oauth2_build_token_request_instance(const char *target_nf_instance_id, const char *scope);
 /*
  * The NF type of the producers and the scope (the service name) of the token that a request to an API needs; false for a request
  * that no token protects (the same ones that ogs_sbi_oauth2_request_service() leaves out) and for a service whose NF type is not known.
@@ -274,6 +277,11 @@ const char *ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_e target_nf_type, const cha
 void ogs_sbi_oauth2_cache_put(
         OpenAPI_nf_type_e target_nf_type, const char *scope, const char *token, int expires_in, int64_t now);
 void ogs_sbi_oauth2_cache_remove(OpenAPI_nf_type_e target_nf_type, const char *scope);
+/* The token of one producer instance (a token request with targetNfInstanceId): one per (instance, scope), apart from those of the NF types */
+const char *ogs_sbi_oauth2_cache_get_instance(const char *target_nf_instance_id, const char *scope, int64_t now);
+void ogs_sbi_oauth2_cache_put_instance(
+        const char *target_nf_instance_id, const char *scope, const char *token, int expires_in, int64_t now);
+void ogs_sbi_oauth2_cache_remove_instance(const char *target_nf_instance_id, const char *scope);
 void ogs_sbi_oauth2_cache_clear(void);
 
 #ifdef __cplusplus

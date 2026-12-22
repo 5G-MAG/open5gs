@@ -1111,6 +1111,8 @@ int ogs_sbi_oauth2_parse_config(ogs_yaml_iter_t *oauth2_iter)
             config.require_requester_info = ogs_yaml_iter_bool(oauth2_iter);
         } else if (!strcmp(key, "use_token")) {
             config.use_token = ogs_yaml_iter_bool(oauth2_iter);
+        } else if (!strcmp(key, "token_per_instance")) {
+            config.token_per_instance = ogs_yaml_iter_bool(oauth2_iter);
         } else {
             ogs_warn("unknown oauth2 key `%s`", key);
         }
@@ -1504,6 +1506,7 @@ bool ogs_sbi_oauth2_server_reject(ogs_sbi_request_t *request, void *data)
 typedef struct token_entry_s {
     ogs_lnode_t lnode;
     OpenAPI_nf_type_e target_nf_type;
+    char *instance_id;              /* the producer instance of a token for one instance; NULL for a token of an NF type */
     char *scope;
     char *token;
     int64_t expires;                /* seconds since the epoch */
@@ -1511,27 +1514,30 @@ typedef struct token_entry_s {
 
 static OGS_LIST(token_list);
 
-static token_entry_t *token_find(OpenAPI_nf_type_e target_nf_type, const char *scope)
+static token_entry_t *token_find(OpenAPI_nf_type_e target_nf_type, const char *instance_id, const char *scope)
 {
     token_entry_t *entry;
 
-    ogs_list_for_each(&token_list, entry)
-        if (entry->target_nf_type == target_nf_type && !strcmp(entry->scope, scope))
-            return entry;
+    ogs_list_for_each(&token_list, entry) {
+        if (entry->target_nf_type != target_nf_type || strcmp(entry->scope, scope) != 0) continue;
+        if ((entry->instance_id == NULL) != (instance_id == NULL)) continue;
+        if (!instance_id || !strcmp(entry->instance_id, instance_id)) return entry;
+    }
     return NULL;
 }
 
 static void token_free(token_entry_t *entry)
 {
     ogs_list_remove(&token_list, entry);
+    if (entry->instance_id) ogs_free(entry->instance_id);
     ogs_free(entry->scope);
     ogs_free(entry->token);
     ogs_free(entry);
 }
 
-const char *ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_e target_nf_type, const char *scope, int64_t now)
+static const char *cache_get(OpenAPI_nf_type_e target_nf_type, const char *instance_id, const char *scope, int64_t now)
 {
-    token_entry_t *entry = token_find(target_nf_type, scope);
+    token_entry_t *entry = token_find(target_nf_type, instance_id, scope);
 
     if (!entry) return NULL;
     if (now + OGS_SBI_OAUTH2_RENEW_MARGIN >= entry->expires) {
@@ -1541,10 +1547,11 @@ const char *ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_e target_nf_type, const cha
     return entry->token;
 }
 
-void ogs_sbi_oauth2_cache_put(
-        OpenAPI_nf_type_e target_nf_type, const char *scope, const char *token, int expires_in, int64_t now)
+static void cache_put(
+        OpenAPI_nf_type_e target_nf_type, const char *instance_id, const char *scope, const char *token, int expires_in,
+        int64_t now)
 {
-    token_entry_t *entry = token_find(target_nf_type, scope);
+    token_entry_t *entry = token_find(target_nf_type, instance_id, scope);
 
     ogs_assert(scope);
     ogs_assert(token);
@@ -1552,6 +1559,7 @@ void ogs_sbi_oauth2_cache_put(
         entry = ogs_calloc(1, sizeof(*entry));
         ogs_assert(entry);
         entry->target_nf_type = target_nf_type;
+        entry->instance_id = instance_id ? ogs_strdup(instance_id) : NULL;
         entry->scope = ogs_strdup(scope);
         ogs_list_add(&token_list, entry);
     } else {
@@ -1563,11 +1571,46 @@ void ogs_sbi_oauth2_cache_put(
     entry->expires = now + (expires_in > 0 ? expires_in : OGS_SBI_OAUTH2_DEFAULT_LIFETIME);
 }
 
-void ogs_sbi_oauth2_cache_remove(OpenAPI_nf_type_e target_nf_type, const char *scope)
+static void cache_remove(OpenAPI_nf_type_e target_nf_type, const char *instance_id, const char *scope)
 {
-    token_entry_t *entry = token_find(target_nf_type, scope);
+    token_entry_t *entry = token_find(target_nf_type, instance_id, scope);
 
     if (entry) token_free(entry);
+}
+
+const char *ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_e target_nf_type, const char *scope, int64_t now)
+{
+    return cache_get(target_nf_type, NULL, scope, now);
+}
+
+void ogs_sbi_oauth2_cache_put(
+        OpenAPI_nf_type_e target_nf_type, const char *scope, const char *token, int expires_in, int64_t now)
+{
+    cache_put(target_nf_type, NULL, scope, token, expires_in, now);
+}
+
+void ogs_sbi_oauth2_cache_remove(OpenAPI_nf_type_e target_nf_type, const char *scope)
+{
+    cache_remove(target_nf_type, NULL, scope);
+}
+
+const char *ogs_sbi_oauth2_cache_get_instance(const char *target_nf_instance_id, const char *scope, int64_t now)
+{
+    ogs_assert(target_nf_instance_id);
+    return cache_get(OpenAPI_nf_type_NULL, target_nf_instance_id, scope, now);
+}
+
+void ogs_sbi_oauth2_cache_put_instance(
+        const char *target_nf_instance_id, const char *scope, const char *token, int expires_in, int64_t now)
+{
+    ogs_assert(target_nf_instance_id);
+    cache_put(OpenAPI_nf_type_NULL, target_nf_instance_id, scope, token, expires_in, now);
+}
+
+void ogs_sbi_oauth2_cache_remove_instance(const char *target_nf_instance_id, const char *scope)
+{
+    ogs_assert(target_nf_instance_id);
+    cache_remove(OpenAPI_nf_type_NULL, target_nf_instance_id, scope);
 }
 
 void ogs_sbi_oauth2_cache_clear(void)
@@ -1580,7 +1623,8 @@ void ogs_sbi_oauth2_cache_clear(void)
 
 /* ---------------------------------------------------------------- the NF service consumer: a token before the request */
 
-ogs_sbi_request_t *ogs_sbi_oauth2_build_token_request(OpenAPI_nf_type_e target_nf_type, const char *scope)
+static ogs_sbi_request_t *build_token_request(
+        OpenAPI_nf_type_e target_nf_type, const char *target_nf_instance_id, const char *scope)
 {
     ogs_sbi_nf_instance_t *self = ogs_sbi_self()->nf_instance;
     ogs_sbi_oauth2_token_req_t req;
@@ -1592,8 +1636,16 @@ ogs_sbi_request_t *ogs_sbi_oauth2_build_token_request(OpenAPI_nf_type_e target_n
     memset(&req, 0, sizeof(req));
     req.grant_type = (char *)"client_credentials";
     req.nf_instance_id = self->id;
-    req.nf_type = self->nf_type;
-    req.target_nf_type = target_nf_type;
+    if (target_nf_instance_id) {
+        /*
+         * for a specific producer instance the request names it; the NF types are for a request for an NF type.
+         * Basis: 3GPP TS 29.510 V19.8.0, clause 6.3.5.2.2.
+         */
+        req.target_nf_instance_id = (char *)target_nf_instance_id;
+    } else {
+        req.nf_type = self->nf_type;
+        req.target_nf_type = target_nf_type;
+    }
     req.scope = (char *)scope;
     if (self->num_of_plmn_id) {
         mcc = ogs_plmn_id_mcc_string(&self->plmn_id[0]);
@@ -1617,6 +1669,17 @@ ogs_sbi_request_t *ogs_sbi_oauth2_build_token_request(OpenAPI_nf_type_e target_n
     if (mcc) ogs_free(mcc);
     if (mnc) ogs_free(mnc);
     return request;
+}
+
+ogs_sbi_request_t *ogs_sbi_oauth2_build_token_request(OpenAPI_nf_type_e target_nf_type, const char *scope)
+{
+    return build_token_request(target_nf_type, NULL, scope);
+}
+
+ogs_sbi_request_t *ogs_sbi_oauth2_build_token_request_instance(const char *target_nf_instance_id, const char *scope)
+{
+    ogs_assert(target_nf_instance_id);
+    return build_token_request(OpenAPI_nf_type_NULL, target_nf_instance_id, scope);
 }
 
 bool ogs_sbi_oauth2_request_needs_token(
@@ -1644,6 +1707,7 @@ typedef struct held_s {
     void *data;
     ogs_sbi_request_t *request;         /* a copy: the caller frees its own when ogs_sbi_client_send_request() returns */
     OpenAPI_nf_type_e target_nf_type;
+    char instance_id[64];               /* the producer instance of a token for one instance, empty for an NF type */
     char scope[64];
     char *token;                        /* set when the answer of the NRF is in, NULL if there is none */
 } held_t;
@@ -1655,6 +1719,7 @@ static ogs_timer_t *release_timer;
 /* What the callback of the token request needs: for which token it was sent */
 typedef struct fetch_s {
     OpenAPI_nf_type_e target_nf_type;
+    char instance_id[64];
     char scope[64];
 } fetch_t;
 
@@ -1663,6 +1728,7 @@ typedef struct sent_s {
     ogs_sbi_client_cb_f cb;
     void *data;
     OpenAPI_nf_type_e target_nf_type;
+    char instance_id[64];
     char scope[64];
     char *token;
 } sent_t;
@@ -1729,11 +1795,17 @@ static int sent_cb(int status, ogs_sbi_response_t *response, void *data)
         const char *challenge = ogs_sbi_oauth2_header_get(response->http.headers, OGS_SBI_OAUTH2_WWW_AUTHENTICATE);
 
         if (challenge && !ogs_strncasecmp(challenge, "Bearer", 6)) {
-            const char *cached = ogs_sbi_oauth2_cache_get(sent->target_nf_type, sent->scope, 0);
+            const char *cached = sent->instance_id[0] ?
+                ogs_sbi_oauth2_cache_get_instance(sent->instance_id, sent->scope, 0) :
+                ogs_sbi_oauth2_cache_get(sent->target_nf_type, sent->scope, 0);
 
             /* a newer token of another request stays */
-            if (cached && sent->token && !strcmp(cached, sent->token))
-                ogs_sbi_oauth2_cache_remove(sent->target_nf_type, sent->scope);
+            if (cached && sent->token && !strcmp(cached, sent->token)) {
+                if (sent->instance_id[0])
+                    ogs_sbi_oauth2_cache_remove_instance(sent->instance_id, sent->scope);
+                else
+                    ogs_sbi_oauth2_cache_remove(sent->target_nf_type, sent->scope);
+            }
             ogs_warn("[%s] The access token was refused [%d]", sent->scope, response->status);
         }
     }
@@ -1746,7 +1818,7 @@ static int sent_cb(int status, ogs_sbi_response_t *response, void *data)
 /* Sends a request with the token: the Authorization header, and the callback that watches the answer */
 static bool send_with_token(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data,
-        OpenAPI_nf_type_e target_nf_type, const char *scope, const char *token)
+        OpenAPI_nf_type_e target_nf_type, const char *instance_id, const char *scope, const char *token)
 {
     sent_t *sent = ogs_calloc(1, sizeof(*sent));
     char *authorization = ogs_msprintf("Bearer %s", token);
@@ -1760,6 +1832,7 @@ static bool send_with_token(
     sent->cb = client_cb;
     sent->data = data;
     sent->target_nf_type = target_nf_type;
+    if (instance_id) strncpy(sent->instance_id, instance_id, sizeof(sent->instance_id) - 1);
     strncpy(sent->scope, scope, sizeof(sent->scope) - 1);
     sent->token = ogs_strdup(token);
     rc = ogs_sbi_client_send_request_direct(client, sent_cb, request, sent);
@@ -1797,7 +1870,7 @@ static void release_held(void *data)
         }
         if (held->token)
             rc = send_with_token(held->client, held->cb, held->request, held->data,
-                    held->target_nf_type, held->scope, held->token);
+                    held->target_nf_type, held->instance_id[0] ? held->instance_id : NULL, held->scope, held->token);
         else
             rc = ogs_sbi_client_send_request_direct(held->client, held->cb, held->request, held->data);
         if (!rc) {
@@ -1819,7 +1892,10 @@ static int token_cb(int status, ogs_sbi_response_t *response, void *data)
 
     if (status == OGS_OK && response && response->status == OGS_SBI_HTTP_STATUS_OK && response->http.content &&
             ogs_sbi_oauth2_token_rsp_parse(response->http.content, &token, &expires_in, &scope_granted) == OGS_OK) {
-        ogs_sbi_oauth2_cache_put(fetch->target_nf_type, fetch->scope, token, expires_in, (int64_t)time(NULL));
+        if (fetch->instance_id[0])
+            ogs_sbi_oauth2_cache_put_instance(fetch->instance_id, fetch->scope, token, expires_in, (int64_t)time(NULL));
+        else
+            ogs_sbi_oauth2_cache_put(fetch->target_nf_type, fetch->scope, token, expires_in, (int64_t)time(NULL));
     } else {
         /* the request is sent without a token, and the producer answers it as it sees fit */
         ogs_warn("[%s] No access token from the NRF [%d:%d]", fetch->scope, status, response ? response->status : 0);
@@ -1828,7 +1904,8 @@ static int token_cb(int status, ogs_sbi_response_t *response, void *data)
     if (response) ogs_sbi_response_free(response);
 
     ogs_list_for_each_safe(&held_list, next, held) {
-        if (held->target_nf_type != fetch->target_nf_type || strcmp(held->scope, fetch->scope) != 0)
+        if (held->target_nf_type != fetch->target_nf_type || strcmp(held->instance_id, fetch->instance_id) != 0 ||
+                strcmp(held->scope, fetch->scope) != 0)
             continue;
         ogs_list_remove(&held_list, held);
         held->token = token ? ogs_strdup(token) : NULL;
@@ -1847,11 +1924,27 @@ static int token_cb(int status, ogs_sbi_response_t *response, void *data)
     return OGS_OK;
 }
 
+/* The NF instance that the client belongs to, other than an NRF: the producer of a request that goes through the client */
+static ogs_sbi_nf_instance_t *instance_of_client(ogs_sbi_client_t *client)
+{
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    ogs_sbi_nf_service_t *nf_service = NULL;
+
+    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
+        if (nf_instance->nf_type == OpenAPI_nf_type_NRF || !nf_instance->id) continue;
+        if (NF_INSTANCE_CLIENT(nf_instance) == client) return nf_instance;
+        ogs_list_for_each(&nf_instance->nf_service_list, nf_service)
+            if (nf_service->client == client) return nf_instance;
+    }
+    return NULL;
+}
+
 bool ogs_sbi_oauth2_consumer_send(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data, bool *rc)
 {
     OpenAPI_nf_type_e target_nf_type;
     char scope[64];
+    char instance_id[64] = "";
     const char *token;
     ogs_sbi_nf_instance_t *nrf_instance = ogs_sbi_self()->nrf_instance;
     ogs_sbi_client_t *nrf_client = nrf_instance ? NF_INSTANCE_CLIENT(nrf_instance) : NULL;
@@ -1866,9 +1959,23 @@ bool ogs_sbi_oauth2_consumer_send(
     if (ogs_sbi_oauth2_header_get(request->http.headers, "Authorization")) return false;
     if (!ogs_sbi_oauth2_request_needs_token(request, &target_nf_type, scope, sizeof(scope))) return false;
 
-    token = ogs_sbi_oauth2_cache_get(target_nf_type, scope, (int64_t)time(NULL));
+    /*
+     * With token_per_instance the token is the one of the producer instance of the request, when that instance is known (the NF
+     * instance that owns the client); otherwise it is the one of the NF type.
+     * Basis: 3GPP TS 33.501 V19.7.0, clause 13.4.1.1.2.
+     */
+    if (ogs_sbi_oauth2_config()->token_per_instance) {
+        ogs_sbi_nf_instance_t *producer = instance_of_client(client);
+
+        if (producer && strlen(producer->id) < sizeof(instance_id)) strcpy(instance_id, producer->id);
+    }
+
+    token = instance_id[0] ?
+        ogs_sbi_oauth2_cache_get_instance(instance_id, scope, (int64_t)time(NULL)) :
+        ogs_sbi_oauth2_cache_get(target_nf_type, scope, (int64_t)time(NULL));
     if (token) {
-        *rc = send_with_token(client, client_cb, request, data, target_nf_type, scope, token);
+        *rc = send_with_token(client, client_cb, request, data, target_nf_type,
+                instance_id[0] ? instance_id : NULL, scope, token);
         return true;
     }
 
@@ -1885,18 +1992,23 @@ bool ogs_sbi_oauth2_consumer_send(
     held->data = data;
     held->request = request_copy(request);
     held->target_nf_type = target_nf_type;
+    strcpy(held->instance_id, instance_id);
     strncpy(held->scope, scope, sizeof(held->scope) - 1);
     if (!held->request) {
         held_free(held);
         return false;
     }
     ogs_list_for_each(&held_list, other)
-        if (other->target_nf_type == target_nf_type && strcmp(other->scope, scope) == 0) fetching = true;
+        if (other->target_nf_type == target_nf_type && strcmp(other->instance_id, instance_id) == 0 &&
+                strcmp(other->scope, scope) == 0)
+            fetching = true;
     ogs_list_add(&held_list, held);
     *rc = true;
     if (fetching) return true;
 
-    token_request = ogs_sbi_oauth2_build_token_request(target_nf_type, scope);
+    token_request = instance_id[0] ?
+        ogs_sbi_oauth2_build_token_request_instance(instance_id, scope) :
+        ogs_sbi_oauth2_build_token_request(target_nf_type, scope);
     api_root = ogs_sbi_client_apiroot(nrf_client);
     if (!token_request || !api_root) {
         if (token_request) ogs_sbi_request_free(token_request);
@@ -1910,6 +2022,7 @@ bool ogs_sbi_oauth2_consumer_send(
     fetch = ogs_calloc(1, sizeof(*fetch));
     ogs_assert(fetch);
     fetch->target_nf_type = target_nf_type;
+    strcpy(fetch->instance_id, instance_id);
     strncpy(fetch->scope, scope, sizeof(fetch->scope) - 1);
     if (!ogs_sbi_client_send_request_direct(nrf_client, token_cb, token_request, fetch)) {
         ogs_error("[%s] Cannot send the access token request", scope);

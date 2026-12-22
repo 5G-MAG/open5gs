@@ -767,6 +767,22 @@ static void test_cache(void)
     CHECK_STR("tok5", ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_PCF, "npcf-mbspolicycontrol", now + OGS_SBI_OAUTH2_DEFAULT_LIFETIME - 60));
     ogs_sbi_oauth2_cache_clear();
     CHECK(ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_AMF, "nmbsmf-tmgi", now + 1) == NULL);
+
+    /* A token for one producer instance is kept per instance and scope; it is not the token of the NF type or of another instance */
+    ogs_sbi_oauth2_cache_put_instance(MBSMF_ID, "nmbsmf-tmgi", "tok6", 100, now);
+    ogs_sbi_oauth2_cache_put_instance(SMF_ID, "nmbsmf-tmgi", "tok7", 100, now);
+    ogs_sbi_oauth2_cache_put(OpenAPI_nf_type_MB_SMF, "nmbsmf-tmgi", "tok8", 100, now);
+    CHECK_STR("tok6", ogs_sbi_oauth2_cache_get_instance(MBSMF_ID, "nmbsmf-tmgi", now + 50));
+    CHECK_STR("tok7", ogs_sbi_oauth2_cache_get_instance(SMF_ID, "nmbsmf-tmgi", now + 50));
+    CHECK_STR("tok8", ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_MB_SMF, "nmbsmf-tmgi", now + 50));
+    CHECK(ogs_sbi_oauth2_cache_get_instance(MBSMF_ID, "nmbsmf-mbssession", now + 50) == NULL);
+    ogs_sbi_oauth2_cache_put_instance(MBSMF_ID, "nmbsmf-tmgi", "tok9", 100, now);
+    CHECK_STR("tok9", ogs_sbi_oauth2_cache_get_instance(MBSMF_ID, "nmbsmf-tmgi", now + 50));
+    CHECK(ogs_sbi_oauth2_cache_get_instance(MBSMF_ID, "nmbsmf-tmgi", now + 100 - OGS_SBI_OAUTH2_RENEW_MARGIN) == NULL);
+    ogs_sbi_oauth2_cache_remove_instance(SMF_ID, "nmbsmf-tmgi");
+    CHECK(ogs_sbi_oauth2_cache_get_instance(SMF_ID, "nmbsmf-tmgi", now + 1) == NULL);
+    CHECK_STR("tok8", ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_MB_SMF, "nmbsmf-tmgi", now + 1));
+    ogs_sbi_oauth2_cache_clear();
 }
 
 /*

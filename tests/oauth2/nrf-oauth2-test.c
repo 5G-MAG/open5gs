@@ -71,7 +71,8 @@ static ogs_sbi_oauth2_key_t *nrf_key;       /* the public key of the NRF, as the
     "    private_key: %s/nrf.pem\n" \
     "    kid: nrf-key-1\n" \
     "    token_lifetime: 600\n" \
-    "    require_requester_info: true\n"
+    "    require_requester_info: true\n" \
+    "    token_per_instance: true\n"
 
 static int nrf_setup(void)
 {
@@ -880,6 +881,8 @@ static void test_configuration(void)
     /* the policy is read from the section; the tests that follow start with it off */
     CHECK(config->require_requester_info);
     config->require_requester_info = false;
+    CHECK(config->token_per_instance);
+    config->token_per_instance = false;
 }
 
 int main(void)
