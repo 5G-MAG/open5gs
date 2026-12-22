@@ -1215,6 +1215,14 @@ bool smf_nmbsmf_handle_mbs_session_create(
                             message, "Forbidden", "MBS Session Create failed, [mbsServiceArea] overlaps the service area of an MBS session with the same [mbsSessionId]",
                             NMBSMF_MBSSESSION_OVERLAPPING_MBS_SERVICE_AREA);
             break;
+        case SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA:
+            ogs_error("MBS Session Create: the SSM is that of another MBS service area of the same MBS session");
+            /* No application error of table 6.2.7.3-1 names this refusal, ERROR_INPUT_PARAMETERS is the choice of this MB-SMF.
+             * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.2.1. */
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                            message, "Error input parameters", "MBS Session Create failed, [ssm] is that of another MBS service area of the same MBS session",
+                            NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+            break;
         default:
             ogs_error("MBS Session Create: MBS Session Id collides with existing MBS Session");
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,

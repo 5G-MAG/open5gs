@@ -5179,9 +5179,21 @@ static bool smf_mbs_service_areas_equal(const smf_mbs_sess_t *a, const smf_mbs_s
  * OVERLAPPING_MBS_SERVICE_AREA: "if the new MBS service area overlaps with the service area of any MBS session
  * with the same MBS session identifier." Looks at the sessions already indexed under the MBS session ID of
  * mbs_session (which is not indexed yet). */
+static bool smf_ip_equal(const ogs_ip_t *a, const ogs_ip_t *b)
+{
+    if (a->ipv4 != b->ipv4 || a->ipv6 != b->ipv6)
+        return false;
+    if (a->ipv4 && a->addr != b->addr)
+        return false;
+    if (a->ipv6 && memcmp(a->addr6, b->addr6, OGS_IPV6_LEN) != 0)
+        return false;
+    return true;
+}
+
 static smf_mbs_sess_create_result_e smf_mbs_sess_create_collision(smf_mbs_sess_t *mbs_session)
 {
     smf_mbs_sess_create_result_e result = SMF_MBS_SESS_CREATE_OK;
+    bool ssm_of_other_area = false;
     ogs_list_t *lists[2] = { NULL, NULL };
     uint8_t tmgi_key[SMF_MBS_TMGI_KEY_LEN];
     int i;
@@ -5215,8 +5227,17 @@ static smf_mbs_sess_create_result_e smf_mbs_sess_create_collision(smf_mbs_sess_t
             if ((!mbs_session->mbs_service_area && !mbs_session->ext_mbs_service_area) ||
                     smf_mbs_sess_service_areas_overlap(existing, mbs_session))
                 result = SMF_MBS_SESS_CREATE_OVERLAPPING_MBS_SERVICE_AREA;
+            /* Another area of the same MBS session has to have an SSM of its own for the multicast transport over N6mb.
+             * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.2.1. */
+            if (mbs_session->ssm && existing->ssm &&
+                    smf_ip_equal(&mbs_session->ssm->src_ip_addr, &existing->ssm->src_ip_addr) &&
+                    smf_ip_equal(&mbs_session->ssm->dest_ip_addr, &existing->ssm->dest_ip_addr))
+                ssm_of_other_area = true;
         }
     }
+
+    if (result == SMF_MBS_SESS_CREATE_OK && ssm_of_other_area)
+        result = SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA;
 
     return result;
 }

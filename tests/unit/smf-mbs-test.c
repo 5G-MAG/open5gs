@@ -655,6 +655,99 @@ static void test_create_outcomes(void)
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
 }
 
+/* An SSM of the Create request, IPv4: the multicast destination and the source address */
+static ogs_ssm_t *ssm_v4(const char *dest, const char *src)
+{
+    ogs_ssm_t *ssm = ogs_calloc(1, sizeof(*ssm));
+    struct in_addr addr;
+
+    inet_pton(AF_INET, dest, &addr);
+    ssm->dest_ip_addr.ipv4 = 1;
+    ssm->dest_ip_addr.len = OGS_IPV4_LEN;
+    ssm->dest_ip_addr.addr = addr.s_addr;
+    inet_pton(AF_INET, src, &addr);
+    ssm->src_ip_addr.ipv4 = 1;
+    ssm->src_ip_addr.len = OGS_IPV4_LEN;
+    ssm->src_ip_addr.addr = addr.s_addr;
+    return ssm;
+}
+
+static smf_mbs_sess_t *create_part_with_ssm(ogs_tmgi_t *tmgi, bool allocated, const char *service_type, ogs_ssm_t *ssm,
+        const char *tac, smf_mbs_sess_create_result_e *result)
+{
+    return smf_mbs_sess_create(tmgi, allocated, ssm, service_type, tac ? area_of_tacs(tac, NULL) : NULL, NULL, true, result);
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.2.1:
+ * “For a location dependent MBS service, TMGI shall be used to identify the MBS Session within 5GS. Different MBS Service Areas shall use different SSM (source specific IP multicast) addresses if multicast transport is used over N6mb.”
+ * The parts of one location dependent MBS session (one TMGI) in different service areas are refused when they carry the same SSM
+ * (case 764c3bc3e7e2); another TMGI, a part without an SSM and a part whose area is already served are judged as before. */
+static void test_location_dependent_parts_use_different_ssm(void)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    ogs_tmgi_t *other = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *a, *b, *c, *d, *e, *f;
+    int before, tmgis_before;
+
+    CHECK(tmgi != NULL && other != NULL);
+    if (!tmgi || !other) return;
+    before = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    tmgis_before = smf_tmgi_count() - 2;
+
+    /* broadcast, the SSM of N6mb apart from the TMGI that identifies the session */
+    a = create_part_with_ssm(tmgi, true, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "1", &result);
+    CHECK(a != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    b = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.2", "10.0.0.1"), "3", &result);
+    CHECK(b != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    c = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "5", &result);
+    CHECK(c == NULL && result == SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before + 2);
+    /* the destination or the source alone makes another SSM */
+    c = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.2"), "5", &result);
+    CHECK(c != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    /* no SSM: unicast transport over N6mb, nothing to compare */
+    d = create_part_with_ssm(tmgi, false, "BROADCAST", NULL, "7", &result);
+    CHECK(d != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    e = create_part_with_ssm(tmgi, false, "BROADCAST", NULL, "9", &result);
+    CHECK(e != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    /* the same area is already created, an overlapping one overlaps, whatever the SSM */
+    f = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "1", &result);
+    CHECK(f == NULL && result == SMF_MBS_SESS_CREATE_ALREADY_CREATED);
+    f = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "3", &result);
+    CHECK(f == NULL && result == SMF_MBS_SESS_CREATE_ALREADY_CREATED);
+    /* another MBS session (another TMGI) is another service: the clause names the areas of one service */
+    f = create_part_with_ssm(other, true, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "5", &result);
+    CHECK(f != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    /* the SSM of a part that is released is free for another area of the service */
+    smf_mbs_sess_release(a);
+    a = create_part_with_ssm(tmgi, false, "BROADCAST", ssm_v4("232.1.1.1", "10.0.0.1"), "11", &result);
+    CHECK(a != NULL && result == SMF_MBS_SESS_CREATE_OK);
+
+    if (a) smf_mbs_sess_release(a);
+    if (b) smf_mbs_sess_release(b);
+    if (c) smf_mbs_sess_release(c);
+    if (d) smf_mbs_sess_release(d);
+    if (e) smf_mbs_sess_release(e);
+    if (f) smf_mbs_sess_release(f);
+
+    /* multicast: the SSM of the request is the MBS session ID, so a second area with it is another part of the same session */
+    tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    CHECK(tmgi != NULL);
+    if (tmgi) {
+        a = create_part_with_ssm(tmgi, true, "MULTICAST", ssm_v4("232.2.2.2", "10.0.0.1"), "1", &result);
+        CHECK(a != NULL && result == SMF_MBS_SESS_CREATE_OK);
+        b = create_part_with_ssm(tmgi, false, "MULTICAST", ssm_v4("232.2.2.2", "10.0.0.1"), "3", &result);
+        CHECK(b == NULL && result == SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA);
+        b = create_part_with_ssm(tmgi, false, "MULTICAST", ssm_v4("232.2.2.3", "10.0.0.1"), "3", &result);
+        CHECK(b != NULL && result == SMF_MBS_SESS_CREATE_OK);
+        if (a) smf_mbs_sess_release(a);
+        if (b) smf_mbs_sess_release(b);
+    }
+    CHECK(smf_tmgi_count() == tmgis_before);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == before);
+}
+
 /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: "If the MBS service area received in the request cannot be entirely covered by
  * the MB-SMF service area, the MB-SMF shall reduce the MBS service area to be within the MB-SMF service area and
  * continue the Create service operation using the reduced MBS service area." */
@@ -7118,6 +7211,7 @@ int main(void)
     test_default_s_nssai();
     test_tmgi_index_after_refresh();
     test_create_outcomes();
+    test_location_dependent_parts_use_different_ssm();
     test_own_service_area();
     test_reduced_area_is_used();
     test_tac_spelling_is_not_significant();

@@ -1303,6 +1303,7 @@ typedef enum smf_mbs_sess_create_result_e {
     SMF_MBS_SESS_CREATE_POOL_FULL,                      /* no free MBS session: not a collision */
     SMF_MBS_SESS_CREATE_ALREADY_CREATED,                /* the MBS session already exists */
     SMF_MBS_SESS_CREATE_OVERLAPPING_MBS_SERVICE_AREA,   /* its area overlaps that of a session with the same ID */
+    SMF_MBS_SESS_CREATE_SSM_OF_OTHER_AREA,              /* the SSM of a part of the location dependent MBS session in another area */
 } smf_mbs_sess_create_result_e;
 
 ogs_sockaddr_t smf_pfcp_node_addr(ogs_pfcp_node_t *node);
