@@ -18,9 +18,24 @@
  */
 
 #include "nnef-session.h"
+#include "nnef-tmgi.h"
 #include "sbi-path.h"
 
 #define SESSION_SERVICE OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION
+#define PCF_SERVICE "npcf-mbspolicyauth"
+#define PCF_RESOURCE "contexts"
+
+/* The steps of an operation on a session that involves the PCF; 0 is an operation that goes to the MB-SMF alone */
+enum {
+    PH_NONE = 0,
+    PH_CREATE_TMGI,         /* the MB-SMF allocates the TMGI of a session the AF did not name */
+    PH_CREATE_PCF,          /* the PCF authorizes the MBS service information */
+    PH_CREATE_MBSMF,        /* the MB-SMF creates the session */
+    PH_UPDATE_PCF,
+    PH_UPDATE_MBSMF,
+    PH_DELETE_PCF,
+    PH_DELETE_MBSMF,
+};
 
 /* The attributes the MB-SMF API adds to the MbsSession data type; they are not the AF's to set and not the AF's to see */
 static const char *const mbsmf_extension[] = { "mbsSecurityContext", "contactPcfInd", "areaSessionPolicyId", NULL };
@@ -62,6 +77,28 @@ nef_session_route_e nef_session_route(const char *seg0, const char *seg1, const 
         return NEF_SESSION_ROUTE_PP;
 
     return NEF_SESSION_ROUTE_NONE;
+}
+
+/*
+ * The identifier of the session as the AF gave it (SSM and NID) with the TMGI \p tmgi_text, which the NEF allocated; both name the
+ * session of a multicast MBS session. A new object, NULL if there is neither.
+ */
+static cJSON *session_id_with_tmgi(cJSON *given, const char *tmgi_text)
+{
+    cJSON *id = cJSON_IsObject(given) ? cJSON_Duplicate(given, 1) : NULL, *tmgi = tmgi_text ? cJSON_Parse(tmgi_text) : NULL;
+
+    if (cJSON_IsObject(tmgi)) {
+        if (!id) {
+            id = cJSON_CreateObject();
+            ogs_assert(id);
+        }
+        cJSON_DeleteItemFromObjectCaseSensitive(id, "tmgi");
+        cJSON_AddItemToObject(id, "tmgi", tmgi);
+    } else {
+        cJSON_Delete(tmgi);
+    }
+
+    return id;
 }
 
 /* The status subscription of a creation request or of a subscription request needs events and the URI to notify */
@@ -195,17 +232,34 @@ unsigned nef_session_negotiate(const char *supp_feat)
     return (unsigned)(bits & NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA);
 }
 
-char *nef_session_build_create(cJSON *af, const char *callback)
+char *nef_session_build_create(cJSON *af, const char *callback, const char *tmgi_text, cJSON *pcf)
 {
     cJSON *session = cJSON_GetObjectItemCaseSensitive(af, "mbsSession"), *copy = NULL, *doc = NULL, *subsc = NULL;
+    cJSON *tmgi = tmgi_text ? cJSON_Parse(tmgi_text) : NULL, *item = NULL;
     char *text = NULL;
 
-    if (!cJSON_IsObject(session))
+    if (!cJSON_IsObject(session)) {
+        cJSON_Delete(tmgi);
         return NULL;
+    }
 
     copy = cJSON_Duplicate(session, 1);
     ogs_assert(copy);
     strip(copy, mbsmf_extension);
+    if (cJSON_IsObject(tmgi)) {
+        cJSON *id = session_id_with_tmgi(cJSON_GetObjectItemCaseSensitive(copy, "mbsSessionId"), tmgi_text);
+
+        cJSON_DeleteItemFromObjectCaseSensitive(copy, "tmgiAllocReq");
+        cJSON_DeleteItemFromObjectCaseSensitive(copy, "mbsSessionId");
+        cJSON_AddItemToObject(copy, "mbsSessionId", id);
+    }
+    cJSON_Delete(tmgi);
+    item = cJSON_GetObjectItemCaseSensitive(pcf, "areaSessPolId");
+    if (cJSON_IsNumber(item))
+        cJSON_AddNumberToObject(copy, "areaSessionPolicyId", item->valuedouble);
+    item = cJSON_GetObjectItemCaseSensitive(pcf, "contactPcfInd");
+    if (cJSON_IsTrue(item))
+        cJSON_AddBoolToObject(copy, "contactPcfInd", true);
     subsc = cJSON_GetObjectItemCaseSensitive(copy, "mbsSessionSubsc");
     if (callback && cJSON_IsObject(subsc))
         nef_json_replace_string(subsc, "notifyUri", callback);
@@ -225,7 +279,8 @@ char *nef_session_build_create(cJSON *af, const char *callback)
  * AF that supports the feature, and the URI of the subscription is that of the NEF.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
  */
-char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bool af_named_features, const char *subsc_uri)
+char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bool af_named_features, const char *subsc_uri,
+        const char *allocated_text)
 {
     cJSON *rsp = producer_body ? cJSON_Parse(producer_body) : NULL, *session = NULL, *out = NULL, *item = NULL, *subsc = NULL;
     char *text = NULL;
@@ -250,6 +305,17 @@ char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bo
         cJSON_DeleteItemFromObjectCaseSensitive(subsc, "mbsSessionSubscUri");
         if (subsc_uri)
             cJSON_AddStringToObject(subsc, "mbsSessionSubscUri", subsc_uri);
+    }
+    if (allocated_text) {
+        cJSON *allocated = cJSON_Parse(allocated_text), *member = NULL;
+
+        member = cJSON_GetObjectItemCaseSensitive(allocated, "tmgi");
+        if (member && !cJSON_GetObjectItemCaseSensitive(session, "tmgi"))
+            cJSON_AddItemToObject(session, "tmgi", cJSON_Duplicate(member, 1));
+        member = cJSON_GetObjectItemCaseSensitive(allocated, "expirationTime");
+        if (member && !cJSON_GetObjectItemCaseSensitive(session, "expirationTime"))
+            cJSON_AddItemToObject(session, "expirationTime", cJSON_Duplicate(member, 1));
+        cJSON_Delete(allocated);
     }
     cJSON_AddItemToObject(out, "mbsSession", session);
 
@@ -302,6 +368,137 @@ char *nef_session_af_update_rsp(const char *producer_body)
         cJSON_Delete(out);
     }
     cJSON_Delete(rsp);
+
+    return text;
+}
+
+char *nef_session_allocated(const char *producer_body)
+{
+    cJSON *rsp = producer_body ? cJSON_Parse(producer_body) : NULL, *list = cJSON_GetObjectItemCaseSensitive(rsp, "tmgiList");
+    cJSON *first = cJSON_IsArray(list) ? cJSON_GetArrayItem(list, 0) : NULL, *out = NULL, *item = NULL;
+    char *text = NULL;
+
+    if (cJSON_IsObject(first)) {
+        out = cJSON_CreateObject();
+        ogs_assert(out);
+        cJSON_AddItemToObject(out, "tmgi", cJSON_Duplicate(first, 1));
+        item = cJSON_GetObjectItemCaseSensitive(rsp, "expirationTime");
+        if (item)
+            cJSON_AddItemToObject(out, "expirationTime", cJSON_Duplicate(item, 1));
+        text = cJSON_PrintUnformatted(out);
+        ogs_assert(text);
+        cJSON_Delete(out);
+    }
+    cJSON_Delete(rsp);
+
+    return text;
+}
+
+char *nef_session_build_pcf_ctxt(cJSON *af, const char *tmgi_text)
+{
+    static const char *const copied[] = { "mbsServInfo", "dnn", "snssai", NULL };
+    cJSON *session = cJSON_GetObjectItemCaseSensitive(af, "mbsSession"), *out = NULL, *item = NULL;
+    char *text = NULL;
+    int i;
+
+    if (!cJSON_IsObject(session))
+        return NULL;
+
+    out = cJSON_CreateObject();
+    ogs_assert(out);
+    item = session_id_with_tmgi(cJSON_GetObjectItemCaseSensitive(session, "mbsSessionId"), tmgi_text);
+    if (item)
+        cJSON_AddItemToObject(out, "mbsSessionId", item);
+    for (i = 0; copied[i]; i++) {
+        item = cJSON_GetObjectItemCaseSensitive(session, copied[i]);
+        if (item)
+            cJSON_AddItemToObject(out, copied[i], cJSON_Duplicate(item, 1));
+    }
+    /* the Area Session Policy ID is returned to a consumer that supports the feature AreaSessPolicy (feature number 1) */
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(session, "locationDependent"))) {
+        cJSON_AddBoolToObject(out, "reqForLocDepMbs", true);
+        cJSON_AddStringToObject(out, "suppFeat", "1");
+    }
+    text = cJSON_PrintUnformatted(out);
+    ogs_assert(text);
+    cJSON_Delete(out);
+
+    return text;
+}
+
+int nef_session_pcf_patch(cJSON *items, char **patch_text)
+{
+    static const char attribute[] = "/mbsServInfo";
+    cJSON *item = NULL, *out = NULL;
+    int rv = 0;
+
+    ogs_assert(patch_text);
+    *patch_text = NULL;
+
+    cJSON_ArrayForEach(item, items) {
+        cJSON *path = cJSON_GetObjectItemCaseSensitive(item, "path"), *op = cJSON_GetObjectItemCaseSensitive(item, "op");
+        cJSON *value = cJSON_GetObjectItemCaseSensitive(item, "value");
+
+        if (!cJSON_IsString(path) || strncmp(path->valuestring, attribute, sizeof(attribute) - 1))
+            continue;
+        if (path->valuestring[sizeof(attribute) - 1] != '\0' || !cJSON_IsString(op) ||
+            (strcmp(op->valuestring, "add") && strcmp(op->valuestring, "replace")) || !cJSON_IsObject(value)) {
+            rv = -1;
+            break;
+        }
+        if (!out) {
+            out = cJSON_CreateObject();
+            ogs_assert(out);
+        }
+        cJSON_DeleteItemFromObjectCaseSensitive(out, "mbsServInfo");
+        cJSON_AddItemToObject(out, "mbsServInfo", cJSON_Duplicate(value, 1));
+        rv = 1;
+    }
+
+    if (rv > 0) {
+        *patch_text = cJSON_PrintUnformatted(out);
+        ogs_assert(*patch_text);
+    }
+    cJSON_Delete(out);
+
+    return rv;
+}
+
+char *nef_session_patch_contact_pcf(const char *patch_text)
+{
+    cJSON *items = patch_text ? cJSON_Parse(patch_text) : NULL, *item = NULL;
+    char *text = NULL;
+
+    if (!cJSON_IsArray(items)) {
+        cJSON_Delete(items);
+        return NULL;
+    }
+
+    item = cJSON_CreateObject();
+    ogs_assert(item);
+    cJSON_AddStringToObject(item, "op", "add");
+    cJSON_AddStringToObject(item, "path", "/contactPcfInd");
+    cJSON_AddBoolToObject(item, "value", true);
+    cJSON_AddItemToArray(items, item);
+    text = cJSON_PrintUnformatted(items);
+    ogs_assert(text);
+    cJSON_Delete(items);
+
+    return text;
+}
+
+char *nef_session_af_problem(const char *producer_body)
+{
+    cJSON *doc = producer_body ? cJSON_Parse(producer_body) : NULL, *cause = cJSON_GetObjectItemCaseSensitive(doc, "cause");
+    char *text = NULL;
+
+    /* the PCF and the NEF API name the error of a filter description differently (TS 29.537 table 6.2.7.3-1, TS 29.522 table 5.20.7.3-1) */
+    if (cJSON_IsString(cause) && !strcmp(cause->valuestring, "FILTER_RESTRICTIONS_NOT_RESPECTED")) {
+        nef_json_replace_string(doc, "cause", "FILTER_RESTRICTIONS_NOT_OBSERVED");
+        text = cJSON_PrintUnformatted(doc);
+        ogs_assert(text);
+    }
+    cJSON_Delete(doc);
 
     return text;
 }
@@ -458,6 +655,94 @@ static int forward(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method,
     return rv;
 }
 
+/* Send \p method to the PCF for the context of \p res (the collection when it has none yet) */
+static int send_pcf(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method, const char *content_type, const char *body)
+{
+    char *context_id = res->pcf_uri ? nef_uri_last_segment(res->pcf_uri) : NULL;
+    nef_relay_t relay;
+    int rv;
+
+    memset(&relay, 0, sizeof(relay));
+    relay.method = method;
+    relay.service_name = PCF_SERVICE;
+    relay.resource = PCF_RESOURCE;
+    relay.res_id = context_id;
+    relay.content_type = content_type;
+    relay.body = body;
+
+    rv = nef_sbi_discover_and_send(OpenAPI_service_name_npcf_mbspolicyauth, NULL, nef_relay_build_request, res, stream, &relay);
+
+    if (context_id)
+        ogs_free(context_id);
+
+    return rv;
+}
+
+/* A request that no AF waits for: its answer is only logged */
+static void background(OpenAPI_service_name_e service, ogs_sbi_request_t *(*build)(nef_res_t *res, void *data), void *data)
+{
+    nef_res_t *bg = nef_res_add(NEF_RES_BG, NULL, NULL);
+
+    if (!bg) {
+        ogs_error("No resource for a request to the PCF or the MB-SMF that no AF waits for");
+        return;
+    }
+    if (nef_sbi_discover_and_send(service, NULL, build, bg, NULL, data) != OGS_OK)
+        nef_res_remove(bg);
+}
+
+/* The TMGI of what the NEF allocated, as JSON text for ogs_free(); NULL if it allocated none */
+static char *allocated_tmgi(nef_res_t *res)
+{
+    cJSON *doc = res->alloc_text ? cJSON_Parse(res->alloc_text) : NULL, *tmgi = cJSON_GetObjectItemCaseSensitive(doc, "tmgi");
+    char *text = NULL, *dup = NULL;
+
+    if (tmgi) {
+        text = cJSON_PrintUnformatted(tmgi);
+        ogs_assert(text);
+        dup = ogs_strdup(text);
+        ogs_assert(dup);
+        cJSON_free(text);
+    }
+    cJSON_Delete(doc);
+
+    return dup;
+}
+
+/* What an operation that failed after the PCF and the MB-SMF had done their part leaves behind is released */
+static void rollback_creation(nef_res_t *res)
+{
+    if (res->pcf_uri || res->alloc_text)
+        ogs_info("The creation of the MBS session failed: its context at the PCF [%s] and the TMGI the NEF allocated are released",
+                res->pcf_uri ? res->pcf_uri : "none");
+    if (res->pcf_uri) {
+        char *context_id = nef_uri_last_segment(res->pcf_uri);
+        nef_relay_t relay;
+
+        memset(&relay, 0, sizeof(relay));
+        relay.method = OGS_SBI_HTTP_METHOD_DELETE;
+        relay.service_name = PCF_SERVICE;
+        relay.resource = PCF_RESOURCE;
+        relay.res_id = context_id;
+        background(OpenAPI_service_name_npcf_mbspolicyauth, nef_relay_build_request, &relay);
+        if (context_id)
+            ogs_free(context_id);
+    }
+    if (res->alloc_text) {
+        char *tmgi = allocated_tmgi(res);
+        cJSON *list = cJSON_CreateArray(), *item = tmgi ? cJSON_Parse(tmgi) : NULL;
+
+        ogs_assert(list);
+        if (item) {
+            cJSON_AddItemToArray(list, item);
+            background(OpenAPI_service_name_nmbsmf_tmgi, nef_tmgi_build_deallocate, list);
+        }
+        cJSON_Delete(list);
+        if (tmgi)
+            ogs_free(tmgi);
+    }
+}
+
 static void remove_with_link(nef_res_t *res)
 {
     nef_res_t *other = res->link_id ? nef_res_find_by_id(res->link_id) : NULL;
@@ -472,6 +757,7 @@ static void drop_creation(nef_res_t *res)
 {
     nef_res_t *subsc = res->link_id ? nef_res_find_by_id(res->link_id) : NULL;
 
+    rollback_creation(res);
     if (subsc && !subsc->producer_uri)
         nef_res_remove(subsc);
     nef_res_remove(res);
@@ -497,6 +783,70 @@ static void set_af_id(nef_res_t *res, const char *af_id)
         ogs_free(res->af_id);
     res->af_id = ogs_strdup(af_id);
     ogs_assert(res->af_id);
+}
+
+/* The callback URI of the NEF for the subscription \p sub, as a new string */
+static char *callback_for(ogs_sbi_stream_t *stream, nef_res_t *sub)
+{
+    char *callback = nef_callback_uri_of(ogs_sbi_server_from_stream(stream), NEF_CALLBACK_RESOURCE_SESSION_STATUS, sub->res_id);
+
+    ogs_assert(callback);
+
+    return callback;
+}
+
+/*
+ * The NEF requests the allocation of the TMGI of a session the AF did not name from the MB-SMF before it asks the PCF, which needs
+ * the identifier of the session.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+ */
+static void create_tmgi(nef_res_t *res, ogs_sbi_stream_t *stream)
+{
+    res->phase = PH_CREATE_TMGI;
+    if (nef_sbi_discover_and_send(OpenAPI_service_name_nmbsmf_tmgi, NULL, nef_tmgi_build_allocate, res, stream,
+                "{\"tmgiNumber\":1}") != OGS_OK)
+        drop_creation(res);
+}
+
+static void create_mbsmf(nef_res_t *res, ogs_sbi_stream_t *stream)
+{
+    cJSON *af = res->body ? cJSON_Parse(res->body) : NULL, *pcf = res->pcf_text ? cJSON_Parse(res->pcf_text) : NULL;
+    nef_res_t *sub = res->link_id ? nef_res_find_by_id(res->link_id) : NULL;
+    char *tmgi = allocated_tmgi(res), *callback = sub ? callback_for(stream, sub) : NULL, *body = NULL;
+
+    body = nef_session_build_create(af, callback, tmgi, pcf);
+    cJSON_Delete(af);
+    cJSON_Delete(pcf);
+    if (callback)
+        ogs_free(callback);
+    if (tmgi)
+        ogs_free(tmgi);
+    ogs_assert(body);
+
+    res->phase = PH_CREATE_MBSMF;
+    if (forward(res, stream, OGS_SBI_HTTP_METHOD_POST, OGS_SBI_CONTENT_JSON_TYPE, body, false) != OGS_OK)
+        drop_creation(res);
+    cJSON_free(body);
+}
+
+/*
+ * The PCF authorizes the MBS service information and creates the MBS application session context of the session.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+ */
+static void create_pcf(nef_res_t *res, ogs_sbi_stream_t *stream)
+{
+    cJSON *af = res->body ? cJSON_Parse(res->body) : NULL;
+    char *tmgi = allocated_tmgi(res), *ctxt = nef_session_build_pcf_ctxt(af, tmgi);
+
+    cJSON_Delete(af);
+    if (tmgi)
+        ogs_free(tmgi);
+    ogs_assert(ctxt);
+
+    res->phase = PH_CREATE_PCF;
+    if (send_pcf(res, stream, OGS_SBI_HTTP_METHOD_POST, OGS_SBI_CONTENT_JSON_TYPE, ctxt) != OGS_OK)
+        drop_creation(res);
+    cJSON_free(ctxt);
 }
 
 static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request)
@@ -533,8 +883,7 @@ static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, 
     item = cJSON_GetObjectItemCaseSensitive(doc, "suppFeat");
     if (cJSON_IsString(item)) {
         res->supp_feat = nef_session_negotiate(item->valuestring);
-        res->pending_body = ogs_strdup(item->valuestring);
-        ogs_assert(res->pending_body);
+        res->supp_feat_given = true;
     }
 
     subsc = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsSession"), "mbsSessionSubsc");
@@ -570,7 +919,29 @@ static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, 
         }
     }
 
-    body = nef_session_build_create(doc, callback);
+    /*
+     * The NEF decides to ask the PCF to authorize the MBS service information when it has been configured to and the AF gave some;
+     * the AF's request is kept until the steps before the creation at the MB-SMF are done.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+     */
+    if (nef_policy_authorization_enabled() &&
+        cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsSession"), "mbsServInfo")) {
+        cJSON *session = cJSON_GetObjectItemCaseSensitive(doc, "mbsSession");
+        bool needs_tmgi = !cJSON_GetObjectItemCaseSensitive(session, "mbsSessionId") ||
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(session, "tmgiAllocReq"));
+
+        if (callback)
+            ogs_free(callback);
+        nef_res_set_body(res, request->http.content);
+        cJSON_Delete(doc);
+        if (needs_tmgi)
+            create_tmgi(res, stream);
+        else
+            create_pcf(res, stream);
+        return;
+    }
+
+    body = nef_session_build_create(doc, callback, NULL, NULL);
     ogs_assert(body);
     if (callback)
         ogs_free(callback);
@@ -611,8 +982,35 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
             return;
         }
     }
+
+    /*
+     * The PCF authorizes the new MBS service information before the MB-SMF is asked, when the NEF did so for the creation.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.3.
+     */
+    if (res->pcf_uri) {
+        char *patch = NULL;
+        int rv = nef_session_pcf_patch(doc, &patch);
+
+        if (rv < 0) {
+            cJSON_Delete(doc);
+            send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, "Not implemented", "mbsServInfo", NULL);
+            return;
+        }
+        if (rv > 0) {
+            if (res->pending_body)
+                ogs_free(res->pending_body);
+            res->pending_body = ogs_strdup(request->http.content);
+            ogs_assert(res->pending_body);
+            res->phase = PH_UPDATE_PCF;
+            send_pcf(res, stream, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_MERGE_PATCH_TYPE, patch);
+            cJSON_free(patch);
+            cJSON_Delete(doc);
+            return;
+        }
+    }
     cJSON_Delete(doc);
 
+    res->phase = PH_NONE;
     forward(res, stream, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_PATCH_TYPE, request->http.content, false);
 }
 
@@ -691,10 +1089,16 @@ void nef_session_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *mes
         } else if (!res || !res->producer_uri) {
             send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Not found", message->h.uri, "MBS_SESSION_CONTEXT_NOT_FOUND");
         } else if (authorized(res, stream, message)) {
-            if (!strcmp(method, OGS_SBI_HTTP_METHOD_PATCH))
+            if (!strcmp(method, OGS_SBI_HTTP_METHOD_PATCH)) {
                 handle_update(res, stream, message, request);
-            else
+            } else if (res->pcf_uri) {
+                /* the MBS application session context goes first, as the NEF created it first */
+                res->phase = PH_DELETE_PCF;
+                send_pcf(res, stream, OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL);
+            } else {
+                res->phase = PH_NONE;
                 forward(res, stream, OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL, false);
+            }
         }
         break;
 
@@ -763,6 +1167,8 @@ static void handle_session_response(nef_res_t *res, ogs_sbi_stream_t *stream, og
 {
     const char *method = response->h.method;
 
+    res->phase = PH_NONE;
+
     if (!strcmp(method, OGS_SBI_HTTP_METHOD_POST)) {
         const char *producer_location = ogs_sbi_header_get(response->http.headers, OGS_SBI_LOCATION);
         nef_res_t *sub = res->link_id ? nef_res_find_by_id(res->link_id) : NULL;
@@ -792,7 +1198,7 @@ static void handle_session_response(nef_res_t *res, ogs_sbi_stream_t *stream, og
             sub = NULL;
         }
 
-        af_body = nef_session_af_create_rsp(content, res->supp_feat, res->pending_body != NULL, subsc_location);
+        af_body = nef_session_af_create_rsp(content, res->supp_feat, res->supp_feat_given, subsc_location, res->alloc_text);
         cJSON_Delete(rsp);
         if (!af_body) {
             if (sub)
@@ -814,6 +1220,17 @@ static void handle_session_response(nef_res_t *res, ogs_sbi_stream_t *stream, og
         cJSON_free(af_body);
         if (subsc_location)
             ogs_free(subsc_location);
+
+        /* the AF's request and what the first steps returned are no longer needed, and nothing is left to roll back */
+        nef_res_set_body(res, NULL);
+        if (res->alloc_text) {
+            ogs_free(res->alloc_text);
+            res->alloc_text = NULL;
+        }
+        if (res->pcf_text) {
+            ogs_free(res->pcf_text);
+            res->pcf_text = NULL;
+        }
     } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_PATCH)) {
         char *af_body = response->status == OGS_SBI_HTTP_STATUS_OK && (res->supp_feat & NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA) ?
                 nef_session_af_update_rsp(content) : NULL;
@@ -839,7 +1256,7 @@ static void handle_session_response(nef_res_t *res, ogs_sbi_stream_t *stream, og
         send_error(stream, NULL, NEF_HTTP_STATUS_BAD_GATEWAY, "Invalid answer of the MB-SMF", "MBS session", NULL);
     }
 
-    if (res->pending_body && strcmp(method, OGS_SBI_HTTP_METHOD_POST)) {
+    if (res->pending_body) {
         ogs_free(res->pending_body);
         res->pending_body = NULL;
     }
@@ -889,13 +1306,42 @@ static void handle_subsc_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
     }
 }
 
+/* The answer of the PCF or the MB-SMF to the AF; the PCF names the error of a filter description as its own */
+static void relay_error(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    bool from_pcf = res->phase == PH_CREATE_PCF || res->phase == PH_UPDATE_PCF || res->phase == PH_DELETE_PCF;
+    char *mapped = from_pcf && response->http.content ? nef_session_af_problem(response->http.content) : NULL;
+
+    if (mapped) {
+        nef_relay_send(stream, response->status, OGS_SBI_CONTENT_PROBLEM_TYPE, NULL, mapped);
+        cJSON_free(mapped);
+    } else {
+        nef_relay_producer_error(stream, response);
+    }
+}
+
+static void bad_answer(nef_res_t *res, ogs_sbi_stream_t *stream, const char *what)
+{
+    ogs_error("The answer to the %s is not as the specification says", what);
+    send_error(stream, NULL, NEF_HTTP_STATUS_BAD_GATEWAY, "Invalid answer of the PCF or the MB-SMF", what, NULL);
+    (void)res;
+}
+
 void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
     bool ok = response->status >= 200 && response->status < 300;
     const char *content = response->http.content_length ? response->http.content : NULL;
+    const char *location = ogs_sbi_header_get(response->http.headers, OGS_SBI_LOCATION);
 
     ogs_assert(res);
     ogs_assert(response);
+
+    if (res->kind == NEF_RES_BG) {
+        if (!ok)
+            ogs_error("The clean-up request of the NEF was refused: status [%d]", response->status);
+        nef_res_remove(res);
+        return;
+    }
 
     if (!stream) {
         ogs_error("The AF request on the MBSSession API has already gone");
@@ -910,23 +1356,84 @@ void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_s
 
     if (!ok) {
         /* a failed creation leaves nothing behind; the error of the MB-SMF, with its cause, is the answer to the AF */
+        relay_error(res, stream, response);
         if (!res->producer_uri) {
             if (res->kind == NEF_RES_MBS_SESSION)
                 drop_creation(res);
             else
                 nef_res_remove(res);
-        } else if (res->pending_body && res->kind == NEF_RES_MBS_SESSION) {
-            ogs_free(res->pending_body);
-            res->pending_body = NULL;
+        } else if (res->kind == NEF_RES_MBS_SESSION) {
+            if (res->pending_body) {
+                ogs_free(res->pending_body);
+                res->pending_body = NULL;
+            }
+            res->phase = PH_NONE;
         }
-        nef_relay_producer_error(stream, response);
         return;
     }
 
-    if (res->kind == NEF_RES_MBS_SESSION)
-        handle_session_response(res, stream, response, content);
-    else
+    if (res->kind != NEF_RES_MBS_SESSION) {
         handle_subsc_response(res, stream, response, content);
+        return;
+    }
+
+    switch (res->phase) {
+    case PH_CREATE_TMGI:
+        res->alloc_text = content ? nef_session_allocated(content) : NULL;
+        if (!res->alloc_text) {
+            drop_creation(res);
+            bad_answer(res, stream, "TMGI allocation");
+            return;
+        }
+        {
+            /* the text is the NEF's own from here on, in the allocator of the context */
+            char *own = ogs_strdup(res->alloc_text);
+
+            cJSON_free(res->alloc_text);
+            res->alloc_text = own;
+        }
+        create_pcf(res, stream);
+        break;
+
+    case PH_CREATE_PCF:
+        if (!location || !content) {
+            drop_creation(res);
+            bad_answer(res, stream, "MBS application session context creation");
+            return;
+        }
+        res->pcf_uri = ogs_strdup(location);
+        res->pcf_text = ogs_strdup(content);
+        ogs_assert(res->pcf_uri && res->pcf_text);
+        create_mbsmf(res, stream);
+        break;
+
+    case PH_UPDATE_PCF: {
+        /* the PCF asks for the MB-SMF to contact it when the policies changed; the MB-SMF is told within the modifications */
+        cJSON *rsp = content ? cJSON_Parse(content) : NULL;
+        char *body = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rsp, "contactPcfInd")) ?
+                nef_session_patch_contact_pcf(res->pending_body) : NULL;
+
+        cJSON_Delete(rsp);
+        res->phase = PH_UPDATE_MBSMF;
+        forward(res, stream, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_PATCH_TYPE, body ? body : res->pending_body, false);
+        if (body)
+            cJSON_free(body);
+        break;
+    }
+
+    case PH_DELETE_PCF:
+        if (res->pcf_uri) {
+            ogs_free(res->pcf_uri);
+            res->pcf_uri = NULL;
+        }
+        res->phase = PH_DELETE_MBSMF;
+        forward(res, stream, OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL, false);
+        break;
+
+    default:
+        handle_session_response(res, stream, response, content);
+        break;
+    }
 }
 
 /*

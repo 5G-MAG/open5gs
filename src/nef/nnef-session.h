@@ -57,15 +57,35 @@ int nef_session_check_subsc(cJSON *doc, const char **detail, const char **cause)
 /* The features both the AF (its suppFeat, may be NULL) and the NEF support */
 unsigned nef_session_negotiate(const char *supp_feat);
 
-/* The body of the creation request for the MB-SMF (CreateReqData) from the MbsSessionCreateReq \p af; the notification URI of a
- * subscription in it is \p callback when that is not NULL. JSON text for cJSON_free(). */
-char *nef_session_build_create(cJSON *af, const char *callback);
+/*
+ * The body of the creation request for the MB-SMF (CreateReqData) from the MbsSessionCreateReq \p af; the notification URI of a
+ * subscription in it is \p callback when that is not NULL. When the NEF allocated the TMGI \p tmgi_text (JSON text of a Tmgi) for
+ * the AF the session is named by it and the allocation request is dropped; the Area Session Policy ID and the indication of the
+ * PCF that the PCF returned (MbsAppSessionCtxt \p pcf) are carried on. JSON text for cJSON_free().
+ */
+char *nef_session_build_create(cJSON *af, const char *callback, const char *tmgi_text, cJSON *pcf);
 /*
  * The MbsSessionCreateRsp for the AF from the CreateRspData the MB-SMF answered (JSON text), or NULL if that is not one; the
  * features the AF named are answered when \p af_named_features; the URI of the subscription created with the session is
- * \p subsc_uri when that is not NULL.
+ * \p subsc_uri when that is not NULL; the TMGI the NEF allocated and its expiry (\p allocated_text, see nef_session_allocated()) are
+ * those of the session when that is not NULL.
  */
-char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bool af_named_features, const char *subsc_uri);
+char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bool af_named_features, const char *subsc_uri,
+        const char *allocated_text);
+
+/* The first TMGI of a TmgiAllocated answer of the MB-SMF and its expirationTime, as {"tmgi":..., "expirationTime":...}; else NULL */
+char *nef_session_allocated(const char *producer_body);
+/* The MbsAppSessionCtxt to create at the PCF for the creation request \p af, the session being named by \p tmgi_text when it has no identifier */
+char *nef_session_build_pcf_ctxt(cJSON *af, const char *tmgi_text);
+/*
+ * The MbsAppSessionCtxtPatch for the PCF from the PatchItem array \p items of the AF: 1 with \p patch_text set if one of them changes
+ * the MBS service information as a whole, 0 if none touches it, negative if one changes it in a way the NEF cannot pass on.
+ */
+int nef_session_pcf_patch(cJSON *items, char **patch_text);
+/* The PatchItem array \p patch_text with the item that conveys the indication that the PCF is to be contacted */
+char *nef_session_patch_contact_pcf(const char *patch_text);
+/* The ProblemDetails of the PCF with the cause the API of the NEF has for it; NULL if there is nothing to translate */
+char *nef_session_af_problem(const char *producer_body);
 /* The MbsSessionUpdateResp for the AF from the UpdateRspData the MB-SMF answered; NULL if the service area was not reduced */
 char *nef_session_af_update_rsp(const char *producer_body);
 

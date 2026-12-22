@@ -76,6 +76,11 @@ nef_context_t *nef_self(void)
     return &self;
 }
 
+bool nef_policy_authorization_enabled(void)
+{
+    return self.mbs_policy_authorization;
+}
+
 bool nef_af_add(const char *af_id)
 {
     nef_af_t *af = NULL;
@@ -143,6 +148,10 @@ int nef_context_parse_config(void)
                     !strcmp(nef_key, "service_name") ||
                     !strcmp(nef_key, "discovery")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(nef_key, "mbs_policy_authorization")) {
+                    const char *v = ogs_yaml_iter_value(&nef_iter);
+
+                    self.mbs_policy_authorization = v && (!strcmp(v, "true") || !strcmp(v, "yes") || !strcmp(v, "1"));
                 } else if (!strcmp(nef_key, "af_list")) {
                     ogs_yaml_iter_t af_iter;
 
@@ -223,6 +232,12 @@ void nef_res_remove(nef_res_t *res)
         ogs_free(res->pending_body);
     if (res->af_id)
         ogs_free(res->af_id);
+    if (res->pcf_uri)
+        ogs_free(res->pcf_uri);
+    if (res->alloc_text)
+        ogs_free(res->alloc_text);
+    if (res->pcf_text)
+        ogs_free(res->pcf_text);
     if (res->af_notif_uri)
         ogs_free(res->af_notif_uri);
     if (res->pending_notif_uri)

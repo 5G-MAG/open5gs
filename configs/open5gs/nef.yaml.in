@@ -28,6 +28,11 @@ nef:
   #af_list:
   #  - af-1
 
+  # With mbs_policy_authorization on, a request of 3gpp-mbs-session that carries MBS service information (mbsServInfo)
+  # is authorised at the PCF the NEF discovers at the NRF (Npcf_MBSPolicyAuthorization) before the MB-SMF is asked, and
+  # the NEF allocates the TMGI first when the AF names none and asks for one. Off by default.
+  #mbs_policy_authorization: true
+
 ################################################################################
 # SBI Server
 ################################################################################

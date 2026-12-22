@@ -64,6 +64,7 @@ typedef enum {
     NEF_RES_MBS_INGEST_SUBSC,
     NEF_RES_MBS_SESSION,        /* an MBS session the AF created through the MBSSession API, held by the MB-SMF */
     NEF_RES_MBS_SESSION_SUBSC,  /* a status subscription of the MBSSession API, held by the MB-SMF */
+    NEF_RES_BG,                 /* a request to the PCF or the MB-SMF that no AF waits for (a rollback or a clean-up) */
     NEF_RES_TMGI_ALLOC,         /* the TMGIs of an allocation whose expiry the NEF reports to the AF */
     NEF_RES_TMGI_OP,            /* a TMGI allocation or deallocation of an AF while the MB-SMF has not answered */
     NEF_RES_MAX,
@@ -73,6 +74,7 @@ typedef struct nef_context_s {
     ogs_hash_t *res_hash;       /* NEF-assigned resource id -> nef_res_t */
     ogs_list_t res_list[NEF_RES_MAX];
     ogs_list_t af_list;         /* the AF identifiers that are authorised, empty: every AF is */
+    bool mbs_policy_authorization;  /* the MBS service information of the MBSSession API is authorized by the PCF */
 } nef_context_t;
 
 typedef struct nef_af_s {
@@ -100,6 +102,11 @@ typedef struct nef_res_s {
     char *pending_notif_uri;    /* the one of the PUT or PATCH not answered yet */
     ogs_timer_t *timer;         /* the expiry of the TMGIs of a NEF_RES_TMGI_ALLOC */
     unsigned supp_feat;         /* the features negotiated with the AF for a NEF_RES_MBS_SESSION */
+    unsigned phase;             /* the step of an MBSSession operation that involves the PCF */
+    char *pcf_uri;              /* the MBS Application Session Context at the PCF of an MBS session */
+    char *alloc_text;           /* the TMGI the NEF allocated for the AF and its expiry, as JSON text */
+    char *pcf_text;             /* what the PCF answered to the creation of the context, as JSON text */
+    bool supp_feat_given;       /* the AF named features in its creation request */
     ogs_pool_id_t link_id;      /* the subscription created with an MBS session, and the session of that subscription */
 } nef_res_t;
 
@@ -123,6 +130,9 @@ int nef_res_count(nef_res_kind_e kind);
  */
 bool nef_af_is_authorized(const char *af_id);
 bool nef_af_add(const char *af_id);
+
+/* Whether the NEF asks the PCF to authorize the MBS service information of an MBS session (nef.mbs_policy_authorization) */
+bool nef_policy_authorization_enabled(void);
 
 int get_sess_load(void);
 

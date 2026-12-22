@@ -912,7 +912,7 @@ static void test_session_translation(void)
             "\"tmgiAllocReq\":true,\"contactPcfInd\":true,\"mbsSecurityContext\":{},\"areaSessionPolicyId\":3,"
             "\"mbsSessionSubsc\":{\"eventList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}],\"notifyUri\":\"http://af/n\"}}}");
 
-    CHECK(json_is(nef_session_build_create(af, "http://nef/cb/1"),
+    CHECK(json_is(nef_session_build_create(af, "http://nef/cb/1", NULL, NULL),
             "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
             "\"mbsSessionSubsc\":{\"eventList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}],\"notifyUri\":\"http://nef/cb/1\"}}}"));
     /* the document of the AF is left as it was */
@@ -920,7 +920,7 @@ static void test_session_translation(void)
     cJSON_Delete(af);
 
     af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsSessionId\":{\"ssm\":{}}}}");
-    CHECK(json_is(nef_session_build_create(af, NULL),
+    CHECK(json_is(nef_session_build_create(af, NULL, NULL, NULL),
             "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsSessionId\":{\"ssm\":{}}}}"));
     cJSON_Delete(af);
 
@@ -933,19 +933,19 @@ static void test_session_translation(void)
                 "\"redMbsServArea\":{\"taiList\":[]},\"contactPcfInd\":false,\"areaSessionPolicyId\":3,\"mbsSecurityContext\":{}},"
                 "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]},\"supportedFeatures\":\"3\"}";
 
-        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, true, NULL),
+        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, true, NULL, NULL),
                 "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"}},"
                 "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]},\"suppFeat\":\"0\"}"));
-        CHECK(json_is(nef_session_af_create_rsp(rsp, NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA, true, NULL),
+        CHECK(json_is(nef_session_af_create_rsp(rsp, NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA, true, NULL, NULL),
                 "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
                 "\"redMbsServArea\":{\"taiList\":[]}},"
                 "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]},\"suppFeat\":\"2\"}"));
         /* no suppFeat when the AF named no feature */
-        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, false, NULL),
+        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, false, NULL, NULL),
                 "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"}},"
                 "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]}}"));
-        CHECK(nef_session_af_create_rsp("{}", 0, false, NULL) == NULL);
-        CHECK(nef_session_af_create_rsp("not json", 0, false, NULL) == NULL);
+        CHECK(nef_session_af_create_rsp("{}", 0, false, NULL, NULL) == NULL);
+        CHECK(nef_session_af_create_rsp("not json", 0, false, NULL, NULL) == NULL);
     }
 
     /*
@@ -954,7 +954,7 @@ static void test_session_translation(void)
      */
     CHECK(json_is(nef_session_af_create_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsSessionSubsc\":"
                     "{\"eventList\":[{}],\"mbsSessionSubscUri\":\"http://smf/mbs-sessions/subscriptions/7\"}}}", 0, false,
-                    "http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1"),
+                    "http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1", NULL),
             "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsSessionSubsc\":"
             "{\"eventList\":[{}],\"mbsSessionSubscUri\":\"http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1\"}}}"));
 
@@ -1014,6 +1014,107 @@ static void test_session_translation(void)
     }
 }
 
+/*
+ * With the interplay with the PCF the NEF allocates the TMGI first when the AF did not name an MBS session identifier, then asks
+ * the PCF to authorize the MBS service information, and sends the MB-SMF the session with that TMGI and what the PCF returned.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “if the NEF did not receive an MBS Session Identifier or received a TMGI allocation request within the "tmgiAllocReq" attribute, the NEF shall request TMGI allocation to the MB-SMF using the Nmbsmf_TMGI service API, as specified in 3GPP TS 29.532 [52];”
+ */
+static void test_session_policy_authorization(void)
+{
+    cJSON *af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"dnn\":\"internet\",\"snssai\":{\"sst\":1},\"mbsServInfo\":{\"mbsSessionAmbr\":\"1 Mbps\"}}}");
+    const char *tmgi = "{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}";
+    cJSON *pcf = NULL;
+
+    /* the TMGI allocated by the MB-SMF and its expiry are what the NEF keeps of the first step */
+    CHECK(json_is(nef_session_allocated("{\"tmgiList\":[{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}],"
+            "\"expirationTime\":\"2030-01-01T00:00:00Z\"}"), "{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}},"
+            "\"expirationTime\":\"2030-01-01T00:00:00Z\"}"));
+    CHECK(nef_session_allocated("{\"tmgiList\":[]}") == NULL);
+    CHECK(nef_session_allocated("not json") == NULL);
+
+    /*
+     * The context at the PCF is that of the MBS session identifier, the MBS service information and the DNN and S-NSSAI.
+     * TS 29.537 V19.4.0 clause 5.3.2.2.2: “the MBS session identifier, within the "mbsSessionId" attribute;”
+     */
+    CHECK(json_is(nef_session_build_pcf_ctxt(af, tmgi),
+            "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+            "\"mbsServInfo\":{\"mbsSessionAmbr\":\"1 Mbps\"},\"dnn\":\"internet\",\"snssai\":{\"sst\":1}}"));
+    cJSON_Delete(af);
+
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsSessionId\":{\"ssm\":{}},"
+            "\"locationDependent\":true,\"mbsServInfo\":{}}}");
+    CHECK(json_is(nef_session_build_pcf_ctxt(af, NULL),
+            "{\"mbsSessionId\":{\"ssm\":{}},\"mbsServInfo\":{},\"reqForLocDepMbs\":true,\"suppFeat\":\"1\"}"));
+    cJSON_Delete(af);
+
+    /* the session for the MB-SMF names the TMGI the NEF allocated, and carries the Area Session Policy ID and the indication of the PCF */
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,\"mbsServInfo\":{}}}");
+    pcf = cJSON_Parse("{\"mbsSessionId\":{},\"areaSessPolId\":7,\"contactPcfInd\":true}");
+    CHECK(json_is(nef_session_build_create(af, NULL, tmgi, pcf),
+            "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsServInfo\":{},\"areaSessionPolicyId\":7,\"contactPcfInd\":true,"
+            "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}}}}"));
+    cJSON_Delete(pcf);
+    cJSON_Delete(af);
+
+    /* the identifier of a multicast session the AF gave is kept with the TMGI allocated for it */
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true,"
+            "\"mbsSessionId\":{\"ssm\":{\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}},\"mbsServInfo\":{}}}");
+    CHECK(json_is(nef_session_build_create(af, NULL, tmgi, NULL),
+            "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsServInfo\":{},\"mbsSessionId\":{\"ssm\":{\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}},"
+            "\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}}}}"));
+    CHECK(json_is(nef_session_build_pcf_ctxt(af, tmgi),
+            "{\"mbsSessionId\":{\"ssm\":{\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}},"
+            "\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},\"mbsServInfo\":{}}"));
+    cJSON_Delete(af);
+
+    /* the AF is answered with the TMGI that was allocated for it */
+    CHECK(json_is(nef_session_af_create_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}", 0, false, NULL,
+                    "{\"tmgi\":{\"mbsServiceId\":\"000001\"},\"expirationTime\":\"2030-01-01T00:00:00Z\"}"),
+            "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
+            "\"expirationTime\":\"2030-01-01T00:00:00Z\"}}"));
+
+    /*
+     * A modification of the MBS service information goes to the PCF as the MbsAppSessionCtxtPatch, as the value of the attribute;
+     * what the AF changes elsewhere is for the MB-SMF alone.
+     * TS 29.522 V19.7.0 clause 4.4.29.3.3: “if updated MBS Service Information is provided and the NEF decided to interact with the PCF during MBS Session Creation as specified in clause 4.4.29.3.2, the NEF shall also interact with the PCF for MBS policy authorization of the received updated MBS Service Information and the update of the corresponding MBS Application Session Context, as specified in 3GPP TS 29.537 [63];”
+     */
+    {
+        char *patch = NULL;
+        cJSON *items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":{\"mbsSessionAmbr\":\"2 Mbps\"}},"
+                "{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]");
+
+        CHECK(nef_session_pcf_patch(items, &patch) == 1);
+        CHECK(json_is(patch, "{\"mbsServInfo\":{\"mbsSessionAmbr\":\"2 Mbps\"}}"));
+        cJSON_Delete(items);
+
+        items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]");
+        patch = NULL;
+        CHECK(nef_session_pcf_patch(items, &patch) == 0 && patch == NULL);
+        cJSON_Delete(items);
+
+        /* a change inside the attribute, or its removal, needs the representation the NEF does not keep */
+        items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsSessionAmbr\",\"value\":\"2 Mbps\"}]");
+        CHECK(nef_session_pcf_patch(items, &patch) < 0);
+        cJSON_Delete(items);
+        items = cJSON_Parse("[{\"op\":\"remove\",\"path\":\"/mbsServInfo\"}]");
+        CHECK(nef_session_pcf_patch(items, &patch) < 0);
+        cJSON_Delete(items);
+
+        /*
+         * The indication of the PCF goes on to the MB-SMF within the modifications.
+         * TS 29.532 V19.3.0 clause 5.3.2.3.1: “the NF service consumer shall include the corresponding "contactPcfInd" attribute within the set of requested modifications.”
+         */
+        CHECK(json_is(nef_session_patch_contact_pcf("[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":{}}]"),
+                "[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":{}},{\"op\":\"add\",\"path\":\"/contactPcfInd\",\"value\":true}]"));
+    }
+
+    /* the error of the PCF for a filter description is the error of the API of the NEF with the same meaning (TS 29.522 table 5.20.7.3-1) */
+    CHECK(json_is(nef_session_af_problem("{\"status\":400,\"cause\":\"FILTER_RESTRICTIONS_NOT_RESPECTED\"}"),
+            "{\"status\":400,\"cause\":\"FILTER_RESTRICTIONS_NOT_OBSERVED\"}"));
+    CHECK(nef_session_af_problem("{\"status\":403,\"cause\":\"MBS_SERVICE_INFO_NOT_AUTHORIZED\"}") == NULL);
+}
+
 int main(void)
 {
     if (nef_setup() != OGS_OK) {
@@ -1039,6 +1140,7 @@ int main(void)
     test_session_checks();
     test_session_features();
     test_session_translation();
+    test_session_policy_authorization();
     test_location_segment();
     test_required_attributes();
     test_merge_patch();

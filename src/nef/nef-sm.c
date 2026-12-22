@@ -225,7 +225,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
         if (response->h.uri && (nef_uri_is_service(response->h.uri, "nmbsf-mbs-us") ||
                                 nef_uri_is_service(response->h.uri, "nmbsf-mbs-ud-ingest") ||
                                 nef_uri_is_service(response->h.uri, OGS_SBI_SERVICE_NAME_NMBSMF_TMGI) ||
-                                nef_uri_is_service(response->h.uri, OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION))) {
+                                nef_uri_is_service(response->h.uri, OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION) ||
+                                nef_uri_is_service(response->h.uri, "npcf-mbspolicyauth"))) {
             sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
             ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
                     sbi_xact_id <= OGS_MAX_POOL_ID);
@@ -248,7 +249,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
 
             if (res && res->kind == NEF_RES_TMGI_OP)
                 nef_tmgi_handle_response(res, stream, response);
-            else if (res && (res->kind == NEF_RES_MBS_SESSION || res->kind == NEF_RES_MBS_SESSION_SUBSC))
+            else if (res && (res->kind == NEF_RES_MBS_SESSION || res->kind == NEF_RES_MBS_SESSION_SUBSC ||
+                             res->kind == NEF_RES_BG))
                 nef_session_handle_response(res, stream, response);
             else if (res && (api = nef_api_find_by_kind(res->kind)) != NULL)
                 nef_api_handle_response(api, res, stream, response);

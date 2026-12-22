@@ -89,7 +89,6 @@ int nef_sbi_discover_and_send(
 
     ogs_assert(service_name);
     ogs_assert(res);
-    ogs_assert(stream);
     ogs_assert(build);
 
     xact = ogs_sbi_xact_add(
@@ -97,25 +96,30 @@ int nef_sbi_discover_and_send(
             (ogs_sbi_build_f)build, res, data);
     if (!xact) {
         ogs_error("nef_sbi_discover_and_send() failed");
-        ogs_assert(true ==
-            ogs_sbi_server_send_error(stream,
-                OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
-                "Cannot discover", NULL, NULL));
+        if (stream)
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream,
+                    OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
+                    "Cannot discover", NULL, NULL));
         return OGS_ERROR;
     }
 
-    xact->assoc_stream_id = ogs_sbi_id_from_stream(stream);
-    ogs_assert(xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
-            xact->assoc_stream_id <= OGS_MAX_POOL_ID);
+    /* a request that no AF waits for has no stream */
+    if (stream) {
+        xact->assoc_stream_id = ogs_sbi_id_from_stream(stream);
+        ogs_assert(xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
+                xact->assoc_stream_id <= OGS_MAX_POOL_ID);
+    }
 
     r = ogs_sbi_discover_and_send(xact);
     if (r != OGS_OK) {
         ogs_error("nef_sbi_discover_and_send() failed");
         ogs_sbi_xact_remove(xact);
-        ogs_assert(true ==
-            ogs_sbi_server_send_error(stream,
-                OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
-                "Cannot discover", NULL, NULL));
+        if (stream)
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream,
+                    OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
+                    "Cannot discover", NULL, NULL));
         return r;
     }
 
