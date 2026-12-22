@@ -43,11 +43,13 @@ extern int __nef_log_domain;
 #define NEF_API_NAME_MBS_UD_INGEST "3gpp-mbs-ud-ingest"
 
 #define NEF_RESOURCE_NAME_MBS_USER_SERVICES "mbs-user-services"
+#define NEF_RESOURCE_NAME_SESSIONS "sessions"
 
 /* The kinds of resource the NEF manages for an AF */
 typedef enum {
     NEF_RES_NONE = 0,
     NEF_RES_MBS_USER_SERVICE,
+    NEF_RES_MBS_INGEST_SESSION,
     NEF_RES_MAX,
 } nef_res_kind_e;
 

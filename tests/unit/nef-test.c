@@ -144,6 +144,45 @@ static void test_api_lookup(void)
 }
 
 /*
+ * Cases 2ea2ef0b9202, 5e24cb6a6259, fb1181356a0f, 62007230a20c, df54e46fecf2 and 24bc80335a1e. The ingest session API is found by
+ * its own API name and the collection "sessions", and is relayed to the service of the MBSF that has the same name suffix.
+ * TS 29.522 V19.7.0 clause 5.27.2.2.2: “Resource URI: {apiRoot}/3gpp-mbs-ud-ingest/v1/sessions”
+ */
+static void test_ingest_session_lookup(void)
+{
+    CHECK(nef_api_find("3gpp-mbs-ud-ingest", "sessions") == &nef_api_mbs_ingest_session);
+    CHECK(nef_api_find("3gpp-mbs-us", "sessions") == NULL);
+    CHECK(nef_api_find("3gpp-mbs-ud-ingest", "mbs-user-services") == NULL);
+    CHECK(nef_api_find_by_kind(NEF_RES_MBS_INGEST_SESSION) == &nef_api_mbs_ingest_session);
+    CHECK_STR("nmbsf-mbs-ud-ingest", nef_api_mbs_ingest_session.sbi_name);
+    CHECK(nef_api_mbs_ingest_session.sbi_service == OpenAPI_service_name_nmbsf_mbs_ud_ingest);
+    CHECK_STR("sessions", nef_api_mbs_ingest_session.collection);
+}
+
+/*
+ * Cases 2392a3de1696 and cabd36a72378: the body of the creation is a MBSUserDataIngSession, whose required attributes are those
+ * of its schema in TS 29.580 V19.6.0 (mbsUserServId and mbsDisSessInfos).
+ * TS 29.522 V19.7.0 clause 4.4.29.6.2: “If the AF is authorized, the NEF shall then trigger the Nmbsf_MBSUserDataIngestSession API of the MBSF to request the creation of the corresponding MBS User Data Ingest Session at the MBSF, as specified in 3GPP TS 29.580 [66].”
+ */
+static void test_ingest_session_required(void)
+{
+    cJSON *doc;
+
+    doc = cJSON_Parse("{\"mbsUserServId\":\"u1\",\"mbsDisSessInfos\":{\"a\":{}}}");
+    CHECK(doc != NULL);
+    CHECK(nef_json_missing_member(doc, nef_api_mbs_ingest_session.required) == NULL);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"mbsDisSessInfos\":{\"a\":{}}}");
+    CHECK_STR("mbsUserServId", nef_json_missing_member(doc, nef_api_mbs_ingest_session.required));
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"mbsUserServId\":\"u1\"}");
+    CHECK_STR("mbsDisSessInfos", nef_json_missing_member(doc, nef_api_mbs_ingest_session.required));
+    cJSON_Delete(doc);
+}
+
+/*
  * The Location of the producer names the resource by its last path segment.
  * TS 29.522 V19.7.0 clause 5.26.2.3.2: “Resource URI: {apiRoot}/3gpp-mbs-us/v1/mbs-user-services/{mbsUserServId}”
  */
@@ -311,6 +350,41 @@ static void test_af_authorization(void)
     CHECK(!nef_af_is_authorized(NULL));
 }
 
+/*
+ * The MBS User Service of a MBSUserDataIngSession is named by the id the NEF assigned to it (the AF has only that one), and the
+ * MBSF knows it by its own: the NEF maps the id of the body in both directions and leaves an id it does not manage as it is.
+ * TS 29.522 V19.7.0 clause 5.26.2.3.2: “Contains the unique identifier of the Individual MBS User Service resource assigned by the NEF.”
+ */
+static void test_reference_mapping(void)
+{
+    nef_res_t *svc = nef_res_add(NEF_RES_MBS_USER_SERVICE, "http://127.0.0.67:7777/nmbsf-mbs-us/v1/mbs-user-services/77", "{}");
+    char *text = NULL;
+    cJSON *doc = NULL;
+
+    CHECK(svc != NULL);
+    text = ogs_msprintf("{\"mbsUserServId\":\"%s\",\"mbsDisSessInfos\":{}}", svc->res_id);
+    doc = cJSON_Parse(text);
+    CHECK(nef_json_map_reference(doc, "mbsUserServId", NEF_RES_MBS_USER_SERVICE, true));
+    CHECK_STR("77", cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServId")->valuestring);
+    CHECK(nef_json_map_reference(doc, "mbsUserServId", NEF_RES_MBS_USER_SERVICE, false));
+    CHECK_STR(svc->res_id, cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServId")->valuestring);
+    cJSON_Delete(doc);
+    ogs_free(text);
+
+    doc = cJSON_Parse("{\"mbsUserServId\":\"not-managed\"}");
+    CHECK(!nef_json_map_reference(doc, "mbsUserServId", NEF_RES_MBS_USER_SERVICE, true));
+    CHECK(!nef_json_map_reference(doc, "mbsUserServId", NEF_RES_MBS_USER_SERVICE, false));
+    CHECK_STR("not-managed", cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServId")->valuestring);
+    CHECK(!nef_json_map_reference(doc, "absent", NEF_RES_MBS_USER_SERVICE, true));
+    cJSON_Delete(doc);
+
+    CHECK_STR("mbsUserServId", nef_api_mbs_ingest_session.ref_member);
+    CHECK(nef_api_mbs_ingest_session.ref_kind == NEF_RES_MBS_USER_SERVICE);
+    CHECK(nef_api_mbs_us.ref_member == NULL);
+
+    nef_res_remove_all();
+}
+
 int main(void)
 {
     if (nef_setup() != OGS_OK) {
@@ -321,6 +395,9 @@ int main(void)
     test_nf_profile();
     test_api_names();
     test_api_lookup();
+    test_ingest_session_lookup();
+    test_ingest_session_required();
+    test_reference_mapping();
     test_location_segment();
     test_required_attributes();
     test_merge_patch();

@@ -38,9 +38,12 @@ typedef struct nef_api_s {
     OpenAPI_service_name_e sbi_service;
     const char *const *required;        /* the attributes the representation of the data type requires */
     const char *label;                  /* for the log */
+    const char *ref_member;             /* the attribute of the body that names a resource of another API of the NEF, or NULL */
+    nef_res_kind_e ref_kind;            /* the kind of that resource */
 } nef_api_t;
 
 extern const nef_api_t nef_api_mbs_us;
+extern const nef_api_t nef_api_mbs_ingest_session;
 
 /* The API of the northbound URI's first two segments and the collection it names; NULL if the NEF does not serve it */
 const nef_api_t *nef_api_find(const char *nbi_name, const char *collection);
@@ -54,6 +57,13 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
 
 /* The answer of the producer to a request that nef_api_handle_request() relayed */
 void nef_api_handle_response(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+
+/*
+ * The attribute \p member of \p doc names a resource of \p kind by its id at the producer (to_producer false) or by the id the NEF
+ * assigned (to_producer true); it is replaced by the id of the other end. True if it was replaced, false if the attribute is
+ * absent or names a resource the NEF does not manage.
+ */
+bool nef_json_map_reference(cJSON *doc, const char *member, nef_res_kind_e kind, bool to_producer);
 
 /* RFC 7386 JSON merge patch of \p target by \p patch; target is changed and returned (a non-object patch replaces it) */
 cJSON *nef_json_merge_patch(cJSON *target, cJSON *patch);

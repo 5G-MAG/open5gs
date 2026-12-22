@@ -30,10 +30,22 @@ static const char *const mbs_us_required[] = {
  */
 const nef_api_t nef_api_mbs_us = {
     NEF_API_NAME_MBS_US, NEF_RESOURCE_NAME_MBS_USER_SERVICES, NEF_RES_MBS_USER_SERVICE,
-    "nmbsf-mbs-us", OpenAPI_service_name_nmbsf_mbs_us, mbs_us_required, "MBS User Service"
+    "nmbsf-mbs-us", OpenAPI_service_name_nmbsf_mbs_us, mbs_us_required, "MBS User Service", NULL, NEF_RES_NONE
 };
 
-static const nef_api_t *const apis[] = { &nef_api_mbs_us, NULL };
+static const char *const mbs_ingest_session_required[] = { "mbsUserServId", "mbsDisSessInfos", NULL };
+
+/*
+ * The body types are those of TS 29.580, so the required attributes are those of its MBSUserDataIngSession schema.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 5.27.2.2.3.2.
+ */
+const nef_api_t nef_api_mbs_ingest_session = {
+    NEF_API_NAME_MBS_UD_INGEST, NEF_RESOURCE_NAME_SESSIONS, NEF_RES_MBS_INGEST_SESSION,
+    "nmbsf-mbs-ud-ingest", OpenAPI_service_name_nmbsf_mbs_ud_ingest, mbs_ingest_session_required,
+    "MBS User Data Ingest Session", "mbsUserServId", NEF_RES_MBS_USER_SERVICE
+};
+
+static const nef_api_t *const apis[] = { &nef_api_mbs_us, &nef_api_mbs_ingest_session, NULL };
 
 const nef_api_t *nef_api_find_by_kind(nef_res_kind_e kind)
 {
@@ -87,6 +99,66 @@ cJSON *nef_json_merge_patch(cJSON *target, cJSON *patch)
     }
 
     return target;
+}
+
+/*
+ * The AF names a resource of the NEF by the id the NEF assigned, which the producer does not know; the id is mapped both ways.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 5.26.2.3.2.
+ */
+bool nef_json_map_reference(cJSON *doc, const char *member, nef_res_kind_e kind, bool to_producer)
+{
+    cJSON *item = cJSON_GetObjectItemCaseSensitive(doc, member);
+    nef_res_t *res = NULL;
+    char *id = NULL;
+    bool mapped = false;
+
+    if (!cJSON_IsString(item) || !item->valuestring)
+        return false;
+
+    if (to_producer) {
+        res = nef_res_find(kind, item->valuestring);
+        if (res && res->producer_uri)
+            id = nef_uri_last_segment(res->producer_uri);
+        mapped = id != NULL;
+    } else {
+        ogs_list_for_each(&nef_self()->res_list[kind], res) {
+            char *last = res->producer_uri ? nef_uri_last_segment(res->producer_uri) : NULL;
+            bool same = last && !strcmp(last, item->valuestring);
+
+            if (last)
+                ogs_free(last);
+            if (same) {
+                id = ogs_strdup(res->res_id);
+                ogs_assert(id);
+                mapped = true;
+                break;
+            }
+        }
+    }
+
+    if (mapped) {
+        cJSON *replacement = cJSON_CreateString(id);
+
+        ogs_assert(replacement);
+        cJSON_ReplaceItemInObjectCaseSensitive(doc, member, replacement);
+    }
+    if (id)
+        ogs_free(id);
+
+    return mapped;
+}
+
+/* The body to send to the producer: the AF's body, with the reference of the API mapped when it names a resource of the NEF */
+static char *producer_body(const nef_api_t *api, cJSON *doc, const char *content)
+{
+    if (api->ref_member && nef_json_map_reference(doc, api->ref_member, api->ref_kind, true)) {
+        char *text = cJSON_PrintUnformatted(doc);
+
+        ogs_assert(text);
+        return text;
+    }
+
+    return NULL;
 }
 
 static char *nef_location(ogs_sbi_stream_t *stream, const nef_api_t *api, const char *res_id)
@@ -170,6 +242,7 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
     const char *id = message->h.resource.component[1];
     nef_res_t *res = NULL;
     cJSON *doc = NULL;
+    char *mapped = NULL;
 
     ogs_assert(api);
     ogs_assert(stream);
@@ -188,15 +261,21 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
             doc = parse_body(stream, message, request, api, true);
             if (!doc)
                 return;
+            mapped = producer_body(api, doc, request->http.content);
             cJSON_Delete(doc);
 
             res = nef_res_add(api->kind, NULL, NULL);
             if (!res) {
+                if (mapped)
+                    cJSON_free(mapped);
                 send_error(stream, message, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, "Too many resources",
                         api->label, NULL);
                 return;
             }
-            forward(api, res, stream, OGS_SBI_HTTP_METHOD_POST, OGS_SBI_CONTENT_JSON_TYPE, request->http.content);
+            forward(api, res, stream, OGS_SBI_HTTP_METHOD_POST, OGS_SBI_CONTENT_JSON_TYPE,
+                    mapped ? mapped : request->http.content);
+            if (mapped)
+                cJSON_free(mapped);
         } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_GET)) {
             /*
              * The collection answers with the services the NEF manages, not with all those of the MBSF.
@@ -237,6 +316,7 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
         doc = parse_body(stream, message, request, api, put);
         if (!doc)
             return;
+        mapped = producer_body(api, doc, request->http.content);
         cJSON_Delete(doc);
 
         if (res->pending_body)
@@ -244,18 +324,39 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
         res->pending_body = ogs_strdup(request->http.content);
         ogs_assert(res->pending_body);
         forward(api, res, stream, method, put ? OGS_SBI_CONTENT_JSON_TYPE : OGS_SBI_CONTENT_MERGE_PATCH_TYPE,
-                request->http.content);
+                mapped ? mapped : request->http.content);
+        if (mapped)
+            cJSON_free(mapped);
     } else {
         send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
     }
 }
 
+static void handle_success(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response,
+        const char *content);
+
+/* The body for the AF: that of the producer, with the reference of the API mapped when it names a resource of the NEF */
+static char *af_body(const nef_api_t *api, const char *content)
+{
+    cJSON *doc = NULL;
+    char *text = NULL;
+
+    if (!api->ref_member || !content)
+        return NULL;
+
+    doc = cJSON_Parse(content);
+    if (cJSON_IsObject(doc) && nef_json_map_reference(doc, api->ref_member, api->ref_kind, false))
+        text = cJSON_PrintUnformatted(doc);
+    cJSON_Delete(doc);
+
+    return text;
+}
+
 void nef_api_handle_response(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
-    const char *method = response->h.method;
     bool ok = response->status >= 200 && response->status < 300;
     const char *content = response->http.content_length ? response->http.content : NULL;
-    char *location = NULL;
+    char *mapped = NULL;
 
     ogs_assert(api);
     ogs_assert(res);
@@ -275,6 +376,18 @@ void nef_api_handle_response(const nef_api_t *api, nef_res_t *res, ogs_sbi_strea
         nef_relay_producer_error(stream, response);
         return;
     }
+
+    mapped = af_body(api, content);
+    handle_success(api, res, stream, response, mapped ? mapped : content);
+    if (mapped)
+        cJSON_free(mapped);
+}
+
+static void handle_success(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response,
+        const char *content)
+{
+    const char *method = response->h.method;
+    char *location = NULL;
 
     if (!strcmp(method, OGS_SBI_HTTP_METHOD_POST)) {
         const char *producer_location = ogs_sbi_header_get(response->http.headers, OGS_SBI_LOCATION);
