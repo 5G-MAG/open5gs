@@ -1,0 +1,211 @@
+/*
+ * OAuth 2.0 access tokens of the service based interface (client credentials grant).
+ *
+ * The NRF is the authorization server (Nnrf_AccessToken), an NF service consumer the client and an NF service producer the
+ * resource server. Everything here is off by default and switched on per NF in its configuration file; an NF without an
+ * "oauth2" section behaves exactly as before.
+ *
+ * Basis: 3GPP TS 29.510 V19.8.0 clauses 5.4 and 6.3, 3GPP TS 29.500 V19.7.1 clause 6.7.3, 3GPP TS 33.501 V19.7.0 clause
+ * 13.4.1, 3GPP TS 33.210 V19.3.0 clause 6.3.3 (JWS profile: ES256, no "none", no "jwk", "kid").
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public
+ * License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+ * version.
+ */
+
+#if !defined(OGS_SBI_INSIDE) && !defined(OGS_SBI_COMPILATION)
+#error "This header cannot be included directly."
+#endif
+
+#ifndef OGS_SBI_OAUTH2_H
+#define OGS_SBI_OAUTH2_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The URIs of the Nnrf_AccessToken service (TS 29.510 clause 6.3.2 and 6.3.4.1): {nrfApiRoot}/oauth2/token and /retrieve-key */
+#define OGS_SBI_OAUTH2_API_NAME             "oauth2"
+#define OGS_SBI_OAUTH2_RESOURCE_TOKEN       "token"
+#define OGS_SBI_OAUTH2_RESOURCE_RETRIEVE_KEY "retrieve-key"
+#define OGS_SBI_OAUTH2_TOKEN_URI            "/oauth2/token"
+#define OGS_SBI_OAUTH2_RETRIEVE_KEY_URI     "/oauth2/retrieve-key"
+
+#define OGS_SBI_OAUTH2_DEFAULT_LIFETIME     3600
+/* A cached token is renewed this many seconds before its expiry */
+#define OGS_SBI_OAUTH2_RENEW_MARGIN         10
+#define OGS_SBI_OAUTH2_MAX_AUDIENCE         8
+#define OGS_SBI_OAUTH2_MAX_SNSSAI           8
+
+/* ---------------------------------------------------------------- keys and JWS (ES256) */
+
+typedef struct ogs_sbi_oauth2_key_s ogs_sbi_oauth2_key_t;
+
+/* A PEM file with an EC private key on P-256; NULL (and an error log) if the file or the key is not usable for ES256 */
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_key_load_private(const char *pem_file);
+/* A PEM file with a public key, or with an X.509 certificate whose public key is used; the key has to be on P-256 */
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_key_load_public(const char *pem_file);
+/* The public key as base64 of its SubjectPublicKeyInfo DER (RetrieveKeyRsp.rawPubKey, TS 29.510 clause 6.3.5.2.8) */
+char *ogs_sbi_oauth2_key_raw_public_key(ogs_sbi_oauth2_key_t *key);
+/* The public key from the base64 of a SubjectPublicKeyInfo DER */
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_key_from_raw_public_key(const char *base64);
+void ogs_sbi_oauth2_key_free(ogs_sbi_oauth2_key_t *key);
+
+char *ogs_sbi_oauth2_base64url_encode(const void *data, size_t length);
+/* The decoded bytes (NUL terminated for convenience), *length their number; NULL on a character that is not base64url */
+uint8_t *ogs_sbi_oauth2_base64url_decode(const char *text, size_t *length);
+
+/* JWS Compact Serialization (RFC 7515 clause 7.1) of the payload with {"alg":"ES256","typ":"JWT","kid":kid} */
+char *ogs_sbi_oauth2_jws_sign(
+        ogs_sbi_oauth2_key_t *private_key, const char *kid, const char *payload);
+/*
+ * OGS_OK with the payload (allocated, to be freed) and the "kid" of the header (allocated, may stay NULL); OGS_ERROR when the
+ * serialization is malformed, the "alg" is not ES256 (this includes "none"), a "jwk" header is present, or the signature does
+ * not verify. expected_kid, if not NULL, has to equal the "kid" of the header.
+ */
+int ogs_sbi_oauth2_jws_verify(
+        ogs_sbi_oauth2_key_t *public_key, const char *expected_kid,
+        const char *token, char **payload, char **kid);
+
+/* ---------------------------------------------------------------- the claims (TS 29.510 clause 6.3.5.2.4) */
+
+typedef struct ogs_sbi_oauth2_claims_s {
+    char *iss;                      /* NF instance id of the NRF */
+    char *sub;                      /* NF instance id of the NF service consumer */
+    /* aud: either the NF type of the producers or the NF instance ids of the producers */
+    bool is_aud;                    /* the claim is present (an NF type or a list of instance ids) */
+    OpenAPI_nf_type_e aud_nf_type;
+    int num_of_aud_id;
+    char *aud_id[OGS_SBI_OAUTH2_MAX_AUDIENCE];
+    char *scope;                    /* the service names (and resource level scopes), blank separated */
+    int64_t exp;                    /* seconds since the epoch */
+    bool is_iat;
+    int64_t iat;
+    char *consumer_mcc, *consumer_mnc;    /* consumerPlmnId, optional */
+    char *producer_mcc, *producer_mnc;    /* producerPlmnId, optional */
+    int num_of_producer_snssai;           /* producerSnssaiList, optional */
+    ogs_s_nssai_t producer_snssai[OGS_SBI_OAUTH2_MAX_SNSSAI];
+    char *producer_nf_set_id;             /* producerNfSetId, optional */
+} ogs_sbi_oauth2_claims_t;
+
+char *ogs_sbi_oauth2_claims_build(const ogs_sbi_oauth2_claims_t *claims);
+/*
+ * OGS_OK, or OGS_ERROR if the payload is not a JSON object or a claim has a wrong type. Missing claims are not an error here:
+ * the caller finds them with ogs_sbi_oauth2_claims_missing(). *missing_names names those that are mandatory and absent.
+ */
+int ogs_sbi_oauth2_claims_parse(const char *payload, ogs_sbi_oauth2_claims_t *claims);
+/* The mandatory claims (iss, sub, aud, scope, exp) that are absent, blank separated; NULL when all are there */
+char *ogs_sbi_oauth2_claims_missing(const ogs_sbi_oauth2_claims_t *claims);
+void ogs_sbi_oauth2_claims_clear(ogs_sbi_oauth2_claims_t *claims);
+/* true if the blank separated scope contains the token */
+bool ogs_sbi_oauth2_scope_has(const char *scope, const char *token);
+
+/* ---------------------------------------------------------------- AccessTokenReq / Rsp / Err (TS 29.510 clauses 6.3.5.2.2, .3, .5) */
+
+typedef struct ogs_sbi_oauth2_token_req_s {
+    char *grant_type;
+    char *nf_instance_id;
+    OpenAPI_nf_type_e nf_type;
+    OpenAPI_nf_type_e target_nf_type;
+    char *scope;
+    char *target_nf_instance_id;
+    char *requester_mcc, *requester_mnc;   /* requesterPlmn */
+    char *target_mcc, *target_mnc;         /* targetPlmn */
+    char *target_nf_set_id;
+    int num_of_requester_snssai;
+    ogs_s_nssai_t requester_snssai[OGS_SBI_OAUTH2_MAX_SNSSAI];
+    int num_of_target_snssai;
+    ogs_s_nssai_t target_snssai[OGS_SBI_OAUTH2_MAX_SNSSAI];
+    char *requester_fqdn;
+} ogs_sbi_oauth2_token_req_t;
+
+/* The application/x-www-form-urlencoded body of the request (NOTE 1 of table 6.3.5.2.2-1: key/value pairs, not a JSON object) */
+char *ogs_sbi_oauth2_token_req_build(const ogs_sbi_oauth2_token_req_t *req);
+/* OGS_OK, or OGS_ERROR when the body is not a form; mandatory members are checked by the NRF, not here */
+int ogs_sbi_oauth2_token_req_parse(const char *body, ogs_sbi_oauth2_token_req_t *req);
+void ogs_sbi_oauth2_token_req_clear(ogs_sbi_oauth2_token_req_t *req);
+
+/* AccessTokenRsp as JSON; expires_in < 0 leaves it out, scope NULL leaves it out */
+char *ogs_sbi_oauth2_token_rsp_build(const char *access_token, int expires_in, const char *scope);
+int ogs_sbi_oauth2_token_rsp_parse(
+        const char *json, char **access_token, int *expires_in, char **scope);
+/* AccessTokenErr as JSON ("error" is one of invalid_request, invalid_client, invalid_grant, unauthorized_client,
+ * unsupported_grant_type, invalid_scope) */
+char *ogs_sbi_oauth2_token_err_build(const char *error, const char *error_description);
+int ogs_sbi_oauth2_token_err_parse(const char *json, char **error, char **error_description);
+
+/* RetrieveKeyReq / RetrieveKeyRsp (TS 29.510 clauses 6.3.5.2.7 and 6.3.5.2.8) */
+char *ogs_sbi_oauth2_retrieve_key_req_build(const char *issuer, const char *kid);
+int ogs_sbi_oauth2_retrieve_key_req_parse(const char *json, char **issuer, char **kid);
+char *ogs_sbi_oauth2_retrieve_key_rsp_build(const char *raw_public_key);
+int ogs_sbi_oauth2_retrieve_key_rsp_parse(const char *json, char **raw_public_key);
+
+/* ---------------------------------------------------------------- configuration */
+
+typedef struct ogs_sbi_oauth2_config_s {
+    /* nrf.oauth2: the authorization server */
+    bool enabled;
+    const char *private_key;        /* PEM file of the signing key (P-256) */
+    const char *public_key;         /* PEM file of the public key or certificate, for retrieve-key; derived from private_key if absent */
+    const char *kid;
+    int token_lifetime;             /* seconds, OGS_SBI_OAUTH2_DEFAULT_LIFETIME if absent */
+    /* <nf>.oauth2: the resource server */
+    bool require_token;             /* reject a request without a valid token */
+    const char *issuer;             /* NF instance id of the NRF that may issue the tokens of this NF */
+    const char *issuer_public_key;  /* PEM file of the public key (or certificate) of that NRF */
+    /* <nf>.oauth2: the client */
+    bool use_token;                 /* obtain a token before a request to another NF */
+} ogs_sbi_oauth2_config_t;
+
+ogs_sbi_oauth2_config_t *ogs_sbi_oauth2_config(void);
+/* Reads the members of an "oauth2" mapping (called by ogs_sbi_context_parse_config) */
+int ogs_sbi_oauth2_parse_config(ogs_yaml_iter_t *oauth2_iter);
+/* The keys named by the configuration, loaded on first use; NULL if none is configured or the file is not usable */
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_signing_key(void);
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_issuer_key(void);
+void ogs_sbi_oauth2_final(void);
+
+/* ---------------------------------------------------------------- the NF service producer (TS 29.500 clause 6.7.3) */
+
+typedef struct ogs_sbi_oauth2_check_s {
+    const char *own_nf_instance_id;
+    OpenAPI_nf_type_e own_nf_type;
+    const char *service_name;       /* the service the request is for: the scope the token has to carry */
+    const char *realm;              /* the URI of the service (API URI) for which the access failed */
+    const char *issuer;             /* the NF instance id the iss claim has to carry; NULL: not checked */
+    ogs_sbi_oauth2_key_t *key;      /* the public key of the issuer */
+    int64_t now;                    /* seconds since the epoch */
+    int num_of_own_snssai;          /* the S-NSSAIs this NF serves; checked only if the token lists some */
+    ogs_s_nssai_t own_snssai[OGS_SBI_OAUTH2_MAX_SNSSAI];
+} ogs_sbi_oauth2_check_t;
+
+typedef struct ogs_sbi_oauth2_result_s {
+    int status;                     /* 0: the request is allowed; 401 or 403 otherwise */
+    char *www_authenticate;         /* the WWW-Authenticate header field value, if any */
+    const char *cause;              /* ProblemDetails cause (ACCESS_TOKEN_CLAIM_MISSING / _MISMATCH), if any */
+    char *invalid_param;            /* the claim names for invalidParams, if any */
+    char *detail;                   /* the reason, for the log and the ProblemDetails */
+    ogs_sbi_oauth2_claims_t claims; /* the verified claims when status is 0 */
+} ogs_sbi_oauth2_result_t;
+
+/* authorization is the value of the Authorization header field of the request, or NULL */
+void ogs_sbi_oauth2_check_request(
+        const ogs_sbi_oauth2_check_t *check, const char *authorization, ogs_sbi_oauth2_result_t *result);
+void ogs_sbi_oauth2_result_clear(ogs_sbi_oauth2_result_t *result);
+
+/* ---------------------------------------------------------------- the NF service consumer */
+
+/* The token cache of the consumer: one token per (target NF type, scope) */
+const char *ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_e target_nf_type, const char *scope, int64_t now);
+void ogs_sbi_oauth2_cache_put(
+        OpenAPI_nf_type_e target_nf_type, const char *scope, const char *token, int expires_in, int64_t now);
+void ogs_sbi_oauth2_cache_remove(OpenAPI_nf_type_e target_nf_type, const char *scope);
+void ogs_sbi_oauth2_cache_clear(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OGS_SBI_OAUTH2_H */

@@ -39,6 +39,7 @@ libsbi_sources = files('''
     nnrf-handler.c
     nnrf-path.c
     
+    oauth2.c
     path.c
     nf-sm.c
 '''.split())

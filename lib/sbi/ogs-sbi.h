@@ -162,6 +162,7 @@
 #include "sbi/nnrf-path.h"
 
 #include "sbi/path.h"
+#include "sbi/oauth2.h"
 
 #undef OGS_SBI_INSIDE
 

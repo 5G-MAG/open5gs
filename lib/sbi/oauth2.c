@@ -1,0 +1,1262 @@
+/*
+ * OAuth 2.0 access tokens of the service based interface: keys and JWS (ES256), the claims, the Nnrf_AccessToken messages,
+ * the configuration, the check of a request at the NF service producer and the token cache of the NF service consumer.
+ *
+ * Basis: 3GPP TS 29.510 V19.8.0 clauses 5.4 and 6.3, 3GPP TS 29.500 V19.7.1 clause 6.7.3, 3GPP TS 33.501 V19.7.0 clause
+ * 13.4.1, 3GPP TS 33.210 V19.3.0 clause 6.3.3.
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public
+ * License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+ * version.
+ */
+
+#include "ogs-sbi.h"
+
+#include <openssl/bn.h>
+#include <openssl/ecdsa.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+
+struct ogs_sbi_oauth2_key_s {
+    EVP_PKEY *pkey;
+};
+
+/* ---------------------------------------------------------------- base64 and base64url */
+
+static const char b64_std[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static const char b64_url[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+static char *base64_encode(const void *data, size_t length, bool url)
+{
+    const uint8_t *in = data;
+    const char *alphabet = url ? b64_url : b64_std;
+    size_t i, o = 0;
+    char *out = ogs_malloc(((length + 2) / 3) * 4 + 1);
+
+    ogs_assert(out);
+    for (i = 0; i + 2 < length; i += 3) {
+        out[o++] = alphabet[in[i] >> 2];
+        out[o++] = alphabet[((in[i] & 3) << 4) | (in[i+1] >> 4)];
+        out[o++] = alphabet[((in[i+1] & 15) << 2) | (in[i+2] >> 6)];
+        out[o++] = alphabet[in[i+2] & 63];
+    }
+    if (i + 1 == length) {
+        out[o++] = alphabet[in[i] >> 2];
+        out[o++] = alphabet[(in[i] & 3) << 4];
+        if (!url) { out[o++] = '='; out[o++] = '='; }
+    } else if (i + 2 == length) {
+        out[o++] = alphabet[in[i] >> 2];
+        out[o++] = alphabet[((in[i] & 3) << 4) | (in[i+1] >> 4)];
+        out[o++] = alphabet[(in[i+1] & 15) << 2];
+        if (!url) out[o++] = '=';
+    }
+    out[o] = '\0';
+    return out;
+}
+
+static int b64_value(char c, bool url)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == (url ? '-' : '+')) return 62;
+    if (c == (url ? '_' : '/')) return 63;
+    return -1;
+}
+
+/* The standard alphabet accepts the padding, the url alphabet takes none (RFC 7515 appendix C) */
+static uint8_t *base64_decode(const char *text, size_t *length, bool url)
+{
+    size_t n, i, o = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+    uint8_t *out;
+
+    ogs_assert(text);
+    ogs_assert(length);
+
+    n = strlen(text);
+    if (!url) {
+        while (n && text[n-1] == '=') n--;
+    }
+    if (n % 4 == 1) return NULL;
+
+    out = ogs_malloc(n / 4 * 3 + 4);
+    ogs_assert(out);
+    for (i = 0; i < n; i++) {
+        int v = b64_value(text[i], url);
+        if (v < 0) {
+            ogs_free(out);
+            return NULL;
+        }
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out[o++] = (uint8_t)((acc >> bits) & 0xff);
+        }
+    }
+    out[o] = '\0';
+    *length = o;
+    return out;
+}
+
+char *ogs_sbi_oauth2_base64url_encode(const void *data, size_t length)
+{
+    return base64_encode(data, length, true);
+}
+
+uint8_t *ogs_sbi_oauth2_base64url_decode(const char *text, size_t *length)
+{
+    return base64_decode(text, length, true);
+}
+
+/* ---------------------------------------------------------------- keys */
+
+static bool key_is_p256(EVP_PKEY *pkey)
+{
+    char group[64];
+    size_t group_len = 0;
+
+    if (EVP_PKEY_base_id(pkey) != EVP_PKEY_EC) return false;
+    if (!EVP_PKEY_get_group_name(pkey, group, sizeof(group), &group_len))
+        return false;
+    return strcmp(group, "prime256v1") == 0;
+}
+
+static ogs_sbi_oauth2_key_t *key_wrap(EVP_PKEY *pkey, const char *file)
+{
+    ogs_sbi_oauth2_key_t *key;
+
+    if (!pkey) {
+        ogs_error("[%s] No usable key", file ? file : "(memory)");
+        return NULL;
+    }
+    if (!key_is_p256(pkey)) {
+        ogs_error("[%s] The key is not an EC key on P-256 (ES256, "
+                "TS 33.210 clause 6.3.3.1)", file ? file : "(memory)");
+        EVP_PKEY_free(pkey);
+        return NULL;
+    }
+    key = ogs_calloc(1, sizeof(*key));
+    ogs_assert(key);
+    key->pkey = pkey;
+    return key;
+}
+
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_key_load_private(const char *pem_file)
+{
+    BIO *bio;
+    EVP_PKEY *pkey;
+
+    ogs_assert(pem_file);
+    bio = BIO_new_file(pem_file, "r");
+    if (!bio) {
+        ogs_error("Cannot open the private key [%s]", pem_file);
+        return NULL;
+    }
+    pkey = PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL);
+    BIO_free(bio);
+    return key_wrap(pkey, pem_file);
+}
+
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_key_load_public(const char *pem_file)
+{
+    BIO *bio;
+    EVP_PKEY *pkey;
+    X509 *x509;
+
+    ogs_assert(pem_file);
+    bio = BIO_new_file(pem_file, "r");
+    if (!bio) {
+        ogs_error("Cannot open the public key or certificate [%s]", pem_file);
+        return NULL;
+    }
+    pkey = PEM_read_bio_PUBKEY(bio, NULL, NULL, NULL);
+    if (!pkey) {
+        BIO_reset(bio);
+        x509 = PEM_read_bio_X509(bio, NULL, NULL, NULL);
+        if (x509) {
+            pkey = X509_get_pubkey(x509);
+            X509_free(x509);
+        }
+    }
+    BIO_free(bio);
+    ERR_clear_error();
+    return key_wrap(pkey, pem_file);
+}
+
+char *ogs_sbi_oauth2_key_raw_public_key(ogs_sbi_oauth2_key_t *key)
+{
+    unsigned char *der = NULL;
+    int len;
+    char *text;
+
+    ogs_assert(key);
+    len = i2d_PUBKEY(key->pkey, &der);
+    if (len <= 0) return NULL;
+    text = base64_encode(der, (size_t)len, false);
+    OPENSSL_free(der);
+    return text;
+}
+
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_key_from_raw_public_key(const char *base64)
+{
+    size_t length = 0;
+    uint8_t *der;
+    const unsigned char *p;
+    EVP_PKEY *pkey;
+
+    ogs_assert(base64);
+    der = base64_decode(base64, &length, false);
+    if (!der) return NULL;
+    p = der;
+    pkey = d2i_PUBKEY(NULL, &p, (long)length);
+    ogs_free(der);
+    ERR_clear_error();
+    return key_wrap(pkey, NULL);
+}
+
+void ogs_sbi_oauth2_key_free(ogs_sbi_oauth2_key_t *key)
+{
+    if (!key) return;
+    if (key->pkey) EVP_PKEY_free(key->pkey);
+    ogs_free(key);
+}
+
+/* ---------------------------------------------------------------- JWS, ES256 */
+
+#define ES256_RAW_LEN 64        /* R and S, 32 bytes each (RFC 7518 clause 3.4) */
+
+/* DER ECDSA-Sig-Value -> R || S */
+static bool ecdsa_der_to_raw(const uint8_t *der, size_t der_len, uint8_t *raw)
+{
+    const unsigned char *p = der;
+    ECDSA_SIG *sig = d2i_ECDSA_SIG(NULL, &p, (long)der_len);
+    const BIGNUM *r, *s;
+    bool ok = false;
+
+    if (!sig) return false;
+    ECDSA_SIG_get0(sig, &r, &s);
+    if (BN_bn2binpad(r, raw, 32) == 32 && BN_bn2binpad(s, raw + 32, 32) == 32)
+        ok = true;
+    ECDSA_SIG_free(sig);
+    return ok;
+}
+
+/* R || S -> DER ECDSA-Sig-Value (allocated by OpenSSL) */
+static unsigned char *ecdsa_raw_to_der(const uint8_t *raw, int *der_len)
+{
+    ECDSA_SIG *sig = ECDSA_SIG_new();
+    BIGNUM *r = BN_bin2bn(raw, 32, NULL);
+    BIGNUM *s = BN_bin2bn(raw + 32, 32, NULL);
+    unsigned char *der = NULL;
+
+    if (!sig || !r || !s || !ECDSA_SIG_set0(sig, r, s)) {
+        if (r) BN_free(r);
+        if (s) BN_free(s);
+        if (sig) ECDSA_SIG_free(sig);
+        return NULL;
+    }
+    *der_len = i2d_ECDSA_SIG(sig, &der);
+    ECDSA_SIG_free(sig);
+    if (*der_len <= 0) return NULL;
+    return der;
+}
+
+char *ogs_sbi_oauth2_jws_sign(
+        ogs_sbi_oauth2_key_t *private_key, const char *kid, const char *payload)
+{
+    cJSON *header;
+    char *header_json, *header_b64, *payload_b64, *signing_input, *sig_b64, *token;
+    EVP_MD_CTX *ctx;
+    size_t der_len = 0;
+    uint8_t *der;
+    uint8_t raw[ES256_RAW_LEN];
+
+    ogs_assert(private_key);
+    ogs_assert(payload);
+
+    header = cJSON_CreateObject();
+    ogs_assert(header);
+    cJSON_AddStringToObject(header, "alg", "ES256");
+    cJSON_AddStringToObject(header, "typ", "JWT");
+    if (kid) cJSON_AddStringToObject(header, "kid", kid);
+    header_json = cJSON_PrintUnformatted(header);
+    cJSON_Delete(header);
+    ogs_assert(header_json);
+
+    header_b64 = base64_encode(header_json, strlen(header_json), true);
+    payload_b64 = base64_encode(payload, strlen(payload), true);
+    ogs_free(header_json);
+    signing_input = ogs_msprintf("%s.%s", header_b64, payload_b64);
+    ogs_free(header_b64);
+    ogs_free(payload_b64);
+    ogs_assert(signing_input);
+
+    ctx = EVP_MD_CTX_new();
+    ogs_assert(ctx);
+    if (EVP_DigestSignInit(ctx, NULL, EVP_sha256(), NULL, private_key->pkey) != 1 ||
+            EVP_DigestSign(ctx, NULL, &der_len,
+                (const unsigned char *)signing_input, strlen(signing_input)) != 1) {
+        ogs_error("EVP_DigestSign() failed");
+        EVP_MD_CTX_free(ctx);
+        ogs_free(signing_input);
+        ERR_clear_error();
+        return NULL;
+    }
+    der = ogs_malloc(der_len);
+    ogs_assert(der);
+    if (EVP_DigestSign(ctx, der, &der_len,
+                (const unsigned char *)signing_input, strlen(signing_input)) != 1 ||
+            !ecdsa_der_to_raw(der, der_len, raw)) {
+        ogs_error("The signature cannot be built");
+        EVP_MD_CTX_free(ctx);
+        ogs_free(der);
+        ogs_free(signing_input);
+        ERR_clear_error();
+        return NULL;
+    }
+    EVP_MD_CTX_free(ctx);
+    ogs_free(der);
+
+    sig_b64 = base64_encode(raw, sizeof(raw), true);
+    token = ogs_msprintf("%s.%s", signing_input, sig_b64);
+    ogs_free(signing_input);
+    ogs_free(sig_b64);
+    return token;
+}
+
+int ogs_sbi_oauth2_jws_verify(
+        ogs_sbi_oauth2_key_t *public_key, const char *expected_kid,
+        const char *token, char **payload, char **kid)
+{
+    const char *dot1, *dot2;
+    char *header_b64 = NULL, *signing_input = NULL;
+    uint8_t *header_raw = NULL, *payload_raw = NULL, *sig_raw = NULL;
+    size_t header_len = 0, payload_len = 0, sig_len = 0;
+    cJSON *header = NULL, *alg, *jwk, *hkid;
+    EVP_MD_CTX *ctx;
+    unsigned char *der;
+    int der_len = 0, rv = OGS_ERROR;
+    char *kid_copy = NULL;
+
+    ogs_assert(public_key);
+    ogs_assert(token);
+    ogs_assert(payload);
+    *payload = NULL;
+    if (kid) *kid = NULL;
+
+    dot1 = strchr(token, '.');
+    if (!dot1) return OGS_ERROR;
+    dot2 = strchr(dot1 + 1, '.');
+    if (!dot2 || strchr(dot2 + 1, '.')) return OGS_ERROR;
+
+    header_b64 = ogs_strndup(token, (size_t)(dot1 - token));
+    signing_input = ogs_strndup(token, (size_t)(dot2 - token));
+    {
+        char *payload_b64 = ogs_strndup(dot1 + 1, (size_t)(dot2 - dot1 - 1));
+        header_raw = base64_decode(header_b64, &header_len, true);
+        payload_raw = base64_decode(payload_b64, &payload_len, true);
+        ogs_free(payload_b64);
+    }
+    sig_raw = base64_decode(dot2 + 1, &sig_len, true);
+    if (!header_raw || !payload_raw || !sig_raw || sig_len != ES256_RAW_LEN)
+        goto done;
+
+    /* The header of an access token takes ES256 only (so never "none"), no "jwk", and the "kid" it names has to be the expected one.
+     * Basis: 3GPP TS 33.210 V19.3.0, clause 6.3.3.1. */
+    header = cJSON_Parse((const char *)header_raw);
+    if (!header || !cJSON_IsObject(header)) goto done;
+    alg = cJSON_GetObjectItemCaseSensitive(header, "alg");
+    if (!cJSON_IsString(alg) || strcmp(alg->valuestring, "ES256") != 0) goto done;
+    jwk = cJSON_GetObjectItemCaseSensitive(header, "jwk");
+    if (jwk) goto done;
+    hkid = cJSON_GetObjectItemCaseSensitive(header, "kid");
+    if (hkid && !cJSON_IsString(hkid)) goto done;
+    if (expected_kid && (!hkid || strcmp(hkid->valuestring, expected_kid) != 0))
+        goto done;
+    if (hkid) kid_copy = ogs_strdup(hkid->valuestring);
+
+    der = ecdsa_raw_to_der(sig_raw, &der_len);
+    if (!der) goto done;
+    ctx = EVP_MD_CTX_new();
+    ogs_assert(ctx);
+    if (EVP_DigestVerifyInit(ctx, NULL, EVP_sha256(), NULL, public_key->pkey) == 1 &&
+            EVP_DigestVerify(ctx, der, (size_t)der_len,
+                (const unsigned char *)signing_input, strlen(signing_input)) == 1)
+        rv = OGS_OK;
+    EVP_MD_CTX_free(ctx);
+    OPENSSL_free(der);
+    ERR_clear_error();
+
+done:
+    if (rv == OGS_OK) {
+        *payload = ogs_strdup((const char *)payload_raw);
+        if (kid) *kid = kid_copy; else if (kid_copy) ogs_free(kid_copy);
+    } else if (kid_copy) {
+        ogs_free(kid_copy);
+    }
+    if (header) cJSON_Delete(header);
+    if (header_b64) ogs_free(header_b64);
+    if (signing_input) ogs_free(signing_input);
+    if (header_raw) ogs_free(header_raw);
+    if (payload_raw) ogs_free(payload_raw);
+    if (sig_raw) ogs_free(sig_raw);
+    return rv;
+}
+
+/* ---------------------------------------------------------------- claims */
+
+static void json_add_plmn(cJSON *object, const char *name, const char *mcc, const char *mnc)
+{
+    cJSON *plmn;
+
+    if (!mcc || !mnc) return;
+    plmn = cJSON_AddObjectToObject(object, name);
+    ogs_assert(plmn);
+    cJSON_AddStringToObject(plmn, "mcc", mcc);
+    cJSON_AddStringToObject(plmn, "mnc", mnc);
+}
+
+static cJSON *json_snssai_list(const ogs_s_nssai_t *list, int num)
+{
+    cJSON *array = cJSON_CreateArray();
+    int i;
+
+    ogs_assert(array);
+    for (i = 0; i < num; i++) {
+        cJSON *item = cJSON_CreateObject();
+        ogs_assert(item);
+        cJSON_AddNumberToObject(item, "sst", list[i].sst);
+        if (list[i].sd.v != OGS_S_NSSAI_NO_SD_VALUE) {
+            char *sd = ogs_s_nssai_sd_to_string(list[i].sd);
+            ogs_assert(sd);
+            cJSON_AddStringToObject(item, "sd", sd);
+            ogs_free(sd);
+        }
+        cJSON_AddItemToArray(array, item);
+    }
+    return array;
+}
+
+static int json_parse_snssai_list(cJSON *array, ogs_s_nssai_t *list, int max)
+{
+    cJSON *item;
+    int n = 0;
+
+    if (!cJSON_IsArray(array)) return -1;
+    cJSON_ArrayForEach(item, array) {
+        cJSON *sst = cJSON_GetObjectItemCaseSensitive(item, "sst");
+        cJSON *sd = cJSON_GetObjectItemCaseSensitive(item, "sd");
+
+        if (!cJSON_IsNumber(sst)) return -1;
+        if (n >= max) break;
+        list[n].sst = (uint8_t)sst->valuedouble;
+        list[n].sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+        if (cJSON_IsString(sd)) list[n].sd = ogs_s_nssai_sd_from_string(sd->valuestring);
+        n++;
+    }
+    return n;
+}
+
+static bool json_parse_plmn(cJSON *object, char **mcc, char **mnc)
+{
+    cJSON *m, *n;
+
+    if (!cJSON_IsObject(object)) return false;
+    m = cJSON_GetObjectItemCaseSensitive(object, "mcc");
+    n = cJSON_GetObjectItemCaseSensitive(object, "mnc");
+    if (!cJSON_IsString(m) || !cJSON_IsString(n)) return false;
+    *mcc = ogs_strdup(m->valuestring);
+    *mnc = ogs_strdup(n->valuestring);
+    return true;
+}
+
+char *ogs_sbi_oauth2_claims_build(const ogs_sbi_oauth2_claims_t *claims)
+{
+    cJSON *item;
+    char *json;
+
+    ogs_assert(claims);
+    item = cJSON_CreateObject();
+    ogs_assert(item);
+
+    if (claims->iss) cJSON_AddStringToObject(item, "iss", claims->iss);
+    if (claims->sub) cJSON_AddStringToObject(item, "sub", claims->sub);
+    if (claims->num_of_aud_id) {
+        cJSON *aud = cJSON_AddArrayToObject(item, "aud");
+        int i;
+
+        ogs_assert(aud);
+        for (i = 0; i < claims->num_of_aud_id; i++)
+            cJSON_AddItemToArray(aud, cJSON_CreateString(claims->aud_id[i]));
+    } else if (claims->aud_nf_type) {
+        cJSON_AddStringToObject(item, "aud",
+                OpenAPI_nf_type_ToString(claims->aud_nf_type));
+    }
+    if (claims->scope) cJSON_AddStringToObject(item, "scope", claims->scope);
+    cJSON_AddNumberToObject(item, "exp", (double)claims->exp);
+    if (claims->is_iat) cJSON_AddNumberToObject(item, "iat", (double)claims->iat);
+    json_add_plmn(item, "consumerPlmnId", claims->consumer_mcc, claims->consumer_mnc);
+    json_add_plmn(item, "producerPlmnId", claims->producer_mcc, claims->producer_mnc);
+    if (claims->num_of_producer_snssai)
+        cJSON_AddItemToObject(item, "producerSnssaiList",
+                json_snssai_list(claims->producer_snssai, claims->num_of_producer_snssai));
+    if (claims->producer_nf_set_id)
+        cJSON_AddStringToObject(item, "producerNfSetId", claims->producer_nf_set_id);
+
+    json = cJSON_PrintUnformatted(item);
+    cJSON_Delete(item);
+    return json;
+}
+
+int ogs_sbi_oauth2_claims_parse(const char *payload, ogs_sbi_oauth2_claims_t *claims)
+{
+    cJSON *item, *v;
+    int rv = OGS_ERROR;
+
+    ogs_assert(payload);
+    ogs_assert(claims);
+    memset(claims, 0, sizeof(*claims));
+
+    item = cJSON_Parse(payload);
+    if (!item || !cJSON_IsObject(item)) goto done;
+
+    v = cJSON_GetObjectItemCaseSensitive(item, "iss");
+    if (v) { if (!cJSON_IsString(v)) goto done; claims->iss = ogs_strdup(v->valuestring); }
+    v = cJSON_GetObjectItemCaseSensitive(item, "sub");
+    if (v) { if (!cJSON_IsString(v)) goto done; claims->sub = ogs_strdup(v->valuestring); }
+    v = cJSON_GetObjectItemCaseSensitive(item, "scope");
+    if (v) { if (!cJSON_IsString(v)) goto done; claims->scope = ogs_strdup(v->valuestring); }
+    v = cJSON_GetObjectItemCaseSensitive(item, "exp");
+    if (v) { if (!cJSON_IsNumber(v)) goto done; claims->exp = (int64_t)v->valuedouble; }
+    else claims->exp = -1;      /* absent: told apart from the epoch by ogs_sbi_oauth2_claims_missing() */
+    v = cJSON_GetObjectItemCaseSensitive(item, "iat");
+    if (v) { if (!cJSON_IsNumber(v)) goto done; claims->is_iat = true; claims->iat = (int64_t)v->valuedouble; }
+
+    v = cJSON_GetObjectItemCaseSensitive(item, "aud");
+    if (v) {
+        if (cJSON_IsString(v)) {
+            claims->is_aud = true;
+            claims->aud_nf_type = OpenAPI_nf_type_FromString(v->valuestring);
+        } else if (cJSON_IsArray(v)) {
+            cJSON *id;
+            claims->is_aud = true;
+            cJSON_ArrayForEach(id, v) {
+                if (!cJSON_IsString(id)) goto done;
+                if (claims->num_of_aud_id < OGS_SBI_OAUTH2_MAX_AUDIENCE)
+                    claims->aud_id[claims->num_of_aud_id++] = ogs_strdup(id->valuestring);
+            }
+        } else {
+            goto done;
+        }
+    }
+
+    v = cJSON_GetObjectItemCaseSensitive(item, "consumerPlmnId");
+    if (v && !json_parse_plmn(v, &claims->consumer_mcc, &claims->consumer_mnc)) goto done;
+    v = cJSON_GetObjectItemCaseSensitive(item, "producerPlmnId");
+    if (v && !json_parse_plmn(v, &claims->producer_mcc, &claims->producer_mnc)) goto done;
+    v = cJSON_GetObjectItemCaseSensitive(item, "producerSnssaiList");
+    if (v) {
+        int n = json_parse_snssai_list(v, claims->producer_snssai, OGS_SBI_OAUTH2_MAX_SNSSAI);
+        if (n < 0) goto done;
+        claims->num_of_producer_snssai = n;
+    }
+    v = cJSON_GetObjectItemCaseSensitive(item, "producerNfSetId");
+    if (v) { if (!cJSON_IsString(v)) goto done; claims->producer_nf_set_id = ogs_strdup(v->valuestring); }
+
+    rv = OGS_OK;
+done:
+    if (item) cJSON_Delete(item);
+    if (rv != OGS_OK) ogs_sbi_oauth2_claims_clear(claims);
+    return rv;
+}
+
+char *ogs_sbi_oauth2_claims_missing(const ogs_sbi_oauth2_claims_t *claims)
+{
+    char buf[64];
+    char *p = buf;
+
+    ogs_assert(claims);
+    buf[0] = '\0';
+#define ADD_MISSING(__cOND, __nAME) \
+    if (__cOND) p += snprintf(p, sizeof(buf) - (size_t)(p - buf), "%s%s", p == buf ? "" : " ", __nAME)
+    ADD_MISSING(!claims->iss, "iss");
+    ADD_MISSING(!claims->sub, "sub");
+    ADD_MISSING(!claims->is_aud, "aud");
+    ADD_MISSING(!claims->scope, "scope");
+    ADD_MISSING(claims->exp < 0, "exp");
+#undef ADD_MISSING
+    return buf[0] ? ogs_strdup(buf) : NULL;
+}
+
+void ogs_sbi_oauth2_claims_clear(ogs_sbi_oauth2_claims_t *claims)
+{
+    int i;
+
+    if (!claims) return;
+    if (claims->iss) ogs_free(claims->iss);
+    if (claims->sub) ogs_free(claims->sub);
+    for (i = 0; i < claims->num_of_aud_id; i++) ogs_free(claims->aud_id[i]);
+    if (claims->scope) ogs_free(claims->scope);
+    if (claims->consumer_mcc) ogs_free(claims->consumer_mcc);
+    if (claims->consumer_mnc) ogs_free(claims->consumer_mnc);
+    if (claims->producer_mcc) ogs_free(claims->producer_mcc);
+    if (claims->producer_mnc) ogs_free(claims->producer_mnc);
+    if (claims->producer_nf_set_id) ogs_free(claims->producer_nf_set_id);
+    memset(claims, 0, sizeof(*claims));
+}
+
+bool ogs_sbi_oauth2_scope_has(const char *scope, const char *token)
+{
+    size_t len;
+    const char *p;
+
+    if (!scope || !token || !*token) return false;
+    len = strlen(token);
+    for (p = scope; *p; ) {
+        const char *end;
+
+        while (*p == ' ') p++;
+        end = p;
+        while (*end && *end != ' ') end++;
+        if ((size_t)(end - p) == len && strncmp(p, token, len) == 0) return true;
+        p = end;
+    }
+    return false;
+}
+
+/* ---------------------------------------------------------------- AccessTokenReq (x-www-form-urlencoded) */
+
+/* The reserved characters of a form value are percent-encoded and the space becomes '+' (TS 29.510 clause 6.3.5.2.2) */
+static char *form_encode(const char *text)
+{
+    char *out = ogs_malloc(strlen(text) * 3 + 1), *o = out;
+    const char *p;
+
+    ogs_assert(out);
+    for (p = text; *p; p++) {
+        unsigned char c = (unsigned char)*p;
+
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+                c == '-' || c == '_' || c == '.' || c == '~') {
+            *o++ = (char)c;
+        } else if (c == ' ') {
+            *o++ = '+';
+        } else {
+            *o++ = '%';
+            *o++ = "0123456789ABCDEF"[c >> 4];
+            *o++ = "0123456789ABCDEF"[c & 15];
+        }
+    }
+    *o = '\0';
+    return out;
+}
+
+static void form_add(char **body, const char *name, const char *value)
+{
+    char *encoded = form_encode(value), *next;
+
+    next = ogs_msprintf("%s%s%s=%s", *body ? *body : "", *body ? "&" : "", name, encoded);
+    ogs_free(encoded);
+    if (*body) ogs_free(*body);
+    *body = next;
+}
+
+static void form_add_json(char **body, const char *name, cJSON *item)
+{
+    char *json = cJSON_PrintUnformatted(item);
+
+    cJSON_Delete(item);
+    ogs_assert(json);
+    form_add(body, name, json);
+    ogs_free(json);
+}
+
+static cJSON *plmn_object(const char *mcc, const char *mnc)
+{
+    cJSON *plmn = cJSON_CreateObject();
+
+    ogs_assert(plmn);
+    cJSON_AddStringToObject(plmn, "mcc", mcc);
+    cJSON_AddStringToObject(plmn, "mnc", mnc);
+    return plmn;
+}
+
+char *ogs_sbi_oauth2_token_req_build(const ogs_sbi_oauth2_token_req_t *req)
+{
+    char *body = NULL;
+
+    ogs_assert(req);
+    form_add(&body, "grant_type", req->grant_type ? req->grant_type : "client_credentials");
+    if (req->nf_instance_id) form_add(&body, "nfInstanceId", req->nf_instance_id);
+    if (req->nf_type) form_add(&body, "nfType", OpenAPI_nf_type_ToString(req->nf_type));
+    if (req->target_nf_type) form_add(&body, "targetNfType", OpenAPI_nf_type_ToString(req->target_nf_type));
+    if (req->scope) form_add(&body, "scope", req->scope);
+    if (req->target_nf_instance_id) form_add(&body, "targetNfInstanceId", req->target_nf_instance_id);
+    if (req->requester_mcc && req->requester_mnc)
+        form_add_json(&body, "requesterPlmn", plmn_object(req->requester_mcc, req->requester_mnc));
+    if (req->target_mcc && req->target_mnc)
+        form_add_json(&body, "targetPlmn", plmn_object(req->target_mcc, req->target_mnc));
+    if (req->num_of_requester_snssai)
+        form_add_json(&body, "requesterSnssaiList",
+                json_snssai_list(req->requester_snssai, req->num_of_requester_snssai));
+    if (req->num_of_target_snssai)
+        form_add_json(&body, "targetSnssaiList",
+                json_snssai_list(req->target_snssai, req->num_of_target_snssai));
+    if (req->target_nf_set_id) form_add(&body, "targetNfSetId", req->target_nf_set_id);
+    if (req->requester_fqdn) form_add(&body, "requesterFqdn", req->requester_fqdn);
+    return body;
+}
+
+int ogs_sbi_oauth2_token_req_parse(const char *body, ogs_sbi_oauth2_token_req_t *req)
+{
+    char *copy, *saveptr = NULL, *pair;
+
+    ogs_assert(body);
+    ogs_assert(req);
+    memset(req, 0, sizeof(*req));
+
+    copy = ogs_strdup(body);
+    ogs_assert(copy);
+    for (pair = ogs_strtok_r(copy, "&", &saveptr); pair; pair = ogs_strtok_r(NULL, "&", &saveptr)) {
+        char *eq = strchr(pair, '='), *name, *value;
+        cJSON *json;
+
+        if (!eq) continue;
+        *eq = '\0';
+        name = ogs_sbi_url_decode(pair);
+        value = ogs_sbi_url_decode(eq + 1);
+        ogs_assert(name && value);
+
+        if (!strcmp(name, "grant_type")) {
+            if (!req->grant_type) req->grant_type = ogs_strdup(value);
+        } else if (!strcmp(name, "nfInstanceId")) {
+            if (!req->nf_instance_id) req->nf_instance_id = ogs_strdup(value);
+        } else if (!strcmp(name, "nfType")) {
+            req->nf_type = OpenAPI_nf_type_FromString(value);
+        } else if (!strcmp(name, "targetNfType")) {
+            req->target_nf_type = OpenAPI_nf_type_FromString(value);
+        } else if (!strcmp(name, "scope")) {
+            if (!req->scope) req->scope = ogs_strdup(value);
+        } else if (!strcmp(name, "targetNfInstanceId")) {
+            if (!req->target_nf_instance_id) req->target_nf_instance_id = ogs_strdup(value);
+        } else if (!strcmp(name, "targetNfSetId")) {
+            if (!req->target_nf_set_id) req->target_nf_set_id = ogs_strdup(value);
+        } else if (!strcmp(name, "requesterFqdn")) {
+            if (!req->requester_fqdn) req->requester_fqdn = ogs_strdup(value);
+        } else if (!strcmp(name, "requesterPlmn") || !strcmp(name, "targetPlmn")) {
+            json = cJSON_Parse(value);
+            if (json) {
+                if (!strcmp(name, "requesterPlmn"))
+                    json_parse_plmn(json, &req->requester_mcc, &req->requester_mnc);
+                else
+                    json_parse_plmn(json, &req->target_mcc, &req->target_mnc);
+                cJSON_Delete(json);
+            }
+        } else if (!strcmp(name, "requesterSnssaiList") || !strcmp(name, "targetSnssaiList")) {
+            json = cJSON_Parse(value);
+            if (json) {
+                int n;
+                if (!strcmp(name, "requesterSnssaiList")) {
+                    n = json_parse_snssai_list(json, req->requester_snssai, OGS_SBI_OAUTH2_MAX_SNSSAI);
+                    if (n > 0) req->num_of_requester_snssai = n;
+                } else {
+                    n = json_parse_snssai_list(json, req->target_snssai, OGS_SBI_OAUTH2_MAX_SNSSAI);
+                    if (n > 0) req->num_of_target_snssai = n;
+                }
+                cJSON_Delete(json);
+            }
+        }
+        /* TS 29.510 clause 5.4.2.2.1: a parameter that is not supported is ignored */
+        ogs_free(name);
+        ogs_free(value);
+    }
+    ogs_free(copy);
+    return OGS_OK;
+}
+
+void ogs_sbi_oauth2_token_req_clear(ogs_sbi_oauth2_token_req_t *req)
+{
+    if (!req) return;
+    if (req->grant_type) ogs_free(req->grant_type);
+    if (req->nf_instance_id) ogs_free(req->nf_instance_id);
+    if (req->scope) ogs_free(req->scope);
+    if (req->target_nf_instance_id) ogs_free(req->target_nf_instance_id);
+    if (req->requester_mcc) ogs_free(req->requester_mcc);
+    if (req->requester_mnc) ogs_free(req->requester_mnc);
+    if (req->target_mcc) ogs_free(req->target_mcc);
+    if (req->target_mnc) ogs_free(req->target_mnc);
+    if (req->target_nf_set_id) ogs_free(req->target_nf_set_id);
+    if (req->requester_fqdn) ogs_free(req->requester_fqdn);
+    memset(req, 0, sizeof(*req));
+}
+
+/* ---------------------------------------------------------------- AccessTokenRsp, AccessTokenErr, RetrieveKey* */
+
+static char *json_print_and_delete(cJSON *item)
+{
+    char *json = cJSON_PrintUnformatted(item);
+
+    cJSON_Delete(item);
+    return json;
+}
+
+char *ogs_sbi_oauth2_token_rsp_build(const char *access_token, int expires_in, const char *scope)
+{
+    cJSON *item = cJSON_CreateObject();
+
+    ogs_assert(item);
+    ogs_assert(access_token);
+    cJSON_AddStringToObject(item, "access_token", access_token);
+    cJSON_AddStringToObject(item, "token_type", "Bearer");
+    if (expires_in >= 0) cJSON_AddNumberToObject(item, "expires_in", expires_in);
+    if (scope) cJSON_AddStringToObject(item, "scope", scope);
+    return json_print_and_delete(item);
+}
+
+int ogs_sbi_oauth2_token_rsp_parse(const char *json, char **access_token, int *expires_in, char **scope)
+{
+    cJSON *item, *v;
+    int rv = OGS_ERROR;
+
+    ogs_assert(json);
+    ogs_assert(access_token);
+    *access_token = NULL;
+    if (scope) *scope = NULL;
+    if (expires_in) *expires_in = -1;
+
+    item = cJSON_Parse(json);
+    if (!item) return OGS_ERROR;
+    v = cJSON_GetObjectItemCaseSensitive(item, "access_token");
+    if (!cJSON_IsString(v)) goto done;
+    *access_token = ogs_strdup(v->valuestring);
+    v = cJSON_GetObjectItemCaseSensitive(item, "token_type");
+    if (!cJSON_IsString(v) || ogs_strcasecmp(v->valuestring, "Bearer") != 0) goto done;
+    v = cJSON_GetObjectItemCaseSensitive(item, "expires_in");
+    if (v && expires_in) {
+        if (!cJSON_IsNumber(v)) goto done;
+        *expires_in = (int)v->valuedouble;
+    }
+    v = cJSON_GetObjectItemCaseSensitive(item, "scope");
+    if (v && scope) {
+        if (!cJSON_IsString(v)) goto done;
+        *scope = ogs_strdup(v->valuestring);
+    }
+    rv = OGS_OK;
+done:
+    cJSON_Delete(item);
+    if (rv != OGS_OK) {
+        if (*access_token) { ogs_free(*access_token); *access_token = NULL; }
+        if (scope && *scope) { ogs_free(*scope); *scope = NULL; }
+    }
+    return rv;
+}
+
+char *ogs_sbi_oauth2_token_err_build(const char *error, const char *error_description)
+{
+    cJSON *item = cJSON_CreateObject();
+
+    ogs_assert(item);
+    ogs_assert(error);
+    cJSON_AddStringToObject(item, "error", error);
+    if (error_description) cJSON_AddStringToObject(item, "error_description", error_description);
+    return json_print_and_delete(item);
+}
+
+int ogs_sbi_oauth2_token_err_parse(const char *json, char **error, char **error_description)
+{
+    cJSON *item, *v;
+
+    ogs_assert(json);
+    ogs_assert(error);
+    *error = NULL;
+    if (error_description) *error_description = NULL;
+    item = cJSON_Parse(json);
+    if (!item) return OGS_ERROR;
+    v = cJSON_GetObjectItemCaseSensitive(item, "error");
+    if (!cJSON_IsString(v)) { cJSON_Delete(item); return OGS_ERROR; }
+    *error = ogs_strdup(v->valuestring);
+    v = cJSON_GetObjectItemCaseSensitive(item, "error_description");
+    if (cJSON_IsString(v) && error_description) *error_description = ogs_strdup(v->valuestring);
+    cJSON_Delete(item);
+    return OGS_OK;
+}
+
+char *ogs_sbi_oauth2_retrieve_key_req_build(const char *issuer, const char *kid)
+{
+    cJSON *item = cJSON_CreateObject(), *params;
+
+    ogs_assert(item);
+    ogs_assert(issuer);
+    cJSON_AddStringToObject(item, "issuer", issuer);
+    params = cJSON_AddObjectToObject(item, "headerParameters");
+    ogs_assert(params);
+    if (kid) cJSON_AddStringToObject(params, "kid", kid);
+    return json_print_and_delete(item);
+}
+
+int ogs_sbi_oauth2_retrieve_key_req_parse(const char *json, char **issuer, char **kid)
+{
+    cJSON *item, *v, *params;
+
+    ogs_assert(json);
+    ogs_assert(issuer);
+    *issuer = NULL;
+    if (kid) *kid = NULL;
+    item = cJSON_Parse(json);
+    if (!item) return OGS_ERROR;
+    v = cJSON_GetObjectItemCaseSensitive(item, "issuer");
+    params = cJSON_GetObjectItemCaseSensitive(item, "headerParameters");
+    /* issuer and headerParameters (with at least one parameter) are mandatory (table 6.3.5.2.7-1) */
+    if (!cJSON_IsString(v) || !cJSON_IsObject(params) || !params->child) {
+        cJSON_Delete(item);
+        return OGS_ERROR;
+    }
+    *issuer = ogs_strdup(v->valuestring);
+    v = cJSON_GetObjectItemCaseSensitive(params, "kid");
+    if (cJSON_IsString(v) && kid) *kid = ogs_strdup(v->valuestring);
+    cJSON_Delete(item);
+    return OGS_OK;
+}
+
+char *ogs_sbi_oauth2_retrieve_key_rsp_build(const char *raw_public_key)
+{
+    cJSON *item = cJSON_CreateObject();
+
+    ogs_assert(item);
+    ogs_assert(raw_public_key);
+    cJSON_AddStringToObject(item, "rawPubKey", raw_public_key);
+    return json_print_and_delete(item);
+}
+
+int ogs_sbi_oauth2_retrieve_key_rsp_parse(const char *json, char **raw_public_key)
+{
+    cJSON *item, *v;
+
+    ogs_assert(json);
+    ogs_assert(raw_public_key);
+    *raw_public_key = NULL;
+    item = cJSON_Parse(json);
+    if (!item) return OGS_ERROR;
+    v = cJSON_GetObjectItemCaseSensitive(item, "rawPubKey");
+    if (cJSON_IsString(v)) *raw_public_key = ogs_strdup(v->valuestring);
+    cJSON_Delete(item);
+    return *raw_public_key ? OGS_OK : OGS_ERROR;
+}
+
+/* ---------------------------------------------------------------- configuration */
+
+static ogs_sbi_oauth2_config_t config;
+static ogs_sbi_oauth2_key_t *signing_key, *issuer_key;
+static bool signing_key_tried, issuer_key_tried;
+
+ogs_sbi_oauth2_config_t *ogs_sbi_oauth2_config(void)
+{
+    return &config;
+}
+
+int ogs_sbi_oauth2_parse_config(ogs_yaml_iter_t *oauth2_iter)
+{
+    ogs_assert(oauth2_iter);
+
+    while (ogs_yaml_iter_next(oauth2_iter)) {
+        const char *key = ogs_yaml_iter_key(oauth2_iter);
+
+        ogs_assert(key);
+        if (!strcmp(key, "enabled")) {
+            config.enabled = ogs_yaml_iter_bool(oauth2_iter);
+        } else if (!strcmp(key, "private_key")) {
+            config.private_key = ogs_yaml_iter_value(oauth2_iter);
+        } else if (!strcmp(key, "public_key") || !strcmp(key, "cert")) {
+            config.public_key = ogs_yaml_iter_value(oauth2_iter);
+        } else if (!strcmp(key, "kid")) {
+            config.kid = ogs_yaml_iter_value(oauth2_iter);
+        } else if (!strcmp(key, "token_lifetime")) {
+            const char *v = ogs_yaml_iter_value(oauth2_iter);
+            if (v) config.token_lifetime = atoi(v);
+        } else if (!strcmp(key, "require_token")) {
+            config.require_token = ogs_yaml_iter_bool(oauth2_iter);
+        } else if (!strcmp(key, "issuer")) {
+            config.issuer = ogs_yaml_iter_value(oauth2_iter);
+        } else if (!strcmp(key, "issuer_public_key") || !strcmp(key, "issuer_cert")) {
+            config.issuer_public_key = ogs_yaml_iter_value(oauth2_iter);
+        } else if (!strcmp(key, "use_token")) {
+            config.use_token = ogs_yaml_iter_bool(oauth2_iter);
+        } else {
+            ogs_warn("unknown oauth2 key `%s`", key);
+        }
+    }
+    if (config.token_lifetime <= 0) config.token_lifetime = OGS_SBI_OAUTH2_DEFAULT_LIFETIME;
+    return OGS_OK;
+}
+
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_signing_key(void)
+{
+    if (!signing_key && !signing_key_tried && config.private_key) {
+        signing_key_tried = true;
+        signing_key = ogs_sbi_oauth2_key_load_private(config.private_key);
+    }
+    return signing_key;
+}
+
+ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_issuer_key(void)
+{
+    if (!issuer_key && !issuer_key_tried && config.issuer_public_key) {
+        issuer_key_tried = true;
+        issuer_key = ogs_sbi_oauth2_key_load_public(config.issuer_public_key);
+    }
+    return issuer_key;
+}
+
+void ogs_sbi_oauth2_final(void)
+{
+    ogs_sbi_oauth2_key_free(signing_key);
+    ogs_sbi_oauth2_key_free(issuer_key);
+    signing_key = issuer_key = NULL;
+    signing_key_tried = issuer_key_tried = false;
+    ogs_sbi_oauth2_cache_clear();
+    memset(&config, 0, sizeof(config));
+}
+
+/* ---------------------------------------------------------------- the NF service producer */
+
+/*
+ * The WWW-Authenticate challenge (TS 29.500 clause 6.7.3): scheme Bearer (RFC 6750), realm the URI of the service for which the
+ * access failed, error only when a token was in the request, scope for insufficient_scope.
+ */
+static char *challenge(const char *realm, const char *error, const char *scope)
+{
+    char *header = ogs_msprintf("Bearer realm=\"%s\"", realm ? realm : "");
+    char *next;
+
+    ogs_assert(header);
+    if (error) {
+        next = ogs_msprintf("%s, error=\"%s\"", header, error);
+        ogs_free(header);
+        header = next;
+    }
+    if (scope) {
+        next = ogs_msprintf("%s, scope=\"%s\"", header, scope);
+        ogs_free(header);
+        header = next;
+    }
+    return header;
+}
+
+static void reject(ogs_sbi_oauth2_result_t *result, int status, char *www_authenticate,
+        const char *cause, const char *invalid_param, const char *detail)
+{
+    result->status = status;
+    result->www_authenticate = www_authenticate;
+    result->cause = cause;
+    result->invalid_param = invalid_param ? ogs_strdup(invalid_param) : NULL;
+    result->detail = detail ? ogs_strdup(detail) : NULL;
+}
+
+void ogs_sbi_oauth2_check_request(
+        const ogs_sbi_oauth2_check_t *check, const char *authorization, ogs_sbi_oauth2_result_t *result)
+{
+    const char *token;
+    char *payload = NULL, *missing = NULL;
+    ogs_sbi_oauth2_claims_t *claims;
+    bool audience_ok = false;
+    int i;
+
+    ogs_assert(check);
+    ogs_assert(result);
+    memset(result, 0, sizeof(*result));
+    claims = &result->claims;
+
+    /* A request without a token is rejected with a challenge that has a realm and no "error" attribute.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3. */
+    if (!authorization || ogs_strncasecmp(authorization, "Bearer ", 7) != 0) {
+        reject(result, OGS_SBI_HTTP_STATUS_UNAUTHORIZED, challenge(check->realm, NULL, NULL),
+                NULL, NULL, "No access token");
+        return;
+    }
+    token = authorization + 7;
+    while (*token == ' ') token++;
+
+    if (!check->key) {
+        reject(result, OGS_SBI_HTTP_STATUS_UNAUTHORIZED, challenge(check->realm, "invalid_token", NULL),
+                NULL, NULL, "No key to verify the access token");
+        return;
+    }
+
+    /* The integrity of the token is verified first, then its claims.
+     * Basis: 3GPP TS 33.501 V19.7.0, clause 13.4.1.1.2. */
+    if (ogs_sbi_oauth2_jws_verify(check->key, NULL, token, &payload, NULL) != OGS_OK) {
+        reject(result, OGS_SBI_HTTP_STATUS_UNAUTHORIZED, challenge(check->realm, "invalid_token", NULL),
+                NULL, NULL, "Invalid access token");
+        return;
+    }
+    if (ogs_sbi_oauth2_claims_parse(payload, claims) != OGS_OK) {
+        ogs_free(payload);
+        reject(result, OGS_SBI_HTTP_STATUS_UNAUTHORIZED, challenge(check->realm, "invalid_token", NULL),
+                NULL, NULL, "Malformed claims");
+        return;
+    }
+    ogs_free(payload);
+
+    missing = ogs_sbi_oauth2_claims_missing(claims);
+    if (missing) {
+        reject(result, OGS_SBI_HTTP_STATUS_UNAUTHORIZED, challenge(check->realm, "invalid_token", NULL),
+                "ACCESS_TOKEN_CLAIM_MISSING", missing, "Claim missing in the access token");
+        ogs_free(missing);
+        return;
+    }
+
+    /* The issuer claim has to be the NRF that is allowed to issue tokens to this NF, and the token must not have expired.
+     * Basis: 3GPP TS 33.501 V19.7.0, clause 13.4.1.1.2. */
+    if (check->issuer && strcmp(claims->iss, check->issuer) != 0) {
+        reject(result, OGS_SBI_HTTP_STATUS_UNAUTHORIZED, challenge(check->realm, "invalid_token", NULL),
+                NULL, NULL, "Unexpected issuer");
+        return;
+    }
+    if (check->now >= claims->exp) {
+        reject(result, OGS_SBI_HTTP_STATUS_UNAUTHORIZED, challenge(check->realm, "invalid_token", NULL),
+                NULL, NULL, "The access token has expired");
+        return;
+    }
+
+    /* The audience claim is the own NF instance id or the own NF type; a mismatch is a 403 with ACCESS_TOKEN_CLAIM_MISMATCH.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3. */
+    if (claims->num_of_aud_id) {
+        for (i = 0; i < claims->num_of_aud_id; i++)
+            if (check->own_nf_instance_id && !strcmp(claims->aud_id[i], check->own_nf_instance_id))
+                audience_ok = true;
+    } else if (claims->aud_nf_type && claims->aud_nf_type == check->own_nf_type) {
+        audience_ok = true;
+    }
+    if (!audience_ok) {
+        reject(result, OGS_SBI_HTTP_STATUS_FORBIDDEN, challenge(check->realm, "invalid_token", NULL),
+                "ACCESS_TOKEN_CLAIM_MISMATCH", "aud", "The audience is not this NF");
+        return;
+    }
+
+    /* A list of S-NSSAIs in the claims: at least one has to be served by this NF.
+     * Basis: 3GPP TS 33.501 V19.7.0, clause 13.4.1.1.2. */
+    if (claims->num_of_producer_snssai && check->num_of_own_snssai) {
+        bool served = false;
+        int j;
+
+        for (i = 0; i < claims->num_of_producer_snssai && !served; i++)
+            for (j = 0; j < check->num_of_own_snssai && !served; j++)
+                if (claims->producer_snssai[i].sst == check->own_snssai[j].sst &&
+                    claims->producer_snssai[i].sd.v == check->own_snssai[j].sd.v)
+                    served = true;
+        if (!served) {
+            reject(result, OGS_SBI_HTTP_STATUS_FORBIDDEN, challenge(check->realm, "invalid_token", NULL),
+                    "ACCESS_TOKEN_CLAIM_MISMATCH", "producerSnssaiList", "No S-NSSAI of the token is served");
+            return;
+        }
+    }
+
+    /* A token without the scope of the service is a 403 with error "insufficient_scope" and the scope that is needed.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3. */
+    if (check->service_name && !ogs_sbi_oauth2_scope_has(claims->scope, check->service_name)) {
+        reject(result, OGS_SBI_HTTP_STATUS_FORBIDDEN,
+                challenge(check->realm, "insufficient_scope", check->service_name),
+                NULL, NULL, "The access token does not carry the scope of the service");
+        return;
+    }
+
+    result->status = 0;
+}
+
+void ogs_sbi_oauth2_result_clear(ogs_sbi_oauth2_result_t *result)
+{
+    if (!result) return;
+    if (result->www_authenticate) ogs_free(result->www_authenticate);
+    if (result->invalid_param) ogs_free(result->invalid_param);
+    if (result->detail) ogs_free(result->detail);
+    ogs_sbi_oauth2_claims_clear(&result->claims);
+    memset(result, 0, sizeof(*result));
+}
+
+/* ---------------------------------------------------------------- the token cache of the NF service consumer */
+
+typedef struct token_entry_s {
+    ogs_lnode_t lnode;
+    OpenAPI_nf_type_e target_nf_type;
+    char *scope;
+    char *token;
+    int64_t expires;                /* seconds since the epoch */
+} token_entry_t;
+
+static OGS_LIST(token_list);
+
+static token_entry_t *token_find(OpenAPI_nf_type_e target_nf_type, const char *scope)
+{
+    token_entry_t *entry;
+
+    ogs_list_for_each(&token_list, entry)
+        if (entry->target_nf_type == target_nf_type && !strcmp(entry->scope, scope))
+            return entry;
+    return NULL;
+}
+
+static void token_free(token_entry_t *entry)
+{
+    ogs_list_remove(&token_list, entry);
+    ogs_free(entry->scope);
+    ogs_free(entry->token);
+    ogs_free(entry);
+}
+
+const char *ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_e target_nf_type, const char *scope, int64_t now)
+{
+    token_entry_t *entry = token_find(target_nf_type, scope);
+
+    if (!entry) return NULL;
+    if (now + OGS_SBI_OAUTH2_RENEW_MARGIN >= entry->expires) {
+        token_free(entry);
+        return NULL;
+    }
+    return entry->token;
+}
+
+void ogs_sbi_oauth2_cache_put(
+        OpenAPI_nf_type_e target_nf_type, const char *scope, const char *token, int expires_in, int64_t now)
+{
+    token_entry_t *entry = token_find(target_nf_type, scope);
+
+    ogs_assert(scope);
+    ogs_assert(token);
+    if (!entry) {
+        entry = ogs_calloc(1, sizeof(*entry));
+        ogs_assert(entry);
+        entry->target_nf_type = target_nf_type;
+        entry->scope = ogs_strdup(scope);
+        ogs_list_add(&token_list, entry);
+    } else {
+        ogs_free(entry->token);
+    }
+    entry->token = ogs_strdup(token);
+    /* Without expires_in the lifetime is not known, so the default lifetime is the limit.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 5.4.2.2.1. */
+    entry->expires = now + (expires_in > 0 ? expires_in : OGS_SBI_OAUTH2_DEFAULT_LIFETIME);
+}
+
+void ogs_sbi_oauth2_cache_remove(OpenAPI_nf_type_e target_nf_type, const char *scope)
+{
+    token_entry_t *entry = token_find(target_nf_type, scope);
+
+    if (entry) token_free(entry);
+}
+
+void ogs_sbi_oauth2_cache_clear(void)
+{
+    token_entry_t *entry, *next;
+
+    ogs_list_for_each_safe(&token_list, next, entry)
+        token_free(entry);
+}
