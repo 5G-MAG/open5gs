@@ -51,10 +51,14 @@ void pcf_mbs_config_default(pcf_mbs_config_t *config)
     config->default_max_bitrate = 10 * 1000 * 1000;
     config->qi_audio = 1;           /* TS 29.513 V19.7.0 table 7.5.2-1: audio 5QI 1, video 5QI 2, others 5QI 9 */
     config->qi_video = 2;
-    config->qi_application = 2;     /* "1 OR 2": the operator's choice */
+    /* The table allows two 5QIs for an application component and the operator chooses (pcf.mbsPolicy.qi.application); 2 is not its value.
+     * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+    config->qi_application = 2;
     config->qi_other = 9;
     config->qi_qos_ref = 9;
-    config->arp_priority_level = 9; /* the levels 1 to 8 are for prioritized services (table 7.5.2-2 NOTE 1) */
+    /* The ARP is as configured by the operator and no value is given; 9 is the first level outside the levels 1 to 8 for prioritized services.
+     * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+    config->arp_priority_level = 9;
     config->arp_preempt_cap = OpenAPI_preemption_capability_NOT_PREEMPT;
     config->arp_preempt_vuln = OpenAPI_preemption_vulnerability_PREEMPTABLE;
 }

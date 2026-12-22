@@ -101,7 +101,9 @@ pcf:
 # The MBS Policy Decision that the PCF gives the MB-SMF (POST /npcf-mbspolicycontrol/v1/mbs-policies) is derived from the MBS service
 # information. The values that the specification leaves to the operator are set here; each key is optional. Defaults: defaultMaxBitRate
 # 10 Mbps; qi audio 1, video 2, application 2, other 9, qosRef 9; arp priorityLevel 9, NOT_PREEMPT, PREEMPTABLE; the other keys are not set.
-# Bit rates are a number, a space and a unit (bps, Kbps, Mbps, Gbps). A component that carries mbsQoSReq keeps the rates it gives.
+# The specification leaves the ARP, and the 5QI of the application media type (one of two), to the operator and gives no value: the defaults are
+# this file's, not the specification's. Bit rates are a number, a space and a unit (bps, Kbps, Mbps, Gbps). A component that carries
+# mbsQoSReq keeps the rates it gives.
 #
 #   defaultMaxBitRate  Max_DR_DL of a component without a rate of its own
 #   maxBitRate         ceiling of the sum of the Max_DR_DL of the components (not set: no ceiling); a request above it is
