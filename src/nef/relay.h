@@ -44,6 +44,14 @@ ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data);
 bool nef_uri_is_northbound(const char *uri);
 /* Whether the first segment of the path of \p uri is the service name \p service_name of a producer */
 bool nef_uri_is_service(const char *uri, const char *service_name);
+/* Whether the first segment of the path of \p uri is the API name of the callback URIs the NEF hands to its producers */
+bool nef_uri_is_callback(const char *uri);
+/* The callback URI of \p server for the notifications of the subscription \p res_id of the NEF, as a new string */
+char *nef_callback_uri(ogs_sbi_server_t *server, const char *res_id);
+/* The request that relays a notification to the AF: POST of \p body to \p uri */
+ogs_sbi_request_t *nef_relay_build_notification(const char *uri, const char *body);
+/* Replace the string attribute \p member of \p doc by \p value; false if \p doc has no string attribute of that name */
+bool nef_json_replace_string(cJSON *doc, const char *member, const char *value);
 /* The last path segment of \p uri (a Location value), as a new string; NULL if it has none */
 char *nef_uri_last_segment(const char *uri);
 

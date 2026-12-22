@@ -385,6 +385,96 @@ static void test_reference_mapping(void)
     nef_res_remove_all();
 }
 
+/*
+ * Cases 6aa4740db96d, 3984c8576b70 and 3a13cb2ef815: the status subscription API is found by its collection; the id of the ingest
+ * session in its body is mapped like the id of the MBS User Service of a session, and the notification URI is the one the NEF
+ * puts in its place.
+ * TS 29.522 V19.7.0 clause 5.27.2.4.2: “Resource URI: {apiRoot}/3gpp-mbs-ud-ingest/v1/status-subscriptions”
+ */
+static void test_status_subscription_api(void)
+{
+    cJSON *doc;
+
+    CHECK(nef_api_find("3gpp-mbs-ud-ingest", "status-subscriptions") == &nef_api_mbs_ingest_subsc);
+    CHECK(nef_api_find("3gpp-mbs-us", "status-subscriptions") == NULL);
+    CHECK(nef_api_find_by_kind(NEF_RES_MBS_INGEST_SUBSC) == &nef_api_mbs_ingest_subsc);
+    CHECK_STR("nmbsf-mbs-ud-ingest", nef_api_mbs_ingest_subsc.sbi_name);
+    CHECK_STR("status-subscriptions", nef_api_mbs_ingest_subsc.collection);
+    CHECK_STR("mbsIngSessionId", nef_api_mbs_ingest_subsc.ref_member);
+    CHECK(nef_api_mbs_ingest_subsc.ref_kind == NEF_RES_MBS_INGEST_SESSION);
+    CHECK_STR("notifUri", nef_api_mbs_ingest_subsc.notif_member);
+    CHECK(nef_api_mbs_ingest_session.notif_member == NULL);
+
+    doc = cJSON_Parse("{\"mbsIngSessionId\":\"s\",\"eventSubscs\":[{}],\"notifUri\":\"http://af/n\"}");
+    CHECK(nef_json_missing_member(doc, nef_api_mbs_ingest_subsc.required) == NULL);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"mbsIngSessionId\":\"s\",\"eventSubscs\":[{}]}");
+    CHECK_STR("notifUri", nef_json_missing_member(doc, nef_api_mbs_ingest_subsc.required));
+    cJSON_Delete(doc);
+}
+
+/*
+ * The NEF is the notification endpoint of the MBSF: the URI it hands over names the subscription by the id the NEF assigned, and
+ * the notification that arrives there is relayed to the URI the AF gave.
+ * TS 29.522 V19.7.0 clause 5.27.4.2.2: “Callback reference provided by the AF during the creation/update/modification of the corresponding MBS User Data Ingest Session Status Subscription.”
+ */
+static void test_callback_uri(void)
+{
+    ogs_sbi_server_t *server = ogs_sbi_server_first();
+    char *uri = NULL;
+    cJSON *doc = NULL;
+
+    CHECK(server != NULL);
+    if (!server)
+        return;
+
+    uri = nef_callback_uri(server, "abc-1");
+    CHECK(uri != NULL);
+    if (uri) {
+        CHECK(nef_uri_is_callback(uri));
+        CHECK(strstr(uri, "/nnef-callback/v1/mbs-ud-ingest-status-notify/abc-1") != NULL);
+        CHECK(!nef_uri_is_northbound(uri));
+        ogs_free(uri);
+    }
+    CHECK(!nef_uri_is_callback("/3gpp-mbs-ud-ingest/v1/status-subscriptions"));
+    CHECK(!nef_uri_is_callback(NULL));
+
+    doc = cJSON_Parse("{\"notifUri\":\"http://af/n\",\"x\":1}");
+    CHECK(nef_json_replace_string(doc, "notifUri", "http://nef/cb"));
+    CHECK_STR("http://nef/cb", cJSON_GetObjectItemCaseSensitive(doc, "notifUri")->valuestring);
+    CHECK(!nef_json_replace_string(doc, "absent", "y"));
+    CHECK(!nef_json_replace_string(doc, "x", "y"));
+    cJSON_Delete(doc);
+}
+
+/*
+ * Case 9eb722a14314: the notification of the MBSF goes to the AF by POST with its body, and names the ingest session by the id the
+ * NEF assigned.
+ * TS 29.522 V19.7.0 clause 4.4.29.6.9: “the NEF shall relay this notification to the AF by sending a Nnef_MBSUserDataIngestSession_StatusNotify request message to the AF using the HTTP POST method”
+ */
+static void test_notification_request(void)
+{
+    ogs_sbi_request_t *request = nef_relay_build_notification("http://127.0.0.1:9/af/notify", "{\"a\":1}");
+    nef_res_t *session = nef_res_add(NEF_RES_MBS_INGEST_SESSION, "http://127.0.0.67:7777/nmbsf-mbs-ud-ingest/v1/sessions/55", "{}");
+    cJSON *doc = NULL;
+
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("POST", request->h.method);
+        CHECK_STR("http://127.0.0.1:9/af/notify", request->h.uri);
+        CHECK_STR("{\"a\":1}", request->http.content);
+        CHECK_STR(OGS_SBI_CONTENT_JSON_TYPE, ogs_sbi_header_get(request->http.headers, OGS_SBI_CONTENT_TYPE));
+        ogs_sbi_request_free(request);
+    }
+
+    doc = cJSON_Parse("{\"mbsIngSessionId\":\"55\",\"eventNotifs\":[{}]}");
+    CHECK(session != NULL);
+    CHECK(nef_json_map_reference(doc, "mbsIngSessionId", NEF_RES_MBS_INGEST_SESSION, false));
+    CHECK(session && !strcmp(cJSON_GetObjectItemCaseSensitive(doc, "mbsIngSessionId")->valuestring, session->res_id));
+    cJSON_Delete(doc);
+    nef_res_remove_all();
+}
+
 int main(void)
 {
     if (nef_setup() != OGS_OK) {
@@ -398,6 +488,9 @@ int main(void)
     test_ingest_session_lookup();
     test_ingest_session_required();
     test_reference_mapping();
+    test_status_subscription_api();
+    test_callback_uri();
+    test_notification_request();
     test_location_segment();
     test_required_attributes();
     test_merge_patch();

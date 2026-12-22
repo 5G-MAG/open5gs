@@ -84,6 +84,63 @@ bool nef_uri_is_northbound(const char *uri)
            nef_uri_is_service(uri, NEF_API_NAME_MBS_UD_INGEST);
 }
 
+bool nef_uri_is_callback(const char *uri)
+{
+    return nef_uri_is_service(uri, NEF_CALLBACK_API_NAME);
+}
+
+char *nef_callback_uri(ogs_sbi_server_t *server, const char *res_id)
+{
+    ogs_sbi_header_t h;
+
+    ogs_assert(server);
+    ogs_assert(res_id);
+
+    memset(&h, 0, sizeof(h));
+    h.service.name = (char *)NEF_CALLBACK_API_NAME;
+    h.api.version = (char *)OGS_SBI_API_V1;
+    h.resource.component[0] = (char *)NEF_CALLBACK_RESOURCE_INGEST_STATUS;
+    h.resource.component[1] = (char *)res_id;
+
+    return ogs_sbi_server_uri(server, &h);
+}
+
+ogs_sbi_request_t *nef_relay_build_notification(const char *uri, const char *body)
+{
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(uri);
+    ogs_assert(body);
+
+    request = ogs_sbi_request_new();
+    ogs_assert(request);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    ogs_assert(request->h.method);
+    request->h.uri = ogs_strdup(uri);
+    ogs_assert(request->h.uri);
+    request->http.content = ogs_strdup(body);
+    ogs_assert(request->http.content);
+    request->http.content_length = strlen(body);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_ACCEPT, OGS_SBI_CONTENT_PROBLEM_TYPE);
+
+    return request;
+}
+
+bool nef_json_replace_string(cJSON *doc, const char *member, const char *value)
+{
+    cJSON *item = cJSON_GetObjectItemCaseSensitive(doc, member), *replacement = NULL;
+
+    if (!cJSON_IsString(item))
+        return false;
+
+    replacement = cJSON_CreateString(value);
+    ogs_assert(replacement);
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, member, replacement);
+
+    return true;
+}
+
 char *nef_uri_last_segment(const char *uri)
 {
     const char *p = path_start(uri), *end = NULL, *start = NULL;

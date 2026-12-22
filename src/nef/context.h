@@ -44,12 +44,18 @@ extern int __nef_log_domain;
 
 #define NEF_RESOURCE_NAME_MBS_USER_SERVICES "mbs-user-services"
 #define NEF_RESOURCE_NAME_SESSIONS "sessions"
+#define NEF_RESOURCE_NAME_STATUS_SUBSCRIPTIONS "status-subscriptions"
+
+/* The callback URIs the NEF hands to a producer: {apiRoot}/nnef-callback/v1/<resource>/<id of the resource of the NEF> */
+#define NEF_CALLBACK_API_NAME "nnef-callback"
+#define NEF_CALLBACK_RESOURCE_INGEST_STATUS "mbs-ud-ingest-status-notify"
 
 /* The kinds of resource the NEF manages for an AF */
 typedef enum {
     NEF_RES_NONE = 0,
     NEF_RES_MBS_USER_SERVICE,
     NEF_RES_MBS_INGEST_SESSION,
+    NEF_RES_MBS_INGEST_SUBSC,
     NEF_RES_MAX,
 } nef_res_kind_e;
 
@@ -79,6 +85,8 @@ typedef struct nef_res_s {
     char *producer_uri;
     char *body;                 /* the last representation the producer returned, as JSON text */
     char *pending_body;         /* the body of the PUT or PATCH sent to the producer and not answered yet */
+    char *af_notif_uri;         /* the notification URI of the AF, for a subscription; the producer holds the NEF's own */
+    char *pending_notif_uri;    /* the one of the PUT or PATCH not answered yet */
 } nef_res_t;
 
 void nef_context_init(void);

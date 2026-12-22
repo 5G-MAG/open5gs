@@ -30,7 +30,7 @@ static const char *const mbs_us_required[] = {
  */
 const nef_api_t nef_api_mbs_us = {
     NEF_API_NAME_MBS_US, NEF_RESOURCE_NAME_MBS_USER_SERVICES, NEF_RES_MBS_USER_SERVICE,
-    "nmbsf-mbs-us", OpenAPI_service_name_nmbsf_mbs_us, mbs_us_required, "MBS User Service", NULL, NEF_RES_NONE
+    "nmbsf-mbs-us", OpenAPI_service_name_nmbsf_mbs_us, mbs_us_required, "MBS User Service", NULL, NEF_RES_NONE, NULL
 };
 
 static const char *const mbs_ingest_session_required[] = { "mbsUserServId", "mbsDisSessInfos", NULL };
@@ -42,10 +42,22 @@ static const char *const mbs_ingest_session_required[] = { "mbsUserServId", "mbs
 const nef_api_t nef_api_mbs_ingest_session = {
     NEF_API_NAME_MBS_UD_INGEST, NEF_RESOURCE_NAME_SESSIONS, NEF_RES_MBS_INGEST_SESSION,
     "nmbsf-mbs-ud-ingest", OpenAPI_service_name_nmbsf_mbs_ud_ingest, mbs_ingest_session_required,
-    "MBS User Data Ingest Session", "mbsUserServId", NEF_RES_MBS_USER_SERVICE
+    "MBS User Data Ingest Session", "mbsUserServId", NEF_RES_MBS_USER_SERVICE, NULL
 };
 
-static const nef_api_t *const apis[] = { &nef_api_mbs_us, &nef_api_mbs_ingest_session, NULL };
+static const char *const mbs_ingest_subsc_required[] = { "mbsIngSessionId", "eventSubscs", "notifUri", NULL };
+
+/*
+ * The body types are those of TS 29.580; a subscription names an ingest session of the NEF and holds a notification URI of the AF.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 5.27.2.4.3.2.
+ */
+const nef_api_t nef_api_mbs_ingest_subsc = {
+    NEF_API_NAME_MBS_UD_INGEST, NEF_RESOURCE_NAME_STATUS_SUBSCRIPTIONS, NEF_RES_MBS_INGEST_SUBSC,
+    "nmbsf-mbs-ud-ingest", OpenAPI_service_name_nmbsf_mbs_ud_ingest, mbs_ingest_subsc_required,
+    "MBS User Data Ingest Session Status Subscription", "mbsIngSessionId", NEF_RES_MBS_INGEST_SESSION, "notifUri"
+};
+
+static const nef_api_t *const apis[] = { &nef_api_mbs_us, &nef_api_mbs_ingest_session, &nef_api_mbs_ingest_subsc, NULL };
 
 const nef_api_t *nef_api_find_by_kind(nef_res_kind_e kind)
 {
@@ -148,10 +160,35 @@ bool nef_json_map_reference(cJSON *doc, const char *member, nef_res_kind_e kind,
     return mapped;
 }
 
-/* The body to send to the producer: the AF's body, with the reference of the API mapped when it names a resource of the NEF */
-static char *producer_body(const nef_api_t *api, cJSON *doc, const char *content)
+/*
+ * The body to send to the producer, NULL if it is the AF's: the reference of the API is mapped when it names a resource of the
+ * NEF, and the notification URI of the AF is replaced by the callback URI of the NEF, so the notifications come to the NEF.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.6.9.
+ */
+static char *producer_body(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, cJSON *doc)
 {
-    if (api->ref_member && nef_json_map_reference(doc, api->ref_member, api->ref_kind, true)) {
+    bool changed = false;
+
+    if (api->ref_member)
+        changed = nef_json_map_reference(doc, api->ref_member, api->ref_kind, true);
+
+    if (api->notif_member) {
+        cJSON *uri = cJSON_GetObjectItemCaseSensitive(doc, api->notif_member);
+
+        if (cJSON_IsString(uri) && uri->valuestring) {
+            char *callback = nef_callback_uri(ogs_sbi_server_from_stream(stream), res->res_id);
+
+            ogs_assert(callback);
+            if (res->pending_notif_uri)
+                ogs_free(res->pending_notif_uri);
+            res->pending_notif_uri = ogs_strdup(uri->valuestring);
+            ogs_assert(res->pending_notif_uri);
+            changed = nef_json_replace_string(doc, api->notif_member, callback) || changed;
+            ogs_free(callback);
+        }
+    }
+
+    if (changed) {
         char *text = cJSON_PrintUnformatted(doc);
 
         ogs_assert(text);
@@ -261,17 +298,15 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
             doc = parse_body(stream, message, request, api, true);
             if (!doc)
                 return;
-            mapped = producer_body(api, doc, request->http.content);
-            cJSON_Delete(doc);
-
             res = nef_res_add(api->kind, NULL, NULL);
             if (!res) {
-                if (mapped)
-                    cJSON_free(mapped);
+                cJSON_Delete(doc);
                 send_error(stream, message, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, "Too many resources",
                         api->label, NULL);
                 return;
             }
+            mapped = producer_body(api, res, stream, doc);
+            cJSON_Delete(doc);
             forward(api, res, stream, OGS_SBI_HTTP_METHOD_POST, OGS_SBI_CONTENT_JSON_TYPE,
                     mapped ? mapped : request->http.content);
             if (mapped)
@@ -316,7 +351,7 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
         doc = parse_body(stream, message, request, api, put);
         if (!doc)
             return;
-        mapped = producer_body(api, doc, request->http.content);
+        mapped = producer_body(api, res, stream, doc);
         cJSON_Delete(doc);
 
         if (res->pending_body)
@@ -335,18 +370,28 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
 static void handle_success(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response,
         const char *content);
 
-/* The body for the AF: that of the producer, with the reference of the API mapped when it names a resource of the NEF */
-static char *af_body(const nef_api_t *api, const char *content)
+/*
+ * The body for the AF: that of the producer, with the reference of the API mapped when it names a resource of the NEF, and the
+ * notification URI of the AF where the producer holds the one of the NEF.
+ */
+static char *af_body(const nef_api_t *api, nef_res_t *res, const char *content)
 {
     cJSON *doc = NULL;
     char *text = NULL;
+    bool changed = false;
 
-    if (!api->ref_member || !content)
+    if ((!api->ref_member && !api->notif_member) || !content)
         return NULL;
 
     doc = cJSON_Parse(content);
-    if (cJSON_IsObject(doc) && nef_json_map_reference(doc, api->ref_member, api->ref_kind, false))
-        text = cJSON_PrintUnformatted(doc);
+    if (cJSON_IsObject(doc)) {
+        if (api->ref_member)
+            changed = nef_json_map_reference(doc, api->ref_member, api->ref_kind, false);
+        if (api->notif_member && res->af_notif_uri)
+            changed = nef_json_replace_string(doc, api->notif_member, res->af_notif_uri) || changed;
+        if (changed)
+            text = cJSON_PrintUnformatted(doc);
+    }
     cJSON_Delete(doc);
 
     return text;
@@ -370,14 +415,25 @@ void nef_api_handle_response(const nef_api_t *api, nef_res_t *res, ogs_sbi_strea
     }
 
     if (!ok) {
-        /* a failed creation leaves nothing behind */
-        if (!res->producer_uri)
+        /* a failed creation leaves nothing behind, a failed update leaves the notification URI as it was */
+        if (!res->producer_uri) {
             nef_res_remove(res);
+        } else if (res->pending_notif_uri) {
+            ogs_free(res->pending_notif_uri);
+            res->pending_notif_uri = NULL;
+        }
         nef_relay_producer_error(stream, response);
         return;
     }
 
-    mapped = af_body(api, content);
+    if (res->pending_notif_uri) {
+        if (res->af_notif_uri)
+            ogs_free(res->af_notif_uri);
+        res->af_notif_uri = res->pending_notif_uri;
+        res->pending_notif_uri = NULL;
+    }
+
+    mapped = af_body(api, res, content);
     handle_success(api, res, stream, response, mapped ? mapped : content);
     if (mapped)
         cJSON_free(mapped);
@@ -452,4 +508,113 @@ static void handle_success(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_
         ogs_free(res->pending_body);
         res->pending_body = NULL;
     }
+}
+
+static int client_notify_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "The notification to the AF failed [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+    if (response->status < 200 || response->status >= 300)
+        ogs_error("The AF did not accept the notification: status [%d] %.300s", response->status,
+                response->http.content ? response->http.content : "");
+    ogs_sbi_response_free(response);
+
+    return OGS_OK;
+}
+
+static bool send_notification_to_af(const char *uri, const char *body)
+{
+    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+    char *fqdn = NULL;
+    uint16_t port = 0;
+    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+    ogs_sbi_client_t *client = NULL;
+    ogs_sbi_request_t *request = NULL;
+    bool rc;
+
+    if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &port, &addr, &addr6, (char *)uri) || scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("The notification URI of the AF is not valid [%s]", uri);
+        return false;
+    }
+
+    client = ogs_sbi_client_find(scheme, fqdn, port, addr, addr6);
+    if (!client)
+        client = ogs_sbi_client_add(scheme, fqdn, port, addr, addr6);
+    if (fqdn)
+        ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+    if (!client) {
+        ogs_error("No client for the notification URI of the AF [%s]", uri);
+        return false;
+    }
+
+    request = nef_relay_build_notification(uri, body);
+    rc = ogs_sbi_send_request_to_client(client, client_notify_cb, request, NULL);
+    ogs_sbi_request_free(request);
+
+    return rc;
+}
+
+/*
+ * The notification of the MBSF reaches the AF at the URI the AF gave, and the MBSF is answered once the NEF has taken it over.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.6.9.
+ */
+void nef_api_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request)
+{
+    static const char *const required[] = { "mbsIngSessionId", "eventNotifs", NULL };
+    const char *id = message->h.resource.component[1];
+    nef_res_t *res = NULL;
+    cJSON *doc = NULL;
+    const char *missing = NULL;
+    char *text = NULL;
+
+    ogs_assert(stream);
+
+    if (!message->h.resource.component[0] || strcmp(message->h.resource.component[0], NEF_CALLBACK_RESOURCE_INGEST_STATUS) ||
+        !id) {
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name",
+                message->h.resource.component[0], NULL);
+        return;
+    }
+    if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", message->h.method, NULL);
+        return;
+    }
+
+    res = nef_res_find(NEF_RES_MBS_INGEST_SUBSC, id);
+    if (!res || !res->af_notif_uri) {
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Unknown subscription", id, NULL);
+        return;
+    }
+
+    doc = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    if (!cJSON_IsObject(doc)) {
+        cJSON_Delete(doc);
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "The notification is not a JSON object", id,
+                "MANDATORY_IE_INCORRECT");
+        return;
+    }
+    if ((missing = nef_json_missing_member(doc, required)) != NULL) {
+        cJSON_Delete(doc);
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "Mandatory attribute missing", missing,
+                "MANDATORY_IE_MISSING");
+        return;
+    }
+
+    nef_json_map_reference(doc, "mbsIngSessionId", NEF_RES_MBS_INGEST_SESSION, false);
+    text = cJSON_PrintUnformatted(doc);
+    ogs_assert(text);
+    cJSON_Delete(doc);
+
+    if (!send_notification_to_af(res->af_notif_uri, text))
+        ogs_error("The notification of subscription [%s] could not be sent to the AF", id);
+    cJSON_free(text);
+
+    nef_relay_send(stream, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL, NULL);
 }

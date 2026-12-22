@@ -86,6 +86,21 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
          * The apiNames of the northbound APIs are not in the ServiceName enumeration, so only the header is parsed.
          * Basis: 3GPP TS 29.522 V19.7.0, clause 5.26.1.
          */
+        if (nef_uri_is_callback(request->h.uri)) {
+            rv = ogs_sbi_parse_header(&message, &request->h);
+            if (rv != OGS_OK) {
+                ogs_error("cannot parse HTTP header");
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                        NULL, "cannot parse HTTP sbi_message", NULL, NULL));
+                break;
+            }
+
+            nef_api_handle_notification(stream, &message, request);
+            break;
+        }
+
         if (nef_uri_is_northbound(request->h.uri)) {
             rv = ogs_sbi_parse_header(&message, &request->h);
             if (rv != OGS_OK) {
