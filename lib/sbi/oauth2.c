@@ -633,6 +633,32 @@ bool ogs_sbi_oauth2_scope_has(const char *scope, const char *token)
     return false;
 }
 
+/*
+ * The resource and operation level scopes that a service API defines. The scopes of the APIs that are not listed are not known to
+ * the NRF: it refuses them as an invalid scope.
+ * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.9.
+ */
+static const struct {
+    const char *service;
+    const char *resources[4];
+} resource_scope_table[] = {
+    { "nmbsmf-mbssession", { "mbs-sessions", "mbs-contexts", NULL, NULL } },
+};
+
+bool ogs_sbi_oauth2_resource_scope_is_defined(const char *service, const char *resource)
+{
+    size_t i;
+    int j;
+
+    if (!service || !resource) return false;
+    for (i = 0; i < OGS_ARRAY_SIZE(resource_scope_table); i++) {
+        if (strcmp(resource_scope_table[i].service, service) != 0) continue;
+        for (j = 0; resource_scope_table[i].resources[j]; j++)
+            if (strcmp(resource_scope_table[i].resources[j], resource) == 0) return true;
+    }
+    return false;
+}
+
 /* ---------------------------------------------------------------- AccessTokenReq (x-www-form-urlencoded) */
 
 /* The reserved characters of a form value are percent-encoded and the space becomes '+' (TS 29.510 clause 6.3.5.2.2) */

@@ -633,6 +633,113 @@ static void test_producer_check(const char *priv, const char *other_priv)
 }
 
 /*
+ * TS 29.518 V19.8.0 clause 6.6.9: “If Oauth2 authorization is used, an NF Service Consumer, prior to consuming services offered by the Namf_ MBSCommunication API, shall obtain a "token" from the authorization server, by invoking the Access Token Request service, as described in TS 29.510 [29], clause 5.4.2.2.”
+ * TS 29.518 V19.8.0 clause 6.5.9: “If OAuth2 is used, an NF Service Consumer, prior to consuming services offered by the Namf_MBSBroadcast API, shall obtain a "token" from the authorization server, by invoking the Access Token Request service, as described in TS 29.510 [10], clause 5.4.2.2.”
+ * TS 29.532 V19.3.0 clause 6.1.9: “If OAuth2 is used, an NF Service Consumer, prior to consuming services offered by the Nmbsmf_TMGI API, shall obtain a "token" from the authorization server, by invoking the Access Token Request service, as described in 3GPP TS 29.510 [10], clause 5.4.2.2.”
+ * TS 29.532 V19.3.0 clause 6.2.9: “If OAuth2 is used, an NF Service Consumer, prior to consuming services offered by the Nmbsmf_MBSSession API, shall obtain a "token" from the authorization server, by invoking the Access Token Request service, as described in 3GPP TS 29.510 [10], clause 5.4.2.2.”
+ * TS 29.537 V19.4.0 clause 6.1.9: “If OAuth2 is used, an NF Service Consumer, prior to consuming services offered by the Npcf_MBSPolicyControl API, shall obtain a "token" from the authorization server, by invoking the Access Token Request service, as described in 3GPP TS 29.510 [10], clause 5.4.2.2.”
+ * TS 29.537 V19.4.0 clause 6.2.9: “If OAuth2 is used, an NF Service Consumer, prior to consuming services offered by the Npcf_MBSPolicyAuthorization API, shall obtain a "token" from the authorization server, by invoking the Access Token Request service, as described in 3GPP TS 29.510 [10], clause 5.4.2.2.”
+ * TS 29.518 V19.8.0 clause 6.5.9: “The Namf_MBSBroadcast API defines a single scope "namf-mbs-bc" for the entire service, and it does not define any additional scopes at resource or operation level.”
+ * TS 29.537 V19.4.0 clause 6.1.9: “The Npcf_MBSPolicyControl API defines a single scope "npcf-mbspolicycontrol" for the entire service, and it does not define any additional scopes at resource or operation level.”
+ * TS 29.500 V19.7.1 clause 6.7.3: “- both, the service name of the NF Service, and a string that uniquely represents the type of operation (e.g. create/modify/read), the resource and the service; those two scopes, together, grant access to those operations on resources that require a specific authorization.”
+ * For each of the APIs of the MBS services the consumer asks for the token of the service before the first request (the scope is the name of the service, the audience the NF type of the producer), and the producer takes the token of its service and no other: a token for another API of the MBS services is refused with insufficient_scope naming its own.
+ */
+static void test_mbs_apis(const char *priv)
+{
+    static const struct {
+        const char *service;
+        OpenAPI_nf_type_e nf_type;
+    } apis[] = {
+        { "namf-mbs-comm", OpenAPI_nf_type_AMF },
+        { "namf-mbs-bc", OpenAPI_nf_type_AMF },
+        { "nmbsmf-tmgi", OpenAPI_nf_type_MB_SMF },
+        { "nmbsmf-mbssession", OpenAPI_nf_type_MB_SMF },
+        { "npcf-mbspolicycontrol", OpenAPI_nf_type_PCF },
+        { "npcf-mbspolicyauth", OpenAPI_nf_type_PCF },
+    };
+    ogs_sbi_oauth2_key_t *key = ogs_sbi_oauth2_key_load_private(priv);
+    char *pubfile = pub_path(priv);
+    ogs_sbi_oauth2_key_t *pub = ogs_sbi_oauth2_key_load_public(pubfile);
+    const int64_t now = 1000;
+    int i;
+
+    CHECK(key && pub);
+    if (!key || !pub) return;
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(apis); i++) {
+        ogs_sbi_request_t *request = ogs_sbi_request_new();
+        OpenAPI_nf_type_e target = OpenAPI_nf_type_NULL;
+        char scope[64], *realm, *other_service, *good, *auth, *expected;
+        ogs_sbi_oauth2_check_t check;
+
+        /* the consumer: the token that the request needs */
+        request->h.method = ogs_strdup("POST");
+        request->h.uri = ogs_msprintf("http://127.0.0.4:7777/%s/v1/resources", apis[i].service);
+        CHECK(ogs_sbi_oauth2_request_needs_token(request, &target, scope, sizeof(scope)));
+        CHECK(target == apis[i].nf_type);
+        CHECK_STR(apis[i].service, scope);
+        ogs_sbi_request_free(request);
+
+        /* the producer: its service takes the token of its service */
+        realm = ogs_msprintf("http://127.0.0.4:7777/%s/v1", apis[i].service);
+        other_service = (char *)apis[(i + 1) % OGS_ARRAY_SIZE(apis)].service;
+        memset(&check, 0, sizeof(check));
+        check.own_nf_type = apis[i].nf_type;
+        check.service_name = apis[i].service;
+        check.realm = realm;
+        check.issuer = NRF_ID;
+        check.key = pub;
+        check.now = now;
+        good = make_token(key, "k1", NRF_ID, SMF_ID, apis[i].nf_type, NULL, apis[i].service, now + 60);
+        auth = ogs_msprintf("Bearer %s", good);
+        expect(apis[i].service, &check, auth, 0, NULL, NULL);
+        ogs_free(auth);
+        ogs_free(good);
+
+        /* the token of another API of the MBS services */
+        good = make_token(key, "k1", NRF_ID, SMF_ID, apis[i].nf_type, NULL, other_service, now + 60);
+        auth = ogs_msprintf("Bearer %s", good);
+        expected = ogs_msprintf("Bearer realm=\"%s\", error=\"insufficient_scope\", scope=\"%s\"", realm, apis[i].service);
+        expect(other_service, &check, auth, 403, expected, NULL);
+        ogs_free(expected);
+        ogs_free(auth);
+        ogs_free(good);
+        ogs_free(realm);
+    }
+
+    /* Nmbsmf_MBSSession: a resource level scope alone does not give access, the name of the service has to be there as well */
+    {
+        ogs_sbi_oauth2_check_t check;
+        const char *realm = "http://127.0.0.4:7777/nmbsmf-mbssession/v1";
+        char *good, *auth, *expected;
+
+        memset(&check, 0, sizeof(check));
+        check.own_nf_type = OpenAPI_nf_type_MB_SMF;
+        check.service_name = "nmbsmf-mbssession";
+        check.realm = realm;
+        check.issuer = NRF_ID;
+        check.key = pub;
+        check.now = now;
+        good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, "nmbsmf-mbssession:mbs-sessions", now + 60);
+        auth = ogs_msprintf("Bearer %s", good);
+        expected = ogs_msprintf("Bearer realm=\"%s\", error=\"insufficient_scope\", scope=\"nmbsmf-mbssession\"", realm);
+        expect("resource scope alone", &check, auth, 403, expected, NULL);
+        ogs_free(expected);
+        ogs_free(auth);
+        ogs_free(good);
+        good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL,
+                "nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions nmbsmf-mbssession:mbs-contexts", now + 60);
+        auth = ogs_msprintf("Bearer %s", good);
+        expect("service and resource scopes", &check, auth, 0, NULL, NULL);
+        ogs_free(auth);
+        ogs_free(good);
+    }
+
+    ogs_free(pubfile);
+    ogs_sbi_oauth2_key_free(key);
+    ogs_sbi_oauth2_key_free(pub);
+}
+
+/*
  * TS 33.501 V19.7.0 clause 13.4.1.1.2: “The NF Service Consumer may store the received token(s). Stored tokens may be re-used for accessing service(s) from NF Service Producer NF type listed in claims (scope, audience) during their validity time.”
  */
 static void test_cache(void)
@@ -933,6 +1040,7 @@ int main(void)
     test_claims();
     test_messages();
     test_producer_check(k1, k2);
+    test_mbs_apis(k1);
     test_cache();
     test_request_helpers();
     test_server_check(k1, k2);

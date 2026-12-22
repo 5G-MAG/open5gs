@@ -43,6 +43,8 @@ static const char *NEF_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b65";
 static const char *UDM_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b71";
 static const char *MBSMF_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b72";
 static const char *PCF_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b73";
+static const char *AMF_MBS_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b74";
+static const char *PCF_MBS_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b75";
 static const char *UNKNOWN_ID = "4e0b2760-0356-42c4-b739-8d6aaa491bff";
 
 #define FORM "application/x-www-form-urlencoded"
@@ -158,6 +160,14 @@ static void setup_nf_instances(void)
     nf = add_nf(MBSMF_ID, OpenAPI_nf_type_MB_SMF, 1, 1);
     add_service(nf, OpenAPI_service_name_nmbsmf_tmgi, OpenAPI_nf_type_NEF, OpenAPI_nf_type_NULL);
     add_service(nf, OpenAPI_service_name_nmbsmf_mbssession, OpenAPI_nf_type_NULL, OpenAPI_nf_type_NULL);
+
+    /* an AMF with its MBS services and a PCF with its MBS services, no restriction */
+    nf = add_nf(AMF_MBS_ID, OpenAPI_nf_type_AMF, 1, 1);
+    add_service(nf, OpenAPI_service_name_namf_mbs_comm, OpenAPI_nf_type_NULL, OpenAPI_nf_type_NULL);
+    add_service(nf, OpenAPI_service_name_namf_mbs_bc, OpenAPI_nf_type_NULL, OpenAPI_nf_type_NULL);
+    nf = add_nf(PCF_MBS_ID, OpenAPI_nf_type_PCF, 1, 1);
+    add_service(nf, OpenAPI_service_name_npcf_mbspolicycontrol, OpenAPI_nf_type_NULL, OpenAPI_nf_type_NULL);
+    add_service(nf, OpenAPI_service_name_npcf_mbspolicyauth, OpenAPI_nf_type_NULL, OpenAPI_nf_type_NULL);
 }
 
 static char *form(const char *nf_instance_id, const char *nf_type, const char *extra)
@@ -351,6 +361,100 @@ static void test_scope_and_authorization(void)
     ogs_free(body);
     body = form(AMF_ID, "AMF", "targetNfType=PCF&scope=npcf-smpolicycontrol");
     expect_error("an AMF asks for the PCF of the SMF", body, 400, "unauthorized_client");
+    ogs_free(body);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.6.9: “If Oauth2 authorization is used, an NF Service Consumer, prior to consuming services offered by the Namf_ MBSCommunication API, shall obtain a "token" from the authorization server, by invoking the Access Token Request service, as described in TS 29.510 [29], clause 5.4.2.2.”
+ * TS 29.518 V19.8.0 clause 6.6.9: “The Namf_ MBSCommunication API defines scopes for OAuth2 authorization as specified in TS 33.501 [27]; it defines a single scope consisting on the name of the service (i.e., "namf-mbs-comm"), and it does not define any additional scopes at resource or operation level.”
+ * TS 29.518 V19.8.0 clause 6.5.9: “The Namf_MBSBroadcast API defines a single scope "namf-mbs-bc" for the entire service, and it does not define any additional scopes at resource or operation level.”
+ * TS 29.532 V19.3.0 clause 6.1.9: “The Nmbsmf_TMGI API defines a single scope "nmbsmf-tmgi" for the entire service, and it does not define any additional scopes at resource or operation level.”
+ * TS 29.537 V19.4.0 clause 6.1.9: “The Npcf_MBSPolicyControl API defines a single scope "npcf-mbspolicycontrol" for the entire service, and it does not define any additional scopes at resource or operation level.”
+ * TS 29.537 V19.4.0 clause 6.2.9: “The Npcf_MBSPolicyAuthorization API defines a single scope "npcf-mbspolicyauth" for the entire service, and it does not define any additional scopes at resource or operation level.”
+ * Each of the MBS APIs has the name of its service as the scope, and the NRF gives a token for it; a resource or operation level scope that the API does not define is no scope.
+ */
+static void test_mbs_api_single_scopes(void)
+{
+    static const struct {
+        const char *service;
+        OpenAPI_nf_type_e nf_type;
+    } apis[] = {
+        { "namf-mbs-comm", OpenAPI_nf_type_AMF },
+        { "namf-mbs-bc", OpenAPI_nf_type_AMF },
+        { "nmbsmf-tmgi", OpenAPI_nf_type_MB_SMF },
+        { "npcf-mbspolicycontrol", OpenAPI_nf_type_PCF },
+        { "npcf-mbspolicyauth", OpenAPI_nf_type_PCF },
+    };
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(apis); i++) {
+        char *extra = ogs_msprintf("targetNfType=%s&scope=%s", OpenAPI_nf_type_ToString(apis[i].nf_type), apis[i].service);
+        char *body = form(NEF_ID, "NEF", extra);
+        nrf_oauth2_reply_t reply = token(FORM, body);
+        ogs_sbi_oauth2_claims_t claims;
+        char *scope = NULL;
+        int expires_in = 0;
+
+        CHECK(verify_token(&reply, &claims, &scope, &expires_in));
+        CHECK_STR(apis[i].service, claims.scope);
+        CHECK(claims.is_aud && claims.aud_nf_type == apis[i].nf_type);
+        CHECK(scope == NULL);
+        ogs_sbi_oauth2_claims_clear(&claims);
+        nrf_oauth2_reply_clear(&reply);
+        ogs_free(body);
+        ogs_free(extra);
+
+        /* a scope under the service name that the API does not define */
+        extra = ogs_msprintf("targetNfType=%s&scope=%s%%3Aresources", OpenAPI_nf_type_ToString(apis[i].nf_type), apis[i].service);
+        body = form(NEF_ID, "NEF", extra);
+        expect_error(apis[i].service, body, 400, "invalid_scope");
+        ogs_free(body);
+        ogs_free(extra);
+    }
+}
+
+/*
+ * TS 29.532 V19.3.0 clause 6.2.9: “The Nmbsmf_MBSSession API defines the following scopes for OAuth2 authorization.”
+ * TS 29.532 V19.3.0 clause 6.2.9: “"nmbsmf-mbssession" | Access to the Nmbsmf_MBSSession API”
+ * TS 29.532 V19.3.0 clause 6.2.9: “"nmbsmf-mbssession:mbs-sessions" | Access to service operations applying to MBS session resources, i.e. Create, Update, Delete, StatusSubscribe, StatusUnsubscribe”
+ * TS 29.532 V19.3.0 clause 6.2.9: “"nmbsmf-mbssession:mbs-contexts" | Access to service operations applying to MBS session context resources, i.e. ContextUpdate, ContextStatusSubscribe, ContextStatusUnsubscribe”
+ * TS 29.510 V19.8.0 clause 6.3.5.2.2: “The scopes shall consist of a list of NF service name(s) of the NF service producer(s) or resource/operation-level scopes defined by each service API, separated by whitespaces, as described in IETF RFC 6749 [16], clause 3.3.”
+ * The three scopes of the API are asked for together and the token carries them; a scope of another API under the name of this one is not one.
+ */
+static void test_mbs_session_resource_scopes(void)
+{
+    char *body = form(NEF_ID, "NEF",
+            "targetNfType=MB_SMF&scope=nmbsmf-mbssession+nmbsmf-mbssession%3Ambs-sessions+nmbsmf-mbssession%3Ambs-contexts");
+    nrf_oauth2_reply_t reply = token(FORM, body);
+    ogs_sbi_oauth2_claims_t claims;
+    char *scope = NULL;
+    int expires_in = 0;
+
+    CHECK(verify_token(&reply, &claims, &scope, &expires_in));
+    CHECK_STR("nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions nmbsmf-mbssession:mbs-contexts", claims.scope);
+    CHECK(scope == NULL);
+    ogs_sbi_oauth2_claims_clear(&claims);
+    nrf_oauth2_reply_clear(&reply);
+    ogs_free(body);
+
+    /* one of them alone, with the colon not encoded */
+    body = form(NEF_ID, "NEF", "targetNfType=MB_SMF&scope=nmbsmf-mbssession nmbsmf-mbssession:mbs-contexts");
+    reply = token(FORM, body);
+    CHECK(verify_token(&reply, &claims, &scope, &expires_in));
+    CHECK_STR("nmbsmf-mbssession nmbsmf-mbssession:mbs-contexts", claims.scope);
+    ogs_sbi_oauth2_claims_clear(&claims);
+    nrf_oauth2_reply_clear(&reply);
+    ogs_free(body);
+
+    /* a scope that this API does not define, and one of the other API of the MB-SMF */
+    body = form(NEF_ID, "NEF", "targetNfType=MB_SMF&scope=nmbsmf-mbssession%3Ambs-sessions-x");
+    expect_error("undefined suffix", body, 400, "invalid_scope");
+    ogs_free(body);
+    body = form(NEF_ID, "NEF", "targetNfType=MB_SMF&scope=nmbsmf-tmgi%3Ambs-sessions");
+    expect_error("suffix of another API", body, 400, "invalid_scope");
+    ogs_free(body);
+    body = form(NEF_ID, "NEF", "targetNfType=MB_SMF&scope=%3Ambs-sessions");
+    expect_error("no service name", body, 400, "invalid_scope");
     ogs_free(body);
 }
 
@@ -656,6 +760,8 @@ int main(void)
     test_token_for_an_nf_type();
     test_token_for_an_nf_instance();
     test_scope_and_authorization();
+    test_mbs_api_single_scopes();
+    test_mbs_session_resource_scopes();
     test_consumer_identity();
     test_malformed_requests();
     test_content_types_and_unsupported_parameters();

@@ -248,12 +248,32 @@ void nrf_oauth2_token(const char *content_type, const char *body, int64_t now, n
         }
     }
     for (i = 0; i < n; i++) {
-        int service_name = ogs_sbi_service_name_id_from_string(tokens[i]);
+        /*
+         * A scope is a service name or, for an API that defines such scopes, "<service>:<resource>"; the service of a resource
+         * level scope is the one that has to be offered and allowed.
+         * Basis: 3GPP TS 29.510 V19.8.0, clause 6.3.5.2.2.
+         */
+        const char *colon = strchr(tokens[i], ':');
+        char service[64];
+        size_t service_len = colon ? (size_t)(colon - tokens[i]) : strlen(tokens[i]);
+        int service_name;
         bool offered = false, authorized = false;
+
+        if (service_len == 0 || service_len >= sizeof(service)) {
+            reply_token_error(reply, "invalid_scope", "The scope is not a service name");
+            goto done;
+        }
+        memcpy(service, tokens[i], service_len);
+        service[service_len] = '\0';
+        service_name = ogs_sbi_service_name_id_from_string(service);
 
         /* the internal service ids (from 1000 on) are no ServiceName of TS 29.510 */
         if (service_name == OpenAPI_service_name_NULL || service_name >= 1000) {
             reply_token_error(reply, "invalid_scope", "The scope is not a service name");
+            goto done;
+        }
+        if (colon && !ogs_sbi_oauth2_resource_scope_is_defined(service, colon + 1)) {
+            reply_token_error(reply, "invalid_scope", "The scope is not defined by the API of the service");
             goto done;
         }
         authorized = service_is_authorized(target, target_nf_type, service_name, consumer->nf_type, &offered);

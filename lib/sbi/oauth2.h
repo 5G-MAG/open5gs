@@ -104,6 +104,11 @@ char *ogs_sbi_oauth2_claims_missing(const ogs_sbi_oauth2_claims_t *claims);
 void ogs_sbi_oauth2_claims_clear(ogs_sbi_oauth2_claims_t *claims);
 /* true if the blank separated scope contains the token */
 bool ogs_sbi_oauth2_scope_has(const char *scope, const char *token);
+/*
+ * true if the API of the service defines the resource or operation level scope "<service>:<resource>" (the "securitySchemes" of
+ * the API); only the APIs that this stack hosts and that define such scopes are known (Nmbsmf_MBSSession)
+ */
+bool ogs_sbi_oauth2_resource_scope_is_defined(const char *service, const char *resource);
 
 /* ---------------------------------------------------------------- AccessTokenReq / Rsp / Err (TS 29.510 clauses 6.3.5.2.2, .3, .5) */
 
