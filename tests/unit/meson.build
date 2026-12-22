@@ -91,6 +91,15 @@ amf_notification_response_unit_exe = executable('amf-notification-response',
 
 test('amf-notification-response', amf_notification_response_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbs_distribution_setup_unit_exe = executable('amf-mbs-distribution-setup',
+    sources : files('amf-mbs-distribution-setup-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=amf_mbs_multicast_gnb_context_sbi_discover_and_send'],
+    dependencies : libamf_dep)
+
+test('amf-mbs-distribution-setup', amf_mbs_distribution_setup_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_qmc_unit_exe = executable('amf-qmc',
     sources : files('amf-qmc-test.c'),
     include_directories : include_directories('../../src/amf'),

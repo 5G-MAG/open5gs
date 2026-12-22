@@ -74,26 +74,28 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
             ContextUpdateReqData.is_leave_ind = true;
             ContextUpdateReqData.leave_ind = 1;
         }
-        if (mc_ctx->n2_transfer) {
-            /* The container of a release: the node's MBS Distribution Release Request Transfer, relayed as received. */
-            n2_ngap_data = OpenAPI_ref_to_binary_data_create(ogs_strdup(OGS_SBI_CONTENT_NGAP_SM_ID));
-            ogs_assert(n2_ngap_data);
-            N2MbsSmInfo = OpenAPI_nmbsmf_n2_mbs_sm_info_create(OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ, n2_ngap_data);
-            ogs_assert(N2MbsSmInfo);
-            ContextUpdateReqData.n2_mbs_sm_info = N2MbsSmInfo;
-            message.part[message.num_of_part].pkbuf = ogs_pkbuf_copy(mc_ctx->n2_transfer);
-            ogs_assert(message.part[message.num_of_part].pkbuf);
-            message.part[message.num_of_part].content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
-            message.part[message.num_of_part].content_type = (char *)OGS_SBI_CONTENT_NGAP_TYPE;
-            message.num_of_part++;
-        }
+    }
+    if (mc_ctx->n2_transfer) {
+        /* The container of the node, relayed as received: its MBS Distribution Release Request Transfer for a release,
+         * its MBS Distribution Setup Request Transfer for a setup. */
+        n2_ngap_data = OpenAPI_ref_to_binary_data_create(ogs_strdup(OGS_SBI_CONTENT_NGAP_SM_ID));
+        ogs_assert(n2_ngap_data);
+        N2MbsSmInfo = OpenAPI_nmbsmf_n2_mbs_sm_info_create(
+                mc_ctx->leaving ? OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ : OpenAPI_ngap_ie_type_MBS_DIS_SETUP_REQ,
+                n2_ngap_data);
+        ogs_assert(N2MbsSmInfo);
+        ContextUpdateReqData.n2_mbs_sm_info = N2MbsSmInfo;
+        message.part[message.num_of_part].pkbuf = ogs_pkbuf_copy(mc_ctx->n2_transfer);
+        ogs_assert(message.part[message.num_of_part].pkbuf);
+        message.part[message.num_of_part].content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
+        message.part[message.num_of_part].content_type = (char *)OGS_SBI_CONTENT_NGAP_TYPE;
+        message.num_of_part++;
     }
     /*
      * TS 29.532 V19.3.0 table 6.2.6.2.5-1, ranNodeId: "This IE shall be included by the AMF. When present, it shall
      * indicate the RAN Node ID of the RAN having sent the N2 information." The node is the one of this entry.
      *
-     * dl_tunnel_info: not populated here, optional per TS 29.532's own schema. n2_mbs_sm_info: only for a release, above;
-     * the container of a setup is not relayed.
+     * dl_tunnel_info: not populated here, optional per TS 29.532's own schema.
      */
     ran_node_id = amf_namf_build_ran_node_id(&mc_ctx->ran_plmn_id, mc_ctx->ran_gnb_id_buf,
             sizeof(mc_ctx->ran_gnb_id_buf), mc_ctx->ran_gnb_id_bit_length);

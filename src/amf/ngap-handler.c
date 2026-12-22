@@ -6006,8 +6006,8 @@ void ngap_handle_distribution_setup_request(
             MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
             break;
         case NGAP_DistributionSetupRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_:
-            /* Shared NG-U Unicast TNL Info / TAI MBS Support List (cl.8.18.1.2) -- not yet consumed:
-             * nothing downstream of this handler can act on it until the MB-SMF client above exists. */
+            /* Shared NG-U Unicast TNL Info / TAI MBS Support List (cl.8.18.1.2): the AMF does not read it,
+             * it relays the container as received to the MB-SMF (below). */
             transfer = &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_;
             break;
         default:
@@ -6037,7 +6037,18 @@ void ngap_handle_distribution_setup_request(
             ngap_send_distribution_setup_failure(
                     gnb, &tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
         } else {
-            int rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+            int rv;
+
+            /* The container of the node goes to the MB-SMF in the ContextUpdate request, as received.
+             * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+            if (transfer && transfer->size) {
+                if (mc_ctx->n2_transfer)
+                    ogs_pkbuf_free(mc_ctx->n2_transfer);
+                mc_ctx->n2_transfer = ogs_pkbuf_alloc(NULL, transfer->size);
+                ogs_assert(mc_ctx->n2_transfer);
+                ogs_pkbuf_put_data(mc_ctx->n2_transfer, transfer->buf, transfer->size);
+            }
+            rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
                     OpenAPI_service_name_nmbsmf_mbssession, NULL,
                     amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL);
             ogs_expect(rv == OGS_OK);
@@ -6053,8 +6064,7 @@ void ngap_handle_distribution_setup_request(
  * this procedure's own "Unsuccessful Operation" is "Not applicable" (cl.8.18.2.3) -- no Failure message
  * exists at this layer at all, so the AMF always answers with a Response. The information of the node is removed
  * from the shared-delivery registry (the entries of amf_mbs_multicast_gnb_context_t) before the answer. The Release
- * Request Transfer is not relayed: the Setup Request Transfer is not either, so no unicast shared NG-U transport is
- * established through this AMF.
+ * Request Transfer goes to the MB-SMF as received, as the Setup Request Transfer does.
  */
 void ngap_handle_distribution_release_request(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
@@ -6134,6 +6144,11 @@ void ngap_handle_distribution_release_request(
 
             mc_ctx->leaving = true;
             mc_ctx->leave_ind = last;
+            /* what the node sent at its setup is not the container of its release */
+            if (mc_ctx->n2_transfer) {
+                ogs_pkbuf_free(mc_ctx->n2_transfer);
+                mc_ctx->n2_transfer = NULL;
+            }
             if (relay) {
                 mc_ctx->n2_transfer = ogs_pkbuf_alloc(NULL, transfer->size);
                 ogs_assert(mc_ctx->n2_transfer);
