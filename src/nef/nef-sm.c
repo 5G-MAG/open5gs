@@ -274,8 +274,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
      * and call ogs_fsm_fini() on each instance’s FSM. That finalizes the FSM
      * and its state is reset to zero.
      *
-     * After event_termination(), any incoming SBI response—such as an NRF
-     * client callback arriving after deregistration—would otherwise be
+     * After event_termination(), any incoming SBI response (such as an NRF
+     * client callback arriving after deregistration) would otherwise be
      * dispatched into a dead FSM and trigger an assertion failure.
      *
      * To avoid this, we check OGS_FSM_STATE(&nf_instance->sm):
