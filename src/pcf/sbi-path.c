@@ -40,6 +40,8 @@ int pcf_sbi_open(void)
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_SMF);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_AF);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_MB_SMF);
+    ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_NEF);
+    ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_MBSF);
 
     /* Build NF service information. It will be transmitted to NRF. */
     if (ogs_sbi_nf_service_is_available(
@@ -87,6 +89,20 @@ int pcf_sbi_open(void)
         ogs_sbi_nf_service_add_version(
                     service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
+    }
+
+    /* The AF, the NEF and the MBSF are the NF service consumers of the Npcf_MBSPolicyAuthorization service.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.3.1. */
+    if (ogs_sbi_nf_service_is_available(
+                OpenAPI_service_name_npcf_mbspolicyauth)) {
+        service = ogs_sbi_nf_service_build_default(
+                    nf_instance, OpenAPI_service_name_npcf_mbspolicyauth);
+        ogs_assert(service);
+        ogs_sbi_nf_service_add_version(
+                    service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AF);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MBSF);
     }
 
     /* TS 29.554: the NEF is the known consumer; the Media AF of TS 26.510 clause 5.5.2 invokes the service itself */

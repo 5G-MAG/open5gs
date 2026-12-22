@@ -49,6 +49,7 @@ void pcf_mbs_send_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, p
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
     } else {
         sendmsg.MbsPolicyData = answer->data;
+        sendmsg.MbsAppSessionCtxt = answer->app_data;
         if (answer->status == OGS_SBI_HTTP_STATUS_CREATED) {
             ogs_sbi_server_t *server = ogs_sbi_server_from_stream(stream);
             ogs_sbi_header_t header;
