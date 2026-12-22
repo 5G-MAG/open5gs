@@ -32,8 +32,9 @@ static void reply_token_error(nrf_oauth2_reply_t *reply, const char *error, cons
     ogs_warn("[Access Token Request] %s [%s]", error, description ? description : "");
 }
 
-static void reply_problem(
-        nrf_oauth2_reply_t *reply, int status, const char *title, const char *cause, const char *detail)
+/* A ProblemDetails; param, when given, is the one entry of invalidParams (the attribute that is missing or wrong) */
+static void reply_problem_param(
+        nrf_oauth2_reply_t *reply, int status, const char *title, const char *cause, const char *detail, const char *param)
 {
     cJSON *item = cJSON_CreateObject();
 
@@ -43,11 +44,27 @@ static void reply_problem(
     cJSON_AddNumberToObject(item, "status", status);
     if (detail) cJSON_AddStringToObject(item, "detail", detail);
     cJSON_AddStringToObject(item, "cause", cause);
+    if (param) {
+        cJSON *array = cJSON_AddArrayToObject(item, "invalidParams");
+        cJSON *entry = cJSON_CreateObject();
+
+        ogs_assert(array);
+        ogs_assert(entry);
+        cJSON_AddStringToObject(entry, "param", param);
+        cJSON_AddStringToObject(entry, "reason", detail ? detail : cause);
+        cJSON_AddItemToArray(array, entry);
+    }
     reply->status = status;
     reply->content = cJSON_PrintUnformatted(item);
     reply->content_type = OGS_SBI_CONTENT_PROBLEM_TYPE;
     cJSON_Delete(item);
     ogs_warn("[Nnrf_AccessToken] %d %s [%s]", status, cause, detail ? detail : "");
+}
+
+static void reply_problem(
+        nrf_oauth2_reply_t *reply, int status, const char *title, const char *cause, const char *detail)
+{
+    reply_problem_param(reply, status, title, cause, detail, NULL);
 }
 
 static bool type_is_allowed(const OpenAPI_nf_type_e *list, int num, OpenAPI_nf_type_e nf_type)
@@ -73,15 +90,48 @@ static bool consumer_is_authorized(
             type_is_allowed(service->allowed_nf_type, service->num_of_allowed_nf_type, consumer_nf_type);
 }
 
+/*
+ * The slices that the profile of the producer allows (allowedNssais) against the requesterSnssaiList of the request: allowed when
+ * the profile has none, or the list has one of its slices; without a list the request is let through, unless the operator's
+ * policy is to ask for it.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 5.4.2.2.1.
+ */
+typedef enum { SLICE_ALLOWED, SLICE_DENIED, SLICE_NEEDS_LIST } slice_decision_e;
+
+static slice_decision_e slice_decision(ogs_sbi_nf_instance_t *producer, const ogs_sbi_oauth2_token_req_t *req)
+{
+    int i, j;
+
+    if (producer->num_of_allowed_nssai == 0) return SLICE_ALLOWED;
+    if (req->num_of_requester_snssai == 0)
+        return ogs_sbi_oauth2_config()->require_requester_info ? SLICE_NEEDS_LIST : SLICE_ALLOWED;
+    for (i = 0; i < req->num_of_requester_snssai; i++)
+        for (j = 0; j < producer->num_of_allowed_nssai; j++)
+            if (req->requester_snssai[i].sst == producer->allowed_nssai[j].sst &&
+                    req->requester_snssai[i].sd.v == producer->allowed_nssai[j].sd.v)
+                return SLICE_ALLOWED;
+    return SLICE_DENIED;
+}
+
 static void check_producer(
         ogs_sbi_nf_instance_t *producer, int service_name, OpenAPI_nf_type_e consumer_nf_type,
-        bool *offered, bool *authorized)
+        const ogs_sbi_oauth2_token_req_t *req, bool *offered, bool *authorized, bool *needs_list)
 {
     ogs_sbi_nf_service_t *service = ogs_sbi_nf_service_find_by_name(producer, service_name);
 
     if (!service) return;
     *offered = true;
-    if (consumer_is_authorized(producer, service, consumer_nf_type)) *authorized = true;
+    if (!consumer_is_authorized(producer, service, consumer_nf_type)) return;
+    switch (slice_decision(producer, req)) {
+    case SLICE_ALLOWED:
+        *authorized = true;
+        break;
+    case SLICE_NEEDS_LIST:
+        *needs_list = true;
+        break;
+    default:
+        break;
+    }
 }
 
 /*
@@ -90,22 +140,25 @@ static void check_producer(
  */
 static bool service_is_authorized(
         ogs_sbi_nf_instance_t *target, OpenAPI_nf_type_e target_nf_type, int service_name,
-        OpenAPI_nf_type_e consumer_nf_type, bool *offered)
+        OpenAPI_nf_type_e consumer_nf_type, const ogs_sbi_oauth2_token_req_t *req, bool *offered, bool *needs_list)
 {
     ogs_sbi_nf_instance_t *candidate = NULL;
     bool authorized = false;
 
     *offered = false;
+    *needs_list = false;
     if (target) {
-        check_producer(target, service_name, consumer_nf_type, offered, &authorized);
+        check_producer(target, service_name, consumer_nf_type, req, offered, &authorized, needs_list);
         return authorized;
     }
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, candidate) {
         if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(candidate) || candidate->nf_type != target_nf_type)
             continue;
-        check_producer(candidate, service_name, consumer_nf_type, offered, &authorized);
+        check_producer(candidate, service_name, consumer_nf_type, req, offered, &authorized, needs_list);
         if (authorized) break;
     }
+    /* a producer that allows the consumer is enough: the missing list matters only when no producer does */
+    if (authorized) *needs_list = false;
     return authorized;
 }
 
@@ -139,7 +192,7 @@ void nrf_oauth2_token(const char *content_type, const char *body, int64_t now, n
     ogs_sbi_oauth2_token_req_t req;
     ogs_sbi_oauth2_claims_t claims;
     ogs_sbi_nf_instance_t *consumer = NULL, *target = NULL;
-    int i, n, denied = 0;
+    int i, n, denied = 0, needs_list_count = 0;
     char *scope_copy = NULL, *tokens[MAX_SCOPE_TOKENS], *granted = NULL, *payload = NULL, *access_token = NULL;
     char *response_content = NULL;
     OpenAPI_nf_type_e target_nf_type;
@@ -257,7 +310,7 @@ void nrf_oauth2_token(const char *content_type, const char *body, int64_t now, n
         char service[64];
         size_t service_len = colon ? (size_t)(colon - tokens[i]) : strlen(tokens[i]);
         int service_name;
-        bool offered = false, authorized = false;
+        bool offered = false, authorized = false, needs_list = false;
 
         if (service_len == 0 || service_len >= sizeof(service)) {
             reply_token_error(reply, "invalid_scope", "The scope is not a service name");
@@ -276,7 +329,8 @@ void nrf_oauth2_token(const char *content_type, const char *body, int64_t now, n
             reply_token_error(reply, "invalid_scope", "The scope is not defined by the API of the service");
             goto done;
         }
-        authorized = service_is_authorized(target, target_nf_type, service_name, consumer->nf_type, &offered);
+        authorized = service_is_authorized(
+                target, target_nf_type, service_name, consumer->nf_type, &req, &offered, &needs_list);
         if (authorized) {
             /* a name given twice is granted once */
             if (!granted || !ogs_sbi_oauth2_scope_has(granted, tokens[i])) {
@@ -286,12 +340,22 @@ void nrf_oauth2_token(const char *content_type, const char *body, int64_t now, n
                 if (granted) ogs_free(granted);
                 granted = joined;
             }
+        } else if (needs_list) {
+            needs_list_count++;
         } else if (offered) {
             denied++;
         }
     }
     if (!granted) {
-        if (denied)
+        /*
+         * The profile of a producer has allowedNssais and the request has no requesterSnssaiList: the missing information is named.
+         * Basis: 3GPP TS 29.510 V19.8.0, clause 5.4.2.2.1.
+         */
+        if (needs_list_count)
+            reply_problem_param(reply, OGS_SBI_HTTP_STATUS_FORBIDDEN, "Missing requester information", "MISSING_PARAMETER",
+                    "The NF profile of the NF service producer limits the slices that may access it: requesterSnssaiList is needed",
+                    "requesterSnssaiList");
+        else if (denied)
             reply_token_error(reply, "unauthorized_client", "The NF service consumer is not allowed to access the service");
         else
             reply_token_error(reply, "invalid_scope", "No NF service producer offers the service");

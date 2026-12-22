@@ -45,6 +45,8 @@ static const char *MBSMF_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b72";
 static const char *PCF_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b73";
 static const char *AMF_MBS_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b74";
 static const char *PCF_MBS_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b75";
+static const char *CHF_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b76";
+static const char *BSF_ID = "4e0b2760-0356-42c4-b739-8d6aaa491b77";
 static const char *UNKNOWN_ID = "4e0b2760-0356-42c4-b739-8d6aaa491bff";
 
 #define FORM "application/x-www-form-urlencoded"
@@ -68,7 +70,8 @@ static ogs_sbi_oauth2_key_t *nrf_key;       /* the public key of the NRF, as the
     "    enabled: true\n" \
     "    private_key: %s/nrf.pem\n" \
     "    kid: nrf-key-1\n" \
-    "    token_lifetime: 600\n"
+    "    token_lifetime: 600\n" \
+    "    require_requester_info: true\n"
 
 static int nrf_setup(void)
 {
@@ -168,6 +171,22 @@ static void setup_nf_instances(void)
     nf = add_nf(PCF_MBS_ID, OpenAPI_nf_type_PCF, 1, 1);
     add_service(nf, OpenAPI_service_name_npcf_mbspolicycontrol, OpenAPI_nf_type_NULL, OpenAPI_nf_type_NULL);
     add_service(nf, OpenAPI_service_name_npcf_mbspolicyauth, OpenAPI_nf_type_NULL, OpenAPI_nf_type_NULL);
+
+    /* a CHF whose profile allows two slices to access it (allowedNssais): SST 1 and SST 2 with SD 010203 */
+    nf = add_nf(CHF_ID, OpenAPI_nf_type_CHF, 1, 1);
+    add_service(nf, OpenAPI_service_name_nchf_convergedcharging, OpenAPI_nf_type_NULL, OpenAPI_nf_type_NULL);
+    nf->allowed_nssai[0].sst = 1;
+    nf->allowed_nssai[0].sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    nf->allowed_nssai[1].sst = 2;
+    nf->allowed_nssai[1].sd.v = 0x010203;
+    nf->num_of_allowed_nssai = 2;
+
+    /* a BSF with one allowed slice, whose service is for the SMF only */
+    nf = add_nf(BSF_ID, OpenAPI_nf_type_BSF, 1, 1);
+    add_service(nf, OpenAPI_service_name_nbsf_management, OpenAPI_nf_type_SMF, OpenAPI_nf_type_NULL);
+    nf->allowed_nssai[0].sst = 1;
+    nf->allowed_nssai[0].sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    nf->num_of_allowed_nssai = 1;
 }
 
 static char *form(const char *nf_instance_id, const char *nf_type, const char *extra)
@@ -458,6 +477,137 @@ static void test_mbs_session_resource_scopes(void)
     ogs_free(body);
 }
 
+/* A request that the NRF refuses with a ProblemDetails (not an AccessTokenErr): the status, the cause and the first invalid parameter */
+static void expect_problem(const char *what, const char *body, int status, const char *cause, const char *param)
+{
+    nrf_oauth2_reply_t reply = token(FORM, body);
+    cJSON *item = reply.content ? cJSON_Parse(reply.content) : NULL;
+    cJSON *v, *params, *first;
+
+    CHECK(reply.status == status);
+    CHECK(item != NULL);
+    CHECK(reply.content_type && !strcmp(reply.content_type, OGS_SBI_CONTENT_PROBLEM_TYPE));
+    if (item) {
+        v = cJSON_GetObjectItemCaseSensitive(item, "cause");
+        CHECK(cJSON_IsString(v) && !strcmp(v->valuestring, cause));
+        v = cJSON_GetObjectItemCaseSensitive(item, "status");
+        CHECK(cJSON_IsNumber(v) && v->valueint == status);
+        params = cJSON_GetObjectItemCaseSensitive(item, "invalidParams");
+        first = cJSON_IsArray(params) ? cJSON_GetArrayItem(params, 0) : NULL;
+        v = first ? cJSON_GetObjectItemCaseSensitive(first, "param") : NULL;
+        checks++;
+        if (!cJSON_IsString(v) || strcmp(v->valuestring, param) != 0) {
+            failures++;
+            fprintf(stderr, "FAIL %s: invalidParams param [%s], expected [%s]\n", what,
+                    cJSON_IsString(v) ? v->valuestring : "(none)", param);
+        }
+        cJSON_Delete(item);
+    }
+    nrf_oauth2_reply_clear(&reply);
+}
+
+/*
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “S-NSSAI of the allowed slices to access the NF instance. If not provided, any slice is allowed to access the NF.”
+ * TS 29.510 V19.8.0 clause 6.3.5.2.2: “This may be used by the NRF to validate that the requester NF service consumer is allowed to access the target NF Service Producer.”
+ * TS 29.510 V19.8.0 clause 6.3.5.2.2: “NOTE 3: An access token request should be rejected if the requester NF is not allowed to access the target NF based on the authorization parameters in the NF profile of the target NF.”
+ * A producer whose profile has allowedNssais gives a token to a consumer that names, in requesterSnssaiList, at least one of those slices.
+ */
+static void test_requester_slices(void)
+{
+    ogs_sbi_oauth2_claims_t claims;
+    nrf_oauth2_reply_t reply;
+    char *body, *scope = NULL;
+    int expires_in = 0;
+
+    /* one slice of the list is an allowed slice (with and without SD) */
+    body = form(NEF_ID, "NEF", "targetNfType=CHF&scope=nchf-convergedcharging&requesterSnssaiList=%5B%7B%22sst%22%3A1%7D%5D");
+    reply = token(FORM, body);
+    CHECK(verify_token(&reply, &claims, &scope, &expires_in));
+    CHECK_STR("nchf-convergedcharging", claims.scope);
+    ogs_sbi_oauth2_claims_clear(&claims);
+    nrf_oauth2_reply_clear(&reply);
+    ogs_free(body);
+    body = form(NEF_ID, "NEF",
+            "targetNfType=CHF&scope=nchf-convergedcharging&requesterSnssaiList="
+            "%5B%7B%22sst%22%3A3%7D%2C%7B%22sst%22%3A2%2C%22sd%22%3A%22010203%22%7D%5D");
+    reply = token(FORM, body);
+    CHECK(verify_token(&reply, &claims, &scope, &expires_in));
+    ogs_sbi_oauth2_claims_clear(&claims);
+    nrf_oauth2_reply_clear(&reply);
+    ogs_free(body);
+
+    /* none is: not allowed; SST 2 without the SD is not the slice SST 2 with SD 010203 */
+    body = form(NEF_ID, "NEF", "targetNfType=CHF&scope=nchf-convergedcharging&requesterSnssaiList=%5B%7B%22sst%22%3A3%7D%5D");
+    expect_error("slice not allowed", body, 400, "unauthorized_client");
+    ogs_free(body);
+    body = form(NEF_ID, "NEF", "targetNfType=CHF&scope=nchf-convergedcharging&requesterSnssaiList=%5B%7B%22sst%22%3A2%7D%5D");
+    expect_error("SD differs", body, 400, "unauthorized_client");
+    ogs_free(body);
+
+    /* a producer without allowedNssais allows any slice */
+    body = form(AMF_ID, "AMF", "targetNfType=UDM&scope=nudm-sdm&requesterSnssaiList=%5B%7B%22sst%22%3A3%7D%5D");
+    reply = token(FORM, body);
+    CHECK(verify_token(&reply, &claims, &scope, &expires_in));
+    ogs_sbi_oauth2_claims_clear(&claims);
+    nrf_oauth2_reply_clear(&reply);
+    ogs_free(body);
+}
+
+/*
+ * TS 29.510 V19.8.0 clause 5.4.2.2.1: “- If based on operator policy the required information used to authorize the access token request, e.g. requesterSnssaiList, is not included, the NRF may return "403 Forbidden" status code with the ProblemDetails IE indicating that the missing information shall be provided.”
+ * TS 29.510 V19.8.0 clause 6.3.4.2.2: “ProblemDetails | O | 0..1 | 403 Forbidden | This response shall be returned if the requester NF is not allowed to request token for the NF being requested, and the "cause" attribute shall be set to: - "MISSING_PARAMETER" to indicate the missing requester's information. The missing parameter shall be indicated in "invalidParams" attribute of ProblemDetails.”
+ * TS 29.510 V19.8.0 clause 6.3.5.2.2: “NOTE 3: An access token request should be rejected if the requester NF is not allowed to access the target NF based on the authorization parameters in the NF profile of the target NF. The authorization parameters in NF Profile are those used by NRF to determine whether a given NF Instance / NF Service Instance can be discovered by an NF Service Consumer in order to consume its offered services (e.g. "allowedNfTypes", "allowedNfDomains", etc.). Based on operator's policies, an access token request not including the requester's information necessary to validate the authorization parameters in the target NF Profile may be rejected.”
+ * With the policy require_requester_info of the oauth2 section set, a request without requesterSnssaiList for a producer whose profile has allowedNssais is refused with 403 MISSING_PARAMETER naming that parameter. Without it the request is authorized as before.
+ */
+static void test_missing_requester_information(void)
+{
+    ogs_sbi_oauth2_config_t *config = ogs_sbi_oauth2_config();
+    ogs_sbi_oauth2_claims_t claims;
+    nrf_oauth2_reply_t reply;
+    char *body, *scope = NULL;
+    int expires_in = 0;
+
+    /* no policy: no requesterSnssaiList is no objection */
+    body = form(NEF_ID, "NEF", "targetNfType=CHF&scope=nchf-convergedcharging");
+    reply = token(FORM, body);
+    CHECK(verify_token(&reply, &claims, &scope, &expires_in));
+    ogs_sbi_oauth2_claims_clear(&claims);
+    nrf_oauth2_reply_clear(&reply);
+    ogs_free(body);
+
+    config->require_requester_info = true;
+    expect_problem("no requesterSnssaiList", body = form(NEF_ID, "NEF", "targetNfType=CHF&scope=nchf-convergedcharging"),
+            403, "MISSING_PARAMETER", "requesterSnssaiList");
+    ogs_free(body);
+    /* a specific producer instance too */
+    body = form(NEF_ID, "NEF", "targetNfInstanceId=4e0b2760-0356-42c4-b739-8d6aaa491b76&scope=nchf-convergedcharging");
+    expect_problem("instance", body, 403, "MISSING_PARAMETER", "requesterSnssaiList");
+    ogs_free(body);
+
+    /* the list is there: the decision is the one on the slices; a producer with no allowedNssais needs nothing */
+    body = form(NEF_ID, "NEF", "targetNfType=CHF&scope=nchf-convergedcharging&requesterSnssaiList=%5B%7B%22sst%22%3A1%7D%5D");
+    reply = token(FORM, body);
+    CHECK(verify_token(&reply, &claims, &scope, &expires_in));
+    ogs_sbi_oauth2_claims_clear(&claims);
+    nrf_oauth2_reply_clear(&reply);
+    ogs_free(body);
+    body = form(NEF_ID, "NEF", "targetNfType=CHF&scope=nchf-convergedcharging&requesterSnssaiList=%5B%7B%22sst%22%3A3%7D%5D");
+    expect_error("slice not allowed", body, 400, "unauthorized_client");
+    ogs_free(body);
+    body = form(AMF_ID, "AMF", "targetNfType=UDM&scope=nudm-sdm");
+    reply = token(FORM, body);
+    CHECK(verify_token(&reply, &claims, &scope, &expires_in));
+    ogs_sbi_oauth2_claims_clear(&claims);
+    nrf_oauth2_reply_clear(&reply);
+    ogs_free(body);
+
+    /* a consumer that the profile does not allow by NF type is not allowed whatever it adds: the answer is unauthorized_client */
+    body = form(NEF_ID, "NEF", "targetNfType=BSF&scope=nbsf-management");
+    expect_error("not allowed by type", body, 400, "unauthorized_client");
+    ogs_free(body);
+    config->require_requester_info = false;
+}
+
 /*
  * TS 29.510 V19.8.0 clause 5.4.2.2.1: “The NRF may verify that the input attributes (e.g. NF type) in the access token request match with the corresponding ones in the public key certificate of the NF service consumer. If the verification is successful, other authorization check shall be performed, otherwise, the request shall be rejected immediately with "400 Bad Request" status code, and "error" attribute set to "invalid_client".”
  * TS 33.501 V19.7.0 clause 13.4.1.1.2: “The NRF shall verify that the input parameters NF Instance ID and NF type as well as PLMN ID(s), if available, in the access token request match with the corresponding ones in the public key certificate of the NF Service Consumer or those in the NF profile of the NF Service Consumer.”
@@ -727,6 +877,9 @@ static void test_configuration(void)
     CHECK(config->token_lifetime == 600);
     CHECK(!config->require_token && !config->use_token);
     CHECK(ogs_sbi_oauth2_signing_key() != NULL);
+    /* the policy is read from the section; the tests that follow start with it off */
+    CHECK(config->require_requester_info);
+    config->require_requester_info = false;
 }
 
 int main(void)
@@ -762,6 +915,8 @@ int main(void)
     test_scope_and_authorization();
     test_mbs_api_single_scopes();
     test_mbs_session_resource_scopes();
+    test_requester_slices();
+    test_missing_requester_information();
     test_consumer_identity();
     test_malformed_requests();
     test_content_types_and_unsupported_parameters();

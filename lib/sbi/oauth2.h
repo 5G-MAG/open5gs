@@ -171,6 +171,7 @@ typedef struct ogs_sbi_oauth2_config_s {
     const char *public_key;         /* PEM file of the public key or certificate, for retrieve-key; derived from private_key if absent */
     const char *kid;
     int token_lifetime;             /* seconds, OGS_SBI_OAUTH2_DEFAULT_LIFETIME if absent */
+    bool require_requester_info;    /* policy: refuse with 403 MISSING_PARAMETER a request that lacks the information that the profile of the producer needs */
     /* <nf>.oauth2: the resource server */
     bool require_token;             /* reject a request without a valid token */
     const char *issuer;             /* NF instance id of the NRF that may issue the tokens of this NF */

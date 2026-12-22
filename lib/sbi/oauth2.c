@@ -1107,6 +1107,8 @@ int ogs_sbi_oauth2_parse_config(ogs_yaml_iter_t *oauth2_iter)
             config.issuer = ogs_yaml_iter_value(oauth2_iter);
         } else if (!strcmp(key, "issuer_public_key") || !strcmp(key, "issuer_cert")) {
             config.issuer_public_key = ogs_yaml_iter_value(oauth2_iter);
+        } else if (!strcmp(key, "require_requester_info")) {
+            config.require_requester_info = ogs_yaml_iter_bool(oauth2_iter);
         } else if (!strcmp(key, "use_token")) {
             config.use_token = ogs_yaml_iter_bool(oauth2_iter);
         } else {

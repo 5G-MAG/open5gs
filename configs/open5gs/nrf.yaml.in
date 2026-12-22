@@ -114,6 +114,8 @@ nrf:
 #      public_key: @sysconfdir@/open5gs/oauth2/nrf-ec-public.pem    # its public key (PEM)
 #      kid: nrf-key-1
 #      token_lifetime: 3600       # seconds, 3600 if not set
+#      require_requester_info: true   # refuse with 403 MISSING_PARAMETER a request without requesterSnssaiList
+#                                     # for a producer whose profile has allowedNssais (off if not set)
 #
 #  o An NF service producer (any NF) that rejects a request without a valid access
 #    token with 401 or 403; it checks the token with the public key of the NRF.
