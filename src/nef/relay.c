@@ -214,3 +214,54 @@ void nef_relay_producer_error(ogs_sbi_stream_t *stream, ogs_sbi_response_t *resp
         ogs_free(problem);
     }
 }
+
+static int client_notify_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "The notification to the AF failed [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+    if (response->status < 200 || response->status >= 300)
+        ogs_error("The AF did not accept the notification: status [%d] %.300s", response->status,
+                response->http.content ? response->http.content : "");
+    ogs_sbi_response_free(response);
+
+    return OGS_OK;
+}
+
+bool nef_relay_notify_af(const char *uri, const char *body)
+{
+    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+    char *fqdn = NULL;
+    uint16_t port = 0;
+    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+    ogs_sbi_client_t *client = NULL;
+    ogs_sbi_request_t *request = NULL;
+    bool rc;
+
+    if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &port, &addr, &addr6, (char *)uri) || scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("The notification URI of the AF is not valid [%s]", uri);
+        return false;
+    }
+
+    client = ogs_sbi_client_find(scheme, fqdn, port, addr, addr6);
+    if (!client)
+        client = ogs_sbi_client_add(scheme, fqdn, port, addr, addr6);
+    if (fqdn)
+        ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+    if (!client) {
+        ogs_error("No client for the notification URI of the AF [%s]", uri);
+        return false;
+    }
+
+    request = nef_relay_build_notification(uri, body);
+    rc = ogs_sbi_send_request_to_client(client, client_notify_cb, request, NULL);
+    ogs_sbi_request_free(request);
+
+    return rc;
+}

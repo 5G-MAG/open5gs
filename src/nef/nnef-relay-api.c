@@ -513,57 +513,6 @@ static void handle_success(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_
     }
 }
 
-static int client_notify_cb(int status, ogs_sbi_response_t *response, void *data)
-{
-    if (status != OGS_OK) {
-        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
-                "The notification to the AF failed [%d]", status);
-        return OGS_ERROR;
-    }
-
-    ogs_assert(response);
-    if (response->status < 200 || response->status >= 300)
-        ogs_error("The AF did not accept the notification: status [%d] %.300s", response->status,
-                response->http.content ? response->http.content : "");
-    ogs_sbi_response_free(response);
-
-    return OGS_OK;
-}
-
-static bool send_notification_to_af(const char *uri, const char *body)
-{
-    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
-    char *fqdn = NULL;
-    uint16_t port = 0;
-    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
-    ogs_sbi_client_t *client = NULL;
-    ogs_sbi_request_t *request = NULL;
-    bool rc;
-
-    if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &port, &addr, &addr6, (char *)uri) || scheme == OpenAPI_uri_scheme_NULL) {
-        ogs_error("The notification URI of the AF is not valid [%s]", uri);
-        return false;
-    }
-
-    client = ogs_sbi_client_find(scheme, fqdn, port, addr, addr6);
-    if (!client)
-        client = ogs_sbi_client_add(scheme, fqdn, port, addr, addr6);
-    if (fqdn)
-        ogs_free(fqdn);
-    ogs_freeaddrinfo(addr);
-    ogs_freeaddrinfo(addr6);
-    if (!client) {
-        ogs_error("No client for the notification URI of the AF [%s]", uri);
-        return false;
-    }
-
-    request = nef_relay_build_notification(uri, body);
-    rc = ogs_sbi_send_request_to_client(client, client_notify_cb, request, NULL);
-    ogs_sbi_request_free(request);
-
-    return rc;
-}
-
 /*
  * The notification of the MBSF reaches the AF at the URI the AF gave, and the MBSF is answered once the NEF has taken it over.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.6.9.
@@ -615,7 +564,9 @@ void nef_api_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
     ogs_assert(text);
     cJSON_Delete(doc);
 
-    if (!send_notification_to_af(res->af_notif_uri, text))
+    if (nef_relay_notify_af(res->af_notif_uri, text))
+        ogs_info("Notification of subscription [%s] passed on to the AF at [%s]", id, res->af_notif_uri);
+    else
         ogs_error("The notification of subscription [%s] could not be sent to the AF", id);
     cJSON_free(text);
 

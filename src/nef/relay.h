@@ -50,6 +50,8 @@ bool nef_uri_is_callback(const char *uri);
 char *nef_callback_uri(ogs_sbi_server_t *server, const char *res_id);
 /* The request that relays a notification to the AF: POST of \p body to \p uri */
 ogs_sbi_request_t *nef_relay_build_notification(const char *uri, const char *body);
+/* Send \p body, a notification, to the notification URI \p uri of an AF; false if it cannot be sent (the answer is only logged) */
+bool nef_relay_notify_af(const char *uri, const char *body);
 /* Replace the string attribute \p member of \p doc by \p value; false if \p doc has no string attribute of that name */
 bool nef_json_replace_string(cJSON *doc, const char *member, const char *value);
 /* The last path segment of \p uri (a Location value), as a new string; NULL if it has none */
