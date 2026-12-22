@@ -31,3 +31,11 @@ nrf_oauth2_unit_exe = executable('nrf-oauth2',
     dependencies : libnrf_dep)
 
 test('nrf-oauth2', nrf_oauth2_unit_exe, is_parallel : false, suite: 'unit')
+
+# The NF service consumer: a token from the NRF before the request, kept for the next, not used again after a Bearer challenge
+oauth2_consumer_unit_exe = executable('oauth2-consumer',
+    sources : files('oauth2-consumer-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('oauth2-consumer', oauth2_consumer_unit_exe, is_parallel : false, suite: 'unit')

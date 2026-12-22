@@ -51,6 +51,7 @@ typedef struct connection_s {
 
     char *location;
     char *producer_id;
+    char *www_authenticate;
 
     ogs_timer_t *timer;
     CURL *easy;
@@ -612,6 +613,8 @@ static void connection_free(connection_t *conn)
         ogs_free(conn->location);
     if (conn->producer_id)
         ogs_free(conn->producer_id);
+    if (conn->www_authenticate)
+        ogs_free(conn->www_authenticate);
 
     if (conn->memory)
         ogs_free(conn->memory);
@@ -737,6 +740,10 @@ static void check_multi_info(ogs_sbi_client_t *client)
                 if (conn->producer_id)
                     ogs_sbi_header_set(response->http.headers,
                             OGS_SBI_CUSTOM_PRODUCER_ID, conn->producer_id);
+                if (conn->www_authenticate)
+                    ogs_sbi_header_set(response->http.headers,
+                            OGS_SBI_OAUTH2_WWW_AUTHENTICATE,
+                            conn->www_authenticate);
 
                 if (conn->memory_overflow == true)
                     level = OGS_LOG_ERROR;
@@ -785,7 +792,7 @@ bool ogs_sbi_client_send_request(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data)
 {
-    connection_t *conn = NULL;
+    bool rc;
 
     ogs_assert(client);
     ogs_assert(request);
@@ -794,6 +801,31 @@ bool ogs_sbi_client_send_request(
         ogs_assert(request->h.method);
         ogs_assert(request->h.uri);
     }
+
+    /*
+     * An NF that is set to use access tokens obtains one before it sends a
+     * request to the API of a service (nothing changes without
+     * "oauth2.use_token").
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3.
+     */
+    if (ogs_sbi_oauth2_config()->use_token &&
+            ogs_sbi_oauth2_consumer_send(
+                client, client_cb, request, data, &rc))
+        return rc;
+
+    return ogs_sbi_client_send_request_direct(
+            client, client_cb, request, data);
+}
+
+bool ogs_sbi_client_send_request_direct(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data)
+{
+    connection_t *conn = NULL;
+
+    ogs_assert(client);
+    ogs_assert(request);
+    ogs_assert(request->h.uri);
     ogs_debug("[%s] %s", request->h.method, request->h.uri);
 
     conn = connection_add(client, client_cb, request, data);
@@ -919,6 +951,23 @@ static size_t header_cb(void *ptr, size_t size, size_t nmemb, void *data)
                     len+1);
             ogs_assert(conn->producer_id);
             conn->producer_id[len] = 0;
+        }
+    } else if (ogs_strncasecmp(ptr, OGS_SBI_OAUTH2_WWW_AUTHENTICATE,
+                strlen(OGS_SBI_OAUTH2_WWW_AUTHENTICATE)) == 0) {
+    /*
+     * ptr : "WWW-Authenticate: Bearer realm=...\r\n": the challenge of a
+     * producer that rejected the access token (TS 29.500 clause 6.7.3), which
+     * tells the consumer not to use that token again
+     */
+        int len = strlen(ptr) - strlen(OGS_SBI_OAUTH2_WWW_AUTHENTICATE) - 2 - 2;
+        if (len > 0) {
+            if (conn->www_authenticate)
+                ogs_free(conn->www_authenticate);
+            conn->www_authenticate = ogs_memdup(
+                    (char *)ptr + strlen(OGS_SBI_OAUTH2_WWW_AUTHENTICATE) + 2,
+                    len+1);
+            ogs_assert(conn->www_authenticate);
+            conn->www_authenticate[len] = 0;
         }
     }
 

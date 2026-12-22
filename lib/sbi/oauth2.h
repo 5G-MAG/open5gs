@@ -33,6 +33,9 @@ extern "C" {
 #define OGS_SBI_OAUTH2_TOKEN_URI            "/oauth2/token"
 #define OGS_SBI_OAUTH2_RETRIEVE_KEY_URI     "/oauth2/retrieve-key"
 
+/* The header field of a producer's challenge (TS 29.500 clause 6.7.3) */
+#define OGS_SBI_OAUTH2_WWW_AUTHENTICATE     "WWW-Authenticate"
+
 #define OGS_SBI_OAUTH2_DEFAULT_LIFETIME     3600
 /* A cached token is renewed this many seconds before its expiry */
 #define OGS_SBI_OAUTH2_RENEW_MARGIN         10
@@ -238,6 +241,27 @@ ogs_sbi_response_t *ogs_sbi_oauth2_server_check(
 bool ogs_sbi_oauth2_server_reject(ogs_sbi_request_t *request, void *data);
 
 /* ---------------------------------------------------------------- the NF service consumer */
+
+/*
+ * The Access Token Request of this NF (TS 29.510 clause 5.4.2.2.1): POST, application/x-www-form-urlencoded, the NF instance id,
+ * the NF type and the PLMN ID of this NF, the NF type of the producers and the scope (a service name); no Authorization header.
+ * The URI is left for the sender: {nrfApiRoot}/oauth2/token.
+ */
+ogs_sbi_request_t *ogs_sbi_oauth2_build_token_request(OpenAPI_nf_type_e target_nf_type, const char *scope);
+/*
+ * The NF type of the producers and the scope (the service name) of the token that a request to an API needs; false for a request
+ * that no token protects (the same ones that ogs_sbi_oauth2_request_service() leaves out) and for a service whose NF type is not known.
+ */
+bool ogs_sbi_oauth2_request_needs_token(
+        const ogs_sbi_request_t *request, OpenAPI_nf_type_e *target_nf_type, char *scope, size_t scope_size);
+/*
+ * Sends a request to the API of a service with an access token: from the cache, or after a token request to the NRF, which holds
+ * a copy of the request until the token is there. Called by ogs_sbi_client_send_request() when the NF uses tokens. Returns false
+ * when the caller has to send the request as it is (it needs no token, or has one, or there is no NRF to ask); otherwise true, with
+ * *rc telling whether the request was sent or held. The answer of a producer that challenges the token drops the token from the cache.
+ */
+bool ogs_sbi_oauth2_consumer_send(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data, bool *rc);
 
 /* The token cache of the consumer: one token per (target NF type, scope) */
 const char *ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_e target_nf_type, const char *scope, int64_t now);

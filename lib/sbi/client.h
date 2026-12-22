@@ -121,6 +121,10 @@ void ogs_sbi_client_stop_all(void);
 bool ogs_sbi_client_send_request(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data);
+/* The request as it is: no access token is looked for (ogs_sbi_client_send_request() does that first, when the NF uses them) */
+bool ogs_sbi_client_send_request_direct(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data);
 bool ogs_sbi_client_send_via_scp_or_sepp(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data);
