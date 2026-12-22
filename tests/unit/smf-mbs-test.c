@@ -2547,8 +2547,8 @@ static void free_event_list(OpenAPI_list_t *list)
  * TS 29.532 V19.3.0 clause 5.3.2.11.1: “The ContextStatusNotify service operation shall be invoked by the MB-SMF to send a
  * notification about event(s), when events about the multicast MBS session context included in the subscription occur.”
  *
- * “- list of MBS QoS flows to add, modify and/or release (in the qosFlowsAddModRequestList IE and/or
- * qosFlowsRelRequestList) for the multicast MBS session.” (TS 29.532 V19.3.0, clause 5.3.2.11.1)
+ * TS 29.532 V19.3.0 clause 5.3.2.11.1: “- list of MBS QoS flows to add, modify and/or release (in the qosFlowsAddModRequestList
+ * IE and/or qosFlowsRelRequestList) for the multicast MBS session.”
  */
 static cJSON *ctx_notify_report(ogs_sbi_request_t *request, cJSON **json_out)
 {
