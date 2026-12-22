@@ -225,6 +225,9 @@ struct ran_ue_s {
     bool            ue_context_requested;
     bool            initial_context_setup_request_sent;
 
+    /* The NG-RAN node sent the Mobile IAB Node Indication of this NG connection (the UE is a mobile IAB-MT, an MBSR) */
+    bool            mobile_iab_node;
+
 #define CONTEXT_SETUP_ESTABLISHED(__aMF) \
     CM_CONNECTED(__aMF) && \
     (ran_ue_find_by_id((__aMF)->ran_ue_id)-> \
@@ -386,6 +389,14 @@ struct amf_ue_s {
 
     int             num_of_msisdn;
     char            *msisdn[OGS_MAX_NUM_OF_MSISDN];
+
+    /* MBSR: mbsrOperationAllowed of the Access and Mobility Subscription data (TS 29.503 clause 6.1.6.2.103), and
+     * whether the UE has indicated itself as a mobile IAB node on its NG connection (node) */
+    struct {
+        bool allowed;
+        bool restricted;    /* with location or time information, which the AMF does not evaluate */
+        bool node;
+    } mbsr;
 
     struct {
         amf_m_tmsi_t *m_tmsi;
@@ -1348,6 +1359,15 @@ bool amf_paging_ongoing(amf_ue_t *amf_ue);
 bool amf_downlink_signalling_pending(amf_ue_t *amf_ue);
 
 int amf_find_served_tai(ogs_5gs_tai_t *nr_tai);
+
+/* The MBSRAI values of the Feature authorization indication (TS 24.501 clause 9.11.3.105) */
+#define AMF_MBSR_NO_INFORMATION     0
+#define AMF_MBSR_NOT_AUTHORIZED     1   /* not authorized to operate as MBSR but allowed to operate as a UE */
+#define AMF_MBSR_AUTHORIZED         2
+void amf_ue_set_mbsr_operation_allowed(
+        amf_ue_t *amf_ue, OpenAPI_mbsr_operation_allowed_t *mbsr_operation_allowed);
+/* The MBSR authorization of the UE, for the UE that indicated itself as a mobile IAB node on its NG connection */
+int amf_ue_mbsr_authorization(amf_ue_t *amf_ue);
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai);
 

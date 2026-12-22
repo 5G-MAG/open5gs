@@ -2813,6 +2813,41 @@ void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
     ran_ue->amf_ue_id = amf_ue->id;
 }
 
+void amf_ue_set_mbsr_operation_allowed(
+        amf_ue_t *amf_ue, OpenAPI_mbsr_operation_allowed_t *mbsr_operation_allowed)
+{
+    ogs_assert(amf_ue);
+
+    amf_ue->mbsr.allowed = false;
+    amf_ue->mbsr.restricted = false;
+    if (!mbsr_operation_allowed)
+        return;
+
+    /* The subscriber is allowed when mbsrOperationAllowedInd is true, with the location or time information that
+     * restricts it as the AMF cannot interpret it (the Area Codes are interpreted into TAIs by the AMF, how is open).
+     * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.103. */
+    if (mbsr_operation_allowed->is_mbsr_operation_allowed_ind &&
+            mbsr_operation_allowed->mbsr_operation_allowed_ind) {
+        amf_ue->mbsr.allowed = true;
+        amf_ue->mbsr.restricted = mbsr_operation_allowed->mbsr_location_info ||
+                mbsr_operation_allowed->mbsr_time_info;
+    }
+}
+
+int amf_ue_mbsr_authorization(amf_ue_t *amf_ue)
+{
+    ogs_assert(amf_ue);
+
+    if (!amf_ue->mbsr.node)
+        return AMF_MBSR_NO_INFORMATION;
+
+    /* A restricted operation stays "not authorized" as the restriction is not evaluated: it cannot be shown to hold.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+    if (amf_ue->mbsr.allowed && !amf_ue->mbsr.restricted)
+        return AMF_MBSR_AUTHORIZED;
+    return AMF_MBSR_NOT_AUTHORIZED;
+}
+
 void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
 {
     ogs_assert(amf_ue);

@@ -54,6 +54,10 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_request(amf_ue_t *amf_ue,
     ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
     ogs_assert(ran_ue);
 
+    /* The mobile IAB-indication of this registration request, over N2.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 5.5.1.2.4. */
+    amf_ue->mbsr.node = ran_ue->mobile_iab_node;
+
     ogs_assert(registration_request);
     registration_type = &registration_request->registration_type;
     ogs_assert(registration_type);

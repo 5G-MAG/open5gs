@@ -29,7 +29,7 @@ static uint16_t get_pdu_session_reactivation_result(amf_ue_t *amf_ue);
 
 ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
 {
-    int rv, served_tai_index = 0;
+    int rv, served_tai_index = 0, mbsrai;
     ogs_pkbuf_t *pkbuf = NULL;
 
     ogs_nas_5gs_message_t message;
@@ -165,6 +165,16 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
             get_pdu_session_reactivation_result(amf_ue);
         ogs_debug("[%s]    PDU Session Reactivation Result : %04x",
                 amf_ue->supi, pdu_session_reactivation_result->psi);
+    }
+
+    /* A UE that indicated itself as an MBSR is told whether it is authorized to operate as an MBSR, or only as a UE.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 5.5.1.2.4. */
+    mbsrai = amf_ue_mbsr_authorization(amf_ue);
+    if (mbsrai != AMF_MBSR_NO_INFORMATION) {
+        registration_accept->presencemask |=
+            OGS_NAS_5GS_REGISTRATION_ACCEPT_FEATURE_AUTHORIZATION_INDICATION_PRESENT;
+        registration_accept->feature_authorization_indication.length = 1;
+        registration_accept->feature_authorization_indication.mbsrai = mbsrai;
     }
 
     pkbuf = nas_5gs_security_encode(amf_ue, &message);

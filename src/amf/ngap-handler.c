@@ -673,6 +673,7 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     NGAP_UserLocationInformationNR_t *UserLocationInformationNR = NULL;
     NGAP_FiveG_S_TMSI_t *FiveG_S_TMSI = NULL;
     NGAP_UEContextRequest_t *UEContextRequest = NULL;
+    NGAP_MobileIABNodeIndication_t *MobileIABNodeIndication = NULL;
 
     ogs_assert(gnb);
     ogs_assert(gnb->sctp.sock);
@@ -702,6 +703,9 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
             break;
         case NGAP_ProtocolIE_ID_id_UEContextRequest:
             UEContextRequest = ie->value.choice.UEContextRequest;
+            break;
+        case NGAP_ProtocolIE_ID_id_MobileIABNodeIndication:
+            MobileIABNodeIndication = ie->value.choice.MobileIABNodeIndication;
             break;
         default:
             break;
@@ -766,6 +770,10 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
         ogs_assert(r != OGS_ERROR);
         return;
     }
+
+    /* The UE is a mobile IAB node (an MBSR) when the NG-RAN node says so.
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.6.1.2. */
+    ran_ue->mobile_iab_node = MobileIABNodeIndication != NULL;
 
     /* Find AMF_UE if 5G-S_TMSI included */
     if (FiveG_S_TMSI) {

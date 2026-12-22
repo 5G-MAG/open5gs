@@ -180,6 +180,14 @@ nas_feature_authorization_unit_exe = executable('nas-feature-authorization',
 
 test('nas-feature-authorization', nas_feature_authorization_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbsr_unit_exe = executable('amf-mbsr',
+    sources : files('amf-mbsr-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-mbsr', amf_mbsr_unit_exe, is_parallel : false, suite: 'unit')
+
 pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     sources : files('pfcp-bitrate-test.c'),
     c_args : testunit_core_cc_flags,

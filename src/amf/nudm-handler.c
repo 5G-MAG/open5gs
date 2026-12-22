@@ -94,6 +94,10 @@ int amf_nudm_sdm_handle_provisioned(
                 }
             }
 
+            amf_ue_set_mbsr_operation_allowed(amf_ue,
+                recvmsg->AccessAndMobilitySubscriptionData->
+                    mbsr_operation_allowed);
+
             /* Clear Subscribed-UE-AMBR */
             amf_ue->ue_ambr.uplink = 0;
             amf_ue->ue_ambr.downlink = 0;
