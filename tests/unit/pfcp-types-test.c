@@ -253,8 +253,8 @@ static void sdf_filter_flow_description_func(abts_case *tc, void *data)
     }
 }
 
-/* TS 29.244 V19.6.0 clause 8.1.1: "Length: this field contains the length of the IE excluding the first four octets, which
- * are common for all IEs (Type and Length) and is denoted "n" in Figure 8.1.1-1 and in Figure 8.1.1-2." A grouped IE of
+/* TS 29.244 V19.6.0 clause 8.1.1: “Length: this field contains the length of the IE excluding the first four octets, which
+ * are common for all IEs (Type and Length) and is denoted "n" in Figure 8.1.1-1 and in Figure 8.1.1-2.” A grouped IE of
  * length 0 is present with no member, and the message is parsed, the IEs after it too: its handler answers the missing
  * members (clause 7.6.6). */
 static void empty_grouped_ie_func(abts_case *tc, void *data)
@@ -289,6 +289,80 @@ static void empty_grouped_ie_func(abts_case *tc, void *data)
     ogs_pkbuf_free(pkbuf);
 }
 
+/*
+ * MBSN4Resp-Flags, the answer of the UPF to a PFCP session that is associated with an MBS session. Cases 9e5900387b03 (NN19DT),
+ * 9348357e564c (JMTI) and b94c4e56ad40 (N19DTR) of card #477.
+ *
+ * TS 29.244 V19.6.0 clause 8.2.211: “- Bit 1 – NN19DT (New N19mb Downlink Tunnel): if this bit is set to "1", it indicates that the UPF has allocated a new N19mb DL Tunnel ID for the MBS Session;”
+ *
+ * TS 29.244 V19.6.0 clause 8.2.211: “- Bit 2 – JMTI (Joined N19mb Multicast Tree Indication): if this bit is set to "1", it indicates that the UPF has joined the multicast tree from MB-UPF;”
+ *
+ * TS 29.244 V19.6.0 clause 8.2.211: “- Bit 3 – N19DTR (N19mb Downlink Tunnel Removal): if this bit is set to "1", it indicates that the UPF is going to remove the N19mb DL Tunnel for receiving the MBS session data, because the PFCP session removing the PDR is the last PFCP session which was associated with the N19mb DL Tunnel in the UPF;”
+ */
+static void mbsn4resp_flags_func(abts_case *tc, void *data)
+{
+    ogs_pfcp_mbsn4resp_flags_t flags;
+    ogs_pfcp_message_t *message = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_pfcp_message_t *rsp = ogs_calloc(1, sizeof(*rsp));
+    ogs_pfcp_session_modification_response_t *r = &rsp->pfcp_session_modification_response;
+    ogs_pfcp_header_t h;
+    uint8_t octet;
+
+    ogs_log_install_domain(&__ogs_pfcp_domain, "pfcp", ogs_core()->log.level);
+
+    /* the bit of each indication in octet 5 */
+    memset(&flags, 0, sizeof(flags));
+    flags.nn19dt = 1;
+    ABTS_INT_EQUAL(tc, 0x01, flags.value);
+    memset(&flags, 0, sizeof(flags));
+    flags.jmti = 1;
+    ABTS_INT_EQUAL(tc, 0x02, flags.value);
+    memset(&flags, 0, sizeof(flags));
+    flags.n19dtr = 1;
+    ABTS_INT_EQUAL(tc, 0x04, flags.value);
+    ABTS_INT_EQUAL(tc, 1, (int)sizeof(flags));
+
+    /* the three IEs of the MBS Session N4 Information of a Session Modification Response survive the codec */
+    r->cause.presence = 1;
+    r->cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    r->mbs_session_n4_information.presence = 1;
+    octet = 0x07;
+    r->mbs_session_n4_information.mbsn4resp_flags.presence = 1;
+    r->mbs_session_n4_information.mbsn4resp_flags.data = &octet;
+    r->mbs_session_n4_information.mbsn4resp_flags.len = 1;
+    rsp->h.type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
+    pkbuf = ogs_pfcp_build_msg(rsp);
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+    ogs_free(rsp);
+    if (!pkbuf)
+        return;
+    /* the builder gives the body; the transaction layer adds the header */
+    memset(&h, 0, sizeof(h));
+    h.version = 1;
+    h.seid_presence = 1;
+    h.type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
+    h.length = htobe16(pkbuf->len + OGS_PFCP_HEADER_LEN - 4);
+    ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+    memcpy(pkbuf->data, &h, OGS_PFCP_HEADER_LEN);
+    message = ogs_pfcp_parse_msg(pkbuf);
+    ABTS_PTR_NOTNULL(tc, message);
+    if (message) {
+        ogs_pfcp_tlv_mbsn4resp_flags_t *f = &message->pfcp_session_modification_response.mbs_session_n4_information.mbsn4resp_flags;
+
+        ABTS_INT_EQUAL(tc, 1, f->presence);
+        ABTS_INT_EQUAL(tc, 1, f->len);
+        if (f->presence && f->len == 1) {
+            memcpy(&flags, f->data, 1);
+            ABTS_INT_EQUAL(tc, 1, flags.nn19dt);
+            ABTS_INT_EQUAL(tc, 1, flags.jmti);
+            ABTS_INT_EQUAL(tc, 1, flags.n19dtr);
+        }
+        ogs_pfcp_message_free(message);
+    }
+    ogs_pkbuf_free(pkbuf);
+}
+
 abts_suite *test_pfcp_types(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -299,6 +373,7 @@ abts_suite *test_pfcp_types(abts_suite *suite)
     abts_run_test(suite, up_function_features_func, NULL);
     abts_run_test(suite, sdf_filter_flow_description_func, NULL);
     abts_run_test(suite, empty_grouped_ie_func, NULL);
+    abts_run_test(suite, mbsn4resp_flags_func, NULL);
 
     return suite;
 }
