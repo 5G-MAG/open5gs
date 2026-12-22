@@ -29,6 +29,100 @@
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __gsm_log_domain
 
+/* Rejection cause of a Received MBS information (bits 6 to 8 of octet 4).
+ * Basis: 3GPP TS 24.501 V19.9.0, clause 9.11.4.31. */
+#define SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED   0x2
+#define SMF_MBS_NAS_CAUSE_SESSION_RELEASED 0x6
+
+void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
+{
+    smf_ue_t *smf_ue = NULL;
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    ogs_assert(sess);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    if (sess->mbs_join_decided)
+        return;
+    sess->mbs_join_decided = true;
+
+    ogs_list_for_each(&sess->mbs_join_request_list, info) {
+        smf_mbs_sess_t *mbs_sess = NULL;
+
+        if (!info->recognized)
+            continue;
+
+        /* A request that establishes the PDU session can only join, a leave names no session and has no answer.
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.2. */
+        if (info->operation != SMF_MBS_NAS_OPERATION_JOIN) {
+            ogs_free(info->tmgi.mbs_service_id);
+            info->tmgi.mbs_service_id = NULL;
+            info->recognized = false;
+            continue;
+        }
+
+        mbs_sess = smf_mbs_sess_find_by_tmgi(&info->tmgi);
+        if (mbs_sess && mbs_sess->service_type &&
+                ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") != 0)
+            mbs_sess = NULL;
+        if (!mbs_sess) {
+            /* The SMF is its own MB-SMF and holds no other, so a session without context is refused (cause 5, which the
+             * builder gives to a join of a session not found). Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+            ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, no MBS Session Context for the "
+                    "TMGI", smf_ue->supi, sess->psi);
+            continue;
+        }
+        info->mbs_sess_found = true;
+
+        if (mbs_sess->release_triggered) {
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
+            continue;
+        }
+
+        /* A join that the subscription does not allow is refused in the Received MBS container, the PDU session is
+         * established. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+        if (!smf_ue_mbs_join_authorized(smf_ue, &info->tmgi, mbs_sess->any_ue_ind)) {
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
+            ogs_warn("[%s:%d] MBS Session[%d]: join with the PDU session establishment REJECTED, not authorized",
+                    smf_ue->supi, sess->psi, mbs_sess->index);
+            continue;
+        }
+
+        smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+        ogs_info("[%s:%d] MBS Session[%d]: joined with the PDU session establishment (authorized)",
+                smf_ue->supi, sess->psi, mbs_sess->index);
+    }
+}
+
+void gsm_take_pdu_session_establishment_mbs_container(
+        smf_sess_t *sess,
+        ogs_nas_5gs_pdu_session_establishment_request_t *
+            pdu_session_establishment_request)
+{
+    smf_ue_t *smf_ue = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(pdu_session_establishment_request);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    /* The UE joins with the establishment of the PDU session, the entries wait for the ACCEPT that answers them.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    smf_mbs_nas_session_info_list_free(&sess->mbs_join_request_list);
+    ogs_list_init(&sess->mbs_join_request_list);
+    sess->mbs_join_decided = false;
+    if (pdu_session_establishment_request->presencemask &
+        OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT) {
+        int n = smf_mbs_nas_parse_requested_mbs_container(
+                &pdu_session_establishment_request->requested_mbs_container,
+                &sess->mbs_join_request_list);
+
+        ogs_info("[%s:%d] PDU session establishment with a Requested MBS container: %d multicast MBS session information "
+                "entries", smf_ue->supi, sess->psi, n);
+    }
+}
+
 int gsm_handle_pdu_session_establishment_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_nas_5gs_pdu_session_establishment_request_t *
@@ -86,6 +180,8 @@ int gsm_handle_pdu_session_establishment_request(
     if (pdu_session_establishment_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_SSC_MODE_PRESENT)
         sess->ue_ssc_mode = ssc_mode->value;
+
+    gsm_take_pdu_session_establishment_mbs_container(sess, pdu_session_establishment_request);
 
     if (pdu_session_establishment_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_EXTENDED_PROTOCOL_CONFIGURATION_OPTIONS_PRESENT) {

@@ -18,6 +18,7 @@
  */
 
 #include "gsm-build.h"
+#include "gsm-handler.h"
 #include "mbs-nas.h"
 
 #undef OGS_LOG_DOMAIN
@@ -95,6 +96,9 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
     uint8_t *epco_buf = NULL;
     int16_t epco_len;
 
+    uint8_t *received_mbs_buffer = NULL;
+    uint16_t received_mbs_length = 0;
+
     OpenAPI_list_t *qosFlowsSetupList = NULL;
     OpenAPI_qos_flow_setup_item_t *qosFlowSetupItem = NULL;
     OpenAPI_lnode_t *node = NULL;
@@ -127,6 +131,10 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
     qos_flow = smf_default_bearer_in_sess(sess);
     ogs_assert(qos_flow);
     ogs_assert(ogs_list_next(qos_flow) == NULL);
+
+    /* The joins of the request are decided before the ACCEPT, and so before the N2 SM information that names them.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    gsm_decide_pdu_session_establishment_mbs_joins(sess);
 
     memset(&message, 0, sizeof(message));
     message.gsm.h.extended_protocol_discriminator =
@@ -311,12 +319,25 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
     ogs_cpystrn(dnn->value, sess->session.name,
             ogs_min(dnn->length, OGS_MAX_DNN_LEN) + 1);
 
+    /* The Received MBS container carries the decision on each session the UE joined with the establishment.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+    if (sess->mbs_join_decided &&
+            smf_mbs_nas_build_received_mbs_container(
+                &sess->mbs_join_request_list, &received_mbs_buffer, &received_mbs_length) > 0) {
+        pdu_session_establishment_accept->received_mbs_container.length = received_mbs_length;
+        pdu_session_establishment_accept->received_mbs_container.buffer = received_mbs_buffer;
+        pdu_session_establishment_accept->presencemask |=
+            OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT_RECEIVED_MBS_CONTAINER_PRESENT;
+    }
+
     pkbuf = ogs_nas_5gs_plain_encode(&message);
     ogs_assert(pkbuf);
 
     sess->establishment_accept_sent = true;
 
 cleanup:
+    if (received_mbs_buffer)
+        ogs_free(received_mbs_buffer);
     if (authorized_qos_rules->buffer)
         ogs_free(authorized_qos_rules->buffer);
     if (authorized_qos_flow_descriptions->buffer)

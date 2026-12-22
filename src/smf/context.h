@@ -916,6 +916,13 @@ typedef struct smf_sess_s {
      * path. false (the default) for every session while this bridge is
      * unconfigured. */
     bool test_only_mbs_join_fired;
+
+    /* The multicast MBS session information entries of the Requested MBS container of the PDU SESSION ESTABLISHMENT REQUEST
+     * (smf_mbs_nas_session_info_t, mbs-nas.h), kept until the PDU SESSION ESTABLISHMENT ACCEPT answers them: the UE that joins
+     * multicast MBS sessions together with the establishment of the PDU session gets the decision per session in the Received
+     * MBS container of the ACCEPT. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    ogs_list_t mbs_join_request_list;
+    bool mbs_join_decided;
 } smf_sess_t;
 
 /* TS 29.571 MbsQoSReq, as carried per media component in TS 29.532's MbsSession.mbsServInfo.mbsMediaComps

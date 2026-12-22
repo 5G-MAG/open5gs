@@ -31,6 +31,22 @@ int gsm_handle_pdu_session_establishment_request(
         ogs_nas_5gs_pdu_session_establishment_request_t *
             pdu_session_establishment_request);
 
+/*
+ * The decision of the SMF on every multicast MBS session that the UE asked to join in the Requested MBS container of its PDU
+ * SESSION ESTABLISHMENT REQUEST (the second case of step 1 of clause 7.2.1.3 of TS 23.247): the UE is joined to the MBS sessions
+ * it may join, and the Received MBS container of the PDU SESSION ESTABLISHMENT ACCEPT (gsm_build_pdu_session_establishment_
+ * accept()) says which, and why not for the others. It takes the decision once for the request, so it is called before the
+ * ACCEPT and its N2 SM information are built.
+ */
+void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess);
+
+/* Keep the multicast MBS session information entries of the Requested MBS container of a PDU SESSION ESTABLISHMENT REQUEST (none
+ * when the IE is absent) for gsm_decide_pdu_session_establishment_mbs_joins(); the request handler calls it. */
+void gsm_take_pdu_session_establishment_mbs_container(
+        smf_sess_t *sess,
+        ogs_nas_5gs_pdu_session_establishment_request_t *
+            pdu_session_establishment_request);
+
 int gsm_handle_pdu_session_modification_qos_rules(
         smf_sess_t *sess,
         ogs_nas_qos_rules_t *requested_qos_rules,

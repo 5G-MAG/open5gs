@@ -30,6 +30,7 @@
 #include "mbs-ctxsubsc.h"
 #include "mbs-update.h"
 #include "mbs-join.h"
+#include "mbs-nas.h"
 
 static smf_context_t self;
 static ogs_diam_config_t g_diam_conf;
@@ -2579,6 +2580,7 @@ void smf_sess_remove(smf_sess_t *sess)
     ogs_list_remove(&smf_ue->sess_list, sess);
 
     smf_sess_leave_mbs_sessions(sess);
+    smf_mbs_nas_session_info_list_free(&sess->mbs_join_request_list);
 
     memset(&e, 0, sizeof(e));
     e.sess_id = sess->id;

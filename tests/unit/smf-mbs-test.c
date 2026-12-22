@@ -8653,6 +8653,149 @@ static void test_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions
     join_fixture_final(&f);
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * The UE joins multicast MBS sessions together with the establishment of its PDU session.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.1.3:
+ * “if the UE has no appropriate PDU session established with the DNN and S-NSSAI for the multicast MBS session, the UE joins the multicast MBS session by sending PDU Session Establishment Request for associated PDU session together with one or several MBS Session ID(s) and join request.”
+ * The PDU SESSION ESTABLISHMENT REQUEST is read by gsm_handle_pdu_session_establishment_request(), which keeps the entries of the
+ * Requested MBS container (gsm_take_pdu_session_establishment_mbs_container()); the PDU SESSION ESTABLISHMENT ACCEPT that
+ * answers it is built by gsm_build_pdu_session_establishment_accept(), and the N2 SM information that comes with it by
+ * ngap_build_pdu_session_resource_setup_request_transfer(). The request handler also starts the UDM requests, which a unit test
+ * has no UDM for, so the tests make the same calls the handler makes with the container of the request.
+ * ------------------------------------------------------------------------------------------------------------------ */
+
+/* What the ACCEPT of the PDU session needs besides the QoS flow of the setup transfer: the Session-AMBR and the address of the UE */
+static void establishment_ready(smf_sess_t *sess)
+{
+    setup_transfer_ready(sess);
+    sess->session.ambr.downlink = 1000000;
+    sess->session.ambr.uplink = 1000000;
+    sess->paa.addr = 0x0100000a;
+}
+
+/* The PDU session establishment request of the UE with the entries \p container (NULL: no Requested MBS container) */
+static void establishment_take(smf_sess_t *sess, const uint8_t *container, int length)
+{
+    ogs_nas_5gs_pdu_session_establishment_request_t request;
+
+    memset(&request, 0, sizeof(request));
+    if (container) {
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+        request.requested_mbs_container.length = (uint16_t)length;
+        request.requested_mbs_container.buffer = (uint8_t *)container;
+    }
+    sess->pti = MBS_JOIN_PTI;
+    gsm_take_pdu_session_establishment_mbs_container(sess, &request);
+}
+
+/* The ACCEPT of the PDU session as the UE decodes it; the Received MBS container is copied to \p received (at most max octets)
+ * and its length returned, 0 when the IE is not in the message, -1 when the message does not decode */
+static int establishment_accept_received_container(smf_sess_t *sess, uint8_t *received, int max)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *accept = gsm_build_pdu_session_establishment_accept(sess);
+    ogs_pkbuf_t *copy;
+    int length = -1;
+
+    CHECK(accept != NULL);
+    if (!accept)
+        return -1;
+    copy = ogs_pkbuf_copy(accept);
+    ogs_pkbuf_free(accept);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT &&
+            nas.gsm.h.procedure_transaction_identity == MBS_JOIN_PTI) {
+        length = 0;
+        if (nas.gsm.pdu_session_establishment_accept.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT_RECEIVED_MBS_CONTAINER_PRESENT) {
+            length = nas.gsm.pdu_session_establishment_accept.received_mbs_container.length;
+            if (length > max)
+                length = max;
+            memcpy(received, nas.gsm.pdu_session_establishment_accept.received_mbs_container.buffer, length);
+        }
+    }
+    ogs_pkbuf_free(copy);
+    return length;
+}
+
+/* The ACCEPT of a request that came with the Requested MBS container (join) carries the Received MBS container (TS 24.501 V19.9.0
+ * clause 6.4.1.3):
+ * “shall include the TMGI for the multicast MBS session IDs that the UE is allowed to join, if any, in the Received MBS container IE, shall set the MBS decision to "MBS join is accepted" for each of those Received MBS information”
+ * and, for a session that the UE may not join, TS 24.501 V19.9.0 clause 6.4.1.3:
+ * “shall include the TMGI for multicast MBS session IDs that the UE is not allowed to join, if any, in the Received MBS container IE, shall set the MBS decision to "MBS join is rejected" for each of those Received MBS information, shall set the Rejection cause for each of those Received MBS information with the reason of rejection”
+ * The UE is joined to the first kind only. */
+static void test_establishment_with_a_join(void)
+{
+    join_fixture_t f;
+    uint8_t container[3 * MBS_JOIN_ENTRY_LEN], received[64];
+    char ids[2][7];
+    int length, n;
+
+    /* TMGI A is in the subscription data of the UE, B is not, UNKNOWN is held by no MBS session of the SMF */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    establishment_ready(f.sess);
+
+    n = join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN);
+    n += join_entry(container + n, MBS_JOIN_TMGI_B, MBS_JOIN_OPERATION_JOIN);
+    n += join_entry(container + n, MBS_JOIN_TMGI_UNKNOWN, MBS_JOIN_OPERATION_JOIN);
+    establishment_take(f.sess, container, n);
+
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == 3 * 9);
+    if (length == 3 * 9) {
+        /* octet 4: Rejection cause (bits 6 to 8) and MBS decision (bits 1 to 3); octet 5: no addresses, timers or keys */
+        CHECK(received[0] == JOIN_DECISION_ACCEPTED && received[1] == 0 && received[2] == 6);
+        CHECK(received[9] == ((2 << 5) | 0x3) && received[10] == 0 && received[11] == 6);     /* not authorized */
+        CHECK(received[18] == JOIN_DECISION_REJECTED_NO_CONTEXT && received[19] == 0);        /* session context not found */
+    }
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_b, f.sess->id));
+
+    /* the N2 SM information of the ACCEPT names the MBS session that the UE joined */
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 1 && strcmp(ids[0], MBS_JOIN_TMGI_A) == 0);
+
+    /* the decision is taken once for the request: the ACCEPT built again says the same and joins nothing more */
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == 3 * 9 && received[0] == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_num_joined_ues(f.mbs_a) == 1 && smf_mbs_sess_num_joined_ues(f.mbs_b) == 0);
+
+    /* the PDU session is established whatever the decisions: the UE that is refused every join has it too */
+    join_fixture_final(&f);
+    join_fixture_init(&f, JOIN_DATA_REVOKED, false);
+    establishment_ready(f.sess);
+    n = join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN);
+    establishment_take(f.sess, container, n);
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == 9 && received[0] == ((2 << 5) | 0x3));
+    CHECK(smf_mbs_sess_num_joined_ues(f.mbs_a) == 0);
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 0);
+    join_fixture_final(&f);
+
+    /* no subscription data of the UE cached: not authorized */
+    join_fixture_init(&f, NULL, false);
+    establishment_ready(f.sess);
+    establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == 9 && received[0] == ((2 << 5) | 0x3));
+    join_fixture_final(&f);
+
+    /* a request without the IE has an ACCEPT without it; so has one that only leaves a session (there is none to leave) */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    establishment_ready(f.sess);
+    establishment_take(f.sess, NULL, 0);
+    CHECK(establishment_accept_received_container(f.sess, received, sizeof(received)) == 0);
+    join_fixture_final(&f);
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    establishment_ready(f.sess);
+    establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_LEAVE));
+    CHECK(establishment_accept_received_container(f.sess, received, sizeof(received)) == 0);
+    CHECK(smf_mbs_sess_num_joined_ues(f.mbs_a) == 0);
+    join_fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -8761,6 +8904,7 @@ int main(void)
     test_pdu_session_is_used_after_a_refused_join();
     test_setup_transfer_names_the_joined_mbs_sessions();
     test_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions();
+    test_establishment_with_a_join();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 

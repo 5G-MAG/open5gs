@@ -270,8 +270,11 @@ int smf_mbs_nas_build_received_mbs_container(
             continue;
 
         if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
-            if (info->mbs_sess_found) {
+            if (info->mbs_sess_found && !info->rejection_cause) {
                 decision = SMF_MBS_NAS_DECISION_JOIN_ACCEPTED;
+            } else if (info->mbs_sess_found) {
+                decision = SMF_MBS_NAS_DECISION_JOIN_REJECTED;
+                cause = info->rejection_cause;
             } else {
                 decision = SMF_MBS_NAS_DECISION_JOIN_REJECTED;
                 cause = SMF_MBS_NAS_CAUSE_SESSION_CONTEXT_NOT_FOUND;

@@ -51,6 +51,11 @@ typedef struct smf_mbs_nas_session_info_s {
                                            * convention as
                                            * ogs_ngap_ASN_to_5gs_tmgi() */
 
+    /* Set by the caller for a join of a session found that it refuses: the
+     * Rejection cause of its Received MBS information (TS 24.501 V19.9.0
+     * clause 9.11.4.31; 0: none, the join is accepted). */
+    uint8_t rejection_cause;
+
     /* Set by the caller's own correlation step (gsm_handle_pdu_session_
      * modification_request(), src/smf/gsm-handler.c), NOT by
      * smf_mbs_nas_parse_requested_mbs_container() itself -- this parser has
