@@ -8796,6 +8796,204 @@ static void test_establishment_with_a_join(void)
     join_fixture_final(&f);
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * The shared NG-U tunnel of an NG-RAN node in the ContextUpdate of a multicast MBS session.
+ *
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1:
+ * “If the MB-SMF supports a deployment where NG-U termination can be shared by multiple NG-RAN nodes, the MB-SMF shall check the information (e.g. NG-RAN Node ID, NG-U DL F-TEID, etc.) carried in the N2 MBS Session Management Container in step 1, and accordingly determine whether to maintain the existing shared NG-U tunnel or request the MB-UPF to establish new shared NG-U tunnel or release the existing shared NG-U tunnel, as specified in clause 7.2.1.4 and clause 7.2.2.4 of 3GPP TS 23.247 [14].”
+ * (case 05ccf2e7519b)
+ * ------------------------------------------------------------------------------------------------------------------ */
+
+/* The container an NG-RAN node gives: MBS Distribution Setup Request Transfer, or with \p release the MBS Distribution Release
+ * Request Transfer, with the Shared NG-U Unicast TNL Information when \p addr is not NULL */
+static ogs_pkbuf_t *encode_distribution_request(bool release, const char *addr, uint32_t teid)
+{
+    ogs_tmgi_t tmgi;
+    NGAP_UPTransportLayerInformation_t *up = NULL;
+    ogs_pkbuf_t *pkbuf;
+
+    make_tmgi_for_test(&tmgi, "AF0ECE");
+    if (addr) {
+        NGAP_GTPTunnel_t *gtp = CALLOC(1, sizeof(*gtp));
+        struct in_addr a4;
+        ogs_ip_t ip;
+
+        memset(&ip, 0, sizeof(ip));
+        inet_pton(AF_INET, addr, &a4);
+        ip.ipv4 = 1;
+        ip.addr = a4.s_addr;
+        ip.len = OGS_IPV4_LEN;
+        up = CALLOC(1, sizeof(*up));
+        ogs_asn_ip_to_BIT_STRING(&ip, &gtp->transportLayerAddress);
+        ogs_asn_uint32_to_OCTET_STRING(teid, &gtp->gTP_TEID);
+        up->present = NGAP_UPTransportLayerInformation_PR_gTPTunnel;
+        up->choice.gTPTunnel = gtp;
+    }
+    if (release) {
+        NGAP_MBS_DistributionReleaseRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        transfer.mBS_SessionID = CALLOC(1, sizeof(*transfer.mBS_SessionID));
+        ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &transfer.mBS_SessionID->tMGI);
+        transfer.sharedNGU_UnicastTNLInformation = up;
+        transfer.cause = CALLOC(1, sizeof(*transfer.cause));
+        transfer.cause->present = NGAP_Cause_PR_radioNetwork;
+        transfer.cause->choice.radioNetwork = NGAP_CauseRadioNetwork_unspecified;
+        pkbuf = ogs_asn_encode(&asn_DEF_NGAP_MBS_DistributionReleaseRequestTransfer, &transfer);
+    } else {
+        NGAP_MBS_DistributionSetupRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        transfer.mBS_SessionID = CALLOC(1, sizeof(*transfer.mBS_SessionID));
+        ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &transfer.mBS_SessionID->tMGI);
+        transfer.sharedNGU_UnicastTNLInformation = up;
+        pkbuf = ogs_asn_encode(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer);
+    }
+    return pkbuf;
+}
+
+static ogs_ip_t ip4_of(const char *text)
+{
+    ogs_ip_t ip;
+    struct in_addr a4;
+
+    memset(&ip, 0, sizeof(ip));
+    inet_pton(AF_INET, text, &a4);
+    ip.ipv4 = 1;
+    ip.addr = a4.s_addr;
+    ip.len = OGS_IPV4_LEN;
+    return ip;
+}
+
+static void test_shared_ngu_tunnel_of_a_multicast_session(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_mbs_tunnel_changes_t changes;
+    ogs_pkbuf_t *container;
+    ogs_ip_t addr, got;
+    bool has_tunnel;
+    uint32_t teid;
+    smf_mbs_dl_tunnel_t *tunnel;
+    uint16_t shared_id;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+
+    /* the containers: with the Shared NG-U Unicast TNL Information, and without it (multicast transport) */
+    container = encode_distribution_request(false, "10.1.2.3", 0x1001);
+    CHECK(container != NULL);
+    if (container) {
+        memset(&got, 0, sizeof(got));
+        teid = 0;
+        has_tunnel = false;
+        CHECK(smf_mbs_n3mb_parse_distribution_request_transfer(container, false, &has_tunnel, &got, &teid));
+        addr = ip4_of("10.1.2.3");
+        CHECK(has_tunnel && teid == 0x1001 && got.ipv4 && got.addr == addr.addr);
+        ogs_pkbuf_free(container);
+    }
+    container = encode_distribution_request(false, NULL, 0);
+    CHECK(container != NULL);
+    if (container) {
+        has_tunnel = true;
+        CHECK(smf_mbs_n3mb_parse_distribution_request_transfer(container, false, &has_tunnel, &got, &teid));
+        CHECK(!has_tunnel);
+        ogs_pkbuf_free(container);
+    }
+    container = encode_distribution_request(true, "10.1.2.3", 0x1001);
+    CHECK(container != NULL);
+    if (container) {
+        has_tunnel = false;
+        teid = 0;
+        CHECK(smf_mbs_n3mb_parse_distribution_request_transfer(container, true, &has_tunnel, &got, &teid));
+        CHECK(has_tunnel && teid == 0x1001);
+        ogs_pkbuf_free(container);
+    }
+
+    /* the first NG-RAN node that gives a tunnel has it set up at the MB-UPF */
+    memset(&changes, 0, sizeof(changes));
+    addr = ip4_of("10.1.2.3");
+    CHECK(smf_mbs_sess_take_shared_ngu_tunnel(mbs_sess, "ran-1", &addr, 0x1001, &changes) == 1);
+    CHECK(changes.count == 1 && changes.change[0].has_add && !changes.change[0].has_remove);
+    CHECK(changes.change[0].add_teid == 0x1001 && changes.change[0].add_id != 0);
+    shared_id = changes.change[0].add_id;
+
+    /* the same node gives the same tunnel again: the existing tunnel is kept */
+    memset(&changes, 0, sizeof(changes));
+    CHECK(smf_mbs_sess_take_shared_ngu_tunnel(mbs_sess, "ran-1", &addr, 0x1001, &changes) == 0 && changes.count == 0);
+
+    /* another node of the same shared NG-U termination gives the same tunnel: the MB-UPF has it already */
+    memset(&changes, 0, sizeof(changes));
+    CHECK(smf_mbs_sess_take_shared_ngu_tunnel(mbs_sess, "ran-2", &addr, 0x1001, &changes) == 0 && changes.count == 0);
+    tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, "ran-2");
+    CHECK(tunnel != NULL && tunnel->unicast_params_id == shared_id);
+
+    /* a node with a tunnel of its own gets one at the MB-UPF */
+    memset(&changes, 0, sizeof(changes));
+    addr = ip4_of("10.9.9.9");
+    CHECK(smf_mbs_sess_take_shared_ngu_tunnel(mbs_sess, "ran-3", &addr, 0x2002, &changes) == 1);
+    CHECK(changes.count == 1 && changes.change[0].has_add && changes.change[0].add_id != shared_id);
+
+    /* a node that leaves the shared tunnel while another node uses it does not take it away from the MB-UPF */
+    memset(&changes, 0, sizeof(changes));
+    CHECK(smf_mbs_sess_release_shared_ngu_tunnel(mbs_sess, "ran-1", &changes) == 0 && changes.count == 0);
+    CHECK(smf_mbs_sess_dl_tunnel_find(mbs_sess, "ran-1") == NULL && smf_mbs_sess_dl_tunnel_find(mbs_sess, "ran-2") != NULL);
+
+    /* the last node that uses it releases it at the MB-UPF */
+    memset(&changes, 0, sizeof(changes));
+    CHECK(smf_mbs_sess_release_shared_ngu_tunnel(mbs_sess, "ran-2", &changes) == 1);
+    CHECK(changes.count == 1 && changes.change[0].has_remove && !changes.change[0].has_add &&
+            changes.change[0].remove_id == shared_id);
+
+    /* a node that is not in the context releases nothing */
+    memset(&changes, 0, sizeof(changes));
+    CHECK(smf_mbs_sess_release_shared_ngu_tunnel(mbs_sess, "ran-9", &changes) == 0 && changes.count == 0);
+
+    /* a node that gives another tunnel: the new one is added and the old one, used by no other node, is removed */
+    memset(&changes, 0, sizeof(changes));
+    addr = ip4_of("10.9.9.10");
+    CHECK(smf_mbs_sess_take_shared_ngu_tunnel(mbs_sess, "ran-3", &addr, 0x2003, &changes) == 2);
+    CHECK(changes.count == 1 && changes.change[0].has_add && changes.change[0].has_remove &&
+            changes.change[0].add_id != changes.change[0].remove_id);
+
+    /* the answer to the node that gave a tunnel has no multicast tunnel; to one that did not, it has (TS 38.413 V19.4.0
+     * clause 8.18.1.2: “If the Shared NG-U Unicast TNL Information IE is not included in the MBS Distribution Setup Request
+     * Transfer IE in the DISTRIBUTION SETUP REQUEST message, the MB-SMF shall interpret that the IP multicast is used for
+     * this shared NG-U transport, and include the Shared NG-U Multicast TNL Information IE in the MBS Distribution Setup
+     * Response Transfer IE in the DISTRIBUTION SETUP RESPONSE message.”) */
+    {
+        smf_mbs_qos_flow_t *flow = ogs_calloc(1, sizeof(*flow));
+        int with_multicast;
+
+        flow->qfi = 1;
+        flow->five_qi = 9;
+        ogs_list_add(&mbs_sess->mbs_qos_flow_list, flow);
+        mbs_sess->ll_ssm.dest_ip_addr = ip4_of("232.1.2.3");
+        mbs_sess->ll_ssm.src_ip_addr = ip4_of("10.0.0.1");
+        mbs_sess->c_teid = 0x77;
+
+        for (with_multicast = 1; with_multicast >= 0; with_multicast--) {
+            ogs_pkbuf_t *transfer = ngap_build_distribution_setup_response_transfer(mbs_sess, !with_multicast);
+            NGAP_MBS_DistributionSetupResponseTransfer_t decoded;
+
+            CHECK(transfer != NULL);
+            if (!transfer)
+                continue;
+            memset(&decoded, 0, sizeof(decoded));
+            CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &decoded, sizeof(decoded), transfer) ==
+                    OGS_OK);
+            CHECK((decoded.sharedNGU_MulticastTNLInformation != NULL) == (with_multicast == 1));
+            ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &decoded);
+            ogs_pkbuf_free(transfer);
+        }
+        ogs_list_remove(&mbs_sess->mbs_qos_flow_list, flow);
+        ogs_free(flow);
+    }
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -8905,6 +9103,7 @@ int main(void)
     test_setup_transfer_names_the_joined_mbs_sessions();
     test_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions();
     test_establishment_with_a_join();
+    test_shared_ngu_tunnel_of_a_multicast_session();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 

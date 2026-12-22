@@ -1582,7 +1582,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const og
     return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &message);
 }
 
-ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess)
+ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess, bool unicast_tunnel)
 {
     /*
     maxnoofMBSQoSFlows - Maximum no. of QoS Flows allowed within one MBS session. Value is 64.
@@ -1640,29 +1640,26 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
     }
 
     /*
-     * Shared NG-U Multicast TNL Information (O, 9.3.2.16), the IP multicast address, the source address and the GTP-TEID
-     * at the 5GC. TS 38.413 V19.4.0 clause 8.18.1.2: "If the Shared NG-U Unicast TNL Information IE is not included in
-     * the MBS Distribution Setup Request Transfer IE in the DISTRIBUTION SETUP REQUEST message, the MB-SMF shall
-     * interpret that the IP multicast is used for this shared NG-U transport, and include the Shared NG-U Multicast TNL
-     * Information IE in the MBS Distribution Setup Response Transfer IE in the DISTRIBUTION SETUP RESPONSE message."
-     * This MB-SMF only has the multicast transport (ll_ssm and c_teid, as the Broadcast transfer above relays them); it
-     * does not read the request transfer, so the IE is included for every session. A request that carries the Shared
-     * NG-U Unicast TNL Information, which the clause says the MB-SMF shall use as the downlink termination point, is
-     * not handled: that is not implemented.
+     * Shared NG-U Multicast TNL Information (O, 9.3.2.16): the IP multicast address, the source address and the GTP-TEID
+     * at the 5GC (ll_ssm and c_teid, as the Broadcast transfer above relays them), left out when the NG-RAN node gave
+     * its own unicast tunnel (the request transfer carried the Shared NG-U Unicast TNL Information).
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.18.1.2.
      */
-    sharedNGU_MulticastTNLInformation =
-        CALLOC(1, sizeof(NGAP_SharedNGU_MulticastTNLInformation_t));
-    ogs_assert(sharedNGU_MulticastTNLInformation);
-    message.sharedNGU_MulticastTNLInformation = sharedNGU_MulticastTNLInformation;
+    if (!unicast_tunnel) {
+        sharedNGU_MulticastTNLInformation =
+            CALLOC(1, sizeof(NGAP_SharedNGU_MulticastTNLInformation_t));
+        ogs_assert(sharedNGU_MulticastTNLInformation);
+        message.sharedNGU_MulticastTNLInformation = sharedNGU_MulticastTNLInformation;
 
-    iP_MulticastAddress = &sharedNGU_MulticastTNLInformation->iP_MulticastAddress;
-    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.dest_ip_addr, iP_MulticastAddress);
+        iP_MulticastAddress = &sharedNGU_MulticastTNLInformation->iP_MulticastAddress;
+        ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.dest_ip_addr, iP_MulticastAddress);
 
-    iP_SourceAddress = &sharedNGU_MulticastTNLInformation->iP_SourceAddress;
-    ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.src_ip_addr, iP_SourceAddress);
+        iP_SourceAddress = &sharedNGU_MulticastTNLInformation->iP_SourceAddress;
+        ogs_asn_ip_to_BIT_STRING(&mbs_sess->ll_ssm.src_ip_addr, iP_SourceAddress);
 
-    gTP_TEID = &sharedNGU_MulticastTNLInformation->gTP_TEID;
-    ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, gTP_TEID);
+        gTP_TEID = &sharedNGU_MulticastTNLInformation->gTP_TEID;
+        ogs_asn_uint32_to_OCTET_STRING(mbs_sess->c_teid, gTP_TEID);
+    }
 
     // MBS QoS Flows To Be Setup List (M) -- 9.3.1.236, the same per-flow construction as the Broadcast transfer above;
     // no per-flow Allocation and Retention Priority source exists in this SMF's own schema either, same fixed defaults.

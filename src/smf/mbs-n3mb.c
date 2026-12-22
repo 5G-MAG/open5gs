@@ -143,6 +143,43 @@ bool smf_mbs_n3mb_parse_release_response_transfer(ogs_pkbuf_t *pkbuf, bool has_a
     return ok;
 }
 
+bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, bool release, bool *has_tunnel,
+        ogs_ip_t *addr, uint32_t *teid)
+{
+    bool ok;
+
+    ogs_assert(pkbuf);
+    ogs_assert(has_tunnel);
+    ogs_assert(addr);
+    ogs_assert(teid);
+
+    *has_tunnel = false;
+    if (release) {
+        NGAP_MBS_DistributionReleaseRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        if (ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionReleaseRequestTransfer, &transfer, sizeof(transfer), pkbuf) !=
+                OGS_OK) {
+            ogs_error("MBS Distribution Release Request Transfer: cannot decode");
+            return false;
+        }
+        ok = tunnel_of(transfer.sharedNGU_UnicastTNLInformation, has_tunnel, addr, teid);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionReleaseRequestTransfer, &transfer);
+    } else {
+        NGAP_MBS_DistributionSetupRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        if (ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer, sizeof(transfer), pkbuf) !=
+                OGS_OK) {
+            ogs_error("MBS Distribution Setup Request Transfer: cannot decode");
+            return false;
+        }
+        ok = tunnel_of(transfer.sharedNGU_UnicastTNLInformation, has_tunnel, addr, teid);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer);
+    }
+    return ok;
+}
+
 bool smf_mbs_n3mb_parse_failure_transfer(ogs_pkbuf_t *pkbuf, int *group, long *value)
 {
     NGAP_MBSSessionSetupOrModFailureTransfer_t transfer;
@@ -223,6 +260,111 @@ static int remove_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunne
         tc->remove_id = tunnel->unicast_params_id;
     }
     smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
+    return 1;
+}
+
+static bool same_endpoint(const smf_mbs_dl_tunnel_t *tunnel, const ogs_ip_t *addr, uint32_t teid)
+{
+    return tunnel->teid == teid && tunnel->addr.ipv4 == addr->ipv4 && tunnel->addr.ipv6 == addr->ipv6 &&
+            (addr->ipv4 ? tunnel->addr.addr == addr->addr : memcmp(tunnel->addr.addr6, addr->addr6, OGS_IPV6_LEN) == 0);
+}
+
+/* The tunnel (other than \p except) that the MB-UPF knows under the MBS Unicast Parameters ID \p id */
+static smf_mbs_dl_tunnel_t *tunnel_with_id(smf_mbs_sess_t *mbs_sess, uint16_t id, const smf_mbs_dl_tunnel_t *except)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (tunnel != except && tunnel->unicast_params_id == id)
+            return tunnel;
+    return NULL;
+}
+
+int smf_mbs_sess_take_shared_ngu_tunnel(smf_mbs_sess_t *mbs_sess, const char *ran_id, const ogs_ip_t *addr, uint32_t teid,
+        smf_mbs_tunnel_changes_t *changes)
+{
+    smf_mbs_dl_tunnel_t *old = NULL, *tunnel = NULL, *sharer = NULL;
+    smf_mbs_tunnel_change_t *tc = NULL;
+    uint16_t old_id = 0;
+    bool changed = false;
+    int count = 0;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(ran_id);
+    ogs_assert(addr);
+    ogs_assert(changes);
+
+    /* A node that gives the tunnel it gave before keeps it, nothing is asked of the MB-UPF.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+    old = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
+    if (old && same_endpoint(old, addr, teid))
+        return 0;
+    if (old)
+        old_id = old->unicast_params_id;
+
+    tunnel = smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_id, addr, teid, &changed);
+
+    /* Another NG-RAN node that gave the same tunnel (a shared NG-U termination) has it at the MB-UPF already.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.4. */
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, sharer)
+        if (sharer != tunnel && same_endpoint(sharer, addr, teid))
+            break;
+    if (sharer) {
+        tunnel->unicast_params_id = sharer->unicast_params_id;
+    } else {
+        if (old)
+            tunnel->unicast_params_id = ++mbs_sess->next_dl_tunnel_id;
+        if (changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
+            tc = &changes->change[changes->count++];
+            tc->has_add = true;
+            tc->add_addr = tunnel->addr;
+            tc->add_teid = tunnel->teid;
+            tc->add_id = tunnel->unicast_params_id;
+            count++;
+        }
+    }
+
+    /* The tunnel the node gave before goes when no other node uses it.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.4. */
+    if (old_id && old_id != tunnel->unicast_params_id && !tunnel_with_id(mbs_sess, old_id, tunnel) &&
+            changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
+        if (!tc)
+            tc = &changes->change[changes->count++];
+        tc->has_remove = true;
+        tc->remove_id = old_id;
+        count++;
+    }
+
+    ogs_info("NG-RAN [%s] shared NG-U tunnel TEID[0x%x]%s", ran_id, teid, sharer ? " (shared)" : "");
+    return count;
+}
+
+int smf_mbs_sess_release_shared_ngu_tunnel(smf_mbs_sess_t *mbs_sess, const char *ran_id,
+        smf_mbs_tunnel_changes_t *changes)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    uint16_t id;
+    bool in_use;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(ran_id);
+    ogs_assert(changes);
+
+    tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
+    if (!tunnel)
+        return 0;
+
+    /* The tunnel is released at the MB-UPF only when no other NG-RAN node uses it.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.4. */
+    id = tunnel->unicast_params_id;
+    smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
+    in_use = tunnel_with_id(mbs_sess, id, NULL) != NULL;
+    if (in_use || changes->count >= SMF_MBS_MAX_TUNNEL_CHANGES)
+        return 0;
+
+    changes->change[changes->count].has_remove = true;
+    changes->change[changes->count].remove_id = id;
+    changes->count++;
     return 1;
 }
 

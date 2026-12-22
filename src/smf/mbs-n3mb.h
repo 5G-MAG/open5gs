@@ -43,6 +43,25 @@ bool smf_mbs_n3mb_parse_response_transfer(ogs_pkbuf_t *pkbuf, bool has_area_sess
 bool smf_mbs_n3mb_parse_release_response_transfer(ogs_pkbuf_t *pkbuf, bool has_area_session_id,
         uint16_t area_session_id, bool *has_tunnel, ogs_ip_t *addr, uint32_t *teid);
 
+/* The MBS Distribution Setup Request Transfer (TS 38.413 clause 9.3.5.7) or, with \p release, the MBS Distribution Release
+ * Request Transfer (clause 9.3.5.10) of a multicast MBS session that an NG-RAN node gave the AMF: the shared NG-U unicast
+ * tunnel of the node ("Shared NG-U Unicast TNL Information | O"). Returns false when the container cannot be decoded;
+ * *has_tunnel is false when it carries none (multicast transport). */
+bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, bool release, bool *has_tunnel,
+        ogs_ip_t *addr, uint32_t *teid);
+
+/* The shared NG-U tunnel of the multicast MBS session that the NG-RAN node \p ran_id gave, taken in. NG-RAN nodes that share
+ * a common user plane entity give the same tunnel: the MB-UPF is told of it once, by the first node that gives it, and of
+ * the tunnel a node gave before only when no other node still uses it. The changes for the MB-UPF are recorded in
+ * \p changes (not NULL, room for SMF_MBS_MAX_TUNNEL_CHANGES). Returns the number of changes for the MB-UPF. */
+int smf_mbs_sess_take_shared_ngu_tunnel(smf_mbs_sess_t *mbs_sess, const char *ran_id, const ogs_ip_t *addr, uint32_t teid,
+        smf_mbs_tunnel_changes_t *changes);
+
+/* The NG-RAN node \p ran_id releases its shared NG-U tunnel (or leaves the context of the session): the tunnel is taken
+ * away at the MB-UPF only when no other NG-RAN node uses it. Returns the number of changes for the MB-UPF. */
+int smf_mbs_sess_release_shared_ngu_tunnel(smf_mbs_sess_t *mbs_sess, const char *ran_id,
+        smf_mbs_tunnel_changes_t *changes);
+
 /* The MBS Session Setup or Modification Failure Transfer (clause 9.3.5.6): its Cause as group and value
  * ("Cause | M"). Returns false when the container cannot be decoded. */
 bool smf_mbs_n3mb_parse_failure_transfer(ogs_pkbuf_t *pkbuf, int *group, long *value);

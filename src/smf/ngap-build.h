@@ -57,7 +57,9 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
 ogs_pkbuf_t *ngap_build_broadcast_transport_response_transfer(const ogs_tmgi_t *tmgi);
 ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *tmgi, NGAP_Cause_PR cause_group,
         long cause_value);
-ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess);
+/* The MBS Distribution Setup Response Transfer of a multicast MBS session; with \p unicast_tunnel (the NG-RAN node gave its own
+ * Shared NG-U Unicast TNL Information) it has no Shared NG-U Multicast TNL Information. */
+ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess, bool unicast_tunnel);
 
 /* Multicast Session Activation Request Transfer and Multicast Session Deactivation Request Transfer, TS 38.413 V19.4.0
  * clauses 9.3.5.11 and 9.3.5.12: "MBS Session ID | M" and nothing else */

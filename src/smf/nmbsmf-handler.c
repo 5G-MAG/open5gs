@@ -2203,6 +2203,73 @@ smf_mbs_sess_t *smf_nmbsmf_find_context_session(OpenAPI_mbs_session_id_t *id, bo
     return mbs_sess;
 }
 
+/* The shared NG-U tunnel that the N2 container of the request gives (MBS Distribution Setup Request Transfer) or releases (MBS
+ * Distribution Release Request Transfer), and the tunnels of the NG-RAN nodes of an AMF that leaves the context; the changes
+ * for the MB-UPF are recorded in \p changes. Returns false, with the HTTP status and detail, when the container is not
+ * usable; *unicast tells that the request gave a tunnel (the answer then has no multicast tunnel). */
+static bool context_update_take_shared_ngu(smf_mbs_sess_t *mbs_sess, const OpenAPI_nmbsmf_context_update_req_data_t *request,
+        ogs_sbi_message_t *message, smf_mbs_tunnel_changes_t *changes, bool *unicast, int *status, const char **detail)
+{
+    smf_mbs_shared_node_t *node = NULL, *next = NULL;
+    ogs_pkbuf_t *container = NULL;
+    OpenAPI_ngap_ie_type_e type;
+    bool has_tunnel = false, release;
+    ogs_ip_t addr;
+    uint32_t teid = 0;
+    char *ran_id = NULL;
+
+    *unicast = false;
+    memset(&addr, 0, sizeof(addr));
+
+    /* The NG-RAN nodes of an AMF that leaves the context no longer use their tunnels.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.4. */
+    if (request->is_leave_ind && request->leave_ind) {
+        ogs_list_for_each_safe(&mbs_sess->shared_node_list, next, node)
+            if (strcmp(node->amf_instance_id, request->nfc_instance_id) == 0)
+                smf_mbs_sess_release_shared_ngu_tunnel(mbs_sess, node->ran_id, changes);
+        return true;
+    }
+
+    if (!request->n2_mbs_sm_info || !request->n2_mbs_sm_info->ngap_data ||
+            !request->n2_mbs_sm_info->ngap_data->content_id)
+        return true;
+    type = request->n2_mbs_sm_info->ngap_ie_type;
+    if (type != OpenAPI_ngap_ie_type_MBS_DIS_SETUP_REQ && type != OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ)
+        return true;
+    release = type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ;
+
+    container = ogs_sbi_find_part_by_content_id(message, request->n2_mbs_sm_info->ngap_data->content_id);
+    if (!container)
+        return true;
+    if (!smf_mbs_n3mb_parse_distribution_request_transfer(container, release, &has_tunnel, &addr, &teid)) {
+        *status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        *detail = "Requested ContextUpdate failed, the N2 MBS Session Management Container cannot be decoded";
+        return false;
+    }
+    if (!has_tunnel && !release)
+        return true;            /* multicast transport: no tunnel of the node */
+    if (release && !request->ran_node_id)
+        return true;
+    if (!request->ran_node_id) {
+        /* The node that owns the tunnel is named by the AMF. Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.5. */
+        *status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        *detail = "Requested ContextUpdate failed, [ranNodeId] is missing for the shared NG-U tunnel";
+        return false;
+    }
+
+    ran_id = smf_mbs_ran_id_text(request->ran_node_id);
+    ogs_assert(ran_id);
+    if (release) {
+        smf_mbs_sess_release_shared_ngu_tunnel(mbs_sess, ran_id, changes);
+    } else {
+        smf_mbs_sess_take_shared_ngu_tunnel(mbs_sess, ran_id, &addr, teid, changes);
+        *unicast = true;
+    }
+    ogs_free(ran_id);
+
+    return true;
+}
+
 /*
  * TS 29.532 V18.6.0, Nmbsmf_MBSSession ContextUpdate: TS 23.247 cl.7.2.1.4 steps 3-6 (the AMF invokes this
  * once it receives an NG-RAN node's own Distribution Setup request; this MB-SMF selects/verifies the
@@ -2220,8 +2287,9 @@ smf_mbs_sess_t *smf_nmbsmf_find_context_session(OpenAPI_mbs_session_id_t *id, bo
  * created; this response only needs to relay what MB-UPF already told this MB-SMF.
  *
  * The unicast-DL-tunnel-Info branch (cl.7.2.1.4 step 4, "the MB-SMF only establishes the shared tunnel
- * towards the DL GTP tunnel endpoint...") is genuinely not built -- this AMF never sends that IE yet, so
- * nothing exercises it; tracked as its own follow-up, not guessed at here.
+ * towards the DL GTP tunnel endpoint...") is the Shared NG-U Unicast TNL Information in the N2 container of
+ * the request (context_update_take_shared_ngu()); the dlTunnelInfo attribute of the request is the N19mb
+ * tunnel of an SMF consumer, which is not built.
  */
 bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
@@ -2237,10 +2305,13 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     OpenAPI_ssm_t *LlSsm = NULL;
     OpenAPI_ref_to_binary_data_t *ngap_data = NULL;
     OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
+    smf_mbs_tunnel_changes_t tunnel_changes;
+    bool unicast = false;
 
     ogs_assert(stream);
     ogs_assert(message);
 
+    memset(&tunnel_changes, 0, sizeof(tunnel_changes));
     ContextUpdateReqData = message->NmbsmfContextUpdateReqData;
     if (!ContextUpdateReqData) {
         ogs_error("ContextUpdate: No ContextUpdateReqData");
@@ -2269,6 +2340,17 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return false;
     }
 
+    if (!context_update_take_shared_ngu(mbs_sess, ContextUpdateReqData, message, &tunnel_changes, &unicast,
+                &error_status, &error_detail)) {
+        ogs_warn("ContextUpdate: %s", error_detail);
+        ogs_sbi_server_send_error(stream, error_status, message, "Bad Request", error_detail,
+                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+        return false;
+    }
+    if (tunnel_changes.count && smf_mbs_sess_send_tunnel_changes(mbs_sess, &tunnel_changes) != 0)
+        ogs_error("ContextUpdate: the MB-UPF could not be told of every shared NG-U tunnel change of mbsSessionRef[%s]",
+                mbs_sess->mbs_session_ref);
+
     if ((ContextUpdateReqData->is_leave_ind && ContextUpdateReqData->leave_ind) ||
             context_update_is_release(ContextUpdateReqData)) {
         /* The Leave Indication, or the release of one NG-RAN node of the AMF. Step 2b, TS 29.532 V19.3.0 clause 5.3.2.5.1:
@@ -2292,7 +2374,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return false;
     }
 
-    if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+    if (!unicast && !mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
         // The session exists but this MB-SMF never received a populated LL-SSM from MB-UPF for it (e.g.
         // MB-UPF's own PFCP establishment for this session is still pending, or failed silently upstream
         // of this handler) -- honestly reported, not fabricated.
@@ -2308,8 +2390,12 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
      * MBS session context ... to enable subsequent signalling towards that AMF." */
     smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
 
-    LlSsm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
-    ogs_assert(LlSsm);
+    /* The multicast transport address and the common TEID are for an NG-RAN node that did not give a tunnel of its own.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.4. */
+    if (!unicast) {
+        LlSsm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
+        ogs_assert(LlSsm);
+    }
 
     memset(&sendmsg, 0, sizeof(sendmsg));
 
@@ -2318,9 +2404,10 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     // its own NGAP DISTRIBUTION SETUP RESPONSE, see ngap_build_distribution_setup_response_transfer()'s
     // own comments for what it contains and what it deliberately omits.
     sendmsg.part[sendmsg.num_of_part].pkbuf =
-            ngap_build_distribution_setup_response_transfer(mbs_sess);
+            ngap_build_distribution_setup_response_transfer(mbs_sess, unicast);
     if (!sendmsg.part[sendmsg.num_of_part].pkbuf) {
-        OpenAPI_ssm_free(LlSsm);
+        if (LlSsm)
+            OpenAPI_ssm_free(LlSsm);
         ogs_error("ContextUpdate: could not build MBS Distribution Setup Response Transfer");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
                 message, "Internal Server Error",
@@ -2338,7 +2425,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_assert(n2_mbs_sm_info);
 
     ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
-            LlSsm, true /* is_c_teid */, (int)mbs_sess->c_teid, n2_mbs_sm_info);
+            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : (int)mbs_sess->c_teid, n2_mbs_sm_info);
     ogs_assert(ContextUpdateRspData);
 
     sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;
