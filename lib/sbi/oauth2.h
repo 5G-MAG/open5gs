@@ -207,6 +207,36 @@ void ogs_sbi_oauth2_check_request(
         const ogs_sbi_oauth2_check_t *check, const char *authorization, ogs_sbi_oauth2_result_t *result);
 void ogs_sbi_oauth2_result_clear(ogs_sbi_oauth2_result_t *result);
 
+/*
+ * Whether a request is one for an API that an access token protects, and for which service and API version: the first two path
+ * segments are the name of a service (a ServiceName of TS 29.510 clause 6.1.6.3.11) and the API version. Not protected are the
+ * services of the NRF (Nnrf_NFManagement, Nnrf_NFDiscovery), the notify operations (a resource named like "...notify": OAuth 2.0
+ * is not used for them) and what is no service (the callbacks of Namf and Nsmf, the Nnrf_AccessToken endpoints).
+ */
+bool ogs_sbi_oauth2_request_service(
+        const ogs_sbi_request_t *request, char *service, size_t service_size, char *version, size_t version_size);
+/*
+ * The NF instance id and the NF type that the audience of a token for the service has to name: the NF instance of the process, or
+ * the collocated NF instance (the MB-SMF of an SMF process) that offers the service.
+ */
+void ogs_sbi_oauth2_own_identity(const char *service, const char **nf_instance_id, OpenAPI_nf_type_e *nf_type);
+/* The 401 or 403 response of TS 29.500 clause 6.7.3 for a rejected request (the challenge, and the ProblemDetails if there is a cause) */
+ogs_sbi_response_t *ogs_sbi_oauth2_build_rejection(const ogs_sbi_oauth2_result_t *result);
+/*
+ * The check of a request at the NF service producer, with the NRF key and issuer of the configuration: NULL when the request may
+ * go on (it needs no token, or it carries a valid one), otherwise the response that rejects it. api_root is the scheme and the
+ * authority of the server that received it (the realm of the challenge is {api_root}/{service}/{version}). An NF that is set
+ * to require a token and has no key to check one with rejects every request that a token protects.
+ */
+ogs_sbi_response_t *ogs_sbi_oauth2_server_check(
+        const ogs_sbi_request_t *request, const char *api_root,
+        const char *own_nf_instance_id, OpenAPI_nf_type_e own_nf_type, int64_t now);
+/*
+ * Called by ogs_sbi_server_handler() for each request when the NF requires a token: answers a request that the check rejects on
+ * its stream (data is the stream id handed to the server callback) and returns true, so the request is not queued.
+ */
+bool ogs_sbi_oauth2_server_reject(ogs_sbi_request_t *request, void *data);
+
 /* ---------------------------------------------------------------- the NF service consumer */
 
 /* The token cache of the consumer: one token per (target NF type, scope) */

@@ -1275,6 +1275,199 @@ void ogs_sbi_oauth2_result_clear(ogs_sbi_oauth2_result_t *result)
     memset(result, 0, sizeof(*result));
 }
 
+/* ---------------------------------------------------------------- the check of a request at the NF service producer */
+
+/* A path segment of the request URI: the start and the length of the segment that begins at *path; *path moves to the next */
+static bool next_segment(const char **path, const char **segment, size_t *length)
+{
+    const char *p = *path;
+
+    if (!p || *p != '/') return false;
+    p++;
+    *segment = p;
+    p += strcspn(p, "/?#");
+    *length = (size_t)(p - *segment);
+    *path = p;
+    return true;
+}
+
+bool ogs_sbi_oauth2_request_service(
+        const ogs_sbi_request_t *request, char *service, size_t service_size, char *version, size_t version_size)
+{
+    const char *path, *segment;
+    size_t length;
+    int service_id;
+
+    if (!request || !request->h.uri) return false;
+    path = request->h.uri;
+    /* a full URI carries the scheme and the authority in front of the path */
+    if (path[0] != '/') {
+        path = strstr(path, "://");
+        if (!path) return false;
+        path = strchr(path + 3, '/');
+        if (!path) return false;
+    }
+
+    if (!next_segment(&path, &segment, &length) || length == 0 || length >= service_size) return false;
+    memcpy(service, segment, length);
+    service[length] = '\0';
+    if (!next_segment(&path, &segment, &length) || length == 0 || length >= version_size) return false;
+    memcpy(version, segment, length);
+    version[length] = '\0';
+
+    /* the id of a service name; the ones from 1000 on are internal (the callbacks) and no ServiceName of TS 29.510 */
+    service_id = ogs_sbi_service_name_id_from_string(service);
+    if (service_id == OpenAPI_service_name_NULL || service_id >= 1000) return false;
+    /* the NRF decides on its own services; the endpoints of Nnrf_AccessToken are the way to a token */
+    if (!strncmp(service, "nnrf-", 5)) return false;
+
+    /* the notify operations: OAuth 2.0 access token is not used. Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3. */
+    while (next_segment(&path, &segment, &length))
+        if (length >= 6 && !strncmp(segment + length - 6, "notify", 6)) return false;
+    return true;
+}
+
+void ogs_sbi_oauth2_own_identity(const char *service, const char **nf_instance_id, OpenAPI_nf_type_e *nf_type)
+{
+    ogs_sbi_nf_instance_t *self = ogs_sbi_self()->nf_instance;
+    ogs_collocated_nf_instance_t *collocated = NULL;
+    OpenAPI_nf_type_e offered_by = OpenAPI_nf_type_NULL;
+    int service_id;
+
+    ogs_assert(nf_instance_id);
+    ogs_assert(nf_type);
+    *nf_instance_id = self ? self->id : NULL;
+    *nf_type = self ? self->nf_type : OpenAPI_nf_type_NULL;
+    if (!self || !service) return;
+
+    /* the audience of a token for a service of a collocated NF instance names that instance (the MB-SMF of an SMF process) */
+    service_id = ogs_sbi_service_name_id_from_string(service);
+    if (service_id != OpenAPI_service_name_NULL && service_id < 1000)
+        offered_by = ogs_sbi_service_name_to_nf_type(service_id);
+    if (offered_by == OpenAPI_nf_type_NULL || offered_by == self->nf_type) return;
+    ogs_list_for_each(&self->collocated_nf_list, collocated) {
+        if (ogs_nf_type_from_collocated_nf_type(collocated->nf_type) == offered_by) {
+            *nf_instance_id = collocated->nf_instance_id;
+            *nf_type = offered_by;
+            return;
+        }
+    }
+}
+
+ogs_sbi_response_t *ogs_sbi_oauth2_build_rejection(const ogs_sbi_oauth2_result_t *result)
+{
+    ogs_sbi_response_t *response = ogs_sbi_response_new();
+    cJSON *problem, *params, *param;
+    char *names, *saveptr = NULL, *name;
+
+    ogs_assert(result);
+    ogs_assert(response);
+    response->status = result->status;
+    if (result->www_authenticate)
+        ogs_sbi_header_set(response->http.headers, "WWW-Authenticate", result->www_authenticate);
+    if (!result->cause) return response;
+
+    /* a claim that is missing or does not match is named in invalidParams. Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3. */
+    problem = cJSON_CreateObject();
+    ogs_assert(problem);
+    cJSON_AddStringToObject(problem, "title", result->status == OGS_SBI_HTTP_STATUS_UNAUTHORIZED ?
+            "Claim missing in the access token" : "Claim of the access token does not match");
+    cJSON_AddNumberToObject(problem, "status", result->status);
+    if (result->detail) cJSON_AddStringToObject(problem, "detail", result->detail);
+    cJSON_AddStringToObject(problem, "cause", result->cause);
+    if (result->invalid_param) {
+        params = cJSON_AddArrayToObject(problem, "invalidParams");
+        ogs_assert(params);
+        names = ogs_strdup(result->invalid_param);
+        for (name = strtok_r(names, " ", &saveptr); name; name = strtok_r(NULL, " ", &saveptr)) {
+            param = cJSON_CreateObject();
+            ogs_assert(param);
+            cJSON_AddStringToObject(param, "param", name);
+            cJSON_AddStringToObject(param, "reason", result->status == OGS_SBI_HTTP_STATUS_UNAUTHORIZED ?
+                    "missing claim" : "mismatching claim");
+            cJSON_AddItemToArray(params, param);
+        }
+        ogs_free(names);
+    }
+    response->http.content = cJSON_PrintUnformatted(problem);
+    ogs_assert(response->http.content);
+    response->http.content_length = strlen(response->http.content);
+    cJSON_Delete(problem);
+    ogs_sbi_header_set(response->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_PROBLEM_TYPE);
+    return response;
+}
+
+ogs_sbi_response_t *ogs_sbi_oauth2_server_check(
+        const ogs_sbi_request_t *request, const char *api_root,
+        const char *own_nf_instance_id, OpenAPI_nf_type_e own_nf_type, int64_t now)
+{
+    ogs_sbi_oauth2_config_t *config = ogs_sbi_oauth2_config();
+    ogs_sbi_oauth2_check_t check;
+    ogs_sbi_oauth2_result_t result;
+    ogs_sbi_response_t *response;
+    char service[64], version[16], *realm;
+
+    ogs_assert(request);
+    ogs_assert(api_root);
+    if (!ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)))
+        return NULL;
+
+    realm = ogs_msprintf("%s/%s/%s", api_root, service, version);
+    memset(&check, 0, sizeof(check));
+    check.own_nf_instance_id = own_nf_instance_id;
+    check.own_nf_type = own_nf_type;
+    check.service_name = service;
+    check.realm = realm;
+    check.issuer = config->issuer;
+    check.key = ogs_sbi_oauth2_issuer_key();
+    check.now = now;
+    ogs_sbi_oauth2_check_request(&check, ogs_sbi_oauth2_header_get(request->http.headers, "Authorization"), &result);
+    ogs_free(realm);
+    if (result.status == 0) {
+        ogs_sbi_oauth2_result_clear(&result);
+        return NULL;
+    }
+
+    ogs_warn("[%s] Access token rejected [%d] %s", service, result.status, result.detail ? result.detail : "");
+    response = ogs_sbi_oauth2_build_rejection(&result);
+    ogs_sbi_oauth2_result_clear(&result);
+    return response;
+}
+
+bool ogs_sbi_oauth2_server_reject(ogs_sbi_request_t *request, void *data)
+{
+    ogs_sbi_stream_t *stream;
+    ogs_sbi_server_t *server;
+    ogs_sbi_response_t *response;
+    char service[64], version[16], *api_root;
+    const char *own_nf_instance_id = NULL;
+    OpenAPI_nf_type_e own_nf_type = OpenAPI_nf_type_NULL;
+
+    ogs_assert(request);
+    ogs_assert(data);
+    if (!ogs_sbi_oauth2_config()->require_token) return false;
+    if (!ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)))
+        return false;
+
+    stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
+    if (!stream) {
+        ogs_error("STREAM has already been removed [%d]", (int)OGS_POINTER_TO_UINT(data));
+        return false;
+    }
+    server = ogs_sbi_server_from_stream(stream);
+    api_root = ogs_sbi_server_uri(server, NULL);
+    ogs_assert(api_root);
+    ogs_sbi_oauth2_own_identity(service, &own_nf_instance_id, &own_nf_type);
+
+    response = ogs_sbi_oauth2_server_check(request, api_root, own_nf_instance_id, own_nf_type, (int64_t)time(NULL));
+    ogs_free(api_root);
+    if (!response) return false;
+    /* the request is answered either way, it must not reach the state machine as well */
+    if (!ogs_sbi_server_send_response(stream, response))
+        ogs_error("Cannot send the rejection of a request [%s]", service);
+    return true;
+}
+
 /* ---------------------------------------------------------------- the token cache of the NF service consumer */
 
 typedef struct token_entry_s {

@@ -719,6 +719,202 @@ static void test_request_helpers(void)
     CHECK(ogs_sbi_oauth2_token_req_parse_json("not json", &req) == OGS_ERROR);
 }
 
+/* A request of a consumer to the API of a service: the Authorization header as HTTP/2 sends it, in lower case */
+static ogs_sbi_request_t *api_request(const char *uri, const char *authorization)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup(uri);
+    if (authorization) ogs_sbi_header_set(request->http.headers, "authorization", authorization);
+    return request;
+}
+
+/*
+ * One request through the check of the NF service producer: the answer (NULL: let through), its status, its challenge, and the
+ * cause of its ProblemDetails, if any.
+ */
+static void expect_response(const char *what, const char *uri, const char *authorization,
+        int status, const char *www_authenticate, const char *cause)
+{
+    ogs_sbi_request_t *request = api_request(uri, authorization);
+    ogs_sbi_response_t *response = ogs_sbi_oauth2_server_check(
+            request, "http://127.0.0.4:7777", MBSMF_ID, OpenAPI_nf_type_MB_SMF, 1000);
+    const char *challenge = response ? ogs_sbi_oauth2_header_get(response->http.headers, "WWW-Authenticate") : NULL;
+
+    checks++;
+    if ((!response && status != 0) || (response && response->status != status)) {
+        failures++;
+        fprintf(stderr, "FAIL [%s]: status %d, expected %d\n", what, response ? response->status : 0, status);
+    }
+    checks++;
+    if ((challenge == NULL) != (www_authenticate == NULL) || (challenge && strcmp(challenge, www_authenticate) != 0)) {
+        failures++;
+        fprintf(stderr, "FAIL [%s]: challenge [%s], expected [%s]\n", what, challenge ? challenge : "(none)",
+                www_authenticate ? www_authenticate : "(none)");
+    }
+    checks++;
+    if (cause) {
+        char *needle = ogs_msprintf("\"cause\":\"%s\"", cause);
+
+        if (!response || !response->http.content || !strstr(response->http.content, needle) ||
+                strcmp(ogs_sbi_oauth2_header_get(response->http.headers, "Content-Type"), "application/problem+json") != 0) {
+            failures++;
+            fprintf(stderr, "FAIL [%s]: no ProblemDetails with cause %s: [%s]\n", what, cause,
+                    response && response->http.content ? response->http.content : "(no content)");
+        }
+        ogs_free(needle);
+    } else if (response && response->http.content) {
+        failures++;
+        fprintf(stderr, "FAIL [%s]: unexpected content [%s]\n", what, response->http.content);
+    }
+    if (response) ogs_sbi_response_free(response);
+    ogs_sbi_request_free(request);
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 6.7.3: “An NF service producer shall decide to accept or reject an API request without the OAuth2.0 access token in the "Authorization" HTTP request header field, based on local configuration.”
+ * TS 29.500 V19.7.1 clause 6.7.3: “For the notify operation of subscribe/notify semantics service operations, in this release of this specification OAuth 2.0 access token is not used.”
+ */
+static void test_server_check(const char *priv, const char *other_priv)
+{
+    ogs_sbi_oauth2_key_t *key = ogs_sbi_oauth2_key_load_private(priv);
+    ogs_sbi_oauth2_key_t *other = ogs_sbi_oauth2_key_load_private(other_priv);
+    char *pubfile = pub_path(priv), *good, *auth;
+    ogs_sbi_oauth2_config_t *config = ogs_sbi_oauth2_config();
+    ogs_sbi_request_t *request;
+    char service[64], version[16];
+    const char *tmgi = "/nmbsmf-tmgi/v1/tmgi";
+    const char *challenge = "Bearer realm=\"http://127.0.0.4:7777/nmbsmf-tmgi/v1\"";
+    char *challenge_invalid = ogs_msprintf("%s, error=\"invalid_token\"", challenge);
+
+    CHECK(key && other);
+    if (!key || !other) return;
+
+    /* the requests that a token protects: the API of a service, not the notifications, not the NRF, not what is no service */
+    request = api_request(tmgi, NULL);
+    CHECK(ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)));
+    CHECK_STR("nmbsmf-tmgi", service);
+    CHECK_STR("v1", version);
+    ogs_sbi_request_free(request);
+    request = api_request("/nmbsmf-tmgi/v1/tmgi?x=1", NULL);
+    CHECK(ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)));
+    CHECK_STR("v1", version);
+    ogs_sbi_request_free(request);
+    request = api_request("/nnrf-nfm/v1/nf-instances", NULL);
+    CHECK(!ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)));
+    ogs_sbi_request_free(request);
+    request = api_request("/namf-callback/v1/imsi-001010000000001/sdm-change-notify", NULL);
+    CHECK(!ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)));
+    ogs_sbi_request_free(request);
+    request = api_request("/nsmf-callback/v1/sm-contexts/1/update", NULL);
+    CHECK(!ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)));
+    ogs_sbi_request_free(request);
+    request = api_request("/nchf-convergedcharging/v3/mbs-charging-notify/1", NULL);
+    CHECK(!ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)));
+    ogs_sbi_request_free(request);
+    request = api_request("/oauth2/token", NULL);
+    CHECK(!ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)));
+    ogs_sbi_request_free(request);
+    request = api_request("/something/v1/else", NULL);
+    CHECK(!ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)));
+    ogs_sbi_request_free(request);
+    request = api_request("/nmbsmf-tmgi", NULL);
+    CHECK(!ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)));
+    ogs_sbi_request_free(request);
+
+    /* the NF is set up to accept the tokens of one NRF, by its key */
+    config->issuer = NRF_ID;
+    config->issuer_public_key = pubfile;
+
+    expect_response("no token", tmgi, NULL, 401, challenge, NULL);
+    expect_response("not a bearer token", tmgi, "Basic dXNlcjpwYXNz", 401, challenge, NULL);
+    expect_response("garbage", tmgi, "Bearer abc", 401, challenge_invalid, NULL);
+    /* a request that no token protects is let through whatever it carries */
+    expect_response("notification", "/nchf-convergedcharging/v3/mbs-charging-notify/1", NULL, 0, NULL, NULL);
+    expect_response("the NRF API", "/nnrf-nfm/v1/nf-instances", NULL, 0, NULL, NULL);
+
+    good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, "nmbsmf-tmgi", 1060);
+    auth = ogs_msprintf("Bearer %s", good);
+    expect_response("good token", tmgi, auth, 0, NULL, NULL);
+    ogs_free(auth);
+    ogs_free(good);
+
+    good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, "nmbsmf-tmgi", 1000);
+    auth = ogs_msprintf("Bearer %s", good);
+    expect_response("expired", tmgi, auth, 401, challenge_invalid, NULL);
+    ogs_free(auth);
+    ogs_free(good);
+
+    good = make_token(other, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, "nmbsmf-tmgi", 1060);
+    auth = ogs_msprintf("Bearer %s", good);
+    expect_response("signed by another key", tmgi, auth, 401, challenge_invalid, NULL);
+    ogs_free(auth);
+    ogs_free(good);
+
+    /* the audience is another NF type: 403 with the cause */
+    good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_UDM, NULL, "nmbsmf-tmgi", 1060);
+    auth = ogs_msprintf("Bearer %s", good);
+    expect_response("audience", tmgi, auth, 403, challenge_invalid, "ACCESS_TOKEN_CLAIM_MISMATCH");
+    ogs_free(auth);
+    ogs_free(good);
+
+    /* the scope of another service: 403 insufficient_scope and the scope that is needed, no ProblemDetails */
+    good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, "nmbsmf-mbssession", 1060);
+    auth = ogs_msprintf("Bearer %s", good);
+    {
+        char *insufficient = ogs_msprintf("%s, error=\"insufficient_scope\", scope=\"nmbsmf-tmgi\"", challenge);
+
+        expect_response("scope", tmgi, auth, 403, insufficient, NULL);
+        ogs_free(insufficient);
+    }
+    ogs_free(auth);
+    ogs_free(good);
+
+    /* a token without a claim: 401 with the cause and the names of the claims */
+    {
+        ogs_sbi_oauth2_claims_t claims;
+        char *payload, *token;
+        ogs_sbi_request_t *r;
+        ogs_sbi_response_t *response;
+
+        memset(&claims, 0, sizeof(claims));
+        claims.iss = (char *)NRF_ID;
+        claims.sub = (char *)SMF_ID;
+        claims.is_aud = true;
+        claims.aud_nf_type = OpenAPI_nf_type_MB_SMF;
+        claims.exp = 1060;          /* no scope */
+        payload = ogs_sbi_oauth2_claims_build(&claims);
+        token = ogs_sbi_oauth2_jws_sign(key, "k1", payload);
+        auth = ogs_msprintf("Bearer %s", token);
+        expect_response("claim missing", tmgi, auth, 401, challenge_invalid, "ACCESS_TOKEN_CLAIM_MISSING");
+        r = api_request(tmgi, auth);
+        response = ogs_sbi_oauth2_server_check(r, "http://127.0.0.4:7777", MBSMF_ID, OpenAPI_nf_type_MB_SMF, 1000);
+        CHECK(response && response->http.content && strstr(response->http.content, "\"invalidParams\":[{\"param\":\"scope\"") != NULL);
+        if (response) ogs_sbi_response_free(response);
+        ogs_sbi_request_free(r);
+        ogs_free(auth);
+        ogs_free(token);
+        ogs_free(payload);
+    }
+
+    /* the NF requires a token but has no key to check one with: every request to a protected API is refused */
+    ogs_sbi_oauth2_final();
+    config->issuer = NRF_ID;
+    good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, "nmbsmf-tmgi", 1060);
+    auth = ogs_msprintf("Bearer %s", good);
+    expect_response("no key to check with", tmgi, auth, 401, challenge_invalid, NULL);
+    expect_response("no key, no token", tmgi, NULL, 401, challenge, NULL);
+    ogs_free(auth);
+    ogs_free(good);
+
+    ogs_sbi_oauth2_final();
+    ogs_free(challenge_invalid);
+    ogs_free(pubfile);
+    ogs_sbi_oauth2_key_free(key);
+    ogs_sbi_oauth2_key_free(other);
+}
+
 int main(void)
 {
     char *k1, *k2, *p384;
@@ -739,6 +935,7 @@ int main(void)
     test_producer_check(k1, k2);
     test_cache();
     test_request_helpers();
+    test_server_check(k1, k2);
 
     ogs_free(k1);
     ogs_free(k2);

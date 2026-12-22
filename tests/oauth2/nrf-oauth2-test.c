@@ -574,6 +574,45 @@ static void test_dispatch(void)
     ogs_sbi_request_free(request);
 }
 
+/*
+ * TS 33.501 V19.7.0 clause 13.4.1.1.2: “NF Instance Id or several NF Instance Id(s) of the requested NF Service Producer (audience)”
+ * The audience of a token for a service of a collocated NF instance (the MB-SMF of an SMF process) names that NF instance: the
+ * producer of such a service takes its own identity from the instance that offers the service.
+ */
+static void test_own_identity(void)
+{
+    ogs_sbi_nf_instance_t *self = ogs_sbi_self()->nf_instance;
+    ogs_collocated_nf_instance_t *collocated;
+    const char *id = NULL;
+    OpenAPI_nf_type_e nf_type = OpenAPI_nf_type_NULL;
+
+    /* the NF instance of the process offers its own services */
+    ogs_sbi_oauth2_own_identity("nnrf-nfm", &id, &nf_type);
+    CHECK_STR(self->id, id);
+    CHECK(nf_type == OpenAPI_nf_type_NRF);
+    /* a service of another NF type that no collocated NF instance offers: the process (the check then refuses a wrong audience) */
+    ogs_sbi_oauth2_own_identity("nmbsmf-tmgi", &id, &nf_type);
+    CHECK_STR(self->id, id);
+    CHECK(nf_type == OpenAPI_nf_type_NRF);
+
+    ogs_sbi_nf_instance_add_collocated_nf_type(self, OpenAPI_collocated_nf_type_MB_SMF);
+    collocated = ogs_list_first(&self->collocated_nf_list);
+    ogs_sbi_oauth2_own_identity("nmbsmf-tmgi", &id, &nf_type);
+    CHECK(collocated && id && strcmp(id, collocated->nf_instance_id) == 0 && strcmp(id, self->id) != 0);
+    CHECK(nf_type == OpenAPI_nf_type_MB_SMF);
+    ogs_sbi_oauth2_own_identity("nmbsmf-mbssession", &id, &nf_type);
+    CHECK(collocated && id && strcmp(id, collocated->nf_instance_id) == 0);
+    ogs_sbi_oauth2_own_identity("nnrf-nfm", &id, &nf_type);
+    CHECK_STR(self->id, id);
+    CHECK(nf_type == OpenAPI_nf_type_NRF);
+    /* what is no service name leaves the identity of the process */
+    ogs_sbi_oauth2_own_identity("something-else", &id, &nf_type);
+    CHECK_STR(self->id, id);
+
+    ogs_list_remove(&self->collocated_nf_list, collocated);
+    ogs_collocated_nf_instance_free(collocated);
+}
+
 /* The configuration of the authorization server (the "oauth2" section of the "nrf" mapping) */
 static void test_configuration(void)
 {
@@ -624,6 +663,7 @@ int main(void)
     test_retrieve_key();
     test_retrieve_key_errors();
     test_dispatch();
+    test_own_identity();
 
     ogs_sbi_oauth2_key_free(nrf_key);
     ogs_list_for_each_safe(&ogs_sbi_self()->nf_instance_list, next, nf) {

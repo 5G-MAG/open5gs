@@ -35,6 +35,15 @@ int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
     ogs_assert(request);
     ogs_assert(data);
 
+    /*
+     * An NF that is set to require an access token answers a request that has none, or an invalid one, itself: 401 or 403 with
+     * the challenge, before the request reaches the state machine (nothing changes without "oauth2.require_token").
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3.
+     */
+    if (ogs_sbi_oauth2_config()->require_token &&
+            ogs_sbi_oauth2_server_reject(request, data))
+        return OGS_OK;
+
     e = ogs_event_new(OGS_EVENT_SBI_SERVER);
     ogs_assert(e);
 
