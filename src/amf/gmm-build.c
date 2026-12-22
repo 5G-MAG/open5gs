@@ -170,6 +170,7 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
     /* A UE that indicated itself as an MBSR is told whether it is authorized to operate as an MBSR, or only as a UE.
      * Basis: 3GPP TS 24.501 V19.9.0, clause 5.5.1.2.4. */
     mbsrai = amf_ue_mbsr_authorization(amf_ue);
+    amf_ue->mbsr.indicated = mbsrai;
     if (mbsrai != AMF_MBSR_NO_INFORMATION) {
         registration_accept->presencemask |=
             OGS_NAS_5GS_REGISTRATION_ACCEPT_FEATURE_AUTHORIZATION_INDICATION_PRESENT;
@@ -602,6 +603,15 @@ ogs_pkbuf_t *gmm_build_configuration_update_command(
                 network_daylight_saving_time->value = 1;
             }
         }
+    }
+
+    /* The UE operating as an MBSR is told that its MBSR authorization changed.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 5.4.4.2. */
+    if (param->mbsrai != AMF_MBSR_NO_INFORMATION) {
+        configuration_update_command->presencemask |=
+            OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND_FEATURE_AUTHORIZATION_INDICATION_PRESENT;
+        configuration_update_command->feature_authorization_indication.length = 1;
+        configuration_update_command->feature_authorization_indication.mbsrai = param->mbsrai;
     }
 
     if (param->guti) {

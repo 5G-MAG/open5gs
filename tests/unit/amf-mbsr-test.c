@@ -5,6 +5,7 @@
  *
  * Cases of board 84 (card 375): 259601cd2530 and cadb3c2b08f1 (initial registration, authorized and not authorized),
  * d3852e8d67f8 and 62322189676f (mobility and periodic registration update, authorized and not authorized); all shall.
+ * Cases of card 526: 499aa72e5b8f and e740ffd56e5e (the CONFIGURATION UPDATE COMMAND when the authorization changes), shall.
  * The location and time information of mbsrOperationAllowed is not evaluated: how an Area Code is interpreted into
  * TAIs is open, so the operation stays "not authorized" while such a restriction is present.
  *
@@ -20,6 +21,7 @@
 #include "gmm-build.h"
 #include "gmm-handler.h"
 #include "ngap-handler.h"
+#include "nas-path.h"
 #include "metrics.h"
 
 static int checks, failures;
@@ -396,6 +398,121 @@ static void test_62322189676f_mobility_and_periodic_registration_not_authorized_
     OpenAPI_mbsr_operation_allowed_free(no);
 }
 
+/* The CONFIGURATION UPDATE COMMANDs that the AMF sends (caught by wrapping their sending, ld --wrap) */
+static int num_commands;
+static int command_mbsrai;
+static bool command_has_ie;
+static int command_result;
+
+int __wrap_nas_5gs_send_configuration_update_command(amf_ue_t *amf_ue, gmm_configuration_update_command_param_t *param);
+
+int __wrap_nas_5gs_send_configuration_update_command(amf_ue_t *amf_ue, gmm_configuration_update_command_param_t *param)
+{
+    ogs_nas_5gs_message_t decoded;
+    ogs_pkbuf_t *pkbuf = gmm_build_configuration_update_command(amf_ue, param);
+
+    num_commands++;
+    CHECK(pkbuf != NULL);
+    command_has_ie = false;
+    command_mbsrai = -1;
+    if (pkbuf) {
+        /* no ciphering and no integrity protection with the null algorithms: the security header is 7 octets */
+        CHECK(ogs_pkbuf_pull(pkbuf, 7) != NULL);
+        memset(&decoded, 0, sizeof(decoded));
+        CHECK(ogs_nas_5gmm_decode(&decoded, pkbuf) == OGS_OK);
+        CHECK(decoded.gmm.h.message_type == OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND);
+        if (decoded.gmm.configuration_update_command.presencemask &
+                OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND_FEATURE_AUTHORIZATION_INDICATION_PRESENT) {
+            command_has_ie = true;
+            command_mbsrai = decoded.gmm.configuration_update_command.feature_authorization_indication.mbsrai;
+        }
+        ogs_pkbuf_free(pkbuf);
+    }
+    return command_result;
+}
+
+/* A change of the Access and Mobility Subscription data that the UDM notifies: a replace of mbsrOperationAllowed */
+static void change_mbsr_operation_allowed(amf_ue_t *amf_ue, const char *json_text)
+{
+    OpenAPI_change_item_t *item;
+    cJSON *json = cJSON_Parse(json_text);
+    bool changed = false;
+
+    ogs_assert(json);
+    item = OpenAPI_change_item_create(OpenAPI_change_type_REPLACE, ogs_strdup("/mbsrOperationAllowed"), NULL, false, NULL,
+            false, OpenAPI_any_type_create(json));
+    CHECK(amf_namf_update_mbsr_operation_allowed(item, amf_ue, &changed) == OGS_OK);
+    CHECK(changed);
+    OpenAPI_change_item_free(item);
+}
+
+/* TS 24.501 V19.9.0 clause 5.4.4.2: “When the UE is operating as an MBSR and its status of the MBSR authorization changes to
+ * not authorized for MBSR operation based on the UE subscription and local policy and the UE is allowed to operate as a UE,
+ * then the AMF shall include the Feature authorization indication IE in the CONFIGURATION UPDATE COMMAND message and shall
+ * set the MBSRAI field to "not authorized to operate as MBSR but allowed to operate as a UE"”. */
+static void test_499aa72e5b8f_authorization_withdrawn_is_sent_in_a_configuration_update_command(void)
+{
+    amf_gnb_t *gnb = add_gnb(0x100, 4005);
+    OpenAPI_mbsr_operation_allowed_t *a = allowed(true, false);
+    amf_ue_t *amf_ue = register_ue(gnb, 41, true, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, a);
+
+    CHECK(amf_ue != NULL);
+    if (amf_ue) {
+        CHECK(registration_accept_mbsrai(amf_ue) == AMF_MBSR_AUTHORIZED);
+
+        /* nothing changed: no command */
+        num_commands = 0;
+        command_result = OGS_OK;
+        gmm_update_mbsr_authorization(amf_ue);
+        CHECK(num_commands == 0);
+
+        change_mbsr_operation_allowed(amf_ue, "{\"mbsrOperationAllowedInd\": false}");
+        gmm_update_mbsr_authorization(amf_ue);
+        CHECK(num_commands == 1);
+        CHECK(command_has_ie && command_mbsrai == AMF_MBSR_NOT_AUTHORIZED);
+
+        /* told once */
+        gmm_update_mbsr_authorization(amf_ue);
+        CHECK(num_commands == 1);
+    }
+    OpenAPI_mbsr_operation_allowed_free(a);
+}
+
+/* TS 24.501 V19.9.0 clause 5.4.4.2: “When the UE that was not allowed for MBSR operation becomes to be allowed for MBSR
+ * operation based on the UE subscription and local policy, then the AMF shall include the Feature authorization indication
+ * IE in the CONFIGURATION UPDATE COMMAND message and shall set the MBSRAI field to "authorized to operate as MBSR"”. A UE
+ * that did not indicate itself as an MBSR gets no command, and a command that could not be sent is sent again later. */
+static void test_e740ffd56e5e_authorization_granted_is_sent_in_a_configuration_update_command(void)
+{
+    amf_gnb_t *gnb = add_gnb(0x100, 4006);
+    amf_ue_t *amf_ue = register_ue(gnb, 51, true, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, NULL);
+    amf_ue_t *plain = register_ue(gnb, 52, false, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, NULL);
+
+    CHECK(amf_ue != NULL && plain != NULL);
+    if (amf_ue && plain) {
+        CHECK(registration_accept_mbsrai(amf_ue) == AMF_MBSR_NOT_AUTHORIZED);
+        CHECK(registration_accept_mbsrai(plain) == -1);
+
+        num_commands = 0;
+        command_result = OGS_NOTFOUND;      /* the UE has no NG connection */
+        change_mbsr_operation_allowed(amf_ue, "{\"mbsrOperationAllowedInd\": true}");
+        gmm_update_mbsr_authorization(amf_ue);
+        CHECK(num_commands == 1);
+        CHECK(command_has_ie && command_mbsrai == AMF_MBSR_AUTHORIZED);
+
+        command_result = OGS_OK;
+        gmm_update_mbsr_authorization(amf_ue);
+        CHECK(num_commands == 2);
+        CHECK(command_has_ie && command_mbsrai == AMF_MBSR_AUTHORIZED);
+        gmm_update_mbsr_authorization(amf_ue);
+        CHECK(num_commands == 2);
+
+        change_mbsr_operation_allowed(plain, "{\"mbsrOperationAllowedInd\": true}");
+        gmm_update_mbsr_authorization(plain);
+        CHECK(num_commands == 2);
+    }
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -407,6 +524,8 @@ int main(void)
     test_cadb3c2b08f1_initial_registration_not_authorized_as_mbsr();
     test_d3852e8d67f8_mobility_and_periodic_registration_authorized_as_mbsr();
     test_62322189676f_mobility_and_periodic_registration_not_authorized_as_mbsr();
+    test_499aa72e5b8f_authorization_withdrawn_is_sent_in_a_configuration_update_command();
+    test_e740ffd56e5e_authorization_granted_is_sent_in_a_configuration_update_command();
 
     amf_context_final();
     ogs_sbi_context_final();

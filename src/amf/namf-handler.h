@@ -32,6 +32,10 @@ int amf_namf_callback_handle_sm_context_status(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 int amf_namf_callback_handle_dereg_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+/* A change item of the Access and Mobility Subscription data that notifies the mbsrOperationAllowed; \p changed is set when
+ * it applies to the UE */
+int amf_namf_update_mbsr_operation_allowed(
+        OpenAPI_change_item_t *change_item, amf_ue_t *amf_ue, bool *changed);
 int amf_namf_callback_handle_sdm_data_change_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 int amf_namf_comm_handle_ue_context_transfer_request(

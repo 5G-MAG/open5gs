@@ -1922,3 +1922,28 @@ static uint8_t gmm_cause_from_access_control(ogs_plmn_id_t *plmn_id)
 
     return OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED;
 }
+
+int gmm_update_mbsr_authorization(amf_ue_t *amf_ue)
+{
+    gmm_configuration_update_command_param_t param;
+    int mbsrai, r;
+
+    ogs_assert(amf_ue);
+
+    /* Only a UE that has been told its MBSR authorization is told of a change; one that cannot be reached is told later,
+     * as the new value is only kept once it is sent.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 5.4.4.2. */
+    if (amf_ue->mbsr.indicated == AMF_MBSR_NO_INFORMATION)
+        return OGS_OK;
+    mbsrai = amf_ue_mbsr_authorization(amf_ue);
+    if (mbsrai == AMF_MBSR_NO_INFORMATION || mbsrai == amf_ue->mbsr.indicated)
+        return OGS_OK;
+
+    memset(&param, 0, sizeof(param));
+    param.mbsrai = mbsrai;
+    r = nas_5gs_send_configuration_update_command(amf_ue, &param);
+    if (r != OGS_OK)
+        return r;
+    amf_ue->mbsr.indicated = mbsrai;
+    return OGS_OK;
+}

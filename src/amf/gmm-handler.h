@@ -59,6 +59,9 @@ int gmm_handle_ul_nas_transport(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue,
         ogs_nas_5gs_ul_nas_transport_t *ul_nas_transport);
 
+/* Tells a UE operating as an MBSR, in a CONFIGURATION UPDATE COMMAND, that its MBSR authorization changed */
+int gmm_update_mbsr_authorization(amf_ue_t *amf_ue);
+
 #ifdef __cplusplus
 }
 #endif

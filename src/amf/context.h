@@ -396,6 +396,7 @@ struct amf_ue_s {
         bool allowed;
         bool restricted;    /* with location or time information, which the AMF does not evaluate */
         bool node;
+        int indicated;      /* the MBSRAI that the UE has last been told (AMF_MBSR_*) */
     } mbsr;
 
     struct {

@@ -23,6 +23,7 @@
 #include "nsmf-handler.h"
 
 #include "nas-path.h"
+#include "gmm-handler.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
 #include "namf-build.h"
@@ -957,6 +958,63 @@ static int update_ambr(OpenAPI_change_item_t *item_change,
     }
 }
 
+int amf_namf_update_mbsr_operation_allowed(
+        OpenAPI_change_item_t *change_item, amf_ue_t *amf_ue, bool *changed)
+{
+    OpenAPI_mbsr_operation_allowed_t *mbsr_operation_allowed = NULL;
+    cJSON *json = NULL;
+
+    if (!change_item->path) {
+        ogs_error("No 'path' field present");
+        return OGS_ERROR;
+    }
+
+    switch (change_item->op) {
+    case OpenAPI_change_type_REPLACE:
+    case OpenAPI_change_type_ADD:
+        if (!change_item->new_value || !change_item->new_value->json) {
+            ogs_error("No 'new_value' field present");
+            return OGS_ERROR;
+        }
+        json = change_item->new_value->json;
+
+        if (!strcmp(change_item->path, "")) {
+            if (!cJSON_IsObject(json)) {
+                ogs_error("Invalid type of am-data");
+                return OGS_ERROR;
+            }
+            json = cJSON_GetObjectItemCaseSensitive(json, "mbsrOperationAllowed");
+        } else if (strcmp(change_item->path, "/mbsrOperationAllowed")) {
+            return OGS_OK;
+        }
+
+        if (json && !cJSON_IsNull(json)) {
+            mbsr_operation_allowed = OpenAPI_mbsr_operation_allowed_parseFromJSON(json);
+            if (!mbsr_operation_allowed) {
+                ogs_error("Invalid mbsrOperationAllowed");
+                return OGS_ERROR;
+            }
+        }
+        break;
+
+    case OpenAPI_change_type__REMOVE:
+        if (strcmp(change_item->path, "/mbsrOperationAllowed"))
+            return OGS_OK;
+        break;
+
+    default:
+        return OGS_OK;
+    }
+
+    /* The authorization of an MBSR follows its subscription.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+    amf_ue_set_mbsr_operation_allowed(amf_ue, mbsr_operation_allowed);
+    if (mbsr_operation_allowed)
+        OpenAPI_mbsr_operation_allowed_free(mbsr_operation_allowed);
+    *changed = true;
+    return OGS_OK;
+}
+
 int amf_namf_callback_handle_sdm_data_change_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -973,6 +1031,7 @@ int amf_namf_callback_handle_sdm_data_change_notify(
     char *ueid = NULL;
     char *res_name = NULL;
 
+    bool mbsr_changed = false;
     bool ambr_changed = false;
 
     ogs_assert(stream);
@@ -1023,6 +1082,11 @@ int amf_namf_callback_handle_sdm_data_change_notify(
                     status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
                     goto cleanup;
                 }
+                if (amf_namf_update_mbsr_operation_allowed(
+                            change_item, amf_ue, &mbsr_changed)) {
+                    status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+                    goto cleanup;
+                }
             }
             break;
         DEFAULT
@@ -1040,6 +1104,12 @@ int amf_namf_callback_handle_sdm_data_change_notify(
 
     if (amf_ue) {
         ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+        if (mbsr_changed && ran_ue && !amf_ue_is_rat_restricted(amf_ue)) {
+            r = gmm_update_mbsr_authorization(amf_ue);
+            ogs_expect(r == OGS_OK);
+        }
+
         if (!ran_ue) {
             ogs_error("NG context has already been removed");
             /* ran_ue is required for amf_ue_is_rat_restricted() */
