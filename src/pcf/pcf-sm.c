@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "nnrf-handler.h"
 #include "bdt.h"
+#include "nmbspolicycontrol-handler.h"
 
 void pcf_state_initial(ogs_fsm_t *s, pcf_event_t *e)
 {
@@ -295,6 +296,10 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
 
         case OpenAPI_service_name_npcf_bdtpolicycontrol:
             pcf_npcf_bdtpolicycontrol_handle(stream, &message, request->http.content);
+            break;
+
+        case OpenAPI_service_name_npcf_mbspolicycontrol:
+            pcf_nmbspolicycontrol_handle(stream, &message);
             break;
 
         case OpenAPI_service_name_npcf_policyauthorization:

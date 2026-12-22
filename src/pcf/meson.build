@@ -31,6 +31,7 @@ libpcf_sources = files('''
     nbsf-handler.c
 
     mbs-policy.c
+    nmbspolicycontrol-handler.c
 
     namf-build.c
     nsmf-build.c

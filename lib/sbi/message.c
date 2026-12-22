@@ -1617,6 +1617,14 @@ static char *build_json(ogs_sbi_message_t *message)
     if (message->ProblemDetails) {
         item = OpenAPI_problem_details_convertToJSON(message->ProblemDetails);
         ogs_assert(item);
+        /* The members of AcceptableMbsServInfo are carried in the ProblemDetails body, as one data type.
+         * Basis: 3GPP TS 29.537 V19.4.0, clause 6.2.6.4.1. */
+        if (message->AcceptableMbsServInfo) {
+            cJSON *member;
+
+            for (member = message->AcceptableMbsServInfo->child; member; member = member->next)
+                cJSON_AddItemToObject(item, member->string, cJSON_Duplicate(member, 1));
+        }
     } else if (message->NFProfile) {
         item = OpenAPI_nf_profile_convertToJSON(message->NFProfile);
         ogs_assert(item);
@@ -2036,7 +2044,8 @@ static int parse_json(ogs_sbi_message_t *message,
         !strncmp(content_type, OGS_SBI_CONTENT_PROBLEM_TYPE,
             strlen(OGS_SBI_CONTENT_PROBLEM_TYPE))) {
         message->ProblemDetails = OpenAPI_problem_details_parseFromJSON(item);
-        /* TS 29.537 MbsExtProblemDetails: ProblemDetails with AcceptableMbsServInfo (accMbsServInfo or accMaxMbsBw) */
+        /* The members accMbsServInfo and accMaxMbsBw of the ProblemDetails body are the acceptable service information.
+         * Basis: 3GPP TS 29.537 V19.4.0, clause 6.2.6.4.1. */
         if (cJSON_GetObjectItemCaseSensitive(item, "accMbsServInfo") ||
                 cJSON_GetObjectItemCaseSensitive(item, "accMaxMbsBw")) {
             cJSON *member;
