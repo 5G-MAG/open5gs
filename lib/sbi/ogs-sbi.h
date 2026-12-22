@@ -124,6 +124,8 @@
 #include "model/mbs_policy_ctxt_data.h"
 #include "model/mbs_policy_ctxt_data_update.h"
 #include "model/mbs_policy_data.h"
+#include "model/mbs_sess_pol_ctrl_data.h"
+#include "model/mbs_sess_pol_data_id.h"
 #include "model/charging_data_request.h"
 #include "model/charging_data_response.h"
 #include "model/charging_notify_request.h"

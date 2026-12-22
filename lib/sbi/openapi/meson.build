@@ -1861,6 +1861,8 @@ libsbi_openapi_sources = files('''
     model/mbs_qo_s_req.c
     model/mbs_security_context.c
     model/mbs_service_info.c
+    model/mbs_sess_pol_ctrl_data.c
+    model/mbs_sess_pol_data_id.c
     model/mbs_session_activity_status.c
     model/mbs_session_event.c
     model/mbs_session_event_report.c

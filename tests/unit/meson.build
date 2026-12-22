@@ -83,6 +83,14 @@ bsf_mbs_binding_unit_exe = executable('bsf-mbs-binding',
 
 test('bsf-mbs-binding', bsf_mbs_binding_unit_exe, is_parallel : false, suite: 'unit')
 
+udr_mbs_policy_unit_exe = executable('udr-mbs-policy',
+    sources : files('udr-mbs-policy-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-mbs-policy', udr_mbs_policy_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_unit_exe = executable('smf-mbs',
     sources : files('smf-mbs-test.c'),
     include_directories : include_directories('../../src/smf'),

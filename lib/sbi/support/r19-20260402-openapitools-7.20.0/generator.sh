@@ -14,6 +14,8 @@ $openapi_generator_cli generate -i ./modified/TS29537_Npcf_MBSPolicyAuthorizatio
 $openapi_generator_cli generate -i ./modified/TS29518_Namf_MBSBroadcast.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS29573_N32_Handshake.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS29504_Nudr_DR.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
+# The paths of TS 29.519 clause 5.2.16 are not in TS29504_Nudr_DR.yaml, so only the two data types of the MBS Session Policy Control Data are generated
+$openapi_generator_cli generate -i ./modified/TS29519_Policy_Data.yaml -c ./openapi-generator/config.yaml -g c --global-property models=MbsSessPolCtrlData:MbsSessPolDataId -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS29521_Nbsf_Management.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS29531_Nnssf_NSSelection.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS29507_Npcf_AMPolicyControl.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1

@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nudr-handler.h"
+#include "mbs-session-policy.h"
 
 static bool nudr_validate_imsi_supi(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, char *supi)
@@ -1329,6 +1330,45 @@ cleanup:
     return false;
 }
 
+/* The MBSSessionPolicyControlData resource, /policy-data/mbs-session-pol-data/{polSessionId}, has the retrieval only.
+ * Basis: 3GPP TS 29.519 V19.9.0, clause 5.2.16.3.1. */
+static bool handle_mbs_session_pol_data(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    udr_mbs_answer_t answer;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response;
+    bool ok;
+
+    if (!recvmsg->h.resource.component[2] || recvmsg->h.resource.component[3]) {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, recvmsg,
+                "No polSessionId", recvmsg->h.uri, NULL));
+        return false;
+    }
+    if (strcmp(recvmsg->h.method, OGS_SBI_HTTP_METHOD_GET) != 0) {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, recvmsg,
+                "Invalid HTTP method", recvmsg->h.method, NULL));
+        return false;
+    }
+
+    udr_mbs_sess_pol_get(recvmsg->h.resource.component[2], recvmsg->param.supp_feat, &answer);
+    ok = answer.status == OGS_SBI_HTTP_STATUS_OK;
+    if (ok) {
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        sendmsg.MbsSessPolCtrlData = answer.data;
+        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    } else {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, answer.status, recvmsg, answer.title, recvmsg->h.uri, answer.cause));
+    }
+    udr_mbs_answer_clear(&answer);
+    return ok;
+}
+
 bool udr_nudr_dr_handle_policy_data(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -1557,6 +1597,12 @@ bool udr_nudr_dr_handle_policy_data(
         END
 
         break;
+
+    CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA)
+        bool handled = handle_mbs_session_pol_data(stream, recvmsg);
+
+        ogs_subscription_data_free(&subscription_data);
+        return handled;
 
     DEFAULT
         strerror = ogs_msprintf("Invalid resource name [%s]",

@@ -310,6 +310,8 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
                 message->MbsPolicyCtxtDataUpdate);
     if (message->MbsPolicyData)
         OpenAPI_mbs_policy_data_free(message->MbsPolicyData);
+    if (message->MbsSessPolCtrlData)
+        OpenAPI_mbs_sess_pol_ctrl_data_free(message->MbsSessPolCtrlData);
     if (message->MbsAppSessionCtxt)
         OpenAPI_mbs_app_session_ctxt_free(message->MbsAppSessionCtxt);
     if (message->MbsAppSessionCtxtPatch)
@@ -2033,6 +2035,10 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_mbs_policy_data_convertToJSON(
                 message->MbsPolicyData);
         ogs_assert(item);
+    } else if (message->MbsSessPolCtrlData) {
+        item = OpenAPI_mbs_sess_pol_ctrl_data_convertToJSON(
+                message->MbsSessPolCtrlData);
+        ogs_assert(item);
     } else if (message->MbsAppSessionCtxt) {
         item = OpenAPI_mbs_app_session_ctxt_convertToJSON(
                 message->MbsAppSessionCtxt);
@@ -2710,6 +2716,19 @@ static int parse_json(ogs_sbi_message_t *message,
                         ogs_error("Unknown resource name [%s]",
                                 message->h.resource.component[3]);
                     END
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA)
+                    /* The answer to the retrieval of the MBS Session Policy Control Data.
+                     * Basis: 3GPP TS 29.519 V19.9.0, clause 5.2.16.3.1. */
+                    if (message->res_status < 300) {
+                        message->MbsSessPolCtrlData =
+                            OpenAPI_mbs_sess_pol_ctrl_data_parseFromJSON(item);
+                        if (!message->MbsSessPolCtrlData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
                     break;
 
                 DEFAULT

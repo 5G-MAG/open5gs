@@ -20,6 +20,7 @@ libudr_sources = files('''
     event.c
 
     nudr-handler.c
+    mbs-session-policy.c
 
     sbi-path.c
     udr-sm.c

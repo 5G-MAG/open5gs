@@ -21,6 +21,29 @@ udr:
         - uri: http://127.0.0.200:7777
 
 ################################################################################
+# MBS Session Policy Control Data (Nudr policy-data/mbs-session-pol-data, TS 29.519 clause 5.2.16)
+################################################################################
+#
+# The UDR answers GET /nudr-dr/v1/policy-data/mbs-session-pol-data/{polSessionId} with the data that the operator provisions here.
+# polSessionId is the MbsSessPolDataId as JSON, with either mbsSessionId (the source specific multicast address) or afAppId.
+# An entry names its MBS session by ssmSource and ssmDestination, or its AF application by afAppId; every other key is optional:
+#
+#   5qis               the allowed 5QIs of an MBS PCC rule of the session
+#   maxMbsArpLevel     the highest ARP level value (1 to 15) allowed for any MBS PCC rule
+#   maxMbsSessionAmbr  the maximum MBS Session-AMBR for all non-GBR QoS flows (a number, a space and a unit, e.g. 4 Mbps)
+#   maxGbr             the maximum aggregated bit rate across all GBR QoS flows (same notation)
+#
+#  mbsSessionPolicy:
+#    - ssmSource: 10.0.0.1
+#      ssmDestination: 232.1.1.1
+#      5qis: [1, 2]
+#      maxMbsArpLevel: 5
+#      maxMbsSessionAmbr: 4 Mbps
+#      maxGbr: 2 Mbps
+#    - afAppId: example-app
+#      maxGbr: 1 Mbps
+
+################################################################################
 # SBI Server
 ################################################################################
 #  o Bind to the address on the eth0 and advertise as open5gs-udr.svc.local
