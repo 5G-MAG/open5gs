@@ -373,6 +373,7 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(const smf_mbs_
         ogs_time_t now)
 {
     OpenAPI_mbs_session_id_t *id = build_mbs_session_id(mbs_sess);
+    OpenAPI_service_area_t *service_area = NULL;
     char *start = NULL, *stop = NULL;
 
     if (!id)
@@ -381,7 +382,15 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(const smf_mbs_
         start = ogs_sbi_gmtime_string(mbs_sess->chf->start_time);
     if (op == SMF_MBS_CHF_OP_RELEASE)
         stop = ogs_sbi_gmtime_string(now);
-    return OpenAPI_mbs_session_charging_information_create(id, service_type_of(mbs_sess), NULL, start, stop,
+    /* The charging information names the area over which the MBS session data is distributed, as the AF gave it.
+     * Basis: 3GPP TS 32.279 V19.0.0, clause 5.1.3. */
+    if (mbs_sess->mbs_service_area) {
+        OpenAPI_mbs_service_area_t *area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
+
+        if (area)
+            service_area = OpenAPI_service_area_create(false, area, NULL, NULL);
+    }
+    return OpenAPI_mbs_session_charging_information_create(id, service_type_of(mbs_sess), service_area, start, stop,
             OpenAPI_mbs_session_activity_status_NULL, NULL);
 }
 

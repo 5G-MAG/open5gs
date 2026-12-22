@@ -6620,6 +6620,75 @@ static void test_mbs_chf_update(void)
     chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
 }
 
+/* The service area of the MBS session in the charging information.
+ * TS 32.279 V19.0.0 clause 5.1.3: “service area: the charging information describes the area over which the MBS session data is distributed. MBS service area provided by AF (clause 6.2 of TS 23.247 [9]), or a list of gNBs and UPFs that have established tunnels with MB-UPFs (clause 6.9 of TS 23.247 [9]).”
+ * TS 32.279 V19.0.0 table 6.2.2-1: “MBS Service Area | IUT-”
+ * TS 32.291 V19.7.0 table 6.1.6.2.14.6-1: “serviceArea | ServiceArea | OC | 0..1 | MBS Service Area or a list of gNBs and UPFs.”
+ * TS 32.291 V19.7.0 table 6.1.6.2.14.7-1: “mBSServiceArea | MbsServiceArea | OC | 0..1 | MBS Service Area.” */
+static void test_mbs_chf_service_area(void)
+{
+    static const char *area_json = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}";
+    cJSON *json = cJSON_Parse(area_json);
+    OpenAPI_mbs_service_area_t *api = OpenAPI_mbs_service_area_parseFromJSON(json);
+    ogs_mbs_service_area_t *area = NULL;
+    smf_mbs_sess_t *mbs_sess;
+    cJSON *info, *service_area, *tai;
+    bool go_on = false;
+
+    cJSON_Delete(json);
+    CHECK(api != NULL && smf_mbs_service_area_from_openapi(api, &area) && area != NULL);
+    if (api) OpenAPI_mbs_service_area_free(api);
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    /* a session with no MBS service area: the information has no serviceArea */
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    chf_test.sends = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+    info = jget(chf_test.body, "mBSSessionChargingInformation");
+    CHECK(jget(info, "mBSSessionID") != NULL);
+    CHECK(jget(info, "serviceArea") == NULL);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, LOC, "400000", NULL, NULL);
+
+    /* the AF gave an MBS service area: it goes in the Termination as well as in the Initial ("IUT-") */
+    mbs_sess->mbs_service_area = area;
+    area = NULL;
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_RELEASE);
+    info = jget(chf_test.body, "mBSSessionChargingInformation");
+    service_area = jget(info, "serviceArea");
+    CHECK(service_area != NULL);
+    tai = cJSON_GetArrayItem(jget(jget(service_area, "mBSServiceArea"), "taiList"), 0);
+    CHECK_STR("000001", jget(tai, "tac") ? jget(tai, "tac")->valuestring : NULL);
+    CHECK_STR("999", jget(jget(tai, "plmnId"), "mcc") ? jget(jget(tai, "plmnId"), "mcc")->valuestring : NULL);
+    CHECK(jget(service_area, "ranNodeIDs") == NULL && jget(service_area, "uPFIDs") == NULL);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+
+    /* the Initial of a session that has one */
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    json = cJSON_Parse(area_json);
+    api = OpenAPI_mbs_service_area_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(api != NULL && smf_mbs_service_area_from_openapi(api, &area) && area != NULL);
+    if (api) OpenAPI_mbs_service_area_free(api);
+    mbs_sess->mbs_service_area = area;
+    chf_test.sends = 0;
+    go_on = false;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+    CHECK(chf_test.sends == 1 && chf_test.op == SMF_MBS_CHF_OP_CREATE);
+    info = jget(chf_test.body, "mBSSessionChargingInformation");
+    CHECK(jget(jget(info, "serviceArea"), "mBSServiceArea") != NULL);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, LOC, "400000", NULL, NULL);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
+}
+
 /* TS 29.500 V19.7.1 clause 6.6.2: an attribute that relates to a feature "shall only be sent ... if the corresponding
  * feature is supported": the CHF that does not answer with 5MBS_CH gets no MBS attributes after the Initial */
 static void test_mbs_chf_feature_negotiation(void)
@@ -7121,6 +7190,7 @@ int main(void)
     test_mbs_chf_classify();
     test_mbs_chf_create_release();
     test_mbs_chf_update();
+    test_mbs_chf_service_area();
     test_mbs_chf_feature_negotiation();
     test_mbs_chf_create_failures();
     test_mbs_chf_charging_id();
