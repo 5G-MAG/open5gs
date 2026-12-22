@@ -18,6 +18,7 @@
 #include "nsmf-handler.h"
 #include "sbi-path.h"
 #include "mbs-join.h"
+#include "mbs-n19mb.h"
 #include "metrics.h"
 #include "smf-sm.h"
 #include "sbi-path.h"
@@ -8994,6 +8995,280 @@ static void test_shared_ngu_tunnel_of_a_multicast_session(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * The ContextUpdate of an SMF: the N19mb tunnel of a UPF that receives the MBS session data of the MB-UPF.
+ *
+ * The request is given to the handler of the service operation with a stream of the test's own (the header that every backend
+ * stream starts with, and a server whose send action keeps the answer), as the join tests do.
+ */
+static struct {
+    ogs_sbi_stream_common_t common;
+} cu_stream;
+static ogs_sbi_server_t cu_server;
+static ogs_sbi_server_actions_t cu_server_actions;
+
+static struct {
+    int count;              /* answers sent on the stream */
+    int status;             /* HTTP status of the last one */
+    char *body;             /* its content, NULL when it has none */
+} cu_answer;
+
+static bool cu_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    cu_answer.count++;
+    cu_answer.status = response->status;
+    if (cu_answer.body)
+        ogs_free(cu_answer.body);
+    cu_answer.body = response->http.content ? ogs_strdup(response->http.content) : NULL;
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static void cu_stream_init(void)
+{
+    memset(&cu_server, 0, sizeof(cu_server));
+    memset(&cu_server_actions, 0, sizeof(cu_server_actions));
+    cu_server_actions.send_response = cu_send_response;
+    cu_server.actions = &cu_server_actions;
+    memset(&cu_stream, 0, sizeof(cu_stream));
+    cu_stream.common.server = &cu_server;
+    if (cu_answer.body)
+        ogs_free(cu_answer.body);
+    memset(&cu_answer, 0, sizeof(cu_answer));
+}
+
+/* The request of the SMF consumer for the MBS session, given to the handler; its return value */
+static bool cu_call(smf_mbs_sess_t *mbs_sess, OpenAPI_context_update_action_e action, const char *dl_tunnel_info)
+{
+    OpenAPI_nmbsmf_context_update_req_data_t *request = OpenAPI_nmbsmf_context_update_req_data_create(
+            ogs_strdup("5d0a9a2a-8a8d-41ed-8a30-1b5f2b7a3b11"),
+            OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, NULL), false, 0, action,
+            dl_tunnel_info ? ogs_strdup(dl_tunnel_info) : NULL, NULL, NULL, false, 0);
+    ogs_sbi_message_t message;
+    bool rv;
+
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = (char *)"nmbsmf-mbssession";
+    message.h.api.version = (char *)"v1";
+    message.h.resource.component[0] = (char *)"mbs-sessions";
+    message.h.resource.component[1] = (char *)"contexts";
+    message.NmbsmfContextUpdateReqData = request;
+
+    cu_stream_init();
+    rv = smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&cu_stream, &message);
+    OpenAPI_nmbsmf_context_update_req_data_free(request);
+    return rv;
+}
+
+/* The octets of an F-TEID information element as Figure 8.22-1 shows it, Base64 encoded as the attribute carries them: the type,
+ * the length, the spare and instance octet, the flags with the Interface Type, the TEID and the addresses */
+static char *cu_f_teid(uint8_t type, int length_adjust, uint8_t flags, uint32_t teid, const ogs_ip_t *addr, int addresses_length)
+{
+    uint8_t octets[64];
+    int size = 9, text_size;
+    char *text;
+
+    memset(octets, 0, sizeof(octets));
+    octets[0] = type;
+    octets[4] = flags;
+    octets[5] = teid >> 24;
+    octets[6] = teid >> 16;
+    octets[7] = teid >> 8;
+    octets[8] = teid;
+    if (addresses_length == OGS_IPV4_LEN || addresses_length == OGS_IPV4V6_LEN) {
+        memcpy(octets + size, &addr->addr, OGS_IPV4_LEN);
+        size += OGS_IPV4_LEN;
+    }
+    if (addresses_length == OGS_IPV6_LEN || addresses_length == OGS_IPV4V6_LEN) {
+        memcpy(octets + size, addr->addr6, OGS_IPV6_LEN);
+        size += OGS_IPV6_LEN;
+    }
+    octets[1] = (size - 4 + length_adjust) >> 8;
+    octets[2] = (size - 4 + length_adjust);
+    text_size = ogs_base64_encoded_size(size);
+    text = ogs_calloc(1, text_size);
+    CHECK(ogs_base64_encode_from_buffer(text, text_size, octets, size) > 0);
+    return text;
+}
+
+/* TS 29.532 V19.3.0 clause 6.2.6.2.5: “When present, it shall contain Base64-encoded characters, encoding the DL F-TEID of the UPF
+ * as specified in Figure 8.22-1 of 3GPP TS 29.274 [19] (starting from octet 1).”
+ * TS 29.532 V19.3.0 clause 6.2.6.2.5: “The SMF shall set the Interface Type in octet 5 indicating N19mb as specified in clause
+ * 8.22 of 3GPP TS 29.274 [19].”
+ * TS 29.274 V19.6.0 clause 8.22: “41: N19mb UPF GTP-U interface”
+ * TS 29.274 V19.6.0 clause 8.22: “At least one of V4 and V6 shall be set to "1", and both may be set to "1".” */
+static void test_n19mb_dl_tunnel_info(void)
+{
+    static const uint8_t v4_octets[] = { 87, 0, 9, 0, 0xa9, 0x12, 0x34, 0x56, 0x78, 10, 20, 30, 40 };
+    ogs_ip_t addr, got, v6;
+    uint32_t teid;
+    const char *detail = NULL;
+    char *text, *expected;
+    int expected_size;
+
+    addr = ip4_of("10.20.30.40");
+    memset(&v6, 0, sizeof(v6));
+    v6.ipv6 = 1;
+    v6.len = OGS_IPV6_LEN;
+    CHECK(inet_pton(AF_INET6, "2001:db8::17", v6.addr6) == 1);
+
+    /* the attribute that the SMF builds is the F-TEID of Figure 8.22-1 from octet 1: N19mb in octet 5, the TEID, the address */
+    text = smf_mbs_n19mb_build_dl_tunnel_info(&addr, 0x12345678);
+    CHECK(text != NULL);
+    expected_size = ogs_base64_encoded_size(sizeof(v4_octets));
+    expected = ogs_calloc(1, expected_size);
+    CHECK(ogs_base64_encode_from_buffer(expected, expected_size, v4_octets, sizeof(v4_octets)) > 0);
+    CHECK_STR(expected, text);
+    ogs_free(expected);
+
+    /* and reads back as it was built, with an IPv4 address, an IPv6 address, and both */
+    memset(&got, 0, sizeof(got));
+    teid = 0;
+    CHECK(smf_mbs_n19mb_parse_dl_tunnel_info(text, &got, &teid, &detail));
+    CHECK(teid == 0x12345678 && got.ipv4 && !got.ipv6 && got.addr == addr.addr);
+    ogs_free(text);
+
+    text = smf_mbs_n19mb_build_dl_tunnel_info(&v6, 0x0a0b0c0d);
+    CHECK(text != NULL);
+    memset(&got, 0, sizeof(got));
+    CHECK(smf_mbs_n19mb_parse_dl_tunnel_info(text, &got, &teid, &detail));
+    CHECK(teid == 0x0a0b0c0d && !got.ipv4 && got.ipv6 && memcmp(got.addr6, v6.addr6, OGS_IPV6_LEN) == 0);
+    ogs_free(text);
+
+    addr.ipv6 = 1;
+    memcpy(addr.addr6, v6.addr6, OGS_IPV6_LEN);
+    addr.len = OGS_IPV4V6_LEN;
+    text = smf_mbs_n19mb_build_dl_tunnel_info(&addr, 7);
+    CHECK(text != NULL);
+    memset(&got, 0, sizeof(got));
+    CHECK(smf_mbs_n19mb_parse_dl_tunnel_info(text, &got, &teid, &detail));
+    CHECK(teid == 7 && got.ipv4 && got.ipv6 && got.addr == addr.addr && memcmp(got.addr6, v6.addr6, OGS_IPV6_LEN) == 0);
+    ogs_free(text);
+
+    memset(&got, 0, sizeof(got));
+    CHECK(smf_mbs_n19mb_build_dl_tunnel_info(&got, 1) == NULL);
+
+    /* what is not the DL F-TEID of an N19mb tunnel is not taken */
+    addr = ip4_of("10.20.30.40");
+    text = cu_f_teid(87, 0, 0xa9, 1, &addr, OGS_IPV4_LEN);
+    CHECK(smf_mbs_n19mb_parse_dl_tunnel_info(text, &got, &teid, &detail));
+    ogs_free(text);
+    text = cu_f_teid(86, 0, 0xa9, 1, &addr, OGS_IPV4_LEN);             /* not an F-TEID information element */
+    CHECK(!smf_mbs_n19mb_parse_dl_tunnel_info(text, &got, &teid, &detail) && detail);
+    ogs_free(text);
+    text = cu_f_teid(87, 0, 0x80 | 0x01, 1, &addr, OGS_IPV4_LEN);      /* the Interface Type is S1-U SGW GTP-U */
+    CHECK(!smf_mbs_n19mb_parse_dl_tunnel_info(text, &got, &teid, &detail) && detail);
+    ogs_free(text);
+    text = cu_f_teid(87, 0, 0x29, 1, &addr, 0);                        /* neither V4 nor V6 */
+    CHECK(!smf_mbs_n19mb_parse_dl_tunnel_info(text, &got, &teid, &detail) && detail);
+    ogs_free(text);
+    text = cu_f_teid(87, 0, 0xe9, 1, &addr, OGS_IPV4_LEN);             /* V4 and V6, but only an IPv4 address */
+    CHECK(!smf_mbs_n19mb_parse_dl_tunnel_info(text, &got, &teid, &detail) && detail);
+    ogs_free(text);
+    text = cu_f_teid(87, 1, 0xa9, 1, &addr, OGS_IPV4_LEN);             /* the Length is not that of the octets */
+    CHECK(!smf_mbs_n19mb_parse_dl_tunnel_info(text, &got, &teid, &detail) && detail);
+    ogs_free(text);
+    CHECK(!smf_mbs_n19mb_parse_dl_tunnel_info("", &got, &teid, &detail) && detail);
+    CHECK(!smf_mbs_n19mb_parse_dl_tunnel_info("!!!!", &got, &teid, &detail) && detail);
+    CHECK(!smf_mbs_n19mb_parse_dl_tunnel_info("V1c=", &got, &teid, &detail) && detail);      /* two octets */
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.5.1: “The NF Service Consumer (e.g. AMF or SMF) shall update the MBS session context to start or
+ * terminate the MBS data reception of an MBS session by using the HTTP POST method as shown in Figure 5.3.2.5.1-1.”
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “requested action (i.e. Start or terminate MBS data reception);”
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “the (UPF) DL GTP-U F-TEID, to be used for starting or terminating MBS data reception, if
+ * unicast transport is used over N19mb.”
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “the GTP-U Common TEID (C-TEID, see 3GPP TS 29.281 [17]) and the related IP multicast source
+ * address of the MB-UPF, for data reception over N19mb using multicast transport, if no DL GTP-U F-TEID was received in the
+ * request for unicast transport;”
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “the MB-SMF shall return a "204 No Content" response if no additional information needs to
+ * be returned in the response”
+ * TS 29.532 V19.3.0 clause 6.2.6.2.5: “This IE shall be set by an SMF.”
+ * TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2: “UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the MB-SMF.” */
+static void test_context_update_of_an_smf(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_mbs_sess_t *broadcast = make_session(NULL, area_1_text);
+    ogs_ip_t upf_1 = ip4_of("10.20.30.40"), upf_2 = ip4_of("10.20.30.41");
+    char *tunnel_1 = smf_mbs_n19mb_build_dl_tunnel_info(&upf_1, 0x1001);
+    char *tunnel_2 = smf_mbs_n19mb_build_dl_tunnel_info(&upf_2, 0x1001);
+    char *bad = cu_f_teid(87, 0, 0x80 | 0x01, 1, &upf_1, OGS_IPV4_LEN);
+
+    CHECK(mbs_sess != NULL && broadcast != NULL && tunnel_1 && tunnel_2);
+    if (!mbs_sess || !broadcast) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+
+    /* unicast transport over N19mb: the UPF gives its DL F-TEID, and the MB-UPF is to forward the MBS session data to it */
+    CHECK(cu_call(mbs_sess, OpenAPI_context_update_action_START, tunnel_1));
+    CHECK(cu_answer.count == 1 && cu_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && cu_answer.body == NULL);
+    CHECK(smf_mbs_sess_n19mb_has(mbs_sess, &upf_1, 0x1001) && !smf_mbs_sess_n19mb_has(mbs_sess, &upf_2, 0x1001));
+    CHECK(ogs_list_count(&mbs_sess->dl_tunnel_list) == 1);
+
+    /* the same tunnel again keeps the one of the context, and another UPF has a tunnel of its own */
+    CHECK(cu_call(mbs_sess, OpenAPI_context_update_action_START, tunnel_1));
+    CHECK(cu_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && ogs_list_count(&mbs_sess->dl_tunnel_list) == 1);
+    CHECK(cu_call(mbs_sess, OpenAPI_context_update_action_START, tunnel_2));
+    CHECK(cu_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && ogs_list_count(&mbs_sess->dl_tunnel_list) == 2);
+    CHECK(smf_mbs_sess_n19mb_has(mbs_sess, &upf_2, 0x1001));
+
+    /* the termination takes the tunnel of that UPF away and no other */
+    CHECK(cu_call(mbs_sess, OpenAPI_context_update_action_TERMINATE, tunnel_1));
+    CHECK(cu_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && cu_answer.body == NULL);
+    CHECK(!smf_mbs_sess_n19mb_has(mbs_sess, &upf_1, 0x1001) && smf_mbs_sess_n19mb_has(mbs_sess, &upf_2, 0x1001));
+    CHECK(cu_call(mbs_sess, OpenAPI_context_update_action_TERMINATE, tunnel_1));      /* a tunnel that is not there: nothing to do */
+    CHECK(cu_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && ogs_list_count(&mbs_sess->dl_tunnel_list) == 1);
+    CHECK(cu_call(mbs_sess, OpenAPI_context_update_action_TERMINATE, tunnel_2));
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list));
+
+    /* multicast transport over N19mb: no DL F-TEID, and the start is answered with the address and the TEID of the MB-UPF; as long
+     * as the MB-UPF has not given them there is nothing to answer with */
+    CHECK(!cu_call(mbs_sess, OpenAPI_context_update_action_START, NULL));
+    CHECK(cu_answer.count == 1 && cu_answer.status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
+    mbs_sess->ll_ssm.dest_ip_addr = ip4_of("232.1.2.3");
+    mbs_sess->ll_ssm.src_ip_addr = ip4_of("10.0.0.1");
+    mbs_sess->c_teid = 0x77;
+    CHECK(cu_call(mbs_sess, OpenAPI_context_update_action_START, NULL));
+    CHECK(cu_answer.count == 1 && cu_answer.status == OGS_SBI_HTTP_STATUS_OK && cu_answer.body != NULL);
+    if (cu_answer.body) {
+        cJSON *json = cJSON_Parse(cu_answer.body);
+        OpenAPI_nmbsmf_context_update_rsp_data_t *rsp = json ? OpenAPI_nmbsmf_context_update_rsp_data_parseFromJSON(json) : NULL;
+
+        CHECK(rsp != NULL);
+        if (rsp) {
+            CHECK(rsp->is_c_teid && rsp->c_teid == 0x77 && rsp->ll_ssm != NULL);
+            OpenAPI_nmbsmf_context_update_rsp_data_free(rsp);
+        }
+        if (json)
+            cJSON_Delete(json);
+    }
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list));
+    CHECK(cu_call(mbs_sess, OpenAPI_context_update_action_TERMINATE, NULL));
+    CHECK(cu_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && cu_answer.body == NULL);
+
+    /* a DL F-TEID that is not that of an N19mb tunnel is refused, and an SMF without an action as well */
+    CHECK(!cu_call(mbs_sess, OpenAPI_context_update_action_START, bad));
+    CHECK(cu_answer.count == 1 && cu_answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && cu_answer.body &&
+            strstr(cu_answer.body, "MANDATORY_IE_INCORRECT"));
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list));
+    CHECK(!cu_call(mbs_sess, OpenAPI_context_update_action_NULL, tunnel_1));
+    CHECK(cu_answer.count == 1 && cu_answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && cu_answer.body &&
+            strstr(cu_answer.body, "MANDATORY_IE_MISSING"));
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list));
+
+    /* only a multicast MBS session has its data received by UPFs; the tunnel of the request is not taken for a broadcast session */
+    CHECK(!cu_call(broadcast, OpenAPI_context_update_action_START, tunnel_1));
+    CHECK(cu_answer.count == 1 && cu_answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND && cu_answer.body &&
+            strstr(cu_answer.body, "UNKNOWN_MBS_SESSION"));
+    CHECK(ogs_list_empty(&broadcast->dl_tunnel_list));
+
+    ogs_free(tunnel_1);
+    ogs_free(tunnel_2);
+    ogs_free(bad);
+    smf_mbs_sess_release(mbs_sess);
+    smf_mbs_sess_release(broadcast);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -9104,6 +9379,8 @@ int main(void)
     test_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions();
     test_establishment_with_a_join();
     test_shared_ngu_tunnel_of_a_multicast_session();
+    test_n19mb_dl_tunnel_info();
+    test_context_update_of_an_smf();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 

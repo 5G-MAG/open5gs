@@ -31,6 +31,7 @@
 #include "mbs-subsc.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-n3mb.h"
+#include "mbs-n19mb.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -2271,6 +2272,105 @@ static bool context_update_take_shared_ngu(smf_mbs_sess_t *mbs_sess, const OpenA
 }
 
 /*
+ * The ContextUpdate of an SMF: it starts or terminates the MBS data reception of the UPF of the PDU sessions that joined the
+ * multicast MBS session (5GC Individual MBS traffic delivery). With the DL F-TEID of the UPF (unicast transport over N19mb) the
+ * MB-UPF is told to forward the MBS session data towards it, or to stop; without it (multicast transport) a start is answered
+ * with the multicast address and the common TEID of the MB-UPF.
+ */
+static bool context_update_of_smf(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_sess_t *mbs_sess,
+        OpenAPI_nmbsmf_context_update_req_data_t *request)
+{
+    smf_mbs_tunnel_changes_t changes;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+    OpenAPI_nmbsmf_context_update_rsp_data_t *rsp_data = NULL;
+    OpenAPI_ssm_t *ll_ssm = NULL;
+    ogs_ip_t addr;
+    uint32_t teid = 0;
+    const char *detail = NULL;
+    bool start;
+
+    ogs_assert(stream);
+    ogs_assert(message);
+    ogs_assert(mbs_sess);
+    ogs_assert(request);
+
+    memset(&changes, 0, sizeof(changes));
+    memset(&addr, 0, sizeof(addr));
+
+    /* An SMF names the action, and it updates the context of a multicast MBS session.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.5. */
+    if (request->requested_action == OpenAPI_context_update_action_NULL) {
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Mandatory IE missing",
+                "Requested ContextUpdate failed, [requestedAction] is missing for an SMF", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+        return false;
+    }
+    if (mbs_sess->service_type && ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") != 0) {
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message, "Not Found",
+                "Requested ContextUpdate failed, the MBS session is not a multicast MBS session",
+                NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION);
+        return false;
+    }
+    start = request->requested_action == OpenAPI_context_update_action_START;
+
+    if (request->dl_tunnel_info) {
+        if (!smf_mbs_n19mb_parse_dl_tunnel_info(request->dl_tunnel_info, &addr, &teid, &detail)) {
+            char text[160];
+
+            ogs_snprintf(text, sizeof(text), "Requested ContextUpdate failed, %s", detail);
+            ogs_warn("ContextUpdate of an SMF: %s", text);
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Mandatory IE incorrect", text,
+                    NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+            return false;
+        }
+
+        if (start)
+            smf_mbs_sess_n19mb_start(mbs_sess, &addr, teid, &changes);
+        else
+            smf_mbs_sess_n19mb_terminate(mbs_sess, &addr, teid, &changes);
+        if (changes.count && smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) != 0)
+            ogs_error("ContextUpdate of an SMF: the MB-UPF could not be told of every N19mb tunnel change of mbsSessionRef[%s]",
+                    mbs_sess->mbs_session_ref);
+
+        /* Nothing more to return to the SMF. Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        return true;
+    }
+
+    /* Without a DL F-TEID the SMF receives by multicast transport: a start is answered with what the MB-UPF allocated.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+    if (!start) {
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        return true;
+    }
+    if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+        ogs_warn("ContextUpdate of an SMF: no DL tunnel in the request, and no multicast transport address established yet");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, message, "Service Unavailable",
+                "Requested ContextUpdate failed, no [dlTunnelInfo] in the request and no multicast transport address "
+                "established for this session yet", NULL);
+        return false;
+    }
+
+    ll_ssm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
+    ogs_assert(ll_ssm);
+    rsp_data = OpenAPI_nmbsmf_context_update_rsp_data_create(ll_ssm, true, (int)mbs_sess->c_teid, NULL);
+    ogs_assert(rsp_data);
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    sendmsg.NmbsmfContextUpdateRspData = rsp_data;
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    OpenAPI_nmbsmf_context_update_rsp_data_free(rsp_data);
+    return true;
+}
+
+/*
  * TS 29.532 V18.6.0, Nmbsmf_MBSSession ContextUpdate: TS 23.247 cl.7.2.1.4 steps 3-6 (the AMF invokes this
  * once it receives an NG-RAN node's own Distribution Setup request; this MB-SMF selects/verifies the
  * session, would establish the shared NG-U tunnel to MB-UPF if not already up, and responds).
@@ -2288,8 +2388,8 @@ static bool context_update_take_shared_ngu(smf_mbs_sess_t *mbs_sess, const OpenA
  *
  * The unicast-DL-tunnel-Info branch (cl.7.2.1.4 step 4, "the MB-SMF only establishes the shared tunnel
  * towards the DL GTP tunnel endpoint...") is the Shared NG-U Unicast TNL Information in the N2 container of
- * the request (context_update_take_shared_ngu()); the dlTunnelInfo attribute of the request is the N19mb
- * tunnel of an SMF consumer, which is not built.
+ * the request (context_update_take_shared_ngu()); a request of an SMF (requestedAction, dlTunnelInfo) is
+ * context_update_of_smf().
  */
 bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
@@ -2340,6 +2440,11 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return false;
     }
 
+    /* The request of an SMF names an action, and that of the AMF has none.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.5. */
+    if (ContextUpdateReqData->requested_action != OpenAPI_context_update_action_NULL || ContextUpdateReqData->dl_tunnel_info)
+        return context_update_of_smf(stream, message, mbs_sess, ContextUpdateReqData);
+
     if (!context_update_take_shared_ngu(mbs_sess, ContextUpdateReqData, message, &tunnel_changes, &unicast,
                 &error_status, &error_detail)) {
         ogs_warn("ContextUpdate: %s", error_detail);
@@ -2362,16 +2467,6 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_assert(response);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
         return true;
-    }
-
-    if (ContextUpdateReqData->dl_tunnel_info) {
-        // Genuine follow-up, not reachable today: no caller in this stack sends unicast DL tunnel info
-        // yet (checked, not assumed -- this AMF's own builder never populates it).
-        ogs_error("ContextUpdate: unicast dlTunnelInfo handling is not implemented");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
-                message, "Not Implemented",
-                "Requested ContextUpdate failed, unicast DL tunnel establishment is not implemented", NULL);
-        return false;
     }
 
     if (!unicast && !mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {

@@ -558,6 +558,8 @@ int16_t ogs_gtp2_build_uli(ogs_tlv_octet_t *octet,
 #define OGS_GTP2_F_TEID_S2A_PGW_GTP_U                            37
 #define OGS_GTP2_F_TEID_S11_MME_GTP_U                            38
 #define OGS_GTP2_F_TEID_S11_SGW_GTP_U                            39
+/* The Interface Type of an F-TEID of N19mb. Basis: 3GPP TS 29.274 V19.6.0, clause 8.22. */
+#define OGS_GTP2_F_TEID_N19MB_UPF_GTP_U                          41
 
 #define OGS_GTP2_F_TEID_HDR_LEN          5
 #define OGS_GTP2_F_TEID_IPV4_LEN         OGS_IPV4_LEN+OGS_GTP2_F_TEID_HDR_LEN
