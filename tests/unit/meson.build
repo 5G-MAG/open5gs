@@ -173,6 +173,13 @@ nas_bitrate_unit_exe = executable('nas-bitrate',
 
 test('nas-bitrate', nas_bitrate_unit_exe, is_parallel : false, suite: 'unit')
 
+nas_feature_authorization_unit_exe = executable('nas-feature-authorization',
+    sources : files('nas-feature-authorization-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libnas_5gs_dep)
+
+test('nas-feature-authorization', nas_feature_authorization_unit_exe, is_parallel : false, suite: 'unit')
+
 pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     sources : files('pfcp-bitrate-test.c'),
     c_args : testunit_core_cc_flags,
