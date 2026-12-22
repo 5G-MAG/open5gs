@@ -190,6 +190,10 @@ typedef struct amf_mbs_comm_result_s {
     int sent;               /* NG-RAN nodes the message was handed to */
     int send_failed;        /* NG-RAN nodes the hand over failed for */
     int not_connected;      /* NG-RAN nodes of the list or of the registry with no association to the AMF */
+    bool listed;            /* the targets are the nodes of the list of the MB-SMF, not those of the registry */
+    OpenAPI_list_t *failures; /* RanFailure (ranFailureIndication NG_RAN_NOT_REACHABLE) of the nodes of that list the AMF
+                               * could not reach, while they are collected; amf_namf_mbs_comm_distribute() notifies them to
+                               * the notification URI (TS 29.518 V19.8.0 clause 5.7.2.2) and frees them: NULL when it returns */
 } amf_mbs_comm_result_t;
 
 /* Hands \p pdu (an NGAP message of the multicast session procedures) to an NG-RAN node, replaceable for a test that has no

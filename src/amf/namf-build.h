@@ -55,6 +55,15 @@ bool amf_namf_ran_id_is_gnb(const amf_gnb_t *gnb, OpenAPI_global_ran_node_id_t *
 ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
         const amf_mbs_comm_pending_t *pending, const amf_gnb_t *gnb, const NGAP_Cause_t *cause);
 
+/*
+ * The Namf_MBSCommunication_Notify request for NG-RAN nodes that the AMF could not reach (TS 29.518 V19.8.0 clause 5.7.2.3
+ * and table 6.6.6.2.5-1): the TMGI, the Area Session ID if \p has_area_session_id, the \p failure_list of RanFailure (not
+ * taken over) and the \p notify_correlation_id if not NULL, for \p notify_uri.
+ */
+ogs_sbi_request_t *amf_namf_build_mbs_comm_notify_failures(const ogs_tmgi_t *tmgi, bool has_area_session_id,
+        uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id,
+        OpenAPI_list_t *failure_list);
+
 /* The GlobalRanNodeId of \p gnb, as the AMF writes it everywhere (NULL when the node has no gNB ID); free it with
  * OpenAPI_global_ran_node_id_free() */
 OpenAPI_global_ran_node_id_t *amf_namf_build_gnb_ran_id(const amf_gnb_t *gnb);

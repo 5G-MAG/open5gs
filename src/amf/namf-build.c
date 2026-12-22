@@ -601,3 +601,40 @@ ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
 
     return request;
 }
+
+ogs_sbi_request_t *amf_namf_build_mbs_comm_notify_failures(const ogs_tmgi_t *tmgi, bool has_area_session_id,
+        uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id,
+        OpenAPI_list_t *failure_list)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_notification_t Notification;
+
+    ogs_assert(tmgi);
+    ogs_assert(notify_uri);
+    ogs_assert(failure_list);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *) OGS_SBI_HTTP_METHOD_POST;
+    message.h.uri = (char *)notify_uri;
+
+    /* table 6.6.6.2.5-1: mbsSessionId (M), failureList (M, 1..N), notifyCorrelationId when the request had one; as for
+     * the failures an NG-RAN node answers, with the RanFailure of the nodes the AMF could not reach */
+    memset(&Notification, 0, sizeof(Notification));
+    Notification.mbs_session_id = amf_namf_build_mbs_session_id(tmgi);
+    Notification.is_area_session_id = has_area_session_id;
+    Notification.area_session_id = area_session_id;
+    Notification.failure_list = failure_list;
+    Notification.notify_correlation_id = (char *)notify_correlation_id;
+    message.MbsCommNotification = &Notification;
+
+    message.http.accept = (char *) (OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    if (Notification.mbs_session_id)
+        OpenAPI_mbs_session_id_free(Notification.mbs_session_id);
+
+    return request;
+}

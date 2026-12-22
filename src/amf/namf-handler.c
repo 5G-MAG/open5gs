@@ -31,6 +31,9 @@
 static bool amf_namf_parse_tai(ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool amf_namf_parse_ncgi(ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
 static void amf_namf_parse_mbs_service_area(ogs_mbs_service_area_t **out, OpenAPI_mbs_service_area_t *api_area);
+static void note_unreachable(amf_mbs_comm_result_t *result, const char *notify_uri, OpenAPI_global_ran_node_id_t *ran_id);
+static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *tmgi, bool has_area_session_id,
+        uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id);
 
 int amf_namf_comm_handle_n1_n2_message_transfer(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -4482,11 +4485,13 @@ static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area_
     if (!copy) {
         ogs_error("ogs_pkbuf_copy() failed");
         result->send_failed++;
+        note_unreachable(result, notify_uri, amf_namf_build_gnb_ran_id(gnb));
         return;
     }
     if (mbs_comm_ngap_sender(gnb, copy) != OGS_OK) {
         ogs_error("N2MessageTransfer: the N2 message could not be sent to the gNB [%d]", gnb->gnb_id);
         result->send_failed++;
+        note_unreachable(result, notify_uri, amf_namf_build_gnb_ran_id(gnb));
         return;
     }
     result->sent++;
@@ -4511,6 +4516,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
         OpenAPI_lnode_t *node = NULL;
 
         result->known = true;
+        result->listed = true;
         OpenAPI_list_for_each(ran_node_id_list, node) {
             OpenAPI_global_ran_node_id_t *ran_id = node->data;
 
@@ -4518,12 +4524,14 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
             ogs_list_for_each(&amf_self()->gnb_list, gnb)
                 if (amf_namf_ran_id_is_gnb(gnb, ran_id))
                     break;
-            if (!gnb)
+            if (!gnb) {
                 result->not_connected++;
-            else
+                note_unreachable(result, notify_uri, OpenAPI_global_ran_node_id_copy(NULL, ran_id));
+            } else
                 distribute_to(gnb, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id,
                         pdu, result);
         }
+        notify_unreachable(result, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id);
         return;
     }
 
@@ -4550,6 +4558,51 @@ static int send_notify_to_uri(const char *notify_uri, ogs_sbi_request_t *request
 }
 
 static int (*mbs_comm_notify_sender)(const char *, ogs_sbi_request_t *) = send_notify_to_uri;
+
+/* A node of the list of the MB-SMF that the AMF could not reach is a failure to notify, when the request has a notification URI
+ * to be told of failures. \p ran_id is taken over. */
+static void note_unreachable(amf_mbs_comm_result_t *result, const char *notify_uri, OpenAPI_global_ran_node_id_t *ran_id)
+{
+    if (!ran_id)
+        return;
+    if (!result->listed || !notify_uri) {
+        OpenAPI_global_ran_node_id_free(ran_id);
+        return;
+    }
+    /* The AMF reports a node it cannot reach, which no NG-RAN answer will tell the MB-SMF; there is no NGAP cause to give.
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 6.6.6.2.6. */
+    if (!result->failures)
+        result->failures = OpenAPI_list_create();
+    OpenAPI_list_add(result->failures,
+            OpenAPI_ran_failure_create(ran_id, NULL, OpenAPI_ran_failure_indication_NG_RAN_NOT_REACHABLE));
+}
+
+/* One Notify request with the failures collected for the nodes of the list, then they are freed */
+static void notify_unreachable(amf_mbs_comm_result_t *result, const ogs_tmgi_t *tmgi, bool has_area_session_id,
+        uint16_t area_session_id, const char *notify_uri, const char *notify_correlation_id)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!result->failures)
+        return;
+
+    if (notify_uri) {
+        ogs_sbi_request_t *request = amf_namf_build_mbs_comm_notify_failures(tmgi, has_area_session_id,
+                area_session_id, notify_uri, notify_correlation_id, result->failures);
+
+        if (request) {
+            ogs_warn("N2MessageTransfer: %d NG-RAN node(s) of the list could not be reached for the MBS session TMGI[%s], "
+                    "notified to the MB-SMF", (int)result->failures->count, tmgi->mbs_service_id);
+            if (mbs_comm_notify_sender(notify_uri, request) != OGS_OK)
+                ogs_error("N2MessageTransfer: the notification of the unreachable NG-RAN node(s) could not be sent");
+        }
+    }
+
+    OpenAPI_list_for_each(result->failures, node)
+        OpenAPI_ran_failure_free(node->data);
+    OpenAPI_list_free(result->failures);
+    result->failures = NULL;
+}
 
 void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, ogs_sbi_request_t *request))
 {

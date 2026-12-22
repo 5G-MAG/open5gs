@@ -67,6 +67,14 @@ amf_mbs_unit_exe = executable('amf-mbs',
 
 test('amf-mbs', amf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbs_ran_failure_unit_exe = executable('amf-mbs-ran-failure',
+    sources : files('amf-mbs-ran-failure-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-mbs-ran-failure', amf_mbs_ran_failure_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_qmc_unit_exe = executable('amf-qmc',
     sources : files('amf-qmc-test.c'),
     include_directories : include_directories('../../src/amf'),
