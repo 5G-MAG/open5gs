@@ -783,6 +783,62 @@ int ogs_sbi_oauth2_token_req_parse(const char *body, ogs_sbi_oauth2_token_req_t 
     return OGS_OK;
 }
 
+int ogs_sbi_oauth2_token_req_parse_json(const char *json, ogs_sbi_oauth2_token_req_t *req)
+{
+    cJSON *item, *v;
+
+    ogs_assert(json);
+    ogs_assert(req);
+    memset(req, 0, sizeof(*req));
+
+    item = cJSON_Parse(json);
+    if (!item || !cJSON_IsObject(item)) {
+        if (item) cJSON_Delete(item);
+        return OGS_ERROR;
+    }
+#define JSON_STRING(__nAME, __mEMBER) do { \
+        v = cJSON_GetObjectItemCaseSensitive(item, __nAME); \
+        if (v) { \
+            if (!cJSON_IsString(v)) goto error; \
+            req->__mEMBER = ogs_strdup(v->valuestring); \
+        } \
+    } while (0)
+    JSON_STRING("grant_type", grant_type);
+    JSON_STRING("nfInstanceId", nf_instance_id);
+    JSON_STRING("scope", scope);
+    JSON_STRING("targetNfInstanceId", target_nf_instance_id);
+    JSON_STRING("targetNfSetId", target_nf_set_id);
+    JSON_STRING("requesterFqdn", requester_fqdn);
+#undef JSON_STRING
+    v = cJSON_GetObjectItemCaseSensitive(item, "nfType");
+    if (v) { if (!cJSON_IsString(v)) goto error; req->nf_type = OpenAPI_nf_type_FromString(v->valuestring); }
+    v = cJSON_GetObjectItemCaseSensitive(item, "targetNfType");
+    if (v) { if (!cJSON_IsString(v)) goto error; req->target_nf_type = OpenAPI_nf_type_FromString(v->valuestring); }
+    v = cJSON_GetObjectItemCaseSensitive(item, "requesterPlmn");
+    if (v && !json_parse_plmn(v, &req->requester_mcc, &req->requester_mnc)) goto error;
+    v = cJSON_GetObjectItemCaseSensitive(item, "targetPlmn");
+    if (v && !json_parse_plmn(v, &req->target_mcc, &req->target_mnc)) goto error;
+    v = cJSON_GetObjectItemCaseSensitive(item, "requesterSnssaiList");
+    if (v) {
+        int n = json_parse_snssai_list(v, req->requester_snssai, OGS_SBI_OAUTH2_MAX_SNSSAI);
+        if (n < 0) goto error;
+        req->num_of_requester_snssai = n;
+    }
+    v = cJSON_GetObjectItemCaseSensitive(item, "targetSnssaiList");
+    if (v) {
+        int n = json_parse_snssai_list(v, req->target_snssai, OGS_SBI_OAUTH2_MAX_SNSSAI);
+        if (n < 0) goto error;
+        req->num_of_target_snssai = n;
+    }
+    cJSON_Delete(item);
+    return OGS_OK;
+
+error:
+    cJSON_Delete(item);
+    ogs_sbi_oauth2_token_req_clear(req);
+    return OGS_ERROR;
+}
+
 void ogs_sbi_oauth2_token_req_clear(ogs_sbi_oauth2_token_req_t *req)
 {
     if (!req) return;
@@ -797,6 +853,43 @@ void ogs_sbi_oauth2_token_req_clear(ogs_sbi_oauth2_token_req_t *req)
     if (req->target_nf_set_id) ogs_free(req->target_nf_set_id);
     if (req->requester_fqdn) ogs_free(req->requester_fqdn);
     memset(req, 0, sizeof(*req));
+}
+
+const char *ogs_sbi_oauth2_header_get(ogs_hash_t *headers, const char *name)
+{
+    ogs_hash_index_t *hi;
+
+    if (!headers) return NULL;
+    for (hi = ogs_hash_first(headers); hi; hi = ogs_hash_next(hi))
+        if (!ogs_strcasecmp(ogs_hash_this_key(hi), name))
+            return ogs_hash_this_val(hi);
+    return NULL;
+}
+
+const char *ogs_sbi_oauth2_request_resource(const ogs_sbi_request_t *request)
+{
+    const char *p, *end;
+    size_t len;
+
+    if (!request || !request->h.uri || !request->h.method ||
+            strcmp(request->h.method, OGS_SBI_HTTP_METHOD_POST) != 0)
+        return NULL;
+
+    p = request->h.uri;
+    /* a full URI carries the scheme and the authority in front of the path */
+    if (p[0] != '/') {
+        p = strstr(p, "://");
+        if (!p) return NULL;
+        p = strchr(p + 3, '/');
+        if (!p) return NULL;
+    }
+    end = p + strcspn(p, "?#");
+    len = (size_t)(end - p);
+    if (len == strlen(OGS_SBI_OAUTH2_TOKEN_URI) && !strncmp(p, OGS_SBI_OAUTH2_TOKEN_URI, len))
+        return OGS_SBI_OAUTH2_RESOURCE_TOKEN;
+    if (len == strlen(OGS_SBI_OAUTH2_RETRIEVE_KEY_URI) && !strncmp(p, OGS_SBI_OAUTH2_RETRIEVE_KEY_URI, len))
+        return OGS_SBI_OAUTH2_RESOURCE_RETRIEVE_KEY;
+    return NULL;
 }
 
 /* ---------------------------------------------------------------- AccessTokenRsp, AccessTokenErr, RetrieveKey* */

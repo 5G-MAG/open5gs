@@ -142,6 +142,18 @@ int ogs_sbi_oauth2_retrieve_key_req_parse(const char *json, char **issuer, char 
 char *ogs_sbi_oauth2_retrieve_key_rsp_build(const char *raw_public_key);
 int ogs_sbi_oauth2_retrieve_key_rsp_parse(const char *json, char **raw_public_key);
 
+/* The members of AccessTokenReq from a JSON body (TS 29.510 clause 6.3.3.2.2: the JSON format is supported as well) */
+int ogs_sbi_oauth2_token_req_parse_json(const char *json, ogs_sbi_oauth2_token_req_t *req);
+
+/* The value of a header field of a request or response, whatever the case of its name; NULL if absent */
+const char *ogs_sbi_oauth2_header_get(ogs_hash_t *headers, const char *name);
+/*
+ * OGS_SBI_OAUTH2_RESOURCE_TOKEN or OGS_SBI_OAUTH2_RESOURCE_RETRIEVE_KEY if the URI of the request is the one of the token
+ * endpoint or of the Retrieve Key Request custom operation ({nrfApiRoot}/oauth2/token, {nrfApiRoot}/oauth2/retrieve-key),
+ * NULL for any other request.
+ */
+const char *ogs_sbi_oauth2_request_resource(const ogs_sbi_request_t *request);
+
 /* ---------------------------------------------------------------- configuration */
 
 typedef struct ogs_sbi_oauth2_config_s {

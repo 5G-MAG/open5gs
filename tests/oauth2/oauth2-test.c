@@ -662,6 +662,63 @@ static void test_cache(void)
     CHECK(ogs_sbi_oauth2_cache_get(OpenAPI_nf_type_AMF, "nmbsmf-tmgi", now + 1) == NULL);
 }
 
+/*
+ * TS 29.510 V19.8.0 clause 6.3.4.2.2: “This operation returns an OAuth 2.0 access token based on the input parameters provided. This custom operation shall use the HTTP POST method.”
+ * TS 29.510 V19.8.0 clause 6.3.3.2.2: “The JSON format (IETF RFC 8259 [22]). The use of the JSON format shall be signalled by the content type "application/json".”
+ */
+static void test_request_helpers(void)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_oauth2_token_req_t req;
+    const char *json =
+        "{\"grant_type\":\"client_credentials\",\"nfInstanceId\":\"4e0b2760-0356-42c4-b739-8d6aaa491b63\","
+        "\"nfType\":\"AMF\",\"targetNfType\":\"UDM\",\"scope\":\"nudm-sdm nudm-uecm\","
+        "\"requesterPlmn\":{\"mcc\":\"123\",\"mnc\":\"456\"},"
+        "\"targetSnssaiList\":[{\"sst\":1,\"sd\":\"A08923\"}]}";
+
+    /* the URI of the token endpoint and of the custom operation, whatever the form of the URI */
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/oauth2/token");
+    CHECK_STR(OGS_SBI_OAUTH2_RESOURCE_TOKEN, ogs_sbi_oauth2_request_resource(request));
+    ogs_free(request->h.uri);
+    request->h.uri = ogs_strdup("http://127.0.0.10:7777/oauth2/retrieve-key?x=1");
+    CHECK_STR(OGS_SBI_OAUTH2_RESOURCE_RETRIEVE_KEY, ogs_sbi_oauth2_request_resource(request));
+    ogs_free(request->h.uri);
+    /* any other request, and any other method, is not an Nnrf_AccessToken request */
+    request->h.uri = ogs_strdup("/nnrf-nfm/v1/nf-instances");
+    CHECK(ogs_sbi_oauth2_request_resource(request) == NULL);
+    ogs_free(request->h.uri);
+    request->h.uri = ogs_strdup("/oauth2/tokens");
+    CHECK(ogs_sbi_oauth2_request_resource(request) == NULL);
+    ogs_free(request->h.uri);
+    request->h.uri = ogs_strdup("/oauth2/token");
+    ogs_free(request->h.method);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+    CHECK(ogs_sbi_oauth2_request_resource(request) == NULL);
+    CHECK(ogs_sbi_oauth2_request_resource(NULL) == NULL);
+
+    /* a header field is found whatever the case of its name */
+    CHECK(ogs_sbi_oauth2_header_get(request->http.headers, "Authorization") == NULL);
+    ogs_sbi_header_set(request->http.headers, "authorization", "Bearer x.y.z");
+    CHECK_STR("Bearer x.y.z", ogs_sbi_oauth2_header_get(request->http.headers, "Authorization"));
+    CHECK(ogs_sbi_oauth2_header_get(NULL, "Authorization") == NULL);
+    ogs_sbi_request_free(request);
+
+    /* the JSON form of the request */
+    CHECK(ogs_sbi_oauth2_token_req_parse_json(json, &req) == OGS_OK);
+    CHECK_STR("client_credentials", req.grant_type);
+    CHECK_STR("4e0b2760-0356-42c4-b739-8d6aaa491b63", req.nf_instance_id);
+    CHECK(req.nf_type == OpenAPI_nf_type_AMF && req.target_nf_type == OpenAPI_nf_type_UDM);
+    CHECK_STR("nudm-sdm nudm-uecm", req.scope);
+    CHECK_STR("123", req.requester_mcc);
+    CHECK_STR("456", req.requester_mnc);
+    CHECK(req.num_of_target_snssai == 1 && req.target_snssai[0].sst == 1 && req.target_snssai[0].sd.v == 0xa08923);
+    ogs_sbi_oauth2_token_req_clear(&req);
+    CHECK(ogs_sbi_oauth2_token_req_parse_json("[1]", &req) == OGS_ERROR);
+    CHECK(ogs_sbi_oauth2_token_req_parse_json("{\"scope\":3}", &req) == OGS_ERROR);
+    CHECK(ogs_sbi_oauth2_token_req_parse_json("not json", &req) == OGS_ERROR);
+}
+
 int main(void)
 {
     char *k1, *k2, *p384;
@@ -669,6 +726,7 @@ int main(void)
 
     ogs_core_initialize();
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_FATAL);
+    ogs_sbi_message_init(8, 8);
     if (!mkdtemp(dir)) return 2;
     k1 = write_key_files("k1", true);
     k2 = write_key_files("k2", true);
@@ -680,12 +738,14 @@ int main(void)
     test_messages();
     test_producer_check(k1, k2);
     test_cache();
+    test_request_helpers();
 
     ogs_free(k1);
     ogs_free(k2);
     ogs_free(p384);
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
     if (system(cmd) != 0) fprintf(stderr, "cannot remove %s\n", dir);
+    ogs_sbi_message_final();
     ogs_core_terminate();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);

@@ -105,6 +105,8 @@ void ogs_sbi_context_final(void)
     ogs_pool_final(&nf_service_pool);
     ogs_pool_final(&nf_info_pool);
 
+    ogs_sbi_oauth2_final();
+
     ogs_sbi_client_final();
     ogs_sbi_server_final();
     ogs_sbi_message_final();
@@ -615,6 +617,11 @@ int ogs_sbi_context_parse_config(
                         } else
                             ogs_warn("unknown key `%s`", sbi_key);
                     }
+                } else if (!strcmp(local_key, "oauth2")) {
+                    ogs_yaml_iter_t oauth2_iter;
+                    ogs_yaml_iter_recurse(&local_iter, &oauth2_iter);
+                    rv = ogs_sbi_oauth2_parse_config(&oauth2_iter);
+                    if (rv != OGS_OK) return rv;
                 } else if (!strcmp(local_key, "service_name")) {
                     ogs_yaml_iter_t service_name_iter;
                     ogs_yaml_iter_recurse(&local_iter, &service_name_iter);
