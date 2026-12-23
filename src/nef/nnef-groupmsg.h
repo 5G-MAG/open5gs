@@ -85,6 +85,20 @@ const char *nef_gm_dist_key(void);
 #define NEF_GM_FEAT_5MBS2 0x1
 unsigned nef_gm_mbsf_features(const char *ingest_text);
 
+/*
+ * Whether the announcement of the MBS User Service can be had from the MBSF now: \p ingest_text, the ingest session representation,
+ * has no announcement yet, all its distribution sessions are ESTABLISHED or ACTIVE, and the PASSED_BACK announcement mode is among
+ * those of the user service in \p conf.
+ */
+bool nef_gm_announcement_due(const nef_group_msg_conf_t *conf, const char *ingest_text);
+/* The MBSUserDataIngSessionPatch that asks the MBSF for the announcement: it changes nothing; JSON text for cJSON_free() */
+char *nef_gm_build_announcement_request(const char *stored_text);
+/*
+ * \p ingest_text with the announcement (mbsUserServiceAnmt) of \p response_text, an answer of the MBSF; as JSON text for cJSON_free().
+ * NULL if the answer has none. \p ingest_text may be NULL.
+ */
+char *nef_gm_with_announcement(const char *ingest_text, const char *response_text);
+
 /* What the events of a MBSUserDataIngStatNotif say of the delivery: 0 it failed, 1 it is successful, -1 they say nothing of it */
 int nef_gm_del_status(cJSON *notif);
 /* The MbsGroupMsgDelStatusNotif for the AF */

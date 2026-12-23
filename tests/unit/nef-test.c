@@ -1780,6 +1780,82 @@ static void test_groupmsg_redcap_538d61aac182(void)
 }
 
 /*
+ * Cases a1c71ecc3b38 and 625f06dc9bed: the NEF asks the MBSF for the announcement of the MBS User Service when the creation of
+ * the ingest session did not return it and it can: all the distribution sessions are ESTABLISHED or ACTIVE and the PASSED_BACK mode
+ * is among the announcement modes of the user service. The request is a modification of the ingest session that changes nothing (it
+ * states the active period again); what the MBSF answers to it, or to a modification of the AF, is kept with the ingest session,
+ * so the representation of the delivery for the AF has it.
+ * TS 29.522 V19.7.0 clause 5.29.5.2.3: “This attribute shall be present in the response to an MBS Group Message Delivery Creation request and may be present in the response to an MBS Group Message Delivery Modification request.”
+ * TS 29.580 V19.6.0 clause 6.2.6.2.2: “This attribute may be present only in an HTTP PUT/PATCH response to an MBS User Data Ingest Session update/modification request and only if all the constituent MBS Distribution Session(s) are in the "ESTABLISHED" or "ACTIVE" state and the "PASSED_BACK" MBS User Service Announcement mode is provisioned within the MBS User Service Announcement mode(s) supported by the parent MBS User Service instance identified by the "mbsUserServId" attribute.”
+ */
+static void test_groupmsg_announcement_a1c71ecc3b38(void)
+{
+    const nef_group_msg_conf_t *conf = &nef_self()->group_msg;
+    nef_group_msg_conf_t other = *conf;
+    cJSON *af = cJSON_Parse(gm_request), *doc = NULL, *period = NULL;
+    char *stored = nef_gm_stored(af), *text = NULL, *merged = NULL, *rep = NULL;
+    const char *established = "{\"mbsUserServId\":\"x\",\"mbsDisSessInfos\":{\"k\":{\"mbsDistSessState\":\"ESTABLISHED\"}}}";
+
+    /* due: every distribution session ESTABLISHED or ACTIVE, PASSED_BACK provisioned, no announcement yet */
+    CHECK(nef_gm_announcement_due(conf, established));
+    CHECK(nef_gm_announcement_due(conf, "{\"mbsDisSessInfos\":{\"a\":{\"mbsDistSessState\":\"ACTIVE\"},\"b\":{\"mbsDistSessState\":\"ESTABLISHED\"}}}"));
+    CHECK(!nef_gm_announcement_due(conf, "{\"mbsDisSessInfos\":{\"a\":{\"mbsDistSessState\":\"ACTIVE\"},\"b\":{\"mbsDistSessState\":\"INACTIVE\"}}}"));
+    CHECK(!nef_gm_announcement_due(conf, "{\"mbsDisSessInfos\":{\"a\":{}}}"));
+    CHECK(!nef_gm_announcement_due(conf, "{\"mbsDisSessInfos\":{}}"));
+    CHECK(!nef_gm_announcement_due(conf, "{\"mbsUserServId\":\"x\"}"));
+    CHECK(!nef_gm_announcement_due(conf, "{\"mbsUserServiceAnmt\":{},\"mbsDisSessInfos\":{\"k\":{\"mbsDistSessState\":\"ACTIVE\"}}}"));
+    CHECK(!nef_gm_announcement_due(conf, NULL));
+    other.ann_modes[0] = (char *)"VIA_MBS_5";
+    CHECK(!nef_gm_announcement_due(&other, established));
+
+    /* the request restates the active period and nothing else */
+    text = nef_gm_build_announcement_request(stored);
+    CHECK(text != NULL);
+    doc = text ? cJSON_Parse(text) : NULL;
+    period = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "actPeriods"), 0);
+    CHECK_STR("2030-01-01T10:00:00Z", cJSON_GetObjectItemCaseSensitive(period, "startTime") ?
+            cJSON_GetObjectItemCaseSensitive(period, "startTime")->valuestring : NULL);
+    CHECK_STR("2030-01-01T11:00:00Z", cJSON_GetObjectItemCaseSensitive(period, "stopTime") ?
+            cJSON_GetObjectItemCaseSensitive(period, "stopTime")->valuestring : NULL);
+    CHECK(cJSON_GetArraySize(doc) == 1);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+
+    /* the announcement of the answer goes into the ingest session representation, and from it into the one for the AF */
+    merged = nef_gm_with_announcement(established, "{\"mbsUserServId\":\"x\",\"mbsUserServiceAnmt\":{\"name\":\"a\"}}");
+    CHECK(merged != NULL);
+    doc = merged ? cJSON_Parse(merged) : NULL;
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServiceAnmt"), "name") != NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), "k") != NULL);
+    cJSON_Delete(doc);
+    rep = nef_gm_af_representation(stored, merged);
+    doc = cJSON_Parse(rep);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServAnmt"), "name") != NULL);
+    cJSON_Delete(doc);
+    cJSON_free(rep);
+    CHECK(!nef_gm_announcement_due(conf, merged));
+    cJSON_free(merged);
+
+    /* an answer without it leaves the ingest session as it was, and one that replaces an announcement is the later one */
+    CHECK(nef_gm_with_announcement(established, "{\"mbsUserServId\":\"x\"}") == NULL);
+    CHECK(nef_gm_with_announcement(established, "not json") == NULL);
+    CHECK(nef_gm_with_announcement(established, NULL) == NULL);
+    merged = nef_gm_with_announcement("{\"mbsUserServiceAnmt\":{\"name\":\"old\"}}", "{\"mbsUserServiceAnmt\":{\"name\":\"new\"}}");
+    doc = merged ? cJSON_Parse(merged) : NULL;
+    CHECK_STR("new", cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServiceAnmt"), "name") ?
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServiceAnmt"), "name")->valuestring : NULL);
+    cJSON_Delete(doc);
+    cJSON_free(merged);
+    /* an ingest session of the NEF that has none yet takes it too */
+    merged = nef_gm_with_announcement(NULL, "{\"mbsUserServiceAnmt\":{\"name\":\"a\"}}");
+    CHECK(merged != NULL);
+    cJSON_free(merged);
+
+    cJSON_free(stored);
+    cJSON_Delete(af);
+}
+
+/*
  * The operator's table of areas is read from nef.external_areas: an entry has the civic address elements or the bounding box it
  * stands for and the TAIs and cells it translates to.
  * TS 29.522 V19.7.0 clause 4.4.29.7.2: “if the AF provides the MBS Service Area in the form of geographical area(s) or civic address(es), the NEF shall translate this information into a list of TAI(s) and/or a list of cell ID(s) before sending the MBS Service Area information as part of MBS User Data Ingest Session provisioning towards the MBSF.”
@@ -2975,6 +3051,7 @@ int main(void)
     test_groupmsg_provisioning();
     test_groupmsg_update();
     test_groupmsg_redcap_538d61aac182();
+    test_groupmsg_announcement_a1c71ecc3b38();
     test_area_table_6cf1317690b2();
     test_groupmsg_external_area_create_6cf1317690b2();
     test_groupmsg_external_area_update_39fdac2b6ff2();

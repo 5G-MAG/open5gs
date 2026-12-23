@@ -37,6 +37,7 @@ enum {
     GM_CREATE_US,
     GM_CREATE_ING,
     GM_CREATE_SUB,
+    GM_CREATE_ANN,
     GM_UPDATE_ING,
     GM_DELETE_ING,
     GM_DELETE_US,
@@ -322,6 +323,74 @@ unsigned nef_gm_mbsf_features(const char *ingest_text)
     cJSON_Delete(ingest);
 
     return features;
+}
+
+/*
+ * The MBSF returns the announcement of the MBS User Service in the response to a modification of the ingest session, once all of its
+ * distribution sessions are ESTABLISHED or ACTIVE, and when the PASSED_BACK announcement mode is provisioned for the user service.
+ * Basis: 3GPP TS 29.580 V19.6.0, clause 6.2.6.2.2.
+ */
+bool nef_gm_announcement_due(const nef_group_msg_conf_t *conf, const char *ingest_text)
+{
+    cJSON *ingest = ingest_text ? cJSON_Parse(ingest_text) : NULL, *infos = item(ingest, "mbsDisSessInfos"), *info = NULL, *state = NULL;
+    bool passed_back = false, due = false;
+    int i, n = 0;
+
+    for (i = 0; i < conf->num_ann_modes; i++) {
+        if (!strcmp(conf->ann_modes[i], "PASSED_BACK"))
+            passed_back = true;
+    }
+    if (passed_back && cJSON_IsObject(infos) && !item(ingest, "mbsUserServiceAnmt")) {
+        due = true;
+        cJSON_ArrayForEach(info, infos) {
+            state = item(info, "mbsDistSessState");
+            if (!cJSON_IsString(state) || (strcmp(state->valuestring, "ESTABLISHED") && strcmp(state->valuestring, "ACTIVE")))
+                due = false;
+            n++;
+        }
+        if (!n)
+            due = false;
+    }
+    cJSON_Delete(ingest);
+
+    return due;
+}
+
+/* A modification of the ingest session that changes nothing: it states the active period of the delivery again */
+char *nef_gm_build_announcement_request(const char *stored_text)
+{
+    cJSON *stored = cJSON_Parse(stored_text), *patch = cJSON_CreateObject();
+    char *text = NULL;
+
+    ogs_assert(stored && patch);
+    cJSON_AddStringToObject(patch, "startTime", item(stored, "startTime")->valuestring);
+    text = nef_gm_build_ingest_patch(patch, stored_text);
+    cJSON_Delete(patch);
+    cJSON_Delete(stored);
+
+    return text;
+}
+
+char *nef_gm_with_announcement(const char *ingest_text, const char *response_text)
+{
+    cJSON *response = response_text ? cJSON_Parse(response_text) : NULL, *anmt = item(response, "mbsUserServiceAnmt"), *ingest = NULL;
+    char *text = NULL;
+
+    if (cJSON_IsObject(anmt)) {
+        ingest = ingest_text ? cJSON_Parse(ingest_text) : NULL;
+        if (!cJSON_IsObject(ingest)) {
+            cJSON_Delete(ingest);
+            ingest = cJSON_CreateObject();
+            ogs_assert(ingest);
+        }
+        cJSON_DeleteItemFromObjectCaseSensitive(ingest, "mbsUserServiceAnmt");
+        cJSON_AddItemToObject(ingest, "mbsUserServiceAnmt", cJSON_Duplicate(anmt, 1));
+        text = print(ingest);
+        cJSON_Delete(ingest);
+    }
+    cJSON_Delete(response);
+
+    return text;
 }
 
 /*
@@ -614,7 +683,7 @@ static void rollback(nef_res_t *res)
 
 static bool ready(nef_res_t *res)
 {
-    return res && res->subsc_uri && res->phase < GM_ROLLBACK_ING;
+    return res && res->subsc_uri && res->phase != GM_CREATE_ANN && res->phase < GM_ROLLBACK_ING;
 }
 
 /* Whether the representation \p stored_text has the attribute \p name, a string */
@@ -898,12 +967,21 @@ static bool created(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t
     return true;
 }
 
+/* The delivery is provisioned at the MBSF: the AF is answered with its representation */
+static void finish_creation(nef_res_t *res, ogs_sbi_stream_t *stream)
+{
+    char *location = nef_uri_of(stream, res->res_id);
+
+    res->phase = GM_NONE;
+    send_representation(stream, OGS_SBI_HTTP_STATUS_CREATED, res, location);
+    ogs_free(location);
+}
+
 void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
     bool ok = response->status >= 200 && response->status < 300;
     const char *content = response->http.content_length ? response->http.content : NULL;
     unsigned phase = res->phase;
-    char *location = NULL;
 
     ogs_assert(res);
 
@@ -916,7 +994,7 @@ void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
             set_string(&res->us_uri, loc);
         else if (phase == GM_CREATE_ING && ok && loc)
             set_string(&res->producer_uri, loc);
-        if (phase <= GM_CREATE_SUB) {
+        if (phase <= GM_CREATE_ANN) {
             rollback(res);
         } else {
             res->phase = GM_NONE;
@@ -951,10 +1029,38 @@ void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
     case GM_CREATE_SUB:
         if (!created(res, stream, response, &res->subsc_uri, "status subscription"))
             break;
-        res->phase = GM_NONE;
-        location = nef_uri_of(stream, res->res_id);
-        send_representation(stream, OGS_SBI_HTTP_STATUS_CREATED, res, location);
-        ogs_free(location);
+        /*
+         * The creation response carries the announcement of the MBS User Service: the MBSF does not return it to the creation of
+         * the ingest session, so the NEF asks for it with a modification that changes nothing, when it can be had.
+         * Basis: 3GPP TS 29.522 V19.7.0, clause 5.29.5.2.3.
+         */
+        if (nef_gm_announcement_due(&nef_self()->group_msg, res->ing_text)) {
+            char *body = nef_gm_build_announcement_request(res->body);
+
+            res->phase = GM_CREATE_ANN;
+            if (to_mbsf(res, stream, true, ING_RESOURCE, res->producer_uri, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_MERGE_PATCH_TYPE,
+                        body) == OGS_OK) {
+                cJSON_free(body);
+                break;
+            }
+            cJSON_free(body);
+        }
+        finish_creation(res, stream);
+        break;
+
+    case GM_CREATE_ANN:
+        /* a delivery without the announcement is still created: the MBSF has none to give yet */
+        if (ok) {
+            char *merged = nef_gm_with_announcement(res->ing_text, content);
+
+            if (merged) {
+                set_string(&res->ing_text, merged);
+                cJSON_free(merged);
+            }
+        } else {
+            ogs_warn("The MBSF has no announcement for the delivery [%s]: status [%d]", res->res_id, response->status);
+        }
+        finish_creation(res, stream);
         break;
 
     case GM_UPDATE_ING:
@@ -963,6 +1069,15 @@ void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
             set_string(&res->pending_body, NULL);
             nef_relay_producer_error(stream, response);
             break;
+        }
+        /* the announcement the MBSF returned may be in the answer to the AF */
+        {
+            char *merged = nef_gm_with_announcement(res->ing_text, content);
+
+            if (merged) {
+                set_string(&res->ing_text, merged);
+                cJSON_free(merged);
+            }
         }
         apply_update(res, stream);
         break;
