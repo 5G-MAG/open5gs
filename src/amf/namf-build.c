@@ -158,7 +158,12 @@ ogs_sbi_request_t *amf_namf_comm_build_registration_status_update(
 
 /* Namf_MBSBroadcast Service - shared helpers */
 
-OpenAPI_mbs_session_id_t *amf_namf_build_mbs_session_id(const ogs_tmgi_t *tmgi)
+/*
+ * The mbsSessionId of a response or notification of the broadcast context: the TMGI and, for an MBS session in an SNPN, the NID
+ * of \p nid (NULL for none), as the request gave it.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1.
+ */
+OpenAPI_mbs_session_id_t *amf_namf_build_mbs_session_id(const ogs_tmgi_t *tmgi, const char *nid)
 {
     char *mcc, *mnc;
     OpenAPI_plmn_id_t *plmn_id = NULL;
@@ -173,8 +178,7 @@ OpenAPI_mbs_session_id_t *amf_namf_build_mbs_session_id(const ogs_tmgi_t *tmgi)
 
     Tmgi = OpenAPI_tmgi_create(ogs_strdup(tmgi->mbs_service_id), plmn_id);
 
-    // TODO: fill NID when present (see the ContextCreate request builder's own identical TODO)
-    return OpenAPI_mbs_session_id_create(Tmgi, NULL, NULL);
+    return OpenAPI_mbs_session_id_create(Tmgi, NULL, nid ? ogs_strdup(nid) : NULL);
 }
 
 /*
@@ -409,7 +413,7 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
     message.h.uri = mbs_context->notify_uri;
 
     memset(&ContextStatusNotification, 0, sizeof(ContextStatusNotification));
-    ContextStatusNotification.mbs_session_id = amf_namf_build_mbs_session_id(&mbs_context->tmgi);
+    ContextStatusNotification.mbs_session_id = amf_namf_build_mbs_session_id(&mbs_context->tmgi, mbs_context->nid);
 
     /* TS 29.518 Table 6.5.6.2.4-1, areaSessionId: "This IE shall be present if this is a Location dependent
      * broadcast MBS service." */
@@ -577,7 +581,7 @@ ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
                 OpenAPI_ran_failure_indication_NULL));
 
     memset(&Notification, 0, sizeof(Notification));
-    Notification.mbs_session_id = amf_namf_build_mbs_session_id(&pending->tmgi);
+    Notification.mbs_session_id = amf_namf_build_mbs_session_id(&pending->tmgi, NULL);
     Notification.is_area_session_id = pending->has_area_session_id;
     Notification.area_session_id = pending->area_session_id;
     Notification.failure_list = failure_list;
@@ -621,7 +625,7 @@ ogs_sbi_request_t *amf_namf_build_mbs_comm_notify_failures(const ogs_tmgi_t *tmg
     /* table 6.6.6.2.5-1: mbsSessionId (M), failureList (M, 1..N), notifyCorrelationId when the request had one; as for
      * the failures an NG-RAN node answers, with the RanFailure of the nodes the AMF could not reach */
     memset(&Notification, 0, sizeof(Notification));
-    Notification.mbs_session_id = amf_namf_build_mbs_session_id(tmgi);
+    Notification.mbs_session_id = amf_namf_build_mbs_session_id(tmgi, NULL);
     Notification.is_area_session_id = has_area_session_id;
     Notification.area_session_id = area_session_id;
     Notification.failure_list = failure_list;
