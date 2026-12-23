@@ -22,6 +22,7 @@
 #include "n4mb-build.h"
 #include "mbs-n3mb.h"
 #include "mbs-charging.h"
+#include "n4mb-ids.h"
 
 /* TS 29.244 V18.10.0 clause 8.2.206: "The NID field shall be encoded with 11 hexadecimal digits, bit 8 to bit 5
  * of the octet "o" is the most significant digit and bit 8 to bit 5 of the octet "o+5" is the least significant
@@ -261,63 +262,12 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     req->mbs_session_n4mb_control_information.presence = 1;
 
     // MBS Session ID for MBS Session N4mb Control Information
-    memset(&mbs_session_identifier, 0, sizeof(ogs_pfcp_mbs_session_identifier_t));
-
-    if (mbs_sess->mbs_session_id.is_tmgi) {
-        mbs_session_identifier.tmgif = 1;
-        ogs_uint24_t mbs_svc_id = ogs_htobe24(ogs_uint24_from_string_hexadecimal((char *)mbs_sess->mbs_session_id.tmgi->mbs_service_id));
-        memcpy(mbs_session_identifier.tmgi.mbs_service_id, &mbs_svc_id, sizeof(mbs_session_identifier.tmgi.mbs_service_id));
-
-        /* TS 24.008 V18.8.0 figure 10.5.154: octet 6 "MCC digit 2 | MCC digit 1", octet 7 "MNC digit 3 | MCC
-         * digit 3", octet 8 "MNC digit 2 | MNC digit 1" (TS 29.244 V18.10.0 cl. 8.2.206: "The TMGI field shall
-         * be encoded as octets 3 to octet 8 in the figure 10.5.154 of 3GPP TS 24.008"). The PLMN of the TMGI is an
-         * ogs_plmn_id_t, whose digit fields are not named as in that figure: it is converted to the NAS layout,
-         * which is the figure's, instead of being copied field by field. */
-        {
-            ogs_nas_plmn_id_t nas_plmn_id;
-            ogs_nas_from_plmn_id(&nas_plmn_id, &mbs_sess->mbs_session_id.tmgi->plmn_id);
-            memcpy(mbs_session_identifier.tmgi.plmn_id, &nas_plmn_id, sizeof(nas_plmn_id));
-        }
-    }
-    if (mbs_sess->mbs_session_id.is_ssm || mbs_sess->ssm) {
-	ogs_ssm_t *ssm = mbs_sess->mbs_session_id.is_ssm?mbs_sess->mbs_session_id.ssm:mbs_sess->ssm;
-        mbs_session_identifier.ssmif = 1;
-        // TODO (borieher): Build SSM as MBS Session ID
-        if (ssm->dest_ip_addr.ipv4) {
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.address_type = 0; /* IPv4 */
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.address_length =
-                    ssm->dest_ip_addr.len;
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.ipv4_addr =
-                    ssm->dest_ip_addr.addr;
-        } else if (ssm->dest_ip_addr.ipv6) {
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.address_type = 1; /* IPv6 */
-            mbs_session_identifier.ssm.ip_multicast_distribution_address.address_length =
-                    ssm->dest_ip_addr.len;
-            memcpy(mbs_session_identifier.ssm.ip_multicast_distribution_address.ipv6_addr, ssm->dest_ip_addr.addr6, sizeof(mbs_session_identifier.ssm.ip_multicast_distribution_address.ipv6_addr));
-        }
-	if (ssm->src_ip_addr.ipv4) {
-	    mbs_session_identifier.ssm.ip_source_address.address_type = 0; /* IPv4 */
-            mbs_session_identifier.ssm.ip_source_address.address_length =
-                    ssm->src_ip_addr.len;
-            mbs_session_identifier.ssm.ip_source_address.ipv4_addr =
-                    ssm->src_ip_addr.addr;
-        } else if (ssm->src_ip_addr.ipv6) {
-            mbs_session_identifier.ssm.ip_source_address.address_type = 1; /* IPv6 */
-            mbs_session_identifier.ssm.ip_source_address.address_length =
-                    ssm->src_ip_addr.len;
-            memcpy(mbs_session_identifier.ssm.ip_source_address.ipv6_addr, ssm->src_ip_addr.addr6, sizeof(mbs_session_identifier.ssm.ip_source_address.ipv6_addr));
-        }
-    }
-
-    if (mbs_sess->mbs_session_id.nid) {
-        if (!smf_n4mb_nid_to_octets(mbs_sess->mbs_session_id.nid, mbs_session_identifier.nid)) {
-            ogs_error("N4mb Session Establishment Request: NID [%s] is not 11 hexadecimal digits",
-                    mbs_sess->mbs_session_id.nid);
-            ogs_pfcp_pdrbuf_clear();
-            ogs_free(pfcp_message);
-            return NULL;
-        }
-        mbs_session_identifier.nidif = 1;
+    if (!smf_n4mb_fill_mbs_session_identifier(mbs_sess, &mbs_session_identifier)) {
+        ogs_error("N4mb Session Establishment Request: NID [%s] is not 11 hexadecimal digits",
+                mbs_sess->mbs_session_id.nid);
+        ogs_pfcp_pdrbuf_clear();
+        ogs_free(pfcp_message);
+        return NULL;
     }
 
     req->mbs_session_n4mb_control_information.mbs_session_identifier.presence = 1;
@@ -345,29 +295,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     if (mbs_sess->restoring) {
         mbsn4mbreq_flags.restoration_indication = 1;
         if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
-            memset(&multicast_transport_information, 0, sizeof(multicast_transport_information));
-            multicast_transport_information.c_teid = htobe32(mbs_sess->c_teid);
-            if (mbs_sess->ll_ssm.dest_ip_addr.ipv4) {
-                multicast_transport_information.ip_multicast_distribution_address.address_type = 0;
-                multicast_transport_information.ip_multicast_distribution_address.address_length = OGS_IPV4_LEN;
-                multicast_transport_information.ip_multicast_distribution_address.ipv4_addr =
-                        mbs_sess->ll_ssm.dest_ip_addr.addr;
-            } else {
-                multicast_transport_information.ip_multicast_distribution_address.address_type = 1;
-                multicast_transport_information.ip_multicast_distribution_address.address_length = OGS_IPV6_LEN;
-                memcpy(multicast_transport_information.ip_multicast_distribution_address.ipv6_addr,
-                        mbs_sess->ll_ssm.dest_ip_addr.addr6, OGS_IPV6_LEN);
-            }
-            if (mbs_sess->ll_ssm.src_ip_addr.ipv6) {
-                multicast_transport_information.ip_source_address.address_type = 1;
-                multicast_transport_information.ip_source_address.address_length = OGS_IPV6_LEN;
-                memcpy(multicast_transport_information.ip_source_address.ipv6_addr,
-                        mbs_sess->ll_ssm.src_ip_addr.addr6, OGS_IPV6_LEN);
-            } else {
-                multicast_transport_information.ip_source_address.address_type = 0;
-                multicast_transport_information.ip_source_address.address_length = OGS_IPV4_LEN;
-                multicast_transport_information.ip_source_address.ipv4_addr = mbs_sess->ll_ssm.src_ip_addr.addr;
-            }
+            smf_n4mb_fill_multicast_transport_information(mbs_sess, &multicast_transport_information);
             req->mbs_session_n4mb_control_information.multicast_transport_information_for_n3mb_and_or_n19mb.presence = 1;
             ogs_pfcp_build_multicast_transport_information(
                     &req->mbs_session_n4mb_control_information.multicast_transport_information_for_n3mb_and_or_n19mb,

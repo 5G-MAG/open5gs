@@ -77,6 +77,7 @@ libsmf_sources = files('''
     mbs-ctxsubsc.h
     mbs-n3mb.h
     mbs-n19mb.h
+    n4mb-ids.h
     mbs-restore.h
     mbs-charging.h
     mbs-pcf.h
@@ -135,6 +136,7 @@ libsmf_sources = files('''
     mbs-ctxsubsc.c
     mbs-n3mb.c
     mbs-n19mb.c
+    n4mb-ids.c
     mbs-restore.c
     mbs-charging.c
     mbs-pcf.c
