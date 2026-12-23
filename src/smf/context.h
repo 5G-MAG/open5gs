@@ -1594,6 +1594,8 @@ typedef struct smf_mbs_flow_change_s {
     } removed[OGS_MAX_NUM_OF_PDR];
     int num_updated;        /* flows that stay and whose QER has other bit rates */
     ogs_pfcp_pdr_t *updated[OGS_MAX_NUM_OF_PDR];
+    bool updated_mbr_removed[OGS_MAX_NUM_OF_PDR];   /* the QER had a Maximum Bitrate that is gone */
+    bool updated_gbr_removed[OGS_MAX_NUM_OF_PDR];   /* the QER had a Guaranteed Bitrate that is gone */
     bool qos_changed;       /* a flow that stays has another 5QI, ARP or flow bit rate */
     int num_modified;       /* those flows */
     uint8_t modified_qfi[OGS_MAX_NUM_OF_PDR];
