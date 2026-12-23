@@ -130,6 +130,11 @@ pcf:
 #                      instead of those of the table 5.7.4-1 of TS 23.501: 5qi, and at least one of priorityLevel (1 to 127), averWindow (1 to
 #                      4095 ms, GBR 5QIs only) and maxDataBurstVol (1 to 2000000 bytes). The QoS decisions with that 5QI carry them
 #                      (TS 29.537 clause 5.2.3.2.3); an averWindow of the mbsQoSReq of a component stays. Up to 16 entries.
+#   sdfResPrio         the ARP that the operator gives the MBS service data flows of a reservation priority (mbsSdfResPrio of a media component, or
+#                      of the MBS service information when the component has none; TS 29.513 clause 7.5.2 leaves the algorithm to the operator):
+#                      resPrio (1 to 16, PRIO_n of TS 29.514 clause 5.6.3.4), priorityLevel (1 to 15), preemptCap (NOT_PREEMPT or MAY_PREEMPT)
+#                      and preemptVuln (NOT_PREEMPTABLE or PREEMPTABLE). A reqMbsArp of the request is first, and a priority with no entry
+#                      keeps the ARP of `arp` below. Up to 16 entries.
 #   udrPolicyData      true: the PCF retrieves the MBS Session policy control data from the UDR (TS 29.519 clause 5.2.16) and authorizes within
 #                      it (the allowed 5QIs, the maximum aggregated GBR, the maximum MBS Session-AMBR). Not needed where the data is local
 #                      to the PCF (default false). Needs an NRF or an SCP to find the UDR.
@@ -163,6 +168,11 @@ pcf:
 #      - 5qi: 2
 #        priorityLevel: 35
 #        averWindow: 3000
+#    sdfResPrio:
+#      - resPrio: 12
+#        priorityLevel: 3
+#        preemptCap: MAY_PREEMPT
+#        preemptVuln: NOT_PREEMPTABLE
 #    arp:
 #      priorityLevel: 9
 #      preemptCap: NOT_PREEMPT

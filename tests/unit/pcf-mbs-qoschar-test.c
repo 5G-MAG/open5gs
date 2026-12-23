@@ -1,7 +1,7 @@
 /*
- * Unit tests of the explicitly signalled MBS QoS characteristics that the PCF provisions for a dynamically assigned 5QI, and of
- * the values that it gives a standardized 5QI instead of those of the table (src/pcf/mbs-policy.c, the pcf.mbsPolicy.qosChar and
- * qosOverride sections of pcf.yaml). They need no peer.
+ * Unit tests of the explicitly signalled MBS QoS characteristics that the PCF provisions for a dynamically assigned 5QI, of
+ * the values that it gives a standardized 5QI instead of those of the table, and of the ARP that it gives a reservation
+ * priority (src/pcf/mbs-policy.c, the pcf.mbsPolicy.qosChar, qosOverride and sdfResPrio sections of pcf.yaml). They need no peer.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test pcf-mbs-qoschar`. A test carries the
  * board case id of the sentence it checks in its name.
@@ -629,6 +629,121 @@ static void test_config_of_qos_override_985268913721(void)
     pcf_mbs_config_default(config);
 }
 
+#define SDF_RES_PRIO_YAML \
+    "pcf:\n" \
+    "  mbsPolicy:\n" \
+    "    sdfResPrio:\n" \
+    "      - resPrio: 12\n" \
+    "        priorityLevel: 3\n" \
+    "        preemptCap: MAY_PREEMPT\n" \
+    "        preemptVuln: NOT_PREEMPTABLE\n" \
+    "      - resPrio: 5\n" \
+    "        priorityLevel: 11\n" \
+    "        preemptCap: NOT_PREEMPT\n" \
+    "        preemptVuln: PREEMPTABLE\n"
+
+/* The ARP of the QoS decision that the PCF gives the component number 1 of a service information, for the service information text */
+static void check_arp(const char *serv_info, int level, int cap, int vuln)
+{
+    pcf_mbs_answer_t answer;
+    pcf_mbs_policy_t *policy;
+    OpenAPI_mbs_qos_dec_t *dec;
+    char *id;
+
+    policy = create_ok(serv_info, &answer);
+    CHECK(policy != NULL);
+    if (!policy) { pcf_mbs_answer_clear(&answer); return; }
+    id = ogs_strdup(policy->id);
+    dec = qos_dec(answer.data->mbs_policies, 1);
+    CHECK(dec && dec->arp);
+    if (dec && dec->arp) {
+        CHECK_INT(level, dec->arp->priority_level);
+        CHECK_INT(cap, dec->arp->preempt_cap);
+        CHECK_INT(vuln, dec->arp->preempt_vuln);
+    }
+    pcf_mbs_answer_clear(&answer);
+    remove_policy(id);
+    ogs_free(id);
+}
+
+/*
+ * TS 29.513 V19.7.0 clause 7.5.2: “ELSE IF mbsSdfResPrio is received and it demands application specific ARP handling THEN ARP:= as defined by application specific algorithm;” (case 8d95ab8d151a)
+ * TS 29.571 V19.8.0 clause 5.9.4.17: “When present, the value of this attribute shall apply for the MBS service data flow(s) identified by this MBS Media Component. It shall take precedence over the value of the same attribute within the parent MbsServiceInfo data structure.”
+ * The algorithm is the operator's table pcf.mbsPolicy.sdfResPrio; a priority with no entry keeps the operator's ARP, and the reqMbsArp of the request stays first.
+ */
+static void test_sdf_res_prio_gives_the_arp_8d95ab8d151a(void)
+{
+    pcf_mbs_config_t *config = pcf_mbs_config();
+    const int level = 3, may = OpenAPI_preemption_capability_MAY_PREEMPT, not_vuln = OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE;
+
+    configure(SDF_RES_PRIO_YAML);
+#ifndef STANDIN
+    CHECK(config->sdf_res_prio[12].set && config->sdf_res_prio[5].set && !config->sdf_res_prio[7].set);
+#endif
+
+    /* the reservation priority of the component */
+    check_arp("{" SESSION ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," FLOW ",\"mbsSdfResPrio\":\"PRIO_12\","
+            "\"mbsQoSReq\":{\"5qi\":9,\"maxBitRate\":\"1 Mbps\"}}}}}", level, may, not_vuln);
+    /* that of the MBS service information when the component has none */
+    check_arp("{" SESSION ",\"mbsServInfo\":{\"mbsSdfResPrio\":\"PRIO_5\",\"mbsMediaComps\":{" QOS_COMP(1, 9, ",\"maxBitRate\":\"1 Mbps\"")
+            "}}}", 11, OpenAPI_preemption_capability_NOT_PREEMPT, OpenAPI_preemption_vulnerability_PREEMPTABLE);
+    /* the one of the component takes precedence over it */
+    check_arp("{" SESSION ",\"mbsServInfo\":{\"mbsSdfResPrio\":\"PRIO_5\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," FLOW
+            ",\"mbsSdfResPrio\":\"PRIO_12\",\"mbsQoSReq\":{\"5qi\":9,\"maxBitRate\":\"1 Mbps\"}}}}}", level, may, not_vuln);
+    /* a media information component is derived the same way */
+    check_arp("{" SESSION ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," FLOW ",\"mbsSdfResPrio\":\"PRIO_12\","
+            "\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\",\"maxReqMbsBwDl\":\"1 Mbps\"}}}}}", level, may, not_vuln);
+    /* the reqMbsArp of the request is first */
+    check_arp("{" SESSION ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," FLOW ",\"mbsSdfResPrio\":\"PRIO_12\","
+            "\"mbsQoSReq\":{\"5qi\":9,\"maxBitRate\":\"1 Mbps\",\"reqMbsArp\":{\"priorityLevel\":7,"
+            "\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"PREEMPTABLE\"}}}}}}", 7, OpenAPI_preemption_capability_NOT_PREEMPT,
+            OpenAPI_preemption_vulnerability_PREEMPTABLE);
+    /* a priority without an entry, and no priority at all: the ARP of the operator */
+    check_arp("{" SESSION ",\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," FLOW ",\"mbsSdfResPrio\":\"PRIO_7\","
+            "\"mbsQoSReq\":{\"5qi\":9,\"maxBitRate\":\"1 Mbps\"}}}}}", config->arp_priority_level, config->arp_preempt_cap,
+            config->arp_preempt_vuln);
+    check_arp("{" SESSION ",\"mbsServInfo\":{\"mbsMediaComps\":{" QOS_COMP(1, 9, ",\"maxBitRate\":\"1 Mbps\"") "}}}",
+            config->arp_priority_level, config->arp_preempt_cap, config->arp_preempt_vuln);
+    pcf_mbs_config_default(config);
+}
+
+/* The entries of sdfResPrio: PRIO_1 to PRIO_16, an ArpPriorityLevel, and both pre-emption values */
+static void test_config_of_sdf_res_prio_8d95ab8d151a(void)
+{
+    pcf_mbs_config_t *config = pcf_mbs_config();
+
+#define BAD(text) do { \
+    pcf_mbs_config_default(config); \
+    CHECK_INT(OGS_ERROR, parse_mbs_policy("pcf:\n  mbsPolicy:\n    sdfResPrio:\n" text)); \
+    pcf_mbs_config_default(config); \
+} while (0)
+#define OK_ENTRY "        priorityLevel: 3\n        preemptCap: MAY_PREEMPT\n        preemptVuln: PREEMPTABLE\n"
+
+    pcf_mbs_config_default(config);
+    CHECK_INT(OGS_OK, parse_mbs_policy("pcf:\n  mbsPolicy:\n    sdfResPrio:\n      - resPrio: 16\n" OK_ENTRY
+            "      - resPrio: 1\n" OK_ENTRY));
+#ifndef STANDIN
+    CHECK(config->sdf_res_prio[16].set && config->sdf_res_prio[1].set && !config->sdf_res_prio[2].set);
+    CHECK_INT(3, config->sdf_res_prio[16].priority_level);
+#endif
+    BAD("      - resPrio: 0\n" OK_ENTRY);
+    BAD("      - resPrio: 17\n" OK_ENTRY);
+    BAD("      - resPrio: 4\n        priorityLevel: 16\n        preemptCap: MAY_PREEMPT\n        preemptVuln: PREEMPTABLE\n");
+    BAD("      - resPrio: 4\n        priorityLevel: 0\n        preemptCap: MAY_PREEMPT\n        preemptVuln: PREEMPTABLE\n");
+    BAD("      - resPrio: 4\n        priorityLevel: 3\n        preemptCap: MAYBE\n        preemptVuln: PREEMPTABLE\n");
+    BAD("      - resPrio: 4\n        priorityLevel: 3\n        preemptCap: MAY_PREEMPT\n        preemptVuln: SOMETIMES\n");
+    /* each of the four is needed, none twice, and no other key */
+    BAD("      - priorityLevel: 3\n        preemptCap: MAY_PREEMPT\n        preemptVuln: PREEMPTABLE\n");
+    BAD("      - resPrio: 4\n        preemptCap: MAY_PREEMPT\n        preemptVuln: PREEMPTABLE\n");
+    BAD("      - resPrio: 4\n        priorityLevel: 3\n        preemptVuln: PREEMPTABLE\n");
+    BAD("      - resPrio: 4\n        priorityLevel: 3\n        preemptCap: MAY_PREEMPT\n");
+    BAD("      - resPrio: 4\n" OK_ENTRY "      - resPrio: 4\n" OK_ENTRY);
+    BAD("      - resPrio: 4\n" OK_ENTRY "        precedence: 1\n");
+#undef OK_ENTRY
+#undef BAD
+    pcf_mbs_config_default(config);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-mbs-qoschar-test-XXXXXX";
@@ -661,6 +776,8 @@ int main(void)
     test_config_of_qos_chars_4afd4632b9fe();
     test_standardized_5qi_with_other_values_985268913721();
     test_config_of_qos_override_985268913721();
+    test_sdf_res_prio_gives_the_arp_8d95ab8d151a();
+    test_config_of_sdf_res_prio_8d95ab8d151a();
 
     pcf_mbs_policy_final();
     printf("pcf-mbs-qoschar: %d checks, %d failed\n", checks, failures);

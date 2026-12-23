@@ -77,6 +77,16 @@ typedef struct pcf_mbs_qos_override_s {
     int      max_data_burst_vol;        /* bytes */
 } pcf_mbs_qos_override_t;
 
+/* The ARP that the operator gives the MBS service data flows of a reservation priority (pcf.mbsPolicy.sdfResPrio): the "application
+ * specific algorithm" that TS 29.513 table 7.5.2-2 leaves to the implementation for mbsSdfResPrio */
+#define PCF_MBS_MAX_RES_PRIO 16         /* PRIO_1 to PRIO_16 of the ReservPriority of TS 29.514 clause 5.6.3.4 */
+typedef struct pcf_mbs_res_prio_s {
+    bool     set;                       /* the operator gave an ARP for this priority */
+    int      priority_level;            /* ArpPriorityLevel, 1 to 15 */
+    OpenAPI_preemption_capability_e preempt_cap;
+    OpenAPI_preemption_vulnerability_e preempt_vuln;
+} pcf_mbs_res_prio_t;
+
 /* What "as set by the operator" means in TS 29.513 table 7.5.2-1 and 7.5.2-2 */
 typedef struct pcf_mbs_config_s {
     uint64_t default_max_bitrate;       /* bit/s: Max_DR_DL when the request gives none */
@@ -97,6 +107,7 @@ typedef struct pcf_mbs_config_s {
     pcf_mbs_qos_char_t qos_char[PCF_MBS_MAX_QOS_CHAR];
     int      num_qos_override;          /* the values for standardized 5QIs that differ from the table (pcf.mbsPolicy.qosOverride) */
     pcf_mbs_qos_override_t qos_override[PCF_MBS_MAX_QOS_OVERRIDE];
+    pcf_mbs_res_prio_t sdf_res_prio[PCF_MBS_MAX_RES_PRIO + 1];  /* by the number n of PRIO_n (pcf.mbsPolicy.sdfResPrio) */
 } pcf_mbs_config_t;
 
 typedef enum {

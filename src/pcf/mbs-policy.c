@@ -377,9 +377,11 @@ static int previous_qi(const OpenAPI_mbs_policy_decision_t *previous, int num, b
 
 /* The 5QI, the data rates and the ARP of a media component come from its service information, else from the operator.
  * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
-static void derive_component(const pcf_mbs_config_t *config, const OpenAPI_mbs_media_comp_t *comp,
-        const OpenAPI_mbs_policy_decision_t *previous, comp_qos_t *qos)
+static void derive_component(const pcf_mbs_config_t *config, const OpenAPI_mbs_service_info_t *service_info,
+        const OpenAPI_mbs_media_comp_t *comp, const OpenAPI_mbs_policy_decision_t *previous, comp_qos_t *qos)
 {
+    OpenAPI_reserv_priority_e res_prio;
+
     memset(qos, 0, sizeof(*qos));
     qos->num = comp->mbs_med_comp_num;
 
@@ -455,8 +457,19 @@ static void derive_component(const pcf_mbs_config_t *config, const OpenAPI_mbs_m
         }
     }
 
+    /* The reservation priority of the component takes precedence over that of the MBS service information.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.17. */
+    res_prio = comp->mbs_sdf_res_prio != OpenAPI_reserv_priority_NULL ? comp->mbs_sdf_res_prio :
+            service_info->mbs_sdf_res_prio;
     if (comp->mbs_qo_s_req && comp->mbs_qo_s_req->req_mbs_arp) {
         qos->arp = *comp->mbs_qo_s_req->req_mbs_arp;
+    } else if (res_prio > OpenAPI_reserv_priority_NULL && res_prio <= PCF_MBS_MAX_RES_PRIO &&
+            config->sdf_res_prio[res_prio].set) {
+        /* Why: the operator's algorithm for a reservation priority is its table; the priority with no entry keeps the operator's ARP.
+         * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+        qos->arp.priority_level = config->sdf_res_prio[res_prio].priority_level;
+        qos->arp.preempt_cap = config->sdf_res_prio[res_prio].preempt_cap;
+        qos->arp.preempt_vuln = config->sdf_res_prio[res_prio].preempt_vuln;
     } else {
         qos->arp.priority_level = config->arp_priority_level;
         qos->arp.preempt_cap = config->arp_preempt_cap;
@@ -708,7 +721,7 @@ pcf_mbs_result_e pcf_mbs_policy_authorize_with(const OpenAPI_mbs_service_info_t 
         OpenAPI_mbs_media_comp_t *comp = ((OpenAPI_map_t *)node->data)->value;
         comp_qos_t qos;
 
-        derive_component(config, comp, previous, &qos);
+        derive_component(config, info, comp, previous, &qos);
         total += qos.max;
         decision_add_comp(out, &qos, comp);
     }
@@ -1325,6 +1338,78 @@ static int parse_qos_overrides(pcf_mbs_config_t *config, ogs_yaml_iter_t *parent
     return OGS_OK;
 }
 
+/* One entry of pcf.mbsPolicy.sdfResPrio: the reservation priority 1 to 16 (PRIO_n) and the ARP that it gets */
+static int parse_sdf_res_prio(ogs_yaml_iter_t *item, pcf_mbs_config_t *config)
+{
+    int number = 0;
+    bool has_number = false, has_cap = false, has_vuln = false;
+    pcf_mbs_res_prio_t entry;
+
+    memset(&entry, 0, sizeof(entry));
+    while (ogs_yaml_iter_next(item)) {
+        const char *key = ogs_yaml_iter_key(item), *value = ogs_yaml_iter_value(item);
+
+        ogs_assert(key);
+        if (!strcmp(key, "resPrio")) {
+            has_number = parse_whole(value, 1, PCF_MBS_MAX_RES_PRIO, &number);
+            if (!has_number) {
+                ogs_error("`pcf.mbsPolicy.sdfResPrio[].resPrio` [%s] is not 1 to %d (PRIO_1 to PRIO_%d)", value ? value : "",
+                        PCF_MBS_MAX_RES_PRIO, PCF_MBS_MAX_RES_PRIO);
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "priorityLevel")) {
+            if (!parse_whole(value, 1, 15, &entry.priority_level)) {
+                ogs_error("`pcf.mbsPolicy.sdfResPrio[].priorityLevel` [%s] is not 1 to 15", value ? value : "");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "preemptCap")) {
+            has_cap = value && (!strcmp(value, "NOT_PREEMPT") || !strcmp(value, "MAY_PREEMPT"));
+            if (!has_cap) {
+                ogs_error("`pcf.mbsPolicy.sdfResPrio[].preemptCap` [%s] is NOT_PREEMPT or MAY_PREEMPT", value ? value : "");
+                return OGS_ERROR;
+            }
+            entry.preempt_cap = !strcmp(value, "MAY_PREEMPT") ? OpenAPI_preemption_capability_MAY_PREEMPT :
+                    OpenAPI_preemption_capability_NOT_PREEMPT;
+        } else if (!strcmp(key, "preemptVuln")) {
+            has_vuln = value && (!strcmp(value, "NOT_PREEMPTABLE") || !strcmp(value, "PREEMPTABLE"));
+            if (!has_vuln) {
+                ogs_error("`pcf.mbsPolicy.sdfResPrio[].preemptVuln` [%s] is NOT_PREEMPTABLE or PREEMPTABLE",
+                        value ? value : "");
+                return OGS_ERROR;
+            }
+            entry.preempt_vuln = !strcmp(value, "PREEMPTABLE") ? OpenAPI_preemption_vulnerability_PREEMPTABLE :
+                    OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE;
+        } else {
+            ogs_error("unknown key `pcf.mbsPolicy.sdfResPrio[].%s`", key);
+            return OGS_ERROR;
+        }
+    }
+    if (!has_number || !entry.priority_level || !has_cap || !has_vuln) {
+        ogs_error("`pcf.mbsPolicy.sdfResPrio[]` needs resPrio, priorityLevel, preemptCap and preemptVuln");
+        return OGS_ERROR;
+    }
+    if (config->sdf_res_prio[number].set) {
+        ogs_error("`pcf.mbsPolicy.sdfResPrio[]` has two entries for resPrio %d", number);
+        return OGS_ERROR;
+    }
+    entry.set = true;
+    config->sdf_res_prio[number] = entry;
+    return OGS_OK;
+}
+
+static int parse_sdf_res_prios(pcf_mbs_config_t *config, ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t array, item;
+
+    memset(config->sdf_res_prio, 0, sizeof(config->sdf_res_prio));
+    ogs_yaml_iter_recurse(parent, &array);
+    do {
+        OGS_YAML_ARRAY_NEXT(&array, &item);
+        if (parse_sdf_res_prio(&item, config) != OGS_OK) return OGS_ERROR;
+    } while (ogs_yaml_iter_type(&array) == YAML_SEQUENCE_NODE);
+    return OGS_OK;
+}
+
 static int parse_qos_chars(pcf_mbs_config_t *config, ogs_yaml_iter_t *parent)
 {
     ogs_yaml_iter_t array, item;
@@ -1426,6 +1511,8 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
             if (parse_qos_chars(config, &iter) != OGS_OK) return OGS_ERROR;
         } else if (!strcmp(key, "qosOverride")) {
             if (parse_qos_overrides(config, &iter) != OGS_OK) return OGS_ERROR;
+        } else if (!strcmp(key, "sdfResPrio")) {
+            if (parse_sdf_res_prios(config, &iter) != OGS_OK) return OGS_ERROR;
         } else if (!strcmp(key, "charging")) {
             ogs_yaml_iter_t chg_iter;
 
