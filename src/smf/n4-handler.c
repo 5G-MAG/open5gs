@@ -23,6 +23,7 @@
 #include "gtp-path.h"
 #include "n4-handler.h"
 #include "mbs-indiv.h"
+#include "mbs-removal.h"
 #include "binding.h"
 #include "sbi-path.h"
 #include "ngap-path.h"
@@ -944,6 +945,8 @@ void smf_5gc_n4_handle_session_modification_response(
                 sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
                 smf_sbi_send_sm_context_updated_data_up_cnx_state(
                         sess, stream, OpenAPI_up_cnx_state_ACTIVATED);
+                /* the UE that was removed from an MBS session while its user plane was not activated is told now */
+                smf_mbs_removal_up_activated(sess);
             } else {
                 r = smf_sbi_discover_and_send(
                         OpenAPI_service_name_nudm_uecm, NULL,

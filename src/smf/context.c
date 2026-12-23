@@ -31,6 +31,7 @@
 #include "mbs-pcf.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
+#include "mbs-removal.h"
 #include "mbs-update.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
@@ -222,6 +223,7 @@ void smf_context_final(void)
     smf_mbs_sess_list_hash_destroy(self.smf_mbs_sessions_by_ssm);
     smf_mbs_sess_list_hash_destroy(self.smf_mbs_sessions_by_tmgi);
     smf_mbs_ctx_cons_final();
+    smf_mbs_removal_final();
 
     ogs_pool_final(&smf_ue_pool);
     ogs_pool_final(&smf_bearer_pool);
@@ -2573,6 +2575,8 @@ static void smf_sess_leave_mbs_sessions(smf_sess_t *sess)
     }
     /* and from those of another MB-SMF, of which the SMF is the consumer of the context */
     smf_mbs_ctx_cons_remove_joined_ue_everywhere(sess->id);
+    /* and it is not to be told of a release when its user plane is activated */
+    smf_mbs_removal_forget(sess->id);
 }
 
 void smf_sess_remove(smf_sess_t *sess)

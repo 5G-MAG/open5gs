@@ -70,23 +70,74 @@ ogs_pkbuf_t *smf_mbs_removal_build_command(smf_sess_t *sess, const ogs_tmgi_t *t
     return pkbuf;
 }
 
-/* The PDU session is told that it is removed from the multicast MBS session of \p tmgi because the session is released. A PDU session that
- * is gone is not told. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3; 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
-static bool tell_released(ogs_pool_id_t sess_id, const ogs_tmgi_t *tmgi)
-{
-    smf_sess_t *sess = smf_sess_find_by_id(sess_id);
-    smf_n1_n2_message_transfer_param_t param;
+/* A UE that is to be told when the user plane of its PDU session is next activated */
+typedef struct pending_s {
+    ogs_lnode_t lnode;
+    ogs_pool_id_t sess_id;
+    ogs_tmgi_t tmgi;
+    uint8_t cause;
+} pending_t;
 
-    if (!sess)
-        return false;
+static ogs_list_t pending_list;
+
+static void pending_free(pending_t *pending)
+{
+    ogs_list_remove(&pending_list, pending);
+    if (pending->tmgi.mbs_service_id)
+        ogs_free(pending->tmgi.mbs_service_id);
+    ogs_free(pending);
+}
+
+static void pending_add(ogs_pool_id_t sess_id, const ogs_tmgi_t *tmgi, uint8_t cause)
+{
+    pending_t *pending = NULL;
+
+    if (!tmgi || !tmgi->mbs_service_id)
+        return;
+    ogs_list_for_each(&pending_list, pending)
+        if (pending->sess_id == sess_id && ogs_strcasecmp(pending->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
+                memcmp(&pending->tmgi.plmn_id, &tmgi->plmn_id, OGS_PLMN_ID_LEN) == 0)
+            return;
+    pending = ogs_calloc(1, sizeof(*pending));
+    ogs_assert(pending);
+    pending->sess_id = sess_id;
+    pending->tmgi.plmn_id = tmgi->plmn_id;
+    pending->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    ogs_assert(pending->tmgi.mbs_service_id);
+    pending->cause = cause;
+    ogs_list_add(&pending_list, pending);
+}
+
+static bool send_command(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t cause)
+{
+    smf_n1_n2_message_transfer_param_t param;
 
     memset(&param, 0, sizeof(param));
     param.state = SMF_MBS_UE_REMOVAL;
-    param.n1smbuf = smf_mbs_removal_build_command(sess, tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED);
+    param.n1smbuf = smf_mbs_removal_build_command(sess, tmgi, cause);
     if (!param.n1smbuf)
         return false;
     sender(sess, &param);
     return true;
+}
+
+/* The PDU session is told that it is removed from the multicast MBS session of \p tmgi because the session is released. A PDU session that
+ * is gone is not told. One whose user plane is not activated is not sent a message to the AMF: the SMF marks that it is to be informed, and
+ * informs it with a PDU session modification at the next user plane activation. Returns true when the PDU session is told now.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3; 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+static bool tell_released(ogs_pool_id_t sess_id, const ogs_tmgi_t *tmgi)
+{
+    smf_sess_t *sess = smf_sess_find_by_id(sess_id);
+
+    if (!sess)
+        return false;
+
+    if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED) {
+        pending_add(sess_id, tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED);
+        return false;
+    }
+
+    return send_command(sess, tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED);
 }
 
 int smf_mbs_removal_tell_released(smf_mbs_sess_t *mbs_sess)
@@ -117,4 +168,38 @@ int smf_mbs_removal_tell_context_released(smf_mbs_ctx_cons_t *cons)
         if (tell_released(join->sess_id, &cons->tmgi))
             told++;
     return told;
+}
+
+int smf_mbs_removal_up_activated(smf_sess_t *sess)
+{
+    pending_t *pending = NULL, *next = NULL;
+    int told = 0;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each_safe(&pending_list, next, pending) {
+        if (pending->sess_id != sess->id)
+            continue;
+        if (send_command(sess, &pending->tmgi, pending->cause))
+            told++;
+        pending_free(pending);
+    }
+    return told;
+}
+
+void smf_mbs_removal_forget(ogs_pool_id_t sess_id)
+{
+    pending_t *pending = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&pending_list, next, pending)
+        if (pending->sess_id == sess_id)
+            pending_free(pending);
+}
+
+void smf_mbs_removal_final(void)
+{
+    pending_t *pending = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&pending_list, next, pending)
+        pending_free(pending);
 }

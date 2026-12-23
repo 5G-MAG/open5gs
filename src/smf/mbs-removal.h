@@ -31,8 +31,8 @@ extern "C" {
 /*
  * The removal of the UEs from a multicast MBS session that is released: the SMF tells each UE that joined it, in a PDU SESSION
  * MODIFICATION COMMAND of its own (no UE request gave a PTI) with the TMGI, the decision "Remove UE from multicast MBS session" and the
- * Rejection cause "multicast MBS session is released". The N2 SM information that makes the NG-RAN node remove the UE, and the paging of a
- * UE without user plane, are not part of it.
+ * Rejection cause "multicast MBS session is released". The N2 SM information that makes the NG-RAN node remove the UE is not part of it. A UE
+ * whose PDU session has no activated user plane is not sent the command at once: it is marked and told at the next user plane activation.
  */
 
 /* The Rejection cause of a Received MBS information that tells the reason of a removal: "multicast MBS session is released".
@@ -51,6 +51,13 @@ int smf_mbs_removal_tell_released(smf_mbs_sess_t *mbs_sess);
 
 /* The same for the context of a multicast MBS session of another MB-SMF, which that MB-SMF reported released */
 int smf_mbs_removal_tell_context_released(smf_mbs_ctx_cons_t *cons);
+
+/* A PDU session whose user plane is not activated is not sent the command at once: it is marked, and told when its user plane is activated
+ * (smf_mbs_removal_up_activated(), which the activation calls). A PDU session that goes before that is forgotten
+ * (smf_mbs_removal_forget()); smf_mbs_removal_final() forgets them all. Returns the number of PDU sessions told. */
+int smf_mbs_removal_up_activated(smf_sess_t *sess);
+void smf_mbs_removal_forget(ogs_pool_id_t sess_id);
+void smf_mbs_removal_final(void);
 
 /* The function that sends the N1 SM container to the AMF (Namf_Communication_N1N2MessageTransfer, taking the ownership of the buffer in
  * \p param); NULL puts the default one back. For the tests. */

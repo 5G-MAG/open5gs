@@ -10795,6 +10795,69 @@ static void test_network_removal_of_the_joined_ues(void)
     }
 }
 
+/* A UE whose PDU session has no activated user plane is not sent the command: the SMF marks it, and informs the UE with a PDU SESSION
+ * MODIFICATION COMMAND when the user plane of the PDU session is next activated; a PDU session that is removed before is not told.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.2.3: “Alternatively, for UEs without activated UP, the SMF does not trigger message to the AMF, instead the SMF marks that the UE is to be informed of the MBS Session release.”
+ * TS 23.247 V19.3.0 clause 7.2.2.3: “In this case, the SMF initiates PDU Session Modification to inform the UE of the MBS Session release at next UP activation of the associated PDU Session, if needed.”
+ */
+static void test_removal_of_a_ue_without_user_plane(void)
+{
+    indiv_fixture_t f;
+    smf_mbs_ctx_cons_t *cons;
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL);
+    if (!f.mbs_sess || !f.mbs_sess->tmgi) {
+        indiv_fixture_final(&f);
+        return;
+    }
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+
+    /* the user plane is deactivated: the release tells nobody, and nothing goes to the AMF */
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    CHECK(smf_mbs_removal_tell_released(f.mbs_sess) == 0);
+    CHECK(removal_sent.count == 0);
+
+    /* nothing is due while the user plane stays deactivated, and with it activated the UE is told, once */
+    CHECK(smf_mbs_removal_up_activated(f.sess) == 1);
+    CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_UE_REMOVAL);
+    CHECK(removal_command_is(removal_sent.n1, f.sess, f.mbs_sess->tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED));
+    removal_reset();
+    CHECK(smf_mbs_removal_up_activated(f.sess) == 0);
+    CHECK(removal_sent.count == 0);
+
+    /* the PDU session is removed before its user plane is activated: nobody is told */
+    CHECK(smf_mbs_removal_tell_released(f.mbs_sess) == 0);
+    smf_mbs_removal_forget(f.sess->id);
+    CHECK(smf_mbs_removal_up_activated(f.sess) == 0);
+    CHECK(removal_sent.count == 0);
+
+    /* the same for the context of a session of another MB-SMF that it reported released */
+    cons = smf_mbs_ctx_cons_add(f.mbs_sess->tmgi);
+    CHECK(cons != NULL);
+    if (cons) {
+        CHECK(smf_mbs_ctx_cons_add_joined_ue(cons, f.sess->id));
+        CHECK(smf_mbs_removal_tell_context_released(cons) == 0);
+        CHECK(removal_sent.count == 0);
+        CHECK(smf_mbs_removal_up_activated(f.sess) == 1);
+        CHECK(removal_sent.count == 1 && removal_command_is(removal_sent.n1, f.sess, &cons->tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED));
+        removal_reset();
+        smf_mbs_ctx_cons_remove(cons);
+    }
+
+    /* with the user plane activated the UE is told at once, as before */
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    CHECK(smf_mbs_removal_tell_released(f.mbs_sess) == 1);
+    CHECK(removal_sent.count == 1);
+
+    smf_mbs_removal_final();
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    indiv_fixture_final(&f);
+}
+
 /*
  * The SMF as the consumer of the context of a multicast MBS session of another MB-SMF (mbs-ctxcons.h).
  *
@@ -11890,6 +11953,7 @@ int main(void)
     test_mbs_security_context_report();
     test_mbs_security_context_n1();
     test_network_removal_of_the_joined_ues();
+    test_removal_of_a_ue_without_user_plane();
     test_mbs_security_nas_container();
     test_mbs_start_time();
     test_context_status_consumer_request();
