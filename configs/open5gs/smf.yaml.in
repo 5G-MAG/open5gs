@@ -56,6 +56,14 @@ smf:
     client:
       upf:
         - address: 127.0.0.7
+#  # MB-UPF discovery (TS 23.247 clause 7.1.3, "may optionally utilize the NRF to discover MB-UPF instance(s)"): with
+#  # enabled, the MB-SMF asks the NRF (smf.sbi.client.nrf, which it needs) for the MB-UPFs every interval seconds, and adds
+#  # each one it has no PFCP peer for to its PFCP peers, with the DNNs of the MbUpfInfoList of its profile and the PFCP port
+#  # (8805) of the address of the profile. The MB-UPFs of smf.pfcp.client.upf stay. Off when absent. interval (seconds) is
+#  # required with enabled, there is no default.
+#  mbsUpfDiscovery:
+#    enabled: true
+#    interval: 30
   gtpc:
     server:
       - address: 127.0.0.4

@@ -25,6 +25,7 @@
 #include "pfcp-path.h"
 #include "sbi-path.h"
 #include "mbs-nrf.h"
+#include "mbs-upf-nrf.h"
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
@@ -1360,6 +1361,31 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
+                } else if (!strcmp(smf_key, "mbsUpfDiscovery")) {
+                    /* Off unless `enabled: true`; the period of the discovery (seconds) is the operator's and required with it.
+                     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.3. */
+                    ogs_yaml_iter_t discovery_iter;
+                    const char *enabled = NULL, *interval = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &discovery_iter);
+                    while (ogs_yaml_iter_next(&discovery_iter)) {
+                        const char *discovery_key = ogs_yaml_iter_key(&discovery_iter);
+                        ogs_assert(discovery_key);
+                        if (!strcmp(discovery_key, "enabled")) {
+                            enabled = ogs_yaml_iter_value(&discovery_iter);
+                        } else if (!strcmp(discovery_key, "interval")) {
+                            interval = ogs_yaml_iter_value(&discovery_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsUpfDiscovery.%s`", discovery_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!smf_mbs_upf_nrf_configure(enabled, interval)) {
+                        ogs_error("`smf.mbsUpfDiscovery` [enabled: %s, interval: %s] is not acceptable: enabled is true or "
+                                "false; with true, interval is a positive number of seconds",
+                                enabled ? enabled : "", interval ? interval : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
                     /* TS 29.532 V18.6.0 cl.5.3.2.2.1/5.3.2.3.1 step 2b: this MB-SMF instance's own
                      * configured coverage, used by smf_mbs_service_area_reduce(). No clause,

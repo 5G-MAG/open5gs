@@ -39,6 +39,7 @@
 #include "mbs-tmgi.h"
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
+#include "mbs-upf-nrf.h"
 
 void smf_state_initial(ogs_fsm_t *s, smf_event_t *e)
 {
@@ -1250,6 +1251,12 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         case OpenAPI_service_name_nnrf_disc:
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_NF_INSTANCES)
+                /* the periodic discovery of the MB-UPFs has no SBI transaction */
+                if (!e->h.sbi.data) {
+                    smf_mbs_upf_nrf_handle_discover(&sbi_message);
+                    break;
+                }
+
                 sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
                 ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
                         sbi_xact_id <= OGS_MAX_POOL_ID);

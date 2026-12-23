@@ -300,6 +300,14 @@ smf_mb_smf_features_unit_exe = executable('smf-mb-smf-features',
 
 test('smf-mb-smf-features', smf_mb_smf_features_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_upf_nrf_unit_exe = executable('smf-mbs-upf-nrf',
+    sources : files('smf-mbs-upf-nrf-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-upf-nrf', smf_mbs_upf_nrf_unit_exe, is_parallel : false, suite: 'unit')
+
 nef_unit_exe = executable('nef',
     sources : files('nef-test.c'),
     include_directories : include_directories('../../src/nef'),

@@ -261,6 +261,12 @@ void smf_pfcp_close(void)
     ogs_socknode_remove_all(&ogs_pfcp_self()->pfcp_list6);
 }
 
+/* A PFCP peer added after the start (one discovered at the NRF) starts to associate as those of the configuration do. */
+void smf_pfcp_peer_start(ogs_pfcp_node_t *node)
+{
+    pfcp_node_fsm_init(node, true);
+}
+
 static void sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
 {
     ogs_pool_id_t sess_id = OGS_INVALID_POOL_ID;

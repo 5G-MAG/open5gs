@@ -29,6 +29,7 @@ extern "C" {
 
 int smf_pfcp_open(void);
 void smf_pfcp_close(void);
+void smf_pfcp_peer_start(ogs_pfcp_node_t *node);
 
 int smf_pfcp_send_modify_list(
         smf_sess_t *sess,
