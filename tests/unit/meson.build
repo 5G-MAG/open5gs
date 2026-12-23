@@ -206,6 +206,14 @@ amf_mbsr_dereg_unit_exe = executable('amf-mbsr-deregistration',
 
 test('amf-mbsr-deregistration', amf_mbsr_dereg_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_path_switch_ack_unit_exe = executable('amf-path-switch-ack',
+    sources : files('amf-path-switch-ack-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-path-switch-ack', amf_path_switch_ack_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_mbsr_ran_update_unit_exe = executable('amf-mbsr-ran-update',
     sources : files('amf-mbsr-ran-update-test.c'),
     include_directories : include_directories('../../src/amf'),
