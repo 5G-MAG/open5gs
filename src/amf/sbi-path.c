@@ -51,6 +51,19 @@ int amf_sbi_open(void)
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
     }
 
+    /* Build NF service information. It will be transmitted to NRF.
+     * TS 29.518 cl.5.3: Namf_EventExposure, with which an NF service consumer (e.g. the SMF for the UE presence in an
+     * Area Of Interest) subscribes to the events of the UEs that the AMF serves. */
+    if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_namf_evts)) {
+        service = ogs_sbi_nf_service_build_default(
+                    nf_instance, OpenAPI_service_name_namf_evts);
+        ogs_assert(service);
+        ogs_sbi_nf_service_add_version(
+                    service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
+    }
+
     /* Build NF service information. It will be transmitted to NRF. */
     if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_namf_mbs_bc)) {
         service = ogs_sbi_nf_service_build_default(

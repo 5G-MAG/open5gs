@@ -72,6 +72,19 @@ amf_mbs_broadcast_handlers_unit_exe = executable('amf-mbs-broadcast-handlers',
 
 test('amf-mbs-broadcast-handlers', amf_mbs_broadcast_handlers_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_evts_unit_exe = executable('amf-evts',
+    sources : files('amf-evts-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libamf_dep)
+
+test('amf-evts', amf_evts_unit_exe, is_parallel : false, suite: 'unit')
+
 pcf_mbs_policy_unit_exe = executable('pcf-mbs-policy',
     sources : files('pcf-mbs-policy-test.c'),
     include_directories : include_directories('../../src/pcf'),

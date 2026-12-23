@@ -22,6 +22,7 @@
 #include "ngap-path.h"
 #include "nas-path.h"
 #include "sbi-path.h"
+#include "namf-evts.h"
 
 #include "gmm-handler.h"
 
@@ -340,6 +341,7 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_request(amf_ue_t *amf_ue,
     memcpy(&amf_ue->nr_tai, &ran_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->ue_location_timestamp = ogs_time_now();
+    amf_evts_ue_location_changed(amf_ue);
 
     /* Check TAI */
     served_tai_index = amf_find_served_tai(&amf_ue->nr_tai);
@@ -753,6 +755,7 @@ ogs_nas_5gmm_cause_t gmm_handle_service_request(amf_ue_t *amf_ue,
     memcpy(&amf_ue->nr_tai, &ran_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->ue_location_timestamp = ogs_time_now();
+    amf_evts_ue_location_changed(amf_ue);
 
     /* Check TAI */
     served_tai_index = amf_find_served_tai(&amf_ue->nr_tai);

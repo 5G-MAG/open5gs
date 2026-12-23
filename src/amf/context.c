@@ -18,6 +18,7 @@
  */
 #include <inttypes.h>
 
+#include "namf-evts.h"
 #include "ngap-path.h"
 
 static amf_context_t self;
@@ -475,6 +476,7 @@ void amf_context_final(void)
 
     amf_gnb_remove_all();
     amf_ue_remove_all();
+    amf_evts_final();
     amf_mbs_context_remove_all();
 
     ogs_assert(self.gnb_addr_hash);
@@ -2131,6 +2133,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
 
     ogs_assert(amf_ue);
 
+    amf_evts_ue_removed(amf_ue);
+
     ogs_list_remove(&self.amf_ue_list, amf_ue);
 
     amf_ue_fsm_fini(amf_ue);
@@ -2871,6 +2875,9 @@ void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
     else
         ogs_error("Cannot deassociate amf_ue->ran_ue_id[%d] != ran_ue->id[%d]",
                 amf_ue->ran_ue_id, ran_ue->id);
+
+    /* The UE is CM-IDLE: its presence in an Area Of Interest may be determined differently */
+    amf_evts_ue_location_changed(amf_ue);
 }
 
 void source_ue_associate_target_ue(
