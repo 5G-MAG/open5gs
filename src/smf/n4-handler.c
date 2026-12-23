@@ -28,6 +28,7 @@
 #include "fd-path.h"
 #include "gsm-handler.h"
 #include "mbs-nas.h"
+#include "namf-handler.h"
 
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
 {
@@ -926,6 +927,11 @@ void smf_5gc_n4_handle_session_modification_response(
                 sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
                 smf_sbi_send_sm_context_updated_data_up_cnx_state(
                         sess, stream, OpenAPI_up_cnx_state_ACTIVATED);
+                /* TS 23.247 V19.3.0 clause 7.2.2.3: "In this case, the SMF
+                 * initiates PDU Session Modification to inform the UE of the
+                 * MBS Session release at next UP activation of the associated
+                 * PDU Session, if needed." */
+                smf_mbs_send_removals(sess);
             } else {
                 r = smf_sbi_discover_and_send(
                         OpenAPI_service_name_nudm_uecm, NULL,

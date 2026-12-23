@@ -24,6 +24,7 @@
 #include "event.h"
 #include "mbs-subsc.h"
 #include "mbs-chf.h"
+#include "namf-handler.h"
 #include "pfcp-path.h"
 #include "smf-sm.h"
 
@@ -721,6 +722,7 @@ void smf_mbs_sess_release_lost(smf_mbs_sess_t *mbs_sess)
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0)
         smf_mbs_sess_report_broadcast_delivery_status(mbs_sess, OpenAPI_broadcast_delivery_status_TERMINATED);
 
+    smf_mbs_remove_joined_ues(mbs_sess);
     smf_sbi_send_mbs_broadcast_context_delete_all(mbs_sess);
     smf_mbs_chf_release_session(mbs_sess);
 }

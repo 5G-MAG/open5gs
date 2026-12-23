@@ -40,6 +40,8 @@ typedef enum {
 #define SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED 0x2
 /* "User is outside of local MBS service area" */
 #define SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA 0x4
+/* "multicast MBS session is released" */
+#define SMF_MBS_NAS_CAUSE_SESSION_RELEASED 0x6
 
 /* One "multicast MBS session information" entry (TS 24.501 clause 9.11.4.30)
  * out of the Requested MBS container IE. */
@@ -83,8 +85,9 @@ typedef struct smf_mbs_nas_session_info_s {
      * PDU session joined. Applied only once the request is accepted, and the
      * only entries the N2 SM information names. */
     bool accepted;
-    /* Set by the caller for a join of a session found that it rejects: the
-     * Rejection cause of its Received MBS information (0: none). */
+    /* Set by the caller for a join of a session found that it rejects, or for
+     * the removal of the UE from a session: the Rejection cause of its Received
+     * MBS information (0: none). */
     uint8_t rejection_cause;
     /* Set by the caller for an accepted join: the MBS service area given to
      * the UE (NULL: none). */
@@ -107,12 +110,12 @@ int smf_mbs_nas_parse_requested_mbs_container(
         ogs_nas_requested_mbs_container_t *requested_mbs_container,
         ogs_list_t *list);
 
-/* Free every entry added by smf_mbs_nas_parse_requested_mbs_container(). */
-/* Gives an SSM-form entry the TMGI of the MBS session of its SSM, which
- * makes it recognized. */
+/* Gives an entry (an SSM-form one, or the removal of a UE) the TMGI of its
+ * MBS session, which makes it recognized. */
 void smf_mbs_nas_session_info_set_tmgi(smf_mbs_nas_session_info_t *info,
         const ogs_tmgi_t *tmgi);
 
+/* Frees every entry of the list */
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
 
 /*

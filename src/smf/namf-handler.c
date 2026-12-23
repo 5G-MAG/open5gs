@@ -966,6 +966,71 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
     }
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.2.3: "The SMF checks all joined UEs and perform step 2 to step 9 for each UE." */
+void smf_mbs_remove_joined_ues(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL, *next = NULL;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each_safe(&mbs_sess->joined_sess_list, next, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+        if (sess) {
+            smf_mbs_nas_session_info_t *info = ogs_calloc(1, sizeof(*info));
+
+            ogs_assert(info);
+            smf_mbs_nas_session_info_set_tmgi(info, mbs_sess->tmgi);
+            info->operation = SMF_MBS_NAS_OPERATION_LEAVE;
+            info->mbs_sess_found = true;
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
+            /* without user plane the NG-RAN does not hold the PDU session, nor its MBS sessions */
+            info->accepted = sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED;
+            ogs_list_add(&sess->mbs_removal_list, &info->lnode);
+
+            /* [Implementation-defined] Jaime (UPV): of the two options of step 2 for a UE without user plane, the one
+             * that does not page it: "the SMF marks that the UE is to be informed of the MBS Session release" */
+            if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED &&
+                    sess->up_cnx_state != OpenAPI_up_cnx_state_ACTIVATING)
+                smf_mbs_send_removals(sess);
+        }
+        smf_mbs_sess_remove_joined_ue(mbs_sess, join->sess_id);
+    }
+}
+
+/* Step 3, TS 23.247 V19.3.0 clause 7.2.2.3: "The N1 SM container indicates UE removed from MBS session with appropriate
+ * cause (e.g. MBS session release, out of MBS service area, etc.). In N2 SM information, the SMF informs the NG-RAN to
+ * remove the UE from the MBS session." */
+void smf_mbs_send_removals(smf_sess_t *sess)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+    smf_n1_n2_message_transfer_param_t param;
+    bool ran_informed = false;
+
+    ogs_assert(sess);
+
+    if (ogs_list_empty(&sess->mbs_removal_list))
+        return;
+
+    memset(&param, 0, sizeof(param));
+    param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
+    param.n1smbuf = gsm_build_pdu_session_modification_command_mbs_removal(sess, &sess->mbs_removal_list);
+    ogs_assert(param.n1smbuf);
+
+    ogs_list_for_each(&sess->mbs_removal_list, info)
+        if (info->accepted)
+            ran_informed = true;
+    if (ran_informed) {
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &sess->mbs_removal_list);
+        ogs_assert(param.n2smbuf);
+    }
+
+    ogs_info("[%d] MBS session release: PDU Session Modification sent", sess->psi);
+    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+
+    smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
+}
+
 void smf_namf_mt_handle_enable_group_reachability_response(
         smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
 {

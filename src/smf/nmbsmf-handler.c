@@ -1536,6 +1536,8 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0)
         smf_mbs_sess_report_broadcast_delivery_status(mbs_sess, OpenAPI_broadcast_delivery_status_TERMINATED);
 
+    smf_mbs_remove_joined_ues(mbs_sess);
+
         // Fires both real release triggers, to the AMF and the UPF, while mbs_sess is still valid; releasing
         // the local smf_mbs_sess_t here instead would make the release chain local bookkeeping only and fill
         // the UPF's fixed-size MBS session pool (OGS_MAX_NUM_OF_MBS_SESSIONS) across create and delete cycles.

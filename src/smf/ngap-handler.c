@@ -18,6 +18,7 @@
  */
 
 #include "ngap-handler.h"
+#include "namf-handler.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-path.h"
@@ -510,6 +511,8 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
                 sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
                 smf_sbi_send_sm_context_updated_data_up_cnx_state(
                         sess, stream, OpenAPI_up_cnx_state_ACTIVATED);
+                /* as after the PFCP modification, in n4-handler.c */
+                smf_mbs_send_removals(sess);
             } else {
                 ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
             }

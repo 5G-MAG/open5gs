@@ -412,6 +412,7 @@ int smf_mbs_nas_build_received_mbs_container(
             }
         } else {
             decision = SMF_MBS_NAS_DECISION_REMOVE_UE;
+            cause = info->rejection_cause;
         }
 
         /* TS 24.501 V19.8.0 clause 6.3.2.2: the SMF "may include in the
@@ -515,7 +516,6 @@ void smf_mbs_nas_session_info_set_tmgi(smf_mbs_nas_session_info_t *info,
         const ogs_tmgi_t *tmgi)
 {
     ogs_assert(info);
-    ogs_assert(info->has_ssm);
     ogs_assert(tmgi);
     ogs_assert(tmgi->mbs_service_id);
 

@@ -866,6 +866,8 @@ typedef struct smf_sess_s {
     ogs_list_t      qos_flow_to_modify_list;
     /* the Requested MBS container (mbs-nas.h) of a request with QoS operations, until the UPF takes them */
     ogs_list_t      mbs_request_list;
+    /* the released MBS sessions (mbs-nas.h) that the UE is still to be informed of */
+    ogs_list_t      mbs_removal_list;
     bool            binding_install_deferred; /* a decision that removed and created flows: the creations follow the removal */
 
     ogs_gtp_node_t  *gnode;

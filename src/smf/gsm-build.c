@@ -671,6 +671,27 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
     return pkbuf;
 }
 
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_removal(
+        smf_sess_t *sess, ogs_list_t *mbs_removal_list)
+{
+    ogs_pkbuf_t *pkbuf = NULL;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_removal_list);
+
+    smf_mbs_nas_build_received_mbs_container(
+            mbs_removal_list, &buffer, &length);
+    ogs_assert(length);
+    /* not triggered by the UE, as in the update of the MBS service area */
+    pkbuf = build_modification_command_mbs(sess,
+            OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED, buffer, length);
+    ogs_free(buffer);
+
+    return pkbuf;
+}
+
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_area_update(
         smf_sess_t *sess, const ogs_tmgi_t *tmgi,
         const ogs_mbs_service_area_t *area)

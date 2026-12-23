@@ -62,6 +62,11 @@ void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess);
 /* PDU Session Modification of every UE joined to a multicast MBS session whose MBS service area was updated (TS 23.247
  * V19.3.0 clause 7.2.6 step 12) */
 void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess);
+/* The release of a multicast MBS session: its joined UEs are removed from it (TS 23.247 V19.3.0 clause 7.2.2.3). A UE
+ * without user plane is informed when it has one, by smf_mbs_send_removals(). */
+void smf_mbs_remove_joined_ues(smf_mbs_sess_t *mbs_sess);
+/* Informs the UE, and the NG-RAN, of the released MBS sessions of the PDU session, if any */
+void smf_mbs_send_removals(smf_sess_t *sess);
 
 /* Namf_MT UEReachabilityInfoNotify, served by this SMF (TS 29.518 cl.5.4.2.5.1) */
 void smf_namf_mt_handle_ue_reachability_info_notify(

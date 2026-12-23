@@ -851,6 +851,14 @@ int gsm_handle_pdu_session_modification_request(
                             "SMF, ignoring entry",
                             smf_ue->supi, sess->psi);
                 } else if (mbs_nas_session_info->operation ==
+                        SMF_MBS_NAS_OPERATION_JOIN &&
+                        mbs_sess->release_triggered) {
+                    mbs_nas_session_info->rejection_cause =
+                        SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
+                    ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the MBS "
+                            "session is being released",
+                            smf_ue->supi, sess->psi, mbs_sess->index);
+                } else if (mbs_nas_session_info->operation ==
                         SMF_MBS_NAS_OPERATION_JOIN) {
                     /* TS 23.247 V18.8.0 cl.7.2.1.3 step 4's own
                      * authorization check -- see

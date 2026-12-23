@@ -22,7 +22,7 @@
 #include "smf-sm.h"
 #include "pfcp-path.h"
 #include "n4mb-handler.h"
-#include "n4mb-handler.h"
+#include "n4-handler.h"
 #include "ngap-build.h"
 #include "namf-build.h"
 #include "namf-handler.h"
@@ -10715,6 +10715,225 @@ static void test_multicast_area_update_goes_to_the_joined_ues(void)
     smf_ue_remove(ue2);
 }
 
+/* Whether a PDU Session Resource Modify Request Transfer names one MBS session in its MBS Session To Release List */
+static bool modify_transfer_releases_mbs_session(ogs_pkbuf_t *pkbuf)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    bool found = false;
+    int i;
+
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+                &message, sizeof(message), pkbuf) != OGS_OK)
+        return false;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+        if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList && ie->value.choice.MBSSessionToReleaseList &&
+                ie->value.choice.MBSSessionToReleaseList->list.count == 1)
+            found = true;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    return found;
+}
+
+/* Whether the last N1 SM container sent is a network-requested PDU SESSION MODIFICATION COMMAND of the PDU session that
+ * removes the UE from one multicast MBS session, which is released */
+static bool n1_sent_removes_from_released_session(uint8_t psi)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    bool ok = false;
+
+    if (!n1n2_sent.n1 || n1n2_sent.psi != psi || n1n2_sent.state != SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION)
+        return false;
+    copy = ogs_pkbuf_copy(n1n2_sent.n1);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+            nas.gsm.h.pdu_session_identity == psi &&
+            nas.gsm.h.procedure_transaction_identity == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED &&
+            nas.gsm.pdu_session_modification_command.received_mbs_container.length == 9) {
+        const uint8_t *container = nas.gsm.pdu_session_modification_command.received_mbs_container.buffer;
+
+        /* Rejection cause 110 (multicast MBS session is released), MBS decision 100 (Remove UE from multicast MBS session) */
+        ok = container[0] == ((0x6 << 5) | 0x4);
+    }
+    ogs_pkbuf_free(copy);
+    return ok;
+}
+
+/* A multicast MBS session joined by \p sess[0] to \p sess[n - 1], ready to be released */
+static smf_mbs_sess_t *joined_session(smf_sess_t **sess, int n)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    int i;
+
+    ogs_assert(mbs_sess);
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->pfcp_node = NULL;
+    for (i = 0; i < n; i++)
+        smf_mbs_sess_add_joined_ue(mbs_sess, sess[i]->id);
+    return mbs_sess;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.3: "The SMF checks all joined UEs and perform step 2 to step 9 for each UE."
+ *
+ * TS 24.501 V19.8.0 clause 6.3.2.2: “If the UE is removed from multicast MBS session due to the MBS session release, the
+ * SMF shall set the Rejection cause to "multicast MBS session is released".”
+ *
+ * Each joined PDU session with user plane gets a network-requested COMMAND that removes the UE, and N2 SM information that
+ * removes it at the NG-RAN, when the consumer releases the MBS session and when the MB-UPF lost it. */
+static void test_release_of_a_multicast_session_removes_its_ues(void)
+{
+    smf_ue_t *ue1 = smf_ue_add_by_supi((char *)"imsi-001011234567811");
+    smf_ue_t *ue2 = smf_ue_add_by_supi((char *)"imsi-001011234567812");
+    smf_sess_t *sess[2];
+    smf_mbs_sess_t *mbs_sess;
+    ogs_pool_id_t id;
+
+    ogs_assert(ue1 && ue2);
+    sess[0] = smf_sess_add_by_psi(ue1, 5);
+    sess[1] = smf_sess_add_by_psi(ue2, 6);
+    ogs_assert(sess[0] && sess[1]);
+    sess[1]->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+
+    mbs_sess = joined_session(sess, 2);
+    id = mbs_sess->id;
+    n1n2_sent_reset();
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+    CHECK(n1n2_sent.count == 2);
+    CHECK(n1_sent_removes_from_released_session(6));
+    CHECK(modify_transfer_releases_mbs_session(n1n2_sent.n2));
+
+    mbs_sess = joined_session(sess, 1);
+    id = mbs_sess->id;
+    n1n2_sent_reset();
+    smf_mbs_sess_release_lost(mbs_sess);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+    CHECK(n1n2_sent.count == 1);
+    CHECK(n1_sent_removes_from_released_session(5));
+    CHECK(modify_transfer_releases_mbs_session(n1n2_sent.n2));
+
+    n1n2_sent_reset();
+    smf_ue_remove(ue1);
+    smf_ue_remove(ue2);
+}
+
+#define UP_ACTIVATION_STREAM_ID 1
+
+void *__real_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
+{
+    if (id == UP_ACTIVATION_STREAM_ID && join_stream.common.id == id)
+        return &join_stream;
+    return __real_ogs_sbi_stream_find_by_id(id);
+}
+
+/* The NG-RAN has set up the user plane of the PDU session, and the UPF takes its tunnel */
+static void activate_up(smf_sess_t *sess)
+{
+    ogs_pfcp_session_modification_response_t rsp;
+    ogs_pfcp_xact_t *xact, *answered = NULL;
+    ogs_pfcp_header_t h;
+
+    sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATING;
+    CHECK(smf_5gc_pfcp_send_all_pdr_modification_request(sess, (ogs_sbi_stream_t *)&join_stream,
+                OGS_PFCP_MODIFY_DL_ONLY|OGS_PFCP_MODIFY_ACTIVATE|OGS_PFCP_MODIFY_FROM_ACTIVATING, 0, 0) == OGS_OK);
+    xact = ogs_list_last(&sess->pfcp_node->local_list);
+    ogs_assert(xact);
+    memset(&h, 0, sizeof(h));
+    h.type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
+    h.sqn = OGS_PFCP_XID_TO_SQN(xact->xid);
+    ogs_assert(ogs_pfcp_xact_receive(sess->pfcp_node, &h, &answered) == OGS_OK && answered == xact);
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    smf_5gc_n4_handle_session_modification_response(sess, answered, &rsp);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.3: "In this case, the SMF initiates PDU Session Modification to inform the UE of the MBS
+ * Session release at next UP activation of the associated PDU Session, if needed."
+ *
+ * A joined PDU session without user plane is sent nothing when the MBS session is released, and the COMMAND, once, when
+ * its user plane is activated: with N2 SM information only if the NG-RAN was given the MBS session, in a user plane
+ * activation that was going on at the release. */
+static void test_release_is_told_at_the_next_user_plane_activation(void)
+{
+    smf_ue_t *smf_ue = smf_ue_add_by_supi((char *)"imsi-001011234567813");
+    smf_mbs_sess_t *mbs_sess;
+    smf_sess_t *sess;
+    smf_bearer_t *flow;
+    ogs_pfcp_node_t *node;
+
+    ogs_assert(smf_ue);
+    sess = smf_sess_add_by_psi(smf_ue, 7);
+    ogs_assert(sess);
+    node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+    ogs_assert(node);
+    sess->pfcp_node = node;
+    sess->session.name = ogs_strdup("internet");
+    flow = smf_qos_flow_add(sess);
+    ogs_assert(flow);
+    flow->dl_far->apply_action = OGS_PFCP_APPLY_ACTION_FORW;
+    ogs_assert(OGS_OK == ogs_getaddrinfo(&sess->local_ul_addr, AF_UNSPEC, "127.0.0.7", 2152, 0));
+    ogs_pfcp_xact_init();
+    join_stream_init();
+    join_stream.common.id = UP_ACTIVATION_STREAM_ID;
+    n1n2_sent_reset();
+
+    sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    mbs_sess = joined_session(&sess, 1);
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+    CHECK(n1n2_sent.count == 0);
+    activate_up(sess);
+    CHECK(join_answer.count == 1 && sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATED);
+    CHECK(n1n2_sent.count == 1 && !n1n2_sent.n2);
+    CHECK(n1_sent_removes_from_released_session(7));
+    /* told once */
+    activate_up(sess);
+    CHECK(join_answer.count == 2 && n1n2_sent.count == 1);
+
+    n1n2_sent_reset();
+    sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATING;
+    mbs_sess = joined_session(&sess, 1);
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+    CHECK(n1n2_sent.count == 0);
+    activate_up(sess);
+    CHECK(n1n2_sent.count == 1);
+    CHECK(n1_sent_removes_from_released_session(7));
+    CHECK(modify_transfer_releases_mbs_session(n1n2_sent.n2));
+
+    /* a PDU session that ends before that is not told */
+    sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    mbs_sess = joined_session(&sess, 1);
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+
+    n1n2_sent_reset();
+    join_stream_init();
+    ogs_pfcp_xact_delete_all(node);
+    ogs_pfcp_xact_final();
+    smf_ue_remove(smf_ue);
+}
+
+/* TS 24.501 V19.8.0 clause 6.3.2.2: the SMF "shall set the Rejection cause for each of those Received MBS information with
+ * the reason of rejection". A join of an MBS session that is being released is rejected with the cause of the release: the
+ * UE would not be told of it. */
+static void test_join_of_a_session_being_released_is_rejected(void)
+{
+    join_fixture_t f;
+    uint8_t octet4 = 0;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    f.mbs_a->release_triggered = true;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == ((SMF_MBS_NAS_CAUSE_SESSION_RELEASED << 5) | 0x3));
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.5.2, step 4b: "For each UE in the UE list included in step 4a, if the QoS profile(s) for
  * associated PDU Session has not yet been provided, the SMF invokes Namf_Communication_N1N2MessageTransfer (N2 SM
  * information (PDU Session ID, MBS Session ID, [QoS profile(s) for associated QoS flow(s)], [mapping information between
@@ -11525,6 +11744,9 @@ int main(void)
     test_multicast_session_created_without_activity_status_is_active();
     test_refused_apply_action_is_sent_once_more();
     test_multicast_area_update_goes_to_the_joined_ues();
+    test_release_of_a_multicast_session_removes_its_ues();
+    test_release_is_told_at_the_next_user_plane_activation();
+    test_join_of_a_session_being_released_is_rejected();
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();
     test_activation_reaches_only_the_deactivated_user_planes();
