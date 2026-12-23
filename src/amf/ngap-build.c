@@ -3470,7 +3470,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_setup_request(amf_mbs_context_t *mbs_c
 
     ie->value.choice.MBS_SessionID = mBS_SessionID;
 
-    ogs_ngap_5gs_tmgi_to_ASN(&mbs_context->tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(&mbs_context->tmgi, mbs_context->nid, mBS_SessionID);
 
     // S-NSSAI - 9.3.1.24 (M)
     ie = CALLOC(1, sizeof(NGAP_BroadcastSessionSetupRequestIEs_t));
@@ -3610,7 +3610,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_release_request(amf_mbs_context_t *mbs
 
     ie->value.choice.MBS_SessionID = mBS_SessionID;
 
-    ogs_ngap_5gs_tmgi_to_ASN(&mbs_context->tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(&mbs_context->tmgi, mbs_context->nid, mBS_SessionID);
 
         // Cause - 9.3.1.2 (M)
         // Cause is mandatory for this message (38413-h30.asn: BroadcastSessionReleaseRequestIEs, "PRESENCE
@@ -3704,7 +3704,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
 
     ie->value.choice.MBS_SessionID = mBS_SessionID;
 
-    ogs_ngap_5gs_tmgi_to_ASN(&mbs_context->tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN(&mbs_context->tmgi, mbs_context->nid, mBS_SessionID);
 
     // MBS Service Area - 9.3.1.208 (O)
     if (has_service_area) {
@@ -4016,7 +4016,8 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request(
  * successfully, the AMF shall respond with the BROADCAST SESSION TRANSPORT FAILURE message to the NG-RAN node with an
  * appropriate cause value.").
  */
-ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(
+        const ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause)
 {
     NGAP_BroadcastTransportFailureTransfer_t message;
 
@@ -4025,7 +4026,7 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *t
     memset(&message, 0, sizeof(message));
     message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
     ogs_assert(message.mBS_SessionID);
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &message.mBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN((ogs_tmgi_t *)tmgi, nid, message.mBS_SessionID);
     message.cause = CALLOC(1, sizeof(*message.cause));
     ogs_assert(message.cause);
     message.cause->present = group;
@@ -4050,7 +4051,7 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *t
  * outcome of the procedure of clause 8.17.5.
  */
 ogs_pkbuf_t *ngap_build_broadcast_session_transport_response(
-        const ogs_tmgi_t *tmgi, const uint8_t *transfer, size_t transfer_len)
+        const ogs_tmgi_t *tmgi, const char *nid, const uint8_t *transfer, size_t transfer_len)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
@@ -4092,7 +4093,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_transport_response(
     ie->value.present = NGAP_BroadcastSessionTransportResponseIEs__value_PR_MBS_SessionID;
     ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
     ogs_assert(ie->value.choice.MBS_SessionID);
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &ie->value.choice.MBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN((ogs_tmgi_t *)tmgi, nid, ie->value.choice.MBS_SessionID);
 
     ie = CALLOC(1, sizeof(NGAP_BroadcastSessionTransportResponseIEs_t));
     ogs_assert(ie);
@@ -4114,7 +4115,8 @@ ogs_pkbuf_t *ngap_build_broadcast_session_transport_response(
  * "Criticality Diagnostics | O" (not sent). Unsuccessful outcome of the procedure of clause 8.17.5.
  */
 ogs_pkbuf_t *ngap_build_broadcast_session_transport_failure(
-        const ogs_tmgi_t *tmgi, const uint8_t *transfer, size_t transfer_len, NGAP_Cause_PR group, long cause)
+        const ogs_tmgi_t *tmgi, const char *nid, const uint8_t *transfer, size_t transfer_len, NGAP_Cause_PR group,
+        long cause)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_UnsuccessfulOutcome_t *unsuccessfulOutcome = NULL;
@@ -4157,7 +4159,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_transport_failure(
     ie->value.present = NGAP_BroadcastSessionTransportFailureIEs__value_PR_MBS_SessionID;
     ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
     ogs_assert(ie->value.choice.MBS_SessionID);
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &ie->value.choice.MBS_SessionID->tMGI);
+    ogs_ngap_mbs_session_id_to_ASN((ogs_tmgi_t *)tmgi, nid, ie->value.choice.MBS_SessionID);
 
     ie = CALLOC(1, sizeof(NGAP_BroadcastSessionTransportFailureIEs_t));
     ogs_assert(ie);

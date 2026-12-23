@@ -7,8 +7,8 @@
  * sending of responses, ld --wrap); the NGAP messages the AMF sends are read from the write queue of the gNB they go to,
  * and those of the gNBs are encoded and decoded as on the wire before they reach the handler.
  *
- * Case of board 84: edd8bcb6e7f9 (card 352, shall: one broadcast MBS session context per MBS session, or per MBS session and
- * Area Session ID).
+ * Cases of board 84: edd8bcb6e7f9 (card 352, shall: one broadcast MBS session context per MBS session, or per MBS session and
+ * Area Session ID), 52b548041781 (card 352, shall: the NID of the MBS Session ID of the request).
  *
  * Self-contained (its own main): `meson test amf-mbs-broadcast-handlers`.
  */
@@ -247,6 +247,7 @@ static amf_gnb_t *add_gnb(const uint32_t *tacs, int num_tacs)
 typedef struct sent_s {
     int procedure;
     bool initiating;
+    bool unsuccessful;                  /* an unsuccessful outcome of a procedure of the gNB */
     bool has_session_id;
     char service_id[8];
     bool has_nid;
@@ -317,6 +318,22 @@ static int take_sent(amf_gnb_t *gnb, sent_t *out)
                         NGAP_BroadcastSessionReleaseRequestIEs_t *ie = OGS_ASN_LIST_GET(r->protocolIEs, i);
 
                         if (ie->value.present == NGAP_BroadcastSessionReleaseRequestIEs__value_PR_MBS_SessionID)
+                            read_session_id(ie->value.choice.MBS_SessionID, s);
+                    }
+                }
+            }
+            else if (pdu.present == NGAP_NGAP_PDU_PR_unsuccessfulOutcome) {
+                NGAP_UnsuccessfulOutcome_t *m = pdu.choice.unsuccessfulOutcome;
+
+                s->unsuccessful = true;
+                s->procedure = m->procedureCode;
+                if (m->value.present == NGAP_UnsuccessfulOutcome__value_PR_BroadcastSessionTransportFailure) {
+                    NGAP_BroadcastSessionTransportFailure_t *r = m->value.choice.BroadcastSessionTransportFailure;
+
+                    for (i = 0; i < OGS_ASN_LIST_COUNT(r->protocolIEs); i++) {
+                        NGAP_BroadcastSessionTransportFailureIEs_t *ie = OGS_ASN_LIST_GET(r->protocolIEs, i);
+
+                        if (ie->value.present == NGAP_BroadcastSessionTransportFailureIEs__value_PR_MBS_SessionID)
                             read_session_id(ie->value.choice.MBS_SessionID, s);
                     }
                 }
@@ -434,6 +451,45 @@ static void gnb_sends_release_response(amf_gnb_t *gnb, const char *service_id, c
     set_session_id(ie->value.choice.MBS_SessionID, service_id, nid);
 
     deliver(&pdu, gnb, ngap_handle_broadcast_session_release_response);
+}
+
+/* BROADCAST SESSION TRANSPORT REQUEST of the gNB, with a Broadcast Transport Request Transfer opaque to the AMF */
+static void gnb_sends_transport_request(amf_gnb_t *gnb, const char *service_id, const char *nid)
+{
+    static const uint8_t transfer[] = { 0x00, 0x01, 0x02 };
+    ogs_ngap_message_t pdu;
+    NGAP_InitiatingMessage_t *initiating;
+    NGAP_BroadcastSessionTransportRequest_t *request;
+    NGAP_BroadcastSessionTransportRequestIEs_t *ie;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = initiating = ogs_calloc(1, sizeof(*initiating));
+    initiating->procedureCode = NGAP_ProcedureCode_id_BroadcastSessionTransport;
+    initiating->criticality = NGAP_Criticality_reject;
+    initiating->value.present = NGAP_InitiatingMessage__value_PR_BroadcastSessionTransportRequest;
+    request = ogs_calloc(1, sizeof(*request));
+    initiating->value.choice.BroadcastSessionTransportRequest = request;
+    request->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_BroadcastSessionTransportRequest);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_BroadcastSessionTransportRequestIEs__value_PR_MBS_SessionID;
+    ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t));
+    set_session_id(ie->value.choice.MBS_SessionID, service_id, nid);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_BroadcastTransportRequestTransfer;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present =
+        NGAP_BroadcastSessionTransportRequestIEs__value_PR_OCTET_STRING_CONTAINING_BroadcastTransportRequestTransfer_;
+    ogs_asn_buffer_to_OCTET_STRING((void *)transfer, sizeof(transfer),
+            &ie->value.choice.OCTET_STRING_CONTAINING_BroadcastTransportRequestTransfer_);
+
+    deliver(&pdu, gnb, ngap_handle_broadcast_session_transport_request);
 }
 
 /*
@@ -853,6 +909,151 @@ static void test_edd8bcb6e7f9_update_is_for_the_context_it_names(void)
     CHECK(ctx_a->area_session_id == 1 && ctx_b->area_session_id == 2);
 }
 
+/* The NIDs of two SNPNs that use the TMGI of the tests (44 bits, 11 hexadecimal digits) */
+#define NID_1 "00000001A01"
+#define NID_2 "00000002B02"
+
+/*
+ * TS 29.571 V19.8.0 clause 5.9.4.1: "Network Identity used together with the TMGI to identify an MBS session in an SNPN"
+ * Two ContextCreate requests of one TMGI with two NIDs are for two MBS sessions, of two SNPNs: the second does not replace the
+ * first, each Broadcast Session Setup Request names its MBS session with its TMGI and NID, and the answer of the NG-RAN node
+ * that names the NID of the second is the answer of the second.
+ */
+static void test_52b548041781_one_tmgi_in_two_snpns_makes_two_contexts(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *first, *second;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+
+    first = context_create("000001", NID_1, NULL, &tac_a, 0);
+    second = context_create("000001", NID_2, NULL, &tac_a, 0);
+    CHECK(num_contexts() == 2);
+    CHECK(first->open && first->status == 0);
+    CHECK(take_sent(a, sent) == 2);
+    CHECK(sent[0].has_nid && strcmp(sent[0].nid, NID_1) == 0);
+    CHECK(sent[1].has_nid && strcmp(sent[1].nid, NID_2) == 0);
+
+    /* the node answers the second first: the answer is the one of the second, though the first was asked first */
+    gnb_sends_setup_response(a, "000001", NID_2);
+    CHECK(second->status == 201 && first->status == 0);
+    gnb_sends_setup_response(a, "000001", NID_1);
+    CHECK(first->status == 201);
+    CHECK(strcmp(ref_of(first), ref_of(second)) != 0);
+}
+
+/*
+ * TS 29.571 V19.8.0 clause 5.9.4.1: "Network Identity used together with the TMGI to identify an MBS session in an SNPN"
+ * The MBS session of a TMGI without a NID is not the MBS session of the same TMGI in an SNPN: its Setup Request names the TMGI
+ * alone, and a request with the NID is for another context.
+ */
+static void test_52b548041781_a_tmgi_without_nid_is_another_session_than_one_with_it(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *with_nid, *without_nid;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+
+    with_nid = context_create("000001", NID_1, NULL, &tac_a, 0);
+    without_nid = context_create("000001", NULL, NULL, &tac_a, 0);
+    CHECK(num_contexts() == 2);
+    CHECK(with_nid->open && without_nid->open);
+    CHECK(take_sent(a, sent) == 2);
+    CHECK(sent[0].has_nid && strcmp(sent[0].nid, NID_1) == 0);
+    CHECK(!sent[1].has_nid);
+
+    /* the answer without a NID is the answer of the session without */
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(without_nid->status == 201 && with_nid->status == 0);
+    gnb_sends_setup_response(a, "000001", NID_1);
+    CHECK(with_nid->status == 201);
+}
+
+/*
+ * TS 29.571 V19.8.0 clause 5.9.4.1: "Network Identity used together with the TMGI to identify an MBS session in an SNPN"
+ * A ContextCreate of the TMGI and NID that a context holds is for that context (a retry, say): it replaces it. The digits of
+ * the NID are hexadecimal of either case.
+ */
+static void test_52b548041781_same_tmgi_and_nid_replaces_the_context(void)
+{
+    const uint32_t tac_a = TAC_A;
+    fake_stream_t *first, *second;
+
+    reset();
+    add_gnb(&tac_a, 1);
+
+    first = context_create("000001", "00000001a01", NULL, &tac_a, 0);
+    second = context_create("000001", NID_1, NULL, &tac_a, 0);
+    CHECK(num_contexts() == 1);
+    CHECK(first->status == 500);
+    CHECK(second->open);
+}
+
+/*
+ * TS 29.571 V19.8.0 clause 5.4.2: "Pattern: '^[A-Fa-f0-9]{11}$'"
+ * A NID that is not 11 hexadecimal digits is refused with 400, and no context is made.
+ */
+static void test_52b548041781_a_nid_that_is_no_nid_is_refused(void)
+{
+    const uint32_t tac_a = TAC_A;
+    const char *bad[] = { "0000001A01", "00000001A011", "0000000GA01", "" };
+    size_t i;
+
+    reset();
+    add_gnb(&tac_a, 1);
+
+    for (i = 0; i < OGS_ARRAY_SIZE(bad); i++) {
+        fake_stream_t *stream = context_create("000001", bad[i], NULL, &tac_a, 0);
+
+        CHECK(!last_create_ok);
+        CHECK(stream->status == 400);
+    }
+    CHECK(num_contexts() == 0);
+}
+
+/*
+ * TS 38.413 V19.4.0 clause 9.3.1.206: "This IE uniquely identifies an MBS session."
+ * The Broadcast Session Transport Request of a node names the MBS session with its NID: the request of the session of the NID is
+ * for its context (the MB-SMF is notified), and that of a NID no context holds is answered with a Broadcast Session Transport
+ * Failure that names the same MBS Session ID.
+ */
+static void test_52b548041781_transport_request_names_the_nid(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *first;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    first = context_create("000001", NID_1, NULL, &tac_a, 0);
+    gnb_sends_setup_response(a, "000001", NID_1);
+    CHECK(first->status == 201);
+    take_sent(a, sent);
+    num_notified = 0;
+
+    gnb_sends_transport_request(a, "000001", NID_1);
+    CHECK(num_notified == 1);
+    CHECK(take_sent(a, sent) == 0);
+
+    gnb_sends_transport_request(a, "000001", NID_2);
+    CHECK(num_notified == 1);
+    CHECK(take_sent(a, sent) == 1);
+    CHECK(sent[0].unsuccessful && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionTransport);
+    CHECK(sent[0].has_nid && strcmp(sent[0].nid, NID_2) == 0);
+
+    gnb_sends_transport_request(a, "000001", NULL);
+    CHECK(num_notified == 1);
+    CHECK(take_sent(a, sent) == 1);
+    CHECK(sent[0].unsuccessful && !sent[0].has_nid);
+}
+
 int main(void)
 {
     int i;
@@ -870,6 +1071,11 @@ int main(void)
     test_edd8bcb6e7f9_location_independent_session_has_one_context();
     test_edd8bcb6e7f9_status_notification_names_the_area_session_id_of_its_context();
     test_edd8bcb6e7f9_update_is_for_the_context_it_names();
+    test_52b548041781_one_tmgi_in_two_snpns_makes_two_contexts();
+    test_52b548041781_a_tmgi_without_nid_is_another_session_than_one_with_it();
+    test_52b548041781_same_tmgi_and_nid_replaces_the_context();
+    test_52b548041781_a_nid_that_is_no_nid_is_refused();
+    test_52b548041781_transport_request_names_the_nid();
 
     reset();
     for (i = 0; i < NUM_STREAMS; i++) {

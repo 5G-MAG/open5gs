@@ -1100,7 +1100,12 @@ typedef struct amf_mbs_context_s {
     uint32_t index;         /* An index of this node */
     char *mbs_context_ref;  /* mbsContextRef */
 
-    ogs_tmgi_t tmgi; /* Only TMGI is needed */
+    ogs_tmgi_t tmgi;
+    /*
+     * The NID of the MBS Session ID of an MBS session in an SNPN (11 hexadecimal digits, as the request gave them), NULL
+     * for a session in a PLMN. The TMGI and the NID together identify the MBS session.
+     */
+    char *nid;
     char *service_type; /* To differenciate between BROADCAST and MULTICAST sessions */
 
     /*
@@ -1407,8 +1412,9 @@ amf_mbs_context_t *amf_mbs_context_create(ogs_tmgi_t *tmgi);
 amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref);
 amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi);
 amf_mbs_context_t *amf_mbs_context_find_by_session(
-        const ogs_tmgi_t *tmgi, const uint16_t *area_session_ids, int num_area_session_ids);
-amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, amf_gnb_t *gnb);
+        const ogs_tmgi_t *tmgi, const char *nid, const uint16_t *area_session_ids, int num_area_session_ids);
+amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb);
+bool amf_mbs_context_set_nid(amf_mbs_context_t *amf_mbs_context, const char *nid);
 amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index);
 void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context);
 

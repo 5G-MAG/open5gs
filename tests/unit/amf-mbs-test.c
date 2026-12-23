@@ -407,7 +407,7 @@ static void test_transport_answers_up_to_ten(void)
         CHECK(message.num_of_part == sizes[s]);
 
         memset(out, 0, sizeof(out));
-        n = amf_namf_mbs_transport_answers(gnb, &tmgi, &message, out, OGS_ARRAY_SIZE(out));
+        n = amf_namf_mbs_transport_answers(gnb, &tmgi, NULL, &message, out, OGS_ARRAY_SIZE(out));
         CHECK(n == sizes[s]);
         for (i = 0; i < n; i++)
             ogs_pkbuf_free(out[i]);
@@ -472,7 +472,7 @@ static void test_more_than_ten_containers_refused(void)
                 amf_namf_build_mbs_session_id(&tmgi), false, 0, entries);
         memset(&message, 0, sizeof(message));
         message.ContextStatusNotificationResponse = rsp;
-        CHECK(amf_namf_mbs_transport_answers(gnb, &tmgi, &message, out, OGS_ARRAY_SIZE(out)) == 0);
+        CHECK(amf_namf_mbs_transport_answers(gnb, &tmgi, NULL, &message, out, OGS_ARRAY_SIZE(out)) == 0);
         OpenAPI_context_status_notification_response_free(rsp);
     }
     ogs_free(gnb);
@@ -624,7 +624,7 @@ static void test_transport_messages(void)
     ogs_pkbuf_t *buf;
     int i, found;
 
-    buf = ngap_build_broadcast_session_transport_response(&ctx.tmgi, transfer, sizeof(transfer));
+    buf = ngap_build_broadcast_session_transport_response(&ctx.tmgi, NULL, transfer, sizeof(transfer));
     CHECK(decode_pdu(buf, &pdu));
     if (buf && pdu.present == NGAP_NGAP_PDU_PR_successfulOutcome) {
         NGAP_SuccessfulOutcome_t *outcome = pdu.choice.successfulOutcome;
@@ -651,7 +651,7 @@ static void test_transport_messages(void)
     if (buf) ogs_ngap_free(&pdu);
     if (buf) ogs_pkbuf_free(buf);
 
-    buf = ngap_build_broadcast_session_transport_failure(&ctx.tmgi, transfer, sizeof(transfer),
+    buf = ngap_build_broadcast_session_transport_failure(&ctx.tmgi, NULL, transfer, sizeof(transfer),
             NGAP_Cause_PR_radioNetwork, NGAP_CauseRadioNetwork_unknown_MBS_Session_ID);
     CHECK(decode_pdu(buf, &pdu));
     if (buf && pdu.present == NGAP_NGAP_PDU_PR_unsuccessfulOutcome) {
@@ -682,7 +682,7 @@ static void test_transport_messages(void)
     if (buf) ogs_pkbuf_free(buf);
 
     /* the Failure Transfer the AMF builds itself decodes, with its Cause */
-    buf = ngap_build_broadcast_transport_failure_transfer(&ctx.tmgi, NGAP_Cause_PR_transport,
+    buf = ngap_build_broadcast_transport_failure_transfer(&ctx.tmgi, NULL, NGAP_Cause_PR_transport,
             NGAP_CauseTransport_transport_resource_unavailable);
     CHECK(buf != NULL);
     if (buf) {
@@ -732,7 +732,7 @@ static void test_transport_relay(void)
     /* the answer */
     rsp_transfer = ogs_pkbuf_alloc(NULL, 2);
     ogs_pkbuf_put_data(rsp_transfer, "\x0a\x0b", 2);
-    fail_transfer = ngap_build_broadcast_transport_failure_transfer(&ctx.tmgi, NGAP_Cause_PR_radioNetwork,
+    fail_transfer = ngap_build_broadcast_transport_failure_transfer(&ctx.tmgi, NULL, NGAP_Cause_PR_radioNetwork,
             NGAP_CauseRadioNetwork_unspecified);
     garbage = ogs_pkbuf_alloc(NULL, 3);
     ogs_pkbuf_put_data(garbage, "\xff\xff\xff", 3);
@@ -781,7 +781,7 @@ static void test_transport_relay(void)
     message.num_of_part = 3;
 
     memset(out, 0, sizeof(out));
-    n = amf_namf_mbs_transport_answers(gnb, &ctx.tmgi, &message, out, 8);
+    n = amf_namf_mbs_transport_answers(gnb, &ctx.tmgi, NULL, &message, out, 8);
     /* the response of this node, and the failure that has no ranId: the entry of another node, the undecodable
      * failure, the absent part and the container of another type give none */
     CHECK(n == 2);
@@ -808,11 +808,11 @@ static void test_transport_relay(void)
         ogs_pkbuf_free(out[i]);
 
     /* the other node gets its own entry; a bound that is too small leaves the rest out */
-    n = amf_namf_mbs_transport_answers(other, &ctx.tmgi, &message, out, 8);
+    n = amf_namf_mbs_transport_answers(other, &ctx.tmgi, NULL, &message, out, 8);
     CHECK(n == 2);
     for (i = 0; i < n; i++)
         ogs_pkbuf_free(out[i]);
-    n = amf_namf_mbs_transport_answers(gnb, &ctx.tmgi, &message, out, 1);
+    n = amf_namf_mbs_transport_answers(gnb, &ctx.tmgi, NULL, &message, out, 1);
     CHECK(n == 1);
     for (i = 0; i < n; i++)
         ogs_pkbuf_free(out[i]);
@@ -820,7 +820,7 @@ static void test_transport_relay(void)
     /* no response content: no answer (the caller then sends the failure) */
     OpenAPI_context_status_notification_response_free(message.ContextStatusNotificationResponse);
     message.ContextStatusNotificationResponse = NULL;
-    CHECK(amf_namf_mbs_transport_answers(gnb, &ctx.tmgi, &message, out, 8) == 0);
+    CHECK(amf_namf_mbs_transport_answers(gnb, &ctx.tmgi, NULL, &message, out, 8) == 0);
 
     ogs_pkbuf_free(rsp_transfer);
     ogs_pkbuf_free(fail_transfer);

@@ -98,6 +98,7 @@ bool amf_namf_area_info_list_is_valid(const OpenAPI_list_t *list);
 
 /* Whether \p tmgi is present and has an MBS Service ID of six hexadecimal digits and a PLMN of 3 + 2 or 3 digits */
 bool amf_namf_tmgi_is_valid(const OpenAPI_tmgi_t *tmgi);
+bool amf_namf_nid_is_valid(const char *nid);
 
 /*
  * What a ContextUpdate does at one NG-RAN node (amf_namf_mbs_update_action()).
@@ -141,11 +142,12 @@ void amf_namf_handle_mbs_broadcast_release_required(amf_mbs_context_t *mbs_conte
  * answers the NG-RAN node with the BROADCAST SESSION TRANSPORT FAILURE when there is no such context or the notification
  * cannot be sent. The answer of the MB-SMF is handled by amf_namf_mbs_transport_answers().
  */
-void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
+void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid,
         const uint8_t *transfer, size_t transfer_len);
 
 /* Answers the NG-RAN node with the BROADCAST SESSION TRANSPORT FAILURE, the Failure Transfer being the AMF's own */
-void amf_namf_send_transport_failure(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+void amf_namf_send_transport_failure(
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause);
 
 /*
  * The NGAP messages that answer a ContextStatusNotify with a Broadcast Session Transport Request Transfer, from the
@@ -153,7 +155,7 @@ void amf_namf_send_transport_failure(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, NGA
  * TRANSPORT RESPONSE or FAILURE for each container whose ranId names \p gnb (or has none). Returns how many were built
  * into \p out (owned by the caller); 0 when the response carries no usable container.
  */
-int amf_namf_mbs_transport_answers(const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, ogs_sbi_message_t *message,
+int amf_namf_mbs_transport_answers(const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, ogs_sbi_message_t *message,
         ogs_pkbuf_t **out, int max);
 /*
  * The NG-RAN node \p gnb has completed NG Setup (it restarted, or it is new): the Broadcast MBS sessions whose service

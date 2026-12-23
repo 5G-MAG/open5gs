@@ -839,14 +839,14 @@ int ngap_send_ng_reset_ack(
 /* The answers of the Broadcast Session Transport procedure (TS 38.413 V18.8.0 clause 8.17.5), non-UE associated
  * signalling. */
 int ngap_send_broadcast_session_transport_response(
-        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const uint8_t *transfer, size_t transfer_len)
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, const uint8_t *transfer, size_t transfer_len)
 {
     int rv;
     ogs_pkbuf_t *ngapbuf = NULL;
 
     ogs_assert(gnb);
 
-    ngapbuf = ngap_build_broadcast_session_transport_response(tmgi, transfer, transfer_len);
+    ngapbuf = ngap_build_broadcast_session_transport_response(tmgi, nid, transfer, transfer_len);
     if (!ngapbuf) {
         ogs_error("ngap_build_broadcast_session_transport_response() failed");
         return OGS_ERROR;
@@ -859,7 +859,7 @@ int ngap_send_broadcast_session_transport_response(
 }
 
 int ngap_send_broadcast_session_transport_failure(
-        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const uint8_t *transfer, size_t transfer_len,
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, const uint8_t *transfer, size_t transfer_len,
         NGAP_Cause_PR group, long cause)
 {
     int rv;
@@ -867,7 +867,7 @@ int ngap_send_broadcast_session_transport_failure(
 
     ogs_assert(gnb);
 
-    ngapbuf = ngap_build_broadcast_session_transport_failure(tmgi, transfer, transfer_len, group, cause);
+    ngapbuf = ngap_build_broadcast_session_transport_failure(tmgi, nid, transfer, transfer_len, group, cause);
     if (!ngapbuf) {
         ogs_error("ngap_build_broadcast_session_transport_failure() failed");
         return OGS_ERROR;

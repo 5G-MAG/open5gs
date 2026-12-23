@@ -2721,6 +2721,27 @@ static void amf_namf_parse_area_info_list(const OpenAPI_list_t *list, ogs_list_t
 }
 
 /*
+ * Whether \p nid, the nid of an mbsSessionId, can be used: it is absent, or 11 hexadecimal digits of either case, of which
+ * the 44 bits of the NID of the NGAP MBS Session ID IE are made. A value that is none is refused, not left out of the NGAP
+ * messages that name the MBS session.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.4.2; 3GPP TS 38.413 V19.4.0, clause 9.3.3.42.
+ */
+bool amf_namf_nid_is_valid(const char *nid)
+{
+    size_t i;
+
+    if (!nid)
+        return true;
+    if (strlen(nid) != OGS_MAX_NID_LEN)
+        return false;
+    for (i = 0; i < OGS_MAX_NID_LEN; i++)
+        if (!isxdigit((unsigned char)nid[i]))
+            return false;
+
+    return true;
+}
+
+/*
  * Whether \p tmgi can be used as the TMGI of an MBS session: the MBS Service ID is six hexadecimal digits and the PLMN
  * is an MCC of three digits and an MNC of two or three. The OpenAPI model does not check that the object, or its members,
  * are present (TS 29.571 R17 TS29571_CommonData.yaml, Tmgi: "mbsServiceId" with pattern '^[A-Fa-f0-9]{6}$', both members
@@ -2922,6 +2943,14 @@ int amf_namf_handle_mbs_broadcast_context_create(
         goto cleanup;
     }
 
+    if (!amf_namf_nid_is_valid(ContextCreateReqData->mbs_session_id->nid)) {
+        ogs_error("MBS Broadcast ContextCreate: the nid of mbsSessionId is not 11 hexadecimal digits");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            recvmsg, "Bad Request", "Requested MBS Broadcast ContextCreate failed, the nid of mbsSessionId is not valid", NULL);
+        rv = OGS_ERROR;
+        goto cleanup;
+    }
+
     if (!amf_namf_notify_uri_is_valid(ContextCreateReqData->notify_uri)) {
         ogs_error("MBS Broadcast ContextCreate: notifyUri [%s] cannot be used", ContextCreateReqData->notify_uri);
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
@@ -2944,7 +2973,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
         int num_area_session_ids = amf_namf_area_session_ids(ContextCreateReqData->mbs_service_area_info_list,
                 area_session_ids, OGS_ARRAY_SIZE(area_session_ids));
         amf_mbs_context_t *stale_mbs_context = amf_mbs_context_find_by_session(
-                &tmgi, area_session_ids, num_area_session_ids);
+                &tmgi, ContextCreateReqData->mbs_session_id->nid, area_session_ids, num_area_session_ids);
         if (stale_mbs_context) {
             ogs_sbi_stream_t *pending = ogs_sbi_stream_find_by_id(stale_mbs_context->stream_id);
 
@@ -2980,6 +3009,17 @@ int amf_namf_handle_mbs_broadcast_context_create(
     // B-2: Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 V18.14.0 cl.5.6.2.5) posts to this same
     // notify_uri for any gNB response after the first.
     amf_namf_set_mbs_context_notify_client(mbs_context, ContextCreateReqData->notify_uri, "ContextCreate");
+
+        // The MBS Session ID is the TMGI and, for an MBS session in an SNPN, the NID: it names the session in the NGAP
+        // messages and in the answers and notifications to the consumer.
+    if (!amf_mbs_context_set_nid(mbs_context, ContextCreateReqData->mbs_session_id->nid)) {
+        ogs_error("MBS Broadcast ContextCreate: the NID could not be kept");
+        amf_mbs_context_remove(mbs_context);
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+            recvmsg, "Internal Server Error", "Requested MBS Broadcast ContextCreate failed, no memory", "UNSPECIFIED_NF_FAILURE");
+        rv = OGS_ERROR;
+        goto cleanup;
+    }
 
         // Store the requested S-NSSAI and MBS Service Area, both validated as present just above, so
         // ngap_build_broadcast_session_setup_request() can send what was actually asked for rather than
@@ -4746,7 +4786,7 @@ static bool transport_failure_cause(ogs_pkbuf_t *pkbuf, NGAP_Cause_PR *group, lo
     return ok;
 }
 
-int amf_namf_mbs_transport_answers(const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, ogs_sbi_message_t *message,
+int amf_namf_mbs_transport_answers(const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, ogs_sbi_message_t *message,
         ogs_pkbuf_t **out, int max)
 {
     OpenAPI_context_status_notification_response_t *response = NULL;
@@ -4793,7 +4833,7 @@ int amf_namf_mbs_transport_answers(const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
         }
 
         if (info->ngap_ie_type == OpenAPI_ngap_ie_type_BC_TRA_RSP) {
-            ngap = ngap_build_broadcast_session_transport_response(tmgi, transfer->data, transfer->len);
+            ngap = ngap_build_broadcast_session_transport_response(tmgi, nid, transfer->data, transfer->len);
         } else {
             NGAP_Cause_PR group = NGAP_Cause_PR_NOTHING;
             long cause = 0;
@@ -4803,7 +4843,7 @@ int amf_namf_mbs_transport_answers(const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
                 ogs_warn("Broadcast Session Transport: the Failure Transfer of the MB-SMF cannot be decoded");
                 continue;
             }
-            ngap = ngap_build_broadcast_session_transport_failure(tmgi, transfer->data, transfer->len, group, cause);
+            ngap = ngap_build_broadcast_session_transport_failure(tmgi, nid, transfer->data, transfer->len, group, cause);
         }
         if (ngap) {
             if (count >= max) {
@@ -4818,23 +4858,24 @@ int amf_namf_mbs_transport_answers(const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
     return count;
 }
 
-void amf_namf_send_transport_failure(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+void amf_namf_send_transport_failure(
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause)
 {
     ogs_pkbuf_t *transfer = NULL;
 
     ogs_assert(gnb);
     ogs_assert(tmgi);
 
-    transfer = ngap_build_broadcast_transport_failure_transfer(tmgi, group, cause);
+    transfer = ngap_build_broadcast_transport_failure_transfer(tmgi, nid, group, cause);
     if (!transfer) {
         ogs_error("ngap_build_broadcast_transport_failure_transfer() failed");
         return;
     }
-    ngap_send_broadcast_session_transport_failure(gnb, tmgi, transfer->data, transfer->len, group, cause);
+    ngap_send_broadcast_session_transport_failure(gnb, tmgi, nid, transfer->data, transfer->len, group, cause);
     ogs_pkbuf_free(transfer);
 }
 
-void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
+void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid,
         const uint8_t *transfer, size_t transfer_len)
 {
     amf_mbs_context_t *mbs_context = NULL;
@@ -4843,20 +4884,20 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
     ogs_assert(tmgi);
     ogs_assert(transfer);
 
-    mbs_context = amf_mbs_context_find_for_gnb(tmgi, gnb);
+    mbs_context = amf_mbs_context_find_for_gnb(tmgi, nid, gnb);
     if (!mbs_context) {
         /* TS 38.413 V18.8.0 clause 8.17.5.3: "In case the shared NG-U transport cannot be setup successfully, the AMF
          * shall respond with the BROADCAST SESSION TRANSPORT FAILURE message to the NG-RAN node with an appropriate
          * cause value." and clause 9.3.1.2: "Unknown MBS Session ID | The action failed because the MBS Session ID is
          * unknown." */
         ogs_warn("BROADCAST SESSION TRANSPORT REQUEST: no MBS context found for the given TMGI");
-        amf_namf_send_transport_failure(gnb, tmgi, NGAP_Cause_PR_radioNetwork,
+        amf_namf_send_transport_failure(gnb, tmgi, nid, NGAP_Cause_PR_radioNetwork,
                 NGAP_CauseRadioNetwork_unknown_MBS_Session_ID);
         return;
     }
 
     if (!amf_sbi_send_mbs_broadcast_transport_request(mbs_context, gnb, transfer, transfer_len))
-        amf_namf_send_transport_failure(gnb, tmgi, NGAP_Cause_PR_transport,
+        amf_namf_send_transport_failure(gnb, tmgi, nid, NGAP_Cause_PR_transport,
                 NGAP_CauseTransport_transport_resource_unavailable);
 }
 
