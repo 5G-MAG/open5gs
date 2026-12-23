@@ -119,7 +119,7 @@ static OpenAPI_list_t *build_tmgi_range_list(const ogs_sbi_mb_smf_info_t *info)
     return list;
 }
 
-static OpenAPI_list_t *build_tai_list(const ogs_sbi_smf_info_t *served)
+OpenAPI_list_t *ogs_nnrf_build_served_tai_list(const ogs_sbi_smf_info_t *served)
 {
     OpenAPI_list_t *list = NULL;
     int i;
@@ -140,7 +140,7 @@ static OpenAPI_list_t *build_tai_list(const ogs_sbi_smf_info_t *served)
     return list;
 }
 
-static OpenAPI_list_t *build_tai_range_list(const ogs_sbi_smf_info_t *served)
+OpenAPI_list_t *ogs_nnrf_build_served_tai_range_list(const ogs_sbi_smf_info_t *served)
 {
     OpenAPI_list_t *list = NULL;
     int i, j;
@@ -190,8 +190,8 @@ OpenAPI_mb_smf_info_t *ogs_nnrf_build_mb_smf_info(ogs_sbi_nf_info_t *nf_info)
     MbSmfInfo = OpenAPI_mb_smf_info_create(
             build_s_nssai_info_list(&nf_info->mb_smf.served),
             build_tmgi_range_list(&nf_info->mb_smf),
-            build_tai_list(&nf_info->mb_smf.served),
-            build_tai_range_list(&nf_info->mb_smf.served),
+            ogs_nnrf_build_served_tai_list(&nf_info->mb_smf.served),
+            ogs_nnrf_build_served_tai_range_list(&nf_info->mb_smf.served),
             NULL);
     if (!MbSmfInfo)
         ogs_error("OpenAPI_mb_smf_info_create() failed");
@@ -261,6 +261,57 @@ static bool parse_service_id(const char *text, ogs_uint24_t *id)
         if (!isxdigit((unsigned char)text[i]))
             return false;
     *id = ogs_uint24_from_string_hexadecimal(text);
+    return true;
+}
+
+/* The TAIs and the TAI ranges of an MbSmfInfo or MbUpfInfo into \p served. Returns false on an overflow. */
+bool ogs_nnrf_handle_served_tai(ogs_sbi_smf_info_t *served, OpenAPI_list_t *tai_list, OpenAPI_list_t *tai_range_list)
+{
+    OpenAPI_lnode_t *node = NULL, *node2 = NULL;
+
+    OpenAPI_list_for_each(tai_list, node) {
+        OpenAPI_tai_t *tai = node->data;
+
+        if (!tai || !tai->plmn_id || !tai->tac)
+            continue;
+        if (served->num_of_nr_tai >= OGS_MAX_NUM_OF_TAI) {
+            ogs_error("OVERFLOW TAI [%d:%d]", served->num_of_nr_tai, OGS_MAX_NUM_OF_TAI);
+            return false;
+        }
+        ogs_sbi_parse_plmn_id(&served->nr_tai[served->num_of_nr_tai].plmn_id, tai->plmn_id);
+        served->nr_tai[served->num_of_nr_tai].tac = ogs_uint24_from_string_hexadecimal(tai->tac);
+        served->num_of_nr_tai++;
+    }
+
+    OpenAPI_list_for_each(tai_range_list, node) {
+        OpenAPI_tai_range_t *range = node->data;
+        int r = served->num_of_nr_tai_range;
+
+        if (!range || !range->plmn_id || !range->tac_range_list)
+            continue;
+        if (r >= OGS_MAX_NUM_OF_TAI) {
+            ogs_error("OVERFLOW TaiRangeItem [%d:%d]", r, OGS_MAX_NUM_OF_TAI);
+            return false;
+        }
+        ogs_sbi_parse_plmn_id(&served->nr_tai_range[r].plmn_id, range->plmn_id);
+
+        OpenAPI_list_for_each(range->tac_range_list, node2) {
+            OpenAPI_tac_range_t *tac = node2->data;
+            int t = served->nr_tai_range[r].num_of_tac_range;
+
+            if (!tac || !tac->start || !tac->end)
+                continue;
+            if (t >= OGS_MAX_NUM_OF_TAI) {
+                ogs_error("OVERFLOW TAI [%d:%d]", t, OGS_MAX_NUM_OF_TAI);
+                return false;
+            }
+            served->nr_tai_range[r].start[t] = ogs_uint24_from_string_hexadecimal(tac->start);
+            served->nr_tai_range[r].end[t] = ogs_uint24_from_string_hexadecimal(tac->end);
+            served->nr_tai_range[r].num_of_tac_range++;
+        }
+        served->num_of_nr_tai_range++;
+    }
+
     return true;
 }
 
@@ -346,50 +397,9 @@ bool ogs_nnrf_handle_mb_smf_info(
         nf_info->mb_smf.num_of_tmgi_range++;
     }
 
-    OpenAPI_list_for_each(MbSmfInfo->tai_list, node) {
-        OpenAPI_tai_t *tai = node->data;
-
-        if (!tai || !tai->plmn_id || !tai->tac)
-            continue;
-        if (served->num_of_nr_tai >= OGS_MAX_NUM_OF_TAI) {
-            ogs_error("OVERFLOW TAI [%d:%d]", served->num_of_nr_tai, OGS_MAX_NUM_OF_TAI);
-            rv = false;
-            goto out;
-        }
-        ogs_sbi_parse_plmn_id(&served->nr_tai[served->num_of_nr_tai].plmn_id, tai->plmn_id);
-        served->nr_tai[served->num_of_nr_tai].tac = ogs_uint24_from_string_hexadecimal(tai->tac);
-        served->num_of_nr_tai++;
-    }
-
-    OpenAPI_list_for_each(MbSmfInfo->tai_range_list, node) {
-        OpenAPI_tai_range_t *range = node->data;
-        int r = served->num_of_nr_tai_range;
-
-        if (!range || !range->plmn_id || !range->tac_range_list)
-            continue;
-        if (r >= OGS_MAX_NUM_OF_TAI) {
-            ogs_error("OVERFLOW TaiRangeItem [%d:%d]", r, OGS_MAX_NUM_OF_TAI);
-            rv = false;
-            goto out;
-        }
-        ogs_sbi_parse_plmn_id(&served->nr_tai_range[r].plmn_id, range->plmn_id);
-
-        OpenAPI_list_for_each(range->tac_range_list, node2) {
-            OpenAPI_tac_range_t *tac = node2->data;
-            int t = served->nr_tai_range[r].num_of_tac_range;
-
-            if (!tac || !tac->start || !tac->end)
-                continue;
-            if (t >= OGS_MAX_NUM_OF_TAI) {
-                ogs_error("OVERFLOW TAI [%d:%d]", t, OGS_MAX_NUM_OF_TAI);
-                rv = false;
-                goto out;
-            }
-            served->nr_tai_range[r].start[t] = ogs_uint24_from_string_hexadecimal(tac->start);
-            served->nr_tai_range[r].end[t] = ogs_uint24_from_string_hexadecimal(tac->end);
-            served->nr_tai_range[r].num_of_tac_range++;
-        }
-        served->num_of_nr_tai_range++;
+    if (!ogs_nnrf_handle_served_tai(served, MbSmfInfo->tai_list, MbSmfInfo->tai_range_list)) {
+        rv = false;
+        goto out;
     }
 
 out:

@@ -1884,6 +1884,8 @@ static void sepp_info_free(ogs_sbi_sepp_info_t *sepp_info)
 
 void ogs_sbi_nf_info_remove(ogs_list_t *list, ogs_sbi_nf_info_t *nf_info)
 {
+    int i;
+
     ogs_assert(list);
     ogs_assert(nf_info);
 
@@ -1899,6 +1901,15 @@ void ogs_sbi_nf_info_remove(ogs_list_t *list, ogs_sbi_nf_info_t *nf_info)
     case OpenAPI_nf_type_MB_SMF:
         smf_info_free(&nf_info->mb_smf.served);
         nf_info->mb_smf.num_of_tmgi_range = 0;
+        break;
+    case OpenAPI_nf_type_MB_UPF:
+        smf_info_free(&nf_info->mb_upf.served);
+        for (i = 0; i < nf_info->mb_upf.num_of_mb_smf_serving_area; i++)
+            ogs_free(nf_info->mb_upf.mb_smf_serving_area[i]);
+        nf_info->mb_upf.num_of_mb_smf_serving_area = 0;
+        if (nf_info->mb_upf.supported_pfcp_features)
+            ogs_free(nf_info->mb_upf.supported_pfcp_features);
+        nf_info->mb_upf.supported_pfcp_features = NULL;
         break;
     case OpenAPI_nf_type_SCP:
         scp_info_free(&nf_info->scp);
@@ -2294,6 +2305,53 @@ static void nf_service_associate_client_all(ogs_sbi_nf_instance_t *nf_instance)
         nf_service_associate_client(nf_service);
 }
 
+/*
+ * Whether the PFCP features an MB-UPF supports include all that are required: each two characters of the required features
+ * are an octet of the UP Function Features, and every bit set in it has to be set in the same octet of what the MB-UPF
+ * supports. A profile without supportedPfcpFeatures is not left out.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.2.3.2.3.1 and 6.1.6.2.94.
+ */
+static bool pfcp_features_are_supported(const char *required, const char *supported)
+{
+    size_t i, n_required, n_supported;
+
+    if (!supported)
+        return true;
+
+    n_required = strlen(required) / 2;
+    n_supported = strlen(supported) / 2;
+    for (i = 0; i < n_required; i++) {
+        char octet[3];
+        unsigned long need, have = 0;
+
+        octet[0] = required[2 * i];
+        octet[1] = required[2 * i + 1];
+        octet[2] = '\0';
+        need = strtoul(octet, NULL, 16);
+        if (i < n_supported) {
+            octet[0] = supported[2 * i];
+            octet[1] = supported[2 * i + 1];
+            have = strtoul(octet, NULL, 16);
+        }
+        if (need & ~have & 0xff)
+            return false;
+    }
+    return true;
+}
+
+/* The MB-UPF serves the serving area of the MB-SMF when it names none or names that one */
+static bool mb_upf_serves_area(const ogs_sbi_mb_upf_info_t *mb_upf, const char *area)
+{
+    int i;
+
+    if (mb_upf->num_of_mb_smf_serving_area == 0)
+        return true;
+    for (i = 0; i < mb_upf->num_of_mb_smf_serving_area; i++)
+        if (strcmp(mb_upf->mb_smf_serving_area[i], area) == 0)
+            return true;
+    return false;
+}
+
 bool ogs_sbi_discovery_option_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,
         OpenAPI_nf_type_e requester_nf_type,
@@ -2305,6 +2363,8 @@ bool ogs_sbi_discovery_option_is_matched(
     bool need_smf_slice = false;   /* requires both S-NSSAI and DNN */
     bool need_smf_tai = false;     /* TAI filter present */
     bool need_smf_any = false;     /* any SMF-specific filter */
+    bool mb_upf_checked = false;
+    bool mb_upf_match_found = false;
     int i;
 
     ogs_assert(nf_instance);
@@ -2436,6 +2496,45 @@ bool ogs_sbi_discovery_option_is_matched(
             break; /* OR logic across smfInfo blocks */
         }
 
+        /*
+         * --- MB-UPF ---
+         * The MbUpfInfo has the S-NSSAIs with DNNs and the TAIs of an SmfInfo as well (those of the NFProfile apply to an
+         * MbUpfInfo without S-NSSAIs); the MB-SMF service area and the PFCP features are its own.
+         * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.94 and 6.2.3.2.3.1.
+         */
+        else if (nf_info->nf_type == OpenAPI_nf_type_MB_UPF) {
+            ogs_sbi_mb_upf_info_t *mb_upf = &nf_info->mb_upf;
+            bool slice_ok = true;
+
+            if (discovery_option->num_of_snssais && discovery_option->dnn && mb_upf->served.num_of_slice > 0) {
+                slice_ok = false;
+                for (i = 0; i < discovery_option->num_of_snssais; i++) {
+                    if (ogs_sbi_check_smf_info_slice(&mb_upf->served, &discovery_option->snssais[i],
+                            discovery_option->dnn)) {
+                        slice_ok = true;
+                        break;
+                    }
+                }
+            }
+
+            mb_upf_checked = true;
+            if (slice_ok == false)
+                continue;
+            if (discovery_option->tai_presence &&
+                    ogs_sbi_check_smf_info_tai(&mb_upf->served, &discovery_option->tai) == false)
+                continue;
+            if (discovery_option->mbsmf_serving_area &&
+                    mb_upf_serves_area(mb_upf, discovery_option->mbsmf_serving_area) == false)
+                continue;
+            if (discovery_option->required_pfcp_features &&
+                    pfcp_features_are_supported(discovery_option->required_pfcp_features,
+                        mb_upf->supported_pfcp_features) == false)
+                continue;
+
+            mb_upf_match_found = true;
+            break; /* OR logic across the MbUpfInfo blocks */
+        }
+
         /* Other NF types: no additional checks here */
     }
 
@@ -2447,6 +2546,9 @@ bool ogs_sbi_discovery_option_is_matched(
         smf_info_checked &&
         need_smf_any &&
         smf_match_found == false)
+        return false;
+
+    if (nf_instance->nf_type == OpenAPI_nf_type_MB_UPF && mb_upf_checked && mb_upf_match_found == false)
         return false;
 
     return true;

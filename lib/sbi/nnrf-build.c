@@ -19,6 +19,7 @@
 
 #include "ogs-sbi.h"
 #include "nnrf-mbsmf.h"
+#include "nnrf-mbupf.h"
 
 static OpenAPI_nf_service_t *build_nf_service(
         ogs_sbi_nf_service_t *nf_service);
@@ -404,9 +405,10 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
 
             OpenAPI_list_add(InfoList, InfoMap);
 
-        } else if (nf_info->nf_type == OpenAPI_nf_type_MB_SMF) {
+        } else if (nf_info->nf_type == OpenAPI_nf_type_MB_SMF ||
+                nf_info->nf_type == OpenAPI_nf_type_MB_UPF) {
 
-            /* MbSmfInfo is a map of its own (mbSmfInfoList), built below. */
+            /* MbSmfInfo and MbUpfInfo are maps of their own (mbSmfInfoList, mbUpfInfoList), built below. */
 
         } else if (nf_info->nf_type == OpenAPI_nf_type_SCP) {
 
@@ -459,6 +461,12 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
      * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
      */
     NFProfile->mb_smf_info_list = ogs_nnrf_build_mb_smf_info_list(nf_instance);
+
+    /*
+     * The MbUpfInfo of an MB-UPF is carried in mbUpfInfoList, whatever their number.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+     */
+    NFProfile->mb_upf_info_list = ogs_nnrf_build_mb_upf_info_list(nf_instance);
 
     /* There can only be one SCP info, not multiple. */
     nf_info = ogs_sbi_nf_info_find(
@@ -559,6 +567,7 @@ void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile)
         free_smf_info(NFProfile->smf_info);
 
     ogs_nnrf_free_mb_smf_info_list(NFProfile->mb_smf_info_list);
+    ogs_nnrf_free_mb_upf_info_list(NFProfile->mb_upf_info_list);
 
     OpenAPI_list_for_each(NFProfile->amf_info_list, node) {
         AmfInfoMap = node->data;

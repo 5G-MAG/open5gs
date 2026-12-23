@@ -599,6 +599,16 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
             ogs_sbi_header_set(request->http.params,
                     OGS_SBI_PARAM_DNN, discovery_option->dnn);
         }
+        if (discovery_option->required_pfcp_features) {
+            ogs_sbi_header_set(request->http.params,
+                    OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES,
+                    discovery_option->required_pfcp_features);
+        }
+        if (discovery_option->mbsmf_serving_area) {
+            ogs_sbi_header_set(request->http.params,
+                    OGS_SBI_PARAM_MBSMF_SERVING_AREA,
+                    discovery_option->mbsmf_serving_area);
+        }
         if (discovery_option->tai_presence) {
             char *v = ogs_sbi_discovery_option_build_tai(discovery_option);
             if (v) {
@@ -1161,6 +1171,22 @@ int ogs_sbi_parse_request(
             char *v = ogs_hash_this_val(hi);
             if (v) {
                 ogs_sbi_discovery_option_set_dnn(discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->required_pfcp_features) {
+                ogs_sbi_discovery_option_set_required_pfcp_features(
+                        discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_MBSMF_SERVING_AREA)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->mbsmf_serving_area) {
+                ogs_sbi_discovery_option_set_mbsmf_serving_area(
+                        discovery_option, v);
                 discovery_option_presence = true;
             }
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_TAI)) {
@@ -4539,6 +4565,11 @@ void ogs_sbi_discovery_option_free(
     if (discovery_option->hnrf_uri)
         ogs_free(discovery_option->hnrf_uri);
 
+    if (discovery_option->required_pfcp_features)
+        ogs_free(discovery_option->required_pfcp_features);
+    if (discovery_option->mbsmf_serving_area)
+        ogs_free(discovery_option->mbsmf_serving_area);
+
     ogs_free(discovery_option);
 }
 
@@ -4909,6 +4940,47 @@ int ogs_sbi_discovery_option_parse_guami(
 
     ogs_free(v);
     return OGS_OK;
+}
+
+/*
+ * The features are the hexadecimal string of supportedPfcpFeatures (two characters for an octet of the UP Function
+ * Features starting from octet 5); one that is not is not taken.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.2.3.2.3.1 and 6.1.6.2.13.
+ */
+void ogs_sbi_discovery_option_set_required_pfcp_features(
+        ogs_sbi_discovery_option_t *discovery_option, const char *features)
+{
+    size_t i;
+
+    ogs_assert(discovery_option);
+    ogs_assert(features);
+
+    ogs_assert(discovery_option->required_pfcp_features == NULL);
+
+    if (features[0] == '\0' || strlen(features) % 2) {
+        ogs_error("Invalid required-pfcp-features [%s]", features);
+        return;
+    }
+    for (i = 0; features[i]; i++) {
+        if (!isxdigit((unsigned char)features[i])) {
+            ogs_error("Invalid required-pfcp-features [%s]", features);
+            return;
+        }
+    }
+    discovery_option->required_pfcp_features = ogs_strdup(features);
+    ogs_assert(discovery_option->required_pfcp_features);
+}
+
+void ogs_sbi_discovery_option_set_mbsmf_serving_area(
+        ogs_sbi_discovery_option_t *discovery_option, const char *serving_area)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(serving_area);
+
+    ogs_assert(discovery_option->mbsmf_serving_area == NULL);
+
+    discovery_option->mbsmf_serving_area = ogs_strdup(serving_area);
+    ogs_assert(discovery_option->mbsmf_serving_area);
 }
 
 void ogs_sbi_discovery_option_set_tai(

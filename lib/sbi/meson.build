@@ -38,6 +38,7 @@ libsbi_sources = files('''
     nnrf-build.c
     nnrf-handler.c
     nnrf-mbsmf.c
+    nnrf-mbupf.c
     nnrf-path.c
     
     path.c
