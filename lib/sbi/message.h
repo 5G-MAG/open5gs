@@ -744,6 +744,10 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_charging_data_request_t *ChargingDataRequest;
     OpenAPI_charging_data_response_t *ChargingDataResponse;
     OpenAPI_charging_notify_request_t *ChargingNotifyRequest;
+    OpenAPI_amf_create_event_subscription_t *AmfCreateEventSubscription;
+    OpenAPI_amf_created_event_subscription_t *AmfCreatedEventSubscription;
+    OpenAPI_amf_updated_event_subscription_t *AmfUpdatedEventSubscription;
+    OpenAPI_amf_event_notification_t *AmfEventNotification;
     /* The members that MbsExtProblemDetails adds to a problem details body, as one JSON object; NULL when it has none:
      * accMbsServInfo and accMaxMbsBw (Npcf_MBSPolicyControl, TS 29.537) or pcfFqdn and pcfIpEndPoints
      * (Nbsf_Management, TS 29.521). */
