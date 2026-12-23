@@ -22,6 +22,7 @@
 #include "context.h"
 #include "mbs-update.h"
 #include "mbs-security.h"
+#include "mbs-pcc.h"
 #include "nmbsmf-handler.h"
 #include "mbs-nrf.h"
 
@@ -500,6 +501,14 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
                 flow->gbr = true;
                 ogs_assert(smf_mbs_bitrate_parse(media_comp->mbs_qo_s_req->max_bit_rate, &flow->mfbr));
                 ogs_assert(smf_mbs_bitrate_parse(media_comp->mbs_qo_s_req->guar_bit_rate, &flow->gfbr));
+                /* The Averaging Window is a parameter of a GBR flow (TS 38.413 clause 9.3.1.28). */
+                if (media_comp->mbs_qo_s_req->is_aver_window) {
+                    flow->has_aver_window = true;
+                    flow->aver_window = (uint16_t)media_comp->mbs_qo_s_req->aver_window;
+                }
+            } else if (media_comp->mbs_qo_s_req->is_aver_window) {
+                ogs_warn("MBS QoS requirement of 5QI %d: an averaging window belongs to a GBR QoS flow, this 5QI is not "
+                        "one: it is left out", flow->five_qi);
             }
             if (pair->key)
                 flow->med_comp_num = ogs_strdup(pair->key);
@@ -841,6 +850,8 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         serv_info_json = cJSON_PrintUnformatted(member);
     }
     smf_mbs_qos_flows_from_service_info(api_serv_info, &new_flows);
+    /* with MBS PCC rules the MBS QoS flows are those of their binding */
+    smf_mbs_pcc_qos_flows(mbs_sess, &new_flows);
 
     /* the FSA IDs */
     member = cJSON_GetObjectItemCaseSensitive(doc, "mbsFsaIdList");

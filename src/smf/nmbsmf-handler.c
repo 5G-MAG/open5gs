@@ -437,6 +437,13 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
                 *detail = "[guarBitRate] or [maxBitRate] of an [mbsQoSReq] is not a BitRate";
             return false;
         }
+        /* TS 29.571 AverWindow: 1 to 4095 ms */
+        if (media_comp->mbs_qo_s_req->is_aver_window &&
+                (media_comp->mbs_qo_s_req->aver_window < 1 || media_comp->mbs_qo_s_req->aver_window > 4095)) {
+            if (detail)
+                *detail = "[averWindow] of an [mbsQoSReq] is outside 1 to 4095";
+            return false;
+        }
         /* The GBR QoS Flow Information of a GBR flow carries its MFBR and GFBR (TS 38.413 clause 9.3.1.10). */
         if (smf_mbs_5qi_is_gbr(media_comp->mbs_qo_s_req->_5qi) &&
                 (!media_comp->mbs_qo_s_req->guar_bit_rate || !media_comp->mbs_qo_s_req->max_bit_rate)) {

@@ -162,6 +162,7 @@ libsmf_sources = files('''
     mbs-charging.c
     mbs-chf.c
     mbs-pcf.c
+    mbs-pcc.c
     n4mb-build.c
     n4mb-handler.c
     mbs-nas.c

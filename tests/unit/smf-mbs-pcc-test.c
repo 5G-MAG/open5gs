@@ -1,7 +1,7 @@
 /*
- * Unit tests of the QoS parameters that the MB-SMF gives the MB-UPF and the NG-RAN for the MBS QoS flows (src/smf/context.c,
- * n4mb-build.c): the bit rates that leave the MBS service information. Functions that take their input as arguments:
- * neither a peer nor a running SMF is needed.
+ * Unit tests of the consumption of the MBS Policy Decision of the PCF by the MB-SMF (src/smf/mbs-pcc.c): MBS PCC rules,
+ * MBS QoS flow binding, the QoS parameters that reach the MB-UPF and the NG-RAN, and the error reports. Functions that
+ * take their input as arguments: neither a peer nor a running SMF is needed.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test smf-mbs-pcc`.
  */
@@ -28,7 +28,7 @@
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
-#include "mbs-chf.h"
+#include "mbs-pcc.h"
 #include "asn_internal.h"
 
 static int checks, failures;
@@ -138,6 +138,33 @@ static int smf_context_setup(void)
     return OGS_OK;
 }
 
+/* Parses the N4mb Session Establishment Request built for mbs_sess. The parsed IEs point into the packet,
+ * so both are kept until the next call. */
+static ogs_pfcp_message_t *build_and_parse_establishment(smf_mbs_sess_t *mbs_sess)
+{
+    static ogs_pfcp_message_t *message;
+    static ogs_pkbuf_t *pkbuf;
+
+    if (message) { ogs_pfcp_message_free(message); message = NULL; }
+    if (pkbuf) { ogs_pkbuf_free(pkbuf); pkbuf = NULL; }
+
+    pkbuf = smf_n4mb_build_session_establishment_request(mbs_sess, (ogs_pfcp_xact_t *)&message);
+    if (!pkbuf) return NULL;
+    {
+        /* the builder returns the body; the transaction layer adds the header, so it is added here */
+        ogs_pfcp_header_t h;
+        memset(&h, 0, sizeof(h));
+        h.version = 1;
+        h.seid_presence = 1;
+        h.type = OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE;
+        h.length = htobe16(pkbuf->len + OGS_PFCP_HEADER_LEN - 4);
+        ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+        memcpy(pkbuf->data, &h, OGS_PFCP_HEADER_LEN);
+    }
+    message = ogs_pfcp_parse_msg(pkbuf);
+    return message;
+}
+
 static OpenAPI_patch_item_t *patch_item(OpenAPI_patch_operation_e op, const char *path, const char *from,
         const char *value_json)
 {
@@ -159,6 +186,9 @@ static void free_patch_items(OpenAPI_list_t *items)
 
 static const char *const area_1_text =
     "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}";
+static const char *const serv_info_2_text =
+    "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+    "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":5}}}}";
 
 /* A session as the Create handler leaves it: flows from the service information, QFIs in order, user plane
  * rules, the documents as sent. */
@@ -202,6 +232,11 @@ static smf_mbs_sess_t *make_session(const char *serv_info, const char *area)
     /* the session is held by the MB-UPF, which knows its flows: a change of them goes in a Session Modification Request */
     mbs_sess->upf_n4mb_seid = 1;
     return mbs_sess;
+}
+
+static int count_flows(smf_mbs_sess_t *mbs_sess)
+{
+    return ogs_list_count(&mbs_sess->mbs_qos_flow_list);
 }
 
 static smf_mbs_qos_flow_t *flow_of(smf_mbs_sess_t *mbs_sess, const char *key)
@@ -258,7 +293,747 @@ static ogs_pfcp_message_t *build_and_parse_modification(smf_mbs_sess_t *mbs_sess
     return build_and_parse_modification_of(mbs_sess, &mod);
 }
 
+/* The N2 SM information of the MBS session, decoded: the QoS flow item of one QFI, NULL when there is none. The message
+ * is kept until the next call. */
+static NGAP_MBSSessionSetupOrModRequestTransfer_t ngap_message;
+static bool ngap_message_valid;
+
+static NGAP_MBS_QoSFlowsToBeSetupItem_t *ngap_flow_item(smf_mbs_sess_t *mbs_sess, long qfi)
+{
+    ogs_pkbuf_t *pkbuf;
+    int i, n;
+
+    if (ngap_message_valid) {
+        ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &ngap_message);
+        ngap_message_valid = false;
+    }
+    pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
+    if (!pkbuf)
+        return NULL;
+    memset(&ngap_message, 0, sizeof(ngap_message));
+    CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &ngap_message, sizeof(ngap_message), pkbuf) ==
+            OGS_OK);
+    ogs_pkbuf_free(pkbuf);
+    ngap_message_valid = true;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(ngap_message.protocolIEs); i++) {
+        NGAP_MBSSessionSetupOrModRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(ngap_message.protocolIEs, i);
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupModList)
+            continue;
+        for (n = 0; n < ie->value.choice.MBS_QoSFlowsToBeSetupList->list.count; n++) {
+            NGAP_MBS_QoSFlowsToBeSetupItem_t *item = ie->value.choice.MBS_QoSFlowsToBeSetupList->list.array[n];
+
+            if (item->mBSqosFlowIdentifier == qfi)
+                return item;
+        }
+    }
+    return NULL;
+}
+
+static long ngap_integer(const INTEGER_t *value)
+{
+    long out = -1;
+
+    asn_INTEGER2long(value, &out);
+    return out;
+}
+
+/* The Create QER of the PFCP session establishment with the QFI, NULL when there is none */
+static ogs_pfcp_tlv_create_qer_t *create_qer_of(ogs_pfcp_message_t *msg, uint8_t qfi)
+{
+    ogs_pfcp_session_establishment_request_t *req = &msg->pfcp_session_establishment_request;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(req->create_qer) && req->create_qer[i].presence; i++)
+        if (req->create_qer[i].qos_flow_identifier.presence && req->create_qer[i].qos_flow_identifier.u8 == qfi)
+            return &req->create_qer[i];
+    return NULL;
+}
+
+/* The bit rate of a Maximum Bitrate or Guaranteed Bitrate IE in the downlink, -1 when the IE is not there */
+static long long bitrate_dl(const ogs_tlv_octet_t *ie, long long *uplink)
+{
+    ogs_pfcp_bitrate_t rate;
+
+    if (!ie->presence || ie->len != OGS_PFCP_BITRATE_LEN)
+        return -1;
+    memset(&rate, 0, sizeof(rate));
+    if (ogs_pfcp_parse_bitrate(&rate, (ogs_pfcp_tlv_mbr_t *)ie) != OGS_PFCP_BITRATE_LEN)
+        return -1;
+    if (uplink)
+        *uplink = (long long)rate.uplink;
+    return (long long)rate.downlink;
+}
+
 /* --- the MBS Policy Decision as JSON text, and its installation --- */
+
+static OpenAPI_mbs_policy_decision_t *decision_of(const char *text)
+{
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_mbs_policy_decision_t *decision = json ? OpenAPI_mbs_policy_decision_parseFromJSON(json) : NULL;
+
+    if (json) cJSON_Delete(json);
+    CHECK(decision != NULL);
+    return decision;
+}
+
+/* Installs the decision with the flows replaced at once; the result is cleared by the caller */
+static bool install(smf_mbs_sess_t *mbs_sess, const char *text, smf_mbs_pcc_result_t *result)
+{
+    OpenAPI_mbs_policy_decision_t *decision = decision_of(text);
+    bool ok;
+
+    if (!decision) {
+        memset(result, 0, sizeof(*result));
+        return false;
+    }
+    ok = smf_mbs_pcc_install(mbs_sess, decision, result, true);
+    OpenAPI_mbs_policy_decision_free(decision);
+    return ok;
+}
+
+static int count_rules_of(smf_mbs_sess_t *mbs_sess, const char *flow_key)
+{
+    OpenAPI_list_t *ids = smf_mbs_pcc_rule_ids_of_flow(mbs_sess, flow_key);
+    OpenAPI_lnode_t *node;
+    int n = 0;
+
+    if (!ids)
+        return 0;
+    OpenAPI_list_for_each(ids, node) {
+        n++;
+        ogs_free(node->data);
+    }
+    OpenAPI_list_free(ids);
+    return n;
+}
+
+/* The key of the flow that a rule is bound to, NULL for none; the key is that of the flow of the session */
+static bool rule_is_in_flow(smf_mbs_sess_t *mbs_sess, const char *flow_key, const char *rule_id)
+{
+    OpenAPI_list_t *ids = smf_mbs_pcc_rule_ids_of_flow(mbs_sess, flow_key);
+    OpenAPI_lnode_t *node;
+    bool found = false;
+
+    if (!ids)
+        return false;
+    OpenAPI_list_for_each(ids, node) {
+        if (strcmp(node->data, rule_id) == 0)
+            found = true;
+        ogs_free(node->data);
+    }
+    OpenAPI_list_free(ids);
+    return found;
+}
+
+/* The flow of a rule: its key, found by trying the keys of the flows of the session */
+static smf_mbs_qos_flow_t *flow_of_rule(smf_mbs_sess_t *mbs_sess, const char *rule_id)
+{
+    smf_mbs_qos_flow_t *flow;
+
+    ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, flow)
+        if (flow->med_comp_num && rule_is_in_flow(mbs_sess, flow->med_comp_num, rule_id))
+            return flow;
+    return NULL;
+}
+
+/* The report of the failures of a result as JSON: the MbsReport at index i */
+static cJSON *report_of(smf_mbs_pcc_result_t *result)
+{
+    OpenAPI_mbs_error_report_t *report = smf_mbs_pcc_build_error_report(result);
+    cJSON *json;
+
+    if (!report)
+        return NULL;
+    json = OpenAPI_mbs_error_report_convertToJSON(report);
+    OpenAPI_mbs_error_report_free(report);
+    return json;
+}
+
+static cJSON *mbs_report(cJSON *report, int i)
+{
+    return cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(report, "mbsReports"), i);
+}
+
+static bool report_has_rule(cJSON *mbs_report_json, const char *rule_id)
+{
+    cJSON *ids = cJSON_GetObjectItemCaseSensitive(mbs_report_json, "mbsPccRuleIds"), *id;
+
+    cJSON_ArrayForEach(id, ids)
+        if (cJSON_IsString(id) && strcmp(id->valuestring, rule_id) == 0)
+            return true;
+    return false;
+}
+
+static const char *json_text(cJSON *object, const char *name)
+{
+    cJSON *item = cJSON_GetObjectItemCaseSensitive(object, name);
+
+    return cJSON_IsString(item) ? item->valuestring : NULL;
+}
+
+/* Cases 617fb3b6bdc9, f457b5b9e75d and 85587a880cd0: a decision with MBS PCC rules gives the MBS QoS flows of the
+ * session: the rules with the same binding parameters are bound to one flow, each flow has a new QFI, a PDR and a QER at
+ * the MB-UPF, and its QoS Flow Level QoS Parameters for the NG-RAN. The rules are bound in the order of their precedence.
+ * TS 29.537 V19.4.0 clause 5.2.3.2.3: "Upon reception of an MBS PCC rule provisioning including the corresponding authorized MBS QoS information from the PCF, the NF service consumer (MB-SMF) shall perform MBS QoS flow binding as specified in clause 6.10 of 3GPP TS 23.247 [14]."
+ * TS 29.537 V19.4.0 clause 5.2.3.2.3: "The NF service consumer (MB-SMF) shall assign a new MBS QFI if a new MBS QoS flow needs to be established and derive the MBS QoS profile required towards the Access Network, if applicable, and the MBS QoS information with PDRs towards the MB-UPF."
+ * TS 29.513 V19.7.0 clause 6.5.3: "The selected MBS QoS flow shall have the same binding parameters (listed above) as the ones indicated by the MBS PCC rule."
+ * TS 29.513 V19.7.0 clause 6.5.3: "The PCF shall supply the MBS PCC rule(s) to be installed, modified, or removed to the MB-SMF." */
+static const char *const rules_decision =
+    "{\"mbsPccRules\":{"
+    "\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"precedence\":20,\"refMbsQosDec\":[\"qos-1\"]},"
+    "\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":30,\"refMbsQosDec\":[\"qos-1\"]},"
+    "\"rule-3\":{\"mbsPccRuleId\":\"rule-3\",\"precedence\":10,\"refMbsQosDec\":[\"qos-2\"]}},"
+    "\"mbsQosDecs\":{"
+    "\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9,\"arp\":{\"priorityLevel\":5,\"preemptCap\":\"NOT_PREEMPT\","
+    "\"preemptVuln\":\"NOT_PREEMPTABLE\"}},"
+    "\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":5}}}";
+
+static void test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_rules_are_bound_to_qos_flows(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow_1, *flow_3;
+    ogs_pfcp_message_t *msg;
+    NGAP_MBS_QoSFlowsToBeSetupItem_t *item;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    /* the flows of the MBS service information, before the rules */
+    CHECK(count_flows(mbs_sess) == 2 && flow_of(mbs_sess, "1") && flow_of(mbs_sess, "2"));
+    CHECK(!smf_mbs_pcc_active(mbs_sess));
+
+    CHECK(install(mbs_sess, rules_decision, &result));
+    CHECK(result.decision_applied && ogs_list_first(&result.failures) == NULL);
+    /* one flow for the two rules of the same QoS, one for the other: the flows of the service information are gone */
+    CHECK(smf_mbs_pcc_active(mbs_sess));
+    CHECK(count_flows(mbs_sess) == 2);
+    CHECK(!flow_of(mbs_sess, "1") && !flow_of(mbs_sess, "2"));
+    CHECK(result.flow_change.num_added == 2 && result.flow_change.num_removed == 2);
+    flow_1 = flow_of_rule(mbs_sess, "rule-1");
+    flow_3 = flow_of_rule(mbs_sess, "rule-3");
+    CHECK(flow_1 && flow_3 && flow_1 != flow_3);
+    CHECK(flow_1 && flow_of_rule(mbs_sess, "rule-2") == flow_1);
+    CHECK(flow_1 && flow_1->five_qi == 9 && flow_1->arp_present && flow_1->arp_priority_level == 5);
+    CHECK(flow_3 && flow_3->five_qi == 5 && !flow_3->arp_present);
+    /* the rule of the lowest precedence value is bound first: its flow has the first QFI */
+    CHECK(flow_3 && flow_3->qfi == 1 && flow_1 && flow_1->qfi == 2);
+    CHECK(flow_1 && flow_1->pdr && flow_1->pdr->qer && flow_1->pdr->qer->qfi == flow_1->qfi);
+    CHECK(flow_3 && flow_3->pdr && flow_3->pdr->qer && flow_3->pdr->qer->qfi == flow_3->qfi);
+    CHECK(flow_1 && count_rules_of(mbs_sess, flow_1->med_comp_num) == 2);
+
+    /* the QoS information with the PDRs for the MB-UPF */
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg != NULL);
+    if (msg && flow_1 && flow_3) {
+        CHECK(create_qer_of(msg, flow_1->qfi) != NULL);
+        CHECK(create_qer_of(msg, flow_3->qfi) != NULL);
+    }
+    /* the QoS profile for the NG-RAN */
+    item = flow_1 ? ngap_flow_item(mbs_sess, flow_1->qfi) : NULL;
+    CHECK(item != NULL);
+    if (item) {
+        NGAP_QosFlowLevelQosParameters_t *params = item->mBSqosFlowLevelQosParameters;
+
+        CHECK(params->qosCharacteristics->present == NGAP_QosCharacteristics_PR_nonDynamic5QI);
+        CHECK(params->qosCharacteristics->choice.nonDynamic5QI->fiveQI == 9);
+        CHECK(params->allocationAndRetentionPriority->priorityLevelARP == 5);
+        CHECK(!params->gBR_QosInformation);
+    }
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Cases aa472398310e and d15bbecee33c: the PCF gives all the rules of a flow the same change of a binding parameter: the
+ * rules are not bound again, the flow keeps its QFI and its user plane rules and its QoS parameters change.
+ * TS 29.513 V19.7.0 clause 6.5.3: "If the PCF requests the same change of the binding parameters values for all the MBS PCC rule(s) that are bound to the same MBS QoS Flow, the MB-SMF should not re-evaluate the binding of these MBS PCC rules, instead, the MB-SMF shall modify the QoS parameters values of the MBS QoS Flow accordingly."
+ * TS 29.537 V19.4.0 clause 5.2.3.2.3: "the NF service consumer (MB-SMF) should not perform a new MBS QoS flow binding and simply modify this MBS QoS flow with the updated QoS parameters." */
+static void test_aa472398310e_d15bbecee33c_the_same_change_of_all_the_rules_of_a_flow_modifies_it(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow;
+    uint8_t qfi;
+    ogs_pfcp_pdr_t *pdr;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess, rules_decision, &result));
+    smf_mbs_pcc_result_clear(&result);
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow != NULL);
+    if (!flow) { smf_mbs_sess_release(mbs_sess); return; }
+    qfi = flow->qfi;
+    pdr = flow->pdr;
+
+    /* the ARP of qos-1 changes, which both of its rules refer to */
+    CHECK(install(mbs_sess,
+                "{\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9,\"arp\":{\"priorityLevel\":3,"
+                "\"preemptCap\":\"MAY_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}}}}", &result));
+    CHECK(result.decision_applied && result.flows_changed);
+    CHECK(result.flow_change.num_added == 0 && result.flow_change.num_removed == 0 && result.flow_change.qos_changed);
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow && flow->qfi == qfi && flow->pdr == pdr);
+    CHECK(flow && flow->arp_priority_level == 3 && flow->arp_may_preempt);
+    CHECK(flow && flow_of_rule(mbs_sess, "rule-2") == flow);
+    CHECK(count_flows(mbs_sess) == 2);
+    smf_mbs_pcc_result_clear(&result);
+
+    /* a decision that changes nothing changes no flow */
+    CHECK(install(mbs_sess,
+                "{\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9,\"arp\":{\"priorityLevel\":3,"
+                "\"preemptCap\":\"MAY_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}}}}", &result));
+    CHECK(!result.flows_changed && !result.flow_change.qos_changed);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Cases 03368f7b5989 and 617fb3b6bdc9: the binding parameters of one of the rules of a flow change: the binding of the rule is
+ * evaluated again, and the rule is bound to another flow, a new one when no flow has its parameters; a rule that is alone
+ * in its flow has the flow changed instead.
+ * TS 29.513 V19.7.0 clause 6.5.3: "The re-evaluation may, for an MBS PCC rule, result in a new binding with another MBS QoS flow." */
+static void test_03368f7b5989_617fb3b6bdc9_a_rule_with_other_parameters_is_bound_again(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow_1;
+    uint8_t qfi;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess, rules_decision, &result));
+    smf_mbs_pcc_result_clear(&result);
+    flow_1 = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow_1 && flow_of_rule(mbs_sess, "rule-2") == flow_1);
+    if (!flow_1) { smf_mbs_sess_release(mbs_sess); return; }
+    qfi = flow_1->qfi;
+
+    /* rule-2 refers to a QoS with another ARP: it leaves the flow of rule-1, which keeps its QFI, for a new flow */
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":30,\"refMbsQosDec\":[\"qos-3\"]}},"
+                "\"mbsQosDecs\":{\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":9,\"arp\":{\"priorityLevel\":7,"
+                "\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}}}}", &result));
+    CHECK(result.decision_applied && result.flow_change.num_added == 1 && result.flow_change.num_removed == 0);
+    CHECK(count_flows(mbs_sess) == 3);
+    CHECK(flow_of_rule(mbs_sess, "rule-1") && flow_of_rule(mbs_sess, "rule-1")->qfi == qfi);
+    CHECK(flow_of_rule(mbs_sess, "rule-2") && flow_of_rule(mbs_sess, "rule-2") != flow_of_rule(mbs_sess, "rule-1"));
+    CHECK(flow_of_rule(mbs_sess, "rule-2") && flow_of_rule(mbs_sess, "rule-2")->arp_priority_level == 7);
+    smf_mbs_pcc_result_clear(&result);
+
+    /* back to the QoS of rule-1: rule-2 is alone in its flow, so it is the flow that changes back, the same change of all the
+     * rules of the flow; the flow has its QFI still, and nothing is added or removed */
+    {
+        uint8_t qfi_2 = flow_of_rule(mbs_sess, "rule-2")->qfi;
+
+        CHECK(install(mbs_sess,
+                    "{\"mbsPccRules\":{\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":30,\"refMbsQosDec\":[\"qos-1\"]}}}",
+                    &result));
+        CHECK(result.flow_change.num_added == 0 && result.flow_change.num_removed == 0 && result.flow_change.qos_changed);
+        CHECK(count_flows(mbs_sess) == 3);
+        CHECK(flow_of_rule(mbs_sess, "rule-2") && flow_of_rule(mbs_sess, "rule-2")->qfi == qfi_2 &&
+                flow_of_rule(mbs_sess, "rule-2")->arp_priority_level == 5);
+    }
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Cases 63af1fff6a0b and ea1e84d47a45: the removal of a rule takes it out of its flow, and the flow is deleted with its last
+ * rule; with no rule left the flows are those of the MBS service information again.
+ * TS 29.513 V19.7.0 clause 6.5.3: "If an MBS PCC rule is removed, the MB-SMF shall remove the association of the MBS PCC rule to the MBS QoS flow to which the MBS PCC rule is associated."
+ * TS 29.513 V19.7.0 clause 6.5.3: "If the last MBS PCC rule that is bound to an MBS QoS Flow is removed, the MB-SMF shall delete the MBS QoS Flow."
+ * TS 29.537 V19.4.0 clause 5.2.4.1: "the removal of MBS PCC rule(s) shall not fail." */
+static void test_63af1fff6a0b_ea1e84d47a45_a_removed_rule_leaves_its_flow_and_the_last_one_deletes_it(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow_1;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess, rules_decision, &result));
+    smf_mbs_pcc_result_clear(&result);
+    flow_1 = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow_1 != NULL);
+    if (!flow_1) { smf_mbs_sess_release(mbs_sess); return; }
+
+    /* rule-1 goes: the flow stays for rule-2, and no flow is added or removed */
+    CHECK(install(mbs_sess, "{\"mbsPccRules\":{\"rule-1\":null}}", &result));
+    CHECK(result.decision_applied && !result.flow_change.num_added && !result.flow_change.num_removed);
+    CHECK(count_flows(mbs_sess) == 2);
+    CHECK(flow_of_rule(mbs_sess, "rule-1") == NULL);
+    CHECK(flow_of_rule(mbs_sess, "rule-2") == flow_1 || flow_of_rule(mbs_sess, "rule-2") != NULL);
+    CHECK(ogs_list_first(&result.failures) == NULL);
+    smf_mbs_pcc_result_clear(&result);
+
+    /* rule-2 goes: the flow goes with it, the flow of rule-3 stays */
+    CHECK(install(mbs_sess, "{\"mbsPccRules\":{\"rule-2\":null}}", &result));
+    CHECK(result.flow_change.num_removed == 1 && result.flow_change.num_added == 0);
+    CHECK(count_flows(mbs_sess) == 1 && flow_of_rule(mbs_sess, "rule-3") != NULL);
+    smf_mbs_pcc_result_clear(&result);
+
+    /* an unknown rule is removed without a failure */
+    CHECK(install(mbs_sess, "{\"mbsPccRules\":{\"rule-9\":null}}", &result));
+    CHECK(ogs_list_first(&result.failures) == NULL && !result.flows_changed);
+    smf_mbs_pcc_result_clear(&result);
+
+    /* the last rule goes: the flows of the MBS service information come back */
+    CHECK(install(mbs_sess, "{\"mbsPccRules\":{\"rule-3\":null}}", &result));
+    CHECK(!smf_mbs_pcc_active(mbs_sess));
+    CHECK(count_flows(mbs_sess) == 2 && flow_of(mbs_sess, "1") && flow_of(mbs_sess, "2"));
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Cases 2a95e7d7b1b6 and dbf021e84362: the GBR and the MBR of a GBR flow are the sums of those of the rules bound to it; they
+ * are the guaranteed and maximum bit rate that the MB-UPF and the NG-RAN are given, and a rule that goes takes its part.
+ * TS 29.537 V19.4.0 clause 5.2.3.2.3: "For GBR MBS QoS flows, the NF service consumer (MB-SMF) should set the MBS QoS flow's GBR to the sum of the GBR(s) of all the MBS PCC rule(s) that are active/installed and bound to that GBR MBS QoS flow, and the MBS QoS flow's MBR to the sum of the MBR(s) of all the MBS PCC rule(s) that are active/installed and bound to that GBR MBS QoS flow."
+ * TS 29.537 V19.4.0 clause 5.2.3.2.3: "The NF service consumer (MB-SMF) shall also reserve the necessary resources for the guaranteed bitrate of the MBS PCC rule, if provided." */
+static void test_2a95e7d7b1b6_dbf021e84362_the_gbr_of_a_flow_is_the_sum_of_that_of_its_rules(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_tlv_create_qer_t *qer;
+    NGAP_MBS_QoSFlowsToBeSetupItem_t *item;
+    long long uplink = -1;
+    uint8_t qfi = 0;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{"
+                "\"rule-g1\":{\"mbsPccRuleId\":\"rule-g1\",\"precedence\":1,\"refMbsQosDec\":[\"qos-g1\"]},"
+                "\"rule-g2\":{\"mbsPccRuleId\":\"rule-g2\",\"precedence\":2,\"refMbsQosDec\":[\"qos-g2\"]}},"
+                "\"mbsQosDecs\":{"
+                "\"qos-g1\":{\"mbsQosId\":\"qos-g1\",\"5qi\":2,\"gbrDl\":\"1 Mbps\",\"mbrDl\":\"2 Mbps\"},"
+                "\"qos-g2\":{\"mbsQosId\":\"qos-g2\",\"5qi\":2,\"gbrDl\":\"2 Mbps\",\"mbrDl\":\"3 Mbps\"}}}", &result));
+    CHECK(ogs_list_first(&result.failures) == NULL);
+    CHECK(count_flows(mbs_sess) == 1);
+    flow = flow_of_rule(mbs_sess, "rule-g1");
+    CHECK(flow && flow_of_rule(mbs_sess, "rule-g2") == flow);
+    CHECK(flow && flow->gbr && flow->gfbr == 3000000 && flow->mfbr == 5000000);
+    smf_mbs_pcc_result_clear(&result);
+    if (!flow) { smf_mbs_sess_release(mbs_sess); return; }
+    qfi = flow->qfi;
+
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg != NULL);
+    qer = msg ? create_qer_of(msg, qfi) : NULL;
+    CHECK(qer != NULL);
+    if (qer) {
+        CHECK(bitrate_dl(&qer->guaranteed_bitrate, &uplink) == 3000000);
+        CHECK(bitrate_dl(&qer->maximum_bitrate, &uplink) == 5000000);
+    }
+    item = ngap_flow_item(mbs_sess, qfi);
+    CHECK(item && item->mBSqosFlowLevelQosParameters->gBR_QosInformation);
+    if (item && item->mBSqosFlowLevelQosParameters->gBR_QosInformation) {
+        NGAP_GBR_QosInformation_t *gbr = item->mBSqosFlowLevelQosParameters->gBR_QosInformation;
+
+        CHECK(ngap_integer(&gbr->guaranteedFlowBitRateDL) == 3000000);
+        CHECK(ngap_integer(&gbr->maximumFlowBitRateDL) == 5000000);
+    }
+
+    /* rule-g2 goes: the flow has the rates of rule-g1, and the QER of the MB-UPF is updated */
+    CHECK(install(mbs_sess, "{\"mbsPccRules\":{\"rule-g2\":null}}", &result));
+    flow = flow_of_rule(mbs_sess, "rule-g1");
+    CHECK(flow && flow->qfi == qfi && flow->gfbr == 1000000 && flow->mfbr == 2000000);
+    CHECK(result.flow_change.num_updated == 1 && result.flow_change.qos_changed);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Case e2f40498578b: the MBS Session-AMBR that the PCF authorizes is given to the MB-UPF, as the maximum bit rate of the QER of the
+ * flow of the non-GBR rules; it does not go to the NG-RAN.
+ * TS 29.537 V19.4.0 clause 5.2.3.2.4: "Upon reception of the authorized MBS Session-AMBR from the PCF, the NF service consumer (MB-SMF) shall trigger the necessary procedures towards the MB-UPF for the provisioning and enforcement of the MBS Session-AMBR for the concerned MBS session." */
+static void test_e2f40498578b_the_authorized_session_ambr_goes_to_the_mb_upf(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_tlv_create_qer_t *qer;
+    long long uplink = -1;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9}},\"authMbsSessAmbr\":\"5 Mbps\"}", &result));
+    CHECK(ogs_list_first(&result.failures) == NULL);
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow && !flow->gbr && flow->session_ambr == 5000000);
+    msg = build_and_parse_establishment(mbs_sess);
+    qer = (msg && flow) ? create_qer_of(msg, flow->qfi) : NULL;
+    CHECK(qer != NULL);
+    if (qer)
+        CHECK(bitrate_dl(&qer->maximum_bitrate, &uplink) == 5000000);
+    smf_mbs_pcc_result_clear(&result);
+
+    /* another Session-AMBR is an Update QER */
+    CHECK(install(mbs_sess, "{\"authMbsSessAmbr\":\"8 Mbps\"}", &result));
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow && flow->session_ambr == 8000000 && result.flow_change.num_updated == 1);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Cases 0c7a829bf046, 527e179cef3b, 9363bf24a758, 623d7b70f149 and 2badcff2370c: a rule that cannot be installed is reported with
+ * the status INACTIVE and the failure code in an MbsReport of the MbsErrorReport; the other rules of the decision are
+ * installed. A rule that refers to a QoS Decision that is not there, a GBR rule without a guaranteed bit rate, and the
+ * rules whose flows do not fit in the session are such rules.
+ * TS 29.537 V19.4.0 clause 5.2.4.1: “if the installation of one or more new MBS PCC rule(s) (i.e. MBS PCC rule(s) which were not successfully installed previously) fails, the NF service consumer (MB-SMF) shall set the "mbsPccRuleStatus" attribute to the value "INACTIVE";”
+ * TS 29.537 V19.4.0 clause 5.2.4.1: “the affected MBS PCC rule(s), if the reported failure is at MBS PCC rule level, within the "mbsPccRuleIds" attribute; and”
+ * TS 29.537 V19.4.0 clause 5.2.4.1: “the failure reason, if available, within the "failureCode" attribute;” */
+static void test_0c7a829bf046_623d7b70f149_a_rule_that_cannot_be_installed_is_reported_inactive(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    cJSON *report, *first;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{"
+                "\"rule-ok\":{\"mbsPccRuleId\":\"rule-ok\",\"precedence\":1,\"refMbsQosDec\":[\"qos-ok\"]},"
+                "\"rule-no-qos\":{\"mbsPccRuleId\":\"rule-no-qos\",\"precedence\":2,\"refMbsQosDec\":[\"qos-missing\"]},"
+                "\"rule-no-gbr\":{\"mbsPccRuleId\":\"rule-no-gbr\",\"precedence\":3,\"refMbsQosDec\":[\"qos-no-gbr\"]}},"
+                "\"mbsQosDecs\":{\"qos-ok\":{\"mbsQosId\":\"qos-ok\",\"5qi\":9},"
+                "\"qos-no-gbr\":{\"mbsQosId\":\"qos-no-gbr\",\"5qi\":2}}}", &result));
+    CHECK(result.decision_applied);
+    /* the rule that is fine is installed */
+    CHECK(count_flows(mbs_sess) == 1 && flow_of_rule(mbs_sess, "rule-ok") != NULL);
+    CHECK(flow_of_rule(mbs_sess, "rule-no-qos") == NULL && flow_of_rule(mbs_sess, "rule-no-gbr") == NULL);
+
+    report = report_of(&result);
+    CHECK(report != NULL);
+    if (report) {
+        int i, n = cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(report, "mbsReports"));
+        bool decision_error = false, validation = false;
+
+        CHECK(n == 2);
+        for (i = 0; i < n; i++) {
+            first = mbs_report(report, i);
+            CHECK(json_text(first, "mbsPccRuleStatus") && strcmp(json_text(first, "mbsPccRuleStatus"), "INACTIVE") == 0);
+            if (json_text(first, "failureCode") && strcmp(json_text(first, "failureCode"), "MBS_QOS_DECISION_ERROR") == 0)
+                decision_error = report_has_rule(first, "rule-no-qos");
+            if (json_text(first, "failureCode") && strcmp(json_text(first, "failureCode"), "MBS_QOS_VALIDATION_FAILURE") == 0)
+                validation = report_has_rule(first, "rule-no-gbr");
+            CHECK(!report_has_rule(first, "rule-ok"));
+        }
+        CHECK(decision_error && validation);
+        cJSON_Delete(report);
+    }
+    smf_mbs_pcc_result_clear(&result);
+
+    /* a decision that is installed without a failure has no report */
+    CHECK(install(mbs_sess, "{\"mbsPccRules\":{\"rule-no-qos\":null}}", &result));
+    CHECK(report_of(&result) == NULL);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Case 2badcff2370c, 0c7a829bf046 and c275c359bd43: a rule that was installed and can no longer be enforced is reported with the
+ * status INACTIVE, and the modification of an active rule that fails leaves the rule as it was, reported with the failure.
+ * TS 29.537 V19.4.0 clause 5.2.4.1: "retain the targeted existing MBS PCC rule(s) active in their current version (i.e. without any modification), unless the failure reason also impacts the current version of these existing MBS PCC rule(s); and"
+ * TS 29.537 V19.4.0 clause 5.2.4.1: "report the modification failure to the PCF" */
+static void test_2badcff2370c_c275c359bd43_the_failed_modification_of_an_active_rule_keeps_it(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow;
+    cJSON *report;
+    uint8_t qfi;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9}}}", &result));
+    smf_mbs_pcc_result_clear(&result);
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow != NULL);
+    if (!flow) { smf_mbs_sess_release(mbs_sess); return; }
+    qfi = flow->qfi;
+
+    /* the modification refers to a QoS Decision that is not there */
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-gone\"]}}}", &result));
+    CHECK(result.decision_applied && !result.flows_changed);
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow && flow->qfi == qfi && flow->five_qi == 9);
+    report = report_of(&result);
+    CHECK(report != NULL);
+    if (report) {
+        cJSON *entry = mbs_report(report, 0);
+
+        CHECK(entry && report_has_rule(entry, "rule-1"));
+        CHECK(entry && json_text(entry, "mbsPccRuleStatus") && strcmp(json_text(entry, "mbsPccRuleStatus"), "ACTIVE") == 0);
+        CHECK(entry && json_text(entry, "failureCode") && strcmp(json_text(entry, "failureCode"), "MBS_QOS_DECISION_ERROR") == 0);
+        cJSON_Delete(report);
+    }
+    smf_mbs_pcc_result_clear(&result);
+
+    /* the flows of rules that the MB-SMF cannot keep at the MB-UPF are reported INACTIVE with a failure code */
+    {
+        OpenAPI_mbs_error_report_t *error_report =
+            smf_mbs_pcc_report_rules(mbs_sess, OpenAPI_mbs_failure_code_RESOURCE_ALLOCATION_FAILURE);
+        OpenAPI_mbs_report_t *entry;
+
+        CHECK(error_report != NULL);
+        if (error_report) {
+            entry = error_report->mbs_reports->first->data;
+            CHECK(entry->mbs_pcc_rule_status == OpenAPI_mbs_pcc_rule_status_INACTIVE);
+            CHECK(entry->failure_code == OpenAPI_mbs_failure_code_RESOURCE_ALLOCATION_FAILURE);
+            CHECK(entry->mbs_pcc_rule_ids && entry->mbs_pcc_rule_ids->first &&
+                    strcmp(entry->mbs_pcc_rule_ids->first->data, "rule-1") == 0);
+            OpenAPI_mbs_error_report_free(error_report);
+        }
+    }
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* A decision of \p num_rules rules, each bound to a flow of its own (rule-N, qos-N): the 5QIs 6 to 9 and the ARP priority levels differ, so that no
+ * two rules have the same binding parameters. The text is at most \p size octets. */
+static void decision_of_rules(char *text, int size, int num_rules)
+{
+    int i, len = 0;
+
+    len += snprintf(text + len, size - len, "{\"mbsPccRules\":{");
+    for (i = 1; i <= num_rules; i++)
+        len += snprintf(text + len, size - len,
+                "%s\"rule-%d\":{\"mbsPccRuleId\":\"rule-%d\",\"precedence\":%d,\"refMbsQosDec\":[\"qos-%d\"]}",
+                i > 1 ? "," : "", i, i, i, i);
+    len += snprintf(text + len, size - len, "},\"mbsQosDecs\":{");
+    for (i = 1; i <= num_rules; i++)
+        len += snprintf(text + len, size - len,
+                "%s\"qos-%d\":{\"mbsQosId\":\"qos-%d\",\"5qi\":%d,\"arp\":{\"priorityLevel\":%d,\"preemptCap\":\"NOT_PREEMPT\","
+                "\"preemptVuln\":\"NOT_PREEMPTABLE\"}}", i > 1 ? "," : "", i, i, 6 + i % 4, 1 + i / 4);
+    snprintf(text + len, size - len, "}}");
+}
+
+/* Case bc62c162de69: when a rule does not fit the session (too many flows) the flow is not set up and the rules are reported;
+ * the flows that are there stay as they were.
+ * TS 29.513 V19.7.0 clause 6.5.3: "When an MBS QoS flow is removed, the MB-SMF shall report to the PCF that the MBS PCC rule(s) bound to this MBS QoS flow are removed." */
+static void test_bc62c162de69_the_rules_of_flows_that_cannot_be_kept_are_reported(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    cJSON *report;
+    char text[8192], last_rule[16];
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    /* two flows more than the session has user plane rules for (OGS_MAX_NUM_OF_QER), one for each rule */
+    decision_of_rules(text, sizeof(text), OGS_MAX_NUM_OF_QER + 2);
+    snprintf(last_rule, sizeof(last_rule), "rule-%d", OGS_MAX_NUM_OF_QER + 2);
+
+    /* at the creation of the session: the MB-UPF does not know the flows of the service information, which go first */
+    mbs_sess->upf_n4mb_seid = 0;
+    CHECK(install(mbs_sess, text, &result));
+    CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER);
+    CHECK(flow_of_rule(mbs_sess, "rule-1") != NULL && flow_of_rule(mbs_sess, last_rule) == NULL);
+    report = report_of(&result);
+    CHECK(report != NULL);
+    if (report) {
+        cJSON *entry = mbs_report(report, 0);
+
+        CHECK(entry && report_has_rule(entry, last_rule) && !report_has_rule(entry, "rule-1"));
+        CHECK(entry && json_text(entry, "mbsPccRuleStatus") && strcmp(json_text(entry, "mbsPccRuleStatus"), "INACTIVE") == 0);
+        CHECK(entry && json_text(entry, "failureCode") &&
+                strcmp(json_text(entry, "failureCode"), "NF_RESOURCES_UNAVAILABLE") == 0);
+        cJSON_Delete(report);
+    }
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* a session that the MB-UPF holds, with two flows: flows enough more to need more rules at once than the session has are not
+     * installed; the flows that are there stay */
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    decision_of_rules(text, sizeof(text), OGS_MAX_NUM_OF_QER - 1);
+    snprintf(last_rule, sizeof(last_rule), "rule-%d", OGS_MAX_NUM_OF_QER - 1);
+    CHECK(!install(mbs_sess, text, &result));
+    CHECK(count_flows(mbs_sess) == 2 && flow_of(mbs_sess, "1") && flow_of(mbs_sess, "2"));
+    report = report_of(&result);
+    CHECK(report != NULL);
+    if (report) {
+        cJSON *entry = mbs_report(report, 0);
+
+        CHECK(entry && report_has_rule(entry, "rule-1") && report_has_rule(entry, last_rule));
+        CHECK(entry && json_text(entry, "failureCode") &&
+                strcmp(json_text(entry, "failureCode"), "NF_RESOURCES_UNAVAILABLE") == 0);
+        cJSON_Delete(report);
+    }
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Cases 0c7a829bf046 and 9363bf24a758: a failure of the decision as a whole is reported without rules: the MbsReport has the failure
+ * code only. Several reports that wait are sent together.
+ * TS 29.537 V19.4.0 clause 5.2.4.1: “In order to do so, the NF service consumer (MB-SMF) shall trigger the MBS Policy Association Update procedure defined in clause 5.2.2.3.2 and include within the "mbsErrorReport" attribute of the MbsPolicyCtxtDataUpdate data structure the necessary information on the failure(s) that occurred within one or more MBS Report instance(s), each one of them encoded using the MbsReport data structure that shall include:” */
+static void test_0c7a829bf046_9363bf24a758_a_failure_of_the_decision_has_a_report_without_rules(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    cJSON *report;
+    cJSON *queued;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess, "{\"authMbsSessAmbr\":\"5 mbps\"}", &result));
+    report = report_of(&result);
+    CHECK(report != NULL);
+    if (report) {
+        cJSON *entry = mbs_report(report, 0);
+
+        CHECK(entry && !cJSON_GetObjectItemCaseSensitive(entry, "mbsPccRuleIds"));
+        CHECK(entry && !cJSON_GetObjectItemCaseSensitive(entry, "mbsPccRuleStatus"));
+        CHECK(entry && json_text(entry, "failureCode") &&
+                strcmp(json_text(entry, "failureCode"), "MBS_POLICY_PARAM_ERROR") == 0);
+        cJSON_Delete(report);
+    }
+    smf_mbs_pcc_result_clear(&result);
+
+    /* the reports that wait go in one error report */
+    smf_mbs_pcf_report_queue(mbs_sess, smf_mbs_pcc_report_rules(mbs_sess, OpenAPI_mbs_failure_code_NF_MALFUNCTION));
+    CHECK(mbs_sess->pcf_report_json == NULL);   /* there are no rules bound: nothing to report */
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9}}}", &result));
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_pcf_report_queue(mbs_sess, smf_mbs_pcc_report_rules(mbs_sess, OpenAPI_mbs_failure_code_NF_MALFUNCTION));
+    smf_mbs_pcf_report_queue(mbs_sess, smf_mbs_pcc_report_rules(mbs_sess, OpenAPI_mbs_failure_code_RESOURCE_ALLOCATION_FAILURE));
+    queued = mbs_sess->pcf_report_json ? cJSON_Parse(mbs_sess->pcf_report_json) : NULL;
+    CHECK(queued != NULL);
+    if (queued) {
+        CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(queued, "mbsReports")) == 2);
+        cJSON_Delete(queued);
+    }
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Case 9d2b69e5b349: the MB-SMF keeps the Policy Control Request Triggers that the PCF provides, and
+ * reports the trigger when the PCF armed it (or when the PCF gave no list).
+ * TS 29.537 V19.4.0 clause 5.2.2.3.2: “the MBS Policy Control Request Triggers that are met, within the "mbsPcrts" attribute” */
+static void test_9d2b69e5b349_the_triggers_of_the_pcf_are_kept(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    /* no list: the trigger is reported */
+    CHECK(smf_mbs_pcc_trigger_armed(mbs_sess, OpenAPI_mbs_pcrt_MBS_SESSION_UPDATE));
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9}},\"mbsPcrts\":[\"MBS_SESSION_UPDATE\"]}",
+                &result));
+    smf_mbs_pcc_result_clear(&result);
+    CHECK(smf_mbs_pcc_trigger_armed(mbs_sess, OpenAPI_mbs_pcrt_MBS_SESSION_UPDATE));
+    smf_mbs_sess_release(mbs_sess);
+}
 
 /* The Maximum Bitrate and Guaranteed Bitrate IEs of the Update QER of the QER qer_id in the N4mb Session Modification Request
  * of the flow change: 1 when the QER has an Update QER, with the length of each IE (-1 when it is not there). */
@@ -327,6 +1102,170 @@ static void test_749facc3dbd3_5f87373b3f91_a_removed_rate_is_removed_with_a_null
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* Case 349aee201a6f and e3d51cf39a5b: the Priority Level, the Averaging Window of a GBR flow and the Maximum Data Burst Volume
+ * of the QoS Decision override those of the 5QI in the descriptor that the NG-RAN is given, and they are binding parameters.
+ * TS 38.413 V19.4.0 clause 9.3.1.28: "Averaging Window is specified in TS 23.501 [9]. When included, it overrides standardized or pre-configured value." */
+static void test_349aee201a6f_e3d51cf39a5b_the_qos_decision_overrides_the_values_of_the_5qi(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow;
+    NGAP_MBS_QoSFlowsToBeSetupItem_t *item;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":82,\"gbrDl\":\"1 Mbps\",\"priorityLevel\":20,"
+                "\"averWindow\":1500,\"mbsMaxDataBurstVol\":200}}}", &result));
+    CHECK(ogs_list_first(&result.failures) == NULL);
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow && flow->gbr && flow->has_priority_level && flow->priority_level == 20);
+    CHECK(flow && flow->has_aver_window && flow->aver_window == 1500);
+    CHECK(flow && flow->has_max_data_burst_vol && flow->max_data_burst_vol == 200);
+    item = flow ? ngap_flow_item(mbs_sess, flow->qfi) : NULL;
+    CHECK(item != NULL);
+    if (item) {
+        NGAP_NonDynamic5QIDescriptor_t *descriptor =
+            item->mBSqosFlowLevelQosParameters->qosCharacteristics->choice.nonDynamic5QI;
+
+        CHECK(descriptor->fiveQI == 82);
+        CHECK(descriptor->priorityLevelQos && *descriptor->priorityLevelQos == 20);
+        CHECK(descriptor->averagingWindow && *descriptor->averagingWindow == 1500);
+        CHECK(descriptor->maximumDataBurstVolume && *descriptor->maximumDataBurstVolume == 200);
+    }
+    smf_mbs_pcc_result_clear(&result);
+
+    /* another Averaging Window is a change of the QoS of the flow, not another flow */
+    CHECK(install(mbs_sess,
+                "{\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":82,\"gbrDl\":\"1 Mbps\",\"priorityLevel\":20,"
+                "\"averWindow\":1000,\"mbsMaxDataBurstVol\":200}}}", &result));
+    CHECK(result.flow_change.qos_changed && !result.flow_change.num_added && !result.flow_change.num_removed);
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow && flow->aver_window == 1000);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Case 85587a880cd0: a dynamically assigned 5QI is described to the NG-RAN with its MBS QoS
+ * Characteristics, in a dynamic 5QI descriptor; without the characteristics the rule is not installed.
+ * TS 38.413 V19.4.0 clause 9.3.1.18: "This IE indicates the QoS Characteristics for a Non-standardised or not pre-configured 5QI for downlink and uplink." */
+static void test_85587a880cd0_a_dynamic_5qi_has_a_dynamic_descriptor(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow;
+    NGAP_MBS_QoSFlowsToBeSetupItem_t *item;
+    cJSON *report;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":130}},"
+                "\"mbsQosChars\":{\"130\":{\"5qi\":130,\"priorityLevel\":25,\"resourceType\":\"NON_GBR\","
+                "\"packetDelayBudget\":100,\"packetErrorRate\":\"1E-3\",\"mbsMaxDataBurstVol\":150}}}", &result));
+    CHECK(ogs_list_first(&result.failures) == NULL);
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow && flow->dynamic_5qi && !flow->gbr && flow->five_qi == 130);
+    item = flow ? ngap_flow_item(mbs_sess, flow->qfi) : NULL;
+    CHECK(item != NULL);
+    if (item) {
+        NGAP_QosCharacteristics_t *characteristics = item->mBSqosFlowLevelQosParameters->qosCharacteristics;
+
+        CHECK(characteristics->present == NGAP_QosCharacteristics_PR_dynamic5QI);
+        if (characteristics->present == NGAP_QosCharacteristics_PR_dynamic5QI) {
+            NGAP_Dynamic5QIDescriptor_t *descriptor = characteristics->choice.dynamic5QI;
+
+            CHECK(descriptor->priorityLevelQos == 25);
+            CHECK(descriptor->packetDelayBudget == 200);       /* units of 0.5 ms */
+            CHECK(descriptor->packetErrorRate->pERScalar == 1 && descriptor->packetErrorRate->pERExponent == 3);
+            CHECK(descriptor->fiveQI && *descriptor->fiveQI == 130);
+            CHECK(!descriptor->delayCritical && !descriptor->averagingWindow);
+        }
+    }
+    smf_mbs_pcc_result_clear(&result);
+
+    /* a dynamically assigned 5QI of a GBR flow: delay critical, the Averaging Window (2000 ms without a value) */
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-2\"]}},"
+                "\"mbsQosDecs\":{\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":131,\"gbrDl\":\"1 Mbps\",\"mbsMaxDataBurstVol\":300}},"
+                "\"mbsQosChars\":{\"131\":{\"5qi\":131,\"priorityLevel\":10,\"resourceType\":\"CRITICAL_GBR\","
+                "\"packetDelayBudget\":10,\"packetErrorRate\":\"1E-5\",\"mbsMaxDataBurstVol\":400}}}", &result));
+    CHECK(ogs_list_first(&result.failures) == NULL);
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow && flow->dynamic_5qi && flow->gbr && flow->delay_critical && flow->gfbr == 1000000);
+    item = flow ? ngap_flow_item(mbs_sess, flow->qfi) : NULL;
+    CHECK(item && item->mBSqosFlowLevelQosParameters->gBR_QosInformation);
+    if (item && item->mBSqosFlowLevelQosParameters->qosCharacteristics->present == NGAP_QosCharacteristics_PR_dynamic5QI) {
+        NGAP_Dynamic5QIDescriptor_t *descriptor =
+            item->mBSqosFlowLevelQosParameters->qosCharacteristics->choice.dynamic5QI;
+
+        CHECK(descriptor->delayCritical && *descriptor->delayCritical == NGAP_DelayCritical_delay_critical);
+        CHECK(descriptor->averagingWindow && *descriptor->averagingWindow == 2000);
+        CHECK(descriptor->maximumDataBurstVolume && *descriptor->maximumDataBurstVolume == 300);
+    }
+    smf_mbs_pcc_result_clear(&result);
+
+    /* a dynamically assigned 5QI without its characteristics: the rule is not installed and reported */
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"refMbsQosDec\":[\"qos-3\"]}},"
+                "\"mbsQosDecs\":{\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":140}}}", &result));
+    CHECK(flow_of_rule(mbs_sess, "rule-2") == NULL);
+    report = report_of(&result);
+    CHECK(report && report_has_rule(mbs_report(report, 0), "rule-2"));
+    if (report)
+        cJSON_Delete(report);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Case 0c7a829bf046: the reports that wait for the PCF go in one request, the Update of the Association, and the answer to it
+ * is the 200 of the Update.
+ * TS 29.537 V19.4.0 clause 5.2.4.1: “In order to do so, the NF service consumer (MB-SMF) shall trigger the MBS Policy Association Update procedure defined in clause 5.2.2.3.2 and include within the "mbsErrorReport" attribute of the MbsPolicyCtxtDataUpdate data structure the necessary information on the failure(s) that occurred within one or more MBS Report instance(s), each one of them encoded using the MbsReport data structure that shall include:” */
+static void test_0c7a829bf046_the_reports_that_wait_go_in_one_request(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_pcf_answer_t answer;
+    cJSON *queued;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    /* a rule that cannot be installed, then a decision that fails as a whole: two reports wait */
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-9\"]}},"
+                "\"mbsQosDecs\":{}}", &result));
+    smf_mbs_pcf_report_queue(mbs_sess, smf_mbs_pcc_build_error_report(&result));
+    smf_mbs_pcc_result_clear(&result);
+    CHECK(mbs_sess->pcf_report_json != NULL);
+    queued = mbs_sess->pcf_report_json ? cJSON_Parse(mbs_sess->pcf_report_json) : NULL;
+    CHECK(queued && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(queued, "mbsReports")) == 1);
+    if (queued)
+        cJSON_Delete(queued);
+
+    CHECK(!install(mbs_sess, "{\"mbsPccRules\":{\"rule-2\":{\"mbsPccRuleId\":\"rule-2\"}}}", &result) ||
+            ogs_list_first(&result.failures) != NULL);
+    smf_mbs_pcf_report_queue(mbs_sess, smf_mbs_pcc_build_error_report(&result));
+    smf_mbs_pcc_result_clear(&result);
+    queued = mbs_sess->pcf_report_json ? cJSON_Parse(mbs_sess->pcf_report_json) : NULL;
+    CHECK(queued && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(queued, "mbsReports")) == 2);
+    if (queued)
+        cJSON_Delete(queued);
+
+    /* the flush needs a policy association: without one the reports wait */
+    smf_mbs_pcf_report_flush(mbs_sess);
+    CHECK(mbs_sess->pcf_report_json != NULL && mbs_sess->pcf_report_sent == NULL);
+
+    /* the answer to the report is the 200 of the Update */
+    smf_mbs_pcf_classify(SMF_MBS_PCF_OP_REPORT, 200, NULL, SMF_MBS_PCF_FAILURE_ACTION_REJECT, &answer);
+    CHECK(answer.outcome == SMF_MBS_PCF_OUTCOME_OK);
+    smf_mbs_pcf_classify(SMF_MBS_PCF_OP_REPORT, 204, NULL, SMF_MBS_PCF_FAILURE_ACTION_REJECT, &answer);
+    CHECK(answer.outcome != SMF_MBS_PCF_OUTCOME_OK);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -335,7 +1274,21 @@ int main(void)
         return 2;
     }
 
+    test_617fb3b6bdc9_f457b5b9e75d_85587a880cd0_rules_are_bound_to_qos_flows();
+    test_aa472398310e_d15bbecee33c_the_same_change_of_all_the_rules_of_a_flow_modifies_it();
+    test_03368f7b5989_617fb3b6bdc9_a_rule_with_other_parameters_is_bound_again();
+    test_63af1fff6a0b_ea1e84d47a45_a_removed_rule_leaves_its_flow_and_the_last_one_deletes_it();
+    test_2a95e7d7b1b6_dbf021e84362_the_gbr_of_a_flow_is_the_sum_of_that_of_its_rules();
+    test_e2f40498578b_the_authorized_session_ambr_goes_to_the_mb_upf();
+    test_0c7a829bf046_623d7b70f149_a_rule_that_cannot_be_installed_is_reported_inactive();
+    test_2badcff2370c_c275c359bd43_the_failed_modification_of_an_active_rule_keeps_it();
+    test_bc62c162de69_the_rules_of_flows_that_cannot_be_kept_are_reported();
+    test_0c7a829bf046_9363bf24a758_a_failure_of_the_decision_has_a_report_without_rules();
+    test_9d2b69e5b349_the_triggers_of_the_pcf_are_kept();
     test_749facc3dbd3_5f87373b3f91_a_removed_rate_is_removed_with_a_null_length();
+    test_349aee201a6f_e3d51cf39a5b_the_qos_decision_overrides_the_values_of_the_5qi();
+    test_85587a880cd0_a_dynamic_5qi_has_a_dynamic_descriptor();
+    test_0c7a829bf046_the_reports_that_wait_go_in_one_request();
 
     printf("smf-mbs-pcc: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

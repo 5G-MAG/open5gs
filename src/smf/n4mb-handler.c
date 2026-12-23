@@ -32,6 +32,8 @@
 #include "mbs-n3mb.h"
 #include "mbs-nrf.h"
 #include "mbs-activity.h"
+#include "mbs-pcf.h"
+#include "mbs-pcc.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
 
@@ -371,6 +373,10 @@ uint8_t smf_n4mb_handle_session_establishment_response(
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.2. */
     smf_mbs_nrf_session_created(mbs_sess);
 
+    /* The failures met by the installation of the MBS Policy Decision during the Create go to the PCF now.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+    smf_mbs_pcf_report_flush(mbs_sess);
+
     if (CreateRspData)
         OpenAPI_create_rsp_data_free(CreateRspData);
 
@@ -427,6 +433,11 @@ uint8_t smf_n4mb_handle_session_modification_response(
             cause_value = rsp->cause.u8;
             ogs_error("N4mb Session Modification of mbsSessionRef[%s] rejected by the MB-UPF: PFCP Cause [%d]",
                     mbs_sess->mbs_session_ref, cause_value);
+            /* The MBS PCC rules whose MBS QoS flows the MB-UPF did not take are reported to the PCF.
+             * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+            smf_mbs_pcf_report_queue(mbs_sess,
+                    smf_mbs_pcc_report_rules(mbs_sess, OpenAPI_mbs_failure_code_RESOURCE_ALLOCATION_FAILURE));
+            smf_mbs_pcf_report_flush(mbs_sess);
         }
     } else {
         ogs_error("N4mb Session Modification Response: No Cause");
