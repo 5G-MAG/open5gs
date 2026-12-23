@@ -1,0 +1,295 @@
+/*
+ * Unit test of the answer of the AMF to the N2MessageTransfer request of the MB-SMF (Namf_MBSCommunication, multicast
+ * MBS sessions) for an MBS session that the AMF does not know. The handler is called as the SBI server calls it; what it
+ * answers is caught by wrapping the sending of the answer (ld --wrap). Runs on its own with `meson test amf-mbs-n2-transfer`.
+ */
+
+#include <unistd.h>
+
+#include "ogs-core.h"
+#include "ogs-app.h"
+#include "ogs-sbi.h"
+#include "context.h"
+#include "namf-handler.h"
+#include "metrics.h"
+
+static int checks, failures;
+
+#define CHECK(cond) do { \
+    checks++; \
+    if (!(cond)) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+static const char *test_config =
+    "logger:\n"
+    "  level: error\n"
+    "global:\n"
+    "  max:\n"
+    "    ue: 64\n"
+    "amf:\n"
+    "  sbi:\n"
+    "    server:\n"
+    "      - address: 127.0.0.5\n"
+    "        port: 7777\n"
+    "    client:\n"
+    "      nrf:\n"
+    "        - uri: http://127.0.0.201:7777\n"
+    "  ngap:\n"
+    "    server:\n"
+    "      - address: 127.0.0.5\n"
+    "  guami:\n"
+    "    - plmn_id:\n"
+    "        mcc: 999\n"
+    "        mnc: 70\n"
+    "      amf_id:\n"
+    "        region: 2\n"
+    "        set: 1\n"
+    "  tai:\n"
+    "    - plmn_id:\n"
+    "        mcc: 999\n"
+    "        mnc: 70\n"
+    "      tac: 1\n"
+    "  plmn_support:\n"
+    "    - plmn_id:\n"
+    "        mcc: 999\n"
+    "        mnc: 70\n"
+    "      s_nssai:\n"
+    "        - sst: 1\n"
+    "  security:\n"
+    "    integrity_order : [ NIA2, NIA1, NIA0 ]\n"
+    "    ciphering_order : [ NEA0, NEA1, NEA2 ]\n"
+    "  network_name:\n"
+    "    full: Open5GS\n"
+    "    short: Next\n"
+    "  amf_name: open5gs-amf-test\n"
+    "  time:\n"
+    "    t3512:\n"
+    "      value: 540\n";
+
+static int amf_context_setup(void)
+{
+    char dir[] = "/tmp/amf-mbs-n2-transfer-test-XXXXXX";
+    char path[64];
+    FILE *fp;
+    const char *argv[] = { "amf-mbs-n2-transfer", "-c", path, NULL };
+
+    if (!mkdtemp(dir)) return OGS_ERROR;
+    snprintf(path, sizeof(path), "%s/amf.yaml", dir);
+    fp = fopen(path, "w");
+    if (!fp) return OGS_ERROR;
+    fputs(test_config, fp);
+    fclose(fp);
+
+    if (ogs_app_initialize(NULL, path, argv) != OGS_OK) return OGS_ERROR;
+    unlink(path);
+    rmdir(dir);
+
+    if (ogs_app_parse_local_conf("amf") != OGS_OK) return OGS_ERROR;
+    amf_metrics_init();
+    ogs_sbi_context_init(OpenAPI_nf_type_AMF);
+    amf_context_init();
+    if (ogs_sbi_context_parse_config("amf", "nrf", "scp") != OGS_OK) return OGS_ERROR;
+    if (amf_context_parse_config() != OGS_OK) return OGS_ERROR;
+    return OGS_OK;
+}
+
+static ogs_tmgi_t make_tmgi(const char *service_id)
+{
+    ogs_tmgi_t tmgi;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)service_id;
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+    return tmgi;
+}
+
+static amf_gnb_t *make_gnb(uint32_t gnb_id)
+{
+    amf_gnb_t *gnb = ogs_calloc(1, sizeof(*gnb));
+
+    ogs_plmn_id_build(&gnb->plmn_id, 999, 70, 2);
+    gnb->gnb_id = gnb_id;
+    gnb->gnb_id_bit_length = 22;
+    /* the gNB ID as the bit string of NG Setup carries it: left aligned in three octets */
+    gnb->gnb_id_buf[0] = (gnb_id << 2) >> 16;
+    gnb->gnb_id_buf[1] = (gnb_id << 2) >> 8;
+    gnb->gnb_id_buf[2] = (gnb_id << 2);
+    gnb->id = (ogs_pool_id_t)gnb_id;
+    return gnb;
+}
+
+/* The nodes the N2 message was handed to, instead of an NGAP association */
+static amf_gnb_t *sent_to[8];
+static int num_sent_to;
+
+static int record_sender(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf)
+{
+    ogs_pkbuf_free(pkbuf);
+    if (num_sent_to < (int)OGS_ARRAY_SIZE(sent_to))
+        sent_to[num_sent_to++] = gnb;
+    return OGS_OK;
+}
+
+static bool was_sent_to(const amf_gnb_t *gnb)
+{
+    int i;
+
+    for (i = 0; i < num_sent_to; i++)
+        if (sent_to[i] == gnb)
+            return true;
+    return false;
+}
+
+/* What the handler of the N2MessageTransfer answered: the status and the "cause" of its ProblemDetails */
+static int answered_status;
+static char answered_cause[64];
+static int num_answers;
+
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause);
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause)
+{
+    num_answers++;
+    answered_status = status;
+    snprintf(answered_cause, sizeof(answered_cause), "%s", cause ? cause : "");
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    num_answers++;
+    answered_status = response->status;
+    answered_cause[0] = '\0';
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+#define RAN_ID_JSON(value) "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"" value "\"}}"
+
+/* An N2MessageTransfer request as the AMF receives it, from its JSON: the session TMGI 000001, an activation, with the
+ * RAN-ID-LIST feature and a list of nodes if they are given */
+static OpenAPI_mbs_n2_message_transfer_req_data_t *n2_message_transfer_request(
+        const char *ran_ids_json, int area_session_id)
+{
+    char text[1200];
+    cJSON *json;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+
+    snprintf(text, sizeof(text),
+            "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+            "\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_ACT_REQ\",\"ngapData\":{\"contentId\":\"c\"}},"
+            "\"supportedFeatures\":\"1\"%s%s}",
+            area_session_id >= 0 ? ",\"areaSessionId\":5" : "",
+            "");
+    if (ran_ids_json) {
+        size_t n = strlen(text);
+
+        snprintf(text + n - 1, sizeof(text) - n + 1, ",\"ranNodeIdList\":%s}", ran_ids_json);
+    }
+    json = cJSON_Parse(text);
+    request = json ? OpenAPI_mbs_n2_message_transfer_req_data_parseFromJSON(json) : NULL;
+    if (json) cJSON_Delete(json);
+    return request;
+}
+
+/* The request of the MB-SMF to the AMF as the handler receives it: the JSON, and the N2 information as the binary part
+ * its contentId names */
+static int post_n2_message_transfer(OpenAPI_mbs_n2_message_transfer_req_data_t *request)
+{
+    ogs_sbi_message_t recvmsg;
+    int rv;
+
+    memset(&recvmsg, 0, sizeof(recvmsg));
+    recvmsg.MbsN2MessageTransferReqData = request;
+    recvmsg.num_of_part = 1;
+    recvmsg.part[0].content_id = (char *)"c";
+    recvmsg.part[0].pkbuf = ogs_pkbuf_alloc(NULL, 8);
+    ogs_pkbuf_put_data(recvmsg.part[0].pkbuf, "\x01\x02\x03\x04", 4);
+
+    num_answers = 0;
+    answered_status = 0;
+    answered_cause[0] = '\0';
+    rv = amf_namf_mbs_comm_handle_n2_message_transfer((ogs_sbi_stream_t *)&recvmsg, &recvmsg);
+
+    ogs_pkbuf_free(recvmsg.part[0].pkbuf);
+    return rv;
+}
+
+/* TS 29.518 V19.8.0 clause 6.6.3.1.4.2.2: “When the MBS Session ID is not found in the NF Service Producer (i.e. AMF) the "cause" attribute shall be set to: - MBS_SESSION_NOT_FOUND” (response code 404 Not Found).
+ * TS 29.518 V19.8.0 clause 6.6.7.3: “Indicates the MBS related N2 Message transfer has failed due to the MBS Session ID being unknown to the AMF.” */
+static void test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_session(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = make_gnb(0x100);
+    amf_mbs_multicast_gnb_context_t *ctx;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+    ogs_list_add(&amf_self()->gnb_list, a);
+
+    /* nothing named, nothing stored: 404 with the cause of the table, and nothing is sent */
+    num_sent_to = 0;
+    request = n2_message_transfer_request(NULL, -1);
+    CHECK(request != NULL);
+    CHECK(post_n2_message_transfer(request) != OGS_OK);
+    CHECK(num_answers == 1 && answered_status == 404);
+    CHECK(strcmp(answered_cause, "MBS_SESSION_NOT_FOUND") == 0);
+    CHECK(num_sent_to == 0);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* the node has established shared delivery of the session: 200 OK, and the message is sent */
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
+    ctx->established = true;
+    request = n2_message_transfer_request(NULL, -1);
+    CHECK(post_n2_message_transfer(request) == OGS_OK);
+    CHECK(num_answers == 1 && answered_status == 200 && answered_cause[0] == '\0');
+    CHECK(num_sent_to == 1 && was_sent_to(a));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* the session of another area is not the session stored: 404 */
+    num_sent_to = 0;
+    request = n2_message_transfer_request(NULL, 5);
+    CHECK(request && request->is_area_session_id && request->area_session_id == 5);
+    CHECK(post_n2_message_transfer(request) != OGS_OK);
+    CHECK(num_answers == 1 && answered_status == 404 && strcmp(answered_cause, "MBS_SESSION_NOT_FOUND") == 0);
+    CHECK(num_sent_to == 0);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    amf_mbs_multicast_gnb_context_release(&t1, false, 0, a);
+
+    /* a list of nodes of the MB-SMF names the nodes to send to; the table does not ask for the session to be stored: 200 OK */
+    num_sent_to = 0;
+    request = n2_message_transfer_request("[" RAN_ID_JSON("000100") "]", -1);
+    CHECK(request && request->ran_node_id_list);
+    CHECK(post_n2_message_transfer(request) == OGS_OK);
+    CHECK(num_answers == 1 && answered_status == 200);
+    CHECK(num_sent_to == 1 && was_sent_to(a));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    ogs_list_remove(&amf_self()->gnb_list, a);
+    ogs_free(a);
+}
+
+int main(void)
+{
+    if (amf_context_setup() != OGS_OK) {
+        fprintf(stderr, "FAIL: cannot set up the AMF context\n");
+        return 2;
+    }
+
+    test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_session();
+
+    amf_context_final();
+    ogs_sbi_context_final();
+    amf_metrics_final();
+    ogs_app_terminate();
+
+    printf("amf-mbs-n2-transfer: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

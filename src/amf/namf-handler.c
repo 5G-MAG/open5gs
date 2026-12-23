@@ -4777,14 +4777,21 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
     features = amf_namf_mbs_comm_distribute_request(MbsN2MessageTransferReqData, &tmgi, n2msgreq, &result);
     ogs_pkbuf_free(n2msgreq);
 
-    if (!result.known)
-        ogs_warn("N2MessageTransfer: no NG-RAN node of the MBS session TMGI[%s] is named or stored, nothing was sent",
-                tmgi.mbs_service_id);
-    else
-        ogs_info("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: handed to %d NG-RAN node(s), %d with no "
-                "association, %d failed", tmgi.mbs_service_id,
-                OpenAPI_mbs_ngap_ie_type_ToString(MbsN2MessageTransferReqData->n2_mbs_sm_info->ngap_ie_type),
-                result.sent, result.not_connected, result.send_failed);
+    if (!result.known) {
+        ogs_warn("N2MessageTransfer: no NG-RAN node of the MBS session TMGI[%s] is named or stored, the session is "
+                "unknown, nothing was sent", tmgi.mbs_service_id);
+        // The MBS session is unknown to this AMF: it names no NG-RAN node and stores none that has established shared delivery.
+        // Basis: 3GPP TS 29.518 V19.8.0, clause 6.6.3.1.4.2.2.
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+            recvmsg, "Not Found", "Requested N2MessageTransfer failed, the MBS session is not known to the AMF",
+            "MBS_SESSION_NOT_FOUND");
+        return OGS_ERROR;
+    }
+
+    ogs_info("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: handed to %d NG-RAN node(s), %d with no "
+            "association, %d failed", tmgi.mbs_service_id,
+            OpenAPI_mbs_ngap_ie_type_ToString(MbsN2MessageTransferReqData->n2_mbs_sm_info->ngap_ie_type),
+            result.sent, result.not_connected, result.send_failed);
 
     /*********************************************************************
      * Send 200 OK (MbsN2MessageTransferRspData) to the consumer NF

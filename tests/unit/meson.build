@@ -75,6 +75,16 @@ amf_mbs_ran_failure_unit_exe = executable('amf-mbs-ran-failure',
 
 test('amf-mbs-ran-failure', amf_mbs_ran_failure_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbs_n2_transfer_unit_exe = executable('amf-mbs-n2-transfer',
+    sources : files('amf-mbs-n2-transfer-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_response'],
+    dependencies : libamf_dep)
+
+test('amf-mbs-n2-transfer', amf_mbs_n2_transfer_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_mbs_paging_area_unit_exe = executable('amf-mbs-paging-area',
     sources : files('amf-mbs-paging-area-test.c'),
     include_directories : include_directories('../../src/amf'),
