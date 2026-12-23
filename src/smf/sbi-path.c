@@ -33,6 +33,53 @@ static bool mbs_services_available(void)
 }
 
 /*
+ * What the MB-SMF serves, as the MbSmfInfo of its profile: the S-NSSAIs with DNNs and the TAIs of the SMF it is
+ * collocated with (smf.info), and the whole range of MBS Service IDs of the TMGIs it allocates, in its own PLMN
+ * (smf_tmgi_allocate() picks any MBS Service ID of the PLMN that is free). The first MbSmfInfo carries the range.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.85 and 6.1.6.2.86.
+ */
+static void build_mbs_nf_info(ogs_sbi_nf_instance_t *smf, ogs_sbi_nf_instance_t *mbs)
+{
+    ogs_sbi_nf_info_t *smf_info = NULL, *nf_info = NULL;
+    ogs_plmn_id_t plmn_id;
+    bool tmgi_plmn = smf_tmgi_own_plmn(&plmn_id);
+    int i, j;
+
+    ogs_list_for_each(&smf->nf_info_list, smf_info) {
+        if (smf_info->nf_type != OpenAPI_nf_type_SMF)
+            continue;
+
+        nf_info = ogs_sbi_nf_info_add(&mbs->nf_info_list, OpenAPI_nf_type_MB_SMF);
+        ogs_assert(nf_info);
+
+        nf_info->mb_smf.served.num_of_slice = smf_info->smf.num_of_slice;
+        for (i = 0; i < smf_info->smf.num_of_slice; i++) {
+            nf_info->mb_smf.served.slice[i].s_nssai = smf_info->smf.slice[i].s_nssai;
+            nf_info->mb_smf.served.slice[i].num_of_dnn = smf_info->smf.slice[i].num_of_dnn;
+            for (j = 0; j < smf_info->smf.slice[i].num_of_dnn; j++)
+                nf_info->mb_smf.served.slice[i].dnn[j] = ogs_strdup(smf_info->smf.slice[i].dnn[j]);
+        }
+        nf_info->mb_smf.served.num_of_nr_tai = smf_info->smf.num_of_nr_tai;
+        memcpy(nf_info->mb_smf.served.nr_tai, smf_info->smf.nr_tai, sizeof(nf_info->mb_smf.served.nr_tai));
+        nf_info->mb_smf.served.num_of_nr_tai_range = smf_info->smf.num_of_nr_tai_range;
+        memcpy(nf_info->mb_smf.served.nr_tai_range, smf_info->smf.nr_tai_range,
+                sizeof(nf_info->mb_smf.served.nr_tai_range));
+    }
+
+    if (tmgi_plmn) {
+        nf_info = ogs_sbi_nf_info_find(&mbs->nf_info_list, OpenAPI_nf_type_MB_SMF);
+        if (!nf_info)
+            nf_info = ogs_sbi_nf_info_add(&mbs->nf_info_list, OpenAPI_nf_type_MB_SMF);
+        ogs_assert(nf_info);
+
+        nf_info->mb_smf.num_of_tmgi_range = 1;
+        nf_info->mb_smf.tmgi_range[0].start.v = 0;
+        nf_info->mb_smf.tmgi_range[0].end.v = OGS_MAX_MBS_SERVICE_ID;
+        nf_info->mb_smf.tmgi_range[0].plmn_id = plmn_id;
+    }
+}
+
+/*
  * The MB-SMF collocated with this SMF is an NF instance of its own: the profile of the SMF lists it in its
  * collocatedNfInstances, and a consumer finds it by a discovery with its NF type and its nfInstanceId.
  * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.99.
@@ -52,6 +99,8 @@ static ogs_sbi_nf_instance_t *build_mbs_nf_instance(ogs_sbi_nf_instance_t *smf)
     ogs_sbi_nf_instance_set_id(mbs, id);
     ogs_sbi_nf_instance_set_type(mbs, OpenAPI_nf_type_MB_SMF);
     ogs_sbi_nf_instance_build_default(mbs);
+
+    build_mbs_nf_info(smf, mbs);
 
     /*
      * The consumers of the Nmbsmf services: NEF, MBSF and AF, and the AMF and the SMF for the ContextUpdate.
