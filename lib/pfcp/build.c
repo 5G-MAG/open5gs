@@ -75,6 +75,23 @@ ogs_pkbuf_t *ogs_pfcp_build_heartbeat_response(uint8_t type)
     return pkbuf;
 }
 
+/*
+ * The SMF Set ID of the (MB-)SMF, when it is in a set, in the association messages that it sends.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+static void build_smf_set_id(ogs_pfcp_tlv_smf_set_id_t *ie, uint8_t *buf)
+{
+    const char *fqdn = ogs_pfcp_self()->smf_set_id;
+
+    if (strlen(fqdn) == 0)
+        return;
+
+    buf[0] = 0;     /* spare */
+    ie->presence = 1;
+    ie->data = buf;
+    ie->len = 1 + ogs_fqdn_build((char *)&buf[1], fqdn, strlen(fqdn));
+}
+
 ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
 {
     ogs_pfcp_message_t *pfcp_message = NULL;
@@ -82,6 +99,7 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
     ogs_pkbuf_t *pkbuf = NULL;
 
     ogs_pfcp_node_id_t node_id;
+    uint8_t smf_set_id[OGS_MAX_FQDN_LEN + 1];
     int node_id_len = 0, rv;
 
     ogs_debug("Association Setup Request");
@@ -110,6 +128,8 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
     req->cp_function_features.presence = 1;
     req->cp_function_features.u8 = ogs_pfcp_self()->cp_function_features.octet5;
 
+    build_smf_set_id(&req->smf_set_id, smf_set_id);
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
@@ -127,6 +147,7 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
     ogs_pkbuf_t *pkbuf = NULL;
 
     ogs_pfcp_node_id_t node_id;
+    uint8_t smf_set_id[OGS_MAX_FQDN_LEN + 1];
     int node_id_len = 0, rv;
 
     ogs_debug("Association Setup Response");

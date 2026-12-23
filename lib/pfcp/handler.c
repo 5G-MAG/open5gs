@@ -144,6 +144,30 @@ bool ogs_pfcp_cp_handle_association_setup_response(
     return true;
 }
 
+/*
+ * The association keeps what the CP function says of the (MB-)SMF set it is in, to find the other associations of the set.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+static void store_cp_function_set(ogs_pfcp_node_t *node,
+        const ogs_pfcp_tlv_cp_function_features_t *features,
+        const ogs_pfcp_tlv_smf_set_id_t *smf_set_id)
+{
+    ogs_assert(node);
+
+    memset(&node->cp_function_features, 0, sizeof(node->cp_function_features));
+    if (features->presence)
+        node->cp_function_features.octet5 = features->u8;
+
+    memset(node->smf_set_id, 0, sizeof(node->smf_set_id));
+    if (smf_set_id->presence && smf_set_id->data &&
+            smf_set_id->len > 1 &&              /* a spare octet, then the FQDN */
+            smf_set_id->len - 1 < sizeof(node->smf_set_id)) {
+        if (ogs_fqdn_parse(node->smf_set_id,
+                (const char *)smf_set_id->data + 1, smf_set_id->len - 1) < 0)
+            memset(node->smf_set_id, 0, sizeof(node->smf_set_id));
+    }
+}
+
 bool ogs_pfcp_up_handle_association_setup_request(
         ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact,
         ogs_pfcp_association_setup_request_t *req)
@@ -151,6 +175,8 @@ bool ogs_pfcp_up_handle_association_setup_request(
     ogs_assert(xact);
     ogs_pfcp_up_send_association_setup_response(
             xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    store_cp_function_set(node, &req->cp_function_features, &req->smf_set_id);
 
     if (req->cp_function_features.presence) {
         ogs_pfcp_self()->cp_function_features.octet5 =
@@ -166,6 +192,8 @@ bool ogs_pfcp_up_handle_association_setup_response(
 {
     ogs_assert(xact);
     ogs_pfcp_xact_commit(xact);
+
+    store_cp_function_set(node, &rsp->cp_function_features, &rsp->smf_set_id);
 
     if (rsp->cp_function_features.presence) {
         ogs_pfcp_self()->cp_function_features.octet5 =

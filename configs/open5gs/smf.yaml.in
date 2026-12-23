@@ -53,6 +53,10 @@ smf:
   pfcp:
     server:
       - address: 127.0.0.4
+#    # SMF set (TS 29.244 clause 5.22.3, MPAS): the (MB-)SMF is in the set this FQDN names, and gives it as its SMF Set ID, with the
+#    # MPAS feature, in the PFCP association messages. A (MB-)UPF then lets any (MB-)SMF of the set take over the PFCP sessions of
+#    # another. SSET (one association for the set) is not supported. Off when absent.
+#    smf_set_id: mbsmfset1.example.org
     client:
       upf:
         - address: 127.0.0.7

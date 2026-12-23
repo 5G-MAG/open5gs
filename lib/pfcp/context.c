@@ -760,6 +760,20 @@ int ogs_pfcp_context_parse_config(const char *local, const char *remote)
                                             YAML_SEQUENCE_NODE);
                                 }
                             }
+                        } else if (!strcmp(pfcp_key, "smf_set_id")) {
+                            const char *v = ogs_yaml_iter_value(&pfcp_iter);
+
+                            /* the SMF Set ID IE has the FQDN after one octet,
+                             * and the encoded name is one octet longer */
+                            if (!v || strlen(v) == 0 ||
+                                strlen(v) > OGS_MAX_FQDN_LEN - 3) {
+                                ogs_error("Invalid pfcp.smf_set_id");
+                                return OGS_ERROR;
+                            }
+                            ogs_cpystrn(self.smf_set_id, v,
+                                    sizeof(self.smf_set_id));
+                            /* the SMFs of a set have an association each */
+                            self.cp_function_features.mpas = 1;
                         } else
                             ogs_warn("unknown key `%s`", pfcp_key);
                     }
