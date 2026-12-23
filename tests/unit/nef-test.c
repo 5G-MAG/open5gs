@@ -1529,6 +1529,85 @@ static void test_session_policy_authorization(void)
     CHECK(nef_session_af_problem("{\"status\":403,\"cause\":\"MBS_SERVICE_INFO_NOT_AUTHORIZED\"}") == NULL);
 }
 
+/*
+ * An operation takes the media type that its API defines (application/json, and for PATCH the patch document: JSON Merge Patch for
+ * the MBS user service, ingest session and group message APIs, JSON Patch for the MBS session API); a body of another media type is
+ * rejected with 415, and a PATCH that is rejected for its patch document names the supported one in Accept-Patch.
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “If the received HTTP request contains unsupported content format, the NF shall reject the HTTP request with the HTTP status code "415 Unsupported Media Type".”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “If the HTTP PATCH method is rejected due to unsupported patch document, the NF shall include the Accept-Patch header field set to the value of supported patch document media types for a target resource i.e. to "application/merge-patch+json" if the NF supports "JSON Merge Patch" and to "application/json-patch+json" if the NF supports "JSON Patch".”
+ */
+static void media_expect(const char *what, const char *api, const char *method, const char *resource,
+        const char *content_type, const char *body, int status, const char *accept_patch)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_response_t *response;
+    const char *got;
+
+    request->h.method = ogs_strdup(method);
+    request->h.uri = ogs_strdup("/x");
+    if (content_type) ogs_sbi_header_set(request->http.headers, "content-type", content_type);
+    if (body) {
+        request->http.content = ogs_strdup(body);
+        request->http.content_length = strlen(body);
+    }
+    response = nef_media_type_check(request, api, resource);
+    checks++;
+    if ((!response && status != 0) || (response && response->status != status)) {
+        failures++;
+        fprintf(stderr, "FAIL [%s]: status %d, expected %d\n", what, response ? response->status : 0, status);
+    }
+    got = response ? ogs_sbi_oauth2_header_get(response->http.headers, "Accept-Patch") : NULL;
+    checks++;
+    if ((got == NULL) != (accept_patch == NULL) || (got && strcmp(got, accept_patch) != 0)) {
+        failures++;
+        fprintf(stderr, "FAIL [%s]: Accept-Patch [%s], expected [%s]\n", what, got ? got : "(none)", accept_patch ? accept_patch : "(none)");
+    }
+    if (response) {
+        checks++;
+        if (!response->http.content || !strstr(response->http.content, "\"status\":415")) {
+            failures++;
+            fprintf(stderr, "FAIL [%s]: no ProblemDetails of status 415\n", what);
+        }
+        ogs_sbi_response_free(response);
+    }
+    ogs_sbi_request_free(request);
+}
+
+static void test_media_types(void)
+{
+    static const char *const merge_apis[] = { "3gpp-mbs-us", "3gpp-mbs-ud-ingest", "3gpp-mbs-group-msg" };
+    int i;
+
+    CHECK_STR("application/json", nef_request_media_type("3gpp-mbs-session", "POST", "mbs-sessions"));
+    CHECK_STR("application/json-patch+json", nef_request_media_type("3gpp-mbs-session", "PATCH", "mbs-sessions"));
+    CHECK_STR("application/json", nef_request_media_type("3gpp-mbs-tmgi", "POST", "allocate"));
+    CHECK(nef_request_media_type("3gpp-mbs-session", "GET", "mbs-sessions") == NULL);
+    CHECK(nef_request_media_type("3gpp-mbs-session", "DELETE", "mbs-sessions") == NULL);
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(merge_apis); i++) {
+        CHECK_STR("application/json", nef_request_media_type(merge_apis[i], "POST", "x"));
+        CHECK_STR("application/json", nef_request_media_type(merge_apis[i], "PUT", "x"));
+        CHECK_STR("application/merge-patch+json", nef_request_media_type(merge_apis[i], "PATCH", "x"));
+
+        media_expect(merge_apis[i], merge_apis[i], "POST", "x", "application/json", "{}", 0, NULL);
+        media_expect(merge_apis[i], merge_apis[i], "POST", "x", "Application/JSON; charset=utf-8", "{}", 0, NULL);
+        media_expect(merge_apis[i], merge_apis[i], "POST", "x", "text/plain", "{}", 415, NULL);
+        media_expect(merge_apis[i], merge_apis[i], "POST", "x", "application/x-www-form-urlencoded", "a=b", 415, NULL);
+        media_expect(merge_apis[i], merge_apis[i], "POST", "x", "application/jsonx", "{}", 415, NULL);
+        media_expect(merge_apis[i], merge_apis[i], "PUT", "x", "application/merge-patch+json", "{}", 415, NULL);
+        media_expect(merge_apis[i], merge_apis[i], "PATCH", "x", "application/merge-patch+json", "{}", 0, NULL);
+        media_expect(merge_apis[i], merge_apis[i], "PATCH", "x", "application/json-patch+json", "[]", 415, "application/merge-patch+json");
+        media_expect(merge_apis[i], merge_apis[i], "PATCH", "x", "application/json", "{}", 415, "application/merge-patch+json");
+    }
+    media_expect("session patch", "3gpp-mbs-session", "PATCH", "mbs-sessions", "application/json-patch+json", "[]", 0, NULL);
+    media_expect("session patch merge", "3gpp-mbs-session", "PATCH", "mbs-sessions", "application/merge-patch+json", "{}", 415, "application/json-patch+json");
+    media_expect("session post", "3gpp-mbs-session", "POST", "mbs-sessions", "application/json-patch+json", "[]", 415, NULL);
+    media_expect("tmgi", "3gpp-mbs-tmgi", "POST", "allocate", "text/xml", "<a/>", 415, NULL);
+    /* nothing to reject: no body, or no Content-Type to judge the body by (the content is parsed, and refused as a bad request) */
+    media_expect("no body", "3gpp-mbs-session", "POST", "mbs-sessions", "text/plain", NULL, 0, NULL);
+    media_expect("no content type", "3gpp-mbs-session", "POST", "mbs-sessions", NULL, "{}", 0, NULL);
+    media_expect("delete", "3gpp-mbs-session", "DELETE", "mbs-sessions", "text/plain", "x", 0, NULL);
+}
+
 /* ------------------------------------------------------------------------------------------------------------ OAuth 2.0 */
 
 static const char *OAUTH_NRF_ID = "f7a3b1f2-0000-4000-8000-000000000001";
@@ -1816,6 +1895,7 @@ int main(void)
     test_build_producer_request();
     test_resources();
     test_af_authorization();
+    test_media_types();
     test_oauth2_northbound();
     test_oauth2_nf_services();
 

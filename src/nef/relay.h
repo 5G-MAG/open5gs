@@ -55,6 +55,17 @@ char *nef_callback_uri_of(ogs_sbi_server_t *server, const char *resource, const 
 ogs_sbi_request_t *nef_relay_build_notification(const char *uri, const char *body);
 /* Send \p body, a notification, to the notification URI \p uri of an AF; false if it cannot be sent (the answer is only logged) */
 bool nef_relay_notify_af(const char *uri, const char *body);
+/*
+ * The media type that the body of a request with \p method to the resource \p resource (first resource component) of the northbound API
+ * \p api_name has to have; NULL for a method that takes no body.
+ */
+const char *nef_request_media_type(const char *api_name, const char *method, const char *resource);
+/*
+ * The 415 response for a request whose body has a media type the operation does not take (with the Accept-Patch field of the PATCH
+ * method that takes another patch document); NULL when the request may go on (no body, no Content-Type, or the right one).
+ */
+ogs_sbi_response_t *nef_media_type_check(const ogs_sbi_request_t *request, const char *api_name, const char *resource);
+
 /* Replace the string attribute \p member of \p doc by \p value; false if \p doc has no string attribute of that name */
 bool nef_json_replace_string(cJSON *doc, const char *member, const char *value);
 /* The last path segment of \p uri (a Location value), as a new string; NULL if it has none */

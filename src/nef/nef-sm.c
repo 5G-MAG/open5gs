@@ -154,6 +154,17 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
                 break;
             }
 
+            /*
+             * A body of a media type the operation does not take is rejected before anything is relayed.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+             */
+            response = nef_media_type_check(request, message.h.service.name, message.h.resource.component[0]);
+            if (response) {
+                if (!ogs_sbi_server_send_response(stream, response))
+                    ogs_error("Cannot send the answer to a request");
+                break;
+            }
+
             if (!strcmp(message.h.service.name, NEF_API_NAME_MBS_TMGI)) {
                 nef_tmgi_handle_request(stream, &message, request);
                 break;

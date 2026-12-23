@@ -274,3 +274,66 @@ bool nef_relay_notify_af(const char *uri, const char *body)
 
     return rc;
 }
+
+/*
+ * An operation takes the media type its API defines: JSON, and for PATCH the patch document of the API (the OpenAPI files of TS 29.522).
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+ */
+const char *nef_request_media_type(const char *api_name, const char *method, const char *resource)
+{
+    ogs_assert(api_name);
+    ogs_assert(method);
+
+    if (!strcmp(method, OGS_SBI_HTTP_METHOD_POST) || !strcmp(method, OGS_SBI_HTTP_METHOD_PUT))
+        return OGS_SBI_CONTENT_JSON_TYPE;
+    if (!strcmp(method, OGS_SBI_HTTP_METHOD_PATCH)) {
+        /* the MBS session API takes a JSON Patch on its sessions, the others a JSON Merge Patch */
+        if (!strcmp(api_name, NEF_API_NAME_MBS_SESSION) && resource && !strcmp(resource, NEF_RESOURCE_NAME_MBS_SESSIONS))
+            return OGS_SBI_CONTENT_PATCH_TYPE;
+        return OGS_SBI_CONTENT_MERGE_PATCH_TYPE;
+    }
+    return NULL;
+}
+
+/* Whether the media type of a Content-Type field value (without its parameters) is \p expected */
+static bool media_type_is(const char *content_type, const char *expected)
+{
+    size_t len;
+
+    while (*content_type == ' ' || *content_type == '\t')
+        content_type++;
+    len = strcspn(content_type, "; \t");
+    return len == strlen(expected) && !ogs_strncasecmp(content_type, expected, len);
+}
+
+ogs_sbi_response_t *nef_media_type_check(const ogs_sbi_request_t *request, const char *api_name, const char *resource)
+{
+    const char *expected, *content_type;
+    ogs_sbi_response_t *response;
+    cJSON *problem;
+
+    ogs_assert(request);
+    if (!request->h.method || !request->http.content || request->http.content_length == 0)
+        return NULL;
+    expected = nef_request_media_type(api_name, request->h.method, resource);
+    content_type = ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CONTENT_TYPE);
+    if (!expected || !content_type || media_type_is(content_type, expected))
+        return NULL;
+
+    response = ogs_sbi_response_new();
+    ogs_assert(response);
+    response->status = OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE;
+    problem = cJSON_CreateObject();
+    ogs_assert(problem);
+    cJSON_AddStringToObject(problem, "title", "Unsupported Media Type");
+    cJSON_AddNumberToObject(problem, "status", OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE);
+    cJSON_AddStringToObject(problem, "detail", expected);
+    response->http.content = cJSON_PrintUnformatted(problem);
+    ogs_assert(response->http.content);
+    response->http.content_length = strlen(response->http.content);
+    cJSON_Delete(problem);
+    ogs_sbi_header_set(response->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_PROBLEM_TYPE);
+    if (!strcmp(request->h.method, OGS_SBI_HTTP_METHOD_PATCH))
+        ogs_sbi_header_set(response->http.headers, "Accept-Patch", expected);
+    return response;
+}
