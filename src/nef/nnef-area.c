@@ -1,0 +1,516 @@
+/*
+ * Copyright (C) 2026 by 5G-MAG
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "nnef-area.h"
+
+/*
+ * An entry of the table of the operator: the civic address elements and the box it stands for, and the MbsServiceArea (TAIs and
+ * cells) it translates to.
+ */
+typedef struct nef_area_entry_s {
+    ogs_lnode_t lnode;
+    char *name;
+    cJSON *civic;               /* object of string members named as CivicAddress names them, or NULL */
+    bool has_box;
+    double min_lat, max_lat, min_lon, max_lon;
+    cJSON *area;                /* MbsServiceArea */
+} nef_area_entry_t;
+
+static ogs_list_t table;
+static bool table_ready;
+
+/* The members of CivicAddress that name a place (the others of the type tell how the address was got) */
+static const char *const civic_names[] = {
+    "country", "A1", "A2", "A3", "A4", "A5", "A6", "PRD", "POD", "STS", "HNO", "HNS", "LMK", "LOC", "NAM", "PC", "BLD", "UNIT",
+    "FLR", "ROOM", "PLC", "PCN", "POBOX", "ADDCODE", "SEAT", "RD", "RDSEC", "RDBR", "RDSUBBR", "PRM", "POM", NULL
+};
+
+static cJSON *item(cJSON *doc, const char *name)
+{
+    return cJSON_GetObjectItemCaseSensitive(doc, name);
+}
+
+static void ensure_table(void)
+{
+    if (!table_ready) {
+        ogs_list_init(&table);
+        table_ready = true;
+    }
+}
+
+nef_area_form_e nef_area_form(cJSON *area)
+{
+    bool internal = cJSON_IsArray(item(area, "ncgiList")) || cJSON_IsArray(item(area, "taiList"));
+    bool geographic = cJSON_IsArray(item(area, "geographicAreaList")), civic = cJSON_IsArray(item(area, "civicAddressList"));
+
+    if (!cJSON_IsObject(area) || internal == (geographic || civic) || (geographic && civic))
+        return NEF_AREA_FORM_INVALID;
+
+    return internal ? NEF_AREA_FORM_INTERNAL : NEF_AREA_FORM_EXTERNAL;
+}
+
+/* ---- the table ---- */
+
+static void entry_free(nef_area_entry_t *e)
+{
+    if (e->name)
+        ogs_free(e->name);
+    cJSON_Delete(e->civic);
+    cJSON_Delete(e->area);
+    ogs_free(e);
+}
+
+void nef_area_table_clear(void)
+{
+    nef_area_entry_t *e = NULL, *next = NULL;
+
+    ensure_table();
+    ogs_list_for_each_safe(&table, next, e) {
+        ogs_list_remove(&table, e);
+        entry_free(e);
+    }
+}
+
+int nef_area_table_count(void)
+{
+    nef_area_entry_t *e = NULL;
+    int n = 0;
+
+    ensure_table();
+    ogs_list_for_each(&table, e)
+        n++;
+
+    return n;
+}
+
+static bool all_digits(const char *s, size_t min, size_t max, bool hex)
+{
+    size_t n = s ? strlen(s) : 0, i;
+
+    if (n < min || n > max)
+        return false;
+    for (i = 0; i < n; i++) {
+        if (hex ? !isxdigit((unsigned char)s[i]) : !isdigit((unsigned char)s[i]))
+            return false;
+    }
+
+    return true;
+}
+
+static cJSON *plmn_json(const char *mcc, const char *mnc)
+{
+    cJSON *plmn = cJSON_CreateObject();
+
+    ogs_assert(plmn);
+    cJSON_AddStringToObject(plmn, "mcc", mcc);
+    cJSON_AddStringToObject(plmn, "mnc", mnc);
+
+    return plmn;
+}
+
+static cJSON *tai_json(const char *mcc, const char *mnc, unsigned long tac)
+{
+    cJSON *tai = cJSON_CreateObject();
+    char text[8];
+
+    ogs_assert(tai);
+    cJSON_AddItemToObject(tai, "plmnId", plmn_json(mcc, mnc));
+    snprintf(text, sizeof(text), "%06lx", tac);
+    cJSON_AddStringToObject(tai, "tac", text);
+
+    return tai;
+}
+
+/* One element of the tai or the ncgi list of an entry: the PLMN, the TAC and, for a cell, its identity */
+static int parse_place(ogs_yaml_iter_t *place, bool cell, cJSON *area)
+{
+    ogs_yaml_iter_t iter, plmn;
+    char mcc[8] = "", mnc[8] = "";
+    const char *cell_id = NULL;
+    unsigned long tac = 0;
+    bool has_tac = false;
+
+    ogs_yaml_iter_recurse(place, &iter);
+    while (ogs_yaml_iter_next(&iter)) {
+        const char *key = ogs_yaml_iter_key(&iter), *v = ogs_yaml_iter_has_value(&iter) ? ogs_yaml_iter_value(&iter) : NULL;
+
+        if (!strcmp(key, "plmn_id")) {
+            ogs_yaml_iter_recurse(&iter, &plmn);
+            while (ogs_yaml_iter_next(&plmn)) {
+                const char *k = ogs_yaml_iter_key(&plmn), *x = ogs_yaml_iter_has_value(&plmn) ? ogs_yaml_iter_value(&plmn) : NULL;
+
+                if (!strcmp(k, "mcc") && x)
+                    snprintf(mcc, sizeof(mcc), "%s", x);
+                else if (!strcmp(k, "mnc") && x)
+                    snprintf(mnc, sizeof(mnc), "%s", x);
+                else
+                    ogs_warn("unknown key `%s`", k);
+            }
+        } else if (!strcmp(key, "tac") && v) {
+            char *end = NULL;
+
+            tac = strtoul(v, &end, 10);
+            has_tac = *v && !*end && tac >= 1 && tac <= 0xffffff;
+        } else if (!strcmp(key, "nr_cell_id") && cell) {
+            cell_id = v;
+        } else {
+            ogs_warn("unknown key `%s`", key);
+        }
+    }
+
+    if (!all_digits(mcc, 3, 3, false) || !all_digits(mnc, 2, 3, false) || !has_tac ||
+            (cell && !all_digits(cell_id, 9, 9, true))) {
+        ogs_error("`nef.external_areas`: a `%s` has plmn_id (mcc of 3 digits, mnc of 2 or 3 digits), tac (1 to 16777215)%s",
+                cell ? "ncgi" : "tai", cell ? " and nr_cell_id (9 hexadecimal digits)" : "");
+        return OGS_ERROR;
+    }
+
+    if (!cell) {
+        cJSON_AddItemToArray(item(area, "taiList"), tai_json(mcc, mnc, tac));
+    } else {
+        cJSON *list = item(area, "ncgiList"), *ncgi_tai = NULL, *want = tai_json(mcc, mnc, tac), *grouped = NULL, *c = NULL;
+
+        cJSON_ArrayForEach(grouped, list) {
+            if (cJSON_Compare(item(grouped, "tai"), want, 1))
+                ncgi_tai = grouped;
+        }
+        if (!ncgi_tai) {
+            ncgi_tai = cJSON_CreateObject();
+            ogs_assert(ncgi_tai);
+            cJSON_AddItemToObject(ncgi_tai, "tai", cJSON_Duplicate(want, 1));
+            cJSON_AddItemToObject(ncgi_tai, "cellList", cJSON_CreateArray());
+            cJSON_AddItemToArray(list, ncgi_tai);
+        }
+        c = cJSON_CreateObject();
+        ogs_assert(c);
+        cJSON_AddItemToObject(c, "plmnId", plmn_json(mcc, mnc));
+        cJSON_AddStringToObject(c, "nrCellId", cell_id);
+        cJSON_AddItemToArray(item(ncgi_tai, "cellList"), c);
+        cJSON_Delete(want);
+    }
+
+    return OGS_OK;
+}
+
+static int parse_entry(ogs_yaml_iter_t *entry)
+{
+    ogs_yaml_iter_t iter, sub;
+    nef_area_entry_t *e = ogs_calloc(1, sizeof(*e));
+    int boxed = 0, rv = OGS_OK;
+
+    ogs_assert(e);
+    e->area = cJSON_CreateObject();
+    ogs_assert(e->area);
+    cJSON_AddItemToObject(e->area, "taiList", cJSON_CreateArray());
+    cJSON_AddItemToObject(e->area, "ncgiList", cJSON_CreateArray());
+
+    ogs_yaml_iter_recurse(entry, &iter);
+    while (rv == OGS_OK && ogs_yaml_iter_next(&iter)) {
+        const char *key = ogs_yaml_iter_key(&iter), *v = ogs_yaml_iter_has_value(&iter) ? ogs_yaml_iter_value(&iter) : NULL;
+
+        if (!strcmp(key, "name") && v) {
+            e->name = ogs_strdup(v);
+        } else if (!strcmp(key, "civic")) {
+            e->civic = cJSON_CreateObject();
+            ogs_assert(e->civic);
+            ogs_yaml_iter_recurse(&iter, &sub);
+            while (ogs_yaml_iter_next(&sub)) {
+                const char *k = ogs_yaml_iter_key(&sub), *x = ogs_yaml_iter_has_value(&sub) ? ogs_yaml_iter_value(&sub) : NULL;
+                int i;
+
+                for (i = 0; civic_names[i] && strcmp(civic_names[i], k); i++)
+                    ;
+                if (!civic_names[i] || !x || !*x) {
+                    ogs_error("`nef.external_areas`: `%s` is not an element of a civic address with a value", k);
+                    rv = OGS_ERROR;
+                    break;
+                }
+                cJSON_AddStringToObject(e->civic, k, x);
+            }
+        } else if (!strcmp(key, "box")) {
+            ogs_yaml_iter_recurse(&iter, &sub);
+            while (ogs_yaml_iter_next(&sub)) {
+                const char *k = ogs_yaml_iter_key(&sub), *x = ogs_yaml_iter_has_value(&sub) ? ogs_yaml_iter_value(&sub) : NULL;
+
+                if (!x)
+                    continue;
+                if (!strcmp(k, "min_lat")) {
+                    e->min_lat = atof(x);
+                    boxed |= 1;
+                } else if (!strcmp(k, "max_lat")) {
+                    e->max_lat = atof(x);
+                    boxed |= 2;
+                } else if (!strcmp(k, "min_lon")) {
+                    e->min_lon = atof(x);
+                    boxed |= 4;
+                } else if (!strcmp(k, "max_lon")) {
+                    e->max_lon = atof(x);
+                    boxed |= 8;
+                } else {
+                    ogs_warn("unknown key `%s`", k);
+                }
+            }
+        } else if (!strcmp(key, "tai") || !strcmp(key, "ncgi")) {
+            ogs_yaml_iter_t places;
+
+            ogs_yaml_iter_recurse(&iter, &places);
+            while (rv == OGS_OK && ogs_yaml_iter_next(&places))
+                rv = parse_place(&places, !strcmp(key, "ncgi"), e->area);
+        } else {
+            ogs_warn("unknown key `%s`", key);
+        }
+    }
+
+    if (boxed) {
+        e->has_box = boxed == 15 && e->min_lat <= e->max_lat && e->min_lon <= e->max_lon &&
+                e->min_lat >= -90 && e->max_lat <= 90 && e->min_lon >= -180 && e->max_lon <= 180;
+        if (!e->has_box) {
+            ogs_error("`nef.external_areas`: `box` has min_lat, max_lat, min_lon and max_lon in degrees, the minima not above the maxima");
+            rv = OGS_ERROR;
+        }
+    }
+    if (rv == OGS_OK && !e->has_box && (!e->civic || !cJSON_GetArraySize(e->civic))) {
+        ogs_error("`nef.external_areas`: an entry has `civic` or `box` for the areas it stands for");
+        rv = OGS_ERROR;
+    }
+    if (rv == OGS_OK && !cJSON_GetArraySize(item(e->area, "taiList")) && !cJSON_GetArraySize(item(e->area, "ncgiList"))) {
+        ogs_error("`nef.external_areas`: an entry has `tai` or `ncgi` for the places it translates to");
+        rv = OGS_ERROR;
+    }
+    if (rv != OGS_OK) {
+        entry_free(e);
+        return OGS_ERROR;
+    }
+
+    /* an empty list is not in the MbsServiceArea (both members have at least one item) */
+    if (!cJSON_GetArraySize(item(e->area, "taiList")))
+        cJSON_DeleteItemFromObjectCaseSensitive(e->area, "taiList");
+    if (!cJSON_GetArraySize(item(e->area, "ncgiList")))
+        cJSON_DeleteItemFromObjectCaseSensitive(e->area, "ncgiList");
+    ogs_list_add(&table, e);
+
+    return OGS_OK;
+}
+
+int nef_area_table_parse(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t entries;
+
+    ensure_table();
+    nef_area_table_clear();
+    ogs_yaml_iter_recurse(parent, &entries);
+    while (ogs_yaml_iter_next(&entries)) {
+        if (parse_entry(&entries) != OGS_OK) {
+            nef_area_table_clear();
+            return OGS_ERROR;
+        }
+    }
+
+    return OGS_OK;
+}
+
+/* ---- the translation ---- */
+
+/* Whether the civic address \p address does not contradict \p entry in the elements both have, and has one of them */
+static bool civic_matches(const nef_area_entry_t *entry, cJSON *address)
+{
+    cJSON *want = NULL;
+    bool shared = false;
+
+    if (!entry->civic || !cJSON_IsObject(address))
+        return false;
+    cJSON_ArrayForEach(want, entry->civic) {
+        cJSON *got = item(address, want->string);
+
+        if (!cJSON_IsString(got))
+            continue;
+        if (strcasecmp(got->valuestring, want->valuestring))
+            return false;
+        shared = true;
+    }
+
+    return shared;
+}
+
+/*
+ * The cosine of the highest latitude of each band of 5 degrees: a degree of longitude is 111320 m times the cosine of the latitude, so
+ * with the lowest cosine of the band the box is never smaller than the distance asks (the table saves the NEF a maths library).
+ */
+static const double band_cosine[18] = {
+    0.9962, 0.9848, 0.9659, 0.9397, 0.9063, 0.8660, 0.8192, 0.7660, 0.7071,
+    0.6428, 0.5736, 0.5000, 0.4226, 0.3420, 0.2588, 0.1736, 0.0872, 0.0100
+};
+
+static void extend(double *min_lat, double *max_lat, double *min_lon, double *max_lon, cJSON *point, double meters)
+{
+    cJSON *lat = item(point, "lat"), *lon = item(point, "lon");
+    double dlat, dlon, a;
+    int band;
+
+    if (!cJSON_IsNumber(lat) || !cJSON_IsNumber(lon))
+        return;
+    a = lat->valuedouble < 0 ? -lat->valuedouble : lat->valuedouble;
+    band = (int)(a / 5.0);
+    if (band > 17)
+        band = 17;
+    dlat = meters / 111320.0;
+    dlon = meters / (111320.0 * band_cosine[band]);
+    if (lat->valuedouble - dlat < *min_lat) *min_lat = lat->valuedouble - dlat;
+    if (lat->valuedouble + dlat > *max_lat) *max_lat = lat->valuedouble + dlat;
+    if (lon->valuedouble - dlon < *min_lon) *min_lon = lon->valuedouble - dlon;
+    if (lon->valuedouble + dlon > *max_lon) *max_lon = lon->valuedouble + dlon;
+}
+
+static double number(cJSON *doc, const char *name)
+{
+    cJSON *v = item(doc, name);
+
+    return cJSON_IsNumber(v) ? v->valuedouble : 0;
+}
+
+/*
+ * The box in degrees a GAD shape of TS 29.572 covers, the radius of its uncertainty added to it: the point or the points of a
+ * polygon, widened by the uncertainty circle, the semi-major axis of the uncertainty ellipse, or the outer radius of an arc.
+ * It is the smallest box that has the shape in it, so a table entry that overlaps the shape always overlaps the box.
+ */
+static bool shape_box(cJSON *shape, double *min_lat, double *max_lat, double *min_lon, double *max_lon)
+{
+    cJSON *kind = item(shape, "shape"), *point = NULL;
+    const char *name = cJSON_IsString(kind) ? kind->valuestring : "";
+    double meters = 0;
+
+    *min_lat = 91; *max_lat = -91; *min_lon = 181; *max_lon = -181;
+
+    if (!strcmp(name, "POLYGON")) {
+        cJSON *list = item(shape, "pointList");
+
+        if (!cJSON_IsArray(list))
+            return false;
+        cJSON_ArrayForEach(point, list)
+            extend(min_lat, max_lat, min_lon, max_lon, point, 0);
+    } else if (!strcmp(name, "POINT") || !strcmp(name, "POINT_ALTITUDE")) {
+        extend(min_lat, max_lat, min_lon, max_lon, item(shape, "point"), 0);
+    } else if (!strcmp(name, "POINT_UNCERTAINTY_CIRCLE")) {
+        extend(min_lat, max_lat, min_lon, max_lon, item(shape, "point"), number(shape, "uncertainty"));
+    } else if (!strcmp(name, "POINT_UNCERTAINTY_ELLIPSE") || !strcmp(name, "POINT_ALTITUDE_UNCERTAINTY")) {
+        meters = number(item(shape, "uncertaintyEllipse"), "semiMajor");
+        extend(min_lat, max_lat, min_lon, max_lon, item(shape, "point"), meters);
+    } else if (!strcmp(name, "ELLIPSOID_ARC")) {
+        meters = number(shape, "innerRadius") + number(shape, "uncertaintyRadius");
+        extend(min_lat, max_lat, min_lon, max_lon, item(shape, "point"), meters);
+    } else {
+        return false;
+    }
+
+    return *min_lat <= *max_lat && *min_lon <= *max_lon;
+}
+
+static void add_unique(cJSON *list, cJSON *entry_item)
+{
+    cJSON *have = NULL;
+
+    cJSON_ArrayForEach(have, list) {
+        if (cJSON_Compare(have, entry_item, 1))
+            return;
+    }
+    cJSON_AddItemToArray(list, cJSON_Duplicate(entry_item, 1));
+}
+
+/* Put what \p from has of \p name (taiList or ncgiList) into the array of that name of \p to */
+static void merge_list(cJSON *to, cJSON *from, const char *name)
+{
+    cJSON *x = NULL, *list = item(to, name);
+
+    if (!cJSON_IsArray(item(from, name)))
+        return;
+    if (!list) {
+        list = cJSON_CreateArray();
+        ogs_assert(list);
+        cJSON_AddItemToObject(to, name, list);
+    }
+    cJSON_ArrayForEach(x, item(from, name))
+        add_unique(list, x);
+}
+
+/*
+ * What the NEF translates an element of an external area to, with what the specification leaves to the operator: the table of
+ * nef.external_areas. A civic address is the entries whose elements it does not contradict, a geographical area the entries whose
+ * box it overlaps.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.7.2.
+ */
+cJSON *nef_area_translate_element(cJSON *element, bool geographic)
+{
+    nef_area_entry_t *e = NULL;
+    double min_lat = 0, max_lat = 0, min_lon = 0, max_lon = 0;
+    bool boxed = geographic && shape_box(element, &min_lat, &max_lat, &min_lon, &max_lon);
+    cJSON *out = cJSON_CreateObject();
+
+    ogs_assert(out);
+    ensure_table();
+    ogs_list_for_each(&table, e) {
+        bool match = geographic ? (boxed && e->has_box && e->min_lat <= max_lat && e->max_lat >= min_lat &&
+                                   e->min_lon <= max_lon && e->max_lon >= min_lon)
+                                : civic_matches(e, element);
+
+        if (!match)
+            continue;
+        merge_list(out, e->area, "taiList");
+        merge_list(out, e->area, "ncgiList");
+    }
+    if (!item(out, "taiList") && !item(out, "ncgiList")) {
+        cJSON_Delete(out);
+        return NULL;
+    }
+
+    return out;
+}
+
+cJSON *nef_area_internal(cJSON *area)
+{
+    nef_area_form_e form = nef_area_form(area);
+    cJSON *out = NULL, *list = NULL, *element = NULL;
+    bool geographic = false;
+
+    if (form == NEF_AREA_FORM_INVALID)
+        return NULL;
+    if (form == NEF_AREA_FORM_INTERNAL)
+        return cJSON_Duplicate(area, 1);
+
+    geographic = cJSON_IsArray(item(area, "geographicAreaList"));
+    list = item(area, geographic ? "geographicAreaList" : "civicAddressList");
+    out = cJSON_CreateObject();
+    ogs_assert(out);
+    cJSON_ArrayForEach(element, list) {
+        cJSON *part = nef_area_translate_element(element, geographic);
+
+        if (!part) {
+            cJSON_Delete(out);
+            return NULL;
+        }
+        merge_list(out, part, "taiList");
+        merge_list(out, part, "ncgiList");
+        cJSON_Delete(part);
+    }
+    if (!item(out, "taiList") && !item(out, "ncgiList")) {
+        cJSON_Delete(out);
+        return NULL;
+    }
+
+    return out;
+}

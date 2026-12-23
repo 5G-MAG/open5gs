@@ -17,6 +17,7 @@
 #include "nnef-tmgi.h"
 #include "nnef-session.h"
 #include "nnef-groupmsg.h"
+#include "nnef-area.h"
 #include "nnef-oauth2.h"
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -48,6 +49,41 @@ static const char *test_config =
     "  max:\n"
     "    ue: 1024\n"
     "nef:\n"
+    "  external_areas:\n"
+    "    - name: Geneva\n"
+    "      civic:\n"
+    "        country: CH\n"
+    "        A1: GE\n"
+    "      box:\n"
+    "        min_lat: 46.10\n"
+    "        max_lat: 46.40\n"
+    "        min_lon: 5.95\n"
+    "        max_lon: 6.30\n"
+    "      tai:\n"
+    "        - plmn_id:\n"
+    "            mcc: 999\n"
+    "            mnc: 70\n"
+    "          tac: 1\n"
+    "      ncgi:\n"
+    "        - plmn_id:\n"
+    "            mcc: 999\n"
+    "            mnc: 70\n"
+    "          tac: 1\n"
+    "          nr_cell_id: 00000001A\n"
+    "    - name: Vaud\n"
+    "      civic:\n"
+    "        country: CH\n"
+    "        A1: VD\n"
+    "      box:\n"
+    "        min_lat: 46.30\n"
+    "        max_lat: 46.90\n"
+    "        min_lon: 6.10\n"
+    "        max_lon: 7.20\n"
+    "      tai:\n"
+    "        - plmn_id:\n"
+    "            mcc: 999\n"
+    "            mnc: 70\n"
+    "          tac: 2\n"
     "  group_msg_delivery:\n"
     "    service_id_prefix: \"urn:example:group:\"\n"
     "    service_class: urn:example:class\n"
@@ -1226,7 +1262,7 @@ static void test_groupmsg_route(void)
 
 /*
  * A delivery has the attributes of MbsGroupMsgDel that are mandatory, and a service area of one of the two forms; a geographical
- * or civic area the NEF cannot translate and the 5MBS2 information of RedCap UEs are not served.
+ * or civic area is checked when the NEF translates it, and the 5MBS2 information of RedCap UEs is not served yet.
  * TS 29.522 V19.7.0 clause 5.29.5.2.3: “Contains the notification URI via which the AF desires to receive notifications on the status of this MBS Group Message Delivery.”
  */
 static void test_groupmsg_checks(void)
@@ -1268,8 +1304,7 @@ static void test_groupmsg_checks(void)
     cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea", cJSON_Parse("{\"taiList\":[],\"geographicAreaList\":[]}"));
     CHECK(nef_gm_check_create(doc, &detail, &cause) == 400);
     cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea", cJSON_Parse("{\"geographicAreaList\":[{}]}"));
-    CHECK(nef_gm_check_create(doc, &detail, &cause) == 501);
-    CHECK_STR("mbsServArea", detail);
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 0);
     cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea", cJSON_Parse("{\"ncgiList\":[{}]}"));
     CHECK(nef_gm_check_create(doc, &detail, &cause) == 0);
     cJSON_AddStringToObject(doc, "nrRedCapUeInfo", "NR_REDCAP_UE_ONLY");
@@ -1289,7 +1324,7 @@ static void test_groupmsg_checks(void)
     CHECK(nef_gm_check_patch(doc, &detail, &cause) == 400);
     cJSON_Delete(doc);
     doc = cJSON_Parse("{\"mbsServArea\":{\"civicAddressList\":[{}]}}");
-    CHECK(nef_gm_check_patch(doc, &detail, &cause) == 501);
+    CHECK(nef_gm_check_patch(doc, &detail, &cause) == 0);
     cJSON_Delete(doc);
 }
 
@@ -1438,6 +1473,208 @@ static void test_groupmsg_update(void)
     CHECK(cJSON_GetObjectItemCaseSensitive(doc, "actPeriods") == NULL);
     cJSON_Delete(doc);
     cJSON_free(text);
+    cJSON_Delete(patch);
+
+    cJSON_free(stored);
+    cJSON_Delete(af);
+}
+
+/*
+ * The operator's table of areas is read from nef.external_areas: an entry has the civic address elements or the bounding box it
+ * stands for and the TAIs and cells it translates to.
+ * TS 29.522 V19.7.0 clause 4.4.29.7.2: “if the AF provides the MBS Service Area in the form of geographical area(s) or civic address(es), the NEF shall translate this information into a list of TAI(s) and/or a list of cell ID(s) before sending the MBS Service Area information as part of MBS User Data Ingest Session provisioning towards the MBSF.”
+ */
+static void test_area_table_6cf1317690b2(void)
+{
+    cJSON *got = NULL, *want = NULL, *area = NULL;
+
+    CHECK(nef_area_table_count() == 2);
+
+    /* a civic address of Geneva, with more elements than the entry has, is the TAI and the cell of the entry */
+    area = cJSON_Parse("{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"ge\",\"A3\":\"Carouge\",\"STS\":\"Rue Ancienne\"}]}");
+    got = nef_area_internal(area);
+    want = cJSON_Parse("{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}],"
+            "\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"},"
+            "\"cellList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"nrCellId\":\"00000001A\"}]}]}");
+    CHECK(got != NULL);
+    CHECK(got && cJSON_Compare(got, want, 1));
+    cJSON_Delete(got);
+    cJSON_Delete(want);
+    cJSON_Delete(area);
+
+    /* the country alone is every entry of that country; an address that contradicts the entries is none of them */
+    area = cJSON_Parse("{\"civicAddressList\":[{\"country\":\"CH\"}]}");
+    got = nef_area_internal(area);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 2);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"ZH\"}]}");
+    CHECK(nef_area_internal(area) == NULL);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"civicAddressList\":[{\"A3\":\"Carouge\"}]}");
+    CHECK(nef_area_internal(area) == NULL);
+    cJSON_Delete(area);
+
+    /* geographical areas: a point in the box, a circle that reaches the box, a polygon that overlaps it */
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.14,\"lat\":46.20}}]}");
+    got = nef_area_internal(area);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 1);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":8.54,\"lat\":47.37}}]}");
+    CHECK(nef_area_internal(area) == NULL);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POINT_UNCERTAINTY_CIRCLE\",\"point\":{\"lon\":6.14,\"lat\":46.55},"
+            "\"uncertainty\":30000}]}");
+    got = nef_area_internal(area);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 2);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POINT_UNCERTAINTY_CIRCLE\",\"point\":{\"lon\":6.14,\"lat\":46.55},"
+            "\"uncertainty\":1000}]}");
+    got = nef_area_internal(area);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 1);
+    if (got)
+        CHECK_STR("000002", cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(got, "taiList"), 0), "tac")->valuestring);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POLYGON\",\"pointList\":[{\"lon\":6.2,\"lat\":46.0},"
+            "{\"lon\":6.4,\"lat\":46.0},{\"lon\":6.3,\"lat\":46.15}]}]}");
+    got = nef_area_internal(area);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 1);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+
+    /* an element that no entry matches makes the whole area untranslatable, never a smaller area; so does a shape the NEF does not know */
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.14,\"lat\":46.20}},"
+            "{\"shape\":\"POINT\",\"point\":{\"lon\":8.54,\"lat\":47.37}}]}");
+    CHECK(nef_area_internal(area) == NULL);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"LOCAL_2D_POINT_UNCERTAINTY_ELLIPSE\"}]}");
+    CHECK(nef_area_internal(area) == NULL);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"geographicAreaList\":[{}]}");
+    CHECK(nef_area_internal(area) == NULL);
+    cJSON_Delete(area);
+
+    /* an area in the internal form is its own translation; one that is neither form is none */
+    area = cJSON_Parse("{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000009\"}]}");
+    got = nef_area_internal(area);
+    CHECK(got && cJSON_Compare(got, area, 1));
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{}");
+    CHECK(nef_area_internal(area) == NULL);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"geographicAreaList\":[],\"civicAddressList\":[]}");
+    CHECK(nef_area_form(area) == NEF_AREA_FORM_INVALID);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"taiList\":[],\"civicAddressList\":[]}");
+    CHECK(nef_area_form(area) == NEF_AREA_FORM_INVALID);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"civicAddressList\":[]}");
+    CHECK(nef_area_form(area) == NEF_AREA_FORM_EXTERNAL);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"ncgiList\":[]}");
+    CHECK(nef_area_form(area) == NEF_AREA_FORM_INTERNAL);
+    cJSON_Delete(area);
+}
+
+/*
+ * A delivery whose service area is a geographical area or civic addresses is served: the area the MBSF gets as target service area
+ * of the distribution session is the translation, and one the NEF cannot translate is a service area that is not supported.
+ * TS 29.522 V19.7.0 clause 4.4.29.7.2: “if the AF provides the MBS Service Area in the form of geographical area(s) or civic address(es), the NEF shall translate this information into a list of TAI(s) and/or a list of cell ID(s) before sending the MBS Service Area information as part of MBS User Data Ingest Session provisioning towards the MBSF.”
+ * TS 29.522 V19.7.0 clause 5.29.7.3: “The MBS Group Message Delivery creation/update request is rejected because the requested MBS Service Area is not supported by the 3GPP Core Network.”
+ */
+static void test_groupmsg_external_area_create_6cf1317690b2(void)
+{
+    const char *detail = NULL, *cause = NULL;
+    cJSON *doc = cJSON_Parse(gm_request), *info = NULL, *area = NULL;
+    char *stored = NULL, *text = NULL;
+
+    /* an external area passes the checks of the body */
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea",
+            cJSON_Parse("{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"}]}"));
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 0);
+    CHECK(nef_gm_check_area(doc, &detail, &cause) == 0);
+
+    /* the representation keeps what the AF gave; the ingest session of the MBSF has the translation */
+    stored = nef_gm_stored(doc);
+    CHECK(strstr(stored, "civicAddressList") != NULL);
+    text = nef_gm_build_ingest(&nef_self()->group_msg, "us-1", stored, "http://nef/o/", "del-1");
+    CHECK(text != NULL);
+    if (text) {
+        info = cJSON_Parse(text);
+        area = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(info,
+                    "mbsDisSessInfos"), nef_gm_dist_key()), "tgtServAreas");
+        CHECK(cJSON_GetObjectItemCaseSensitive(area, "civicAddressList") == NULL);
+        CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(area, "taiList")) == 1);
+        CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(area, "ncgiList")) == 1);
+        cJSON_Delete(info);
+        cJSON_free(text);
+    }
+    cJSON_free(stored);
+
+    /* an area that no entry of the table covers is refused 403 MBS_SERVICE_AREA_NOT_SUPPORTED, before the MBSF is asked */
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea",
+            cJSON_Parse("{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"ZH\"}]}"));
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 0);
+    CHECK(nef_gm_check_area(doc, &detail, &cause) == 403);
+    CHECK_STR("MBS_SERVICE_AREA_NOT_SUPPORTED", cause);
+    CHECK_STR("mbsServArea", detail);
+
+    /* an area in the internal form is never refused by the table */
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea", cJSON_Parse("{\"taiList\":[{\"tac\":\"000009\"}]}"));
+    CHECK(nef_gm_check_area(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+}
+
+/*
+ * A modification that gives an external service area is translated before the MBSF gets it, and an area replaces the former as a
+ * whole, whatever the form of either.
+ * TS 29.522 V19.7.0 clause 4.4.29.7.3: “if the AF provides an updated MBS Service Area and it is in the form of geographical area(s) or civic address(es), the NEF shall translate this information into a list of TAI(s) and/or a list of cell ID(s) before sending the updated MBS Service Area information as part of MBS User Data Ingest Session modification towards the MBSF.”
+ * TS 29.522 V19.7.0 clause 5.29.5.4.1: “Represents the external MBS Service Area (i.e., in the form of geographical area(s) or civic address(es)).”
+ */
+static void test_groupmsg_external_area_update_39fdac2b6ff2(void)
+{
+    const char *detail = NULL, *cause = NULL;
+    cJSON *af = cJSON_Parse(gm_request), *patch = NULL, *doc = NULL, *area = NULL, *rep = NULL;
+    char *stored = nef_gm_stored(af), *text = NULL, *merged = NULL;
+
+    patch = cJSON_Parse("{\"mbsServArea\":{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.14,\"lat\":46.20}}]}}");
+    CHECK(nef_gm_check_patch(patch, &detail, &cause) == 0);
+    CHECK(nef_gm_check_area(patch, &detail, &cause) == 0);
+    text = nef_gm_build_ingest_patch(patch, stored);
+    CHECK(text != NULL);
+    doc = text ? cJSON_Parse(text) : NULL;
+    area = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"),
+                nef_gm_dist_key()), "tgtServAreas");
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(area, "taiList")) == 1);
+    CHECK(cJSON_GetObjectItemCaseSensitive(area, "geographicAreaList") == NULL);
+    CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(area, "intendedServAreaList")));
+    cJSON_Delete(doc);
+    cJSON_free(text);
+
+    /* the representation of the AF has the new area as a whole, not the members of both forms */
+    merged = nef_gm_stored_patched(stored, patch);
+    rep = cJSON_Parse(merged);
+    area = cJSON_GetObjectItemCaseSensitive(rep, "mbsServArea");
+    CHECK(cJSON_GetObjectItemCaseSensitive(area, "taiList") == NULL);
+    CHECK(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(area, "geographicAreaList")));
+    CHECK(cJSON_GetObjectItemCaseSensitive(rep, "payload") != NULL);
+    cJSON_Delete(rep);
+    cJSON_free(merged);
+    cJSON_Delete(patch);
+
+    /* an area that no entry covers is refused 403 MBS_SERVICE_AREA_NOT_SUPPORTED */
+    patch = cJSON_Parse("{\"mbsServArea\":{\"civicAddressList\":[{\"country\":\"FR\"}]}}");
+    CHECK(nef_gm_check_area(patch, &detail, &cause) == 403);
+    CHECK_STR("MBS_SERVICE_AREA_NOT_SUPPORTED", cause);
+    cJSON_Delete(patch);
+
+    /* a patch without an area has nothing to translate */
+    patch = cJSON_Parse("{\"endTime\":\"2030-01-01T12:00:00Z\"}");
+    CHECK(nef_gm_check_area(patch, &detail, &cause) == 0);
     cJSON_Delete(patch);
 
     cJSON_free(stored);
@@ -2434,6 +2671,9 @@ int main(void)
     test_groupmsg_representation();
     test_groupmsg_provisioning();
     test_groupmsg_update();
+    test_area_table_6cf1317690b2();
+    test_groupmsg_external_area_create_6cf1317690b2();
+    test_groupmsg_external_area_update_39fdac2b6ff2();
     test_groupmsg_status();
     test_location_segment();
     test_required_attributes();

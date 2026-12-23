@@ -39,6 +39,35 @@ nef:
   # or no BSF, the PCF is the one the NRF discovers. Not needed in a deployment with a single PCF. Off by default.
   #mbs_pcf_binding_lookup: true
 
+  # An AF may give an MBS service area as geographical areas or civic addresses (extMbsServiceArea, mbsServArea in the external
+  # form); the NEF translates it to the tracking areas and cells that the MB-SMF and the MBSF take (TS 29.522, clauses 4.4.29.2.2
+  # and 4.4.29.7.2). The specification leaves the way to the operator, so this is the table the NEF translates with. An entry says
+  # which civic addresses (the elements of CivicAddress, TS 29.572: an address stands for the entry when no element both have
+  # differs, ignoring case, and one is shared) and which geographical areas (the area overlaps the box, in degrees) it stands for,
+  # and the TAIs (tac is a number) and cells (nr_cell_id is 9 hexadecimal digits) it translates to. An area that some entry does not
+  # cover is refused 403 MBS_SERVICE_AREA_NOT_SUPPORTED. With no table every external area is.
+  #external_areas:
+  #  - name: Geneva
+  #    civic:
+  #      country: CH
+  #      A1: GE
+  #    box:
+  #      min_lat: 46.10
+  #      max_lat: 46.40
+  #      min_lon: 5.95
+  #      max_lon: 6.30
+  #    tai:
+  #      - plmn_id:
+  #          mcc: 999
+  #          mnc: 70
+  #        tac: 1
+  #    ncgi:
+  #      - plmn_id:
+  #          mcc: 999
+  #          mnc: 70
+  #        tac: 1
+  #        nr_cell_id: 00000001A
+
   # The MBSGroupMsgDelivery API (3gpp-mbs-group-msg) provisions the MBSF with an MBS User Service and an MBS User Data Ingest Session of the
   # Object Distribution Method for each group message, and serves the file the MBSTF pulls on an HTTP/1.1 server of its own. A request
   # does not carry what the MBS User Service needs besides the group (its class, announcement modes, name and language) nor the bit rate

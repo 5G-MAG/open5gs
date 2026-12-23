@@ -19,6 +19,7 @@
 
 #include "nnef-groupmsg.h"
 #include "nnef-relay-api.h"
+#include "nnef-area.h"
 #include "sbi-path.h"
 
 #define US_SERVICE "nmbsf-mbs-us"
@@ -87,18 +88,6 @@ nef_gm_route_e nef_gm_route(const char *seg0, const char *seg1, const char *seg2
     return seg1 ? NEF_GM_ROUTE_DELIVERY : NEF_GM_ROUTE_DELIVERIES;
 }
 
-/* 1 for an MbsServiceArea (cells or tracking areas), 2 for an ExternalMbsServiceArea (geographical or civic), 0 for neither or both */
-static int area_kind(cJSON *area)
-{
-    bool internal = cJSON_IsArray(item(area, "ncgiList")) || cJSON_IsArray(item(area, "taiList"));
-    bool external = cJSON_IsArray(item(area, "geographicAreaList")) || cJSON_IsArray(item(area, "civicAddressList"));
-
-    if (!cJSON_IsObject(area) || internal == external)
-        return 0;
-
-    return internal ? 1 : 2;
-}
-
 static bool is_time(cJSON *value)
 {
     ogs_time_t t;
@@ -132,15 +121,9 @@ static int check_attributes(cJSON *doc, const char **detail, const char **cause)
         return bad_request("suppFeat", detail, cause, "MANDATORY_IE_INCORRECT");
 
     if ((v = item(doc, "mbsServArea"))) {
-        int kind = area_kind(v);
-
-        if (!kind)
+        /* an area of either form, MbsServiceArea or ExternalMbsServiceArea: the translation of the second is checked with the AF */
+        if (nef_area_form(v) == NEF_AREA_FORM_INVALID)
             return bad_request("mbsServArea", detail, cause, "MANDATORY_IE_INCORRECT");
-        if (kind == 2) {
-            /* the translation of geographical or civic areas into cells or tracking areas needs data the NEF does not have */
-            *detail = "mbsServArea";
-            return OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED;
-        }
     }
 
     /* the NR RedCap UE information is a 5MBS2 attribute of the ingest session the NEF does not negotiate with the MBSF */
@@ -196,6 +179,50 @@ int nef_gm_check_patch(cJSON *doc, const char **detail, const char **cause)
     }
 
     return check_attributes(doc, detail, cause);
+}
+
+/*
+ * The area the AF gives in the form of geographical areas or civic addresses is translated to TAIs and cells for the MBSF; an area
+ * that the table of the NEF cannot translate is an MBS Service Area that the core network does not support.
+ * Basis: 3GPP TS 29.522 V19.7.0, clauses 4.4.29.7.2 and 5.29.7.3.
+ */
+int nef_gm_check_area(cJSON *doc, const char **detail, const char **cause)
+{
+    cJSON *area = item(doc, "mbsServArea"), *internal = NULL;
+
+    ogs_assert(detail);
+    ogs_assert(cause);
+    *detail = NULL;
+    *cause = NULL;
+
+    if (!area)
+        return 0;
+    internal = nef_area_internal(area);
+    if (!internal) {
+        *detail = "mbsServArea";
+        *cause = "MBS_SERVICE_AREA_NOT_SUPPORTED";
+        return OGS_SBI_HTTP_STATUS_FORBIDDEN;
+    }
+    cJSON_Delete(internal);
+
+    return 0;
+}
+
+/* The new area of a modification replaces the former as a whole, so the former is not merged with it member by member */
+char *nef_gm_stored_patched(const char *stored_text, cJSON *patch)
+{
+    cJSON *stored = cJSON_Parse(stored_text);
+    char *text = NULL;
+
+    ogs_assert(stored);
+    if (item(patch, "mbsServArea") && cJSON_IsObject(item(patch, "mbsServArea")))
+        cJSON_DeleteItemFromObjectCaseSensitive(stored, "mbsServArea");
+    stored = nef_json_merge_patch(stored, patch);
+    text = cJSON_PrintUnformatted(stored);
+    ogs_assert(text);
+    cJSON_Delete(stored);
+
+    return text;
 }
 
 static char *print(cJSON *doc)
@@ -293,12 +320,29 @@ const char *nef_gm_dist_key(void)
 char *nef_gm_build_ingest(const nef_group_msg_conf_t *conf, const char *us_id, const char *stored_text, const char *object_base,
         const char *object_id)
 {
-    cJSON *stored = cJSON_Parse(stored_text), *doc = cJSON_CreateObject(), *infos = cJSON_CreateObject(),
-          *info = cJSON_CreateObject(), *obj = cJSON_CreateObject(), *ids = cJSON_CreateArray(), *periods = cJSON_CreateArray(),
-          *period = cJSON_CreateObject();
+    cJSON *stored = cJSON_Parse(stored_text), *area = NULL, *doc = NULL, *infos = NULL, *info = NULL, *obj = NULL, *ids = NULL,
+          *periods = NULL, *period = NULL;
     char *text = NULL;
 
-    ogs_assert(stored && doc && infos && info && obj && ids && periods && period);
+    ogs_assert(stored);
+    /*
+     * The MBSF gets the service area as TAIs and cells, the translation of an external one; the area was checked when the request
+     * came, and one that cannot be translated has no ingest session to be built for.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.7.2.
+     */
+    area = nef_area_internal(item(stored, "mbsServArea"));
+    if (!area) {
+        cJSON_Delete(stored);
+        return NULL;
+    }
+    doc = cJSON_CreateObject();
+    infos = cJSON_CreateObject();
+    info = cJSON_CreateObject();
+    obj = cJSON_CreateObject();
+    ids = cJSON_CreateArray();
+    periods = cJSON_CreateArray();
+    period = cJSON_CreateObject();
+    ogs_assert(doc && infos && info && obj && ids && periods && period);
     cJSON_AddStringToObject(doc, "mbsUserServId", us_id);
 
     cJSON_AddStringToObject(info, "maxContBitRate", conf->max_bit_rate);
@@ -309,7 +353,7 @@ char *nef_gm_build_ingest(const nef_group_msg_conf_t *conf, const char *us_id, c
     cJSON_AddItemToObject(obj, "objAcqIds", ids);
     cJSON_AddStringToObject(obj, "objIngUri", object_base);
     cJSON_AddItemToObject(info, "objDistrInfo", obj);
-    cJSON_AddItemToObject(info, "tgtServAreas", cJSON_Duplicate(item(stored, "mbsServArea"), 1));
+    cJSON_AddItemToObject(info, "tgtServAreas", area);
     cJSON_AddItemToObject(infos, DIST_KEY, info);
     cJSON_AddItemToObject(doc, "mbsDisSessInfos", infos);
 
@@ -359,12 +403,23 @@ char *nef_gm_build_ingest_patch(cJSON *patch, const char *stored_text)
         cJSON_AddItemToObject(doc, "actPeriods", periods);
     }
     if (area) {
-        cJSON *infos = cJSON_CreateObject(), *info = cJSON_CreateObject();
+        /*
+         * An updated area in the form of geographical areas or civic addresses is translated before the MBSF gets it.
+         * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.7.3.
+         */
+        cJSON *internal = nef_area_internal(area);
 
-        ogs_assert(infos && info);
-        cJSON_AddItemToObject(info, "tgtServAreas", area_replacing(area));
-        cJSON_AddItemToObject(infos, DIST_KEY, info);
-        cJSON_AddItemToObject(doc, "mbsDisSessInfos", infos);
+        if (internal) {
+            cJSON *infos = cJSON_CreateObject(), *info = cJSON_CreateObject();
+
+            ogs_assert(infos && info);
+            cJSON_AddItemToObject(info, "tgtServAreas", area_replacing(internal));
+            cJSON_AddItemToObject(infos, DIST_KEY, info);
+            cJSON_AddItemToObject(doc, "mbsDisSessInfos", infos);
+            cJSON_Delete(internal);
+        } else {
+            ogs_error("The updated MBS service area of the delivery cannot be translated");
+        }
     }
 
     if (cJSON_GetArraySize(doc))
@@ -611,6 +666,11 @@ static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, 
         cJSON_Delete(doc);
         return;
     }
+    if ((status = nef_gm_check_area(doc, &detail, &cause)) != 0) {
+        send_error(stream, message, status, "MBS service area not supported", detail, cause);
+        cJSON_Delete(doc);
+        return;
+    }
 
     stored = nef_gm_stored(doc);
     res = nef_res_add(NEF_RES_GROUP_MSG, NULL, stored);
@@ -635,17 +695,15 @@ static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, 
 /* The changes of the AF are applied to the representation of the delivery, and the AF is answered with it */
 static void apply_update(nef_res_t *res, ogs_sbi_stream_t *stream)
 {
-    cJSON *stored = cJSON_Parse(res->body), *patch = cJSON_Parse(res->pending_body), *uri = item(patch, "notifUri");
+    cJSON *patch = cJSON_Parse(res->pending_body), *uri = item(patch, "notifUri");
     char *text = NULL;
 
-    ogs_assert(stored && patch);
+    ogs_assert(patch);
     if (cJSON_IsString(uri))
         set_string(&res->af_notif_uri, uri->valuestring);
-    stored = nef_json_merge_patch(stored, patch);
-    text = print(stored);
+    text = nef_gm_stored_patched(res->body, patch);
     nef_res_set_body(res, text);
     cJSON_free(text);
-    cJSON_Delete(stored);
     cJSON_Delete(patch);
     set_string(&res->pending_body, NULL);
     res->phase = GM_NONE;
@@ -662,6 +720,12 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
     if (status) {
         send_error(stream, message, status, status == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED ? "Not implemented" : "Invalid request",
                 detail, cause);
+        cJSON_Delete(patch);
+        return;
+    }
+
+    if ((status = nef_gm_check_area(patch, &detail, &cause)) != 0) {
+        send_error(stream, message, status, "MBS service area not supported", detail, cause);
         cJSON_Delete(patch);
         return;
     }

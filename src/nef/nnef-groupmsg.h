@@ -46,6 +46,14 @@ nef_gm_route_e nef_gm_route(const char *seg0, const char *seg1, const char *seg2
  */
 int nef_gm_check_create(cJSON *doc, const char **detail, const char **cause);
 int nef_gm_check_patch(cJSON *doc, const char **detail, const char **cause);
+/*
+ * The check of the MBS service area of a creation request or a modification (\p doc, with mbsServArea or without) once the AF is
+ * authorized: 0 if the MBSF can be given the area, else 403 with the cause MBS_SERVICE_AREA_NOT_SUPPORTED, for an external area that the
+ * table of the NEF cannot translate.
+ */
+int nef_gm_check_area(cJSON *doc, const char **detail, const char **cause);
+/* The representation \p stored_text of a delivery with the changes \p patch of the AF, as JSON text for cJSON_free() */
+char *nef_gm_stored_patched(const char *stored_text, cJSON *patch);
 
 /* The representation of a delivery the NEF keeps from the MbsGroupMsgDel \p af of a request, as JSON text for cJSON_free() */
 char *nef_gm_stored(cJSON *af);

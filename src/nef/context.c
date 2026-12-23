@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "nnef-area.h"
 
 static nef_context_t self;
 
@@ -68,6 +69,7 @@ void nef_context_final(void)
         ogs_free(af);
     }
     group_msg_conf_free(&self.group_msg);
+    nef_area_table_clear();
 
     ogs_pool_final(&nef_res_pool);
 
@@ -268,6 +270,9 @@ int nef_context_parse_config(void)
                     const char *v = ogs_yaml_iter_value(&nef_iter);
 
                     self.mbs_pcf_binding_lookup = v && (!strcmp(v, "true") || !strcmp(v, "yes") || !strcmp(v, "1"));
+                } else if (!strcmp(nef_key, "external_areas")) {
+                    if (nef_area_table_parse(&nef_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(nef_key, "group_msg_delivery")) {
                     if (parse_group_msg_delivery(&nef_iter) != OGS_OK)
                         return OGS_ERROR;
