@@ -810,6 +810,7 @@ void pcf_mbs_answer_clear(pcf_mbs_answer_t *answer)
     if (answer->app_data) OpenAPI_mbs_app_session_ctxt_free(answer->app_data);
     if (answer->acceptable) cJSON_Delete(answer->acceptable);
     if (answer->location) ogs_free(answer->location);
+    if (answer->target_nf_id) ogs_free(answer->target_nf_id);
     memset(answer, 0, sizeof(*answer));
 }
 

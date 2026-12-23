@@ -162,6 +162,18 @@ char *pcf_mbs_binding_api_root(const char *scheme, const cJSON *existing)
     return ogs_msprintf(strchr(host, ':') ? "%s://[%s]" : "%s://%s", scheme, host);
 }
 
+/* The identifier of the PCF that already serves the session, in the form of the header that names the target NF of a redirect.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.2.3.1; the form is that of 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.13. */
+char *pcf_mbs_binding_target_nf_id(const cJSON *existing)
+{
+    const cJSON *id;
+
+    if (!existing) return NULL;
+    id = cJSON_GetObjectItemCaseSensitive((cJSON *)existing, "pcfId");
+    if (!cJSON_IsString(id) || !id->valuestring || !id->valuestring[0]) return NULL;
+    return ogs_msprintf("nfinst=%s", id->valuestring);
+}
+
 /* A Create checks the BSF when the PCF may serve a session that another PCF serves: the service information is not present, or
  * the MBS session is an instance of a location-dependent MBS service and this PCF has no association for it yet.
  * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.2.2.2. */
@@ -529,6 +541,7 @@ static void ex_bsf_answered(pcf_mbs_ex_t *ex, ogs_sbi_message_t *recvmsg)
             memset(&answer, 0, sizeof(answer));
             answer.status = OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT;
             answer.location = api_root;
+            answer.target_nf_id = pcf_mbs_binding_target_nf_id(recvmsg->AcceptableMbsServInfo);
             send_answer(ex, stream, &answer);
             ex_free(ex);
             return;

@@ -45,6 +45,8 @@ OpenAPI_pcf_mbs_binding_t *pcf_mbs_binding_build(const OpenAPI_mbs_session_id_t 
         const char *fqdn, OpenAPI_list_t *ip_end_points, const char *recovery_time);
 /* The apiRoot of the PCF that the BSF names in its answer to a registration (pcfFqdn or the first IP end point), or NULL */
 char *pcf_mbs_binding_api_root(const char *scheme, const cJSON *existing);
+/* The value of the 3gpp-Sbi-Target-Nf-Id header of the redirect to that PCF ("nfinst=" and the pcfId of the binding), or NULL */
+char *pcf_mbs_binding_target_nf_id(const cJSON *existing);
 
 /* Whether a Create of an MBS Policy Association checks the BSF first: the MBS service information is not present, or the MBS
  * session is an instance of a location-dependent MBS service with an Area Session Policy ID that this PCF does not serve yet */

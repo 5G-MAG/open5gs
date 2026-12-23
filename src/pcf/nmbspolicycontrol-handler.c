@@ -21,6 +21,22 @@
 #include "mbs-sbi.h"
 #include "nmbspolicycontrol-handler.h"
 
+ogs_sbi_response_t *pcf_mbs_redirect_response(pcf_mbs_answer_t *answer)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response;
+
+    ogs_assert(answer);
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    /* Another PCF already serves the MBS session: the answer is a redirect to it, with its apiRoot as Location and its instance ID.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.2.3.1. */
+    sendmsg.http.location = answer->location;
+    sendmsg.http.custom.target_nf_id = answer->target_nf_id;
+    response = ogs_sbi_build_response(&sendmsg, answer->status);
+    ogs_assert(response);
+    return response;
+}
+
 void pcf_mbs_send_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, pcf_mbs_answer_t *answer,
         OpenAPI_service_name_e service, const char *resource, const char *id)
 {
@@ -32,13 +48,8 @@ void pcf_mbs_send_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, p
     memset(&sendmsg, 0, sizeof(sendmsg));
 
     if (answer->location) {
-        /* Another PCF already serves the MBS session: the answer is a redirect to it, with its apiRoot as Location.
-         * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.2.3.1. */
-        sendmsg.http.location = answer->location;
-        response = ogs_sbi_build_response(&sendmsg, answer->status);
-        ogs_assert(response);
+        response = pcf_mbs_redirect_response(answer);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
-        sendmsg.http.location = NULL;
     } else if (answer->cause) {
         /* An error is a ProblemDetails with the cause, and a 403 for service information not authorized carries the
          * acceptable service information too.

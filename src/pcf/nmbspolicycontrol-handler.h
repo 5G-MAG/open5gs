@@ -30,6 +30,10 @@ extern "C" {
  * /mbs-policies/{mbsPolicyId}, POST /mbs-policies/{mbsPolicyId}/update */
 bool pcf_nmbspolicycontrol_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
+/* The 308 response that redirects a Create to the PCF that already serves the MBS session: Location, and the 3gpp-Sbi-Target-Nf-Id
+ * header when the answer has the instance ID of that PCF. The answer keeps its strings. */
+ogs_sbi_response_t *pcf_mbs_redirect_response(pcf_mbs_answer_t *answer);
+
 /* Sends the answer of a service operation (a problem details body for an error) and clears it */
 void pcf_mbs_send_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, pcf_mbs_answer_t *answer,
         OpenAPI_service_name_e service, const char *resource, const char *id);

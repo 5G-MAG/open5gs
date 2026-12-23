@@ -128,6 +128,7 @@ typedef struct pcf_mbs_answer_s {
     OpenAPI_mbs_app_session_ctxt_t *app_data;   /* MbsAppSessionCtxt of a 201 or 200 answer; the caller frees it */
     cJSON *acceptable;                  /* AcceptableMbsServInfo members of a 403 answer; the caller frees it */
     char *location;                     /* the apiRoot of the PCF that serves the session, for a 308 answer; the caller frees it */
+    char *target_nf_id;                 /* "nfinst=" and the instance ID of that PCF, when the BSF gave it; the caller frees it */
 } pcf_mbs_answer_t;
 
 int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent);   /* the pcf.mbsPolicy section */
