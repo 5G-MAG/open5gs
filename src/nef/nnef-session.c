@@ -647,6 +647,35 @@ char *nef_session_subsc_answer(const char *af_text, const char *producer_body)
     return text;
 }
 
+/*
+ * The subscription made with an MBS session is a resource of the NEF whose representation, as a GET returns it, is the one the AF was
+ * answered with: what the MB-SMF confirmed of it in the answer to the creation.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+ */
+char *nef_session_subsc_of_creation(const char *af_text, const char *producer_body)
+{
+    cJSON *rsp = producer_body ? cJSON_Parse(producer_body) : NULL, *wrap = NULL;
+    cJSON *theirs = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(rsp, "mbsSession"), "mbsSessionSubsc");
+    char *answer = NULL, *text = NULL;
+
+    /* the same as the answer to the subscription made alone, whose subscription the MB-SMF confirmed */
+    if (cJSON_IsObject(theirs)) {
+        wrap = cJSON_CreateObject();
+        ogs_assert(wrap);
+        cJSON_AddItemToObject(wrap, "subscription", cJSON_Duplicate(theirs, 1));
+        answer = cJSON_PrintUnformatted(wrap);
+        ogs_assert(answer);
+        cJSON_Delete(wrap);
+    }
+    cJSON_Delete(rsp);
+
+    text = nef_session_subsc_answer(af_text, answer);
+    if (answer)
+        cJSON_free(answer);
+
+    return text;
+}
+
 char *nef_session_af_subsc(const char *stored_text, const char *id)
 {
     cJSON *doc = stored_text ? cJSON_Parse(stored_text) : NULL, *subsc = cJSON_GetObjectItemCaseSensitive(doc, "subscription");
@@ -1353,9 +1382,16 @@ static void handle_session_response(nef_res_t *res, ogs_sbi_stream_t *stream, og
         subsc_uri = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(session, "mbsSessionSubsc"),
                 "mbsSessionSubscUri");
         if (sub && cJSON_IsString(subsc_uri)) {
+            char *stored = nef_session_subsc_of_creation(sub->body, content);
+
             sub->producer_uri = ogs_strdup(subsc_uri->valuestring);
             ogs_assert(sub->producer_uri);
             subsc_location = nef_uri_of(stream, sub->res_id, true);
+            /* what a GET returns for the subscription is what the MB-SMF confirmed of it */
+            if (stored) {
+                nef_res_set_body(sub, stored);
+                cJSON_free(stored);
+            }
         } else if (sub) {
             ogs_error("The MB-SMF returned no URI for the subscription of the MBS session creation");
             nef_res_remove(sub);

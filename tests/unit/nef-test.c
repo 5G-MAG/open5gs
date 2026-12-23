@@ -1839,6 +1839,43 @@ static void test_session_error_causes_362a9952a498(void)
     CHECK(nef_session_af_problem(NULL) == NULL);
 }
 
+/*
+ * Cases 4e18911085f7 and 70b0444f323b: the subscription made with an MBS session is the resource that a GET of the collection and of
+ * the individual resource returns, so it holds what the MB-SMF confirmed in the answer to the creation, as a subscription of its own
+ * does: the identifier of the session, and the events and the expiry time as the MB-SMF subscribed them.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “return a representation of it in the HTTP POST response body within the "mbsSessionSubsc" attribute of the MbsSession data structure.”
+ * TS 29.522 V19.7.0 Table 5.20.2.4.3.1-3: “All the MBS Session Subscription resources managed by the NEF are returned.”
+ * TS 29.571 V19.8.0 Table 5.9.4.7-1: “Identifier of the MBS Session for which the subscription is created. This IE shall be present, except for an MBS session subscription request that is sent within an MBS session creation request.”
+ */
+static void test_session_subsc_of_creation_4e18911085f7(void)
+{
+    const char *stored = "{\"afId\":\"af\",\"subscription\":{\"eventList\":[{\"eventType\":\"A\"},{\"eventType\":\"B\"}],"
+            "\"notifyUri\":\"http://af.example/notify\",\"notifyCorrelationId\":\"c1\"}}";
+    const char *answer = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsSessionSubsc\":{"
+            "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\"}},\"eventList\":[{\"eventType\":\"A\"}],"
+            "\"expiryTime\":\"2030-01-01T00:00:00Z\",\"mbsSessionSubscUri\":\"http://mbsmf/subscriptions/7\"}}}";
+    char *merged = NULL;
+
+    /* the representation the GET returns carries the session identifier and what the MB-SMF confirmed, and not the URI to notify */
+    merged = nef_session_subsc_of_creation(stored, answer);
+    CHECK(merged != NULL);
+    if (merged) {
+        CHECK(json_is(nef_session_af_subsc(merged, "s1"),
+                "{\"afId\":\"af\",\"subscription\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\"}},"
+                "\"eventList\":[{\"eventType\":\"A\"}],\"expiryTime\":\"2030-01-01T00:00:00Z\"},\"subscriptionId\":\"s1\"}"));
+        cJSON_free(merged);
+    }
+
+    /* an answer that holds no subscription leaves the stored one as the AF asked for it; one that is not a creation answer is refused */
+    merged = nef_session_subsc_of_creation(stored, "{\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}");
+    CHECK(merged != NULL);
+    if (merged) {
+        CHECK(json_is(merged, stored));
+    }
+    CHECK(nef_session_subsc_of_creation("not json", answer) == NULL);
+    CHECK(nef_session_subsc_of_creation("{\"afId\":\"af\"}", answer) == NULL);
+}
+
 static void test_media_types(void)
 {
     static const char *const merge_apis[] = { "3gpp-mbs-us", "3gpp-mbs-ud-ingest", "3gpp-mbs-group-msg" };
@@ -2154,6 +2191,7 @@ int main(void)
     test_session_policy_authorization();
     test_session_pcf_binding();
     test_session_error_causes_362a9952a498();
+    test_session_subsc_of_creation_4e18911085f7();
     test_groupmsg_route();
     test_groupmsg_checks();
     test_groupmsg_representation();
