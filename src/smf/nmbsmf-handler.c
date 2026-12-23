@@ -34,6 +34,7 @@
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
 #include "mbs-security.h"
+#include "mbs-removal.h"
 #include "mbs-timer.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
@@ -1465,6 +1466,8 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
     /* The subscribers to the multicast context are told of the release (SESSION_RELEASE).
      * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
     smf_mbs_ctx_report_release(mbs_sess);
+    /* The UEs that joined the multicast MBS session are removed from it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3. */
+    smf_mbs_removal_tell_released(mbs_sess);
 
         // Fires both real release triggers, to the AMF and the UPF, while mbs_sess is still valid; releasing
         // the local smf_mbs_sess_t here instead would make the release chain local bookkeeping only and fill

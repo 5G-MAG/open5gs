@@ -1,0 +1,64 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef SMF_MBS_REMOVAL_H
+#define SMF_MBS_REMOVAL_H
+
+#include "context.h"
+#include "mbs-ctxcons.h"
+#include "namf-build.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The removal of the UEs from a multicast MBS session that is released: the SMF tells each UE that joined it, in a PDU SESSION
+ * MODIFICATION COMMAND of its own (no UE request gave a PTI) with the TMGI, the decision "Remove UE from multicast MBS session" and the
+ * Rejection cause "multicast MBS session is released". The N2 SM information that makes the NG-RAN node remove the UE, and the paging of a
+ * UE without user plane, are not part of it.
+ */
+
+/* The Rejection cause of a Received MBS information that tells the reason of a removal: "multicast MBS session is released".
+ * Basis: 3GPP TS 24.501 V19.9.0, clause 9.11.4.31. */
+#ifndef SMF_MBS_NAS_CAUSE_SESSION_RELEASED
+#define SMF_MBS_NAS_CAUSE_SESSION_RELEASED  0x6
+#endif
+
+/* The command that removes the UE of \p sess from the multicast MBS session \p tmgi, for the reason \p rejection_cause (the Rejection cause
+ * of the Received MBS information); NULL when there is no TMGI. The caller owns the buffer. */
+ogs_pkbuf_t *smf_mbs_removal_build_command(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t rejection_cause);
+
+/* The multicast MBS session is released: each PDU session that joined it is sent the command, unless other parts of the MBS session (a
+ * location dependent session has one for each Area Session ID) are left. Returns the number of PDU sessions told. */
+int smf_mbs_removal_tell_released(smf_mbs_sess_t *mbs_sess);
+
+/* The same for the context of a multicast MBS session of another MB-SMF, which that MB-SMF reported released */
+int smf_mbs_removal_tell_context_released(smf_mbs_ctx_cons_t *cons);
+
+/* The function that sends the N1 SM container to the AMF (Namf_Communication_N1N2MessageTransfer, taking the ownership of the buffer in
+ * \p param); NULL puts the default one back. For the tests. */
+typedef void (*smf_mbs_removal_sender_f)(smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param);
+void smf_mbs_removal_set_sender(smf_mbs_removal_sender_f sender);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SMF_MBS_REMOVAL_H */

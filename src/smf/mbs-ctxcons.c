@@ -22,6 +22,7 @@
 #include "gsm-build.h"
 #include "mbs-nas.h"
 #include "mbs-security.h"
+#include "mbs-removal.h"
 #include "namf-build.h"
 #include "nas-path.h"
 #include "sbi-path.h"
@@ -796,6 +797,8 @@ void smf_mbs_ctx_cons_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t 
         /* The session is released: the MB-SMF ended the subscription with it, and the UEs that joined are no longer in it. */
         ogs_info("MBS context of the TMGI [%s]: released by the MB-SMF, %d joined PDU session(s) leave",
                 cons->tmgi.mbs_service_id, ogs_list_count(&cons->join_list));
+        /* The SMF removes the joined UEs from the MBS session. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3. */
+        smf_mbs_removal_tell_context_released(cons);
         smf_mbs_ctx_cons_remove(cons);
     }
 }

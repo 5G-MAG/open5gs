@@ -20,6 +20,7 @@
 #include "context.h"
 #include "mbs-indiv.h"
 #include "mbs-restore.h"
+#include "mbs-removal.h"
 #include "mbs-n3mb.h"
 #include "mbs-ctxsubsc.h"
 #include "sbi-path.h"
@@ -723,6 +724,8 @@ void smf_mbs_sess_release_lost(smf_mbs_sess_t *mbs_sess)
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0)
         smf_mbs_sess_report_broadcast_delivery_status(mbs_sess, OpenAPI_broadcast_delivery_status_TERMINATED);
     smf_mbs_ctx_report_release(mbs_sess);
+    /* The UEs that joined the multicast MBS session are removed from it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3. */
+    smf_mbs_removal_tell_released(mbs_sess);
 
     smf_sbi_send_mbs_broadcast_context_delete_all(mbs_sess);
     smf_mbs_sess_release(mbs_sess);

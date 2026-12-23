@@ -417,11 +417,21 @@ void smf_mbs_ctx_report_event(smf_mbs_sess_t *mbs_sess, OpenAPI_context_status_e
     }
 }
 
+bool smf_mbs_sess_is_last_part(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_sess_t *part = NULL;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, part)
+        if (part != mbs_sess && same_mbs_session(part, mbs_sess) && !part->release_triggered)
+            return false;
+    return true;
+}
+
 void smf_mbs_ctx_report_release(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_ctx_subsc_t *subsc = NULL, *next = NULL;
-    smf_mbs_sess_t *part = NULL;
-    bool others = false;
 
     ogs_assert(mbs_sess);
 
@@ -429,10 +439,7 @@ void smf_mbs_ctx_report_release(smf_mbs_sess_t *mbs_sess)
         return;
 
     /* the MBS session is released with its last part */
-    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, part)
-        if (part != mbs_sess && same_mbs_session(part, mbs_sess) && !part->release_triggered)
-            others = true;
-    if (others)
+    if (!smf_mbs_sess_is_last_part(mbs_sess))
         return;
 
     smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_SESSION_RELEASE, NULL);

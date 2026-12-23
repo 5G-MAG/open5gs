@@ -37,6 +37,7 @@
 #include "nmbsmf-handler.h"
 #include "mbs-update.h"
 #include "mbs-security.h"
+#include "mbs-removal.h"
 #include "mbs-timer.h"
 #include "mbs-nas.h"
 #include "mbs-subsc.h"
@@ -10637,6 +10638,163 @@ static void test_mbs_security_context_n1(void)
     indiv_fixture_final(&f);
 }
 
+/* The N1 SM containers that the SMF pushes to the AMF to remove the UEs from a released multicast MBS session */
+static struct {
+    int count;
+    smf_sess_t *sess;               /* the last one */
+    int state;
+    ogs_pkbuf_t *n1;                /* its container, kept for the checks */
+} removal_sent;
+
+static void removal_reset(void)
+{
+    if (removal_sent.n1)
+        ogs_pkbuf_free(removal_sent.n1);
+    memset(&removal_sent, 0, sizeof(removal_sent));
+}
+
+static void removal_capture(smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param)
+{
+    int count = removal_sent.count + 1;
+
+    removal_reset();
+    removal_sent.count = count;
+    removal_sent.sess = sess;
+    removal_sent.state = param->state;
+    removal_sent.n1 = param->n1smbuf;
+    param->n1smbuf = NULL;
+}
+
+/* Whether the PDU SESSION MODIFICATION COMMAND of \p pkbuf removes the UE of \p sess from the session of \p tmgi for the reason \p cause:
+ * the PTI not assigned, one Received MBS information with the decision "Remove UE from multicast MBS session", the Rejection cause, the
+ * TMGI, and nothing else of the information */
+static bool removal_command_is(ogs_pkbuf_t *pkbuf, smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t cause)
+{
+    ogs_nas_5gs_message_t message;
+    ogs_nas_received_mbs_container_t *received;
+    const uint8_t *octets;
+    uint8_t id[3];
+    bool ok;
+
+    if (!pkbuf)
+        return false;
+    memset(&message, 0, sizeof(message));
+    if (ogs_nas_5gsm_decode(&message, pkbuf) != OGS_OK)
+        return false;
+    received = &message.gsm.pdu_session_modification_command.received_mbs_container;
+    octets = received->buffer;
+    ogs_ascii_to_hex(tmgi->mbs_service_id, (int)strlen(tmgi->mbs_service_id), id, sizeof(id));
+    ok = message.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+        message.gsm.h.procedure_transaction_identity == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED &&
+        message.gsm.h.pdu_session_identity == sess->psi &&
+        (message.gsm.pdu_session_modification_command.presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT) &&
+        octets && received->length == 9 && (octets[0] & 0x07) == 0x04 && (octets[0] >> 5) == cause && octets[1] == 0 &&
+        memcmp(octets + 3, id, sizeof(id)) == 0;
+    return ok;
+}
+
+/* TS 24.501 V19.9.0 clause 6.3.2.2: “the SMF shall include the multicast MBS session IDs that the UE is removed from, if any, in the Received
+ * MBS container IE in the PDU SESSION MODIFICATION COMMAND message and shall set the MBS decision to "Remove UE from multicast MBS session"
+ * for each of those Received MBS information.”
+ * TS 24.501 V19.9.0 clause 6.3.2.2: “If the UE is removed from multicast MBS session due to the MBS session release, the SMF shall set the
+ * Rejection cause to "multicast MBS session is released".”
+ * TS 24.501 V19.9.0 clause 6.3.2.2: “The SMF shall include the Rejection cause for each of the Received MBS information, if any, and set its
+ * value with the reason of removing the UE from the corresponding multicast MBS session.”
+ * TS 23.247 V19.3.0 clause 7.2.2.3: “In this scenario, the MB-SMF notifies the SMF of multicast session release, and the SMF initiates
+ * procedures to remove all joined UEs from the MBS session.”
+ * TS 23.247 V19.3.0 clause 7.2.2.3: “3. For the joined UEs with UP activated, the SMF invokes Namf_Communication_N1N2MessageTransfer to the
+ * AMF. The N1 SM container indicates UE removed from MBS session with appropriate cause (e.g. MBS session release, out of MBS service area,
+ * etc.).” */
+static void test_network_removal_of_the_joined_ues(void)
+{
+    indiv_fixture_t f;
+    ogs_list_t list;
+    smf_mbs_nas_session_info_t info;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+    ogs_pkbuf_t *pkbuf;
+    smf_mbs_ctx_cons_t *cons;
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL);
+    if (!f.mbs_sess || !f.mbs_sess->tmgi) {
+        indiv_fixture_final(&f);
+        return;
+    }
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+
+    /* the Received MBS information of a removal: the reason of it is the Rejection cause (bits 6 to 8 of octet 4), 0 for the leave that the UE
+     * asked for, "multicast MBS session is released" (6) for the release */
+    memset(&info, 0, sizeof(info));
+    info.recognized = true;
+    info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
+    info.tmgi = *f.mbs_sess->tmgi;
+    ogs_list_init(&list);
+    ogs_list_add(&list, &info.lnode);
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1 && length == 9 && buffer && buffer[0] == 0x04);
+    if (buffer) ogs_free(buffer);
+    info.rejection_cause = SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
+    buffer = NULL;
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1 && length == 9 && buffer && buffer[0] == 0xc4);
+    if (buffer) ogs_free(buffer);
+
+    /* the command that removes the UE; with no TMGI there is none */
+    f.sess->pti = 7;
+    pkbuf = smf_mbs_removal_build_command(f.sess, f.mbs_sess->tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED);
+    CHECK(f.sess->pti == 7 && removal_command_is(pkbuf, f.sess, f.mbs_sess->tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED));
+    if (pkbuf) ogs_pkbuf_free(pkbuf);
+    CHECK(smf_mbs_removal_build_command(f.sess, NULL, SMF_MBS_NAS_CAUSE_SESSION_RELEASED) == NULL);
+
+    /* the release of the session: the PDU session that joined it is sent the command, a join that has no PDU session any more is not told */
+    CHECK(smf_mbs_sess_add_joined_ue(f.mbs_sess, 0x7ffff));
+    CHECK(smf_mbs_sess_is_last_part(f.mbs_sess));
+    CHECK(smf_mbs_removal_tell_released(f.mbs_sess) == 1);
+    CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_UE_REMOVAL);
+    CHECK(removal_command_is(removal_sent.n1, f.sess, f.mbs_sess->tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED));
+    removal_reset();
+
+    /* the context of a session of another MB-SMF that it reported released: the same for the PDU sessions that joined it */
+    cons = smf_mbs_ctx_cons_add(f.mbs_sess->tmgi);
+    CHECK(cons != NULL);
+    if (cons) {
+        CHECK(smf_mbs_ctx_cons_add_joined_ue(cons, f.sess->id) && smf_mbs_ctx_cons_add_joined_ue(cons, 0x7fffe));
+        CHECK(smf_mbs_removal_tell_context_released(cons) == 1);
+        CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_UE_REMOVAL);
+        CHECK(removal_command_is(removal_sent.n1, f.sess, &cons->tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED));
+        smf_mbs_ctx_cons_remove(cons);
+    }
+
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    indiv_fixture_final(&f);
+
+    /* the release as the MB-SMF does it: the PDU session that joined is told before the session goes */
+    indiv_fixture_init(&f);
+    if (f.mbs_sess && f.mbs_sess->tmgi) {
+        ogs_tmgi_t tmgi = *f.mbs_sess->tmgi;
+
+        tmgi.mbs_service_id = ogs_strdup(f.mbs_sess->tmgi->mbs_service_id);
+        removal_reset();
+        smf_mbs_removal_set_sender(removal_capture);
+        if (f.has_extra) {
+            ogs_list_remove(&f.mbs_sess->mbs_qos_flow_list, &f.extra);
+            f.has_extra = false;
+        }
+        f.mbs_sess->pfcp_node = NULL;
+        f.mbs_sess->release_triggered = true;
+        smf_nmbsmf_mbs_session_release_continue(f.mbs_sess, NULL);
+        CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_UE_REMOVAL &&
+                removal_command_is(removal_sent.n1, f.sess, &tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED));
+        smf_mbs_removal_set_sender(NULL);
+        removal_reset();
+        ogs_free(tmgi.mbs_service_id);
+        f.sess->pfcp_node = NULL;
+        smf_ue_remove(f.smf_ue);
+    }
+}
+
 /*
  * The SMF as the consumer of the context of a multicast MBS session of another MB-SMF (mbs-ctxcons.h).
  *
@@ -11153,11 +11311,23 @@ static void test_context_status_consumer_stand_in(void)
     subsc = cons ? cons_subsc_of(cons) : NULL;
     CHECK(subsc != NULL);
     if (cons && subsc) {
+        /* the PDU sessions that joined are told they are removed from the session, as the SMF does for a session of its own
+         * (TS 23.247 V19.3.0 clause 7.2.2.3: “The SMF checks all joined UEs and perform step 2 to step 9 for each UE.”) */
+        smf_sess_t *joined = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+
+        removal_reset();
+        smf_mbs_removal_set_sender(removal_capture);
         smf_mbs_ctx_cons_add_joined_ue(cons, 4003);
+        smf_mbs_ctx_cons_add_joined_ue(cons, joined->id);
         CHECK(cons_notify(subsc, smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_SESSION_RELEASE,
                         NULL)) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
         CHECK(smf_mbs_ctx_cons_find_by_tmgi(&tmgi) == NULL);
         CHECK(cons_unsub.count == 1);
+        CHECK(removal_sent.count == 1 && removal_sent.sess == joined && removal_sent.state == SMF_MBS_UE_REMOVAL &&
+                removal_command_is(removal_sent.n1, joined, &tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED));
+        smf_mbs_removal_set_sender(NULL);
+        removal_reset();
+        smf_ue_remove(smf_ue_find_by_id(joined->smf_ue_id));
         smf_mbs_ctx_subsc_remove(subsc);
     }
 
@@ -11598,6 +11768,7 @@ int main(void)
     test_mbs_security_context_update();
     test_mbs_security_context_report();
     test_mbs_security_context_n1();
+    test_network_removal_of_the_joined_ues();
     test_mbs_security_nas_container();
     test_mbs_start_time();
     test_context_status_consumer_request();

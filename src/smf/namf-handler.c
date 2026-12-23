@@ -74,6 +74,8 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
     case SMF_MBS_SESSION_ACTIVATION:
     /* And again for the N1 SM container of an MBS security information update. */
     case SMF_MBS_SECURITY_UPDATE:
+    /* And the N1 SM container that removes a UE from a multicast MBS session that is released. */
+    case SMF_MBS_UE_REMOVAL:
         N1N2MessageTransferRspData = recvmsg->N1N2MessageTransferRspData;
         if (!N1N2MessageTransferRspData) {
             ogs_error("No N1N2MessageTransferRspData [status:%d]",

@@ -91,6 +91,10 @@ void smf_mbs_ctx_report_event(smf_mbs_sess_t *mbs_sess, OpenAPI_context_status_e
 /* SESSION_RELEASE, once for the MBS session when the last part of it goes; the subscriptions end with it */
 void smf_mbs_ctx_report_release(smf_mbs_sess_t *mbs_sess);
 
+/* Whether no other part of the MBS session (the sessions of the same TMGI, one for each Area Session ID of a location dependent
+ * session) is left that is not being released: the MBS session is released with its last part. */
+bool smf_mbs_sess_is_last_part(smf_mbs_sess_t *mbs_sess);
+
 #ifdef __cplusplus
 }
 #endif

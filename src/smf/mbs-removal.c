@@ -1,0 +1,120 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "context.h"
+#include "gsm-build.h"
+#include "mbs-ctxcons.h"
+#include "mbs-ctxsubsc.h"
+#include "mbs-join.h"
+#include "mbs-nas.h"
+#include "mbs-removal.h"
+#include "namf-build.h"
+#include "sbi-path.h"
+
+static void send_default(smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param)
+{
+    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, param);
+}
+
+static smf_mbs_removal_sender_f sender = send_default;
+
+void smf_mbs_removal_set_sender(smf_mbs_removal_sender_f f)
+{
+    sender = f ? f : send_default;
+}
+
+ogs_pkbuf_t *smf_mbs_removal_build_command(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t rejection_cause)
+{
+    smf_mbs_nas_session_info_t info;
+    ogs_list_t list;
+    ogs_pkbuf_t *pkbuf;
+    uint8_t pti;
+
+    ogs_assert(sess);
+
+    if (!tmgi || !tmgi->mbs_service_id)
+        return NULL;
+
+    memset(&info, 0, sizeof(info));
+    info.recognized = true;
+    info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
+    info.mbs_sess_found = true;
+    info.tmgi = *tmgi;
+    info.rejection_cause = rejection_cause;
+
+    ogs_list_init(&list);
+    ogs_list_add(&list, &info.lnode);
+
+    /* a command the network starts: no PDU SESSION MODIFICATION REQUEST gave a PTI */
+    pti = sess->pti;
+    sess->pti = OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED;
+    pkbuf = gsm_build_pdu_session_modification_command_mbs(sess, &list);
+    sess->pti = pti;
+
+    return pkbuf;
+}
+
+/* The PDU session is told that it is removed from the multicast MBS session of \p tmgi because the session is released. A PDU session that
+ * is gone is not told. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3; 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+static bool tell_released(ogs_pool_id_t sess_id, const ogs_tmgi_t *tmgi)
+{
+    smf_sess_t *sess = smf_sess_find_by_id(sess_id);
+    smf_n1_n2_message_transfer_param_t param;
+
+    if (!sess)
+        return false;
+
+    memset(&param, 0, sizeof(param));
+    param.state = SMF_MBS_UE_REMOVAL;
+    param.n1smbuf = smf_mbs_removal_build_command(sess, tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED);
+    if (!param.n1smbuf)
+        return false;
+    sender(sess, &param);
+    return true;
+}
+
+int smf_mbs_removal_tell_released(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    int told = 0;
+
+    ogs_assert(mbs_sess);
+
+    /* the UEs are removed with the release of the MBS session, which is that of its last part */
+    if (!mbs_sess->tmgi || !smf_mbs_sess_is_last_part(mbs_sess))
+        return 0;
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join)
+        if (tell_released(join->sess_id, mbs_sess->tmgi))
+            told++;
+    return told;
+}
+
+int smf_mbs_removal_tell_context_released(smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_cons_join_t *join = NULL;
+    int told = 0;
+
+    ogs_assert(cons);
+
+    ogs_list_for_each(&cons->join_list, join)
+        if (tell_released(join->sess_id, &cons->tmgi))
+            told++;
+    return told;
+}

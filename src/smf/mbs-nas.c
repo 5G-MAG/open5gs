@@ -315,7 +315,10 @@ int smf_mbs_nas_build_received_mbs_container(
         } else if (info->operation == SMF_MBS_NAS_OPERATION_SECURITY_UPDATE) {
             decision = SMF_MBS_NAS_DECISION_SECURITY_UPDATE;
         } else {
+            /* The reason of the removal goes with the decision: the leave the UE asked for has none (0), the release of the MBS session
+             * has its own. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
             decision = SMF_MBS_NAS_DECISION_REMOVE_UE;
+            cause = info->rejection_cause;
         }
 
         /* Octet 4: Rejection cause (bits 6 to 8), MSAI 0 (bits 4 and 5), MBS

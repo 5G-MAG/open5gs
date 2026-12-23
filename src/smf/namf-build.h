@@ -53,6 +53,10 @@ typedef struct smf_n1_n2_message_transfer_param_s {
  * (a PDU SESSION MODIFICATION COMMAND with the MBS security container). No N2 SM information goes with it, so namf-build.c has no
  * IE type for it; the response handling is the one of the other pushes with nothing waiting on a stream. */
 #define SMF_MBS_SECURITY_UPDATE                         9
+/* TS 23.247 cl.7.2.2.3 step 3: the N1 SM container the SMF pushes to a UE that is removed from a multicast MBS session that is released (a
+ * PDU SESSION MODIFICATION COMMAND with the decision "Remove UE from multicast MBS session"). Like the security update it has no N2 SM
+ * information in this SMF, and the response handling is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_UE_REMOVAL                              10
     int state;
 
     ogs_pkbuf_t *n1smbuf;
