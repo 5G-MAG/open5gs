@@ -96,10 +96,8 @@ static void timer_expired(void *data)
     }
 }
 
-static void timer_start(smf_mbs_ctx_cons_t *cons)
+static void timer_start_for(smf_mbs_ctx_cons_t *cons, ogs_time_t wait)
 {
-    ogs_time_t wait = ogs_local_conf()->time.message.sbi.client_wait_duration;
-
     if (!cons->timer) {
         cons->timer = ogs_timer_add(ogs_app()->timer_mgr, timer_expired, NULL);
         ogs_assert(cons->timer);
@@ -107,6 +105,11 @@ static void timer_start(smf_mbs_ctx_cons_t *cons)
     cons->serial++;
     cons->timer->data = (void *)(((uintptr_t)cons->serial << 32) | cons->id);
     ogs_timer_start(cons->timer, wait);
+}
+
+static void timer_start(smf_mbs_ctx_cons_t *cons)
+{
+    timer_start_for(cons, ogs_local_conf()->time.message.sbi.client_wait_duration);
 }
 
 static void timer_stop(smf_mbs_ctx_cons_t *cons)
@@ -243,8 +246,22 @@ static void resume(smf_mbs_ctx_cons_t *cons)
     }
 }
 
+/* A subscription is being got: the first one of the context, or the new one that replaces the one that expired */
+static bool getting(const smf_mbs_ctx_cons_t *cons)
+{
+    return cons->state == SMF_MBS_CONS_PENDING || cons->renewing;
+}
+
 static void fail(smf_mbs_ctx_cons_t *cons, const char *why)
 {
+    if (cons->renewing) {
+        /* The context is what the MB-SMF reported and the PDU sessions that joined are in it: it stays, and the new subscription
+         * is tried again after the time of a request (for as long as a PDU session is joined). */
+        ogs_warn("MBS context of the TMGI [%s]: not renewed: %s", cons->tmgi.mbs_service_id, why);
+        cons->renewing = false;
+        timer_start(cons);
+        return;
+    }
     ogs_warn("MBS context of the TMGI [%s]: not got: %s", cons->tmgi.mbs_service_id, why);
     cons->state = SMF_MBS_CONS_FAILED;
     /* kept for the time of a request, so that the requests that were put off and are handled again do not start it again */
@@ -361,8 +378,15 @@ static ogs_sbi_request_t *build_subscribe_cb(smf_mbs_ctx_cons_t *cons, void *dat
     return smf_mbs_ctx_cons_build_subscribe(cons);
 }
 
+static smf_mbs_ctx_cons_start_f starter;
+
+void smf_mbs_ctx_cons_set_starter(smf_mbs_ctx_cons_start_f f)
+{
+    starter = f;
+}
+
 /* The MB-SMF is discovered with the MBS session ID, and the subscription is sent to the one that is found. */
-static bool start(smf_mbs_ctx_cons_t *cons)
+static bool start_subscription(smf_mbs_ctx_cons_t *cons)
 {
     ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
     OpenAPI_mbs_session_id_t *id = NULL;
@@ -394,6 +418,39 @@ static bool start(smf_mbs_ctx_cons_t *cons)
         return false;
     }
     return true;
+}
+
+static bool start(smf_mbs_ctx_cons_t *cons)
+{
+    return starter ? starter(cons) : start_subscription(cons);
+}
+
+/* The subscription is valid until its expiry time, when the MB-SMF gave one: the SMF is told when it has passed. A subscription that
+ * has no expiry time is valid without one.
+ * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.9.2. */
+static void arm_expiry(smf_mbs_ctx_cons_t *cons)
+{
+    ogs_time_t t, wait;
+
+    if (!cons->expiry_time || !ogs_sbi_time_from_string(&t, cons->expiry_time))
+        return;
+    wait = t - ogs_time_now();
+    /* no tighter than a second, so that an expiry time that is already past is not renewed again and again */
+    if (wait < ogs_time_from_sec(1))
+        wait = ogs_time_from_sec(1);
+    timer_start_for(cons, wait);
+}
+
+/* The subscription has expired and PDU sessions have joined the session: the SMF wants to go on receiving the notifications of the
+ * context (the release of the session, and the changes of the information that the joined UEs have), so it creates a new subscription
+ * in the MB-SMF. The context is not given up if that fails.
+ * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.9.2. */
+static void renew(smf_mbs_ctx_cons_t *cons)
+{
+    ogs_info("MBS context of the TMGI [%s]: the subscription has expired, a new one is created for the %d joined PDU session(s)",
+            cons->tmgi.mbs_service_id, ogs_list_count(&cons->join_list));
+    cons->renewing = true;
+    start(cons);
 }
 
 static bool expired(const smf_mbs_ctx_cons_t *cons)
@@ -706,7 +763,9 @@ bool smf_mbs_ctx_cons_handle_subscribe_response(smf_mbs_ctx_cons_t *cons, ogs_sb
     }
 
     timer_stop(cons);
+    cons->renewing = false;
     cons->state = SMF_MBS_CONS_READY;
+    arm_expiry(cons);
     ogs_info("MBS context of the TMGI [%s]: subscribed at [%s], %d QoS flow(s), %s", cons->tmgi.mbs_service_id,
             cons->subscription_uri, ogs_list_count(&cons->flow_list),
             cons->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE ? "inactive" : "active");
@@ -731,7 +790,7 @@ void smf_mbs_ctx_cons_xact_answered(ogs_sbi_xact_t *xact, ogs_sbi_message_t *mes
         }
         return;
     }
-    if (cons->state != SMF_MBS_CONS_PENDING) {
+    if (!getting(cons)) {
         if (message->res_status == OGS_SBI_HTTP_STATUS_CREATED && message->http.location) {
             ogs_sbi_client_t *client = client_of_uri(message->http.location);
 
@@ -972,7 +1031,7 @@ bool smf_mbs_ctx_cons_nf_found(ogs_sbi_xact_t *xact, const ogs_sbi_nf_instance_t
      * with its MB-SMF): there is none to subscribe to. */
     cons = smf_mbs_ctx_cons_find_by_id(xact->sbi_object_id);
     ogs_sbi_xact_remove(xact);
-    if (cons && cons->state == SMF_MBS_CONS_PENDING)
+    if (cons && getting(cons))
         fail(cons, "the MB-SMF found is this SMF, which holds no such session");
     return true;
 }
@@ -988,7 +1047,7 @@ bool smf_mbs_ctx_cons_xact_failed(ogs_sbi_xact_t *xact)
 
     cons = smf_mbs_ctx_cons_find_by_id(xact->sbi_object_id);
     ogs_sbi_xact_remove(xact);
-    if (cons && cons->state == SMF_MBS_CONS_PENDING)
+    if (cons && getting(cons))
         fail(cons, "no MB-SMF was found for the MBS session");
     return true;
 }
@@ -1003,5 +1062,10 @@ void smf_mbs_ctx_cons_timeout(ogs_pool_id_t id, uint32_t serial)
         fail(cons, "no answer in time");
     } else if (cons->state == SMF_MBS_CONS_FAILED) {
         smf_mbs_ctx_cons_remove(cons);
+    } else if (cons->state == SMF_MBS_CONS_READY) {
+        if (cons->renewing)
+            fail(cons, "no answer in time");
+        else if (!ogs_list_empty(&cons->join_list))
+            renew(cons);
     }
 }

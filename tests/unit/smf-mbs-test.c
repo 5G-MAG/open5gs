@@ -10974,6 +10974,9 @@ static void cons_to_path(ogs_sbi_request_t *request)
     }
 }
 
+/* the expiry time that the answer of the stand-in gives the subscription (NULL: the stand-in gives none) */
+static const char *cons_expiry_override;
+
 /* The ContextStatusSubscribe request of the SMF is handled by the stand-in, and the answer by the SMF */
 static bool cons_subscribe(smf_mbs_ctx_cons_t *cons)
 {
@@ -10998,6 +11001,13 @@ static bool cons_subscribe(smf_mbs_ctx_cons_t *cons)
         cons_answer.response->h.uri = ogs_strdup("/nmbsmf-mbssession/v1/mbs-sessions/contexts/subscriptions");
         memset(&answer, 0, sizeof(answer));
         CHECK(ogs_sbi_parse_response(&answer, cons_answer.response) == OGS_OK);
+        if (cons_expiry_override && answer.ContextStatusSubscribeRspData && answer.ContextStatusSubscribeRspData->subscription) {
+            OpenAPI_context_status_subscription_t *given = answer.ContextStatusSubscribeRspData->subscription;
+
+            if (given->expiry_time)
+                ogs_free(given->expiry_time);
+            given->expiry_time = ogs_strdup(cons_expiry_override);
+        }
         ok = smf_mbs_ctx_cons_handle_subscribe_response(cons, &answer);
         ogs_sbi_message_free(&answer);
     }
@@ -11362,6 +11372,117 @@ static void test_context_status_consumer_stand_in(void)
         smf_mbs_ctx_cons_remove(cons);
     }
     CHECK(ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list) == subscriptions);
+    cons_env_end();
+}
+
+/* The subscription of the SMF to the events of a context is renewed when it expires and PDU sessions have joined: the SMF wants
+ * to keep receiving the notifications, and a new subscription is what the MB-SMF accepts.
+ *
+ * TS 29.532 V19.3.0 clause 5.3.2.9.2: “Once the subscription expires, if the NF Service Consumer wants to keep receiving notifications, it shall create a new subscription in the MB-SMF.”
+ * TS 29.532 V19.3.0 clause 5.3.2.9.2: “If the expiry time is not included in the response, the NF Service Consumer shall consider the subscription to be valid without an expiry time.”
+ */
+static int cons_starts;
+
+static bool cons_starter_renews(smf_mbs_ctx_cons_t *cons)
+{
+    cons_starts++;
+    return cons_subscribe(cons);
+}
+
+static void cons_set_expiry(smf_mbs_ctx_cons_t *cons, ogs_time_t from_now)
+{
+    char *text = ogs_sbi_gmtime_string(ogs_time_now() + from_now);
+
+    if (cons->expiry_time)
+        ogs_free(cons->expiry_time);
+    cons->expiry_time = text;
+}
+
+static void test_context_status_consumer_renewal(void)
+{
+    ogs_tmgi_t tmgi;
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_ctx_cons_t *cons;
+    smf_mbs_ctx_subsc_t *subsc;
+    char *later, *first_uri;
+
+    cons_env_begin();
+    cons_forget(MBS_JOIN_TMGI_A);
+    smf_mbs_ctx_cons_set_starter(cons_starter_renews);
+    mbs_sess = cons_standin(&tmgi, MBS_JOIN_TMGI_A);
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(mbs_sess != NULL && cons != NULL);
+    if (!mbs_sess || !cons) {
+        smf_mbs_ctx_cons_set_starter(NULL);
+        cons_env_end();
+        return;
+    }
+
+    /* no expiry time in the answer: the subscription is valid without one, nothing is waited for */
+    cons_expiry_override = NULL;
+    CHECK(cons_subscribe(cons));
+    CHECK(cons->expiry_time == NULL);
+    CHECK(cons->timer == NULL || !cons->timer->running);
+    cons_standin_gone(mbs_sess, cons);
+    smf_mbs_ctx_cons_remove(cons);
+
+    /* an expiry time: the SMF is told when it comes */
+    mbs_sess = cons_standin(&tmgi, MBS_JOIN_TMGI_A);
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(mbs_sess != NULL && cons != NULL);
+    if (!mbs_sess || !cons) {
+        smf_mbs_ctx_cons_set_starter(NULL);
+        cons_env_end();
+        return;
+    }
+    later = ogs_sbi_gmtime_string(ogs_time_now() + ogs_time_from_sec(3600));
+    cons_expiry_override = later;
+    CHECK(cons_subscribe(cons));
+    CHECK(cons->expiry_time != NULL);
+    CHECK(cons->timer != NULL && cons->timer->running);
+    CHECK(cons->timer && cons->timer->timeout > ogs_get_monotonic_time() + ogs_time_from_sec(3000));
+
+    /* it expires with no PDU session joined: nothing is renewed (the context is dropped when it is looked for again) */
+    cons_starts = 0;
+    cons_set_expiry(cons, -ogs_time_from_sec(1));
+    smf_mbs_ctx_cons_timeout(cons->id, cons->serial);
+    CHECK(cons_starts == 0);
+
+    /* it expires with a PDU session joined: a new subscription is created, and the context goes on with it */
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(cons, 1));
+    first_uri = ogs_strdup(cons->subscription_uri);
+    subsc = cons_subsc_of(cons);
+    if (subsc)
+        smf_mbs_ctx_subsc_remove(subsc);        /* expired at the MB-SMF */
+    cons_set_expiry(cons, -ogs_time_from_sec(1));
+    smf_mbs_ctx_cons_timeout(cons->id, cons->serial);
+    CHECK(cons_starts == 1);
+    CHECK(smf_mbs_ctx_cons_is_ready(cons) && !cons->renewing);
+    CHECK(cons->subscription_uri != NULL && strcmp(cons->subscription_uri, first_uri) != 0);
+    CHECK(cons->timer != NULL && cons->timer->running);
+    CHECK(smf_mbs_ctx_cons_has_joined_ue(cons, 1));
+    ogs_free(first_uri);
+
+    /* the time is not that of the expiry (a timer that was stopped): nothing is renewed */
+    smf_mbs_ctx_cons_timeout(cons->id, cons->serial - 1);
+    CHECK(cons_starts == 1);
+
+    /* the MB-SMF cannot be reached: the context stays as it was, and the subscription is tried again later */
+    smf_mbs_ctx_cons_set_starter(NULL);
+    first_uri = ogs_strdup(cons->subscription_uri);
+    cons_set_expiry(cons, -ogs_time_from_sec(1));
+    smf_mbs_ctx_cons_timeout(cons->id, cons->serial);
+    CHECK(smf_mbs_ctx_cons_is_ready(cons) && !cons->renewing);
+    CHECK(cons->subscription_uri != NULL && strcmp(cons->subscription_uri, first_uri) == 0);
+    CHECK(cons->timer != NULL && cons->timer->running);
+    CHECK(smf_mbs_ctx_cons_has_joined_ue(cons, 1));
+    ogs_free(first_uri);
+
+    cons_expiry_override = NULL;
+    ogs_free(later);
+    cons_standin_gone(mbs_sess, cons);
+    smf_mbs_ctx_cons_remove(cons);
+    cons_drain_events();
     cons_env_end();
 }
 
@@ -11775,6 +11896,7 @@ int main(void)
     test_context_status_consumer_stand_in();
     test_context_status_consumer_join();
     test_context_status_consumer_waits();
+    test_context_status_consumer_renewal();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 

@@ -82,6 +82,7 @@ typedef struct smf_mbs_ctx_cons_s {
     ogs_sbi_client_t *client;       /* of the MB-SMF that holds the subscription */
     char *subscription_uri;         /* the Location of the subscription (NULL until it is created) */
     char *expiry_time;              /* of the subscription, NULL for none */
+    bool renewing;                  /* a new subscription is being created because the one held has expired */
 
     /* what the MB-SMF reported of the context */
     OpenAPI_mbs_session_activity_status_e activity_status;
@@ -136,6 +137,11 @@ void smf_mbs_ctx_cons_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t 
  * client sender of the SBI library when none is set. A test replaces it. */
 typedef bool (*smf_mbs_ctx_cons_unsubscribe_sender_f)(ogs_sbi_client_t *client, ogs_sbi_request_t *request);
 void smf_mbs_ctx_cons_set_unsubscribe_sender(smf_mbs_ctx_cons_unsubscribe_sender_f sender);
+
+/* How a subscription for the context is put on its way (the discovery of the MB-SMF and the request): replaceable for tests, NULL for the
+ * SMF's own. Returns false when no subscription could be started. */
+typedef bool (*smf_mbs_ctx_cons_start_f)(smf_mbs_ctx_cons_t *cons);
+void smf_mbs_ctx_cons_set_starter(smf_mbs_ctx_cons_start_f starter);
 
 /* The PDU session \p sess_id joined the session (the UE is authorized by the caller); false if it had joined already */
 bool smf_mbs_ctx_cons_add_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id);
