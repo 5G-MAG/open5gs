@@ -51,21 +51,100 @@ static OpenAPI_list_t *session_id_list_build(const ogs_mbs_allowed_session_id_t 
     return list;
 }
 
+/* Whether the GPSI of one of the MSISDNs of the record is in the list of GPSIs (array of strings) */
+static bool list_has_gpsi_of(const ogs_subscription_data_t *subscription_data, const cJSON *list)
+{
+    const cJSON *item;
+    int i;
+
+    cJSON_ArrayForEach(item, list) {
+        if (!cJSON_IsString(item))
+            continue;
+        for (i = 0; i < subscription_data->num_of_msisdn; i++) {
+            char *gpsi = ogs_msprintf("%s-%s", OGS_ID_GPSI_TYPE_MSISDN, subscription_data->msisdn[i].bcd);
+            bool same = gpsi && !strcmp(gpsi, item->valuestring);
+
+            ogs_free(gpsi);
+            if (same)
+                return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * The MBS Session ID of the mbsAssistanceInfo in the PpData of the UE, when the UE is eligible: it is in the list of UEs, or
+ * there is no list (all the UEs of the group that the information was provisioned for). NULL otherwise.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.9.
+ */
+static OpenAPI_mbs_session_id_t *pp_data_session(const ogs_subscription_data_t *subscription_data)
+{
+    cJSON *pp_data, *info, *session, *list;
+    OpenAPI_mbs_session_id_t *id = NULL;
+
+    if (!subscription_data->pp_data)
+        return NULL;
+    pp_data = cJSON_Parse(subscription_data->pp_data);
+    info = pp_data ? cJSON_GetObjectItemCaseSensitive(pp_data, "mbsAssistanceInfo") : NULL;
+    session = info ? cJSON_GetObjectItemCaseSensitive(info, "mbsSessionId") : NULL;
+    list = info ? cJSON_GetObjectItemCaseSensitive(info, "assistanceInfo") : NULL;
+    if (cJSON_IsObject(session) && (!list || list_has_gpsi_of(subscription_data, list)))
+        id = OpenAPI_mbs_session_id_parseFromJSON(session);
+    cJSON_Delete(pp_data);
+    return id;
+}
+
+/* Whether the list holds an MBS Session ID of the same JSON as id */
+static bool list_has_session(OpenAPI_list_t *list, OpenAPI_mbs_session_id_t *id)
+{
+    OpenAPI_lnode_t *node;
+    cJSON *wanted = OpenAPI_mbs_session_id_convertToJSON(id);
+    bool found = false;
+
+    OpenAPI_list_for_each(list, node) {
+        cJSON *item = OpenAPI_mbs_session_id_convertToJSON(node->data);
+
+        if (item && wanted && cJSON_Compare(item, wanted, 1))
+            found = true;
+        cJSON_Delete(item);
+    }
+    cJSON_Delete(wanted);
+    return found;
+}
+
 OpenAPI_mbs_subscription_data_t *udr_mbs_subscription_data_build(const ogs_subscription_data_t *subscription_data)
 {
+    OpenAPI_list_t *assistance = NULL;
+    OpenAPI_mbs_session_id_t *from_pp_data = NULL;
+
     ogs_assert(subscription_data);
 
+    assistance = session_id_list_build(subscription_data->ue_mbs_assistance_info,
+            subscription_data->num_of_ue_mbs_assistance_info);
+
+    /* the assistance that the AF provisioned in the PpData of the UE is part of its MBS subscription data */
+    from_pp_data = pp_data_session(subscription_data);
+    if (from_pp_data) {
+        if (!assistance) {
+            assistance = OpenAPI_list_create();
+            ogs_assert(assistance);
+        }
+        if (list_has_session(assistance, from_pp_data))
+            OpenAPI_mbs_session_id_free(from_pp_data);
+        else
+            OpenAPI_list_add(assistance, from_pp_data);
+    }
+
     /*
-     * The list of the sessions that are eligible for MBS assistance is given when the record has one (O, 1..N: never an
-     * empty list), whether or not the UE is allowed to join.
+     * The list of the sessions that are eligible for MBS assistance is given when there is one (O, 1..N: never an empty
+     * list), whether or not the UE is allowed to join.
      * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.84.
      */
     return OpenAPI_mbs_subscription_data_create(
             true, subscription_data->mbs_allowed,
             session_id_list_build(subscription_data->mbs_allowed_session_id,
                 subscription_data->num_of_mbs_allowed_session_id),
-            session_id_list_build(subscription_data->ue_mbs_assistance_info,
-                subscription_data->num_of_ue_mbs_assistance_info));
+            assistance);
 }
 
 void udr_mbs_subscription_data_free(OpenAPI_mbs_subscription_data_t *data)

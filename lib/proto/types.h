@@ -196,6 +196,7 @@ bool ogs_pdu_session_id_is_valid(int psi);
 #define OGS_MBS_SERVICE_ID_STRING "mbs_service_id"
 #define OGS_QMC_CONFIG_INFO_STRING "qmc_config_info"
 #define OGS_MBSR_OPERATION_ALLOWED_STRING "mbsr_operation_allowed"
+#define OGS_PP_DATA_STRING "pp_data"
 #define OGS_MCC_STRING "mcc"
 #define OGS_MNC_STRING "mnc"
 #define OGS_SST_STRING "sst"
@@ -1052,6 +1053,14 @@ typedef struct ogs_subscription_data_s {
      * interface that provisions it.
      */
     char *mbsr_operation_allowed;
+
+    /*
+     * The provisioned parameter data of the UE (PpData of TS 29.503 V19.7.0
+     * table 6.5.6.2.2-1) as JSON text; NULL when the subscriber has none.
+     * The member "pp_data" of the subscriber document, written by the
+     * pp-data resource of the Nudr_DataRepository service (assumption A-D9).
+     */
+    char *pp_data;
 
     char *imsi;
 

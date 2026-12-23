@@ -365,6 +365,76 @@ static void test_354b5c1b5e5d_c00e023bf5cd_1a39798c7aaf_mbsr_time(void)
     cJSON_Delete(out);
 }
 
+/* A record of the UE whose GPSI is msisdn-41790000001, with the PpData that is in its subscriber document */
+static void record_with_pp_data(ogs_subscription_data_t *sd, const char *pp_data)
+{
+    memset(sd, 0, sizeof(*sd));
+    sd->num_of_msisdn = 1;
+    ogs_cpystrn(sd->msisdn[0].bcd, "41790000001", sizeof(sd->msisdn[0].bcd));
+    sd->pp_data = (char *)pp_data;
+}
+
+/* The ueMbsAssistanceInfo of the 5MBS subscription data of the record, as a JSON array (NULL when there is none) */
+static cJSON *assistance_of(ogs_subscription_data_t *sd)
+{
+    OpenAPI_mbs_subscription_data_t *data = udr_mbs_subscription_data_build(sd);
+    cJSON *json = data ? OpenAPI_mbs_subscription_data_convertToJSON(data) : NULL;
+    cJSON *list = json ? cJSON_DetachItemFromObjectCaseSensitive(json, "ueMbsAssistanceInfo") : NULL;
+
+    cJSON_Delete(json);
+    udr_mbs_subscription_data_free(data);
+    return list;
+}
+
+#define SESSION_A "{\"tmgi\":{\"mbsServiceId\":\"00000a\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}}"
+
+/*
+ * Cases 1e57a2f42964 and 5a753e69c674: the assistance that was provisioned in the PpData of the UE is part of its MBS
+ * subscription data.
+ * TS 23.247 V19.3.0 clause 7.2.9: “If the AF is authorised by the UDM to provision the UE list MBS Assistance information, the UDM resolves the GPSI to SUPI, and requests to create, update or delete the provisioned UE list MBS Assistance information as part of the MBS subscription data for each SUPI.”
+ * TS 29.503 V19.7.0 clause 6.5.6.2.27: “The IE shall be present to contain a list of UEs eligible for MBS Session assistance for the MBS session except for the case when all UEs in the external group are eligible for MBS Session assistance.”
+ */
+static void test_ue_mbs_assistance_info_follows_the_pp_data(void)
+{
+    ogs_subscription_data_t sd;
+    cJSON *list;
+
+    /* the UE is in the list of the PpData */
+    record_with_pp_data(&sd, "{\"mbsAssistanceInfo\":{\"mbsSessionId\":" SESSION_A ",\"assistanceInfo\":[\"msisdn-41790000009\",\"msisdn-41790000001\"]}}");
+    list = assistance_of(&sd);
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    CHECK(list && is_tmgi(cJSON_GetArrayItem(list, 0), "00000a", "999", "70"));
+    cJSON_Delete(list);
+
+    /* another UE is the one in the list: the session is not given for this UE */
+    record_with_pp_data(&sd, "{\"mbsAssistanceInfo\":{\"mbsSessionId\":" SESSION_A ",\"assistanceInfo\":[\"msisdn-41790000009\"]}}");
+    list = assistance_of(&sd);
+    CHECK(!list);
+
+    /* no list: all the UEs of the group that the data is provisioned for are eligible, this one too */
+    record_with_pp_data(&sd, "{\"mbsAssistanceInfo\":{\"mbsSessionId\":" SESSION_A "}}");
+    list = assistance_of(&sd);
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    cJSON_Delete(list);
+
+    /* a session that the subscriber document lists as well is given once */
+    record_with_pp_data(&sd, "{\"mbsAssistanceInfo\":{\"mbsSessionId\":" SESSION_A "}}");
+    set_id(&sd.ue_mbs_assistance_info[0], "00000a", "999", "70");
+    set_id(&sd.ue_mbs_assistance_info[1], "00000b", "999", "70");
+    sd.num_of_ue_mbs_assistance_info = 2;
+    list = assistance_of(&sd);
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 2);
+    cJSON_Delete(list);
+
+    /* no PpData, a PpData without the attribute, a PpData that is not JSON: what the record lists, nothing else */
+    record_with_pp_data(&sd, NULL);
+    CHECK(!assistance_of(&sd));
+    record_with_pp_data(&sd, "{\"stnSr\":\"x\"}");
+    CHECK(!assistance_of(&sd));
+    record_with_pp_data(&sd, "not json");
+    CHECK(!assistance_of(&sd));
+}
+
 int main(void)
 {
     ogs_core_initialize();
@@ -377,6 +447,7 @@ int main(void)
     test_bee19f397abe_e1785ed48e2b_mbsr_operation_allowed();
     test_f09606f43062_0699adc02ddd_mbsr_location();
     test_354b5c1b5e5d_c00e023bf5cd_1a39798c7aaf_mbsr_time();
+    test_ue_mbs_assistance_info_follows_the_pp_data();
 
     ogs_core_terminate();
     printf("udr-mbs-subscription: %d checks, %d failed\n", checks, failures);

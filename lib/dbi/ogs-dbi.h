@@ -30,6 +30,7 @@
 #include "dbi/session.h"
 #include "dbi/ims.h"
 #include "dbi/mbs-group.h"
+#include "dbi/pp-data.h"
 
 #undef OGS_DBI_INSIDE
 

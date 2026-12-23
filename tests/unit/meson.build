@@ -204,3 +204,12 @@ udm_subscription_data_sets_unit_exe = executable('udm-subscription-data-sets',
 
 test('udm-subscription-data-sets', udm_subscription_data_sets_unit_exe, is_parallel : false, suite: 'unit')
 
+# The provisioned parameter data of the UDR (TS 29.505 clause 5.2.14, TS 29.503 clause 6.5.6.2.2): GET and PATCH of pp-data
+udr_pp_data_unit_exe = executable('udr-pp-data',
+    sources : files('udr-pp-data-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-pp-data', udr_pp_data_unit_exe, is_parallel : false, suite: 'unit')
+

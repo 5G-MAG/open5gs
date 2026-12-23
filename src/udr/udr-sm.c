@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "nudr-handler.h"
 #include "mbs-group.h"
+#include "pp-data.h"
 
 void udr_state_initial(ogs_fsm_t *s, udr_event_t *e)
 {
@@ -146,6 +147,10 @@ void udr_state_operational(ogs_fsm_t *s, udr_event_t *e)
 
                 CASE(OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP)
                     udr_nudr_dr_handle_mbs_group(stream, request, &message);
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_PP_DATA)
+                    udr_nudr_dr_handle_pp_data(stream, request, &message);
                     break;
 
                 DEFAULT

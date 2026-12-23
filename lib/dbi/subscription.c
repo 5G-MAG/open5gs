@@ -913,6 +913,14 @@ int ogs_dbi_subscription_data(char *supi,
             if (!subscription_data->mbsr_operation_allowed)
                 ogs_error("[%s] Cannot read %s", supi,
                         OGS_MBSR_OPERATION_ALLOWED_STRING);
+        } else if (!strcmp(key, OGS_PP_DATA_STRING) &&
+                BSON_ITER_HOLDS_DOCUMENT(&iter)) {
+            /* the JSON of a PpData, see ogs_subscription_data_t */
+            if (subscription_data->pp_data)
+                ogs_free(subscription_data->pp_data);
+            subscription_data->pp_data = document_json(&iter);
+            if (!subscription_data->pp_data)
+                ogs_error("[%s] Cannot read %s", supi, OGS_PP_DATA_STRING);
         } else if (!strcmp(key, OGS_QMC_CONFIG_INFO_STRING) &&
                 BSON_ITER_HOLDS_DOCUMENT(&iter)) {
             const uint8_t *doc_data = NULL;
