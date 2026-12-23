@@ -73,6 +73,17 @@ void nef_api_handle_response(const nef_api_t *api, nef_res_t *res, ogs_sbi_strea
  * absent or names a resource the NEF does not manage.
  */
 bool nef_json_map_reference(cJSON *doc, const char *member, nef_res_kind_e kind, bool to_producer);
+/*
+ * Removes from the representation \p doc the attributes that belong to a feature of \p api that \p nef_bits (the feature numbers of the
+ * API of the NEF) does not hold; returns how many it removed.
+ */
+int nef_api_strip_ungranted(const nef_api_t *api, cJSON *doc, unsigned nef_bits);
+/*
+ * The body of the AF as the producer takes it: the attributes of the features the AF did not negotiate are removed (\p af_bits holds
+ * the features it did) and the reference of the API is mapped; true when \p doc is no longer the AF's (\p features_changed: the
+ * "suppFeat" of the body has been replaced).
+ */
+bool nef_api_map_request(const nef_api_t *api, cJSON *doc, unsigned af_bits, bool features_changed);
 
 /*
  * A notification of a producer at a callback URI of the NEF: it is relayed to the notification URI the AF gave for the

@@ -43,6 +43,7 @@ typedef enum {
 } nef_session_route_e;
 
 /* The features of the API (TS 29.522 V19.7.0 table 5.20.6-1) the NEF supports, as bits of the negotiated feature set */
+#define NEF_SESSION_FEAT_5MBS2 0x1
 #define NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA 0x2
 
 nef_session_route_e nef_session_route(const char *seg0, const char *seg1, const char *seg2);

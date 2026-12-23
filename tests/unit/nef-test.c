@@ -523,6 +523,116 @@ static void test_ingest_features(void)
 }
 
 /*
+ * An attribute that belongs to a feature is sent only if the feature is supported: the NEF does not pass on to the MBSF what an AF
+ * sent without having negotiated the feature, nor to the AF what the MBSF sent beyond the features all three support.
+ * TS 29.500 V19.7.1 clause 6.6.2: “Such attributes or enumerated values shall only be sent and such procedures shall only be applied if the corresponding feature is supported.”
+ * The attributes of the MBS User Data Ingest Session API by feature (5MBS2 is feature 3 of that API, MBSErrorHandling feature 4):
+ * TS 29.522 V19.7.0 clause 5.27.6: “Support the provisioning of the Associated Session Identifier to enable 5MBS MOCN Network Sharing scenarios (e.g., MOCN with multiple broadcast MBS sessions transmitting the same content via different Core Networks).”
+ * TS 29.522 V19.7.0 clause 5.27.6: “Support NR RedCap UE Information provisioning during MBS Distribution Session creation/update.”
+ * TS 29.522 V19.7.0 clause 5.27.6: “Support the possibility for the active periods of an MBS User Data Ingest Session to be expressed in the form of a repetition rule.”
+ * TS 29.522 V19.7.0 clause 5.27.6: “Support partial MBS Distribution Session creation/update failure management.”
+ */
+static const char *gated_session =
+    "{\"mbsUserServId\":\"u1\",\"actPeriods\":[{\"startTime\":\"2026-01-01T00:00:00Z\"}],"
+    "\"actPeriodsRepRule\":{\"x\":1},"
+    "\"mbsDisSessInfos\":{\"k1\":{\"distrMethod\":\"PACKET\",\"associatedSessionId\":{\"a\":1},\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"},"
+    "\"k2\":{\"distrMethod\":\"OBJECT\",\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"}},"
+    "\"failedDistSessions\":{\"f\":1},\"redMbsServAreaInfo\":{\"k1\":{}},\"suppFeat\":\"1c\"}";
+
+static int gated_count(cJSON *doc)
+{
+    cJSON *infos = cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), *info;
+    int n = 0;
+
+    n += cJSON_GetObjectItemCaseSensitive(doc, "actPeriodsRepRule") != NULL;
+    n += cJSON_GetObjectItemCaseSensitive(doc, "failedDistSessions") != NULL;
+    n += cJSON_GetObjectItemCaseSensitive(doc, "redMbsServAreaInfo") != NULL;
+    cJSON_ArrayForEach(info, infos) {
+        n += cJSON_GetObjectItemCaseSensitive(info, "associatedSessionId") != NULL;
+        n += cJSON_GetObjectItemCaseSensitive(info, "nrRedCapUeInfo") != NULL;
+    }
+    return n;
+}
+
+static void test_ingest_gated_attributes(void)
+{
+    const nef_api_t *api = &nef_api_mbs_ingest_session;
+    cJSON *doc = cJSON_Parse(gated_session), *info;
+
+    CHECK(gated_count(doc) == 6);
+    /* no feature: all of them go, the rest stays */
+    CHECK(nef_api_strip_ungranted(api, doc, 0) == 6);
+    CHECK(gated_count(doc) == 0);
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServId") != NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "actPeriods") != NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "suppFeat") != NULL);
+    info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), "k1");
+    CHECK(cJSON_GetObjectItemCaseSensitive(info, "distrMethod") != NULL);
+    CHECK(nef_api_strip_ungranted(api, doc, 0) == 0);
+    cJSON_Delete(doc);
+
+    /* 5MBS2 (feature 3): the repetition rule, the associated session id and the RedCap information stay */
+    doc = cJSON_Parse(gated_session);
+    CHECK(nef_api_strip_ungranted(api, doc, 0x4) == 2);
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "actPeriodsRepRule") != NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "failedDistSessions") == NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "redMbsServAreaInfo") == NULL);
+    CHECK(gated_count(doc) == 4);
+    cJSON_Delete(doc);
+
+    /* MBSErrorHandling (feature 4) alone */
+    doc = cJSON_Parse(gated_session);
+    CHECK(nef_api_strip_ungranted(api, doc, 0x8) == 4);
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "failedDistSessions") != NULL);
+    CHECK(gated_count(doc) == 2);
+    cJSON_Delete(doc);
+
+    /* both: nothing goes. The feature of the patch enhancement (5) has no attribute of its own */
+    doc = cJSON_Parse(gated_session);
+    CHECK(nef_api_strip_ungranted(api, doc, 0x4 | 0x8 | 0x10) == 0);
+    CHECK(gated_count(doc) == 6);
+    cJSON_Delete(doc);
+
+    /* an API with no feature table, a body that is no object */
+    doc = cJSON_Parse(gated_session);
+    CHECK(nef_api_strip_ungranted(&nef_api_mbs_us, doc, 0) == 0);
+    CHECK(nef_api_strip_ungranted(&nef_api_mbs_ingest_subsc, doc, 0) == 0);
+    CHECK(gated_count(doc) == 6);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("[1]");
+    CHECK(nef_api_strip_ungranted(api, doc, 0) == 0);
+    cJSON_Delete(doc);
+}
+
+/*
+ * What the producer takes: the attributes of features the AF did not negotiate are gone, the features are those of the producer, the
+ * reference to the MBS User Service is that of the producer; any of these changes makes the body the NEF's own.
+ */
+static void test_ingest_request_mapping(void)
+{
+    const nef_api_t *api = &nef_api_mbs_ingest_session;
+    cJSON *doc;
+
+    /* the id is not one the NEF manages: left as it is, but the features changed (they are those of the MBSF now) */
+    doc = cJSON_Parse("{\"mbsUserServId\":\"not-ours\",\"suppFeat\":\"9\"}");
+    CHECK(nef_api_map_request(api, doc, 0x14, true));
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"mbsUserServId\":\"not-ours\"}");
+    CHECK(!nef_api_map_request(api, doc, 0x14, false));
+    cJSON_Delete(doc);
+
+    /* an attribute of a feature the AF did not negotiate makes the body the NEF's own, even where nothing else changed */
+    doc = cJSON_Parse("{\"mbsUserServId\":\"not-ours\",\"actPeriodsRepRule\":{}}");
+    CHECK(nef_api_map_request(api, doc, 0, false));
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "actPeriodsRepRule") == NULL);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"mbsUserServId\":\"not-ours\",\"actPeriodsRepRule\":{}}");
+    CHECK(!nef_api_map_request(api, doc, 0x4, false));
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "actPeriodsRepRule") != NULL);
+    cJSON_Delete(doc);
+}
+
+/*
  * Cases 6aa4740db96d, 3984c8576b70 and 3a13cb2ef815: the status subscription API is found by its collection; the id of the ingest
  * session in its body is mapped like the id of the MBS User Service of a session, and the notification URI is the one the NEF
  * puts in its place.
@@ -881,6 +991,66 @@ static bool json_is(char *got, const char *want)
 }
 
 /*
+ * The Associated Session ID and the NR RedCap UE information of a broadcast session are the AF's to give when it supports the feature
+ * 5MBS2; they go to the MB-SMF in the MbsSession, with the features of the Nmbsmf_MBSSession API that carry them (MOCNS for the
+ * associated session, REDCAP for the RedCap information). An AF that did not negotiate the feature does not send them, and what it
+ * sent anyway is not passed on.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “within the "associatedSessionId" attribute, the Associated Session ID; and”
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “within the "nrRedCapUeInfo" attribute, the NR RedCap UE Information.”
+ * TS 29.532 V19.3.0 clause 6.2.8: “The NF service consumer may use the feature for selecting an MB-SMF supporting the NrRedCapUeInfo (as defined in 3GPP TS 29.571 [18]) and communicating the same to the NG-RAN.”
+ */
+static void test_session_5mbs2(void)
+{
+    cJSON *af;
+
+    af = cJSON_Parse("{\"afId\":\"af\",\"suppFeat\":\"1\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"associatedSessionId\":{\"a\":1},\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"}}");
+    CHECK(json_is(nef_session_build_create(af, NULL, NULL, NULL),
+            "{\"supportedFeatures\":\"3\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"associatedSessionId\":{\"a\":1},\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"}}"));
+    cJSON_Delete(af);
+
+    /* only the RedCap information: only the feature that carries it */
+    af = cJSON_Parse("{\"afId\":\"af\",\"suppFeat\":\"3\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"nrRedCapUeInfo\":\"NON_REDCAP_UE_ONLY\"}}");
+    CHECK(json_is(nef_session_build_create(af, NULL, NULL, NULL),
+            "{\"supportedFeatures\":\"2\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"nrRedCapUeInfo\":\"NON_REDCAP_UE_ONLY\"}}"));
+    cJSON_Delete(af);
+
+    af = cJSON_Parse("{\"afId\":\"af\",\"suppFeat\":\"1\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"associatedSessionId\":{\"a\":1}}}");
+    CHECK(json_is(nef_session_build_create(af, NULL, NULL, NULL),
+            "{\"supportedFeatures\":\"1\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"associatedSessionId\":{\"a\":1}}}"));
+    cJSON_Delete(af);
+
+    /* the feature not negotiated (no suppFeat, or one without it): the attributes are not passed on, no feature is named */
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"associatedSessionId\":{\"a\":1},\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"}}");
+    CHECK(json_is(nef_session_build_create(af, NULL, NULL, NULL),
+            "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true}}"));
+    cJSON_Delete(af);
+    af = cJSON_Parse("{\"afId\":\"af\",\"suppFeat\":\"2\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"}}");
+    CHECK(json_is(nef_session_build_create(af, NULL, NULL, NULL),
+            "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true}}"));
+    cJSON_Delete(af);
+
+    /* the answer to the AF has them only where the feature was negotiated */
+    {
+        const char *rsp = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
+                "\"associatedSessionId\":{\"a\":1},\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"}}";
+
+        CHECK(json_is(nef_session_af_create_rsp(rsp, NEF_SESSION_FEAT_5MBS2, true, NULL, NULL),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
+                "\"associatedSessionId\":{\"a\":1},\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"},\"suppFeat\":\"1\"}"));
+        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, false, NULL, NULL),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"}}}"));
+    }
+}
+
+/*
  * The resources of the MBSSession API are the MBS sessions collection, its individual resources, and under the same
  * collection the subscriptions.
  * TS 29.522 V19.7.0 clause 5.20.2.5.2: “Resource URI: {apiRoot}/3gpp-mbs-session/v1/mbs-sessions/subscriptions/{subscriptionId}”
@@ -960,16 +1130,10 @@ static void test_session_checks(void)
     CHECK_STR("mbsSession.extMbsServiceArea", detail);
     cJSON_Delete(doc);
 
-    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
-            "\"associatedSessionId\":\"a\"}}");
-    CHECK(nef_session_check_create(doc, &detail, &cause) == 501);
-    CHECK_STR("mbsSession.associatedSessionId", detail);
-    cJSON_Delete(doc);
-
-    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
-            "\"nrRedCapUeInfo\":\"ONLY_REDCAP\"}}");
-    CHECK(nef_session_check_create(doc, &detail, &cause) == 501);
-    CHECK_STR("mbsSession.nrRedCapUeInfo", detail);
+    /* the attributes of the feature 5MBS2 are the AF's to send: relayed when it negotiated the feature, dropped when it did not */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"suppFeat\":\"1\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"associatedSessionId\":\"a\",\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 0);
     cJSON_Delete(doc);
 
     /*
@@ -1030,9 +1194,12 @@ static void test_session_features(void)
 {
     CHECK(nef_session_negotiate(NULL) == 0);
     CHECK(nef_session_negotiate("0") == 0);
-    CHECK(nef_session_negotiate("1") == 0);
+    CHECK(nef_session_negotiate("1") == NEF_SESSION_FEAT_5MBS2);
     CHECK(nef_session_negotiate("2") == NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA);
-    CHECK(nef_session_negotiate("7") == NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA);
+    CHECK(nef_session_negotiate("3") == (NEF_SESSION_FEAT_5MBS2 | NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA));
+    /* the third feature (the MTC provider) is of the parameters provisioning, which the NEF does not serve */
+    CHECK(nef_session_negotiate("7") == (NEF_SESSION_FEAT_5MBS2 | NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA));
+    CHECK(nef_session_negotiate("4") == 0);
     CHECK(nef_session_negotiate("zz") == 0);
 }
 
@@ -1870,6 +2037,8 @@ int main(void)
     test_ingest_session_required();
     test_reference_mapping();
     test_ingest_features();
+    test_ingest_gated_attributes();
+    test_ingest_request_mapping();
     test_status_subscription_api();
     test_callback_uri();
     test_notification_request();
@@ -1881,6 +2050,7 @@ int main(void)
     test_session_route();
     test_session_checks();
     test_session_features();
+    test_session_5mbs2();
     test_session_translation();
     test_session_policy_authorization();
     test_groupmsg_route();

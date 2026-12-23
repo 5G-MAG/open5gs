@@ -287,16 +287,76 @@ bool nef_json_map_reference(cJSON *doc, const char *member, nef_res_kind_e kind,
 }
 
 /*
+ * The attributes of the MBS User Data Ingest Session API that belong to a feature: where in the body (the top level, or the values of
+ * the map of distribution sessions), their name, and the feature of the API of the NEF (its bit).
+ */
+static const struct {
+    bool in_distribution_sessions;
+    const char *name;
+    unsigned feature;
+} ingest_gated[] = {
+    { false, "actPeriodsRepRule", 1u << 2 },                /* 5MBS2 */
+    { true, "associatedSessionId", 1u << 2 },
+    { true, "nrRedCapUeInfo", 1u << 2 },
+    { false, "failedDistSessions", 1u << 3 },               /* MBSErrorHandling */
+    { false, "redMbsServAreaInfo", 1u << 3 },
+};
+
+/*
+ * Attributes of a feature are sent only if the feature is supported.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 6.6.2.
+ */
+int nef_api_strip_ungranted(const nef_api_t *api, cJSON *doc, unsigned nef_bits)
+{
+    cJSON *infos, *info;
+    int i, n = 0;
+
+    if (api->features != mbs_ingest_features || !cJSON_IsObject(doc))
+        return 0;
+
+    infos = cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos");
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(ingest_gated); i++) {
+        if (nef_bits & ingest_gated[i].feature)
+            continue;
+        if (!ingest_gated[i].in_distribution_sessions) {
+            if (cJSON_GetObjectItemCaseSensitive(doc, ingest_gated[i].name)) {
+                cJSON_DeleteItemFromObjectCaseSensitive(doc, ingest_gated[i].name);
+                n++;
+            }
+        } else if (cJSON_IsObject(infos)) {
+            cJSON_ArrayForEach(info, infos) {
+                if (cJSON_IsObject(info) && cJSON_GetObjectItemCaseSensitive(info, ingest_gated[i].name)) {
+                    cJSON_DeleteItemFromObjectCaseSensitive(info, ingest_gated[i].name);
+                    n++;
+                }
+            }
+        }
+    }
+
+    return n;
+}
+
+bool nef_api_map_request(const nef_api_t *api, cJSON *doc, unsigned af_bits, bool features_changed)
+{
+    bool changed = features_changed;
+
+    if (nef_api_strip_ungranted(api, doc, af_bits) > 0)
+        changed = true;
+    if (api->ref_member)
+        changed = nef_json_map_reference(doc, api->ref_member, api->ref_kind, true) || changed;
+
+    return changed;
+}
+
+/*
  * The body to send to the producer, NULL if it is the AF's: the reference of the API is mapped when it names a resource of the
  * NEF, and the notification URI of the AF is replaced by the callback URI of the NEF, so the notifications come to the NEF.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.6.9.
  */
-static char *producer_body(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, cJSON *doc, bool features_changed)
+static char *producer_body(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, cJSON *doc, unsigned af_bits,
+        bool features_changed)
 {
-    bool changed = features_changed;
-
-    if (api->ref_member)
-        changed = nef_json_map_reference(doc, api->ref_member, api->ref_kind, true);
+    bool changed = nef_api_map_request(api, doc, af_bits, features_changed);
 
     if (api->notif_member) {
         cJSON *uri = cJSON_GetObjectItemCaseSensitive(doc, api->notif_member);
@@ -456,7 +516,7 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
             }
             res->pending_features = bits;
             res->pending_features_given = named;
-            mapped = producer_body(api, res, stream, doc, named);
+            mapped = producer_body(api, res, stream, doc, bits, named);
             cJSON_Delete(doc);
             forward(api, res, stream, OGS_SBI_HTTP_METHOD_POST, OGS_SBI_CONTENT_JSON_TYPE,
                     mapped ? mapped : request->http.content);
@@ -512,7 +572,8 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
         }
         res->pending_features = bits;
         res->pending_features_given = named;
-        mapped = producer_body(api, res, stream, doc, named);
+        /* a PUT settles the features of the resource anew, a PATCH is judged by those it has */
+        mapped = producer_body(api, res, stream, doc, put ? bits : res->supp_feat, named);
         cJSON_Delete(doc);
 
         if (res->pending_body)
@@ -561,6 +622,9 @@ static char *af_body(const nef_api_t *api, nef_res_t *res, const char *content, 
             bool given = negotiated_now ? res->pending_features_given : res->supp_feat_given;
 
             changed = nef_api_features_to_af(api, doc, bits, given, &effective) || changed;
+            /* a body that follows the negotiation (a GET, a PATCH) holds what the resource negotiated, the one that settles it what came out of it */
+            if (nef_api_strip_ungranted(api, doc, negotiated_now ? effective : res->supp_feat) > 0)
+                changed = true;
             if (negotiated_now) {
                 res->supp_feat = effective;
                 res->supp_feat_given = given;

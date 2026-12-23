@@ -42,8 +42,15 @@ static const char *const mbsmf_extension[] = { "mbsSecurityContext", "contactPcf
 /* The attributes of the subscription the consumer gives and the producer does not return */
 static const char *const subsc_write_only[] = { "notifyUri", "notifyCorrelationId", "nfcInstanceId", NULL };
 
+/* The attributes of the MbsSession that belong to the feature 5MBS2 of the NEF API */
+static const char *const session_5mbs2[] = { "associatedSessionId", "nrRedCapUeInfo", NULL };
+
 /* The attributes of a creation request that the NEF does not serve yet: refused, never ignored */
-static const char *const create_unserved[] = { "extMbsServiceArea", "associatedSessionId", "nrRedCapUeInfo", NULL };
+static const char *const create_unserved[] = { "extMbsServiceArea", NULL };
+
+/* The features of the Nmbsmf_MBSSession API that carry the attributes of the feature 5MBS2 of the NEF API (TS 29.532 clause 6.2.8) */
+#define MBSMF_FEAT_MOCNS 0x1
+#define MBSMF_FEAT_REDCAP 0x2
 
 static int bad_request(const char *name, const char **detail, const char **cause, const char *why)
 {
@@ -135,8 +142,7 @@ static int check_subscription(cJSON *subsc, const char *prefix, const char **det
 
 /*
  * A creation request carries afId and mbsSession, which holds the service type and either the identifier of the session or the
- * request to allocate one; the service area as a geographic area or civic address needs a translation the NEF does not have,
- * and the Rel-18 attributes need the feature 5MBS2, which the NEF does not offer.
+ * request to allocate one; the service area as a geographic area or civic address needs a translation the NEF does not have.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
  */
 int nef_session_check_create(cJSON *doc, const char **detail, const char **cause)
@@ -229,7 +235,7 @@ unsigned nef_session_negotiate(const char *supp_feat)
     if (!end || *end)
         return 0;
 
-    return (unsigned)(bits & NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA);
+    return (unsigned)(bits & (NEF_SESSION_FEAT_5MBS2 | NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA));
 }
 
 char *nef_session_build_create(cJSON *af, const char *callback, const char *tmgi_text, cJSON *pcf)
@@ -237,6 +243,7 @@ char *nef_session_build_create(cJSON *af, const char *callback, const char *tmgi
     cJSON *session = cJSON_GetObjectItemCaseSensitive(af, "mbsSession"), *copy = NULL, *doc = NULL, *subsc = NULL;
     cJSON *tmgi = tmgi_text ? cJSON_Parse(tmgi_text) : NULL, *item = NULL;
     char *text = NULL;
+    unsigned mbsmf_features = 0;
 
     if (!cJSON_IsObject(session)) {
         cJSON_Delete(tmgi);
@@ -246,6 +253,20 @@ char *nef_session_build_create(cJSON *af, const char *callback, const char *tmgi
     copy = cJSON_Duplicate(session, 1);
     ogs_assert(copy);
     strip(copy, mbsmf_extension);
+    /*
+     * The Associated Session ID and the NR RedCap UE information belong to the feature 5MBS2: they go on, with the features of the
+     * MB-SMF API that carry them, when the AF negotiated it, and are dropped when it did not.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+     */
+    if (cJSON_IsString(cJSON_GetObjectItemCaseSensitive(af, "suppFeat")) &&
+            (nef_session_negotiate(cJSON_GetObjectItemCaseSensitive(af, "suppFeat")->valuestring) & NEF_SESSION_FEAT_5MBS2)) {
+        if (cJSON_GetObjectItemCaseSensitive(copy, "associatedSessionId"))
+            mbsmf_features |= MBSMF_FEAT_MOCNS;
+        if (cJSON_GetObjectItemCaseSensitive(copy, "nrRedCapUeInfo"))
+            mbsmf_features |= MBSMF_FEAT_REDCAP;
+    } else {
+        strip(copy, session_5mbs2);
+    }
     if (cJSON_IsObject(tmgi)) {
         cJSON *id = session_id_with_tmgi(cJSON_GetObjectItemCaseSensitive(copy, "mbsSessionId"), tmgi_text);
 
@@ -266,6 +287,12 @@ char *nef_session_build_create(cJSON *af, const char *callback, const char *tmgi
 
     doc = cJSON_CreateObject();
     ogs_assert(doc);
+    if (mbsmf_features) {
+        char feat[16];
+
+        snprintf(feat, sizeof(feat), "%x", mbsmf_features);
+        cJSON_AddStringToObject(doc, "supportedFeatures", feat);
+    }
     cJSON_AddItemToObject(doc, "mbsSession", copy);
     text = cJSON_PrintUnformatted(doc);
     ogs_assert(text);
@@ -299,6 +326,8 @@ char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bo
         cJSON_DeleteItemFromObjectCaseSensitive(session, "redMbsServArea");
         cJSON_DeleteItemFromObjectCaseSensitive(session, "extRedMbsServArea");
     }
+    if (!(features & NEF_SESSION_FEAT_5MBS2))
+        strip(session, session_5mbs2);
     subsc = cJSON_GetObjectItemCaseSensitive(session, "mbsSessionSubsc");
     if (cJSON_IsObject(subsc)) {
         strip(subsc, subsc_write_only);
