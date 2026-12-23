@@ -1376,6 +1376,10 @@ int amf_namf_comm_handle_ue_context_transfer_request(
         UeContext.session_context_list = SessionContextList;
     }
 
+    /* The MBSR operation data of the subscription go to the new AMF in the UE context.
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 6.1.6.2.25. */
+    UeContext.mbsr_operation_allowed = amf_ue->mbsr.operation_allowed;
+
     /* TODO ueRadioCapability */
 
     response = ogs_sbi_build_response(&sendmsg, status);
@@ -1527,6 +1531,11 @@ int amf_namf_comm_handle_ue_context_transfer_response(
         if (UeContext->mm_context_list)
             amf_ue_save_to_release_session_list(amf_ue);
     }
+    /* The MBSR operation data of the old AMF are those of the UE until the subscription data are read.
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 6.1.6.2.25. */
+    if (UeContext->mbsr_operation_allowed)
+        amf_ue_set_mbsr_operation_allowed(amf_ue, UeContext->mbsr_operation_allowed);
+
     /* TODO ueRadioCapability */
 
     return OGS_OK;

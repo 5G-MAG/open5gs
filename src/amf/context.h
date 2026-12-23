@@ -398,6 +398,7 @@ struct amf_ue_s {
         bool node;
         int indicated;      /* the MBSRAI that the UE has last been told (AMF_MBSR_*) */
         bool tell_ran;      /* the DOWNLINK NAS TRANSPORT that is built carries the status to the NG-RAN node too */
+        OpenAPI_mbsr_operation_allowed_t *operation_allowed; /* the data as the subscription (or the old AMF) gave them */
     } mbsr;
 
     struct {

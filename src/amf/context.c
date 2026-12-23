@@ -2199,6 +2199,9 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     OGS_ASN_CLEAR_DATA(&amf_ue->handover.container);
     OGS_ASN_CLEAR_DATA(&amf_ue->handover.dummy_transfer);
 
+    if (amf_ue->mbsr.operation_allowed)
+        OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.operation_allowed);
+
     /* Delete All Timers */
     CLEAR_AMF_UE_ALL_TIMERS(amf_ue);
     ogs_timer_delete(amf_ue->t3513.timer);
@@ -2823,8 +2826,15 @@ void amf_ue_set_mbsr_operation_allowed(
 
     amf_ue->mbsr.allowed = false;
     amf_ue->mbsr.restricted = false;
+    if (amf_ue->mbsr.operation_allowed) {
+        OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.operation_allowed);
+        amf_ue->mbsr.operation_allowed = NULL;
+    }
     if (!mbsr_operation_allowed)
         return;
+
+    /* the data are kept as they came, for the UE context transfer to give them to the new AMF */
+    amf_ue->mbsr.operation_allowed = OpenAPI_mbsr_operation_allowed_copy(NULL, mbsr_operation_allowed);
 
     /* The subscriber is allowed when mbsrOperationAllowedInd is true, with the location or time information that
      * restricts it as the AMF cannot interpret it (the Area Codes are interpreted into TAIs by the AMF, how is open).
