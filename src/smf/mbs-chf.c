@@ -18,6 +18,8 @@
  */
 
 #include "mbs-chf.h"
+#include "mbs-pcc.h"
+#include "mbs-charging.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -394,8 +396,13 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(const smf_mbs_
             OpenAPI_mbs_session_activity_status_NULL, NULL);
 }
 
-static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool with_mbs)
+static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool with_mbs,
+        OpenAPI_metering_method_e method)
 {
+    /* the counts that the method meters: the duration, the volume, or both; an event has neither */
+    bool metered_time = method == OpenAPI_metering_method_DURATION || method == OpenAPI_metering_method_DURATION_VOLUME;
+    bool metered_volume = method == OpenAPI_metering_method_VOLUME || method == OpenAPI_metering_method_DURATION_VOLUME;
+
     OpenAPI_list_t *triggers = OpenAPI_list_create();
     OpenAPI_mbs_container_information_t *info = NULL;
     OpenAPI_established_connection_info_t *est = NULL;
@@ -429,24 +436,30 @@ static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool
     }
 
     return OpenAPI_used_unit_container_create(OpenAPI_quota_management_indicator_NULL, triggers,
-            ogs_sbi_gmtime_string(c->timestamp), true, (int)c->seconds, c->has_volume, (long)c->downlink_volume,
-            (int)c->seq, info);
+            ogs_sbi_gmtime_string(c->timestamp), metered_time, metered_time ? (int)c->seconds : 0,
+            metered_volume && c->has_volume, metered_volume ? (long)c->downlink_volume : 0, (int)c->seq, info);
 }
 
 /* The Used Unit Containers go into the Multiple Unit Usage of the rating group (TS 32.279 table 6.1.1.2-1: "Multiple Unit
  * Usage | OC", "Rating Group | M", "Used Unit Container | OC") */
-static OpenAPI_list_t *build_usage(struct smf_mbs_chf_s *chf, bool with_mbs)
+static OpenAPI_list_t *build_usage(struct smf_mbs_chf_s *chf, const smf_mbs_sess_t *mbs_sess, bool with_mbs)
 {
     OpenAPI_list_t *usage, *list;
+    OpenAPI_metering_method_e method = smf_mbs_charging_metering_method(mbs_sess);
     container_t *c;
+    uint32_t rating_group = 0;
 
     if (ogs_list_empty(&chf->inflight))
         return NULL;
+    /* Why: the rating group of the MBS charging data of the decision counts the usage, else the configured one.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.6.2.13. */
+    if (!smf_mbs_pcc_charging(mbs_sess, &rating_group, NULL) || !rating_group)
+        rating_group = conf.rating_group;
     list = OpenAPI_list_create();
     ogs_list_for_each(&chf->inflight, c)
-        OpenAPI_list_add(list, build_container(c, with_mbs));
+        OpenAPI_list_add(list, build_container(c, with_mbs, method));
     usage = OpenAPI_list_create();
-    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)conf.rating_group, NULL, list, NULL));
+    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)rating_group, NULL, list, NULL));
     return usage;
 }
 
@@ -510,7 +523,7 @@ ogs_sbi_request_t *smf_nchf_convergedcharging_build(smf_mbs_sess_t *mbs_sess, vo
             ogs_sbi_gmtime_string(now), (int)chf->invocation_seq, false, 0,
             op == SMF_MBS_CHF_OP_CREATE ? build_notify_uri(mbs_sess) : NULL,
             op == SMF_MBS_CHF_OP_CREATE ? ogs_strdup(SMF_MBS_CHF_SUPP_FEAT_5MBS_CH) : NULL, NULL,
-            build_usage(chf, with_mbs), triggers, with_mbs ? build_mbs_info(mbs_sess, op, now) : NULL);
+            build_usage(chf, mbs_sess, with_mbs), triggers, with_mbs ? build_mbs_info(mbs_sess, op, now) : NULL);
     ogs_assert(req);
 
     memset(&message, 0, sizeof(message));

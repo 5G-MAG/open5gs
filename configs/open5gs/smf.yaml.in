@@ -30,6 +30,10 @@ smf:
 #    enabled: true
 #    volumeThreshold: 1000000000
 #    period: 3600
+#    # meteringMethod (optional): the metering method for an MBS session whose MBS charging data (TS 29.537 clause 6.1.6.2.13)
+#    # gives none: DURATION, VOLUME, DURATION_VOLUME (the default) or EVENT. The rating group of that data, when it gives one,
+#    # replaces the ratingGroup of `chf` below.
+#    meteringMethod: DURATION_VOLUME
 #    # Converged charging of the MBS sessions at a CHF (TS 32.279 clause 5.2.1.1, the service Nchf_ConvergedCharging of
 #    # TS 32.291): off when `chf` is absent, and needs `enabled: true`. All four keys are required, no clause names a value.
 #    # selection: how the CHF is selected (TS 32.279 clause 5.1.5), nrf (discovery at the NRF), local (the apiRoot in uri) or

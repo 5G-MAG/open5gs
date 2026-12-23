@@ -52,6 +52,7 @@ static int checks, failures;
     } \
 } while (0)
 
+
 /* A configuration that gives the SMF context what the MBS functions read: two tracking areas of two
  * PLMNs (the first listed is 001/01), one slice. No socket is opened. */
 static const char *test_config =
@@ -139,6 +140,7 @@ static int smf_context_setup(void)
     return OGS_OK;
 }
 
+
 /* Parses the N4mb Session Establishment Request built for mbs_sess. The parsed IEs point into the packet,
  * so both are kept until the next call. */
 static ogs_pfcp_message_t *build_and_parse_establishment(smf_mbs_sess_t *mbs_sess)
@@ -166,6 +168,7 @@ static ogs_pfcp_message_t *build_and_parse_establishment(smf_mbs_sess_t *mbs_ses
     return message;
 }
 
+
 static OpenAPI_patch_item_t *patch_item(OpenAPI_patch_operation_e op, const char *path, const char *from,
         const char *value_json)
 {
@@ -184,6 +187,7 @@ static void free_patch_items(OpenAPI_list_t *items)
         OpenAPI_patch_item_free(node->data);
     OpenAPI_list_free(items);
 }
+
 
 static const char *const area_1_text =
     "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}";
@@ -293,6 +297,7 @@ static ogs_pfcp_message_t *build_and_parse_modification(smf_mbs_sess_t *mbs_sess
     mod.flows = flows;
     return build_and_parse_modification_of(mbs_sess, &mod);
 }
+
 
 /* The N2 SM information of the MBS session, decoded: the QoS flow item of one QFI, NULL when there is none. The message
  * is kept until the next call. */
@@ -472,6 +477,9 @@ static const char *json_text(cJSON *object, const char *name)
 
     return cJSON_IsString(item) ? item->valuestring : NULL;
 }
+
+static const char *const arp_5 = "\"arp\":{\"priorityLevel\":5,\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}";
+static const char *const arp_3 = "\"arp\":{\"priorityLevel\":3,\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}";
 
 /* Cases 617fb3b6bdc9, f457b5b9e75d and 85587a880cd0: a decision with MBS PCC rules gives the MBS QoS flows of the
  * session: the rules with the same binding parameters are bound to one flow, each flow has a new QFI, a PDR and a QER at
@@ -1214,6 +1222,141 @@ static void test_85587a880cd0_a_dynamic_5qi_has_a_dynamic_descriptor(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* --- charging: the CHF of the tests builds and parses the requests, never sends them --- */
+
+static struct {
+    int sends;
+    cJSON *body;
+} chf_test;
+
+static bool chf_test_sender(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_op_e op,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), void *data)
+{
+    ogs_sbi_request_t *request = build(mbs_sess, data);
+
+    if (!request)
+        return false;
+    chf_test.sends++;
+    if (chf_test.body)
+        cJSON_Delete(chf_test.body);
+    chf_test.body = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    ogs_sbi_request_free(request);
+    return true;
+}
+
+static void chf_test_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
+{
+}
+
+/* The charging session of the MBS session is open at the CHF: the Initial is answered with 201 */
+static void chf_test_open(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_sbi_message_t msg;
+    cJSON *json;
+    bool go_on = false;
+
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+    memset(&msg, 0, sizeof(msg));
+    msg.res_status = 201;
+    msg.http.location = (char *)"http://chf.example:7790/nchf-convergedcharging/v3/chargingdata/42";
+    json = cJSON_Parse("{\"invocationTimeStamp\":\"2026-12-01T10:00:00Z\",\"invocationSequenceNumber\":1}");
+    msg.ChargingDataResponse = OpenAPI_charging_data_response_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(msg.ChargingDataResponse != NULL);
+    smf_mbs_chf_handle_response(mbs_sess, (int)SMF_MBS_CHF_OP_CREATE, &msg);
+    if (msg.ChargingDataResponse)
+        OpenAPI_charging_data_response_free(msg.ChargingDataResponse);
+}
+
+/* The Termination of the session as JSON, after the usage of 5 octets and the end of a connection */
+static cJSON *chf_test_container_after_usage(smf_mbs_sess_t *mbs_sess, cJSON **usage)
+{
+    cJSON *mu;
+
+    smf_mbs_chf_take_volume(mbs_sess, 5);
+    smf_mbs_chf_connection_event(mbs_sess, true, "{\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"000001\"},"
+            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}", false);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    mu = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(chf_test.body, "multipleUnitUsage"), 0);
+    if (usage)
+        *usage = mu;
+    return cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(mu, "usedUnitContainer"), 0);
+}
+
+/* Case b617669286cc: the rating group and the metering method of the MBS charging data of the decision are those of the
+ * charging of the session; without them the configured rating group and the pre-configured metering method apply.
+ * TS 29.537 V19.4.0 clause 6.1.6.2.13: "Contains the identifier of the applicable rating group."
+ * TS 29.537 V19.4.0 clause 6.1.6.2.13: "If the attribute is not present, then the metering method pre-configured at the MB-SMF shall be applicable as a default metering method." */
+static void test_b617669286cc_the_decision_gives_the_rating_group_and_the_metering_method(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_pcc_result_t result;
+    cJSON *usage = NULL, *container;
+    OpenAPI_metering_method_e method;
+    uint32_t rating_group = 0;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    CHECK(smf_mbs_charging_set_metering_method(NULL));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    /* a decision whose charging data has both: the usage is counted for rating group 99 and only its volume is metered */
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"],"
+                "\"refMbsChgData\":[\"chg-1\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9}},"
+                "\"mbsChargingData\":{\"chg-1\":{\"mbsChgId\":\"chg-1\",\"mbsRatingGrp\":99,"
+                "\"meteringMethod\":\"VOLUME\"}}}", &result));
+    smf_mbs_pcc_result_clear(&result);
+    CHECK(smf_mbs_pcc_charging(mbs_sess, &rating_group, &method) && rating_group == 99 &&
+            method == OpenAPI_metering_method_VOLUME);
+    CHECK(smf_mbs_charging_metering_method(mbs_sess) == OpenAPI_metering_method_VOLUME);
+    chf_test_open(mbs_sess);
+    container = chf_test_container_after_usage(mbs_sess, &usage);
+    CHECK(usage && cJSON_GetObjectItemCaseSensitive(usage, "ratingGroup") &&
+            cJSON_GetObjectItemCaseSensitive(usage, "ratingGroup")->valueint == 99);
+    CHECK(container && cJSON_GetObjectItemCaseSensitive(container, "downlinkVolume") != NULL);
+    CHECK(container && cJSON_GetObjectItemCaseSensitive(container, "time") == NULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* the charging data without a metering method: the configured one, here DURATION, meters the time only */
+    CHECK(smf_mbs_charging_set_metering_method("DURATION"));
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"],"
+                "\"refMbsChgData\":[\"chg-1\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":9}},"
+                "\"mbsChargingData\":{\"chg-1\":{\"mbsChgId\":\"chg-1\",\"mbsRatingGrp\":99}}}", &result));
+    smf_mbs_pcc_result_clear(&result);
+    CHECK(smf_mbs_charging_metering_method(mbs_sess) == OpenAPI_metering_method_DURATION);
+    chf_test_open(mbs_sess);
+    container = chf_test_container_after_usage(mbs_sess, &usage);
+    CHECK(container && cJSON_GetObjectItemCaseSensitive(container, "time") != NULL);
+    CHECK(container && cJSON_GetObjectItemCaseSensitive(container, "downlinkVolume") == NULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* no decision: the rating group of the configuration, the default method that keeps the time and the volume */
+    CHECK(smf_mbs_charging_set_metering_method(NULL));
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_charging_metering_method(mbs_sess) == OpenAPI_metering_method_DURATION_VOLUME);
+    chf_test_open(mbs_sess);
+    container = chf_test_container_after_usage(mbs_sess, &usage);
+    CHECK(usage && cJSON_GetObjectItemCaseSensitive(usage, "ratingGroup") &&
+            cJSON_GetObjectItemCaseSensitive(usage, "ratingGroup")->valueint == 7);
+    CHECK(container && cJSON_GetObjectItemCaseSensitive(container, "time") != NULL);
+    CHECK(container && cJSON_GetObjectItemCaseSensitive(container, "downlinkVolume") != NULL);
+    smf_mbs_sess_release(mbs_sess);
+    CHECK(!smf_mbs_charging_set_metering_method("MONTHLY"));
+    smf_mbs_chf_set_sender(NULL);
+}
+
 /* Case 0c7a829bf046: the reports that wait for the PCF go in one request, the Update of the Association, and the answer to it
  * is the 200 of the Update.
  * TS 29.537 V19.4.0 clause 5.2.4.1: “In order to do so, the NF service consumer (MB-SMF) shall trigger the MBS Policy Association Update procedure defined in clause 5.2.2.3.2 and include within the "mbsErrorReport" attribute of the MbsPolicyCtxtDataUpdate data structure the necessary information on the failure(s) that occurred within one or more MBS Report instance(s), each one of them encoded using the MbsReport data structure that shall include:” */
@@ -1282,6 +1425,7 @@ int main(void)
     test_749facc3dbd3_5f87373b3f91_a_removed_rate_is_removed_with_a_null_length();
     test_349aee201a6f_e3d51cf39a5b_the_qos_decision_overrides_the_values_of_the_5qi();
     test_85587a880cd0_a_dynamic_5qi_has_a_dynamic_descriptor();
+    test_b617669286cc_the_decision_gives_the_rating_group_and_the_metering_method();
     test_0c7a829bf046_the_reports_that_wait_go_in_one_request();
 
     printf("smf-mbs-pcc: %d checks, %d failed\n", checks, failures);

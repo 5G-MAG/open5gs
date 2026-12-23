@@ -1268,7 +1268,7 @@ int smf_context_parse_config(void)
                      * unless `enabled: true`; the volume threshold (octets) and the period (seconds) of the URR
                      * are the operator's and required with it: no clause names a value (rule 12). */
                     ogs_yaml_iter_t charging_iter;
-                    const char *enabled = NULL, *volume = NULL, *period = NULL;
+                    const char *enabled = NULL, *volume = NULL, *period = NULL, *metering = NULL;
                     /* TS 32.279 V19.0.0 clause 5.2.1.1: "Converged charging may be performed by the MB-SMF interacting with
                      * CHF using Nchf": smf.mbsCharging.chf holds what the text leaves to the operator (clause 5.1.5, the CHF
                      * selection; TS 32.290 V19.5.0 clause 5.5.1.1, the failure handling "may be locally configured"; the
@@ -1286,6 +1286,10 @@ int smf_context_parse_config(void)
                             volume = ogs_yaml_iter_value(&charging_iter);
                         } else if (!strcmp(charging_key, "period")) {
                             period = ogs_yaml_iter_value(&charging_iter);
+                        } else if (!strcmp(charging_key, "meteringMethod")) {
+                            /* Why: the metering method that applies when the decision names none.
+                             * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.6.2.13. */
+                            metering = ogs_yaml_iter_value(&charging_iter);
                         } else if (!strcmp(charging_key, "chf")) {
                             ogs_yaml_iter_t chf_iter;
 
@@ -1317,6 +1321,11 @@ int smf_context_parse_config(void)
                                 "enabled is true or false; with true, volumeThreshold (octets) and period (seconds) "
                                 "are positive numbers", enabled ? enabled : "", volume ? volume : "",
                                 period ? period : "");
+                        return OGS_ERROR;
+                    }
+                    if (!smf_mbs_charging_set_metering_method(metering)) {
+                        ogs_error("`smf.mbsCharging.meteringMethod` [%s] is not acceptable: DURATION, VOLUME, "
+                                "DURATION_VOLUME or EVENT", metering);
                         return OGS_ERROR;
                     }
                     if (has_chf && (!enabled || strcmp(enabled, "true") ||
