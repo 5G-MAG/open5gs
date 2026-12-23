@@ -10918,6 +10918,69 @@ static void test_release_is_told_at_the_next_user_plane_activation(void)
     smf_ue_remove(smf_ue);
 }
 
+/* TS 23.502 V19.10.0 clause 4.3.4.2: "If the PDU Session Release is initiated by the SMF or the PCF, the SMF invokes the
+ * Namf_Communication_N1N2MessageTransfer service operation (N1 SM container (PDU Session Release Command), skip indicator)."
+ *
+ * TS 24.501 V19.8.0 clause 6.3.3.2: “If the network-requested PDU session release procedure is not triggered by a
+ * UE-requested PDU session release procedure, the SMF shall set the PTI IE of the PDU SESSION RELEASE COMMAND message to
+ * "No procedure transaction identity assigned".”
+ *
+ * The UE of a PDU session that the PCF ends is told, and leaves its multicast MBS sessions with it. */
+static void test_release_by_the_pcf_is_told_to_the_ue(void)
+{
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_wait_pfcp_deletion);
+    ogs_pfcp_node_t *node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+    ogs_pfcp_xact_t *xact, *answered = NULL;
+    ogs_pfcp_message_t message;
+    ogs_pfcp_header_t h;
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    smf_event_t e;
+
+    ogs_assert(node);
+    ogs_pfcp_xact_init();
+    sess->pfcp_node = node;
+    sess->pti = 9;      /* of an earlier request of the UE */
+    n1n2_sent_reset();
+
+    CHECK(smf_5gc_pfcp_send_session_deletion_request(sess, NULL, OGS_PFCP_DELETE_TRIGGER_PCF_INITIATED) == OGS_OK);
+    xact = ogs_list_last(&node->local_list);
+    ogs_assert(xact);
+    memset(&h, 0, sizeof(h));
+    h.type = OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE;
+    h.sqn = OGS_PFCP_XID_TO_SQN(xact->xid);
+    ogs_assert(ogs_pfcp_xact_receive(node, &h, &answered) == OGS_OK && answered == xact);
+    memset(&message, 0, sizeof(message));
+    message.h.type = OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE;
+    message.pfcp_session_deletion_response.cause.presence = 1;
+    message.pfcp_session_deletion_response.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    memset(&e, 0, sizeof(e));
+    e.h.id = SMF_EVT_N4_MESSAGE;
+    e.sess_id = sess->id;
+    e.pfcp_xact_id = xact->id;
+    e.pfcp_message = &message;
+    smf_gsm_state_wait_pfcp_deletion(&sess->sm, &e);
+
+    CHECK(sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_wait_5gc_n1_n2_release);
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.state == SMF_UE_OR_NETWORK_REQUESTED_PDU_SESSION_RELEASE);
+    CHECK(n1n2_sent.n1 && n1n2_sent.n2);
+    if (n1n2_sent.n1) {
+        copy = ogs_pkbuf_copy(n1n2_sent.n1);
+        memset(&nas, 0, sizeof(nas));
+        CHECK(ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+        CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_RELEASE_COMMAND);
+        CHECK(nas.gsm.h.pdu_session_identity == sess->psi);
+        CHECK(nas.gsm.h.procedure_transaction_identity == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED);
+        CHECK(nas.gsm.pdu_session_release_command.gsm_cause == OGS_5GSM_CAUSE_REGULAR_DEACTIVATION);
+        ogs_pkbuf_free(copy);
+    }
+
+    n1n2_sent_reset();
+    ogs_pfcp_xact_delete_all(node);
+    ogs_pfcp_xact_final();
+    smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
+}
+
 /* TS 24.501 V19.8.0 clause 6.3.2.2: the SMF "shall set the Rejection cause for each of those Received MBS information with
  * the reason of rejection". A join of an MBS session that is being released is rejected with the cause of the release: the
  * UE would not be told of it. */
@@ -11747,6 +11810,7 @@ int main(void)
     test_release_of_a_multicast_session_removes_its_ues();
     test_release_is_told_at_the_next_user_plane_activation();
     test_join_of_a_session_being_released_is_rejected();
+    test_release_by_the_pcf_is_told_to_the_ue();
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();
     test_activation_reaches_only_the_deactivated_user_planes();
