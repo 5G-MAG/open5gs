@@ -349,6 +349,19 @@ int smf_mbs_nas_build_received_mbs_container(
     return count;
 }
 
+bool smf_mbs_nas_names_session_to_ngran(ogs_list_t *list)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    ogs_list_for_each(list, info) {
+        if (info->recognized && info->mbs_sess_found && !info->rejection_cause &&
+                (info->operation == SMF_MBS_NAS_OPERATION_JOIN || info->operation == SMF_MBS_NAS_OPERATION_LEAVE))
+            return true;
+    }
+
+    return false;
+}
+
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list)
 {
     smf_mbs_nas_session_info_t *info = NULL, *next = NULL;

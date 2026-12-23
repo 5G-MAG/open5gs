@@ -113,6 +113,10 @@ int smf_mbs_nas_parse_requested_mbs_container(
 /* Free every entry added by smf_mbs_nas_parse_requested_mbs_container(). */
 void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
 
+/* Whether the N2 SM information that goes with the answer to the entries names an MBS session: a join that the SMF accepts, or a leave,
+ * of an MBS session it holds. A request none of whose entries is one (the joins are all rejected) has no N2 SM information. */
+bool smf_mbs_nas_names_session_to_ngran(ogs_list_t *list);
+
 /*
  * Build the contents of the Received MBS container IE (TS 24.501 V19.8.0
  * clause 9.11.4.31) that answers the entries of a Requested MBS container, one

@@ -883,7 +883,8 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
              * reported to the gNB. */
             if (!mbs_nas_session_info->recognized ||
                 mbs_nas_session_info->operation != SMF_MBS_NAS_OPERATION_JOIN ||
-                !mbs_nas_session_info->mbs_sess_found)
+                !mbs_nas_session_info->mbs_sess_found ||
+                mbs_nas_session_info->rejection_cause)
                 continue;
 
             if (!mbs_ie) {
