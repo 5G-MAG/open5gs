@@ -21,6 +21,7 @@
 #include "event.h"
 #include "gsm-build.h"
 #include "mbs-nas.h"
+#include "mbs-n19mb.h"
 #include "mbs-security.h"
 #include "mbs-removal.h"
 #include "namf-build.h"
@@ -373,6 +374,54 @@ ogs_sbi_request_t *smf_mbs_ctx_cons_build_unsubscribe(smf_mbs_ctx_cons_t *cons)
     return request;
 }
 
+ogs_sbi_request_t *smf_mbs_ctx_cons_build_context_update(smf_mbs_ctx_cons_t *cons, bool start, const ogs_ip_t *dl_addr, uint32_t dl_teid)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_nmbsmf_context_update_req_data_t *ReqData = NULL;
+    char *dl_tunnel_info = NULL;
+
+    ogs_assert(cons);
+
+    if (!ogs_sbi_self()->nf_instance || !ogs_sbi_self()->nf_instance->id) {
+        ogs_error("MBS context of the TMGI [%s]: no NF instance ID for the ContextUpdate", cons->tmgi.mbs_service_id);
+        return NULL;
+    }
+
+    /* The DL F-TEID of the UPF, with the Interface Type that says N19mb, when the data comes by unicast transport.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.5. */
+    if (dl_addr) {
+        dl_tunnel_info = smf_mbs_n19mb_build_dl_tunnel_info(dl_addr, dl_teid);
+        if (!dl_tunnel_info) {
+            ogs_error("MBS context of the TMGI [%s]: the DL tunnel of the UPF has no address", cons->tmgi.mbs_service_id);
+            return NULL;
+        }
+    }
+
+    /* The SMF names itself, the MBS session and the action; the Area Session ID is not given, as the context of a location
+     * dependent session is not kept by area session here. Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+    ReqData = OpenAPI_nmbsmf_context_update_req_data_create(ogs_strdup(ogs_sbi_self()->nf_instance->id),
+            OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(&cons->tmgi), NULL, NULL), false, 0,
+            start ? OpenAPI_context_update_action_START : OpenAPI_context_update_action_TERMINATE, dl_tunnel_info, NULL, NULL, false, 0);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *) OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *) OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION;
+    message.h.api.version = (char *) OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *) OGS_SBI_RESOURCE_NAME_MBS_SESSIONS;
+    message.h.resource.component[1] = (char *) OGS_SBI_RESOURCE_NAME_CONTEXTS;
+    message.h.resource.component[2] = (char *) OGS_SBI_RESOURCE_NAME_UPDATE;
+    message.NmbsmfContextUpdateReqData = ReqData;
+    message.http.accept = (char *) (OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    OpenAPI_nmbsmf_context_update_req_data_free(ReqData);
+
+    return request;
+}
+
 static ogs_sbi_request_t *build_subscribe_cb(smf_mbs_ctx_cons_t *cons, void *data)
 {
     return smf_mbs_ctx_cons_build_subscribe(cons);
@@ -566,6 +615,27 @@ static void apply_transport(smf_mbs_ctx_cons_t *cons, OpenAPI_ssm_t *ll_ssm, boo
         cons->has_c_teid = true;
         cons->c_teid = (uint32_t)c_teid;
     }
+}
+
+bool smf_mbs_ctx_cons_handle_context_update_response(smf_mbs_ctx_cons_t *cons, const ogs_sbi_message_t *message)
+{
+    ogs_assert(cons);
+    ogs_assert(message);
+
+    /* A 204 has nothing to return. A 200 has the C-TEID and the multicast source address of the MB-UPF, for the data reception over
+     * N19mb by multicast transport, when the request had no DL F-TEID. Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+    if (message->res_status == OGS_SBI_HTTP_STATUS_NO_CONTENT)
+        return true;
+    if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+        if (message->NmbsmfContextUpdateRspData)
+            apply_transport(cons, message->NmbsmfContextUpdateRspData->ll_ssm, message->NmbsmfContextUpdateRspData->is_c_teid,
+                    message->NmbsmfContextUpdateRspData->c_teid);
+        return true;
+    }
+
+    ogs_warn("MBS context of the TMGI [%s]: the MB-SMF answered the ContextUpdate with [%d]", cons->tmgi.mbs_service_id,
+            message->res_status);
+    return false;
 }
 
 /* the UEs that joined the session are given the new keys of the session */

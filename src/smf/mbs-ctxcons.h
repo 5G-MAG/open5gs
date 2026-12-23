@@ -126,6 +126,15 @@ ogs_sbi_request_t *smf_mbs_ctx_cons_build_subscribe(smf_mbs_ctx_cons_t *cons);
 /* The ContextStatusUnsubscribe request, a DELETE of the subscription (NULL without one) */
 ogs_sbi_request_t *smf_mbs_ctx_cons_build_unsubscribe(smf_mbs_ctx_cons_t *cons);
 
+/* The ContextUpdate request of the SMF to the MB-SMF of the context, to start (\p start) or terminate the MBS data reception of the
+ * multicast MBS session: the SMF names itself and the MBS session, the action, and the DL F-TEID of the UPF (\p dl_addr, \p dl_teid,
+ * with the Interface Type N19mb) when the data comes over N19mb by unicast transport; without \p dl_addr the multicast transport is
+ * asked for. NULL if it cannot be built. The request goes to the client of the context. Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+ogs_sbi_request_t *smf_mbs_ctx_cons_build_context_update(smf_mbs_ctx_cons_t *cons, bool start, const ogs_ip_t *dl_addr, uint32_t dl_teid);
+/* The answer of the MB-SMF to that request: false when it did not accept it; the multicast source address and the C-TEID of the MB-UPF
+ * that a 200 gives are kept in the context (ll_ssm, c_teid). */
+bool smf_mbs_ctx_cons_handle_context_update_response(smf_mbs_ctx_cons_t *cons, const ogs_sbi_message_t *message);
+
 /* The answer of the MB-SMF to the ContextStatusSubscribe request: the context becomes the one it reported. */
 bool smf_mbs_ctx_cons_handle_subscribe_response(smf_mbs_ctx_cons_t *cons, ogs_sbi_message_t *message);
 /* The report of an event of the context (an entry of a ContextStatusNotify request or an immediate report) */

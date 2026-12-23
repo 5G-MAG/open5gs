@@ -12395,6 +12395,142 @@ static void test_context_status_consumer_renewal(void)
     cons_env_end();
 }
 
+/*
+ * The SMF as the NF Service Consumer of the ContextUpdate of the context of a multicast MBS session that another MB-SMF holds (the
+ * request and the answer; the MB-SMF is the handler of this SMF, as the stand-in of the tests above).
+ *
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “The NF Service Consumer (e.g. AMF or SMF) shall update the MBS session context to start or terminate the MBS data reception of an MBS session by using the HTTP POST method as shown in Figure 5.3.2.5.1-1.”
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “The NF Service Consumer shall send a POST request targeting the /mbs-sessions/contexts/update resource.”
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “the (UPF) DL GTP-U F-TEID, to be used for starting or terminating MBS data reception, if unicast transport is used over N19mb.”
+ * TS 29.532 V19.3.0 clause 6.2.6.2.5: “NOTE: The SMF shall set the Interface Type in octet 5 indicating N19mb as specified in clause 8.22 of 3GPP TS 29.274 [19].”
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “the GTP-U Common TEID (C-TEID, see 3GPP TS 29.281 [17]) and the related IP multicast source address of the MB-UPF, for data reception over N19mb using multicast transport, if no DL GTP-U F-TEID was received in the request for unicast transport;”
+ */
+static bool cons_context_update(smf_mbs_ctx_cons_t *cons, bool start, const ogs_ip_t *addr, uint32_t teid, int *status)
+{
+    ogs_sbi_request_t *request = smf_mbs_ctx_cons_build_context_update(cons, start, addr, teid);
+    ogs_sbi_message_t message, answer;
+    char *expected = addr ? smf_mbs_n19mb_build_dl_tunnel_info(addr, teid) : NULL;
+    bool ok = false;
+
+    CHECK(request != NULL);
+    if (!request) {
+        if (expected)
+            ogs_free(expected);
+        return false;
+    }
+    CHECK(request->h.method && strcmp(request->h.method, OGS_SBI_HTTP_METHOD_POST) == 0);
+    CHECK(request->h.service.name && strcmp(request->h.service.name, "nmbsmf-mbssession") == 0 &&
+            request->h.api.version && strcmp(request->h.api.version, "v1") == 0);
+    CHECK(request->h.resource.component[0] && strcmp(request->h.resource.component[0], "mbs-sessions") == 0 &&
+            request->h.resource.component[1] && strcmp(request->h.resource.component[1], "contexts") == 0 &&
+            request->h.resource.component[2] && strcmp(request->h.resource.component[2], "update") == 0 &&
+            request->h.resource.component[3] == NULL);
+    cons_to_path(request);
+    memset(&message, 0, sizeof(message));
+    CHECK(ogs_sbi_parse_request(&message, request) == OGS_OK);
+
+    /* the SMF, the MBS session, the action and the DL F-TEID of the UPF (none for the multicast transport) */
+    CHECK(message.NmbsmfContextUpdateReqData != NULL);
+    if (message.NmbsmfContextUpdateReqData) {
+        OpenAPI_nmbsmf_context_update_req_data_t *data = message.NmbsmfContextUpdateReqData;
+
+        CHECK(data->nfc_instance_id && ogs_sbi_self()->nf_instance->id && strcmp(data->nfc_instance_id, ogs_sbi_self()->nf_instance->id) == 0);
+        CHECK(data->mbs_session_id && data->mbs_session_id->tmgi && data->mbs_session_id->tmgi->mbs_service_id &&
+                strcmp(data->mbs_session_id->tmgi->mbs_service_id, cons->tmgi.mbs_service_id) == 0);
+        CHECK(data->requested_action == (start ? OpenAPI_context_update_action_START : OpenAPI_context_update_action_TERMINATE));
+        CHECK(!data->is_area_session_id && !data->n2_mbs_sm_info && !data->ran_node_id && !data->is_leave_ind);
+        if (addr)
+            CHECK(data->dl_tunnel_info && expected && strcmp(data->dl_tunnel_info, expected) == 0);
+        else
+            CHECK(data->dl_tunnel_info == NULL);
+    }
+
+    cu_stream_init();
+    CHECK(smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&cu_stream, &message) || cu_answer.count == 1);
+    ogs_sbi_message_free(&message);
+    ogs_sbi_request_free(request);
+    if (expected)
+        ogs_free(expected);
+
+    /* the answer of the handler is the one that the SMF takes */
+    CHECK(cu_answer.count == 1);
+    *status = cu_answer.status;
+    memset(&answer, 0, sizeof(answer));
+    answer.res_status = cu_answer.status;
+    if (cu_answer.body) {
+        cJSON *json = cJSON_Parse(cu_answer.body);
+
+        if (json) {
+            answer.NmbsmfContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_parseFromJSON(json);
+            cJSON_Delete(json);
+        }
+    }
+    ok = smf_mbs_ctx_cons_handle_context_update_response(cons, &answer);
+    if (answer.NmbsmfContextUpdateRspData)
+        OpenAPI_nmbsmf_context_update_rsp_data_free(answer.NmbsmfContextUpdateRspData);
+    return ok;
+}
+
+static void test_context_update_consumer_9227ba0db24f(void)
+{
+    ogs_tmgi_t tmgi;
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_ctx_cons_t *cons;
+    ogs_ip_t upf = ip4_of("10.20.30.40");
+    int status = 0;
+
+    cons_env_begin();
+    cons_forget(MBS_JOIN_TMGI_A);
+    mbs_sess = cons_standin(&tmgi, MBS_JOIN_TMGI_A);
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(mbs_sess != NULL && cons != NULL);
+    if (!mbs_sess || !cons) {
+        cons_env_end();
+        return;
+    }
+
+    /* unicast transport: the start gives the MB-SMF the DL F-TEID of the UPF, and has nothing to return */
+    CHECK(cons_context_update(cons, true, &upf, 0x1001, &status));
+    CHECK(status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_mbs_sess_n19mb_has(mbs_sess, &upf, 0x1001) && ogs_list_count(&mbs_sess->dl_tunnel_list) == 1);
+    CHECK(!cons->has_ll_ssm && !cons->has_c_teid);
+
+    /* the termination takes the tunnel of the UPF away */
+    CHECK(cons_context_update(cons, false, &upf, 0x1001, &status));
+    CHECK(status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list));
+
+    /* multicast transport: no DL F-TEID; the MB-SMF has no address to give yet, which the SMF does not take for an answer */
+    CHECK(!cons_context_update(cons, true, NULL, 0, &status));
+    CHECK(status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
+    CHECK(!cons->has_ll_ssm && !cons->has_c_teid);
+
+    /* then the start is answered with the multicast source address and the C-TEID of the MB-UPF, which the context keeps */
+    mbs_sess->ll_ssm.dest_ip_addr = ip4_of("232.1.2.3");
+    mbs_sess->ll_ssm.src_ip_addr = ip4_of("10.0.0.1");
+    mbs_sess->c_teid = 0x77;
+    CHECK(cons_context_update(cons, true, NULL, 0, &status));
+    CHECK(status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(cons->has_c_teid && cons->c_teid == 0x77);
+    CHECK(cons->has_ll_ssm && cons->ll_ssm.dest_ip_addr.ipv4 && cons->ll_ssm.dest_ip_addr.addr == ip4_of("232.1.2.3").addr &&
+            cons->ll_ssm.src_ip_addr.ipv4 && cons->ll_ssm.src_ip_addr.addr == ip4_of("10.0.0.1").addr);
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list));
+    CHECK(cons_context_update(cons, false, NULL, 0, &status));
+    CHECK(status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+
+    /* a DL tunnel that has no address cannot be asked for */
+    {
+        ogs_ip_t none;
+
+        memset(&none, 0, sizeof(none));
+        CHECK(smf_mbs_ctx_cons_build_context_update(cons, true, &none, 1) == NULL);
+    }
+
+    cons_standin_gone(mbs_sess, cons);
+    smf_mbs_ctx_cons_remove(cons);
+    cons_env_end();
+}
+
 /* The Received MBS container of the COMMAND (or the ACCEPT) that answers a join: copied to \p out, its length returned, 0 when
  * the message has none */
 static int cons_command_container(uint8_t *out, int max)
@@ -12813,6 +12949,7 @@ int main(void)
     test_context_status_consumer_join();
     test_context_status_consumer_waits();
     test_context_status_consumer_renewal();
+    test_context_update_consumer_9227ba0db24f();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 
