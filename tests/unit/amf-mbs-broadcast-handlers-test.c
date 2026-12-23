@@ -697,6 +697,9 @@ static int num_contexts(void)
     return ogs_list_count(&amf_self()->amf_mbs_context_list);
 }
 
+/* The N2 MBS Session Management container that the requests of consumer_sends() carry: a test sets it to tell one from another */
+static uint8_t consumer_container[4] = { 0x00, 0x01, 0x02, 0x03 };
+
 /*
  * A request of the consumer as the SBI server hands it to the AMF, and the AMF's state machine takes it: the method, the
  * path below /namf-mbs-bc/v1, and the body, as multipart/related with the N2 MBS Session Management container as its
@@ -706,7 +709,6 @@ static int num_contexts(void)
 static fake_stream_t *consumer_sends(const char *method, const char *path, const char *json, bool with_n2)
 {
     static const char boundary[] = "=-test-boundary";
-    static const uint8_t container[] = { 0x00, 0x01, 0x02, 0x03 };
     fake_stream_t *stream = new_stream();
     ogs_sbi_request_t *request = ogs_sbi_request_new();
     amf_event_t e;
@@ -722,11 +724,11 @@ static fake_stream_t *consumer_sends(const char *method, const char *path, const
         size_t head_len = strlen(head), tail_len = strlen(tail);
         char *content_type = ogs_msprintf("multipart/related; type=\"application/json\"; boundary=\"%s\"", boundary);
 
-        request->http.content = ogs_malloc(head_len + sizeof(container) + tail_len + 1);
+        request->http.content = ogs_malloc(head_len + sizeof(consumer_container) + tail_len + 1);
         memcpy(request->http.content, head, head_len);
-        memcpy(request->http.content + head_len, container, sizeof(container));
-        memcpy(request->http.content + head_len + sizeof(container), tail, tail_len + 1);
-        request->http.content_length = head_len + sizeof(container) + tail_len;
+        memcpy(request->http.content + head_len, consumer_container, sizeof(consumer_container));
+        memcpy(request->http.content + head_len + sizeof(consumer_container), tail, tail_len + 1);
+        request->http.content_length = head_len + sizeof(consumer_container) + tail_len;
         ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, content_type);
         ogs_free(head);
         ogs_free(tail);
@@ -892,6 +894,7 @@ static void reset(void)
         stream_free_strings(&streams[i]);
     }
     num_streams = 0;
+    memcpy(consumer_container, "\x00\x01\x02\x03", sizeof(consumer_container));
 }
 
 /* The TAC of the MBS service area of each test: one per NG-RAN node, so that a node takes the contexts of its own area */
@@ -1926,6 +1929,271 @@ static void test_b2c19b1f27d0_94f281ee9b9d_context_create_and_its_201_are_multip
     CHECK(without_container->content && strstr(without_container->content, "\"mbsServiceId\":\"000002\"") != NULL);
 }
 
+/* The members of ContextUpdateReqData that tests build requests of: the N2 container (the binary part "n2") */
+#define UPDATE_N2_MEMBER "\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_REQ\",\"ngapData\":{\"contentId\":\"n2\"}}"
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.3: "The ContextUpdate service operation shall be used by the NF Service Consumer (e.g. MB-SMF)
+ * to request the AMF to update a broadcast MBS session context."
+ * The AMF handles the ContextUpdate by changing the session in the NG-RAN nodes: an update with the N2 container is a
+ * Modification Request to the node that holds the session, and one that moves the MBS service area sets the session up in the
+ * node that the area now covers and releases it in the node that it no longer covers; the node's answer is the 200 OK.
+ */
+static void test_ea2d8233e969_context_update_changes_the_session_in_the_ng_ran_nodes_of_the_context(void)
+{
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a, *b;
+    fake_stream_t *created, *modified, *moved;
+    sent_t sent[NUM_SENT];
+    char *path;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    b = add_gnb(&tac_b, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a, sent);
+    take_sent(b, sent);
+
+    path = context_path(created, "/update");
+    modified = consumer_sends("POST", path, update_n2_json, true);
+    CHECK(modified->open);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionModification);
+    CHECK(take_sent(b, sent) == 0);
+    gnb_sends_modification_response(a, "000001", NULL, true);
+    CHECK(modified->status == 200);
+
+    moved = consumer_sends("POST", path, "{" UPDATE_N2_MEMBER ",\"mbsServiceArea\":" TAI_AREA_JSON("000002") "}", true);
+    CHECK(moved->open);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    CHECK(take_sent(b, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+    gnb_sends_setup_response(b, "000001", NULL);
+    CHECK(moved->status == 200);
+    ogs_free(path);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.2.4: “HTTP multipart messages shall be supported, to transfer opaque N2 Information in the
+ * following service operations (and HTTP messages):”
+ * TS 29.518 V19.8.0 clause 6.5.2.4: “For each binary body part in a HTTP multipart message, the binary body part shall include a
+ * Content-ID header (see IETF RFC 2045 [10]), and the JSON body part shall include an attribute, defined with the RefToBinaryData
+ * type, that contains the value of the Content-ID header field of the referenced binary body part.”
+ * The AMF reads the N2 container of a ContextUpdate from the binary part of the multipart request, and keeps it; its 200 OK is
+ * multipart/related when it carries the container of an NG-RAN node (the JSON part first, the container as an
+ * application/vnd.3gpp.ngap part with a Content-Id that the JSON part names) and JSON alone when it carries none.
+ */
+static void test_83c326329a5b_context_update_and_its_200_are_multipart_with_an_ngap_part(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *created, *with_container, *without_container;
+    amf_mbs_context_t *ctx;
+    multipart_t m;
+    char *path;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    path = context_path(created, "/update");
+
+    consumer_container[3] = 9;
+    with_container = consumer_sends("POST", path, update_n2_json, true);
+    ctx = amf_mbs_context_find_by_ref(ref_of(created));
+    CHECK(ctx && ctx->n2_mbs_sm_request && ctx->n2_mbs_sm_request->len == 4 && ctx->n2_mbs_sm_request->data[3] == 9);
+    gnb_sends_modification_response(a, "000001", NULL, true);
+    CHECK(with_container->status == 200);
+    inspect_multipart(with_container->content_type, with_container->content, with_container->content_len, &m);
+    CHECK(m.typed);
+    CHECK(m.json_root);
+    CHECK(m.binary_parts == 1 && m.ngap_parts == 1);
+    CHECK(m.refs == 1 && m.refs_found == 1);
+    CHECK(with_container->content && strstr(with_container->content, "\"operationStatus\":\"MBS_SESSION_UPDATE_COMPLETE\"") != NULL);
+
+    without_container = consumer_sends("POST", path, update_n2_json, true);
+    gnb_sends_modification_response(a, "000001", NULL, false);
+    CHECK(without_container->status == 200);
+    CHECK(without_container->content_type && strcmp(without_container->content_type, "application/json") == 0);
+    CHECK(without_container->content && strstr(without_container->content, "\"operationStatus\":\"MBS_SESSION_UPDATE_COMPLETE\"") != NULL);
+    ogs_free(path);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.3: “On success, "204 No Content" shall be returned if no additional information needs to be
+ * returned in the response.”
+ * A ContextUpdate answers 204 No Content, with no body, when nothing needs to be returned: at once when only the notification URI
+ * changes, or when the container is unchanged (n2MbsInfoChangeInd false) and no node is affected by the change; when the first
+ * node answers with no container and another is still to answer; the answer that completes the update is then notified.
+ */
+static void test_5c6726d50002_context_update_answers_204_when_nothing_is_to_be_returned(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a1, *a2;
+    fake_stream_t *created, *uri_only, *unchanged, *deferred;
+    sent_t sent[NUM_SENT];
+    char *path;
+
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    a2 = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a1, "000001", NULL);
+    gnb_sends_setup_response(a2, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a1, sent);
+    take_sent(a2, sent);
+    path = context_path(created, "/update");
+
+    uri_only = consumer_sends("POST", path, "{\"notifyUri\":\"http://127.0.0.9:7777/other\"}", false);
+    CHECK(uri_only->status == 204);
+    CHECK(uri_only->content == NULL && uri_only->content_type == NULL);
+    CHECK(take_sent(a1, sent) == 0 && take_sent(a2, sent) == 0);
+
+    unchanged = consumer_sends("POST", path,
+            "{" UPDATE_N2_MEMBER ",\"n2MbsInfoChangeInd\":false,\"mbsServiceArea\":" TAI_AREA_JSON("000001") "}", true);
+    CHECK(unchanged->status == 204);
+    CHECK(unchanged->content == NULL && unchanged->content_type == NULL);
+    CHECK(take_sent(a1, sent) == 0 && take_sent(a2, sent) == 0);
+
+    num_notified = 0;
+    deferred = consumer_sends("POST", path, update_n2_json, true);
+    CHECK(deferred->open);
+    CHECK(take_sent(a1, sent) == 1 && take_sent(a2, sent) == 1);
+    gnb_sends_modification_response(a1, "000001", NULL, false);
+    CHECK(deferred->status == 204);
+    CHECK(deferred->content == NULL && deferred->content_type == NULL);
+    CHECK(num_notified == 0);
+    gnb_sends_modification_response(a2, "000001", NULL, false);
+    CHECK(num_notified == 1);
+    if (num_notified == 1)
+        CHECK(strstr(notified[0], "\"operationStatus\":\"MBS_SESSION_UPDATE_COMPLETE\"") != NULL);
+    ogs_free(path);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.3: "The NF Service Consumer may also include the maxResponseTime IE in the request to indicate
+ * the maximum response time to receive information about the completion of the Broadcast MBS session update."
+ * TS 29.518 V19.8.0 clause 5.6.2.3: "If the AMF does not receive responses from all NG-RAN nodes before the maximum response time
+ * elapses since the reception of the Namf_MBSBroadcast_ContextUpdate Request, then the AMF should send one
+ * Namf_MBSBroadcast_ContextStatusNotify request indicating the incompletion of the Broadcast MBS session update."
+ * The AMF honours the maxResponseTime of a ContextUpdate: when it has elapsed (0 seconds) and a node has not answered, one
+ * ContextStatusNotify says that the update is incomplete; while it runs, none is sent.
+ */
+static void test_5be7b63e487c_max_response_time_of_a_context_update_is_honoured(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a1, *a2;
+    fake_stream_t *created, *elapsed, *running;
+    amf_mbs_context_t *ctx;
+    char *path, *json;
+
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    a2 = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a1, "000001", NULL);
+    gnb_sends_setup_response(a2, "000001", NULL);
+    CHECK(created->status == 201);
+    ctx = amf_mbs_context_find_by_ref(ref_of(created));
+    CHECK(ctx != NULL);
+    if (!ctx)
+        return;
+    path = context_path(created, "/update");
+
+    num_notified = 0;
+    json = json_edit(ogs_strdup(update_n2_json), NULL, "maxResponseTime", "3600");
+    running = consumer_sends("POST", path, json, true);
+    ogs_free(json);
+    gnb_sends_modification_response(a1, "000001", NULL, true);
+    CHECK(running->status == 200);
+    amf_namf_handle_mbs_broadcast_response_timeout(ctx->index);
+    CHECK(num_notified == 0);
+    gnb_sends_modification_response(a2, "000001", NULL, true);
+    CHECK(num_notified == 1);
+
+    num_notified = 0;
+    json = json_edit(ogs_strdup(update_n2_json), NULL, "maxResponseTime", "0");
+    elapsed = consumer_sends("POST", path, json, true);
+    ogs_free(json);
+    gnb_sends_modification_response(a1, "000001", NULL, true);
+    CHECK(elapsed->status == 200);
+    CHECK(num_notified == 0);
+    amf_namf_handle_mbs_broadcast_response_timeout(ctx->index);
+    CHECK(num_notified == 1);
+    if (num_notified == 1)
+        CHECK(strstr(notified[0], "\"operationStatus\":\"MBS_SESSION_UPDATE_INCOMPLETE\"") != NULL);
+    ogs_free(path);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.3: "On failure or redirection, one of the HTTP status code listed in Table 6.5.3.2.4.2.2-2 shall
+ * be returned."
+ * Each way a ContextUpdate fails is answered with a 4xx or 5xx status that carries a ProblemDetails (with a title), and leaves the
+ * context as it was: 400 for a body that is no ContextUpdateReqData, for one with nothing to update, for both service area IEs
+ * and for an N2 container that the message does not hold; 404 for a context that does not exist; 405 for a POST on the context
+ * itself; 500 when another operation is in progress on the context and when no NG-RAN node is reached. The table that the sentence
+ * names does not exist in the specification (the table of the update operation is Table 6.5.3.3.4.2.2-2). The AMF has no 403 for
+ * a ContextUpdate.
+ */
+static void test_df856a56e1ab_failures_of_a_context_update_have_their_status_and_problem_details(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *created, *failed, *pending;
+    amf_mbs_context_t *ctx;
+    sent_t sent[NUM_SENT];
+    char *path, *self;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    ctx = amf_mbs_context_find_by_ref(ref_of(created));
+    CHECK(ctx != NULL);
+    if (!ctx)
+        return;
+    take_sent(a, sent);
+    path = context_path(created, "/update");
+    self = context_path(created, "");
+
+    failed = consumer_sends("POST", path, "{", false);
+    CHECK(problem(failed, 400));
+    failed = consumer_sends("POST", path, "{}", false);
+    CHECK(problem(failed, 400));
+    failed = consumer_sends("POST", path, "{\"mbsServiceArea\":" TAI_AREA_JSON("000001")
+            ",\"mbsServiceAreaInfoList\":[{\"areaSessionId\":1,\"mbsServiceArea\":" TAI_AREA_JSON("000001") "}]}", false);
+    CHECK(problem(failed, 400));
+    failed = consumer_sends("POST", path, update_n2_json, false);
+    CHECK(problem(failed, 400));
+    failed = consumer_sends("POST", "/mbs-contexts/unknown/update", "{\"notifyUri\":\"http://127.0.0.9:7777/other\"}", false);
+    CHECK(problem(failed, 404));
+    failed = consumer_sends("POST", self, "{}", false);
+    CHECK(problem(failed, 405));
+    CHECK(take_sent(a, sent) == 0);
+    CHECK(strcmp(ctx->notify_uri, "http://127.0.0.9:7777/notify") == 0);
+
+    /* another operation in progress: the update that waits for the node's answer */
+    pending = consumer_sends("POST", path, update_n2_json, true);
+    CHECK(pending->open);
+    failed = consumer_sends("POST", path, update_n2_json, true);
+    CHECK(problem(failed, 500));
+    gnb_sends_modification_response(a, "000001", NULL, true);
+    CHECK(pending->status == 200);
+
+    /* the node that holds the session is gone: no NG-RAN node is reached */
+    take_sent(a, sent);
+    a->state.ng_setup_success = false;
+    failed = consumer_sends("POST", path, update_n2_json, true);
+    CHECK(problem(failed, 500));
+    a->state.ng_setup_success = true;
+    CHECK(take_sent(a, sent) == 0);
+    ogs_free(path);
+    ogs_free(self);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -1960,6 +2228,11 @@ int main(void)
     test_014e70027ed8_failures_of_a_context_create_have_their_status_and_problem_details();
     test_413f58da317f_the_failures_use_no_application_error_of_their_own();
     test_b2c19b1f27d0_94f281ee9b9d_context_create_and_its_201_are_multipart_with_an_ngap_part();
+    test_ea2d8233e969_context_update_changes_the_session_in_the_ng_ran_nodes_of_the_context();
+    test_83c326329a5b_context_update_and_its_200_are_multipart_with_an_ngap_part();
+    test_5c6726d50002_context_update_answers_204_when_nothing_is_to_be_returned();
+    test_5be7b63e487c_max_response_time_of_a_context_update_is_honoured();
+    test_df856a56e1ab_failures_of_a_context_update_have_their_status_and_problem_details();
 
     reset();
     amf_context_final();
