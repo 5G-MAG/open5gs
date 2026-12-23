@@ -229,7 +229,9 @@ static ogs_tlv_t *tlv_add_leaf(
     {
         ogs_tlv_octet_t *v = (ogs_tlv_octet_t *)msg;
 
-        if (v->len == 0) {
+        /* An IE of null length is how a PFCP request removes an IE that was provisioned before.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.6.3. */
+        if (v->len == 0 && msg_mode != OGS_TLV_MODE_T2_L2) {
             ogs_error("No TLV length - [%s] T:%d I:%d (vsz=%d)",
                     desc->name, desc->type, desc->instance, desc->vsize);
             return NULL;

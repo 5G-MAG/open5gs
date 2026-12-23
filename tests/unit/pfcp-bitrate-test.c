@@ -273,6 +273,61 @@ static void test_wire(void)
         ogs_pkbuf_free(pkbuf);
 }
 
+/*
+ * Case 749facc3dbd3: an Update QER takes away a bit rate with an IE of null length, and the request that is built carries
+ * that IE as it is parsed by the UP function (the builder refused an IE of length 0 before).
+ * TS 29.244 V19.6.0 clause 5.6.3: "updating the Rule including the IEs to be removed with a null length"
+ */
+static void test_wire_null_length(void)
+{
+    ogs_pfcp_message_t *out, *message;
+    ogs_pkbuf_t *built, *with_header;
+    ogs_pfcp_tlv_update_qer_t *tlv;
+    uint8_t hdr[8];
+
+    out = ogs_calloc(1, sizeof(*out));
+    ogs_assert(out);
+    out->pfcp_session_modification_request.update_qer[0].presence = 1;
+    out->pfcp_session_modification_request.update_qer[0].qer_id.presence = 1;
+    out->pfcp_session_modification_request.update_qer[0].qer_id.u32 = 3;
+    out->pfcp_session_modification_request.update_qer[0].maximum_bitrate.presence = 1;
+    out->pfcp_session_modification_request.update_qer[0].maximum_bitrate.len = 0;
+    out->pfcp_session_modification_request.update_qer[0].guaranteed_bitrate.presence = 1;
+    out->pfcp_session_modification_request.update_qer[0].guaranteed_bitrate.len = 0;
+    out->h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
+    built = ogs_pfcp_build_msg(out);
+    ogs_free(out);
+    CHECK_TRUE(built != NULL);
+    if (!built)
+        return;
+
+    hdr[0] = 0x20;
+    hdr[1] = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
+    hdr[2] = (4 + built->len) >> 8;
+    hdr[3] = (4 + built->len) & 0xff;
+    hdr[4] = hdr[5] = 0;
+    hdr[6] = 1;
+    hdr[7] = 0;
+    with_header = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+    ogs_assert(with_header);
+    ogs_pkbuf_put_data(with_header, hdr, sizeof(hdr));
+    ogs_pkbuf_put_data(with_header, built->data, built->len);
+    ogs_pkbuf_free(built);
+
+    message = ogs_pfcp_parse_msg(with_header);
+    CHECK_TRUE(message != NULL);
+    if (message) {
+        tlv = &message->pfcp_session_modification_request.update_qer[0];
+        CHECK_INT(3, tlv->qer_id.u32);
+        CHECK_INT(1, tlv->maximum_bitrate.presence);
+        CHECK_INT(0, tlv->maximum_bitrate.len);
+        CHECK_INT(1, tlv->guaranteed_bitrate.presence);
+        CHECK_INT(0, tlv->guaranteed_bitrate.len);
+        ogs_pfcp_message_free(message);
+    }
+    ogs_pkbuf_free(with_header);
+}
+
 int main(void)
 {
     ogs_core_initialize();
@@ -281,6 +336,7 @@ int main(void)
     test_build_bitrate();
     test_qer_builders();
     test_wire();
+    test_wire_null_length();
 
     ogs_core_terminate();
 
