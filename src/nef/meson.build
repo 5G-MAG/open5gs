@@ -25,6 +25,7 @@ libnef_sources = files('''
     nnef-relay-api.c
     nnef-tmgi.c
     nnef-session.c
+    nnef-pp.c
     nnef-groupmsg.c
     nnef-oauth2.c
 

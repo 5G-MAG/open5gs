@@ -19,6 +19,7 @@
 
 #include "nnef-session.h"
 #include "nnef-tmgi.h"
+#include "nnef-pp.h"
 #include "sbi-path.h"
 
 #define SESSION_SERVICE OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION
@@ -1301,8 +1302,7 @@ void nef_session_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *mes
         break;
 
     case NEF_SESSION_ROUTE_PP:
-        /* the provisioning of MBS parameters is a service of the UDM (Nudm_ParameterProvision) the NEF does not call yet */
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, "Not implemented", NEF_RESOURCE_NAME_MBS_PP, NULL);
+        nef_pp_handle_request(stream, message, request);
         break;
 
     default:

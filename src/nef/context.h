@@ -77,6 +77,7 @@ typedef enum {
     NEF_RES_TMGI_ALLOC,         /* the TMGIs of an allocation whose expiry the NEF reports to the AF */
     NEF_RES_TMGI_OP,            /* a TMGI allocation or deallocation of an AF while the MB-SMF has not answered */
     NEF_RES_GROUP_MSG,          /* an MBS group message delivery of the AF, provisioned at the MBSF */
+    NEF_RES_MBS_PP,             /* an MBS Parameters Provisioning of the AF, provisioned at the UDM */
     NEF_RES_MAX,
 } nef_res_kind_e;
 
