@@ -1141,6 +1141,73 @@ static void test_mb_smf_discovery_by_mbs_session(void)
     ogs_sbi_nf_instance_remove(mbsmf);
 }
 
+/* In indirect communication the discovery parameters go to the SCP as headers, with the value of the discovery parameter, and the SCP
+ * takes them as it takes the query of a discovery request.
+ *
+ * TS 29.500 V19.7.1 clause 5.2.3.2.7: “The discovery headers shall be used to include any of the discovery query parameters listed in TS 29.510 [8], Table 6.2.3.2.3.1-1.”
+ * TS 29.500 V19.7.1 clause 5.2.3.2.7: “The name of each NF service discovery factors header shall be constructed by concatenating the string "3gpp-Sbi-Discovery-" with the name of the conveyed discovery parameter, i.e. "3gpp-Sbi-Discovery-<discovery parameter>".”
+ */
+static void test_mb_smf_discovery_scp_headers(void)
+{
+    ogs_sbi_discovery_option_t *sent = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_t *received = ogs_sbi_discovery_option_new();
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    OpenAPI_mbs_session_id_t *id;
+    const char *list, *area;
+    char *encoded;
+
+    /* nothing to convey: no header */
+    ogs_sbi_set_discovery_mbs_headers(request, sent);
+    ogs_sbi_set_discovery_mbs_headers(request, NULL);
+    CHECK(ogs_sbi_header_get(request->http.headers, "3gpp-Sbi-Discovery-mbs-session-id-list") == NULL);
+    CHECK(ogs_sbi_header_get(request->http.headers, "3gpp-Sbi-Discovery-area-session-id") == NULL);
+
+    id = OpenAPI_mbs_session_id_create(
+            OpenAPI_tmgi_create(ogs_strdup("0a0001"), OpenAPI_plmn_id_create(ogs_strdup("001"), ogs_strdup("01"))), NULL, NULL);
+    CHECK(ogs_sbi_discovery_option_set_mbs_session_id(sent, id));
+    OpenAPI_mbs_session_id_free(id);
+    ogs_sbi_discovery_option_set_area_session_id(sent, 3);
+
+    ogs_sbi_set_discovery_mbs_headers(request, sent);
+    list = ogs_sbi_header_get(request->http.headers, "3gpp-Sbi-Discovery-mbs-session-id-list");
+    area = ogs_sbi_header_get(request->http.headers, "3gpp-Sbi-Discovery-area-session-id");
+    CHECK(list != NULL && strcmp(list, sent->mbs_session_id_list) == 0);
+    CHECK(area != NULL && strcmp(area, "3") == 0);
+
+    /* the SCP takes the values as it takes those of the query */
+    CHECK(list && ogs_sbi_discovery_option_parse_mbs_session_id_list(received, (char *)list) == OGS_OK);
+    CHECK(area && ogs_sbi_discovery_option_parse_area_session_id(received, (char *)area) == OGS_OK);
+    CHECK(received->mbs_session_id_list != NULL && strcmp(received->mbs_session_id_list, sent->mbs_session_id_list) == 0);
+    CHECK(received->has_area_session_id && received->area_session_id == 3);
+    ogs_sbi_discovery_option_free(received);
+
+    /* a percent-encoded value (as the headers of the other parameters of this library are) is decoded */
+    received = ogs_sbi_discovery_option_new();
+    encoded = ogs_sbi_url_encode(sent->mbs_session_id_list);
+    CHECK(encoded != NULL && strcmp(encoded, sent->mbs_session_id_list) != 0);
+    CHECK(encoded && ogs_sbi_discovery_option_parse_mbs_session_id_list(received, encoded) == OGS_OK);
+    CHECK(received->mbs_session_id_list != NULL && strcmp(received->mbs_session_id_list, sent->mbs_session_id_list) == 0);
+    if (encoded)
+        ogs_free(encoded);
+    /* the list is set once */
+    CHECK(ogs_sbi_discovery_option_parse_mbs_session_id_list(received, (char *)list) == OGS_ERROR);
+    ogs_sbi_discovery_option_free(received);
+
+    /* a value that is not that of the parameter is refused */
+    received = ogs_sbi_discovery_option_new();
+    CHECK(ogs_sbi_discovery_option_parse_mbs_session_id_list(received, (char *)"not json") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_mbs_session_id_list(received, (char *)"[]") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_area_session_id(received, (char *)"") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_area_session_id(received, (char *)"x1") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_area_session_id(received, (char *)"65536") == OGS_ERROR);
+    CHECK(!received->has_area_session_id && received->mbs_session_id_list == NULL);
+    CHECK(ogs_sbi_discovery_option_parse_area_session_id(received, (char *)"65535") == OGS_OK && received->area_session_id == 65535);
+    ogs_sbi_discovery_option_free(received);
+
+    ogs_sbi_discovery_option_free(sent);
+    ogs_sbi_request_free(request);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -1158,6 +1225,7 @@ int main(void)
     test_mb_upf_discovery_query();
     test_mbs_session_list_kept_by_the_nrf();
     test_mb_smf_discovery_by_mbs_session();
+    test_mb_smf_discovery_scp_headers();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

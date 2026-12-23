@@ -1213,19 +1213,11 @@ int ogs_sbi_parse_request(
         } else if (!strcmp(ogs_hash_this_key(hi),
                     OGS_SBI_PARAM_AREA_SESSION_ID)) {
             char *v = ogs_hash_this_val(hi);
-            char *end = NULL;
-            unsigned long id;
 
-            if (v && v[0] != '\0') {
-                id = strtoul(v, &end, 10);
-                if (*end == '\0' && id <= 65535) {
-                    ogs_sbi_discovery_option_set_area_session_id(
-                            discovery_option, (uint16_t)id);
-                    discovery_option_presence = true;
-                } else {
-                    ogs_error("Invalid area-session-id [%s]", v);
-                }
-            }
+            if (v && v[0] != '\0' &&
+                    ogs_sbi_discovery_option_parse_area_session_id(
+                        discovery_option, v) == OGS_OK)
+                discovery_option_presence = true;
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_TAI)) {
             char *v = ogs_hash_this_val(hi);
             if (v) {
@@ -5045,6 +5037,46 @@ void ogs_sbi_discovery_option_set_mbsmf_serving_area(
  * form. An item has to name the MBS session by a TMGI (its MBS Service ID and PLMN) or by an SSM address (both addresses).
  * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
  */
+int ogs_sbi_discovery_option_parse_mbs_session_id_list(
+        ogs_sbi_discovery_option_t *discovery_option, char *list)
+{
+    char *v = NULL;
+    bool ok;
+
+    ogs_assert(discovery_option);
+    ogs_assert(list);
+
+    v = ogs_sbi_url_decode(list);
+    if (!v) {
+        ogs_error("ogs_sbi_url_decode() failed : mbs-session-id-list[%s]", list);
+        return OGS_ERROR;
+    }
+    ok = discovery_option->mbs_session_id_list == NULL &&
+        ogs_sbi_discovery_option_set_mbs_session_id_list(discovery_option, v);
+    ogs_free(v);
+
+    return ok ? OGS_OK : OGS_ERROR;
+}
+
+int ogs_sbi_discovery_option_parse_area_session_id(
+        ogs_sbi_discovery_option_t *discovery_option, char *area_session_id)
+{
+    char *end = NULL;
+    unsigned long id;
+
+    ogs_assert(discovery_option);
+    ogs_assert(area_session_id);
+
+    id = strtoul(area_session_id, &end, 10);
+    if (area_session_id[0] == '\0' || *end != '\0' || id > 65535) {
+        ogs_error("Invalid area-session-id [%s]", area_session_id);
+        return OGS_ERROR;
+    }
+    ogs_sbi_discovery_option_set_area_session_id(discovery_option, (uint16_t)id);
+
+    return OGS_OK;
+}
+
 bool ogs_sbi_discovery_option_set_mbs_session_id_list(
         ogs_sbi_discovery_option_t *discovery_option, const char *list)
 {

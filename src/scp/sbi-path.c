@@ -307,6 +307,34 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                     return OGS_ERROR;
                 }
             }
+        } else if (!strcasecmp(key,
+                    OGS_SBI_CUSTOM_DISCOVERY_MBS_SESSION_ID_LIST)) {
+            if (val) {
+                if (ogs_sbi_discovery_option_parse_mbs_session_id_list(
+                            discovery_option, val) != OGS_OK) {
+                    ogs_error("Invalid mbs-session-id-list [%s]", val);
+                    scp_assoc_remove(assoc);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                            "Invalid mbs-session-id-list", val, NULL));
+                    return OGS_ERROR;
+                }
+            }
+        } else if (!strcasecmp(key,
+                    OGS_SBI_CUSTOM_DISCOVERY_AREA_SESSION_ID)) {
+            if (val) {
+                if (ogs_sbi_discovery_option_parse_area_session_id(
+                            discovery_option, val) != OGS_OK) {
+                    ogs_error("Invalid area-session-id [%s]", val);
+                    scp_assoc_remove(assoc);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                            "Invalid area-session-id", val, NULL));
+                    return OGS_ERROR;
+                }
+            }
         } else if (!strcasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_DNN)) {
             ogs_sbi_discovery_option_set_dnn(discovery_option, val);
         } else if (!strcasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_TAI)) {
