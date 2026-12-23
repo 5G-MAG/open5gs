@@ -3102,11 +3102,14 @@ def t_mbs_multicast_parameters_need_destination_interface_and_outer_header_creat
 @test
 def t_far_node_failure_is_not_a_success_cause():
     """Rule creation/modification Failure (cl. 8.2.1): "if a received Rule failed to be stored and be applied in the UP function"."""
-    U.restart(max_peer=2)       # two GTP nodes in all: two unicast peers take them, the node of an allocated low layer SSM has none
+    # three GTP nodes in all (the UPF keeps three NF instances, itself, the NRF and the SCP, in a pool of the same size):
+    # three unicast peers take them, and the node of an allocated low layer SSM has none
+    U.restart(max_peer=3)
     try:
         cfar = ie(T_CREATE_FAR, [ie(T_FAR_ID, struct.pack('>I', 1)), ie(T_APPLY, struct.pack('>H', APPLY_MBSU)),
-                                 add_unicast(1, 0x1111, '127.0.0.41'), add_unicast(2, 0x2222, '127.0.0.42')])
-        s = accepted(U.establish(replace_ie(mc_request(0xfc01, b'\x02' + V4G, None, flags=0x00), T_CREATE_FAR, cfar)), 'two peers')
+                                 add_unicast(1, 0x1111, '127.0.0.41'), add_unicast(2, 0x2222, '127.0.0.42'),
+                                 add_unicast(3, 0x3333, '127.0.0.43')])
+        s = accepted(U.establish(replace_ie(mc_request(0xfc01, b'\x02' + V4G, None, flags=0x00), T_CREATE_FAR, cfar)), 'three peers')
         try:
             r = U.establish(good(0xfc02))
             assert U.alive()
