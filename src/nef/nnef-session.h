@@ -59,6 +59,13 @@ int nef_session_check_subsc(cJSON *doc, const char **detail, const char **cause)
 unsigned nef_session_negotiate(const char *supp_feat);
 
 /*
+ * The discovery option for the MB-SMF a request body (JSON text) is sent to: it asks for an MB-SMF whose Nmbsmf_MBSSession service
+ * supports the features the body carries that select it (REDCAP, for the NR RedCap UE information); NULL when none is needed, for
+ * the default option. To pass to nef_sbi_discover_and_send().
+ */
+ogs_sbi_discovery_option_t *nef_session_discovery_option(const char *body);
+
+/*
  * The body of the creation request for the MB-SMF (CreateReqData) from the MbsSessionCreateReq \p af; the notification URI of a
  * subscription in it is \p callback when that is not NULL. When the NEF allocated the TMGI \p tmgi_text (JSON text of a Tmgi) for
  * the AF the session is named by it and the allocation request is dropped; the Area Session Policy ID and the indication of the

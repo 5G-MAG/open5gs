@@ -321,6 +321,20 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                 }
             }
         } else if (!strcasecmp(key,
+                    OGS_SBI_CUSTOM_DISCOVERY_SUPPORTED_FEATURES)) {
+            if (val) {
+                if (ogs_sbi_discovery_option_parse_supported_features(
+                            discovery_option, val) != OGS_OK) {
+                    ogs_error("Invalid supported-features [%s]", val);
+                    scp_assoc_remove(assoc);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                            "Invalid supported-features", val, NULL));
+                    return OGS_ERROR;
+                }
+            }
+        } else if (!strcasecmp(key,
                     OGS_SBI_CUSTOM_DISCOVERY_MBS_SESSION_ID_LIST)) {
             if (val) {
                 if (ogs_sbi_discovery_option_parse_mbs_session_id_list(

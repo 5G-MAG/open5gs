@@ -1011,6 +1011,30 @@ static char *nef_uri_of(ogs_sbi_stream_t *stream, const char *res_id, bool subsc
     return ogs_sbi_server_uri(server, &h);
 }
 
+/*
+ * The MB-SMF is selected for the feature REDCAP when the request carries it: the NR RedCap UE information is for it to take.
+ * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.8.
+ */
+ogs_sbi_discovery_option_t *nef_session_discovery_option(const char *body)
+{
+    ogs_sbi_discovery_option_t *option = NULL;
+    cJSON *doc = body ? cJSON_Parse(body) : NULL;
+    cJSON *features = doc ? cJSON_GetObjectItemCaseSensitive(doc, "supportedFeatures") : NULL;
+
+    if (cJSON_IsString(features) && features->valuestring &&
+            (ogs_uint64_from_string_hexadecimal(features->valuestring) & MBSMF_FEAT_REDCAP)) {
+        option = ogs_sbi_discovery_option_new();
+        ogs_assert(option);
+        /* as the discovery of a request without an option has it */
+        OGS_SBI_FEATURES_SET(option->requester_features, OGS_SBI_NNRF_DISC_SERVICE_MAP);
+        ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_mbssession);
+        option->supported_features = MBSMF_FEAT_REDCAP;
+    }
+    cJSON_Delete(doc);
+
+    return option;
+}
+
 /* Send \p method to the MB-SMF for \p res; the resource ids below mbs-sessions are those of the MB-SMF */
 static int forward(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method, const char *content_type, const char *body,
         bool subscription)
@@ -1032,7 +1056,8 @@ static int forward(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method,
     relay.content_type = content_type;
     relay.body = body;
 
-    rv = nef_sbi_discover_and_send(OpenAPI_service_name_nmbsmf_mbssession, NULL, nef_relay_build_request, res, stream, &relay);
+    rv = nef_sbi_discover_and_send(OpenAPI_service_name_nmbsmf_mbssession, nef_session_discovery_option(body), nef_relay_build_request, res,
+            stream, &relay);
 
     if (producer_id)
         ogs_free(producer_id);

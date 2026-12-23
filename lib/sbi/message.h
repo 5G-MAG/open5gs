@@ -365,6 +365,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_HNRF_URI
 #define OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_TAI_LIST
+#define OGS_SBI_CUSTOM_DISCOVERY_SUPPORTED_FEATURES  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_SUPPORTED_FEATURES
 #define OGS_SBI_CUSTOM_DISCOVERY_MBS_SESSION_ID_LIST  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_MBS_SESSION_ID_LIST
 #define OGS_SBI_CUSTOM_DISCOVERY_AREA_SESSION_ID  \
@@ -408,6 +410,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_SNSSAIS                       "snssais"
 #define OGS_SBI_PARAM_TAI                           "tai"
 #define OGS_SBI_PARAM_TAI_LIST                      "tai-list"
+#define OGS_SBI_PARAM_SUPPORTED_FEATURES            "supported-features"
 #define OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES        "required-pfcp-features"
 #define OGS_SBI_PARAM_MBSMF_SERVING_AREA            "mbsmf-serving-area"
 #define OGS_SBI_PARAM_MBS_SESSION_ID_LIST           "mbs-session-id-list"
@@ -551,6 +554,9 @@ typedef struct ogs_sbi_discovery_option_s {
     char *hnrf_uri;
 
     uint64_t requester_features;
+
+    /* the features the target NF service is to support (supported-features): taken with a single service name only */
+    uint64_t supported_features;
 
     /* the PFCP features a UPF or MB-UPF has to support (hexadecimal, as supportedPfcpFeatures), and the serving area
      * of the MB-SMF an MB-UPF is to serve */
@@ -891,6 +897,10 @@ char *ogs_sbi_discovery_option_build_tai_list(
         ogs_sbi_discovery_option_t *discovery_option);
 int ogs_sbi_discovery_option_parse_tai_list(
         ogs_sbi_discovery_option_t *discovery_option, char *tai_list);
+
+/* The supported-features parameter: the SupportedFeatures string, hexadecimal as the features are in an NF profile */
+int ogs_sbi_discovery_option_parse_supported_features(
+        ogs_sbi_discovery_option_t *discovery_option, char *features);
 
 void ogs_sbi_discovery_option_add_target_plmn_list(
         ogs_sbi_discovery_option_t *discovery_option,

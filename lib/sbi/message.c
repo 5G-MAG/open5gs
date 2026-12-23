@@ -643,6 +643,18 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
                         discovery_option->num_of_tai_list);
             }
         }
+        if (discovery_option->supported_features) {
+            char *v = ogs_uint64_to_string(discovery_option->supported_features);
+            if (v) {
+                ogs_sbi_header_set(request->http.params,
+                        OGS_SBI_PARAM_SUPPORTED_FEATURES, v);
+                ogs_free(v);
+            } else {
+                ogs_error("ogs_uint64_to_string[0x%llx] failed",
+                        (long long)discovery_option->supported_features);
+            }
+        }
+
         if (discovery_option->num_of_target_plmn_list) {
             char *v = ogs_sbi_discovery_option_build_plmn_list(
                     discovery_option->target_plmn_list,
@@ -1246,6 +1258,20 @@ int ogs_sbi_parse_request(
             char *v = ogs_hash_this_val(hi);
             if (v) {
                 if (ogs_sbi_discovery_option_parse_tai_list(
+                            discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_SUPPORTED_FEATURES) &&
+                message->h.service.name &&
+                !strcmp(message->h.service.name, OpenAPI_service_name_ToString(
+                        OpenAPI_service_name_nnrf_disc))) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_supported_features(
                             discovery_option, v) != OGS_OK) {
                     ogs_sbi_discovery_option_free(discovery_option);
                     return OGS_ERROR;
@@ -5319,6 +5345,23 @@ int ogs_sbi_discovery_option_parse_tai_list(
 
     for (i = 0; i < num; i++)
         ogs_sbi_discovery_option_add_tai_list(discovery_option, &parsed[i]);
+
+    return OGS_OK;
+}
+
+int ogs_sbi_discovery_option_parse_supported_features(
+        ogs_sbi_discovery_option_t *discovery_option, char *features)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(features);
+
+    discovery_option->supported_features =
+        ogs_uint64_from_string_hexadecimal(features);
+    if (ogs_errno == EINVAL || ogs_errno == ERANGE) {
+        ogs_error("Invalid supported-features [%s]", features);
+        discovery_option->supported_features = 0;
+        return OGS_ERROR;
+    }
 
     return OGS_OK;
 }

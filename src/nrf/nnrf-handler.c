@@ -1143,6 +1143,17 @@ bool nrf_nnrf_handle_nf_discover(
                             &discovery_option->tai_list[i].plmn_id),
                         discovery_option->tai_list[i].tac.v);
         }
+        if (discovery_option->num_of_tai_list) {
+            for (i = 0; i < discovery_option->num_of_tai_list; i++)
+                ogs_debug("[%d] tai-list[PLMN_ID:%06x,TAC:%d]", i,
+                        ogs_plmn_id_hexdump(
+                            &discovery_option->tai_list[i].plmn_id),
+                        discovery_option->tai_list[i].tac.v);
+        }
+        if (discovery_option->supported_features) {
+            ogs_debug("supported-features[0x%llx]",
+                (long long)discovery_option->supported_features);
+        }
         if (discovery_option->guami_presence) {
             ogs_debug("guami[PLMN_ID:%06x,AMF_ID:%x]",
                         ogs_plmn_id_hexdump(

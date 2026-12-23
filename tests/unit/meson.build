@@ -203,6 +203,22 @@ nrf_discovery_selection_unit_exe = executable('nrf-discovery-selection',
 
 test('nrf-discovery-selection', nrf_discovery_selection_unit_exe, is_parallel : false, suite: 'unit')
 
+nef_session_discovery_unit_exe = executable('nef-session-discovery',
+    sources : files('nef-session-discovery-test.c'),
+    include_directories : include_directories('../../src/nef'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libnef_dep)
+
+test('nef-session-discovery', nef_session_discovery_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mb_smf_features_unit_exe = executable('smf-mb-smf-features',
+    sources : files('smf-mb-smf-features-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mb-smf-features', smf_mb_smf_features_unit_exe, is_parallel : false, suite: 'unit')
+
 nef_unit_exe = executable('nef',
     sources : files('nef-test.c'),
     include_directories : include_directories('../../src/nef'),

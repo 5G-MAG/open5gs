@@ -1,6 +1,6 @@
 /*
- * Unit test of how the NF discovery selects the NF (the tai-list parameter), and the address and the FQDN a consumer
- * takes from the profile it gets.
+ * Unit test of how the NF discovery selects the NF (the tai-list parameter, the supported-features parameter), and the
+ * address and the FQDN a consumer takes from the profile it gets.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test nrf-discovery-selection`.
  */
@@ -269,6 +269,109 @@ static void test_ce03f27d926b_the_nrf_returns_the_nfs_that_support_all_the_tais(
     ogs_sbi_nf_instance_remove_all();
 }
 
+/*
+ * The supported-features of the discovery are in the request the consumer builds and the NRF reads them from it; they are
+ * hexadecimal, as the features of an NF service are.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “List of features required to be supported by the target Network Function.”
+ */
+static void test_956c70198c7d_the_request_carries_the_supported_features(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_mbssession);
+    option->supported_features = 0x2;
+
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, option);
+    CHECK(request != NULL);
+    if (request) {
+        const char *v = ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_SUPPORTED_FEATURES);
+
+        CHECK(v != NULL && strcmp(v, "2") == 0);
+
+        CHECK(parse_at_the_nrf(request, &parsed) == OGS_OK);
+        CHECK(parsed.param.discovery_option != NULL);
+        CHECK(parsed.param.discovery_option != NULL && parsed.param.discovery_option->supported_features == 0x2);
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+
+    /* a value that is not hexadecimal is not taken */
+    option = ogs_sbi_discovery_option_new();
+    CHECK(ogs_sbi_discovery_option_parse_supported_features(option, (char *)"zz") == OGS_ERROR);
+    CHECK(option->supported_features == 0);
+    CHECK(ogs_sbi_discovery_option_parse_supported_features(option, (char *)"1A") == OGS_OK);
+    CHECK(option->supported_features == 0x1a);
+    ogs_sbi_discovery_option_free(option);
+}
+
+static ogs_sbi_nf_instance_t *mb_smf_with_features(const char *id, const char *features)
+{
+    ogs_sbi_nf_instance_t *mbsmf = new_instance(OpenAPI_nf_type_MB_SMF, id);
+    ogs_sbi_nf_service_t *service;
+
+    service = ogs_sbi_nf_service_add(mbsmf, "mbssession", OpenAPI_service_name_nmbsmf_mbssession, OpenAPI_uri_scheme_http);
+    if (features)
+        service->supported_features = ogs_strdup(features);
+    service = ogs_sbi_nf_service_add(mbsmf, "tmgi", OpenAPI_service_name_nmbsmf_tmgi, OpenAPI_uri_scheme_http);
+    CHECK(service != NULL);
+    return mbsmf;
+}
+
+/*
+ * The NRF returns the NFs whose service supports the features, and takes the parameter only with one service name.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “This IE may be present only if the service-names attribute is present and if it contains a single service-name. It shall be ignored by the NRF otherwise.”
+ * TS 29.532 V19.3.0 clause 6.2.8: “The NF service consumer may use the feature for selecting an MB-SMF supporting the NrRedCapUeInfo (as defined in 3GPP TS 29.571 [18]) and communicating the same to the NG-RAN.”
+ */
+static void test_956c70198c7d_the_nrf_returns_the_mb_smf_that_supports_the_feature(void)
+{
+    ogs_sbi_nf_instance_t *with_redcap, *without_features, *other_features, *more_features;
+    ogs_sbi_discovery_option_t *option;
+
+    with_redcap = mb_smf_with_features("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c201", "2");
+    without_features = mb_smf_with_features("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c202", NULL);
+    other_features = mb_smf_with_features("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c203", "1");
+    more_features = mb_smf_with_features("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c204", "3");
+
+    /* the feature REDCAP is the feature number 2: the bit 0x2 */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_mbssession);
+    option->supported_features = 0x2;
+    CHECK(matched_by(with_redcap, option) == true);
+    CHECK(matched_by(without_features, option) == false);
+    CHECK(matched_by(other_features, option) == false);
+    CHECK(matched_by(more_features, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    /* every feature asked for is needed */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_mbssession);
+    option->supported_features = 0x3;
+    CHECK(matched_by(with_redcap, option) == false);
+    CHECK(matched_by(more_features, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    /* with two service names the parameter is ignored */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_mbssession);
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_tmgi);
+    option->supported_features = 0x2;
+    CHECK(matched_by(without_features, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    /* without the parameter no feature is needed */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_nmbsmf_mbssession);
+    CHECK(matched_by(without_features, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 static int count_of(int *seen, int n)
 {
     int i, count = 0;
@@ -410,6 +513,8 @@ int main(void)
     test_ce03f27d926b_the_request_carries_the_tai_list();
     test_ce03f27d926b_the_tai_list_is_an_array_of_tai();
     test_ce03f27d926b_the_nrf_returns_the_nfs_that_support_all_the_tais();
+    test_956c70198c7d_the_request_carries_the_supported_features();
+    test_956c70198c7d_the_nrf_returns_the_mb_smf_that_supports_the_feature();
     test_88abee9def38_the_consumer_takes_one_of_the_addresses_at_random();
     test_88abee9def38_the_fqdn_is_used_with_https();
 

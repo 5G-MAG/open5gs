@@ -2868,6 +2868,32 @@ bool ogs_sbi_discovery_option_is_matched(
     return true;
 }
 
+/*
+ * The service has to support the supported-features, which the NRF takes only with a single service name.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ */
+static bool nf_service_supports_features(
+        ogs_sbi_nf_service_t *nf_service,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    uint64_t supported;
+
+    if (discovery_option->num_of_service_names != 1 ||
+            !discovery_option->supported_features)
+        return true;
+
+    if (!nf_service->supported_features)
+        return false;
+
+    supported = ogs_uint64_from_string_hexadecimal(
+            nf_service->supported_features);
+    if (ogs_errno == EINVAL || ogs_errno == ERANGE)
+        return false;
+
+    return (supported & discovery_option->supported_features) ==
+        discovery_option->supported_features;
+}
+
 bool ogs_sbi_discovery_option_service_names_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,
         OpenAPI_nf_type_e requester_nf_type,
@@ -2886,7 +2912,9 @@ bool ogs_sbi_discovery_option_service_names_is_matched(
                 discovery_option->service_names[i] &&
                 nf_service->name == discovery_option->service_names[i]) {
                 if (ogs_sbi_nf_service_is_allowed_nf_type(
-                        nf_service, requester_nf_type) == true) {
+                        nf_service, requester_nf_type) == true &&
+                    nf_service_supports_features(
+                        nf_service, discovery_option) == true) {
                     return true;
                 }
             }

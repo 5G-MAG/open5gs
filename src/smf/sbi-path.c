@@ -129,6 +129,12 @@ static ogs_sbi_nf_instance_t *build_mbs_nf_instance(ogs_sbi_nf_instance_t *smf)
         service = ogs_sbi_nf_service_build_default(mbs, OpenAPI_service_name_nmbsmf_mbssession);
         ogs_assert(service);
         ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        /*
+         * The MB-SMF takes the NrRedCapUeInfo of an MBS session: the feature REDCAP (number 2) of the API.
+         * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.8.
+         */
+        service->supported_features = ogs_strdup("2");
+        ogs_assert(service->supported_features);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MBSF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AF);

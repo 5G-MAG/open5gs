@@ -305,6 +305,28 @@ static void set_discovery_tai_list_header(
         ogs_free(v);
 }
 
+/*
+ * The supported-features of a discovery go to the SCP in a header named after the parameter, as the parameter has them.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.7.
+ */
+static void set_discovery_supported_features_header(
+        ogs_sbi_request_t *request, ogs_sbi_discovery_option_t *discovery_option)
+{
+    char *v;
+
+    if (!discovery_option || !discovery_option->supported_features)
+        return;
+
+    v = ogs_uint64_to_string(discovery_option->supported_features);
+    if (v) {
+        ogs_sbi_header_set(request->http.headers,
+                OGS_SBI_CUSTOM_DISCOVERY_SUPPORTED_FEATURES, v);
+        ogs_free(v);
+    } else
+        ogs_error("ogs_uint64_to_string[0x%llx] failed",
+                (long long)discovery_option->supported_features);
+}
+
 int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
 {
     bool rc;
@@ -609,6 +631,7 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
 
             ogs_sbi_set_discovery_mbs_headers(request, discovery_option);
             set_discovery_tai_list_header(request, discovery_option);
+            set_discovery_supported_features_header(request, discovery_option);
 
             rc = ogs_sbi_client_send_via_scp_or_sepp(
                     scp_client, client_discover_cb, request,
