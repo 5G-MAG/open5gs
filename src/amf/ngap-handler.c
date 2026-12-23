@@ -6049,7 +6049,7 @@ void ngap_handle_distribution_setup_request(
                 ogs_pkbuf_put_data(mc_ctx->n2_transfer, transfer->buf, transfer->size);
             }
             rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
-                    OpenAPI_service_name_nmbsmf_mbssession, NULL,
+                    OpenAPI_service_name_nmbsmf_mbssession, amf_mbs_multicast_gnb_context_discovery_option(mc_ctx),
                     amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL);
             ogs_expect(rv == OGS_OK);
         }
@@ -6156,7 +6156,7 @@ void ngap_handle_distribution_release_request(
             }
             mc_ctx->gnb_id = gnb->id;
             rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
-                    OpenAPI_service_name_nmbsmf_mbssession, NULL,
+                    OpenAPI_service_name_nmbsmf_mbssession, amf_mbs_multicast_gnb_context_discovery_option(mc_ctx),
                     amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL);
             ogs_expect(rv == OGS_OK);
             ogs_free(tmgi.mbs_service_id);

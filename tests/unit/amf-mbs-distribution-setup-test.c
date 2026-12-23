@@ -17,6 +17,7 @@
 #include "ngap-build.h"
 #include "ngap-handler.h"
 #include "nmbsmf-build.h"
+#include "nnrf-handler.h"
 #include "sbi-path.h"
 #include "metrics.h"
 
@@ -137,6 +138,15 @@ static amf_gnb_t *add_gnb(uint32_t gnb_id, uint16_t port)
 static amf_mbs_multicast_gnb_context_t *updated[4];
 static int num_updated;
 
+/* What the discovery option of each ContextUpdate request asked for (the option goes to the transaction, which the wrapped
+ * sending does not create, so it is read here and freed) */
+static struct {
+    bool has_option;
+    char *mbs_session_id_list;
+    bool has_area_session_id;
+    uint16_t area_session_id;
+} asked[4];
+
 int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
         ogs_sbi_request_t *(*build)(void *context, void *data), amf_mbs_multicast_gnb_context_t *mc_ctx, void *data);
@@ -147,8 +157,32 @@ int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
 {
     CHECK(service_name == OpenAPI_service_name_nmbsmf_mbssession);
     CHECK(build == amf_nmbsmf_mbs_session_build_context_update);
-    if (num_updated < (int)OGS_ARRAY_SIZE(updated))
+    if (num_updated < (int)OGS_ARRAY_SIZE(updated)) {
+        asked[num_updated].has_option = discovery_option != NULL;
+        if (discovery_option) {
+            asked[num_updated].mbs_session_id_list = discovery_option->mbs_session_id_list ?
+                ogs_strdup(discovery_option->mbs_session_id_list) : NULL;
+            asked[num_updated].has_area_session_id = discovery_option->has_area_session_id;
+            asked[num_updated].area_session_id = discovery_option->area_session_id;
+        }
         updated[num_updated++] = mc_ctx;
+    }
+    /* the option is the transaction's: it goes with it */
+    if (discovery_option)
+        ogs_sbi_discovery_option_free(discovery_option);
+    return OGS_OK;
+}
+
+/* The discovery of the same MB-SMF is sent again by the AMF when the NRF found none: caught, no NRF is there */
+static int num_discoveries;
+static bool area_of_last_discovery;
+
+int __wrap_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact);
+
+int __wrap_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
+{
+    num_discoveries++;
+    area_of_last_discovery = xact->discovery_option->has_area_session_id;
     return OGS_OK;
 }
 
@@ -281,6 +315,129 @@ static void test_100700fd9314_setup_container_is_relayed_to_the_mb_smf(void)
     amf_gnb_remove(b);
 }
 
+
+/* TS 23.247 V19.3.0 clause 7.1.2: "When the shared tunnel for shared delivery is established as described in clause 7.2.1.4,
+ * the AMF may invoke the Nnrf_NFDiscovery_Request Request including MBS Session ID and Area Session ID (if received from the
+ * NG-RAN), to query the NRF for the MB-SMF information." TS 29.510 V19.8.0 clause 6.2.3.2.3.1: "When present, the IE shall
+ * contain the Area Session ID, for the MBS session indicated in the mbs-session-id-list IE, for which an MB-SMF is to be
+ * discovered." */
+static void test_4ca77455871f_discovery_names_the_mbs_session_and_the_area_session(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
+    amf_gnb_t *a = add_gnb(0x100, 3001), *b = add_gnb(0x200, 3002);
+    ogs_sbi_nf_instance_t *instance;
+    int i;
+
+    instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    instance->nf_type = OpenAPI_nf_type_AMF;
+    ogs_sbi_self()->nf_instance = instance;
+    num_updated = 0;
+    memset(asked, 0, sizeof(asked));
+
+    /* the node sends no Area Session ID: the MBS Session ID is asked for, and no Area Session ID */
+    receive_distribution_setup_request(a, &t1, false, 0, false);
+    CHECK(num_updated == 1);
+    CHECK(asked[0].has_option);
+    CHECK(asked[0].mbs_session_id_list != NULL);
+    if (asked[0].mbs_session_id_list) {
+        CHECK(strstr(asked[0].mbs_session_id_list, "\"mbsServiceId\":\"000001\"") != NULL);
+        CHECK(strstr(asked[0].mbs_session_id_list, "\"mcc\":\"999\"") != NULL);
+        CHECK(strstr(asked[0].mbs_session_id_list, "\"mnc\":\"70\"") != NULL);
+    }
+    CHECK(!asked[0].has_area_session_id);
+
+    /* the node sends one: it is asked for too, with the MBS Session ID of the same single session */
+    receive_distribution_setup_request(b, &t2, true, 7, false);
+    CHECK(num_updated == 2);
+    CHECK(asked[1].has_option);
+    CHECK(asked[1].mbs_session_id_list != NULL);
+    if (asked[1].mbs_session_id_list)
+        CHECK(strstr(asked[1].mbs_session_id_list, "\"mbsServiceId\":\"000002\"") != NULL);
+    CHECK(asked[1].has_area_session_id);
+    CHECK(asked[1].area_session_id == 7);
+
+    for (i = 0; i < num_updated; i++) {
+        if (asked[i].mbs_session_id_list)
+            ogs_free(asked[i].mbs_session_id_list);
+        amf_mbs_multicast_gnb_context_remove(updated[i]);
+    }
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+/* TS 23.247 V19.3.0 clause 7.1.2: "The operator can preconfigure MB-SMF for specific source IP multicast address range or
+ * TMGI range." and "if the MB-SMF performed NRF registration at multicast MBS Session Creation": an MB-SMF need not have
+ * registered the session, so when the NRF has no MB-SMF for the MBS Session ID and Area Session ID, the MB-SMF is asked for
+ * with the MBS Session ID alone, once. TS 29.510 V19.8.0 clause 6.2.3.2.3.1: "If no MB-SMF supports the MBS Session ID and
+ * Area Session ID, the NRF shall return an empty response." */
+static void test_4ca77455871f_discovery_without_the_area_session_when_the_nrf_has_none(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000003");
+    amf_gnb_t *a = add_gnb(0x100, 3001);
+    amf_mbs_multicast_gnb_context_t *ctx;
+    ogs_sbi_nf_instance_t *instance;
+    ogs_sbi_discovery_option_t *option;
+    ogs_sbi_xact_t *xact;
+    OpenAPI_tmgi_t *tmgi;
+    OpenAPI_mbs_session_id_t *id;
+    OpenAPI_search_result_t result;
+    ogs_sbi_message_t message;
+    ogs_pool_id_t xact_id, ctx_id;
+
+    ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
+    instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    instance->nf_type = OpenAPI_nf_type_AMF;
+    ogs_sbi_self()->nf_instance = instance;
+
+    ctx = amf_mbs_multicast_gnb_context_create(&t1, true, 9, a);
+    CHECK(ctx != NULL);
+    if (!ctx)
+        return;
+    ctx_id = ctx->id;
+
+    option = ogs_sbi_discovery_option_new();
+    tmgi = ogs_sbi_build_tmgi(&t1);
+    id = OpenAPI_mbs_session_id_create(tmgi, NULL, NULL);
+    CHECK(ogs_sbi_discovery_option_set_mbs_session_id(option, id));
+    OpenAPI_mbs_session_id_free(id);
+    ogs_sbi_discovery_option_set_area_session_id(option, 9);
+    xact = ogs_sbi_xact_add(ctx->id, &ctx->sbi, OpenAPI_service_name_nmbsmf_mbssession, option,
+            (ogs_sbi_build_f)amf_nmbsmf_mbs_session_build_context_update, ctx, NULL);
+    CHECK(xact != NULL);
+    if (xact) {
+        xact_id = xact->id;
+        memset(&result, 0, sizeof(result));
+        result.validity_period = 3600;
+        result.nf_instances = OpenAPI_list_create();
+        memset(&message, 0, sizeof(message));
+        message.SearchResult = &result;
+        num_discoveries = 0;
+
+        /* an empty answer: the discovery is made again with the MBS Session ID alone, on the same transaction */
+        amf_nnrf_handle_nf_discover(xact, &message);
+        CHECK(num_discoveries == 1);
+        CHECK(!area_of_last_discovery);
+        xact = ogs_sbi_xact_find_by_id(xact_id);
+        CHECK(xact != NULL);
+        if (xact) {
+            CHECK(!xact->discovery_option->has_area_session_id);
+            CHECK(xact->discovery_option->mbs_session_id_list != NULL);
+            ogs_sbi_xact_remove(xact);
+        }
+        OpenAPI_list_free(result.nf_instances);
+    }
+
+    if (amf_mbs_multicast_gnb_context_find_by_id(ctx_id))
+        amf_mbs_multicast_gnb_context_remove(ctx);
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
+    amf_gnb_remove(a);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -289,6 +446,8 @@ int main(void)
     }
 
     test_100700fd9314_setup_container_is_relayed_to_the_mb_smf();
+    test_4ca77455871f_discovery_names_the_mbs_session_and_the_area_session();
+    test_4ca77455871f_discovery_without_the_area_session_when_the_nrf_has_none();
 
     amf_context_final();
     ogs_sbi_context_final();

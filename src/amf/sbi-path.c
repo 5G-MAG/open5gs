@@ -288,6 +288,47 @@ int amf_sess_sbi_discover_and_send(
     return OGS_OK;
 }
 
+/*
+ * The MB-SMF of the session is looked for by the MBS Session ID of the entry and, when the NG-RAN node sent one, by its Area
+ * Session ID, so that the NRF answers with the MB-SMF that serves them and not with any MB-SMF.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.2.
+ */
+ogs_sbi_discovery_option_t *amf_mbs_multicast_gnb_context_discovery_option(
+        const amf_mbs_multicast_gnb_context_t *mc_ctx)
+{
+    ogs_sbi_discovery_option_t *discovery_option = NULL;
+    OpenAPI_mbs_session_id_t *mbs_session_id = NULL;
+    OpenAPI_tmgi_t *tmgi = NULL;
+    bool ok;
+
+    ogs_assert(mc_ctx);
+
+    tmgi = ogs_sbi_build_tmgi((ogs_tmgi_t *)&mc_ctx->tmgi);
+    if (!tmgi)
+        return NULL;
+    mbs_session_id = OpenAPI_mbs_session_id_create(tmgi, NULL, NULL);
+    if (!mbs_session_id) {
+        OpenAPI_tmgi_free(tmgi);
+        return NULL;
+    }
+
+    discovery_option = ogs_sbi_discovery_option_new();
+    ogs_assert(discovery_option);
+    /* what ogs_sbi_xact_add() sets when it makes the option itself */
+    OGS_SBI_FEATURES_SET(discovery_option->requester_features, OGS_SBI_NNRF_DISC_SERVICE_MAP);
+
+    ok = ogs_sbi_discovery_option_set_mbs_session_id(discovery_option, mbs_session_id);
+    OpenAPI_mbs_session_id_free(mbs_session_id);
+    if (!ok) {
+        ogs_sbi_discovery_option_free(discovery_option);
+        return NULL;
+    }
+    if (mc_ctx->has_area_session_id)
+        ogs_sbi_discovery_option_set_area_session_id(discovery_option, mc_ctx->area_session_id);
+
+    return discovery_option;
+}
+
 int amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         OpenAPI_service_name_e service_name,
         ogs_sbi_discovery_option_t *discovery_option,
