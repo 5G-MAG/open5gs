@@ -114,7 +114,8 @@ amf_mbs_distribution_setup_unit_exe = executable('amf-mbs-distribution-setup',
     include_directories : include_directories('../../src/amf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
     link_args : ['-Wl,--wrap=amf_mbs_multicast_gnb_context_sbi_discover_and_send',
-                 '-Wl,--wrap=ogs_sbi_discover_and_send'],
+                 '-Wl,--wrap=ogs_sbi_discover_and_send',
+                 '-Wl,--wrap=ngap_send_distribution_setup_failure'],
     dependencies : libamf_dep)
 
 test('amf-mbs-distribution-setup', amf_mbs_distribution_setup_unit_exe, is_parallel : false, suite: 'unit')

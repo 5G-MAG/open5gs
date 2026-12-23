@@ -173,16 +173,30 @@ int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
     return OGS_OK;
 }
 
-/* The discovery of the same MB-SMF is sent again by the AMF when the NRF found none: caught, no NRF is there */
+/* A discovery sent by the AMF on a transaction: caught, no NRF is there */
 static int num_discoveries;
-static bool area_of_last_discovery;
 
 int __wrap_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact);
 
 int __wrap_ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
 {
+    (void)xact;
     num_discoveries++;
-    area_of_last_discovery = xact->discovery_option->has_area_session_id;
+    return OGS_OK;
+}
+
+/* The DISTRIBUTION SETUP FAILURE the AMF sends to the NG-RAN node: caught, there is no node to send it to */
+static int num_setup_failures;
+
+int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+
+int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+{
+    (void)gnb;
+    (void)tmgi;
+    (void)group;
+    (void)cause;
+    num_setup_failures++;
     return OGS_OK;
 }
 
@@ -368,12 +382,14 @@ static void test_4ca77455871f_discovery_names_the_mbs_session_and_the_area_sessi
     amf_gnb_remove(b);
 }
 
-/* TS 23.247 V19.3.0 clause 7.1.2: "The operator can preconfigure MB-SMF for specific source IP multicast address range or
- * TMGI range." and "if the MB-SMF performed NRF registration at multicast MBS Session Creation": an MB-SMF need not have
- * registered the session, so when the NRF has no MB-SMF for the MBS Session ID and Area Session ID, the MB-SMF is asked for
- * with the MBS Session ID alone, once. TS 29.510 V19.8.0 clause 6.2.3.2.3.1: "If no MB-SMF supports the MBS Session ID and
- * Area Session ID, the NRF shall return an empty response." */
-static void test_4ca77455871f_discovery_without_the_area_session_when_the_nrf_has_none(void)
+/* An empty answer of the NRF to the discovery with the MBS Session ID and the Area Session ID is the answer: no MB-SMF serves the
+ * MBS session in that area, and the AMF does not look again with the MBS Session ID alone (no clause has the AMF drop a parameter of
+ * the discovery); the update is failed, the node is sent a DISTRIBUTION SETUP FAILURE.
+ * TS 23.247 V19.3.0 clause 7.1.2: "In this case, based on the MBS Session ID and Area Session ID, the NRF provides in
+ * Nnrf_NFDiscovery_Request Response the MB-SMF information currently serving the MBS session and the Area Session ID."
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: "If no MB-SMF supports the MBS Session ID and Area Session ID, the NRF shall return an
+ * empty response." */
+static void test_4ca77455871f_empty_answer_for_the_area_session_is_not_repeated_without_it(void)
 {
     ogs_tmgi_t t1 = make_tmgi("000003");
     amf_gnb_t *a = add_gnb(0x100, 3001);
@@ -417,17 +433,13 @@ static void test_4ca77455871f_discovery_without_the_area_session_when_the_nrf_ha
         message.SearchResult = &result;
         num_discoveries = 0;
 
-        /* an empty answer: the discovery is made again with the MBS Session ID alone, on the same transaction */
+        /* an empty answer: no discovery is made again, the update fails and the transaction and the context are gone */
+        num_setup_failures = 0;
         amf_nnrf_handle_nf_discover(xact, &message);
-        CHECK(num_discoveries == 1);
-        CHECK(!area_of_last_discovery);
-        xact = ogs_sbi_xact_find_by_id(xact_id);
-        CHECK(xact != NULL);
-        if (xact) {
-            CHECK(!xact->discovery_option->has_area_session_id);
-            CHECK(xact->discovery_option->mbs_session_id_list != NULL);
-            ogs_sbi_xact_remove(xact);
-        }
+        CHECK(num_discoveries == 0);
+        CHECK(num_setup_failures == 1);
+        CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+        CHECK(amf_mbs_multicast_gnb_context_find_by_id(ctx_id) == NULL);
         OpenAPI_list_free(result.nf_instances);
     }
 
@@ -447,7 +459,7 @@ int main(void)
 
     test_100700fd9314_setup_container_is_relayed_to_the_mb_smf();
     test_4ca77455871f_discovery_names_the_mbs_session_and_the_area_session();
-    test_4ca77455871f_discovery_without_the_area_session_when_the_nrf_has_none();
+    test_4ca77455871f_empty_answer_for_the_area_session_is_not_repeated_without_it();
 
     amf_context_final();
     ogs_sbi_context_final();

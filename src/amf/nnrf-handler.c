@@ -116,29 +116,6 @@ static void amf_nnrf_send_session_failure_to_ran(
     }
 }
 
-/*
- * The NRF has no MB-SMF for the MBS Session ID and the Area Session ID of the discovery. An MB-SMF puts the sessions it
- * serves in its profile only when it performs the registration at the creation of the session (an operator can preconfigure
- * it with a TMGI range instead), so the MB-SMF is looked for again with the MBS Session ID alone, once, on the same
- * transaction. Returns false when there is no Area Session ID to leave out or the discovery cannot be sent.
- * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.2.
- */
-static bool amf_nnrf_try_mb_smf_by_mbs_session_id(ogs_sbi_xact_t *xact)
-{
-    ogs_sbi_discovery_option_t *discovery_option = NULL;
-
-    ogs_assert(xact);
-
-    discovery_option = xact->discovery_option;
-    if (!discovery_option || !discovery_option->has_area_session_id)
-        return false;
-
-    discovery_option->has_area_session_id = false;
-    discovery_option->area_session_id = 0;
-
-    return ogs_sbi_discover_and_send(xact) == OGS_OK;
-}
-
 void amf_nnrf_handle_nf_discover(
         ogs_sbi_xact_t *xact, ogs_sbi_message_t *recvmsg)
 {
@@ -230,9 +207,6 @@ void amf_nnrf_handle_nf_discover(
     nf_instance = ogs_sbi_nf_instance_find_by_discovery_param(
                     target_nf_type, requester_nf_type, discovery_option);
     if (!nf_instance) {
-        if (mc_ctx && amf_nnrf_try_mb_smf_by_mbs_session_id(xact))
-            return;
-
         /*
          * ogs_sbi_xact_remove() frees xact->discovery_option, so read
          * what the fallback needs from it before the transaction goes.
