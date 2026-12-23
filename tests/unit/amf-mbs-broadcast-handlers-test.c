@@ -220,7 +220,11 @@ void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
 
 /* The notifications of the AMF to the consumer: caught, nobody listens at the notifyUri */
 #define NUM_NOTIFIED 32
-static char *notified[NUM_NOTIFIED];
+static char *notified[NUM_NOTIFIED];                /* the body, as long as it is (binary parts hold zero octets) */
+static size_t notified_len[NUM_NOTIFIED];
+static char *notified_type[NUM_NOTIFIED];           /* the Content-Type header */
+static char *notified_method[NUM_NOTIFIED];
+static char *notified_uri[NUM_NOTIFIED];
 static int num_notified;
 
 bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
@@ -229,8 +233,22 @@ bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_cli
     (void)client;
     (void)client_cb;
     (void)data;
-    if (num_notified < NUM_NOTIFIED)
-        notified[num_notified++] = ogs_strdup(request->http.content ? request->http.content : "");
+    if (num_notified < NUM_NOTIFIED) {
+        ogs_hash_t *headers = request->http.headers;
+        const char *type = headers ? ogs_hash_get(headers, OGS_SBI_CONTENT_TYPE, OGS_HASH_KEY_STRING) : NULL;
+        size_t len = request->http.content ? request->http.content_length : 0;
+        char *copy = ogs_malloc(len + 1);
+
+        if (len)
+            memcpy(copy, request->http.content, len);
+        copy[len] = '\0';
+        notified[num_notified] = copy;
+        notified_len[num_notified] = len;
+        notified_type[num_notified] = type ? ogs_strdup(type) : NULL;
+        notified_method[num_notified] = request->h.method ? ogs_strdup(request->h.method) : NULL;
+        notified_uri[num_notified] = request->h.uri ? ogs_strdup(request->h.uri) : NULL;
+        num_notified++;
+    }
     return true;
 }
 
@@ -886,7 +904,10 @@ static void reset(void)
     }
     for (i = 0; i < num_notified; i++) {
         ogs_free(notified[i]);
-        notified[i] = NULL;
+        ogs_free(notified_type[i]);
+        ogs_free(notified_method[i]);
+        ogs_free(notified_uri[i]);
+        notified[i] = notified_type[i] = notified_method[i] = notified_uri[i] = NULL;
     }
     num_notified = 0;
     for (i = 0; i < num_streams; i++) {
@@ -2194,6 +2215,181 @@ static void test_df856a56e1ab_failures_of_a_context_update_have_their_status_and
     ogs_free(self);
 }
 
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.4: "The ContextRelease service operation shall be used by the NF Service Consumer (e.g. MB-SMF)
+ * to request the AMF to release a broadcast MBS session context."
+ * TS 29.518 V19.8.0 clause 5.6.2.4: "The NF Service Consumer (e.g. MB-SMF) shall release a broadcast MBS session context by using
+ * the HTTP DELETE method as shown in Figure 5.6.2.4-1."
+ * TS 29.518 V19.8.0 clause 5.6.2.4: "The NF Service Consumer shall send a DELETE request targeting the individual Broadcast MBS
+ * session context resource to be released in the AMF."
+ * The AMF handles the DELETE of the context by releasing the session in each NG-RAN node that holds it (and in none that does not
+ * serve its area), and removes the context when the last of them has answered. The DELETE of the collection is not a release.
+ */
+static void test_9a68ee627fe0_35143b00f6cb_3ff4b416be5d_context_release_releases_the_session_in_the_nodes_that_hold_it(void)
+{
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a, *b, *c;
+    fake_stream_t *created, *collection, *released;
+    sent_t sent[NUM_SENT];
+    char *path;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    b = add_gnb(&tac_a, 1);
+    c = add_gnb(&tac_b, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    gnb_sends_setup_response(b, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a, sent);
+    take_sent(b, sent);
+    take_sent(c, sent);
+    path = context_path(created, "");
+
+    collection = consumer_sends("DELETE", "/mbs-contexts", NULL, false);
+    CHECK(problem(collection, 400));
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) != NULL);
+    CHECK(take_sent(a, sent) == 0 && take_sent(b, sent) == 0 && take_sent(c, sent) == 0);
+
+    released = consumer_sends("DELETE", path, NULL, false);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "000001") == 0);
+    CHECK(take_sent(b, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    CHECK(take_sent(c, sent) == 0);
+    gnb_sends_release_response(a, "000001", NULL);
+    CHECK(released->status == 204);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) != NULL);
+    gnb_sends_release_response(b, "000001", NULL);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) == NULL);
+    CHECK(num_contexts() == 0);
+    ogs_free(path);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.4: “On success, "204 No Content" shall be returned.”
+ * The ContextRelease is answered 204 No Content, with no body, once an NG-RAN node has answered the release of the session: not
+ * before, and not again by the answers of the other nodes.
+ */
+static void test_50170199bfc9_context_release_answers_204_after_the_first_release_response(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a, *b;
+    fake_stream_t *created, *released;
+    sent_t sent[NUM_SENT];
+    char *path;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    b = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    gnb_sends_setup_response(b, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a, sent);
+    take_sent(b, sent);
+    path = context_path(created, "");
+
+    released = consumer_sends("DELETE", path, NULL, false);
+    CHECK(released->open && released->status == 0);
+    gnb_sends_release_response(b, "000001", NULL);
+    CHECK(released->status == 204);
+    CHECK(released->content == NULL && released->content_type == NULL);
+    gnb_sends_release_response(a, "000001", NULL);
+    CHECK(released->status == 204);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) == NULL);
+    ogs_free(path);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.4: "On failure or redirection, one of the HTTP status code listed in Table 6.5.3.3.3.1-3 shall be
+ * returned."
+ * A ContextRelease that fails is answered with a 4xx or 5xx status that carries a ProblemDetails (with a title): 404 for a context
+ * that does not exist, 400 for a DELETE that names none, 500 for a context whose release is already in progress; the context of
+ * the failed request is as it was.
+ */
+static void test_4774f994e101_failures_of_a_context_release_have_their_status_and_problem_details(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *created, *released, *failed;
+    sent_t sent[NUM_SENT];
+    char *path;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a, sent);
+    path = context_path(created, "");
+
+    failed = consumer_sends("DELETE", "/mbs-contexts/unknown", NULL, false);
+    CHECK(problem(failed, 404));
+    failed = consumer_sends("DELETE", "/mbs-contexts", NULL, false);
+    CHECK(problem(failed, 400));
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) != NULL);
+    CHECK(take_sent(a, sent) == 0);
+
+    released = consumer_sends("DELETE", path, NULL, false);
+    CHECK(released->open);
+    CHECK(take_sent(a, sent) == 1);
+    failed = consumer_sends("DELETE", path, NULL, false);
+    CHECK(problem(failed, 500));
+    CHECK(take_sent(a, sent) == 0);
+    gnb_sends_release_response(a, "000001", NULL);
+    CHECK(released->status == 204);
+    failed = consumer_sends("DELETE", path, NULL, false);
+    CHECK(problem(failed, 404));
+    ogs_free(path);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.2.4: “HTTP multipart messages shall be supported, to transfer opaque N2 Information in the
+ * following service operations (and HTTP messages):”
+ * TS 29.518 V19.8.0 clause 6.5.2.4: "ContextStatusNotify service operation (POST)."
+ * TS 29.518 V19.8.0 clause 6.5.2.4: “For each binary body part in a HTTP multipart message, the binary body part shall include a
+ * Content-ID header (see IETF RFC 2045 [10]), and the JSON body part shall include an attribute, defined with the RefToBinaryData
+ * type, that contains the value of the Content-ID header field of the referenced binary body part.”
+ * The ContextStatusNotify that the AMF POSTs to the notification URI of the context is multipart/related when it carries the
+ * container of an NG-RAN node (the JSON part first, the container as an application/vnd.3gpp.ngap part with a Content-Id that the
+ * JSON part names) and JSON alone when it carries none (the notification that only says that the operation is complete).
+ */
+static void test_f251fa23b9e0_context_status_notify_is_multipart_when_it_carries_a_container(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a1, *a2;
+    multipart_t m;
+
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    a2 = add_gnb(&tac_a, 1);
+    create_on_the_wire("000001", tac_a);
+    create_on_the_wire("000002", tac_a);
+    gnb_sends_setup_response(a1, "000001", NULL);
+    gnb_sends_setup_response(a1, "000002", NULL);
+    CHECK(num_notified == 0);
+
+    gnb_sends_setup_response(a2, "000001", NULL);
+    gnb_sends_setup_response_with(a2, "000002", NULL, false);
+    CHECK(num_notified == 2);
+    if (num_notified != 2)
+        return;
+
+    CHECK(notified_method[0] && strcmp(notified_method[0], "POST") == 0);
+    CHECK(notified_uri[0] && strcmp(notified_uri[0], "http://127.0.0.9:7777/notify") == 0);
+    inspect_multipart(notified_type[0], notified[0], notified_len[0], &m);
+    CHECK(m.typed);
+    CHECK(m.json_root);
+    CHECK(m.binary_parts == 1 && m.ngap_parts == 1);
+    CHECK(m.refs == 1 && m.refs_found == 1);
+    CHECK(strstr(notified[0], "\"mbsServiceId\":\"000001\"") != NULL);
+
+    CHECK(notified_method[1] && strcmp(notified_method[1], "POST") == 0);
+    CHECK(notified_type[1] && strcmp(notified_type[1], "application/json") == 0);
+    CHECK(strstr(notified[1], "\"mbsServiceId\":\"000002\"") != NULL);
+    CHECK(strstr(notified[1], "\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"") != NULL);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -2233,6 +2429,10 @@ int main(void)
     test_5c6726d50002_context_update_answers_204_when_nothing_is_to_be_returned();
     test_5be7b63e487c_max_response_time_of_a_context_update_is_honoured();
     test_df856a56e1ab_failures_of_a_context_update_have_their_status_and_problem_details();
+    test_9a68ee627fe0_35143b00f6cb_3ff4b416be5d_context_release_releases_the_session_in_the_nodes_that_hold_it();
+    test_50170199bfc9_context_release_answers_204_after_the_first_release_response();
+    test_4774f994e101_failures_of_a_context_release_have_their_status_and_problem_details();
+    test_f251fa23b9e0_context_status_notify_is_multipart_when_it_carries_a_container();
 
     reset();
     amf_context_final();
