@@ -51,6 +51,19 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
     ogs_list_for_each(&sess->mbs_join_request_list, info) {
         smf_mbs_sess_t *mbs_sess = NULL;
 
+        if (info->has_ssm && !info->recognized) {
+            /* The entry names its MBS session by the source and the destination address; the Received MBS information
+             * names it by its TMGI, so that an SSM of no MBS session of this SMF gets none.
+             * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+            smf_mbs_sess_t *by_ssm = smf_mbs_sess_find_by_ssm(&info->ssm);
+
+            if (by_ssm && by_ssm->tmgi)
+                smf_mbs_nas_session_info_set_tmgi(info, by_ssm->tmgi);
+            else
+                ogs_warn("[%s:%d] MBS join with the PDU session establishment: the SSM is of no MBS session of this SMF, no "
+                        "Received MBS information for it", smf_ue->supi, sess->psi);
+        }
+
         if (!info->recognized)
             continue;
 

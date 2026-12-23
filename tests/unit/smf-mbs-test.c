@@ -9158,6 +9158,120 @@ static void test_establishment_with_a_join(void)
     join_fixture_final(&f);
 }
 
+/* One source specific IP multicast address entry of the Requested MBS container (TS 24.501 V19.9.0 clause 9.11.4.30): the header
+ * octet with the type (2: IPv4, 3: IPv6) and the operation, the source and the destination address */
+static int ssm_entry(uint8_t *out, bool ipv6, const uint8_t *source, const uint8_t *destination, uint8_t operation)
+{
+    int length = ipv6 ? 16 : 4;
+
+    out[0] = (uint8_t)((ipv6 ? 0x3 : 0x2) | ((operation & 0x03) << 2));
+    memcpy(out + 1, source, length);
+    memcpy(out + 1 + length, destination, length);
+    return 1 + 2 * length;
+}
+
+/* The SSM of the MBS session: an IPv4 or an IPv6 source and destination */
+static void ssm_give(smf_mbs_sess_t *mbs_sess, bool ipv6, const uint8_t *source, const uint8_t *destination)
+{
+    ogs_ssm_t *ssm = ogs_calloc(1, sizeof(*ssm));
+    int length = ipv6 ? 16 : 4;
+
+    CHECK(ssm != NULL);
+    if (!ssm)
+        return;
+    ssm->src_ip_addr.len = ssm->dest_ip_addr.len = length;
+    if (ipv6) {
+        ssm->src_ip_addr.ipv6 = ssm->dest_ip_addr.ipv6 = 1;
+        memcpy(ssm->src_ip_addr.addr6, source, length);
+        memcpy(ssm->dest_ip_addr.addr6, destination, length);
+    } else {
+        ssm->src_ip_addr.ipv4 = ssm->dest_ip_addr.ipv4 = 1;
+        memcpy(&ssm->src_ip_addr.addr, source, length);
+        memcpy(&ssm->dest_ip_addr.addr, destination, length);
+    }
+    mbs_sess->ssm = ssm;
+}
+
+/* The ACCEPT of a request with the source specific IP multicast address of an MBS session that the UE may join, of another that it
+ * may not, and of a session that the SMF holds none for.
+ * TS 24.501 V19.9.0 clause 6.4.1.3:
+ * “If the UE has set the Type of multicast MBS session ID to "Source specific IP multicast address" in the Requested multicast MBS container IE for certain MBS session(s) in the PDU SESSION ESTABLISHMENT REQUEST message, the SMF shall include the Source IP address information and Destination IP address information in the Received MBS information together with the TMGI for each of those multicast MBS sessions.”
+ * TS 24.501 V19.9.0 clause 9.11.4.31:
+ * “If IPAE is set to "Source and destination IP address information included", Source IP address information and Destination IP address information shall be included in the IE, otherwise Source IP address information and Destination IP address information shall not be included in the IE (NOTE 1).”
+ * TS 24.501 V19.9.0 clause 9.11.4.31:
+ * “The value of this field is copied from the corresponding source IP address information in the requested MBS container.”
+ * The Received MBS information names the TMGI of the MBS session of the SSM, then the source and the destination address, with
+ * the IP address type for an IPv6 address. The UE is joined to the MBS session of the SSM as it is to that of a TMGI. */
+static void test_df27c6473dce_ssm_in_the_establishment_accept(void)
+{
+    static const uint8_t source4[4] = { 10, 0, 0, 9 }, destination4[4] = { 232, 1, 2, 3 };
+    static const uint8_t source6[16] = { 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+    static const uint8_t destination6[16] = { 0xff, 0x3e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34 };
+    static const uint8_t other_source4[4] = { 10, 0, 0, 8 };
+    join_fixture_t f;
+    uint8_t container[64], received[96];
+    int n, length;
+
+    /* IPv4: accepted, the addresses follow the TMGI (the MBS Service ID and the PLMN), IPAE is set */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    ssm_give(f.mbs_a, false, source4, destination4);
+    establishment_ready(f.sess);
+    n = ssm_entry(container, false, source4, destination4, MBS_JOIN_OPERATION_JOIN);
+    establishment_take(f.sess, container, n);
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == 9 + 8);
+    if (length == 9 + 8) {
+        CHECK(received[0] == JOIN_DECISION_ACCEPTED && received[1] == 0x01 && received[2] == 6);
+        CHECK(memcmp(received + 3, "\xAF\x0E\xCE", 3) == 0);
+        CHECK(memcmp(received + 9, source4, 4) == 0 && memcmp(received + 13, destination4, 4) == 0);
+    }
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_fixture_final(&f);
+
+    /* IPv6: the IP address type says so */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    ssm_give(f.mbs_a, true, source6, destination6);
+    establishment_ready(f.sess);
+    n = ssm_entry(container, true, source6, destination6, MBS_JOIN_OPERATION_JOIN);
+    establishment_take(f.sess, container, n);
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == 9 + 32);
+    if (length == 9 + 32) {
+        CHECK(received[0] == JOIN_DECISION_ACCEPTED && received[1] == 0x11 && received[2] == 6);
+        CHECK(memcmp(received + 9, source6, 16) == 0 && memcmp(received + 25, destination6, 16) == 0);
+    }
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_fixture_final(&f);
+
+    /* a TMGI entry next to it has no addresses; the one that the UE may not join is rejected with its addresses */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    ssm_give(f.mbs_b, false, source4, destination4);
+    establishment_ready(f.sess);
+    n = join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN);
+    n += ssm_entry(container + n, false, source4, destination4, MBS_JOIN_OPERATION_JOIN);
+    establishment_take(f.sess, container, n);
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == 9 + 17);
+    if (length == 9 + 17) {
+        CHECK(received[0] == JOIN_DECISION_ACCEPTED && received[1] == 0x00);
+        CHECK(received[9] == JOIN_DECISION_REJECTED_NOT_AUTHORIZED && received[10] == 0x01 && received[11] == 6);
+        CHECK(memcmp(received + 12, "\xAF\x0E\xCF", 3) == 0);
+        CHECK(memcmp(received + 18, source4, 4) == 0 && memcmp(received + 22, destination4, 4) == 0);
+    }
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id) && !smf_mbs_sess_has_joined_ue(f.mbs_b, f.sess->id));
+    join_fixture_final(&f);
+
+    /* the SSM of no MBS session of the SMF names no TMGI: no Received MBS information is given for it */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    ssm_give(f.mbs_a, false, source4, destination4);
+    establishment_ready(f.sess);
+    n = ssm_entry(container, false, other_source4, destination4, MBS_JOIN_OPERATION_JOIN);
+    establishment_take(f.sess, container, n);
+    CHECK(establishment_accept_received_container(f.sess, received, sizeof(received)) == 0);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_fixture_final(&f);
+}
+
 /* ------------------------------------------------------------------------------------------------------------------
  * The shared NG-U tunnel of an NG-RAN node in the ContextUpdate of a multicast MBS session.
  *
@@ -12209,6 +12323,7 @@ int main(void)
     test_setup_transfer_names_the_joined_mbs_sessions();
     test_release_of_the_pdu_session_removes_the_ue_from_its_mbs_sessions();
     test_establishment_with_a_join();
+    test_df27c6473dce_ssm_in_the_establishment_accept();
     test_shared_ngu_tunnel_of_a_multicast_session();
     test_n19mb_dl_tunnel_info();
     test_context_update_of_an_smf();
