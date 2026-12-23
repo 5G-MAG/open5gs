@@ -68,8 +68,11 @@ char *nef_gm_build_user_service(const nef_group_msg_conf_t *conf, const char *ex
  */
 char *nef_gm_build_ingest(const nef_group_msg_conf_t *conf, const char *us_id, const char *stored_text, const char *object_base,
         const char *object_id);
-/* The MBSUserDataIngSessionPatch for the changes \p patch of the AF to the delivery \p stored_text; NULL if the MBSF has none to make */
-char *nef_gm_build_ingest_patch(cJSON *patch, const char *stored_text);
+/*
+ * The MBSUserDataIngSessionPatch for the changes \p patch of the AF to the delivery \p stored_text, with the configuration \p conf;
+ * NULL if the MBSF has none to make.
+ */
+char *nef_gm_build_ingest_patch(const nef_group_msg_conf_t *conf, cJSON *patch, const char *stored_text);
 /*
  * The MBSUserDataIngStatSubsc for the MBSF for the ingest session \p ing_id with the notification URI \p callback;
  * \p dist_sess_id, when not NULL, is the distribution session the events of that level are subscribed for.

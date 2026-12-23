@@ -364,7 +364,7 @@ char *nef_gm_build_announcement_request(const char *stored_text)
 
     ogs_assert(stored && patch);
     cJSON_AddStringToObject(patch, "startTime", item(stored, "startTime")->valuestring);
-    text = nef_gm_build_ingest_patch(patch, stored_text);
+    text = nef_gm_build_ingest_patch(&nef_self()->group_msg, patch, stored_text);
     cJSON_Delete(patch);
     cJSON_Delete(stored);
 
@@ -475,7 +475,7 @@ static cJSON *area_replacing(cJSON *area)
     return copy;
 }
 
-char *nef_gm_build_ingest_patch(cJSON *patch, const char *stored_text)
+char *nef_gm_build_ingest_patch(const nef_group_msg_conf_t *conf, cJSON *patch, const char *stored_text)
 {
     cJSON *stored = cJSON_Parse(stored_text), *doc = cJSON_CreateObject(), *start = item(patch, "startTime"),
           *end = item(patch, "endTime"), *area = item(patch, "mbsServArea");
@@ -514,6 +514,13 @@ char *nef_gm_build_ingest_patch(cJSON *patch, const char *stored_text)
         if (cJSON_IsString(item(patch, "nrRedCapUeInfo")))
             cJSON_AddStringToObject(info, "nrRedCapUeInfo", item(patch, "nrRedCapUeInfo")->valuestring);
         if (cJSON_GetArraySize(info)) {
+            /*
+             * The entry is of the data type of the distribution session, whose two members are mandatory; the feature MBSPatchEnh,
+             * whose type has none, is not negotiated, so they are stated again as they were provisioned.
+             * Basis: 3GPP TS 29.580 V19.6.0, clause 6.2.6.2.4.
+             */
+            cJSON_AddStringToObject(info, "maxContBitRate", conf->max_bit_rate);
+            cJSON_AddStringToObject(info, "distrMethod", "OBJECT");
             cJSON_AddItemToObject(infos, DIST_KEY, info);
             cJSON_AddItemToObject(doc, "mbsDisSessInfos", infos);
         } else {
@@ -850,7 +857,7 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
 
     /* the AF patch is applied to the representation once the MBSF has made the changes it has to make */
     set_string(&res->pending_body, request->http.content);
-    body = nef_gm_build_ingest_patch(patch, res->body);
+    body = nef_gm_build_ingest_patch(&nef_self()->group_msg, patch, res->body);
     cJSON_Delete(patch);
     if (body) {
         res->phase = GM_UPDATE_ING;

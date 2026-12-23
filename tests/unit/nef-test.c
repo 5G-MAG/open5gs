@@ -1674,11 +1674,11 @@ static void test_groupmsg_update(void)
     char *stored = nef_gm_stored(af), *text = NULL;
 
     patch = cJSON_Parse("{\"payload\":\"d29ybGQ=\",\"notifUri\":\"http://af.example/n2\"}");
-    CHECK(nef_gm_build_ingest_patch(patch, stored) == NULL);
+    CHECK(nef_gm_build_ingest_patch(&nef_self()->group_msg, patch, stored) == NULL);
     cJSON_Delete(patch);
 
     patch = cJSON_Parse("{\"endTime\":\"2030-01-01T12:00:00Z\"}");
-    text = nef_gm_build_ingest_patch(patch, stored);
+    text = nef_gm_build_ingest_patch(&nef_self()->group_msg, patch, stored);
     CHECK(text != NULL);
     doc = cJSON_Parse(text);
     period = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "actPeriods"), 0);
@@ -1690,13 +1690,63 @@ static void test_groupmsg_update(void)
     cJSON_Delete(patch);
 
     patch = cJSON_Parse("{\"mbsServArea\":{\"ncgiList\":[{}]}}");
-    text = nef_gm_build_ingest_patch(patch, stored);
+    text = nef_gm_build_ingest_patch(&nef_self()->group_msg, patch, stored);
     doc = cJSON_Parse(text);
     period = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"),
                 nef_gm_dist_key()), "tgtServAreas");
     CHECK(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(period, "ncgiList")));
     CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(period, "taiList")));
     CHECK(cJSON_GetObjectItemCaseSensitive(doc, "actPeriods") == NULL);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+    cJSON_Delete(patch);
+
+    cJSON_free(stored);
+    cJSON_Delete(af);
+}
+
+/*
+ * Cases 538d61aac182 and 39fdac2b6ff2: the map entry of a distribution session in the patch of the ingest session is of the data type
+ * MBSDistributionSessionInfo, whose maxContBitRate and distrMethod are mandatory; the NEF does not negotiate the feature MBSPatchEnh,
+ * whose data type has no mandatory member, so an entry with a change of the service area or of the NR RedCap UE information also
+ * carries the two members, as they were provisioned (a patch of the times has no entry).
+ * TS 29.580 V19.6.0 clause 6.2.6.2.4: “Contains the requested modifications/additions/removals to the set of MBS Distribution Session(s) composing the MBS User Data Ingest Session.”
+ * TS 29.580 V19.6.0 clause 6.2.6.2.3: “Represents the maximum bit rate for content distribution in this MBS Distribution Session.”
+ * TS 29.580 V19.6.0 clause 6.2.6.2.3: “Represents the distribution method for this MBS Distribution Session.”
+ */
+static void test_groupmsg_patch_mandatory_members_538d61aac182(void)
+{
+    const nef_group_msg_conf_t *conf = &nef_self()->group_msg;
+    cJSON *af = cJSON_Parse(gm_request), *patch = NULL, *doc = NULL, *info = NULL;
+    char *stored = nef_gm_stored(af), *text = NULL;
+    static const char *const changes[] = {
+        "{\"mbsServArea\":{\"ncgiList\":[{}]}}",
+        "{\"nrRedCapUeInfo\":\"NON_REDCAP_UE_ONLY\"}",
+        "{\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\",\"mbsServArea\":{\"ncgiList\":[{}]}}",
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(changes) / sizeof(changes[0]); i++) {
+        patch = cJSON_Parse(changes[i]);
+        text = nef_gm_build_ingest_patch(conf, patch, stored);
+        CHECK(text != NULL);
+        doc = text ? cJSON_Parse(text) : NULL;
+        info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), nef_gm_dist_key());
+        CHECK(info != NULL);
+        CHECK_STR(conf->max_bit_rate, cJSON_GetObjectItemCaseSensitive(info, "maxContBitRate") ?
+                cJSON_GetObjectItemCaseSensitive(info, "maxContBitRate")->valuestring : NULL);
+        CHECK_STR("OBJECT", cJSON_GetObjectItemCaseSensitive(info, "distrMethod") ?
+                cJSON_GetObjectItemCaseSensitive(info, "distrMethod")->valuestring : NULL);
+        cJSON_Delete(doc);
+        cJSON_free(text);
+        cJSON_Delete(patch);
+    }
+
+    /* the times alone are no change of the distribution session */
+    patch = cJSON_Parse("{\"endTime\":\"2030-01-01T12:00:00Z\"}");
+    text = nef_gm_build_ingest_patch(conf, patch, stored);
+    doc = text ? cJSON_Parse(text) : NULL;
+    CHECK(doc != NULL && cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos") == NULL);
     cJSON_Delete(doc);
     cJSON_free(text);
     cJSON_Delete(patch);
@@ -1746,7 +1796,7 @@ static void test_groupmsg_redcap_538d61aac182(void)
 
     /* a modification: the information alone is a patch of the distribution session; with an area it shares the session */
     patch = cJSON_Parse("{\"nrRedCapUeInfo\":\"NON_REDCAP_UE_ONLY\"}");
-    text = nef_gm_build_ingest_patch(patch, stored);
+    text = nef_gm_build_ingest_patch(&nef_self()->group_msg, patch, stored);
     CHECK(text != NULL);
     doc = text ? cJSON_Parse(text) : NULL;
     info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), nef_gm_dist_key());
@@ -1758,7 +1808,7 @@ static void test_groupmsg_redcap_538d61aac182(void)
     cJSON_free(text);
     cJSON_Delete(patch);
     patch = cJSON_Parse("{\"nrRedCapUeInfo\":\"NON_REDCAP_UE_ONLY\",\"mbsServArea\":{\"ncgiList\":[{}]}}");
-    text = nef_gm_build_ingest_patch(patch, stored);
+    text = nef_gm_build_ingest_patch(&nef_self()->group_msg, patch, stored);
     doc = text ? cJSON_Parse(text) : NULL;
     info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), nef_gm_dist_key());
     CHECK(cJSON_GetObjectItemCaseSensitive(info, "nrRedCapUeInfo") != NULL);
@@ -2020,7 +2070,7 @@ static void test_groupmsg_external_area_update_39fdac2b6ff2(void)
     patch = cJSON_Parse("{\"mbsServArea\":{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.14,\"lat\":46.20}}]}}");
     CHECK(nef_gm_check_patch(patch, &detail, &cause) == 0);
     CHECK(nef_gm_check_area(patch, &detail, &cause) == 0);
-    text = nef_gm_build_ingest_patch(patch, stored);
+    text = nef_gm_build_ingest_patch(&nef_self()->group_msg, patch, stored);
     CHECK(text != NULL);
     doc = text ? cJSON_Parse(text) : NULL;
     area = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"),
@@ -3051,6 +3101,7 @@ int main(void)
     test_groupmsg_provisioning();
     test_groupmsg_update();
     test_groupmsg_redcap_538d61aac182();
+    test_groupmsg_patch_mandatory_members_538d61aac182();
     test_groupmsg_announcement_a1c71ecc3b38();
     test_area_table_6cf1317690b2();
     test_groupmsg_external_area_create_6cf1317690b2();
