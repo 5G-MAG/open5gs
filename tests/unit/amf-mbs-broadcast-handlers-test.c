@@ -121,6 +121,7 @@ typedef struct fake_stream_s {
     bool open;
     int status;                         /* of the response, 0 until there is one */
     char *content;
+    size_t content_len;
     char *content_type;
     char *location;
     char *title;                        /* of the ProblemDetails of a failure */
@@ -156,13 +157,21 @@ static void stream_free_strings(fake_stream_t *stream)
     stream->content = stream->content_type = stream->location = stream->title = stream->detail = stream->cause = NULL;
 }
 
-static void stream_answered(fake_stream_t *stream, int status, const char *content, const char *content_type,
-        const char *location, const char *title, const char *detail, const char *cause)
+static void stream_answered(fake_stream_t *stream, int status, const char *content, size_t content_len,
+        const char *content_type, const char *location, const char *title, const char *detail, const char *cause)
 {
     stream->open = false;
     stream->status = status;
     stream_free_strings(stream);
-    stream->content = content ? ogs_strdup(content) : NULL;
+    stream->content = NULL;
+    stream->content_len = 0;
+    if (content) {
+        /* the body may hold binary parts (an N2 container starts with a zero octet): kept as long as it is */
+        stream->content = ogs_malloc(content_len + 1);
+        memcpy(stream->content, content, content_len);
+        stream->content[content_len] = '\0';
+        stream->content_len = content_len;
+    }
     stream->content_type = content_type ? ogs_strdup(content_type) : NULL;
     stream->location = location ? ogs_strdup(location) : NULL;
     stream->title = title ? ogs_strdup(title) : NULL;
@@ -182,7 +191,7 @@ bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_respo
 {
     ogs_hash_t *headers = response->http.headers;
 
-    stream_answered((fake_stream_t *)stream, response->status, response->http.content,
+    stream_answered((fake_stream_t *)stream, response->status, response->http.content, response->http.content_length,
             headers ? ogs_hash_get(headers, OGS_SBI_CONTENT_TYPE, OGS_HASH_KEY_STRING) : NULL,
             headers ? ogs_hash_get(headers, OGS_SBI_LOCATION, OGS_HASH_KEY_STRING) : NULL, NULL, NULL, NULL);
     ogs_sbi_response_free(response);
@@ -193,7 +202,7 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
         const char *title, const char *detail, const char *cause)
 {
     (void)message;
-    stream_answered((fake_stream_t *)stream, status, NULL, NULL, NULL, title, detail, cause);
+    stream_answered((fake_stream_t *)stream, status, NULL, 0, NULL, NULL, title, detail, cause);
     return true;
 }
 
@@ -403,8 +412,8 @@ static void deliver(ogs_ngap_message_t *pdu, amf_gnb_t *gnb, void (*handler)(amf
     ogs_ngap_free(&decoded);
 }
 
-/* BROADCAST SESSION SETUP RESPONSE of the gNB, with a Response Transfer opaque to the AMF */
-static void gnb_sends_setup_response(amf_gnb_t *gnb, const char *service_id, const char *nid)
+/* BROADCAST SESSION SETUP RESPONSE of the gNB, with a Response Transfer opaque to the AMF if \p transfer_ie */
+static void gnb_sends_setup_response_with(amf_gnb_t *gnb, const char *service_id, const char *nid, bool transfer_ie)
 {
     static const uint8_t transfer[] = { 0x00, 0x01, 0x02 };
     ogs_ngap_message_t pdu;
@@ -430,16 +439,23 @@ static void gnb_sends_setup_response(amf_gnb_t *gnb, const char *service_id, con
     ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t));
     set_session_id(ie->value.choice.MBS_SessionID, service_id, nid);
 
-    ie = ogs_calloc(1, sizeof(*ie));
-    ASN_SEQUENCE_ADD(response->protocolIEs, ie);
-    ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetupResponseTransfer;
-    ie->criticality = NGAP_Criticality_ignore;
-    ie->value.present =
-        NGAP_BroadcastSessionSetupResponseIEs__value_PR_OCTET_STRING_CONTAINING_MBSSessionSetupOrModResponseTransfer_;
-    ogs_asn_buffer_to_OCTET_STRING((void *)transfer, sizeof(transfer),
-            &ie->value.choice.OCTET_STRING_CONTAINING_MBSSessionSetupOrModResponseTransfer_);
+    if (transfer_ie) {
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(response->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetupResponseTransfer;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present =
+            NGAP_BroadcastSessionSetupResponseIEs__value_PR_OCTET_STRING_CONTAINING_MBSSessionSetupOrModResponseTransfer_;
+        ogs_asn_buffer_to_OCTET_STRING((void *)transfer, sizeof(transfer),
+                &ie->value.choice.OCTET_STRING_CONTAINING_MBSSessionSetupOrModResponseTransfer_);
+    }
 
     deliver(&pdu, gnb, ngap_handle_broadcast_session_setup_response);
+}
+
+static void gnb_sends_setup_response(amf_gnb_t *gnb, const char *service_id, const char *nid)
+{
+    gnb_sends_setup_response_with(gnb, service_id, nid, true);
 }
 
 /* BROADCAST SESSION MODIFICATION RESPONSE of the gNB, with a Response Transfer opaque to the AMF if \p transfer */
@@ -593,33 +609,46 @@ static char *create_json(const char *service_id, const char *nid, const int *are
 /* ContextCreate handled: the stream the consumer's request came on, and what the handler returned */
 static bool last_create_ok;
 
-static fake_stream_t *context_create(const char *service_id, const char *nid, const int *areas, const uint32_t *tacs,
-        int num_areas)
+/* The handler is given the request \p data and the N2 MBS Session Management container as the part "n2" of the multipart message */
+static fake_stream_t *create_handled(OpenAPI_context_create_req_data_t *data)
 {
     static const uint8_t container[] = { 0x00, 0x01, 0x02, 0x03 };
     fake_stream_t *stream = new_stream();
     ogs_sbi_message_t recvmsg;
-    char *json = create_json(service_id, nid, areas, tacs, num_areas);
-    cJSON *body = cJSON_Parse(json);
-    OpenAPI_context_create_req_data_t *data = body ? OpenAPI_context_create_req_data_parseFromJSON(body) : NULL;
     ogs_pkbuf_t *pkbuf = ogs_pkbuf_alloc(NULL, sizeof(container));
 
-    CHECK(data != NULL);
-    ogs_free(json);
-    if (body)
-        cJSON_Delete(body);
     ogs_pkbuf_put_data(pkbuf, container, sizeof(container));
-
     memset(&recvmsg, 0, sizeof(recvmsg));
     recvmsg.ContextCreateReqData = data;
     recvmsg.num_of_part = 1;
     recvmsg.part[0].content_id = (char *)"n2";
     recvmsg.part[0].pkbuf = pkbuf;
     last_create_ok = data && amf_namf_handle_mbs_broadcast_context_create((ogs_sbi_stream_t *)stream, &recvmsg);
+    ogs_pkbuf_free(pkbuf);
+    return stream;
+}
 
+static OpenAPI_context_create_req_data_t *parse_create_json(const char *json)
+{
+    cJSON *body = cJSON_Parse(json);
+    OpenAPI_context_create_req_data_t *data = body ? OpenAPI_context_create_req_data_parseFromJSON(body) : NULL;
+
+    CHECK(data != NULL);
+    if (body)
+        cJSON_Delete(body);
+    return data;
+}
+
+static fake_stream_t *context_create(const char *service_id, const char *nid, const int *areas, const uint32_t *tacs,
+        int num_areas)
+{
+    char *json = create_json(service_id, nid, areas, tacs, num_areas);
+    OpenAPI_context_create_req_data_t *data = parse_create_json(json);
+    fake_stream_t *stream = create_handled(data);
+
+    ogs_free(json);
     if (data)
         OpenAPI_context_create_req_data_free(data);
-    ogs_pkbuf_free(pkbuf);
     return stream;
 }
 
@@ -716,6 +745,126 @@ static fake_stream_t *consumer_sends(const char *method, const char *path, const
     amf_state_operational(&fsm, &e);
     ogs_sbi_request_free(request);
     return stream;
+}
+
+/* \p json without the member \p drop and with the member \p add_key of the JSON text \p add_json, if they are given */
+static char *json_edit(char *json, const char *drop, const char *add_key, const char *add_json)
+{
+    cJSON *object = cJSON_Parse(json);
+    char *printed, *copy;
+
+    ogs_free(json);
+    ogs_assert(object);
+    if (drop)
+        cJSON_DeleteItemFromObject(object, drop);
+    if (add_key)
+        cJSON_AddItemToObject(object, add_key, cJSON_Parse(add_json));
+    printed = cJSON_PrintUnformatted(object);
+    copy = ogs_strdup(printed);
+    cJSON_free(printed);
+    cJSON_Delete(object);
+    return copy;
+}
+
+/*
+ * What a multipart message of the AMF is: the Content-Type header, and the body parts of the content. The first body part is
+ * the JSON one; each part after it is binary, and is counted as an NGAP part if it has a Content-Id header and the content
+ * type application/vnd.3gpp.ngap. The "contentId" attributes of the JSON part are the references to the binary parts, and are
+ * counted as found if some binary part has that Content-Id.
+ */
+typedef struct multipart_s {
+    bool typed;                 /* multipart/related, with the "type" parameter application/json */
+    bool json_root;             /* the first body part is application/json */
+    int binary_parts;
+    int ngap_parts;
+    int refs;
+    int refs_found;
+} multipart_t;
+
+#define NUM_PART_IDS 8
+
+/* strstr() over \p len octets: the content holds binary parts */
+static const char *find_in(const char *hay, size_t len, const char *needle)
+{
+    size_t n = strlen(needle), i;
+
+    for (i = 0; i + n <= len; i++)
+        if (memcmp(hay + i, needle, n) == 0)
+            return hay + i;
+    return NULL;
+}
+
+static void inspect_multipart(const char *content_type, const char *content, size_t len, multipart_t *m)
+{
+    static const char reference[] = "\"contentId\":\"";
+    char boundary[64] = "", delimiter[80], ids[NUM_PART_IDS][64], json[4096] = "";
+    int num_ids = 0, index = 0, i, j;
+    const char *b, *part, *ref, *end = content + len;
+
+    memset(m, 0, sizeof(*m));
+    if (!content_type || !content)
+        return;
+    m->typed = strncmp(content_type, "multipart/related", strlen("multipart/related")) == 0 &&
+        strstr(content_type, "type=\"application/json\"") != NULL;
+    b = strstr(content_type, "boundary=\"");
+    if (!b)
+        return;
+    b += strlen("boundary=\"");
+    for (i = 0; b[i] && b[i] != '"' && i < (int)sizeof(boundary) - 1; i++)
+        boundary[i] = b[i];
+    snprintf(delimiter, sizeof(delimiter), "--%s", boundary);
+
+    for (part = find_in(content, len, delimiter); part; index++) {
+        const char *headers = part + strlen(delimiter), *body, *next;
+        char head[256];
+        size_t head_len;
+
+        if (headers[0] == '-' && headers[1] == '-')
+            break;
+        body = find_in(headers, (size_t)(end - headers), "\r\n\r\n");
+        next = find_in(headers, (size_t)(end - headers), delimiter);
+        if (!body || !next || body > next)
+            break;
+        head_len = (size_t)(body - headers) < sizeof(head) - 1 ? (size_t)(body - headers) : sizeof(head) - 1;
+        memcpy(head, headers, head_len);
+        head[head_len] = '\0';
+        body += strlen("\r\n\r\n");
+        if (index == 0) {
+            size_t body_len = (size_t)(next - body) < sizeof(json) - 1 ? (size_t)(next - body) : sizeof(json) - 1;
+
+            m->json_root = strstr(head, "Content-Type: application/json") != NULL;
+            memcpy(json, body, body_len);
+            json[body_len] = '\0';
+        } else {
+            const char *id = strstr(head, "Content-Id: ");
+
+            m->binary_parts++;
+            if (id && strstr(head, "Content-Type: application/vnd.3gpp.ngap") != NULL && num_ids < NUM_PART_IDS) {
+                m->ngap_parts++;
+                id += strlen("Content-Id: ");
+                for (i = 0; id[i] && id[i] != '\r' && id[i] != '\n' && i < 63; i++)
+                    ids[num_ids][i] = id[i];
+                ids[num_ids][i] = '\0';
+                num_ids++;
+            }
+        }
+        part = next;
+    }
+
+    for (ref = strstr(json, reference); ref; ref = strstr(ref, reference)) {
+        char value[64];
+
+        ref += strlen(reference);
+        for (i = 0; ref[i] && ref[i] != '"' && i < 63; i++)
+            value[i] = ref[i];
+        value[i] = '\0';
+        m->refs++;
+        for (j = 0; j < num_ids; j++)
+            if (strcmp(ids[j], value) == 0) {
+                m->refs_found++;
+                break;
+            }
+    }
 }
 
 /* Every context and every notification the earlier test left is gone */
@@ -1399,6 +1548,384 @@ static void test_ba5be0188a43_2a9bc01be1ba_93ebda509140_7c78b27ab149_location_is
     ogs_free(released_path);
 }
 
+/* The TAI list of an MBS service area of the TAC \p tac, as the JSON of a request has it */
+#define TAI_AREA_JSON(tac) "{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"" tac "\"}]}"
+
+/* A failure the AMF answered with: the status, with the ProblemDetails (which the SBI server makes of the title the AMF gives) */
+static bool problem(const fake_stream_t *stream, int status)
+{
+    return stream->status == status && stream->title;
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "The ContextCreate service operation shall be used by the NF Service Consumer (e.g.
+ * MB-SMF) to request the AMF to create a broadcast MBS session context."
+ * The AMF makes the broadcast MBS session context of the request: the MBS session it names, the S-NSSAI and the notification URI
+ * it gives, and sets the session up in the NG-RAN node that serves its service area, whose Setup Request names the session.
+ */
+static void test_75922fc33955_context_create_makes_the_broadcast_mbs_session_context(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *created;
+    amf_mbs_context_t *ctx;
+    sent_t sent[NUM_SENT];
+    char *json;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    json = json_edit(create_json("000001", NULL, NULL, &tac_a, 0), "snssai", "snssai", "{\"sst\":2,\"sd\":\"000001\"}");
+    created = consumer_sends("POST", "/mbs-contexts", json, true);
+    ogs_free(json);
+
+    CHECK(num_contexts() == 1);
+    ctx = ogs_list_first(&amf_self()->amf_mbs_context_list);
+    CHECK(ctx && strcmp(ctx->tmgi.mbs_service_id, "000001") == 0);
+    CHECK(ctx && ctx->nid == NULL);
+    CHECK(ctx && ctx->s_nssai.sst == 2 && ctx->s_nssai.sd.v == 1);
+    CHECK(ctx && strcmp(ctx->notify_uri, "http://127.0.0.9:7777/notify") == 0);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "000001") == 0);
+    CHECK(created->open);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    CHECK(created->content && strstr(created->content, "\"mbsServiceId\":\"000001\"") != NULL);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.6.2.2: "This IE shall be included to indicate the S-NSSAI of the MBS session."
+ * A ContextCreate request without the S-NSSAI is refused with 400 Bad Request, and makes no context and sends nothing to an
+ * NG-RAN node: as the consumer sends it (the request does not parse as ContextCreateReqData) and as the handler is given it.
+ */
+static void test_52782b27e489_a_context_create_without_snssai_is_refused(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *wire, *handled;
+    OpenAPI_context_create_req_data_t *data;
+    sent_t sent[NUM_SENT];
+    char *json;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+
+    json = json_edit(create_json("000001", NULL, NULL, &tac_a, 0), "snssai", NULL, NULL);
+    wire = consumer_sends("POST", "/mbs-contexts", json, true);
+    ogs_free(json);
+    CHECK(problem(wire, 400));
+    CHECK(num_contexts() == 0);
+    CHECK(take_sent(a, sent) == 0);
+
+    json = create_json("000001", NULL, NULL, &tac_a, 0);
+    data = parse_create_json(json);
+    ogs_free(json);
+    if (data) {
+        OpenAPI_snssai_free(data->snssai);
+        data->snssai = NULL;
+    }
+    handled = create_handled(data);
+    CHECK(!last_create_ok);
+    CHECK(problem(handled, 400));
+    CHECK(handled->detail && strstr(handled->detail, "snssai") != NULL);
+    CHECK(num_contexts() == 0);
+    CHECK(take_sent(a, sent) == 0);
+    if (data)
+        OpenAPI_context_create_req_data_free(data);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.6.2.2: "Either the mbsServiceAreaInfoList IE or the mbsServiceArea IE shall be present."
+ * A ContextCreate request with neither is refused with 400, and so is one with both; one with either alone makes the context.
+ */
+static void test_b7e226d27429_a_context_create_has_one_of_the_two_service_area_ies(void)
+{
+    const uint32_t tac_a = TAC_A;
+    const int area_1 = 1;
+    amf_gnb_t *a;
+    fake_stream_t *neither, *both, *service_area, *area_list;
+    char *json;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+
+    json = json_edit(create_json("000001", NULL, NULL, &tac_a, 0), "mbsServiceArea", NULL, NULL);
+    neither = consumer_sends("POST", "/mbs-contexts", json, true);
+    ogs_free(json);
+    CHECK(problem(neither, 400));
+
+    json = json_edit(create_json("000001", NULL, NULL, &tac_a, 0), NULL, "mbsServiceAreaInfoList",
+            "[{\"areaSessionId\":1,\"mbsServiceArea\":" TAI_AREA_JSON("000001") "}]");
+    both = consumer_sends("POST", "/mbs-contexts", json, true);
+    ogs_free(json);
+    CHECK(problem(both, 400));
+    CHECK(num_contexts() == 0);
+
+    json = create_json("000001", NULL, NULL, &tac_a, 0);
+    service_area = consumer_sends("POST", "/mbs-contexts", json, true);
+    ogs_free(json);
+    CHECK(num_contexts() == 1);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(service_area->status == 201);
+
+    json = create_json("000002", NULL, &area_1, &tac_a, 1);
+    area_list = consumer_sends("POST", "/mbs-contexts", json, true);
+    ogs_free(json);
+    CHECK(num_contexts() == 2);
+    gnb_sends_setup_response(a, "000002", NULL);
+    CHECK(area_list->status == 201);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.6.2.3: "This IE shall be present and indicate the completion of the MBS session start operation,
+ * if the AMF received the NG-RAN responses from all involved NG-RAN(s)."
+ * TS 29.518 V19.8.0 clause 6.5.6.2.3: "If this IE is not present, it indicates either of the following conditions (a) not all
+ * response are received from NG-RANs, while the maximum response timer is still running, or (b) the AMF has not received the
+ * maximum response timer in the request from the MB-SMF and not all response are received from NG-RANs."
+ * The 201 Created has no operationStatus when the first NG-RAN node answers and another has not, with a maximum response time
+ * that is running or with none, and has MBS_SESSION_START_COMPLETE when the only node has answered.
+ */
+static void test_db36ca78960f_201_has_no_operation_status_while_an_ng_ran_node_has_not_answered(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a1;
+    fake_stream_t *without_time, *with_time, *complete;
+    char *json;
+
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    add_gnb(&tac_a, 1);
+    without_time = create_on_the_wire("000001", tac_a);
+    json = json_edit(create_json("000002", NULL, NULL, &tac_a, 0), NULL, "maxResponseTime", "3600");
+    with_time = consumer_sends("POST", "/mbs-contexts", json, true);
+    ogs_free(json);
+
+    gnb_sends_setup_response(a1, "000001", NULL);
+    gnb_sends_setup_response(a1, "000002", NULL);
+    CHECK(without_time->status == 201 && with_time->status == 201);
+    CHECK(without_time->content && strstr(without_time->content, "\"operationStatus\"") == NULL);
+    CHECK(with_time->content && strstr(with_time->content, "\"operationStatus\"") == NULL);
+    CHECK(num_notified == 0);
+
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    complete = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a1, "000001", NULL);
+    CHECK(complete->status == 201);
+    CHECK(complete->content && strstr(complete->content, "\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"") != NULL);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "The NF Service Consumer may also include the maxResponseTime IE in the request to indicate
+ * the maximum response time to receive information about the completion of the Broadcast MBS session establishment."
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "If the AMF does not receive responses from all NG-RAN nodes before the maximum response time
+ * elapses since the reception of the Namf_MBSBroadcast_ContextCreate Request, then the AMF should send one
+ * Namf_MBSBroadcast_ContextStatusNotify request indicating the incompletion of the Broadcast MBS session establishment."
+ * The AMF honours the maxResponseTime of a ContextCreate: when it has elapsed (0 seconds) and an NG-RAN node has not answered,
+ * one ContextStatusNotify says that the establishment is incomplete; while it runs, or with none given, none is sent; a node's
+ * answer after the window completes the session as usual.
+ */
+static void test_fd289647f428_max_response_time_of_a_context_create_is_honoured(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a1, *a2;
+    fake_stream_t *elapsed, *running, *none;
+    amf_mbs_context_t *ctx;
+    char *json;
+
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    a2 = add_gnb(&tac_a, 1);
+    json = json_edit(create_json("000001", NULL, NULL, &tac_a, 0), NULL, "maxResponseTime", "0");
+    elapsed = consumer_sends("POST", "/mbs-contexts", json, true);
+    ogs_free(json);
+    json = json_edit(create_json("000002", NULL, NULL, &tac_a, 0), NULL, "maxResponseTime", "3600");
+    running = consumer_sends("POST", "/mbs-contexts", json, true);
+    ogs_free(json);
+    none = create_on_the_wire("000003", tac_a);
+
+    gnb_sends_setup_response(a1, "000001", NULL);
+    gnb_sends_setup_response(a1, "000002", NULL);
+    gnb_sends_setup_response(a1, "000003", NULL);
+    CHECK(elapsed->status == 201 && running->status == 201 && none->status == 201);
+    CHECK(num_notified == 0);
+
+    ctx = amf_mbs_context_find_by_ref(ref_of(running));
+    CHECK(ctx != NULL);
+    if (ctx)
+        amf_namf_handle_mbs_broadcast_response_timeout(ctx->index);
+    ctx = amf_mbs_context_find_by_ref(ref_of(none));
+    CHECK(ctx != NULL);
+    if (ctx)
+        amf_namf_handle_mbs_broadcast_response_timeout(ctx->index);
+    CHECK(num_notified == 0);
+
+    ctx = amf_mbs_context_find_by_ref(ref_of(elapsed));
+    CHECK(ctx != NULL);
+    if (ctx)
+        amf_namf_handle_mbs_broadcast_response_timeout(ctx->index);
+    CHECK(num_notified == 1);
+    if (num_notified == 1) {
+        CHECK(strstr(notified[0], "\"mbsServiceId\":\"000001\"") != NULL);
+        CHECK(strstr(notified[0], "\"operationStatus\":\"MBS_SESSION_START_INCOMPLETE\"") != NULL);
+    }
+
+    /* the node that answers late completes the session: the notification of the completion */
+    gnb_sends_setup_response(a2, "000002", NULL);
+    CHECK(num_notified == 2);
+    if (num_notified == 2)
+        CHECK(strstr(notified[1], "\"operationStatus\":\"MBS_SESSION_START_COMPLETE\"") != NULL);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: “On failure or redirection, one of the HTTP status code listed in Table 6.5.3.2.3.1-3 shall
+ * be returned. For a 4xx/5xx response, the message body may contain a ProblemDetails structure with the "cause" attribute set to
+ * one of the application errors listed in Table 6.5.3.2.3.1-3.”
+ * Each way a ContextCreate fails is answered with a 4xx or 5xx status that carries a ProblemDetails (with a title), and
+ * leaves no context: 400 for a body that is no ContextCreateReqData and for an N2 container that the message does not hold, 404
+ * for a resource that does not exist, 405 for a POST on the individual resource, 500 when no NG-RAN node serves the service
+ * area, 403 when the AMF holds as many contexts as it can.
+ */
+static void test_014e70027ed8_failures_of_a_context_create_have_their_status_and_problem_details(void)
+{
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a;
+    fake_stream_t *failed;
+    sent_t sent[NUM_SENT];
+    char *json, service_id[16];
+    int i, max = ogs_global_conf()->max.mbs.mbs_sessions;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+
+    failed = consumer_sends("POST", "/mbs-contexts", "{", false);
+    CHECK(problem(failed, 400));
+    json = create_json("000001", NULL, NULL, &tac_a, 0);
+    failed = consumer_sends("POST", "/mbs-contexts", json, false);
+    ogs_free(json);
+    CHECK(problem(failed, 400));
+    failed = consumer_sends("POST", "/mbs-contexts/unknown/other", "{}", false);
+    CHECK(problem(failed, 404));
+    failed = consumer_sends("POST", "/mbs-contexts/unknown", "{}", false);
+    CHECK(problem(failed, 405));
+    failed = context_create("000001", NULL, NULL, &tac_b, 0);
+    CHECK(problem(failed, 500));
+    CHECK(num_contexts() == 0);
+    CHECK(take_sent(a, sent) == 0);
+
+    for (i = 0; i < max; i++) {
+        snprintf(service_id, sizeof(service_id), "%06x", i + 1);
+        context_create(service_id, NULL, NULL, &tac_a, 0);
+        CHECK(last_create_ok);
+    }
+    CHECK(num_contexts() == max);
+    failed = context_create("ffffff", NULL, NULL, &tac_a, 0);
+    CHECK(problem(failed, 403));
+    CHECK(num_contexts() == max);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.7.3: “The common application errors defined in the Table 5.2.7.2-1 in TS 29.500 [4] may also be
+ * used for the Namf_MBSBroadcast service, and the following application errors listed in Table 6.5.7.3-1 are specific for the
+ * Namf_MBSBroadcast service.”
+ * The AMF invents no application error: Table 6.5.7.3-1 of this version lists none. It answers the failures of the 500 kind that
+ * it detects (no NG-RAN node reachable, an operation already in progress on the context, a release already in progress) with
+ * the cause UNSPECIFIED_NF_FAILURE, which the code of the handlers names as the generic cause of a 500 of that table, and the
+ * other failures with no cause or that one.
+ */
+static void test_413f58da317f_the_failures_use_no_application_error_of_their_own(void)
+{
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a;
+    fake_stream_t *refused[8], *pending, *released;
+    amf_mbs_context_t *ctx;
+    char *json, *path;
+    int num = 0, i;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+
+    refused[num++] = context_create("000001", NULL, NULL, &tac_b, 0);
+    CHECK(problem(refused[num - 1], 500));
+    CHECK(refused[num - 1]->cause && strcmp(refused[num - 1]->cause, "UNSPECIFIED_NF_FAILURE") == 0);
+
+    pending = create_on_the_wire("000002", tac_a);
+    ctx = ogs_list_first(&amf_self()->amf_mbs_context_list);
+    CHECK(ctx != NULL);
+    if (!ctx)
+        return;
+    path = ogs_msprintf("/mbs-contexts/%s/update", ctx->mbs_context_ref);
+    refused[num++] = consumer_sends("POST", path, "{\"notifyUri\":\"http://127.0.0.9:7777/other\"}", false);
+    ogs_free(path);
+    CHECK(problem(refused[num - 1], 500));
+    CHECK(refused[num - 1]->cause && strcmp(refused[num - 1]->cause, "UNSPECIFIED_NF_FAILURE") == 0);
+    gnb_sends_setup_response(a, "000002", NULL);
+    CHECK(pending->status == 201);
+
+    path = ogs_msprintf("/mbs-contexts/%s", ref_of(pending));
+    released = consumer_sends("DELETE", path, NULL, false);
+    CHECK(released->open);
+    refused[num++] = consumer_sends("DELETE", path, NULL, false);
+    ogs_free(path);
+    CHECK(problem(refused[num - 1], 500));
+    CHECK(refused[num - 1]->cause && strcmp(refused[num - 1]->cause, "UNSPECIFIED_NF_FAILURE") == 0);
+
+    refused[num++] = consumer_sends("POST", "/mbs-contexts", "{", false);
+    refused[num++] = consumer_sends("POST", "/mbs-contexts/unknown", "{}", false);
+    refused[num++] = consumer_sends("POST", "/mbs-contexts/unknown/other", "{}", false);
+    json = create_json("000003", NULL, NULL, &tac_a, 0);
+    refused[num++] = consumer_sends("POST", "/mbs-contexts", json, false);
+    ogs_free(json);
+    for (i = 0; i < num; i++) {
+        CHECK(refused[i]->status >= 400);
+        CHECK(!refused[i]->cause || strcmp(refused[i]->cause, "UNSPECIFIED_NF_FAILURE") == 0);
+    }
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.2.4: “HTTP multipart messages shall be supported, to transfer opaque N2 Information in the
+ * following service operations (and HTTP messages):”
+ * TS 29.518 V19.8.0 clause 6.5.2.4: “The JSON body part shall be the "root" body part of the multipart message. It shall be encoded
+ * as the first body part of the multipart message.”
+ * TS 29.518 V19.8.0 clause 6.5.2.4: “For each binary body part in a HTTP multipart message, the binary body part shall include a
+ * Content-ID header (see IETF RFC 2045 [10]), and the JSON body part shall include an attribute, defined with the RefToBinaryData
+ * type, that contains the value of the Content-ID header field of the referenced binary body part.”
+ * TS 29.518 V19.8.0 clause 6.5.2.2.2: "The 3gpp vendor specific content subtypes defined in Table 6.5.2.2.2-1 shall be supported."
+ * TS 29.518 V19.8.0 clause 6.5.2.2.2: "vnd.3gpp.ngap | Binary encoded content, encoding NG Application Protocol (NGAP) IEs, as
+ * specified in clause 9.3 of TS 38.413 [9] (ASN.1 encoded)."
+ * The AMF reads the N2 container of a ContextCreate from the binary part of the multipart request (content type
+ * application/vnd.3gpp.ngap), and its 201 Created is multipart/related when it carries the container of an NG-RAN node: the
+ * JSON part is the first, the container is a binary part of the same content type with a Content-Id, and the JSON part names
+ * that Content-Id. When the node returns no container there is no binary part to send, and the 201 is JSON alone.
+ */
+static void test_b2c19b1f27d0_94f281ee9b9d_context_create_and_its_201_are_multipart_with_an_ngap_part(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *with_container, *without_container;
+    amf_mbs_context_t *ctx;
+    multipart_t m;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    with_container = create_on_the_wire("000001", tac_a);
+    ctx = ogs_list_first(&amf_self()->amf_mbs_context_list);
+    CHECK(ctx && ctx->n2_mbs_sm_request && ctx->n2_mbs_sm_request->len == 4 &&
+            memcmp(ctx->n2_mbs_sm_request->data, "\x00\x01\x02\x03", 4) == 0);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(with_container->status == 201);
+    inspect_multipart(with_container->content_type, with_container->content, with_container->content_len, &m);
+    CHECK(m.typed);
+    CHECK(m.json_root);
+    CHECK(m.binary_parts == 1 && m.ngap_parts == 1);
+    CHECK(m.refs == 1 && m.refs_found == 1);
+
+    without_container = create_on_the_wire("000002", tac_a);
+    gnb_sends_setup_response_with(a, "000002", NULL, false);
+    CHECK(without_container->status == 201);
+    CHECK(without_container->content_type && strcmp(without_container->content_type, "application/json") == 0);
+    CHECK(without_container->content && strstr(without_container->content, "\"mbsServiceId\":\"000002\"") != NULL);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -1425,6 +1952,14 @@ int main(void)
     test_82a76cb68cb4_a_post_on_update_of_a_context_is_a_context_update();
     test_3f30b1ad807e_a_delete_on_a_context_is_a_context_release();
     test_ba5be0188a43_2a9bc01be1ba_93ebda509140_7c78b27ab149_location_is_the_uri_of_the_context();
+    test_75922fc33955_context_create_makes_the_broadcast_mbs_session_context();
+    test_52782b27e489_a_context_create_without_snssai_is_refused();
+    test_b7e226d27429_a_context_create_has_one_of_the_two_service_area_ies();
+    test_db36ca78960f_201_has_no_operation_status_while_an_ng_ran_node_has_not_answered();
+    test_fd289647f428_max_response_time_of_a_context_create_is_honoured();
+    test_014e70027ed8_failures_of_a_context_create_have_their_status_and_problem_details();
+    test_413f58da317f_the_failures_use_no_application_error_of_their_own();
+    test_b2c19b1f27d0_94f281ee9b9d_context_create_and_its_201_are_multipart_with_an_ngap_part();
 
     reset();
     amf_context_final();
