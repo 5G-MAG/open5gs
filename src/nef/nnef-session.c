@@ -555,16 +555,32 @@ char *nef_session_patch_contact_pcf(const char *patch_text)
     return text;
 }
 
+/*
+ * The PCF and the MB-SMF name some failures as their own APIs do, and the AF is told the one of the API of the NEF that means the same;
+ * a cause that the API of the NEF has nothing similar for goes on as it is.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.3.
+ */
 char *nef_session_af_problem(const char *producer_body)
 {
+    static const struct {
+        const char *producer;
+        const char *af;
+    } causes[] = {
+        { "FILTER_RESTRICTIONS_NOT_RESPECTED", "FILTER_RESTRICTIONS_NOT_OBSERVED" },
+        { "UNKNOWN_MBS_SESSION", "MBS_SESSION_CONTEXT_NOT_FOUND" },
+        { "MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND", "MBS_SESSION_CONTEXT_NOT_FOUND" },
+    };
     cJSON *doc = producer_body ? cJSON_Parse(producer_body) : NULL, *cause = cJSON_GetObjectItemCaseSensitive(doc, "cause");
     char *text = NULL;
+    size_t i;
 
-    /* the PCF and the NEF API name the error of a filter description differently (TS 29.537 table 6.2.7.3-1, TS 29.522 table 5.20.7.3-1) */
-    if (cJSON_IsString(cause) && !strcmp(cause->valuestring, "FILTER_RESTRICTIONS_NOT_RESPECTED")) {
-        nef_json_replace_string(doc, "cause", "FILTER_RESTRICTIONS_NOT_OBSERVED");
-        text = cJSON_PrintUnformatted(doc);
-        ogs_assert(text);
+    for (i = 0; cJSON_IsString(cause) && i < OGS_ARRAY_SIZE(causes); i++) {
+        if (!strcmp(cause->valuestring, causes[i].producer)) {
+            nef_json_replace_string(doc, "cause", causes[i].af);
+            text = cJSON_PrintUnformatted(doc);
+            ogs_assert(text);
+            break;
+        }
     }
     cJSON_Delete(doc);
 
@@ -1455,11 +1471,10 @@ static void handle_subsc_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
     }
 }
 
-/* The answer of the PCF or the MB-SMF to the AF; the PCF names the error of a filter description as its own */
-static void relay_error(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+/* The answer of the PCF or the MB-SMF to the AF; the causes they name as their own APIs do are those of the API of the NEF */
+static void relay_error(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
-    bool from_pcf = res->phase == PH_CREATE_PCF || res->phase == PH_UPDATE_PCF || res->phase == PH_DELETE_PCF;
-    char *mapped = from_pcf && response->http.content ? nef_session_af_problem(response->http.content) : NULL;
+    char *mapped = response->http.content ? nef_session_af_problem(response->http.content) : NULL;
 
     if (mapped) {
         nef_relay_send(stream, response->status, OGS_SBI_CONTENT_PROBLEM_TYPE, NULL, mapped);
@@ -1511,7 +1526,7 @@ void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_s
 
     if (!ok) {
         /* a failed creation leaves nothing behind; the error of the MB-SMF, with its cause, is the answer to the AF */
-        relay_error(res, stream, response);
+        relay_error(stream, response);
         if (!res->producer_uri) {
             if (res->kind == NEF_RES_MBS_SESSION)
                 drop_creation(res);

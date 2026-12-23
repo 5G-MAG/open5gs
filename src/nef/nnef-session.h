@@ -103,7 +103,7 @@ bool nef_session_request_timeout(nef_res_t *res, ogs_sbi_stream_t *stream);
 int nef_session_pcf_patch(cJSON *items, char **patch_text);
 /* The PatchItem array \p patch_text with the item that conveys the indication that the PCF is to be contacted */
 char *nef_session_patch_contact_pcf(const char *patch_text);
-/* The ProblemDetails of the PCF with the cause the API of the NEF has for it; NULL if there is nothing to translate */
+/* The ProblemDetails of the PCF or the MB-SMF with the cause the API of the NEF has for it; NULL if there is nothing to translate */
 char *nef_session_af_problem(const char *producer_body);
 /* The MbsSessionUpdateResp for the AF from the UpdateRspData the MB-SMF answered; NULL if the service area was not reduced */
 char *nef_session_af_update_rsp(const char *producer_body);

@@ -1810,6 +1810,35 @@ static void test_session_pcf_binding(void)
     CHECK(nef_session_bsf_pcf_id(NULL) == NULL);
 }
 
+/*
+ * Case 362a9952a498 (POST), 64ed13941712 (PATCH) and df2ec8f35ffd (DELETE) of an MBS session: the failure cases of clause 5.20.7. The
+ * PCF and the MB-SMF name some errors as their own APIs do, the AF is told the error of the API of the NEF that has the same meaning;
+ * an error the table of the NEF has nothing similar for goes on as it is.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.3: “If the NEF received within an error response a "ProblemDetails" data structure with a "cause" attribute indicating an application error, the NEF shall relay this error response to the AF with a corresponding application error, when applicable.”
+ * TS 29.522 V19.7.0 Table 5.20.7.3-1: “MBS_SESSION_CONTEXT_NOT_FOUND | 404 Not Found | The targeted Individual MBS Session does not exist.”
+ * TS 29.532 V19.3.0 Table 6.2.7.3-1: “UNKNOWN_MBS_SESSION | 404 Not Found | This error indicates an unsuccessful MBS session update or release, if the MBS session to be updated or deleted is not found in the MB-SMF.”
+ * TS 29.537 V19.4.0 Table 6.2.7.3-1: “MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND | 404 Not Found | The HTTP request is rejected because the targeted Individual MBS Application Session Context does not exist at the PCF.”
+ */
+static void test_session_error_causes_362a9952a498(void)
+{
+    /* the MB-SMF does not find the session, and neither does the PCF find its context */
+    CHECK(json_is(nef_session_af_problem("{\"status\":404,\"cause\":\"UNKNOWN_MBS_SESSION\",\"title\":\"Not Found\"}"),
+            "{\"status\":404,\"cause\":\"MBS_SESSION_CONTEXT_NOT_FOUND\",\"title\":\"Not Found\"}"));
+    CHECK(json_is(nef_session_af_problem("{\"status\":404,\"cause\":\"MBS_SESSION_POL_AUTH_CTXT_NOT_FOUND\"}"),
+            "{\"status\":404,\"cause\":\"MBS_SESSION_CONTEXT_NOT_FOUND\"}"));
+    /* the filter description of the MB-SMF is the one of the PCF: the same cause of the API of the NEF */
+    CHECK(json_is(nef_session_af_problem("{\"status\":400,\"cause\":\"FILTER_RESTRICTIONS_NOT_RESPECTED\"}"),
+            "{\"status\":400,\"cause\":\"FILTER_RESTRICTIONS_NOT_OBSERVED\"}"));
+    /* what the table of the NEF has under the same name, or has nothing similar for, is not translated */
+    CHECK(nef_session_af_problem("{\"status\":404,\"cause\":\"MBS_SESSION_CONTEXT_NOT_FOUND\"}") == NULL);
+    CHECK(nef_session_af_problem("{\"status\":403,\"cause\":\"MBS_SESSION_ALREADY_CREATED\"}") == NULL);
+    CHECK(nef_session_af_problem("{\"status\":400,\"cause\":\"ERROR_INPUT_PARAMETERS\"}") == NULL);
+    CHECK(nef_session_af_problem("{\"status\":403,\"cause\":\"MBS_POLICY_CONTEXT_DENIED\"}") == NULL);
+    CHECK(nef_session_af_problem("{\"status\":404}") == NULL);
+    CHECK(nef_session_af_problem("not json") == NULL);
+    CHECK(nef_session_af_problem(NULL) == NULL);
+}
+
 static void test_media_types(void)
 {
     static const char *const merge_apis[] = { "3gpp-mbs-us", "3gpp-mbs-ud-ingest", "3gpp-mbs-group-msg" };
@@ -2124,6 +2153,7 @@ int main(void)
     test_session_translation();
     test_session_policy_authorization();
     test_session_pcf_binding();
+    test_session_error_causes_362a9952a498();
     test_groupmsg_route();
     test_groupmsg_checks();
     test_groupmsg_representation();
