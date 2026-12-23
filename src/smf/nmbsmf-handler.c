@@ -397,11 +397,18 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
                 *detail = "an MBS media component has more than one of [mbsMediaInfo], [qosRef] and [mbsQoSReq]";
             return false;
         }
-        /* [Implementation-defined] Jaime (UPV): The MB-SMF derives the QoS locally (TS 23.247 clause 7.1.1.2) from
-         * mbsQoSReq only; it has no pre-defined QoS for a qosRef and no rule to map mbsMediaInfo to QoS. */
-        if (media_comp->qos_ref || media_comp->mbs_media_info) {
+        /* Why: a component that names a QoS reference only gets its QoS from the PCF, so the reference is invalid when no MBS policy control is used.
+         * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.7.3. */
+        if (media_comp->qos_ref && !smf_mbs_policy_control_enabled(NULL)) {
             if (detail)
-                *detail = "the QoS of an MBS media component is taken from [mbsQoSReq] only, not from [qosRef] or [mbsMediaInfo]";
+                *detail = "[qosRef] of a media component cannot be resolved: the MB-SMF uses no MBS policy control";
+            return false;
+        }
+        /* [Implementation-defined] Jaime (UPV): The MB-SMF derives the QoS locally (TS 23.247 clause 7.1.1.2) from
+         * mbsQoSReq, or from the decision of the PCF for a qosRef; it has no rule to map mbsMediaInfo to QoS. */
+        if (media_comp->mbs_media_info) {
+            if (detail)
+                *detail = "the QoS of an MBS media component is taken from [mbsQoSReq] or [qosRef] only, not from [mbsMediaInfo]";
             return false;
         }
         if (!media_comp->mbs_qo_s_req)
