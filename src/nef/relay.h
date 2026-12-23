@@ -37,6 +37,8 @@ typedef struct nef_relay_s {
     const char *res_id2;        /* a second id below res_id, e.g. the subscription of the MBS sessions collection, or NULL */
     const char *content_type;   /* NULL when the request has no body */
     const char *body;
+    const char *query_name;     /* a query parameter of the request, or NULL */
+    const char *query_value;
 } nef_relay_t;
 
 ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data);
