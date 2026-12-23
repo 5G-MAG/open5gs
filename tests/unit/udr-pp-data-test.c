@@ -275,6 +275,38 @@ static void test_patch_is_all_or_nothing_and_checked(void)
     CHECK(answer.status == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
 }
 
+/* The request as the SBI server hands it to the UDR: read by the sbi library (ogs_sbi_parse_request()), the body kept as it came */
+static void test_the_requests_are_read_by_the_sbi_library(void)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_message_t parsed;
+    char *body = add_info("{\"mbsSessionId\":" "{\"tmgi\":{\"mbsServiceId\":\"000002\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}");
+    cJSON *data;
+
+    request->h.method = ogs_strdup("PATCH");
+    request->h.uri = ogs_strdup("/nudr-dr/v1/subscription-data/msisdn-41790000001/pp-data");
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_PATCH_TYPE);
+    request->http.content = ogs_strdup(body);
+    request->http.content_length = strlen(body);
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    CHECK(parsed.h.service.name && !strcmp("nudr-dr", parsed.h.service.name));
+    CHECK(parsed.h.resource.component[0] && !strcmp("subscription-data", parsed.h.resource.component[0]));
+    CHECK(parsed.h.resource.component[1] && !strcmp(UE1, parsed.h.resource.component[1]));
+    CHECK(parsed.h.resource.component[2] && !strcmp("pp-data", parsed.h.resource.component[2]));
+    udr_mbs_group_answer_clear(&answer);
+    udr_pp_data_route(store, &parsed, request->http.content, &answer);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+    ogs_free(body);
+
+    data = get(UE1);
+    CHECK(cJSON_IsObject(data) && cJSON_GetObjectItemCaseSensitive(data, "mbsAssistanceInfo"));
+    cJSON_Delete(data);
+    call("PATCH", UE1, "[{\"op\":\"remove\",\"path\":\"/mbsAssistanceInfo\"}]");
+}
+
 int main(void)
 {
     ogs_core_initialize();
@@ -293,6 +325,7 @@ int main(void)
         test_5a753e69c674_assistance_info_is_a_list_of_gpsis();
         test_26e08bac20a4_48e1e59a5ffd_5mbs_authorization_info();
         test_patch_is_all_or_nothing_and_checked();
+        test_the_requests_are_read_by_the_sbi_library();
         udr_pp_data_store_memory_final(store);
     }
 
