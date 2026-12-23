@@ -993,6 +993,7 @@ typedef struct smf_mbs_sess_s {
     // expiration_time is stored in TMGI
     ogs_tmgi_t *tmgi;
     bool tmgi_allocated;
+    bool tmgi_alloc_req;    /* the TMGI was allocated for the TMGI allocation request of the Create */
     ogs_ssm_t *ssm;
     char *service_type;
 
@@ -1311,6 +1312,7 @@ smf_mbs_sess_t *smf_mbs_sess_create(ogs_tmgi_t *tmgi, bool tmgi_allocated_for_mb
                                     ogs_mbs_service_area_t *mbs_service_area, ogs_ext_mbs_service_area_t *ext_mbs_service_area,
                                     bool location_dependent, smf_mbs_sess_create_result_e *result);
 void smf_mbs_sess_release(smf_mbs_sess_t *smf_mbs_sess);
+void smf_mbs_sess_keep_tmgi(smf_mbs_sess_t *smf_mbs_sess);
 
 smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id);
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref);

@@ -443,6 +443,10 @@ uint8_t smf_n4mb_handle_session_establishment_response(
 
     ogs_assert(true == ogs_sbi_server_send_response(sbi_stream, response));
 
+    /* The Create is answered: the TMGI that was allocated with it stays for the AF, whatever happens to the session.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.2. */
+    smf_mbs_sess_keep_tmgi(mbs_sess);
+
     if (CreateRspData)
         OpenAPI_create_rsp_data_free(CreateRspData);
 

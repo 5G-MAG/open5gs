@@ -532,6 +532,87 @@ static void test_tmgi_index_after_refresh(void)
     smf_tmgi_deallocate(tmgi);
 }
 
+/* The Release of a broadcast MBS session does not take back the TMGI that the MB-SMF allocated with the Create: it
+ * stays allocated for the AF to use again, until the AF deallocates it.
+ * TS 29.532 V19.3.0 clause 5.3.2.4.1: “On success, the MB-SMF shall release ingress resource for the MBS session and
+ * return a "204 No Content" response.”
+ * TS 23.247 V19.3.0 clause 7.3.2: "It is possible for AF to stop MBS Session but keep TMGI allocated."
+ * A TMGI of a Create that failed before it was answered, and one taken over from another MB-SMF, still go with the
+ * session. */
+static void test_tmgi_kept_after_release(void)
+{
+    int count = smf_tmgi_count();
+    char *expiration = smf_tmgi_gen_expiration_time(60);
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
+    ogs_tmgi_t key;
+    char service_id[8];
+    smf_mbs_sess_t *sess, *again;
+
+    ogs_free(expiration);
+    CHECK(tmgi != NULL);
+    if (!tmgi) return;
+
+    memset(&key, 0, sizeof(key));
+    snprintf(service_id, sizeof(service_id), "%s", tmgi->mbs_service_id);
+    key.mbs_service_id = service_id;
+    key.plmn_id = tmgi->plmn_id;
+
+    /* the Create is answered: the session is released, the TMGI is not */
+    sess = smf_mbs_sess_create(tmgi, true, NULL, "BROADCAST", NULL, NULL, false, NULL);
+    CHECK(sess != NULL);
+    if (!sess) { smf_tmgi_deallocate(tmgi); return; }
+    sess->tmgi_alloc_req = true;
+    smf_mbs_sess_keep_tmgi(sess);
+    smf_mbs_sess_release(sess);
+    CHECK(smf_tmgi_count() == count + 1);
+    CHECK(smf_tmgi_find_by_tmgi(&key) == tmgi);
+
+    /* the AF creates the session again under that TMGI, and releases it again */
+    again = smf_mbs_sess_create(tmgi, false, NULL, "BROADCAST", NULL, NULL, false, NULL);
+    CHECK(again != NULL);
+    if (again)
+        smf_mbs_sess_release(again);
+    CHECK(smf_tmgi_count() == count + 1);
+    CHECK(smf_tmgi_find_by_tmgi(&key) == tmgi);
+
+    /* only the TMGI Deallocate of the AF takes it back */
+    smf_tmgi_deallocate(tmgi);
+    CHECK(smf_tmgi_count() == count);
+    CHECK(smf_tmgi_find_by_tmgi(&key) == NULL);
+
+    /* the Create fails before it is answered: the TMGI allocated for it is given up with the session */
+    expiration = smf_tmgi_gen_expiration_time(60);
+    tmgi = smf_tmgi_allocate(expiration);
+    ogs_free(expiration);
+    CHECK(tmgi != NULL);
+    if (!tmgi) return;
+    snprintf(service_id, sizeof(service_id), "%s", tmgi->mbs_service_id);
+    key.plmn_id = tmgi->plmn_id;
+    sess = smf_mbs_sess_create(tmgi, true, NULL, "BROADCAST", NULL, NULL, false, NULL);
+    CHECK(sess != NULL);
+    if (!sess) { smf_tmgi_deallocate(tmgi); return; }
+    sess->tmgi_alloc_req = true;
+    smf_mbs_sess_release(sess);
+    CHECK(smf_tmgi_count() == count);
+    CHECK(smf_tmgi_find_by_tmgi(&key) == NULL);
+
+    /* a TMGI taken over from another MB-SMF was not allocated for a TMGI allocation request */
+    expiration = smf_tmgi_gen_expiration_time(60);
+    tmgi = smf_tmgi_allocate(expiration);
+    ogs_free(expiration);
+    CHECK(tmgi != NULL);
+    if (!tmgi) return;
+    snprintf(service_id, sizeof(service_id), "%s", tmgi->mbs_service_id);
+    key.plmn_id = tmgi->plmn_id;
+    sess = smf_mbs_sess_create(tmgi, true, NULL, "BROADCAST", NULL, NULL, true, NULL);
+    CHECK(sess != NULL);
+    if (!sess) { smf_tmgi_deallocate(tmgi); return; }
+    smf_mbs_sess_keep_tmgi(sess);
+    smf_mbs_sess_release(sess);
+    CHECK(smf_tmgi_count() == count);
+    CHECK(smf_tmgi_find_by_tmgi(&key) == NULL);
+}
+
 static ogs_mbs_service_area_t *area_of_tacs(const char *tac1, const char *tac2)
 {
     ogs_mbs_service_area_t *area = ogs_calloc(1, sizeof(*area));
@@ -7210,6 +7291,7 @@ int main(void)
     test_dnn_snssai();
     test_default_s_nssai();
     test_tmgi_index_after_refresh();
+    test_tmgi_kept_after_release();
     test_create_outcomes();
     test_location_dependent_parts_use_different_ssm();
     test_own_service_area();
