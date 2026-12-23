@@ -16,6 +16,7 @@
 #include "nnef-relay-api.h"
 #include "nnef-tmgi.h"
 #include "nnef-session.h"
+#include "nnef-groupmsg.h"
 
 static int checks, failures;
 
@@ -44,6 +45,17 @@ static const char *test_config =
     "  max:\n"
     "    ue: 1024\n"
     "nef:\n"
+    "  group_msg_delivery:\n"
+    "    service_id_prefix: \"urn:example:group:\"\n"
+    "    service_class: urn:example:class\n"
+    "    service_name: Group messages\n"
+    "    service_language: en\n"
+    "    service_announcement_modes:\n"
+    "      - PASSED_BACK\n"
+    "    max_content_bit_rate: 1 Mbps\n"
+    "    object_server:\n"
+    "      address: 127.77.0.17\n"
+    "      port: 7778\n"
     "  sbi:\n"
     "    server:\n"
     "      - address: 127.0.0.16\n"
@@ -1021,6 +1033,285 @@ static void test_session_features(void)
     CHECK(nef_session_negotiate("zz") == 0);
 }
 
+static const char *const gm_request =
+    "{\"afId\":\"af-1\",\"extGroupId\":\"extgid-1@example.com\",\"payload\":\"aGVsbG8=\","
+    "\"mbsServArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]},"
+    "\"startTime\":\"2030-01-01T10:00:00Z\",\"endTime\":\"2030-01-01T11:00:00Z\",\"notifUri\":\"http://af.example/n\"}";
+
+/*
+ * The MBSGroupMsgDelivery API is served at {apiRoot}/3gpp-mbs-group-msg/v1 with the collection of deliveries and the individual one.
+ * TS 29.522 V19.7.0 clause 5.29.1: “"apiName" shall be set to "3gpp-mbs-group-msg".”
+ * TS 29.522 V19.7.0 clause 5.29.2.3.2: “Resource URI: {apiRoot}/3gpp-mbs-group-msg/v1/deliveries/{delRef}”
+ */
+static void test_groupmsg_route(void)
+{
+    CHECK_STR("3gpp-mbs-group-msg", NEF_API_NAME_MBS_GROUP_MSG);
+    CHECK(nef_uri_is_northbound("/3gpp-mbs-group-msg/v1/deliveries"));
+    CHECK(nef_gm_route("deliveries", NULL, NULL) == NEF_GM_ROUTE_DELIVERIES);
+    CHECK(nef_gm_route("deliveries", "abc", NULL) == NEF_GM_ROUTE_DELIVERY);
+    CHECK(nef_gm_route("deliveries", "abc", "x") == NEF_GM_ROUTE_NONE);
+    CHECK(nef_gm_route("other", NULL, NULL) == NEF_GM_ROUTE_NONE);
+    CHECK(nef_gm_route(NULL, NULL, NULL) == NEF_GM_ROUTE_NONE);
+}
+
+/*
+ * A delivery has the attributes of MbsGroupMsgDel that are mandatory, and a service area of one of the two forms; a geographical
+ * or civic area the NEF cannot translate and the 5MBS2 information of RedCap UEs are not served.
+ * TS 29.522 V19.7.0 clause 5.29.5.2.3: “Contains the notification URI via which the AF desires to receive notifications on the status of this MBS Group Message Delivery.”
+ */
+static void test_groupmsg_checks(void)
+{
+    const char *detail = NULL, *cause = NULL;
+    static const char *const required[] = { "extGroupId", "payload", "mbsServArea", "startTime", "endTime", "notifUri", NULL };
+    cJSON *doc = cJSON_Parse(gm_request);
+    int i;
+
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 0);
+    for (i = 0; required[i]; i++) {
+        cJSON *copy = cJSON_Duplicate(doc, 1);
+
+        cJSON_DeleteItemFromObjectCaseSensitive(copy, required[i]);
+        CHECK(nef_gm_check_create(copy, &detail, &cause) == 400);
+        CHECK_STR(required[i], detail);
+        CHECK_STR("MANDATORY_IE_MISSING", cause);
+        cJSON_Delete(copy);
+    }
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("[]");
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 400);
+    cJSON_Delete(doc);
+
+    /* the types */
+    doc = cJSON_Parse(gm_request);
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "payload", cJSON_CreateString("not base64!"));
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("payload", detail);
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "payload", cJSON_CreateString("aGVsbG8="));
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "startTime", cJSON_CreateString("tomorrow"));
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("startTime", detail);
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "startTime", cJSON_CreateString("2030-01-01T10:00:00Z"));
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea", cJSON_Parse("{}"));
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("mbsServArea", detail);
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea", cJSON_Parse("{\"taiList\":[],\"geographicAreaList\":[]}"));
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 400);
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea", cJSON_Parse("{\"geographicAreaList\":[{}]}"));
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 501);
+    CHECK_STR("mbsServArea", detail);
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea", cJSON_Parse("{\"ncgiList\":[{}]}"));
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 0);
+    cJSON_AddStringToObject(doc, "nrRedCapUeInfo", "NR_REDCAP_UE_ONLY");
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 501);
+    CHECK_STR("nrRedCapUeInfo", detail);
+    cJSON_Delete(doc);
+
+    /* a modification names what changes, and removes nothing */
+    doc = cJSON_Parse("{\"endTime\":\"2030-01-01T12:00:00Z\",\"notifUri\":\"http://af.example/n2\"}");
+    CHECK(nef_gm_check_patch(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"endTime\":null}");
+    CHECK(nef_gm_check_patch(doc, &detail, &cause) == 400);
+    CHECK_STR("endTime", detail);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"payload\":\"%%%\"}");
+    CHECK(nef_gm_check_patch(doc, &detail, &cause) == 400);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"mbsServArea\":{\"civicAddressList\":[{}]}}");
+    CHECK(nef_gm_check_patch(doc, &detail, &cause) == 501);
+    cJSON_Delete(doc);
+}
+
+/*
+ * The representation of a delivery is what the AF sent less what only the NEF sets; the AF is not the source of the delivery
+ * status, and the AF identifier is in creation requests only. The API has no feature.
+ * TS 29.522 V19.7.0 clause 5.29.5.2.3: “Contains the identifier of the AF that is sending the request. This attribute shall be present only in MBS Group Message Delivery creation requests.”
+ */
+static void test_groupmsg_representation(void)
+{
+    cJSON *af = cJSON_Parse(gm_request), *rep = NULL;
+    char *stored = NULL, *text = NULL;
+
+    cJSON_AddBoolToObject(af, "delStatus", true);
+    cJSON_AddStringToObject(af, "suppFeat", "7");
+    stored = nef_gm_stored(af);
+    rep = cJSON_Parse(stored);
+    CHECK(cJSON_GetObjectItemCaseSensitive(rep, "afId") == NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(rep, "delStatus") == NULL);
+    CHECK_STR("0", cJSON_GetObjectItemCaseSensitive(rep, "suppFeat")->valuestring);
+    CHECK_STR("aGVsbG8=", cJSON_GetObjectItemCaseSensitive(rep, "payload")->valuestring);
+    cJSON_Delete(rep);
+    cJSON_Delete(af);
+
+    /* the announcement of the MBS User Service the MBSF returned goes to the AF */
+    text = nef_gm_af_representation(stored, "{\"mbsUserServId\":\"x\",\"mbsUserServiceAnmt\":{\"name\":\"a\"}}");
+    rep = cJSON_Parse(text);
+    CHECK_STR("a", cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(rep, "mbsUserServAnmt"), "name")->valuestring);
+    cJSON_Delete(rep);
+    cJSON_free(text);
+    text = nef_gm_af_representation(stored, NULL);
+    rep = cJSON_Parse(text);
+    CHECK(cJSON_GetObjectItemCaseSensitive(rep, "mbsUserServAnmt") == NULL);
+    cJSON_Delete(rep);
+    cJSON_free(text);
+    cJSON_free(stored);
+}
+
+/*
+ * What the NEF provisions at the MBSF: a broadcast MBS User Service named by the group, and an ingest session with one distribution
+ * session of the Object Distribution Method, a pull of the object the NEF serves, the service area of the request, and the start and
+ * the end of the delivery as its active period.
+ * TS 29.522 V19.7.0 clause 4.4.29.7.2: “the NEF may trigger MBS User Service and MBS User Data Ingest Session provisioning towards the MBSF using the Object Distribution Method, as specified 3GPP TS 29.580 [66] (see also 3GPP TS 26.502 [65]); and”
+ * TS 23.247 V19.3.0 clause 7.5.1: “The NEF performs Application Service Provisioning by invoking Nmbsf_MBSUserService_Create and Nmbsf_MBSUserDataIngestSession_Create towards the MBSF using Object Distribution Method as specified in TS 26.502 [18].”
+ * TS 29.581 V19.3.0 clause 6.1.6.3.4: “Each object ingested by the MBSTF is distributed once”
+ */
+static void test_groupmsg_provisioning(void)
+{
+    const nef_group_msg_conf_t *conf = &nef_self()->group_msg;
+    cJSON *af = cJSON_Parse(gm_request), *doc = NULL, *info = NULL, *obj = NULL;
+    char *stored = nef_gm_stored(af), *text = NULL, *base = NULL;
+
+    CHECK(nef_group_msg_configured());
+    CHECK(conf->num_ann_modes == 1);
+
+    text = nef_gm_build_user_service(conf, "extgid-1@example.com");
+    doc = cJSON_Parse(text);
+    CHECK_STR("urn:example:group:extgid-1@example.com",
+            cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "extServiceIds"), 0)->valuestring);
+    CHECK_STR("BROADCAST", cJSON_GetObjectItemCaseSensitive(doc, "servType")->valuestring);
+    CHECK_STR("urn:example:class", cJSON_GetObjectItemCaseSensitive(doc, "servClass")->valuestring);
+    CHECK_STR("PASSED_BACK", cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "servAnnModes"), 0)->valuestring);
+    info = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "servNameDescs"), 0);
+    CHECK_STR("en", cJSON_GetObjectItemCaseSensitive(info, "language")->valuestring);
+    CHECK_STR("Group messages", cJSON_GetObjectItemCaseSensitive(info, "servName")->valuestring);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+
+    base = nef_gm_object_base(conf);
+    CHECK_STR("http://127.77.0.17:7778/nnef-object/v1/", base);
+    text = nef_gm_build_ingest(conf, "us-1", stored, base, "del-1");
+    doc = cJSON_Parse(text);
+    CHECK_STR("us-1", cJSON_GetObjectItemCaseSensitive(doc, "mbsUserServId")->valuestring);
+    info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), nef_gm_dist_key());
+    CHECK(info != NULL);
+    CHECK_STR("OBJECT", cJSON_GetObjectItemCaseSensitive(info, "distrMethod")->valuestring);
+    CHECK_STR("1 Mbps", cJSON_GetObjectItemCaseSensitive(info, "maxContBitRate")->valuestring);
+    obj = cJSON_GetObjectItemCaseSensitive(info, "objDistrInfo");
+    CHECK_STR("SINGLE", cJSON_GetObjectItemCaseSensitive(obj, "operatingMode")->valuestring);
+    CHECK_STR("PULL", cJSON_GetObjectItemCaseSensitive(obj, "objAcqMethod")->valuestring);
+    CHECK_STR("del-1", cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(obj, "objAcqIds"), 0)->valuestring);
+    CHECK_STR(base, cJSON_GetObjectItemCaseSensitive(obj, "objIngUri")->valuestring);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(info, "tgtServAreas"), "taiList") != NULL);
+    obj = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "actPeriods"), 0);
+    CHECK_STR("2030-01-01T10:00:00Z", cJSON_GetObjectItemCaseSensitive(obj, "startTime")->valuestring);
+    CHECK_STR("2030-01-01T11:00:00Z", cJSON_GetObjectItemCaseSensitive(obj, "stopTime")->valuestring);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+    ogs_free(base);
+
+    /* the status events of the ingest session are subscribed with the callback of the NEF */
+    text = nef_gm_build_status_subsc("ing-1", "dist-1", "http://nef/cb/1");
+    doc = cJSON_Parse(text);
+    CHECK_STR("ing-1", cJSON_GetObjectItemCaseSensitive(doc, "mbsIngSessionId")->valuestring);
+    CHECK_STR("http://nef/cb/1", cJSON_GetObjectItemCaseSensitive(doc, "notifUri")->valuestring);
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(doc, "eventSubscs")) == 5);
+    CHECK_STR("DIST_SESS_SERV_MNGT_FAILURE",
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "eventSubscs"), 0), "statusEvent")->valuestring);
+    CHECK_STR("dist-1",
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "eventSubscs"), 0), "mbsDistSessionId")->valuestring);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+    text = nef_gm_build_status_subsc("ing-1", NULL, "http://nef/cb/1");
+    doc = cJSON_Parse(text);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "eventSubscs"), 0), "mbsDistSessionId") == NULL);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+
+    cJSON_free(stored);
+    cJSON_Delete(af);
+}
+
+/*
+ * A modification of the times or of the service area goes to the MBSF as a patch of the ingest session; one of the payload, of the
+ * notification URI alone has nothing for the MBSF. A service area replaces the former as a whole.
+ * TS 29.522 V19.7.0 clause 4.4.29.7.3: “if the AF provides an updated MBS Service Area and it is in the form of geographical area(s) or civic address(es), the NEF shall translate this information into a list of TAI(s) and/or a list of cell ID(s) before sending the updated MBS Service Area information as part of MBS User Data Ingest Session modification towards the MBSF.”
+ */
+static void test_groupmsg_update(void)
+{
+    cJSON *af = cJSON_Parse(gm_request), *patch = NULL, *doc = NULL, *period = NULL;
+    char *stored = nef_gm_stored(af), *text = NULL;
+
+    patch = cJSON_Parse("{\"payload\":\"d29ybGQ=\",\"notifUri\":\"http://af.example/n2\"}");
+    CHECK(nef_gm_build_ingest_patch(patch, stored) == NULL);
+    cJSON_Delete(patch);
+
+    patch = cJSON_Parse("{\"endTime\":\"2030-01-01T12:00:00Z\"}");
+    text = nef_gm_build_ingest_patch(patch, stored);
+    CHECK(text != NULL);
+    doc = cJSON_Parse(text);
+    period = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "actPeriods"), 0);
+    CHECK_STR("2030-01-01T10:00:00Z", cJSON_GetObjectItemCaseSensitive(period, "startTime")->valuestring);
+    CHECK_STR("2030-01-01T12:00:00Z", cJSON_GetObjectItemCaseSensitive(period, "stopTime")->valuestring);
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos") == NULL);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+    cJSON_Delete(patch);
+
+    patch = cJSON_Parse("{\"mbsServArea\":{\"ncgiList\":[{}]}}");
+    text = nef_gm_build_ingest_patch(patch, stored);
+    doc = cJSON_Parse(text);
+    period = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"),
+                nef_gm_dist_key()), "tgtServAreas");
+    CHECK(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(period, "ncgiList")));
+    CHECK(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(period, "taiList")));
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "actPeriods") == NULL);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+    cJSON_Delete(patch);
+
+    cJSON_free(stored);
+    cJSON_Delete(af);
+}
+
+/*
+ * The status the NEF reports is that of the delivery: a failure event of the ingest session is a failed delivery, and the end of the
+ * session without one a successful delivery.
+ * TS 29.522 V19.7.0 clause 5.29.5.2.6: “Indicate the status of Group Message Delivery. - "true": Successful delivery. - "false": Failed delivery.”
+ * TS 23.247 V19.3.0 clause 7.5.1: “The Delivery Status indicates whether delivery of Group Message Payload is successful or not.”
+ */
+static void test_groupmsg_status(void)
+{
+    cJSON *doc = cJSON_Parse("{\"mbsIngSessionId\":\"i\",\"eventNotifs\":[{\"statusEvent\":\"USER_DATA_ING_SESS_STARTED\"}]}");
+    char *text = NULL;
+
+    CHECK(nef_gm_del_status(doc) == -1);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"eventNotifs\":[{\"statusEvent\":\"USER_DATA_ING_SESS_TERMINATED\"}]}");
+    CHECK(nef_gm_del_status(doc) == 1);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"eventNotifs\":[{\"statusEvent\":\"SESSION_TERMINATED\"}]}");
+    CHECK(nef_gm_del_status(doc) == 1);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"eventNotifs\":[{\"statusEvent\":\"DATA_INGEST_FAILURE\"}]}");
+    CHECK(nef_gm_del_status(doc) == 0);
+    cJSON_Delete(doc);
+    /* a failure wins over the end in the same notification */
+    doc = cJSON_Parse("{\"eventNotifs\":[{\"statusEvent\":\"USER_DATA_ING_SESS_TERMINATED\"},{\"statusEvent\":\"DIST_SESS_EST_FAILURE\"}]}");
+    CHECK(nef_gm_del_status(doc) == 0);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{}");
+    CHECK(nef_gm_del_status(doc) == -1);
+    cJSON_Delete(doc);
+
+    text = nef_gm_af_notif(true);
+    CHECK_STR("{\"delStatus\":true}", text);
+    cJSON_free(text);
+    text = nef_gm_af_notif(false);
+    CHECK_STR("{\"delStatus\":false}", text);
+    cJSON_free(text);
+}
+
 /*
  * What the NEF sends the MB-SMF is the MbsSession of the AF in the CreateReqData of TS 29.532: the AF and the features of the
  * NEF API stay with the NEF, and the attributes the MB-SMF API adds to the data type are not the AF's to set.
@@ -1262,6 +1553,12 @@ int main(void)
     test_session_features();
     test_session_translation();
     test_session_policy_authorization();
+    test_groupmsg_route();
+    test_groupmsg_checks();
+    test_groupmsg_representation();
+    test_groupmsg_provisioning();
+    test_groupmsg_update();
+    test_groupmsg_status();
     test_location_segment();
     test_required_attributes();
     test_merge_patch();

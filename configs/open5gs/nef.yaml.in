@@ -33,6 +33,24 @@ nef:
   # the NEF allocates the TMGI first when the AF names none and asks for one. Off by default.
   #mbs_policy_authorization: true
 
+  # The MBSGroupMsgDelivery API (3gpp-mbs-group-msg) provisions the MBSF with an MBS User Service and an MBS User Data Ingest Session of the
+  # Object Distribution Method for each group message, and serves the file the MBSTF pulls on an HTTP/1.1 server of its own. A request
+  # does not carry what the MBS User Service needs besides the group (its class, announcement modes, name and language) nor the bit rate
+  # of the distribution session, so they are configured; the external service identifier is service_id_prefix followed by the
+  # external group identifier. Deliveries are refused 501 until all of it is.
+  #group_msg_delivery:
+  #  service_id_prefix: "urn:example:group:"
+  #  service_class: "urn:example:class"
+  #  service_name: Group messages
+  #  service_language: en
+  #  service_announcement_modes:
+  #    - PASSED_BACK
+  #  max_content_bit_rate: 1 Mbps
+  #  object_server:
+  #    address: 127.0.0.17
+  #    port: 7778
+  #    advertise: nef.example.org:7778   # host[:port] of the URL given to the MBSTF, default the address and the port above
+
 ################################################################################
 # SBI Server
 ################################################################################

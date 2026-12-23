@@ -58,6 +58,23 @@ int nef_sbi_open(void)
     ogs_sbi_subscription_spec_add(
             OpenAPI_nf_type_MBSF, OpenAPI_service_name_NULL);
 
+    /*
+     * The MBSTF pulls the file of a group message over HTTP/1.1, which the SBI servers do not speak, so the NEF has a server of its
+     * own for it when the delivery of group messages is configured.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.5.1.
+     */
+    if (nef_group_msg_configured()) {
+        ogs_sockaddr_t *addr = NULL;
+
+        if (ogs_addaddrinfo(&addr, AF_UNSPEC, nef_self()->group_msg.object_address, nef_self()->group_msg.object_port, 0) !=
+                OGS_OK) {
+            ogs_error("The address of the object server is not valid [%s]", nef_self()->group_msg.object_address);
+            return OGS_ERROR;
+        }
+        ogs_sbih1_server_add(NULL, OpenAPI_uri_scheme_http, addr, NULL);
+        ogs_freeaddrinfo(addr);
+    }
+
     if (ogs_sbi_server_start_all(ogs_sbi_server_handler) != OGS_OK)
         return OGS_ERROR;
 

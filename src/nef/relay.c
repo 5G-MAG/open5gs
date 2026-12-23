@@ -84,7 +84,8 @@ bool nef_uri_is_northbound(const char *uri)
     return nef_uri_is_service(uri, NEF_API_NAME_MBS_US) ||
            nef_uri_is_service(uri, NEF_API_NAME_MBS_UD_INGEST) ||
            nef_uri_is_service(uri, NEF_API_NAME_MBS_TMGI) ||
-           nef_uri_is_service(uri, NEF_API_NAME_MBS_SESSION);
+           nef_uri_is_service(uri, NEF_API_NAME_MBS_SESSION) ||
+           nef_uri_is_service(uri, NEF_API_NAME_MBS_GROUP_MSG);
 }
 
 bool nef_uri_is_callback(const char *uri)

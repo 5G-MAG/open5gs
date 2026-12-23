@@ -49,6 +49,8 @@ void nef_context_init(void)
     context_initialized = 1;
 }
 
+static void group_msg_conf_free(nef_group_msg_conf_t *c);
+
 void nef_context_final(void)
 {
     nef_af_t *af = NULL, *next = NULL;
@@ -65,6 +67,7 @@ void nef_context_final(void)
         ogs_free(af->id);
         ogs_free(af);
     }
+    group_msg_conf_free(&self.group_msg);
 
     ogs_pool_final(&nef_res_pool);
 
@@ -79,6 +82,109 @@ nef_context_t *nef_self(void)
 bool nef_policy_authorization_enabled(void)
 {
     return self.mbs_policy_authorization;
+}
+
+bool nef_group_msg_configured(void)
+{
+    const nef_group_msg_conf_t *c = &self.group_msg;
+
+    return c->service_id_prefix && c->service_class && c->service_name && c->service_language && c->num_ann_modes > 0 &&
+           c->max_bit_rate && c->object_address && c->object_port > 0;
+}
+
+static void set_string(char **dst, const char *value)
+{
+    if (*dst)
+        ogs_free(*dst);
+    *dst = value ? ogs_strdup(value) : NULL;
+}
+
+static void group_msg_conf_free(nef_group_msg_conf_t *c)
+{
+    int i;
+
+    set_string(&c->service_id_prefix, NULL);
+    set_string(&c->service_class, NULL);
+    set_string(&c->service_name, NULL);
+    set_string(&c->service_language, NULL);
+    set_string(&c->max_bit_rate, NULL);
+    set_string(&c->object_address, NULL);
+    set_string(&c->object_advertise, NULL);
+    for (i = 0; i < c->num_ann_modes; i++)
+        set_string(&c->ann_modes[i], NULL);
+    c->num_ann_modes = 0;
+}
+
+static int parse_object_server(ogs_yaml_iter_t *parent, nef_group_msg_conf_t *c)
+{
+    ogs_yaml_iter_t iter;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    while (ogs_yaml_iter_next(&iter)) {
+        const char *key = ogs_yaml_iter_key(&iter);
+        const char *v = ogs_yaml_iter_has_value(&iter) ? ogs_yaml_iter_value(&iter) : NULL;
+
+        if (!strcmp(key, "address")) {
+            set_string(&c->object_address, v);
+        } else if (!strcmp(key, "port")) {
+            c->object_port = v ? atoi(v) : 0;
+        } else if (!strcmp(key, "advertise")) {
+            set_string(&c->object_advertise, v);
+        } else {
+            ogs_warn("unknown key `%s`", key);
+        }
+    }
+
+    return OGS_OK;
+}
+
+static int parse_group_msg_delivery(ogs_yaml_iter_t *parent)
+{
+    nef_group_msg_conf_t *c = &self.group_msg;
+    ogs_yaml_iter_t iter;
+
+    group_msg_conf_free(c);
+    ogs_yaml_iter_recurse(parent, &iter);
+    while (ogs_yaml_iter_next(&iter)) {
+        const char *key = ogs_yaml_iter_key(&iter);
+        const char *v = ogs_yaml_iter_has_value(&iter) ? ogs_yaml_iter_value(&iter) : NULL;
+
+        if (!strcmp(key, "service_id_prefix")) {
+            set_string(&c->service_id_prefix, v);
+        } else if (!strcmp(key, "service_class")) {
+            set_string(&c->service_class, v);
+        } else if (!strcmp(key, "service_name")) {
+            set_string(&c->service_name, v);
+        } else if (!strcmp(key, "service_language")) {
+            set_string(&c->service_language, v);
+        } else if (!strcmp(key, "max_content_bit_rate")) {
+            set_string(&c->max_bit_rate, v);
+        } else if (!strcmp(key, "service_announcement_modes")) {
+            ogs_yaml_iter_t modes;
+
+            ogs_yaml_iter_recurse(&iter, &modes);
+            while (ogs_yaml_iter_next(&modes)) {
+                const char *mode = ogs_yaml_iter_value(&modes);
+
+                if (!mode || c->num_ann_modes >= NEF_GROUP_MSG_MAX_ANN_MODES) {
+                    ogs_error("`nef.group_msg_delivery.service_announcement_modes` is a list of at most %d modes",
+                            NEF_GROUP_MSG_MAX_ANN_MODES);
+                    return OGS_ERROR;
+                }
+                c->ann_modes[c->num_ann_modes++] = ogs_strdup(mode);
+            }
+        } else if (!strcmp(key, "object_server")) {
+            if (parse_object_server(&iter, c) != OGS_OK)
+                return OGS_ERROR;
+        } else {
+            ogs_warn("unknown key `%s`", key);
+        }
+    }
+
+    if (!nef_group_msg_configured())
+        ogs_warn("`nef.group_msg_delivery` is incomplete: group message deliveries are refused until it is");
+
+    return OGS_OK;
 }
 
 bool nef_af_add(const char *af_id)
@@ -152,6 +258,9 @@ int nef_context_parse_config(void)
                     const char *v = ogs_yaml_iter_value(&nef_iter);
 
                     self.mbs_policy_authorization = v && (!strcmp(v, "true") || !strcmp(v, "yes") || !strcmp(v, "1"));
+                } else if (!strcmp(nef_key, "group_msg_delivery")) {
+                    if (parse_group_msg_delivery(&nef_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(nef_key, "af_list")) {
                     ogs_yaml_iter_t af_iter;
 
@@ -188,6 +297,7 @@ nef_res_t *nef_res_add(nef_res_kind_e kind, const char *producer_uri, const char
     }
 
     res->kind = kind;
+    res->del_status = -1;
 
     ogs_uuid_get(&uuid);
     ogs_uuid_format(id, &uuid);
@@ -238,6 +348,14 @@ void nef_res_remove(nef_res_t *res)
         ogs_free(res->alloc_text);
     if (res->pcf_text)
         ogs_free(res->pcf_text);
+    if (res->us_uri)
+        ogs_free(res->us_uri);
+    if (res->subsc_uri)
+        ogs_free(res->subsc_uri);
+    if (res->ing_text)
+        ogs_free(res->ing_text);
+    if (res->dist_key)
+        ogs_free(res->dist_key);
     if (res->af_notif_uri)
         ogs_free(res->af_notif_uri);
     if (res->pending_notif_uri)

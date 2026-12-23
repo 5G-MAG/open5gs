@@ -1,0 +1,94 @@
+/*
+ * Copyright (C) 2026 by 5G-MAG
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef NEF_NNEF_GROUPMSG_H
+#define NEF_NNEF_GROUPMSG_H
+
+#include "relay.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The MBSGroupMsgDelivery API of the NEF (TS 29.522 V19.7.0 clause 5.29) is served by provisioning the MBSF as the MBS Application
+ * Provider of TS 26.502 with the Object Distribution Method: an MBS User Service (Nmbsf_MBSUserService, TS 29.580 V19.6.0) and an
+ * MBS User Data Ingest Session (Nmbsf_MBSUserDataIngestSession) whose object the MBSTF pulls from the NEF.
+ */
+
+typedef enum {
+    NEF_GM_ROUTE_NONE = 0,
+    NEF_GM_ROUTE_DELIVERIES,        /* /deliveries */
+    NEF_GM_ROUTE_DELIVERY,          /* /deliveries/{delRef} */
+} nef_gm_route_e;
+
+nef_gm_route_e nef_gm_route(const char *seg0, const char *seg1, const char *seg2);
+
+/*
+ * The checks of the body of a request before the MBSF is asked: 0 if it can be, else the HTTP status of the answer, with the
+ * attribute (detail) and the cause.
+ */
+int nef_gm_check_create(cJSON *doc, const char **detail, const char **cause);
+int nef_gm_check_patch(cJSON *doc, const char **detail, const char **cause);
+
+/* The representation of a delivery the NEF keeps from the MbsGroupMsgDel \p af of a request, as JSON text for cJSON_free() */
+char *nef_gm_stored(cJSON *af);
+/* The MbsGroupMsgDel for the AF from the representation \p stored_text and what the MBSF answered to the ingest session (may be NULL) */
+char *nef_gm_af_representation(const char *stored_text, const char *ingest_text);
+
+/* The MBSUserService for the MBSF for the group \p ext_group_id, from the configuration \p conf */
+char *nef_gm_build_user_service(const nef_group_msg_conf_t *conf, const char *ext_group_id);
+/*
+ * The MBSUserDataIngSession for the MBSF for the user service \p us_id and the delivery \p stored_text: one distribution session of
+ * the Object Distribution Method whose object, \p object_id below \p object_base, the MBSTF pulls.
+ */
+char *nef_gm_build_ingest(const nef_group_msg_conf_t *conf, const char *us_id, const char *stored_text, const char *object_base,
+        const char *object_id);
+/* The MBSUserDataIngSessionPatch for the changes \p patch of the AF to the delivery \p stored_text; NULL if the MBSF has none to make */
+char *nef_gm_build_ingest_patch(cJSON *patch, const char *stored_text);
+/*
+ * The MBSUserDataIngStatSubsc for the MBSF for the ingest session \p ing_id with the notification URI \p callback;
+ * \p dist_sess_id, when not NULL, is the distribution session the events of that level are subscribed for.
+ */
+char *nef_gm_build_status_subsc(const char *ing_id, const char *dist_sess_id, const char *callback);
+/* The key of the distribution session in the ingest session */
+const char *nef_gm_dist_key(void);
+
+/* What the events of a MBSUserDataIngStatNotif say of the delivery: 0 it failed, 1 it is successful, -1 they say nothing of it */
+int nef_gm_del_status(cJSON *notif);
+/* The MbsGroupMsgDelStatusNotif for the AF */
+char *nef_gm_af_notif(bool del_status);
+
+/* The base URL of the object server the MBSTF is given (ends with the slash); a new string, NULL if the server is not configured */
+char *nef_gm_object_base(const nef_group_msg_conf_t *conf);
+
+/* The AF request on the API (the API name has been checked) */
+void nef_groupmsg_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request);
+/* The answer of the MBSF to a request that nef_groupmsg_handle_request() or a notification caused for \p res */
+void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+/* A notification of the MBSF at a callback URI of the NEF (NEF_CALLBACK_RESOURCE_GROUP_STATUS) */
+void nef_groupmsg_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request);
+/* A request of the MBSTF at the object server (NEF_OBJECT_API_NAME) */
+void nef_groupmsg_handle_object_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NEF_NNEF_GROUPMSG_H */

@@ -23,6 +23,7 @@
 #include "nnef-relay-api.h"
 #include "nnef-tmgi.h"
 #include "nnef-session.h"
+#include "nnef-groupmsg.h"
 
 void nef_state_initial(ogs_fsm_t *s, nef_event_t *e)
 {
@@ -102,8 +103,26 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             if (message.h.resource.component[0] &&
                 !strcmp(message.h.resource.component[0], NEF_CALLBACK_RESOURCE_SESSION_STATUS))
                 nef_session_handle_notification(stream, &message, request);
+            else if (message.h.resource.component[0] &&
+                !strcmp(message.h.resource.component[0], NEF_CALLBACK_RESOURCE_GROUP_STATUS))
+                nef_groupmsg_handle_notification(stream, &message, request);
             else
                 nef_api_handle_notification(stream, &message, request);
+            break;
+        }
+
+        /* the objects of the group messages are pulled by the MBSTF over HTTP/1.1 from the server the NEF has for them */
+        if (nef_uri_is_service(request->h.uri, NEF_OBJECT_API_NAME)) {
+            rv = ogs_sbi_parse_header(&message, &request->h);
+            if (rv != OGS_OK) {
+                ogs_error("cannot parse HTTP header");
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                        NULL, "cannot parse HTTP sbi_message", NULL, NULL));
+                break;
+            }
+            nef_groupmsg_handle_object_request(stream, &message, request);
             break;
         }
 
@@ -133,6 +152,10 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             }
             if (!strcmp(message.h.service.name, NEF_API_NAME_MBS_SESSION)) {
                 nef_session_handle_request(stream, &message, request);
+                break;
+            }
+            if (!strcmp(message.h.service.name, NEF_API_NAME_MBS_GROUP_MSG)) {
+                nef_groupmsg_handle_request(stream, &message, request);
                 break;
             }
 
@@ -252,6 +275,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             else if (res && (res->kind == NEF_RES_MBS_SESSION || res->kind == NEF_RES_MBS_SESSION_SUBSC ||
                              res->kind == NEF_RES_BG))
                 nef_session_handle_response(res, stream, response);
+            else if (res && res->kind == NEF_RES_GROUP_MSG)
+                nef_groupmsg_handle_response(res, stream, response);
             else if (res && (api = nef_api_find_by_kind(res->kind)) != NULL)
                 nef_api_handle_response(api, res, stream, response);
             else
