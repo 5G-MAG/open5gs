@@ -23,6 +23,7 @@
 #include "pfcp-path.h"
 #include "ngap-path.h"
 #include "mbs-indiv.h"
+#include "mbs-mobility.h"
 
 /*
  * TS 38.413 V19.1.0 clause 9.3.1.267: the NG-RAN node tells per QoS flow whether the ECN marking or congestion information reporting
@@ -973,7 +974,7 @@ int ngap_handle_path_switch_request_transfer(
     }
 
     handle_pdu_set_indicator_handover(sess, message.iE_Extensions, true);
-    smf_mbs_indiv_ngran_support(sess, smf_mbs_ngran_support_in_extensions(
+    smf_mbs_mobility_path_switch_support(sess, smf_mbs_ngran_support_in_extensions(
                 message.iE_Extensions, SMF_MBS_SUPPORT_PATH_SWITCH_REQUEST));
 
     rv = OGS_ERROR;
@@ -1148,6 +1149,7 @@ int ngap_handle_path_switch_request_transfer(
 
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
+            smf_mbs_mobility_path_switch_acknowledged(sess);
         }
     }
 

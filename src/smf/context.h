@@ -941,6 +941,10 @@ typedef struct smf_sess_s {
      * Indicator, smf_mbs_ngran_support_e of mbs-indiv.h): the MBS session data of a joined multicast MBS session is delivered
      * individually, over the N3 tunnel of the PDU session, when it does not. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
     int mbs_ngran_support;
+
+    /* The Path Switch Request of an Xn handover came from a target NG-RAN node that supports MBS while the source node did not: the
+     * modification of the PDU session at the target node is sent once the Path Switch Request Acknowledge is (mbs-mobility.h). */
+    bool mbs_path_switch_pending;
 } smf_sess_t;
 
 /* TS 29.571 MbsQoSReq, as carried per media component in TS 29.532's MbsSession.mbsServInfo.mbsMediaComps

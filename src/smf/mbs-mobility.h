@@ -1,0 +1,51 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef SMF_MBS_MOBILITY_H
+#define SMF_MBS_MOBILITY_H
+
+#include "context.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The mobility of a UE that joined a multicast MBS session, the SMF side: the Xn handover from an NG-RAN node that does not support MBS
+ * (the 5GC Individual MBS traffic delivery is in use) to one that does. The NG-RAN node tells that it supports MBS in the Path Switch
+ * Request; the SMF acknowledges the path switch, then modifies the PDU session at the target node with the multicast MBS session
+ * information, and changes the delivery to the shared one when the node has answered.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.4.
+ */
+
+/* The Path Switch Request Transfer of the PDU session was read: \p supported tells whether the target NG-RAN node gave the MBS Support
+ * Indicator. The delivery is changed at once, except when the source node did not support MBS, the target node does and the PDU session
+ * joined multicast MBS sessions: the individual delivery goes on until the target node has answered the modification of the PDU session,
+ * which smf_mbs_mobility_path_switch_acknowledged() triggers. */
+void smf_mbs_mobility_path_switch_support(smf_sess_t *sess, bool supported);
+
+/* The Path Switch Request Acknowledge of the PDU session went to the AMF: the modification of the PDU session at the target NG-RAN node,
+ * with the multicast MBS sessions that the PDU session joined in the N2 SM information, is sent when the path switch asked for it. */
+void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SMF_MBS_MOBILITY_H */

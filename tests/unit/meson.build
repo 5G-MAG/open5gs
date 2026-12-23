@@ -161,6 +161,19 @@ smf_mbs_unit_exe = executable('smf-mbs',
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_mobility_unit_exe = executable('smf-mbs-mobility',
+    sources : files('smf-mbs-mobility-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_send_response',
+                 '-Wl,--wrap=smf_sbi_send_sm_context_updated_data',
+                 '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-mobility', smf_mbs_mobility_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_nf_instance_unit_exe = executable('smf-nf-instance',
     sources : files('smf-nf-instance-test.c'),
     include_directories : include_directories('../../src/smf'),

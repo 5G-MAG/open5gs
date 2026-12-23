@@ -23,6 +23,7 @@
 #include "gtp-path.h"
 #include "n4-handler.h"
 #include "mbs-indiv.h"
+#include "mbs-mobility.h"
 #include "mbs-removal.h"
 #include "binding.h"
 #include "sbi-path.h"
@@ -928,6 +929,7 @@ void smf_5gc_n4_handle_session_modification_response(
 
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
+            smf_mbs_mobility_path_switch_acknowledged(sess);
         } else if (flags & OGS_PFCP_MODIFY_N2_HANDOVER) {
 
             if (smf_sess_have_indirect_data_forwarding(sess) == true) {

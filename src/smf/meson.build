@@ -80,6 +80,7 @@ libsmf_sources = files('''
     mbs-n3mb.h
     mbs-n19mb.h
     mbs-indiv.h
+    mbs-mobility.h
     mbs-security.h
     mbs-removal.h
     mbs-timer.h
@@ -146,6 +147,7 @@ libsmf_sources = files('''
     mbs-n3mb.c
     mbs-n19mb.c
     mbs-indiv.c
+    mbs-mobility.c
     mbs-security.c
     mbs-removal.c
     mbs-timer.c
