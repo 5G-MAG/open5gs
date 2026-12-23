@@ -305,6 +305,16 @@ static bool config_qi_is_gbr(const pcf_mbs_config_t *config, int qi)
     return chr ? chr->resource_type != OpenAPI_qos_resource_type_NON_GBR : qi_is_gbr(qi);
 }
 
+/* The values that the operator configured for a standardized 5QI instead of those of the table, NULL when there are none */
+static const pcf_mbs_qos_override_t *config_qos_override(const pcf_mbs_config_t *config, int qi)
+{
+    int i;
+
+    for (i = 0; i < config->num_qos_override; i++)
+        if (config->qos_override[i].qi == qi) return &config->qos_override[i];
+    return NULL;
+}
+
 /* The entry of a map list with the key, NULL when there is none */
 static OpenAPI_map_t *map_entry(OpenAPI_list_t *list, const char *key)
 {
@@ -337,6 +347,10 @@ typedef struct comp_qos_s {
     bool has_gbr;
     bool has_aver_window;
     int aver_window;
+    bool has_priority_level;
+    int priority_level;
+    bool has_max_data_burst_vol;
+    int max_data_burst_vol;
     OpenAPI_arp_t arp;
 } comp_qos_t;
 
@@ -423,6 +437,24 @@ static void derive_component(const pcf_mbs_config_t *config, const OpenAPI_mbs_m
      * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
     if (qos->has_gbr && qos->gbr > qos->max) qos->gbr = qos->max;
 
+    /* A standardized 5QI whose priority level, averaging window or maximum data burst volume the operator wants different from the
+     * table gets them in the QoS decision; an averaging window of the request stays.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.3.2.3. */
+    if (qi_is_standardized(qos->qi)) {
+        const pcf_mbs_qos_override_t *over = config_qos_override(config, qos->qi);
+
+        if (over) {
+            qos->has_priority_level = over->has_priority_level;
+            qos->priority_level = over->priority_level;
+            qos->has_max_data_burst_vol = over->has_max_data_burst_vol;
+            qos->max_data_burst_vol = over->max_data_burst_vol;
+            if (over->has_aver_window && !qos->has_aver_window) {
+                qos->has_aver_window = true;
+                qos->aver_window = over->aver_window;
+            }
+        }
+    }
+
     if (comp->mbs_qo_s_req && comp->mbs_qo_s_req->req_mbs_arp) {
         qos->arp = *comp->mbs_qo_s_req->req_mbs_arp;
     } else {
@@ -507,6 +539,14 @@ static void decision_add_comp(OpenAPI_mbs_policy_decision_t *decision, const com
     if (qos->has_aver_window) {
         dec->is_aver_window = true;
         dec->aver_window = qos->aver_window;
+    }
+    if (qos->has_priority_level) {
+        dec->is_priority_level = true;
+        dec->priority_level = qos->priority_level;
+    }
+    if (qos->has_max_data_burst_vol) {
+        dec->is_mbs_max_data_burst_vol = true;
+        dec->mbs_max_data_burst_vol = qos->max_data_burst_vol;
     }
     OpenAPI_list_add(decision->mbs_qos_decs, OpenAPI_map_create(ogs_strdup(id), dec));
 
@@ -1203,6 +1243,88 @@ static int parse_qos_char(ogs_yaml_iter_t *item, pcf_mbs_qos_char_t *chr)
     return OGS_OK;
 }
 
+/* One entry of pcf.mbsPolicy.qosOverride: a standardized 5QI and the values that differ from the table.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.6.2.8. */
+static int parse_qos_override(ogs_yaml_iter_t *item, pcf_mbs_qos_override_t *over)
+{
+    bool has_qi = false;
+
+    while (ogs_yaml_iter_next(item)) {
+        const char *key = ogs_yaml_iter_key(item), *value = ogs_yaml_iter_value(item);
+
+        ogs_assert(key);
+        if (!strcmp(key, "5qi")) {
+            has_qi = parse_whole(value, 0, 255, &over->qi);
+            if (!has_qi) {
+                ogs_error("`pcf.mbsPolicy.qosOverride[].5qi` [%s] is not a 5QI (0 to 255)", value ? value : "");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "priorityLevel")) {
+            over->has_priority_level = parse_whole(value, 1, 127, &over->priority_level);
+            if (!over->has_priority_level) {
+                ogs_error("`pcf.mbsPolicy.qosOverride[].priorityLevel` [%s] is not 1 to 127", value ? value : "");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "averWindow")) {
+            over->has_aver_window = parse_whole(value, 1, 4095, &over->aver_window);
+            if (!over->has_aver_window) {
+                ogs_error("`pcf.mbsPolicy.qosOverride[].averWindow` [%s] is not 1 to 4095 milliseconds", value ? value : "");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "maxDataBurstVol")) {
+            over->has_max_data_burst_vol = parse_whole(value, 1, 2000000, &over->max_data_burst_vol);
+            if (!over->has_max_data_burst_vol) {
+                ogs_error("`pcf.mbsPolicy.qosOverride[].maxDataBurstVol` [%s] is not 1 to 2000000 bytes", value ? value : "");
+                return OGS_ERROR;
+            }
+        } else {
+            ogs_error("unknown key `pcf.mbsPolicy.qosOverride[].%s`", key);
+            return OGS_ERROR;
+        }
+    }
+    if (!has_qi || (!over->has_priority_level && !over->has_aver_window && !over->has_max_data_burst_vol)) {
+        ogs_error("`pcf.mbsPolicy.qosOverride[]` needs 5qi and at least one of priorityLevel, averWindow and maxDataBurstVol");
+        return OGS_ERROR;
+    }
+    /* a value that differs is for a standardized 5QI; any other 5QI has its set in qosChar */
+    if (!qi_is_standardized(over->qi)) {
+        ogs_error("`pcf.mbsPolicy.qosOverride[].5qi` [%d] is not a standardized 5QI; a dynamically assigned one has its set in qosChar",
+                over->qi);
+        return OGS_ERROR;
+    }
+    /* the averaging window is for a GBR or a delay critical GBR QoS flow only */
+    if (over->has_aver_window && !qi_is_gbr(over->qi)) {
+        ogs_error("`pcf.mbsPolicy.qosOverride[].averWindow` is for a GBR or a delay critical GBR 5QI, not for 5QI %d", over->qi);
+        return OGS_ERROR;
+    }
+    return OGS_OK;
+}
+
+static int parse_qos_overrides(pcf_mbs_config_t *config, ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t array, item;
+
+    config->num_qos_override = 0;
+    ogs_yaml_iter_recurse(parent, &array);
+    do {
+        pcf_mbs_qos_override_t over;
+
+        OGS_YAML_ARRAY_NEXT(&array, &item);
+        memset(&over, 0, sizeof(over));
+        if (parse_qos_override(&item, &over) != OGS_OK) return OGS_ERROR;
+        if (config_qos_override(config, over.qi)) {
+            ogs_error("`pcf.mbsPolicy.qosOverride[]` has two entries for 5QI %d", over.qi);
+            return OGS_ERROR;
+        }
+        if (config->num_qos_override >= PCF_MBS_MAX_QOS_OVERRIDE) {
+            ogs_error("`pcf.mbsPolicy.qosOverride[]` has more than %d entries", PCF_MBS_MAX_QOS_OVERRIDE);
+            return OGS_ERROR;
+        }
+        config->qos_override[config->num_qos_override++] = over;
+    } while (ogs_yaml_iter_type(&array) == YAML_SEQUENCE_NODE);
+    return OGS_OK;
+}
+
 static int parse_qos_chars(pcf_mbs_config_t *config, ogs_yaml_iter_t *parent)
 {
     ogs_yaml_iter_t array, item;
@@ -1302,6 +1424,8 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
             }
         } else if (!strcmp(key, "qosChar")) {
             if (parse_qos_chars(config, &iter) != OGS_OK) return OGS_ERROR;
+        } else if (!strcmp(key, "qosOverride")) {
+            if (parse_qos_overrides(config, &iter) != OGS_OK) return OGS_ERROR;
         } else if (!strcmp(key, "charging")) {
             ogs_yaml_iter_t chg_iter;
 

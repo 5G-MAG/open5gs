@@ -1,6 +1,7 @@
 /*
- * Unit tests of the explicitly signalled MBS QoS characteristics that the PCF provisions for a dynamically assigned 5QI
- * (src/pcf/mbs-policy.c, the pcf.mbsPolicy.qosChar section of pcf.yaml). They need no peer.
+ * Unit tests of the explicitly signalled MBS QoS characteristics that the PCF provisions for a dynamically assigned 5QI, and of
+ * the values that it gives a standardized 5QI instead of those of the table (src/pcf/mbs-policy.c, the pcf.mbsPolicy.qosChar and
+ * qosOverride sections of pcf.yaml). They need no peer.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test pcf-mbs-qoschar`. A test carries the
  * board case id of the sentence it checks in its name.
@@ -510,6 +511,124 @@ static void test_config_of_qos_chars_4afd4632b9fe(void)
     pcf_mbs_config_default(config);
 }
 
+
+#define OVERRIDE_YAML \
+    "pcf:\n" \
+    "  mbsPolicy:\n" \
+    "    qosOverride:\n" \
+    "      - 5qi: 2\n" \
+    "        priorityLevel: 35\n" \
+    "        averWindow: 3000\n" \
+    "      - 5qi: 9\n" \
+    "        priorityLevel: 95\n" \
+    "        maxDataBurstVol: 5000\n"
+
+/*
+ * TS 29.537 V19.4.0 clause 5.2.3.2.3: “- when the PCF provisions a standardized 5QI value, but the Priority Level, the Averaging Window and/or the Maximum Data Burst Volume shall be different from the standardized values defined in the table 5.7.4-1 of 3GPP TS 23.501 [2], the PCF shall include within the corresponding MbsQosDec data structure the required Priority Level within the "priorityLevel" attribute, the Averaging Window within the "averWindow" attribute and/or the MBS Maximum Data Burst Volume within the "mbsMaxDataBurstVol" attribute;” (case 985268913721)
+ */
+static void test_standardized_5qi_with_other_values_985268913721(void)
+{
+    pcf_mbs_answer_t answer;
+    pcf_mbs_policy_t *policy;
+    OpenAPI_mbs_qos_dec_t *dec;
+    char *id;
+
+    pcf_mbs_config_default(pcf_mbs_config());
+    CHECK_INT(OGS_OK, parse_mbs_policy(OVERRIDE_YAML));
+    policy = create_ok("{" SESSION ",\"mbsServInfo\":{\"mbsMediaComps\":{"
+            QOS_COMP(1, 2, ",\"maxBitRate\":\"3 Mbps\"") ","
+            QOS_COMP(2, 9, ",\"maxBitRate\":\"1 Mbps\"") ","
+            QOS_COMP(3, 1, ",\"maxBitRate\":\"1 Mbps\"") ","
+            QOS_COMP(4, 2, ",\"maxBitRate\":\"1 Mbps\",\"averWindow\":1000") "}}}", &answer);
+    CHECK(policy != NULL);
+    if (!policy || !answer.data || !answer.data->mbs_policies) { pcf_mbs_answer_clear(&answer); return; }
+    id = ogs_strdup(policy->id);
+
+    /* 5QI 2: the priority level and the averaging window of the operator, no burst volume */
+    dec = qos_dec(answer.data->mbs_policies, 1);
+    CHECK(dec && dec->is__5qi && dec->_5qi == 2);
+    if (dec) {
+        CHECK(dec->is_priority_level);
+        CHECK_INT(35, dec->priority_level);
+        CHECK(dec->is_aver_window);
+        CHECK_INT(3000, dec->aver_window);
+        CHECK(!dec->is_mbs_max_data_burst_vol);
+    }
+    /* 5QI 9: the priority level and the burst volume, and no averaging window for a non-GBR 5QI */
+    dec = qos_dec(answer.data->mbs_policies, 2);
+    CHECK(dec && dec->is__5qi && dec->_5qi == 9);
+    if (dec) {
+        CHECK(dec->is_priority_level);
+        CHECK_INT(95, dec->priority_level);
+        CHECK(!dec->is_aver_window);
+        CHECK(dec->is_mbs_max_data_burst_vol);
+        CHECK_INT(5000, dec->mbs_max_data_burst_vol);
+    }
+    /* 5QI 1: the values of the table, nothing in the decision */
+    dec = qos_dec(answer.data->mbs_policies, 3);
+    CHECK(dec && dec->is__5qi && dec->_5qi == 1);
+    if (dec) {
+        CHECK(!dec->is_priority_level);
+        CHECK(!dec->is_aver_window);
+        CHECK(!dec->is_mbs_max_data_burst_vol);
+    }
+    /* the averaging window that the request gives stays */
+    dec = qos_dec(answer.data->mbs_policies, 4);
+    CHECK(dec && dec->is__5qi && dec->_5qi == 2);
+    if (dec) {
+        CHECK(dec->is_aver_window);
+        CHECK_INT(1000, dec->aver_window);
+        CHECK(dec->is_priority_level);
+        CHECK_INT(35, dec->priority_level);
+    }
+    CHECK(answer.data->mbs_policies->mbs_qos_chars == NULL);
+    pcf_mbs_answer_clear(&answer);
+    remove_policy(id);
+    ogs_free(id);
+}
+
+/* The values of qosOverride are those of the MbsQosDec of TS 29.537 V19.4.0 clause 6.1.6.2.8, for a standardized 5QI only */
+static void test_config_of_qos_override_985268913721(void)
+{
+    pcf_mbs_config_t *config = pcf_mbs_config();
+
+    pcf_mbs_config_default(config);
+    CHECK_INT(OGS_OK, parse_mbs_policy(OVERRIDE_YAML));
+#ifndef STANDIN
+    CHECK_INT(2, config->num_qos_override);
+    if (config->num_qos_override == 2) {
+        CHECK_INT(2, config->qos_override[0].qi);
+        CHECK_INT(95, config->qos_override[1].priority_level);
+    }
+#endif
+
+#define BAD(text) do { \
+    pcf_mbs_config_default(config); \
+    CHECK_INT(OGS_ERROR, parse_mbs_policy("pcf:\n  mbsPolicy:\n    qosOverride:\n" text)); \
+    pcf_mbs_config_default(config); \
+} while (0)
+
+    /* a dynamically assigned 5QI has its values in its set */
+    BAD("      - 5qi: 130\n        priorityLevel: 20\n");
+    /* no 5QI, no value */
+    BAD("      - priorityLevel: 20\n");
+    BAD("      - 5qi: 2\n");
+    /* a value outside the range of its data type */
+    BAD("      - 5qi: 2\n        priorityLevel: 128\n");
+    BAD("      - 5qi: 2\n        priorityLevel: 0\n");
+    BAD("      - 5qi: 2\n        averWindow: 4096\n");
+    BAD("      - 5qi: 2\n        averWindow: 0\n");
+    BAD("      - 5qi: 9\n        maxDataBurstVol: 2000001\n");
+    BAD("      - 5qi: 9\n        maxDataBurstVol: 0\n");
+    /* the averaging window is for a GBR or a delay critical GBR 5QI only */
+    BAD("      - 5qi: 9\n        averWindow: 2000\n");
+    /* one entry for a 5QI, and no key that is not known */
+    BAD("      - 5qi: 2\n        priorityLevel: 35\n      - 5qi: 2\n        priorityLevel: 36\n");
+    BAD("      - 5qi: 2\n        priorityLevel: 35\n        packetDelayBudget: 100\n");
+#undef BAD
+    pcf_mbs_config_default(config);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-mbs-qoschar-test-XXXXXX";
@@ -540,6 +659,8 @@ int main(void)
     test_qos_chars_of_an_application_context_04d19b73dd9a();
     test_no_chars_for_a_standardized_5qi_6dd2c5d7564b();
     test_config_of_qos_chars_4afd4632b9fe();
+    test_standardized_5qi_with_other_values_985268913721();
+    test_config_of_qos_override_985268913721();
 
     pcf_mbs_policy_final();
     printf("pcf-mbs-qoschar: %d checks, %d failed\n", checks, failures);

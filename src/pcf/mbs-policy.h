@@ -64,6 +64,19 @@ typedef struct pcf_mbs_qos_char_s {
     int      max_data_burst_vol;        /* bytes */
 } pcf_mbs_qos_char_t;
 
+/* The values that the operator gives a standardized 5QI instead of those of the table (pcf.mbsPolicy.qosOverride): the attributes of
+ * the MbsQosDec of TS 29.537 V19.4.0 clause 6.1.6.2.8 that apply only to a value different from the standardized one */
+#define PCF_MBS_MAX_QOS_OVERRIDE 16
+typedef struct pcf_mbs_qos_override_s {
+    int      qi;                        /* a standardized 5QI */
+    bool     has_priority_level;
+    int      priority_level;            /* 1 to 127 */
+    bool     has_aver_window;           /* for a GBR or a delay critical GBR 5QI only */
+    int      aver_window;               /* ms */
+    bool     has_max_data_burst_vol;
+    int      max_data_burst_vol;        /* bytes */
+} pcf_mbs_qos_override_t;
+
 /* What "as set by the operator" means in TS 29.513 table 7.5.2-1 and 7.5.2-2 */
 typedef struct pcf_mbs_config_s {
     uint64_t default_max_bitrate;       /* bit/s: Max_DR_DL when the request gives none */
@@ -82,6 +95,8 @@ typedef struct pcf_mbs_config_s {
     OpenAPI_metering_method_e charging_metering;  /* meteringMethod of it; NULL = left to the MB-SMF */
     int      num_qos_char;              /* the sets of MBS QoS characteristics of the dynamically assigned 5QIs (pcf.mbsPolicy.qosChar) */
     pcf_mbs_qos_char_t qos_char[PCF_MBS_MAX_QOS_CHAR];
+    int      num_qos_override;          /* the values for standardized 5QIs that differ from the table (pcf.mbsPolicy.qosOverride) */
+    pcf_mbs_qos_override_t qos_override[PCF_MBS_MAX_QOS_OVERRIDE];
 } pcf_mbs_config_t;
 
 typedef enum {
