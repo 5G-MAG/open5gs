@@ -3293,6 +3293,153 @@ static void test_amf_answer(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 23.247 V19.3.0 clause 7.3.3: "For the NG-RAN node to be added, the MB-SMF only establishes the shared tunnel towards
+ * the DL GTP tunnel endpoint if the shared tunnel has not yet been established (as determined based on the stored DL GTP
+ * Tunnel endpoint(s) for the MBS session)." and "If the related DL GTP tunnel is not in use by other NG-RAN nodes, the N3mb
+ * unicast transport tunnel shall be removed." */
+static void test_shared_ngu_tunnel_of_a_broadcast_session(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_mbs_amf_t *amf1;
+    ogs_sbi_message_t answer;
+    OpenAPI_list_t *list;
+    OpenAPI_lnode_t *node;
+    smf_mbs_dl_tunnel_t *ta, *tb;
+    ogs_pkbuf_t *rsp_x, *rsp_y;
+    smf_mbs_tunnel_changes_t ch;
+    OpenAPI_global_ran_node_id_t *ran_a, *ran_b;
+    OpenAPI_ngran_failure_event_t event;
+    smf_mbs_ngran_restore_t restore;
+    cJSON *json;
+    char *text_a, *text_b;
+    uint16_t id_x;
+    int changes;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    amf1 = smf_mbs_sess_amf_add(mbs_sess);
+    amf1->mbs_context_ref = ogs_strdup("1");
+
+    json = cJSON_Parse(ran_a_text);
+    ran_a = OpenAPI_global_ran_node_id_parseFromJSON(json);
+    cJSON_Delete(json);
+    text_a = smf_mbs_ran_id_text(ran_a);
+    json = cJSON_Parse(ran_b_text);
+    ran_b = OpenAPI_global_ran_node_id_parseFromJSON(json);
+    cJSON_Delete(json);
+    text_b = smf_mbs_ran_id_text(ran_b);
+
+    rsp_x = encode_response_transfer(true, "10.20.30.40", 0xabcd0001);
+    rsp_y = encode_response_transfer(true, "10.20.30.41", 0x11110002);
+    CHECK(rsp_x && rsp_y);
+    if (!rsp_x || !rsp_y) return;
+    memset(&answer, 0, sizeof(answer));
+    answer.part[0].pkbuf = rsp_x;
+    answer.part[0].content_id = (char *)"n2-x";
+    answer.part[1].pkbuf = rsp_y;
+    answer.part[1].content_id = (char *)"n2-y";
+    answer.num_of_part = 2;
+
+    /* the first node gives the tunnel X: the MB-UPF is given it */
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-x", ran_a_text));
+    changes = smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_NULL, list, &answer, &ch);
+    CHECK(changes == 1 && ch.count == 1 && ch.change[0].has_add && !ch.change[0].has_remove);
+    ta = smf_mbs_sess_dl_tunnel_find(mbs_sess, text_a);
+    CHECK(ta != NULL);
+    if (!ta) return;
+    id_x = ta->unicast_params_id;
+    CHECK(ch.change[0].add_id == id_x);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+
+    /* a second node gives the same tunnel (a shared NG-U termination): the MB-UPF has it, nothing is asked of it, and
+     * the node holds it under the same ID */
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-x", ran_b_text));
+    changes = smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_NULL, list, &answer, &ch);
+    CHECK(changes == 1 && ch.count == 0);
+    tb = smf_mbs_sess_dl_tunnel_find(mbs_sess, text_b);
+    CHECK(tb != NULL && ogs_list_count(&mbs_sess->dl_tunnel_list) == 2);
+    if (!tb) return;
+    CHECK(tb->unicast_params_id == id_x);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+
+    /* the first node releases the session: the tunnel is in use by the second node, it stays at the MB-UPF */
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_REL_RSP, NULL, ran_a_text));
+    changes = smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_NULL, list, &answer, &ch);
+    CHECK(changes == 1 && ch.count == 0);
+    CHECK(smf_mbs_sess_dl_tunnel_find(mbs_sess, text_a) == NULL && smf_mbs_sess_dl_tunnel_find(mbs_sess, text_b));
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+
+    /* the first node is back with the tunnel X, then moves to the tunnel Y: X stays for the second node */
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-x", ran_a_text));
+    changes = smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_NULL, list, &answer, &ch);
+    CHECK(changes == 1 && ch.count == 0);
+    ta = smf_mbs_sess_dl_tunnel_find(mbs_sess, text_a);
+    CHECK(ta != NULL && ta->unicast_params_id == id_x);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-y", ran_a_text));
+    changes = smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_NULL, list, &answer, &ch);
+    CHECK(changes == 1 && ch.count == 1 && ch.change[0].has_add && ch.change[0].add_teid == 0x11110002 &&
+            !ch.change[0].has_remove);
+    ta = smf_mbs_sess_dl_tunnel_find(mbs_sess, text_a);
+    CHECK(ta != NULL && ta->unicast_params_id != id_x);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+
+    /* the second node, the last one with X, releases the session: now the tunnel X goes */
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_REL_RSP, NULL, ran_b_text));
+    changes = smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_NULL, list, &answer, &ch);
+    CHECK(changes == 1 && ch.count == 1 && !ch.change[0].has_add && ch.change[0].has_remove &&
+            ch.change[0].remove_id == id_x);
+    CHECK(ogs_list_count(&mbs_sess->dl_tunnel_list) == 1);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+
+    /* both nodes have the tunnel Y; a failure of one of them without restart (TS 23.527 clause 8.3.3) takes only the
+     * node's tunnel, the MB-UPF is told when the last node that had it fails */
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_RSP, "n2-y", ran_b_text));
+    changes = smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_NULL, list, &answer, &ch);
+    CHECK(changes == 1 && ch.count == 0 && ogs_list_count(&mbs_sess->dl_tunnel_list) == 2);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+    memset(&event, 0, sizeof(event));
+    event.ngran_failure_indication = OpenAPI_ngran_failure_indication_NG_RAN_FAILURE_WITHOUT_RESTART;
+    event.ngran_id = ran_a;
+    memset(&ch, 0, sizeof(ch));
+    CHECK(smf_mbs_sess_take_ngran_failure_event(mbs_sess, &event, &ch, &restore) == 1 && ch.count == 0);
+    CHECK(smf_mbs_sess_dl_tunnel_find(mbs_sess, text_a) == NULL && smf_mbs_sess_dl_tunnel_find(mbs_sess, text_b));
+    event.ngran_id = ran_b;
+    memset(&ch, 0, sizeof(ch));
+    CHECK(smf_mbs_sess_take_ngran_failure_event(mbs_sess, &event, &ch, &restore) == 1);
+    CHECK(ch.count == 1 && ch.change[0].has_remove && !ch.change[0].has_add);
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list));
+
+    OpenAPI_global_ran_node_id_free(ran_a);
+    OpenAPI_global_ran_node_id_free(ran_b);
+    ogs_free(text_a);
+    ogs_free(text_b);
+    ogs_pkbuf_free(rsp_x);
+    ogs_pkbuf_free(rsp_y);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.244 V18.10.0 table 7.5.4.3-1 (Update FAR: FAR ID "M", Apply Action "C ... present if it is changed", Add MBS
  * Unicast Parameters, Remove MBS Unicast Parameters), table 7.5.2.3-6 (Add MBS Unicast Parameters: Destination
  * Interface "M", MBS Unicast Parameters ID "M", Outer Header Creation "M ... It shall contain the F-TEID of the remote
@@ -4695,6 +4842,29 @@ static void test_restoration_request(void)
         CHECK(add->destination_interface.presence && add->outer_header_creation.presence &&
                 add->outer_header_creation.len == 2 + 4 + OGS_IPV4_LEN);
         CHECK(!msg->pfcp_session_establishment_request.create_far[0].add_mbs_unicast_parameters[1].presence);
+    }
+
+    /* a second NG-RAN node that gave the same tunnel (a shared NG-U termination) holds it under the same ID: the Create
+     * FAR gives it once; a node with another tunnel adds the second one */
+    tunnel = smf_mbs_sess_dl_tunnel_set(mbs_sess, "ran-b", &addr, 0xabcd0001, &changed);
+    CHECK(tunnel != NULL);
+    if (tunnel) tunnel->unicast_params_id = 5;
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg != NULL);
+    if (msg)
+        CHECK(msg->pfcp_session_establishment_request.create_far[0].add_mbs_unicast_parameters[0].presence &&
+                !msg->pfcp_session_establishment_request.create_far[0].add_mbs_unicast_parameters[1].presence);
+    addr.addr = htonl(0x0a141e29);
+    tunnel = smf_mbs_sess_dl_tunnel_set(mbs_sess, "ran-c", &addr, 0xabcd0003, &changed);
+    CHECK(tunnel != NULL);
+    if (tunnel) tunnel->unicast_params_id = 6;
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_tlv_add_mbs_unicast_parameters_t *add =
+                msg->pfcp_session_establishment_request.create_far[0].add_mbs_unicast_parameters;
+
+        CHECK(add[1].presence && ((uint8_t *)add[1].mbs_unicast_parameters_id.data)[1] == 6 && !add[2].presence);
     }
 
     /* not a restoration: no Add MBS Unicast Parameters in the Create FAR */
@@ -11871,6 +12041,7 @@ int main(void)
     test_context_status_subscribe_wire();
     test_context_update_finds_the_session();
     test_amf_answer();
+    test_shared_ngu_tunnel_of_a_broadcast_session();
     test_transport_requests();
     test_transport_request_bound();
     test_release_response_transfer();

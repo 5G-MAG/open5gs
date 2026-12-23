@@ -1480,6 +1480,9 @@ void smf_mbs_sess_amf_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_set(smf_mbs_sess_t *mbs_sess, const char *ran_id,
         const ogs_ip_t *addr, uint32_t teid, bool *changed);
 smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_find(smf_mbs_sess_t *mbs_sess, const char *ran_id);
+/* Whether a tunnel before \p tunnel in the list of the session has the same MBS Unicast Parameters ID: NG-RAN nodes that
+ * share a common user plane entity give the same tunnel, which the MB-UPF has once, under one ID. */
+bool smf_mbs_sess_dl_tunnel_id_given_before(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel);
 void smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel);
 
 /* The NG-RAN node \p ran_id (GlobalRanNodeId as JSON text) has established shared delivery through the AMF instance
