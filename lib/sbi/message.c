@@ -605,6 +605,20 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
                     OGS_SBI_PARAM_MBSMF_SERVING_AREA,
                     discovery_option->mbsmf_serving_area);
         }
+        if (discovery_option->mbs_session_id_list) {
+            ogs_sbi_header_set(request->http.params,
+                    OGS_SBI_PARAM_MBS_SESSION_ID_LIST,
+                    discovery_option->mbs_session_id_list);
+        }
+        if (discovery_option->has_area_session_id) {
+            char *v = ogs_msprintf("%u",
+                    (unsigned int)discovery_option->area_session_id);
+
+            ogs_assert(v);
+            ogs_sbi_header_set(request->http.params,
+                    OGS_SBI_PARAM_AREA_SESSION_ID, v);
+            ogs_free(v);
+        }
         if (discovery_option->tai_presence) {
             char *v = ogs_sbi_discovery_option_build_tai(discovery_option);
             if (v) {
@@ -1188,6 +1202,29 @@ int ogs_sbi_parse_request(
                 ogs_sbi_discovery_option_set_mbsmf_serving_area(
                         discovery_option, v);
                 discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_MBS_SESSION_ID_LIST)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->mbs_session_id_list &&
+                    ogs_sbi_discovery_option_set_mbs_session_id_list(
+                        discovery_option, v))
+                discovery_option_presence = true;
+        } else if (!strcmp(ogs_hash_this_key(hi),
+                    OGS_SBI_PARAM_AREA_SESSION_ID)) {
+            char *v = ogs_hash_this_val(hi);
+            char *end = NULL;
+            unsigned long id;
+
+            if (v && v[0] != '\0') {
+                id = strtoul(v, &end, 10);
+                if (*end == '\0' && id <= 65535) {
+                    ogs_sbi_discovery_option_set_area_session_id(
+                            discovery_option, (uint16_t)id);
+                    discovery_option_presence = true;
+                } else {
+                    ogs_error("Invalid area-session-id [%s]", v);
+                }
             }
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_TAI)) {
             char *v = ogs_hash_this_val(hi);
@@ -4521,6 +4558,8 @@ void ogs_sbi_discovery_option_free(
         ogs_free(discovery_option->required_pfcp_features);
     if (discovery_option->mbsmf_serving_area)
         ogs_free(discovery_option->mbsmf_serving_area);
+    if (discovery_option->mbs_session_id_list)
+        ogs_free(discovery_option->mbs_session_id_list);
 
     ogs_free(discovery_option);
 }
@@ -4933,6 +4972,94 @@ void ogs_sbi_discovery_option_set_mbsmf_serving_area(
 
     discovery_option->mbsmf_serving_area = ogs_strdup(serving_area);
     ogs_assert(discovery_option->mbsmf_serving_area);
+}
+
+/*
+ * The MBS sessions to discover an MB-SMF for are the JSON text of an array of MbsSessionId; the text is kept in its compact
+ * form. An item has to name the MBS session by a TMGI (its MBS Service ID and PLMN) or by an SSM address (both addresses).
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ */
+bool ogs_sbi_discovery_option_set_mbs_session_id_list(
+        ogs_sbi_discovery_option_t *discovery_option, const char *list)
+{
+    cJSON *array = NULL, *item = NULL;
+    char *text = NULL;
+    bool ok = true;
+
+    ogs_assert(discovery_option);
+    ogs_assert(list);
+
+    ogs_assert(discovery_option->mbs_session_id_list == NULL);
+
+    array = cJSON_Parse(list);
+    if (!array || !cJSON_IsArray(array) || cJSON_GetArraySize(array) < 1) {
+        ogs_error("Invalid mbs-session-id-list [%s]", list);
+        if (array)
+            cJSON_Delete(array);
+        return false;
+    }
+    cJSON_ArrayForEach(item, array) {
+        OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_parseFromJSON(item);
+
+        if (!id || (!(id->tmgi && id->tmgi->mbs_service_id &&
+                        id->tmgi->plmn_id && id->tmgi->plmn_id->mcc &&
+                        id->tmgi->plmn_id->mnc) &&
+                    !(id->ssm && id->ssm->source_ip_addr &&
+                        id->ssm->dest_ip_addr))) {
+            ogs_error("Invalid mbs-session-id-list [%s]", list);
+            ok = false;
+        }
+        if (id)
+            OpenAPI_mbs_session_id_free(id);
+        if (!ok)
+            break;
+    }
+    if (ok) {
+        text = cJSON_PrintUnformatted(array);
+        ogs_assert(text);
+        discovery_option->mbs_session_id_list = ogs_strdup(text);
+        ogs_assert(discovery_option->mbs_session_id_list);
+        cJSON_free(text);
+    }
+    cJSON_Delete(array);
+
+    return ok;
+}
+
+bool ogs_sbi_discovery_option_set_mbs_session_id(
+        ogs_sbi_discovery_option_t *discovery_option, OpenAPI_mbs_session_id_t *id)
+{
+    cJSON *array = NULL, *item = NULL;
+    char *text = NULL;
+    bool ok;
+
+    ogs_assert(discovery_option);
+    ogs_assert(id);
+
+    item = OpenAPI_mbs_session_id_convertToJSON(id);
+    if (!item)
+        return false;
+    array = cJSON_CreateArray();
+    ogs_assert(array);
+    cJSON_AddItemToArray(array, item);
+    text = cJSON_PrintUnformatted(array);
+    cJSON_Delete(array);
+    if (!text)
+        return false;
+    ok = ogs_sbi_discovery_option_set_mbs_session_id_list(
+            discovery_option, text);
+    cJSON_free(text);
+
+    return ok;
+}
+
+void ogs_sbi_discovery_option_set_area_session_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint16_t area_session_id)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->has_area_session_id = true;
+    discovery_option->area_session_id = area_session_id;
 }
 
 void ogs_sbi_discovery_option_set_tai(
