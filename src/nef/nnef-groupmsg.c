@@ -126,11 +126,12 @@ static int check_attributes(cJSON *doc, const char **detail, const char **cause)
             return bad_request("mbsServArea", detail, cause, "MANDATORY_IE_INCORRECT");
     }
 
-    /* the NR RedCap UE information is a 5MBS2 attribute of the ingest session the NEF does not negotiate with the MBSF */
-    if (item(doc, "nrRedCapUeInfo")) {
-        *detail = "nrRedCapUeInfo";
-        return OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED;
-    }
+    /*
+     * The NR RedCap UE information is the NrRedCapUeInfo of TS 29.571, a string; the MBSF is given it with the feature 5MBS2.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 5.29.5.2.3.
+     */
+    if ((v = item(doc, "nrRedCapUeInfo")) && !cJSON_IsString(v))
+        return bad_request("nrRedCapUeInfo", detail, cause, "MANDATORY_IE_INCORRECT");
 
     return 0;
 }
@@ -311,6 +312,18 @@ const char *nef_gm_dist_key(void)
     return DIST_KEY;
 }
 
+unsigned nef_gm_mbsf_features(const char *ingest_text)
+{
+    cJSON *ingest = ingest_text ? cJSON_Parse(ingest_text) : NULL, *feat = item(ingest, "suppFeat");
+    unsigned features = 0;
+
+    if (cJSON_IsString(feat) && feat->valuestring[0])
+        features = (unsigned)ogs_uint64_from_string_hexadecimal(feat->valuestring);
+    cJSON_Delete(ingest);
+
+    return features;
+}
+
 /*
  * The group message is one object, distributed once (the operating mode of the enumeration of TS 29.581, which TS 29.580 uses),
  * that the MBSTF pulls from the NEF; the NEF is a trusted AF, so the service area it gives is the internal one, and the start and
@@ -347,6 +360,13 @@ char *nef_gm_build_ingest(const nef_group_msg_conf_t *conf, const char *us_id, c
 
     cJSON_AddStringToObject(info, "maxContBitRate", conf->max_bit_rate);
     cJSON_AddStringToObject(info, "distrMethod", "OBJECT");
+    /*
+     * The NR RedCap UE information of the delivery is an attribute of the distribution session that the MBSF takes with the feature
+     * 5MBS2, which the NEF names in the creation of the ingest session; the MBSF answers with the features it supports.
+     * Basis: 3GPP TS 29.580 V19.6.0, clause 6.2.6.2.3.
+     */
+    if (cJSON_IsString(item(stored, "nrRedCapUeInfo")))
+        cJSON_AddStringToObject(info, "nrRedCapUeInfo", item(stored, "nrRedCapUeInfo")->valuestring);
     cJSON_AddStringToObject(obj, "operatingMode", "SINGLE");
     cJSON_AddStringToObject(obj, "objAcqMethod", "PULL");
     cJSON_AddItemToArray(ids, cJSON_CreateString(object_id));
@@ -361,6 +381,7 @@ char *nef_gm_build_ingest(const nef_group_msg_conf_t *conf, const char *us_id, c
     cJSON_AddStringToObject(period, "stopTime", item(stored, "endTime")->valuestring);
     cJSON_AddItemToArray(periods, period);
     cJSON_AddItemToObject(doc, "actPeriods", periods);
+    cJSON_AddStringToObject(doc, "suppFeat", "1");
 
     text = print(doc);
     cJSON_Delete(doc);
@@ -402,23 +423,33 @@ char *nef_gm_build_ingest_patch(cJSON *patch, const char *stored_text)
         cJSON_AddItemToArray(periods, period);
         cJSON_AddItemToObject(doc, "actPeriods", periods);
     }
-    if (area) {
-        /*
-         * An updated area in the form of geographical areas or civic addresses is translated before the MBSF gets it.
-         * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.7.3.
-         */
-        cJSON *internal = nef_area_internal(area);
+    if (area || cJSON_IsString(item(patch, "nrRedCapUeInfo"))) {
+        cJSON *infos = cJSON_CreateObject(), *info = cJSON_CreateObject();
 
-        if (internal) {
-            cJSON *infos = cJSON_CreateObject(), *info = cJSON_CreateObject();
+        ogs_assert(infos && info);
+        if (area) {
+            /*
+             * An updated area in the form of geographical areas or civic addresses is translated before the MBSF gets it.
+             * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.7.3.
+             */
+            cJSON *internal = nef_area_internal(area);
 
-            ogs_assert(infos && info);
-            cJSON_AddItemToObject(info, "tgtServAreas", area_replacing(internal));
+            if (internal) {
+                cJSON_AddItemToObject(info, "tgtServAreas", area_replacing(internal));
+                cJSON_Delete(internal);
+            } else {
+                ogs_error("The updated MBS service area of the delivery cannot be translated");
+            }
+        }
+        /* the NR RedCap UE information of the distribution session changes with the delivery (feature 5MBS2 of TS 29.580) */
+        if (cJSON_IsString(item(patch, "nrRedCapUeInfo")))
+            cJSON_AddStringToObject(info, "nrRedCapUeInfo", item(patch, "nrRedCapUeInfo")->valuestring);
+        if (cJSON_GetArraySize(info)) {
             cJSON_AddItemToObject(infos, DIST_KEY, info);
             cJSON_AddItemToObject(doc, "mbsDisSessInfos", infos);
-            cJSON_Delete(internal);
         } else {
-            ogs_error("The updated MBS service area of the delivery cannot be translated");
+            cJSON_Delete(info);
+            cJSON_Delete(infos);
         }
     }
 
@@ -586,6 +617,17 @@ static bool ready(nef_res_t *res)
     return res && res->subsc_uri && res->phase < GM_ROLLBACK_ING;
 }
 
+/* Whether the representation \p stored_text has the attribute \p name, a string */
+static bool stored_has_string(const char *stored_text, const char *name)
+{
+    cJSON *stored = stored_text ? cJSON_Parse(stored_text) : NULL;
+    bool has = cJSON_IsString(item(stored, name));
+
+    cJSON_Delete(stored);
+
+    return has;
+}
+
 static void set_string(char **dst, const char *value)
 {
     if (*dst)
@@ -726,6 +768,13 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
 
     if ((status = nef_gm_check_area(patch, &detail, &cause)) != 0) {
         send_error(stream, message, status, "MBS service area not supported", detail, cause);
+        cJSON_Delete(patch);
+        return;
+    }
+
+    /* the NR RedCap UE information goes to the MBSF only if it supports the feature 5MBS2 (TS 29.500 V19.7.1 clause 6.6.2) */
+    if (cJSON_IsString(item(patch, "nrRedCapUeInfo")) && !(nef_gm_mbsf_features(res->ing_text) & NEF_GM_FEAT_5MBS2)) {
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, "Not implemented", "nrRedCapUeInfo", NULL);
         cJSON_Delete(patch);
         return;
     }
@@ -886,6 +935,16 @@ void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
         if (!created(res, stream, response, &res->producer_uri, "MBS User Data Ingest Session"))
             break;
         set_string(&res->ing_text, content);
+        /*
+         * An MBSF that does not support the feature 5MBS2 ignores the NR RedCap UE information, which the delivery then cannot have:
+         * the AF is refused, not left to think that it is applied.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 6.6.2.
+         */
+        if (stored_has_string(res->body, "nrRedCapUeInfo") && !(nef_gm_mbsf_features(res->ing_text) & NEF_GM_FEAT_5MBS2)) {
+            send_error(stream, NULL, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, "Not implemented", "nrRedCapUeInfo", NULL);
+            rollback(res);
+            break;
+        }
         create_subscription(res, stream);
         break;
 

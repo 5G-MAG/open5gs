@@ -78,6 +78,13 @@ char *nef_gm_build_status_subsc(const char *ing_id, const char *dist_sess_id, co
 /* The key of the distribution session in the ingest session */
 const char *nef_gm_dist_key(void);
 
+/*
+ * The feature of Nmbsf_MBSUserDataIngestSession (TS 29.580 V19.6.0 clause 6.2.8) the NEF names to the MBSF in the creation of an
+ * ingest session, and the features the ingest session representation \p ingest_text says the MBSF supports (0 if it says none)
+ */
+#define NEF_GM_FEAT_5MBS2 0x1
+unsigned nef_gm_mbsf_features(const char *ingest_text);
+
 /* What the events of a MBSUserDataIngStatNotif say of the delivery: 0 it failed, 1 it is successful, -1 they say nothing of it */
 int nef_gm_del_status(cJSON *notif);
 /* The MbsGroupMsgDelStatusNotif for the AF */

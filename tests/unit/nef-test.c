@@ -1531,8 +1531,11 @@ static void test_groupmsg_checks(void)
     cJSON_ReplaceItemInObjectCaseSensitive(doc, "mbsServArea", cJSON_Parse("{\"ncgiList\":[{}]}"));
     CHECK(nef_gm_check_create(doc, &detail, &cause) == 0);
     cJSON_AddStringToObject(doc, "nrRedCapUeInfo", "NR_REDCAP_UE_ONLY");
-    CHECK(nef_gm_check_create(doc, &detail, &cause) == 501);
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 0);
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "nrRedCapUeInfo", cJSON_CreateNumber(1));
+    CHECK(nef_gm_check_create(doc, &detail, &cause) == 400);
     CHECK_STR("nrRedCapUeInfo", detail);
+    CHECK_STR("MANDATORY_IE_INCORRECT", cause);
     cJSON_Delete(doc);
 
     /* a modification names what changes, and removes nothing */
@@ -1700,6 +1703,80 @@ static void test_groupmsg_update(void)
 
     cJSON_free(stored);
     cJSON_Delete(af);
+}
+
+/*
+ * Case 538d61aac182: the NR RedCap UE information of a delivery goes to the MBSF in the distribution session of the ingest session,
+ * in the creation and in a modification, and the NEF names the feature 5MBS2 to the MBSF, which answers with the features it
+ * supports; without the feature the information is not sent in a modification.
+ * TS 29.580 V19.6.0 clause 6.2.6.2.3: “Contains the NR RedCap UE Information. This attribute may be present only if the parent MBS User Service is of broadcast service type.”
+ * TS 29.500 V19.7.1 clause 6.6.2: “Such attributes or enumerated values shall only be sent and such procedures shall only be applied if the corresponding feature is supported.”
+ */
+static void test_groupmsg_redcap_538d61aac182(void)
+{
+    const nef_group_msg_conf_t *conf = &nef_self()->group_msg;
+    cJSON *af = cJSON_Parse(gm_request), *doc = NULL, *info = NULL, *patch = NULL;
+    char *stored = NULL, *text = NULL;
+
+    /* a delivery with the information: the distribution session has it, and the feature is named */
+    cJSON_AddStringToObject(af, "nrRedCapUeInfo", "NR_REDCAP_UE_ONLY");
+    stored = nef_gm_stored(af);
+    text = nef_gm_build_ingest(conf, "us-1", stored, "http://nef/o/", "del-1");
+    doc = cJSON_Parse(text);
+    info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), nef_gm_dist_key());
+    CHECK(cJSON_GetObjectItemCaseSensitive(info, "nrRedCapUeInfo") != NULL);
+    CHECK_STR("NR_REDCAP_UE_ONLY", cJSON_GetObjectItemCaseSensitive(info, "nrRedCapUeInfo") ?
+            cJSON_GetObjectItemCaseSensitive(info, "nrRedCapUeInfo")->valuestring : NULL);
+    CHECK_STR("1", cJSON_GetObjectItemCaseSensitive(doc, "suppFeat") ? cJSON_GetObjectItemCaseSensitive(doc, "suppFeat")->valuestring : NULL);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+    cJSON_free(stored);
+    cJSON_Delete(af);
+
+    /* a delivery without it still names the feature (a later modification may carry it) and has no information */
+    af = cJSON_Parse(gm_request);
+    stored = nef_gm_stored(af);
+    text = nef_gm_build_ingest(conf, "us-1", stored, "http://nef/o/", "del-1");
+    doc = cJSON_Parse(text);
+    info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), nef_gm_dist_key());
+    CHECK(cJSON_GetObjectItemCaseSensitive(info, "nrRedCapUeInfo") == NULL);
+    CHECK_STR("1", cJSON_GetObjectItemCaseSensitive(doc, "suppFeat") ? cJSON_GetObjectItemCaseSensitive(doc, "suppFeat")->valuestring : NULL);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+
+    /* a modification: the information alone is a patch of the distribution session; with an area it shares the session */
+    patch = cJSON_Parse("{\"nrRedCapUeInfo\":\"NON_REDCAP_UE_ONLY\"}");
+    text = nef_gm_build_ingest_patch(patch, stored);
+    CHECK(text != NULL);
+    doc = text ? cJSON_Parse(text) : NULL;
+    info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), nef_gm_dist_key());
+    CHECK_STR("NON_REDCAP_UE_ONLY", cJSON_GetObjectItemCaseSensitive(info, "nrRedCapUeInfo") ?
+            cJSON_GetObjectItemCaseSensitive(info, "nrRedCapUeInfo")->valuestring : NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(info, "tgtServAreas") == NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(doc, "actPeriods") == NULL);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+    cJSON_Delete(patch);
+    patch = cJSON_Parse("{\"nrRedCapUeInfo\":\"NON_REDCAP_UE_ONLY\",\"mbsServArea\":{\"ncgiList\":[{}]}}");
+    text = nef_gm_build_ingest_patch(patch, stored);
+    doc = text ? cJSON_Parse(text) : NULL;
+    info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsDisSessInfos"), nef_gm_dist_key());
+    CHECK(cJSON_GetObjectItemCaseSensitive(info, "nrRedCapUeInfo") != NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(info, "tgtServAreas") != NULL);
+    cJSON_Delete(doc);
+    cJSON_free(text);
+    cJSON_Delete(patch);
+    cJSON_free(stored);
+    cJSON_Delete(af);
+
+    /* the features of the MBSF are those of the suppFeat of the ingest session it answered with */
+    CHECK((nef_gm_mbsf_features("{\"mbsUserServId\":\"x\",\"suppFeat\":\"1\"}") & NEF_GM_FEAT_5MBS2) != 0);
+    CHECK((nef_gm_mbsf_features("{\"suppFeat\":\"1a\"}") & NEF_GM_FEAT_5MBS2) == 0);
+    CHECK((nef_gm_mbsf_features("{\"suppFeat\":\"3\"}") & NEF_GM_FEAT_5MBS2) != 0);
+    CHECK(nef_gm_mbsf_features("{\"suppFeat\":\"0\"}") == 0);
+    CHECK(nef_gm_mbsf_features("{\"mbsUserServId\":\"x\"}") == 0);
+    CHECK(nef_gm_mbsf_features("not json") == 0);
+    CHECK(nef_gm_mbsf_features(NULL) == 0);
 }
 
 /*
@@ -2897,6 +2974,7 @@ int main(void)
     test_groupmsg_representation();
     test_groupmsg_provisioning();
     test_groupmsg_update();
+    test_groupmsg_redcap_538d61aac182();
     test_area_table_6cf1317690b2();
     test_groupmsg_external_area_create_6cf1317690b2();
     test_groupmsg_external_area_update_39fdac2b6ff2();
