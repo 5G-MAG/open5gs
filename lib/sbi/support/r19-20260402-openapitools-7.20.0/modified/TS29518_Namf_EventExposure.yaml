@@ -864,12 +864,8 @@ components:
           items:
             $ref: 'TS29572_Nlmf_Location.yaml#/components/schemas/UeUpPositioningCapabilities'
           minItems: 1
-        signallingMeasurementInfo:
-          $ref: '#/components/schemas/SignallingMeasurementInfo'
         uavAltRptFailureInd:
           $ref: '#/components/schemas/UavAltRptFailureCause'
-        signallingMeasurementUeRelatedInfo:
-          $ref: '#/components/schemas/SignallingMeasurementUeRelatedInfo'
         expiry:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/DateTime'
       required:
@@ -1421,86 +1417,12 @@ components:
         - dnn
         - snssai
 
-    SignallingMeasurementInfo:
-      description: AMF Signalling Measurement Information
-      type: object
-      properties:
-        nfSignallingInfo:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/NfSignallingInfo'
-
-    SignallingMeasurementUeRelatedInfo:
-      description: AMF Signalling Measurement for UE-related information
-      type: object
-      properties:
-        ueRelatedInfoList:
-          type: array
-          items:
-            $ref: '#/components/schemas/UeRelatedInfo'
-          minItems: 1
 
 
-    UeRelatedInfo:
-      description: UE related signalling information
-      type: object
-      properties:
-        supi:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Supi'
-        gpsi:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Gpsi'
-        pei:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Pei'
-        ueSignallingInfoList:
-          type: array
-          items:
-            $ref: '#/components/schemas/UeSignallingInfo'
-          minItems: 1
-        ueStateInfoList:
-          type: array
-          items:
-            $ref: '#/components/schemas/UeStateInfo'
-          minItems: 1
-        timerInfoList:
-          type: array
-          items:
-            $ref: '#/components/schemas/AmfTimerInfo'
-          minItems: 1
 
-    UeSignallingInfo:
-      description: statistics related to signalling messages received from the UE or RAN
-      type: object
-      properties:
-        ueSignallingType:
-          $ref: '#/components/schemas/UeSignallingType'
-        numOfReq:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Uinteger'
-        avgRespTime:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Uinteger'
-        numOfReqUnresp:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Uinteger'
-        numOfReqReject:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Uinteger'
-        numOfPosteriorReq:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Uinteger'
-        reasonOfFailure:
-          $ref: '#/components/schemas/FailureReason'
 
-    UeStateInfo:
-      description: statistics related to UE state information.
-      type: object
-      properties:
-        stateChangeType:
-          $ref: '#/components/schemas/StateChangeType'
-        count:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/Uinteger'
 
-    AmfTimerInfo:
-      description: UE timer information.
-      type: object
-      properties:
-        amfTimerType:
-          type: string
-        timerDuration:
-          $ref: 'TS29571_CommonData.yaml#/components/schemas/DurationSec'
+
 
 
     UavAltitudeReportingConfig:
@@ -1712,50 +1634,5 @@ components:
 #      - type: string
 #
 #
-    FailureReason:
-      description: Reason of failed responses of UE/RAN.
-#      anyOf:
-#      - type: string
-      type: string
-      enum:
-        - SUBSCRIPTION_REJECT
-        - AUTHENTICATION_FAILURE
-        - SECURITY_MODE_REJECT"
-        - MISSING_OR_INVALID_INFORMATION
-        - CONGESTION_REJECT
-        - POLICY_REJECT
-        - RESOURCES_EXHAUSTED
-        - INTERNAL_ERROR
-        - UNSPECIFIED
-#      - type: string
 #
-    UeSignallingType:
-      description: >
-        The UE signalling type(e.g. Registration Request, Mobility and Periodic Registration
-         Request, Service Request).
-#      anyOf:
-#      - type: string
-      type: string
-      enum:
-        - INITIAL_REGISTRATION
-        - PERIODIC_REGISTRATION
-        - MOBILITY_REGISTRATION
-        - SERVICE_REQUEST
-        - UL_NAS_TRANSPORT
-#      - type: string
 #
-    StateChangeType:
-      description: The state change type.
-#      anyOf:
-#      - type: string
-      type: string
-      enum:
-        - ACCESS_TYPE_CHANGE_TO_3GPP_ACCESS
-        - ACCESS_TYPE_CHANGE_TO_NON3GPP_ACCESS
-        - RM_STATE_CHANGE_TO_RM_DEREGISTERED
-        - RM_STATE_CHANGE_TO_RM_REGISTERED
-        - CM_STATE_CHANGE_TO_CM_IDLE
-        - CM_STATE_CHANGE_TO_CM_CONNECTED
-        - HANDOVER
-        - MOBILITY_REGISTRATION_UPDATE
-#      - type: string

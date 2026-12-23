@@ -27,6 +27,8 @@ $openapi_generator_cli generate -i ./modified/TS29503_Nudm_UEAU.yaml -c ./openap
 $openapi_generator_cli generate -i ./modified/TS29509_Nausf_UEAuthentication.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS29502_Nsmf_PDUSession.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS29518_Namf_Communication.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
+# TS29518_Namf_EventExposure.yaml is reduced in patched/ and modified/: the signalling measurement types are left out, since their FailureReason and NfSignallingInfo names are taken by the types of other services. Of what it writes, transport_protocol and modify_subscription_request are not tracked (the tree keeps the TransportProtocol of TS 29.510; the PATCH body is read as a list of patch items)
+$openapi_generator_cli generate -i ./modified/TS29518_Namf_EventExposure.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS29510_Nnrf_NFDiscovery.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS29510_Nnrf_NFManagement.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
 $openapi_generator_cli generate -i ./modified/TS32291_Nchf_ConvergedCharging.yaml -c ./openapi-generator/config.yaml -g c -o ../../openapi || exit 1
