@@ -18,6 +18,7 @@
  */
 
 #include "sbi-path.h"
+#include "nnef-oauth2.h"
 
 void nef_sbi_build_nf_instance(void)
 {
@@ -28,12 +29,19 @@ void nef_sbi_build_nf_instance(void)
 
     /*
      * Build NF instance information. It will be transmitted to NRF.
-     * The APIs of the NEF are reached at {apiRoot}/<apiName>/v1, so the profile lists no NF service.
+     * The APIs of the NEF are reached at {apiRoot}/<apiName>/v1, so the profile lists no NF service (but with a token, below).
      * Basis: 3GPP TS 29.522 V19.7.0, clause 5.26.1.
      */
     ogs_sbi_nf_instance_build_default(nf_instance);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_SCP);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_AF);
+
+    /*
+     * An NEF that requires an access token is the producer of the scope an AF asks the NRF for, which the NRF grants for a service that
+     * a producer offers: so it lists the services of its APIs.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.3.11.
+     */
+    nef_oauth2_build_nf_services(nf_instance);
 }
 
 int nef_sbi_open(void)

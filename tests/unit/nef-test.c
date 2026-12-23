@@ -17,6 +17,9 @@
 #include "nnef-tmgi.h"
 #include "nnef-session.h"
 #include "nnef-groupmsg.h"
+#include "nnef-oauth2.h"
+#include <openssl/evp.h>
+#include <openssl/pem.h>
 
 static int checks, failures;
 
@@ -1526,6 +1529,254 @@ static void test_session_policy_authorization(void)
     CHECK(nef_session_af_problem("{\"status\":403,\"cause\":\"MBS_SERVICE_INFO_NOT_AUTHORIZED\"}") == NULL);
 }
 
+/* ------------------------------------------------------------------------------------------------------------ OAuth 2.0 */
+
+static const char *OAUTH_NRF_ID = "f7a3b1f2-0000-4000-8000-000000000001";
+static const char *OAUTH_AF_ID = "f7a3b1f2-0000-4000-8000-0000000000af";
+static const char *OAUTH_API_ROOT = "http://127.0.0.16:7777";
+
+/* a key pair of the NRF (P-256) in two files in a directory of its own, as the configuration names them */
+static char *oauth_key_files(char *dir, size_t dir_size, char **pub)
+{
+    EVP_PKEY *pkey = EVP_EC_gen("P-256");
+    char *priv = NULL;
+    FILE *fp;
+
+    snprintf(dir, dir_size, "/tmp/nef-oauth2-XXXXXX");
+    if (!mkdtemp(dir)) return NULL;
+    priv = ogs_msprintf("%s/nrf.pem", dir);
+    *pub = ogs_msprintf("%s/nrf.pub.pem", dir);
+    fp = fopen(priv, "w");
+    if (!fp || !pkey) return NULL;
+    PEM_write_PrivateKey(fp, pkey, NULL, NULL, 0, NULL, NULL);
+    fclose(fp);
+    fp = fopen(*pub, "w");
+    if (!fp) return NULL;
+    PEM_write_PUBKEY(fp, pkey);
+    fclose(fp);
+    EVP_PKEY_free(pkey);
+    return priv;
+}
+
+/* The access token of the NRF for an AF: audience the NEF (its NF type or its instance id), the scope, the end of its life */
+static char *oauth_bearer(ogs_sbi_oauth2_key_t *key, OpenAPI_nf_type_e aud_type, const char *aud_id, const char *scope, int64_t exp)
+{
+    ogs_sbi_oauth2_claims_t claims;
+    char *payload, *token, *header;
+
+    memset(&claims, 0, sizeof(claims));
+    claims.iss = (char *)OAUTH_NRF_ID;
+    claims.sub = (char *)OAUTH_AF_ID;
+    claims.is_aud = true;
+    claims.aud_nf_type = aud_type;
+    if (aud_id) {
+        claims.aud_id[0] = (char *)aud_id;
+        claims.num_of_aud_id = 1;
+    }
+    claims.scope = (char *)scope;
+    claims.exp = exp;
+    payload = ogs_sbi_oauth2_claims_build(&claims);
+    token = ogs_sbi_oauth2_jws_sign(key, "nrf-key-1", payload);
+    header = ogs_msprintf("Bearer %s", token);
+    ogs_free(payload);
+    ogs_free(token);
+    return header;
+}
+
+/*
+ * One request of an AF through the check of the NEF: the status of the answer (0 when the request goes on), the challenge, and the
+ * cause of its ProblemDetails (NULL when it has none).
+ */
+static void oauth_expect(const char *what, const char *uri, const char *authorization,
+        int status, const char *challenge, const char *cause)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_response_t *response;
+    const char *got;
+    char *needle;
+
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup(uri);
+    if (authorization) ogs_sbi_header_set(request->http.headers, "authorization", authorization);
+    response = nef_oauth2_check(request, OAUTH_API_ROOT, 1000);
+
+    checks++;
+    if ((!response && status != 0) || (response && response->status != status)) {
+        failures++;
+        fprintf(stderr, "FAIL [%s]: status %d, expected %d\n", what, response ? response->status : 0, status);
+    }
+    got = response ? ogs_sbi_oauth2_header_get(response->http.headers, "WWW-Authenticate") : NULL;
+    checks++;
+    if ((got == NULL) != (challenge == NULL) || (got && strcmp(got, challenge) != 0)) {
+        failures++;
+        fprintf(stderr, "FAIL [%s]: challenge [%s], expected [%s]\n", what, got ? got : "(none)", challenge ? challenge : "(none)");
+    }
+    checks++;
+    if (cause) {
+        needle = ogs_msprintf("\"cause\":\"%s\"", cause);
+        if (!response || !response->http.content || !strstr(response->http.content, needle)) {
+            failures++;
+            fprintf(stderr, "FAIL [%s]: no ProblemDetails with cause %s\n", what, cause);
+        }
+        ogs_free(needle);
+    }
+    if (response) ogs_sbi_response_free(response);
+    ogs_sbi_request_free(request);
+}
+
+/*
+ * The access to the NEF northbound APIs is authorized by OAuth2 with the client credentials grant, a token that the AF has obtained
+ * beforehand; the NEF applies the rules of an NF service producer to it: a request with no token or an invalid one is 401, a token
+ * of another audience is 403 with ACCESS_TOKEN_CLAIM_MISMATCH, a token without the scope is 403 insufficient_scope.
+ * TS 29.522 V19.7.0 clause 6: “When CAPIF is not supported and/or not used, the access to the NEF Northbound APIs shall be authorized by means of OAuth2 protocol (see IETF RFC 6749 [13]), based on local configuration, using the "Client Credentials" authorization grant as defined in clause 12.4 of 3GPP TS 33.501 [6].”
+ * TS 29.522 V19.7.0 clause 6: “When OAuth2 is used, a client shall obtain a "token" from the authorization server prior to consuming services offered by any NEF Northbound API.”
+ * TS 33.501 V19.7.0 clause 12.4: “The NEF shall authorize the requests from AF using OAuth-based authorization mechanism, the specific authorization mechanisms shall follow the provisions given in RFC 6749 [43].”
+ * TS 29.500 V19.7.1 clause 6.7.3: “If an NF service producer rejects an API request without the OAuth2.0 access token or an API request with an invalid OAuth2.0 access token, it shall return the HTTP "401 Unauthorized" status code together with the "WWW-Authenticate" header as specified in IETF RFC 9110 [11], where:”
+ * TS 29.500 V19.7.1 clause 6.7.3: “If an NF service producer rejects an API request with an OAuth2.0 access token not having the required scopes to invoke the service operation, it shall return the HTTP "403 Forbidden" status code together with the "WWW-Authenticate" header, where:”
+ * TS 29.500 V19.7.1 clause 6.7.3: “For the notify operation of subscribe/notify semantics service operations, in this release of this specification OAuth 2.0 access token is not used.”
+ * The scope of the token is the service name of the API.
+ * TS 29.522 V19.7.0 clause 7.2: “The NEF northbound APIs do not define any scopes for OAuth2 authorization in the present specification.”
+ * TS 29.500 V19.7.1 clause 6.7.3: “- the service name of the NF Service; this scope grants generic access to a given API, for those operations on resources that don't require a specific authorization, or”
+ * TS 29.510 names the services that the NEF offers, two of them differently from the API URI, so a token of either name is taken.
+ * TS 29.510 V19.8.0 clause 6.1.6.3.11: “"3gpp-mb-us" | MBS User Service service offered by the NEF”
+ * TS 29.522 V19.7.0 clause 5.26.1: “"apiName" shall be set to "3gpp-mbs-us".”
+ */
+static void test_oauth2_northbound(void)
+{
+    static const struct { const char *uri_name; const char *service_name; } apis[] = {
+        { "3gpp-mbs-us", "3gpp-mb-us" },
+        { "3gpp-mbs-ud-ingest", "3gpp-mb-ud-ingest" },
+        { "3gpp-mbs-tmgi", "3gpp-mbs-tmgi" },
+        { "3gpp-mbs-session", "3gpp-mbs-session" },
+        { "3gpp-mbs-group-msg", "3gpp-mbs-group-msg" },
+    };
+    ogs_sbi_oauth2_config_t *config = ogs_sbi_oauth2_config();
+    char dir[40], *pub = NULL, *priv, cmd[64];
+    ogs_sbi_oauth2_key_t *key;
+    const char *self_id = ogs_sbi_self()->nf_instance->id;
+    int i;
+
+    priv = oauth_key_files(dir, sizeof(dir), &pub);
+    CHECK(priv != NULL);
+    if (!priv) return;
+    key = ogs_sbi_oauth2_key_load_private(priv);
+    CHECK(key != NULL);
+
+    /* the NEF is set up to accept the tokens of one NRF, by its key */
+    config->issuer = OAUTH_NRF_ID;
+    config->issuer_public_key = pub;
+
+    /* nothing changes without "oauth2.require_token": a request with no token goes on */
+    config->require_token = false;
+    oauth_expect("switch off", "/3gpp-mbs-session/v1/mbs-sessions", NULL, 0, NULL, NULL);
+    config->require_token = true;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(apis); i++) {
+        char *uri = ogs_msprintf("/%s/v1/resources/1", apis[i].uri_name);
+        char *challenge = ogs_msprintf("Bearer realm=\"%s/%s/v1\"", OAUTH_API_ROOT, apis[i].uri_name);
+        char *invalid = ogs_msprintf("%s, error=\"invalid_token\"", challenge);
+        char *insufficient = ogs_msprintf("%s, error=\"insufficient_scope\", scope=\"%s\"", challenge, apis[i].uri_name);
+        char *good, *other;
+
+        /* no token, a token that is not a bearer token, and one that is not a token */
+        oauth_expect(apis[i].uri_name, uri, NULL, 401, challenge, NULL);
+        oauth_expect(apis[i].uri_name, uri, "Basic dXNlcjpwYXNz", 401, challenge, NULL);
+        oauth_expect(apis[i].uri_name, uri, "Bearer abc", 401, invalid, NULL);
+
+        /* a token of the service name of the API, for the NEF by its NF type or by its instance id */
+        good = oauth_bearer(key, OpenAPI_nf_type_NEF, NULL, apis[i].uri_name, 1060);
+        oauth_expect(apis[i].uri_name, uri, good, 0, NULL, NULL);
+        ogs_free(good);
+        good = oauth_bearer(key, OpenAPI_nf_type_NEF, self_id, apis[i].uri_name, 1060);
+        oauth_expect(apis[i].uri_name, uri, good, 0, NULL, NULL);
+        ogs_free(good);
+        /* the name of TS 29.510 where it differs from the API URI */
+        good = oauth_bearer(key, OpenAPI_nf_type_NEF, NULL, apis[i].service_name, 1060);
+        oauth_expect(apis[i].service_name, uri, good, 0, NULL, NULL);
+        ogs_free(good);
+
+        /* expired: the token is invalid */
+        good = oauth_bearer(key, OpenAPI_nf_type_NEF, NULL, apis[i].uri_name, 1000);
+        oauth_expect(apis[i].uri_name, uri, good, 401, invalid, NULL);
+        ogs_free(good);
+
+        /* another audience: another NF type, or the instance id of another NF */
+        good = oauth_bearer(key, OpenAPI_nf_type_UDM, NULL, apis[i].uri_name, 1060);
+        oauth_expect(apis[i].uri_name, uri, good, 403, invalid, "ACCESS_TOKEN_CLAIM_MISMATCH");
+        ogs_free(good);
+        good = oauth_bearer(key, OpenAPI_nf_type_NEF, OAUTH_NRF_ID, apis[i].uri_name, 1060);
+        oauth_expect(apis[i].uri_name, uri, good, 403, invalid, "ACCESS_TOKEN_CLAIM_MISMATCH");
+        ogs_free(good);
+
+        /* the scope of another API of the NEF: 403 with the scope that is needed */
+        other = ogs_strdup(apis[(i + 1) % OGS_ARRAY_SIZE(apis)].uri_name);
+        good = oauth_bearer(key, OpenAPI_nf_type_NEF, NULL, other, 1060);
+        oauth_expect(apis[i].uri_name, uri, good, 403, insufficient, NULL);
+        ogs_free(good);
+        ogs_free(other);
+
+        ogs_free(uri);
+        ogs_free(challenge);
+        ogs_free(invalid);
+        ogs_free(insufficient);
+    }
+
+    /* the notifications to the NEF and the objects that the MBSTF pulls are no northbound API: no token is asked for */
+    oauth_expect("notification", "/nnef-callback/v1/mbs-session-status-notify/1", NULL, 0, NULL, NULL);
+    oauth_expect("object", "/nnef-object/v1/1", NULL, 0, NULL, NULL);
+    oauth_expect("a path that is no API", "/something/v1/else", NULL, 0, NULL, NULL);
+
+    config->require_token = false;
+    ogs_sbi_oauth2_final();
+    ogs_sbi_oauth2_key_free(key);
+    ogs_free(priv);
+    ogs_free(pub);
+    snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);
+    if (system(cmd) != 0) fprintf(stderr, "cannot remove %s\n", dir);
+}
+
+/*
+ * The NEF is the producer of the scope that the AF asks the NRF for, so, when it requires a token, its NF profile lists the services
+ * it offers, under the names of TS 29.510; the AF is the consumer they are allowed to.
+ * TS 29.510 V19.8.0 clause 6.1.6.3.11: “"3gpp-mbs-session" | Nnef_MBSSession Service offered by the NEF”
+ * TS 29.510 V19.8.0 clause 6.1.6.3.11: “"3gpp-mbs-group-msg" | MBS Group Message Delivery service offered by the NEF”
+ * TS 29.510 V19.8.0 clause 6.1.6.3.11: “"3gpp-mb-ud-ingest" | MBS User Data Ingest Session service offered by the NEF”
+ */
+static void test_oauth2_nf_services(void)
+{
+    ogs_sbi_oauth2_config_t *config = ogs_sbi_oauth2_config();
+    ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_self()->nf_instance;
+    static const OpenAPI_service_name_e services[] = {
+        OpenAPI_service_name__3gpp_mb_us, OpenAPI_service_name__3gpp_mb_ud_ingest, OpenAPI_service_name__3gpp_mbs_tmgi,
+        OpenAPI_service_name__3gpp_mbs_session, OpenAPI_service_name__3gpp_mbs_group_msg,
+    };
+    int i;
+    ogs_sbi_nf_service_t *service;
+
+    /* off: no NF service (test_nf_profile) */
+    config->require_token = false;
+    nef_oauth2_build_nf_services(nf_instance);
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(services); i++)
+        CHECK(ogs_sbi_nf_service_find_by_name(nf_instance, services[i]) == NULL);
+
+    config->require_token = true;
+    nef_oauth2_build_nf_services(nf_instance);
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(services); i++) {
+        service = ogs_sbi_nf_service_find_by_name(nf_instance, services[i]);
+        CHECK(service != NULL);
+        if (!service) continue;
+        CHECK(service->num_of_version == 1);
+        CHECK(service->num_of_allowed_nf_type == 1 && service->allowed_nf_type[0] == OpenAPI_nf_type_AF);
+    }
+    /* a second call does not list them twice */
+    nef_oauth2_build_nf_services(nf_instance);
+    i = 0;
+    ogs_list_for_each(&nf_instance->nf_service_list, service) i++;
+    CHECK(i == (int)OGS_ARRAY_SIZE(services));
+
+    config->require_token = false;
+}
+
 int main(void)
 {
     if (nef_setup() != OGS_OK) {
@@ -1565,6 +1816,8 @@ int main(void)
     test_build_producer_request();
     test_resources();
     test_af_authorization();
+    test_oauth2_northbound();
+    test_oauth2_nf_services();
 
     nef_context_final();
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);

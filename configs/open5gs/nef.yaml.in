@@ -51,6 +51,15 @@ nef:
   #    port: 7778
   #    advertise: nef.example.org:7778   # host[:port] of the URL given to the MBSTF, default the address and the port above
 
+  # Access tokens (see "OAuth 2.0" in nrf.yaml): with oauth2.require_token the requests of an AF to the northbound APIs (3gpp-mbs-us,
+  # 3gpp-mbs-ud-ingest, 3gpp-mbs-tmgi, 3gpp-mbs-session, 3gpp-mbs-group-msg) need an access token of the NRF whose scope is the name of
+  # the API, and the NEF then lists these services in its NF profile so that the NRF grants the scope (for 3gpp-mbs-us and
+  # 3gpp-mbs-ud-ingest the names of TS 29.510 are 3gpp-mb-us and 3gpp-mb-ud-ingest; a token of either is taken). Off by default.
+  #oauth2:
+  #  require_token: true
+  #  issuer: 5a0e0d8a-0000-4000-8000-000000000001                   # the NF instance id of the NRF
+  #  issuer_public_key: @sysconfdir@/open5gs/oauth2/nrf-ec-public.pem
+
 ################################################################################
 # SBI Server
 ################################################################################

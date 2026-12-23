@@ -26,6 +26,7 @@ libnef_sources = files('''
     nnef-tmgi.c
     nnef-session.c
     nnef-groupmsg.c
+    nnef-oauth2.c
 
     sbi-path.c
     nef-sm.c

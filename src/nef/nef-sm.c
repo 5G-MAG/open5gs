@@ -24,6 +24,7 @@
 #include "nnef-tmgi.h"
 #include "nnef-session.h"
 #include "nnef-groupmsg.h"
+#include "nnef-oauth2.h"
 
 void nef_state_initial(ogs_fsm_t *s, nef_event_t *e)
 {
@@ -127,6 +128,13 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
         }
 
         if (nef_uri_is_northbound(request->h.uri)) {
+            /*
+             * A request of an AF to a northbound API needs an access token when the NEF is set to require one (off by default).
+             * Basis: 3GPP TS 29.522 V19.7.0, clause 6.
+             */
+            if (nef_oauth2_reject(stream, request))
+                break;
+
             rv = ogs_sbi_parse_header(&message, &request->h);
             if (rv != OGS_OK) {
                 ogs_error("cannot parse HTTP header");

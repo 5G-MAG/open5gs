@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-/* The NF instance this process registers at the NRF: NF type NEF, the SCP and the AF as consumers, no NF service */
+/* The NF instance this process registers at the NRF: NF type NEF, the SCP and the AF as consumers, no NF service unless it requires an access token */
 void nef_sbi_build_nf_instance(void);
 int nef_sbi_open(void);
 void nef_sbi_close(void);
