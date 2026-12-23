@@ -597,6 +597,23 @@ ogs_pkbuf_t *ngap_build_downlink_nas_transport(
         }
     }
 
+    /* The MBSR authorization of the NAS message is given to the NG-RAN node in the same message.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+    if (amf_ue->mbsr.tell_ran) {
+        ie = CALLOC(1, sizeof(NGAP_DownlinkNASTransport_IEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(DownlinkNASTransport->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_Authorized;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_DownlinkNASTransport_IEs__value_PR_MobileIAB_Authorized;
+
+        ie->value.choice.MobileIAB_Authorized = CALLOC(1, sizeof(NGAP_MobileIAB_Authorized_t));
+        ogs_assert(ie->value.choice.MobileIAB_Authorized);
+        *ie->value.choice.MobileIAB_Authorized = amf_ue_mbsr_authorization(amf_ue) == AMF_MBSR_AUTHORIZED ?
+            NGAP_MobileIAB_Authorized_authorized : NGAP_MobileIAB_Authorized_not_authorized;
+    }
+
     return ogs_ngap_encode(&pdu);
 }
 

@@ -397,6 +397,7 @@ struct amf_ue_s {
         bool restricted;    /* with location or time information, which the AMF does not evaluate */
         bool node;
         int indicated;      /* the MBSRAI that the UE has last been told (AMF_MBSR_*) */
+        bool tell_ran;      /* the DOWNLINK NAS TRANSPORT that is built carries the status to the NG-RAN node too */
     } mbsr;
 
     struct {

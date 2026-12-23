@@ -1941,7 +1941,9 @@ int gmm_update_mbsr_authorization(amf_ue_t *amf_ue)
 
     memset(&param, 0, sizeof(param));
     param.mbsrai = mbsrai;
+    amf_ue->mbsr.tell_ran = true;
     r = nas_5gs_send_configuration_update_command(amf_ue, &param);
+    amf_ue->mbsr.tell_ran = false;
     if (r != OGS_OK)
         return r;
     amf_ue->mbsr.indicated = mbsrai;
