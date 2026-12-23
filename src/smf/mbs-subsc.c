@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "mbs-session-id.h"
 #include "mbs-subsc.h"
 #include "mbs-update.h"
 #include "nmbsmf-handler.h"
@@ -56,6 +57,41 @@ static OpenAPI_list_t *event_list_from_mask(uint32_t events)
             OpenAPI_list_add(list, OpenAPI_mbs_session_event_create(type));
 
     return list;
+}
+
+/* The NID of an SNPN is kept with every MBS session, whatever its identity: the one of the request, else this MB-SMF's.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6. */
+void smf_mbs_sess_assign_nid(smf_mbs_sess_t *mbs_sess, const char *requested_nid)
+{
+    const char *nid = requested_nid ? requested_nid : smf_own_nid();
+
+    ogs_assert(mbs_sess);
+    if (mbs_sess->mbs_session_id.nid) {
+        ogs_free(mbs_sess->mbs_session_id.nid);
+        mbs_sess->mbs_session_id.nid = NULL;
+    }
+    if (!nid)
+        return;
+    mbs_sess->mbs_session_id.nid = ogs_strdup(nid);
+    ogs_assert(mbs_sess->mbs_session_id.nid);
+}
+
+OpenAPI_mbs_session_id_t *smf_mbs_session_id_build(const smf_mbs_sess_t *mbs_sess)
+{
+    char *nid;
+
+    ogs_assert(mbs_sess);
+    nid = mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL;
+
+    /* The NID is used together with the TMGI, so a session identified by its SSM gives its TMGI with the NID.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+    if (mbs_sess->mbs_session_id.is_ssm)
+        return OpenAPI_mbs_session_id_create(nid ? ogs_sbi_build_tmgi(mbs_sess->tmgi) : NULL,
+                ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm), nid);
+    if (mbs_sess->mbs_session_id.is_tmgi)
+        return OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, nid);
+    ogs_free(nid);
+    return NULL;
 }
 
 static OpenAPI_mbs_session_id_t *build_mbs_session_id(smf_mbs_sess_t *mbs_sess)

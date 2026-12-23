@@ -14,6 +14,7 @@
 #include "smf-sm.h"
 #include "sbi-path.h"
 #include "nmbsmf-handler.h"
+#include "mbs-session-id.h"
 #include "mbs-subsc.h"
 
 static int checks, failures;
@@ -370,6 +371,90 @@ static void test_3e0298f30dc0_subscription_by_ssm(void)
     smf_mbs_sess_release(sess6);
 }
 
+/* The MbsSessionId of the answers of the MB-SMF for a session, as JSON text */
+static char *session_id_text(smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_mbs_session_id_t *id = smf_mbs_session_id_build(mbs_sess);
+    cJSON *json = id ? OpenAPI_mbs_session_id_convertToJSON(id) : NULL;
+    char *text = json ? cJSON_PrintUnformatted(json) : NULL;
+
+    if (json) cJSON_Delete(json);
+    if (id) OpenAPI_mbs_session_id_free(id);
+    return text;
+}
+
+/* Case c9f5ab4b3c91, the MB-SMF part (the consumer part is in rt-5gc-service-consumers).
+ * TS 29.571 V19.8.0 clause 5.9.4.6: “MBS session identifier (TMGI and/or SSM, and NID for an SNPN) (NOTE 1)”
+ * TS 29.571 V19.8.0 clause 5.9.4.1: “Network Identity used together with the TMGI to identify an MBS session in an SNPN”
+ * TS 23.247 V19.3.0 clause 6.5.1: “In 5GS internal signalling the PLMN ID, included in TMGI, is complemented with the NID to identify an SNPN.”
+ * The NID of an MBS session of an SNPN is kept whatever the identity the session was created with, and the answers of the
+ * MB-SMF carry it: with the TMGI, and for a session identified by its SSM with the TMGI of the session too. A session of
+ * a PLMN has none, and its answer is as before. */
+static void test_c9f5ab4b3c91_nid_of_an_ssm_session(void)
+{
+    ogs_tmgi_t *tmgi_ssm = tmgi_new(), *tmgi_plain = tmgi_new(), *tmgi_plmn = tmgi_new();
+    ogs_ssm_t *ssm = ssm_v4("232.7.7.7", "10.7.7.1"), *ssm_plmn = ssm_v4("232.7.7.8", "10.7.7.1");
+    smf_mbs_sess_t *by_ssm, *by_tmgi, *plmn;
+    smf_mbs_sess_create_result_e result;
+    char *text;
+    cJSON *json, *subscription, *id, *nid;
+
+    CHECK(tmgi_ssm && tmgi_plain && tmgi_plmn);
+    if (!tmgi_ssm || !tmgi_plain || !tmgi_plmn) return;
+    by_ssm = smf_mbs_sess_create(tmgi_ssm, true, ssm, "MULTICAST", NULL, NULL, false, &result);
+    by_tmgi = smf_mbs_sess_create(tmgi_plain, true, NULL, "BROADCAST", NULL, NULL, false, &result);
+    plmn = smf_mbs_sess_create(tmgi_plmn, true, ssm_plmn, "MULTICAST", NULL, NULL, false, &result);
+    CHECK(by_ssm && by_tmgi && plmn);
+    if (!by_ssm || !by_tmgi || !plmn) return;
+
+    /* the NID of the request is kept for a session identified by its SSM as for one identified by its TMGI */
+    smf_mbs_sess_assign_nid(by_ssm, "123456789AB");
+    smf_mbs_sess_assign_nid(by_tmgi, "123456789AB");
+    CHECK(by_ssm->mbs_session_id.nid && strcmp(by_ssm->mbs_session_id.nid, "123456789AB") == 0);
+    CHECK(by_tmgi->mbs_session_id.nid && strcmp(by_tmgi->mbs_session_id.nid, "123456789AB") == 0);
+
+    /* none in the request: the NID of this MB-SMF, and none when it is in a PLMN */
+    smf_mbs_sess_assign_nid(plmn, NULL);
+    CHECK(plmn->mbs_session_id.nid == NULL);
+    smf_self()->nid = ogs_strdup("0A0B0C0D0E0");
+    {
+        smf_mbs_sess_t *own = plmn;
+
+        smf_mbs_sess_assign_nid(own, NULL);
+        CHECK(own->mbs_session_id.nid && strcmp(own->mbs_session_id.nid, "0A0B0C0D0E0") == 0);
+        ogs_free(own->mbs_session_id.nid);
+        own->mbs_session_id.nid = NULL;
+    }
+    ogs_free(smf_self()->nid);
+    smf_self()->nid = NULL;
+
+    /* the MbsSessionId of the answers */
+    text = session_id_text(by_ssm);
+    CHECK(text && strstr(text, "\"ssm\"") && strstr(text, "\"nid\":\"123456789AB\"") && strstr(text, "\"tmgi\""));
+    ogs_free(text);
+    text = session_id_text(by_tmgi);
+    CHECK(text && strstr(text, "\"tmgi\"") && strstr(text, "\"nid\":\"123456789AB\"") && !strstr(text, "\"ssm\""));
+    ogs_free(text);
+    text = session_id_text(plmn);
+    CHECK(text && strstr(text, "\"ssm\"") && !strstr(text, "\"nid\"") && !strstr(text, "\"tmgi\""));
+    ogs_free(text);
+
+    /* and the answer to a subscription by the SSM names the NID too */
+    subscribe(id_by_ssm(ssm), false, 0, delivery_status, 1);
+    CHECK(answer.answered && answer.status == OGS_SBI_HTTP_STATUS_CREATED);
+    json = answer_json();
+    subscription = json ? cJSON_GetObjectItemCaseSensitive(json, "subscription") : NULL;
+    id = subscription ? cJSON_GetObjectItemCaseSensitive(subscription, "mbsSessionId") : NULL;
+    nid = id ? cJSON_GetObjectItemCaseSensitive(id, "nid") : NULL;
+    CHECK(nid && nid->valuestring && strcmp(nid->valuestring, "123456789AB") == 0);
+    if (json) cJSON_Delete(json);
+    subscriptions_remove(by_ssm);
+
+    smf_mbs_sess_release(by_ssm);
+    smf_mbs_sess_release(by_tmgi);
+    smf_mbs_sess_release(plmn);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -378,6 +463,7 @@ int main(void)
     }
 
     test_3e0298f30dc0_subscription_by_ssm();
+    test_c9f5ab4b3c91_nid_of_an_ssm_session();
 
     notified_clear();
     answer_clear();

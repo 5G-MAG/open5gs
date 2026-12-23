@@ -29,6 +29,7 @@
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
 #include "mbs-update.h"
+#include "mbs-session-id.h"
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-tmgi.h"
@@ -1318,17 +1319,8 @@ bool smf_nmbsmf_handle_mbs_session_create(
     /* TMGI and NID together identify the MBS session of an SNPN (TS 23.003 V18.8.0 cl. 30.2: "In a SNPN
      * (Stand-alone Non-Public Network), TMGI is used together with NID (Network Identifier) to identify an
      * MBS Session."): the NID of the request, else the one of this MB-SMF; none for a PLMN. */
-    if (mbs_sess->mbs_session_id.is_tmgi) {
-        const char *session_nid =
-                (CreateReqData->mbs_session->mbs_session_id &&
-                 CreateReqData->mbs_session->mbs_session_id->nid) ?
-            CreateReqData->mbs_session->mbs_session_id->nid : smf_own_nid();
-
-        if (session_nid) {
-            mbs_sess->mbs_session_id.nid = ogs_strdup(session_nid);
-            ogs_assert(mbs_sess->mbs_session_id.nid);
-        }
-    }
+    smf_mbs_sess_assign_nid(mbs_sess, (CreateReqData->mbs_session->mbs_session_id &&
+            CreateReqData->mbs_session->mbs_session_id->nid) ? CreateReqData->mbs_session->mbs_session_id->nid : NULL);
 
     /* TS 29.532 V18.6.0 cl. 5.3.2.2.1, step 1, "The content of the POST request may further contain the following
      * parameters: ... DNN; S-NSSAI;". Both go to the MB-UPF in the N4mb Session Establishment Request (TS 29.244

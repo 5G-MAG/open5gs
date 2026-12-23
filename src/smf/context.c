@@ -30,6 +30,7 @@
 #include "mbs-chf.h"
 #include "mbs-pcf.h"
 #include "mbs-update.h"
+#include "mbs-session-id.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
 
@@ -5835,15 +5836,7 @@ OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_
     ogs_assert(mbs_sess);
 
     tmgi = ogs_sbi_build_tmgi(mbs_sess->tmgi);
-    if (mbs_sess->mbs_session_id.is_tmgi)
-        mbs_session_id = OpenAPI_mbs_session_id_create(OpenAPI_tmgi_copy(NULL, tmgi), NULL,
-                mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
-    if (mbs_sess->mbs_session_id.is_ssm) {
-        if (mbs_session_id)
-            OpenAPI_mbs_session_id_free(mbs_session_id);
-        mbs_session_id = OpenAPI_mbs_session_id_create(
-                NULL, ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm), NULL /* nid */);
-    }
+    mbs_session_id = smf_mbs_session_id_build(mbs_sess);
 
     if (mbs_sess->ingress_tun_addr) {
         char buf[OGS_ADDRSTRLEN];

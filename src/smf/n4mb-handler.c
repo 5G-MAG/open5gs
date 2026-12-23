@@ -20,6 +20,7 @@
 
 #include "context.h"
 #include "n4mb-handler.h"
+#include "mbs-session-id.h"
 #include "mbs-subsc.h"
 #include "pfcp-path.h"
 
