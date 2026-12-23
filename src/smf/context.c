@@ -24,6 +24,7 @@
 #include "gtp-path.h"
 #include "pfcp-path.h"
 #include "sbi-path.h"
+#include "mbs-n19mb.h"
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
@@ -1183,6 +1184,16 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_max_response_time = true;
                     self.mbs_max_response_time = (int)seconds;
+                } else if (!strcmp(smf_key, "mbsN19mbTransport")) {
+                    /* The transport that the MB-UPF uses towards the UPFs of PDU sessions that receive a multicast MBS session
+                     * individually is the choice of the deployment: multicast (the MB-UPF's address) or unicast (a tunnel of the UPF).
+                     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_n19mb_transport_configure(value)) {
+                        ogs_error("`smf.mbsN19mbTransport` [%s] is not multicast or unicast", value ? value : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsFsaIds")) {
                     /* TS 23.247 V18.8.0 cl. 7.1.1.2 step 11: "if no MBS FSA ID(s) have been received, the MB-SMF
                      * selects MBS FSA ID(s) for the Broadcast MBS session based on local configuration." The
@@ -5165,6 +5176,7 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
     // TS 23.247 cl.7.2.1.3 join-state tracking (mbs-join.h) -- empty until a UE joins.
     ogs_list_init(&smf_mbs_sess->joined_sess_list);
     ogs_list_init(&smf_mbs_sess->shared_node_list);
+    ogs_list_init(&smf_mbs_sess->n19mb_upf_list);
 
     // Set mbsSessionRef
     smf_mbs_sess->mbs_session_ref = ogs_msprintf("%d", smf_mbs_sess->index);
@@ -5222,6 +5234,15 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 
         ogs_list_for_each_safe(&smf_mbs_sess->shared_node_list, next_node, node)
             smf_mbs_sess_shared_node_remove(smf_mbs_sess, node);
+    }
+
+    {
+        smf_mbs_n19mb_upf_t *upf = NULL, *next_upf = NULL;
+
+        ogs_list_for_each_safe(&smf_mbs_sess->n19mb_upf_list, next_upf, upf) {
+            ogs_list_remove(&smf_mbs_sess->n19mb_upf_list, upf);
+            ogs_free(upf);
+        }
     }
 
     if (smf_mbs_sess->service_type)

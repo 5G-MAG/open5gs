@@ -643,8 +643,12 @@ int smf_5gc_pfcp_send_all_pdr_modification_request(
     xact->delete_trigger = trigger;
 
     ogs_list_init(&sess->pdr_to_modify_list);
-    ogs_list_for_each(&sess->pfcp.pdr_list, pdr)
+    ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+        /* The DL PDRs of an MBS session's data share the FAR of the N3 tunnel, which the PDRs of the QoS flows update */
+        if (pdr->mbs.presence)
+            continue;
         ogs_list_add(&sess->pdr_to_modify_list, &pdr->to_modify_node);
+    }
 
     rv = smf_pfcp_send_modify_list(
             sess, smf_n4_build_pdr_to_modify_list, xact, duration);
@@ -776,6 +780,36 @@ int smf_5gc_pfcp_send_l4s_request(smf_sess_t *sess, smf_bearer_t *qos_flow)
     xact->data = OGS_UINT_TO_POINTER(qos_flow->id);
 
     rv = smf_pfcp_send_modify_list(sess, smf_n4_build_l4s_request, xact, 0);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}
+
+int smf_5gc_pfcp_send_mbs_association_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool associate)
+{
+    int rv;
+    ogs_pfcp_xact_t *xact = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    if (!sess->pfcp_node) {
+        ogs_error("No PFCP node for the PFCP request that associates the PDU session with an MBS session");
+        return OGS_ERROR;
+    }
+
+    xact = ogs_pfcp_xact_local_create(
+            sess->pfcp_node, sess_5gc_timeout, OGS_UINT_TO_POINTER(sess->id));
+    if (!xact) {
+        ogs_error("ogs_pfcp_xact_local_create() failed");
+        return OGS_ERROR;
+    }
+
+    xact->local_seid = sess->smf_n4_seid;
+    xact->modify_flags = associate ? OGS_PFCP_MODIFY_MBS_ASSOCIATE : OGS_PFCP_MODIFY_MBS_DISSOCIATE;
+    xact->data = OGS_UINT_TO_POINTER(mbs_sess->id);
+
+    rv = smf_pfcp_send_modify_list(sess, smf_n4_build_mbs_association_request, xact, 0);
     ogs_expect(rv == OGS_OK);
 
     return rv;
@@ -976,8 +1010,12 @@ int smf_epc_pfcp_send_all_pdr_modification_request(
     }
 
     ogs_list_init(&sess->pdr_to_modify_list);
-    ogs_list_for_each(&sess->pfcp.pdr_list, pdr)
+    ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+        /* The DL PDRs of an MBS session's data share the FAR of the N3 tunnel, which the PDRs of the QoS flows update */
+        if (pdr->mbs.presence)
+            continue;
         ogs_list_add(&sess->pdr_to_modify_list, &pdr->to_modify_node);
+    }
 
     rv = smf_pfcp_send_modify_list(
             sess, smf_n4_build_pdr_to_modify_list, xact, 0);

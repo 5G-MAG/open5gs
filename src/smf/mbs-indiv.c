@@ -1,0 +1,495 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "context.h"
+#include "mbs-join.h"
+#include "mbs-n3mb.h"
+#include "mbs-n19mb.h"
+#include "mbs-indiv.h"
+#include "n4mb-build.h"
+#include "n4mb-ids.h"
+#include "pfcp-path.h"
+
+/* The SUPI of the UE of the PDU session, for the logs */
+static const char *supi_of(smf_sess_t *sess)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+
+    return smf_ue && smf_ue->supi ? smf_ue->supi : "-";
+}
+
+bool smf_mbs_ngran_support_in_extensions(struct NGAP_ProtocolExtensionContainer *ext, smf_mbs_support_transfer_e transfer)
+{
+    int i;
+
+    if (!ext)
+        return false;
+
+    /* The NG-RAN node that supports MBS gives the indicator, the others do not.
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.210. */
+    switch (transfer) {
+    case SMF_MBS_SUPPORT_SETUP_RESPONSE: {
+        NGAP_ProtocolExtensionContainer_14713P315_t *list = (NGAP_ProtocolExtensionContainer_14713P315_t *)ext;
+
+        for (i = 0; i < list->list.count; i++) {
+            NGAP_PDUSessionResourceSetupResponseTransfer_ExtIEs_t *ie = list->list.array[i];
+
+            if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBS_SupportIndicator)
+                return true;
+        }
+        break;
+    }
+    case SMF_MBS_SUPPORT_MODIFY_RESPONSE: {
+        NGAP_ProtocolExtensionContainer_14713P291_t *list = (NGAP_ProtocolExtensionContainer_14713P291_t *)ext;
+
+        for (i = 0; i < list->list.count; i++) {
+            NGAP_PDUSessionResourceModifyResponseTransfer_ExtIEs_t *ie = list->list.array[i];
+
+            if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBS_SupportIndicator)
+                return true;
+        }
+        break;
+    }
+    case SMF_MBS_SUPPORT_PATH_SWITCH_REQUEST: {
+        NGAP_ProtocolExtensionContainer_14713P267_t *list = (NGAP_ProtocolExtensionContainer_14713P267_t *)ext;
+
+        for (i = 0; i < list->list.count; i++) {
+            NGAP_PathSwitchRequestTransfer_ExtIEs_t *ie = list->list.array[i];
+
+            if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBS_SupportIndicator)
+                return true;
+        }
+        break;
+    }
+    case SMF_MBS_SUPPORT_HANDOVER_REQUEST_ACK: {
+        NGAP_ProtocolExtensionContainer_14713P144_t *list = (NGAP_ProtocolExtensionContainer_14713P144_t *)ext;
+
+        for (i = 0; i < list->list.count; i++) {
+            NGAP_HandoverRequestAcknowledgeTransfer_ExtIEs_t *ie = list->list.array[i];
+
+            if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBS_SupportIndicator)
+                return true;
+        }
+        break;
+    }
+    }
+    return false;
+}
+
+bool smf_mbs_indiv_multicast_transport(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    return !smf_mbs_n19mb_unicast_configured() &&
+            (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6);
+}
+
+bool smf_mbs_indiv_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    /* Only the PDU sessions that joined, and only while the NG-RAN node has said that it does not support MBS: the data of an MBS
+     * session that is deactivated, or is being released, is not delivered. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    if (!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
+        return false;
+    if (sess->mbs_ngran_support != SMF_MBS_NGRAN_SUPPORT_NO)
+        return false;
+    if (smf_mbs_sess_forwarding_stopped(mbs_sess) || mbs_sess->release_triggered)
+        return false;
+
+    /* The requirements of the N4 association apply when both the SMF and the UPF support MBSN4.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.1. */
+    if (!sess->pfcp_node || !sess->pfcp_node->up_function_features.mbsn4 || !sess->upf_n4_seid)
+        return false;
+    if (!smf_default_bearer_in_sess(sess))
+        return false;
+
+    return true;
+}
+
+smf_mbs_n19mb_upf_t *smf_mbs_indiv_find_upf(smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node)
+{
+    smf_mbs_n19mb_upf_t *upf = NULL;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&mbs_sess->n19mb_upf_list, upf) {
+        if (upf->node == node)
+            return upf;
+    }
+    return NULL;
+}
+
+/* The MBS session that an MBS Session Identifier and Area Session ID name; NULL when no session of this MB-SMF is named */
+static smf_mbs_sess_t *find_session(const uint8_t *id, int id_len, bool area_presence, const uint8_t *area)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        uint8_t octets[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
+        int len = smf_n4mb_encode_mbs_session_identifier(mbs_sess, octets, sizeof(octets));
+
+        if (len != id_len || memcmp(octets, id, len) != 0)
+            continue;
+        if (area_presence != mbs_sess->location_dependent)
+            continue;
+        if (area_presence && (area[0] != (mbs_sess->area_session_id >> 8) || area[1] != (mbs_sess->area_session_id & 0xff)))
+            continue;
+        return mbs_sess;
+    }
+    return NULL;
+}
+
+/* The identifier of the MBS session as the PDRs carry it */
+static bool pdr_names(const ogs_pfcp_pdr_t *pdr, const uint8_t *id, int id_len, bool location_dependent, uint16_t area_session_id)
+{
+    if (!pdr->mbs.presence || pdr->mbs.id_len != id_len || memcmp(pdr->mbs.id, id, id_len) != 0)
+        return false;
+    if (pdr->mbs.area_session_id_presence != location_dependent)
+        return false;
+    return !location_dependent || pdr->mbs.area_session_id == area_session_id;
+}
+
+int smf_mbs_indiv_find_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_pdr_t **pdrs, int max)
+{
+    uint8_t id[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
+    int id_len, n = 0;
+    ogs_pfcp_pdr_t *pdr = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    id_len = smf_n4mb_encode_mbs_session_identifier(mbs_sess, id, sizeof(id));
+    if (id_len <= 0)
+        return 0;
+
+    ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+        if (n < max && pdr_names(pdr, id, id_len, mbs_sess->location_dependent, mbs_sess->area_session_id))
+            pdrs[n++] = pdr;
+    }
+    return n;
+}
+
+int smf_mbs_indiv_create_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_pdr_t **pdrs, int max)
+{
+    uint8_t id[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
+    int id_len, n, count;
+    smf_bearer_t *bearer = NULL;
+    smf_mbs_qos_flow_t *flow = NULL;
+    smf_mbs_n19mb_upf_t *known = NULL;
+    bool unicast = !smf_mbs_indiv_multicast_transport(mbs_sess);
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    bearer = smf_default_bearer_in_sess(sess);
+    id_len = smf_n4mb_encode_mbs_session_identifier(mbs_sess, id, sizeof(id));
+    if (!bearer || !bearer->dl_far || id_len <= 0)
+        return 0;
+    if (unicast && sess->pfcp_node)
+        known = smf_mbs_indiv_find_upf(mbs_sess, sess->pfcp_node);
+
+    /* One DL PDR for each multicast QoS flow, and one for the data of a session that has none named. */
+    n = ogs_list_count(&mbs_sess->mbs_qos_flow_list);
+    if (n == 0)
+        n = 1;
+    if (n > max)
+        n = max;
+
+    flow = ogs_list_first(&mbs_sess->mbs_qos_flow_list);
+    for (count = 0; count < n; count++) {
+        ogs_pfcp_pdr_t *pdr = ogs_pfcp_pdr_add(&sess->pfcp);
+
+        if (!pdr) {
+            ogs_error("ogs_pfcp_pdr_add() failed");
+            while (count-- > 0)
+                ogs_pfcp_pdr_remove(pdrs[count]);
+            return 0;
+        }
+        pdrs[count] = pdr;
+
+        /* The data comes from the MB-UPF and goes the way of the N3 tunnel of the PDU session, as the data of the default QoS flow does;
+         * the QER of that flow is the one of the associated QoS flow. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        pdr->src_if = OGS_PFCP_INTERFACE_CORE;
+        pdr->precedence = 100 + count;
+        ogs_pfcp_pdr_associate_far(pdr, bearer->dl_far);
+        if (bearer->qer)
+            ogs_pfcp_pdr_associate_qer(pdr, bearer->qer);
+
+        pdr->mbs.presence = true;
+        memcpy(pdr->mbs.id, id, id_len);
+        pdr->mbs.id_len = id_len;
+        if (mbs_sess->location_dependent) {
+            pdr->mbs.area_session_id_presence = true;
+            pdr->mbs.area_session_id = mbs_sess->area_session_id;
+        }
+
+        if (flow) {
+            pdr->qfi = flow->qfi;
+            flow = ogs_list_next(flow);
+        }
+
+        /* Over unicast transport the UPF is asked for its N19mb DL tunnel, or told the one it has: one tunnel per UPF and MBS session. */
+        if (unicast) {
+            memset(&pdr->f_teid, 0, sizeof(pdr->f_teid));
+            if (known) {
+                pdr->f_teid.ipv4 = known->addr.ipv4;
+                pdr->f_teid.ipv6 = known->addr.ipv6;
+                pdr->f_teid.teid = known->teid;
+                if (known->addr.ipv4 && known->addr.ipv6) {
+                    pdr->f_teid.both.addr = known->addr.addr;
+                    memcpy(pdr->f_teid.both.addr6, known->addr.addr6, OGS_IPV6_LEN);
+                    pdr->f_teid_len = 1 + 4 + OGS_IPV4V6_LEN;
+                } else if (known->addr.ipv4) {
+                    pdr->f_teid.addr = known->addr.addr;
+                    pdr->f_teid_len = 1 + 4 + OGS_IPV4_LEN;
+                } else {
+                    memcpy(pdr->f_teid.addr6, known->addr.addr6, OGS_IPV6_LEN);
+                    pdr->f_teid_len = 1 + 4 + OGS_IPV6_LEN;
+                }
+            } else {
+                pdr->f_teid.ipv4 = 1;
+                pdr->f_teid.ipv6 = 1;
+                pdr->f_teid.ch = 1;
+                pdr->f_teid_len = 1;
+            }
+        }
+    }
+    return n;
+}
+
+static void join_left(smf_mbs_sess_t *mbs_sess, smf_mbs_join_t *join)
+{
+    smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+    if (sess)
+        smf_mbs_indiv_left(sess, mbs_sess);
+}
+
+static void sync_join(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    bool wanted;
+
+    if (!join || join->n4_pending)
+        return;
+    wanted = smf_mbs_indiv_wanted(sess, mbs_sess);
+
+    if (wanted && !join->n4_associated) {
+        /* the leave of the UE is told from now on: the DL PDRs that this puts in the PFCP session come out with it */
+        smf_mbs_join_set_leave_callback(join_left);
+        if (smf_5gc_pfcp_send_mbs_association_request(sess, mbs_sess, true) == OGS_OK) {
+            join->n4_pending = true;
+            join->n4_associated = true;
+        }
+    } else if (!wanted && join->n4_associated) {
+        if (sess->pfcp_node && sess->upf_n4_seid &&
+                smf_5gc_pfcp_send_mbs_association_request(sess, mbs_sess, false) == OGS_OK)
+            join->n4_pending = true;
+        join->n4_associated = false;
+    }
+}
+
+void smf_mbs_indiv_sync(smf_sess_t *sess)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess)
+        sync_join(sess, mbs_sess);
+}
+
+void smf_mbs_indiv_ngran_support(smf_sess_t *sess, bool supported)
+{
+    ogs_assert(sess);
+
+    sess->mbs_ngran_support = supported ? SMF_MBS_NGRAN_SUPPORT_YES : SMF_MBS_NGRAN_SUPPORT_NO;
+    smf_mbs_indiv_sync(sess);
+}
+
+void smf_mbs_indiv_session_changed(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+        if (sess)
+            sync_join(sess, mbs_sess);
+    }
+}
+
+void smf_mbs_indiv_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    smf_ue_t *smf_ue = NULL;
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    /* A PDU session that is removed has left the list of its UE, and its PFCP session is deleted: nothing is modified in it */
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    if (!smf_ue || smf_sess_find_by_psi(smf_ue, sess->psi) != sess)
+        return;
+
+    join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    if (!join || !join->n4_associated)
+        return;
+
+    /* The DL PDRs that were created to receive the MBS session data are removed.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+    join->n4_associated = false;
+    if (sess->pfcp_node && sess->upf_n4_seid)
+        smf_5gc_pfcp_send_mbs_association_request(sess, mbs_sess, false);
+}
+
+static bool same_address(const ogs_ip_t *a, const ogs_ip_t *b)
+{
+    if (a->ipv4 != b->ipv4 || a->ipv6 != b->ipv6)
+        return false;
+    if (a->ipv4 && a->addr != b->addr)
+        return false;
+    if (a->ipv6 && memcmp(a->addr6, b->addr6, OGS_IPV6_LEN) != 0)
+        return false;
+    return true;
+}
+
+void smf_mbs_indiv_handle_n4_information(smf_sess_t *sess, const ogs_pfcp_mbs_session_n4_info_t *info)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_n19mb_upf_t *upf = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(info);
+
+    mbs_sess = find_session(info->id, info->id_len, info->area_session_id_presence, info->area_session_id);
+    if (!mbs_sess) {
+        ogs_warn("[%s:%d] MBS Session N4 Information of an MBS session this MB-SMF does not hold", supi_of(sess), sess->psi);
+        return;
+    }
+
+    /* The UPF removes the N19mb DL tunnel, and the MB-UPF is to stop sending the data towards it. The SMF asks the MB-SMF to, which it
+     * is combined with. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+    if (info->flags.n19dtr) {
+        upf = smf_mbs_indiv_find_upf(mbs_sess, sess->pfcp_node);
+        if (upf) {
+            if (!mbs_sess->release_triggered)
+                smf_mbs_sess_n19mb_apply(mbs_sess, false, &upf->addr, upf->teid);
+            ogs_list_remove(&mbs_sess->n19mb_upf_list, upf);
+            ogs_free(upf);
+        }
+        return;
+    }
+
+    if (!info->n19mb_dl_tunnel_presence) {
+        /* Multicast transport: the UPF has joined the multicast tree, or has not. */
+        if (smf_mbs_indiv_multicast_transport(mbs_sess) && !info->flags.jmti)
+            ogs_warn("[%s:%d] MBS Session[%d]: the UPF did not say that it joined the multicast tree", supi_of(sess), sess->psi,
+                    mbs_sess->index);
+        return;
+    }
+
+    {
+        ogs_pfcp_f_teid_t f_teid = info->n19mb_dl_tunnel;
+        ogs_ip_t addr;
+        uint32_t teid;
+
+        if (ogs_pfcp_f_teid_to_ip(&f_teid, &addr) != OGS_OK)
+            return;
+        teid = be32toh(f_teid.teid);
+
+        upf = smf_mbs_indiv_find_upf(mbs_sess, sess->pfcp_node);
+        if (upf && (upf->teid != teid || !same_address(&upf->addr, &addr))) {
+            /* The UPF has another tunnel now: the MB-UPF stops sending to the old one. */
+            smf_mbs_sess_n19mb_apply(mbs_sess, false, &upf->addr, upf->teid);
+            upf->started = false;
+        }
+        if (!upf) {
+            upf = ogs_calloc(1, sizeof(*upf));
+            ogs_assert(upf);
+            upf->node = sess->pfcp_node;
+            ogs_list_add(&mbs_sess->n19mb_upf_list, upf);
+        }
+        upf->addr = addr;
+        upf->teid = teid;
+
+        /* The MB-UPF is told to send the data to the tunnel when the UPF allocated it, and when the SMF has no record of having done so:
+         * the tunnel may have been allocated for another SMF, which told it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+        if (!upf->started) {
+            smf_mbs_sess_n19mb_apply(mbs_sess, true, &upf->addr, upf->teid);
+            upf->started = true;
+        }
+    }
+}
+
+void smf_mbs_indiv_handle_response_informations(smf_sess_t *sess, ogs_pfcp_tlv_mbs_session_n4_information_t *infos)
+{
+    int i;
+
+    ogs_assert(sess);
+
+    if (!infos)
+        return;
+    for (i = 0; i < OGS_PFCP_MAX_NUM_OF_MBS_N4_INFO; i++) {
+        ogs_pfcp_mbs_session_n4_info_t info;
+
+        if (!infos[i].presence)
+            break;
+        memset(&info, 0, sizeof(info));
+        if (ogs_pfcp_parse_mbs_session_n4_information(&info, &infos[i]) != 0) {
+            ogs_error("[%s:%d] MBS Session N4 Information IE is not as long as it has to be", supi_of(sess), sess->psi);
+            continue;
+        }
+        smf_mbs_indiv_handle_n4_information(sess, &info);
+    }
+}
+
+void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, bool associate, uint8_t cause)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_id(mbs_sess_id);
+    smf_mbs_join_t *join = mbs_sess ? smf_mbs_sess_find_join(mbs_sess, sess->id) : NULL;
+
+    ogs_assert(sess);
+
+    if (join)
+        join->n4_pending = false;
+
+    if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        ogs_warn("[%s:%d] PFCP Cause [%d]: the MBS session was not %s the PFCP session", supi_of(sess), sess->psi, cause,
+                associate ? "associated with" : "dissociated from");
+        /* The UPF refused: the PDRs are not there, and the SMF does not ask again until something changes. */
+        if (associate && mbs_sess) {
+            ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+            int i, n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+
+            for (i = 0; i < n; i++)
+                ogs_pfcp_pdr_remove(pdrs[i]);
+            if (join)
+                join->n4_associated = false;
+        }
+        return;
+    }
+
+    /* A change that came while the request was on its way */
+    smf_mbs_indiv_sync(sess);
+}

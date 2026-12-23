@@ -19,6 +19,9 @@
 
 #include "context.h"
 #include "n4-build.h"
+#include "n4mb-build.h"
+#include "n4mb-ids.h"
+#include "mbs-indiv.h"
 
 ogs_pkbuf_t *smf_n4_build_session_establishment_request(
         uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
@@ -84,6 +87,9 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     /* Create PDR */
     i = 0;
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+        /* The DL PDRs of an MBS session's data go with the MBS Session N4 Control Information, which an association sends. */
+        if (pdr->mbs.presence)
+            continue;
         ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, pdr);
         i++;
     }
@@ -847,6 +853,89 @@ ogs_pkbuf_t *smf_n4_build_l4s_request(
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
     ogs_pfcp_pdrbuf_clear();
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The PDU session is associated with a multicast MBS session, or dissociated from it (5GC Individual MBS traffic delivery): the
+ * MBS Session N4 Control Information and the DL PDRs for the data of the session; or the removal of these PDRs. The MBS session is the one
+ * of the transaction's data, the operation its modify flag.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2.
+ */
+ogs_pkbuf_t *smf_n4_build_mbs_association_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    ogs_pfcp_mbs_session_n4_ctrl_t ctrl;
+    bool associate;
+    int i, n;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+
+    associate = (xact->modify_flags & OGS_PFCP_MODIFY_MBS_ASSOCIATE) != 0;
+    mbs_sess = smf_mbs_sess_find_by_id(OGS_POINTER_TO_UINT(xact->data));
+    if (!mbs_sess) {
+        ogs_error("No MBS session for the PFCP request that associates the PDU session with it");
+        return NULL;
+    }
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    if (associate) {
+        n = smf_mbs_indiv_create_pdrs(sess, mbs_sess, pdrs,
+                ogs_min(OGS_ARRAY_SIZE(pdrs), OGS_ARRAY_SIZE(req->create_pdr)));
+        if (n <= 0) {
+            ogs_error("The DL PDRs for the data of MBS session[%d] could not be created", mbs_sess->index);
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+
+        memset(&ctrl, 0, sizeof(ctrl));
+        ctrl.id_len = pdrs[0]->mbs.id_len;
+        memcpy(ctrl.id, pdrs[0]->mbs.id, ctrl.id_len);
+        if (pdrs[0]->mbs.area_session_id_presence) {
+            ctrl.area_session_id_presence = true;
+            ctrl.area_session_id[0] = pdrs[0]->mbs.area_session_id >> 8;
+            ctrl.area_session_id[1] = pdrs[0]->mbs.area_session_id & 0xff;
+        }
+        /* The UPF is given the LL SSM and the C-TEID when the data comes by multicast transport */
+        if (smf_mbs_indiv_multicast_transport(mbs_sess)) {
+            ctrl.multicast_transport_information_presence = true;
+            smf_n4mb_fill_multicast_transport_information(mbs_sess, &ctrl.multicast_transport_information);
+        }
+
+        ogs_pfcp_pdrbuf_init();
+        for (i = 0; i < n; i++)
+            ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, pdrs[i]);
+        ogs_pfcp_build_mbs_session_n4_control_information(&req->mbs_session_n4_control_information[0], &ctrl);
+    } else {
+        n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, ogs_min(OGS_ARRAY_SIZE(pdrs), OGS_ARRAY_SIZE(req->remove_pdr)));
+        for (i = 0; i < n; i++) {
+            req->remove_pdr[i].presence = 1;
+            req->remove_pdr[i].pdr_id.presence = 1;
+            req->remove_pdr[i].pdr_id.u16 = pdrs[i]->id;
+        }
+        for (i = 0; i < n; i++)
+            ogs_pfcp_pdr_remove(pdrs[i]);
+    }
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    if (associate)
+        ogs_pfcp_pdrbuf_clear();
     ogs_free(pfcp_message);
 
     return pkbuf;

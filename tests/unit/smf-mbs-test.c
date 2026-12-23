@@ -13,12 +13,15 @@
 #include "ogs-sbi.h"
 #include "context.h"
 #include "n4mb-build.h"
+#include "n4mb-ids.h"
 #include "nudm-build.h"
 #include "nudm-handler.h"
 #include "nsmf-handler.h"
 #include "sbi-path.h"
 #include "mbs-join.h"
 #include "mbs-n19mb.h"
+#include "mbs-indiv.h"
+#include "n4-build.h"
 #include "metrics.h"
 #include "smf-sm.h"
 #include "sbi-path.h"
@@ -9269,6 +9272,478 @@ static void test_context_update_of_an_smf(void)
     smf_mbs_sess_release(broadcast);
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * 5GC Individual MBS traffic delivery at the SMF: the NG-RAN node that does not support MBS, the DL PDRs of the MBS session's data in
+ * the PFCP session of the PDU session, and the N19mb DL tunnel of the UPF.
+ */
+
+/* An extension container of one of the four transfers, with one extension IE of the id */
+#define SUPPORT_EXT_CHECK(list_t, ie_t, transfer) do { \
+    list_t list; \
+    ie_t ie; \
+    ie_t *array[1] = { &ie }; \
+    memset(&list, 0, sizeof(list)); \
+    memset(&ie, 0, sizeof(ie)); \
+    list.list.array = (void *)array; \
+    list.list.count = 1; \
+    ie.id = NGAP_ProtocolIE_ID_id_MBS_SupportIndicator; \
+    CHECK(smf_mbs_ngran_support_in_extensions((struct NGAP_ProtocolExtensionContainer *)&list, (transfer))); \
+    ie.id = NGAP_ProtocolIE_ID_id_PDUSetbasedHandlingIndicator; \
+    CHECK(!smf_mbs_ngran_support_in_extensions((struct NGAP_ProtocolExtensionContainer *)&list, (transfer))); \
+    list.list.count = 0; \
+    CHECK(!smf_mbs_ngran_support_in_extensions((struct NGAP_ProtocolExtensionContainer *)&list, (transfer))); \
+} while (0)
+
+/* TS 38.413 V19.4.0 clause 8.2.1.2: “If the MBS Support Indicator IE is included in the PDU Session Resource Setup Response Transfer IE in
+ * the PDU SESSION RESOURCE SETUP RESPONSE message, the SMF shall, if supported, handle this information as specified in TS 23.247 [44].”
+ * TS 38.413 V19.4.0 clause 8.4.4.2: “If the MBS Support Indicator IE is included in the Path Switch Request Transfer IE in the PATH SWITCH
+ * REQUEST message, the SMF shall, if supported, handle this information as specified in TS 23.247 [44].” */
+static void test_mbs_support_indicator_of_the_ng_ran_node(void)
+{
+    SUPPORT_EXT_CHECK(NGAP_ProtocolExtensionContainer_14713P315_t, NGAP_PDUSessionResourceSetupResponseTransfer_ExtIEs_t,
+            SMF_MBS_SUPPORT_SETUP_RESPONSE);
+    SUPPORT_EXT_CHECK(NGAP_ProtocolExtensionContainer_14713P291_t, NGAP_PDUSessionResourceModifyResponseTransfer_ExtIEs_t,
+            SMF_MBS_SUPPORT_MODIFY_RESPONSE);
+    SUPPORT_EXT_CHECK(NGAP_ProtocolExtensionContainer_14713P267_t, NGAP_PathSwitchRequestTransfer_ExtIEs_t,
+            SMF_MBS_SUPPORT_PATH_SWITCH_REQUEST);
+    SUPPORT_EXT_CHECK(NGAP_ProtocolExtensionContainer_14713P144_t, NGAP_HandoverRequestAcknowledgeTransfer_ExtIEs_t,
+            SMF_MBS_SUPPORT_HANDOVER_REQUEST_ACK);
+    CHECK(!smf_mbs_ngran_support_in_extensions(NULL, SMF_MBS_SUPPORT_SETUP_RESPONSE));
+}
+
+/* the fixture of the tests below: a PDU session with a QoS flow, served by a UPF that supports MBSN4, that joined a multicast MBS session
+ * with two multicast QoS flows */
+typedef struct indiv_fixture_s {
+    smf_sess_t *sess;
+    smf_ue_t *smf_ue;
+    smf_mbs_sess_t *mbs_sess;
+    smf_bearer_t *qos_flow;
+    ogs_pfcp_node_t node;
+    smf_mbs_qos_flow_t extra;
+    bool has_extra;
+    uint8_t qfi[8];
+    int n_flows;
+} indiv_fixture_t;
+
+static void indiv_fixture_init(indiv_fixture_t *f)
+{
+    smf_mbs_qos_flow_t *flow = NULL;
+    int i;
+
+    memset(f, 0, sizeof(*f));
+    f->sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    f->smf_ue = smf_ue_find_by_id(f->sess->smf_ue_id);
+    f->qos_flow = smf_qos_flow_add(f->sess);
+    f->node.up_function_features.mbsn4 = 1;
+    f->sess->pfcp_node = &f->node;
+    f->sess->upf_n4_seid = 1;
+    f->sess->smf_n4_seid = 1;
+
+    f->mbs_sess = make_session(NULL, area_1_text);
+    ogs_free(f->mbs_sess->service_type);
+    f->mbs_sess->service_type = ogs_strdup("MULTICAST");
+    /* the multicast QoS flows of the session: the ones it has, and a second one if it has just one */
+    while (ogs_list_count(&f->mbs_sess->mbs_qos_flow_list) < 2) {
+        smf_mbs_qos_flow_t *last = ogs_list_last(&f->mbs_sess->mbs_qos_flow_list);
+
+        f->extra.qfi = last ? last->qfi + 1 : 1;
+        f->extra.five_qi = 9;
+        ogs_list_add(&f->mbs_sess->mbs_qos_flow_list, &f->extra);
+        f->has_extra = true;
+    }
+    i = 0;
+    ogs_list_for_each(&f->mbs_sess->mbs_qos_flow_list, flow)
+        f->qfi[i++] = flow->qfi;
+    f->n_flows = i;
+    f->mbs_sess->ll_ssm.dest_ip_addr = ip4_of("232.1.2.3");
+    f->mbs_sess->ll_ssm.src_ip_addr = ip4_of("10.0.0.1");
+    f->mbs_sess->c_teid = 0x77;
+    smf_mbs_sess_add_joined_ue(f->mbs_sess, f->sess->id);
+}
+
+static void indiv_fixture_final(indiv_fixture_t *f)
+{
+    if (f->has_extra)
+        ogs_list_remove(&f->mbs_sess->mbs_qos_flow_list, &f->extra);
+    smf_mbs_sess_release(f->mbs_sess);
+    f->sess->pfcp_node = NULL;
+    smf_ue_remove(f->smf_ue);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.1.3: “If the MBS is supported by NG-RAN, 5GC Shared MBS traffic delivery is adopted. If the MBS is not
+ * supported by NG-RAN, 5GC Individual MBS traffic delivery is used if the PDU Session's unicast QoS Flow include QoS Flows for the
+ * multicast session.”
+ * TS 29.244 V19.6.0 clause 5.34.3.1: “The following requirements shall apply if the SMF and UPF support the MBSN4 feature (see clause
+ * 8.2.25).” */
+static void test_individual_delivery_is_wanted(void)
+{
+    indiv_fixture_t f;
+
+    indiv_fixture_init(&f);
+
+    /* the NG-RAN node has not answered yet, or supports MBS: the shared delivery */
+    CHECK(f.sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_UNKNOWN && !smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_YES;
+    CHECK(!smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+
+    /* it does not: the individual delivery, for the session that the PDU session joined */
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    CHECK(smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+    smf_mbs_sess_remove_joined_ue(f.mbs_sess, f.sess->id);
+    CHECK(!smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+    smf_mbs_sess_add_joined_ue(f.mbs_sess, f.sess->id);
+    CHECK(smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+
+    /* not while the MBS session is deactivated or released */
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(!smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+    f.mbs_sess->release_triggered = true;
+    CHECK(!smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+    f.mbs_sess->release_triggered = false;
+
+    /* nor when the UPF does not support MBSN4, or the PFCP session is not there */
+    f.node.up_function_features.mbsn4 = 0;
+    CHECK(!smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+    f.node.up_function_features.mbsn4 = 1;
+    f.sess->upf_n4_seid = 0;
+    CHECK(!smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+    f.sess->upf_n4_seid = 1;
+    f.sess->pfcp_node = NULL;
+    CHECK(!smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+    f.sess->pfcp_node = &f.node;
+    CHECK(smf_mbs_indiv_wanted(f.sess, f.mbs_sess));
+
+    indiv_fixture_final(&f);
+}
+
+/* The Session Modification Request of the transaction, as the UPF reads it */
+static ogs_pfcp_message_t *indiv_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool associate)
+{
+    static ogs_pfcp_message_t *message;
+    ogs_pfcp_xact_t xact;
+    ogs_pkbuf_t *pkbuf;
+    ogs_pfcp_header_t h;
+
+    if (message) {
+        ogs_pfcp_message_free(message);
+        message = NULL;
+    }
+    memset(&xact, 0, sizeof(xact));
+    xact.modify_flags = associate ? OGS_PFCP_MODIFY_MBS_ASSOCIATE : OGS_PFCP_MODIFY_MBS_DISSOCIATE;
+    xact.data = OGS_UINT_TO_POINTER(mbs_sess->id);
+
+    pkbuf = smf_n4_build_mbs_association_request(OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE, sess, &xact);
+    if (!pkbuf)
+        return NULL;
+    memset(&h, 0, sizeof(h));
+    h.version = 1;
+    h.seid_presence = 1;
+    h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
+    h.length = htobe16(pkbuf->len + OGS_PFCP_HEADER_LEN - 4);
+    ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+    memcpy(pkbuf->data, &h, OGS_PFCP_HEADER_LEN);
+    message = ogs_pfcp_parse_msg(pkbuf);
+    ogs_pkbuf_free(pkbuf);
+    return message;
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.3.2: “When a PDU session needs to be associated with an MBS session (e.g. when a UE requests to join a
+ * multicast MBS session, 5GC Individual MBS traffic delivery is used and the request is accepted by the SMF), the SMF shall associate
+ * the PDU session with the multicast MBS session by sending a PFCP Session Establishment or Modification Request message to the UPF,
+ * for the PFCP session corresponding to the PDU session, with the following information:”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “the MBS Session N4 Control Information IE including the MBS Session Identifier, the Area Session
+ * ID, for a location dependent MBS service and, if IP multicast transport applies over N19mb (i.e. a multicast transport address has been
+ * received from the MB-SMF):”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “one or more new DL PDR(s) including:”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “a local F-TEID to be allocated at the UPF, with the CHOOSE flag set to "1" in the "Local F-TEID" IE
+ * in the PDI IE or Create Traffic Endpoint IE, if the SMF has no "N19mb DL F-TEID" information available for the MBS Session, e.g. for
+ * the first PDU Session in the SMF to be associated with the MBS session (or with the MBS session and Area Session ID for a location
+ * dependent MBS service); otherwise”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “the Local F-TEID set to the "N19mb DL F-TEID" for the MBS Session (or for the MBS session and Area
+ * Session ID for a location dependent MBS service) which is known by the SMF.” */
+static void test_association_request_of_the_pdu_session(void)
+{
+    indiv_fixture_t f;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_session_modification_request_t *req;
+    uint8_t id[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
+    int id_len, n_pdrs_before, i;
+    smf_mbs_n19mb_upf_t *upf;
+
+    indiv_fixture_init(&f);
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    id_len = smf_n4mb_encode_mbs_session_identifier(f.mbs_sess, id, sizeof(id));
+    CHECK(id_len > 0);
+    n_pdrs_before = ogs_list_count(&f.sess->pfcp.pdr_list);
+
+    /* multicast transport, the default: the UPF is given the LL SSM and the C-TEID of the MB-UPF, and no tunnel of its own is asked for */
+    CHECK(smf_mbs_indiv_multicast_transport(f.mbs_sess));
+    msg = indiv_request(f.sess, f.mbs_sess, true);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->mbs_session_n4_control_information[0].presence && !req->mbs_session_n4_control_information[1].presence);
+        CHECK(req->mbs_session_n4_control_information[0].mbs_session_identifier.len == id_len &&
+                memcmp(req->mbs_session_n4_control_information[0].mbs_session_identifier.data, id, id_len) == 0);
+        CHECK(req->mbs_session_n4_control_information[0].multicast_transport_information.presence);
+        CHECK(!req->mbs_session_n4_control_information[0].area_session_id.presence);
+
+        /* a DL PDR for each multicast QoS flow, with the QFI of the flow, the FAR of the N3 tunnel and the QER of the default QoS flow */
+        CHECK(f.n_flows == 2 && req->create_pdr[0].presence && req->create_pdr[1].presence && !req->create_pdr[2].presence);
+        for (i = 0; i < 2; i++) {
+            CHECK(req->create_pdr[i].pdi.mbs_session_identifier.presence &&
+                    req->create_pdr[i].pdi.mbs_session_identifier.len == id_len &&
+                    memcmp(req->create_pdr[i].pdi.mbs_session_identifier.data, id, id_len) == 0);
+            CHECK(req->create_pdr[i].pdi.qfi.presence && req->create_pdr[i].pdi.qfi.u8 == f.qfi[i]);
+            CHECK(req->create_pdr[i].pdi.source_interface.u8 == OGS_PFCP_INTERFACE_CORE);
+            CHECK(req->create_pdr[i].far_id.presence && req->create_pdr[i].far_id.u32 == f.qos_flow->dl_far->id);
+            CHECK(req->create_pdr[i].qer_id.presence && req->create_pdr[i].qer_id.u32 == f.qos_flow->qer->id);
+            CHECK(!req->create_pdr[i].pdi.local_f_teid.presence);
+        }
+        CHECK(req->create_pdr[0].pdr_id.u16 != req->create_pdr[1].pdr_id.u16);
+    }
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before + 2);
+
+    /* the PDRs are removed again, and nothing else */
+    msg = indiv_request(f.sess, f.mbs_sess, false);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->remove_pdr[0].presence && req->remove_pdr[1].presence && !req->remove_pdr[2].presence);
+        CHECK(!req->create_pdr[0].presence && !req->mbs_session_n4_control_information[0].presence);
+    }
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before);
+
+    /* unicast transport: the first PDU session asks the UPF to allocate the tunnel (CHOOSE), and there is no Multicast Transport Information */
+    CHECK(smf_mbs_n19mb_transport_configure("unicast"));
+    CHECK(!smf_mbs_indiv_multicast_transport(f.mbs_sess));
+    msg = indiv_request(f.sess, f.mbs_sess, true);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->mbs_session_n4_control_information[0].presence &&
+                !req->mbs_session_n4_control_information[0].multicast_transport_information.presence);
+        for (i = 0; i < 2; i++) {
+            ogs_pfcp_f_teid_t *f_teid = req->create_pdr[i].pdi.local_f_teid.data;
+
+            CHECK(req->create_pdr[i].pdi.local_f_teid.presence && req->create_pdr[i].pdi.local_f_teid.len == 1 && f_teid &&
+                    f_teid->ch && f_teid->ipv4);
+        }
+    }
+    indiv_request(f.sess, f.mbs_sess, false);
+
+    /* the UPF answered with a tunnel of its own: the next PDU session at that UPF has the tunnel in its PDRs */
+    upf = ogs_calloc(1, sizeof(*upf));
+    upf->node = &f.node;
+    upf->addr = ip4_of("10.20.30.40");
+    upf->teid = 0x1234;
+    ogs_list_add(&f.mbs_sess->n19mb_upf_list, upf);
+    msg = indiv_request(f.sess, f.mbs_sess, true);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        for (i = 0; i < 2; i++) {
+            ogs_pfcp_f_teid_t *f_teid = req->create_pdr[i].pdi.local_f_teid.data;
+
+            CHECK(req->create_pdr[i].pdi.local_f_teid.presence && req->create_pdr[i].pdi.local_f_teid.len == 1 + 4 + OGS_IPV4_LEN &&
+                    f_teid && !f_teid->ch && f_teid->ipv4 && be32toh(f_teid->teid) == 0x1234 &&
+                    f_teid->addr == upf->addr.addr);
+        }
+    }
+    indiv_request(f.sess, f.mbs_sess, false);
+
+    /* a location dependent session: the Area Session ID goes with the control information and the PDRs */
+    f.mbs_sess->location_dependent = true;
+    f.mbs_sess->area_session_id = 3;
+    msg = indiv_request(f.sess, f.mbs_sess, true);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->mbs_session_n4_control_information[0].area_session_id.presence &&
+                req->mbs_session_n4_control_information[0].area_session_id.len == 2 &&
+                ((uint8_t *)req->mbs_session_n4_control_information[0].area_session_id.data)[1] == 3);
+        CHECK(req->create_pdr[0].pdi.area_session_id.presence);
+    }
+    indiv_request(f.sess, f.mbs_sess, false);
+
+    CHECK(smf_mbs_n19mb_transport_configure("multicast"));
+    indiv_fixture_final(&f);
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.3.2: “the allocated "N19mb DL Tunnel ID" if it was requested;”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “this information allows the SMF to determine if it needs to report this N19mb DL Tunnel ID to the
+ * MB-SMF;”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “This tells the SMF that it shall request the MB-SMF to inform the MB-UPF to stop sending MBS Session
+ * data towards this N19mb DL Tunnel.” */
+static void test_n19mb_tunnel_of_the_upf(void)
+{
+    indiv_fixture_t f;
+    ogs_pfcp_mbs_session_n4_info_t info;
+    ogs_pfcp_tlv_mbs_session_n4_information_t tlv[OGS_PFCP_MAX_NUM_OF_MBS_N4_INFO];
+    ogs_ip_t upf_addr = ip4_of("10.20.30.40");
+    ogs_pfcp_f_teid_t *tunnel;
+    smf_mbs_n19mb_upf_t *upf;
+
+    indiv_fixture_init(&f);
+    CHECK(smf_mbs_n19mb_transport_configure("unicast"));
+
+    memset(&info, 0, sizeof(info));
+    info.id_len = smf_n4mb_encode_mbs_session_identifier(f.mbs_sess, info.id, sizeof(info.id));
+    info.n19mb_dl_tunnel_presence = true;
+    tunnel = &info.n19mb_dl_tunnel;
+    tunnel->ipv4 = 1;
+    tunnel->teid = htobe32(0x2468);
+    tunnel->addr = upf_addr.addr;
+    info.n19mb_dl_tunnel_len = 1 + 4 + OGS_IPV4_LEN;
+    info.flags.nn19dt = 1;
+
+    /* the answer comes as the IE of the message: built, read, and given to the SMF */
+    memset(tlv, 0, sizeof(tlv));
+    ogs_pfcp_build_mbs_session_n4_information(&tlv[0], &info);
+    CHECK(tlv[0].presence);
+    smf_mbs_indiv_handle_response_informations(f.sess, tlv);
+
+    /* the tunnel is recorded for the UPF, and the MB-SMF holds it as an N19mb tunnel of the MBS session */
+    upf = smf_mbs_indiv_find_upf(f.mbs_sess, &f.node);
+    CHECK(upf != NULL && upf->teid == 0x2468 && upf->addr.ipv4 && upf->addr.addr == upf_addr.addr && upf->started);
+    CHECK(smf_mbs_sess_n19mb_has(f.mbs_sess, &upf_addr, 0x2468));
+    CHECK(ogs_list_count(&f.mbs_sess->n19mb_upf_list) == 1);
+
+    /* the same tunnel again (a second PDU session at the UPF) changes nothing */
+    smf_mbs_indiv_handle_n4_information(f.sess, &info);
+    CHECK(ogs_list_count(&f.mbs_sess->n19mb_upf_list) == 1 && ogs_list_count(&f.mbs_sess->dl_tunnel_list) == 1);
+
+    /* the last PFCP session leaves: the UPF removes the tunnel (N19DTR), and the MB-UPF stops sending to it */
+    memset(&info.flags, 0, sizeof(info.flags));
+    info.n19mb_dl_tunnel_presence = false;
+    info.flags.n19dtr = 1;
+    smf_mbs_indiv_handle_n4_information(f.sess, &info);
+    CHECK(smf_mbs_indiv_find_upf(f.mbs_sess, &f.node) == NULL);
+    CHECK(!smf_mbs_sess_n19mb_has(f.mbs_sess, &upf_addr, 0x2468) && ogs_list_empty(&f.mbs_sess->dl_tunnel_list));
+
+    /* a tunnel without the NN19DT indication, of a UPF the SMF has no record of: the MB-SMF is told, as another SMF may have been the one that
+     * allocated it */
+    info.n19mb_dl_tunnel_presence = true;
+    memset(&info.flags, 0, sizeof(info.flags));
+    smf_mbs_indiv_handle_n4_information(f.sess, &info);
+    CHECK(smf_mbs_sess_n19mb_has(f.mbs_sess, &upf_addr, 0x2468));
+
+    /* an MBS session that this MB-SMF does not hold is none of its business */
+    info.id[0] ^= 0xff;
+    info.n19mb_dl_tunnel_presence = false;
+    info.flags.n19dtr = 1;
+    smf_mbs_indiv_handle_n4_information(f.sess, &info);
+    CHECK(smf_mbs_sess_n19mb_has(f.mbs_sess, &upf_addr, 0x2468));
+
+    CHECK(smf_mbs_n19mb_transport_configure("multicast"));
+    indiv_fixture_final(&f);
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.3.2: “the SMF shall send a PFCP Session Modification Request message to remove the DL PDR(s) that were
+ * created to receive the MBS session data, unless the SMF decides to keep the UPF receiving MBS Session data from N19mb, in which case
+ * the PDR shall be associated with a FAR set to drop packets.” A UPF that refuses the association leaves the PDU session as it was. */
+static void test_refused_association_leaves_no_pdrs(void)
+{
+    indiv_fixture_t f;
+    smf_mbs_join_t *join;
+    int n_pdrs_before;
+
+    indiv_fixture_init(&f);
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    join = smf_mbs_sess_find_join(f.mbs_sess, f.sess->id);
+    CHECK(join != NULL && !join->n4_associated && !join->n4_pending);
+    if (!join) {
+        indiv_fixture_final(&f);
+        return;
+    }
+    n_pdrs_before = ogs_list_count(&f.sess->pfcp.pdr_list);
+
+    /* the request is on its way: the PDRs are in the PFCP session of the SMF */
+    CHECK(indiv_request(f.sess, f.mbs_sess, true) != NULL);
+    join->n4_associated = true;
+    join->n4_pending = true;
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before + 2);
+
+    /* the UPF refuses */
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(!join->n4_pending && !join->n4_associated);
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before);
+
+    /* it accepts: the PDRs stay, and nothing more is asked while the PDU session is where it should be */
+    CHECK(indiv_request(f.sess, f.mbs_sess, true) != NULL);
+    join->n4_associated = true;
+    join->n4_pending = true;
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(!join->n4_pending && join->n4_associated && (int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before + 2);
+    indiv_request(f.sess, f.mbs_sess, false);
+    join->n4_associated = false;
+
+    indiv_fixture_final(&f);
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.3.2: “the SMF shall send a PFCP Session Modification Request message to remove the DL PDR(s) that were
+ * created to receive the MBS session data, unless the SMF decides to keep the UPF receiving MBS Session data from N19mb, in which case
+ * the PDR shall be associated with a FAR set to drop packets.” The leave of the UE (smf_mbs_sess_remove_joined_ue()) is the first of the
+ * cases; a PDU session that is itself removed has its PFCP session deleted instead. */
+static void test_leaving_takes_the_dl_pdrs_out(void)
+{
+    indiv_fixture_t f;
+    smf_mbs_join_t *join;
+    ogs_sockaddr_t addr;
+    ogs_pfcp_xact_t *xact, *next;
+    int n_pdrs_before;
+
+    indiv_fixture_init(&f);
+    memset(&addr, 0, sizeof(addr));
+    addr.ogs_sa_family = AF_INET;
+    addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin.sin_port = htobe16(8805);
+    f.node.addr_list = &addr;
+    n_pdrs_before = ogs_list_count(&f.sess->pfcp.pdr_list);
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+
+    /* the NG-RAN node does not support MBS: the Session Modification Request that associates the PDU session is sent, and the DL PDRs
+     * of the session's data are in its PFCP session */
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    join = smf_mbs_sess_find_join(f.mbs_sess, f.sess->id);
+    CHECK(join != NULL && join->n4_associated);
+    xact = ogs_list_first(&f.node.local_list);
+    CHECK(ogs_list_count(&f.node.local_list) == 1 && xact != NULL);
+    if (xact)
+        CHECK(xact->modify_flags == OGS_PFCP_MODIFY_MBS_ASSOCIATE);
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before + 2);
+
+    /* the UE leaves: a Session Modification Request that removes them is sent to the UPF */
+    CHECK(smf_mbs_sess_remove_joined_ue(f.mbs_sess, f.sess->id));
+    xact = ogs_list_last(&f.node.local_list);
+    CHECK(ogs_list_count(&f.node.local_list) == 2 && xact != NULL);
+    if (xact)
+        CHECK(xact->modify_flags == OGS_PFCP_MODIFY_MBS_DISSOCIATE);
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_sess, f.sess->id));
+
+    /* the PDU session is removed (it has left the list of its UE), and its join goes with it: nothing is sent for it */
+    ogs_list_for_each_safe(&f.node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    smf_mbs_sess_add_joined_ue(f.mbs_sess, f.sess->id);
+    smf_mbs_indiv_sync(f.sess);
+    join = smf_mbs_sess_find_join(f.mbs_sess, f.sess->id);
+    CHECK(join != NULL && join->n4_associated && ogs_list_count(&f.node.local_list) == 1);
+    ogs_list_remove(&f.smf_ue->sess_list, f.sess);
+    CHECK(smf_mbs_sess_remove_joined_ue(f.mbs_sess, f.sess->id));
+    ogs_list_add(&f.smf_ue->sess_list, f.sess);
+    CHECK(ogs_list_count(&f.node.local_list) == 1);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_sess, f.sess->id));
+
+    ogs_list_for_each_safe(&f.node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    f.node.addr_list = NULL;
+    ogs_pfcp_xact_final();
+    indiv_fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -9381,6 +9856,12 @@ int main(void)
     test_shared_ngu_tunnel_of_a_multicast_session();
     test_n19mb_dl_tunnel_info();
     test_context_update_of_an_smf();
+    test_mbs_support_indicator_of_the_ng_ran_node();
+    test_individual_delivery_is_wanted();
+    test_association_request_of_the_pdu_session();
+    test_n19mb_tunnel_of_the_upf();
+    test_refused_association_leaves_no_pdrs();
+    test_leaving_takes_the_dl_pdrs_out();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 

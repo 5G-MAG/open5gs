@@ -114,6 +114,8 @@ typedef struct ogs_pfcp_xact_s {
 #define OGS_PFCP_MODIFY_N2_HANDOVER ((uint64_t)1<<24)
 #define OGS_PFCP_MODIFY_HANDOVER_CANCEL ((uint64_t)1<<25)
 #define OGS_PFCP_MODIFY_HOME_ROUTED_ROAMING ((uint64_t)1<<26)
+#define OGS_PFCP_MODIFY_MBS_ASSOCIATE ((uint64_t)1<<41) /* the PDU session is associated with an MBS session (DL PDRs of its data, N19mb) */
+#define OGS_PFCP_MODIFY_MBS_DISSOCIATE ((uint64_t)1<<42) /* the DL PDRs of an MBS session's data are removed from the PFCP session */
 #define OGS_PFCP_MODIFY_URR  ((uint64_t)1<<27) /* type of trigger */
 #define OGS_PFCP_MODIFY_URR_MEAS_METHOD ((uint64_t)1<<28)
 #define OGS_PFCP_MODIFY_URR_REPORT_TRIGGER ((uint64_t)1<<29)

@@ -49,11 +49,23 @@ extern "C" {
 typedef struct smf_mbs_join_s {
     ogs_lnode_t lnode;
     ogs_pool_id_t sess_id;
+
+    /* 5GC Individual MBS traffic delivery (mbs-indiv.h): the DL PDRs of the MBS session's data are in the PFCP session of the
+     * PDU session, and a PFCP request that puts them there or takes them away is on its way */
+    bool n4_associated;
+    bool n4_pending;
 } smf_mbs_join_t;
 
 bool smf_mbs_sess_add_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
 bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
 bool smf_mbs_sess_has_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
+/* The record of the join of the PDU session, NULL when it did not join the session */
+smf_mbs_join_t *smf_mbs_sess_find_join(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
+
+/* The part of the SMF that keeps state per join (mbs-indiv.h) is told of a leave, before the join is removed. It sets this itself,
+ * once it holds such state, so that this file needs no other part of the SMF. */
+typedef void (*smf_mbs_join_leave_f)(smf_mbs_sess_t *mbs_sess, smf_mbs_join_t *join);
+void smf_mbs_join_set_leave_callback(smf_mbs_join_leave_f callback);
 unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
 
 /* TS 23.247 V18.8.0 cl.7.2.1.3 step 4: "The SMF ... considers the UE as

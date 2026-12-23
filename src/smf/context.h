@@ -827,6 +827,9 @@ typedef struct smf_sess_s {
         /* what the target NG-RAN node said of PDU Set based Handling in the Handover Request Acknowledge: applied when the handover completes */
         bool pdu_set_known;
         bool pdu_set_ran_supported;
+        /* the same for the MBS Support Indicator (TS 38.413 V19.4.0 clause 8.4.2.2), which decides 5GC Individual MBS traffic delivery */
+        bool mbs_known;
+        bool mbs_ngran_supported;
         bool data_forwarding_not_possible;
         bool indirect_data_forwarding;
 
@@ -923,6 +926,11 @@ typedef struct smf_sess_s {
      * MBS container of the ACCEPT. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
     ogs_list_t mbs_join_request_list;
     bool mbs_join_decided;
+
+    /* What the NG-RAN node of the PDU session said of its support of MBS in its last PDU session resource response (MBS Support
+     * Indicator, smf_mbs_ngran_support_e of mbs-indiv.h): the MBS session data of a joined multicast MBS session is delivered
+     * individually, over the N3 tunnel of the PDU session, when it does not. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    int mbs_ngran_support;
 } smf_sess_t;
 
 /* TS 29.571 MbsQoSReq, as carried per media component in TS 29.532's MbsSession.mbsServInfo.mbsMediaComps
@@ -1015,6 +1023,18 @@ typedef struct smf_mbs_dl_tunnel_s {
     uint32_t teid;
     uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1 */
 } smf_mbs_dl_tunnel_t;
+
+/* The N19mb DL tunnel of a UPF that receives the data of a multicast MBS session for the PDU sessions it serves (5GC Individual MBS
+ * traffic delivery): the one tunnel per UPF that the UPF allocated and the SMF gave to the MB-SMF. The UPF is named by its PFCP node,
+ * a pointer that is only compared. */
+typedef struct smf_mbs_n19mb_upf_s {
+    ogs_lnode_t lnode;
+
+    const ogs_pfcp_node_t *node;
+    ogs_ip_t addr;
+    uint32_t teid;
+    bool started;               /* the MB-SMF was asked to send the MBS session data to it */
+} smf_mbs_n19mb_upf_t;
 
 /* The most AMF instances of one multicast MBS session that are sent a request at once */
 #define SMF_MBS_MAX_SHARED_AMFS 16
@@ -1121,6 +1141,9 @@ typedef struct smf_mbs_sess_s {
     /* the N3mb DL tunnels the NG-RANs gave (unicast transport between the MB-UPF and the NG-RAN) */
     ogs_list_t dl_tunnel_list;
     uint16_t next_dl_tunnel_id;
+
+    /* the N19mb DL tunnels of the UPFs that receive the session for the PDU sessions that joined it (list of smf_mbs_n19mb_upf_t) */
+    ogs_list_t n19mb_upf_list;
 
     // Multicast specific
     OpenAPI_mbs_session_activity_status_e activity_status;

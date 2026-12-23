@@ -21,6 +21,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-path.h"
+#include "mbs-indiv.h"
 
 /*
  * TS 38.413 V19.1.0 clause 9.3.1.267: the NG-RAN node tells per QoS flow whether the ECN marking or congestion information reporting
@@ -269,6 +270,8 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
 
     handle_l4s_status_ext(sess, message.iE_Extensions, true);
     handle_pdu_set_indicator_ext(sess, message.iE_Extensions, true);
+    smf_mbs_indiv_ngran_support(sess, smf_mbs_ngran_support_in_extensions(
+                message.iE_Extensions, SMF_MBS_SUPPORT_SETUP_RESPONSE));
 
     rv = OGS_ERROR;
 
@@ -796,6 +799,8 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
 
     handle_l4s_status_ext(sess, message.iE_Extensions, false);
     handle_pdu_set_indicator_ext(sess, message.iE_Extensions, false);
+    smf_mbs_indiv_ngran_support(sess, smf_mbs_ngran_support_in_extensions(
+                message.iE_Extensions, SMF_MBS_SUPPORT_MODIFY_RESPONSE));
 
     rv = OGS_ERROR;
 
@@ -961,6 +966,8 @@ int ngap_handle_path_switch_request_transfer(
     }
 
     handle_pdu_set_indicator_handover(sess, message.iE_Extensions, true);
+    smf_mbs_indiv_ngran_support(sess, smf_mbs_ngran_support_in_extensions(
+                message.iE_Extensions, SMF_MBS_SUPPORT_PATH_SWITCH_REQUEST));
 
     rv = OGS_ERROR;
 
@@ -1232,6 +1239,10 @@ int ngap_handle_handover_request_ack(
     }
 
     handle_pdu_set_indicator_handover(sess, message.iE_Extensions, false);
+    /* the target NG-RAN node's support applies when the handover completes (nsmf-handler.c) */
+    sess->handover.mbs_known = true;
+    sess->handover.mbs_ngran_supported = smf_mbs_ngran_support_in_extensions(
+            message.iE_Extensions, SMF_MBS_SUPPORT_HANDOVER_REQUEST_ACK);
 
     rv = OGS_ERROR;
 

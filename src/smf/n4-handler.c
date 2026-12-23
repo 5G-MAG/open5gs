@@ -22,6 +22,7 @@
 #include "pfcp-path.h"
 #include "gtp-path.h"
 #include "n4-handler.h"
+#include "mbs-indiv.h"
 #include "binding.h"
 #include "sbi-path.h"
 #include "ngap-path.h"
@@ -194,6 +195,9 @@ uint8_t smf_5gc_n4_handle_session_establishment_response(
     }
 
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+        /* the DL PDRs of an MBS session's data are not the PDU session's own tunnels */
+        if (pdr->mbs.presence)
+            continue;
         far = pdr->far;
         ogs_assert(far);
 
@@ -332,6 +336,21 @@ void smf_5gc_n4_handle_session_modification_response(
             if (qos_flow)
                 ogs_list_add(&sess->qos_flow_to_modify_list, &qos_flow->to_modify_node);
         }
+    }
+
+    /* The association of the PDU session with a multicast MBS session, or its end: the answer tells of the N19mb DL tunnel of the UPF */
+    if (flags & (OGS_PFCP_MODIFY_MBS_ASSOCIATE | OGS_PFCP_MODIFY_MBS_DISSOCIATE)) {
+        uint8_t cause = rsp->cause.presence ? rsp->cause.u8 : OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+
+        ogs_pfcp_xact_commit(xact);
+        if (!sess) {
+            ogs_error("No Context");
+            return;
+        }
+        if (cause == OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+            smf_mbs_indiv_handle_response_informations(sess, rsp->mbs_session_n4_information);
+        smf_mbs_indiv_handle_response(sess, OGS_POINTER_TO_UINT(xact->data), (flags & OGS_PFCP_MODIFY_MBS_ASSOCIATE) != 0, cause);
+        return;
     }
 
     /* The ECN marking for L4S of a QER: nothing to read in the answer */
@@ -1193,6 +1212,10 @@ int smf_5gc_n4_handle_session_deletion_response(
     status = OGS_SBI_HTTP_STATUS_OK;
 
     ogs_assert(sess);
+
+    /* The UPF tells whether the N19mb DL tunnel of an MBS session goes with the PFCP session. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+    if (rsp->cause.presence && rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        smf_mbs_indiv_handle_response_informations(sess, rsp->mbs_session_n4_information);
 
     if (rsp->cause.presence) {
         if (rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {

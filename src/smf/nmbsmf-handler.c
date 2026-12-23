@@ -32,6 +32,7 @@
 #include "mbs-ctxsubsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-n19mb.h"
+#include "mbs-indiv.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -1523,6 +1524,7 @@ bool smf_nmbsmf_handle_mbs_session_release(
     }
 
     mbs_sess->release_triggered = true;
+    smf_mbs_indiv_session_changed(mbs_sess);
 
     /* TS 23.247 V18.8.0 clause 7.1.1.5 (MBS Session Deletion with PCC): "The MB-SMF sends the Npcf_MBSPolicyControl_Delete
      * Request to request the deletion of the SM Policy Association with the PCF.", then steps "Same as steps 5-14 in
@@ -1970,7 +1972,8 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
             smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ);
         /* clause 7.2.5.3 step 5: "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the
          * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the
-         * AMFs." Steps 3 and 4 (the notification of the SMFs, for 5GC individual MBS traffic delivery) are not done. */
+         * AMFs." Steps 3 and 4, the notification of the SMFs for 5GC individual MBS traffic delivery, are the SMF's own
+         * work here (smf_mbs_indiv_session_changed()). */
         if (applied && deactivation_started)
             smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ);
         /* clause 7.2.5.2 step 15: "The MB-SMF sends N4mb Session Modification Request to the MB-UPF to forward the
@@ -1983,6 +1986,11 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
          * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
         if (applied && (activation_started || deactivation_started))
             smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_STATUS_INFO, NULL);
+
+        /* The PDU sessions that receive the session individually: the DL PDRs go with the deactivation and come back with the
+         * activation. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        if (applied && (activation_started || deactivation_started))
+            smf_mbs_indiv_session_changed(mbs_sess);
 
         if (applied && activation_started) {
             int r_egr = smf_sbi_old_discover_and_send(
@@ -2280,7 +2288,6 @@ static bool context_update_take_shared_ngu(smf_mbs_sess_t *mbs_sess, const OpenA
 static bool context_update_of_smf(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_sess_t *mbs_sess,
         OpenAPI_nmbsmf_context_update_req_data_t *request)
 {
-    smf_mbs_tunnel_changes_t changes;
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
     OpenAPI_nmbsmf_context_update_rsp_data_t *rsp_data = NULL;
@@ -2295,7 +2302,6 @@ static bool context_update_of_smf(ogs_sbi_stream_t *stream, ogs_sbi_message_t *m
     ogs_assert(mbs_sess);
     ogs_assert(request);
 
-    memset(&changes, 0, sizeof(changes));
     memset(&addr, 0, sizeof(addr));
 
     /* An SMF names the action, and it updates the context of a multicast MBS session.
@@ -2324,13 +2330,7 @@ static bool context_update_of_smf(ogs_sbi_stream_t *stream, ogs_sbi_message_t *m
             return false;
         }
 
-        if (start)
-            smf_mbs_sess_n19mb_start(mbs_sess, &addr, teid, &changes);
-        else
-            smf_mbs_sess_n19mb_terminate(mbs_sess, &addr, teid, &changes);
-        if (changes.count && smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) != 0)
-            ogs_error("ContextUpdate of an SMF: the MB-UPF could not be told of every N19mb tunnel change of mbsSessionRef[%s]",
-                    mbs_sess->mbs_session_ref);
+        smf_mbs_sess_n19mb_apply(mbs_sess, start, &addr, teid);
 
         /* Nothing more to return to the SMF. Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
         memset(&sendmsg, 0, sizeof(sendmsg));

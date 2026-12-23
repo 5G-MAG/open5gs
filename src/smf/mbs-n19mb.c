@@ -26,6 +26,29 @@
 #define F_TEID_IE_TYPE      87
 #define F_TEID_IE_HDR_LEN   4
 
+/* Operator policy (smf.yaml `mbsN19mbTransport`): the UPFs that receive the data of a multicast MBS session for the PDU sessions they
+ * serve do so over unicast transport (an N19mb DL tunnel of the UPF), where the default is the multicast transport that the MB-UPF
+ * offers. */
+static bool n19mb_unicast;
+
+bool smf_mbs_n19mb_transport_configure(const char *value)
+{
+    if (!value)
+        return false;
+    if (!strcmp(value, "unicast"))
+        n19mb_unicast = true;
+    else if (!strcmp(value, "multicast"))
+        n19mb_unicast = false;
+    else
+        return false;
+    return true;
+}
+
+bool smf_mbs_n19mb_unicast_configured(void)
+{
+    return n19mb_unicast;
+}
+
 bool smf_mbs_n19mb_parse_dl_tunnel_info(const char *dl_tunnel_info, ogs_ip_t *addr, uint32_t *teid, const char **detail)
 {
     uint8_t *octets = NULL;
@@ -181,6 +204,25 @@ int smf_mbs_sess_n19mb_terminate(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr,
 
     tunnel_key(key, sizeof(key), addr, teid);
     return smf_mbs_sess_release_shared_ngu_tunnel(mbs_sess, key, changes);
+}
+
+int smf_mbs_sess_n19mb_apply(smf_mbs_sess_t *mbs_sess, bool start, const ogs_ip_t *addr, uint32_t teid)
+{
+    smf_mbs_tunnel_changes_t changes;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(addr);
+
+    memset(&changes, 0, sizeof(changes));
+    if (start)
+        smf_mbs_sess_n19mb_start(mbs_sess, addr, teid, &changes);
+    else
+        smf_mbs_sess_n19mb_terminate(mbs_sess, addr, teid, &changes);
+    if (changes.count && smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) != 0) {
+        ogs_error("the MB-UPF could not be told of every N19mb tunnel change of mbsSessionRef[%s]", mbs_sess->mbs_session_ref);
+        return OGS_ERROR;
+    }
+    return OGS_OK;
 }
 
 bool smf_mbs_sess_n19mb_has(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid)

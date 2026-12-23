@@ -33,6 +33,11 @@ extern "C" {
  * when unicast transport is used over N19mb.
  */
 
+/* The configuration smf.mbsN19mbTransport: "multicast" (the default) or "unicast"; false is returned, and the setting left, for any other
+ * value. Whether the UPFs of PDU sessions that receive a multicast MBS session individually are to do so over unicast transport. */
+bool smf_mbs_n19mb_transport_configure(const char *value);
+bool smf_mbs_n19mb_unicast_configured(void);
+
 /* The DL F-TEID of the UPF that the dlTunnelInfo attribute carries: Base64 characters that encode the F-TEID information element
  * from octet 1 (type, length, instance, flags with the Interface Type, TEID, addresses). Returns false when it is not usable,
  * with the reason in *detail (a string constant).
@@ -53,6 +58,10 @@ int smf_mbs_sess_n19mb_start(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uin
  * tunnel that is not in the context releases nothing. Returns the number of changes for the MB-UPF recorded in \p changes. */
 int smf_mbs_sess_n19mb_terminate(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid,
         smf_mbs_tunnel_changes_t *changes);
+
+/* Starts or terminates the data reception of the UPF with the DL F-TEID \p addr, \p teid and tells the MB-UPF: the ContextUpdate of an SMF
+ * as the MB-SMF performs it, which the SMF that is combined with the MB-SMF also calls itself. OGS_ERROR when the MB-UPF could not be told. */
+int smf_mbs_sess_n19mb_apply(smf_mbs_sess_t *mbs_sess, bool start, const ogs_ip_t *addr, uint32_t teid);
 
 /* Whether the context of the session holds the N19mb DL tunnel \p addr, \p teid */
 bool smf_mbs_sess_n19mb_has(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid);

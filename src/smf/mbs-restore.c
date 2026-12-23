@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "mbs-indiv.h"
 #include "mbs-restore.h"
 #include "mbs-n3mb.h"
 #include "mbs-ctxsubsc.h"
@@ -712,6 +713,7 @@ void smf_mbs_sess_release_lost(smf_mbs_sess_t *mbs_sess)
         return;     /* an explicit release is already in flight */
     mbs_sess->release_triggered = true;
     mbs_sess->restoring = false;
+    smf_mbs_indiv_session_changed(mbs_sess);
 
     ogs_error("MBS Session mbsSessionRef[%s] lost at the MB-UPF -- releasing the SMF-side state so its TMGI/SSM can "
             "be reused", mbs_sess->mbs_session_ref);

@@ -1,0 +1,102 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef SMF_MBS_INDIV_H
+#define SMF_MBS_INDIV_H
+
+#include "context.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * 5GC Individual MBS traffic delivery, the SMF side: a PDU session whose NG-RAN node does not support MBS receives the data of the
+ * multicast MBS sessions it joined over its own N3 tunnel. The SMF puts downlink PDRs for the data of each such MBS session into the
+ * PFCP session of the PDU session (MBS Session N4 Control Information), the UPF receives the data from the MB-UPF over N19mb, and the
+ * SMF, combined with the MB-SMF, tells the MB-UPF where to send it (ContextUpdate of an SMF).
+ */
+
+/* What the NG-RAN node of a PDU session said of its support of MBS (smf_sess_t.mbs_ngran_support) */
+typedef enum smf_mbs_ngran_support_e {
+    SMF_MBS_NGRAN_SUPPORT_UNKNOWN = 0,      /* no response of the NG-RAN node yet */
+    SMF_MBS_NGRAN_SUPPORT_YES,              /* it gave the MBS Support Indicator */
+    SMF_MBS_NGRAN_SUPPORT_NO,               /* it did not */
+} smf_mbs_ngran_support_e;
+
+/* The transfers of the PDU session resource procedures that the MBS Support Indicator is an extension of */
+typedef enum smf_mbs_support_transfer_e {
+    SMF_MBS_SUPPORT_SETUP_RESPONSE,         /* PDU Session Resource Setup Response Transfer */
+    SMF_MBS_SUPPORT_MODIFY_RESPONSE,        /* PDU Session Resource Modify Response Transfer */
+    SMF_MBS_SUPPORT_PATH_SWITCH_REQUEST,    /* Path Switch Request Transfer */
+    SMF_MBS_SUPPORT_HANDOVER_REQUEST_ACK,   /* Handover Request Acknowledge Transfer */
+} smf_mbs_support_transfer_e;
+
+struct NGAP_ProtocolExtensionContainer;
+
+/* Whether the extensions of the transfer hold the MBS Support Indicator: the NG-RAN node supports MBS.
+ * Basis: 3GPP TS 38.413 V19.4.0, clause 8.2.1.2. */
+bool smf_mbs_ngran_support_in_extensions(struct NGAP_ProtocolExtensionContainer *ext, smf_mbs_support_transfer_e transfer);
+
+/* Whether the data of the MBS session is delivered to the PDU session individually: the PDU session joined it, its NG-RAN node did
+ * not give the MBS Support Indicator, the session is not deactivated or being released, and the UPF of the PDU session supports it.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+bool smf_mbs_indiv_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
+/* The NG-RAN node of the PDU session answered: with the MBS Support Indicator, or without. What is to change at the UPF follows. */
+void smf_mbs_indiv_ngran_support(smf_sess_t *sess, bool supported);
+
+/* Puts the PFCP session of the PDU session right: the DL PDRs of every joined MBS session that is delivered individually, and none of
+ * the others. */
+void smf_mbs_indiv_sync(smf_sess_t *sess);
+
+/* The MBS session was activated or deactivated, or is released: the PDU sessions that joined it follow */
+void smf_mbs_indiv_session_changed(smf_mbs_sess_t *mbs_sess);
+
+/* The PDU session leaves the MBS session (smf_mbs_sess_remove_joined_ue() tells it, before the join is removed): the DL PDRs of the
+ * session's data go, unless the PDU session itself is removed */
+void smf_mbs_indiv_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
+/* Whether the UPF is given the Multicast Transport Information of the MBS session: the MB-UPF gave a multicast address and the SMF is not
+ * configured for unicast transport over N19mb. */
+bool smf_mbs_indiv_multicast_transport(smf_mbs_sess_t *mbs_sess);
+
+/* The DL PDRs for the data of the MBS session in the PFCP session of the PDU session: created (one per multicast QoS flow, each with the
+ * QFI of the flow, the N3 FAR and the QER of the default QoS flow), and found. The number of PDRs is returned. */
+int smf_mbs_indiv_create_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_pdr_t **pdrs, int max);
+int smf_mbs_indiv_find_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_pdr_t **pdrs, int max);
+
+/* The N19mb DL tunnel of the UPF that the SMF gave to the MB-SMF for the MBS session; NULL when there is none */
+smf_mbs_n19mb_upf_t *smf_mbs_indiv_find_upf(smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node);
+
+/* What the UPF reported for an MBS session in the response to the association, the dissociation or the deletion of a PFCP session: the
+ * N19mb DL tunnel it allocated is given to the MB-SMF, and a tunnel it removes is released there. */
+void smf_mbs_indiv_handle_n4_information(smf_sess_t *sess, const ogs_pfcp_mbs_session_n4_info_t *info);
+
+/* The MBS Session N4 Information IEs of a response (an array of OGS_PFCP_MAX_NUM_OF_MBS_N4_INFO) */
+void smf_mbs_indiv_handle_response_informations(smf_sess_t *sess, ogs_pfcp_tlv_mbs_session_n4_information_t *infos);
+
+/* The answer to the association (associate) or dissociation of the PDU session with the MBS session came with the Cause */
+void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, bool associate, uint8_t cause);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SMF_MBS_INDIV_H */

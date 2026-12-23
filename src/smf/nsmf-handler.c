@@ -26,6 +26,7 @@
 #include "gsm-handler.h"
 #include "nudm-handler.h"
 #include "nsmf-handler.h"
+#include "mbs-indiv.h"
 
 bool smf_nsmf_handle_create_sm_context(
     smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
@@ -988,6 +989,12 @@ bool smf_nsmf_handle_update_sm_context(
                 smf_pdu_set_marking_update(sess);
             }
 
+            /* the multicast MBS sessions of the PDU session follow the target NG-RAN node: individually delivered or not any more */
+            if (sess->handover.mbs_known) {
+                sess->handover.mbs_known = false;
+                smf_mbs_indiv_ngran_support(sess, sess->handover.mbs_ngran_supported);
+            }
+
             ogs_list_for_each(&sess->bearer_list, qos_flow) {
                 ogs_pfcp_far_t *dl_far = qos_flow->dl_far;
                 ogs_assert(dl_far);
@@ -1041,6 +1048,7 @@ bool smf_nsmf_handle_update_sm_context(
 
             sess->handover.prepared = false;
             sess->handover.pdu_set_known = false;
+            sess->handover.mbs_known = false;
 
             ogs_list_for_each(&sess->bearer_list, qos_flow) {
                 ogs_pfcp_far_t *dl_far = qos_flow->dl_far;
