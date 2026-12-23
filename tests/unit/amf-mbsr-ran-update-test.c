@@ -4,7 +4,9 @@
  *
  * Cases of board 84 (card 375): bbda9a70cd0f (the update of the MBSR authorization information; may), with 83ff2b0f5fad
  * (the UE Configuration Update Command carries the MBSR authorization information; may).
- * The NGAP messages are read from what the AMF queued for the NG-RAN node.
+ * Cases of board 84 (card 368): 746a1d429dd8 (the context of the UE in the NG-RAN node carries the authorization of the
+ * mobile IAB-node; shall).
+ * The NGAP messages are read from what the AMF queued for the NG-RAN node, or from what the builders of the AMF return.
  *
  * Self-contained (its own main): `meson test amf-mbsr-ran-update`.
  */
@@ -18,6 +20,7 @@
 #include "gmm-build.h"
 #include "gmm-handler.h"
 #include "ngap-handler.h"
+#include "ngap-build.h"
 #include "nas-path.h"
 #include "metrics.h"
 
@@ -359,6 +362,123 @@ static void test_bbda9a70cd0f_83ff2b0f5fad_the_ng_ran_node_is_told_of_the_change
     }
 }
 
+/* The Mobile IAB Authorized IE of an INITIAL CONTEXT SETUP REQUEST or a UE CONTEXT MODIFICATION REQUEST as the NG-RAN node
+ * decodes it: -1 for a message without it, -2 for one that is not that message, else the value of the IE. The buffer is
+ * freed. */
+static int mobile_iab_authorized_of(ogs_pkbuf_t *pkbuf, long procedure_code)
+{
+    ogs_ngap_message_t decoded;
+    int value = -1, i;
+
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return -2;
+    memset(&decoded, 0, sizeof(decoded));
+    if (ogs_ngap_decode(&decoded, pkbuf) != OGS_OK || decoded.present != NGAP_NGAP_PDU_PR_initiatingMessage ||
+            decoded.choice.initiatingMessage->procedureCode != procedure_code) {
+        ogs_pkbuf_free(pkbuf);
+        ogs_ngap_free(&decoded);
+        return -2;
+    }
+
+    if (procedure_code == NGAP_ProcedureCode_id_InitialContextSetup) {
+        NGAP_InitialContextSetupRequest_t *message = decoded.choice.initiatingMessage->value.choice.InitialContextSetupRequest;
+
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message->protocolIEs); i++) {
+            NGAP_InitialContextSetupRequestIEs_t *ie = OGS_ASN_LIST_GET(message->protocolIEs, i);
+
+            if (ie->id == NGAP_ProtocolIE_ID_id_MobileIAB_Authorized) {
+                CHECK(ie->value.present == NGAP_InitialContextSetupRequestIEs__value_PR_MobileIAB_Authorized);
+                CHECK(ie->criticality == NGAP_Criticality_ignore);
+                value = *ie->value.choice.MobileIAB_Authorized;
+            }
+        }
+    } else {
+        NGAP_UEContextModificationRequest_t *message =
+            decoded.choice.initiatingMessage->value.choice.UEContextModificationRequest;
+
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message->protocolIEs); i++) {
+            NGAP_UEContextModificationRequestIEs_t *ie = OGS_ASN_LIST_GET(message->protocolIEs, i);
+
+            if (ie->id == NGAP_ProtocolIE_ID_id_MobileIAB_Authorized) {
+                CHECK(ie->value.present == NGAP_UEContextModificationRequestIEs__value_PR_MobileIAB_Authorized);
+                CHECK(ie->criticality == NGAP_Criticality_ignore);
+                value = *ie->value.choice.MobileIAB_Authorized;
+            }
+        }
+    }
+    ogs_pkbuf_free(pkbuf);
+    ogs_ngap_free(&decoded);
+    return value;
+}
+
+/* What the three builders of the AMF that set up or modify the context of the UE in the NG-RAN node carry as Mobile IAB
+ * Authorized IE for \p amf_ue: the one of the INITIAL CONTEXT SETUP REQUEST without a PDU session, the one with a PDU
+ * session, and the UE CONTEXT MODIFICATION REQUEST */
+static void context_messages(amf_ue_t *amf_ue, int *ue_ics, int *sess_ics, int *ue_mod)
+{
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    amf_sess_t *sess;
+
+    ogs_assert(ran_ue);
+    if (!amf_ue->guami)
+        amf_ue->guami = &amf_self()->served_guami[0];
+    sess = amf_sess_find_by_psi(amf_ue, 5);
+    if (!sess) {
+        sess = amf_sess_add(amf_ue, 5);
+        sess->s_nssai.sst = 1;
+        sess->s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    }
+
+    *ue_ics = mobile_iab_authorized_of(ngap_ue_build_initial_context_setup_request(amf_ue, NULL),
+            NGAP_ProcedureCode_id_InitialContextSetup);
+    *sess_ics = mobile_iab_authorized_of(ngap_sess_build_initial_context_setup_request(ran_ue, sess, NULL, NULL),
+            NGAP_ProcedureCode_id_InitialContextSetup);
+    *ue_mod = mobile_iab_authorized_of(ngap_build_ue_context_modification_request(amf_ue),
+            NGAP_ProcedureCode_id_UEContextModification);
+}
+
+/* TS 23.502 V19.10.0 clause 4.2.2.2.2: “The AMF shall trigger the setup of the UE context in NG-RAN, or modification of the UE context in NG-RAN if the initial setup is at step 9c, including an indication that the IAB-node is authorized or MBSR is authorized.”
+ * TS 38.413 V19.4.0 clause 8.3.1.2: “if supported, store the received Mobile IAB Authorization information in the UE context, and use it accordingly for the mobile IAB-MT;”
+ * TS 38.413 V19.4.0 clause 8.3.4.2: “if supported, store the received Mobile IAB Authorization information in the UE context.” */
+static void test_746a1d429dd8_the_context_of_an_mbsr_in_the_ng_ran_node_carries_its_authorization(void)
+{
+    amf_gnb_t *gnb = add_gnb(0x101, 4302);
+    amf_ue_t *mbsr, *plain;
+    int ue_ics, sess_ics, ue_mod;
+
+    gnb->sctp.type = SOCK_STREAM;
+
+    /* an MBSR the subscription of which allows to operate as one: all three messages say authorized */
+    mbsr = register_ue(gnb, 61, true, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, NULL);
+    CHECK(mbsr != NULL);
+    if (mbsr) {
+        set_subscription(mbsr, true);
+        context_messages(mbsr, &ue_ics, &sess_ics, &ue_mod);
+        CHECK(ue_ics == NGAP_MobileIAB_Authorized_authorized);
+        CHECK(sess_ics == NGAP_MobileIAB_Authorized_authorized);
+        CHECK(ue_mod == NGAP_MobileIAB_Authorized_authorized);
+
+        /* and when the subscription does not (the AMF of the MBSR gives the NG-RAN node the new state) */
+        set_subscription(mbsr, false);
+        context_messages(mbsr, &ue_ics, &sess_ics, &ue_mod);
+        CHECK(ue_ics == NGAP_MobileIAB_Authorized_not_authorized);
+        CHECK(sess_ics == NGAP_MobileIAB_Authorized_not_authorized);
+        CHECK(ue_mod == NGAP_MobileIAB_Authorized_not_authorized);
+    }
+
+    /* a UE that is no mobile IAB-node: no such IE */
+    plain = register_ue(gnb, 62, false, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, NULL);
+    CHECK(plain != NULL);
+    if (plain) {
+        set_subscription(plain, true);
+        context_messages(plain, &ue_ics, &sess_ics, &ue_mod);
+        CHECK(ue_ics == -1);
+        CHECK(sess_ics == -1);
+        CHECK(ue_mod == -1);
+    }
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -367,6 +487,7 @@ int main(void)
     }
 
     test_bbda9a70cd0f_83ff2b0f5fad_the_ng_ran_node_is_told_of_the_change_with_the_configuration_update_command();
+    test_746a1d429dd8_the_context_of_an_mbsr_in_the_ng_ran_node_carries_its_authorization();
 
     amf_context_final();
     ogs_sbi_context_final();

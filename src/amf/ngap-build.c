@@ -432,6 +432,24 @@ ogs_pkbuf_t *ngap_build_ran_configuration_update_failure(
     return ogs_ngap_encode(&pdu);
 }
 
+/* The Mobile IAB Authorized IE of the context of a UE that is a mobile IAB-node in the NG-RAN node, none (NULL) for any
+ * other UE.
+ * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.2.2.2. */
+static NGAP_MobileIAB_Authorized_t *build_mobile_iab_authorized(amf_ue_t *amf_ue)
+{
+    NGAP_MobileIAB_Authorized_t *MobileIAB_Authorized;
+    int authorization = amf_ue_mbsr_authorization(amf_ue);
+
+    if (authorization == AMF_MBSR_NO_INFORMATION)
+        return NULL;
+
+    MobileIAB_Authorized = CALLOC(1, sizeof(*MobileIAB_Authorized));
+    ogs_assert(MobileIAB_Authorized);
+    *MobileIAB_Authorized = authorization == AMF_MBSR_AUTHORIZED ?
+        NGAP_MobileIAB_Authorized_authorized : NGAP_MobileIAB_Authorized_not_authorized;
+    return MobileIAB_Authorized;
+}
+
 ogs_pkbuf_t *ngap_build_downlink_nas_transport(
     ran_ue_t *ran_ue, amf_ue_t *amf_ue,
     ogs_pkbuf_t *gmmbuf, bool ue_ambr, bool allowed_nssai)
@@ -640,6 +658,7 @@ ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
     NGAP_UESecurityCapabilities_t *UESecurityCapabilities = NULL;
     NGAP_SecurityKey_t *SecurityKey = NULL;
     NGAP_MaskedIMEISV_t *MaskedIMEISV = NULL;
+    NGAP_MobileIAB_Authorized_t *MobileIAB_Authorized = NULL;
     NGAP_NAS_PDU_t *NAS_PDU = NULL;
 
     ogs_assert(amf_ue);
@@ -955,6 +974,17 @@ ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
         memcpy(MaskedIMEISV->buf, amf_ue->masked_imeisv, MaskedIMEISV->size);
     }
 
+    if ((MobileIAB_Authorized = build_mobile_iab_authorized(amf_ue))) {
+        ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_Authorized;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_InitialContextSetupRequestIEs__value_PR_MobileIAB_Authorized;
+        ie->value.choice.MobileIAB_Authorized = MobileIAB_Authorized;
+    }
+
     if (gmmbuf) {
         ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
         ogs_assert(ie);
@@ -992,6 +1022,7 @@ ogs_pkbuf_t *ngap_build_ue_context_modification_request(amf_ue_t *amf_ue)
     NGAP_UEAggregateMaximumBitRate_t *UEAggregateMaximumBitRate = NULL;
     NGAP_UESecurityCapabilities_t *UESecurityCapabilities = NULL;
     NGAP_SecurityKey_t *SecurityKey = NULL;
+    NGAP_MobileIAB_Authorized_t *MobileIAB_Authorized = NULL;
 
     ogs_assert(amf_ue);
     ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
@@ -1139,6 +1170,17 @@ ogs_pkbuf_t *ngap_build_ue_context_modification_request(amf_ue_t *amf_ue)
     SecurityKey->bits_unused = 0;
     memcpy(SecurityKey->buf, amf_ue->kgnb, SecurityKey->size);
 
+    if ((MobileIAB_Authorized = build_mobile_iab_authorized(amf_ue))) {
+        ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_Authorized;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_MobileIAB_Authorized;
+        ie->value.choice.MobileIAB_Authorized = MobileIAB_Authorized;
+    }
+
     return ogs_ngap_encode(&pdu);
 }
 
@@ -1165,6 +1207,7 @@ ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
     NGAP_UESecurityCapabilities_t *UESecurityCapabilities = NULL;
     NGAP_SecurityKey_t *SecurityKey = NULL;
     NGAP_MaskedIMEISV_t *MaskedIMEISV = NULL;
+    NGAP_MobileIAB_Authorized_t *MobileIAB_Authorized = NULL;
 
     ogs_assert(sess);
     amf_ue = amf_ue_find_by_id(sess->amf_ue_id);
@@ -1459,6 +1502,17 @@ ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
         ogs_asn_buffer_to_OCTET_STRING(
                 amf_ue->ueRadioCapability.buf, amf_ue->ueRadioCapability.size,
                 UERadioCapability);
+    }
+
+    if ((MobileIAB_Authorized = build_mobile_iab_authorized(amf_ue))) {
+        ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_Authorized;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_InitialContextSetupRequestIEs__value_PR_MobileIAB_Authorized;
+        ie->value.choice.MobileIAB_Authorized = MobileIAB_Authorized;
     }
 
     if (amf_ue->masked_imeisv_len) {
