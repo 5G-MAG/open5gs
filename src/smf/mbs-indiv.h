@@ -54,6 +54,10 @@ struct NGAP_ProtocolExtensionContainer;
  * Basis: 3GPP TS 38.413 V19.4.0, clause 8.2.1.2. */
 bool smf_mbs_ngran_support_in_extensions(struct NGAP_ProtocolExtensionContainer *ext, smf_mbs_support_transfer_e transfer);
 
+/* The same with the value of the indicator: 0 for no indicator (the NG-RAN node does not support MBS), 1 for multicast MBS support, 2 for
+ * multicast MBS support with reception in RRC_INACTIVE state. Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.210. */
+int smf_mbs_ngran_support_level_in_extensions(struct NGAP_ProtocolExtensionContainer *ext, smf_mbs_support_transfer_e transfer);
+
 /* Whether the data of the MBS session is delivered to the PDU session individually: the PDU session joined it, its NG-RAN node did
  * not give the MBS Support Indicator, the session is not deactivated or being released, and the UPF of the PDU session supports it.
  * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
@@ -61,6 +65,10 @@ bool smf_mbs_indiv_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
 
 /* The NG-RAN node of the PDU session answered: with the MBS Support Indicator, or without. What is to change at the UPF follows. */
 void smf_mbs_indiv_ngran_support(smf_sess_t *sess, bool supported);
+
+/* The same with the level of the indicator (smf_mbs_ngran_support_level_in_extensions()): what the NG-RAN node said of reception in
+ * RRC_INACTIVE state is kept as well. */
+void smf_mbs_indiv_ngran_support_level(smf_sess_t *sess, int level);
 
 /* Puts the PFCP session of the PDU session right: the DL PDRs of every joined MBS session that is delivered individually, and none of
  * the others. */

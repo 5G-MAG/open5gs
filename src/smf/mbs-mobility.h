@@ -31,14 +31,16 @@ extern "C" {
  * (the 5GC Individual MBS traffic delivery is in use) to one that does. The NG-RAN node tells that it supports MBS in the Path Switch
  * Request; the SMF acknowledges the path switch, then modifies the PDU session at the target node with the multicast MBS session
  * information, and changes the delivery to the shared one when the node has answered.
- * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.4.
+ * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.3.4 and 7.2.3.8.1.
  */
 
-/* The Path Switch Request Transfer of the PDU session was read: \p supported tells whether the target NG-RAN node gave the MBS Support
- * Indicator. The delivery is changed at once, except when the source node did not support MBS, the target node does and the PDU session
- * joined multicast MBS sessions: the individual delivery goes on until the target node has answered the modification of the PDU session,
- * which smf_mbs_mobility_path_switch_acknowledged() triggers. */
-void smf_mbs_mobility_path_switch_support(smf_sess_t *sess, bool supported);
+/* The Path Switch Request Transfer of the PDU session was read: \p level tells what the target NG-RAN node said in the MBS Support
+ * Indicator (smf_mbs_ngran_support_level_in_extensions()). The delivery is changed at once, except when the source node did not support
+ * MBS, the target node does and the PDU session joined multicast MBS sessions: the individual delivery goes on until the target node has
+ * answered the modification of the PDU session, which smf_mbs_mobility_path_switch_acknowledged() triggers. The modification is also
+ * triggered for a target node that supports multicast reception in RRC_INACTIVE state when the source node did not and the UE has MBS
+ * assistance information for a multicast MBS session that it joined (mbs-assistance.h). */
+void smf_mbs_mobility_path_switch_support(smf_sess_t *sess, int level);
 
 /* The Path Switch Request Acknowledge of the PDU session went to the AMF: the modification of the PDU session at the target NG-RAN node,
  * with the multicast MBS sessions that the PDU session joined in the N2 SM information, is sent when the path switch asked for it. */

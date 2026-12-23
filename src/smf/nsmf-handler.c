@@ -992,7 +992,8 @@ bool smf_nsmf_handle_update_sm_context(
             /* the multicast MBS sessions of the PDU session follow the target NG-RAN node: individually delivered or not any more */
             if (sess->handover.mbs_known) {
                 sess->handover.mbs_known = false;
-                smf_mbs_indiv_ngran_support(sess, sess->handover.mbs_ngran_supported);
+                smf_mbs_indiv_ngran_support_level(sess, !sess->handover.mbs_ngran_supported ? 0 :
+                        sess->handover.mbs_ngran_rrc_inactive ? 2 : 1);
             }
 
             ogs_list_for_each(&sess->bearer_list, qos_flow) {

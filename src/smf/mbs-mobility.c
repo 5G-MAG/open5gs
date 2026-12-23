@@ -21,41 +21,56 @@
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "mbs-indiv.h"
+#include "mbs-assistance.h"
 #include "mbs-mobility.h"
 #include "namf-build.h"
 #include "ngap-build.h"
 #include "sbi-path.h"
 
-/* Whether the PDU session joined a multicast MBS session that is not being released */
-static bool joined_a_session(smf_sess_t *sess)
+/* Whether the PDU session joined a multicast MBS session that is not being released, and whether the UE has MBS assistance information
+ * for one of them (\p assistance_only) */
+static bool joined_a_session(smf_sess_t *sess, bool assistance_only)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
-        if (!mbs_sess->release_triggered && smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
+        if (mbs_sess->release_triggered || !smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
+            continue;
+        if (!assistance_only || (smf_ue && smf_ue_mbs_assistance_info(smf_ue, mbs_sess->tmgi)))
             return true;
     }
 
     return false;
 }
 
-void smf_mbs_mobility_path_switch_support(smf_sess_t *sess, bool supported)
+void smf_mbs_mobility_path_switch_support(smf_sess_t *sess, int level)
 {
+    bool supported = level > 0;
+
     ogs_assert(sess);
 
     sess->mbs_path_switch_pending = false;
 
-    /* The source NG-RAN node did not support MBS (the NG-RAN node that the PDU session had said so, or the one that did not say it),
-     * and the target node does: the data of the multicast MBS sessions reaches the UE over the N3 tunnel of the PDU session until the
-     * target node has the multicast MBS session information and has answered. The delivery is not changed at the Path Switch Request.
-     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.4. */
-    if (supported && sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_NO && !HOME_ROUTED_ROAMING_IN_VSMF(sess) &&
-            joined_a_session(sess)) {
-        sess->mbs_path_switch_pending = true;
-        return;
+    if (supported && !HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
+        /* The source NG-RAN node did not support MBS (the NG-RAN node that the PDU session had said so, or the one that did not say it),
+         * and the target node does: the data of the multicast MBS sessions reaches the UE over the N3 tunnel of the PDU session until
+         * the target node has the multicast MBS session information and has answered. The delivery is not changed at the Path Switch
+         * Request. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.4. */
+        if (sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_NO && joined_a_session(sess, false)) {
+            sess->mbs_path_switch_pending = true;
+            return;
+        }
+
+        /* The target node supports multicast reception in RRC_INACTIVE state and the source node did not: the modification of the PDU
+         * session gives it the MBS assistance information. The delivery is shared already.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.8.1. */
+        if (sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_YES && level >= 2 && !sess->mbs_ngran_rrc_inactive &&
+                joined_a_session(sess, true))
+            sess->mbs_path_switch_pending = true;
     }
 
-    smf_mbs_indiv_ngran_support(sess, supported);
+    smf_mbs_indiv_ngran_support_level(sess, level);
 }
 
 void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess)

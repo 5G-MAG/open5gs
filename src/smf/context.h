@@ -830,6 +830,7 @@ typedef struct smf_sess_s {
         /* the same for the MBS Support Indicator (TS 38.413 V19.4.0 clause 8.4.2.2), which decides 5GC Individual MBS traffic delivery */
         bool mbs_known;
         bool mbs_ngran_supported;
+        bool mbs_ngran_rrc_inactive;
         bool data_forwarding_not_possible;
         bool indirect_data_forwarding;
 
@@ -945,6 +946,10 @@ typedef struct smf_sess_s {
     /* The Path Switch Request of an Xn handover came from a target NG-RAN node that supports MBS while the source node did not: the
      * modification of the PDU session at the target node is sent once the Path Switch Request Acknowledge is (mbs-mobility.h). */
     bool mbs_path_switch_pending;
+
+    /* Whether the NG-RAN node of the PDU session said, in the MBS Support Indicator, that it supports multicast reception in RRC_INACTIVE
+     * state (the value of the indicator is multicast_supported_with_reception_in_RRC_inactive). Basis: 3GPP TS 23.247 V19.3.0, clause 6.17. */
+    bool mbs_ngran_rrc_inactive;
 } smf_sess_t;
 
 /* TS 29.571 MbsQoSReq, as carried per media component in TS 29.532's MbsSession.mbsServInfo.mbsMediaComps

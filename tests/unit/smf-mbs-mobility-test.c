@@ -1,6 +1,7 @@
 /*
  * Unit test of the mobility of a UE that joined a multicast MBS session, at the SMF (src/smf): the Xn handover (Path Switch Request) from
- * an NG-RAN node that does not support MBS, where the 5GC Individual MBS traffic delivery is in use. The handlers are the real ones:
+ * an NG-RAN node that does not support MBS, where the 5GC Individual MBS traffic delivery is in use, and the MBS assistance information
+ * that the SMF gives to the NG-RAN node for the multicast MBS sessions that the UE joined. The handlers are the real ones:
  * ngap_handle_path_switch_request_transfer() reads a Path Switch Request Transfer that is encoded as the NG-RAN node does,
  * smf_5gc_n4_handle_session_modification_response() reads the answer of the UPF, and
  * ngap_handle_pdu_session_resource_modify_response_transfer() reads the answer of the NG-RAN node to the modification of the PDU session.
@@ -25,6 +26,8 @@
 #include "namf-build.h"
 #include "mbs-join.h"
 #include "mbs-indiv.h"
+#include "mbs-nas.h"
+#include "mbs-qosflow.h"
 
 static int checks, failures;
 
@@ -320,7 +323,7 @@ static ogs_pfcp_xact_t *xact_with(fixture_t *f, uint64_t flag)
 
 /* A Path Switch Request Transfer: the DL tunnel of the target NG-RAN node, the QoS flow accepted, and the MBS Support Indicator when
  * the target NG-RAN node supports MBS */
-static ogs_pkbuf_t *path_switch_request_transfer(smf_bearer_t *qos_flow, const char *ip, uint32_t teid, bool mbs_support)
+static ogs_pkbuf_t *path_switch_request_transfer_level(smf_bearer_t *qos_flow, const char *ip, uint32_t teid, int level)
 {
     NGAP_PathSwitchRequestTransfer_t message;
     NGAP_GTPTunnel_t *gTPTunnel = NULL;
@@ -341,7 +344,7 @@ static ogs_pkbuf_t *path_switch_request_transfer(smf_bearer_t *qos_flow, const c
     item->qosFlowIdentifier = qos_flow->qfi;
     ASN_SEQUENCE_ADD(&message.qosFlowAcceptedList->list, item);
 
-    if (mbs_support) {
+    if (level > 0) {
         NGAP_ProtocolExtensionContainer_14713P267_t *container = CALLOC(1, sizeof(*container));
         NGAP_PathSwitchRequestTransfer_ExtIEs_t *ext = CALLOC(1, sizeof(*ext));
 
@@ -349,12 +352,19 @@ static ogs_pkbuf_t *path_switch_request_transfer(smf_bearer_t *qos_flow, const c
         ext->criticality = NGAP_Criticality_ignore;
         ext->extensionValue.present = NGAP_PathSwitchRequestTransfer_ExtIEs__extensionValue_PR_MBS_SupportIndicator;
         ext->extensionValue.choice.MBS_SupportIndicator = CALLOC(1, sizeof(NGAP_MBS_SupportIndicator_t));
-        *ext->extensionValue.choice.MBS_SupportIndicator = NGAP_MBS_SupportIndicator_multicast_supported;
+        *ext->extensionValue.choice.MBS_SupportIndicator = level >= 2 ?
+            NGAP_MBS_SupportIndicator_multicast_supported_with_reception_in_RRC_inactive :
+            NGAP_MBS_SupportIndicator_multicast_supported;
         ASN_SEQUENCE_ADD(&container->list, ext);
         message.iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)container;
     }
 
     return ogs_asn_encode(&asn_DEF_NGAP_PathSwitchRequestTransfer, &message);
+}
+
+static ogs_pkbuf_t *path_switch_request_transfer(smf_bearer_t *qos_flow, const char *ip, uint32_t teid, bool mbs_support)
+{
+    return path_switch_request_transfer_level(qos_flow, ip, teid, mbs_support ? 1 : 0);
 }
 
 /* A PDU Session Resource Modify Response Transfer with the MBS Support Indicator, or without */
@@ -418,6 +428,144 @@ static bool modify_request_names(ogs_pkbuf_t *pkbuf, const ogs_tmgi_t *tmgi)
 static smf_mbs_join_t *join_of(fixture_t *f)
 {
     return smf_mbs_sess_find_join(f->mbs_sess, f->sess->id);
+}
+
+/* The UE has MBS subscription data that allows the multicast MBS session, and MBS assistance information for it when \p assistance is set */
+static void ue_subscription(fixture_t *f, bool assistance, const ogs_tmgi_t *other)
+{
+    const ogs_tmgi_t *tmgi = f->mbs_sess->tmgi;
+    char *mcc = ogs_plmn_id_mcc_string(&tmgi->plmn_id);
+    char *mnc = ogs_plmn_id_mnc_string(&tmgi->plmn_id);
+    char *id = ogs_msprintf("{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"%s\",\"mnc\":\"%s\"}}}",
+            tmgi->mbs_service_id, mcc, mnc);
+    char *other_id = NULL;
+    char *text = NULL;
+    cJSON *json = NULL;
+
+    if (other)
+        other_id = ogs_msprintf("{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"%s\",\"mnc\":\"%s\"}}}",
+                other->mbs_service_id, mcc, mnc);
+    text = ogs_msprintf("{\"mbsAllowed\":true,\"mbsSessionIdList\":[%s]%s%s%s}", id,
+            assistance || other ? ",\"ueMbsAssistanceInfo\":[" : "", assistance ? id : (other ? other_id : ""),
+            assistance || other ? "]" : "");
+    json = cJSON_Parse(text);
+    ogs_assert(json);
+    f->smf_ue->mbs_subscription_data = OpenAPI_mbs_subscription_data_parseFromJSON(json);
+    ogs_assert(f->smf_ue->mbs_subscription_data);
+    f->smf_ue->mbs_subscription_data_valid = true;
+    cJSON_Delete(json);
+    ogs_free(text);
+    ogs_free(id);
+    if (other_id)
+        ogs_free(other_id);
+    ogs_free(mcc);
+    ogs_free(mnc);
+}
+
+/* -1: the transfer has no item for the MBS session, 0: it has one without MBS Assistance Information, 1: with it */
+static int assistance_in_modify_request(ogs_pkbuf_t *pkbuf, const ogs_tmgi_t *tmgi)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    int result = -1, i, j;
+
+    memset(&message, 0, sizeof(message));
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message), pkbuf) != OGS_OK)
+        return -1;
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+        NGAP_MBSSessionSetuporModifyRequestList_t *list = NULL;
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList)
+            continue;
+        list = ie->value.choice.MBSSessionSetuporModifyRequestList;
+        for (j = 0; j < list->list.count; j++) {
+            NGAP_MBSSessionSetuporModifyRequestItem_t *item = list->list.array[j];
+            ogs_tmgi_t named;
+
+            memset(&named, 0, sizeof(named));
+            ogs_ngap_ASN_to_5gs_tmgi(&item->mBS_SessionID->tMGI, &named);
+            if (named.mbs_service_id && strcasecmp(named.mbs_service_id, tmgi->mbs_service_id) == 0) {
+                NGAP_ProtocolExtensionContainer_14713P218_t *container =
+                    (NGAP_ProtocolExtensionContainer_14713P218_t *)item->iE_Extensions;
+
+                result = 0;
+                if (container && container->list.count == 1) {
+                    NGAP_MBSSessionSetuporModifyRequestItem_ExtIEs_t *ext = container->list.array[0];
+
+                    if (ext->id == NGAP_ProtocolIE_ID_id_MBS_AssistanceInformation && ext->criticality == NGAP_Criticality_ignore &&
+                            ext->extensionValue.choice.MBS_AssistanceInformation &&
+                            *ext->extensionValue.choice.MBS_AssistanceInformation == NGAP_MBS_AssistanceInformation_true)
+                        result = 1;
+                }
+            }
+            ogs_free(named.mbs_service_id);
+        }
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    return result;
+}
+
+/* The same for the MBS Session Setup Request List of a PDU Session Resource Setup Request Transfer */
+static int assistance_in_setup_request(ogs_pkbuf_t *pkbuf, const ogs_tmgi_t *tmgi)
+{
+    NGAP_PDUSessionResourceSetupRequestTransfer_t message;
+    int result = -1, i, j;
+
+    memset(&message, 0, sizeof(message));
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message, sizeof(message), pkbuf) != OGS_OK)
+        return -1;
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceSetupRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+        NGAP_MBSSessionSetupRequestList_t *list = NULL;
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList)
+            continue;
+        list = ie->value.choice.MBSSessionSetupRequestList;
+        for (j = 0; j < list->list.count; j++) {
+            NGAP_MBSSessionSetupRequestItem_t *item = list->list.array[j];
+            ogs_tmgi_t named;
+
+            memset(&named, 0, sizeof(named));
+            ogs_ngap_ASN_to_5gs_tmgi(&item->mBS_SessionID->tMGI, &named);
+            if (named.mbs_service_id && strcasecmp(named.mbs_service_id, tmgi->mbs_service_id) == 0) {
+                NGAP_ProtocolExtensionContainer_14713P217_t *container =
+                    (NGAP_ProtocolExtensionContainer_14713P217_t *)item->iE_Extensions;
+
+                result = 0;
+                if (container && container->list.count == 1) {
+                    NGAP_MBSSessionSetupRequestItem_ExtIEs_t *ext = container->list.array[0];
+
+                    if (ext->id == NGAP_ProtocolIE_ID_id_MBS_AssistanceInformation && ext->criticality == NGAP_Criticality_ignore &&
+                            ext->extensionValue.choice.MBS_AssistanceInformation &&
+                            *ext->extensionValue.choice.MBS_AssistanceInformation == NGAP_MBS_AssistanceInformation_true)
+                        result = 1;
+                }
+            }
+            ogs_free(named.mbs_service_id);
+        }
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
+    return result;
+}
+
+/* The N2 SM information of the join of the UE to the multicast MBS session (the entry that the SMF builds from the PDU SESSION
+ * MODIFICATION REQUEST of the UE) */
+static ogs_pkbuf_t *join_transfer(fixture_t *f)
+{
+    smf_mbs_nas_session_info_t info;
+    ogs_list_t list;
+
+    memset(&info, 0, sizeof(info));
+    info.recognized = true;
+    info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+    info.mbs_sess_found = true;
+    info.tmgi = *f->mbs_sess->tmgi;
+    ogs_list_init(&list);
+    ogs_list_add(&list, &info.lnode);
+
+    return ngap_build_pdu_session_resource_modify_request_transfer(f->sess, false, &list);
 }
 
 /* The UPF answers the Session Modification Request of the transaction: accepted */
@@ -617,6 +765,249 @@ static void test_xn_handover_d6abe61b8b77_modifies_the_pdu_session_when_the_tunn
     fixture_final(&f);
 }
 
+/*
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “The SMF may also include the MBS assistance information for the MBS session in N2 SM Information, if
+ * the MBS subscription data from the UDM contains the MBS assistance information which includes the ID of the MBS session that the UE
+ * requests to join.”
+ * TS 38.413 V19.4.0 clause 9.3.1.263: “This IE provides MBS Assistance Information as specified in TS 38.300 [8] and TS 23.247 [44].”
+ */
+static void test_join_a570585c0609_gives_the_mbs_assistance_information_of_the_ue(void)
+{
+    fixture_t f;
+    ogs_pkbuf_t *pkbuf;
+    ogs_tmgi_t other;
+
+    fixture_init(&f);
+    memset(&other, 0, sizeof(other));
+    other.mbs_service_id = (char *)"0A0B0C";
+
+    /* the subscription data of the UE has assistance information that includes the session: the item has the IE */
+    ue_subscription(&f, true, NULL);
+    pkbuf = join_transfer(&f);
+    CHECK(assistance_in_modify_request(pkbuf, f.mbs_sess->tmgi) == 1);
+    ogs_pkbuf_free(pkbuf);
+    OpenAPI_mbs_subscription_data_free(f.smf_ue->mbs_subscription_data);
+    f.smf_ue->mbs_subscription_data = NULL;
+
+    /* assistance information for another MBS session only: the item names the session and has no IE */
+    ue_subscription(&f, false, &other);
+    pkbuf = join_transfer(&f);
+    CHECK(assistance_in_modify_request(pkbuf, f.mbs_sess->tmgi) == 0);
+    ogs_pkbuf_free(pkbuf);
+    OpenAPI_mbs_subscription_data_free(f.smf_ue->mbs_subscription_data);
+    f.smf_ue->mbs_subscription_data = NULL;
+
+    /* none at all */
+    ue_subscription(&f, false, NULL);
+    pkbuf = join_transfer(&f);
+    CHECK(assistance_in_modify_request(pkbuf, f.mbs_sess->tmgi) == 0);
+    ogs_pkbuf_free(pkbuf);
+
+    /* the data of the UE is not there (not fetched, or not valid): no IE */
+    f.smf_ue->mbs_subscription_data_valid = false;
+    pkbuf = join_transfer(&f);
+    CHECK(assistance_in_modify_request(pkbuf, f.mbs_sess->tmgi) == 0);
+    ogs_pkbuf_free(pkbuf);
+
+    fixture_final(&f);
+}
+
+/* TS 23.247 V19.3.0 clause 6.17: “The SMF provides the "MBS assistance information for the MBS session" to the NG-RAN as part of the
+ * associated PDU session information within the N2 SM information in the procedures where the associated PDU session information need
+ * be sent to NG-RAN node, e.g. PDU Session modification for UE joining, handover procedure as detailed in clause 7.2.1.3 and clause
+ * 7.2.3.8.1, respectively.” The PDU Session Resource Setup Request Transfer (service request, Handover Request) names the multicast MBS
+ * sessions that the PDU session joined. */
+static void test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_the_ue(void)
+{
+    fixture_t f;
+    ogs_pkbuf_t *pkbuf;
+
+    fixture_init(&f);
+    f.sess->session.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    f.qos_flow->qos.index = 9;
+    f.qos_flow->qos.arp.priority_level = 8;
+
+    ue_subscription(&f, true, NULL);
+    pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
+    CHECK(assistance_in_setup_request(pkbuf, f.mbs_sess->tmgi) == 1);
+    ogs_pkbuf_free(pkbuf);
+    OpenAPI_mbs_subscription_data_free(f.smf_ue->mbs_subscription_data);
+    f.smf_ue->mbs_subscription_data = NULL;
+
+    ue_subscription(&f, false, NULL);
+    pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
+    CHECK(assistance_in_setup_request(pkbuf, f.mbs_sess->tmgi) == 0);
+    ogs_pkbuf_free(pkbuf);
+
+    fixture_final(&f);
+}
+
+/* The multicast MBS session of another MB-SMF, which this SMF holds no context of and names by the QoS flows that the PDU session has for
+ * it (the HANDOVER REQUEST and the service request name it so): its item has the MBS Assistance Information when the UE has some for it. */
+static void test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_a_session_of_another_mb_smf(void)
+{
+    fixture_t f;
+    ogs_tmgi_t other;
+    smf_mbs_cons_flow_t flow;
+    ogs_list_t flows;
+    ogs_pkbuf_t *pkbuf;
+
+    fixture_init(&f);
+    f.sess->session.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    f.qos_flow->qos.index = 9;
+    f.qos_flow->qos.arp.priority_level = 8;
+    memset(&other, 0, sizeof(other));
+    other.mbs_service_id = (char *)"0A0B0C";
+    other.plmn_id = f.mbs_sess->tmgi->plmn_id;
+    memset(&flow, 0, sizeof(flow));
+    flow.qfi = 5;
+    flow.five_qi = 9;
+    flow.has_arp = true;
+    flow.arp_priority_level = 5;
+    ogs_list_init(&flows);
+    ogs_list_add(&flows, &flow.lnode);
+    CHECK(smf_mbs_assoc_flows_join_cons(f.sess, &other, &flows) == 1);
+
+    /* the UE has assistance information for that session only */
+    ue_subscription(&f, false, &other);
+    pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
+    CHECK(assistance_in_setup_request(pkbuf, &other) == 1);
+    CHECK(assistance_in_setup_request(pkbuf, f.mbs_sess->tmgi) == 0);
+    ogs_pkbuf_free(pkbuf);
+    OpenAPI_mbs_subscription_data_free(f.smf_ue->mbs_subscription_data);
+    f.smf_ue->mbs_subscription_data = NULL;
+
+    /* for the session of this SMF only: the item of the other session is named without it */
+    ue_subscription(&f, true, NULL);
+    pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
+    CHECK(assistance_in_setup_request(pkbuf, &other) == 0);
+    CHECK(assistance_in_setup_request(pkbuf, f.mbs_sess->tmgi) == 1);
+    ogs_pkbuf_free(pkbuf);
+
+    fixture_final(&f);
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.2.3.8.1: “For Xn-based handover or Connection Resume towards an target RAN node that supports MBS multicast
+ * with reception in RRC_INACTIVE state, if the source RAN does not support MBS multicast with reception in RRC_INACTIVE state, after
+ * successful handover the SMF triggers a modification of the associated PDU Session and provides the MBS Assistance Information in N2 SM
+ * Information.”
+ * The source NG-RAN node supports MBS but not reception in RRC_INACTIVE state (the shared delivery is in use): the Xn handover to a node
+ * that does, for a UE that has MBS assistance information for a session it joined.
+ */
+static void test_xn_handover_a570585c0609_to_a_node_with_rrc_inactive_reception_modifies_the_pdu_session(void)
+{
+    fixture_t f;
+    ogs_pfcp_xact_t *xact;
+
+    fixture_init(&f);
+    ue_subscription(&f, true, NULL);
+    smf_mbs_indiv_ngran_support_level(f.sess, 1);
+    drop_xacts(&f);
+    CHECK(f.sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_YES && !f.sess->mbs_ngran_rrc_inactive);
+
+    CHECK(ngap_handle_path_switch_request_transfer(f.sess, (ogs_sbi_stream_t *)&stream_marker,
+                path_switch_request_transfer_level(f.qos_flow, "10.9.9.6", 0x1006, 2)) == OGS_OK);
+    CHECK(f.sess->mbs_ngran_rrc_inactive);
+    xact = xact_with(&f, OGS_PFCP_MODIFY_XN_HANDOVER);
+    CHECK(xact != NULL);
+    if (xact)
+        upf_accepts(&f, xact);
+    CHECK(answered.count == 1 && answered.n2type == OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK);
+    CHECK(pushed.count == 1 && pushed.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(assistance_in_modify_request(pushed.n2smbuf, f.mbs_sess->tmgi) == 1);
+    CHECK(f.sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_YES);
+
+    /* the source node supported it already: nothing to give again */
+    forget_what_was_sent();
+    drop_xacts(&f);
+    CHECK(ngap_handle_path_switch_request_transfer(f.sess, (ogs_sbi_stream_t *)&stream_marker,
+                path_switch_request_transfer_level(f.qos_flow, "10.9.9.7", 0x1007, 2)) == OGS_OK);
+    xact = xact_with(&f, OGS_PFCP_MODIFY_XN_HANDOVER);
+    CHECK(xact != NULL);
+    if (xact)
+        upf_accepts(&f, xact);
+    CHECK(answered.count == 1);
+    CHECK(pushed.count == 0);
+
+    fixture_final(&f);
+}
+
+/* The same Xn handover for a UE that has no MBS assistance information for its sessions, and to a target node that supports MBS without
+ * reception in RRC_INACTIVE state: nothing to give. */
+static void test_xn_handover_a570585c0609_without_assistance_information_or_rrc_inactive_reception_triggers_no_modification(void)
+{
+    fixture_t f;
+    ogs_pfcp_xact_t *xact;
+
+    /* no assistance information */
+    fixture_init(&f);
+    ue_subscription(&f, false, NULL);
+    smf_mbs_indiv_ngran_support_level(f.sess, 1);
+    drop_xacts(&f);
+    CHECK(ngap_handle_path_switch_request_transfer(f.sess, (ogs_sbi_stream_t *)&stream_marker,
+                path_switch_request_transfer_level(f.qos_flow, "10.9.9.8", 0x1008, 2)) == OGS_OK);
+    xact = xact_with(&f, OGS_PFCP_MODIFY_XN_HANDOVER);
+    if (xact)
+        upf_accepts(&f, xact);
+    CHECK(answered.count == 1 && pushed.count == 0);
+    fixture_final(&f);
+
+    /* the target node supports MBS, not reception in RRC_INACTIVE state */
+    fixture_init(&f);
+    ue_subscription(&f, true, NULL);
+    smf_mbs_indiv_ngran_support_level(f.sess, 1);
+    drop_xacts(&f);
+    CHECK(ngap_handle_path_switch_request_transfer(f.sess, (ogs_sbi_stream_t *)&stream_marker,
+                path_switch_request_transfer_level(f.qos_flow, "10.9.9.9", 0x1009, 1)) == OGS_OK);
+    xact = xact_with(&f, OGS_PFCP_MODIFY_XN_HANDOVER);
+    if (xact)
+        upf_accepts(&f, xact);
+    CHECK(answered.count == 1 && pushed.count == 0);
+    CHECK(!f.sess->mbs_ngran_rrc_inactive);
+    fixture_final(&f);
+}
+
+/* An extension container of one of the four transfers, with one MBS Support Indicator extension IE of the value (NULL: no value) */
+#define LEVEL_EXT_CHECK(list_t, ie_t, field, transfer) do { \
+    list_t list; \
+    ie_t ie; \
+    ie_t *array[1] = { &ie }; \
+    NGAP_MBS_SupportIndicator_t value; \
+    memset(&list, 0, sizeof(list)); \
+    memset(&ie, 0, sizeof(ie)); \
+    list.list.array = (void *)array; \
+    list.list.count = 1; \
+    ie.id = NGAP_ProtocolIE_ID_id_MBS_SupportIndicator; \
+    value = NGAP_MBS_SupportIndicator_multicast_supported; \
+    ie.extensionValue.choice.field = &value; \
+    CHECK(smf_mbs_ngran_support_level_in_extensions((struct NGAP_ProtocolExtensionContainer *)&list, (transfer)) == 1); \
+    value = NGAP_MBS_SupportIndicator_multicast_supported_with_reception_in_RRC_inactive; \
+    CHECK(smf_mbs_ngran_support_level_in_extensions((struct NGAP_ProtocolExtensionContainer *)&list, (transfer)) == 2); \
+    ie.id = NGAP_ProtocolIE_ID_id_PDUSetbasedHandlingIndicator; \
+    CHECK(smf_mbs_ngran_support_level_in_extensions((struct NGAP_ProtocolExtensionContainer *)&list, (transfer)) == 0); \
+} while (0)
+
+/*
+ * TS 23.247 V19.3.0 clause 7.2.3.8.1: “During N2 handover, if the target NG-RAN node support MBS multicast with reception in RRC_INACTIVE
+ * state, it indicates to the SMF in the N2 SM information in the Handover Request Ack message that it supports MBS multicast with
+ * reception in RRC_INACTIVE state.”
+ * TS 38.413 V19.4.0 clause 9.3.1.210: the MBS Support Indicator IE says multicast supported, or multicast supported with reception in
+ * RRC_INACTIVE state. The level that the SMF takes from the IE in each of the four transfers where the NG-RAN node gives it.
+ */
+static void test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_inactive(void)
+{
+    LEVEL_EXT_CHECK(NGAP_ProtocolExtensionContainer_14713P315_t, NGAP_PDUSessionResourceSetupResponseTransfer_ExtIEs_t,
+            MBS_SupportIndicator, SMF_MBS_SUPPORT_SETUP_RESPONSE);
+    LEVEL_EXT_CHECK(NGAP_ProtocolExtensionContainer_14713P291_t, NGAP_PDUSessionResourceModifyResponseTransfer_ExtIEs_t,
+            MBS_SupportIndicator, SMF_MBS_SUPPORT_MODIFY_RESPONSE);
+    LEVEL_EXT_CHECK(NGAP_ProtocolExtensionContainer_14713P267_t, NGAP_PathSwitchRequestTransfer_ExtIEs_t,
+            MBS_SupportIndicator, SMF_MBS_SUPPORT_PATH_SWITCH_REQUEST);
+    LEVEL_EXT_CHECK(NGAP_ProtocolExtensionContainer_14713P144_t, NGAP_HandoverRequestAcknowledgeTransfer_ExtIEs_t,
+            MBS_SupportIndicator, SMF_MBS_SUPPORT_HANDOVER_REQUEST_ACK);
+    CHECK(smf_mbs_ngran_support_level_in_extensions(NULL, SMF_MBS_SUPPORT_SETUP_RESPONSE) == 0);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -632,6 +1023,12 @@ int main(void)
     test_xn_handover_to_a_node_without_mbs_support_keeps_the_individual_delivery();
     test_xn_handover_from_a_node_with_mbs_support_triggers_no_modification();
     test_xn_handover_d6abe61b8b77_modifies_the_pdu_session_when_the_tunnel_is_unchanged();
+    test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_inactive();
+    test_join_a570585c0609_gives_the_mbs_assistance_information_of_the_ue();
+    test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_the_ue();
+    test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_a_session_of_another_mb_smf();
+    test_xn_handover_a570585c0609_to_a_node_with_rrc_inactive_reception_modifies_the_pdu_session();
+    test_xn_handover_a570585c0609_without_assistance_information_or_rrc_inactive_reception_triggers_no_modification();
 
     printf("smf-mbs-mobility: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

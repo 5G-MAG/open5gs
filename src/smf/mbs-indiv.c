@@ -35,12 +35,21 @@ static const char *supi_of(smf_sess_t *sess)
     return smf_ue && smf_ue->supi ? smf_ue->supi : "-";
 }
 
-bool smf_mbs_ngran_support_in_extensions(struct NGAP_ProtocolExtensionContainer *ext, smf_mbs_support_transfer_e transfer)
+/* The level that the MBS Support Indicator IE gives: 2 for multicast reception in RRC_INACTIVE state too, 1 for multicast MBS support alone.
+ * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.210. */
+static int support_level_of(const NGAP_MBS_SupportIndicator_t *value)
+{
+    if (value && *value == NGAP_MBS_SupportIndicator_multicast_supported_with_reception_in_RRC_inactive)
+        return 2;
+    return 1;
+}
+
+int smf_mbs_ngran_support_level_in_extensions(struct NGAP_ProtocolExtensionContainer *ext, smf_mbs_support_transfer_e transfer)
 {
     int i;
 
     if (!ext)
-        return false;
+        return 0;
 
     /* The NG-RAN node that supports MBS gives the indicator, the others do not.
      * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.210. */
@@ -52,7 +61,7 @@ bool smf_mbs_ngran_support_in_extensions(struct NGAP_ProtocolExtensionContainer 
             NGAP_PDUSessionResourceSetupResponseTransfer_ExtIEs_t *ie = list->list.array[i];
 
             if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBS_SupportIndicator)
-                return true;
+                return support_level_of(ie->extensionValue.choice.MBS_SupportIndicator);
         }
         break;
     }
@@ -63,7 +72,7 @@ bool smf_mbs_ngran_support_in_extensions(struct NGAP_ProtocolExtensionContainer 
             NGAP_PDUSessionResourceModifyResponseTransfer_ExtIEs_t *ie = list->list.array[i];
 
             if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBS_SupportIndicator)
-                return true;
+                return support_level_of(ie->extensionValue.choice.MBS_SupportIndicator);
         }
         break;
     }
@@ -74,7 +83,7 @@ bool smf_mbs_ngran_support_in_extensions(struct NGAP_ProtocolExtensionContainer 
             NGAP_PathSwitchRequestTransfer_ExtIEs_t *ie = list->list.array[i];
 
             if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBS_SupportIndicator)
-                return true;
+                return support_level_of(ie->extensionValue.choice.MBS_SupportIndicator);
         }
         break;
     }
@@ -85,12 +94,17 @@ bool smf_mbs_ngran_support_in_extensions(struct NGAP_ProtocolExtensionContainer 
             NGAP_HandoverRequestAcknowledgeTransfer_ExtIEs_t *ie = list->list.array[i];
 
             if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBS_SupportIndicator)
-                return true;
+                return support_level_of(ie->extensionValue.choice.MBS_SupportIndicator);
         }
         break;
     }
     }
-    return false;
+    return 0;
+}
+
+bool smf_mbs_ngran_support_in_extensions(struct NGAP_ProtocolExtensionContainer *ext, smf_mbs_support_transfer_e transfer)
+{
+    return smf_mbs_ngran_support_level_in_extensions(ext, transfer) > 0;
 }
 
 bool smf_mbs_indiv_multicast_transport(smf_mbs_sess_t *mbs_sess)
@@ -388,6 +402,14 @@ void smf_mbs_indiv_ngran_support(smf_sess_t *sess, bool supported)
 
     sess->mbs_ngran_support = supported ? SMF_MBS_NGRAN_SUPPORT_YES : SMF_MBS_NGRAN_SUPPORT_NO;
     smf_mbs_indiv_sync(sess);
+}
+
+void smf_mbs_indiv_ngran_support_level(smf_sess_t *sess, int level)
+{
+    ogs_assert(sess);
+
+    sess->mbs_ngran_rrc_inactive = level >= 2;
+    smf_mbs_indiv_ngran_support(sess, level > 0);
 }
 
 void smf_mbs_indiv_session_changed(smf_mbs_sess_t *mbs_sess)

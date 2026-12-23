@@ -19,6 +19,7 @@
 
 #include "ngap-build.h"
 #include "mbs-nas.h"
+#include "mbs-assistance.h"
 #include "mbs-join.h"
 #include "mbs-qosflow.h"
 
@@ -443,6 +444,8 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
 
         item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
         ogs_assert(item->mBS_SessionID);
+        /* the MBS assistance information of the UE for the session, when it has some (mbs-assistance.h) */
+        smf_mbs_assistance_to_setup_item(item, sess, mbs_sess->tmgi);
         ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &item->mBS_SessionID->tMGI);
         associated_mbs_qos_flows_setup(item, sess, mbs_sess->tmgi);
     }
@@ -486,6 +489,7 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
 
         item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
         ogs_assert(item->mBS_SessionID);
+        smf_mbs_assistance_to_setup_item(item, sess, &flow->tmgi);
         ogs_ngap_5gs_tmgi_to_ASN(&flow->tmgi, &item->mBS_SessionID->tMGI);
         associated_mbs_qos_flows_setup(item, sess, &flow->tmgi);
     }
@@ -1103,6 +1107,9 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
             MBSSessionSetuporModifyRequestItem->mBS_SessionID =
                 CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_SessionID));
             ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_SessionID);
+            /* the MBS assistance information of the UE for the session, when it has some (mbs-assistance.h) */
+            smf_mbs_assistance_to_setup_or_modify_item(
+                    MBSSessionSetuporModifyRequestItem, sess, &mbs_nas_session_info->tmgi);
             ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
                     &MBSSessionSetuporModifyRequestItem->mBS_SessionID->tMGI);
 

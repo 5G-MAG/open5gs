@@ -272,7 +272,7 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
 
     handle_l4s_status_ext(sess, message.iE_Extensions, true);
     handle_pdu_set_indicator_ext(sess, message.iE_Extensions, true);
-    smf_mbs_indiv_ngran_support(sess, smf_mbs_ngran_support_in_extensions(
+    smf_mbs_indiv_ngran_support_level(sess, smf_mbs_ngran_support_level_in_extensions(
                 message.iE_Extensions, SMF_MBS_SUPPORT_SETUP_RESPONSE));
 
     rv = OGS_ERROR;
@@ -801,7 +801,7 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
 
     handle_l4s_status_ext(sess, message.iE_Extensions, false);
     handle_pdu_set_indicator_ext(sess, message.iE_Extensions, false);
-    smf_mbs_indiv_ngran_support(sess, smf_mbs_ngran_support_in_extensions(
+    smf_mbs_indiv_ngran_support_level(sess, smf_mbs_ngran_support_level_in_extensions(
                 message.iE_Extensions, SMF_MBS_SUPPORT_MODIFY_RESPONSE));
 
     rv = OGS_ERROR;
@@ -974,7 +974,7 @@ int ngap_handle_path_switch_request_transfer(
     }
 
     handle_pdu_set_indicator_handover(sess, message.iE_Extensions, true);
-    smf_mbs_mobility_path_switch_support(sess, smf_mbs_ngran_support_in_extensions(
+    smf_mbs_mobility_path_switch_support(sess, smf_mbs_ngran_support_level_in_extensions(
                 message.iE_Extensions, SMF_MBS_SUPPORT_PATH_SWITCH_REQUEST));
 
     rv = OGS_ERROR;
@@ -1250,8 +1250,12 @@ int ngap_handle_handover_request_ack(
     handle_pdu_set_indicator_handover(sess, message.iE_Extensions, false);
     /* the target NG-RAN node's support applies when the handover completes (nsmf-handler.c) */
     sess->handover.mbs_known = true;
-    sess->handover.mbs_ngran_supported = smf_mbs_ngran_support_in_extensions(
-            message.iE_Extensions, SMF_MBS_SUPPORT_HANDOVER_REQUEST_ACK);
+    {
+        int level = smf_mbs_ngran_support_level_in_extensions(message.iE_Extensions, SMF_MBS_SUPPORT_HANDOVER_REQUEST_ACK);
+
+        sess->handover.mbs_ngran_supported = level > 0;
+        sess->handover.mbs_ngran_rrc_inactive = level >= 2;
+    }
 
     rv = OGS_ERROR;
 
