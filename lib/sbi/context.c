@@ -2013,6 +2013,39 @@ bool ogs_sbi_check_amf_info_guami(
     return false;
 }
 
+bool ogs_sbi_check_amf_info_tai(
+        ogs_sbi_amf_info_t *amf_info, ogs_5gs_tai_t *tai)
+{
+    int i, j;
+
+    ogs_assert(amf_info);
+    ogs_assert(tai);
+
+    /* The absence of the taiList and the taiRangeList indicates that the AMF can be selected for any TAI */
+    if (amf_info->num_of_nr_tai == 0 && amf_info->num_of_nr_tai_range == 0)
+        return true;
+
+    for (i = 0; i < amf_info->num_of_nr_tai; i++) {
+        if (memcmp(&tai->plmn_id,
+                &amf_info->nr_tai[i].plmn_id, OGS_PLMN_ID_LEN) == 0 &&
+                tai->tac.v == amf_info->nr_tai[i].tac.v)
+            return true;
+    }
+
+    for (i = 0; i < amf_info->num_of_nr_tai_range; i++) {
+        if (memcmp(&tai->plmn_id,
+                &amf_info->nr_tai_range[i].plmn_id, OGS_PLMN_ID_LEN) == 0) {
+            for (j = 0; j < amf_info->nr_tai_range[i].num_of_tac_range; j++) {
+                if (tai->tac.v >= amf_info->nr_tai_range[i].start[j].v &&
+                    tai->tac.v <= amf_info->nr_tai_range[i].end[j].v)
+                    return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 bool ogs_sbi_check_smf_info_slice(
         ogs_sbi_smf_info_t *smf_info, ogs_s_nssai_t *s_nssai, char *dnn)
 {
@@ -2571,6 +2604,49 @@ static bool mb_smf_serves_mbs_sessions(const ogs_sbi_mb_smf_info_t *mb_smf, cons
     return serves;
 }
 
+/*
+ * The NF has to support all the TAIs of the tai-list; an NF that registers no TAIs is not held to the list.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ */
+static bool tai_list_is_matched(
+        ogs_sbi_nf_instance_t *nf_instance,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    bool has_info = false;
+    int i;
+
+    if (nf_instance->nf_type != OpenAPI_nf_type_AMF &&
+            nf_instance->nf_type != OpenAPI_nf_type_MB_SMF)
+        return true;
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        if (nf_info->nf_type == nf_instance->nf_type)
+            has_info = true;
+    }
+    if (!has_info)
+        return true;
+
+    for (i = 0; i < discovery_option->num_of_tai_list; i++) {
+        bool served = false;
+
+        ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+            if (nf_info->nf_type == OpenAPI_nf_type_AMF)
+                served = ogs_sbi_check_amf_info_tai(
+                        &nf_info->amf, &discovery_option->tai_list[i]);
+            else if (nf_info->nf_type == OpenAPI_nf_type_MB_SMF)
+                served = ogs_sbi_check_smf_info_tai(
+                        &nf_info->mb_smf.served, &discovery_option->tai_list[i]);
+            if (served)
+                break;
+        }
+        if (!served)
+            return false;
+    }
+
+    return true;
+}
+
 bool ogs_sbi_discovery_option_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,
         OpenAPI_nf_type_e requester_nf_type,
@@ -2607,6 +2683,10 @@ bool ogs_sbi_discovery_option_is_matched(
     if (discovery_option->num_of_target_plmn_list &&
         ogs_sbi_discovery_option_target_plmn_list_is_matched(
             nf_instance, discovery_option) == false)
+        return false;
+
+    if (discovery_option->num_of_tai_list &&
+        tai_list_is_matched(nf_instance, discovery_option) == false)
         return false;
 
     if (nf_instance->nf_type == OpenAPI_nf_type_NRF &&

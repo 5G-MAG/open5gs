@@ -1,5 +1,6 @@
 /*
- * Unit test of the address and the FQDN a consumer takes from the profile it gets.
+ * Unit test of how the NF discovery selects the NF (the tai-list parameter), and the address and the FQDN a consumer
+ * takes from the profile it gets.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test nrf-discovery-selection`.
  */
@@ -80,12 +81,192 @@ static ogs_sbi_nf_instance_t *new_instance(OpenAPI_nf_type_e type, const char *i
     return nf_instance;
 }
 
+static ogs_5gs_tai_t make_tai(uint32_t tac)
+{
+    ogs_5gs_tai_t tai;
+
+    memset(&tai, 0, sizeof(tai));
+    ogs_plmn_id_build(&tai.plmn_id, 1, 1, 2);
+    tai.tac.v = tac;
+    return tai;
+}
+
 static ogs_sockaddr_t *make_addr(const char *ip)
 {
     ogs_sockaddr_t *addr = NULL;
 
     ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, ip, 7777, 0));
     return addr;
+}
+
+/* the request an NRF receives: the one a consumer builds, with the path the client sets when it sends */
+static int parse_at_the_nrf(ogs_sbi_request_t *request, ogs_sbi_message_t *parsed)
+{
+    if (!request->h.uri)
+        request->h.uri = ogs_strdup("/nnrf-disc/v1/nf-instances");
+    memset(parsed, 0, sizeof(*parsed));
+    return ogs_sbi_parse_request(parsed, request);
+}
+
+/*
+ * The tai-list of the discovery is in the request the consumer builds, as the JSON array of Tai, and the NRF reads the same list
+ * from it.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If included, this IE shall contain the Tracking Area Identities requested to be supported by the NFs being discovered.”
+ */
+static void test_ce03f27d926b_the_request_carries_the_tai_list(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+    ogs_5gs_tai_t tai1 = make_tai(1), tai2 = make_tai(0x10);
+
+    ogs_sbi_discovery_option_add_tai_list(option, &tai1);
+    ogs_sbi_discovery_option_add_tai_list(option, &tai2);
+
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, option);
+    CHECK(request != NULL);
+    if (request) {
+        const char *v = ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_TAI_LIST);
+        cJSON *array = v ? cJSON_Parse(v) : NULL;
+
+        CHECK(v != NULL);
+        CHECK(array != NULL && cJSON_IsArray(array) && cJSON_GetArraySize(array) == 2);
+        if (array && cJSON_GetArraySize(array) == 2) {
+            cJSON *first = cJSON_GetArrayItem(array, 0), *second = cJSON_GetArrayItem(array, 1);
+            cJSON *plmn = cJSON_GetObjectItemCaseSensitive(first, "plmnId");
+
+            CHECK_STR("001", cJSON_GetObjectItemCaseSensitive(plmn, "mcc") ?
+                    cJSON_GetObjectItemCaseSensitive(plmn, "mcc")->valuestring : NULL);
+            CHECK_STR("000001", cJSON_GetObjectItemCaseSensitive(first, "tac") ?
+                    cJSON_GetObjectItemCaseSensitive(first, "tac")->valuestring : NULL);
+            CHECK_STR("000010", cJSON_GetObjectItemCaseSensitive(second, "tac") ?
+                    cJSON_GetObjectItemCaseSensitive(second, "tac")->valuestring : NULL);
+        }
+        if (array)
+            cJSON_Delete(array);
+
+        CHECK(parse_at_the_nrf(request, &parsed) == OGS_OK);
+        CHECK(parsed.param.discovery_option != NULL);
+        if (parsed.param.discovery_option) {
+            CHECK(parsed.param.discovery_option->num_of_tai_list == 2);
+            if (parsed.param.discovery_option->num_of_tai_list == 2) {
+                CHECK(parsed.param.discovery_option->tai_list[0].tac.v == 1);
+                CHECK(parsed.param.discovery_option->tai_list[1].tac.v == 0x10);
+                CHECK(memcmp(&parsed.param.discovery_option->tai_list[1].plmn_id, &tai2.plmn_id, OGS_PLMN_ID_LEN) == 0);
+            }
+        }
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+}
+
+/* A value that is not a list of at least one Tai is refused; a list the SCP receives in the header is percent-encoded */
+static void test_ce03f27d926b_the_tai_list_is_an_array_of_tai(void)
+{
+    ogs_sbi_discovery_option_t *option;
+
+    option = ogs_sbi_discovery_option_new();
+    CHECK(ogs_sbi_discovery_option_parse_tai_list(option, (char *)"[]") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_tai_list(option, (char *)"{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"}") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_tai_list(option, (char *)"[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}]") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_tai_list(option, (char *)"not a list") == OGS_ERROR);
+    CHECK(option->num_of_tai_list == 0);
+
+    CHECK(ogs_sbi_discovery_option_parse_tai_list(option,
+                (char *)"%5B%7B%22plmnId%22%3A%7B%22mcc%22%3A%22001%22%2C%22mnc%22%3A%2201%22%7D%2C%22tac%22%3A%22000007%22%7D%5D") == OGS_OK);
+    CHECK(option->num_of_tai_list == 1);
+    CHECK(option->num_of_tai_list == 1 && option->tai_list[0].tac.v == 7);
+    ogs_sbi_discovery_option_free(option);
+}
+
+static bool matched_by(ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *option)
+{
+    return ogs_sbi_discovery_option_is_matched(nf_instance, OpenAPI_nf_type_NEF, option);
+}
+
+static ogs_sbi_discovery_option_t *option_with_tais(uint32_t first, uint32_t second)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_5gs_tai_t tai1 = make_tai(first), tai2 = make_tai(second);
+
+    ogs_sbi_discovery_option_add_tai_list(option, &tai1);
+    ogs_sbi_discovery_option_add_tai_list(option, &tai2);
+    return option;
+}
+
+/*
+ * The NRF returns the AMFs and the MB-SMFs that support all the TAIs of the list: the TAIs and the ranges of TAIs of their
+ * profiles, and any TAI when the profile has none.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF shall return NFs which support all the TAIs in the list.”
+ */
+static void test_ce03f27d926b_the_nrf_returns_the_nfs_that_support_all_the_tais(void)
+{
+    ogs_sbi_nf_instance_t *amf1, *amf2, *amf3, *mbsmf, *udm;
+    ogs_sbi_nf_info_t *nf_info;
+    ogs_sbi_discovery_option_t *option;
+
+    /* an AMF with the TACs 1 and 2, one with the range 5 to 9, one with no TAI (it serves any) */
+    amf1 = new_instance(OpenAPI_nf_type_AMF, "3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c101");
+    nf_info = ogs_sbi_nf_info_add(&amf1->nf_info_list, OpenAPI_nf_type_AMF);
+    nf_info->amf.num_of_nr_tai = 2;
+    nf_info->amf.nr_tai[0] = make_tai(1);
+    nf_info->amf.nr_tai[1] = make_tai(2);
+
+    amf2 = new_instance(OpenAPI_nf_type_AMF, "3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c102");
+    nf_info = ogs_sbi_nf_info_add(&amf2->nf_info_list, OpenAPI_nf_type_AMF);
+    nf_info->amf.num_of_nr_tai_range = 1;
+    ogs_plmn_id_build(&nf_info->amf.nr_tai_range[0].plmn_id, 1, 1, 2);
+    nf_info->amf.nr_tai_range[0].num_of_tac_range = 1;
+    nf_info->amf.nr_tai_range[0].start[0].v = 5;
+    nf_info->amf.nr_tai_range[0].end[0].v = 9;
+
+    amf3 = new_instance(OpenAPI_nf_type_AMF, "3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c103");
+    nf_info = ogs_sbi_nf_info_add(&amf3->nf_info_list, OpenAPI_nf_type_AMF);
+    CHECK(nf_info != NULL);
+
+    mbsmf = new_instance(OpenAPI_nf_type_MB_SMF, "3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c104");
+    nf_info = ogs_sbi_nf_info_add(&mbsmf->nf_info_list, OpenAPI_nf_type_MB_SMF);
+    nf_info->mb_smf.served.num_of_nr_tai = 3;
+    nf_info->mb_smf.served.nr_tai[0] = make_tai(1);
+    nf_info->mb_smf.served.nr_tai[1] = make_tai(2);
+    nf_info->mb_smf.served.nr_tai[2] = make_tai(3);
+
+    /* an NF whose profile does not list the TAIs it serves is not held to the list */
+    udm = new_instance(OpenAPI_nf_type_UDM, "3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c105");
+
+    option = option_with_tais(1, 2);
+    CHECK(matched_by(amf1, option) == true);
+    CHECK(matched_by(amf2, option) == false);
+    CHECK(matched_by(amf3, option) == true);
+    CHECK(matched_by(mbsmf, option) == true);
+    CHECK(matched_by(udm, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    /* one TAI that the NF does not serve is enough to leave it out */
+    option = option_with_tais(1, 3);
+    CHECK(matched_by(amf1, option) == false);
+    CHECK(matched_by(amf3, option) == true);
+    CHECK(matched_by(mbsmf, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    option = option_with_tais(1, 4);
+    CHECK(matched_by(mbsmf, option) == false);
+    CHECK(matched_by(amf3, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    option = option_with_tais(5, 9);
+    CHECK(matched_by(amf2, option) == true);
+    CHECK(matched_by(amf1, option) == false);
+    ogs_sbi_discovery_option_free(option);
+
+    option = option_with_tais(5, 10);
+    CHECK(matched_by(amf2, option) == false);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
 }
 
 static int count_of(int *seen, int n)
@@ -226,6 +407,9 @@ int main(void)
         return 2;
     }
 
+    test_ce03f27d926b_the_request_carries_the_tai_list();
+    test_ce03f27d926b_the_tai_list_is_an_array_of_tai();
+    test_ce03f27d926b_the_nrf_returns_the_nfs_that_support_all_the_tais();
     test_88abee9def38_the_consumer_takes_one_of_the_addresses_at_random();
     test_88abee9def38_the_fqdn_is_used_with_https();
 

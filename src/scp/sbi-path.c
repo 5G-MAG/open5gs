@@ -307,6 +307,19 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
                     return OGS_ERROR;
                 }
             }
+        } else if (!strcasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST)) {
+            if (val) {
+                if (ogs_sbi_discovery_option_parse_tai_list(
+                            discovery_option, val) != OGS_OK) {
+                    ogs_error("Invalid tai-list [%s]", val);
+                    scp_assoc_remove(assoc);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                            "Invalid tai-list", val, NULL));
+                    return OGS_ERROR;
+                }
+            }
         } else if (!strcasecmp(key,
                     OGS_SBI_CUSTOM_DISCOVERY_MBS_SESSION_ID_LIST)) {
             if (val) {

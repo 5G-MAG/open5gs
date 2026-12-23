@@ -278,6 +278,33 @@ void ogs_sbi_set_discovery_mbs_headers(
     }
 }
 
+/*
+ * The tai-list of a discovery goes to the SCP in a header named after the parameter, percent-encoded as the tai is.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.7.
+ */
+static void set_discovery_tai_list_header(
+        ogs_sbi_request_t *request, ogs_sbi_discovery_option_t *discovery_option)
+{
+    char *v, *encoded;
+
+    if (!discovery_option || !discovery_option->num_of_tai_list)
+        return;
+
+    v = ogs_sbi_discovery_option_build_tai_list(discovery_option);
+    encoded = v ? ogs_sbi_url_encode(v) : NULL;
+
+    if (encoded)
+        ogs_sbi_header_set(request->http.headers,
+                OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST, encoded);
+    else
+        ogs_error("build failed: tai-list(%d)",
+                discovery_option->num_of_tai_list);
+    if (encoded)
+        ogs_free(encoded);
+    if (v)
+        ogs_free(v);
+}
+
 int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
 {
     bool rc;
@@ -581,6 +608,7 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
             }
 
             ogs_sbi_set_discovery_mbs_headers(request, discovery_option);
+            set_discovery_tai_list_header(request, discovery_option);
 
             rc = ogs_sbi_client_send_via_scp_or_sepp(
                     scp_client, client_discover_cb, request,

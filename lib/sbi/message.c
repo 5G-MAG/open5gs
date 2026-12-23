@@ -632,6 +632,17 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
             }
         }
 
+        if (discovery_option->num_of_tai_list) {
+            char *v = ogs_sbi_discovery_option_build_tai_list(discovery_option);
+            if (v) {
+                ogs_sbi_header_set(request->http.params,
+                        OGS_SBI_PARAM_TAI_LIST, v);
+                ogs_free(v);
+            } else {
+                ogs_error("build failed: tai-list[%d]",
+                        discovery_option->num_of_tai_list);
+            }
+        }
         if (discovery_option->num_of_target_plmn_list) {
             char *v = ogs_sbi_discovery_option_build_plmn_list(
                     discovery_option->target_plmn_list,
@@ -1225,6 +1236,16 @@ int ogs_sbi_parse_request(
             char *v = ogs_hash_this_val(hi);
             if (v) {
                 if (ogs_sbi_discovery_option_parse_tai(
+                            discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_TAI_LIST)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_tai_list(
                             discovery_option, v) != OGS_OK) {
                     ogs_sbi_discovery_option_free(discovery_option);
                     return OGS_ERROR;
@@ -5189,6 +5210,116 @@ int ogs_sbi_discovery_option_parse_tai(
     cJSON_Delete(taiItem);
 
     ogs_free(v);
+    return OGS_OK;
+}
+
+void ogs_sbi_discovery_option_add_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(tai);
+
+    if (discovery_option->num_of_tai_list >= OGS_MAX_NUM_OF_TAI) {
+        ogs_error("OVERFLOW tai-list [%d:%d]",
+                discovery_option->num_of_tai_list, OGS_MAX_NUM_OF_TAI);
+        return;
+    }
+
+    memcpy(&discovery_option->tai_list[discovery_option->num_of_tai_list],
+            tai, sizeof(ogs_5gs_tai_t));
+    discovery_option->num_of_tai_list++;
+}
+
+char *ogs_sbi_discovery_option_build_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    cJSON *array = NULL, *item = NULL;
+    char *v = NULL;
+    int i;
+
+    ogs_assert(discovery_option);
+    ogs_assert(discovery_option->num_of_tai_list);
+
+    array = cJSON_CreateArray();
+    ogs_assert(array);
+
+    for (i = 0; i < discovery_option->num_of_tai_list; i++) {
+        OpenAPI_tai_t Tai;
+
+        memset(&Tai, 0, sizeof(Tai));
+        Tai.plmn_id = ogs_sbi_build_plmn_id(
+                &discovery_option->tai_list[i].plmn_id);
+        ogs_assert(Tai.plmn_id);
+        Tai.tac = ogs_uint24_to_0string(discovery_option->tai_list[i].tac);
+        ogs_assert(Tai.tac);
+
+        item = OpenAPI_tai_convertToJSON(&Tai);
+        ogs_assert(item);
+        cJSON_AddItemToArray(array, item);
+
+        ogs_sbi_free_plmn_id(Tai.plmn_id);
+        ogs_free(Tai.tac);
+    }
+
+    v = cJSON_PrintUnformatted(array);
+    ogs_expect(v);
+    cJSON_Delete(array);
+
+    return v;
+}
+
+int ogs_sbi_discovery_option_parse_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option, char *tai_list)
+{
+    cJSON *array = NULL, *item = NULL;
+    ogs_5gs_tai_t parsed[OGS_MAX_NUM_OF_TAI];
+    int num = 0, i;
+    char *v = NULL;
+
+    ogs_assert(discovery_option);
+    ogs_assert(tai_list);
+
+    v = ogs_sbi_url_decode(tai_list);
+    if (!v) {
+        ogs_error("ogs_sbi_url_decode() failed : tai-list[%s]", tai_list);
+        return OGS_ERROR;
+    }
+
+    array = cJSON_Parse(v);
+    ogs_free(v);
+    if (!array || !cJSON_IsArray(array) ||
+            cJSON_GetArraySize(array) < 1 ||
+            cJSON_GetArraySize(array) > OGS_MAX_NUM_OF_TAI) {
+        ogs_error("Invalid tai-list [%s]", tai_list);
+        if (array)
+            cJSON_Delete(array);
+        return OGS_ERROR;
+    }
+
+    memset(parsed, 0, sizeof(parsed));
+    cJSON_ArrayForEach(item, array) {
+        OpenAPI_tai_t *Tai = cJSON_IsObject(item) ?
+            OpenAPI_tai_parseFromJSON(item) : NULL;
+
+        if (!Tai || !Tai->plmn_id || !Tai->plmn_id->mcc ||
+                !Tai->plmn_id->mnc || !Tai->tac) {
+            ogs_error("Invalid tai-list [%s]", tai_list);
+            if (Tai)
+                OpenAPI_tai_free(Tai);
+            cJSON_Delete(array);
+            return OGS_ERROR;
+        }
+
+        ogs_sbi_parse_plmn_id(&parsed[num].plmn_id, Tai->plmn_id);
+        parsed[num].tac = ogs_uint24_from_string_hexadecimal(Tai->tac);
+        num++;
+        OpenAPI_tai_free(Tai);
+    }
+    cJSON_Delete(array);
+
+    for (i = 0; i < num; i++)
+        ogs_sbi_discovery_option_add_tai_list(discovery_option, &parsed[i]);
+
     return OGS_OK;
 }
 

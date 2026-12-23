@@ -363,6 +363,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_GUAMI
 #define OGS_SBI_CUSTOM_DISCOVERY_HNRF_URI  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_HNRF_URI
+#define OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_TAI_LIST
 #define OGS_SBI_CUSTOM_DISCOVERY_MBS_SESSION_ID_LIST  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_MBS_SESSION_ID_LIST
 #define OGS_SBI_CUSTOM_DISCOVERY_AREA_SESSION_ID  \
@@ -405,6 +407,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_GUAMI                         "guami"
 #define OGS_SBI_PARAM_SNSSAIS                       "snssais"
 #define OGS_SBI_PARAM_TAI                           "tai"
+#define OGS_SBI_PARAM_TAI_LIST                      "tai-list"
 #define OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES        "required-pfcp-features"
 #define OGS_SBI_PARAM_MBSMF_SERVING_AREA            "mbsmf-serving-area"
 #define OGS_SBI_PARAM_MBS_SESSION_ID_LIST           "mbs-session-id-list"
@@ -532,6 +535,10 @@ typedef struct ogs_sbi_discovery_option_s {
     char *dnn;
     bool tai_presence;
     ogs_5gs_tai_t tai;
+
+    /* the TAIs the NFs are to support all of (tai-list) */
+    int num_of_tai_list;
+    ogs_5gs_tai_t tai_list[OGS_MAX_NUM_OF_TAI];
 
     bool guami_presence;
     ogs_guami_t guami;
@@ -876,6 +883,14 @@ int ogs_sbi_discovery_option_parse_area_session_id(
         ogs_sbi_discovery_option_t *discovery_option, char *area_session_id);
 int ogs_sbi_discovery_option_parse_tai(
         ogs_sbi_discovery_option_t *discovery_option, char *tai);
+
+/* The tai-list parameter: the JSON array of Tai, up to OGS_MAX_NUM_OF_TAI (the parse takes a percent-encoded value as well) */
+void ogs_sbi_discovery_option_add_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai);
+char *ogs_sbi_discovery_option_build_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option);
+int ogs_sbi_discovery_option_parse_tai_list(
+        ogs_sbi_discovery_option_t *discovery_option, char *tai_list);
 
 void ogs_sbi_discovery_option_add_target_plmn_list(
         ogs_sbi_discovery_option_t *discovery_option,
