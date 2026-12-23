@@ -39,6 +39,23 @@ udm:
         - uri: http://127.0.0.200:7777
 
 ################################################################################
+# 5G MBS Groups (Nudm_ParameterProvision, resource mbs-group-membership)
+################################################################################
+#  o The UDM assigns an Internal Group ID to each multicast MBS group that it
+#    creates: Group Service Identifier (4 octets), MCC, MNC and a Local Group Id.
+#    The PLMN is needed to create a group; the Group Service Identifier is a
+#    home operator specific value (above 1000), default 1001.
+#  o allowed_af: the AFs allowed to provision groups. None listed: the AF
+#    authorization is not required.
+#  mbs_group:
+#    plmn_id:
+#      mcc: 999
+#      mnc: 70
+#    group_service_id: 1001
+#    allowed_af:
+#      - af-1
+#
+################################################################################
 # Home Network Public Key
 ################################################################################
 #  o Generate the private key as below.

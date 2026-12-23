@@ -35,6 +35,7 @@ int udm_sbi_open(void)
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_AMF);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_SMF);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_AUSF);
+    ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_NEF);
 
     /* Build NF service information. It will be transmitted to NRF. */
     if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_nudm_ueau)) {
@@ -64,6 +65,16 @@ int udm_sbi_open(void)
                     service, OGS_SBI_API_V2, OGS_SBI_API_V2_0_0, NULL);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
+    }
+
+    /* Nudm_ParameterProvision: the 5G MBS Groups of the NEF (TS 29.503 clause 5.6) */
+    if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_nudm_pp)) {
+        service = ogs_sbi_nf_service_build_default(
+                    nf_instance, OpenAPI_service_name_nudm_pp);
+        ogs_assert(service);
+        ogs_sbi_nf_service_add_version(
+                    service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
     }
 
     /* Initialize NRF NF Instance */
@@ -161,6 +172,31 @@ int udm_ue_sbi_discover_and_send(
             ogs_sbi_server_send_error(stream,
                 OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
                 "Cannot discover", udm_ue->suci, NULL));
+        return r;
+    }
+
+    return OGS_OK;
+}
+
+int udm_mbs_group_sbi_discover_and_send(
+        OpenAPI_service_name_e service_name,
+        ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(udm_mbs_group_t *group, void *data),
+        udm_mbs_group_t *group, ogs_sbi_stream_t *stream, int state, void *data)
+{
+    int r;
+
+    ogs_assert(group->id >= OGS_MIN_POOL_ID && group->id <= OGS_MAX_POOL_ID);
+
+    r = udm_sbi_discover_and_send(
+            group->id, &group->sbi, service_name, discovery_option,
+            (ogs_sbi_build_f)build, group, stream, state, data);
+    if (r != OGS_OK) {
+        ogs_error("udm_mbs_group_sbi_discover_and_send() failed");
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream,
+                OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
+                "Cannot discover", group->ext_group_id, NULL));
         return r;
     }
 

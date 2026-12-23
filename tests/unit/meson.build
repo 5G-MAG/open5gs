@@ -176,3 +176,12 @@ udr_mbs_group_unit_exe = executable('udr-mbs-group',
     dependencies : libudr_dep)
 
 test('udr-mbs-group', udr_mbs_group_unit_exe, is_parallel : false, suite: 'unit')
+
+# The 5G MBS Group provisioning of the UDM (TS 29.503 clauses 5.6.2 and 6.5.3.5, resource mbs-group-membership of Nudm_PP)
+udm_mbs_group_unit_exe = executable('udm-mbs-group',
+    sources : files('udm-mbs-group-test.c'),
+    include_directories : include_directories('../../src/udm'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudm_dep)
+
+test('udm-mbs-group', udm_mbs_group_unit_exe, is_parallel : false, suite: 'unit')

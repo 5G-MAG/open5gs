@@ -3970,6 +3970,19 @@ static int parse_json(ogs_sbi_message_t *message,
             END
             break;
 
+        case OpenAPI_service_name_nudm_pp:
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP)
+                /* the 5G MBS Group of Nudm_ParameterProvision (TS 29.503 clause 6.5.3.5): the UDM reads the body as it came */
+                break;
+
+            DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
         default:
             rv = OGS_ERROR;
             ogs_error("Not implemented API name [%s]",
