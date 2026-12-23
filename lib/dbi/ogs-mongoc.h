@@ -51,6 +51,7 @@ typedef struct ogs_mongoc_s {
 
     struct {
         void *subscriber;
+        void *mbs_group;
     } collection;
 } ogs_mongoc_t;
 

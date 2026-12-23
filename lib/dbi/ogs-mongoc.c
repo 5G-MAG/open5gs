@@ -169,6 +169,10 @@ int ogs_dbi_init(const char *db_uri)
         self.collection.subscriber = mongoc_client_get_collection(
             ogs_mongoc()->client, ogs_mongoc()->name, "subscribers");
         ogs_assert(self.collection.subscriber);
+        /* the 5G MBS groups: a collection of its own, as the subscribers have theirs */
+        self.collection.mbs_group = mongoc_client_get_collection(
+            ogs_mongoc()->client, ogs_mongoc()->name, "mbs_groups");
+        ogs_assert(self.collection.mbs_group);
     }
 
     return OGS_OK;
@@ -178,6 +182,9 @@ void ogs_dbi_final(void)
 {
     if (self.collection.subscriber) {
         mongoc_collection_destroy(self.collection.subscriber);
+    }
+    if (self.collection.mbs_group) {
+        mongoc_collection_destroy(self.collection.mbs_group);
     }
 
 #if MONGOC_CHECK_VERSION(1, 9, 0)
