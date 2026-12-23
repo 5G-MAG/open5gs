@@ -22,6 +22,7 @@
 #include "pfcp-path.h"
 #include "metrics.h"
 #include "multicastrouter-path.h"
+#include "sbi-path.h"
 
 static ogs_thread_t *thread;
 static void upf_main(void *data);
@@ -40,6 +41,7 @@ int upf_initialize(void)
 
     ogs_gtp_context_init(OGS_MAX_NUM_OF_GTPU_RESOURCE);
     ogs_pfcp_context_init();
+    ogs_sbi_context_init(OpenAPI_nf_type_UPF);
 
     upf_context_init();
     upf_event_init();
@@ -56,6 +58,9 @@ int upf_initialize(void)
     if (rv != OGS_OK) return rv;
 
     rv = ogs_pfcp_context_parse_config(APP_NAME, "smf");
+    if (rv != OGS_OK) return rv;
+
+    rv = ogs_sbi_context_parse_config(APP_NAME, "nrf", "scp");
     if (rv != OGS_OK) return rv;
 
     rv = ogs_metrics_context_parse_config(APP_NAME);
@@ -75,6 +80,9 @@ int upf_initialize(void)
     rv = upf_gtp_open();
     if (rv != OGS_OK) return rv;
 
+    rv = upf_sbi_open();
+    if (rv != OGS_OK) return rv;
+
     if(upf_self()->mbs_multicastrouter_activate){
         rv = upf_multicastrouter_init();
         if (rv != OGS_OK) return rv;
@@ -88,22 +96,51 @@ int upf_initialize(void)
     return OGS_OK;
 }
 
+static ogs_timer_t *t_termination_holding = NULL;
+
+static void event_termination(void)
+{
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+
+    /*
+     * Sending NF Instance De-registration to NRF, when the UPF registered at one.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 5.2.2.3.
+     */
+    if (NF_INSTANCE_CLIENT(ogs_sbi_self()->nrf_instance)) {
+        ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance)
+            ogs_sbi_nf_fsm_fini(nf_instance);
+
+        /* Starting holding timer */
+        t_termination_holding = ogs_timer_add(ogs_app()->timer_mgr, NULL, NULL);
+        ogs_assert(t_termination_holding);
+#define TERMINATION_HOLDING_TIME ogs_time_from_msec(300)
+        ogs_timer_start(t_termination_holding, TERMINATION_HOLDING_TIME);
+    }
+
+    /* Sending termination event to the queue */
+    upf_event_term();
+}
+
 void upf_terminate(void)
 {
     if (!initialized) return;
 
-    upf_event_term();
+    event_termination();
 
     ogs_thread_destroy(thread);
+    if (t_termination_holding)
+        ogs_timer_delete(t_termination_holding);
 
     upf_pfcp_close();
     upf_gtp_close();
+    upf_sbi_close();
 
     ogs_metrics_context_close(ogs_metrics_self());
 
     upf_context_final();
 
     ogs_pfcp_context_final();
+    ogs_sbi_context_final();
     ogs_gtp_context_final();
 
     ogs_pfcp_xact_final();

@@ -30,7 +30,27 @@ upf:
     server:
       - address: 127.0.0.7
         port: 9090
+#  sbi:
+#    client:
+#      nrf:     #  The UPF registers itself, and the MB-UPF when upf.mbs.info is configured, at this NRF.
+#        - uri: http://127.0.0.10:7777
   mbs:
+#    info:
+#      # MB-UPF Info, sent to the NRF as the mbUpfInfoList of the MB-UPF NF profile (needs upf.sbi.client.nrf).
+#      # The MB-SMF selects the MB-UPF on the S-NSSAI, DNN, TAI and MB-SMF serving area of the MbUpfInfo.
+#      # The addresses of the profile are those of the PFCP server above (pfcp.advertise, else its addresses).
+#      # At least 1 DNN is required in S-NSSAI.
+#      - s_nssai:
+#          - sst: 1
+#            dnn:
+#              - internet
+#        mb_smf_serving_area:
+#          - area-1
+#        tai:
+#          - plmn_id:
+#              mcc: 999
+#              mnc: 70
+#            tac: 1
 #    n3mb:
 #      # N3mb IP multicast towards the NG-RAN (MBS broadcast). The MB-UPF sends the data of each MBS session to its own
 #      # low layer source specific multicast group (LL SSM), allocated from this base onwards, one group per session,

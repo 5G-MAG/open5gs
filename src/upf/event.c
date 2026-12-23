@@ -81,6 +81,16 @@ upf_event_t *upf_event_new(upf_event_e id)
 void upf_event_free(upf_event_t *e)
 {
     ogs_assert(e);
+
+    /*
+     * The events of the SBI library (the response of the NRF, the timers of an NF instance) are allocated by
+     * ogs_event_new(), with the id and timer_id this event starts with, and are not from this pool.
+     */
+    if (e->id >= OGS_EVENT_SBI_SERVER && e->id <= OGS_EVENT_SBI_TIMER) {
+        ogs_event_free(e);
+        return;
+    }
+
     ogs_pool_free(&pool, e);
 }
 
@@ -94,6 +104,13 @@ const char *upf_event_get_name(upf_event_t *e)
         return OGS_FSM_NAME_ENTRY_SIG;
     case OGS_FSM_EXIT_SIG: 
         return OGS_FSM_NAME_EXIT_SIG;
+
+    case OGS_EVENT_SBI_SERVER:
+        return OGS_EVENT_NAME_SBI_SERVER;
+    case OGS_EVENT_SBI_CLIENT:
+        return OGS_EVENT_NAME_SBI_CLIENT;
+    case OGS_EVENT_SBI_TIMER:
+        return OGS_EVENT_NAME_SBI_TIMER;
 
     case UPF_EVT_N4_MESSAGE:
         return "UPF_EVT_N4_MESSAGE";

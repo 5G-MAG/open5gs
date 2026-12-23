@@ -145,8 +145,12 @@ static int ogs_sbi_context_validation(
 
     ogs_assert(context_initialized == 1);
 
-    /* If SMF is only used in 4G EPC, no SBI interface is required.  */
-    if (local && strcmp(local, "smf") != 0 && ogs_sbi_server_first() == NULL) {
+    /*
+     * If SMF is only used in 4G EPC, no SBI interface is required.
+     * The UPF has no SBI service: it needs an SBI client only to register at the NRF, when it is configured to.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 5.2.2.2.2.
+     */
+    if (local && strcmp(local, "smf") != 0 && strcmp(local, "upf") != 0 && ogs_sbi_server_first() == NULL) {
         ogs_error("No %s.sbi.address: in '%s'", local, ogs_app()->file);
         return OGS_ERROR;
     }
@@ -164,6 +168,8 @@ static int ogs_sbi_context_validation(
                 /* Skip SCP */
             } else if (local && strcmp(local, "smf") == 0) {
                 /* Skip SMF since SMF can run 4G */
+            } else if (local && strcmp(local, "upf") == 0) {
+                /* Skip UPF since the NRF registration of a UPF is optional */
             } else {
                 if (NF_INSTANCE_CLIENT(self.nrf_instance) ||
                     NF_INSTANCE_CLIENT(self.scp_instance)) {

@@ -25,6 +25,7 @@
 #include "path-management.h"
 #include "mbs-report.h"
 #include "mbs-charging.h"
+#include "sbi-path.h"
 
 void upf_state_initial(ogs_fsm_t *s, upf_event_t *e)
 {
@@ -87,6 +88,13 @@ void upf_state_operational(ogs_fsm_t *s, upf_event_t *e)
 
         ogs_pkbuf_free(recvbuf);
         ogs_pfcp_message_free(pfcp_message);
+        break;
+    /* the NRF registration of the UPF and of the MB-UPF collocated with it */
+    case OGS_EVENT_SBI_CLIENT:
+        upf_sbi_handle_client_event((ogs_event_t *)e);
+        break;
+    case OGS_EVENT_SBI_TIMER:
+        upf_sbi_handle_timer_event((ogs_event_t *)e);
         break;
     case UPF_EVT_N4_TIMER:
     case UPF_EVT_N4_NO_HEARTBEAT:

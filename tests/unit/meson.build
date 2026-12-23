@@ -188,6 +188,14 @@ upf_mbs_tunnel_unit_exe = executable('upf-mbs-tunnel',
 
 test('upf-mbs-tunnel', upf_mbs_tunnel_unit_exe, is_parallel : false, suite: 'unit')
 
+upf_nf_instance_unit_exe = executable('upf-nf-instance',
+    sources : files('upf-nf-instance-test.c'),
+    include_directories : include_directories('../../src/upf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libupf_dep)
+
+test('upf-nf-instance', upf_nf_instance_unit_exe, is_parallel : false, suite: 'unit')
+
 nef_unit_exe = executable('nef',
     sources : files('nef-test.c'),
     include_directories : include_directories('../../src/nef'),

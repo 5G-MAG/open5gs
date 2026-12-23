@@ -176,6 +176,30 @@ static int upf_context_validation(void)
         ogs_error("No upf.session.subnet: in '%s'", ogs_app()->file);
         return OGS_ERROR;
     }
+    /*
+     * The S-NSSAI list of an MbUpfInfo has at least one entry; the profile builder lists the DNNs of each S-NSSAI.
+     * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.94 and 6.1.6.2.14.
+     */
+    if (ogs_sbi_self()->nf_instance) {
+        ogs_sbi_nf_info_t *nf_info = NULL;
+        int i;
+
+        ogs_list_for_each(&ogs_sbi_self()->nf_instance->nf_info_list, nf_info) {
+            if (nf_info->nf_type != OpenAPI_nf_type_MB_UPF)
+                continue;
+            if (nf_info->mb_upf.served.num_of_slice == 0) {
+                ogs_error("No upf.mbs.info.s_nssai in '%s'", ogs_app()->file);
+                return OGS_ERROR;
+            }
+            for (i = 0; i < nf_info->mb_upf.served.num_of_slice; i++) {
+                if (nf_info->mb_upf.served.slice[i].num_of_dnn == 0) {
+                    ogs_error("No DNN for upf.mbs.info.s_nssai [SST:%d] in '%s'",
+                            nf_info->mb_upf.served.slice[i].s_nssai.sst, ogs_app()->file);
+                    return OGS_ERROR;
+                }
+            }
+        }
+    }
     /* TS 29.281 cl. 7.2.1: an Echo Request is not sent "more often than every 60 s on each path"; cl. 12.2: T3-RESPONSE has
      * no value in the specification, and cl. 12.3 gives 5 as the recommended N3-REQUESTS */
     if (self.mbs_path_echo_interval) {
@@ -194,6 +218,190 @@ static int upf_context_validation(void)
         ogs_error("upf.mbs.gtpu_path.t3_response and n3_requests without echo_interval in '%s'", ogs_app()->file);
         return OGS_ERROR;
     }
+    return OGS_OK;
+}
+
+/*
+ * One entry of upf.mbs.info: the MbUpfInfo of an MB-UPF. The keys are those of smf.info (s_nssai with dnn, tai) and
+ * mb_smf_serving_area. The entry is kept as an nf_info of type MB_UPF of the NF instance of this UPF; the NF instance of
+ * the MB-UPF takes it over (see upf_sbi_build_nf_instances()).
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.94.
+ */
+static int parse_mb_upf_info(ogs_yaml_iter_t *info_iter)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    ogs_sbi_mb_upf_info_t *mb_upf = NULL;
+    ogs_sbi_smf_info_t *served = NULL;
+
+    nf_info = ogs_sbi_nf_info_add(&ogs_sbi_self()->nf_instance->nf_info_list, OpenAPI_nf_type_MB_UPF);
+    if (!nf_info) {
+        ogs_error("Too many upf.mbs.info entries in '%s'", ogs_app()->file);
+        return OGS_ERROR;
+    }
+    mb_upf = &nf_info->mb_upf;
+    served = &mb_upf->served;
+
+    while (ogs_yaml_iter_next(info_iter)) {
+        const char *info_key = ogs_yaml_iter_key(info_iter);
+
+        ogs_assert(info_key);
+        if (!strcmp(info_key, "s_nssai")) {
+            ogs_yaml_iter_t s_nssai_array, s_nssai_iter;
+
+            ogs_yaml_iter_recurse(info_iter, &s_nssai_array);
+            do {
+                const char *sst = NULL, *sd = NULL, *dnn[OGS_MAX_NUM_OF_DNN];
+                int i, num_of_dnn = 0;
+
+                OGS_YAML_ARRAY_NEXT(&s_nssai_array, &s_nssai_iter);
+                while (ogs_yaml_iter_next(&s_nssai_iter)) {
+                    const char *key = ogs_yaml_iter_key(&s_nssai_iter);
+
+                    ogs_assert(key);
+                    if (!strcmp(key, "sst")) {
+                        sst = ogs_yaml_iter_value(&s_nssai_iter);
+                    } else if (!strcmp(key, "sd")) {
+                        sd = ogs_yaml_iter_value(&s_nssai_iter);
+                    } else if (!strcmp(key, "dnn")) {
+                        ogs_yaml_iter_t dnn_array;
+
+                        ogs_yaml_iter_recurse(&s_nssai_iter, &dnn_array);
+                        do {
+                            const char *v = NULL;
+
+                            if (ogs_yaml_iter_type(&dnn_array) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&dnn_array))
+                                break;
+                            v = ogs_yaml_iter_value(&dnn_array);
+                            if (v && num_of_dnn < OGS_MAX_NUM_OF_DNN)
+                                dnn[num_of_dnn++] = v;
+                        } while (ogs_yaml_iter_type(&dnn_array) == YAML_SEQUENCE_NODE);
+                    } else
+                        ogs_warn("unknown key `%s` in upf/mbs/info/s_nssai", key);
+                }
+
+                if (!sst || served->num_of_slice >= OGS_MAX_NUM_OF_SLICE)
+                    continue;
+                served->slice[served->num_of_slice].s_nssai.sst = atoi(sst);
+                if (sd)
+                    served->slice[served->num_of_slice].s_nssai.sd = ogs_uint24_from_string_hexadecimal((char *)sd);
+                else
+                    served->slice[served->num_of_slice].s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+                for (i = 0; i < num_of_dnn; i++)
+                    served->slice[served->num_of_slice].dnn[i] = ogs_strdup(dnn[i]);
+                served->slice[served->num_of_slice].num_of_dnn = num_of_dnn;
+                served->num_of_slice++;
+            } while (ogs_yaml_iter_type(&s_nssai_array) == YAML_SEQUENCE_NODE);
+
+        } else if (!strcmp(info_key, "mb_smf_serving_area")) {
+            ogs_yaml_iter_t area_array;
+
+            ogs_yaml_iter_recurse(info_iter, &area_array);
+            do {
+                const char *v = NULL;
+
+                if (ogs_yaml_iter_type(&area_array) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&area_array))
+                    break;
+                v = ogs_yaml_iter_value(&area_array);
+                if (!v)
+                    continue;
+                if (mb_upf->num_of_mb_smf_serving_area >= OGS_SBI_MAX_NUM_OF_MB_SMF_SERVING_AREA) {
+                    ogs_error("More than %d upf.mbs.info.mb_smf_serving_area in '%s'",
+                            OGS_SBI_MAX_NUM_OF_MB_SMF_SERVING_AREA, ogs_app()->file);
+                    return OGS_ERROR;
+                }
+                mb_upf->mb_smf_serving_area[mb_upf->num_of_mb_smf_serving_area++] = ogs_strdup(v);
+            } while (ogs_yaml_iter_type(&area_array) == YAML_SEQUENCE_NODE);
+
+        } else if (!strcmp(info_key, "tai")) {
+            ogs_yaml_iter_t tai_array, tai_iter;
+
+            ogs_yaml_iter_recurse(info_iter, &tai_array);
+            do {
+                const char *mcc = NULL, *mnc = NULL;
+                int i, num_of_tac = 0;
+                ogs_uint24_t start[OGS_MAX_NUM_OF_TAI], end[OGS_MAX_NUM_OF_TAI];
+
+                OGS_YAML_ARRAY_NEXT(&tai_array, &tai_iter);
+                while (ogs_yaml_iter_next(&tai_iter)) {
+                    const char *key = ogs_yaml_iter_key(&tai_iter);
+
+                    ogs_assert(key);
+                    if (!strcmp(key, "plmn_id")) {
+                        ogs_yaml_iter_t plmn_id_iter;
+
+                        ogs_yaml_iter_recurse(&tai_iter, &plmn_id_iter);
+                        while (ogs_yaml_iter_next(&plmn_id_iter)) {
+                            const char *plmn_id_key = ogs_yaml_iter_key(&plmn_id_iter);
+
+                            ogs_assert(plmn_id_key);
+                            if (!strcmp(plmn_id_key, "mcc"))
+                                mcc = ogs_yaml_iter_value(&plmn_id_iter);
+                            else if (!strcmp(plmn_id_key, "mnc"))
+                                mnc = ogs_yaml_iter_value(&plmn_id_iter);
+                        }
+                    } else if (!strcmp(key, "tac")) {
+                        ogs_yaml_iter_t tac_array;
+
+                        ogs_yaml_iter_recurse(&tai_iter, &tac_array);
+                        do {
+                            char *v = NULL, *low = NULL, *high = NULL;
+
+                            if (ogs_yaml_iter_type(&tac_array) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&tac_array))
+                                break;
+                            v = (char *)ogs_yaml_iter_value(&tac_array);
+                            if (!v || num_of_tac >= OGS_MAX_NUM_OF_TAI)
+                                continue;
+                            /* a TAC, or a range LOW-HIGH of TACs */
+                            low = strsep(&v, "-");
+                            high = v;
+                            if (!low || !*low)
+                                continue;
+                            start[num_of_tac].v = atoi(low);
+                            end[num_of_tac].v = (high && *high) ? atoi(high) : start[num_of_tac].v;
+                            if (end[num_of_tac].v < start[num_of_tac].v)
+                                ogs_error("Invalid TAI range: LOW:%s,HIGH:%s", low, high);
+                            else
+                                num_of_tac++;
+                        } while (ogs_yaml_iter_type(&tac_array) == YAML_SEQUENCE_NODE);
+                    } else
+                        ogs_warn("unknown key `%s` in upf/mbs/info/tai", key);
+                }
+
+                if (!mcc || !mnc || !num_of_tac) {
+                    ogs_warn("Ignore tai : mcc(%p), mnc(%p), num_of_tac(%d)", mcc, mnc, num_of_tac);
+                    continue;
+                }
+                for (i = 0; i < num_of_tac; i++) {
+                    if (start[i].v == end[i].v) {
+                        if (served->num_of_nr_tai >= OGS_MAX_NUM_OF_TAI)
+                            continue;
+                        ogs_plmn_id_build(&served->nr_tai[served->num_of_nr_tai].plmn_id, atoi(mcc), atoi(mnc),
+                                strlen(mnc));
+                        served->nr_tai[served->num_of_nr_tai].tac.v = start[i].v;
+                        served->num_of_nr_tai++;
+                    } else {
+                        /* the ranges of one PLMN are the entry of nr_tai_range of that PLMN */
+                        ogs_sbi_smf_info_t *ranges = served;
+                        int r = ranges->num_of_nr_tai_range;
+
+                        if (r == 0 || ranges->nr_tai_range[r - 1].num_of_tac_range >= OGS_MAX_NUM_OF_TAI ||
+                                ogs_plmn_id_mcc(&ranges->nr_tai_range[r - 1].plmn_id) != atoi(mcc)) {
+                            if (r >= OGS_MAX_NUM_OF_TAI)
+                                continue;
+                            ogs_plmn_id_build(&ranges->nr_tai_range[r].plmn_id, atoi(mcc), atoi(mnc), strlen(mnc));
+                            ranges->num_of_nr_tai_range = ++r;
+                        }
+                        ranges->nr_tai_range[r - 1].start[ranges->nr_tai_range[r - 1].num_of_tac_range].v = start[i].v;
+                        ranges->nr_tai_range[r - 1].end[ranges->nr_tai_range[r - 1].num_of_tac_range].v = end[i].v;
+                        ranges->nr_tai_range[r - 1].num_of_tac_range++;
+                    }
+                }
+            } while (ogs_yaml_iter_type(&tai_array) == YAML_SEQUENCE_NODE);
+
+        } else
+            ogs_warn("unknown key `%s` in upf/mbs/info", info_key);
+    }
+
     return OGS_OK;
 }
 
@@ -231,6 +439,20 @@ int upf_context_parse_config(void)
                     /* handle config in pfcp library */
                 } else if (!strcmp(upf_key, "metrics")) {
                     /* handle config in metrics library */
+                } else if (!strcmp(upf_key, "default")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "sbi")) {
+                    /* handle config in sbi library: the NRF the UPF registers at */
+                } else if (!strcmp(upf_key, "nrf")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "scp")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "service_name")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "discovery")) {
+                    /* handle config in sbi library */
+                } else if (!strcmp(upf_key, "oauth2")) {
+                    /* handle config in sbi library */
                 } else if (!strcmp(upf_key, "averaging_window")) {
                     const char *v = ogs_yaml_iter_value(&upf_iter);
                     if (v && atoi(v) > 0)
@@ -524,6 +746,15 @@ int upf_context_parse_config(void)
                                     ogs_warn("unknown key `%s` in upf/mbs/gtpu_path section", upf_mbs_path_key);
                                 }
                             }
+                        } else if (!strcmp(upf_mbs_key, "info")) {
+                            ogs_yaml_iter_t info_array, info_iter;
+
+                            ogs_yaml_iter_recurse(&upf_mbs_iter, &info_array);
+                            do {
+                                OGS_YAML_ARRAY_NEXT(&info_array, &info_iter);
+                                if (parse_mb_upf_info(&info_iter) != OGS_OK)
+                                    return OGS_ERROR;
+                            } while (ogs_yaml_iter_type(&info_array) == YAML_SEQUENCE_NODE);
                         } else {
                             ogs_warn("unknown key `%s` in upf/mbs section", upf_mbs_key);
                         }
