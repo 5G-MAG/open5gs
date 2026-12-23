@@ -54,6 +54,13 @@ typedef struct smf_mbs_join_s {
      * PDU session, and a PFCP request that puts them there or takes them away is on its way */
     bool n4_associated;
     bool n4_pending;
+
+    /* MBS charging of the individual delivery (mbs-indiv.h): the URR that goes with the DL PDRs in the PFCP session of the PDU session (0 when
+     * there is none), and the usage that the UPF reported for it since the join */
+    uint32_t urr_id;
+    uint32_t usage_reports;
+    uint64_t usage_total_volume;
+    uint64_t usage_downlink_volume;
 } smf_mbs_join_t;
 
 bool smf_mbs_sess_add_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);

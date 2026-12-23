@@ -347,8 +347,12 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_error("No Context");
             return;
         }
-        if (cause == OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        if (cause == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
             smf_mbs_indiv_handle_response_informations(sess, rsp->mbs_session_n4_information);
+            /* the dissociation took the URR of the MBS charging away: its last usage comes with the answer */
+            smf_mbs_indiv_take_usage_reports_of_modification_response(sess,
+                    smf_mbs_sess_find_by_id(OGS_POINTER_TO_UINT(xact->data)), rsp);
+        }
         smf_mbs_indiv_handle_response(sess, OGS_POINTER_TO_UINT(xact->data), (flags & OGS_PFCP_MODIFY_MBS_ASSOCIATE) != 0, cause);
         return;
     }
@@ -1214,8 +1218,11 @@ int smf_5gc_n4_handle_session_deletion_response(
     ogs_assert(sess);
 
     /* The UPF tells whether the N19mb DL tunnel of an MBS session goes with the PFCP session. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
-    if (rsp->cause.presence && rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+    if (rsp->cause.presence && rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         smf_mbs_indiv_handle_response_informations(sess, rsp->mbs_session_n4_information);
+        /* the usage of the URRs of the MBS charging of the PDU session, as the UPF has it when the PFCP session ends */
+        smf_mbs_indiv_take_usage_reports_of_deletion_response(sess, rsp);
+    }
 
     if (rsp->cause.presence) {
         if (rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
@@ -1880,6 +1887,9 @@ uint8_t smf_n4_handle_session_report_request(
             if (um_usage_report(sess, urr_id, &use_rep->volume_measurement,
                         use_rep->duration_measurement.presence ?
                             use_rep->duration_measurement.u32 : 0, false))
+                continue;
+            /* the report of a URR of the MBS charging of the PDU session is the usage of its MBS data, not of the Gy charging */
+            if (smf_mbs_indiv_take_usage_report_of_report_request(sess, use_rep))
                 continue;
             if (!bearer || !bearer->urr || bearer->urr->id != urr_id)
                 continue;

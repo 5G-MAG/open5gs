@@ -9657,6 +9657,195 @@ static void test_association_request_of_the_pdu_session(void)
     indiv_fixture_final(&f);
 }
 
+/* TS 29.244 V19.6.0 clause 5.34.3.4: “MBS charging is an optional feature for the SMF. It does not require any specific capability from the
+ * UPF (other than supporting 5GS charging requirements for a PDU session).”
+ * TS 29.244 V19.6.0 clause 5.34.3.4: “If so, the SMF shall provision URR(s) for the related PFCP session in the UPF, associated with the DL
+ * PDR(s) established for receiving the MBS data from the UPF, as defined in clause 5.4.10 with the following modifications:”
+ * TS 29.244 V19.6.0 clause 5.34.3.4: “no charging quotas shall be used for MBS charging over N4, i.e. Volume (Time/Event) Quota shall not be
+ * provisioned in a URR for MBS charging; and”
+ * TS 29.244 V19.6.0 clause 5.34.3.4: “Only volume-based measurement shall be used for MBS data usage reporting over N4 (i.e. no time nor event
+ * based measurement).”
+ * TS 29.244 V19.6.0 clause 5.2.2.3.1: “When being instructed to remove a URR or the last PDR associated to a URR, the UP function shall stop its
+ * ongoing measurements for the URR and include a Usage Report in the PFCP Session Modification Response or in an additional PFCP Session Report
+ * Request if there are non-null measurements to report for the URR.” */
+static void test_individual_delivery_charging_urr(void)
+{
+    indiv_fixture_t f;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_session_modification_request_t *req;
+    smf_mbs_join_t *join;
+    uint32_t urr_id = 0;
+    int i, n_urrs_before;
+
+    indiv_fixture_init(&f);
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    join = smf_mbs_sess_find_join(f.mbs_sess, f.sess->id);
+    CHECK(join != NULL);
+    if (!join) {
+        indiv_fixture_final(&f);
+        return;
+    }
+    n_urrs_before = ogs_list_count(&f.sess->pfcp.urr_list);
+
+    /* charging is off, the default: the DL PDRs come without a URR */
+    CHECK(!smf_mbs_charging_enabled(NULL, NULL));
+    msg = indiv_request(f.sess, f.mbs_sess, true);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->create_pdr[0].presence && !req->create_pdr[0].urr_id[0].presence && !req->create_urr[0].presence);
+    }
+    CHECK(join->urr_id == 0 && smf_mbs_indiv_charging_urr(f.sess, f.mbs_sess) == NULL);
+    msg = indiv_request(f.sess, f.mbs_sess, false);
+    CHECK(msg != NULL && !msg->pfcp_session_modification_request.remove_urr[0].presence);
+
+    /* charging is on, and the UPF has no feature that says it can: the URR is provisioned with the PDRs all the same */
+    CHECK(smf_mbs_charging_configure("true", "1000", "60"));
+    CHECK(!f.node.up_function_features.mbsch);
+    msg = indiv_request(f.sess, f.mbs_sess, true);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_tlv_create_urr_t *urr;
+        ogs_pfcp_volume_threshold_t vt;
+
+        req = &msg->pfcp_session_modification_request;
+        urr = &req->create_urr[0];
+        CHECK(urr->presence && urr->urr_id.presence && !req->create_urr[1].presence);
+        urr_id = urr->urr_id.u32;
+        CHECK(urr_id != 0 && join->urr_id == urr_id && smf_mbs_indiv_charging_urr(f.sess, f.mbs_sess) != NULL);
+
+        /* the volume is the only measurement, and nothing like a quota, a time or an event is given */
+        CHECK(urr->measurement_method.presence && urr->measurement_method.u8 == 0x02);
+        CHECK(urr->reporting_triggers.presence && urr->reporting_triggers.u24 == 0x030000);
+        CHECK(urr->measurement_period.presence && urr->measurement_period.u32 == 60);
+        CHECK(urr->volume_threshold.presence);
+        memset(&vt, 0, sizeof(vt));
+        CHECK(urr->volume_threshold.presence && ogs_pfcp_parse_volume(&vt, &urr->volume_threshold) > 0 && vt.tovol && !vt.dlvol && !vt.ulvol && vt.total_volume == 1000);
+        CHECK(!urr->volume_quota.presence && !urr->time_quota.presence && !urr->time_threshold.presence && !urr->event_quota.presence &&
+                !urr->event_threshold.presence && !urr->linked_urr_id.presence);
+
+        /* the DL PDRs of the MBS session's data, all of them, are associated with it */
+        CHECK(f.n_flows == 2 && req->create_pdr[0].presence && req->create_pdr[1].presence && !req->create_pdr[2].presence);
+        for (i = 0; i < 2; i++)
+            CHECK(req->create_pdr[i].urr_id[0].presence && req->create_pdr[i].urr_id[0].u32 == urr_id && !req->create_pdr[i].urr_id[1].presence);
+    }
+    CHECK((int)ogs_list_count(&f.sess->pfcp.urr_list) == n_urrs_before + 1);
+
+    /* the PDRs go, and the URR with them, with a Remove URR that makes the UPF report the usage it has */
+    msg = indiv_request(f.sess, f.mbs_sess, false);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->remove_pdr[0].presence && req->remove_urr[0].presence && req->remove_urr[0].urr_id.u32 == urr_id &&
+                !req->remove_urr[1].presence);
+    }
+    CHECK((int)ogs_list_count(&f.sess->pfcp.urr_list) == n_urrs_before && join->urr_id == 0);
+
+    CHECK(smf_mbs_charging_configure("false", NULL, NULL));
+    indiv_fixture_final(&f);
+}
+
+/* the Usage Report IEs of the UPF, as the messages carry them: the URR, the UR-SEQN and the Volume Measurement of the usage */
+static void indiv_usage_tlvs(uint32_t urr_id, uint64_t total, uint64_t downlink, ogs_pfcp_tlv_urr_id_t *id, ogs_pfcp_tlv_ur_seqn_t *seqn,
+        ogs_pfcp_tlv_volume_measurement_t *volume, uint8_t *buf, int buf_len)
+{
+    ogs_pfcp_volume_measurement_t vm;
+
+    memset(&vm, 0, sizeof(vm));
+    vm.tovol = 1;
+    vm.dlvol = 1;
+    vm.total_volume = total;
+    vm.downlink_volume = downlink;
+    memset(id, 0, sizeof(*id));
+    id->presence = 1;
+    id->u32 = urr_id;
+    memset(seqn, 0, sizeof(*seqn));
+    seqn->presence = 1;
+    seqn->u32 = 1;
+    memset(volume, 0, sizeof(*volume));
+    volume->presence = 1;
+    ogs_pfcp_build_volume_measurement(volume, &vm, buf, buf_len);
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.3.4: “Upon being so instructed, the UPF shall measure and report the requested MBS data usage as defined in
+ * clause 5.2.2.”
+ * TS 29.244 V19.6.0 clause 5.2.2.3.1: “For the volume-based measurement method, the UP function shall include all the counters (Total, Uplink
+ * and Downlink) of the URR in the Volume Measurement IE in the Usage Report IE; the UP function shall also include the number of packets
+ * counted for Total, Uplink, Downlink in the Volume Measurement IE if requested by the CP function and if the UP function supports the MNOP
+ * feature.” */
+static void test_individual_delivery_usage_reports(void)
+{
+    indiv_fixture_t f;
+    smf_mbs_join_t *join;
+    ogs_pfcp_tlv_urr_id_t id;
+    ogs_pfcp_tlv_ur_seqn_t seqn;
+    ogs_pfcp_tlv_volume_measurement_t volume;
+    uint8_t buf[64];
+    uint32_t urr_id;
+
+    indiv_fixture_init(&f);
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    join = smf_mbs_sess_find_join(f.mbs_sess, f.sess->id);
+    CHECK(join != NULL);
+    if (!join) {
+        indiv_fixture_final(&f);
+        return;
+    }
+
+    CHECK(smf_mbs_charging_configure("true", "1000", "60"));
+    CHECK(indiv_request(f.sess, f.mbs_sess, true) != NULL);
+    urr_id = join->urr_id;
+    CHECK(urr_id != 0);
+
+    /* a report of the URR of the MBS session's data is the usage of the UE of the PDU session */
+    indiv_usage_tlvs(urr_id, 600, 600, &id, &seqn, &volume, buf, sizeof(buf));
+    CHECK(smf_mbs_indiv_take_usage_report(f.sess, NULL, "Session Report Request", &id, &seqn, &volume));
+    CHECK(join->usage_reports == 1 && join->usage_total_volume == 600 && join->usage_downlink_volume == 600);
+
+    /* the report of a URR that is not that one is not taken (it is the one of the usage monitoring, or the charging of the PDU session) */
+    indiv_usage_tlvs(urr_id + 7, 5, 5, &id, &seqn, &volume, buf, sizeof(buf));
+    CHECK(!smf_mbs_indiv_take_usage_report(f.sess, NULL, "Session Report Request", &id, &seqn, &volume));
+    CHECK(join->usage_reports == 1 && join->usage_total_volume == 600);
+
+    /* a Volume Measurement that cannot be read adds nothing */
+    indiv_usage_tlvs(urr_id, 5, 5, &id, &seqn, &volume, buf, sizeof(buf));
+    volume.len = 1;
+    CHECK(smf_mbs_indiv_take_usage_report(f.sess, NULL, "Session Report Request", &id, &seqn, &volume));
+    CHECK(join->usage_reports == 1 && join->usage_total_volume == 600);
+
+    /* the Session Report Request, the Session Deletion Response and the Session Modification Response of the dissociation carry them */
+    {
+        ogs_pfcp_tlv_usage_report_session_report_request_t report;
+        ogs_pfcp_session_deletion_response_t del;
+        ogs_pfcp_session_modification_response_t mod;
+
+        memset(&report, 0, sizeof(report));
+        report.presence = 1;
+        indiv_usage_tlvs(urr_id, 400, 400, &report.urr_id, &report.ur_seqn, &report.volume_measurement, buf, sizeof(buf));
+        CHECK(smf_mbs_indiv_take_usage_report_of_report_request(f.sess, &report));
+        CHECK(join->usage_reports == 2 && join->usage_total_volume == 1000 && join->usage_downlink_volume == 1000);
+
+        memset(&del, 0, sizeof(del));
+        del.usage_report[0].presence = 1;
+        indiv_usage_tlvs(urr_id, 50, 50, &del.usage_report[0].urr_id, &del.usage_report[0].ur_seqn, &del.usage_report[0].volume_measurement,
+                buf, sizeof(buf));
+        smf_mbs_indiv_take_usage_reports_of_deletion_response(f.sess, &del);
+        CHECK(join->usage_reports == 3 && join->usage_total_volume == 1050);
+
+        /* the PDU session stays joined, and the dissociation answers with the last usage of the URR that it removed */
+        CHECK(indiv_request(f.sess, f.mbs_sess, false) != NULL && join->urr_id == 0);
+        memset(&mod, 0, sizeof(mod));
+        mod.usage_report[0].presence = 1;
+        indiv_usage_tlvs(urr_id, 25, 25, &mod.usage_report[0].urr_id, &mod.usage_report[0].ur_seqn, &mod.usage_report[0].volume_measurement,
+                buf, sizeof(buf));
+        smf_mbs_indiv_take_usage_reports_of_modification_response(f.sess, f.mbs_sess, &mod);
+        CHECK(join->usage_reports == 4 && join->usage_total_volume == 1075 && join->usage_downlink_volume == 1075);
+    }
+
+    CHECK(smf_mbs_charging_configure("false", NULL, NULL));
+    indiv_fixture_final(&f);
+}
+
 /* TS 29.244 V19.6.0 clause 5.34.3.2: “the allocated "N19mb DL Tunnel ID" if it was requested;”
  * TS 29.244 V19.6.0 clause 5.34.3.2: “this information allows the SMF to determine if it needs to report this N19mb DL Tunnel ID to the
  * MB-SMF;”
@@ -11399,6 +11588,8 @@ int main(void)
     test_mbs_support_indicator_of_the_ng_ran_node();
     test_individual_delivery_is_wanted();
     test_association_request_of_the_pdu_session();
+    test_individual_delivery_charging_urr();
+    test_individual_delivery_usage_reports();
     test_n19mb_tunnel_of_the_upf();
     test_refused_association_leaves_no_pdrs();
     test_leaving_takes_the_dl_pdrs_out();

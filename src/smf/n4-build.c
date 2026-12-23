@@ -872,6 +872,7 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
     ogs_pkbuf_t *pkbuf = NULL;
     smf_mbs_sess_t *mbs_sess = NULL;
     ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_mbs_session_n4_ctrl_t ctrl;
     bool associate;
     int i, n;
@@ -920,6 +921,11 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
         for (i = 0; i < n; i++)
             ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, pdrs[i]);
         ogs_pfcp_build_mbs_session_n4_control_information(&req->mbs_session_n4_control_information[0], &ctrl);
+
+        /* The URR of the MBS charging, when the DL PDRs have one. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.4. */
+        urr = smf_mbs_indiv_charging_urr(sess, mbs_sess);
+        if (urr)
+            ogs_pfcp_build_create_urr(&req->create_urr[0], 0, urr);
     } else {
         n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, ogs_min(OGS_ARRAY_SIZE(pdrs), OGS_ARRAY_SIZE(req->remove_pdr)));
         for (i = 0; i < n; i++) {
@@ -927,8 +933,19 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
             req->remove_pdr[i].pdr_id.presence = 1;
             req->remove_pdr[i].pdr_id.u16 = pdrs[i]->id;
         }
+
+        /* The URR of the MBS charging goes with the PDRs, and the UPF reports the usage it has of it in the response.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.2.2.3.1. */
+        urr = smf_mbs_indiv_charging_urr(sess, mbs_sess);
+        if (urr) {
+            req->remove_urr[0].presence = 1;
+            req->remove_urr[0].urr_id.presence = 1;
+            req->remove_urr[0].urr_id.u32 = urr->id;
+        }
         for (i = 0; i < n; i++)
             ogs_pfcp_pdr_remove(pdrs[i]);
+        if (urr)
+            smf_mbs_indiv_charging_urr_drop(sess, mbs_sess);
     }
 
     pfcp_message->h.type = type;

@@ -22,6 +22,7 @@
 #include "mbs-n3mb.h"
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
+#include "mbs-charging.h"
 #include "n4mb-build.h"
 #include "n4mb-ids.h"
 #include "pfcp-path.h"
@@ -187,6 +188,68 @@ int smf_mbs_indiv_find_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp
     return n;
 }
 
+ogs_pfcp_urr_t *smf_mbs_indiv_charging_urr(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    if (!join || !join->urr_id)
+        return NULL;
+    return ogs_pfcp_urr_find(&sess->pfcp, join->urr_id);
+}
+
+void smf_mbs_indiv_charging_urr_drop(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    ogs_pfcp_urr_t *urr = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    urr = smf_mbs_indiv_charging_urr(sess, mbs_sess);
+    join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    if (join)
+        join->urr_id = 0;
+    if (urr)
+        ogs_pfcp_urr_remove(urr);
+}
+
+/* The URR of the MBS charging, for the DL PDRs of the MBS session's data: the volume is the only measurement, no quota, no time and no event
+ * is given, and the operator's threshold and period of smf.mbsCharging are the reporting. No feature of the UPF is asked for.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.4. */
+static void charging_urr_create(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_pdr_t **pdrs, int n)
+{
+    smf_mbs_join_t *join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    ogs_pfcp_urr_t *urr = NULL;
+    uint64_t volume = 0;
+    uint32_t period = 0;
+    int i;
+
+    if (!join || !smf_mbs_charging_enabled(&volume, &period))
+        return;
+
+    /* an URR of a former association that was never taken away is not the one of this request */
+    smf_mbs_indiv_charging_urr_drop(sess, mbs_sess);
+
+    urr = ogs_pfcp_urr_add(&sess->pfcp);
+    if (!urr) {
+        ogs_error("[%s:%d] MBS Session[%d]: no URR for the MBS charging of the PDU session", supi_of(sess), sess->psi, mbs_sess->index);
+        return;
+    }
+    urr->meas_method = OGS_PFCP_MEASUREMENT_METHOD_VOLUME;
+    urr->rep_triggers.periodic_reporting = 1;
+    urr->rep_triggers.volume_threshold = 1;
+    urr->meas_period = period;
+    urr->vol_threshold.tovol = 1;
+    urr->vol_threshold.total_volume = volume;
+    for (i = 0; i < n; i++)
+        ogs_pfcp_pdr_associate_urr(pdrs[i], urr);
+    join->urr_id = urr->id;
+}
+
 int smf_mbs_indiv_create_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_pdr_t **pdrs, int max)
 {
     uint8_t id[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
@@ -272,6 +335,8 @@ int smf_mbs_indiv_create_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pf
             }
         }
     }
+
+    charging_urr_create(sess, mbs_sess, pdrs, n);
     return n;
 }
 
@@ -484,6 +549,7 @@ void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, 
 
             for (i = 0; i < n; i++)
                 ogs_pfcp_pdr_remove(pdrs[i]);
+            smf_mbs_indiv_charging_urr_drop(sess, mbs_sess);
             if (join)
                 join->n4_associated = false;
         }
@@ -492,4 +558,106 @@ void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, 
 
     /* A change that came while the request was on its way */
     smf_mbs_indiv_sync(sess);
+}
+
+/* The Volume Measurement IE of a usage report: the flags octet and an 8-octet field for each of the six flags that is set.
+ * ogs_pfcp_parse_volume_measurement() asserts on another length, so the IE of a peer is checked first.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.44. */
+static bool read_volume(const ogs_pfcp_tlv_volume_measurement_t *volume, ogs_pfcp_volume_measurement_t *vm)
+{
+    const uint8_t *d = volume->data;
+    int expected = 1, flags;
+
+    memset(vm, 0, sizeof(*vm));
+    if (!d || volume->len < 1)
+        return false;
+    for (flags = d[0] & 0x3f; flags; flags >>= 1)
+        expected += (flags & 1) ? 8 : 0;
+    return volume->len == expected && ogs_pfcp_parse_volume_measurement(vm, (ogs_tlv_octet_t *)volume) >= 0;
+}
+
+bool smf_mbs_indiv_take_usage_report(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, const char *source, const ogs_pfcp_tlv_urr_id_t *urr_id,
+        const ogs_pfcp_tlv_ur_seqn_t *seqn, const ogs_pfcp_tlv_volume_measurement_t *volume)
+{
+    smf_mbs_join_t *join = NULL;
+    ogs_pfcp_volume_measurement_t vm;
+
+    ogs_assert(sess);
+    ogs_assert(source);
+    ogs_assert(urr_id);
+
+    if (!urr_id->presence)
+        return false;
+
+    if (mbs_sess) {
+        /* the answer to the dissociation of the MBS session: the PDU session may have left it since, and its join is gone */
+        join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    } else {
+        smf_mbs_sess_t *candidate = NULL;
+
+        ogs_list_for_each(&smf_self()->smf_mbs_sess_list, candidate) {
+            smf_mbs_join_t *j = smf_mbs_sess_find_join(candidate, sess->id);
+
+            if (j && j->urr_id && j->urr_id == urr_id->u32) {
+                mbs_sess = candidate;
+                join = j;
+                break;
+            }
+        }
+        if (!join)
+            return false;
+    }
+
+    /* the Volume Measurement of the URR: the UPF reports all the counters of the volume, the usage of the downlink is the one of the MBS data */
+    memset(&vm, 0, sizeof(vm));
+    if (volume && volume->presence && !read_volume(volume, &vm)) {
+        ogs_error("[%s:%d] MBS Session[%d]: the Volume Measurement of the usage report [%s] of URR [%u] cannot be read", supi_of(sess),
+                sess->psi, mbs_sess->index, source, urr_id->u32);
+        return true;
+    }
+
+    if (join) {
+        join->usage_reports++;
+        if (vm.tovol)
+            join->usage_total_volume += vm.total_volume;
+        if (vm.dlvol)
+            join->usage_downlink_volume += vm.downlink_volume;
+    }
+    ogs_info("[%s:%d] MBS Session[%d]: usage report [%s] URR [%u] UR-SEQN [%u] total [%" PRIu64 "] downlink [%" PRIu64
+            "] octets (PDU session so far: [%" PRIu64 "] total, [%" PRIu64 "] downlink in [%u] reports)", supi_of(sess), sess->psi,
+            mbs_sess->index, source, urr_id->u32, (seqn && seqn->presence) ? seqn->u32 : 0, vm.tovol ? vm.total_volume : 0,
+            vm.dlvol ? vm.downlink_volume : 0, join ? join->usage_total_volume : 0, join ? join->usage_downlink_volume : 0,
+            join ? join->usage_reports : 0);
+    return true;
+}
+
+bool smf_mbs_indiv_take_usage_report_of_report_request(smf_sess_t *sess, const ogs_pfcp_tlv_usage_report_session_report_request_t *report)
+{
+    ogs_assert(report);
+
+    return smf_mbs_indiv_take_usage_report(sess, NULL, "Session Report Request", &report->urr_id, &report->ur_seqn,
+            &report->volume_measurement);
+}
+
+void smf_mbs_indiv_take_usage_reports_of_deletion_response(smf_sess_t *sess, const ogs_pfcp_session_deletion_response_t *rsp)
+{
+    int i;
+
+    ogs_assert(rsp);
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(rsp->usage_report) && rsp->usage_report[i].presence; i++)
+        smf_mbs_indiv_take_usage_report(sess, NULL, "Session Deletion Response", &rsp->usage_report[i].urr_id,
+                &rsp->usage_report[i].ur_seqn, &rsp->usage_report[i].volume_measurement);
+}
+
+void smf_mbs_indiv_take_usage_reports_of_modification_response(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess,
+        const ogs_pfcp_session_modification_response_t *rsp)
+{
+    int i;
+
+    ogs_assert(rsp);
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(rsp->usage_report) && rsp->usage_report[i].presence; i++)
+        smf_mbs_indiv_take_usage_report(sess, mbs_sess, "Session Modification Response", &rsp->usage_report[i].urr_id,
+                &rsp->usage_report[i].ur_seqn, &rsp->usage_report[i].volume_measurement);
 }

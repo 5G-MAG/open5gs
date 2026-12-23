@@ -95,6 +95,28 @@ void smf_mbs_indiv_handle_response_informations(smf_sess_t *sess, ogs_pfcp_tlv_m
 /* The answer to the association (associate) or dissociation of the PDU session with the MBS session came with the Cause */
 void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, bool associate, uint8_t cause);
 
+/*
+ * MBS charging of the individual delivery: when the MB-SMF is configured for MBS charging (smf.mbsCharging, mbs-charging.h), the SMF asks the UPF
+ * to measure the volume of the MBS data that reaches the UE over its PDU session. The URR is provisioned with the DL PDRs of the MBS session's
+ * data (smf_mbs_indiv_create_pdrs()), with no quota and the volume as the only measurement, and goes with them when the PDU session is
+ * dissociated from the MBS session. The UPF needs no feature for it. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.4.
+ */
+
+/* The URR of the PDU session for the MBS session's data; NULL when there is none (charging is off, or the PDU session did not join) */
+ogs_pfcp_urr_t *smf_mbs_indiv_charging_urr(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
+/* The usage of the URR leaves the PFCP session with the DL PDRs: the URR is removed, as the Remove URR IE of the request that dissociates it */
+void smf_mbs_indiv_charging_urr_drop(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
+/* A Usage Report IE of the UPF: when its URR is one of an MBS session's data (the one of \p mbs_sess, or any when that is NULL) the volume is added
+ * to the usage of the join of the PDU session and logged, and true is returned; false for the report of another URR. */
+bool smf_mbs_indiv_take_usage_report(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, const char *source, const ogs_pfcp_tlv_urr_id_t *urr_id,
+        const ogs_pfcp_tlv_ur_seqn_t *seqn, const ogs_pfcp_tlv_volume_measurement_t *volume);
+bool smf_mbs_indiv_take_usage_report_of_report_request(smf_sess_t *sess, const ogs_pfcp_tlv_usage_report_session_report_request_t *report);
+void smf_mbs_indiv_take_usage_reports_of_deletion_response(smf_sess_t *sess, const ogs_pfcp_session_deletion_response_t *rsp);
+void smf_mbs_indiv_take_usage_reports_of_modification_response(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess,
+        const ogs_pfcp_session_modification_response_t *rsp);
+
 #ifdef __cplusplus
 }
 #endif
