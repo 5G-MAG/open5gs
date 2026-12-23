@@ -1103,6 +1103,8 @@ int ogs_sbi_oauth2_parse_config(ogs_yaml_iter_t *oauth2_iter)
             if (v) config.token_lifetime = atoi(v);
         } else if (!strcmp(key, "require_token")) {
             config.require_token = ogs_yaml_iter_bool(oauth2_iter);
+        } else if (!strcmp(key, "require_resource_scopes")) {
+            config.require_resource_scopes = ogs_yaml_iter_bool(oauth2_iter);
         } else if (!strcmp(key, "issuer")) {
             config.issuer = ogs_yaml_iter_value(oauth2_iter);
         } else if (!strcmp(key, "issuer_public_key") || !strcmp(key, "issuer_cert")) {
@@ -1289,9 +1291,29 @@ void ogs_sbi_oauth2_check_request(
     /* A token without the scope of the service is a 403 with error "insufficient_scope" and the scope that is needed.
      * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3. */
     if (check->service_name && !ogs_sbi_oauth2_scope_has(claims->scope, check->service_name)) {
+        char *needed = check->operation_scope ?
+            ogs_msprintf("%s %s", check->service_name, check->operation_scope) : ogs_strdup(check->service_name);
+
+        ogs_assert(needed);
         reject(result, OGS_SBI_HTTP_STATUS_FORBIDDEN,
-                challenge(check->realm, "insufficient_scope", check->service_name),
+                challenge(check->realm, "insufficient_scope", needed),
                 NULL, NULL, "The access token does not carry the scope of the service");
+        ogs_free(needed);
+        return;
+    }
+
+    /* An operation with a resource level scope needs that scope as well as the name of the service, when the NF is set to ask for it:
+     * the two together grant access to the operations on resources that require a specific authorization, and the scopes that are
+     * necessary are named in the challenge.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3. */
+    if (check->service_name && check->operation_scope && !ogs_sbi_oauth2_scope_has(claims->scope, check->operation_scope)) {
+        char *needed = ogs_msprintf("%s %s", check->service_name, check->operation_scope);
+
+        ogs_assert(needed);
+        reject(result, OGS_SBI_HTTP_STATUS_FORBIDDEN,
+                challenge(check->realm, "insufficient_scope", needed),
+                NULL, NULL, "The access token does not carry the scope of the operation");
+        ogs_free(needed);
         return;
     }
 
@@ -1322,6 +1344,68 @@ static bool next_segment(const char **path, const char **segment, size_t *length
     *length = (size_t)(p - *segment);
     *path = p;
     return true;
+}
+
+static bool segment_is(const char *segment, size_t length, const char *name)
+{
+    return length == strlen(name) && strncmp(segment, name, length) == 0;
+}
+
+/*
+ * The operations of the Nmbsmf_MBSSession API, with the paths and the methods of its OpenAPI file, and the scope that the security
+ * of each names besides the service name: Create, Update, Release (Delete), StatusSubscribe, StatusSubscribeMod and
+ * StatusUnSubscribe are for "mbs-sessions"; ContextUpdate, ContextStatusSubscribe, ContextStatusSubscribeMod and
+ * ContextStatusUnSubscribe are for "mbs-contexts". A request that is none of them (another method or path) has no scope.
+ */
+static const char *mbssession_operation_scope(const char *method, const char *path)
+{
+    const char *sessions = "nmbsmf-mbssession:mbs-sessions", *contexts = "nmbsmf-mbssession:mbs-contexts";
+    const char *segment[5];
+    size_t length[5];
+    int n = 0, i;
+    bool post = !strcmp(method, OGS_SBI_HTTP_METHOD_POST);
+    bool modify = !strcmp(method, OGS_SBI_HTTP_METHOD_PATCH) || !strcmp(method, OGS_SBI_HTTP_METHOD_DELETE);
+
+    while (n < 5 && next_segment(&path, &segment[n], &length[n])) n++;
+    if (n == 0 || n > 4) return NULL;
+    /* the path ends here, or at a query or a fragment */
+    if (*path != '\0' && *path != '?' && *path != '#') return NULL;
+    for (i = 0; i < n; i++)
+        if (length[i] == 0) return NULL;
+    if (!segment_is(segment[0], length[0], "mbs-sessions")) return NULL;
+
+    switch (n) {
+    case 1:     /* /mbs-sessions: Create */
+        return post ? sessions : NULL;
+    case 2:
+        /* /mbs-sessions/subscriptions: StatusSubscribe; /mbs-sessions/contexts is no resource of the API */
+        if (segment_is(segment[1], length[1], "subscriptions")) return post ? sessions : NULL;
+        if (segment_is(segment[1], length[1], "contexts")) return NULL;
+        /* /mbs-sessions/{mbsSessionRef}: Update, Release */
+        return modify ? sessions : NULL;
+    case 3:
+        /* /mbs-sessions/subscriptions/{subscriptionId}: StatusSubscribeMod, StatusUnSubscribe */
+        if (segment_is(segment[1], length[1], "subscriptions")) return modify ? sessions : NULL;
+        if (!segment_is(segment[1], length[1], "contexts")) return NULL;
+        /* /mbs-sessions/contexts/update: ContextUpdate; /mbs-sessions/contexts/subscriptions: ContextStatusSubscribe */
+        if (segment_is(segment[2], length[2], "update") || segment_is(segment[2], length[2], "subscriptions"))
+            return post ? contexts : NULL;
+        return NULL;
+    case 4:
+        /* /mbs-sessions/contexts/subscriptions/{subscriptionId}: ContextStatusSubscribeMod, ContextStatusUnSubscribe */
+        if (segment_is(segment[1], length[1], "contexts") && segment_is(segment[2], length[2], "subscriptions"))
+            return modify ? contexts : NULL;
+        return NULL;
+    default:
+        return NULL;
+    }
+}
+
+const char *ogs_sbi_oauth2_operation_scope(const char *service, const char *method, const char *path)
+{
+    if (!service || !method || !path) return NULL;
+    if (strcmp(service, "nmbsmf-mbssession") == 0) return mbssession_operation_scope(method, path);
+    return NULL;
 }
 
 bool ogs_sbi_oauth2_request_service(
@@ -1358,6 +1442,23 @@ bool ogs_sbi_oauth2_request_service(
     while (next_segment(&path, &segment, &length))
         if (length >= 6 && !strncmp(segment + length - 6, "notify", 6)) return false;
     return true;
+}
+
+/* The part of the URI of a request after the service name and the version of the API, "/mbs-sessions/..."; "" if there is none */
+static const char *request_path_after_version(const ogs_sbi_request_t *request)
+{
+    const char *path = request->h.uri, *segment;
+    size_t length;
+
+    if (!path) return "";
+    if (path[0] != '/') {
+        path = strstr(path, "://");
+        if (!path) return "";
+        path = strchr(path + 3, '/');
+        if (!path) return "";
+    }
+    if (!next_segment(&path, &segment, &length) || !next_segment(&path, &segment, &length)) return "";
+    return path;
 }
 
 void ogs_sbi_oauth2_own_identity(const char *service, const char **nf_instance_id, OpenAPI_nf_type_e *nf_type)
@@ -1450,6 +1551,10 @@ ogs_sbi_response_t *ogs_sbi_oauth2_server_check(
     check.own_nf_instance_id = own_nf_instance_id;
     check.own_nf_type = own_nf_type;
     check.service_name = service;
+    /* the resource level scope of the operation of the request, when the NF is set to require it
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.9. */
+    if (config->require_resource_scopes)
+        check.operation_scope = ogs_sbi_oauth2_operation_scope(service, request->h.method, request_path_after_version(request));
     check.realm = realm;
     check.issuer = config->issuer;
     check.key = ogs_sbi_oauth2_issuer_key();

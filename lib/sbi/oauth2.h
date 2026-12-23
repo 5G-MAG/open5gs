@@ -109,6 +109,13 @@ bool ogs_sbi_oauth2_scope_has(const char *scope, const char *token);
  * the API); only the APIs that this stack hosts and that define such scopes are known (Nmbsmf_MBSSession)
  */
 bool ogs_sbi_oauth2_resource_scope_is_defined(const char *service, const char *resource);
+/*
+ * The resource level scope ("<service>:<resource>") that an operation of the API belongs to, from the security of the operations in
+ * the OpenAPI file of the API; NULL for an API that defines none and for a request that is no operation of the API. method is the
+ * HTTP method, path the part of the URI after the version of the API ("/mbs-sessions/{mbsSessionRef}"). Only the APIs that this
+ * stack hosts and that define such scopes are known (Nmbsmf_MBSSession).
+ */
+const char *ogs_sbi_oauth2_operation_scope(const char *service, const char *method, const char *path);
 
 /* ---------------------------------------------------------------- AccessTokenReq / Rsp / Err (TS 29.510 clauses 6.3.5.2.2, .3, .5) */
 
@@ -174,6 +181,7 @@ typedef struct ogs_sbi_oauth2_config_s {
     bool require_requester_info;    /* policy: refuse with 403 MISSING_PARAMETER a request that lacks the information that the profile of the producer needs */
     /* <nf>.oauth2: the resource server */
     bool require_token;             /* reject a request without a valid token */
+    bool require_resource_scopes;   /* policy: a request to an operation that has a resource level scope needs that scope as well as the service name */
     const char *issuer;             /* NF instance id of the NRF that may issue the tokens of this NF */
     const char *issuer_public_key;  /* PEM file of the public key (or certificate) of that NRF */
     /* <nf>.oauth2: the client */
@@ -195,6 +203,7 @@ typedef struct ogs_sbi_oauth2_check_s {
     const char *own_nf_instance_id;
     OpenAPI_nf_type_e own_nf_type;
     const char *service_name;       /* the service the request is for: the scope the token has to carry */
+    const char *operation_scope;    /* the resource level scope of the operation, if the NF requires it as well; NULL: only the service name */
     const char *realm;              /* the URI of the service (API URI) for which the access failed */
     const char *issuer;             /* the NF instance id the iss claim has to carry; NULL: not checked */
     ogs_sbi_oauth2_key_t *key;      /* the public key of the issuer */

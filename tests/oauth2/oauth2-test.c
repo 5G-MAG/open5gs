@@ -843,24 +843,29 @@ static void test_request_helpers(void)
 }
 
 /* A request of a consumer to the API of a service: the Authorization header as HTTP/2 sends it, in lower case */
-static ogs_sbi_request_t *api_request(const char *uri, const char *authorization)
+static ogs_sbi_request_t *api_request_as(const char *method, const char *uri, const char *authorization)
 {
     ogs_sbi_request_t *request = ogs_sbi_request_new();
 
-    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.method = ogs_strdup(method);
     request->h.uri = ogs_strdup(uri);
     if (authorization) ogs_sbi_header_set(request->http.headers, "authorization", authorization);
     return request;
+}
+
+static ogs_sbi_request_t *api_request(const char *uri, const char *authorization)
+{
+    return api_request_as(OGS_SBI_HTTP_METHOD_POST, uri, authorization);
 }
 
 /*
  * One request through the check of the NF service producer: the answer (NULL: let through), its status, its challenge, and the
  * cause of its ProblemDetails, if any.
  */
-static void expect_response(const char *what, const char *uri, const char *authorization,
+static void expect_response_as(const char *method, const char *what, const char *uri, const char *authorization,
         int status, const char *www_authenticate, const char *cause)
 {
-    ogs_sbi_request_t *request = api_request(uri, authorization);
+    ogs_sbi_request_t *request = api_request_as(method, uri, authorization);
     ogs_sbi_response_t *response = ogs_sbi_oauth2_server_check(
             request, "http://127.0.0.4:7777", MBSMF_ID, OpenAPI_nf_type_MB_SMF, 1000);
     const char *challenge = response ? ogs_sbi_oauth2_header_get(response->http.headers, "WWW-Authenticate") : NULL;
@@ -893,6 +898,12 @@ static void expect_response(const char *what, const char *uri, const char *autho
     }
     if (response) ogs_sbi_response_free(response);
     ogs_sbi_request_free(request);
+}
+
+static void expect_response(const char *what, const char *uri, const char *authorization,
+        int status, const char *www_authenticate, const char *cause)
+{
+    expect_response_as(OGS_SBI_HTTP_METHOD_POST, what, uri, authorization, status, www_authenticate, cause);
 }
 
 /*
@@ -1038,6 +1049,160 @@ static void test_server_check(const char *priv, const char *other_priv)
     ogs_sbi_oauth2_key_free(other);
 }
 
+
+/*
+ * The operations of the Nmbsmf_MBSSession API and the resource level scope of each: a path and a method of the OpenAPI file of the API
+ * (its operationId), and the scope that its security names besides the service name.
+ */
+static const struct {
+    const char *operation;
+    const char *method;
+    const char *path;
+    const char *scope;
+} mbssession_operations[] = {
+    { "Create", "POST", "/mbs-sessions", "nmbsmf-mbssession:mbs-sessions" },
+    { "Update", "PATCH", "/mbs-sessions/mbs1", "nmbsmf-mbssession:mbs-sessions" },
+    { "Release", "DELETE", "/mbs-sessions/mbs1", "nmbsmf-mbssession:mbs-sessions" },
+    { "ContextUpdate", "POST", "/mbs-sessions/contexts/update", "nmbsmf-mbssession:mbs-contexts" },
+    { "StatusSubscribe", "POST", "/mbs-sessions/subscriptions", "nmbsmf-mbssession:mbs-sessions" },
+    { "StatusSubscribeMod", "PATCH", "/mbs-sessions/subscriptions/sub1", "nmbsmf-mbssession:mbs-sessions" },
+    { "StatusUnSubscribe", "DELETE", "/mbs-sessions/subscriptions/sub1", "nmbsmf-mbssession:mbs-sessions" },
+    { "ContextStatusSubscribe", "POST", "/mbs-sessions/contexts/subscriptions", "nmbsmf-mbssession:mbs-contexts" },
+    { "ContextStatusSubscribeMod", "PATCH", "/mbs-sessions/contexts/subscriptions/sub1", "nmbsmf-mbssession:mbs-contexts" },
+    { "ContextStatusUnSubscribe", "DELETE", "/mbs-sessions/contexts/subscriptions/sub1", "nmbsmf-mbssession:mbs-contexts" },
+};
+
+/*
+ * TS 29.532 V19.3.0 clause 6.2.9: “"nmbsmf-mbssession:mbs-sessions" | Access to service operations applying to MBS session resources, i.e. Create, Update, Delete, StatusSubscribe, StatusUnsubscribe”
+ * TS 29.532 V19.3.0 clause 6.2.9: “"nmbsmf-mbssession:mbs-contexts" | Access to service operations applying to MBS session context resources, i.e. ContextUpdate, ContextStatusSubscribe, ContextStatusUnsubscribe”
+ * TS 29.500 V19.7.1 clause 6.7.3: “- both, the service name of the NF Service, and a string that uniquely represents the type of operation (e.g. create/modify/read), the resource and the service; those two scopes, together, grant access to those operations on resources that require a specific authorization.”
+ * TS 29.500 V19.7.1 clause 6.7.3: “- the "scope" attribute shall be set with the scope(s) necessary to access the protected resource.”
+ * The setting require_resource_scopes makes the producer ask for those two scopes for an operation that has a resource level scope; without it only the service name is asked for.
+ */
+static void test_operation_scopes(const char *priv)
+{
+    ogs_sbi_oauth2_key_t *key = ogs_sbi_oauth2_key_load_private(priv);
+    ogs_sbi_oauth2_config_t *config = ogs_sbi_oauth2_config();
+    char *pubfile = pub_path(priv);
+    const char *realm = "http://127.0.0.4:7777/nmbsmf-mbssession/v1";
+    const char *service_only = "nmbsmf-mbssession";
+    const char *sessions = "nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions";
+    const char *contexts = "nmbsmf-mbssession nmbsmf-mbssession:mbs-contexts";
+    size_t i;
+    char *good, *auth, *uri, *expected;
+
+    CHECK(key != NULL);
+    if (!key) return;
+
+    /* the operation of a request: the resource level scope of the API, for each operation of the API and for nothing else */
+    for (i = 0; i < OGS_ARRAY_SIZE(mbssession_operations); i++) {
+        const char *scope = ogs_sbi_oauth2_operation_scope(
+                "nmbsmf-mbssession", mbssession_operations[i].method, mbssession_operations[i].path);
+
+        checks++;
+        if (!scope || strcmp(scope, mbssession_operations[i].scope) != 0) {
+            failures++;
+            fprintf(stderr, "FAIL [%s]: scope [%s], expected [%s]\n", mbssession_operations[i].operation,
+                    scope ? scope : "(none)", mbssession_operations[i].scope);
+        }
+    }
+    CHECK_STR("nmbsmf-mbssession:mbs-sessions", ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "PATCH", "/mbs-sessions/mbs1?x=1"));
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "GET", "/mbs-sessions") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "PUT", "/mbs-sessions/mbs1") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "POST", "/mbs-sessions/mbs1") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "DELETE", "/mbs-sessions") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "POST", "/mbs-sessions/contexts") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "PATCH", "/mbs-sessions/contexts/update") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "POST", "/mbs-sessions/contexts/update/x") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "DELETE", "/mbs-sessions/subscriptions") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "POST", "/mbs-sessions/") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "POST", "/other") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "POST", "") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", NULL, "/mbs-sessions") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nmbsmf-mbssession", "POST", NULL) == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope("nudm-sdm", "POST", "/mbs-sessions") == NULL);
+    CHECK(ogs_sbi_oauth2_operation_scope(NULL, "POST", "/mbs-sessions") == NULL);
+
+    config->issuer = NRF_ID;
+    config->issuer_public_key = pubfile;
+
+    /* the setting off: the name of the service is enough, as before */
+    CHECK(!config->require_resource_scopes);
+    good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, service_only, 1060);
+    auth = ogs_msprintf("Bearer %s", good);
+    for (i = 0; i < OGS_ARRAY_SIZE(mbssession_operations); i++) {
+        uri = ogs_msprintf("/nmbsmf-mbssession/v1%s", mbssession_operations[i].path);
+        expect_response_as(mbssession_operations[i].method, mbssession_operations[i].operation, uri, auth, 0, NULL, NULL);
+        ogs_free(uri);
+    }
+    ogs_free(auth);
+    ogs_free(good);
+
+    /* the setting on */
+    config->require_resource_scopes = true;
+    for (i = 0; i < OGS_ARRAY_SIZE(mbssession_operations); i++) {
+        const char *needed = !strcmp(mbssession_operations[i].scope, "nmbsmf-mbssession:mbs-sessions") ? sessions : contexts;
+        const char *other = needed == sessions ? contexts : sessions;
+
+        uri = ogs_msprintf("/nmbsmf-mbssession/v1%s", mbssession_operations[i].path);
+        expected = ogs_msprintf("Bearer realm=\"%s\", error=\"insufficient_scope\", scope=\"%s\"", realm, needed);
+
+        /* the name of the service alone, and the scope of the other resources: refused, with both scopes that are needed */
+        good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, service_only, 1060);
+        auth = ogs_msprintf("Bearer %s", good);
+        expect_response_as(mbssession_operations[i].method, mbssession_operations[i].operation, uri, auth, 403, expected, NULL);
+        ogs_free(auth);
+        ogs_free(good);
+        good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, other, 1060);
+        auth = ogs_msprintf("Bearer %s", good);
+        expect_response_as(mbssession_operations[i].method, mbssession_operations[i].operation, uri, auth, 403, expected, NULL);
+        ogs_free(auth);
+        ogs_free(good);
+        /* the scope of the resources without the name of the service: refused as well */
+        good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, mbssession_operations[i].scope, 1060);
+        auth = ogs_msprintf("Bearer %s", good);
+        expect_response_as(mbssession_operations[i].method, mbssession_operations[i].operation, uri, auth, 403, expected, NULL);
+        ogs_free(auth);
+        ogs_free(good);
+        /* the two scopes of the operation: allowed (also with the other resource scope besides) */
+        good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, needed, 1060);
+        auth = ogs_msprintf("Bearer %s", good);
+        expect_response_as(mbssession_operations[i].method, mbssession_operations[i].operation, uri, auth, 0, NULL, NULL);
+        ogs_free(auth);
+        ogs_free(good);
+        good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL,
+                "nmbsmf-mbssession nmbsmf-mbssession:mbs-sessions nmbsmf-mbssession:mbs-contexts", 1060);
+        auth = ogs_msprintf("Bearer %s", good);
+        expect_response_as(mbssession_operations[i].method, mbssession_operations[i].operation, uri, auth, 0, NULL, NULL);
+        ogs_free(auth);
+        ogs_free(good);
+        /* no token: 401 as before, without the error attribute */
+        ogs_free(expected);
+        expected = ogs_msprintf("Bearer realm=\"%s\"", realm);
+        expect_response_as(mbssession_operations[i].method, mbssession_operations[i].operation, uri, NULL, 401, expected, NULL);
+        ogs_free(expected);
+        ogs_free(uri);
+    }
+
+    /* what is no operation of the API, and the other APIs, are asked for the service name only */
+    good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, service_only, 1060);
+    auth = ogs_msprintf("Bearer %s", good);
+    expect_response_as("GET", "not an operation", "/nmbsmf-mbssession/v1/mbs-sessions", auth, 0, NULL, NULL);
+    expect_response_as("PUT", "not an operation", "/nmbsmf-mbssession/v1/mbs-sessions/mbs1", auth, 0, NULL, NULL);
+    ogs_free(auth);
+    ogs_free(good);
+    good = make_token(key, "k1", NRF_ID, SMF_ID, OpenAPI_nf_type_MB_SMF, NULL, "nmbsmf-tmgi", 1060);
+    auth = ogs_msprintf("Bearer %s", good);
+    expect_response_as("POST", "another API", "/nmbsmf-tmgi/v1/tmgi", auth, 0, NULL, NULL);
+    ogs_free(auth);
+    ogs_free(good);
+
+    config->require_resource_scopes = false;
+    ogs_sbi_oauth2_final();
+    ogs_free(pubfile);
+    ogs_sbi_oauth2_key_free(key);
+}
+
 int main(void)
 {
     char *k1, *k2, *p384;
@@ -1060,6 +1225,7 @@ int main(void)
     test_cache();
     test_request_helpers();
     test_server_check(k1, k2);
+    test_operation_scopes(k1);
 
     ogs_free(k1);
     ogs_free(k2);

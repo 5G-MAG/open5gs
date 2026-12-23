@@ -126,6 +126,9 @@ nrf:
 #      require_token: true
 #      issuer: 5a0e0d8a-0000-4000-8000-000000000001                   # the NF instance id of the NRF
 #      issuer_public_key: @sysconfdir@/open5gs/oauth2/nrf-ec-public.pem
+#      require_resource_scopes: true   # an operation that has a resource level scope (Nmbsmf_MBSSession: mbs-sessions,
+#                                      # mbs-contexts) needs that scope as well as the service name; the answer is
+#                                      # 403 insufficient_scope naming both (off if not set: the service name is enough)
 #
 #  o An NF service consumer (any NF) that asks the NRF for an access token before a
 #    request to the API of a service, and sends it as a Bearer token.
