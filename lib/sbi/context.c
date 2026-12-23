@@ -1901,6 +1901,14 @@ void ogs_sbi_nf_info_remove(ogs_list_t *list, ogs_sbi_nf_info_t *nf_info)
     case OpenAPI_nf_type_MB_SMF:
         smf_info_free(&nf_info->mb_smf.served);
         nf_info->mb_smf.num_of_tmgi_range = 0;
+        for (i = 0; i < nf_info->mb_smf.num_of_mbs_session; i++) {
+            ogs_free(nf_info->mb_smf.mbs_session[i].key);
+            ogs_free(nf_info->mb_smf.mbs_session[i].json);
+        }
+        if (nf_info->mb_smf.mbs_session)
+            ogs_free(nf_info->mb_smf.mbs_session);
+        nf_info->mb_smf.mbs_session = NULL;
+        nf_info->mb_smf.num_of_mbs_session = 0;
         break;
     case OpenAPI_nf_type_MB_UPF:
         smf_info_free(&nf_info->mb_upf.served);

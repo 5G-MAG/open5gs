@@ -641,6 +641,121 @@ static void test_mb_smf_info_kept_by_the_nrf(void)
     reset_nf_instances();
 }
 
+static void keep_mbs_session(ogs_sbi_mb_smf_info_t *info, const char *key, const char *json)
+{
+    info->mbs_session = ogs_realloc(info->mbs_session, sizeof(*info->mbs_session) * (info->num_of_mbs_session + 1));
+    info->mbs_session[info->num_of_mbs_session].key = ogs_strdup(key);
+    info->mbs_session[info->num_of_mbs_session].json = ogs_strdup(json);
+    info->num_of_mbs_session++;
+}
+
+/*
+ * The MBS sessions an MB-SMF serves currently (mbsSessionList of its MbSmfInfo, each an MbsSession with its MBS session ID and
+ * the MBS service areas of its area sessions) are kept by the NRF as they were registered, and the profile the NRF returns holds
+ * them again. An entry without an MBS session ID is not a session and is left out.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.87: “For an MBS session with location dependent content, one map entry shall be registered for each MBS Service Area served by the MBS session.”
+ */
+static void test_mbs_session_list_kept_by_the_nrf(void)
+{
+    static const char *const tmgi_session =
+        "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000123\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+        "\"mbsAreaSessions\":{\"3\":{\"areaSessionId\":3,\"mbsServiceArea\":{\"taiList\":"
+        "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"}]}}}}";
+    static const char *const ssm_session =
+        "{\"mbsSessionId\":{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}}";
+    ogs_sbi_nf_instance_t *mbsmf, *stored;
+    ogs_sbi_nf_info_t *nf_info;
+    OpenAPI_nf_profile_t *profile, *parsed_profile = NULL, *again;
+    OpenAPI_mb_smf_info_t *info = NULL;
+    char *text;
+    cJSON *json;
+
+    mbsmf = ogs_sbi_nf_instance_add();
+    CHECK(mbsmf != NULL);
+    if (!mbsmf)
+        return;
+    ogs_sbi_nf_instance_set_id(mbsmf, (char *)"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c002");
+    ogs_sbi_nf_instance_set_type(mbsmf, OpenAPI_nf_type_MB_SMF);
+    ogs_sbi_nf_instance_set_status(mbsmf, OpenAPI_nf_status_REGISTERED);
+    nf_info = ogs_sbi_nf_info_add(&mbsmf->nf_info_list, OpenAPI_nf_type_MB_SMF);
+    CHECK(nf_info != NULL);
+    if (!nf_info) {
+        ogs_sbi_nf_instance_remove(mbsmf);
+        return;
+    }
+    nf_info->mb_smf.served.num_of_slice = 1;
+    nf_info->mb_smf.served.slice[0].s_nssai.sst = 1;
+    nf_info->mb_smf.served.slice[0].s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    nf_info->mb_smf.served.slice[0].num_of_dnn = 1;
+    nf_info->mb_smf.served.slice[0].dnn[0] = ogs_strdup("internet");
+    keep_mbs_session(&nf_info->mb_smf, "1", tmgi_session);
+    keep_mbs_session(&nf_info->mb_smf, "2", ssm_session);
+    keep_mbs_session(&nf_info->mb_smf, "3", "{\"mbsAreaSessions\":{}}");   /* not kept in a form that can be built */
+
+    profile = ogs_nnrf_nfm_build_nf_profile(mbsmf, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(profile != NULL);
+    if (!profile) {
+        ogs_sbi_nf_instance_remove(mbsmf);
+        return;
+    }
+    info = first_mb_smf_info(profile) ? (OpenAPI_mb_smf_info_t *)first_mb_smf_info(profile) : NULL;
+    CHECK(info != NULL && info->mbs_session_list != NULL);
+    if (info && info->mbs_session_list) {
+        OpenAPI_map_t *entry = info->mbs_session_list->first ? info->mbs_session_list->first->data : NULL;
+        OpenAPI_mbs_session_t *session = entry ? entry->value : NULL;
+
+        CHECK(info->mbs_session_list->count == 2);
+        CHECK(entry != NULL && entry->key != NULL && strcmp(entry->key, "1") == 0);
+        CHECK(session != NULL && session->mbs_session_id != NULL && session->mbs_session_id->tmgi != NULL);
+        CHECK(session != NULL && session->mbs_area_sessions != NULL && session->mbs_area_sessions->count == 1);
+    }
+
+    /* what the NRF receives: the JSON text of the profile, parsed, then stored in an NF instance of its own */
+    json = OpenAPI_nf_profile_convertToJSON(profile);
+    text = json ? cJSON_PrintUnformatted(json) : NULL;
+    if (json)
+        cJSON_Delete(json);
+    if (text) {
+        json = cJSON_Parse(text);
+        parsed_profile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        cJSON_free(text);
+    }
+    CHECK(parsed_profile != NULL);
+    stored = ogs_sbi_nf_instance_add();
+    CHECK(stored != NULL);
+    if (parsed_profile && stored) {
+        ogs_sbi_nf_instance_set_id(stored, parsed_profile->nf_instance_id);
+        CHECK(ogs_nnrf_nfm_handle_nf_profile(stored, parsed_profile) == true);
+
+        nf_info = ogs_sbi_nf_info_find(&stored->nf_info_list, OpenAPI_nf_type_MB_SMF);
+        CHECK(nf_info != NULL && nf_info->mb_smf.num_of_mbs_session == 2);
+        if (nf_info && nf_info->mb_smf.num_of_mbs_session == 2) {
+            CHECK_STR("1", nf_info->mb_smf.mbs_session[0].key);
+            CHECK(strstr(nf_info->mb_smf.mbs_session[0].json, "000123") != NULL);
+            CHECK_STR("2", nf_info->mb_smf.mbs_session[1].key);
+            CHECK(strstr(nf_info->mb_smf.mbs_session[1].json, "232.1.1.1") != NULL);
+        }
+
+        /* the profile the NRF builds from what it stored holds the same list */
+        again = ogs_nnrf_nfm_build_nf_profile(stored, OpenAPI_service_name_NULL, NULL, false);
+        CHECK(again != NULL);
+        if (again) {
+            const OpenAPI_mb_smf_info_t *kept = first_mb_smf_info(again);
+
+            CHECK(kept != NULL && kept->mbs_session_list != NULL && kept->mbs_session_list->count == 2);
+            ogs_nnrf_nfm_free_nf_profile(again);
+        }
+        ogs_sbi_nf_instance_remove(stored);
+    }
+    if (parsed_profile)
+        OpenAPI_nf_profile_free(parsed_profile);
+    ogs_nnrf_nfm_free_nf_profile(profile);
+    ogs_sbi_nf_instance_remove(mbsmf);
+}
+
 /* a discovery request of an SMF for an MB-UPF: the S-NSSAI, the DNN, the serving area of its MB-SMF and the PFCP features */
 static bool mb_upf_discovery_matches(ogs_sbi_nf_instance_t *nf_instance, const char *serving_area, const char *features)
 {
@@ -875,6 +990,7 @@ int main(void)
     test_mb_smf_info_kept_by_the_nrf();
     test_mb_upf_info_kept_by_the_nrf();
     test_mb_upf_discovery_query();
+    test_mbs_session_list_kept_by_the_nrf();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

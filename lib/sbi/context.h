@@ -483,8 +483,17 @@ typedef struct ogs_sbi_smf_info_s {
  * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.85 and 6.1.6.2.86.
  */
 #define OGS_SBI_MAX_NUM_OF_TMGI_RANGE   8
+typedef struct ogs_sbi_mbs_session_entry_s {
+    char *key;      /* the key of the entry of mbsSessionList */
+    char *json;     /* the MbsSession (the MBS session ID with its area sessions), as the JSON text it was registered in */
+} ogs_sbi_mbs_session_entry_t;
+
 typedef struct ogs_sbi_mb_smf_info_s {
     ogs_sbi_smf_info_t served;
+
+    /* the MBS sessions the MB-SMF serves currently (mbsSessionList): kept as they were registered */
+    int num_of_mbs_session;
+    ogs_sbi_mbs_session_entry_t *mbs_session;
 
     int num_of_tmgi_range;
     struct {
