@@ -1362,6 +1362,23 @@ ogs_sbi_nf_instance_t *ogs_sbi_nrf_instance_add_for(
     return nrf_instance;
 }
 
+/* The NRF instance through which `registrant` is registered, or NULL when it has none (see ogs_sbi_nrf_instance_add_for()) */
+ogs_sbi_nf_instance_t *ogs_sbi_nrf_instance_find_for(
+        ogs_sbi_nf_instance_t *registrant)
+{
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+
+    ogs_assert(registrant);
+
+    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
+        if (nf_instance->registrant == registrant &&
+                NF_INSTANCE_TYPE_IS_NRF(nf_instance))
+            return nf_instance;
+    }
+
+    return NULL;
+}
+
 /* The NF instance that a registration through this NRF instance is for */
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_registrant(
         ogs_sbi_nf_instance_t *nrf_instance)
@@ -1908,6 +1925,9 @@ void ogs_sbi_nf_info_remove(ogs_list_t *list, ogs_sbi_nf_info_t *nf_info)
     case OpenAPI_nf_type_MB_SMF:
         smf_info_free(&nf_info->mb_smf.served);
         nf_info->mb_smf.num_of_tmgi_range = 0;
+        if (nf_info->mb_smf.key)
+            ogs_free(nf_info->mb_smf.key);
+        nf_info->mb_smf.key = NULL;
         for (i = 0; i < nf_info->mb_smf.num_of_mbs_session; i++) {
             ogs_free(nf_info->mb_smf.mbs_session[i].key);
             ogs_free(nf_info->mb_smf.mbs_session[i].json);

@@ -28,6 +28,10 @@ extern "C" {
 
 bool ogs_nnrf_nfm_send_nf_register(ogs_sbi_nf_instance_t *nf_instance);
 bool ogs_nnrf_nfm_send_nf_update(ogs_sbi_nf_instance_t *nf_instance);
+/* NFUpdate of the mbsSessionList of the MbSmfInfo of an MB-SMF (see ogs_nnrf_nfm_build_mb_smf_session_update_for()) */
+bool ogs_nnrf_nfm_send_mb_smf_session_update(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_patch_operation_e op,
+        const char *info_key, const char *session_key, const char *value);
 bool ogs_nnrf_nfm_send_nf_de_register(ogs_sbi_nf_instance_t *nf_instance);
 bool ogs_nnrf_nfm_send_nf_status_subscribe(
         OpenAPI_nf_type_e req_nf_type, char *req_nf_instance_id,

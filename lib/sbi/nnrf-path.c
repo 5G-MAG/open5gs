@@ -67,6 +67,33 @@ bool ogs_nnrf_nfm_send_nf_update(ogs_sbi_nf_instance_t *nf_instance)
     return rc;
 }
 
+bool ogs_nnrf_nfm_send_mb_smf_session_update(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_patch_operation_e op,
+        const char *info_key, const char *session_key, const char *value)
+{
+    bool rc;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(nf_instance);
+
+    request = ogs_nnrf_nfm_build_mb_smf_session_update_for(
+            ogs_sbi_nf_instance_registrant(nf_instance),
+            op, info_key, session_key, value);
+    if (!request) {
+        ogs_error("No Request");
+        return false;
+    }
+
+    rc = ogs_sbi_send_request_to_nrf(
+            OpenAPI_service_name_nnrf_nfm, NULL,
+            ogs_sbi_client_handler, request, nf_instance);
+    ogs_expect(rc == true);
+
+    ogs_sbi_request_free(request);
+
+    return rc;
+}
+
 bool ogs_nnrf_nfm_send_nf_de_register(ogs_sbi_nf_instance_t *nf_instance)
 {
     bool rc;

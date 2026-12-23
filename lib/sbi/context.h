@@ -488,6 +488,10 @@ typedef struct ogs_sbi_mbs_session_entry_s {
 typedef struct ogs_sbi_mb_smf_info_s {
     ogs_sbi_smf_info_t served;
 
+    /* the key this MbSmfInfo has in the mbSmfInfoList of the profile it was registered with; NULL for one built here, whose key
+     * is its position in the list (see ogs_nnrf_mb_smf_info_key()) */
+    char *key;
+
     /* the MBS sessions the MB-SMF serves currently (mbsSessionList): kept as they were registered */
     int num_of_mbs_session;
     ogs_sbi_mbs_session_entry_t *mbs_session;
@@ -594,6 +598,8 @@ ogs_sbi_nf_instance_t *ogs_sbi_nrf_instance_add_for(
         ogs_sbi_nf_instance_t *registrant);
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_registrant(
         ogs_sbi_nf_instance_t *nrf_instance);
+ogs_sbi_nf_instance_t *ogs_sbi_nrf_instance_find_for(
+        ogs_sbi_nf_instance_t *registrant);
 void ogs_sbi_nf_instance_set_id(ogs_sbi_nf_instance_t *nf_instance, char *id);
 void ogs_sbi_nf_instance_set_type(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e nf_type);

@@ -311,6 +311,8 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
     cJSON *plmn_array = NULL, *plmn_item = NULL;
     bool plmn_valid = false;
     int i;
+    int mbs_status = 0;
+    const char *mbs_detail = NULL;
 
     SWITCH(recvmsg->h.method)
     CASE(OGS_SBI_HTTP_METHOD_PUT)
@@ -328,6 +330,22 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
             return false;
         }
 
+        /*
+         * The items for the mbsSessionList of an MbSmfInfo are applied
+         * together with the others or not at all: they are checked here, and
+         * kept after the loop, when nothing else has failed.
+         */
+        mbs_status = ogs_nnrf_handle_mb_smf_patch(
+                nf_instance, PatchItemList, false, &mbs_detail);
+        if (mbs_status) {
+            ogs_error("[%s] NFUpdate of the mbsSessionList refused [%d:%s]",
+                    nf_instance->id, mbs_status, mbs_detail);
+            ogs_assert(true == ogs_sbi_server_send_error(
+                stream, mbs_status, recvmsg,
+                "Invalid mbSmfInfoList update", mbs_detail, NULL));
+            return false;
+        }
+
         /* Iterate through the PatchItemList */
         OpenAPI_list_for_each(PatchItemList, node) {
             OpenAPI_patch_item_t *patch_item = node->data;
@@ -338,6 +356,9 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
                     "No PatchItem", NULL, NULL));
                 return false;
             }
+
+            if (ogs_nnrf_is_mb_smf_info_list_path(patch_item->path))
+                continue;
 
             if (patch_item->op != OpenAPI_patch_operation_replace) {
                 ogs_error("Unknown PatchItem.Operation [%s]",
@@ -455,6 +476,11 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
                 ogs_error("Unknown PatchItem.Path [%s]", patch_item->path);
             END
         }
+
+        /* nothing failed: the mbsSessionList items are kept */
+        mbs_status = ogs_nnrf_handle_mb_smf_patch(
+                nf_instance, PatchItemList, true, &mbs_detail);
+        ogs_assert(mbs_status == 0);
 
         response = ogs_sbi_build_response(
                 recvmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
