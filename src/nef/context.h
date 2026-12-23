@@ -151,6 +151,7 @@ typedef struct nef_res_s {
     char *ing_text;             /* what the MBSF answered to the creation of the ingest session, as JSON text */
     char *dist_key;             /* the key of its MBS Distribution Session in the ingest session */
     int del_status;             /* what the AF was told of the delivery: -1 nothing, 0 failed, 1 successful */
+    char *area_text;            /* the MBS service area of a TMGI allocation the NRF discovery of the MB-SMF is judged by, as JSON text */
 } nef_res_t;
 
 void nef_context_init(void);

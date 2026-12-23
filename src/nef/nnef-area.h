@@ -59,6 +59,34 @@ cJSON *nef_area_translate_element(cJSON *element, bool geographic);
  */
 cJSON *nef_area_internal(cJSON *area);
 
+/* The answers of the choice of the MB-SMF for a service area (TS 29.522 clause 4.4.29.2.2) */
+typedef enum {
+    NEF_AREA_COVERED = 0,           /* one MB-SMF serves all of the area */
+    NEF_AREA_TOO_LARGE,             /* the MB-SMFs together serve it, no single one does */
+    NEF_AREA_NOT_SUPPORTED,         /* some of it no MB-SMF serves, or it cannot be translated */
+} nef_area_cover_e;
+
+/*
+ * Choose among the MB-SMF \p candidates (the NF instances the NRF returned) the one that serves all of \p area, in either form.
+ * COVERED sets \p selected to its index. TOO_LARGE sets \p reduced, if it can, to a new ReducedMbsServArea: the part of the area
+ * the first MB-SMF serves (reducedMbsServArea or reducedExtMbsServArea, in the form of the request) and further parts, each of
+ * which one MB-SMF serves (reducedMbsServAreas or reducedExtMbsServAreas).
+ */
+nef_area_cover_e nef_area_select_mb_smf(cJSON *area, ogs_sbi_nf_instance_t *const *candidates, int num, int *selected,
+        cJSON **reduced);
+
+/* The first TAI of \p area (in either form, an external one translated); false if it has none */
+bool nef_area_first_tai(cJSON *area, ogs_5gs_tai_t *tai);
+
+/* The application error (cause) of a refusal, NULL for COVERED */
+const char *nef_area_cause(nef_area_cover_e cover);
+
+/*
+ * The body of the 403 answer for \p cover: the ProblemDetails with the cause, and the reduced area (ProblemDetailsTmgiAlloc)
+ * when \p reduced is not NULL. A new string; NULL for COVERED.
+ */
+char *nef_area_problem(nef_area_cover_e cover, cJSON *reduced);
+
 #ifdef __cplusplus
 }
 #endif

@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "nnef-tmgi.h"
 
 void nef_nnrf_handle_nf_discover(
         ogs_sbi_xact_t *xact, ogs_sbi_message_t *recvmsg)
@@ -34,6 +35,14 @@ void nef_nnrf_handle_nf_discover(
 
     ogs_assert(recvmsg);
     ogs_assert(xact);
+
+    /*
+     * An allocation with a service area chooses the MB-SMF by the area, among those the NRF answered with.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.2.2.
+     */
+    if (nef_tmgi_area_discovered(xact, recvmsg->SearchResult))
+        return;
+
     sbi_object = xact->sbi_object;
     ogs_assert(sbi_object);
     service_name = xact->service_name;

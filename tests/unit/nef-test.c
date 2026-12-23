@@ -868,9 +868,8 @@ static void test_tmgi_checks(void)
     CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
     cJSON_Delete(doc);
 
-    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"mbsServiceArea\":{}}");
-    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 501);
-    CHECK_STR("mbsServiceArea", detail);
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"mbsServiceArea\":{\"taiList\":[]}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 0);
     cJSON_Delete(doc);
 
     doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"notificationUri\":\"http://af/n\"}");
@@ -900,6 +899,230 @@ static void test_tmgi_checks(void)
     CHECK(nef_tmgi_check_deallocate(doc, &detail, &cause) == 400);
     CHECK_STR("afId", detail);
     cJSON_Delete(doc);
+}
+
+/* An MB-SMF of the NRF discovery with the TACs (999/70) it serves and, when range_start is not 0, a range of them */
+static ogs_sbi_nf_instance_t *test_mb_smf(const unsigned *tacs, int num, unsigned range_start, unsigned range_end)
+{
+    ogs_sbi_nf_instance_t *instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_info_t *info = NULL;
+    ogs_plmn_id_t plmn;
+    int i;
+
+    ogs_assert(instance);
+    instance->nf_type = OpenAPI_nf_type_MB_SMF;
+    info = ogs_sbi_nf_info_add(&instance->nf_info_list, OpenAPI_nf_type_MB_SMF);
+    ogs_assert(info);
+    ogs_plmn_id_build(&plmn, 999, 70, 2);
+    for (i = 0; i < num; i++) {
+        info->mb_smf.served.nr_tai[i].plmn_id = plmn;
+        info->mb_smf.served.nr_tai[i].tac.v = tacs[i];
+    }
+    info->mb_smf.served.num_of_nr_tai = num;
+    if (range_start) {
+        info->mb_smf.served.nr_tai_range[0].plmn_id = plmn;
+        info->mb_smf.served.nr_tai_range[0].num_of_tac_range = 1;
+        info->mb_smf.served.nr_tai_range[0].start[0].v = range_start;
+        info->mb_smf.served.nr_tai_range[0].end[0].v = range_end;
+        info->mb_smf.served.num_of_nr_tai_range = 1;
+    }
+
+    return instance;
+}
+
+#define TEST_TAI(tac) "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"" tac "\"}"
+
+/*
+ * Cases ad61cc41925d and 3acc838c63ef: an allocation request may carry the MBS service area, in either form, which the NEF
+ * translates when it is external; the NEF refuses an area that is of no form.
+ * TS 29.522 V19.7.0 clause 4.4.29.2.2: “if the MBS Service Area information is provided via the "extMbsServiceArea" attribute, the NEF shall translate the received geographical area(s) or civic address(es) to a list of TAI(s) and/or cell ID(s);”
+ */
+static void test_tmgi_area_checks_ad61cc41925d(void)
+{
+    const char *detail = NULL, *cause = NULL;
+    cJSON *doc;
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"mbsServiceArea\":{\"taiList\":[" TEST_TAI("000001") "]}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"extMbsServiceArea\":{\"civicAddressList\":[{\"country\":\"CH\"}]}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    /* an area that is not one of its form, or the one of the other form in the attribute of this one, is incorrect */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"mbsServiceArea\":{}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
+    CHECK_STR("mbsServiceArea", detail);
+    CHECK_STR("MANDATORY_IE_INCORRECT", cause);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"mbsServiceArea\":{\"civicAddressList\":[]}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
+    CHECK_STR("mbsServiceArea", detail);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"extMbsServiceArea\":{\"taiList\":[]}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
+    CHECK_STR("extMbsServiceArea", detail);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"afId\":\"af\",\"tmgiParams\":{},\"mbsServiceArea\":{\"taiList\":[]},\"extMbsServiceArea\":{\"civicAddressList\":[]}}");
+    CHECK(nef_tmgi_check_allocate(doc, &detail, &cause) == 400);
+    cJSON_Delete(doc);
+}
+
+/*
+ * Cases ad61cc41925d and 997680afe766: the MB-SMF is the one among those the NRF discovered whose service area covers all of the
+ * MBS service area, whether the AF gave tracking areas, cells, or geographical areas or civic addresses; an area that some MB-SMF
+ * could cover with another is too large, and one that some part of which no MB-SMF covers is not supported.
+ * TS 29.522 V19.7.0 clause 4.4.29.2.2: “the NEF shall determine the target MB-SMF either by querying the NRF to discover and select an MB-SMF (service) instance that can handle this request, or based on local configuration; and”
+ * TS 29.522 V19.7.0 clause 4.4.29.2.2: “if the received MBS Service Area is not supported (e.g., the received MBS Service Area cannot be covered by the service area(s) of any MB-SMF), the NEF shall skip the following steps below and respond to the AF with an HTTP "403 Forbidden" status code with the response body including the "MBS_SERVICE_AREA_NOT_SUPPORTED" application error.”
+ */
+static void test_tmgi_area_selection_ad61cc41925d(void)
+{
+    static const unsigned a_tacs[] = { 1, 2 }, b_tacs[] = { 3 }, c_tacs[] = { 7 };
+    ogs_sbi_nf_instance_t *a = test_mb_smf(a_tacs, 2, 0, 0), *b = test_mb_smf(b_tacs, 1, 10, 12), *c = test_mb_smf(c_tacs, 1, 0, 0);
+    ogs_sbi_nf_instance_t *both[] = { a, b }, *only_c[] = { c };
+    cJSON *area = NULL, *reduced = NULL;
+    int selected = -1;
+
+    /* the MB-SMF that serves all of the TAIs is the one; so is one that serves them by a range of TACs */
+    area = cJSON_Parse("{\"taiList\":[" TEST_TAI("000001") "," TEST_TAI("000002") "]}");
+    CHECK(nef_area_select_mb_smf(area, both, 2, &selected, &reduced) == NEF_AREA_COVERED);
+    CHECK(selected == 0);
+    CHECK(reduced == NULL);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"taiList\":[" TEST_TAI("00000b") "," TEST_TAI("000003") "]}");
+    CHECK(nef_area_select_mb_smf(area, both, 2, &selected, &reduced) == NEF_AREA_COVERED);
+    CHECK(selected == 1);
+    cJSON_Delete(area);
+
+    /* the cells name the TAI they are in */
+    area = cJSON_Parse("{\"ncgiList\":[{\"tai\":" TEST_TAI("000001") ",\"cellList\":[]},{\"tai\":" TEST_TAI("000002") ",\"cellList\":[]}]}");
+    CHECK(nef_area_select_mb_smf(area, both, 2, &selected, &reduced) == NEF_AREA_COVERED);
+    CHECK(selected == 0);
+    cJSON_Delete(area);
+
+    /* the service area of a civic address or a geographical area is that of its translation: Geneva is TAC 1, Vaud TAC 2 */
+    area = cJSON_Parse("{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"}]}");
+    CHECK(nef_area_select_mb_smf(area, both, 2, &selected, &reduced) == NEF_AREA_COVERED);
+    CHECK(selected == 0);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.14,\"lat\":46.20}}]}");
+    CHECK(nef_area_select_mb_smf(area, only_c, 1, &selected, &reduced) == NEF_AREA_NOT_SUPPORTED);
+    cJSON_Delete(area);
+
+    /* a TAI that no MB-SMF serves, an area of no form, an external one the table does not cover, and no MB-SMF at all */
+    area = cJSON_Parse("{\"taiList\":[" TEST_TAI("000001") "," TEST_TAI("000063") "]}");
+    CHECK(nef_area_select_mb_smf(area, both, 2, &selected, &reduced) == NEF_AREA_NOT_SUPPORTED);
+    CHECK(reduced == NULL);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{}");
+    CHECK(nef_area_select_mb_smf(area, both, 2, &selected, &reduced) == NEF_AREA_NOT_SUPPORTED);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"civicAddressList\":[{\"country\":\"FR\"}]}");
+    CHECK(nef_area_select_mb_smf(area, both, 2, &selected, &reduced) == NEF_AREA_NOT_SUPPORTED);
+    cJSON_Delete(area);
+    area = cJSON_Parse("{\"taiList\":[" TEST_TAI("000001") "]}");
+    CHECK(nef_area_select_mb_smf(area, NULL, 0, &selected, &reduced) == NEF_AREA_NOT_SUPPORTED);
+    cJSON_Delete(area);
+
+    /* an MB-SMF with no TAI in its profile restricts nothing */
+    {
+        ogs_sbi_nf_instance_t *any = test_mb_smf(NULL, 0, 0, 0), *list[] = { any };
+
+        area = cJSON_Parse("{\"taiList\":[" TEST_TAI("000063") "]}");
+        CHECK(nef_area_select_mb_smf(area, list, 1, &selected, &reduced) == NEF_AREA_COVERED);
+        cJSON_Delete(area);
+        ogs_sbi_nf_instance_remove(any);
+    }
+
+    CHECK_STR("MBS_SERVICE_AREA_NOT_SUPPORTED", nef_area_cause(NEF_AREA_NOT_SUPPORTED));
+    CHECK_STR("MBS_SERVICE_AREA_TOO_LARGE", nef_area_cause(NEF_AREA_TOO_LARGE));
+    CHECK(nef_area_cause(NEF_AREA_COVERED) == NULL);
+
+    ogs_sbi_nf_instance_remove(a);
+    ogs_sbi_nf_instance_remove(b);
+    ogs_sbi_nf_instance_remove(c);
+}
+
+/*
+ * Cases 920ac39a9078, 947f41c98051, 50c878e80336 and 993772b09ed5: an area that no single MB-SMF covers is refused 403 with the
+ * cause MBS_SERVICE_AREA_TOO_LARGE and, in the same body, the reduced area: the part the first MB-SMF serves in reducedMbsServArea (or
+ * reducedExtMbsServArea for an external request) and each further part, which one MB-SMF serves, in reducedMbsServAreas
+ * (reducedExtMbsServAreas); one of the single and one of the array attributes of the other form is never in the body.
+ * TS 29.522 V19.7.0 clause 4.4.29.2.2: “if the received MBS Service Area information cannot be covered by the MB-SMF Service Area of a single MB-SMF, the NEF shall reject the request and respond to the AF with an HTTP "403 Forbidden" status code with the response body including the ProblemDetailsTmgiAlloc data structure containing:”
+ * TS 29.522 V19.7.0 clause 5.19.5.2.6: “Represents the reduced MBS Service Area information that can be supported by a single MB-SMF.”
+ * TS 29.522 V19.7.0 clause 5.19.5.2.6: “Represents the additional reduced MBS Service Areas.”
+ * TS 29.522 V19.7.0 clause 5.19.5.2.6: “If the "reducedMbsServArea" attribute is present, then the "reducedExtMbsServAreas" attribute shall not be present.”
+ */
+static void test_tmgi_area_too_large_920ac39a9078(void)
+{
+    static const unsigned a_tacs[] = { 1, 2 }, b_tacs[] = { 3 };
+    ogs_sbi_nf_instance_t *a = test_mb_smf(a_tacs, 2, 0, 0), *b = test_mb_smf(b_tacs, 1, 0, 0), *both[] = { a, b };
+    cJSON *area = NULL, *reduced = NULL, *body = NULL, *want = NULL;
+    char *text = NULL;
+    int selected = -1;
+
+    area = cJSON_Parse("{\"taiList\":[" TEST_TAI("000003") "," TEST_TAI("000001") "," TEST_TAI("000002") "]}");
+    CHECK(nef_area_select_mb_smf(area, both, 2, &selected, &reduced) == NEF_AREA_TOO_LARGE);
+    CHECK(reduced != NULL);
+    want = cJSON_Parse("{\"reducedMbsServArea\":{\"taiList\":[" TEST_TAI("000001") "," TEST_TAI("000002") "]},"
+            "\"reducedMbsServAreas\":[{\"taiList\":[" TEST_TAI("000003") "]}]}");
+    CHECK(reduced && cJSON_Compare(reduced, want, 1));
+    cJSON_Delete(want);
+
+    text = nef_area_problem(NEF_AREA_TOO_LARGE, reduced);
+    CHECK(text != NULL);
+    body = text ? cJSON_Parse(text) : NULL;
+    CHECK_STR("MBS_SERVICE_AREA_TOO_LARGE", cJSON_GetObjectItemCaseSensitive(body, "cause") ? cJSON_GetObjectItemCaseSensitive(body, "cause")->valuestring : NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(body, "status") && cJSON_GetObjectItemCaseSensitive(body, "status")->valueint == 403);
+    CHECK(cJSON_GetObjectItemCaseSensitive(body, "reducedMbsServArea") != NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(body, "reducedExtMbsServAreas") == NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(body, "reducedExtMbsServArea") == NULL);
+    cJSON_Delete(body);
+    cJSON_free(text);
+    cJSON_Delete(reduced);
+    cJSON_Delete(area);
+
+    /* the cells are the parts, with the TAI each is in; of two MB-SMFs that serve one part each the first of them comes first */
+    area = cJSON_Parse("{\"ncgiList\":[{\"tai\":" TEST_TAI("000003") ",\"cellList\":[]},{\"tai\":" TEST_TAI("000001") ",\"cellList\":[]}]}");
+    CHECK(nef_area_select_mb_smf(area, both, 2, &selected, &reduced) == NEF_AREA_TOO_LARGE);
+    want = cJSON_Parse("{\"reducedMbsServArea\":{\"ncgiList\":[{\"tai\":" TEST_TAI("000001") ",\"cellList\":[]}]},"
+            "\"reducedMbsServAreas\":[{\"ncgiList\":[{\"tai\":" TEST_TAI("000003") ",\"cellList\":[]}]}]}");
+    CHECK(reduced && cJSON_Compare(reduced, want, 1));
+    cJSON_Delete(want);
+    cJSON_Delete(reduced);
+    reduced = NULL;
+    cJSON_Delete(area);
+
+    /* an area of the external form is reduced in the external form: Geneva is TAC 1 and served by X, Vaud is TAC 2 and served by Y */
+    {
+        static const unsigned x_tacs[] = { 1 }, y_tacs[] = { 2 };
+        ogs_sbi_nf_instance_t *x = test_mb_smf(x_tacs, 1, 0, 0), *y = test_mb_smf(y_tacs, 1, 0, 0), *xy[] = { x, y };
+
+        area = cJSON_Parse("{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"VD\"},{\"country\":\"CH\",\"A1\":\"GE\"}]}");
+        CHECK(nef_area_select_mb_smf(area, xy, 2, &selected, &reduced) == NEF_AREA_TOO_LARGE);
+        want = cJSON_Parse("{\"reducedExtMbsServArea\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"}]},"
+                "\"reducedExtMbsServAreas\":[{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"VD\"}]}]}");
+        CHECK(reduced && cJSON_Compare(reduced, want, 1));
+        cJSON_Delete(want);
+        cJSON_Delete(reduced);
+        cJSON_Delete(area);
+        ogs_sbi_nf_instance_remove(x);
+        ogs_sbi_nf_instance_remove(y);
+    }
+
+    /* the answer for an area no MB-SMF serves has the cause and no reduced area */
+    text = nef_area_problem(NEF_AREA_NOT_SUPPORTED, NULL);
+    CHECK(text != NULL);
+    body = text ? cJSON_Parse(text) : NULL;
+    CHECK_STR("MBS_SERVICE_AREA_NOT_SUPPORTED", cJSON_GetObjectItemCaseSensitive(body, "cause") ? cJSON_GetObjectItemCaseSensitive(body, "cause")->valuestring : NULL);
+    CHECK(cJSON_GetObjectItemCaseSensitive(body, "reducedMbsServArea") == NULL);
+    cJSON_Delete(body);
+    cJSON_free(text);
+    CHECK(nef_area_problem(NEF_AREA_COVERED, NULL) == NULL);
+
+    ogs_sbi_nf_instance_remove(a);
+    ogs_sbi_nf_instance_remove(b);
 }
 
 /*
@@ -2652,6 +2875,9 @@ int main(void)
     test_tmgi_requests();
     test_tmgi_response_wrap();
     test_tmgi_checks();
+    test_tmgi_area_checks_ad61cc41925d();
+    test_tmgi_area_selection_ad61cc41925d();
+    test_tmgi_area_too_large_920ac39a9078();
     test_tmgi_expiry_tracking();
     test_tmgi_expiry_timer();
     test_session_route();

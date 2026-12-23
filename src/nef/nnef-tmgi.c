@@ -19,10 +19,11 @@
 
 #include "nnef-tmgi.h"
 #include "sbi-path.h"
+#include "nnef-area.h"
 
 /* The attributes of an allocation request that the NEF does not serve yet: refused, never ignored */
 static const char *const allocate_unserved[] = {
-    "mbsServiceArea", "extMbsServiceArea", "requestTestNotification", "websockNotifConfig", NULL
+    "requestTestNotification", "websockNotifConfig", NULL
 };
 
 static int bad_request(const char *name, const char **detail, const char **cause, const char *why)
@@ -34,8 +35,8 @@ static int bad_request(const char *name, const char **detail, const char **cause
 }
 
 /*
- * An allocation request carries afId and tmgiParams; the MBS service area and the test notification and Websocket delivery
- * need the translation of areas, the choice of the MB-SMF by area and the features of the API, which the NEF does not have.
+ * An allocation request carries afId and tmgiParams, and the MBS service area in the one attribute of its form, internal or
+ * external; the test notification and Websocket delivery need features of the API which the NEF does not have.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.2.2.
  */
 int nef_tmgi_check_allocate(cJSON *doc, const char **detail, const char **cause)
@@ -62,6 +63,12 @@ int nef_tmgi_check_allocate(cJSON *doc, const char **detail, const char **cause)
         return bad_request("notificationUri", detail, cause, "MANDATORY_IE_INCORRECT");
     if (cJSON_GetObjectItemCaseSensitive(doc, "mbsServiceArea") && cJSON_GetObjectItemCaseSensitive(doc, "extMbsServiceArea"))
         return bad_request("mbsServiceArea", detail, cause, "MANDATORY_IE_INCORRECT");
+    if (cJSON_GetObjectItemCaseSensitive(doc, "mbsServiceArea") &&
+        nef_area_form(cJSON_GetObjectItemCaseSensitive(doc, "mbsServiceArea")) != NEF_AREA_FORM_INTERNAL)
+        return bad_request("mbsServiceArea", detail, cause, "MANDATORY_IE_INCORRECT");
+    if (cJSON_GetObjectItemCaseSensitive(doc, "extMbsServiceArea") &&
+        nef_area_form(cJSON_GetObjectItemCaseSensitive(doc, "extMbsServiceArea")) != NEF_AREA_FORM_EXTERNAL)
+        return bad_request("extMbsServiceArea", detail, cause, "MANDATORY_IE_INCORRECT");
 
     for (i = 0; allocate_unserved[i]; i++) {
         if (cJSON_GetObjectItemCaseSensitive(doc, allocate_unserved[i])) {
@@ -360,6 +367,17 @@ static void send_error(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, int
     ogs_assert(true == nef_relay_send_error(stream, status, message, title, detail, cause));
 }
 
+/* The 403 of an MBS service area that the MB-SMFs do not serve as one: ProblemDetailsTmgiAlloc, with the reduced area when there is one */
+static void send_area_refusal(ogs_sbi_stream_t *stream, nef_area_cover_e cover, cJSON *reduced)
+{
+    char *text = nef_area_problem(cover, reduced);
+
+    ogs_error("The MBS service area of the allocation is refused [%s]", nef_area_cause(cover));
+    ogs_assert(text);
+    nef_relay_send(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, OGS_SBI_CONTENT_PROBLEM_TYPE, NULL, text);
+    cJSON_free(text);
+}
+
 /*
  * The AF is checked by the afId of the body before the request goes to the MB-SMF.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.2.2.
@@ -369,7 +387,7 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
     const char *op = message->h.resource.component[0];
     bool allocate = op && !strcmp(op, NEF_TMGI_OP_ALLOCATE), deallocate = op && !strcmp(op, NEF_TMGI_OP_DEALLOCATE);
     const char *detail = NULL, *cause = NULL, *supp_feat = NULL;
-    cJSON *doc = NULL, *item = NULL;
+    cJSON *doc = NULL, *item = NULL, *area = NULL;
     nef_res_t *res = NULL;
     char *params = NULL;
     int status;
@@ -404,6 +422,24 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
         return;
     }
 
+    /*
+     * An area of the external form is translated before the MB-SMF is chosen; an area that cannot be is one that no MB-SMF covers.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.2.2.
+     */
+    area = allocate ? cJSON_GetObjectItemCaseSensitive(doc, "mbsServiceArea") : NULL;
+    if (allocate && !area)
+        area = cJSON_GetObjectItemCaseSensitive(doc, "extMbsServiceArea");
+    if (area && nef_area_form(area) == NEF_AREA_FORM_EXTERNAL) {
+        cJSON *translated = nef_area_internal(area);
+
+        if (!translated) {
+            cJSON_Delete(doc);
+            send_area_refusal(stream, NEF_AREA_NOT_SUPPORTED, NULL);
+            return;
+        }
+        cJSON_Delete(translated);
+    }
+
     res = nef_res_add(NEF_RES_TMGI_OP, NULL, NULL);
     if (!res) {
         cJSON_Delete(doc);
@@ -423,9 +459,18 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
 
         params = cJSON_PrintUnformatted(cJSON_GetObjectItemCaseSensitive(doc, "tmgiParams"));
         ogs_assert(params);
-        if (nef_sbi_discover_and_send(OpenAPI_service_name_nmbsmf_tmgi, NULL, nef_tmgi_build_allocate, res, stream,
-                    params) != OGS_OK)
+        if (area) {
+            char *area_text = cJSON_PrintUnformatted(area);
+
+            ogs_assert(area_text);
+            if (nef_sbi_discover_for_area(OpenAPI_service_name_nmbsmf_tmgi, nef_tmgi_build_allocate, res, stream, params,
+                        area_text) != OGS_OK)
+                nef_res_remove(res);
+            cJSON_free(area_text);
+        } else if (nef_sbi_discover_and_send(OpenAPI_service_name_nmbsmf_tmgi, NULL, nef_tmgi_build_allocate, res, stream,
+                    params) != OGS_OK) {
             nef_res_remove(res);
+        }
         cJSON_free(params);
     } else {
         nef_res_set_body(res, NEF_TMGI_OP_DEALLOCATE);
@@ -435,6 +480,109 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
             nef_res_remove(res);
     }
     cJSON_Delete(doc);
+}
+
+/* The AF stream and the allocation of the NRF discovery of an allocation request with a service area; NULL if it is not one */
+static nef_res_t *area_allocation_of(ogs_sbi_xact_t *xact, ogs_sbi_stream_t **stream)
+{
+    nef_res_t *res = nef_res_find_by_id(xact->sbi_object_id);
+
+    *stream = NULL;
+    if (!res || res->kind != NEF_RES_TMGI_OP || !res->area_text)
+        return NULL;
+    if (xact->assoc_stream_id >= OGS_MIN_POOL_ID && xact->assoc_stream_id <= OGS_MAX_POOL_ID)
+        *stream = ogs_sbi_stream_find_by_id(xact->assoc_stream_id);
+
+    return res;
+}
+
+/*
+ * The MB-SMF the NRF discovered that serves all of the MBS Service Area gets the allocation; if none does, the AF is refused
+ * with 403 and MBS_SERVICE_AREA_TOO_LARGE and the reduced area (the MB-SMFs together serve it), or MBS_SERVICE_AREA_NOT_SUPPORTED.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.2.2.
+ */
+bool nef_tmgi_area_discovered(ogs_sbi_xact_t *xact, OpenAPI_search_result_t *SearchResult)
+{
+    ogs_sbi_stream_t *stream = NULL;
+    nef_res_t *res = area_allocation_of(xact, &stream);
+    ogs_sbi_nf_instance_t **candidates = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    cJSON *area = NULL, *reduced = NULL;
+    nef_area_cover_e cover = NEF_AREA_NOT_SUPPORTED;
+    char service_name[] = OGS_SBI_SERVICE_NAME_NMBSMF_TMGI, api_version[] = OGS_SBI_API_V1;
+    int num = 0, selected = 0, found = 0;
+
+    if (!res)
+        return false;
+
+    if (SearchResult && SearchResult->validity_period && SearchResult->nf_instances) {
+        OpenAPI_list_for_each(SearchResult->nf_instances, node)
+            found++;
+    }
+    if (found > 0) {
+        candidates = ogs_calloc(found, sizeof(*candidates));
+        ogs_assert(candidates);
+        ogs_nnrf_disc_handle_nf_discover_search_result(SearchResult);
+
+        OpenAPI_list_for_each(SearchResult->nf_instances, node) {
+            OpenAPI_nf_profile_t *profile = node->data;
+            ogs_sbi_nf_instance_t *instance = profile && profile->nf_instance_id ?
+                    ogs_sbi_nf_instance_find(profile->nf_instance_id) : NULL;
+
+            if (instance && ogs_sbi_discovery_param_is_matched(instance, OpenAPI_nf_type_MB_SMF, xact->requester_nf_type, NULL) &&
+                ogs_sbi_client_find_by_service_name(instance, service_name, api_version))
+                candidates[num++] = instance;
+        }
+    }
+
+    area = cJSON_Parse(res->area_text);
+    if (num > 0 && area)
+        cover = nef_area_select_mb_smf(area, candidates, num, &selected, &reduced);
+    cJSON_Delete(area);
+    ogs_free(res->area_text);
+    res->area_text = NULL;
+
+    if (cover == NEF_AREA_COVERED) {
+        OGS_SBI_SETUP_NF_INSTANCE(res->sbi.service_name_array[xact->service_name], candidates[selected]);
+        if (!nef_sbi_send_request(candidates[selected], xact)) {
+            /* the transaction has gone with the failure */
+            if (stream)
+                send_error(stream, NULL, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, "Cannot send the allocation", NULL, NULL);
+            nef_res_remove(res);
+        }
+    } else {
+        /* the transaction goes first: the answer closes the stream, which removes the transactions attached to it */
+        ogs_sbi_xact_remove(xact);
+        if (stream)
+            send_area_refusal(stream, cover, reduced);
+        nef_res_remove(res);
+    }
+    cJSON_Delete(reduced);
+    if (candidates)
+        ogs_free(candidates);
+
+    return true;
+}
+
+/* The NRF has no MB-SMF (404): no MB-SMF covers the area; any other failure of the discovery is the gateway's */
+bool nef_tmgi_area_discovery_failed(ogs_sbi_xact_t *xact, int status)
+{
+    ogs_sbi_stream_t *stream = NULL;
+    nef_res_t *res = area_allocation_of(xact, &stream);
+
+    if (!res)
+        return false;
+
+    ogs_sbi_xact_remove(xact);
+    if (stream) {
+        if (status == OGS_SBI_HTTP_STATUS_NOT_FOUND)
+            send_area_refusal(stream, NEF_AREA_NOT_SUPPORTED, NULL);
+        else
+            send_error(stream, NULL, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, "Cannot discover", NULL, NULL);
+    }
+    nef_res_remove(res);
+
+    return true;
 }
 
 /*

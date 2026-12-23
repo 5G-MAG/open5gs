@@ -74,6 +74,14 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
 /* The answer of the MB-SMF to a request of nef_tmgi_handle_request() */
 void nef_tmgi_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
 
+/*
+ * The NRF answered the discovery of the MB-SMF for an allocation with a service area (nef_sbi_discover_for_area()): the MB-SMF that
+ * serves the area gets the request, else the AF is refused. False if the transaction is not one of those, with nothing done.
+ * \p SearchResult may be NULL or have no NF instance. The failed discovery is \p status.
+ */
+bool nef_tmgi_area_discovered(ogs_sbi_xact_t *xact, OpenAPI_search_result_t *SearchResult);
+bool nef_tmgi_area_discovery_failed(ogs_sbi_xact_t *xact, int status);
+
 #ifdef __cplusplus
 }
 #endif

@@ -458,11 +458,17 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
 
                 SWITCH(message.h.method)
                 CASE(OGS_SBI_HTTP_METHOD_GET)
-                    if (message.res_status == OGS_SBI_HTTP_STATUS_OK)
+                    if (message.res_status == OGS_SBI_HTTP_STATUS_OK) {
                         nef_nnrf_handle_nf_discover(sbi_xact, &message);
-                    else
+                    } else {
                         ogs_error("HTTP response error [%d]",
                                 message.res_status);
+                        /*
+                         * The AF of an allocation with a service area is answered, not left to the timer: no MB-SMF is no MB-SMF that serves it.
+                         * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.2.2.
+                         */
+                        nef_tmgi_area_discovery_failed(sbi_xact, message.res_status);
+                    }
                     break;
 
                 DEFAULT

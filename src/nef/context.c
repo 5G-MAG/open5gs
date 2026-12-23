@@ -363,6 +363,8 @@ void nef_res_remove(nef_res_t *res)
         ogs_free(res->pcf_nf_id);
     if (res->alloc_text)
         ogs_free(res->alloc_text);
+    if (res->area_text)
+        ogs_free(res->area_text);
     if (res->pcf_text)
         ogs_free(res->pcf_text);
     if (res->serv_info)

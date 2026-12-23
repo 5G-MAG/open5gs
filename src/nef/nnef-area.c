@@ -514,3 +514,331 @@ cJSON *nef_area_internal(cJSON *area)
 
     return out;
 }
+
+/* ---- the choice of the MB-SMF ---- */
+
+static bool tai_of(cJSON *tai, ogs_5gs_tai_t *out)
+{
+    cJSON *plmn = item(tai, "plmnId"), *mcc = item(plmn, "mcc"), *mnc = item(plmn, "mnc"), *tac = item(tai, "tac");
+    unsigned long v;
+    char *end = NULL;
+
+    if (!cJSON_IsString(mcc) || !cJSON_IsString(mnc) || !cJSON_IsString(tac))
+        return false;
+    v = strtoul(tac->valuestring, &end, 16);
+    if (!*tac->valuestring || *end || v > 0xffffff)
+        return false;
+    memset(out, 0, sizeof(*out));
+    ogs_plmn_id_build(&out->plmn_id, atoi(mcc->valuestring), atoi(mnc->valuestring), strlen(mnc->valuestring));
+    out->tac.v = v;
+
+    return true;
+}
+
+/* A profile with no MbSmfInfo, or one with no TAI, restricts nothing; else the TAI has to be in a service area of the MB-SMF */
+static bool serves_tai(ogs_sbi_nf_instance_t *instance, cJSON *tai)
+{
+    ogs_sbi_nf_info_t *info = NULL;
+    ogs_5gs_tai_t t;
+    bool restricts = false;
+
+    if (!tai_of(tai, &t))
+        return false;
+    ogs_list_for_each(&instance->nf_info_list, info) {
+        if (info->nf_type != OpenAPI_nf_type_MB_SMF)
+            continue;
+        restricts = true;
+        if (ogs_sbi_check_smf_info_tai(&info->mb_smf.served, &t))
+            return true;
+    }
+
+    return !restricts;
+}
+
+/* Whether \p instance serves every TAI of \p area (taiList, and the TAI of every item of ncgiList) */
+static bool serves_area(ogs_sbi_nf_instance_t *instance, cJSON *area)
+{
+    cJSON *x = NULL;
+
+    cJSON_ArrayForEach(x, item(area, "taiList")) {
+        if (!serves_tai(instance, x))
+            return false;
+    }
+    cJSON_ArrayForEach(x, item(area, "ncgiList")) {
+        if (!serves_tai(instance, item(x, "tai")))
+            return false;
+    }
+
+    return true;
+}
+
+/* Whether every TAI of \p area is served by at least one of the \p num candidates */
+static bool area_is_served(cJSON *area, ogs_sbi_nf_instance_t *const *candidates, int num)
+{
+    cJSON *x = NULL, *probe = NULL;
+    int i;
+    bool any;
+
+    cJSON_ArrayForEach(x, item(area, "taiList")) {
+        for (i = 0, any = false; i < num && !any; i++)
+            any = serves_tai(candidates[i], x);
+        if (!any)
+            return false;
+    }
+    cJSON_ArrayForEach(x, item(area, "ncgiList")) {
+        probe = item(x, "tai");
+        for (i = 0, any = false; i < num && !any; i++)
+            any = serves_tai(candidates[i], probe);
+        if (!any)
+            return false;
+    }
+
+    return true;
+}
+
+/* The part of a request that is served or not served as one: an item of an internal area, an element of an external one */
+typedef struct unit_s {
+    cJSON *source;              /* the item of the request, not owned */
+    cJSON *area;                /* the MbsServiceArea of the unit, owned */
+} unit_t;
+
+static int count_items(cJSON *area)
+{
+    return cJSON_GetArraySize(item(area, "taiList")) + cJSON_GetArraySize(item(area, "ncgiList")) +
+           cJSON_GetArraySize(item(area, "geographicAreaList")) + cJSON_GetArraySize(item(area, "civicAddressList"));
+}
+
+static cJSON *unit_area_of_item(const char *list_name, cJSON *source)
+{
+    cJSON *area = cJSON_CreateObject(), *list = cJSON_CreateArray();
+
+    ogs_assert(area && list);
+    cJSON_AddItemToArray(list, cJSON_Duplicate(source, 1));
+    cJSON_AddItemToObject(area, list_name, list);
+
+    return area;
+}
+
+/* The units of \p area; false if an element of an external area cannot be translated */
+static bool build_units(cJSON *area, nef_area_form_e form, unit_t *units, int *count)
+{
+    cJSON *x = NULL;
+    bool geographic = cJSON_IsArray(item(area, "geographicAreaList"));
+    int n = 0;
+
+    if (form == NEF_AREA_FORM_INTERNAL) {
+        cJSON_ArrayForEach(x, item(area, "taiList")) {
+            units[n].source = x;
+            units[n++].area = unit_area_of_item("taiList", x);
+        }
+        cJSON_ArrayForEach(x, item(area, "ncgiList")) {
+            units[n].source = x;
+            units[n++].area = unit_area_of_item("ncgiList", x);
+        }
+    } else {
+        cJSON_ArrayForEach(x, item(area, geographic ? "geographicAreaList" : "civicAddressList")) {
+            units[n].source = x;
+            units[n].area = nef_area_translate_element(x, geographic);
+            if (!units[n++].area) {
+                *count = n;
+                return false;
+            }
+        }
+    }
+    *count = n;
+
+    return true;
+}
+
+/* One group of units, in the form of the request */
+static cJSON *group_area(unit_t *units, const int *group, int number_of, int g, bool geographic, bool external)
+{
+    cJSON *out = cJSON_CreateObject(), *list = NULL;
+    const char *name = NULL;
+    int i;
+
+    ogs_assert(out);
+    for (i = 0; i < number_of; i++) {
+        if (group[i] != g)
+            continue;
+        if (external) {
+            name = geographic ? "geographicAreaList" : "civicAddressList";
+            if (!item(out, name))
+                cJSON_AddItemToObject(out, name, cJSON_CreateArray());
+            cJSON_AddItemToArray(item(out, name), cJSON_Duplicate(units[i].source, 1));
+        } else {
+            name = item(units[i].area, "taiList") ? "taiList" : "ncgiList";
+            list = item(out, name);
+            if (!list) {
+                list = cJSON_CreateArray();
+                ogs_assert(list);
+                cJSON_AddItemToObject(out, name, list);
+            }
+            cJSON_AddItemToArray(list, cJSON_Duplicate(units[i].source, 1));
+        }
+    }
+
+    return out;
+}
+
+/*
+ * The MB-SMF is the one whose service area covers the whole MBS Service Area; when none does, the area is too large if the MB-SMFs
+ * together serve it and not supported if some of it no MB-SMF serves. The reduced area is built greedily: the MB-SMF that serves the
+ * most of the request first, then the one that serves the most of the rest, each part one that a single MB-SMF can serve.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.2.2.
+ */
+nef_area_cover_e nef_area_select_mb_smf(cJSON *area, ogs_sbi_nf_instance_t *const *candidates, int num, int *selected,
+        cJSON **reduced)
+{
+    nef_area_form_e form = nef_area_form(area);
+    bool geographic = cJSON_IsArray(item(area, "geographicAreaList")), external = form == NEF_AREA_FORM_EXTERNAL;
+    unit_t *units = NULL;
+    int *group = NULL, total = 0, n = 0, i, c, groups = 0;
+    nef_area_cover_e cover = NEF_AREA_NOT_SUPPORTED;
+    bool translated;
+
+    if (reduced)
+        *reduced = NULL;
+    if (form == NEF_AREA_FORM_INVALID)
+        return NEF_AREA_NOT_SUPPORTED;
+
+    total = count_items(area);
+    units = ogs_calloc(total ? total : 1, sizeof(unit_t));
+    group = ogs_calloc(total ? total : 1, sizeof(int));
+    ogs_assert(units && group);
+    translated = build_units(area, form, units, &n);
+
+    if (translated) {
+        bool all_served = true;
+
+        for (i = 0; i < n && all_served; i++)
+            all_served = area_is_served(units[i].area, candidates, num);
+        if (!all_served || num < 1) {
+            cover = NEF_AREA_NOT_SUPPORTED;
+        } else {
+            cover = NEF_AREA_TOO_LARGE;
+            for (c = 0; c < num && cover != NEF_AREA_COVERED; c++) {
+                bool all = true;
+
+                for (i = 0; i < n && all; i++)
+                    all = serves_area(candidates[c], units[i].area);
+                if (all) {
+                    cover = NEF_AREA_COVERED;
+                    if (selected)
+                        *selected = c;
+                }
+            }
+        }
+    }
+
+    if (cover == NEF_AREA_TOO_LARGE && reduced) {
+        for (;;) {
+            int best = -1, best_n = 0;
+
+            for (c = 0; c < num; c++) {
+                int served = 0;
+
+                for (i = 0; i < n; i++) {
+                    if (!group[i] && serves_area(candidates[c], units[i].area))
+                        served++;
+                }
+                if (served > best_n) {
+                    best = c;
+                    best_n = served;
+                }
+            }
+            if (best < 0)
+                break;
+            groups++;
+            for (i = 0; i < n; i++) {
+                if (!group[i] && serves_area(candidates[best], units[i].area))
+                    group[i] = groups;
+            }
+        }
+        if (groups) {
+            cJSON *out = cJSON_CreateObject(), *more = NULL;
+            int g;
+
+            ogs_assert(out);
+            for (g = 1; g <= groups; g++) {
+                cJSON *part = group_area(units, group, n, g, geographic, external);
+
+                if (g == 1) {
+                    cJSON_AddItemToObject(out, external ? "reducedExtMbsServArea" : "reducedMbsServArea", part);
+                } else {
+                    const char *name = external ? "reducedExtMbsServAreas" : "reducedMbsServAreas";
+
+                    more = item(out, name);
+                    if (!more) {
+                        more = cJSON_CreateArray();
+                        ogs_assert(more);
+                        cJSON_AddItemToObject(out, name, more);
+                    }
+                    cJSON_AddItemToArray(more, part);
+                }
+            }
+            *reduced = out;
+        }
+    }
+
+    for (i = 0; i < n; i++)
+        cJSON_Delete(units[i].area);
+    ogs_free(units);
+    ogs_free(group);
+
+    return cover;
+}
+
+const char *nef_area_cause(nef_area_cover_e cover)
+{
+    switch (cover) {
+    case NEF_AREA_TOO_LARGE:
+        return "MBS_SERVICE_AREA_TOO_LARGE";
+    case NEF_AREA_NOT_SUPPORTED:
+        return "MBS_SERVICE_AREA_NOT_SUPPORTED";
+    default:
+        return NULL;
+    }
+}
+
+char *nef_area_problem(nef_area_cover_e cover, cJSON *reduced)
+{
+    cJSON *doc = cJSON_IsObject(reduced) ? cJSON_Duplicate(reduced, 1) : cJSON_CreateObject();
+    const char *cause = nef_area_cause(cover);
+    char *text = NULL;
+
+    ogs_assert(doc);
+    if (!cause) {
+        cJSON_Delete(doc);
+        return NULL;
+    }
+    cJSON_AddStringToObject(doc, "title", cover == NEF_AREA_TOO_LARGE ? "MBS service area too large" : "MBS service area not supported");
+    cJSON_AddNumberToObject(doc, "status", OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    cJSON_AddStringToObject(doc, "cause", cause);
+    text = cJSON_PrintUnformatted(doc);
+    ogs_assert(text);
+    cJSON_Delete(doc);
+
+    return text;
+}
+
+bool nef_area_first_tai(cJSON *area, ogs_5gs_tai_t *tai)
+{
+    cJSON *internal = NULL, *x = NULL;
+    bool found = false;
+
+    if (nef_area_form(area) == NEF_AREA_FORM_EXTERNAL) {
+        internal = nef_area_internal(area);
+        if (!internal)
+            return false;
+        area = internal;
+    }
+    x = cJSON_GetArrayItem(item(area, "taiList"), 0);
+    if (x)
+        found = tai_of(x, tai);
+    else if ((x = cJSON_GetArrayItem(item(area, "ncgiList"), 0)) != NULL)
+        found = tai_of(item(x, "tai"), tai);
+    cJSON_Delete(internal);
+
+    return found;
+}
