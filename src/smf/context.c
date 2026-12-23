@@ -5620,6 +5620,16 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref)
     return smf_mbs_sess_find(atoll(mbs_session_ref));
 }
 
+/* The release of an MBS session takes back its resources, and the TMGI that was allocated with the Create stays for the AF to use again.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.2; 3GPP TS 29.532 V19.3.0, clause 5.3.2.4.1. */
+void smf_mbs_sess_keep_tmgi(smf_mbs_sess_t *smf_mbs_sess)
+{
+    ogs_assert(smf_mbs_sess);
+
+    if (smf_mbs_sess->tmgi_alloc_req)
+        smf_mbs_sess->tmgi_allocated = false;
+}
+
 void smf_mbs_sess_release(smf_mbs_sess_t *smf_mbs_sess)
 {
     smf_mbs_sess_remove(smf_mbs_sess);

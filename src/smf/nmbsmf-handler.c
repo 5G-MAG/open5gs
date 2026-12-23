@@ -716,6 +716,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
     bool is_multicast_service = false;
     bool tmgi_allocated = false;
+    bool tmgi_for_alloc_req = false;
     smf_mbs_sess_create_result_e create_result = SMF_MBS_SESS_CREATE_OK;
 
     int rv = OGS_OK;
@@ -990,6 +991,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
             goto cleanup;
         }
         tmgi_allocated = true;
+        tmgi_for_alloc_req = true;
     }
 
     // Grab the provided TMGI as MBS Session ID
@@ -1220,6 +1222,8 @@ bool smf_nmbsmf_handle_mbs_session_create(
             CreateReqData->mbs_session->is_location_dependent && CreateReqData->mbs_session->location_dependent,
             &create_result);
     tmgi = NULL; // tmgi passed to mbs_sess
+    if (mbs_sess)
+        mbs_sess->tmgi_alloc_req = tmgi_for_alloc_req;
     ssm = NULL; // ssm passed to mbs_sess
     mbs_service_area = NULL; // mbs_service_area passed to mbs_sess
     ext_mbs_service_area = NULL; // ext_mbs_service_area passed to mbs_sess
