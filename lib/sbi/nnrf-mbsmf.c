@@ -20,8 +20,9 @@
 /*
  * The MbSmfInfo of the NF profile of an MB-SMF. Its S-NSSAIs with DNNs and its TAIs are those an SmfInfo has, and are
  * kept in the same structure (ogs_sbi_mb_smf_info_t.served); the TMGI ranges are the MbSmfInfo's own.
- * The sessions currently served (mbsSessionList) are not part of what is kept: the list changes with every session,
- * which would need an NFUpdate of the profile for each of them.
+ * The sessions currently served (mbsSessionList) are kept as they were registered (each MbsSession as its JSON text); the
+ * MB-SMF of this library does not register them, as the list changes with every session and would need an NFUpdate of the
+ * profile for each of them.
  * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.2 and 6.1.6.2.85.
  */
 
@@ -180,6 +181,36 @@ OpenAPI_list_t *ogs_nnrf_build_served_tai_range_list(const ogs_sbi_smf_info_t *s
     return list;
 }
 
+/* the mbsSessionList of the MbSmfInfo, from the MbsSession texts kept; an entry that is no MbsSession is left out */
+static OpenAPI_list_t *build_mbs_session_list(const ogs_sbi_mb_smf_info_t *info)
+{
+    OpenAPI_list_t *list = NULL;
+    int i;
+
+    for (i = 0; i < info->num_of_mbs_session; i++) {
+        cJSON *json = cJSON_Parse(info->mbs_session[i].json);
+        OpenAPI_mbs_session_t *session = json ? OpenAPI_mbs_session_parseFromJSON(json) : NULL;
+        OpenAPI_map_t *entry = NULL;
+
+        if (json)
+            cJSON_Delete(json);
+        if (!session) {
+            ogs_error("The MbsSession [%s] is not kept in a form that can be built again", info->mbs_session[i].key);
+            continue;
+        }
+        entry = OpenAPI_map_create(ogs_strdup(info->mbs_session[i].key), session);
+        ogs_assert(entry && entry->key);
+
+        if (!list) {
+            list = OpenAPI_list_create();
+            ogs_assert(list);
+        }
+        OpenAPI_list_add(list, entry);
+    }
+
+    return list;
+}
+
 OpenAPI_mb_smf_info_t *ogs_nnrf_build_mb_smf_info(ogs_sbi_nf_info_t *nf_info)
 {
     OpenAPI_mb_smf_info_t *MbSmfInfo = NULL;
@@ -192,7 +223,7 @@ OpenAPI_mb_smf_info_t *ogs_nnrf_build_mb_smf_info(ogs_sbi_nf_info_t *nf_info)
             build_tmgi_range_list(&nf_info->mb_smf),
             ogs_nnrf_build_served_tai_list(&nf_info->mb_smf.served),
             ogs_nnrf_build_served_tai_range_list(&nf_info->mb_smf.served),
-            NULL);
+            build_mbs_session_list(&nf_info->mb_smf));
     if (!MbSmfInfo)
         ogs_error("OpenAPI_mb_smf_info_create() failed");
 
@@ -400,6 +431,41 @@ bool ogs_nnrf_handle_mb_smf_info(
     if (!ogs_nnrf_handle_served_tai(served, MbSmfInfo->tai_list, MbSmfInfo->tai_range_list)) {
         rv = false;
         goto out;
+    }
+
+    /* the MBS sessions currently served, each with its MBS session ID (mandatory) and the MBS service areas of its area sessions */
+    OpenAPI_list_for_each(MbSmfInfo->mbs_session_list, node) {
+        OpenAPI_map_t *entry = node->data;
+        OpenAPI_mbs_session_t *session = entry ? entry->value : NULL;
+        ogs_sbi_mbs_session_entry_t *kept;
+        cJSON *json;
+        char *text;
+
+        if (!entry || !entry->key || !session || !session->mbs_session_id)
+            continue;
+        json = OpenAPI_mbs_session_convertToJSON(session);
+        text = json ? cJSON_PrintUnformatted(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        if (!text) {
+            ogs_error("Failed to keep the MbsSession [%s]", entry->key);
+            rv = false;
+            goto out;
+        }
+
+        kept = ogs_realloc(nf_info->mb_smf.mbs_session,
+                sizeof(*kept) * (nf_info->mb_smf.num_of_mbs_session + 1));
+        if (!kept) {
+            ogs_error("No memory for the MbsSession [%s]", entry->key);
+            cJSON_free(text);
+            rv = false;
+            goto out;
+        }
+        nf_info->mb_smf.mbs_session = kept;
+        kept = &nf_info->mb_smf.mbs_session[nf_info->mb_smf.num_of_mbs_session++];
+        kept->key = ogs_strdup(entry->key);
+        kept->json = ogs_strdup(text);
+        cJSON_free(text);
     }
 
 out:
