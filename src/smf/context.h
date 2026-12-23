@@ -1071,6 +1071,7 @@ typedef struct smf_mbs_subsc_s {
     char *expiry_time;              /* DateTime, NULL for none */
     char *nf_instance_id;           /* of the subscribing NF */
     ogs_sbi_client_t *client;       /* of the notification URI */
+    int not_found_answers;          /* the 404 answers without a cause that tells the subscription is gone, in a row */
 } smf_mbs_subsc_t;
 
 /* What the N3mb DL tunnels of an MBS session changed by, for the MB-UPF to be told (one entry for each NG-RAN node

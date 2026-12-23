@@ -22,6 +22,7 @@
 #include "sbi-path.h"
 #include "namf-build.h"
 #include "mbs-join.h"
+#include "mbs-subsc.h"
 
 /* The NF instance of the MB-SMF collocated with this SMF, NULL when the MBS services are not offered. */
 static ogs_sbi_nf_instance_t *mbs_nf_instance = NULL;
@@ -1100,23 +1101,58 @@ int smf_sbi_cleanup_session(
     return r;
 }
 
+/* The application error of a ProblemDetails, NULL when the answer has none; the answer of the subscriber is not parsed by
+ * the SBI parser, whose path rules are those of 3GPP APIs */
+static char *problem_cause(const ogs_sbi_response_t *response)
+{
+    cJSON *json;
+    OpenAPI_problem_details_t *problem;
+    char *cause = NULL;
+
+    if (!response->http.content || !response->http.content_length)
+        return NULL;
+    json = cJSON_ParseWithLength(response->http.content, response->http.content_length);
+    if (!json)
+        return NULL;
+    problem = OpenAPI_problem_details_parseFromJSON(json);
+    if (problem) {
+        if (problem->cause)
+            cause = ogs_strdup(problem->cause);
+        OpenAPI_problem_details_free(problem);
+    }
+    cJSON_Delete(json);
+    return cause;
+}
+
 static int mbs_status_notify_cb(
         int status, ogs_sbi_response_t *response, void *data)
 {
+    char *subscription_id = data;
+    char *cause;
+
     if (status != OGS_OK) {
         ogs_log_message(
                 status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
                 "mbs_status_notify_cb() failed [%d]", status);
+        ogs_free(subscription_id);
         return OGS_ERROR;
     }
 
     ogs_assert(response);
 
     /* TS 29.532 V18.6.0 cl. 5.3.2.8.1 step 2a: "On success, the MB-SMF shall return a "204 No Content" response."
-     * The target is the subscriber's own URI, which does not follow the 3GPP path of the SBI parser: the status is
-     * all there is to read. */
+     * The target is the subscriber's own URI, which does not follow the 3GPP path of the SBI parser: the status and
+     * the ProblemDetails are all there is to read. */
     if (response->status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
         ogs_error("MBS Session StatusNotify failed [%d]", response->status);
+
+    /* Why: a subscriber that says the subscription is gone gets no more notifications.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.2.3. */
+    cause = problem_cause(response);
+    smf_mbs_subsc_notify_answered(subscription_id, response->status, cause);
+    if (cause)
+        ogs_free(cause);
+    ogs_free(subscription_id);
 
     ogs_sbi_response_free(response);
     return OGS_OK;
@@ -1172,6 +1208,7 @@ bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *res
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request)
 {
     bool rc;
+    char *subscription_id;
 
     ogs_assert(subsc);
     ogs_assert(request);
@@ -1181,8 +1218,13 @@ bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *r
         return false;
     }
 
-    rc = ogs_sbi_send_request_to_client(subsc->client, mbs_status_notify_cb, request, NULL);
+    /* the answer names the subscription by its identifier: the subscription may be gone when the answer comes */
+    subscription_id = ogs_strdup(subsc->id);
+    ogs_assert(subscription_id);
+    rc = ogs_sbi_send_request_to_client(subsc->client, mbs_status_notify_cb, request, subscription_id);
     ogs_expect(rc == true);
+    if (!rc)
+        ogs_free(subscription_id);
 
     return rc;
 }

@@ -64,6 +64,12 @@ void smf_mbs_sess_report_tmgi_expiry(smf_mbs_sess_t *mbs_sess);
 ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subsc, smf_mbs_sess_t *mbs_sess,
         OpenAPI_mbs_session_event_type_e event_type, OpenAPI_broadcast_delivery_status_e status);
 
+/* The answer of a subscriber to a notification of the subscription: its HTTP status and the cause of its ProblemDetails
+ * (NULL without). The subscription ends with a 400 and RESOURCE_CONTEXT_NOT_FOUND, a 404 and SUBSCRIPTION_NOT_FOUND, or
+ * SMF_MBS_SUBSC_MAX_NOT_FOUND 404 answers in a row. Returns true when it ended. */
+#define SMF_MBS_SUBSC_MAX_NOT_FOUND 3
+bool smf_mbs_subsc_notify_answered(const char *subscription_id, int status, const char *cause);
+
 #ifdef __cplusplus
 }
 #endif
