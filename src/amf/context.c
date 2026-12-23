@@ -4018,13 +4018,18 @@ amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index)
     return NULL;
 }
 
-// Finds an existing context by TMGI, so ContextCreate can deduplicate rather than always allocating.
-// The MBS Service ID is six hexadecimal digits of either case (TS 29.571 Tmgi.mbsServiceId pattern '^[A-Fa-f0-9]{6}$'),
-// so "00001a" and "00001A" are the same TMGI.
-// A retried or duplicate ContextCreate for the same broadcast session, after a lost response say, would
-// otherwise consume another slot in the fixed-size pool (max.mbs.mbs_sessions) and orphan the
-// earlier context: the SMF tracks only the last mbsContextRef it received, so it can never reach the
-// earlier one through ContextDelete. Mirrors amf_mbs_context_find_by_ref() above.
+/* Whether two TMGIs name one MBS session: the MBS Service ID is six hexadecimal digits of either case (TS 29.571 Tmgi.mbsServiceId
+ * pattern '^[A-Fa-f0-9]{6}$'), so "00001a" and "00001A" are the same one. */
+static bool amf_mbs_tmgi_same(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
+{
+    return a->mbs_service_id && b->mbs_service_id &&
+        strcasecmp(a->mbs_service_id, b->mbs_service_id) == 0 &&
+        memcmp(&a->plmn_id, &b->plmn_id, sizeof(a->plmn_id)) == 0;
+}
+
+// Finds the first context of a TMGI. A TMGI may have several contexts, one for each Area Session ID of a location dependent
+// service; see amf_mbs_context_find_by_session() for the one a ContextCreate is for, and amf_mbs_context_find_for_gnb() for the one
+// a message of an NG-RAN node is for.
 amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
 {
     amf_mbs_context_t *amf_mbs_context = NULL;
@@ -4033,13 +4038,100 @@ amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
     ogs_assert(tmgi->mbs_service_id);
 
     ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (amf_mbs_context->tmgi.mbs_service_id &&
-                strcasecmp(amf_mbs_context->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
-                memcmp(&amf_mbs_context->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0)
+        if (amf_mbs_tmgi_same(&amf_mbs_context->tmgi, tmgi))
             return amf_mbs_context;
     }
 
     return NULL;
+}
+
+/* Whether the context serves the Area Session ID: it is one of the Area Session IDs of its service areas */
+static bool amf_mbs_context_serves_area_session(const amf_mbs_context_t *amf_mbs_context, uint16_t area_session_id)
+{
+    amf_mbs_area_item_t *item = NULL;
+
+    ogs_list_for_each(&amf_mbs_context->area_items, item) {
+        if (item->area_session_id == area_session_id)
+            return true;
+    }
+
+    return false;
+}
+
+/*
+ * The context that a ContextCreate request of the MBS session \p tmgi with the \p num_area_session_ids Area Session IDs
+ * \p area_session_ids is for: the one that already holds the session, so that a retried or duplicate ContextCreate does not
+ * allocate a second one (it would consume another slot of the fixed-size pool and orphan the earlier context: the consumer
+ * tracks only the last mbsContextRef it received, so it could never reach the earlier one through ContextRelease).
+ * NULL when there is none.
+ *
+ * The context of an MBS session with Location dependent Broadcast service is the one of an Area Session ID: a request for
+ * an Area Session ID that no context of the TMGI serves is the request for another context, and the contexts of the others
+ * are not its business. A request without Area Session IDs (a location independent service), and a context that serves none,
+ * are for the one context of the MBS session.
+ * Basis: 3GPP TS 29.518 V19.8.0, clause 5.6.2.2.
+ */
+amf_mbs_context_t *amf_mbs_context_find_by_session(
+        const ogs_tmgi_t *tmgi, const uint16_t *area_session_ids, int num_area_session_ids)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL;
+    int i;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+
+    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
+        if (!amf_mbs_tmgi_same(&amf_mbs_context->tmgi, tmgi))
+            continue;
+        if (!amf_mbs_context->location_dependent || num_area_session_ids == 0)
+            return amf_mbs_context;
+        for (i = 0; i < num_area_session_ids; i++) {
+            if (amf_mbs_context_serves_area_session(amf_mbs_context, area_session_ids[i]))
+                return amf_mbs_context;
+        }
+    }
+
+    return NULL;
+}
+
+/*
+ * The context that a message of the NG-RAN node \p gnb about the MBS session \p tmgi is for. The messages of the NG-RAN node
+ * name the MBS session and not the Area Session ID, so when the session has several contexts (one for each Area Session ID
+ * of a location dependent service) the context is the one of the node: the one it owes an answer for (a Setup, Modification
+ * or Release Request sent to it that it has not answered), and then the one it is involved in; of equals, the one created
+ * first, as the node answers in the order it was asked. NULL when the session has no context.
+ * Basis: 3GPP TS 29.518 V19.8.0, clause 5.6.2.2.
+ */
+amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, amf_gnb_t *gnb)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL, *best = NULL;
+    int best_rank = -1;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+    ogs_assert(gnb);
+
+    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
+        amf_mbs_gnb_t *involved = NULL;
+        int rank = 0;
+
+        if (!amf_mbs_tmgi_same(&amf_mbs_context->tmgi, tmgi))
+            continue;
+
+        involved = amf_mbs_context_find_involved_gnb(amf_mbs_context, gnb);
+        if (involved) {
+            rank = 1;
+            if (involved->awaiting || involved->release_sent || involved->area_release_pending ||
+                    (involved->release_required && !involved->released))
+                rank = 2;
+        }
+        if (rank > best_rank) {
+            best = amf_mbs_context;
+            best_rank = rank;
+        }
+    }
+
+    return best;
 }
 
 /*

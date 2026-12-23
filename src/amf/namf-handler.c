@@ -2677,6 +2677,28 @@ static void amf_mbs_context_gnb_not_reached(amf_mbs_context_t *mbs_context, amf_
     amf_sbi_send_mbs_broadcast_ngran_event(mbs_context, gnb, OpenAPI_ngran_failure_indication_NG_RAN_NOT_REACHABLE);
 }
 
+/*
+ * The Area Session IDs of the entries of \p list (an mbsServiceAreaInfoList, NULL for none) into \p ids, which holds \p max
+ * of them; returns how many. The list holds at most 256 entries (amf_namf_area_info_list_is_valid()).
+ */
+static int amf_namf_area_session_ids(const OpenAPI_list_t *list, uint16_t *ids, int max)
+{
+    OpenAPI_lnode_t *node = NULL;
+    int count = 0;
+
+    if (!list)
+        return 0;
+
+    OpenAPI_list_for_each(list, node) {
+        OpenAPI_mbs_service_area_info_t *info = node->data;
+
+        if (info && count < max)
+            ids[count++] = (uint16_t)info->area_session_id;
+    }
+
+    return count;
+}
+
 int amf_namf_handle_mbs_broadcast_context_create(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -2825,14 +2847,19 @@ int amf_namf_handle_mbs_broadcast_context_create(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_sbi_parse_tmgi(&tmgi, ContextCreateReqData->mbs_session_id->tmgi);
 
-        // Remove any stale context for this TMGI first, so a retried or duplicate ContextCreate does not
-        // allocate a second one; see amf_mbs_context_find_by_tmgi().
+        // Remove any stale context of this MBS session first (for a location dependent service, one that serves an Area
+        // Session ID of the request), so a retried or duplicate ContextCreate does not allocate a second one; the
+        // contexts of the other Area Session IDs of the TMGI stay; see amf_mbs_context_find_by_session().
     {
-        amf_mbs_context_t *stale_mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
+        uint16_t area_session_ids[256];     /* at most 256 entries (amf_namf_area_info_list_is_valid()) */
+        int num_area_session_ids = amf_namf_area_session_ids(ContextCreateReqData->mbs_service_area_info_list,
+                area_session_ids, OGS_ARRAY_SIZE(area_session_ids));
+        amf_mbs_context_t *stale_mbs_context = amf_mbs_context_find_by_session(
+                &tmgi, area_session_ids, num_area_session_ids);
         if (stale_mbs_context) {
             ogs_sbi_stream_t *pending = ogs_sbi_stream_find_by_id(stale_mbs_context->stream_id);
 
-            ogs_warn("MBS Broadcast ContextCreate: replacing existing context [%s] for the same TMGI",
+            ogs_warn("MBS Broadcast ContextCreate: replacing existing context [%s] of the same MBS session",
                     stale_mbs_context->mbs_context_ref);
             // The operation of the replaced context that still waits for its NG-RANs will never be answered by them:
             // its consumer is answered (no clause names the status: 500, as for a context released before the NG-RANs
@@ -4951,7 +4978,7 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
     ogs_assert(tmgi);
     ogs_assert(transfer);
 
-    mbs_context = amf_mbs_context_find_by_tmgi(tmgi);
+    mbs_context = amf_mbs_context_find_for_gnb(tmgi, gnb);
     if (!mbs_context) {
         /* TS 38.413 V18.8.0 clause 8.17.5.3: "In case the shared NG-U transport cannot be setup successfully, the AMF
          * shall respond with the BROADCAST SESSION TRANSPORT FAILURE message to the NG-RAN node with an appropriate
