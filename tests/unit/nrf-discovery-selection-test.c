@@ -1,6 +1,6 @@
 /*
- * Unit test of how the NF discovery selects the NF (the tai-list parameter, the supported-features parameter), and the
- * address and the FQDN a consumer takes from the profile it gets.
+ * Unit test of how the NF discovery selects the NF: the tai-list parameter, the supported-features parameter, the AMF that acts
+ * as a backup for a GUAMI, and the address and FQDN a consumer takes from the profile it gets.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test nrf-discovery-selection`.
  */
@@ -372,6 +372,181 @@ static void test_956c70198c7d_the_nrf_returns_the_mb_smf_that_supports_the_featu
     ogs_sbi_nf_instance_remove_all();
 }
 
+static ogs_guami_t make_guami(uint8_t pointer)
+{
+    ogs_guami_t guami;
+
+    memset(&guami, 0, sizeof(guami));
+    ogs_plmn_id_build(&guami.plmn_id, 1, 1, 2);
+    ogs_amf_id_build(&guami.amf_id, 2, 1, pointer);
+    return guami;
+}
+
+static ogs_sbi_nf_instance_t *new_amf(const char *id, uint8_t pointer)
+{
+    ogs_sbi_nf_instance_t *amf = new_instance(OpenAPI_nf_type_AMF, id);
+    ogs_sbi_nf_info_t *nf_info = ogs_sbi_nf_info_add(&amf->nf_info_list, OpenAPI_nf_type_AMF);
+
+    nf_info->amf.num_of_guami = 1;
+    nf_info->amf.guami[0] = make_guami(pointer);
+    return amf;
+}
+
+static bool is_backup(ogs_sbi_nf_instance_t *nf_instance, uint8_t pointer)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_guami_t guami = make_guami(pointer);
+    bool backup;
+
+    ogs_sbi_discovery_option_set_guami(option, &guami);
+    backup = ogs_sbi_discovery_option_is_backup_amf_matched(nf_instance, OpenAPI_nf_type_AMF, option);
+    ogs_sbi_discovery_option_free(option);
+    return backup;
+}
+
+/*
+ * The backup GUAMIs of an AMF are kept as registered, and the profile the NRF returns holds them again.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.11: “The "backupInfoAmfFailure" attribute and "backupInfoAmfRemoval" attribute indicates the GUAMIs for which the AMF can act as Backup, when the serving AMF has failed or under planned removal.”
+ */
+static void test_bcd1f5dbe768_the_backup_guamis_of_an_amf_are_kept(void)
+{
+    ogs_sbi_nf_instance_t *amf, *stored;
+    ogs_sbi_nf_info_t *nf_info, *stored_info;
+    OpenAPI_nf_profile_t *profile, *parsed_profile = NULL, *again;
+    cJSON *json;
+    char *text;
+
+    amf = new_amf("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c301", 1);
+    nf_info = ogs_sbi_nf_info_find(&amf->nf_info_list, OpenAPI_nf_type_AMF);
+    nf_info->amf.num_of_backup_info_amf_failure = 2;
+    nf_info->amf.backup_info_amf_failure[0] = make_guami(3);
+    nf_info->amf.backup_info_amf_failure[1] = make_guami(4);
+    nf_info->amf.num_of_backup_info_amf_removal = 1;
+    nf_info->amf.backup_info_amf_removal[0] = make_guami(5);
+
+    profile = ogs_nnrf_nfm_build_nf_profile(amf, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(profile != NULL);
+    if (!profile) {
+        ogs_sbi_nf_instance_remove_all();
+        return;
+    }
+    CHECK(profile->amf_info != NULL);
+    CHECK(profile->amf_info != NULL && profile->amf_info->backup_info_amf_failure != NULL &&
+            profile->amf_info->backup_info_amf_failure->count == 2);
+    CHECK(profile->amf_info != NULL && profile->amf_info->backup_info_amf_removal != NULL &&
+            profile->amf_info->backup_info_amf_removal->count == 1);
+
+    /* what the NRF receives: the JSON text of the profile, parsed, then stored in an NF instance of its own */
+    json = OpenAPI_nf_profile_convertToJSON(profile);
+    text = json ? cJSON_PrintUnformatted(json) : NULL;
+    if (json)
+        cJSON_Delete(json);
+    if (text) {
+        json = cJSON_Parse(text);
+        parsed_profile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        cJSON_free(text);
+    }
+    CHECK(parsed_profile != NULL);
+    stored = ogs_sbi_nf_instance_add();
+    CHECK(stored != NULL);
+    if (parsed_profile && stored) {
+        ogs_sbi_nf_instance_set_id(stored, parsed_profile->nf_instance_id);
+        CHECK(ogs_nnrf_nfm_handle_nf_profile(stored, parsed_profile) == true);
+        stored_info = ogs_sbi_nf_info_find(&stored->nf_info_list, OpenAPI_nf_type_AMF);
+        CHECK(stored_info != NULL);
+        if (stored_info) {
+            ogs_guami_t g3 = make_guami(3), g4 = make_guami(4), g5 = make_guami(5), g1 = make_guami(1);
+
+            CHECK(stored_info->amf.num_of_backup_info_amf_failure == 2);
+            CHECK(stored_info->amf.num_of_backup_info_amf_removal == 1);
+            CHECK(ogs_sbi_check_amf_info_backup_guami(&stored_info->amf, &g3, true) == true);
+            CHECK(ogs_sbi_check_amf_info_backup_guami(&stored_info->amf, &g4, true) == true);
+            CHECK(ogs_sbi_check_amf_info_backup_guami(&stored_info->amf, &g5, true) == false);
+            CHECK(ogs_sbi_check_amf_info_backup_guami(&stored_info->amf, &g5, false) == true);
+            CHECK(ogs_sbi_check_amf_info_backup_guami(&stored_info->amf, &g3, false) == false);
+            CHECK(ogs_sbi_check_amf_info_backup_guami(&stored_info->amf, &g1, false) == false);
+        }
+
+        /* and the profile the NRF returns has them again */
+        again = ogs_nnrf_nfm_build_nf_profile(stored, OpenAPI_service_name_NULL, NULL, false);
+        CHECK(again != NULL);
+        if (again) {
+            CHECK(again->amf_info != NULL && again->amf_info->backup_info_amf_failure != NULL &&
+                    again->amf_info->backup_info_amf_failure->count == 2);
+            CHECK(again->amf_info != NULL && again->amf_info->backup_info_amf_removal != NULL &&
+                    again->amf_info->backup_info_amf_removal->count == 1);
+            ogs_nnrf_nfm_free_nf_profile(again);
+        }
+    }
+    if (parsed_profile)
+        OpenAPI_nf_profile_free(parsed_profile);
+    ogs_nnrf_nfm_free_nf_profile(profile);
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * No AMF that serves the GUAMI is available: the AMFs that act as a backup for AMF failure are returned when the NRF detected
+ * the failure (no heartbeat), and those that act as a backup for planned AMF removal otherwise (the AMF de-registered). The
+ * other parameters of the discovery apply to them.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If this parameter is present and no AMF supporting the requested GUAMI is available due to AMF Failure or planned AMF removal, the NRF shall return in the response AMF instances acting as a backup for AMF failure or planned AMF removal respectively for this GUAMI (see clause 6.1.6.2.11).”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.11: “if the NRF detects the AMF-C has failed, e.g. using heartbeat, the NRF shall return AMF-A instance as backup AMF; or”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.11: “if the NRF detects AMF-C has entered planned removal, i.e. received a de-registration request from AMF-C, the NRF shall return AMF-B instance as backup AMF.”
+ */
+static void test_bcd1f5dbe768_the_nrf_returns_the_backup_amf_of_the_gone_amf(void)
+{
+    ogs_sbi_nf_instance_t *amf_a, *amf_b, *amf_c;
+    ogs_sbi_nf_info_t *nf_info;
+    ogs_sbi_discovery_option_t *option;
+    ogs_guami_t guami3 = make_guami(3);
+
+    /* the example of the specification: AMF-A backs AMF-C up for failure, AMF-B for planned removal */
+    amf_a = new_amf("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c401", 1);
+    nf_info = ogs_sbi_nf_info_find(&amf_a->nf_info_list, OpenAPI_nf_type_AMF);
+    nf_info->amf.num_of_backup_info_amf_failure = 1;
+    nf_info->amf.backup_info_amf_failure[0] = make_guami(3);
+    amf_b = new_amf("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c402", 2);
+    nf_info = ogs_sbi_nf_info_find(&amf_b->nf_info_list, OpenAPI_nf_type_AMF);
+    nf_info->amf.num_of_backup_info_amf_removal = 1;
+    nf_info->amf.backup_info_amf_removal[0] = make_guami(3);
+    amf_c = new_amf("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c403", 3);
+
+    /* the AMF that serves the GUAMI is there: it is returned, the backups are not */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_guami(option, &guami3);
+    CHECK(ogs_sbi_discovery_option_is_matched(amf_c, OpenAPI_nf_type_AMF, option) == true);
+    CHECK(ogs_sbi_discovery_option_is_matched(amf_a, OpenAPI_nf_type_AMF, option) == false);
+    CHECK(ogs_sbi_discovery_option_is_matched(amf_b, OpenAPI_nf_type_AMF, option) == false);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the NRF detects that AMF-C has failed (no heartbeat): AMF-A is the backup */
+    ogs_sbi_nf_instance_set_amf_failed(amf_c);
+    CHECK(is_backup(amf_a, 3) == true);
+    CHECK(is_backup(amf_b, 3) == false);
+    CHECK(is_backup(amf_c, 3) == false);
+    CHECK(is_backup(amf_a, 9) == false);
+
+    /* AMF-C registers again, then de-registers (planned removal): AMF-B is the backup */
+    ogs_sbi_nf_instance_clear_amf_failed(amf_c);
+    CHECK(is_backup(amf_a, 3) == false);
+    CHECK(is_backup(amf_b, 3) == true);
+    CHECK(is_backup(amf_c, 3) == false);
+
+    /* the other parameters of the discovery apply to the backup: AMF-B has no Namf_Communication service */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_guami(option, &guami3);
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_namf_comm);
+    CHECK(ogs_sbi_discovery_option_is_backup_amf_matched(amf_b, OpenAPI_nf_type_AMF, option) == false);
+    ogs_sbi_nf_service_add(amf_b, "comm", OpenAPI_service_name_namf_comm, OpenAPI_uri_scheme_http);
+    CHECK(ogs_sbi_discovery_option_is_backup_amf_matched(amf_b, OpenAPI_nf_type_AMF, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 static int count_of(int *seen, int n)
 {
     int i, count = 0;
@@ -515,6 +690,8 @@ int main(void)
     test_ce03f27d926b_the_nrf_returns_the_nfs_that_support_all_the_tais();
     test_956c70198c7d_the_request_carries_the_supported_features();
     test_956c70198c7d_the_nrf_returns_the_mb_smf_that_supports_the_feature();
+    test_bcd1f5dbe768_the_backup_guamis_of_an_amf_are_kept();
+    test_bcd1f5dbe768_the_nrf_returns_the_backup_amf_of_the_gone_amf();
     test_88abee9def38_the_consumer_takes_one_of_the_addresses_at_random();
     test_88abee9def38_the_fqdn_is_used_with_https();
 

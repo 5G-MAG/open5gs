@@ -541,6 +541,13 @@ typedef struct ogs_sbi_amf_info_s {
     int num_of_guami;
     ogs_guami_t guami[OGS_MAX_NUM_OF_SERVED_GUAMI];
 
+    /* The GUAMIs the AMF acts as a backup for, when the serving AMF has failed and when it is under planned removal
+     * (backupInfoAmfFailure and backupInfoAmfRemoval of the AmfInfo, TS 29.510 clause 6.1.6.2.11) */
+    int num_of_backup_info_amf_failure;
+    ogs_guami_t backup_info_amf_failure[OGS_MAX_NUM_OF_SERVED_GUAMI];
+    int num_of_backup_info_amf_removal;
+    ogs_guami_t backup_info_amf_removal[OGS_MAX_NUM_OF_SERVED_GUAMI];
+
     int num_of_nr_tai;
     ogs_5gs_tai_t nr_tai[OGS_MAX_NUM_OF_TAI];
 
@@ -655,6 +662,9 @@ ogs_sbi_nf_info_t *ogs_sbi_nf_info_find(
 
 bool ogs_sbi_check_amf_info_guami(
         ogs_sbi_amf_info_t *amf_info, ogs_guami_t *guami);
+/* Whether the AMF acts as a backup for \p guami, when the AMF that serves it has failed (\p failure) or is under planned removal */
+bool ogs_sbi_check_amf_info_backup_guami(
+        ogs_sbi_amf_info_t *amf_info, ogs_guami_t *guami, bool failure);
 bool ogs_sbi_check_amf_info_tai(
         ogs_sbi_amf_info_t *amf_info, ogs_5gs_tai_t *tai);
 bool ogs_sbi_check_smf_info_slice(
@@ -757,6 +767,19 @@ bool ogs_sbi_discovery_param_is_matched(
 
 bool ogs_sbi_discovery_param_serving_plmn_list_is_matched(
         ogs_sbi_nf_instance_t *nf_instance);
+
+/*
+ * The NRF keeps the GUAMIs of the AMFs it found failed (no heartbeat) until an AMF registers that serves them again, to
+ * tell a failure from a planned removal (a de-registration) when it returns a backup AMF.
+ */
+void ogs_sbi_nf_instance_set_amf_failed(ogs_sbi_nf_instance_t *nf_instance);
+void ogs_sbi_nf_instance_clear_amf_failed(ogs_sbi_nf_instance_t *nf_instance);
+/* Whether \p nf_instance acts as a backup for the GUAMI of the discovery, for the failure or the planned removal of the AMF
+ * that serves it, and complies with the other parameters of the discovery */
+bool ogs_sbi_discovery_option_is_backup_amf_matched(
+        ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option);
 
 bool ogs_sbi_discovery_option_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,

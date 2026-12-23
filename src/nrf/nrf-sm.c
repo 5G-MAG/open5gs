@@ -317,6 +317,9 @@ void nrf_state_operational(ogs_fsm_t *s, nrf_event_t *e)
             ogs_warn("[%s] No heartbeat", nf_instance->id);
             nf_instance->nf_status = OpenAPI_nf_status_SUSPENDED;
 
+            /* the NRF detects the failure of an AMF by its missing heartbeat (a backup AMF is returned for it) */
+            ogs_sbi_nf_instance_set_amf_failed(nf_instance);
+
             nrf_nf_fsm_fini(nf_instance);
             ogs_sbi_nf_instance_remove(nf_instance);
 

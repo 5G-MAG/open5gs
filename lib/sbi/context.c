@@ -1877,6 +1877,8 @@ static void amf_info_free(ogs_sbi_amf_info_t *amf_info)
     ogs_assert(amf_info);
 
     amf_info->num_of_guami = 0;
+    amf_info->num_of_backup_info_amf_failure = 0;
+    amf_info->num_of_backup_info_amf_removal = 0;
     amf_info->num_of_nr_tai = 0;
     amf_info->num_of_nr_tai_range = 0;
 }
@@ -2005,6 +2007,32 @@ bool ogs_sbi_check_amf_info_guami(
         if ((memcmp(&amf_info->guami[i].amf_id, &guami->amf_id,
                         sizeof(ogs_amf_id_t)) == 0) &&
             (memcmp(&amf_info->guami[i].plmn_id, &guami->plmn_id,
+                    OGS_PLMN_ID_LEN) == 0)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool ogs_sbi_check_amf_info_backup_guami(
+        ogs_sbi_amf_info_t *amf_info, ogs_guami_t *guami, bool failure)
+{
+    int i, num;
+    ogs_guami_t *list;
+
+    ogs_assert(amf_info);
+    ogs_assert(guami);
+
+    num = failure ? amf_info->num_of_backup_info_amf_failure :
+        amf_info->num_of_backup_info_amf_removal;
+    list = failure ? amf_info->backup_info_amf_failure :
+        amf_info->backup_info_amf_removal;
+
+    for (i = 0; i < num; i++) {
+        if ((memcmp(&list[i].amf_id, &guami->amf_id,
+                        sizeof(ogs_amf_id_t)) == 0) &&
+            (memcmp(&list[i].plmn_id, &guami->plmn_id,
                     OGS_PLMN_ID_LEN) == 0)) {
             return true;
         }
@@ -2602,6 +2630,117 @@ static bool mb_smf_serves_mbs_sessions(const ogs_sbi_mb_smf_info_t *mb_smf, cons
     cJSON_Delete(array);
 
     return serves;
+}
+
+/* The GUAMIs of the AMFs found failed: a ring, the oldest entry is the first one lost */
+#define OGS_SBI_MAX_NUM_OF_FAILED_GUAMI 64
+static ogs_guami_t failed_amf_guami[OGS_SBI_MAX_NUM_OF_FAILED_GUAMI];
+static int num_of_failed_amf_guami = 0, next_failed_amf_guami = 0;
+
+static int failed_amf_guami_index(ogs_guami_t *guami)
+{
+    int i;
+
+    for (i = 0; i < num_of_failed_amf_guami; i++) {
+        if (memcmp(&failed_amf_guami[i].amf_id, &guami->amf_id,
+                    sizeof(ogs_amf_id_t)) == 0 &&
+                memcmp(&failed_amf_guami[i].plmn_id, &guami->plmn_id,
+                    OGS_PLMN_ID_LEN) == 0)
+            return i;
+    }
+    return -1;
+}
+
+/*
+ * The NRF detects the failure of an AMF by its missing heartbeat; the AMF that is under planned removal de-registers.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ */
+void ogs_sbi_nf_instance_set_amf_failed(ogs_sbi_nf_instance_t *nf_instance)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    int i;
+
+    ogs_assert(nf_instance);
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        if (nf_info->nf_type != OpenAPI_nf_type_AMF)
+            continue;
+        for (i = 0; i < nf_info->amf.num_of_guami; i++) {
+            if (failed_amf_guami_index(&nf_info->amf.guami[i]) >= 0)
+                continue;
+            failed_amf_guami[next_failed_amf_guami] = nf_info->amf.guami[i];
+            next_failed_amf_guami =
+                (next_failed_amf_guami + 1) % OGS_SBI_MAX_NUM_OF_FAILED_GUAMI;
+            if (num_of_failed_amf_guami < OGS_SBI_MAX_NUM_OF_FAILED_GUAMI)
+                num_of_failed_amf_guami++;
+        }
+    }
+}
+
+void ogs_sbi_nf_instance_clear_amf_failed(ogs_sbi_nf_instance_t *nf_instance)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    int i, index;
+
+    ogs_assert(nf_instance);
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        if (nf_info->nf_type != OpenAPI_nf_type_AMF)
+            continue;
+        for (i = 0; i < nf_info->amf.num_of_guami; i++) {
+            index = failed_amf_guami_index(&nf_info->amf.guami[i]);
+            if (index < 0)
+                continue;
+            /* the last entry takes its place; the ring then continues after it */
+            failed_amf_guami[index] =
+                failed_amf_guami[num_of_failed_amf_guami - 1];
+            num_of_failed_amf_guami--;
+            next_failed_amf_guami = num_of_failed_amf_guami %
+                OGS_SBI_MAX_NUM_OF_FAILED_GUAMI;
+        }
+    }
+}
+
+/*
+ * The AMF that served the GUAMI is gone: it failed when the NRF remembers it, else it was removed as planned.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ */
+bool ogs_sbi_discovery_option_is_backup_amf_matched(
+        ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_sbi_discovery_option_t without_guami;
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    bool failure, backup = false;
+
+    ogs_assert(nf_instance);
+    ogs_assert(requester_nf_type);
+    ogs_assert(discovery_option);
+
+    if (nf_instance->nf_type != OpenAPI_nf_type_AMF ||
+            !discovery_option->guami_presence)
+        return false;
+
+    failure = failed_amf_guami_index(&discovery_option->guami) >= 0;
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        if (nf_info->nf_type == OpenAPI_nf_type_AMF &&
+                ogs_sbi_check_amf_info_backup_guami(
+                    &nf_info->amf, &discovery_option->guami, failure)) {
+            backup = true;
+            break;
+        }
+    }
+    if (!backup)
+        return false;
+
+    /* the other parameters are those of the discovery; the GUAMI is the one of the AMF that is gone */
+    without_guami = *discovery_option;
+    without_guami.guami_presence = false;
+
+    return ogs_sbi_discovery_option_is_matched(
+            nf_instance, requester_nf_type, &without_guami);
 }
 
 /*

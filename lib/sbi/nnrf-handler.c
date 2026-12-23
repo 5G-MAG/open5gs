@@ -853,6 +853,32 @@ static bool handle_sepp_info(
     return true;
 }
 
+/* The GUAMIs of a list of the AmfInfo (backupInfoAmfFailure, backupInfoAmfRemoval) */
+static bool handle_amf_info_guami_list(
+        OpenAPI_list_t *GuamiList, ogs_guami_t *guami, int *num_of_guami)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(GuamiList, node) {
+        OpenAPI_guami_t *GuamiItem = node->data;
+
+        if (!GuamiItem || !GuamiItem->amf_id || !GuamiItem->plmn_id ||
+                !GuamiItem->plmn_id->mnc || !GuamiItem->plmn_id->mcc)
+            continue;
+
+        if (*num_of_guami >= OGS_MAX_NUM_OF_SERVED_GUAMI) {
+            ogs_error("OVERFLOW Guami [%d:%d]",
+                    *num_of_guami, OGS_MAX_NUM_OF_SERVED_GUAMI);
+            return false;
+        }
+
+        ogs_sbi_parse_guami(&guami[*num_of_guami], GuamiItem);
+        (*num_of_guami)++;
+    }
+
+    return true;
+}
+
 static bool handle_amf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_amf_info_t *AmfInfo)
 {
@@ -905,6 +931,19 @@ static bool handle_amf_info(
             }
         }
     }
+    if (rv == false) goto out;
+
+    /*
+     * The GUAMIs the AMF acts as a backup for.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.11.
+     */
+    rv = handle_amf_info_guami_list(AmfInfo->backup_info_amf_failure,
+            nf_info->amf.backup_info_amf_failure,
+            &nf_info->amf.num_of_backup_info_amf_failure);
+    if (rv == false) goto out;
+    rv = handle_amf_info_guami_list(AmfInfo->backup_info_amf_removal,
+            nf_info->amf.backup_info_amf_removal,
+            &nf_info->amf.num_of_backup_info_amf_removal);
     if (rv == false) goto out;
 
     TaiList = AmfInfo->tai_list;
