@@ -231,21 +231,33 @@ int smf_mbs_nas_parse_requested_mbs_container(
 #define SMF_MBS_NAS_DECISION_JOIN_REJECTED      0x3
 #define SMF_MBS_NAS_DECISION_REMOVE_UE          0x4
 #define SMF_MBS_NAS_DECISION_SECURITY_UPDATE    0x5
-/* Octet 5 of a Received MBS information: the MBS security container indication (MSCI), bit 4 */
+/* Octet 5 of a Received MBS information: the MBS security container indication (MSCI), bit 4, and the MBS timer indication (MTI),
+ * bits 2 and 3, "MBS start time included" being 01 */
 #define SMF_MBS_NAS_MSCI                        0x08
+#define SMF_MBS_NAS_MTI_START_TIME              0x02
 #define SMF_MBS_NAS_CAUSE_SESSION_CONTEXT_NOT_FOUND  0x5
 
 /* One Received MBS information of this SMF, in octets: octet 4, octet 5, the
  * length octet of the TMGI, the MBMS Service ID (3) and the MCC and MNC (3).
- * No IP address information, MBS service area or MBS timer is included; the
- * MBS security container follows when the entry has one. */
+ * No IP address information or MBS service area is included; the MBS start
+ * time, when the entry has one, and the MBS security container, when it has
+ * one, follow. */
 #define SMF_MBS_NAS_RECEIVED_INFO_LEN  (2 + 1 + 3 + OGS_PLMN_ID_LEN)
 
-static smf_mbs_nas_container_hook_f container_hook;
+static smf_mbs_nas_container_hook_f container_hooks[SMF_MBS_NAS_MAX_CONTAINER_HOOKS];
+static int num_of_container_hooks;
 
 void smf_mbs_nas_set_container_hook(smf_mbs_nas_container_hook_f hook)
 {
-    container_hook = hook;
+    int i;
+
+    if (!hook)
+        return;
+    for (i = 0; i < num_of_container_hooks; i++)
+        if (container_hooks[i] == hook)
+            return;
+    if (num_of_container_hooks < SMF_MBS_NAS_MAX_CONTAINER_HOOKS)
+        container_hooks[num_of_container_hooks++] = hook;
 }
 
 int smf_mbs_nas_build_received_mbs_container(
@@ -263,13 +275,18 @@ int smf_mbs_nas_build_received_mbs_container(
     *buffer = NULL;
     *length = 0;
 
-    if (container_hook)
-        container_hook(list);
+    {
+        int i;
+
+        for (i = 0; i < num_of_container_hooks; i++)
+            container_hooks[i](list);
+    }
 
     ogs_list_for_each(list, info) {
         if (info->recognized) {
             count++;
-            size += SMF_MBS_NAS_RECEIVED_INFO_LEN + info->security_container_len;
+            size += SMF_MBS_NAS_RECEIVED_INFO_LEN + (info->has_start_time ? sizeof(info->start_time) : 0) +
+                info->security_container_len;
         }
     }
     if (!count)
@@ -305,7 +322,7 @@ int smf_mbs_nas_build_received_mbs_container(
          * decision (bits 1 to 3). Octet 5: IPAE, MTI and IPAT 0, MSCI 1 with a
          * MBS security container. */
         *p++ = (uint8_t)((cause << 5) | decision);
-        *p++ = info->security_container_len ? SMF_MBS_NAS_MSCI : 0;
+        *p++ = (info->has_start_time ? SMF_MBS_NAS_MTI_START_TIME : 0) | (info->security_container_len ? SMF_MBS_NAS_MSCI : 0);
         /* The TMGI from octet 2 of TS 24.008 figure 10.5.154, with the PLMN. */
         *p++ = SMF_MBS_NAS_TMGI_CONTENT_LEN_WITH_PLMN;
         ogs_ascii_to_hex(info->tmgi.mbs_service_id,
@@ -313,6 +330,10 @@ int smf_mbs_nas_build_received_mbs_container(
         p += 3;
         memcpy(p, &info->tmgi.plmn_id, OGS_PLMN_ID_LEN);
         p += OGS_PLMN_ID_LEN;
+        if (info->has_start_time) {
+            memcpy(p, info->start_time, sizeof(info->start_time));
+            p += sizeof(info->start_time);
+        }
         if (info->security_container_len) {
             memcpy(p, info->security_container, info->security_container_len);
             p += info->security_container_len;

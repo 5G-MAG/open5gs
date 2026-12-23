@@ -26,9 +26,11 @@
 extern "C" {
 #endif
 
-/* The hook that smf_mbs_nas_build_received_mbs_container() calls with its list before it builds the container, so that the entries
- * of the joins it accepts get their security_container from the MBS sessions this SMF holds; NULL for none. It is set where the
- * first security context is stored, so that this file needs nothing of the SMF context (a unit test links it alone). */
+/* The hooks that smf_mbs_nas_build_received_mbs_container() calls with its list before it builds the container, so that the entries
+ * of the joins it accepts get their security_container and their start time from the MBS sessions this SMF holds. Each is added
+ * where the first thing it gives is stored (a security context, a start time), so that this file needs nothing of the SMF context
+ * (a unit test links it alone); one that is added again is called once. */
+#define SMF_MBS_NAS_MAX_CONTAINER_HOOKS 4
 typedef void (*smf_mbs_nas_container_hook_f)(ogs_list_t *list);
 void smf_mbs_nas_set_container_hook(smf_mbs_nas_container_hook_f hook);
 
@@ -67,6 +69,12 @@ typedef struct smf_mbs_nas_session_info_s {
      * NULL, with length 0, for none; freed, after it is overwritten, with the entry. */
     uint8_t *security_container;
     uint16_t security_container_len;
+
+    /* The MBS start time of the Received MBS information of this entry: the six octets of the Time Zone and Time information
+     * element without its time zone (TS 24.501 V19.9.0 clause 9.11.4.31). Set by a hook for a join that is accepted before the
+     * session starts; it sets the MBS timer indication and follows the TMGI. */
+    bool has_start_time;
+    uint8_t start_time[6];
 
     /* Set by the caller for a join of a session found that it refuses: the
      * Rejection cause of its Received MBS information (TS 24.501 V19.9.0

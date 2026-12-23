@@ -34,6 +34,7 @@
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
 #include "mbs-security.h"
+#include "mbs-timer.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -1274,8 +1275,11 @@ bool smf_nmbsmf_handle_mbs_session_create(
         mbs_sess->dnn = ogs_strdup(CreateReqData->mbs_session->dnn);
         ogs_assert(mbs_sess->dnn);
     }
-    if (CreateReqData->mbs_session->start_time)
+    if (CreateReqData->mbs_session->start_time) {
         mbs_sess->start_time = ogs_strdup(CreateReqData->mbs_session->start_time);
+        /* the UEs that join before it are told the start time */
+        smf_mbs_timer_init();
+    }
     if (CreateReqData->mbs_session->termination_time)
         mbs_sess->termination_time = ogs_strdup(CreateReqData->mbs_session->termination_time);
     if (CreateReqData->mbs_session->snssai) {

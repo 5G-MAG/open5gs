@@ -36,6 +36,7 @@
 #include "nmbsmf-handler.h"
 #include "mbs-update.h"
 #include "mbs-security.h"
+#include "mbs-timer.h"
 #include "mbs-nas.h"
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
@@ -10187,6 +10188,109 @@ static void test_mbs_security_nas_container(void)
     indiv_fixture_final(&f);
 }
 
+/*
+ * The MBS start time of a Received MBS information: a UE that joins before the multicast MBS session starts is accepted and told
+ * when the session starts. It is the date and time of the session in UTC as the six octets of the Time Zone and Time information
+ * element without the time zone (year, month, day, hour, minute and second, each in semi-octet representation), after the TMGI and
+ * before the MBS security container, and the MBS timer indication, bits 2 and 3 of octet 5, says so.
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “If a UE joins prior to the start time of the multicast MBS session, the SMF may accept the join request and indicate to the UE the start time”
+ * TS 24.501 V19.9.0 clause 6.4.1.3: “may include the MBS start time to indicate the time when the multicast MBS session starts”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The MTI indicates whether there is MBS timer included in the IE or not.”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The MBS start time is coded as described in clause 10.5.3.9 in 3GPP TS 24.008 [12] starting from octet 2 till octet 7.”
+ * TS 24.008 V19.5.0 clause 10.5.3.9: “The purpose of the time part of this information element is to encode the universal time at which this information element may have been sent by the network.”
+ * TS 23.040 V19.0.0 clause 9.2.3.11: “The TP-Service-Centre-Time-Stamp field is given in semi-octet representation, and represents the local time in the following way:”
+ */
+static void test_mbs_start_time(void)
+{
+    static const uint8_t keys[] = {
+        0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f };
+    static const uint8_t t2026[6] = { 0x62, 0x21, 0x32, 0x01, 0x50, 0x03 };
+    static const uint8_t t2099[6] = { 0x99, 0x10, 0x20, 0x30, 0x40, 0x50 };
+    uint8_t t[6];
+    indiv_fixture_t f;
+    char text[600];
+    ogs_list_t list;
+    smf_mbs_nas_session_info_t *info;
+    uint8_t expected[9 + 6 + sizeof(keys)];
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    /* 2026-12-23 10:05:30 UTC: the digits 26, 12, 23, 10, 05 and 30, the first digit in the low half of the octet */
+    memset(t, 0, sizeof(t));
+    CHECK(smf_mbs_timer_start_time_encode("2026-12-23T10:05:30Z", t));
+    CHECK(memcmp(t, t2026, sizeof(t2026)) == 0);
+    /* the same instant with an offset is the same time in UTC */
+    memset(t, 0, sizeof(t));
+    CHECK(smf_mbs_timer_start_time_encode("2026-12-23T11:05:30+01:00", t));
+    CHECK(memcmp(t, t2026, sizeof(t2026)) == 0);
+    memset(t, 0, sizeof(t));
+    CHECK(smf_mbs_timer_start_time_encode("2099-01-02T03:04:05Z", t));
+    CHECK(memcmp(t, t2099, sizeof(t2099)) == 0);
+    /* a text that is no date-time gives none */
+    CHECK(!smf_mbs_timer_start_time_encode(NULL, t));
+    CHECK(!smf_mbs_timer_start_time_encode("tomorrow", t));
+    CHECK(!smf_mbs_timer_start_time_encode("2026-12-23", t));
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL);
+    if (!f.mbs_sess || !f.mbs_sess->tmgi) return;
+
+    expected[2] = 6;
+    ogs_ascii_to_hex(f.mbs_sess->tmgi->mbs_service_id, (int)strlen(f.mbs_sess->tmgi->mbs_service_id), expected + 3, 3);
+    memcpy(expected + 6, &f.mbs_sess->tmgi->plmn_id, OGS_PLMN_ID_LEN);
+    memcpy(expected + 9, t2099, sizeof(t2099));
+    memcpy(expected + 15, keys, sizeof(keys));
+
+    /* the join before the start time: accepted, MTI 01 (octet 5 = 02), the start time after the TMGI */
+    if (f.mbs_sess->start_time) ogs_free(f.mbs_sess->start_time);
+    f.mbs_sess->start_time = ogs_strdup("2099-01-02T03:04:05Z");
+    smf_mbs_timer_init();
+    ogs_list_init(&list);
+    info = join_info(&list, f.mbs_sess->tmgi, 0);
+    expected[0] = 0x02;
+    expected[1] = 0x02;
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1);
+    CHECK(length == 15 && buffer && memcmp(buffer, expected, 15) == 0);
+    if (buffer) ogs_free(buffer);
+    buffer = NULL;
+
+    /* with the security container: the start time comes first, the keys follow it, MSCI and MTI both set */
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK);
+    smf_mbs_sess_set_security_context(f.mbs_sess, security_of(text));
+    expected[1] = 0x0a;
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1);
+    CHECK(length == sizeof(expected) && buffer && memcmp(buffer, expected, sizeof(expected)) == 0);
+    if (buffer) ogs_free(buffer);
+    buffer = NULL;
+    smf_mbs_sess_set_security_context(f.mbs_sess, NULL);
+
+    /* a join that is refused has none */
+    info->rejection_cause = 2;
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1);
+    CHECK(length == 9 && buffer && (buffer[0] & 0x07) == 0x03 && buffer[1] == 0x00);
+    if (buffer) ogs_free(buffer);
+    buffer = NULL;
+    info->rejection_cause = 0;
+
+    /* a session that has started has no start time to tell, and neither has one without a start time */
+    ogs_free(f.mbs_sess->start_time);
+    f.mbs_sess->start_time = ogs_strdup("2020-01-02T03:04:05Z");
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1);
+    CHECK(length == 9 && buffer && buffer[0] == 0x02 && buffer[1] == 0x00);
+    if (buffer) ogs_free(buffer);
+    buffer = NULL;
+    ogs_free(f.mbs_sess->start_time);
+    f.mbs_sess->start_time = NULL;
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1);
+    CHECK(length == 9 && buffer && buffer[0] == 0x02 && buffer[1] == 0x00);
+    if (buffer) ogs_free(buffer);
+
+    smf_mbs_nas_session_info_list_free(&list);
+    indiv_fixture_final(&f);
+}
+
 static void test_mbs_security_context_n1(void)
 {
     static const uint8_t keys[] = {
@@ -10386,6 +10490,7 @@ int main(void)
     test_mbs_security_context_report();
     test_mbs_security_context_n1();
     test_mbs_security_nas_container();
+    test_mbs_start_time();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 
