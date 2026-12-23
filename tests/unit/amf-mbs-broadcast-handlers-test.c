@@ -8,7 +8,8 @@
  * and those of the gNBs are encoded and decoded as on the wire before they reach the handler.
  *
  * Cases of board 84: edd8bcb6e7f9 (card 352, shall: one broadcast MBS session context per MBS session, or per MBS session and
- * Area Session ID), 52b548041781 (card 352, shall: the NID of the MBS Session ID of the request).
+ * Area Session ID), 52b548041781 (card 352, shall: the NID of the MBS Session ID of the request), 221644ed6b04 (card 352, shall:
+ * the MBS session identifier of the response).
  *
  * Self-contained (its own main): `meson test amf-mbs-broadcast-handlers`.
  */
@@ -1054,6 +1055,70 @@ static void test_52b548041781_transport_request_names_the_nid(void)
     CHECK(sent[0].unsuccessful && !sent[0].has_nid);
 }
 
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "The 201 Created response shall contain MBS session identifier"
+ * The MBS session identifier of an MBS session in an SNPN is the TMGI and the NID (TS 29.571 V19.8.0 clause 5.9.4.1: "Network
+ * Identity used together with the TMGI to identify an MBS session in an SNPN"): the 201 Created names the NID of the request, and
+ * names none for a session that had none.
+ */
+static void test_221644ed6b04_created_response_names_the_nid_of_the_session(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *with_nid, *without_nid;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    with_nid = context_create("000001", NID_1, NULL, &tac_a, 0);
+    without_nid = context_create("000001", NULL, NULL, &tac_a, 0);
+
+    gnb_sends_setup_response(a, "000001", NID_1);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(with_nid->status == 201 && without_nid->status == 201);
+    CHECK(with_nid->content && strstr(with_nid->content, "\"mbsServiceId\":\"000001\"") != NULL);
+    CHECK(with_nid->content && strstr(with_nid->content, "\"nid\":\"" NID_1 "\"") != NULL);
+    CHECK(without_nid->content && strstr(without_nid->content, "\"mbsServiceId\":\"000001\"") != NULL);
+    CHECK(without_nid->content && strstr(without_nid->content, "\"nid\"") == NULL);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.5: "MBS Session ID (i.e. TMGI, or TMGI and NID for an MBS session in an SNPN);"
+ * The ContextStatusNotify of a context names the MBS session with its NID, if it has one.
+ */
+static void test_221644ed6b04_status_notification_names_the_nid_of_the_session(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a1, *a2;
+    fake_stream_t *with_nid;
+
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    a2 = add_gnb(&tac_a, 1);
+    with_nid = context_create("000001", NID_2, NULL, &tac_a, 0);
+
+    gnb_sends_setup_response(a1, "000001", NID_2);
+    CHECK(with_nid->status == 201);
+    CHECK(num_notified == 0);
+    /* the second node completes the session: the notification is the one of the session of the NID */
+    gnb_sends_setup_response(a2, "000001", NID_2);
+    CHECK(num_notified == 1);
+    if (num_notified == 1) {
+        CHECK(strstr(notified[0], "\"mbsServiceId\":\"000001\"") != NULL);
+        CHECK(strstr(notified[0], "\"nid\":\"" NID_2 "\"") != NULL);
+    }
+
+    /* and that of a session without a NID names none */
+    reset();
+    a1 = add_gnb(&tac_a, 1);
+    a2 = add_gnb(&tac_a, 1);
+    context_create("000001", NULL, NULL, &tac_a, 0);
+    gnb_sends_setup_response(a1, "000001", NULL);
+    gnb_sends_setup_response(a2, "000001", NULL);
+    CHECK(num_notified == 1);
+    if (num_notified == 1)
+        CHECK(strstr(notified[0], "\"nid\"") == NULL);
+}
+
 int main(void)
 {
     int i;
@@ -1076,6 +1141,8 @@ int main(void)
     test_52b548041781_same_tmgi_and_nid_replaces_the_context();
     test_52b548041781_a_nid_that_is_no_nid_is_refused();
     test_52b548041781_transport_request_names_the_nid();
+    test_221644ed6b04_created_response_names_the_nid_of_the_session();
+    test_221644ed6b04_status_notification_names_the_nid_of_the_session();
 
     reset();
     for (i = 0; i < NUM_STREAMS; i++) {

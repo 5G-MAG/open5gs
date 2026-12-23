@@ -3200,7 +3200,6 @@ static void amf_namf_send_mbs_broadcast_context_create_response(amf_mbs_context_
         ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status)
 {
     OpenAPI_context_create_rsp_data_t *ContextCreateRspData = NULL;
-    OpenAPI_tmgi_t *tmgi_copy = NULL;
     OpenAPI_mbs_session_id_t *mbs_session_id_copy = NULL;
     OpenAPI_list_t *n2_mbs_sm_info_list = NULL;
     OpenAPI_operation_status_e response_status;
@@ -3229,14 +3228,10 @@ static void amf_namf_send_mbs_broadcast_context_create_response(amf_mbs_context_
 
     memset(&sendmsg, 0, sizeof(sendmsg));
 
-    // Build MBS Session ID / TMGI directly from the stored context (rather than the original
-    // ContextCreateReqData, which is long gone by the time this runs).
-    tmgi_copy = OpenAPI_tmgi_create(
-        ogs_strdup(mbs_context->tmgi.mbs_service_id),
-        ogs_sbi_build_plmn_id(&mbs_context->tmgi.plmn_id));
-    ogs_assert(tmgi_copy);
-
-    mbs_session_id_copy = OpenAPI_mbs_session_id_create(tmgi_copy, NULL, NULL);
+    // Build the MBS Session ID (the TMGI and, for an SNPN, the NID) directly from the stored context (rather than the
+    // original ContextCreateReqData, which is long gone by the time this runs).
+    // Basis: 3GPP TS 29.518 V19.8.0, clause 6.5.6.2.3.
+    mbs_session_id_copy = amf_namf_build_mbs_session_id(&mbs_context->tmgi, mbs_context->nid);
     ogs_assert(mbs_session_id_copy);
 
     ogs_list_init(&rest);

@@ -351,7 +351,7 @@ static ogs_sbi_response_t *notify_response_with_containers(int n, ogs_pkbuf_t **
 
     memset(&sendmsg, 0, sizeof(sendmsg));
     memset(&body, 0, sizeof(body));
-    body.mbs_session_id = amf_namf_build_mbs_session_id(&tmgi);
+    body.mbs_session_id = amf_namf_build_mbs_session_id(&tmgi, NULL);
     for (i = 0; i < n; i++) {
         snprintf(ids[i], sizeof(ids[i]), "ngap-%d", i);
         transfers[i] = ogs_pkbuf_alloc(NULL, 2);
@@ -469,7 +469,7 @@ static void test_more_than_ten_containers_refused(void)
             OpenAPI_list_add(entries, OpenAPI_n2_mbs_sm_info_create(OpenAPI_ngap_ie_type_BC_TRA_RSP,
                         OpenAPI_ref_to_binary_data_create(ogs_strdup("absent")), NULL));
         rsp = OpenAPI_context_status_notification_response_create(
-                amf_namf_build_mbs_session_id(&tmgi), false, 0, entries);
+                amf_namf_build_mbs_session_id(&tmgi, NULL), false, 0, entries);
         memset(&message, 0, sizeof(message));
         message.ContextStatusNotificationResponse = rsp;
         CHECK(amf_namf_mbs_transport_answers(gnb, &tmgi, NULL, &message, out, OGS_ARRAY_SIZE(out)) == 0);
@@ -768,7 +768,7 @@ static void test_transport_relay(void)
                         OpenAPI_ref_to_binary_data_create(ogs_strdup((char *)e[i].content_id)), ran));
         }
         rsp = OpenAPI_context_status_notification_response_create(
-                amf_namf_build_mbs_session_id(&ctx.tmgi), false, 0, entries);
+                amf_namf_build_mbs_session_id(&ctx.tmgi, NULL), false, 0, entries);
         message.ContextStatusNotificationResponse = rsp;
     }
     CHECK(message.ContextStatusNotificationResponse != NULL);
