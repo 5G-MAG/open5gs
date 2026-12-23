@@ -1710,6 +1710,48 @@ static void upf_mbs_sess_remove_all(void)
         upf_mbs_sess_remove(upf_mbs_sess);
 }
 
+/*
+ * The CP function changed the F-SEID of the session: the keys the session is found by follow. False, with the session as
+ * it was, when the F-SEID has no address or is the one of another session.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+bool upf_mbs_sess_set_smf_n4mb_f_seid(upf_mbs_sess_t *mbs_sess, ogs_pfcp_f_seid_t *f_seid)
+{
+    struct {
+        uint64_t seid;
+        ogs_ip_t ip;
+    } key;
+    upf_mbs_sess_t *other;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(f_seid);
+
+    memset(&key, 0, sizeof(key));
+    key.seid = f_seid->seid;
+    if (ogs_pfcp_f_seid_to_ip(f_seid, &key.ip) != OGS_OK)
+        return false;
+
+    other = ogs_hash_get(self.smf_n4_f_seid_hash, &key, sizeof(key));
+    if (other && other != mbs_sess)
+        return false;
+
+    ogs_hash_set(self.smf_n4_seid_hash, &mbs_sess->smf_n4mb_f_seid.seid,
+            sizeof(mbs_sess->smf_n4mb_f_seid.seid), NULL);
+    ogs_hash_set(self.smf_n4_f_seid_hash, &mbs_sess->smf_n4mb_f_seid,
+            sizeof(mbs_sess->smf_n4mb_f_seid), NULL);
+
+    memset(&mbs_sess->smf_n4mb_f_seid, 0, sizeof(mbs_sess->smf_n4mb_f_seid));
+    mbs_sess->smf_n4mb_f_seid.seid = key.seid;
+    mbs_sess->smf_n4mb_f_seid.ip = key.ip;
+
+    ogs_hash_set(self.smf_n4_f_seid_hash, &mbs_sess->smf_n4mb_f_seid,
+            sizeof(mbs_sess->smf_n4mb_f_seid), mbs_sess);
+    ogs_hash_set(self.smf_n4_seid_hash, &mbs_sess->smf_n4mb_f_seid.seid,
+            sizeof(mbs_sess->smf_n4mb_f_seid.seid), mbs_sess);
+
+    return true;
+}
+
 upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid)
 {
     struct {

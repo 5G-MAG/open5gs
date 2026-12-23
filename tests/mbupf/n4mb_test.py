@@ -3328,6 +3328,142 @@ def t_user_plane_inactivity_is_reported_once_and_follows_updates():
     assert U.alive()
 
 
+T_CP_FUNCTION_FEATURES, T_SMF_SET_ID = 89, 180
+CP_FUNCTION_MPAS = 0x20       # octet 5 bit 6 of the CP Function Features (clause 8.2.58)
+SET_ID = 'mbsmfset1.example.org'
+
+
+def fqdn(name):
+    return b''.join(bytes([len(label)]) + label.encode() for label in name.split('.'))
+
+
+def fseid_at(cp_seid, addr):
+    return ie(T_F_SEID, b'\x02' + struct.pack('>Q', cp_seid) + socket.inet_aton(addr))
+
+
+def node_id_at(addr):
+    return ie(T_NODE_ID, b'\x00' + socket.inet_aton(addr))
+
+
+def association_setup(addr, set_id=None, mpas=True):
+    """A PFCP Association Setup Request of an (MB-)SMF at addr, in an (MB-)SMF set when set_id is given (clauses 7.4.4.1.1 and 5.22.3)."""
+    body = node_id_at(addr) + ie(96, struct.pack('>I', 3900000000))
+    if mpas:
+        body += ie(T_CP_FUNCTION_FEATURES, bytes([CP_FUNCTION_MPAS]))
+    if set_id:
+        body += ie(T_SMF_SET_ID, b'\x00' + fqdn(set_id))
+    return body
+
+
+class Cp:
+    """Another (MB-)SMF: its own socket, and its own PFCP association with the UPF."""
+    def __init__(self, addr, set_id=None, mpas=True):
+        self.addr = addr
+        self.seq = 700
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind((addr, 8805))
+        self.sock.settimeout(2.0)
+        r = self.xchg(msg(5, self.nextseq(), association_setup(addr, set_id, mpas)))
+        assert r and cause({'ies': parse_ies(r[0][8:])}) == CAUSE_ACCEPTED, 'no association'
+
+    def nextseq(self):
+        self.seq += 1
+        return self.seq
+
+    def xchg(self, data):
+        self.sock.sendto(data, UPF)
+        out = []
+        try:
+            while True:
+                d, addr = self.sock.recvfrom(65535)
+                if d[1] == 1:       # Heartbeat Request
+                    self.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', 3900000000))), addr)
+                    continue
+                out.append(d)
+                break
+        except socket.timeout:
+            pass
+        return out
+
+    def request(self, mtype, ies, seid=0):
+        r = self.xchg(msg(mtype, self.nextseq(), b''.join(ies), seid=seid))
+        if not r:
+            return None
+        d = r[0]
+        seid_r = struct.unpack('>Q', d[4:12])[0] if d[0] & 1 else None
+        return dict(type=d[1], seid=seid_r, ies=parse_ies(d[(12 if d[0] & 1 else 4) + 4:]))
+
+    def report(self, upf_seid_, timeout):
+        """Waits for a PFCP Session Report Request, answers it, returns (header SEID, IEs), or None."""
+        end = time.time() + timeout
+        self.sock.settimeout(0.3)
+        try:
+            while time.time() < end:
+                try:
+                    d, addr = self.sock.recvfrom(65535)
+                except socket.timeout:
+                    continue
+                if d[1] == 1:
+                    self.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', 3900000000))), addr)
+                    continue
+                if d[1] != 56:
+                    continue
+                seid_h = struct.unpack('>Q', d[4:12])[0]
+                self.sock.sendto(msg(57, int.from_bytes(d[12:15], 'big'), ie(T_CAUSE, b'\x01'), seid=upf_seid_), addr)
+                return seid_h, parse_ies(d[16:])
+            return None
+        finally:
+            self.sock.settimeout(2.0)
+
+    def close(self):
+        self.sock.close()
+
+
+def set_association(set_id=None):
+    """The association of the first (MB-)SMF again, with its SMF Set ID (or without), as an Association Setup Request of an associated peer."""
+    r = U.xchg(msg(5, U.nextseq(), association_setup('127.0.0.77', set_id)))
+    assert r, 'no association response'
+
+
+@test
+def t_f4e4819d6d48_an_mb_smf_of_the_set_takes_over_the_session_with_its_node_id_and_cp_f_seid():
+    """TS 29.244 V19.6.0 clause 5.22.3: "Any SMF in the SMF set may issue requests to modify or delete the PFCP session. When the SMF
+    controlling a PFCP session changes, the SMF that takes over the control of the PFCP session shall provide its own Node ID and may
+    provide a new CP F-SEID." and "The UPF shall allow the PFCP session modification or deletion request to come from any other PFCP
+    association from the same SMF set." Clause 5.22.1 gives it to the MB-SMFs of an MB-SMF set and the MB-UPF."""
+    UPIR = b'\x08'
+    set_association(SET_ID)
+    r = U.establish(mc_request(0xd301, b'\x02' + V4G, None) + [ie(T_UP_INACT, struct.pack('>I', 8))])
+    s = accepted(r, 'session of the first MB-SMF')
+    cp2 = Cp('127.0.0.78', SET_ID)
+    cp3 = Cp('127.0.0.79')          # an MB-SMF in no set
+    try:
+        # an MB-SMF that is in no set of the session cannot take it over
+        m = cp3.request(MODIFICATION_REQUEST, [node_id_at('127.0.0.79'), fseid_at(0xd303, '127.0.0.79')], seid=s)
+        assert m and cause(m) == CAUSE_REJECTED and offending(m) == T_NODE_ID, 'a takeover of an MB-SMF in no set: %s' % m
+        # the CP F-SEID is sent to, so its address is the one of an association of the MB-SMF
+        m = cp2.request(MODIFICATION_REQUEST, [node_id_at('127.0.0.78'), fseid_at(0xd302, '127.0.0.99')], seid=s)
+        assert m and cause(m) == 72 and offending(m) == T_F_SEID, 'a CP F-SEID of no association: %s' % m
+        # the MB-SMF of the set takes over: the answer is addressed to its SEID
+        m = cp2.request(MODIFICATION_REQUEST, [node_id_at('127.0.0.78'), fseid_at(0xd302, '127.0.0.78')], seid=s)
+        assert m and cause(m) == CAUSE_ACCEPTED, 'takeover: %s' % m
+        assert m['seid'] == 0xd302, 'response header SEID 0x%x, the new CP F-SEID is 0xd302' % (m['seid'] or 0)
+        # what the UPF reports of the session now goes to the new MB-SMF, with its SEID
+        rep = cp2.report(s, 12)
+        assert rep is not None, 'no report to the MB-SMF that took over'
+        assert rep[0] == 0xd302, 'report with SEID 0x%x' % rep[0]
+        assert find({'ies': rep[1]}, T_REPORT_TYPE) == UPIR
+        assert session_report(s, 1) is None, 'a report to the first MB-SMF too'
+        # any association of the set may delete the session
+        d = U.delete(s)
+        assert d and cause(d) == CAUSE_ACCEPTED, 'deletion from another association of the set: %s' % d
+    finally:
+        cp2.close()
+        cp3.close()
+        set_association(None)
+        U.sock.settimeout(2.0)
+
+
 T_CREATE_URR_, T_REMOVE_URR_, T_QUERY_URR_, T_URR_ID_, T_MEAS_METHOD, T_REP_TRIGGERS, T_MEAS_PERIOD, T_VOL_THR, T_LINKED_URR = 6, 17, 77, 81, 62, 37, 64, 31, 82
 T_USAGE_REPORT = {'mod': 78, 'del': 79, 'req': 80}
 T_UR_SEQN, T_UR_TRIGGER, T_VOL_MEAS, T_QUERY_REF = 104, 63, 66, 125
