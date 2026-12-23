@@ -459,6 +459,30 @@ static bool take_policy_id(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
 static bool decision_install(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg, bool replace_flows,
         smf_mbs_pcc_result_t *result);
 
+bool smf_mbs_pcf_qos_reference_unresolved(const smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_mbs_service_info_t *info;
+    OpenAPI_lnode_t *node;
+    bool unresolved = false;
+
+    if (smf_mbs_pcc_active(mbs_sess))
+        return false;
+    info = build_mbs_service_info(mbs_sess->mbs_serv_info_json);
+    if (!info)
+        return false;
+    if (info->mbs_media_comps) {
+        OpenAPI_list_for_each(info->mbs_media_comps, node) {
+            OpenAPI_map_t *pair = node->data;
+            OpenAPI_mbs_media_comp_rm_t *comp = pair ? pair->value : NULL;
+
+            if (comp && comp->qos_ref && !comp->mbs_qo_s_req && !comp->mbs_media_info)
+                unresolved = true;
+        }
+    }
+    OpenAPI_mbs_service_info_free(info);
+    return unresolved;
+}
+
 static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
 {
     smf_mbs_pcf_failure_action_e action = SMF_MBS_PCF_FAILURE_ACTION_NONE;
@@ -482,6 +506,23 @@ static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         ogs_warn("MBS session mbsSessionRef[%s]: the PCF denied the MBS policy context (MBS_POLICY_CONTEXT_DENIED); "
                 "smf.mbsPolicyControl.failureAction is allow, the session is created without an MBS Policy Association",
                 mbs_sess->mbs_session_ref);
+
+    /* Why: a QoS reference that no PCF resolves is invalid, so the session is not created without an MBS Policy Association.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.7.3. */
+    if (answer.outcome == SMF_MBS_PCF_OUTCOME_ALLOW && smf_mbs_pcf_qos_reference_unresolved(mbs_sess)) {
+        ogs_error("MBS session mbsSessionRef[%s]: a QoS reference of the MBS service information cannot be resolved without "
+                "an MBS Policy Association", mbs_sess->mbs_session_ref);
+        answer.outcome = SMF_MBS_PCF_OUTCOME_REJECT;
+        answer.status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        answer.cause = NMBSMF_MBSSESSION_INVALID_MBS_SERVICE_INFO;
+        answer.title = "Invalid MBS service information";
+        if (stream) {
+            smf_mbs_pcf_send_error(stream, &answer,
+                    "MBS Session Create failed, a [qosRef] cannot be resolved without an MBS Policy Association", NULL);
+            smf_mbs_sess_release(mbs_sess);
+            return;
+        }
+    }
 
     if (answer.outcome == SMF_MBS_PCF_OUTCOME_REJECT) {
         ogs_error("MBS session mbsSessionRef[%s]: the PCF answered %d [%s]", mbs_sess->mbs_session_ref,

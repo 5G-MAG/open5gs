@@ -84,6 +84,10 @@ bool smf_mbs_pcf_create_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
  * answered, the caller goes on with the release. */
 bool smf_mbs_pcf_delete_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
 
+/* Whether the MBS service information of the session has a media component that names a QoS reference (qosRef) and nothing else
+ * to derive its QoS from, while no MBS Policy Decision of a PCF is installed to resolve it */
+bool smf_mbs_pcf_qos_reference_unresolved(const smf_mbs_sess_t *mbs_sess);
+
 /* Queues the MbsErrorReport of failures during the installation or enforcement of the MBS Policy Decision (TS 29.537
  * clause 5.2.4.1); \p report is taken over. It goes to the PCF in an Npcf_MBSPolicyControl_Update as soon as no other
  * exchange with the PCF is in flight and the MBS session is set up: smf_mbs_pcf_report_flush() sends it. */

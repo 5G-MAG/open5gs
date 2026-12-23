@@ -1266,6 +1266,62 @@ static void test_0c7a829bf046_the_reports_that_wait_go_in_one_request(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* Case c1aab1425090: a media component that names a QoS reference only has its QoS from the MBS Policy Decision of the PCF, which
+ * resolves the reference; where no decision resolves it the reference is invalid.
+ * TS 29.532 V19.3.0 clause 6.2.7.3: "The HTTP request is rejected because the provided MBS Service Information is invalid (e.g. invalid QoS reference), incorrect or insufficient to perform MBS policy authorization." */
+static void test_c1aab1425090_a_qos_reference_is_resolved_by_the_decision_or_invalid(void)
+{
+    static const char *const ref_info =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"
+        "\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 224.0.0.1 5004\"],\"qosRef\":\"ref1\"}}}";
+    static const char *const ref_decision =
+        "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"refMbsQosDec\":[\"qos-1\"]}},"
+        "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":7,\"arp\":{\"priorityLevel\":4,"
+        "\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(ref_info, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow;
+    OpenAPI_mbs_service_info_t *info;
+    cJSON *json;
+    const char *detail = NULL;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    /* the reference alone gives no QoS: the session has the flow of the default, and no decision resolves it */
+    CHECK(count_flows(mbs_sess) == 1 && flow_of(mbs_sess, "1") == NULL);
+    CHECK(smf_mbs_pcf_qos_reference_unresolved(mbs_sess));
+    /* the decision of the PCF gives the QoS of the component: its 5QI and ARP are those of the flow */
+    CHECK(install(mbs_sess, ref_decision, &result));
+    flow = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow != NULL && count_flows(mbs_sess) == 1);
+    CHECK(flow && flow->five_qi == 7 && flow->arp_present && flow->arp_priority_level == 4);
+    CHECK(!smf_mbs_pcf_qos_reference_unresolved(mbs_sess));
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* a component with a 5QI of its own, or a media information, does not need the reference resolved */
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (mbs_sess) {
+        CHECK(!smf_mbs_pcf_qos_reference_unresolved(mbs_sess));
+        smf_mbs_sess_release(mbs_sess);
+    }
+
+    /* without MBS policy control the service information with only a reference is rejected, with it the PCF decides */
+    json = cJSON_Parse(ref_info);
+    info = OpenAPI_mbs_service_info_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(info != NULL);
+    if (!info) return;
+    CHECK(smf_mbs_policy_control_configure("false", NULL));
+    CHECK(!smf_nmbsmf_mbs_service_info_is_valid(info, &detail));
+    CHECK(detail && strstr(detail, "qosRef") != NULL);
+    CHECK(smf_mbs_policy_control_configure("true", "reject"));
+    CHECK(smf_nmbsmf_mbs_service_info_is_valid(info, &detail));
+    CHECK(smf_mbs_policy_control_configure("false", NULL));
+    OpenAPI_mbs_service_info_free(info);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -1289,6 +1345,7 @@ int main(void)
     test_349aee201a6f_e3d51cf39a5b_the_qos_decision_overrides_the_values_of_the_5qi();
     test_85587a880cd0_a_dynamic_5qi_has_a_dynamic_descriptor();
     test_0c7a829bf046_the_reports_that_wait_go_in_one_request();
+    test_c1aab1425090_a_qos_reference_is_resolved_by_the_decision_or_invalid();
 
     printf("smf-mbs-pcc: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
