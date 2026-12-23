@@ -30,6 +30,12 @@ extern "C" {
  * A NEF northbound API whose resources the NEF relays one to one to a producer service that offers the same data types
  * (TS 29.522 V19.7.0 clause 5.26: the MBSUserService API is the Nmbsf_MBSUserService API of TS 29.580 V19.6.0).
  */
+/* A feature of an API of the NEF and the number the same feature has in the API of the producer; the lists end with 0 */
+typedef struct nef_feature_s {
+    unsigned nef_number;                /* in the table of used features of TS 29.522 */
+    unsigned producer_number;           /* in the table of supported features of TS 29.580 */
+} nef_feature_t;
+
 typedef struct nef_api_s {
     const char *nbi_name;               /* the apiName of the AF-facing API */
     const char *collection;             /* the collection resource of both APIs */
@@ -41,6 +47,7 @@ typedef struct nef_api_s {
     const char *ref_member;             /* the attribute of the body that names a resource of another API of the NEF, or NULL */
     nef_res_kind_e ref_kind;            /* the kind of that resource */
     const char *notif_member;           /* the attribute of the body that holds the notification URI of the AF, or NULL */
+    const nef_feature_t *features;      /* the features the NEF negotiates for the "suppFeat" of the bodies, or NULL if they have none */
 } nef_api_t;
 
 extern const nef_api_t nef_api_mbs_us;
@@ -72,6 +79,26 @@ bool nef_json_map_reference(cJSON *doc, const char *member, nef_res_kind_e kind,
  * subscription, and acknowledged to the producer.
  */
 void nef_api_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request);
+
+/*
+ * The features are numbered for each API (TS 29.571 clause 5.2.2), so those the AF negotiates with the NEF are not those the NEF
+ * negotiates with the MBSF: the bitmask \p nef_bits of the AF is that of the MBSF for the features \p map lists, and the other way.
+ * A feature of one API the other has no number for is not passed on.
+ */
+unsigned nef_features_to_producer(const nef_feature_t *map, unsigned nef_bits);
+unsigned nef_features_from_producer(const nef_feature_t *map, unsigned producer_bits);
+
+/*
+ * The body of a request of the AF for the producer: its "suppFeat" becomes the features the NEF passes on. 0 if there was nothing to
+ * translate or it was done (\p af_bits the features of the AF the NEF supports, \p named whether the AF named any), -1 if the
+ * attribute is not a SupportedFeatures string.
+ */
+int nef_api_features_to_producer(const nef_api_t *api, cJSON *doc, unsigned *af_bits, bool *named);
+/*
+ * The body of an answer of the producer for the AF: its "suppFeat" becomes the features both the AF (\p af_bits) and the producer
+ * support, or goes if the AF named none (\p af_named false). \p effective, if not NULL, gets those features. True if \p doc changed.
+ */
+bool nef_api_features_to_af(const nef_api_t *api, cJSON *doc, unsigned af_bits, bool af_named, unsigned *effective);
 
 /* RFC 7386 JSON merge patch of \p target by \p patch; target is changed and returned (a non-object patch replaces it) */
 cJSON *nef_json_merge_patch(cJSON *target, cJSON *patch);

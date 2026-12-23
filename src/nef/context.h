@@ -107,6 +107,8 @@ typedef struct nef_res_s {
     char *alloc_text;           /* the TMGI the NEF allocated for the AF and its expiry, as JSON text */
     char *pcf_text;             /* what the PCF answered to the creation of the context, as JSON text */
     bool supp_feat_given;       /* the AF named features in its creation request */
+    unsigned pending_features;  /* the features of the AF a POST or PUT to the MBSF not answered yet names, and whether it names any */
+    bool pending_features_given;
     ogs_pool_id_t link_id;      /* the subscription created with an MBS session, and the session of that subscription */
 } nef_res_t;
 

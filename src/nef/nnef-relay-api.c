@@ -20,6 +20,19 @@
 #include "nnef-relay-api.h"
 #include "sbi-path.h"
 
+/*
+ * Neither API of the user service has a feature, so the NEF names none to the MBSF, and answers none.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 5.26.6.
+ */
+static const nef_feature_t mbs_us_features[] = { { 0, 0 } };
+
+/*
+ * The features the NEF passes on between the AF and the MBSF, by name: 5MBS2, MBSErrorHandling and MBSPatchEnh. The MBSEventsExt
+ * feature of the MBSF has no counterpart in the API of the NEF.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 5.27.6.
+ */
+static const nef_feature_t mbs_ingest_features[] = { { 3, 1 }, { 4, 3 }, { 5, 4 }, { 0, 0 } };
+
 static const char *const mbs_us_required[] = {
     "extServiceIds", "servType", "servClass", "servAnnModes", "servNameDescs", NULL
 };
@@ -30,7 +43,8 @@ static const char *const mbs_us_required[] = {
  */
 const nef_api_t nef_api_mbs_us = {
     NEF_API_NAME_MBS_US, NEF_RESOURCE_NAME_MBS_USER_SERVICES, NEF_RES_MBS_USER_SERVICE,
-    "nmbsf-mbs-us", OpenAPI_service_name_nmbsf_mbs_us, mbs_us_required, "MBS User Service", NULL, NEF_RES_NONE, NULL
+    "nmbsf-mbs-us", OpenAPI_service_name_nmbsf_mbs_us, mbs_us_required, "MBS User Service", NULL, NEF_RES_NONE, NULL,
+    mbs_us_features
 };
 
 static const char *const mbs_ingest_session_required[] = { "mbsUserServId", "mbsDisSessInfos", NULL };
@@ -42,7 +56,7 @@ static const char *const mbs_ingest_session_required[] = { "mbsUserServId", "mbs
 const nef_api_t nef_api_mbs_ingest_session = {
     NEF_API_NAME_MBS_UD_INGEST, NEF_RESOURCE_NAME_SESSIONS, NEF_RES_MBS_INGEST_SESSION,
     "nmbsf-mbs-ud-ingest", OpenAPI_service_name_nmbsf_mbs_ud_ingest, mbs_ingest_session_required,
-    "MBS User Data Ingest Session", "mbsUserServId", NEF_RES_MBS_USER_SERVICE, NULL
+    "MBS User Data Ingest Session", "mbsUserServId", NEF_RES_MBS_USER_SERVICE, NULL, mbs_ingest_features
 };
 
 static const char *const mbs_ingest_subsc_required[] = { "mbsIngSessionId", "eventSubscs", "notifUri", NULL };
@@ -54,7 +68,7 @@ static const char *const mbs_ingest_subsc_required[] = { "mbsIngSessionId", "eve
 const nef_api_t nef_api_mbs_ingest_subsc = {
     NEF_API_NAME_MBS_UD_INGEST, NEF_RESOURCE_NAME_STATUS_SUBSCRIPTIONS, NEF_RES_MBS_INGEST_SUBSC,
     "nmbsf-mbs-ud-ingest", OpenAPI_service_name_nmbsf_mbs_ud_ingest, mbs_ingest_subsc_required,
-    "MBS User Data Ingest Session Status Subscription", "mbsIngSessionId", NEF_RES_MBS_INGEST_SESSION, "notifUri"
+    "MBS User Data Ingest Session Status Subscription", "mbsIngSessionId", NEF_RES_MBS_INGEST_SESSION, "notifUri", NULL
 };
 
 static const nef_api_t *const apis[] = { &nef_api_mbs_us, &nef_api_mbs_ingest_session, &nef_api_mbs_ingest_subsc, NULL };
@@ -84,6 +98,118 @@ const nef_api_t *nef_api_find(const char *nbi_name, const char *collection)
     }
 
     return NULL;
+}
+
+static unsigned map_features(const nef_feature_t *map, unsigned bits, bool to_producer)
+{
+    unsigned out = 0;
+    int i;
+
+    for (i = 0; map && (map[i].nef_number || map[i].producer_number); i++) {
+        unsigned from = to_producer ? map[i].nef_number : map[i].producer_number;
+        unsigned to = to_producer ? map[i].producer_number : map[i].nef_number;
+
+        if (from && to && (bits & (1u << (from - 1))))
+            out |= 1u << (to - 1);
+    }
+
+    return out;
+}
+
+unsigned nef_features_to_producer(const nef_feature_t *map, unsigned nef_bits)
+{
+    return map_features(map, nef_bits, true);
+}
+
+unsigned nef_features_from_producer(const nef_feature_t *map, unsigned producer_bits)
+{
+    return map_features(map, producer_bits, false);
+}
+
+/* The bitmask of a SupportedFeatures string (TS 29.571 clause 5.2.2); the features above the 32nd are not those of any API here */
+static bool parse_features(const cJSON *value, unsigned *bits)
+{
+    const char *text = cJSON_IsString(value) ? value->valuestring : NULL;
+    size_t len = text ? strlen(text) : 0;
+
+    if (!text || strspn(text, "0123456789abcdefABCDEF") != len)
+        return false;
+    *bits = len ? (unsigned)(strtoull(len > 8 ? text + len - 8 : text, NULL, 16) & 0xffffffffu) : 0;
+
+    return true;
+}
+
+static void set_features(cJSON *doc, unsigned bits)
+{
+    char text[16];
+    cJSON *value = NULL;
+
+    snprintf(text, sizeof(text), "%x", bits);
+    value = cJSON_CreateString(text);
+    ogs_assert(value);
+    cJSON_ReplaceItemInObjectCaseSensitive(doc, "suppFeat", value);
+}
+
+/*
+ * The features are negotiated for each API, so the NEF negotiates them separately with the AF and with the MBSF, by name.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 6.6.2.
+ */
+int nef_api_features_to_producer(const nef_api_t *api, cJSON *doc, unsigned *af_bits, bool *named)
+{
+    cJSON *value = cJSON_GetObjectItemCaseSensitive(doc, "suppFeat");
+    unsigned bits = 0, supported = 0;
+    int i;
+
+    *af_bits = 0;
+    *named = false;
+    if (!api->features || !value)
+        return 0;
+    if (!parse_features(value, &bits))
+        return -1;
+
+    for (i = 0; api->features[i].nef_number || api->features[i].producer_number; i++) {
+        if (api->features[i].nef_number)
+            supported |= 1u << (api->features[i].nef_number - 1);
+    }
+    *af_bits = bits & supported;
+    *named = true;
+    set_features(doc, nef_features_to_producer(api->features, bits));
+
+    return 0;
+}
+
+bool nef_api_features_to_af(const nef_api_t *api, cJSON *doc, unsigned af_bits, bool af_named, unsigned *effective)
+{
+    cJSON *value = cJSON_GetObjectItemCaseSensitive(doc, "suppFeat");
+    unsigned bits = 0, producer = 0;
+
+    if (effective)
+        *effective = 0;
+    if (!api->features || !cJSON_IsObject(doc))
+        return false;
+
+    /* a producer that names no feature supports none, and an attribute that is not a bitmask counts as none */
+    if (value && parse_features(value, &producer))
+        bits = nef_features_from_producer(api->features, producer) & af_bits;
+    if (effective)
+        *effective = bits;
+
+    if (!af_named) {
+        if (!value)
+            return false;
+        cJSON_DeleteItemFromObjectCaseSensitive(doc, "suppFeat");
+        return true;
+    }
+    if (value)
+        set_features(doc, bits);
+    else {
+        char text[16];
+
+        snprintf(text, sizeof(text), "%x", bits);
+        cJSON_AddStringToObject(doc, "suppFeat", text);
+    }
+
+    return true;
 }
 
 cJSON *nef_json_merge_patch(cJSON *target, cJSON *patch)
@@ -165,9 +291,9 @@ bool nef_json_map_reference(cJSON *doc, const char *member, nef_res_kind_e kind,
  * NEF, and the notification URI of the AF is replaced by the callback URI of the NEF, so the notifications come to the NEF.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.6.9.
  */
-static char *producer_body(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, cJSON *doc)
+static char *producer_body(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, cJSON *doc, bool features_changed)
 {
-    bool changed = false;
+    bool changed = features_changed;
 
     if (api->ref_member)
         changed = nef_json_map_reference(doc, api->ref_member, api->ref_kind, true);
@@ -252,6 +378,19 @@ static cJSON *parse_body(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, o
     return doc;
 }
 
+/* The features of the AF become those of the MBSF in \p doc; false after the 400 answer if the AF named something that is none */
+static bool translate_features(const nef_api_t *api, cJSON *doc, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message,
+        unsigned *bits, bool *named)
+{
+    if (nef_api_features_to_producer(api, doc, bits, named) < 0) {
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "Invalid supported features", "suppFeat",
+                "MANDATORY_IE_INCORRECT");
+        return false;
+    }
+
+    return true;
+}
+
 static void forward(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_t *stream, const char *method,
         const char *content_type, const char *body)
 {
@@ -298,9 +437,16 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
 
     if (!id) {
         if (!strcmp(method, OGS_SBI_HTTP_METHOD_POST)) {
+            unsigned bits = 0;
+            bool named = false;
+
             doc = parse_body(stream, message, request, api, true);
             if (!doc)
                 return;
+            if (!translate_features(api, doc, stream, message, &bits, &named)) {
+                cJSON_Delete(doc);
+                return;
+            }
             res = nef_res_add(api->kind, NULL, NULL);
             if (!res) {
                 cJSON_Delete(doc);
@@ -308,7 +454,9 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
                         api->label, NULL);
                 return;
             }
-            mapped = producer_body(api, res, stream, doc);
+            res->pending_features = bits;
+            res->pending_features_given = named;
+            mapped = producer_body(api, res, stream, doc, named);
             cJSON_Delete(doc);
             forward(api, res, stream, OGS_SBI_HTTP_METHOD_POST, OGS_SBI_CONTENT_JSON_TYPE,
                     mapped ? mapped : request->http.content);
@@ -351,10 +499,20 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
     } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_PUT) || !strcmp(method, OGS_SBI_HTTP_METHOD_PATCH)) {
         bool put = !strcmp(method, OGS_SBI_HTTP_METHOD_PUT);
 
+        unsigned bits = 0;
+        bool named = false;
+
         doc = parse_body(stream, message, request, api, put);
         if (!doc)
             return;
-        mapped = producer_body(api, res, stream, doc);
+        /* only the PUT carries the representation with the features; a PATCH has none to negotiate */
+        if (put && !translate_features(api, doc, stream, message, &bits, &named)) {
+            cJSON_Delete(doc);
+            return;
+        }
+        res->pending_features = bits;
+        res->pending_features_given = named;
+        mapped = producer_body(api, res, stream, doc, named);
         cJSON_Delete(doc);
 
         if (res->pending_body)
@@ -377,13 +535,13 @@ static void handle_success(const nef_api_t *api, nef_res_t *res, ogs_sbi_stream_
  * The body for the AF: that of the producer, with the reference of the API mapped when it names a resource of the NEF, and the
  * notification URI of the AF where the producer holds the one of the NEF.
  */
-static char *af_body(const nef_api_t *api, nef_res_t *res, const char *content)
+static char *af_body(const nef_api_t *api, nef_res_t *res, const char *content, bool negotiated_now)
 {
     cJSON *doc = NULL;
     char *text = NULL;
     bool changed = false;
 
-    if ((!api->ref_member && !api->notif_member) || !content)
+    if ((!api->ref_member && !api->notif_member && !api->features) || !content)
         return NULL;
 
     doc = cJSON_Parse(content);
@@ -392,6 +550,22 @@ static char *af_body(const nef_api_t *api, nef_res_t *res, const char *content)
             changed = nef_json_map_reference(doc, api->ref_member, api->ref_kind, false);
         if (api->notif_member && res->af_notif_uri)
             changed = nef_json_replace_string(doc, api->notif_member, res->af_notif_uri) || changed;
+        if (api->features) {
+            /*
+             * The answer names the features the AF, the NEF and the MBSF all support, in the numbers of the API of the NEF; a POST
+             * or a PUT settles them for the resource, and what the AF did not name is not answered.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 6.6.2.
+             */
+            unsigned effective = 0;
+            unsigned bits = negotiated_now ? res->pending_features : res->supp_feat;
+            bool given = negotiated_now ? res->pending_features_given : res->supp_feat_given;
+
+            changed = nef_api_features_to_af(api, doc, bits, given, &effective) || changed;
+            if (negotiated_now) {
+                res->supp_feat = effective;
+                res->supp_feat_given = given;
+            }
+        }
         if (changed)
             text = cJSON_PrintUnformatted(doc);
     }
@@ -418,7 +592,9 @@ void nef_api_handle_response(const nef_api_t *api, nef_res_t *res, ogs_sbi_strea
     }
 
     if (!ok) {
-        /* a failed creation leaves nothing behind, a failed update leaves the notification URI as it was */
+        /* a failed creation leaves nothing behind, a failed update leaves the notification URI and the features as they were */
+        res->pending_features = 0;
+        res->pending_features_given = false;
         if (!res->producer_uri) {
             nef_res_remove(res);
         } else if (res->pending_notif_uri) {
@@ -436,7 +612,10 @@ void nef_api_handle_response(const nef_api_t *api, nef_res_t *res, ogs_sbi_strea
         res->pending_notif_uri = NULL;
     }
 
-    mapped = af_body(api, res, content);
+    mapped = af_body(api, res, content,
+            !strcmp(response->h.method, OGS_SBI_HTTP_METHOD_POST) || !strcmp(response->h.method, OGS_SBI_HTTP_METHOD_PUT));
+    res->pending_features = 0;
+    res->pending_features_given = false;
     handle_success(api, res, stream, response, mapped ? mapped : content);
     if (mapped)
         cJSON_free(mapped);

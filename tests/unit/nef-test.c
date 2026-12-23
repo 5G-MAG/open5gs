@@ -387,6 +387,126 @@ static void test_reference_mapping(void)
     nef_res_remove_all();
 }
 
+static char *feat_of(cJSON *doc)
+{
+    cJSON *value = cJSON_GetObjectItemCaseSensitive(doc, "suppFeat");
+
+    return cJSON_IsString(value) ? value->valuestring : NULL;
+}
+
+/*
+ * The features of an API are numbered for that API, so the AF negotiates them with the NEF in the numbers of TS 29.522 (5MBS2 3,
+ * MBSErrorHandling 4, MBSPatchEnh 5) and the NEF negotiates them with the MBSF in those of TS 29.580 (5MBS2 1, MBSErrorHandling 3,
+ * MBSPatchEnh 4). A bitmask of the AF named 0x14 (features 3 and 5) is 0x9 (features 1 and 4) for the MBSF.
+ * TS 29.571 V19.8.0 clause 5.2.2: “The list of features and their numbering (starting with 1) are defined separately for each API.”
+ * TS 29.500 V19.7.1 clause 6.6.2: “This supported feature mechanism shall be applied separately for each API.”
+ * TS 29.522 V19.7.0 clause 5.27.6: “This feature indicates the support of the enhancements to the PATCH method on the "Individual MBS User Data Ingest Session" resource to support individual map elements removal.”
+ * TS 29.580 V19.6.0 clause 6.2.8: “This feature indicates the support of the enhancements to the PATCH method on the "Individual MBS User Data Ingest Session" resource to support individual map elements removal.”
+ */
+static void test_ingest_features(void)
+{
+    const nef_api_t *api = &nef_api_mbs_ingest_session;
+    unsigned bits = 99, effective = 99;
+    bool named = true;
+    cJSON *doc = NULL;
+
+    CHECK(api->features != NULL);
+    CHECK(nef_features_to_producer(api->features, 0x04) == 0x1);
+    CHECK(nef_features_to_producer(api->features, 0x08) == 0x4);
+    CHECK(nef_features_to_producer(api->features, 0x10) == 0x8);
+    CHECK(nef_features_to_producer(api->features, 0x14) == 0x9);
+    CHECK(nef_features_to_producer(api->features, 0x1c) == 0xd);
+    /* the features 1 and 2 of the API of the NEF are void, and it has no more than the fifth */
+    CHECK(nef_features_to_producer(api->features, 0x03) == 0);
+    CHECK(nef_features_to_producer(api->features, 0xffffffe0) == 0);
+    CHECK(nef_features_from_producer(api->features, 0x9) == 0x14);
+    CHECK(nef_features_from_producer(api->features, 0xd) == 0x1c);
+    /* MBSEventsExt, the second feature of the MBSF, is not one of the API of the NEF */
+    CHECK(nef_features_from_producer(api->features, 0x2) == 0);
+    CHECK(nef_features_from_producer(api->features, 0xf) == 0x1c);
+
+    /* the request of the AF for the MBSF */
+    doc = cJSON_Parse("{\"mbsUserServId\":\"x\",\"suppFeat\":\"14\"}");
+    CHECK(nef_api_features_to_producer(api, doc, &bits, &named) == 0);
+    CHECK(bits == 0x14 && named);
+    CHECK_STR("9", feat_of(doc));
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"mbsUserServId\":\"x\",\"suppFeat\":\"3\"}");
+    CHECK(nef_api_features_to_producer(api, doc, &bits, &named) == 0);
+    CHECK(bits == 0 && named);
+    CHECK_STR("0", feat_of(doc));
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"mbsUserServId\":\"x\"}");
+    CHECK(nef_api_features_to_producer(api, doc, &bits, &named) == 0);
+    CHECK(bits == 0 && !named && feat_of(doc) == NULL);
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"suppFeat\":\"zz\"}");
+    CHECK(nef_api_features_to_producer(api, doc, &bits, &named) < 0);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"suppFeat\":5}");
+    CHECK(nef_api_features_to_producer(api, doc, &bits, &named) < 0);
+    cJSON_Delete(doc);
+
+    /* the answer of the MBSF for the AF: what both support, in the numbers of the API of the NEF */
+    doc = cJSON_Parse("{\"suppFeat\":\"9\"}");
+    CHECK(nef_api_features_to_af(api, doc, 0x14, true, &effective));
+    CHECK(effective == 0x14);
+    CHECK_STR("14", feat_of(doc));
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"suppFeat\":\"1\"}");
+    CHECK(nef_api_features_to_af(api, doc, 0x14, true, &effective));
+    CHECK(effective == 0x4);
+    CHECK_STR("4", feat_of(doc));
+    cJSON_Delete(doc);
+
+    /* an MBSF that names none supports none; one that names a feature the AF did not is not answered it */
+    doc = cJSON_Parse("{\"mbsUserServId\":\"x\"}");
+    CHECK(nef_api_features_to_af(api, doc, 0x14, true, &effective));
+    CHECK(effective == 0);
+    CHECK_STR("0", feat_of(doc));
+    cJSON_Delete(doc);
+
+    doc = cJSON_Parse("{\"suppFeat\":\"d\"}");
+    CHECK(nef_api_features_to_af(api, doc, 0x4, true, &effective));
+    CHECK(effective == 0x4);
+    CHECK_STR("4", feat_of(doc));
+    cJSON_Delete(doc);
+
+    /* an AF that named none is answered none */
+    doc = cJSON_Parse("{\"suppFeat\":\"9\"}");
+    CHECK(nef_api_features_to_af(api, doc, 0, false, &effective));
+    CHECK(feat_of(doc) == NULL);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"mbsUserServId\":\"x\"}");
+    CHECK(!nef_api_features_to_af(api, doc, 0, false, NULL));
+    cJSON_Delete(doc);
+
+    /* the MBS User Service API has no feature, so the NEF names none to the MBSF and answers none */
+    CHECK(nef_api_mbs_us.features != NULL);
+    CHECK(nef_features_to_producer(nef_api_mbs_us.features, 0xffffffff) == 0);
+    doc = cJSON_Parse("{\"extServiceIds\":[],\"suppFeat\":\"5\"}");
+    CHECK(nef_api_features_to_producer(&nef_api_mbs_us, doc, &bits, &named) == 0);
+    CHECK(bits == 0 && named);
+    CHECK_STR("0", feat_of(doc));
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"suppFeat\":\"1\"}");
+    CHECK(nef_api_features_to_af(&nef_api_mbs_us, doc, 0, true, &effective));
+    CHECK_STR("0", feat_of(doc));
+    cJSON_Delete(doc);
+
+    /* a status subscription carries no feature */
+    CHECK(nef_api_mbs_ingest_subsc.features == NULL);
+    doc = cJSON_Parse("{\"suppFeat\":\"14\"}");
+    CHECK(nef_api_features_to_producer(&nef_api_mbs_ingest_subsc, doc, &bits, &named) == 0 && !named);
+    CHECK_STR("14", feat_of(doc));
+    CHECK(!nef_api_features_to_af(&nef_api_mbs_ingest_subsc, doc, 0, true, NULL));
+    cJSON_Delete(doc);
+}
+
 /*
  * Cases 6aa4740db96d, 3984c8576b70 and 3a13cb2ef815: the status subscription API is found by its collection; the id of the ingest
  * session in its body is mapped like the id of the MBS User Service of a session, and the notification URI is the one the NEF
@@ -1128,6 +1248,7 @@ int main(void)
     test_ingest_session_lookup();
     test_ingest_session_required();
     test_reference_mapping();
+    test_ingest_features();
     test_status_subscription_api();
     test_callback_uri();
     test_notification_request();
