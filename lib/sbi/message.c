@@ -324,6 +324,14 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_charging_data_response_free(message->ChargingDataResponse);
     if (message->ChargingNotifyRequest)
         OpenAPI_charging_notify_request_free(message->ChargingNotifyRequest);
+    if (message->AmfCreateEventSubscription)
+        OpenAPI_amf_create_event_subscription_free(message->AmfCreateEventSubscription);
+    if (message->AmfCreatedEventSubscription)
+        OpenAPI_amf_created_event_subscription_free(message->AmfCreatedEventSubscription);
+    if (message->AmfUpdatedEventSubscription)
+        OpenAPI_amf_updated_event_subscription_free(message->AmfUpdatedEventSubscription);
+    if (message->AmfEventNotification)
+        OpenAPI_amf_event_notification_free(message->AmfEventNotification);
     if (message->AcceptableMbsServInfo)
         cJSON_Delete(message->AcceptableMbsServInfo);
     if (message->EnableGroupReachabilityReqData)
@@ -2154,6 +2162,22 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->ChargingNotifyRequest) {
         item = OpenAPI_charging_notify_request_convertToJSON(
                 message->ChargingNotifyRequest);
+        ogs_assert(item);
+    } else if (message->AmfCreateEventSubscription) {
+        item = OpenAPI_amf_create_event_subscription_convertToJSON(
+                message->AmfCreateEventSubscription);
+        ogs_assert(item);
+    } else if (message->AmfCreatedEventSubscription) {
+        item = OpenAPI_amf_created_event_subscription_convertToJSON(
+                message->AmfCreatedEventSubscription);
+        ogs_assert(item);
+    } else if (message->AmfUpdatedEventSubscription) {
+        item = OpenAPI_amf_updated_event_subscription_convertToJSON(
+                message->AmfUpdatedEventSubscription);
+        ogs_assert(item);
+    } else if (message->AmfEventNotification) {
+        item = OpenAPI_amf_event_notification_convertToJSON(
+                message->AmfEventNotification);
         ogs_assert(item);
     }
 
@@ -4154,6 +4178,55 @@ static int parse_json(ogs_sbi_message_t *message,
                 if (message->h.resource.component[1] &&
                         !strcmp(message->h.resource.component[1], OGS_SBI_RESOURCE_NAME_PP_DATA))
                     break;
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
+        case OpenAPI_service_name_namf_evts:
+            /* TS 29.518 V19.8.0 clause 6.2.3: POST /subscriptions (AmfCreateEventSubscription, "201 Created" with an
+             * AmfCreatedEventSubscription) and PATCH /subscriptions/{subscriptionId} ("200 OK" with an
+             * AmfUpdatedEventSubscription; the request is a list of patch items, parsed above); DELETE has no body */
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS)
+                SWITCH(message->h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    if (message->res_status == 0) {
+                        message->AmfCreateEventSubscription =
+                            OpenAPI_amf_create_event_subscription_parseFromJSON(item);
+                        if (!message->AmfCreateEventSubscription) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    } else if (message->res_status == OGS_SBI_HTTP_STATUS_CREATED) {
+                        message->AmfCreatedEventSubscription =
+                            OpenAPI_amf_created_event_subscription_parseFromJSON(item);
+                        if (!message->AmfCreatedEventSubscription) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                CASE(OGS_SBI_HTTP_METHOD_PATCH)
+                    if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                        message->AmfUpdatedEventSubscription =
+                            OpenAPI_amf_updated_event_subscription_parseFromJSON(item);
+                        if (!message->AmfUpdatedEventSubscription) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                DEFAULT
+                    rv = OGS_ERROR;
+                    ogs_error("Unknown method [%s]", message->h.method);
+                END
+                break;
+
+            DEFAULT
                 rv = OGS_ERROR;
                 ogs_error("Unknown resource name [%s]",
                         message->h.resource.component[0]);

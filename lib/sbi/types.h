@@ -37,6 +37,7 @@ extern "C" {
 #define OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION "nmbsmf-mbssession"
 #define OGS_SBI_SERVICE_NAME_NAMF_MBS_BC "namf-mbs-bc"
 #define OGS_SBI_SERVICE_NAME_NAMF_MBS_COMM "namf-mbs-comm"
+#define OGS_SBI_SERVICE_NAME_NAMF_EVTS "namf-evts"
 #define OGS_SBI_SERVICE_NAME_NMBSF_MBS_US "nmbsf-mbs-us"
 #define OGS_SBI_SERVICE_NAME_NMBSF_MBS_UD_INGEST "nmbsf-mbs-ud-ingest"
 #define OGS_SBI_SERVICE_NAME_NMBSTF_DISTSESSION "nmbstf-distsession"
