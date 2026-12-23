@@ -2908,6 +2908,10 @@ int amf_namf_handle_mbs_broadcast_context_create(
         goto cleanup;
     }
 
+        // The TMGI of the request is the MBS Service ID and the PLMN ID alone: the parsing sets nothing else, and
+        // amf_mbs_context_create() keeps the expiration time that the structure holds, which is none.
+        // Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.2.
+    memset(&tmgi, 0, sizeof(tmgi));
     ogs_sbi_parse_tmgi(&tmgi, ContextCreateReqData->mbs_session_id->tmgi);
 
         // Remove any stale context for this TMGI first, so a retried or duplicate ContextCreate does not
