@@ -131,6 +131,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
             int n = 0;
 
             ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+                if (smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, tunnel))
+                    continue;   /* a tunnel that several NG-RAN nodes gave is given once, TS 23.247 clause 7.3.1 step 8 */
                 if (n >= SMF_N4MB_MAX_UNICAST_PARAMS)
                     break;     /* the rest is given by the modification that follows the restoration */
                 memset(&unicast_ohc[n], 0, sizeof(unicast_ohc[n]));

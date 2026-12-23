@@ -4896,6 +4896,22 @@ smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_set(smf_mbs_sess_t *mbs_sess, const 
     return tunnel;
 }
 
+bool smf_mbs_sess_dl_tunnel_id_given_before(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel)
+{
+    smf_mbs_dl_tunnel_t *other = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(tunnel);
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, other) {
+        if (other == tunnel)
+            return false;
+        if (other->unicast_params_id == tunnel->unicast_params_id)
+            return true;
+    }
+    return false;
+}
+
 void smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel)
 {
     ogs_assert(mbs_sess);

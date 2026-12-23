@@ -793,6 +793,8 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         changes = mbs_sess->deferred_tunnel_changes;
         memset(&mbs_sess->deferred_tunnel_changes, 0, sizeof(mbs_sess->deferred_tunnel_changes));
         ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+            if (smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, tunnel))
+                continue;       /* a tunnel that several NG-RAN nodes gave is given once, as in the Create FAR */
             if (n++ < SMF_N4MB_MAX_UNICAST_PARAMS)
                 continue;
             int k;

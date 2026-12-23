@@ -370,18 +370,30 @@ int smf_mbs_create_pending_contexts(void)
 static int remove_dl_tunnel_of(smf_mbs_sess_t *mbs_sess, const char *ran_id, smf_mbs_tunnel_changes_t *changes)
 {
     smf_mbs_dl_tunnel_t *tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
+    uint16_t id;
 
     if (!tunnel)
         return 0;
 
-    if (changes && changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
-        smf_mbs_tunnel_change_t *tc = &changes->change[changes->count++];
-
-        memset(tc, 0, sizeof(*tc));
-        tc->has_remove = true;
-        tc->remove_id = tunnel->unicast_params_id;
-    }
+    id = tunnel->unicast_params_id;
     smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
+    /* the tunnel goes from the MB-UPF when no other NG-RAN node that shares the user plane entity uses it
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.3. */
+    if (changes && changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
+        smf_mbs_dl_tunnel_t *other = NULL;
+        bool in_use = false;
+
+        ogs_list_for_each(&mbs_sess->dl_tunnel_list, other)
+            if (other->unicast_params_id == id)
+                in_use = true;
+        if (!in_use) {
+            smf_mbs_tunnel_change_t *tc = &changes->change[changes->count++];
+
+            memset(tc, 0, sizeof(*tc));
+            tc->has_remove = true;
+            tc->remove_id = id;
+        }
+    }
     return 1;
 }
 
