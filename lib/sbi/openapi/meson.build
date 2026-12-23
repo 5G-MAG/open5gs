@@ -143,12 +143,19 @@ libsbi_openapi_sources = files('''
     model/amf3_gpp_access_registration.c
     model/amf3_gpp_access_registration_modification.c
     model/amf_cond.c
+    model/amf_create_event_subscription.c
+    model/amf_created_event_subscription.c
     model/amf_dereg_info.c
     model/amf_event.c
     model/amf_event_area.c
     model/amf_event_mode.c
+    model/amf_event_notification.c
+    model/amf_event_report.c
+    model/amf_event_state.c
+    model/amf_event_subs_sync_info.c
     model/amf_event_subscription.c
     model/amf_event_subscription_add_info.c
+    model/amf_event_subscription_info.c
     model/amf_event_trigger.c
     model/amf_event_type.c
     model/amf_info.c
@@ -158,6 +165,9 @@ libsbi_openapi_sources = files('''
     model/amf_status_change_notification.c
     model/amf_status_info.c
     model/amf_subscription_info.c
+    model/amf_update_event_option_item.c
+    model/amf_update_event_subscription_item.c
+    model/amf_updated_event_subscription.c
     model/an_gw_address.c
     model/an_node_type.c
     model/analytics_accuracy_indication.c
@@ -311,6 +321,7 @@ libsbi_openapi_sources = files('''
     model/comb_gci_and_hfc_n_ids_1.c
     model/communication_characteristics.c
     model/communication_characteristics_af.c
+    model/communication_failure.c
     model/complex_query.c
     model/condition_data.c
     model/condition_event_type.c
@@ -568,6 +579,7 @@ libsbi_openapi_sources = files('''
     model/id_translation_result.c
     model/identity_data.c
     model/identity_range.c
+    model/idle_status_indication.c
     model/ie_info.c
     model/ie_location.c
     model/ie_type.c
@@ -666,6 +678,7 @@ libsbi_openapi_sources = files('''
     model/logging_interval_nr_mdt.c
     model/loss_connectivity_cfg.c
     model/loss_connectivity_cfg_1.c
+    model/loss_of_connectivity_reason.c
     model/lp_hap_type.c
     model/lpi.c
     model/lpi_1.c
@@ -725,6 +738,8 @@ libsbi_openapi_sources = files('''
     model/ml_model_inter_ind_1.c
     model/ml_model_inter_info.c
     model/mm_context.c
+    model/mm_transaction_location_report_item.c
+    model/mm_transaction_slice_report_item.c
     model/mme_capabilities.c
     model/mnpf_info.c
     model/mo_exp_data_counter.c
@@ -732,6 +747,8 @@ libsbi_openapi_sources = files('''
     model/model_2_g3_g_location_area_range.c
     model/model_3_g_aka_av.c
     model/model_5_g_ddnmf_info.c
+    model/model_5_gs_user_state.c
+    model/model_5_gs_user_state_info.c
     model/model_5_gvn_group_communication_type.c
     model/model_5_gvn_group_configuration.c
     model/model_5_gvn_group_data.c
@@ -1492,6 +1509,7 @@ libsbi_openapi_sources = files('''
     model/snssai_route_selection_descriptor.c
     model/snssai_smf_info_item.c
     model/snssai_status.c
+    model/snssai_tai_mapping.c
     model/snssai_tsctsf_info_item.c
     model/snssai_upf_info_item.c
     model/sor_data.c
@@ -1530,6 +1548,7 @@ libsbi_openapi_sources = files('''
     model/stored_search_result.c
     model/string_matching_condition.c
     model/string_matching_rule.c
+    model/sub_termination_reason.c
     model/subscr_cond.c
     model/subscribed_default_qos.c
     model/subscribed_default_qos_1.c
@@ -1551,6 +1570,7 @@ libsbi_openapi_sources = files('''
     model/supported_gad_shapes.c
     model/supported_plmn.c
     model/supported_plmn_1.c
+    model/supported_snssai.c
     model/svc_experience.c
     model/synchronization_state.c
     model/tac_info.c
@@ -1620,6 +1640,7 @@ libsbi_openapi_sources = files('''
     model/traffic_parameter_meas.c
     model/traffic_profile.c
     model/trajectory.c
+    model/trajectory_report_reason.c
     model/trajectory_segment.c
     model/trajectory_segment_1.c
     model/transfer_mo_data_req_data.c
@@ -1649,6 +1670,7 @@ libsbi_openapi_sources = files('''
     model/tunnel_info.c
     model/twap_id.c
     model/twif_info.c
+    model/uav_alt_rpt_failure_cause.c
     model/uav_altitude_reporting_config.c
     model/uc_purpose.c
     model/uc_subscription_data.c
@@ -1712,7 +1734,9 @@ libsbi_openapi_sources = files('''
     model/ue_slice_mbr.c
     model/ue_trajectory.c
     model/ue_type.c
+    model/ue_up_positioning_capabilities.c
     model/ue_update_status.c
+    model/ueid_ext.c
     model/ulcl_bp_information.c
     model/uli_change_granularity.c
     model/umt_time.c
