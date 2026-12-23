@@ -361,6 +361,27 @@ static void mbs_session_id_list_parse(bson_iter_t *iter,
     }
 }
 
+/*
+ * The text of a member of the subscriber document that is a document (the JSON of an OpenAPI type), or NULL; the caller
+ * frees it with ogs_free().
+ */
+static char *document_json(bson_iter_t *iter)
+{
+    const uint8_t *doc_data = NULL;
+    uint32_t doc_len = 0;
+    bson_t doc;
+    char *json = NULL, *copy = NULL;
+
+    bson_iter_document(iter, &doc_len, &doc_data);
+    if (bson_init_static(&doc, doc_data, doc_len) &&
+            (json = bson_as_relaxed_extended_json(&doc, NULL))) {
+        copy = ogs_strdup(json);
+        ogs_assert(copy);
+        bson_free(json);
+    }
+    return copy;
+}
+
 int ogs_dbi_subscription_data(char *supi,
         ogs_subscription_data_t *subscription_data)
 {
@@ -883,6 +904,15 @@ int ogs_dbi_subscription_data(char *supi,
             mbs_session_id_list_parse(&iter,
                     subscription_data->ue_mbs_assistance_info,
                     &subscription_data->num_of_ue_mbs_assistance_info);
+        } else if (!strcmp(key, OGS_MBSR_OPERATION_ALLOWED_STRING) &&
+                BSON_ITER_HOLDS_DOCUMENT(&iter)) {
+            /* the JSON of an MbsrOperationAllowed, see ogs_subscription_data_t */
+            if (subscription_data->mbsr_operation_allowed)
+                ogs_free(subscription_data->mbsr_operation_allowed);
+            subscription_data->mbsr_operation_allowed = document_json(&iter);
+            if (!subscription_data->mbsr_operation_allowed)
+                ogs_error("[%s] Cannot read %s", supi,
+                        OGS_MBSR_OPERATION_ALLOWED_STRING);
         } else if (!strcmp(key, OGS_QMC_CONFIG_INFO_STRING) &&
                 BSON_ITER_HOLDS_DOCUMENT(&iter)) {
             const uint8_t *doc_data = NULL;

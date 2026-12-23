@@ -19,6 +19,10 @@
 
 #include "mbs-subscription.h"
 
+/* the log domain of the SBI library, which is installed wherever the data is built (the UDR and the unit test) */
+#undef OGS_LOG_DOMAIN
+#define OGS_LOG_DOMAIN __ogs_sbi_domain
+
 /* The MBS Session ID of a TMGI, as the record keeps it (the strings of the TMGI) */
 static OpenAPI_mbs_session_id_t *session_id_build(const ogs_mbs_allowed_session_id_t *id)
 {
@@ -114,4 +118,90 @@ bool udr_mbs_subscription_data_provisioned(const ogs_subscription_data_t *subscr
     return subscription_data->mbs_allowed ||
         subscription_data->num_of_mbs_allowed_session_id > 0 ||
         subscription_data->num_of_ue_mbs_assistance_info > 0;
+}
+
+/* A list that is given has at least one item (cardinality 1..N) */
+static bool list_is_1_to_n(OpenAPI_list_t *list)
+{
+    return list && list->count >= 1;
+}
+
+OpenAPI_mbsr_operation_allowed_t *udr_mbsr_operation_allowed_build(const char *supi, const char *json)
+{
+    cJSON *item = NULL;
+    OpenAPI_mbsr_operation_allowed_t *data = NULL;
+    bool allowed;
+
+    if (!json || !*json)
+        return NULL;
+
+    item = cJSON_Parse(json);
+    if (!item) {
+        ogs_error("[%s] %s is not JSON: the UE is not given MBSR operation", supi ? supi : "", OGS_MBSR_OPERATION_ALLOWED_STRING);
+        return NULL;
+    }
+    data = OpenAPI_mbsr_operation_allowed_parseFromJSON(item);
+    cJSON_Delete(item);
+    if (!data) {
+        ogs_error("[%s] %s is not an MbsrOperationAllowed (TS 29.503 table 6.1.6.2.103-1): the UE is not given MBSR operation",
+                supi ? supi : "", OGS_MBSR_OPERATION_ALLOWED_STRING);
+        return NULL;
+    }
+
+    allowed = data->is_mbsr_operation_allowed_ind && data->mbsr_operation_allowed_ind;
+
+    if (!allowed) {
+        /*
+         * The location and the time that MBSR operation is restricted to mean something only when it is allowed.
+         * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.103.
+         */
+        if (data->mbsr_location_info) {
+            OpenAPI_mbsr_location_info_free(data->mbsr_location_info);
+            data->mbsr_location_info = NULL;
+        }
+        if (data->mbsr_time_info) {
+            OpenAPI_mbsr_time_info_free(data->mbsr_time_info);
+            data->mbsr_time_info = NULL;
+        }
+    }
+
+    if (data->mbsr_location_info) {
+        /*
+         * One of the two ways to give the coverage area, and only one: the list of TAIs, or the area codes.
+         * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.109.
+         */
+        OpenAPI_mbsr_location_info_t *location = data->mbsr_location_info;
+        bool tais = location->mbsr_location != NULL;
+        bool areas = location->mbsr_location_areas != NULL;
+
+        if (tais == areas ||
+                (tais && !list_is_1_to_n(location->mbsr_location)) ||
+                (areas && !list_is_1_to_n(location->mbsr_location_areas))) {
+            ogs_error("[%s] The mbsrLocationInfo of %s does not have exactly one non-empty list of mbsrLocation and "
+                    "mbsrLocationAreas (TS 29.503 table 6.1.6.2.109-1): the UE is not given MBSR operation",
+                    supi ? supi : "", OGS_MBSR_OPERATION_ALLOWED_STRING);
+            OpenAPI_mbsr_operation_allowed_free(data);
+            return NULL;
+        }
+    }
+
+    if (data->mbsr_time_info) {
+        OpenAPI_mbsr_time_info_t *time = data->mbsr_time_info;
+
+        if ((time->mbsr_time_window && !list_is_1_to_n(time->mbsr_time_window)) ||
+                (time->mbsr_recur_time && !list_is_1_to_n(time->mbsr_recur_time))) {
+            ogs_error("[%s] The mbsrTimeInfo of %s has an empty list (TS 29.503 table 6.1.6.2.110-1): "
+                    "the UE is not given MBSR operation", supi ? supi : "", OGS_MBSR_OPERATION_ALLOWED_STRING);
+            OpenAPI_mbsr_operation_allowed_free(data);
+            return NULL;
+        }
+    }
+
+    /* nothing was said (an object without a member, or not an object): nothing is given */
+    if (!data->is_mbsr_operation_allowed_ind && !data->mbsr_location_info && !data->mbsr_time_info) {
+        OpenAPI_mbsr_operation_allowed_free(data);
+        return NULL;
+    }
+
+    return data;
 }

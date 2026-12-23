@@ -53,6 +53,14 @@ void udr_mbs_subscription_data_1_free(OpenAPI_mbs_subscription_data_1_t *data);
  */
 bool udr_mbs_subscription_data_provisioned(const ogs_subscription_data_t *subscription_data);
 
+/*
+ * The MbsrOperationAllowed of the access and mobility subscription data (TS 29.503 clause 6.1.6.2.103) from the JSON text
+ * that the record keeps (mbsr_operation_allowed), or NULL when the text is none, or is not a valid MbsrOperationAllowed: a UE
+ * whose MBSR data is invalid is not given MBSR operation, which is the default (false). The caller frees it with
+ * OpenAPI_mbsr_operation_allowed_free().
+ */
+OpenAPI_mbsr_operation_allowed_t *udr_mbsr_operation_allowed_build(const char *supi, const char *json);
+
 #ifdef __cplusplus
 }
 #endif
