@@ -105,6 +105,7 @@ typedef struct nef_context_s {
     ogs_list_t res_list[NEF_RES_MAX];
     ogs_list_t af_list;         /* the AF identifiers that are authorised, empty: every AF is */
     bool mbs_policy_authorization;  /* the MBS service information of the MBSSession API is authorized by the PCF */
+    bool mbs_pcf_binding_lookup;    /* the BSF is asked for the PCF that serves the sessions of a location dependent MBS */
     nef_group_msg_conf_t group_msg; /* the MBSGroupMsgDelivery API provisions the MBSF only when this is complete */
 } nef_context_t;
 
@@ -135,6 +136,7 @@ typedef struct nef_res_s {
     unsigned supp_feat;         /* the features negotiated with the AF for a NEF_RES_MBS_SESSION */
     unsigned phase;             /* the step of an MBSSession operation that involves the PCF */
     char *pcf_uri;              /* the MBS Application Session Context at the PCF of an MBS session */
+    char *pcf_nf_id;            /* the instance of the PCF the BSF named for the session, which the requests for its context go to */
     char *alloc_text;           /* the TMGI the NEF allocated for the AF and its expiry, as JSON text */
     char *pcf_text;             /* what the PCF answered to the creation of the context, as JSON text */
     bool supp_feat_given;       /* the AF named features in its creation request */
@@ -171,6 +173,8 @@ bool nef_af_add(const char *af_id);
 
 /* Whether the NEF asks the PCF to authorize the MBS service information of an MBS session (nef.mbs_policy_authorization) */
 bool nef_policy_authorization_enabled(void);
+/* Whether the NEF asks the BSF for the PCF of the MBS sessions of a location dependent MBS (nef.mbs_pcf_binding_lookup) */
+bool nef_pcf_binding_lookup_enabled(void);
 /* Whether nef.group_msg_delivery has all that the provisioning of the MBSF for a group message delivery needs */
 bool nef_group_msg_configured(void);
 

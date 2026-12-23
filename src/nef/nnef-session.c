@@ -29,6 +29,7 @@
 enum {
     PH_NONE = 0,
     PH_CREATE_TMGI,         /* the MB-SMF allocates the TMGI of a session the AF did not name */
+    PH_CREATE_BSF,          /* the BSF names the PCF that already serves the sessions of a location dependent MBS */
     PH_CREATE_PCF,          /* the PCF authorizes the MBS service information */
     PH_CREATE_MBSMF,        /* the MB-SMF creates the session */
     PH_UPDATE_PCF,
@@ -455,6 +456,43 @@ char *nef_session_build_pcf_ctxt(cJSON *af, const char *tmgi_text)
     return text;
 }
 
+bool nef_session_is_location_dependent(cJSON *af)
+{
+    return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(af, "mbsSession"), "locationDependent"));
+}
+
+char *nef_session_bsf_session_id(cJSON *af, const char *tmgi_text)
+{
+    cJSON *id = session_id_with_tmgi(
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(af, "mbsSession"), "mbsSessionId"), tmgi_text);
+    char *text = NULL;
+
+    if (id) {
+        text = cJSON_PrintUnformatted(id);
+        ogs_assert(text);
+        cJSON_Delete(id);
+    }
+
+    return text;
+}
+
+char *nef_session_bsf_pcf_id(const char *answer)
+{
+    cJSON *doc = answer ? cJSON_Parse(answer) : NULL, *id = NULL;
+    char *pcf_id = NULL;
+
+    /* in this release of the BSF API only a single binding is provided in the array */
+    if (cJSON_IsArray(doc))
+        id = cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(doc, 0), "pcfId");
+    if (cJSON_IsString(id) && id->valuestring[0]) {
+        pcf_id = ogs_strdup(id->valuestring);
+        ogs_assert(pcf_id);
+    }
+    cJSON_Delete(doc);
+
+    return pcf_id;
+}
+
 int nef_session_pcf_patch(cJSON *items, char **patch_text)
 {
     static const char attribute[] = "/mbsServInfo";
@@ -688,6 +726,7 @@ static int forward(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method,
 static int send_pcf(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method, const char *content_type, const char *body)
 {
     char *context_id = res->pcf_uri ? nef_uri_last_segment(res->pcf_uri) : NULL;
+    ogs_sbi_discovery_option_t *option = NULL;
     nef_relay_t relay;
     int rv;
 
@@ -699,7 +738,14 @@ static int send_pcf(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method
     relay.content_type = content_type;
     relay.body = body;
 
-    rv = nef_sbi_discover_and_send(OpenAPI_service_name_npcf_mbspolicyauth, NULL, nef_relay_build_request, res, stream, &relay);
+    /* the PCF the BSF named serves the context of the session, so it is the one every request for the context goes to */
+    if (res->pcf_nf_id) {
+        option = ogs_sbi_discovery_option_new();
+        ogs_assert(option);
+        OGS_SBI_FEATURES_SET(option->requester_features, OGS_SBI_NNRF_DISC_SERVICE_MAP);
+        ogs_sbi_discovery_option_set_target_nf_instance_id(option, res->pcf_nf_id);
+    }
+    rv = nef_sbi_discover_and_send(OpenAPI_service_name_npcf_mbspolicyauth, option, nef_relay_build_request, res, stream, &relay);
 
     if (context_id)
         ogs_free(context_id);
@@ -862,7 +908,7 @@ static void create_mbsmf(nef_res_t *res, ogs_sbi_stream_t *stream)
  * The PCF authorizes the MBS service information and creates the MBS application session context of the session.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
  */
-static void create_pcf(nef_res_t *res, ogs_sbi_stream_t *stream)
+static void create_pcf_context(nef_res_t *res, ogs_sbi_stream_t *stream)
 {
     cJSON *af = res->body ? cJSON_Parse(res->body) : NULL;
     char *tmgi = allocated_tmgi(res), *ctxt = nef_session_build_pcf_ctxt(af, tmgi);
@@ -876,6 +922,80 @@ static void create_pcf(nef_res_t *res, ogs_sbi_stream_t *stream)
     if (send_pcf(res, stream, OGS_SBI_HTTP_METHOD_POST, OGS_SBI_CONTENT_JSON_TYPE, ctxt) != OGS_OK)
         drop_creation(res);
     cJSON_free(ctxt);
+}
+
+/* The request to the BSF for the binding of the PCF to an MBS session; \p data is the MBS Session Identifier as JSON text */
+static ogs_sbi_request_t *build_bsf_binding(nef_res_t *res, void *data)
+{
+    ogs_sbi_message_t message;
+
+    (void)res;
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_GET;
+    message.h.service.name = OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS;
+    message.param.mbs_session_id = data;
+
+    return ogs_sbi_build_request(&message);
+}
+
+/*
+ * A session that is part of a location dependent MBS goes to the PCF that already serves the other sessions of that MBS, which the
+ * BSF is asked for; with none, or without the BSF, the PCF is discovered at the NRF.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+ */
+static void create_pcf(nef_res_t *res, ogs_sbi_stream_t *stream)
+{
+    cJSON *af = nef_pcf_binding_lookup_enabled() && res->body ? cJSON_Parse(res->body) : NULL;
+    char *tmgi = NULL, *id = NULL;
+
+    if (nef_session_is_location_dependent(af)) {
+        tmgi = allocated_tmgi(res);
+        id = nef_session_bsf_session_id(af, tmgi);
+        if (tmgi)
+            ogs_free(tmgi);
+    }
+    cJSON_Delete(af);
+
+    if (!id) {
+        create_pcf_context(res, stream);
+        return;
+    }
+
+    res->phase = PH_CREATE_BSF;
+    if (nef_sbi_discover_and_send(OpenAPI_service_name_nbsf_management, NULL, build_bsf_binding, res, stream, id) != OGS_OK)
+        drop_creation(res);
+    cJSON_free(id);
+}
+
+/* The answer of the BSF, which names a PCF or none; the context is created at that PCF or at one of the NRF */
+static void bsf_binding_answered(nef_res_t *res, ogs_sbi_stream_t *stream, const char *answer)
+{
+    res->pcf_nf_id = answer ? nef_session_bsf_pcf_id(answer) : NULL;
+    if (res->pcf_nf_id)
+        ogs_info("The BSF names the PCF [%s] that serves the sessions of the location dependent MBS", res->pcf_nf_id);
+    else
+        ogs_info("The BSF names no PCF for the session, the PCF is discovered at the NRF");
+    create_pcf_context(res, stream);
+}
+
+bool nef_session_request_timeout(nef_res_t *res, ogs_sbi_stream_t *stream)
+{
+    if (res->kind != NEF_RES_MBS_SESSION)
+        return false;
+
+    if (stream && res->phase == PH_CREATE_BSF) {
+        ogs_warn("The BSF did not answer, the PCF of the session is discovered at the NRF");
+        bsf_binding_answered(res, stream, NULL);
+        return true;
+    }
+
+    /* the creation of a session that nothing answered leaves nothing behind, as with an error answer */
+    if (!res->producer_uri)
+        drop_creation(res);
+
+    return false;
 }
 
 static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request)
@@ -1380,6 +1500,12 @@ void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_s
             else
                 nef_res_remove(res);
         }
+        return;
+    }
+
+    if (res->kind == NEF_RES_MBS_SESSION && res->phase == PH_CREATE_BSF) {
+        /* what the BSF answers does not fail the creation: without a PCF it names, the PCF is the one the NRF discovers */
+        bsf_binding_answered(res, stream, ok ? content : NULL);
         return;
     }
 

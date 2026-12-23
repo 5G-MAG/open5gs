@@ -84,6 +84,11 @@ bool nef_policy_authorization_enabled(void)
     return self.mbs_policy_authorization;
 }
 
+bool nef_pcf_binding_lookup_enabled(void)
+{
+    return self.mbs_pcf_binding_lookup;
+}
+
 bool nef_group_msg_configured(void)
 {
     const nef_group_msg_conf_t *c = &self.group_msg;
@@ -259,6 +264,10 @@ int nef_context_parse_config(void)
                     const char *v = ogs_yaml_iter_value(&nef_iter);
 
                     self.mbs_policy_authorization = v && (!strcmp(v, "true") || !strcmp(v, "yes") || !strcmp(v, "1"));
+                } else if (!strcmp(nef_key, "mbs_pcf_binding_lookup")) {
+                    const char *v = ogs_yaml_iter_value(&nef_iter);
+
+                    self.mbs_pcf_binding_lookup = v && (!strcmp(v, "true") || !strcmp(v, "yes") || !strcmp(v, "1"));
                 } else if (!strcmp(nef_key, "group_msg_delivery")) {
                     if (parse_group_msg_delivery(&nef_iter) != OGS_OK)
                         return OGS_ERROR;
@@ -345,6 +354,8 @@ void nef_res_remove(nef_res_t *res)
         ogs_free(res->af_id);
     if (res->pcf_uri)
         ogs_free(res->pcf_uri);
+    if (res->pcf_nf_id)
+        ogs_free(res->pcf_nf_id);
     if (res->alloc_text)
         ogs_free(res->alloc_text);
     if (res->pcf_text)

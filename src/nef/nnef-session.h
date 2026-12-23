@@ -78,6 +78,24 @@ char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bo
 char *nef_session_allocated(const char *producer_body);
 /* The MbsAppSessionCtxt to create at the PCF for the creation request \p af, the session being named by \p tmgi_text when it has no identifier */
 char *nef_session_build_pcf_ctxt(cJSON *af, const char *tmgi_text);
+/* Whether the creation request \p af is for an MBS session that is part of a location dependent MBS */
+bool nef_session_is_location_dependent(cJSON *af);
+/*
+ * The MBS Session Identifier of the creation request \p af (the session being named by \p tmgi_text when it has no identifier) as the
+ * JSON text of the "mbs-session-id" query parameter of the BSF; NULL if the session has no identifier.
+ */
+char *nef_session_bsf_session_id(cJSON *af, const char *tmgi_text);
+/*
+ * The instance identifier of the PCF that the answer of the BSF to the retrieval of the PCF binding of an MBS session names, as a new
+ * string for ogs_free(); NULL if the answer names none (no binding, or a binding without the instance identifier, or no valid answer).
+ */
+char *nef_session_bsf_pcf_id(const char *answer);
+/*
+ * A request of the NEF for the session of \p res timed out (no producer answered it). The creation of a session is dropped; but when the
+ * BSF was the one that did not answer, the creation goes on with the PCF the NRF discovers and true is returned. False: the AF is to be
+ * told that no answer came.
+ */
+bool nef_session_request_timeout(nef_res_t *res, ogs_sbi_stream_t *stream);
 /*
  * The MbsAppSessionCtxtPatch for the PCF from the PatchItem array \p items of the AF: 1 with \p patch_text set if one of them changes
  * the MBS service information as a whole, 0 if none touches it, negative if one changes it in a way the NEF cannot pass on.

@@ -268,7 +268,8 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
                                 nef_uri_is_service(response->h.uri, "nmbsf-mbs-ud-ingest") ||
                                 nef_uri_is_service(response->h.uri, OGS_SBI_SERVICE_NAME_NMBSMF_TMGI) ||
                                 nef_uri_is_service(response->h.uri, OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION) ||
-                                nef_uri_is_service(response->h.uri, "npcf-mbspolicyauth"))) {
+                                nef_uri_is_service(response->h.uri, "npcf-mbspolicyauth") ||
+                                nef_uri_is_service(response->h.uri, OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management)))) {
             sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
             ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
                     sbi_xact_id <= OGS_MAX_POOL_ID);
@@ -556,9 +557,13 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             /* Here, we should not use ogs_assert(stream)
              * since 'namf-comm' service has no an associated stream. */
 
+            res = nef_res_find_by_id(sbi_xact->sbi_object_id);
             ogs_sbi_xact_remove(sbi_xact);
 
             ogs_error("Cannot receive SBI message");
+            /* a BSF that cannot be reached is not an error of the creation of a session, whose PCF the NRF discovers */
+            if (res && nef_session_request_timeout(res, stream))
+                break;
             if (stream) {
                 ogs_assert(true ==
                     ogs_sbi_server_send_error(stream,

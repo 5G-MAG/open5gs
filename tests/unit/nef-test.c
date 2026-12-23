@@ -1740,6 +1740,76 @@ static void media_expect(const char *what, const char *api, const char *method, 
     ogs_sbi_request_free(request);
 }
 
+/*
+ * For a session that is part of a location dependent MBS the NEF asks the BSF for the PCF that already serves the sessions of that MBS,
+ * by the MBS session identifier, and uses the PCF the BSF names.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2:
+ * “the "locationDependent" attribute is present and set to "true"”
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2:
+ * “if there is a PCF already serving the MBS Sessions of the location dependent MBS, the NEF shall use this PCF for MBS policy authorization of the received MBS Service Information;”
+ */
+static void test_session_pcf_binding(void)
+{
+    static const char id[] = "5f1d0e6c-7a52-41e1-8c3a-0b1f6d2a9e11";
+    cJSON *af = NULL;
+    char *text = NULL, *answer = NULL;
+    const char *tmgi = "{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}";
+
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"locationDependent\":true,\"mbsServInfo\":{}}}");
+    CHECK(nef_session_is_location_dependent(af));
+    cJSON_Delete(af);
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"locationDependent\":false,\"mbsServInfo\":{}}}");
+    CHECK(!nef_session_is_location_dependent(af));
+    cJSON_Delete(af);
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsServInfo\":{}}}");
+    CHECK(!nef_session_is_location_dependent(af));
+    CHECK(nef_session_bsf_session_id(af, NULL) == NULL);
+    cJSON_Delete(af);
+
+    /*
+     * The identifier is the one of the request, with the TMGI the NEF allocated when the AF named none.
+     * TS 29.521 V19.7.0 clause 4.2.4.4:
+     * “the identifier of the MBS Session to which the requested MBS Session binding is related, within the "mbs-session-id" query parameter; and”
+     */
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"locationDependent\":true,"
+            "\"mbsSessionId\":{\"ssm\":{\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}},\"mbsServInfo\":{}}}");
+    CHECK(json_is(nef_session_bsf_session_id(af, NULL), "{\"ssm\":{\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}"));
+    CHECK(json_is(nef_session_bsf_session_id(af, tmgi),
+            "{\"ssm\":{\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}},\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}}"));
+    cJSON_Delete(af);
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"locationDependent\":true,\"tmgiAllocReq\":true,\"mbsServInfo\":{}}}");
+    CHECK(json_is(nef_session_bsf_session_id(af, tmgi), "{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}}"));
+    CHECK(nef_session_bsf_session_id(af, NULL) == NULL);
+    cJSON_Delete(af);
+
+    /*
+     * The BSF answers with the binding, which carries the instance identifier of the PCF if it is available.
+     * TS 29.521 V19.7.0 clause 4.2.4.4:
+     * “and if available, the related PCF Set Id and PCF instance Id”
+     */
+    answer = ogs_msprintf("[{\"mbsSessionId\":{\"ssm\":{}},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":\"%s\"}]", id);
+    text = nef_session_bsf_pcf_id(answer);
+    CHECK(text != NULL);
+    if (text) {
+        CHECK_STR(id, text);
+        ogs_free(text);
+    }
+    ogs_free(answer);
+
+    /*
+     * No binding is an empty array; a binding without the instance identifier names the PCF by its address only, which the NEF does not use.
+     * TS 29.521 V19.7.0 clause 4.2.4.4:
+     * “if there is no PCF binding information for an MBS Session matching the received query parameters, the BSF shall respond with an HTTP "200 OK" response with an empty array (i.e. "[ ]" in JSON).”
+     */
+    CHECK(nef_session_bsf_pcf_id("[]") == NULL);
+    CHECK(nef_session_bsf_pcf_id("[ ]") == NULL);
+    CHECK(nef_session_bsf_pcf_id("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\"}]") == NULL);
+    CHECK(nef_session_bsf_pcf_id("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":7}]") == NULL);
+    CHECK(nef_session_bsf_pcf_id("{\"pcfId\":\"x\"}") == NULL);
+    CHECK(nef_session_bsf_pcf_id("not json") == NULL);
+    CHECK(nef_session_bsf_pcf_id(NULL) == NULL);
+}
+
 static void test_media_types(void)
 {
     static const char *const merge_apis[] = { "3gpp-mbs-us", "3gpp-mbs-ud-ingest", "3gpp-mbs-group-msg" };
@@ -2053,6 +2123,7 @@ int main(void)
     test_session_5mbs2();
     test_session_translation();
     test_session_policy_authorization();
+    test_session_pcf_binding();
     test_groupmsg_route();
     test_groupmsg_checks();
     test_groupmsg_representation();

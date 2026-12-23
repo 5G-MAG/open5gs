@@ -33,6 +33,12 @@ nef:
   # the NEF allocates the TMGI first when the AF names none and asks for one. Off by default.
   #mbs_policy_authorization: true
 
+  # With mbs_pcf_binding_lookup on (and mbs_policy_authorization), a session that is part of a location dependent MBS
+  # (locationDependent true) goes to the PCF that already serves the other sessions of that MBS: the NEF asks the BSF
+  # (Nbsf_Management) for the PCF binding of the MBS session identifier and uses the PCF the binding names. With no binding,
+  # or no BSF, the PCF is the one the NRF discovers. Not needed in a deployment with a single PCF. Off by default.
+  #mbs_pcf_binding_lookup: true
+
   # The MBSGroupMsgDelivery API (3gpp-mbs-group-msg) provisions the MBSF with an MBS User Service and an MBS User Data Ingest Session of the
   # Object Distribution Method for each group message, and serves the file the MBSTF pulls on an HTTP/1.1 server of its own. A request
   # does not carry what the MBS User Service needs besides the group (its class, announcement modes, name and language) nor the bit rate
