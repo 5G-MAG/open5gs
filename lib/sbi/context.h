@@ -477,6 +477,22 @@ typedef struct ogs_sbi_smf_info_s {
     } nr_tai_range[OGS_MAX_NUM_OF_TAI];
 } ogs_sbi_smf_info_t;
 
+/*
+ * MbSmfInfo of an MB-SMF: the S-NSSAIs with their DNNs and the TAIs it can serve, which are those of an SmfInfo, and the
+ * ranges of MBS Service IDs of the TMGIs it allocates. A TMGI range carries the PLMN the TMGIs belong to.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.85 and 6.1.6.2.86.
+ */
+#define OGS_SBI_MAX_NUM_OF_TMGI_RANGE   8
+typedef struct ogs_sbi_mb_smf_info_s {
+    ogs_sbi_smf_info_t served;
+
+    int num_of_tmgi_range;
+    struct {
+        ogs_uint24_t start, end;
+        ogs_plmn_id_t plmn_id;
+    } tmgi_range[OGS_SBI_MAX_NUM_OF_TMGI_RANGE];
+} ogs_sbi_mb_smf_info_t;
+
 typedef struct ogs_sbi_scp_info_s {
     ogs_port_t http, https;
 
@@ -523,6 +539,7 @@ typedef struct ogs_sbi_nf_info_s {
     OpenAPI_nf_type_e nf_type;
     union {
         ogs_sbi_smf_info_t smf;
+        ogs_sbi_mb_smf_info_t mb_smf;
         ogs_sbi_amf_info_t amf;
         ogs_sbi_scp_info_t scp;
         ogs_sbi_sepp_info_t sepp;

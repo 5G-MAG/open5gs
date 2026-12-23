@@ -380,6 +380,267 @@ static void test_no_mb_smf_without_the_nmbsmf_services(void)
     ogs_sbi_self()->num_of_service_name = 0;
 }
 
+static const OpenAPI_mb_smf_info_t *first_mb_smf_info(const OpenAPI_nf_profile_t *profile)
+{
+    OpenAPI_map_t *entry;
+
+    if (!profile->mb_smf_info_list || !profile->mb_smf_info_list->first)
+        return NULL;
+    entry = profile->mb_smf_info_list->first->data;
+    return entry ? entry->value : NULL;
+}
+
+/*
+ * The profile of the MB-SMF carries the MbSmfInfo with the S-NSSAIs and DNNs, the TMGI range and the TAIs the MB-SMF
+ * serves, each map under a key of at most 32 characters; the profile of the SMF carries none.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “MB-SMF specific data.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.85: “S-NSSAIs and DNNs supported by the MB-SMF (NOTE 1)”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.85: “TMGI range(s) supported by the MB-SMF”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.85: “List of TAIs the MB-SMF can serve.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.88: “List of parameters supported by the MB-SMF per DNN”
+ */
+static void test_mb_smf_info_of_the_profile(void)
+{
+    ogs_sbi_nf_instance_t *self, *mbs;
+    OpenAPI_nf_profile_t *smf_profile, *mbs_profile;
+    const OpenAPI_mb_smf_info_t *info;
+    OpenAPI_map_t *entry;
+    OpenAPI_snssai_mb_smf_info_item_t *slice;
+    OpenAPI_dnn_mb_smf_info_item_t *dnn;
+    OpenAPI_tmgi_range_t *range;
+    OpenAPI_tai_t *tai;
+    cJSON *json;
+    cJSON *list;
+
+    smf_sbi_build_nf_instances();
+    self = ogs_sbi_self()->nf_instance;
+    mbs = smf_sbi_mbs_nf_instance();
+    CHECK(mbs != NULL);
+    if (!mbs) {
+        reset_nf_instances();
+        return;
+    }
+
+    smf_profile = ogs_nnrf_nfm_build_nf_profile(self, OpenAPI_service_name_NULL, NULL, false);
+    mbs_profile = ogs_nnrf_nfm_build_nf_profile(mbs, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(smf_profile != NULL && mbs_profile != NULL);
+    if (!smf_profile || !mbs_profile) {
+        reset_nf_instances();
+        return;
+    }
+
+    /* the SMF profile has the smfInfo of the SMF and no MB-SMF data */
+    CHECK(smf_profile->mb_smf_info_list == NULL);
+
+    CHECK(mbs_profile->mb_smf_info_list != NULL && mbs_profile->mb_smf_info_list->count == 1);
+    entry = mbs_profile->mb_smf_info_list && mbs_profile->mb_smf_info_list->first ?
+            mbs_profile->mb_smf_info_list->first->data : NULL;
+    CHECK(entry != NULL && entry->key != NULL && strlen(entry->key) >= 1 && strlen(entry->key) <= 32);
+    info = first_mb_smf_info(mbs_profile);
+    CHECK(info != NULL);
+    if (!info) {
+        ogs_nnrf_nfm_free_nf_profile(smf_profile);
+        ogs_nnrf_nfm_free_nf_profile(mbs_profile);
+        reset_nf_instances();
+        return;
+    }
+
+    /* the S-NSSAI and DNN of smf.info, as the MB-SMF serves them through the SMF */
+    CHECK(info->s_nssai_info_list != NULL && info->s_nssai_info_list->count == 1);
+    entry = info->s_nssai_info_list && info->s_nssai_info_list->first ? info->s_nssai_info_list->first->data : NULL;
+    slice = entry ? entry->value : NULL;
+    CHECK(entry != NULL && entry->key != NULL && strlen(entry->key) <= 32);
+    CHECK(slice != NULL && slice->s_nssai != NULL && slice->s_nssai->sst == 1 && slice->s_nssai->sd == NULL);
+    CHECK(slice != NULL && slice->dnn_info_list != NULL && slice->dnn_info_list->count == 1);
+    dnn = slice && slice->dnn_info_list && slice->dnn_info_list->first ? slice->dnn_info_list->first->data : NULL;
+    CHECK(dnn != NULL);
+    if (dnn)
+        CHECK_STR("internet", dnn->dnn);
+
+    /* the TMGI range: the TMGIs of the MB-SMF are allocated over the whole MBS Service ID space of its PLMN */
+    CHECK(info->tmgi_range_list != NULL && info->tmgi_range_list->count == 1);
+    entry = info->tmgi_range_list && info->tmgi_range_list->first ? info->tmgi_range_list->first->data : NULL;
+    range = entry ? entry->value : NULL;
+    CHECK(entry != NULL && entry->key != NULL && strlen(entry->key) <= 32);
+    CHECK(range != NULL && range->plmn_id != NULL);
+    if (range && range->plmn_id) {
+        CHECK_STR("000000", range->mbs_service_id_start);
+        CHECK_STR("ffffff", range->mbs_service_id_end);
+        CHECK_STR("001", range->plmn_id->mcc);
+        CHECK_STR("01", range->plmn_id->mnc);
+    }
+
+    /* the TAI of smf.info */
+    CHECK(info->tai_list != NULL && info->tai_list->count == 1);
+    tai = info->tai_list && info->tai_list->first ? info->tai_list->first->data : NULL;
+    CHECK(tai != NULL && tai->plmn_id != NULL);
+    if (tai && tai->plmn_id) {
+        CHECK_STR("001", tai->plmn_id->mcc);
+        CHECK_STR("01", tai->plmn_id->mnc);
+        CHECK_STR("000001", tai->tac);
+    }
+    CHECK(info->tai_range_list == NULL);
+
+    /* the sessions currently served are not listed (see the commit message) */
+    CHECK(info->mbs_session_list == NULL);
+
+    /* on the wire: mbSmfInfoList is an object of MbSmfInfo, the member names are those of the table */
+    json = OpenAPI_nf_profile_convertToJSON(mbs_profile);
+    CHECK(json != NULL);
+    if (json) {
+        list = cJSON_GetObjectItemCaseSensitive(json, "mbSmfInfoList");
+        CHECK(list != NULL && cJSON_IsObject(list));
+        if (list && list->child) {
+            CHECK(cJSON_GetObjectItemCaseSensitive(list->child, "sNssaiInfoList") != NULL);
+            CHECK(cJSON_GetObjectItemCaseSensitive(list->child, "tmgiRangeList") != NULL);
+            CHECK(cJSON_GetObjectItemCaseSensitive(list->child, "taiList") != NULL);
+        }
+        cJSON_Delete(json);
+    }
+
+    ogs_nnrf_nfm_free_nf_profile(smf_profile);
+    ogs_nnrf_nfm_free_nf_profile(mbs_profile);
+    reset_nf_instances();
+}
+
+/* a discovery request of an AMF for an MB-SMF of the given S-NSSAI (SST), DNN and TAC in the given PLMN */
+static bool discovery_matches(ogs_sbi_nf_instance_t *nf_instance, const ogs_plmn_id_t *plmn_id, uint8_t sst,
+        const char *dnn, uint32_t tac)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_s_nssai_t s_nssai;
+    ogs_5gs_tai_t tai;
+    bool matched;
+
+    memset(&s_nssai, 0, sizeof(s_nssai));
+    s_nssai.sst = sst;
+    s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    memset(&tai, 0, sizeof(tai));
+    tai.plmn_id = *plmn_id;
+    tai.tac.v = tac;
+
+    ogs_sbi_discovery_option_add_snssais(option, &s_nssai);
+    ogs_sbi_discovery_option_set_dnn(option, (char *)dnn);
+    ogs_sbi_discovery_option_set_tai(option, &tai);
+    matched = ogs_sbi_discovery_option_is_matched(nf_instance, OpenAPI_nf_type_AMF, option);
+    ogs_sbi_discovery_option_free(option);
+    return matched;
+}
+
+/*
+ * The MbSmfInfo of a registered MB-SMF is kept as it was sent, so that the profile the NRF returns in a discovery
+ * response is the same, and the S-NSSAI, DNN and TAI of a discovery request select the MB-SMF that serves them.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.85: “The absence of this attribute and the taiRangeList attribute indicates that the MB-SMF can be selected for any TAI in the serving network.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If the Snssai(s) are also included, the NF services serving the DNN shall be available in the network slice(s) identified by the Snssai(s).”
+ */
+static void test_mb_smf_info_kept_by_the_nrf(void)
+{
+    ogs_sbi_nf_instance_t *mbs, *stored;
+    OpenAPI_nf_profile_t *profile, *parsed_profile, *again;
+    ogs_sbi_nf_info_t *nf_info;
+    char *text;
+    cJSON *json;
+    int n;
+
+    smf_sbi_build_nf_instances();
+    mbs = smf_sbi_mbs_nf_instance();
+    CHECK(mbs != NULL);
+    if (!mbs) {
+        reset_nf_instances();
+        return;
+    }
+
+    profile = ogs_nnrf_nfm_build_nf_profile(mbs, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(profile != NULL);
+    if (!profile) {
+        reset_nf_instances();
+        return;
+    }
+
+    /* what the NRF receives: the JSON text of the profile, parsed, then stored in an NF instance of its own */
+    json = OpenAPI_nf_profile_convertToJSON(profile);
+    CHECK(json != NULL);
+    text = json ? cJSON_PrintUnformatted(json) : NULL;
+    if (json)
+        cJSON_Delete(json);
+    parsed_profile = NULL;
+    if (text) {
+        json = cJSON_Parse(text);
+        parsed_profile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        cJSON_free(text);
+    }
+    CHECK(parsed_profile != NULL);
+
+    stored = ogs_sbi_nf_instance_add();
+    CHECK(stored != NULL);
+    if (!parsed_profile || !stored) {
+        if (parsed_profile)
+            OpenAPI_nf_profile_free(parsed_profile);
+        ogs_nnrf_nfm_free_nf_profile(profile);
+        reset_nf_instances();
+        return;
+    }
+    ogs_sbi_nf_instance_set_id(stored, parsed_profile->nf_instance_id);
+    CHECK(ogs_nnrf_nfm_handle_nf_profile(stored, parsed_profile) == true);
+
+    nf_info = ogs_sbi_nf_info_find(&stored->nf_info_list, OpenAPI_nf_type_MB_SMF);
+    CHECK(nf_info != NULL);
+    if (nf_info) {
+        CHECK(nf_info->mb_smf.served.num_of_slice == 1);
+        CHECK(nf_info->mb_smf.served.slice[0].s_nssai.sst == 1);
+        CHECK(nf_info->mb_smf.served.slice[0].num_of_dnn == 1);
+        CHECK_STR("internet", nf_info->mb_smf.served.slice[0].dnn[0]);
+        CHECK(nf_info->mb_smf.served.num_of_nr_tai == 1);
+        CHECK(nf_info->mb_smf.served.nr_tai[0].tac.v == 1);
+        CHECK(nf_info->mb_smf.num_of_tmgi_range == 1);
+        CHECK(nf_info->mb_smf.tmgi_range[0].start.v == 0);
+        CHECK(nf_info->mb_smf.tmgi_range[0].end.v == 0xffffff);
+    }
+
+    /* the profile the NRF builds from what it stored carries the same MbSmfInfo */
+    again = ogs_nnrf_nfm_build_nf_profile(stored, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(again != NULL);
+    if (again) {
+        const OpenAPI_mb_smf_info_t *info = first_mb_smf_info(again);
+
+        CHECK(info != NULL);
+        CHECK(info != NULL && info->s_nssai_info_list != NULL && info->s_nssai_info_list->count == 1);
+        CHECK(info != NULL && info->tmgi_range_list != NULL && info->tmgi_range_list->count == 1);
+        CHECK(info != NULL && info->tai_list != NULL && info->tai_list->count == 1);
+        ogs_nnrf_nfm_free_nf_profile(again);
+    }
+
+    /* a discovery by S-NSSAI, DNN and TAI of the MB-SMF finds it, by another S-NSSAI, DNN or TAI it does not */
+    CHECK(nf_info != NULL);
+    if (nf_info) {
+        ogs_plmn_id_t plmn_id = nf_info->mb_smf.served.nr_tai[0].plmn_id;
+
+        CHECK(discovery_matches(stored, &plmn_id, 1, "internet", 1) == true);
+        CHECK(discovery_matches(stored, &plmn_id, 1, "internet", 2) == false);
+        CHECK(discovery_matches(stored, &plmn_id, 1, "ims", 1) == false);
+        CHECK(discovery_matches(stored, &plmn_id, 2, "internet", 1) == false);
+
+        /* no TAI listed: selectable for any TAI */
+        nf_info->mb_smf.served.num_of_nr_tai = 0;
+        CHECK(discovery_matches(stored, &plmn_id, 1, "internet", 2) == true);
+    }
+
+    /* taken out again with the instance: nothing is left behind */
+    n = 0;
+    ogs_list_for_each(&stored->nf_info_list, nf_info)
+        n++;
+    CHECK(n == 1);
+    ogs_sbi_nf_instance_remove(stored);
+
+    OpenAPI_nf_profile_free(parsed_profile);
+    ogs_nnrf_nfm_free_nf_profile(profile);
+    reset_nf_instances();
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -391,6 +652,8 @@ int main(void)
     test_profiles_of_the_smf_and_the_mb_smf();
     test_registration_requests_of_the_mb_smf();
     test_no_mb_smf_without_the_nmbsmf_services();
+    test_mb_smf_info_of_the_profile();
+    test_mb_smf_info_kept_by_the_nrf();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

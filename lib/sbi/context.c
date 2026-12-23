@@ -1896,6 +1896,10 @@ void ogs_sbi_nf_info_remove(ogs_list_t *list, ogs_sbi_nf_info_t *nf_info)
     case OpenAPI_nf_type_SMF:
         smf_info_free(&nf_info->smf);
         break;
+    case OpenAPI_nf_type_MB_SMF:
+        smf_info_free(&nf_info->mb_smf.served);
+        nf_info->mb_smf.num_of_tmgi_range = 0;
+        break;
     case OpenAPI_nf_type_SCP:
         scp_info_free(&nf_info->scp);
         break;
@@ -2359,8 +2363,9 @@ bool ogs_sbi_discovery_option_is_matched(
             return false;
     }
 
-    /* Determine which SMF filters are requested */
-    if (nf_instance->nf_type == OpenAPI_nf_type_SMF) {
+    /* Determine which SMF filters are requested (the MbSmfInfo of an MB-SMF has the same S-NSSAI, DNN and TAI data) */
+    if (nf_instance->nf_type == OpenAPI_nf_type_SMF ||
+            nf_instance->nf_type == OpenAPI_nf_type_MB_SMF) {
         need_smf_slice = (discovery_option->num_of_snssais &&
                           discovery_option->dnn) ? true : false;
         need_smf_tai = discovery_option->tai_presence ? true : false;
@@ -2389,17 +2394,25 @@ bool ogs_sbi_discovery_option_is_matched(
                 return false;
         }
 
-        /* --- SMF --- */
-        else if (nf_info->nf_type == OpenAPI_nf_type_SMF) {
+        /* --- SMF, and MB-SMF whose MbSmfInfo is checked the same way --- */
+        else if (nf_info->nf_type == OpenAPI_nf_type_SMF ||
+                nf_info->nf_type == OpenAPI_nf_type_MB_SMF) {
+            /* the S-NSSAIs, DNNs and TAIs are the first member of the MbSmfInfo, as in the SmfInfo */
+            ogs_sbi_smf_info_t *served = nf_info->nf_type == OpenAPI_nf_type_SMF ?
+                &nf_info->smf : &nf_info->mb_smf.served;
+
             /* Skip expensive checks if no SMF filter is requested */
             smf_info_checked = true;
 
-            /* Slice (S-NSSAI + DNN) filter */
-            if (need_smf_slice) {
+            /*
+             * Slice (S-NSSAI + DNN) filter. An MbSmfInfo without S-NSSAIs does not restrict them (those of the
+             * NFProfile apply). Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.85.
+             */
+            if (need_smf_slice && (nf_info->nf_type == OpenAPI_nf_type_SMF || served->num_of_slice > 0)) {
                 bool slice_ok = false;
                 for (i = 0; i < discovery_option->num_of_snssais; i++) {
                     if (ogs_sbi_check_smf_info_slice(
-                            &nf_info->smf,
+                            served,
                             &discovery_option->snssais[i],
                             discovery_option->dnn)) {
                         slice_ok = true;
@@ -2413,7 +2426,7 @@ bool ogs_sbi_discovery_option_is_matched(
             /* TAI filter (applied after slice if present) */
             if (need_smf_tai) {
                 if (ogs_sbi_check_smf_info_tai(
-                        &nf_info->smf,
+                        served,
                         &discovery_option->tai) == false)
                     continue; /* this smfInfo does not match TAI */
             }
@@ -2429,7 +2442,8 @@ bool ogs_sbi_discovery_option_is_matched(
     /* --------------------------------------------------------------
      * Step 3. Final validation for SMF
      * -------------------------------------------------------------- */
-    if (nf_instance->nf_type == OpenAPI_nf_type_SMF &&
+    if ((nf_instance->nf_type == OpenAPI_nf_type_SMF ||
+            nf_instance->nf_type == OpenAPI_nf_type_MB_SMF) &&
         smf_info_checked &&
         need_smf_any &&
         smf_match_found == false)

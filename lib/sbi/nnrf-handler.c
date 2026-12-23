@@ -18,6 +18,7 @@
  */
 
 #include "ogs-sbi.h"
+#include "nnrf-mbsmf.h"
 
 static void handle_nf_service(
         ogs_sbi_nf_service_t *nf_service, OpenAPI_nf_service_t *NFService);
@@ -338,6 +339,13 @@ bool ogs_nnrf_nfm_handle_nf_profile(
         OpenAPI_map_t *SmfInfoMap = node->data;
         if (SmfInfoMap && SmfInfoMap->value &&
                 handle_smf_info(nf_instance, SmfInfoMap->value) == false)
+            return false;
+    }
+    OpenAPI_list_for_each(NFProfile->mb_smf_info_list, node) {
+        OpenAPI_map_t *MbSmfInfoMap = node->data;
+        if (MbSmfInfoMap && MbSmfInfoMap->value &&
+                ogs_nnrf_handle_mb_smf_info(
+                    nf_instance, MbSmfInfoMap->value) == false)
             return false;
     }
     if (NFProfile->amf_info &&
