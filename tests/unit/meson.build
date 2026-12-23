@@ -204,6 +204,13 @@ nef_mbs_pp_unit_exe = executable('nef-mbs-pp',
 
 test('nef-mbs-pp', nef_mbs_pp_unit_exe, is_parallel : false, suite: 'unit')
 
+sbi_server_error_unit_exe = executable('sbi-server-error',
+    sources : files('sbi-server-error-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('sbi-server-error', sbi_server_error_unit_exe, is_parallel : false, suite: 'unit')
+
 nas_bitrate_unit_exe = executable('nas-bitrate',
     sources : files('nas-bitrate-test.c'),
     c_args : testunit_core_cc_flags,

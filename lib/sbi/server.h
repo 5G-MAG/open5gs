@@ -191,6 +191,15 @@ bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
         int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);
 
+/*
+ * The same, with the IE or the query parameter at fault in the invalidParams of the ProblemDetails: \p param is the JSON Pointer of an
+ * attribute of the body, "header: " and the name of a header, or "query: " and the name of a query parameter; \p reason may be NULL.
+ */
+bool ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream,
+        int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause,
+        const char *param, const char *reason);
+
 bool ogs_sbi_server_send_problem(
         ogs_sbi_stream_t *stream, OpenAPI_problem_details_t *problem);
 
