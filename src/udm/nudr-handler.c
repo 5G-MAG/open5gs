@@ -19,6 +19,7 @@
 
 #include "nudr-handler.h"
 #include "sbi-path.h"
+#include "subscription-data-sets.h"
 
 bool udm_nudr_dr_handle_subscription_authentication(
     udm_ue_t *udm_ue, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -643,16 +644,22 @@ bool udm_nudr_dr_handle_subscription_provisioned(
 
         memset(&sendmsg, 0, sizeof(sendmsg));
 
-        sendmsg.ProvisionedDataSets =
-            OpenAPI_provisioned_data_sets_copy(
-                sendmsg.ProvisionedDataSets,
+        /*
+         * The answer of the Nudm_SDM service is a SubscriptionDataSets, which
+         * names the 5MBS subscription data mbsData where the ProvisionedDataSets
+         * of the UDR names it mbsSubscriptionData.
+         * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.15.
+         */
+        sendmsg.SubscriptionDataSets =
+            udm_subscription_data_sets_from_provisioned(
                     recvmsg->ProvisionedDataSets);
+        ogs_assert(sendmsg.SubscriptionDataSets);
 
         response = ogs_sbi_build_response(&sendmsg, recvmsg->res_status);
         ogs_assert(response);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 
-        OpenAPI_provisioned_data_sets_free(sendmsg.ProvisionedDataSets);
+        OpenAPI_subscription_data_sets_free(sendmsg.SubscriptionDataSets);
 
         return true;
     }

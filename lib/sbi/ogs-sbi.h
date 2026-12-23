@@ -107,6 +107,7 @@
 #include "model/ue_reg_status_update_rsp_data.h"
 #include "model/status_notification.h"
 #include "model/provisioned_data_sets.h"
+#include "model/subscription_data_sets.h"
 #include "model/tmgi_allocate.h"
 #include "model/tmgi_allocated.h"
 #include "model/create_req_data.h"

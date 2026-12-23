@@ -68,3 +68,50 @@ void udr_mbs_subscription_data_free(OpenAPI_mbs_subscription_data_t *data)
 {
     OpenAPI_mbs_subscription_data_free(data);
 }
+
+OpenAPI_mbs_subscription_data_1_t *udr_mbs_subscription_data_1_build(const ogs_subscription_data_t *subscription_data)
+{
+    OpenAPI_mbs_subscription_data_t *data = NULL;
+    OpenAPI_mbs_subscription_data_1_t *data_1 = NULL;
+    cJSON *json = NULL, *parsed = NULL;
+    char *text = NULL;
+
+    /*
+     * The generated model has the two types apart, with the same members: the one goes to the other through its JSON text
+     * (the parser of the generated code reads a boolean from valueint, which only cJSON_Parse() sets).
+     */
+    data = udr_mbs_subscription_data_build(subscription_data);
+    ogs_assert(data);
+    json = OpenAPI_mbs_subscription_data_convertToJSON(data);
+    udr_mbs_subscription_data_free(data);
+    if (!json)
+        return NULL;
+
+    text = cJSON_PrintUnformatted(json);
+    cJSON_Delete(json);
+    if (!text)
+        return NULL;
+
+    parsed = cJSON_Parse(text);
+    cJSON_free(text);
+    if (!parsed)
+        return NULL;
+
+    data_1 = OpenAPI_mbs_subscription_data_1_parseFromJSON(parsed);
+    cJSON_Delete(parsed);
+    return data_1;
+}
+
+void udr_mbs_subscription_data_1_free(OpenAPI_mbs_subscription_data_1_t *data)
+{
+    OpenAPI_mbs_subscription_data_1_free(data);
+}
+
+bool udr_mbs_subscription_data_provisioned(const ogs_subscription_data_t *subscription_data)
+{
+    ogs_assert(subscription_data);
+
+    return subscription_data->mbs_allowed ||
+        subscription_data->num_of_mbs_allowed_session_id > 0 ||
+        subscription_data->num_of_ue_mbs_assistance_info > 0;
+}

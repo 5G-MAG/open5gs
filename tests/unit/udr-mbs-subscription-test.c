@@ -134,6 +134,62 @@ static void test_a9dc8787e6f7_ue_mbs_assistance_info(void)
     udr_mbs_subscription_data_free(data);
 }
 
+
+/*
+ * Case 6b45069f2105 (card 422, shall): the MBS subscription data goes in the ProvisionedDataSets as mbsSubscriptionData.
+ * TS 29.505 V19.6.0 clause 5.4.2.8: “mbsSubscriptionData | MbsSubscriptionData | O | 0..1 | 5MBS Subscription Data”
+ */
+static void test_6b45069f2105_provisioned_data_sets_member(void)
+{
+    ogs_subscription_data_t sd;
+    OpenAPI_mbs_subscription_data_1_t *data;
+    cJSON *json, *list;
+
+    memset(&sd, 0, sizeof(sd));
+    sd.mbs_allowed = true;
+    set_id(&sd.mbs_allowed_session_id[0], "000001", "001", "01");
+    sd.num_of_mbs_allowed_session_id = 1;
+    set_id(&sd.ue_mbs_assistance_info[0], "00000a", "999", "70");
+    sd.num_of_ue_mbs_assistance_info = 1;
+
+    data = udr_mbs_subscription_data_1_build(&sd);
+    CHECK(data);
+    json = data ? OpenAPI_mbs_subscription_data_1_convertToJSON(data) : NULL;
+    CHECK(json && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json, "mbsAllowed")));
+    list = json ? cJSON_GetObjectItemCaseSensitive(json, "mbsSessionIdList") : NULL;
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    CHECK(list && is_tmgi(cJSON_GetArrayItem(list, 0), "000001", "001", "01"));
+    list = json ? cJSON_GetObjectItemCaseSensitive(json, "ueMbsAssistanceInfo") : NULL;
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    CHECK(list && is_tmgi(cJSON_GetArrayItem(list, 0), "00000a", "999", "70"));
+    cJSON_Delete(json);
+    udr_mbs_subscription_data_1_free(data);
+}
+
+/*
+ * TS 29.505 V19.6.0 clause 5.2.26.3.1: “If not included, all provisioned data sets shall be returned.”
+ */
+static void test_6b45069f2105_all_provisioned_data_sets(void)
+{
+    ogs_subscription_data_t sd;
+
+    memset(&sd, 0, sizeof(sd));
+    CHECK(!udr_mbs_subscription_data_provisioned(&sd));
+
+    sd.mbs_allowed = true;
+    CHECK(udr_mbs_subscription_data_provisioned(&sd));
+
+    sd.mbs_allowed = false;
+    set_id(&sd.mbs_allowed_session_id[0], "000001", "001", "01");
+    sd.num_of_mbs_allowed_session_id = 1;
+    CHECK(udr_mbs_subscription_data_provisioned(&sd));
+
+    memset(&sd, 0, sizeof(sd));
+    set_id(&sd.ue_mbs_assistance_info[0], "00000a", "999", "70");
+    sd.num_of_ue_mbs_assistance_info = 1;
+    CHECK(udr_mbs_subscription_data_provisioned(&sd));
+}
+
 int main(void)
 {
     ogs_core_initialize();
@@ -141,6 +197,8 @@ int main(void)
 
     test_mbs_allowed_and_session_ids();
     test_a9dc8787e6f7_ue_mbs_assistance_info();
+    test_6b45069f2105_provisioned_data_sets_member();
+    test_6b45069f2105_all_provisioned_data_sets();
 
     ogs_core_terminate();
     printf("udr-mbs-subscription: %d checks, %d failed\n", checks, failures);

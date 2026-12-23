@@ -40,6 +40,19 @@ extern "C" {
 OpenAPI_mbs_subscription_data_t *udr_mbs_subscription_data_build(const ogs_subscription_data_t *subscription_data);
 void udr_mbs_subscription_data_free(OpenAPI_mbs_subscription_data_t *data);
 
+/*
+ * The same data as the "mbsSubscriptionData" of the ProvisionedDataSets (TS 29.505 clause 5.4.2.8), which the generated
+ * model types apart from the MbsSubscriptionData above; the caller frees it with udr_mbs_subscription_data_1_free().
+ */
+OpenAPI_mbs_subscription_data_1_t *udr_mbs_subscription_data_1_build(const ogs_subscription_data_t *subscription_data);
+void udr_mbs_subscription_data_1_free(OpenAPI_mbs_subscription_data_1_t *data);
+
+/*
+ * Whether the record has MBS subscription data: the data set "MBS" is part of "all provisioned data sets" only then (a UE
+ * with no MBS data is a UE that is not allowed, which is the default of mbsAllowed).
+ */
+bool udr_mbs_subscription_data_provisioned(const ogs_subscription_data_t *subscription_data);
+
 #ifdef __cplusplus
 }
 #endif

@@ -125,6 +125,8 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_smf_registration_free(message->SmfRegistration);
     if (message->ProvisionedDataSets)
         OpenAPI_provisioned_data_sets_free(message->ProvisionedDataSets);
+    if (message->SubscriptionDataSets)
+        OpenAPI_subscription_data_sets_free(message->SubscriptionDataSets);
     if (message->Nssai)
         OpenAPI_nssai_free(message->Nssai);
     if (message->AccessAndMobilitySubscriptionData)
@@ -1709,6 +1711,10 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->ProvisionedDataSets) {
         item = OpenAPI_provisioned_data_sets_convertToJSON(
                 message->ProvisionedDataSets);
+        ogs_assert(item);
+    } else if (message->SubscriptionDataSets) {
+        item = OpenAPI_subscription_data_sets_convertToJSON(
+                message->SubscriptionDataSets);
         ogs_assert(item);
     } else if (message->Nssai) {
         item = OpenAPI_nssai_convertToJSON(message->Nssai);

@@ -194,3 +194,13 @@ udr_mbs_subscription_unit_exe = executable('udr-mbs-subscription',
     dependencies : libudr_dep)
 
 test('udr-mbs-subscription', udr_mbs_subscription_unit_exe, is_parallel : false, suite: 'unit')
+
+# The SubscriptionDataSets of the UDM (TS 29.503 clause 6.1.3.11) made from the ProvisionedDataSets of the UDR (TS 29.505 clause 5.4.2.8)
+udm_subscription_data_sets_unit_exe = executable('udm-subscription-data-sets',
+    sources : files('udm-subscription-data-sets-test.c'),
+    include_directories : include_directories('../../src/udm'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudm_dep)
+
+test('udm-subscription-data-sets', udm_subscription_data_sets_unit_exe, is_parallel : false, suite: 'unit')
+

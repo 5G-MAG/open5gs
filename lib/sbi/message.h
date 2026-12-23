@@ -437,6 +437,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_DATASET_NAME_AM                    "AM"
 #define OGS_SBI_PARAM_DATASET_NAME_SMF_SEL               "SMF_SEL"
 #define OGS_SBI_PARAM_DATASET_NAME_SM                    "SM"
+#define OGS_SBI_PARAM_DATASET_NAME_MBS                   "MBS"
 #define OGS_SBI_MAX_NUM_OF_DATASETNAMES                   8
 #define OGS_SBI_PARAM_TMGI_LIST                     "tmgi-list"
 
@@ -635,6 +636,7 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_amf3_gpp_access_registration_modification_t
         *Amf3GppAccessRegistrationModification;
     OpenAPI_provisioned_data_sets_t *ProvisionedDataSets;
+    OpenAPI_subscription_data_sets_t *SubscriptionDataSets;
     OpenAPI_nssai_t *Nssai;
     OpenAPI_access_and_mobility_subscription_data_t
         *AccessAndMobilitySubscriptionData;

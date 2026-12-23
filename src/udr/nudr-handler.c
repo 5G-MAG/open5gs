@@ -486,6 +486,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
     bool processAmData = false;
     bool processSmfSel = false;
     bool processSmData = false;
+    bool processMbsData = false;
     bool returnProvisionedData = false;
 
     ogs_sbi_message_t sendmsg;
@@ -647,6 +648,10 @@ bool udr_nudr_dr_handle_subscription_provisioned(
                     processSmData = true;
                     validParams = true;
                     break;
+                CASE(OGS_SBI_PARAM_DATASET_NAME_MBS)
+                    processMbsData = true;
+                    validParams = true;
+                    break;
                 DEFAULT
                     ogs_error("Unexpected dataset-name! [%s]",
                             recvmsg->param.dataset_names[i]);
@@ -661,6 +666,13 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             processAmData = true;
             processSmfSel = true;
             processSmData = true;
+            /*
+             * All the provisioned data sets are returned, and the MBS
+             * subscription data is one of them when the UE has any.
+             * Basis: 3GPP TS 29.505 V19.6.0, clause 5.2.26.3.1.
+             */
+            processMbsData = udr_mbs_subscription_data_provisioned(
+                    &subscription_data);
         }
     }
 
@@ -1179,6 +1191,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
     /* Build Provisioned Data Sets */
     if (returnProvisionedData) {
         OpenAPI_provisioned_data_sets_t ProvisionedDataSets;
+        OpenAPI_mbs_subscription_data_1_t *MbsSubscriptionData1 = NULL;
 
         memset(&ProvisionedDataSets, 0,
                 sizeof(ProvisionedDataSets));
@@ -1192,12 +1205,26 @@ bool udr_nudr_dr_handle_subscription_provisioned(
         if (processSmData) {
             ProvisionedDataSets.sm_data = &smSubsData;
         }
+        if (processMbsData) {
+            /*
+             * The data set "MBS" of the provisioned data is the
+             * mbsSubscriptionData member, as the 5mbs-data resource gives it.
+             * Basis: 3GPP TS 29.505 V19.6.0, clause 5.4.2.8.
+             */
+            MbsSubscriptionData1 =
+                udr_mbs_subscription_data_1_build(&subscription_data);
+            ogs_assert(MbsSubscriptionData1);
+            ProvisionedDataSets.mbs_subscription_data = MbsSubscriptionData1;
+        }
         memset(&sendmsg, 0, sizeof(sendmsg));
         sendmsg.ProvisionedDataSets = &ProvisionedDataSets;
 
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
         ogs_assert(response);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+        if (MbsSubscriptionData1)
+            udr_mbs_subscription_data_1_free(MbsSubscriptionData1);
     }
 
     /* Free resources used above */
