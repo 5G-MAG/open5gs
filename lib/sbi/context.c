@@ -2251,9 +2251,14 @@ static ogs_sbi_client_t *nf_instance_find_client(
         break;
     }
 
-    /* At this point, CLIENT selection method is very simple. */
-    if (nf_instance->num_of_ipv4) addr = nf_instance->ipv4[0];
-    if (nf_instance->num_of_ipv6) addr6 = nf_instance->ipv6[0];
+    /*
+     * One of the addresses is taken at random, so that no address is overloaded.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+     */
+    if (nf_instance->num_of_ipv4)
+        addr = nf_instance->ipv4[ogs_random32() % nf_instance->num_of_ipv4];
+    if (nf_instance->num_of_ipv6)
+        addr6 = nf_instance->ipv6[ogs_random32() % nf_instance->num_of_ipv6];
 
     if (port) {
         if (addr)
@@ -2287,14 +2292,25 @@ static void nf_service_associate_client(ogs_sbi_nf_service_t *nf_service)
 {
     ogs_sbi_client_t *client = NULL;
     ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+    char *fqdn = nf_service->fqdn;
     uint16_t port = 0;
+    int index = 0;
 
     ogs_assert(nf_service->scheme);
 
-    /* At this point, CLIENT selection method is very simple. */
+    /*
+     * With TLS the FQDN of the NF service is used, else that of the NF profile.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+     */
+    if (!fqdn && nf_service->scheme == OpenAPI_uri_scheme_https &&
+            nf_service->nf_instance)
+        fqdn = nf_service->nf_instance->fqdn;
+
+    /* One of the addresses is taken at random (the same clause). */
     if (nf_service->num_of_addr) {
-        addr = nf_service->addr[0].ipv4;
-        addr6 = nf_service->addr[0].ipv6;
+        index = ogs_random32() % nf_service->num_of_addr;
+        addr = nf_service->addr[index].ipv4;
+        addr6 = nf_service->addr[index].ipv6;
 
         /*
          * Added support for using custom port numbers with FQDN.
@@ -2306,17 +2322,17 @@ static void nf_service_associate_client(ogs_sbi_nf_service_t *nf_service)
          * This ensures that services using non-default ports can be accessed
          * correctly, regardless of whether TLS is enabled or not.
          */
-        if (nf_service->addr[0].is_port)
-            port = nf_service->addr[0].port;
+        if (nf_service->addr[index].is_port)
+            port = nf_service->addr[index].port;
     }
 
-    if (nf_service->fqdn || addr || addr6) {
+    if (fqdn || addr || addr6) {
         client = ogs_sbi_client_find(
-                nf_service->scheme, nf_service->fqdn, port, addr, addr6);
+                nf_service->scheme, fqdn, port, addr, addr6);
         if (!client) {
             ogs_debug("%s: ogs_sbi_client_add()", OGS_FUNC);
             client = ogs_sbi_client_add(
-                    nf_service->scheme, nf_service->fqdn, port, addr, addr6);
+                    nf_service->scheme, fqdn, port, addr, addr6);
             if (!client) {
                 ogs_error("%s: ogs_sbi_client_add() failed", OGS_FUNC);
                 return;
