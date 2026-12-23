@@ -401,6 +401,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_GUAMI                         "guami"
 #define OGS_SBI_PARAM_SNSSAIS                       "snssais"
 #define OGS_SBI_PARAM_TAI                           "tai"
+#define OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES        "required-pfcp-features"
+#define OGS_SBI_PARAM_MBSMF_SERVING_AREA            "mbsmf-serving-area"
 #define OGS_SBI_PARAM_SLICE_INFO_REQUEST_FOR_PDU_SESSION \
         "slice-info-request-for-pdu-session"
 #define OGS_SBI_PARAM_FIELDS                        "fields"
@@ -536,6 +538,11 @@ typedef struct ogs_sbi_discovery_option_s {
     char *hnrf_uri;
 
     uint64_t requester_features;
+
+    /* the PFCP features a UPF or MB-UPF has to support (hexadecimal, as supportedPfcpFeatures), and the serving area
+     * of the MB-SMF an MB-UPF is to serve */
+    char *required_pfcp_features;
+    char *mbsmf_serving_area;
 } ogs_sbi_discovery_option_t;
 
 typedef struct ogs_sbi_message_s {
@@ -831,6 +838,10 @@ char *ogs_sbi_discovery_option_build_guami(
 int ogs_sbi_discovery_option_parse_guami(
         ogs_sbi_discovery_option_t *discovery_option, char *guami);
 
+void ogs_sbi_discovery_option_set_required_pfcp_features(
+        ogs_sbi_discovery_option_t *discovery_option, const char *features);
+void ogs_sbi_discovery_option_set_mbsmf_serving_area(
+        ogs_sbi_discovery_option_t *discovery_option, const char *serving_area);
 void ogs_sbi_discovery_option_set_tai(
         ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai);
 char *ogs_sbi_discovery_option_build_tai(

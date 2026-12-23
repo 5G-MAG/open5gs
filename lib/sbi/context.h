@@ -490,6 +490,21 @@ typedef struct ogs_sbi_mb_smf_info_s {
     } tmgi_range[OGS_SBI_MAX_NUM_OF_TMGI_RANGE];
 } ogs_sbi_mb_smf_info_t;
 
+/*
+ * MbUpfInfo of an MB-UPF: the S-NSSAIs with their DNNs and the TAIs it can serve (as an SmfInfo has them, kept in the same
+ * structure), the MB-SMF service areas it can serve and the PFCP features it supports.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.94.
+ */
+#define OGS_SBI_MAX_NUM_OF_MB_SMF_SERVING_AREA  8
+typedef struct ogs_sbi_mb_upf_info_s {
+    ogs_sbi_smf_info_t served;
+
+    int num_of_mb_smf_serving_area;
+    char *mb_smf_serving_area[OGS_SBI_MAX_NUM_OF_MB_SMF_SERVING_AREA];
+
+    char *supported_pfcp_features;      /* hexadecimal, as in the model; NULL when the profile has none */
+} ogs_sbi_mb_upf_info_t;
+
 typedef struct ogs_sbi_scp_info_s {
     ogs_port_t http, https;
 
@@ -537,6 +552,7 @@ typedef struct ogs_sbi_nf_info_s {
     union {
         ogs_sbi_smf_info_t smf;
         ogs_sbi_mb_smf_info_t mb_smf;
+        ogs_sbi_mb_upf_info_t mb_upf;
         ogs_sbi_amf_info_t amf;
         ogs_sbi_scp_info_t scp;
         ogs_sbi_sepp_info_t sepp;

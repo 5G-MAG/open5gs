@@ -42,6 +42,12 @@ bool ogs_nnrf_handle_mb_smf_info(
 OpenAPI_list_t *ogs_nnrf_build_mb_smf_info_list(ogs_sbi_nf_instance_t *nf_instance);
 void ogs_nnrf_free_mb_smf_info_list(OpenAPI_list_t *MbSmfInfoList);
 
+/* The TAIs and the TAI ranges of an MbSmfInfo or an MbUpfInfo, which are those of an SmfInfo, as the model and as \p served */
+OpenAPI_list_t *ogs_nnrf_build_served_tai_list(const ogs_sbi_smf_info_t *served);
+OpenAPI_list_t *ogs_nnrf_build_served_tai_range_list(const ogs_sbi_smf_info_t *served);
+bool ogs_nnrf_handle_served_tai(
+        ogs_sbi_smf_info_t *served, OpenAPI_list_t *tai_list, OpenAPI_list_t *tai_range_list);
+
 #ifdef __cplusplus
 }
 #endif

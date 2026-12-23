@@ -641,6 +641,225 @@ static void test_mb_smf_info_kept_by_the_nrf(void)
     reset_nf_instances();
 }
 
+/* a discovery request of an SMF for an MB-UPF: the S-NSSAI, the DNN, the serving area of its MB-SMF and the PFCP features */
+static bool mb_upf_discovery_matches(ogs_sbi_nf_instance_t *nf_instance, const char *serving_area, const char *features)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_s_nssai_t s_nssai;
+    bool matched;
+
+    memset(&s_nssai, 0, sizeof(s_nssai));
+    s_nssai.sst = 1;
+    s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    ogs_sbi_discovery_option_add_snssais(option, &s_nssai);
+    ogs_sbi_discovery_option_set_dnn(option, (char *)"internet");
+    if (serving_area)
+        ogs_sbi_discovery_option_set_mbsmf_serving_area(option, serving_area);
+    if (features)
+        ogs_sbi_discovery_option_set_required_pfcp_features(option, features);
+    matched = ogs_sbi_discovery_option_is_matched(nf_instance, OpenAPI_nf_type_SMF, option);
+    ogs_sbi_discovery_option_free(option);
+    return matched;
+}
+
+/*
+ * The MbUpfInfo of a registered MB-UPF is kept as it was sent (the S-NSSAIs with their DNNs, the TAIs, the MB-SMF service
+ * areas and the PFCP features), the profile the NRF returns holds it again, and a discovery of an MB-UPF by S-NSSAI, DNN,
+ * TAI, serving area of the MB-SMF and required PFCP features selects the MB-UPFs that serve them.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.94: “The MB-SMF service area(s) the MB-UPF can serve. If not provided, the MB-UPF can serve any MB-SMF service area.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When required-pfcp-features is used as query parameter, the NRF shall return a list of candidate UPFs supporting all the required PFCP features.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF may also return UPF profiles not including the "SupportedPfcpFeatures" attribute (e.g. pre-Rel-17 UPFs) but matching the other query parameters.”
+ */
+static void test_mb_upf_info_kept_by_the_nrf(void)
+{
+    ogs_sbi_nf_instance_t *mbupf, *stored;
+    ogs_sbi_nf_info_t *nf_info;
+    OpenAPI_nf_profile_t *profile, *parsed_profile = NULL, *again;
+    OpenAPI_mb_upf_info_t *info = NULL;
+    char *text;
+    cJSON *json;
+
+    mbupf = ogs_sbi_nf_instance_add();
+    CHECK(mbupf != NULL);
+    if (!mbupf)
+        return;
+    ogs_sbi_nf_instance_set_id(mbupf, (char *)"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c001");
+    ogs_sbi_nf_instance_set_type(mbupf, OpenAPI_nf_type_MB_UPF);
+    ogs_sbi_nf_instance_set_status(mbupf, OpenAPI_nf_status_REGISTERED);
+    nf_info = ogs_sbi_nf_info_add(&mbupf->nf_info_list, OpenAPI_nf_type_MB_UPF);
+    CHECK(nf_info != NULL);
+    if (!nf_info) {
+        ogs_sbi_nf_instance_remove(mbupf);
+        return;
+    }
+    nf_info->mb_upf.served.num_of_slice = 1;
+    nf_info->mb_upf.served.slice[0].s_nssai.sst = 1;
+    nf_info->mb_upf.served.slice[0].s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    nf_info->mb_upf.served.slice[0].num_of_dnn = 1;
+    nf_info->mb_upf.served.slice[0].dnn[0] = ogs_strdup("internet");
+    nf_info->mb_upf.num_of_mb_smf_serving_area = 2;
+    nf_info->mb_upf.mb_smf_serving_area[0] = ogs_strdup("area-1");
+    nf_info->mb_upf.mb_smf_serving_area[1] = ogs_strdup("area-2");
+    nf_info->mb_upf.supported_pfcp_features = ogs_strdup("0a01");
+    nf_info->mb_upf.served.num_of_nr_tai = 1;
+    ogs_plmn_id_build(&nf_info->mb_upf.served.nr_tai[0].plmn_id, 1, 1, 2);
+    nf_info->mb_upf.served.nr_tai[0].tac.v = 7;
+
+    /* what the MB-UPF sends */
+    profile = ogs_nnrf_nfm_build_nf_profile(mbupf, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(profile != NULL);
+    if (!profile) {
+        ogs_sbi_nf_instance_remove(mbupf);
+        return;
+    }
+    CHECK(profile->mb_upf_info_list != NULL && profile->mb_upf_info_list->count == 1);
+    if (profile->mb_upf_info_list && profile->mb_upf_info_list->count == 1) {
+        OpenAPI_map_t *entry = profile->mb_upf_info_list->first->data;
+
+        info = entry ? entry->value : NULL;
+    }
+    CHECK(info != NULL);
+    if (info) {
+        CHECK(info->s_nssai_mb_upf_info_list != NULL && info->s_nssai_mb_upf_info_list->count == 1);
+        CHECK(info->mb_smf_serving_area != NULL && info->mb_smf_serving_area->count == 2);
+        CHECK(info->tai_list != NULL && info->tai_list->count == 1);
+        CHECK(info->tai_range_list == NULL);
+        CHECK(info->supported_pfcp_features != NULL);
+        CHECK_STR("0a01", info->supported_pfcp_features);
+    }
+
+    /* what the NRF receives: the JSON text of the profile, parsed, then stored in an NF instance of its own */
+    json = OpenAPI_nf_profile_convertToJSON(profile);
+    CHECK(json != NULL);
+    text = json ? cJSON_PrintUnformatted(json) : NULL;
+    if (json)
+        cJSON_Delete(json);
+    if (text) {
+        json = cJSON_Parse(text);
+        parsed_profile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        cJSON_free(text);
+    }
+    CHECK(parsed_profile != NULL);
+    stored = ogs_sbi_nf_instance_add();
+    CHECK(stored != NULL);
+    if (parsed_profile && stored) {
+        ogs_sbi_nf_instance_set_id(stored, parsed_profile->nf_instance_id);
+        CHECK(ogs_nnrf_nfm_handle_nf_profile(stored, parsed_profile) == true);
+
+        nf_info = ogs_sbi_nf_info_find(&stored->nf_info_list, OpenAPI_nf_type_MB_UPF);
+        CHECK(nf_info != NULL);
+        if (nf_info) {
+            CHECK(nf_info->mb_upf.served.num_of_slice == 1);
+            CHECK(nf_info->mb_upf.served.slice[0].num_of_dnn == 1);
+            CHECK_STR("internet", nf_info->mb_upf.served.slice[0].dnn[0]);
+            CHECK(nf_info->mb_upf.num_of_mb_smf_serving_area == 2);
+            CHECK_STR("area-2", nf_info->mb_upf.mb_smf_serving_area[1]);
+            CHECK(nf_info->mb_upf.served.num_of_nr_tai == 1 && nf_info->mb_upf.served.nr_tai[0].tac.v == 7);
+            CHECK_STR("0a01", nf_info->mb_upf.supported_pfcp_features);
+        }
+
+        /* the profile the NRF builds from what it stored carries the same MbUpfInfo */
+        again = ogs_nnrf_nfm_build_nf_profile(stored, OpenAPI_service_name_NULL, NULL, false);
+        CHECK(again != NULL && again->mb_upf_info_list != NULL && again->mb_upf_info_list->count == 1);
+        if (again)
+            ogs_nnrf_nfm_free_nf_profile(again);
+
+        /* the S-NSSAI, the DNN and the TAI of a discovery request select the MB-UPF that serves them */
+        if (nf_info) {
+            ogs_plmn_id_t plmn_id = nf_info->mb_upf.served.nr_tai[0].plmn_id;
+
+            CHECK(discovery_matches(stored, &plmn_id, 1, "internet", 7) == true);
+            CHECK(discovery_matches(stored, &plmn_id, 1, "internet", 8) == false);
+            CHECK(discovery_matches(stored, &plmn_id, 1, "ims", 7) == false);
+            CHECK(discovery_matches(stored, &plmn_id, 2, "internet", 7) == false);
+        }
+
+        /* the MB-SMF service area: the MB-UPF that names areas serves those, one that names none serves any */
+        CHECK(mb_upf_discovery_matches(stored, "area-1", NULL) == true);
+        CHECK(mb_upf_discovery_matches(stored, "area-2", NULL) == true);
+        CHECK(mb_upf_discovery_matches(stored, "area-3", NULL) == false);
+        CHECK(mb_upf_discovery_matches(stored, NULL, NULL) == true);
+
+        /* the PFCP features: all that are required have to be supported (0a01: bits 2 and 4 of the first octet, bit 1 of the second) */
+        CHECK(mb_upf_discovery_matches(stored, NULL, "0a01") == true);
+        CHECK(mb_upf_discovery_matches(stored, NULL, "0200") == true);
+        CHECK(mb_upf_discovery_matches(stored, NULL, "0001") == true);
+        CHECK(mb_upf_discovery_matches(stored, NULL, "0400") == false);
+        CHECK(mb_upf_discovery_matches(stored, NULL, "0002") == false);
+        CHECK(mb_upf_discovery_matches(stored, NULL, "000001") == false);
+        CHECK(mb_upf_discovery_matches(stored, "area-1", "0a01") == true);
+        CHECK(mb_upf_discovery_matches(stored, "area-3", "0a01") == false);
+
+        /* a profile without supportedPfcpFeatures is not left out, and without serving areas serves any */
+        if (nf_info) {
+            ogs_free(nf_info->mb_upf.supported_pfcp_features);
+            nf_info->mb_upf.supported_pfcp_features = NULL;
+            CHECK(mb_upf_discovery_matches(stored, NULL, "ff") == true);
+            ogs_free(nf_info->mb_upf.mb_smf_serving_area[0]);
+            ogs_free(nf_info->mb_upf.mb_smf_serving_area[1]);
+            nf_info->mb_upf.num_of_mb_smf_serving_area = 0;
+            CHECK(mb_upf_discovery_matches(stored, "area-9", NULL) == true);
+        }
+        ogs_sbi_nf_instance_remove(stored);
+    }
+
+    if (parsed_profile)
+        OpenAPI_nf_profile_free(parsed_profile);
+    ogs_nnrf_nfm_free_nf_profile(profile);
+    ogs_sbi_nf_instance_remove(mbupf);
+}
+
+/*
+ * The required PFCP features and the MB-SMF serving area travel in the query of a discovery request: a request built from a
+ * discovery option has them, one that is parsed gives the same option, and features that are not hexadecimal octets are not taken.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If included, this IE shall contain the serving area of the MB-SMF. It may be included if the target NF type is "MB-UPF".”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.13: “Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F" and each two characters shall represent one octet of "UP Function Features" IE (starting from Octet 5, to higher octets).”
+ */
+static void test_mb_upf_discovery_query(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+
+    ogs_sbi_discovery_option_set_required_pfcp_features(option, "zz");
+    CHECK(option->required_pfcp_features == NULL);
+    ogs_sbi_discovery_option_set_required_pfcp_features(option, "abc");
+    CHECK(option->required_pfcp_features == NULL);
+    ogs_sbi_discovery_option_set_required_pfcp_features(option, "0aFF");
+    CHECK_STR("0aFF", option->required_pfcp_features);
+    ogs_sbi_discovery_option_set_mbsmf_serving_area(option, "area-1");
+
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_MB_UPF, OpenAPI_nf_type_SMF, option);
+    CHECK(request != NULL);
+    if (request) {
+        const char *v = ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES);
+
+        CHECK(v != NULL && strcmp(v, "0aFF") == 0);
+        v = ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_MBSMF_SERVING_AREA);
+        CHECK(v != NULL && strcmp(v, "area-1") == 0);
+
+        /* the path the NRF's server receives it on (the client sets it when it sends) */
+        if (!request->h.uri)
+            request->h.uri = ogs_strdup("/nnrf-disc/v1/nf-instances");
+        memset(&parsed, 0, sizeof(parsed));
+        CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+        CHECK(parsed.param.discovery_option != NULL);
+        if (parsed.param.discovery_option) {
+            CHECK(parsed.param.discovery_option->required_pfcp_features != NULL);
+            CHECK_STR("0aFF", parsed.param.discovery_option->required_pfcp_features);
+            CHECK(parsed.param.discovery_option->mbsmf_serving_area != NULL);
+            CHECK_STR("area-1", parsed.param.discovery_option->mbsmf_serving_area);
+        }
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -654,6 +873,8 @@ int main(void)
     test_no_mb_smf_without_the_nmbsmf_services();
     test_mb_smf_info_of_the_profile();
     test_mb_smf_info_kept_by_the_nrf();
+    test_mb_upf_info_kept_by_the_nrf();
+    test_mb_upf_discovery_query();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
