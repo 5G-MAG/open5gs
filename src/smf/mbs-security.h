@@ -83,6 +83,10 @@ void smf_mbs_security_attach_containers(ogs_list_t *list);
  * \p mbs_sess: the Received MBS container with the TMGI and the MBS security container, the decision "MBS security information
  * update". NULL when the session has no TMGI or no security context to give. The PTI is not assigned (a command the network starts). */
 ogs_pkbuf_t *smf_mbs_security_build_update_command(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+/* The same command for the session \p tmgi of the security context \p security_context (the one the SMF holds as the consumer of the
+ * context of a session of another MB-SMF); NULL when either is NULL, or the context has no key set to give. */
+ogs_pkbuf_t *smf_mbs_security_build_update_command_for(smf_sess_t *sess, const ogs_tmgi_t *tmgi,
+        const OpenAPI_mbs_security_context_t *security_context);
 
 /* The MSK of the multicast MBS session was updated: every PDU session that joined it gets a PDU Session Modification Command with the
  * Received MBS container of the decision "MBS security information update", the TMGI and the MBS security container. Returns the

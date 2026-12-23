@@ -927,6 +927,12 @@ typedef struct smf_sess_s {
     ogs_list_t mbs_join_request_list;
     bool mbs_join_decided;
 
+    /* The multicast MBS sessions of the join requests that this process holds no session of and whose context of another MB-SMF is
+     * still being got (mbs-ctxcons.h): how many are pending, and whether the PDU SESSION ESTABLISHMENT ACCEPT is put off for them.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    int mbs_cons_wait;
+    bool mbs_establishment_parked;
+
     /* What the NG-RAN node of the PDU session said of its support of MBS in its last PDU session resource response (MBS Support
      * Indicator, smf_mbs_ngran_support_e of mbs-indiv.h): the MBS session data of a joined multicast MBS session is delivered
      * individually, over the N3 tunnel of the PDU session, when it does not. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */

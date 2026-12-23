@@ -30,6 +30,7 @@
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
 #include "mbs-ctxsubsc.h"
+#include "mbs-ctxcons.h"
 #include "mbs-update.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
@@ -158,6 +159,7 @@ void smf_context_init(void)
     ogs_pool_init(&smf_mbs_sess_pool, ogs_global_conf()->max.mbs.mbs_sessions);
     ogs_list_init(&self.smf_mbs_sess_list);
     ogs_list_init(&self.mbs_fsa_id_list);
+    smf_mbs_ctx_cons_init();
 
     self.supi_hash = ogs_hash_make();
     ogs_assert(self.supi_hash);
@@ -219,6 +221,7 @@ void smf_context_final(void)
     ogs_hash_destroy(self.n1n2message_hash);
     smf_mbs_sess_list_hash_destroy(self.smf_mbs_sessions_by_ssm);
     smf_mbs_sess_list_hash_destroy(self.smf_mbs_sessions_by_tmgi);
+    smf_mbs_ctx_cons_final();
 
     ogs_pool_final(&smf_ue_pool);
     ogs_pool_final(&smf_bearer_pool);
@@ -2568,6 +2571,8 @@ static void smf_sess_leave_mbs_sessions(smf_sess_t *sess)
         if (smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
             smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
     }
+    /* and from those of another MB-SMF, of which the SMF is the consumer of the context */
+    smf_mbs_ctx_cons_remove_joined_ue_everywhere(sess->id);
 }
 
 void smf_sess_remove(smf_sess_t *sess)

@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "gsm-build.h"
+#include "mbs-ctxcons.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "mbs-security.h"
@@ -292,6 +293,7 @@ void smf_mbs_security_attach_containers(ogs_list_t *list)
 
     ogs_list_for_each(list, info) {
         smf_mbs_sess_t *mbs_sess;
+        const OpenAPI_mbs_security_context_t *context = NULL;
 
         if (!info->recognized || info->operation != SMF_MBS_NAS_OPERATION_JOIN)
             continue;
@@ -305,16 +307,24 @@ void smf_mbs_security_attach_containers(ogs_list_t *list)
         if (!info->mbs_sess_found || info->rejection_cause)
             continue;
         mbs_sess = smf_mbs_sess_find_by_tmgi(&info->tmgi);
-        if (!mbs_sess || !mbs_sess->security_context)
+        if (mbs_sess) {
+            context = mbs_sess->security_context;
+        } else {
+            /* the session of another MB-SMF: the keys are those it reported to the SMF */
+            smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi);
+
+            context = smf_mbs_ctx_cons_is_ready(cons) ? cons->security_context : NULL;
+        }
+        if (!context)
             continue;
         /* A UE that is accepted into a multicast MBS session that has security protection receives the keys.
          * Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
-        info->security_container = smf_mbs_security_build_nas_container(mbs_sess->security_context,
-                &info->security_container_len);
+        info->security_container = smf_mbs_security_build_nas_container(context, &info->security_container_len);
     }
 }
 
-ogs_pkbuf_t *smf_mbs_security_build_update_command(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+ogs_pkbuf_t *smf_mbs_security_build_update_command_for(smf_sess_t *sess, const ogs_tmgi_t *tmgi,
+        const OpenAPI_mbs_security_context_t *security_context)
 {
     smf_mbs_nas_session_info_t info;
     ogs_list_t list;
@@ -322,18 +332,16 @@ ogs_pkbuf_t *smf_mbs_security_build_update_command(smf_sess_t *sess, smf_mbs_ses
     uint8_t pti;
 
     ogs_assert(sess);
-    ogs_assert(mbs_sess);
 
-    if (!mbs_sess->tmgi || !mbs_sess->security_context)
+    if (!tmgi || !security_context)
         return NULL;
 
     memset(&info, 0, sizeof(info));
     info.recognized = true;
     info.operation = SMF_MBS_NAS_OPERATION_SECURITY_UPDATE;
     info.mbs_sess_found = true;
-    info.tmgi = *mbs_sess->tmgi;
-    info.security_container = smf_mbs_security_build_nas_container(mbs_sess->security_context,
-            &info.security_container_len);
+    info.tmgi = *tmgi;
+    info.security_container = smf_mbs_security_build_nas_container(security_context, &info.security_container_len);
     if (!info.security_container)
         return NULL;
 
@@ -350,6 +358,14 @@ ogs_pkbuf_t *smf_mbs_security_build_update_command(smf_sess_t *sess, smf_mbs_ses
     ogs_free(info.security_container);
 
     return pkbuf;
+}
+
+ogs_pkbuf_t *smf_mbs_security_build_update_command(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    return smf_mbs_security_build_update_command_for(sess, mbs_sess->tmgi, mbs_sess->security_context);
 }
 
 int smf_mbs_security_send_updates(smf_mbs_sess_t *mbs_sess)

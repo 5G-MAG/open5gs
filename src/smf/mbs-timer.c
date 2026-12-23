@@ -19,6 +19,7 @@
 
 #include "mbs-timer.h"
 #include "mbs-nas.h"
+#include "mbs-ctxcons.h"
 
 /* the two digits of \p value, the first digit in the low half of the octet (semi-octet representation) */
 static uint8_t semi_octet(int value)
@@ -62,6 +63,7 @@ void smf_mbs_timer_attach_start_times(ogs_list_t *list)
 
     ogs_list_for_each(list, info) {
         smf_mbs_sess_t *mbs_sess;
+        const char *start_time = NULL;
         ogs_time_t start;
 
         if (!info->recognized || info->operation != SMF_MBS_NAS_OPERATION_JOIN)
@@ -71,13 +73,21 @@ void smf_mbs_timer_attach_start_times(ogs_list_t *list)
         if (!info->mbs_sess_found || info->rejection_cause)
             continue;
         mbs_sess = smf_mbs_sess_find_by_tmgi(&info->tmgi);
-        if (!mbs_sess || !mbs_sess->start_time || !ogs_sbi_time_from_string(&start, mbs_sess->start_time))
+        if (mbs_sess) {
+            start_time = mbs_sess->start_time;
+        } else {
+            /* the session of another MB-SMF: the start time is the one it reported to the SMF */
+            smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi);
+
+            start_time = smf_mbs_ctx_cons_is_ready(cons) ? cons->start_time : NULL;
+        }
+        if (!start_time || !ogs_sbi_time_from_string(&start, (char *)start_time))
             continue;
         /* A UE that joins before the session starts is accepted and told when it starts; the SMF may also refuse it, which this
          * SMF does not do.
          * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3, and 3GPP TS 24.501 V19.9.0, clauses 6.3.2.2 and 6.4.1.3. */
         if (start > ogs_time_now() &&
-                smf_mbs_timer_start_time_encode(mbs_sess->start_time, info->start_time))
+                smf_mbs_timer_start_time_encode(start_time, info->start_time))
             info->has_start_time = true;
     }
 }

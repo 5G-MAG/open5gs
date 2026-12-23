@@ -3511,6 +3511,20 @@ static int parse_json(ogs_sbi_message_t *message,
 
         case OGS_SBI_SERVICE_NAME_ID_NSMF_CALLBACK:
             SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY)
+                /* The ContextStatusNotify request that the MB-SMF sends to the notification URI of the SMF (the consumer of the
+                 * context of a multicast MBS session); its response, "204 No Content", has no body to parse.
+                 * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
+                if (message->res_status == 0) {
+                    message->ContextStatusNotifyReqData =
+                        OpenAPI_context_status_notify_req_data_parseFromJSON(item);
+                    if (!message->ContextStatusNotifyReqData) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                }
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_N1_N2_FAILURE_NOTIFY)
                 if (message->res_status < 300) {
                     message->N1N2MsgTxfrFailureNotification =

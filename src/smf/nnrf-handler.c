@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "mbs-ctxcons.h"
 
 void smf_nnrf_handle_nf_discover(
         ogs_sbi_xact_t *xact, ogs_sbi_message_t *recvmsg)
@@ -48,14 +49,17 @@ void smf_nnrf_handle_nf_discover(
     SearchResult = recvmsg->SearchResult;
     if (!SearchResult) {
         ogs_error("No SearchResult");
+        smf_mbs_ctx_cons_xact_failed(xact);
         return;
     }
     if (!SearchResult->validity_period) {
         ogs_error("No SearchResult->validity_period");
+        smf_mbs_ctx_cons_xact_failed(xact);
         return;
     }
     if (!SearchResult->nf_instances) {
         ogs_error("No SearchResult->nf_instances");
+        smf_mbs_ctx_cons_xact_failed(xact);
         return;
     }
 
@@ -67,8 +71,13 @@ void smf_nnrf_handle_nf_discover(
         ogs_error("(NF discover) No [%s:%s]",
                     OpenAPI_service_name_ToString(service_name),
                     OpenAPI_nf_type_ToString(requester_nf_type));
+        smf_mbs_ctx_cons_xact_failed(xact);
         return;
     }
+
+    /* the MB-SMF that supports the multicast MBS session is this SMF itself: there is no other MB-SMF to subscribe to */
+    if (smf_mbs_ctx_cons_nf_found(xact, nf_instance))
+        return;
 
     OGS_SBI_SETUP_NF_INSTANCE(
             sbi_object->service_name_array[service_name], nf_instance);

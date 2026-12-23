@@ -36,6 +36,8 @@
 #include "nmbsmf-handler.h"
 #include "mbs-subsc.h"
 #include "mbs-ctxsubsc.h"
+#include "mbs-ctxcons.h"
+#include "nas-path.h"
 #include "mbs-restore.h"
 #include "mbs-pcf.h"
 
@@ -100,6 +102,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
     ogs_nas_5gs_message_t nas_message;
     ogs_pkbuf_t *pkbuf = NULL;
+    const uint8_t *nas_data = NULL;
+    size_t nas_len = 0;
 
     smf_sm_debug(e);
 
@@ -456,6 +460,22 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         ogs_pkbuf_free(recvbuf);
         ogs_pfcp_message_free(pfcp_message);
         break;
+    case SMF_EVT_MBS_CONS_TIMEOUT:
+        smf_mbs_ctx_cons_timeout(e->mbs_sess_id, (uint32_t)e->h.sbi.state);
+        break;
+
+    case SMF_EVT_MBS_CONS_READY:
+        sess = smf_sess_find_by_id(e->sess_id);
+        if (!sess) {
+            ogs_error("Session has already been removed");
+            break;
+        }
+
+        /* only a PDU session whose ACCEPT is still put off is concerned (it may have been released in the meantime) */
+        if (sess->mbs_establishment_parked)
+            ogs_fsm_dispatch(&sess->sm, e);
+        break;
+
     case SMF_EVT_MBS_NGRAN_RESTORE:
         ogs_assert(e->mbs_ngran_restoration);
         smf_mbs_ngran_restoration_expired(e->mbs_ngran_restoration);
@@ -775,6 +795,21 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
         case OGS_SBI_SERVICE_NAME_ID_NSMF_CALLBACK:
             SWITCH(sbi_message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY)
+                /* ContextStatusNotify of the MB-SMF to the SMF that subscribed to the events of a multicast MBS session context.
+                 * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
+                SWITCH(sbi_message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    smf_mbs_ctx_cons_handle_notify(stream, &sbi_message);
+                    break;
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
+                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                END
+                break;
             CASE(OGS_SBI_RESOURCE_NAME_N1_N2_FAILURE_NOTIFY)
                 smf_namf_comm_handle_n1_n2_message_transfer_failure_notify(
                         stream, &sbi_message);
@@ -1269,11 +1304,14 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
                 SWITCH(sbi_message.h.method)
                 CASE(OGS_SBI_HTTP_METHOD_GET)
-                    if (sbi_message.res_status == OGS_SBI_HTTP_STATUS_OK)
+                    if (sbi_message.res_status == OGS_SBI_HTTP_STATUS_OK) {
                         smf_nnrf_handle_nf_discover(sbi_xact, &sbi_message);
-                    else
+                    } else {
                         ogs_error("HTTP response error [%d]",
                                 sbi_message.res_status);
+                        /* a discovery of the MB-SMF of a multicast MBS session that found none */
+                        smf_mbs_ctx_cons_xact_failed(sbi_xact);
+                    }
                     break;
 
                 DEFAULT
@@ -1744,6 +1782,28 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             END
             break;
 
+        case OpenAPI_service_name_nmbsmf_mbssession:
+            /* the answer of the MB-SMF to the ContextStatusSubscribe request of the SMF (the consumer of the context of a
+             * multicast MBS session) */
+            sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+            ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact_id <= OGS_MAX_POOL_ID);
+
+            sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+            if (!sbi_xact) {
+                /* CLIENT_WAIT timer could remove SBI transaction
+                 * before receiving SBI message */
+                ogs_error("SBI transaction has already been removed [%d]",
+                        sbi_xact_id);
+                /* a subscription that was made in the meantime is ended */
+                smf_mbs_ctx_cons_xact_answered(NULL, &sbi_message);
+                break;
+            }
+
+            smf_mbs_ctx_cons_xact_answered(sbi_xact, &sbi_message);
+            ogs_sbi_xact_remove(sbi_xact);
+            break;
+
         case OpenAPI_service_name_namf_mbs_comm:
             sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
             ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
@@ -1968,6 +2028,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         pkbuf = e->pkbuf;
         ogs_assert(pkbuf);
 
+        /* the bytes of the message as they came: the decoding pulls them, and a request that has to wait is handled again */
+        nas_data = pkbuf->data;
+        nas_len = pkbuf->len;
+
         if (ogs_nas_5gsm_decode(&nas_message, pkbuf) != OGS_OK) {
             ogs_error("ogs_nas_5gsm_decode() failed");
             ogs_pkbuf_free(pkbuf);
@@ -1977,6 +2041,15 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         sess = smf_sess_find_by_id(e->sess_id);
         if (!sess) {
             ogs_error("Session has already been removed");
+            ogs_pkbuf_free(pkbuf);
+            break;
+        }
+
+        /* A join of a multicast MBS session of which the context is being got from another MB-SMF waits for it.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+        if (e->h.sbi.data &&
+                smf_mbs_ctx_cons_park_modification(sess, &nas_message,
+                    OGS_POINTER_TO_UINT(e->h.sbi.data), nas_data, nas_len)) {
             ogs_pkbuf_free(pkbuf);
             break;
         }

@@ -30,6 +30,7 @@
 #include "n4mb-handler.h"
 #include "ngap-build.h"
 #include "mbs-ctxsubsc.h"
+#include "mbs-ctxcons.h"
 #include "nmbsmf-handler.h"
 #include "namf-build.h"
 #include "namf-handler.h"
@@ -10447,6 +10448,841 @@ static void test_mbs_security_context_n1(void)
     indiv_fixture_final(&f);
 }
 
+/*
+ * The SMF as the consumer of the context of a multicast MBS session of another MB-SMF (mbs-ctxcons.h).
+ *
+ * The MB-SMF of these tests is the provider of this same code (smf_nmbsmf_handle_context_status_subscribe(), the notification
+ * builders and the unsubscribe handler), which answers on a stream of the test's own; its requests and answers go through the wire
+ * form (the SBI library builds and parses them) before the other side takes them.
+ */
+static ogs_sockaddr_t *cons_smf_addr, *cons_mbsmf_addr;
+static ogs_sbi_server_t cons_smf_server, cons_mbsmf_server;
+static ogs_sbi_server_actions_t cons_actions;
+static struct {
+    ogs_sbi_stream_common_t common;
+} cons_stream;
+
+static struct {
+    int count;                      /* answers sent on the stream */
+    ogs_sbi_response_t *response;   /* the last one, kept for the checks */
+} cons_answer;
+
+static struct {
+    int count;                      /* ContextStatusUnsubscribe requests of the SMF */
+    char *method, *uri;             /* the last one */
+} cons_unsub;
+
+static bool cons_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    cons_answer.count++;
+    if (cons_answer.response)
+        ogs_sbi_response_free(cons_answer.response);
+    cons_answer.response = response;
+    return true;
+}
+
+static void cons_answer_reset(void)
+{
+    if (cons_answer.response)
+        ogs_sbi_response_free(cons_answer.response);
+    memset(&cons_answer, 0, sizeof(cons_answer));
+}
+
+static void cons_unsub_reset(void)
+{
+    if (cons_unsub.method)
+        ogs_free(cons_unsub.method);
+    if (cons_unsub.uri)
+        ogs_free(cons_unsub.uri);
+    memset(&cons_unsub, 0, sizeof(cons_unsub));
+}
+
+static bool cons_capture_unsubscribe(ogs_sbi_client_t *client, ogs_sbi_request_t *request)
+{
+    int count = cons_unsub.count + 1;
+
+    cons_unsub_reset();
+    cons_unsub.count = count;
+    cons_unsub.method = ogs_strdup(request->h.method);
+    cons_unsub.uri = ogs_strdup(request->h.uri);
+    return true;
+}
+
+/* the server of the SMF (the notification URI is built from it) is the first of the process, the unsubscribe goes nowhere */
+static void cons_env_begin(void)
+{
+    if (!cons_smf_addr) {
+        ogs_assert(OGS_OK == ogs_getaddrinfo(&cons_smf_addr, AF_INET, "127.0.0.1", 7791, 0));
+        ogs_assert(OGS_OK == ogs_getaddrinfo(&cons_mbsmf_addr, AF_INET, "127.0.0.1", 7792, 0));
+        cons_actions.send_response = cons_send_response;
+        cons_smf_server.scheme = OpenAPI_uri_scheme_http;
+        cons_smf_server.node.addr = cons_smf_addr;
+        cons_smf_server.actions = &cons_actions;
+        cons_mbsmf_server.scheme = OpenAPI_uri_scheme_http;
+        cons_mbsmf_server.node.addr = cons_mbsmf_addr;
+        cons_mbsmf_server.actions = &cons_actions;
+        cons_stream.common.server = &cons_mbsmf_server;
+    }
+    ogs_list_prepend(&ogs_sbi_self()->server_list, &cons_smf_server);
+    if (!ogs_sbi_self()->nf_instance->id)
+        ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+    smf_mbs_ctx_cons_set_unsubscribe_sender(cons_capture_unsubscribe);
+    cons_unsub_reset();
+    cons_answer_reset();
+}
+
+static void cons_env_end(void)
+{
+    ogs_list_remove(&ogs_sbi_self()->server_list, &cons_smf_server);
+    smf_mbs_ctx_cons_set_unsubscribe_sender(NULL);
+    cons_unsub_reset();
+    cons_answer_reset();
+}
+
+/* a context that an earlier test left */
+static void cons_forget(const char *service_id)
+{
+    ogs_tmgi_t tmgi;
+    smf_mbs_ctx_cons_t *cons;
+
+    make_tmgi_for_test(&tmgi, service_id);
+    cons = smf_mbs_ctx_cons_find_by_tmgi(&tmgi);
+    if (cons)
+        smf_mbs_ctx_cons_remove(cons);
+}
+
+static void cons_drain_events(void)
+{
+    smf_event_t *e = NULL;
+
+    while (ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK) {
+        ogs_event_free(e);
+        e = NULL;
+    }
+}
+
+/* the MB-SMF stand-in: a multicast MBS session that has two QoS flows, a service area, a start time, the Any UE indication and a
+ * security context */
+#define CONS_START_TIME "2099-01-02T03:04:05Z"
+
+static smf_mbs_sess_t *cons_standin(ogs_tmgi_t *tmgi, const char *service_id)
+{
+    smf_mbs_sess_t *mbs_sess = join_mbs_session(tmgi, service_id);
+    OpenAPI_mbs_service_info_t *info = NULL;
+    OpenAPI_mbs_service_area_t *api_area = NULL;
+    smf_mbs_qos_flow_t *flow;
+    uint8_t qfi = 1;
+    char text[600];
+    cJSON *json;
+
+    if (!mbs_sess)
+        return NULL;
+    json = cJSON_Parse(serv_info_2_text);
+    info = OpenAPI_mbs_service_info_parseFromJSON(json);
+    cJSON_Delete(json);
+    smf_mbs_qos_flows_from_service_info(info, &mbs_sess->mbs_qos_flow_list);
+    ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, flow)
+        flow->qfi = qfi++;
+    mbs_sess->mbs_serv_info_json = smf_mbs_service_info_to_json(info);
+    if (info)
+        OpenAPI_mbs_service_info_free(info);
+    json = cJSON_Parse(area_1_text);
+    api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+    cJSON_Delete(json);
+    smf_mbs_service_area_from_openapi(api_area, &mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area_json = smf_mbs_service_area_to_json(api_area);
+    OpenAPI_mbs_service_area_free(api_area);
+
+    mbs_sess->any_ue_ind = true;
+    mbs_sess->start_time = ogs_strdup(CONS_START_TIME);
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK);
+    smf_mbs_sess_set_security_context(mbs_sess, security_of(text));
+    return mbs_sess;
+}
+
+/* the request as the server of the receiving NF takes it: with the path as its URI */
+static void cons_to_path(ogs_sbi_request_t *request)
+{
+    char *p = request->h.uri ? strstr(request->h.uri, "://") : NULL;
+
+    if (!request->h.uri && request->h.service.name) {
+        /* a request of an NF service has no URI yet: the client composes it from the service, the version and the resource */
+        char *path = ogs_msprintf("/%s/%s", request->h.service.name, request->h.api.version);
+        int i;
+
+        for (i = 0; i < OGS_SBI_MAX_NUM_OF_RESOURCE_COMPONENT && request->h.resource.component[i]; i++) {
+            char *next = ogs_msprintf("%s/%s", path, request->h.resource.component[i]);
+
+            ogs_free(path);
+            path = next;
+        }
+        request->h.uri = path;
+    } else if (p) {
+        char *path;
+
+        p = strchr(p + 3, '/');
+        path = ogs_strdup(p ? p : "/");
+        ogs_free(request->h.uri);
+        request->h.uri = path;
+    }
+}
+
+/* The ContextStatusSubscribe request of the SMF is handled by the stand-in, and the answer by the SMF */
+static bool cons_subscribe(smf_mbs_ctx_cons_t *cons)
+{
+    ogs_sbi_request_t *request = smf_mbs_ctx_cons_build_subscribe(cons);
+    ogs_sbi_message_t message, answer;
+    bool ok = false;
+
+    CHECK(request != NULL);
+    if (!request)
+        return false;
+    cons_to_path(request);
+    memset(&message, 0, sizeof(message));
+    CHECK(ogs_sbi_parse_request(&message, request) == OGS_OK);
+    cons_answer_reset();
+    CHECK(smf_nmbsmf_handle_context_status_subscribe((ogs_sbi_stream_t *)&cons_stream, &message));
+    ogs_sbi_message_free(&message);
+    ogs_sbi_request_free(request);
+
+    CHECK(cons_answer.count == 1 && cons_answer.response && cons_answer.response->status == OGS_SBI_HTTP_STATUS_CREATED);
+    if (cons_answer.count == 1 && cons_answer.response && cons_answer.response->status == OGS_SBI_HTTP_STATUS_CREATED) {
+        cons_answer.response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+        cons_answer.response->h.uri = ogs_strdup("/nmbsmf-mbssession/v1/mbs-sessions/contexts/subscriptions");
+        memset(&answer, 0, sizeof(answer));
+        CHECK(ogs_sbi_parse_response(&answer, cons_answer.response) == OGS_OK);
+        ok = smf_mbs_ctx_cons_handle_subscribe_response(cons, &answer);
+        ogs_sbi_message_free(&answer);
+    }
+    cons_answer_reset();
+    return ok;
+}
+
+/* the subscription of the stand-in that the SMF holds the Location of */
+static smf_mbs_ctx_subsc_t *cons_subsc_of(const smf_mbs_ctx_cons_t *cons)
+{
+    const char *id = cons->subscription_uri ? strrchr(cons->subscription_uri, '/') : NULL;
+
+    return id ? smf_mbs_ctx_subsc_find_by_id(id + 1) : NULL;
+}
+
+/* The ContextStatusNotify of the stand-in for the report is handled by the SMF; the status of its answer */
+static int cons_notify_path(ogs_sbi_request_t *request, const char *path)
+{
+    ogs_sbi_message_t message;
+    int status = 0;
+
+    CHECK(request != NULL);
+    if (!request)
+        return 0;
+    cons_to_path(request);
+    if (path) {
+        ogs_free(request->h.uri);
+        request->h.uri = ogs_strdup(path);
+    }
+    memset(&message, 0, sizeof(message));
+    CHECK(ogs_sbi_parse_request(&message, request) == OGS_OK);
+    CHECK(message.h.service.name && strcmp(message.h.service.name, "nsmf-callback") == 0);
+    cons_answer_reset();
+    smf_mbs_ctx_cons_handle_notify((ogs_sbi_stream_t *)&cons_stream, &message);
+    ogs_sbi_message_free(&message);
+    ogs_sbi_request_free(request);
+    CHECK(cons_answer.count == 1);
+    status = cons_answer.response ? cons_answer.response->status : 0;
+    cons_answer_reset();
+    return status;
+}
+
+static int cons_notify(smf_mbs_ctx_subsc_t *subsc, OpenAPI_context_status_event_report_t *report)
+{
+    CHECK(subsc != NULL && report != NULL);
+    if (!subsc || !report)
+        return 0;
+    return cons_notify_path(smf_mbs_ctx_subsc_build_notify(subsc, report), NULL);
+}
+
+/* the stand-in session goes without telling the SMF (its subscription is dropped first, so that nothing is sent): what the SMF
+ * holds of it is all there is */
+static void cons_standin_gone(smf_mbs_sess_t *mbs_sess, smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_ctx_subsc_t *subsc = cons_subsc_of(cons);
+
+    if (subsc)
+        smf_mbs_ctx_subsc_remove(subsc);
+    join_mbs_session_release(mbs_sess);
+}
+
+/* The SMF subscribes for a multicast MBS session that it has no context of, with the events that 5.3.2.9.2 names.
+ *
+ * TS 29.532 V19.3.0 clause 5.3.2.9.2: “In this release of the specification, the SMF shall subscribe to the "QOS_INFO", "STATUS_INFO", "SERVICE_AREA_INFO", "SESSION_RELEASE", "SECURITY_INFO" and "MULT_TRANS_ADD_CHANGE" events, with the Reporting Mode set to "Continuous event reporting".”
+ * and the immediate report, for the events that have a status to report (the choice of the SMF: the information is wanted):
+ * TS 29.532 V19.3.0 clause 5.3.2.9.2: “Immediate Report Indication, to request to receive an immediate report in the response with the current event status;”
+ * TS 29.532 V19.3.0 clause 5.3.2.9.2: “NOTE: No immediate report is generated for the MULT_TRANS_ADD_CHANGE event type.”
+ */
+static void test_context_status_consumer_request(void)
+{
+    static const char *const names[6] = { "QOS_INFO", "STATUS_INFO", "SERVICE_AREA_INFO", "SESSION_RELEASE", "SECURITY_INFO",
+        "MULT_TRANS_ADD_CHANGE" };
+    static const bool immediate[6] = { true, true, true, false, true, false };
+    ogs_tmgi_t tmgi;
+    smf_mbs_ctx_cons_t *cons;
+    ogs_sbi_request_t *request;
+    cJSON *json = NULL, *sub, *events, *event, *notify_uri, *tmgi_json;
+    char suffix[128];
+    int i, j, seen = 0;
+
+    cons_env_begin();
+    cons_forget("AF0ECE");
+    make_tmgi_for_test(&tmgi, "AF0ECE");
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(cons != NULL);
+    if (!cons) {
+        cons_env_end();
+        return;
+    }
+    CHECK(cons->state == SMF_MBS_CONS_PENDING && !smf_mbs_ctx_cons_is_ready(cons));
+    CHECK(smf_mbs_ctx_cons_find_by_tmgi(&tmgi) == cons && smf_mbs_ctx_cons_find_by_key(cons->key) == cons &&
+            smf_mbs_ctx_cons_find_by_id(cons->id) == cons);
+
+    /* a POST to the Subscriptions collection for MBS contexts of the MB-SMF */
+    request = smf_mbs_ctx_cons_build_subscribe(cons);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(request->h.method && strcmp(request->h.method, OGS_SBI_HTTP_METHOD_POST) == 0);
+        CHECK(request->h.service.name && strcmp(request->h.service.name, "nmbsmf-mbssession") == 0 &&
+                request->h.api.version && strcmp(request->h.api.version, "v1") == 0);
+        CHECK(request->h.resource.component[0] && strcmp(request->h.resource.component[0], "mbs-sessions") == 0 &&
+                request->h.resource.component[1] && strcmp(request->h.resource.component[1], "contexts") == 0 &&
+                request->h.resource.component[2] && strcmp(request->h.resource.component[2], "subscriptions") == 0 &&
+                request->h.resource.component[3] == NULL);
+        json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+        sub = json ? cJSON_GetObjectItemCaseSensitive(json, "subscription") : NULL;
+        CHECK(sub != NULL);
+        if (sub) {
+            /* the SMF, the MBS session, the events and the notification URI, and the correlation ID that tells the context */
+            CHECK_STR(ogs_sbi_self()->nf_instance->id, cJSON_GetObjectItemCaseSensitive(sub, "nfcInstanceId")->valuestring);
+            tmgi_json = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(sub, "mbsSessionId"), "tmgi");
+            CHECK(tmgi_json != NULL);
+            if (tmgi_json)
+                CHECK_STR("AF0ECE", cJSON_GetObjectItemCaseSensitive(tmgi_json, "mbsServiceId")->valuestring);
+            CHECK_STR(cons->key, cJSON_GetObjectItemCaseSensitive(sub, "notifyCorrelationId")->valuestring);
+            notify_uri = cJSON_GetObjectItemCaseSensitive(sub, "notifyUri");
+            snprintf(suffix, sizeof(suffix), "http://127.0.0.1:7791/nsmf-callback/v1/mbs-context-status-notify/%s", cons->key);
+            CHECK(notify_uri && notify_uri->valuestring && strcmp(notify_uri->valuestring, suffix) == 0);
+
+            events = cJSON_GetObjectItemCaseSensitive(sub, "eventList");
+            CHECK(events && cJSON_GetArraySize(events) == 6);
+            cJSON_ArrayForEach(event, events) {
+                cJSON *type = cJSON_GetObjectItemCaseSensitive(event, "eventType");
+                cJSON *ind = cJSON_GetObjectItemCaseSensitive(event, "immediateReportInd");
+
+                for (i = 0; i < 6; i++) {
+                    if (type && type->valuestring && strcmp(type->valuestring, names[i]) == 0) {
+                        seen |= 1 << i;
+                        CHECK_STR("CONTINUOUS", cJSON_GetObjectItemCaseSensitive(event, "reportingMode")->valuestring);
+                        j = ind && cJSON_IsTrue(ind);
+                        CHECK(j == immediate[i]);
+                    }
+                }
+            }
+            CHECK(seen == 0x3f);
+        }
+        if (json)
+            cJSON_Delete(json);
+        ogs_sbi_request_free(request);
+    }
+
+    /* the unsubscribe has nothing to delete before the subscription exists */
+    CHECK(smf_mbs_ctx_cons_build_unsubscribe(cons) == NULL);
+
+    smf_mbs_ctx_cons_remove(cons);
+    CHECK(smf_mbs_ctx_cons_find_by_tmgi(&tmgi) == NULL);
+    cons_env_end();
+}
+
+/* The answer of the MB-SMF gives the context, and its notifications keep it.
+ *
+ * TS 29.532 V19.3.0 clause 5.3.2.9.2: “If the NF Service Consumer has requested an Immediate Report, the MB-SMF shall include the current status of the events subscribed in the response, if available:”
+ * TS 29.532 V19.3.0 clause 5.3.2.11.1: “The MB-SMF shall notify event(s) about the multicast MBS session context by using the HTTP POST method targeting the notification URI received in the subscription as shown in Figure 5.3.2.11.1-1.”
+ * TS 29.532 V19.3.0 clause 5.3.2.11.1: “On success, a "204 No Content" response shall be returned.”
+ * TS 29.532 V19.3.0 clause 5.3.2.10.1: “The NF Service Consumer (e.g. SMF) shall unsubscribe to notification of events about a multicast MBS session context by using the HTTP DELETE method as shown in Figure 5.3.2.10.1-1.”
+ */
+static void test_context_status_consumer_stand_in(void)
+{
+    ogs_tmgi_t tmgi;
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_ctx_cons_t *cons;
+    smf_mbs_ctx_subsc_t *subsc;
+    smf_mbs_ctx_qos_snapshot_t before;
+    smf_mbs_cons_flow_t *cf;
+    smf_mbs_qos_flow_t *flow;
+    OpenAPI_context_status_event_report_t *report;
+    ogs_sbi_request_t *request;
+    char text[600], *key;
+    int subscriptions = ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list);
+
+    cons_env_begin();
+    cons_forget("AF0ECE");
+    mbs_sess = cons_standin(&tmgi, MBS_JOIN_TMGI_A);
+    CHECK(mbs_sess != NULL);
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(cons != NULL);
+    if (!mbs_sess || !cons) {
+        cons_env_end();
+        return;
+    }
+
+    /* the subscription is made, and the context is what the stand-in reported */
+    CHECK(cons_subscribe(cons));
+    CHECK(smf_mbs_ctx_cons_is_ready(cons));
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list) == subscriptions + 1);
+    subsc = cons_subsc_of(cons);
+    CHECK(subsc != NULL && smf_mbs_ctx_subsc_is_about(subsc, mbs_sess));
+    CHECK(cons->subscription_uri && strncmp(cons->subscription_uri, "http://127.0.0.1:7792/nmbsmf-mbssession/v1/mbs-sessions/",
+                50) == 0 && cons->client != NULL);
+    CHECK(ogs_list_count(&cons->flow_list) == 2);
+    cf = ogs_list_first(&cons->flow_list);
+    CHECK(cf && cf->qfi == 1 && cf->five_qi == 9);
+    cf = cf ? ogs_list_next(cf) : NULL;
+    CHECK(cf && cf->qfi == 2 && cf->five_qi == 5);
+    CHECK(cons->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);       /* the stand-in has no status: active */
+    CHECK(cons->start_time && strcmp(cons->start_time, CONS_START_TIME) == 0);
+    CHECK(cons->has_any_ue_ind && cons->any_ue_ind);
+    CHECK(cons->service_area_json != NULL);
+    CHECK(cons->security_context != NULL && !smf_mbs_security_msk_differs(cons->security_context, mbs_sess->security_context));
+
+    /* the ContextStatusUnsubscribe request is a DELETE of the subscription */
+    request = smf_mbs_ctx_cons_build_unsubscribe(cons);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(request->h.method && strcmp(request->h.method, OGS_SBI_HTTP_METHOD_DELETE) == 0);
+        CHECK(request->h.uri && strcmp(request->h.uri, cons->subscription_uri) == 0);
+        ogs_sbi_request_free(request);
+    }
+
+    /* STATUS_INFO */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(cons_notify(subsc, smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_STATUS_INFO, NULL)) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(cons->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE);
+
+    /* QOS_INFO: the flow whose 5QI changed, the one that went and the new one */
+    smf_mbs_ctx_qos_snapshot(mbs_sess, &before);
+    flow = ogs_list_first(&mbs_sess->mbs_qos_flow_list);
+    flow->five_qi = 8;
+    flow = ogs_list_next(flow);
+    ogs_list_remove(&mbs_sess->mbs_qos_flow_list, flow);
+    {
+        smf_mbs_qos_flow_t *added = ogs_calloc(1, sizeof(*added));
+
+        added->qfi = 7;
+        added->five_qi = 6;
+        added->arp_present = true;
+        added->arp_priority_level = 3;
+        added->arp_may_preempt = true;
+        ogs_list_add(&mbs_sess->mbs_qos_flow_list, added);
+    }
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_QOS_INFO, &before);
+    CHECK(cons_notify(subsc, report) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_list_count(&cons->flow_list) == 2);
+    cf = ogs_list_first(&cons->flow_list);
+    CHECK(cf && cf->qfi == 1 && cf->five_qi == 8);
+    cf = cf ? ogs_list_next(cf) : NULL;
+    CHECK(cf && cf->qfi == 7 && cf->five_qi == 6 && cf->has_arp && cf->arp_priority_level == 3 && cf->arp_may_preempt &&
+            !cf->arp_preemptable);
+
+    /* MULT_TRANS_ADD_CHANGE: the new transport address of the N19mb reference point */
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001);
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+    mbs_sess->c_teid = 0x1234;
+    CHECK(!cons->has_c_teid);
+    CHECK(cons_notify(subsc, smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE,
+                    NULL)) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(cons->has_c_teid && cons->c_teid == 0x1234 && cons->has_ll_ssm &&
+            cons->ll_ssm.dest_ip_addr.addr == htobe32(0xe8000001));
+
+    /* SECURITY_INFO: the new keys replace the old ones */
+    security_text(text, sizeof(text), "k2", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK_2, SEC_MTK_ID, SEC_MTK_2);
+    smf_mbs_sess_set_security_context(mbs_sess, security_of(text));
+    CHECK(smf_mbs_security_msk_differs(cons->security_context, mbs_sess->security_context));
+    CHECK(cons_notify(subsc, smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_SECURITY_INFO, NULL)) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(cons->security_context != NULL && !smf_mbs_security_msk_differs(cons->security_context, mbs_sess->security_context));
+
+    /* a notification of a context the SMF has no subscription of is "404 Not Found", one without an event report is "400 Bad
+     * Request" */
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_STATUS_INFO, NULL);
+    request = report ? smf_mbs_ctx_subsc_build_notify(subsc, report) : NULL;
+    CHECK(cons_notify_path(request, "/nsmf-callback/v1/mbs-context-status-notify/no-such-context") ==
+            OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    request = ogs_sbi_request_new();
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    key = ogs_msprintf("/nsmf-callback/v1/mbs-context-status-notify/%s", cons->key);
+    request->h.uri = ogs_strdup(key);
+    request->http.content = ogs_strdup("{\"reportList\":[]}");
+    request->http.content_length = strlen(request->http.content);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    CHECK(cons_notify_path(request, NULL) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    ogs_free(key);
+    CHECK(smf_mbs_ctx_cons_is_ready(cons));
+
+    /* the last PDU session of the SMF in the session leaves: the SMF unsubscribes, the MB-SMF stops notifying it, and the SMF
+     * forgets the context.
+     *
+     * TS 23.247 V19.3.0 clause 7.2.2.2: “the SMF unsubscribes the notifications of the MBS Session Context status updates from the MB-SMF by invoking Nmbsmf_MBSSession_ContextStatusUnsubscribe service operation”
+     */
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(cons, 4001) && smf_mbs_ctx_cons_add_joined_ue(cons, 4002));
+    CHECK(!smf_mbs_ctx_cons_add_joined_ue(cons, 4001));     /* once */
+    CHECK(smf_mbs_ctx_cons_remove_joined_ue(cons, 4001));
+    CHECK(cons_unsub.count == 0 && smf_mbs_ctx_cons_is_ready(cons));
+    CHECK(!smf_mbs_ctx_cons_remove_joined_ue(cons, 4001));  /* it is not there any more */
+    key = ogs_strdup(cons->subscription_uri);
+    CHECK(smf_mbs_ctx_cons_remove_joined_ue(cons, 4002));
+    CHECK(cons_unsub.count == 1 && cons_unsub.method && strcmp(cons_unsub.method, OGS_SBI_HTTP_METHOD_DELETE) == 0 &&
+            cons_unsub.uri && strcmp(cons_unsub.uri, key) == 0);
+    CHECK(smf_mbs_ctx_cons_find_by_tmgi(&tmgi) == NULL);
+    /* the request is what the stand-in takes as the end of the subscription */
+    {
+        ogs_sbi_message_t message;
+
+        memset(&message, 0, sizeof(message));
+        message.h.method = (char *)OGS_SBI_HTTP_METHOD_DELETE;
+        CHECK(smf_nmbsmf_handle_context_status_unsubscribe(subsc, (ogs_sbi_stream_t *)&cons_stream, &message));
+        CHECK(cons_answer.count == 1 && cons_answer.response && cons_answer.response->status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    }
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list) == subscriptions);
+    ogs_free(key);
+
+    /* a second context: the release of the session is notified, and the SMF forgets the context (the MB-SMF ended the
+     * subscription with the session, nothing is deleted) */
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(cons != NULL && cons_subscribe(cons));
+    subsc = cons ? cons_subsc_of(cons) : NULL;
+    CHECK(subsc != NULL);
+    if (cons && subsc) {
+        smf_mbs_ctx_cons_add_joined_ue(cons, 4003);
+        CHECK(cons_notify(subsc, smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_SESSION_RELEASE,
+                        NULL)) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        CHECK(smf_mbs_ctx_cons_find_by_tmgi(&tmgi) == NULL);
+        CHECK(cons_unsub.count == 1);
+        smf_mbs_ctx_subsc_remove(subsc);
+    }
+
+    /* the stand-in does not hold the session any more: "404 Not Found", and no context is made of it (a join of the session is
+     * refused as before) */
+    join_mbs_session_release(mbs_sess);
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(cons != NULL);
+    if (cons) {
+        ogs_sbi_message_t answer;
+
+        request = smf_mbs_ctx_cons_build_subscribe(cons);
+        CHECK(request != NULL);
+        if (request) {
+            ogs_sbi_message_t message;
+
+            cons_to_path(request);
+            memset(&message, 0, sizeof(message));
+            CHECK(ogs_sbi_parse_request(&message, request) == OGS_OK);
+            cons_answer_reset();
+            smf_nmbsmf_handle_context_status_subscribe((ogs_sbi_stream_t *)&cons_stream, &message);
+            CHECK(cons_answer.count == 1 && cons_answer.response &&
+                    cons_answer.response->status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+            ogs_sbi_message_free(&message);
+            ogs_sbi_request_free(request);
+            cons_answer_reset();
+        }
+        memset(&answer, 0, sizeof(answer));
+        answer.res_status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+        CHECK(!smf_mbs_ctx_cons_handle_subscribe_response(cons, &answer));
+        CHECK(cons->state == SMF_MBS_CONS_FAILED && !smf_mbs_ctx_cons_is_ready(cons) && cons->subscription_uri == NULL);
+        smf_mbs_ctx_cons_remove(cons);
+    }
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list) == subscriptions);
+    cons_env_end();
+}
+
+/* The Received MBS container of the COMMAND (or the ACCEPT) that answers a join: copied to \p out, its length returned, 0 when
+ * the message has none */
+static int cons_command_container(uint8_t *out, int max)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    int length = 0;
+
+    if (!join_answer.n1)
+        return 0;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+            (nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT)) {
+        length = nas.gsm.pdu_session_modification_command.received_mbs_container.length;
+        if (length > max)
+            length = max;
+        memcpy(out, nas.gsm.pdu_session_modification_command.received_mbs_container.buffer, length);
+    }
+    ogs_pkbuf_free(copy);
+    return length;
+}
+
+static smf_sess_t *cons_session(smf_ue_t *smf_ue, uint8_t psi)
+{
+    smf_sess_t *sess = smf_sess_add_by_psi(smf_ue, psi);
+
+    ogs_assert(sess);
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_operational;
+    sess->session.name = ogs_strdup("internet");
+    sess->s_nssai.sst = 1;
+    sess->s_nssai.sd.v = 1;
+    ogs_plmn_id_build(&sess->serving_plmn_id, 1, 1, 2);
+    return sess;
+}
+
+/* The UEs of the SMF join a session of which the context is that of another MB-SMF: with the PDU session establishment and with a
+ * PDU session modification, authorized with the Any UE indication of the context and the subscription data of the UE, told the
+ * start time and the keys that the MB-SMF reported; the leave and the removal of the PDU session leave it, and the last one
+ * ends the subscription. A session that no MB-SMF reported is refused as before.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “The SMF considers the UE as authorized to the Multicast MBS session if the UE is authorized to use multicast MBS services, and if the MBS Session ID(s) in the PDU Session Modification Request is included in the MBS subscription data or Any UE indication is received.”
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “If a UE joins prior to the start time of the multicast MBS session, the SMF may accept the join request and indicate to the UE the start time, or it may reject the join request with an appropriate error cause and optionally a back-off timer.”
+ */
+static void test_context_status_consumer_join(void)
+{
+    static const uint8_t keys[] = {
+        0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f };
+    static const uint8_t t2099[6] = { 0x99, 0x10, 0x20, 0x30, 0x40, 0x50 };
+    ogs_tmgi_t tmgi, unknown;
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_ctx_cons_t *cons;
+    smf_sess_t *sess1, *sess2;
+    smf_ue_t *smf_ue;
+    uint8_t container[MBS_JOIN_ENTRY_LEN], received[64], octet4 = 0;
+    char *location;
+    int rv, length;
+
+    cons_env_begin();
+    cons_forget(MBS_JOIN_TMGI_A);
+    cons_forget(MBS_JOIN_TMGI_UNKNOWN);
+    join_stream_init();
+    smf_mbs_timer_init();
+
+    /* the context of the session of another MB-SMF: the SMF holds no session of it */
+    mbs_sess = cons_standin(&tmgi, MBS_JOIN_TMGI_A);
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(mbs_sess != NULL && cons != NULL);
+    if (!mbs_sess || !cons) {
+        cons_env_end();
+        return;
+    }
+    CHECK(cons_subscribe(cons));
+    location = ogs_strdup(cons->subscription_uri);
+    cons_standin_gone(mbs_sess, cons);
+    CHECK(smf_mbs_sess_find_by_tmgi(&tmgi) == NULL && smf_mbs_ctx_cons_is_ready(cons));
+
+    sess1 = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue = smf_ue_find_by_id(sess1->smf_ue_id);
+    sess2 = cons_session(smf_ue, 2);
+
+    /* the UE that is not allowed to use multicast MBS services is refused, as one of the SMF's own session: nobody joined */
+    join_cache_subscription(sess1, JOIN_DATA_REVOKED);
+    rv = join_request(sess1, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    join_check_refusal(rv);
+    CHECK(ogs_list_empty(&cons->join_list));
+
+    /* the UE that is: accepted by the modification, told the start time and the keys of the context */
+    join_cache_subscription(sess1, JOIN_DATA_A_ONLY);
+    rv = join_request(sess1, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK && join_answer.has_n2);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_ctx_cons_has_joined_ue(cons, sess1->id) && ogs_list_count(&cons->join_list) == 1);
+    length = cons_command_container(received, sizeof(received));
+    CHECK(length == 9 + (int)sizeof(t2099) + (int)sizeof(keys));
+    if (length == 9 + (int)sizeof(t2099) + (int)sizeof(keys)) {
+        CHECK(memcmp(received + 9, t2099, sizeof(t2099)) == 0);
+        CHECK(memcmp(received + 9 + sizeof(t2099), keys, sizeof(keys)) == 0);
+    }
+
+    /* the PDU session that is established with the join: accepted in the ACCEPT, with the same information */
+    establishment_ready(sess2);
+    establishment_take(sess2, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+    CHECK(sess2->mbs_cons_wait == 0);       /* the context is there: nothing to wait for */
+    length = establishment_accept_received_container(sess2, received, sizeof(received));
+    CHECK(length == 9 + (int)sizeof(t2099) + (int)sizeof(keys) && received[0] == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_ctx_cons_has_joined_ue(cons, sess2->id) && ogs_list_count(&cons->join_list) == 2);
+
+    /* the first leaves: the context stays for the other one, nothing is unsubscribed */
+    rv = join_request(sess1, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK && join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REMOVE);
+    CHECK(!smf_mbs_ctx_cons_has_joined_ue(cons, sess1->id) && smf_mbs_ctx_cons_has_joined_ue(cons, sess2->id));
+    CHECK(smf_mbs_ctx_cons_find_by_tmgi(&tmgi) == cons && cons_unsub.count == 0);
+
+    /* a session that no MB-SMF reported (the context could not be got) is refused as before: cause 5 */
+    make_tmgi_for_test(&unknown, MBS_JOIN_TMGI_UNKNOWN);
+    {
+        smf_mbs_ctx_cons_t *failed = smf_mbs_ctx_cons_add(&unknown);
+
+        CHECK(failed != NULL);
+        if (failed) {
+            failed->state = SMF_MBS_CONS_FAILED;
+            rv = join_request(sess1, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_UNKNOWN, NULL);
+            CHECK(rv == OGS_OK && join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+            CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_CONTEXT);
+            CHECK(ogs_list_empty(&failed->join_list));
+            smf_mbs_ctx_cons_remove(failed);
+        }
+    }
+
+    /* the PDU session goes: the UE leaves with it, the SMF unsubscribes with its last one and forgets the context.
+     *
+     * TS 24.501 V19.8.0 clause 5.6.1.4.1 (the PDU session is released) is in the SMF as for its own sessions. */
+    join_answer_reset();
+    smf_ue_remove(smf_ue);
+    CHECK(cons_unsub.count == 1 && cons_unsub.method && strcmp(cons_unsub.method, OGS_SBI_HTTP_METHOD_DELETE) == 0 &&
+            cons_unsub.uri && strcmp(cons_unsub.uri, location) == 0);
+    CHECK(smf_mbs_ctx_cons_find_by_tmgi(&tmgi) == NULL);
+    ogs_free(location);
+    cons_env_end();
+}
+
+/* The PDU session that is established with a join of a session whose context is being got waits for it before its ACCEPT is sent;
+ * a modification that joins it waits too, and is handled when the context is there. The MB-SMF that the NRF returns is this SMF
+ * itself when no other holds the session: there is no context to subscribe to.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “If SMF has no information about MBS Session Context for the indicated MBS Session ID(s), SMF discovers and selects an MB-SMF for the MBS Session via the NRF as described in clause 7.1.2.”
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “For each MBS session in step 1, if the SMF has not subscribed to the MBS Session Context, it invokes Nmbsmf_MBSSession_ContextStatusSubscribe request (MBS Session ID) towards the MB-SMF to subscribe to events notifications related to the multicast MBS session and to request information about the MBS Session Context.”
+ */
+static ogs_sbi_request_t *cons_build_for_xact(smf_mbs_ctx_cons_t *cons, void *data)
+{
+    return smf_mbs_ctx_cons_build_subscribe(cons);
+}
+
+static void test_context_status_consumer_waits(void)
+{
+    ogs_tmgi_t tmgi;
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_ctx_cons_t *cons, *self_cons;
+    smf_sess_t *sess;
+    smf_ue_t *smf_ue;
+    ogs_nas_5gs_message_t nas;
+    smf_event_t *e = NULL;
+    ogs_sbi_xact_t *xact;
+    ogs_sbi_nf_instance_t *other;
+    uint8_t container[MBS_JOIN_ENTRY_LEN], other_entry[MBS_JOIN_ENTRY_LEN], leave[MBS_JOIN_ENTRY_LEN];
+    uint8_t raw[4] = { 1, 2, 3, 4 }, received[64];
+    int length;
+
+    cons_env_begin();
+    cons_drain_events();
+    cons_forget("AF0ED0");
+    cons_forget("AF0ED1");
+    cons_forget("AF0ED2");
+    join_stream_init();
+    make_tmgi_for_test(&tmgi, "AF0ED0");
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(cons != NULL);
+    if (!cons) {
+        cons_env_end();
+        return;
+    }
+
+    sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    join_cache_subscription(sess, JOIN_DATA_A_ONLY);
+
+    /* the establishment names the session: its ACCEPT waits for the context */
+    establishment_ready(sess);
+    establishment_take(sess, container, join_entry(container, "AF0ED0", MBS_JOIN_OPERATION_JOIN));
+    CHECK(sess->mbs_cons_wait == 1 && ogs_list_count(&cons->waiter_list) == 1);
+    CHECK(smf_mbs_ctx_cons_establishment_waits(sess) && sess->mbs_establishment_parked);
+
+    /* a modification that joins the session waits with it, one that leaves it, joins another one or has no stream does not */
+    memset(&nas, 0, sizeof(nas));
+    nas.gsm.h.message_type = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST;
+    nas.gsm.pdu_session_modification_request.presencemask |=
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+    nas.gsm.pdu_session_modification_request.requested_mbs_container.length = MBS_JOIN_ENTRY_LEN;
+    nas.gsm.pdu_session_modification_request.requested_mbs_container.buffer = container;
+    CHECK(!smf_mbs_ctx_cons_park_modification(sess, &nas, OGS_INVALID_POOL_ID, raw, sizeof(raw)));
+    CHECK(smf_mbs_ctx_cons_park_modification(sess, &nas, 5, raw, sizeof(raw)));
+    CHECK(ogs_list_count(&cons->parked_list) == 1);
+    join_entry(leave, "AF0ED0", MBS_JOIN_OPERATION_LEAVE);
+    nas.gsm.pdu_session_modification_request.requested_mbs_container.buffer = leave;
+    CHECK(!smf_mbs_ctx_cons_park_modification(sess, &nas, 5, raw, sizeof(raw)));
+    join_entry(other_entry, "AF0ED1", MBS_JOIN_OPERATION_JOIN);       /* its context is not being got (nothing to discover with) */
+    nas.gsm.pdu_session_modification_request.requested_mbs_container.buffer = other_entry;
+    CHECK(!smf_mbs_ctx_cons_park_modification(sess, &nas, 5, raw, sizeof(raw)));
+    nas.gsm.h.message_type = OGS_NAS_5GS_PDU_SESSION_RELEASE_REQUEST;
+    nas.gsm.pdu_session_modification_request.requested_mbs_container.buffer = container;
+    CHECK(!smf_mbs_ctx_cons_park_modification(sess, &nas, 5, raw, sizeof(raw)));
+    CHECK(ogs_list_count(&cons->parked_list) == 1);
+
+    /* the MB-SMF answers: the context is there, the PDU session is told, the request that waited has nothing to wait for */
+    mbs_sess = cons_standin(&tmgi, "AF0ED0");
+    CHECK(mbs_sess != NULL && cons_subscribe(cons));
+    cons_standin_gone(mbs_sess, cons);
+    CHECK(smf_mbs_ctx_cons_is_ready(cons) && ogs_list_empty(&cons->parked_list) && ogs_list_empty(&cons->waiter_list));
+    CHECK(sess->mbs_cons_wait == 0 && sess->mbs_establishment_parked);
+    CHECK(ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK && e != NULL);
+    if (e) {
+        CHECK(e->h.id == SMF_EVT_MBS_CONS_READY && e->sess_id == sess->id);
+        ogs_event_free(e);
+    }
+
+    /* the ACCEPT that goes out then answers the join: accepted, with the start time and the keys */
+    length = establishment_accept_received_container(sess, received, sizeof(received));
+    CHECK(length > 9 && received[0] == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_ctx_cons_has_joined_ue(cons, sess->id));
+    smf_ue_remove(smf_ue);
+    CHECK(cons_unsub.count == 1);
+
+    /* the discovery finds this SMF as the MB-SMF of the session (the process that holds no context of it): the context fails; one
+     * that finds another instance goes on to subscribe there */
+    make_tmgi_for_test(&tmgi, "AF0ED2");
+    self_cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(self_cons != NULL);
+    if (self_cons) {
+        xact = ogs_sbi_xact_add(self_cons->id, &self_cons->sbi, OpenAPI_service_name_nmbsmf_mbssession,
+                ogs_sbi_discovery_option_new(), (ogs_sbi_build_f)cons_build_for_xact, self_cons, NULL);
+        CHECK(xact != NULL);
+        if (xact) {
+            other = ogs_sbi_nf_instance_add();
+            ogs_sbi_nf_instance_set_id(other, (char *)"0c4a2f6e-0000-4000-8000-0000000000a1");
+            CHECK(!smf_mbs_ctx_cons_nf_found(xact, other));
+            CHECK(self_cons->state == SMF_MBS_CONS_PENDING);
+            CHECK(smf_mbs_ctx_cons_nf_found(xact, ogs_sbi_self()->nf_instance));
+            CHECK(self_cons->state == SMF_MBS_CONS_FAILED);
+            ogs_sbi_nf_instance_remove(other);
+        }
+        smf_mbs_ctx_cons_remove(self_cons);
+    }
+
+    /* the discovery found nothing: the xact of the context fails it */
+    make_tmgi_for_test(&tmgi, "AF0ED2");
+    self_cons = smf_mbs_ctx_cons_add(&tmgi);
+    if (self_cons) {
+        xact = ogs_sbi_xact_add(self_cons->id, &self_cons->sbi, OpenAPI_service_name_nmbsmf_mbssession,
+                ogs_sbi_discovery_option_new(), (ogs_sbi_build_f)cons_build_for_xact, self_cons, NULL);
+        CHECK(xact != NULL);
+        if (xact) {
+            CHECK(smf_mbs_ctx_cons_xact_failed(xact));
+            CHECK(self_cons->state == SMF_MBS_CONS_FAILED);
+        }
+        smf_mbs_ctx_cons_remove(self_cons);
+    }
+    cons_drain_events();
+    cons_env_end();
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -10573,6 +11409,10 @@ int main(void)
     test_mbs_security_context_n1();
     test_mbs_security_nas_container();
     test_mbs_start_time();
+    test_context_status_consumer_request();
+    test_context_status_consumer_stand_in();
+    test_context_status_consumer_join();
+    test_context_status_consumer_waits();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 

@@ -23,6 +23,7 @@
 #include "ngap-build.h"
 #include "mbs-nas.h"
 #include "mbs-join.h"
+#include "mbs-ctxcons.h"
 
 #include "ipfw/ipfw2.h"
 
@@ -66,9 +67,25 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
         if (mbs_sess && mbs_sess->service_type &&
                 ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") != 0)
             mbs_sess = NULL;
+        if (!mbs_sess && smf_mbs_ctx_cons_is_ready(smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi))) {
+            /* The session is one of another MB-SMF, of which the SMF holds the context it subscribed to. */
+            smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi);
+
+            info->mbs_sess_found = true;
+            if (!smf_ue_mbs_join_authorized(smf_ue, &info->tmgi, cons->has_any_ue_ind && cons->any_ue_ind)) {
+                info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
+                ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, not authorized (the context of "
+                        "another MB-SMF)", smf_ue->supi, sess->psi);
+                continue;
+            }
+            smf_mbs_ctx_cons_add_joined_ue(cons, sess->id);
+            ogs_info("[%s:%d] MBS join with the PDU session establishment (authorized, the context of another MB-SMF)",
+                    smf_ue->supi, sess->psi);
+            continue;
+        }
         if (!mbs_sess) {
-            /* The SMF is its own MB-SMF and holds no other, so a session without context is refused (cause 5, which the
-             * builder gives to a join of a session not found). Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+            /* A session this process holds no context of, and of which no other MB-SMF reported one, is refused (cause 5, which
+             * the builder gives to a join of a session not found). Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
             ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, no MBS Session Context for the "
                     "TMGI", smf_ue->supi, sess->psi);
             continue;
@@ -121,6 +138,12 @@ void gsm_take_pdu_session_establishment_mbs_container(
         ogs_info("[%s:%d] PDU session establishment with a Requested MBS container: %d multicast MBS session information "
                 "entries", smf_ue->supi, sess->psi, n);
     }
+
+    /* A multicast MBS session this process holds no context of may be one of another MB-SMF: the SMF discovers it and subscribes to
+     * the context, and the ACCEPT that answers the join waits for it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    sess->mbs_cons_wait = 0;
+    sess->mbs_establishment_parked = false;
+    smf_mbs_ctx_cons_start_for_establishment(sess);
 }
 
 int gsm_handle_pdu_session_establishment_request(
@@ -792,6 +815,31 @@ int gsm_handle_pdu_session_modification_request(
                 ogs_free(mcc);
                 ogs_free(mnc);
 
+                if (!smf_mbs_sess_find_by_tmgi(&mbs_nas_session_info->tmgi) &&
+                        smf_mbs_ctx_cons_is_ready(smf_mbs_ctx_cons_find_by_tmgi(&mbs_nas_session_info->tmgi))) {
+                    /* The session is one of another MB-SMF: the SMF holds the context it subscribed to (mbs-ctxcons.h),
+                     * and the join is authorized with what that MB-SMF reported (the Any UE indication). Basis: 3GPP
+                     * TS 23.247 V19.3.0, clause 7.2.1.3. */
+                    smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&mbs_nas_session_info->tmgi);
+
+                    mbs_nas_session_info->mbs_sess_found = true;
+                    if (mbs_nas_session_info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
+                        if (smf_ue_mbs_join_authorized(smf_ue, &mbs_nas_session_info->tmgi,
+                                    cons->has_any_ue_ind && cons->any_ue_ind)) {
+                            smf_mbs_ctx_cons_add_joined_ue(cons, sess->id);
+                            ogs_info("[%s:%d] MBS Session of another MB-SMF: joined (authorized)",
+                                    smf_ue->supi, sess->psi);
+                        } else {
+                            any_join_unauthorized = true;
+                            ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, not authorized",
+                                    smf_ue->supi, sess->psi);
+                        }
+                    } else {
+                        smf_mbs_ctx_cons_remove_joined_ue(cons, sess->id);
+                        ogs_info("[%s:%d] MBS Session of another MB-SMF: left", smf_ue->supi, sess->psi);
+                    }
+                    continue;
+                }
                 mbs_sess = smf_mbs_sess_find_by_tmgi(
                         &mbs_nas_session_info->tmgi);
                 if (mbs_sess) {
