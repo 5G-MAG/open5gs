@@ -1052,6 +1052,10 @@ typedef struct smf_mbs_sess_s {
      * smf_mbs_service_area_reduce(). */
     ogs_mbs_service_area_t *mbs_service_area;
     bool service_area_reduced;
+
+    /* The session has an entry in the mbsSessionList of the MbSmfInfo of the MB-SMF profile (see mbs-nrf.h); the MB-SMF then
+     * updates the profile when the session or the service area of this part of it goes (TS 23.247 V19.3.0 clause 7.1.2). */
+    bool nrf_listed;
     ogs_ext_mbs_service_area_t *ext_mbs_service_area;
 
     /* TS 29.532 MbsSession.mbsServInfo.mbsMediaComps[*].mbsQoSReq, parsed from the Create/Update

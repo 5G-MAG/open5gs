@@ -29,6 +29,7 @@
 #include "mbs-charging.h"
 #include "mbs-chf.h"
 #include "mbs-n3mb.h"
+#include "mbs-nrf.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
 
@@ -446,6 +447,11 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     /* The Create is answered: the TMGI that was allocated with it stays for the AF, whatever happens to the session.
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.2. */
     smf_mbs_sess_keep_tmgi(mbs_sess);
+
+    /* A multicast MBS session whose MBS Session ID the profile of the MB-SMF does not include yet is put in the list of the profile
+     * at the NRF, with its MBS service area when it is location dependent.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.2. */
+    smf_mbs_nrf_session_created(mbs_sess);
 
     if (CreateRspData)
         OpenAPI_create_rsp_data_free(CreateRspData);

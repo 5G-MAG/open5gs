@@ -13,6 +13,7 @@
 #include "ogs-sbi.h"
 #include "context.h"
 #include "sbi-path.h"
+#include "mbs-nrf.h"
 
 static int checks, failures;
 
@@ -1050,6 +1051,315 @@ static void test_mbs_session_list_update_refused(void)
     ogs_sbi_nf_instance_remove(stored);
 }
 
+/* The NFUpdates the MB-SMF sends: the wrapped sender records them (the real one needs the NRF) */
+#define MAX_SENT 16
+static struct {
+    int n;
+    struct {
+        ogs_sbi_nf_instance_t *nrf;
+        OpenAPI_patch_operation_e op;
+        char *info_key, *session_key, *value;
+    } call[MAX_SENT];
+} sent;
+
+bool __wrap_ogs_nnrf_nfm_send_mb_smf_session_update(ogs_sbi_nf_instance_t *nrf_instance, OpenAPI_patch_operation_e op,
+        const char *info_key, const char *session_key, const char *value);
+bool __wrap_ogs_nnrf_nfm_send_mb_smf_session_update(ogs_sbi_nf_instance_t *nrf_instance, OpenAPI_patch_operation_e op,
+        const char *info_key, const char *session_key, const char *value)
+{
+    if (sent.n < MAX_SENT) {
+        sent.call[sent.n].nrf = nrf_instance;
+        sent.call[sent.n].op = op;
+        sent.call[sent.n].info_key = info_key ? ogs_strdup(info_key) : NULL;
+        sent.call[sent.n].session_key = session_key ? ogs_strdup(session_key) : NULL;
+        sent.call[sent.n].value = value ? ogs_strdup(value) : NULL;
+    }
+    sent.n++;
+    return true;
+}
+
+static void forget_sent(void)
+{
+    int i;
+
+    for (i = 0; i < sent.n && i < MAX_SENT; i++) {
+        ogs_free(sent.call[i].info_key);
+        ogs_free(sent.call[i].session_key);
+        ogs_free(sent.call[i].value);
+    }
+    memset(&sent, 0, sizeof(sent));
+}
+
+static ogs_ssm_t *ssm_v4(const char *src, const char *dest)
+{
+    ogs_ssm_t *ssm = ogs_calloc(1, sizeof(*ssm));
+
+    ssm->src_ip_addr.ipv4 = 1;
+    ssm->src_ip_addr.addr = inet_addr(src);
+    ssm->dest_ip_addr.ipv4 = 1;
+    ssm->dest_ip_addr.addr = inet_addr(dest);
+    return ssm;
+}
+
+static ogs_mbs_service_area_t *area_of_tac(const char *tac)
+{
+    ogs_mbs_service_area_t *area = ogs_calloc(1, sizeof(*area));
+    ogs_tai_t *tai = ogs_calloc(1, sizeof(*tai));
+
+    area->tai_list = ogs_calloc(1, sizeof(*area->tai_list));
+    ogs_plmn_id_build(&tai->plmn_id, 1, 1, 2);
+    tai->tac = ogs_strdup(tac);
+    ogs_list_add(area->tai_list, tai);
+    return area;
+}
+
+static ogs_tmgi_t *new_tmgi(void)
+{
+    char *expiration = smf_tmgi_gen_expiration_time(60);
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
+
+    ogs_free(expiration);
+    return tmgi;
+}
+
+/* the MbsSession a recorded NFUpdate carries: the value itself, or the one entry of the map that adds the list */
+static OpenAPI_mbs_session_t *sent_session(int i, const char *key)
+{
+    cJSON *json, *member;
+    OpenAPI_mbs_session_t *session = NULL;
+
+    if (i >= sent.n || i >= MAX_SENT || !sent.call[i].value)
+        return NULL;
+    json = cJSON_Parse(sent.call[i].value);
+    if (!json)
+        return NULL;
+    member = sent.call[i].session_key ? json : cJSON_GetObjectItemCaseSensitive(json, key);
+    if (member)
+        session = OpenAPI_mbs_session_parseFromJSON(member);
+    cJSON_Delete(json);
+    return session;
+}
+
+static int area_sessions_of(OpenAPI_mbs_session_t *session)
+{
+    return session && session->mbs_area_sessions ? session->mbs_area_sessions->count : 0;
+}
+
+/*
+ * The MB-SMF keeps the mbsSessionList of its profile at the NRF up to date by NFUpdate: when a multicast MBS session is created whose
+ * MBS Session ID the profile does not include, and when a part of a location dependent session is created or released, and when the
+ * multicast MBS session is released; one update of one entry each time, and none for a session the profile covers already (a TMGI of
+ * the range of the profile, location independent) or that is not a multicast session.
+ *
+ * TS 23.247 V19.3.0 clause 7.1.2: “In addition, when a Multicast MBS session is created and the MBS Session ID is not yet included in the MB-SMF profile, the MB-SMF updates its profile towards the NRF with the MB Session ID (i.e. TMGI or source specific IP multicast address).”
+ * TS 23.247 V19.3.0 clause 7.1.2: “When the Multicast MBS Session Context is deleted from the MB-SMF, e.g. due to MBS session release, the MB-SMF updates its profile towards the NRF (i.e. removing the MBS Session ID which is no longer served by the MB-SMF), if the MB-SMF performed NRF registration at multicast MBS Session Creation.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.87: “For an MBS session with location dependent content, one map entry shall be registered for each MBS Service Area served by the MBS session.”
+ */
+static void test_mb_smf_updates_its_sessions_at_the_nrf(void)
+{
+    ogs_sbi_nf_instance_t *mbs, *nrf;
+    ogs_sbi_nf_info_t *nf_info;
+    smf_mbs_sess_t *tmgi_sess, *ssm_a, *ssm_b, *part1, *part2, *broadcast;
+    ogs_tmgi_t *tmgi, *shared;
+    OpenAPI_mbs_session_t *session;
+    char expected[64];
+    char *mcc, *mnc;
+
+    smf_sbi_build_nf_instances();
+    mbs = smf_sbi_mbs_nf_instance();
+    CHECK(mbs != NULL);
+    if (!mbs) {
+        reset_nf_instances();
+        return;
+    }
+    nf_info = ogs_sbi_nf_info_find(&mbs->nf_info_list, OpenAPI_nf_type_MB_SMF);
+    CHECK(nf_info != NULL);
+    nrf = ogs_sbi_nrf_instance_add_for(mbs);
+    CHECK(nrf != NULL && ogs_sbi_nrf_instance_find_for(mbs) == nrf);
+    if (!nf_info || !nrf) {
+        reset_nf_instances();
+        return;
+    }
+    OGS_FSM_TRAN(&nrf->sm, &ogs_sbi_nf_state_registered);
+    forget_sent();
+
+    /* a TMGI of the range the profile has, not location dependent: the profile includes it already */
+    tmgi = new_tmgi();
+    CHECK(tmgi != NULL);
+    tmgi_sess = tmgi ? smf_mbs_sess_create(tmgi, true, NULL, "MULTICAST", NULL, NULL, false, NULL) : NULL;
+    CHECK(tmgi_sess != NULL);
+    if (tmgi_sess) {
+        smf_mbs_nrf_session_created(tmgi_sess);
+        CHECK(sent.n == 0);
+        smf_mbs_sess_release(tmgi_sess);
+        CHECK(sent.n == 0);
+    }
+
+    /* a source specific IP multicast address: the first session adds the list */
+    tmgi = new_tmgi();
+    ssm_a = tmgi ? smf_mbs_sess_create(tmgi, true, ssm_v4("10.0.0.1", "232.1.1.1"), "MULTICAST", NULL, NULL, false, NULL) : NULL;
+    CHECK(ssm_a != NULL);
+    if (ssm_a) {
+        smf_mbs_nrf_session_created(ssm_a);
+        CHECK(sent.n == 1);
+        if (sent.n == 1) {
+            CHECK(sent.call[0].nrf == nrf);
+            CHECK(sent.call[0].op == OpenAPI_patch_operation_add);
+            CHECK_STR("1", sent.call[0].info_key);
+            CHECK(sent.call[0].session_key == NULL);
+            session = sent_session(0, "ssm4-0a000001-e8010101");
+            CHECK(session != NULL && session->mbs_session_id != NULL && session->mbs_session_id->ssm != NULL);
+            CHECK(session != NULL && session->mbs_session_id != NULL && session->mbs_session_id->ssm != NULL &&
+                    strcmp(session->mbs_session_id->ssm->dest_ip_addr->ipv4_addr, "232.1.1.1") == 0);
+            if (session)
+                OpenAPI_mbs_session_free(session);
+        }
+        CHECK(nf_info->mb_smf.num_of_mbs_session == 1);
+        CHECK(nf_info->mb_smf.num_of_mbs_session == 1 && strlen(nf_info->mb_smf.mbs_session[0].key) <= 32);
+        /* what is kept is what the profile built for the NRF carries (a re-registration brings the list back) */
+        {
+            OpenAPI_nf_profile_t *profile = ogs_nnrf_nfm_build_nf_profile(mbs, OpenAPI_service_name_NULL, NULL, false);
+            const OpenAPI_mb_smf_info_t *info = profile ? first_mb_smf_info(profile) : NULL;
+
+            CHECK(info != NULL && info->mbs_session_list != NULL && info->mbs_session_list->count == 1);
+            if (profile)
+                ogs_nnrf_nfm_free_nf_profile(profile);
+        }
+        /* nothing changed since: nothing sent */
+        smf_mbs_nrf_session_changed(ssm_a);
+        CHECK(sent.n == 1);
+    }
+    forget_sent();
+
+    /* the second: one entry added to the list */
+    tmgi = new_tmgi();
+    ssm_b = tmgi ? smf_mbs_sess_create(tmgi, true, ssm_v4("10.0.0.2", "232.1.1.2"), "MULTICAST", NULL, NULL, false, NULL) : NULL;
+    CHECK(ssm_b != NULL);
+    if (ssm_b) {
+        smf_mbs_nrf_session_created(ssm_b);
+        CHECK(sent.n == 1);
+        if (sent.n == 1) {
+            CHECK(sent.call[0].op == OpenAPI_patch_operation_add);
+            CHECK_STR("ssm4-0a000002-e8010102", sent.call[0].session_key);
+            session = sent_session(0, "");
+            CHECK(session != NULL && session->mbs_session_id != NULL && session->mbs_session_id->ssm != NULL);
+            if (session)
+                OpenAPI_mbs_session_free(session);
+        }
+        CHECK(nf_info->mb_smf.num_of_mbs_session == 2);
+    }
+    forget_sent();
+
+    /* a broadcast session has no place in the list */
+    tmgi = new_tmgi();
+    broadcast = tmgi ? smf_mbs_sess_create(tmgi, true, NULL, "BROADCAST", area_of_tac("1"), NULL, true, NULL) : NULL;
+    CHECK(broadcast != NULL);
+    if (broadcast) {
+        smf_mbs_nrf_session_created(broadcast);
+        smf_mbs_sess_release(broadcast);
+        CHECK(sent.n == 0);
+    }
+
+    /* the parts of a location dependent session share the TMGI: the entry is added with the first part, replaced with each part
+     * that comes or goes, and deleted with the last */
+    shared = new_tmgi();
+    part1 = shared ? smf_mbs_sess_create(shared, true, NULL, "MULTICAST", area_of_tac("1"), NULL, true, NULL) : NULL;
+    part2 = part1 ? smf_mbs_sess_create(shared, false, NULL, "MULTICAST", area_of_tac("3"), NULL, true, NULL) : NULL;
+    CHECK(part1 != NULL && part2 != NULL);
+    if (part1 && part2) {
+        mcc = ogs_plmn_id_mcc_string(&shared->plmn_id);
+        mnc = ogs_plmn_id_mnc_string(&shared->plmn_id);
+        snprintf(expected, sizeof(expected), "tmgi-%s-%s%s", shared->mbs_service_id, mcc, mnc);
+        ogs_free(mcc);
+        ogs_free(mnc);
+
+        smf_mbs_nrf_session_created(part1);
+        CHECK(sent.n == 1);
+        if (sent.n == 1) {
+            CHECK(sent.call[0].op == OpenAPI_patch_operation_add);
+            CHECK_STR(expected, sent.call[0].session_key);
+            session = sent_session(0, "");
+            CHECK(area_sessions_of(session) == 1);
+            if (session)
+                OpenAPI_mbs_session_free(session);
+        }
+        forget_sent();
+
+        smf_mbs_nrf_session_created(part2);
+        CHECK(sent.n == 1);
+        if (sent.n == 1) {
+            CHECK(sent.call[0].op == OpenAPI_patch_operation_replace);
+            CHECK_STR(expected, sent.call[0].session_key);
+            session = sent_session(0, "");
+            CHECK(area_sessions_of(session) == 2);
+            if (session)
+                OpenAPI_mbs_session_free(session);
+        }
+        forget_sent();
+
+        smf_mbs_sess_release(part1);
+        CHECK(sent.n == 1);
+        if (sent.n == 1) {
+            CHECK(sent.call[0].op == OpenAPI_patch_operation_replace);
+            session = sent_session(0, "");
+            CHECK(area_sessions_of(session) == 1);
+            if (session)
+                OpenAPI_mbs_session_free(session);
+        }
+        forget_sent();
+
+        smf_mbs_sess_release(part2);
+        CHECK(sent.n == 1);
+        if (sent.n == 1) {
+            CHECK(sent.call[0].op == OpenAPI_patch_operation__remove);
+            CHECK_STR(expected, sent.call[0].session_key);
+            CHECK(sent.call[0].value == NULL);
+        }
+        CHECK(nf_info->mb_smf.num_of_mbs_session == 2);
+    }
+    forget_sent();
+
+    /* the release deletes the entry, and the list with the last of its entries */
+    if (ssm_b) {
+        smf_mbs_sess_release(ssm_b);
+        CHECK(sent.n == 1);
+        if (sent.n == 1) {
+            CHECK(sent.call[0].op == OpenAPI_patch_operation__remove);
+            CHECK_STR("ssm4-0a000002-e8010102", sent.call[0].session_key);
+        }
+    }
+    forget_sent();
+    if (ssm_a) {
+        smf_mbs_sess_release(ssm_a);
+        CHECK(sent.n == 1);
+        if (sent.n == 1) {
+            CHECK(sent.call[0].op == OpenAPI_patch_operation__remove);
+            CHECK_STR("1", sent.call[0].info_key);
+            CHECK(sent.call[0].session_key == NULL);
+        }
+        CHECK(nf_info->mb_smf.num_of_mbs_session == 0 && nf_info->mb_smf.mbs_session == NULL);
+    }
+    forget_sent();
+
+    /* the NRF is not reached (the NF is not registered): the list is kept, and the registration that comes brings it */
+    OGS_FSM_TRAN(&nrf->sm, &ogs_sbi_nf_state_exception);
+    tmgi = new_tmgi();
+    ssm_a = tmgi ? smf_mbs_sess_create(tmgi, true, ssm_v4("10.0.0.3", "232.1.1.3"), "MULTICAST", NULL, NULL, false, NULL) : NULL;
+    CHECK(ssm_a != NULL);
+    if (ssm_a) {
+        smf_mbs_nrf_session_created(ssm_a);
+        CHECK(sent.n == 0);
+        CHECK(nf_info->mb_smf.num_of_mbs_session == 1);
+        smf_mbs_sess_release(ssm_a);
+        CHECK(sent.n == 0);
+        CHECK(nf_info->mb_smf.num_of_mbs_session == 0);
+    }
+
+    forget_sent();
+    ogs_sbi_nf_instance_remove(nrf);
+    reset_nf_instances();
+}
+
 /* a discovery request of an SMF for an MB-UPF: the S-NSSAI, the DNN, the serving area of its MB-SMF and the PFCP features */
 static bool mb_upf_discovery_matches(ogs_sbi_nf_instance_t *nf_instance, const char *serving_area, const char *features)
 {
@@ -1520,6 +1830,7 @@ int main(void)
     test_mbs_session_list_kept_by_the_nrf();
     test_mbs_session_list_updated_by_nfupdate();
     test_mbs_session_list_update_refused();
+    test_mb_smf_updates_its_sessions_at_the_nrf();
     test_mb_smf_discovery_by_mbs_session();
     test_mb_smf_discovery_scp_headers();
 
