@@ -417,6 +417,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_TAI                           "tai"
 #define OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES        "required-pfcp-features"
 #define OGS_SBI_PARAM_MBSMF_SERVING_AREA            "mbsmf-serving-area"
+#define OGS_SBI_PARAM_MBS_SESSION_ID_LIST           "mbs-session-id-list"
+#define OGS_SBI_PARAM_AREA_SESSION_ID               "area-session-id"
 #define OGS_SBI_PARAM_SLICE_INFO_REQUEST_FOR_PDU_SESSION \
         "slice-info-request-for-pdu-session"
 #define OGS_SBI_PARAM_FIELDS                        "fields"
@@ -559,6 +561,12 @@ typedef struct ogs_sbi_discovery_option_s {
      * of the MB-SMF an MB-UPF is to serve */
     char *required_pfcp_features;
     char *mbsmf_serving_area;
+
+    /* the MBS sessions an MB-SMF is to be discovered for: the JSON text of an array of MbsSessionId (each with a TMGI or an
+     * SSM address), and the Area Session ID of the one MBS session of a location dependent MBS service */
+    char *mbs_session_id_list;
+    bool has_area_session_id;
+    uint16_t area_session_id;
 } ogs_sbi_discovery_option_t;
 
 typedef struct ogs_sbi_message_s {
@@ -867,6 +875,15 @@ void ogs_sbi_discovery_option_set_required_pfcp_features(
         ogs_sbi_discovery_option_t *discovery_option, const char *features);
 void ogs_sbi_discovery_option_set_mbsmf_serving_area(
         ogs_sbi_discovery_option_t *discovery_option, const char *serving_area);
+/* \p list is the JSON text of an array of MbsSessionId; a list that is not one, or has an item with neither a TMGI nor an SSM
+ * address, is not taken. Returns false then. */
+bool ogs_sbi_discovery_option_set_mbs_session_id_list(
+        ogs_sbi_discovery_option_t *discovery_option, const char *list);
+/* The list of the one MBS session \p id (a TMGI or an SSM address). Returns false when it is neither. */
+bool ogs_sbi_discovery_option_set_mbs_session_id(
+        ogs_sbi_discovery_option_t *discovery_option, OpenAPI_mbs_session_id_t *id);
+void ogs_sbi_discovery_option_set_area_session_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint16_t area_session_id);
 void ogs_sbi_discovery_option_set_tai(
         ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai);
 char *ogs_sbi_discovery_option_build_tai(

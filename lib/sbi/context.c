@@ -2360,6 +2360,168 @@ static bool mb_upf_serves_area(const ogs_sbi_mb_upf_info_t *mb_upf, const char *
     return false;
 }
 
+/* The two MBS Session IDs name the same MBS session: the same TMGI (MBS Service ID and PLMN) or the same SSM address. */
+static bool same_mbs_session_id(const OpenAPI_mbs_session_id_t *a, const OpenAPI_mbs_session_id_t *b)
+{
+    if (a->tmgi && b->tmgi) {
+        ogs_plmn_id_t plmn_a, plmn_b;
+
+        if (!a->tmgi->mbs_service_id || !b->tmgi->mbs_service_id || !a->tmgi->plmn_id || !b->tmgi->plmn_id ||
+                !a->tmgi->plmn_id->mcc || !a->tmgi->plmn_id->mnc || !b->tmgi->plmn_id->mcc || !b->tmgi->plmn_id->mnc)
+            return false;
+        if (ogs_strcasecmp(a->tmgi->mbs_service_id, b->tmgi->mbs_service_id) != 0)
+            return false;
+        if (!ogs_sbi_parse_plmn_id(&plmn_a, a->tmgi->plmn_id) || !ogs_sbi_parse_plmn_id(&plmn_b, b->tmgi->plmn_id))
+            return false;
+        return memcmp(&plmn_a, &plmn_b, OGS_PLMN_ID_LEN) == 0;
+    }
+    if (a->ssm && b->ssm) {
+        ogs_ssm_t ssm_a, ssm_b;
+
+        if (!a->ssm->source_ip_addr || !a->ssm->dest_ip_addr || !b->ssm->source_ip_addr || !b->ssm->dest_ip_addr)
+            return false;
+        memset(&ssm_a, 0, sizeof(ssm_a));
+        memset(&ssm_b, 0, sizeof(ssm_b));
+        if (!ogs_sbi_parse_ssm(&ssm_a, a->ssm) || !ogs_sbi_parse_ssm(&ssm_b, b->ssm))
+            return false;
+        return ssm_a.src_ip_addr.ipv4 == ssm_b.src_ip_addr.ipv4 && ssm_a.src_ip_addr.ipv6 == ssm_b.src_ip_addr.ipv6 &&
+            ssm_a.dest_ip_addr.ipv4 == ssm_b.dest_ip_addr.ipv4 && ssm_a.dest_ip_addr.ipv6 == ssm_b.dest_ip_addr.ipv6 &&
+            (!ssm_a.src_ip_addr.ipv4 || ssm_a.src_ip_addr.addr == ssm_b.src_ip_addr.addr) &&
+            (!ssm_a.dest_ip_addr.ipv4 || ssm_a.dest_ip_addr.addr == ssm_b.dest_ip_addr.addr) &&
+            (!ssm_a.src_ip_addr.ipv6 || memcmp(ssm_a.src_ip_addr.addr6, ssm_b.src_ip_addr.addr6, OGS_IPV6_LEN) == 0) &&
+            (!ssm_a.dest_ip_addr.ipv6 || memcmp(ssm_a.dest_ip_addr.addr6, ssm_b.dest_ip_addr.addr6, OGS_IPV6_LEN) == 0);
+    }
+    return false;
+}
+
+/* The TAI is one of the TAIs of the MBS Service Area. An area with no TAI list does not name it. */
+static bool mbs_service_area_has_tai(const OpenAPI_mbs_service_area_t *area, const ogs_5gs_tai_t *tai)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!area || !area->tai_list)
+        return false;
+    OpenAPI_list_for_each(area->tai_list, node) {
+        const OpenAPI_tai_t *item = node->data;
+        ogs_plmn_id_t plmn;
+        uint32_t tac;
+        char *end = NULL;
+
+        if (!item || !item->plmn_id || !item->plmn_id->mcc || !item->plmn_id->mnc || !item->tac)
+            continue;
+        if (!ogs_sbi_parse_plmn_id(&plmn, item->plmn_id))
+            continue;
+        tac = (uint32_t)strtoul(item->tac, &end, 16);
+        if (*end == '\0' && memcmp(&plmn, &tai->plmn_id, OGS_PLMN_ID_LEN) == 0 && tac == tai->tac.v)
+            return true;
+    }
+    return false;
+}
+
+/*
+ * The MB-SMF serves one MBS session of the discovery: its TMGI is in a TMGI range of the MB-SMF (not for an area session) or the
+ * session is one the MB-SMF serves now (mbsSessionList, with the Area Session ID if one is asked for); with a TAI in the
+ * discovery, a TMGI of a range needs the TAI to be served by the MB-SMF, and a session of the list needs the TAI to be in
+ * its MBS Service Area when it was registered with one.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ */
+static bool mb_smf_serves_mbs_session(
+        const ogs_sbi_mb_smf_info_t *mb_smf, const OpenAPI_mbs_session_id_t *wanted,
+        const ogs_sbi_discovery_option_t *option)
+{
+    int i;
+    bool area_asked = option->has_area_session_id;
+
+    if (!area_asked && wanted->tmgi && wanted->tmgi->mbs_service_id && wanted->tmgi->plmn_id &&
+            wanted->tmgi->plmn_id->mcc && wanted->tmgi->plmn_id->mnc && strlen(wanted->tmgi->mbs_service_id) == 6) {
+        ogs_plmn_id_t plmn;
+        bool hex = true;
+
+        for (i = 0; i < 6; i++)
+            if (!isxdigit((unsigned char)wanted->tmgi->mbs_service_id[i]))
+                hex = false;
+        if (hex && ogs_sbi_parse_plmn_id(&plmn, wanted->tmgi->plmn_id)) {
+            uint32_t id = ogs_uint24_from_string_hexadecimal(wanted->tmgi->mbs_service_id).v;
+
+            for (i = 0; i < mb_smf->num_of_tmgi_range; i++) {
+                if (memcmp(&plmn, &mb_smf->tmgi_range[i].plmn_id, OGS_PLMN_ID_LEN) != 0)
+                    continue;
+                if (id < mb_smf->tmgi_range[i].start.v ||
+                        id > mb_smf->tmgi_range[i].end.v)
+                    continue;
+                if (!option->tai_presence ||
+                        ogs_sbi_check_smf_info_tai((ogs_sbi_smf_info_t *)&mb_smf->served, (ogs_5gs_tai_t *)&option->tai))
+                    return true;
+            }
+        }
+    }
+
+    for (i = 0; i < mb_smf->num_of_mbs_session; i++) {
+        cJSON *json = cJSON_Parse(mb_smf->mbs_session[i].json);
+        OpenAPI_mbs_session_t *session = json ? OpenAPI_mbs_session_parseFromJSON(json) : NULL;
+        bool serves = false;
+
+        if (session && session->mbs_session_id && same_mbs_session_id(session->mbs_session_id, wanted)) {
+            if (!session->mbs_area_sessions) {
+                /* a session with no area sessions has no MBS Service Area to name an area session or to hold the TAI */
+                serves = !area_asked;
+            } else {
+                OpenAPI_lnode_t *node = NULL;
+
+                serves = false;
+                OpenAPI_list_for_each(session->mbs_area_sessions, node) {
+                    const OpenAPI_map_t *entry = node->data;
+                    const OpenAPI_mbs_service_area_info_t *info = entry ? entry->value : NULL;
+
+                    if (!info)
+                        continue;
+                    if (area_asked && info->area_session_id != (int)option->area_session_id)
+                        continue;
+                    if (!option->tai_presence || mbs_service_area_has_tai(info->mbs_service_area, &option->tai)) {
+                        serves = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (session)
+            OpenAPI_mbs_session_free(session);
+        if (json)
+            cJSON_Delete(json);
+        if (serves)
+            return true;
+    }
+
+    return false;
+}
+
+/* The MB-SMF serves at least one of the MBS sessions of the discovery. The Area Session ID applies to a list of one session. */
+static bool mb_smf_serves_mbs_sessions(const ogs_sbi_mb_smf_info_t *mb_smf, const ogs_sbi_discovery_option_t *option)
+{
+    cJSON *array = cJSON_Parse(option->mbs_session_id_list), *item = NULL;
+    bool serves = false;
+    ogs_sbi_discovery_option_t single;
+
+    if (!array)
+        return false;
+    single = *option;
+    if (single.has_area_session_id && cJSON_GetArraySize(array) != 1)
+        single.has_area_session_id = false;
+    cJSON_ArrayForEach(item, array) {
+        OpenAPI_mbs_session_id_t *wanted = OpenAPI_mbs_session_id_parseFromJSON(item);
+
+        if (wanted && mb_smf_serves_mbs_session(mb_smf, wanted, &single))
+            serves = true;
+        if (wanted)
+            OpenAPI_mbs_session_id_free(wanted);
+        if (serves)
+            break;
+    }
+    cJSON_Delete(array);
+
+    return serves;
+}
+
 bool ogs_sbi_discovery_option_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,
         OpenAPI_nf_type_e requester_nf_type,
@@ -2440,6 +2602,12 @@ bool ogs_sbi_discovery_option_is_matched(
 
         /* If more SMF filters are added later, OR them here */
         need_smf_any = (need_smf_slice || need_smf_tai) ? true : false;
+
+        /* the MBS sessions an MB-SMF is asked for, which give the TAI a meaning of their own */
+        if (nf_instance->nf_type == OpenAPI_nf_type_MB_SMF &&
+                discovery_option->mbs_session_id_list) {
+            need_smf_any = true;
+        }
     }
 
     /* --------------------------------------------------------------
@@ -2473,6 +2641,15 @@ bool ogs_sbi_discovery_option_is_matched(
             smf_info_checked = true;
 
             /*
+             * The MBS sessions an MB-SMF is discovered for (mbs-session-id-list, with area-session-id): the MB-SMF has to
+             * serve one of them, with the TAI as that decides.
+             * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+             */
+            if (nf_info->nf_type == OpenAPI_nf_type_MB_SMF && discovery_option->mbs_session_id_list &&
+                    mb_smf_serves_mbs_sessions(&nf_info->mb_smf, discovery_option) == false)
+                continue;
+
+            /*
              * Slice (S-NSSAI + DNN) filter. An MbSmfInfo without S-NSSAIs does not restrict them (those of the
              * NFProfile apply). Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.85.
              */
@@ -2491,8 +2668,8 @@ bool ogs_sbi_discovery_option_is_matched(
                     continue; /* this smfInfo does not match slice */
             }
 
-            /* TAI filter (applied after slice if present) */
-            if (need_smf_tai) {
+            /* TAI filter (applied after slice if present); for MBS sessions the TAI was decided with them */
+            if (need_smf_tai && !(nf_info->nf_type == OpenAPI_nf_type_MB_SMF && discovery_option->mbs_session_id_list)) {
                 if (ogs_sbi_check_smf_info_tai(
                         served,
                         &discovery_option->tai) == false)

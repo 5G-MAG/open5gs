@@ -975,6 +975,172 @@ static void test_mb_upf_discovery_query(void)
     ogs_sbi_discovery_option_free(option);
 }
 
+/* An MB-SMF registered with a TMGI range, a served TAI, a session with an MBS Service Area and an SSM session */
+static ogs_sbi_nf_instance_t *add_mb_smf_with_sessions(void)
+{
+    static const char *const area_session =
+        "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"0a0001\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+        "\"mbsAreaSessions\":{\"3\":{\"areaSessionId\":3,\"mbsServiceArea\":{\"taiList\":"
+        "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000005\"}]}}}}";
+    static const char *const ssm_session =
+        "{\"mbsSessionId\":{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}}";
+    ogs_sbi_nf_instance_t *mbsmf = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_info_t *nf_info;
+    ogs_sbi_smf_info_t *served;
+
+    if (!mbsmf)
+        return NULL;
+    ogs_sbi_nf_instance_set_id(mbsmf, (char *)"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c003");
+    ogs_sbi_nf_instance_set_type(mbsmf, OpenAPI_nf_type_MB_SMF);
+    ogs_sbi_nf_instance_set_status(mbsmf, OpenAPI_nf_status_REGISTERED);
+    nf_info = ogs_sbi_nf_info_add(&mbsmf->nf_info_list, OpenAPI_nf_type_MB_SMF);
+    if (!nf_info) {
+        ogs_sbi_nf_instance_remove(mbsmf);
+        return NULL;
+    }
+    served = &nf_info->mb_smf.served;
+    served->num_of_nr_tai = 1;
+    ogs_plmn_id_build(&served->nr_tai[0].plmn_id, 1, 1, 2);
+    served->nr_tai[0].tac.v = 1;
+    nf_info->mb_smf.num_of_tmgi_range = 1;
+    nf_info->mb_smf.tmgi_range[0].start.v = 0x000100;
+    nf_info->mb_smf.tmgi_range[0].end.v = 0x0001ff;
+    ogs_plmn_id_build(&nf_info->mb_smf.tmgi_range[0].plmn_id, 1, 1, 2);
+    keep_mbs_session(&nf_info->mb_smf, "1", area_session);
+    keep_mbs_session(&nf_info->mb_smf, "2", ssm_session);
+
+    return mbsmf;
+}
+
+static bool mb_smf_discovery_matches(ogs_sbi_nf_instance_t *mbsmf, const char *list, int area_session_id, int tac)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    bool matched;
+
+    CHECK(ogs_sbi_discovery_option_set_mbs_session_id_list(option, list));
+    if (area_session_id >= 0)
+        ogs_sbi_discovery_option_set_area_session_id(option, (uint16_t)area_session_id);
+    if (tac >= 0) {
+        ogs_5gs_tai_t tai;
+
+        memset(&tai, 0, sizeof(tai));
+        ogs_plmn_id_build(&tai.plmn_id, 1, 1, 2);
+        tai.tac.v = (uint32_t)tac;
+        ogs_sbi_discovery_option_set_tai(option, &tai);
+    }
+    matched = ogs_sbi_discovery_option_is_matched(mbsmf, OpenAPI_nf_type_SMF, option);
+    ogs_sbi_discovery_option_free(option);
+    return matched;
+}
+
+#define TMGI_IN_RANGE   "[{\"tmgi\":{\"mbsServiceId\":\"000123\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]"
+#define TMGI_OF_LIST    "[{\"tmgi\":{\"mbsServiceId\":\"0A0001\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]"
+#define TMGI_UNKNOWN    "[{\"tmgi\":{\"mbsServiceId\":\"0b0001\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]"
+#define TMGI_OTHER_PLMN "[{\"tmgi\":{\"mbsServiceId\":\"000123\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"02\"}}}]"
+#define SSM_OF_LIST     "[{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}]"
+#define SSM_UNKNOWN     "[{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.2\"}}}]"
+
+static void test_mb_smf_discovery_by_mbs_session(void)
+{
+    ogs_sbi_nf_instance_t *mbsmf = add_mb_smf_with_sessions();
+    ogs_sbi_discovery_option_t *option;
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+    OpenAPI_mbs_session_id_t *id;
+
+    CHECK(mbsmf != NULL);
+    if (!mbsmf)
+        return;
+
+    /* TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “the mbs-session-id contains a TMGI that is part of a TMGI range (see tmgiRangeList attribute in clause 6.1.6.2.85) registered by the MB-SMF” */
+    CHECK(mb_smf_discovery_matches(mbsmf, TMGI_IN_RANGE, -1, -1));
+    CHECK(!mb_smf_discovery_matches(mbsmf, TMGI_OTHER_PLMN, -1, -1));
+    CHECK(!mb_smf_discovery_matches(mbsmf, TMGI_UNKNOWN, -1, -1));
+    /* a TMGI of a range needs the TAI to be one the MB-SMF can serve */
+    CHECK(mb_smf_discovery_matches(mbsmf, TMGI_IN_RANGE, -1, 1));
+    CHECK(!mb_smf_discovery_matches(mbsmf, TMGI_IN_RANGE, -1, 9));
+
+    /* TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “the mbs-session-id contains a TMGI or an SSM address, that is part of the list of MBS sessions currently served by the MB-SMF (see mbsSessionList attribute in clause 6.1.6.2.85)” */
+    CHECK(mb_smf_discovery_matches(mbsmf, TMGI_OF_LIST, -1, -1));
+    CHECK(mb_smf_discovery_matches(mbsmf, SSM_OF_LIST, -1, -1));
+    CHECK(!mb_smf_discovery_matches(mbsmf, SSM_UNKNOWN, -1, -1));
+    /* with a TAI, a session of the list that has an MBS Service Area needs the TAI to be in it, the TAIs of the MB-SMF do not count */
+    CHECK(mb_smf_discovery_matches(mbsmf, TMGI_OF_LIST, -1, 5));
+    CHECK(!mb_smf_discovery_matches(mbsmf, TMGI_OF_LIST, -1, 1));
+    /* one without an MBS Service Area has none for the TAI to be outside of */
+    CHECK(mb_smf_discovery_matches(mbsmf, SSM_OF_LIST, -1, 7));
+
+    /* TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When this IE is present, the NRF shall return an MB-SMF profile that currently serves the MBS Session ID and Area Session ID (see mbsSessionList attribute in clause 6.1.6.2.85).” */
+    CHECK(mb_smf_discovery_matches(mbsmf, TMGI_OF_LIST, 3, -1));
+    CHECK(!mb_smf_discovery_matches(mbsmf, TMGI_OF_LIST, 4, -1));
+    CHECK(mb_smf_discovery_matches(mbsmf, TMGI_OF_LIST, 3, 5));
+    CHECK(!mb_smf_discovery_matches(mbsmf, TMGI_OF_LIST, 3, 1));
+    /* a TMGI range does not hold an Area Session ID, and a session with no area sessions has none to name */
+    CHECK(!mb_smf_discovery_matches(mbsmf, TMGI_IN_RANGE, 3, -1));
+    CHECK(!mb_smf_discovery_matches(mbsmf, SSM_OF_LIST, 3, -1));
+
+    /* a list names several sessions: one served is enough */
+    CHECK(mb_smf_discovery_matches(mbsmf,
+            "[{\"tmgi\":{\"mbsServiceId\":\"0b0001\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+            "{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}]", -1, -1));
+
+    /* TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If no MB-SMF supporting the mbs-session-id and complying with the other query parameters exists, the NRF shall return an empty response.” */
+    CHECK(!mb_smf_discovery_matches(mbsmf, "[{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.2\"},"
+            "\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}]", -1, -1));
+
+    /* a discovery with no MBS session does not look at the sessions (the S-NSSAI, DNN and TAI decide as before) */
+    option = ogs_sbi_discovery_option_new();
+    CHECK(ogs_sbi_discovery_option_is_matched(mbsmf, OpenAPI_nf_type_SMF, option));
+    ogs_sbi_discovery_option_free(option);
+
+    /* the list is a JSON array of MbsSessionId, each with a TMGI or an SSM address */
+    option = ogs_sbi_discovery_option_new();
+    CHECK(!ogs_sbi_discovery_option_set_mbs_session_id_list(option, "not json"));
+    CHECK(!ogs_sbi_discovery_option_set_mbs_session_id_list(option, "[]"));
+    CHECK(!ogs_sbi_discovery_option_set_mbs_session_id_list(option, "{\"tmgi\":{}}"));
+    CHECK(!ogs_sbi_discovery_option_set_mbs_session_id_list(option, "[{\"tmgi\":{\"mbsServiceId\":\"000123\"}}]"));
+    CHECK(!ogs_sbi_discovery_option_set_mbs_session_id_list(option, "[{}]"));
+    CHECK(option->mbs_session_id_list == NULL);
+
+    /* the one MBS session as the SMF names it */
+    id = OpenAPI_mbs_session_id_create(
+            OpenAPI_tmgi_create(ogs_strdup("0a0001"), OpenAPI_plmn_id_create(ogs_strdup("001"), ogs_strdup("01"))), NULL, NULL);
+    CHECK(ogs_sbi_discovery_option_set_mbs_session_id(option, id));
+    OpenAPI_mbs_session_id_free(id);
+    ogs_sbi_discovery_option_set_area_session_id(option, 3);
+
+    /* and as the NRF receives it: the query of the request, parsed again */
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_SMF, option);
+    CHECK(request != NULL);
+    if (request) {
+        const char *v = ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_MBS_SESSION_ID_LIST);
+
+        CHECK(v != NULL && strstr(v, "0a0001") != NULL);
+        v = ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_AREA_SESSION_ID);
+        CHECK(v != NULL && strcmp(v, "3") == 0);
+
+        if (!request->h.uri)
+            request->h.uri = ogs_strdup("/nnrf-disc/v1/nf-instances");
+        memset(&parsed, 0, sizeof(parsed));
+        CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+        CHECK(parsed.param.discovery_option != NULL);
+        if (parsed.param.discovery_option) {
+            CHECK(parsed.param.discovery_option->mbs_session_id_list != NULL);
+            CHECK_STR(option->mbs_session_id_list, parsed.param.discovery_option->mbs_session_id_list);
+            CHECK(parsed.param.discovery_option->has_area_session_id &&
+                    parsed.param.discovery_option->area_session_id == 3);
+            /* what was parsed finds the session */
+            CHECK(ogs_sbi_discovery_option_is_matched(mbsmf, OpenAPI_nf_type_SMF, parsed.param.discovery_option));
+            parsed.param.discovery_option->area_session_id = 4;
+            CHECK(!ogs_sbi_discovery_option_is_matched(mbsmf, OpenAPI_nf_type_SMF, parsed.param.discovery_option));
+        }
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+    ogs_sbi_nf_instance_remove(mbsmf);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -991,6 +1157,7 @@ int main(void)
     test_mb_upf_info_kept_by_the_nrf();
     test_mb_upf_discovery_query();
     test_mbs_session_list_kept_by_the_nrf();
+    test_mb_smf_discovery_by_mbs_session();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
