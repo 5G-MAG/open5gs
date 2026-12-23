@@ -457,6 +457,9 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     ogs_pfcp_session_modification_request_t *req = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
     ogs_pfcp_smreq_flags_t smreq_flags;
+    ogs_pfcp_node_id_t node_id;
+    ogs_pfcp_f_seid_t f_seid;
+    int len;
     uint8_t qer_indications = 0x01;    /* IQFISN */
     uint8_t traffic_endpoint_id = 1;
     int i;
@@ -473,6 +476,29 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     }
 
     req = &pfcp_message->pfcp_session_modification_request;
+
+    /* A takeover carries the Node ID of this MB-SMF of the set and the CP F-SEID it assigns.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1. */
+    if (mod->takeover) {
+        if (ogs_pfcp_sockaddr_to_node_id(&node_id, &len) != OGS_OK) {
+            ogs_error("ogs_pfcp_sockaddr_to_node_id() failed");
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+        req->node_id.presence = 1;
+        req->node_id.data = &node_id;
+        req->node_id.len = len;
+
+        if (ogs_pfcp_sockaddr_to_f_seid(&f_seid, &len) != OGS_OK) {
+            ogs_error("ogs_pfcp_sockaddr_to_f_seid() failed");
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+        f_seid.seid = htobe64(mbs_sess->smf_n4mb_seid);
+        req->cp_f_seid.presence = 1;
+        req->cp_f_seid.data = &f_seid;
+        req->cp_f_seid.len = len;
+    }
 
     ogs_pfcp_pdrbuf_init();
 

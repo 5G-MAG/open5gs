@@ -78,6 +78,11 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_request(
 ogs_pkbuf_t *ogs_pfcp_build_session_report_response(
         uint8_t type, uint8_t cause);
 
+/* The response of the (MB-)SMF that has taken over the PFCP session: the CP F-SEID it assigned, with its own address and
+ * the SEID \p cp_seid, and its Node ID */
+ogs_pkbuf_t *ogs_pfcp_build_session_report_response_takeover(
+        uint8_t type, uint8_t cause, uint64_t cp_seid);
+
 void ogs_pfcp_build_usage_report_modification_response(
         ogs_pfcp_session_modification_response_t *rsp,
         ogs_pfcp_user_plane_report_t *report);

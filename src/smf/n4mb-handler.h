@@ -83,6 +83,17 @@ bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs
 uint8_t smf_n4mb_handle_session_report_request(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie);
 
+/* A PFCP Session Report Request that the MB-UPF sends with the SEID 0, to move the PFCP session to this MB-SMF of the
+ * set, and the CP F-SEID that the previous MB-SMF assigned in the Old CP F-SEID (TS 29.244 V19.6.0 clause 5.22.3). The
+ * MBS session of this MB-SMF that CP F-SEID names, or NULL (no Old CP F-SEID, or the session is not one of this MB-SMF:
+ * the session state of another MB-SMF is not shared). */
+smf_mbs_sess_t *smf_n4mb_find_session_to_take_over(const ogs_pfcp_session_report_request_t *req);
+
+/* This MB-SMF takes the session over: the report is handled as any report of the session, and the answer carries the CP F-SEID
+ * with the address of this MB-SMF and its Node ID. A refusal of the report is answered as such. */
+void smf_n4mb_take_over_session(
+        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact, ogs_pfcp_session_report_request_t *req);
+
 /* A PFCP Node Report Request of the MB-UPF (TS 29.244 V18.10.0 clause 6.2.9.3: "process the information being
  * reported as appropriate and send a PFCP Node Report Response with the cause "success"; otherwise return an
  * appropriate error cause value."). The User Plane Path Failure Report is the N3mb path failure of TS 23.527

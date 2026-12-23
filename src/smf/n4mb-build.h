@@ -43,6 +43,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
 typedef struct smf_n4mb_modification_s {
     const smf_mbs_flow_change_t *flows;         /* Create/Remove PDR, FAR, QER of the flows that came and went */
     const smf_mbs_tunnel_change_t *tunnel;      /* Update FAR: Add and Remove MBS Unicast Parameters */
+    bool takeover;                              /* this MB-SMF takes over the PFCP session: its Node ID and its CP F-SEID */
     bool update_apply_action;                   /* the Update FARs carry the Apply Action (with a tunnel change or alone) */
     bool query_all_urrs;                        /* the QAURR flag of the PFCPSMReq-Flags: the MB-UPF reports the usage of every URR */
     uint64_t modify_flags;                      /* OGS_PFCP_MODIFY_MBS_*: kept in the PFCP transaction for the answer */

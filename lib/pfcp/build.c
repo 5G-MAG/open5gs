@@ -179,6 +179,8 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
     rsp->cp_function_features.presence = 1;
     rsp->cp_function_features.u8 = ogs_pfcp_self()->cp_function_features.octet5;
 
+    build_smf_set_id(&rsp->smf_set_id, smf_set_id);
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
@@ -1359,6 +1361,60 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_response(
 
     rsp->cause.presence = 1;
     rsp->cause.u8 = cause;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The CP F-SEID of the (MB-)SMF that took over the session is the one the UPF uses from then on, and the Node ID names it.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.9.1.
+ */
+ogs_pkbuf_t *ogs_pfcp_build_session_report_response_takeover(
+        uint8_t type, uint8_t cause, uint64_t cp_seid)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_report_response_t *rsp = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_pfcp_node_id_t node_id;
+    ogs_pfcp_f_seid_t f_seid;
+    int node_id_len = 0, f_seid_len = 0;
+
+    ogs_debug("PFCP session report response (takeover)");
+
+    if (ogs_pfcp_sockaddr_to_node_id(&node_id, &node_id_len) != OGS_OK) {
+        ogs_error("ogs_pfcp_sockaddr_to_node_id() failed");
+        return NULL;
+    }
+    if (ogs_pfcp_sockaddr_to_f_seid(&f_seid, &f_seid_len) != OGS_OK) {
+        ogs_error("ogs_pfcp_sockaddr_to_f_seid() failed");
+        return NULL;
+    }
+    f_seid.seid = htobe64(cp_seid);
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+
+    rsp = &pfcp_message->pfcp_session_report_response;
+
+    rsp->cause.presence = 1;
+    rsp->cause.u8 = cause;
+
+    rsp->cp_f_seid.presence = 1;
+    rsp->cp_f_seid.data = &f_seid;
+    rsp->cp_f_seid.len = f_seid_len;
+
+    rsp->node_id.presence = 1;
+    rsp->node_id.data = &node_id;
+    rsp->node_id.len = node_id_len;
 
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);

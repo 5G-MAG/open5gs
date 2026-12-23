@@ -777,6 +777,56 @@ uint8_t smf_n4mb_handle_session_restoration_response(
     return cause_value;
 }
 
+smf_mbs_sess_t *smf_n4mb_find_session_to_take_over(const ogs_pfcp_session_report_request_t *req)
+{
+    const ogs_pfcp_f_seid_t *f_seid;
+
+    if (!req->old_cp_f_seid.presence || !req->old_cp_f_seid.data || req->old_cp_f_seid.len < 1 + sizeof(uint64_t))
+        return NULL;
+
+    f_seid = req->old_cp_f_seid.data;
+    return smf_mbs_sess_find_by_seid(be64toh(f_seid->seid));
+}
+
+/*
+ * The MB-SMF that takes the session over answers with the CP F-SEID it assigns and its Node ID.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.9.1.
+ */
+void smf_n4mb_take_over_session(
+        smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact, ogs_pfcp_session_report_request_t *req)
+{
+    uint16_t offending_ie = 0;
+    uint8_t cause;
+    ogs_pkbuf_t *n4buf;
+    ogs_pfcp_header_t h;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(xact);
+    ogs_assert(req);
+
+    cause = smf_n4mb_handle_session_report_request(mbs_sess, req, &offending_ie);
+    if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        ogs_pfcp_send_error_message(xact, mbs_sess->upf_n4mb_seid, OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE,
+                cause, offending_ie);
+        return;
+    }
+
+    n4buf = ogs_pfcp_build_session_report_response_takeover(
+            OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE, cause, mbs_sess->smf_n4mb_seid);
+    if (!n4buf) {
+        ogs_error("Cannot build the PFCP Session Report Response of the takeover");
+        return;
+    }
+    memset(&h, 0, sizeof(h));
+    h.type = OGS_PFCP_SESSION_REPORT_RESPONSE_TYPE;
+    h.seid = mbs_sess->upf_n4mb_seid;
+    if (ogs_pfcp_xact_update_tx(xact, &h, n4buf) != OGS_OK) {
+        ogs_error("ogs_pfcp_xact_update_tx() failed");
+        return;
+    }
+    ogs_expect(ogs_pfcp_xact_commit(xact) == OGS_OK);
+}
+
 uint8_t smf_n4mb_handle_session_report_request(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie)
 {

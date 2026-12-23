@@ -463,6 +463,18 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
         case OGS_PFCP_SESSION_REPORT_REQUEST_TYPE:
             if (!message->h.seid_presence) ogs_error("No SEID");
 
+            /* a UPF that moves the PFCP session of an MBS session to this MB-SMF: SEID 0, and the CP F-SEID that the
+             * previous MB-SMF assigned in the Old CP F-SEID (TS 29.244 V19.6.0 clause 5.22.3) */
+            if (message->h.seid_presence && message->h.seid == 0 && !mbs_sess && !sess) {
+                smf_mbs_sess_t *taken =
+                    smf_n4mb_find_session_to_take_over(&message->pfcp_session_report_request);
+
+                if (taken) {
+                    smf_n4mb_take_over_session(taken, xact, &message->pfcp_session_report_request);
+                    break;
+                }
+            }
+
             /* the report of the MB-UPF on an MBS session (the SEID is that of the MB-SMF, found among the MBS
              * sessions above); answered with the SEID the MB-UPF gave */
             if (mbs_sess) {
