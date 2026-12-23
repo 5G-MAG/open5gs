@@ -221,6 +221,18 @@ smf_mbs_unit_exe = executable('smf-mbs',
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_subsc_unit_exe = executable('smf-mbs-subsc',
+    sources : files('smf-mbs-subsc-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-subsc', smf_mbs_subsc_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_nf_instance_unit_exe = executable('smf-nf-instance',
     sources : files('smf-nf-instance-test.c'),
     include_directories : include_directories('../../src/smf'),

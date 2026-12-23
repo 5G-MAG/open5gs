@@ -60,7 +60,11 @@ static OpenAPI_list_t *event_list_from_mask(uint32_t events)
 
 static OpenAPI_mbs_session_id_t *build_mbs_session_id(smf_mbs_sess_t *mbs_sess)
 {
-    return OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL,
+    /* The MBS session ID of a session that is identified by an SSM carries it, besides the TMGI.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6. */
+    return OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi),
+            mbs_sess->mbs_session_id.is_ssm && mbs_sess->mbs_session_id.ssm ?
+                    ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm) : NULL,
             mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
 }
 
@@ -102,15 +106,51 @@ char *smf_mbs_subsc_uri(ogs_sbi_server_t *server, const smf_mbs_subsc_t *subsc)
     return ogs_sbi_server_uri(server, &header);
 }
 
-/* The MBS session a subscription request names: by TMGI, and for a location dependent session by its Area Session
- * ID. TS 29.532 V18.6.0 table 6.2.3.4.3.1-3, 404: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not found
- * in the MB-SMF." and "UNKNOWN_MBS_SERVICE_AREA, if the requested MBS Area Session ID is not found for a location
- * dependent MBS session." */
+static bool ip_equal(const ogs_ip_t *a, const ogs_ip_t *b)
+{
+    if (a->ipv4 != b->ipv4 || a->ipv6 != b->ipv6)
+        return false;
+    if (a->ipv4 && a->addr != b->addr)
+        return false;
+    if (a->ipv6 && memcmp(a->addr6, b->addr6, OGS_IPV6_LEN) != 0)
+        return false;
+    return true;
+}
+
+/* The session identified by an SSM (not the one with that SSM for its ingress), found like the one of a TMGI: for a
+ * location dependent session the part with the Area Session ID */
+static smf_mbs_sess_t *find_by_ssm_and_area(const ogs_ssm_t *ssm_to_find, bool has_area_session_id,
+        uint16_t area_session_id)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        if (!mbs_sess->mbs_session_id.is_ssm || !mbs_sess->mbs_session_id.ssm)
+            continue;
+        if (!ip_equal(&mbs_sess->mbs_session_id.ssm->src_ip_addr, &ssm_to_find->src_ip_addr) ||
+                !ip_equal(&mbs_sess->mbs_session_id.ssm->dest_ip_addr, &ssm_to_find->dest_ip_addr))
+            continue;
+        if (has_area_session_id && mbs_sess->location_dependent &&
+                mbs_sess->area_session_id != area_session_id)
+            continue;
+        return mbs_sess;
+    }
+
+    return NULL;
+}
+
+/* The MBS session a subscription request names: by TMGI or by SSM, and for a location dependent session by its Area
+ * Session ID. TS 29.532 V18.6.0 table 6.2.3.4.3.1-3, 404: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not
+ * found in the MB-SMF." and "UNKNOWN_MBS_SERVICE_AREA, if the requested MBS Area Session ID is not found for a
+ * location dependent MBS session." */
 static smf_mbs_sess_t *find_session(OpenAPI_mbs_session_subscription_t *request, const char **cause,
         const char **detail)
 {
     ogs_tmgi_t tmgi;
+    ogs_ssm_t ssm;
+    OpenAPI_ssm_t *request_ssm = request->mbs_session_id ? request->mbs_session_id->ssm : NULL;
     smf_mbs_sess_t *mbs_sess = NULL;
+    bool known = false;
 
     memset(&tmgi, 0, sizeof(tmgi));
     if (request->mbs_session_id && request->mbs_session_id->tmgi)
@@ -119,17 +159,30 @@ static smf_mbs_sess_t *find_session(OpenAPI_mbs_session_subscription_t *request,
     if (tmgi.mbs_service_id) {
         mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi,
                 request->is_area_session_id, (uint16_t)request->area_session_id);
-        if (!mbs_sess && request->is_area_session_id && smf_mbs_sess_find_by_tmgi(&tmgi)) {
-            *cause = "UNKNOWN_MBS_SERVICE_AREA";
-            *detail = "the Area Session ID is not that of a part of the MBS session";
-            return NULL;
-        }
+        known = mbs_sess || smf_mbs_sess_find_by_tmgi(&tmgi);
+    }
+
+    /* A subscription by the SSM alone finds the MBS session by it.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+    if (!known && request_ssm && request_ssm->source_ip_addr && request_ssm->dest_ip_addr) {
+        memset(&ssm, 0, sizeof(ssm));
+        ogs_sbi_parse_ssm(&ssm, request_ssm);
+        mbs_sess = find_by_ssm_and_area(&ssm,
+                request->is_area_session_id, (uint16_t)request->area_session_id);
+        known = mbs_sess || find_by_ssm_and_area(&ssm, false, 0);
+    }
+
+    if (!mbs_sess && known && request->is_area_session_id) {
+        *cause = "UNKNOWN_MBS_SERVICE_AREA";
+        *detail = "the Area Session ID is not that of a part of the MBS session";
+        return NULL;
     }
     if (mbs_sess && mbs_sess->release_triggered)
         mbs_sess = NULL;
     if (!mbs_sess) {
         *cause = NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION;
-        *detail = "the MBS session is not known (a subscription is made by the TMGI)";
+        *detail = "the MBS session is not known";
+        return NULL;
     }
 
     return mbs_sess;
