@@ -990,7 +990,7 @@ static void send_error(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, int
         const char *detail, const char *cause)
 {
     ogs_error("%s [%d]: %s", title, status, detail ? detail : "");
-    ogs_assert(true == ogs_sbi_server_send_error(stream, status, message, title, detail, cause));
+    ogs_assert(true == nef_relay_send_error(stream, status, message, title, detail, cause));
 }
 
 /* {apiRoot}/3gpp-mbs-session/v1/mbs-sessions/{id}, or .../mbs-sessions/subscriptions/{id} for a subscription */
@@ -1654,7 +1654,7 @@ void nef_session_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *mes
 
     default:
         send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name",
-                message->h.resource.component[0], NULL);
+                message->h.resource.component[0], "RESOURCE_URI_STRUCTURE_NOT_FOUND");
         break;
     }
 }
@@ -1973,7 +1973,7 @@ void nef_session_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t
     if (!message->h.resource.component[0] ||
         strcmp(message->h.resource.component[0], NEF_CALLBACK_RESOURCE_SESSION_STATUS) || !id) {
         send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name",
-                message->h.resource.component[0], NULL);
+                message->h.resource.component[0], "RESOURCE_URI_STRUCTURE_NOT_FOUND");
         return;
     }
     if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
@@ -1991,7 +1991,7 @@ void nef_session_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t
     text = nef_session_af_notif(doc);
     cJSON_Delete(doc);
     if (!text) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "The notification has no eventList", id,
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "The notification has no eventList", "eventList",
                 "MANDATORY_IE_MISSING");
         return;
     }

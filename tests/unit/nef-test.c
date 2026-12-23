@@ -1968,6 +1968,148 @@ static void test_session_pcf_patch_inside_a07bc3fb1cd3(void)
     cJSON_Delete(items);
 }
 
+/* The stream an error is answered on: the server only records the status and the body it was given to send */
+static struct {
+    ogs_sbi_stream_common_t common;
+} error_stream;
+static ogs_sbi_server_t error_server;
+static ogs_sbi_server_actions_t error_actions;
+static int error_status;
+static char *error_body;
+
+static bool error_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    error_status = response->status;
+    if (error_body)
+        ogs_free(error_body);
+    error_body = response->http.content ? ogs_strdup(response->http.content) : NULL;
+    ogs_sbi_response_free(response);
+
+    return true;
+}
+
+static void error_reset(void)
+{
+    if (error_body)
+        ogs_free(error_body);
+    error_body = NULL;
+    error_status = 0;
+    memset(&error_actions, 0, sizeof(error_actions));
+    error_actions.send_response = error_send_response;
+    memset(&error_server, 0, sizeof(error_server));
+    error_server.actions = &error_actions;
+    memset(&error_stream, 0, sizeof(error_stream));
+    error_stream.common.server = &error_server;
+}
+
+/* The member \p name of what the NEF answered (a ProblemDetails), NULL if there is none; \p doc is to be freed by the caller */
+static cJSON *error_member(cJSON **doc, const char *name)
+{
+    *doc = error_body ? cJSON_Parse(error_body) : NULL;
+
+    return cJSON_GetObjectItemCaseSensitive(*doc, name);
+}
+
+/*
+ * Cases 06fc8968b79c (MBSSession API) and ec1645ba2297 (MBSGroupMsgDelivery API): what the checks of the NEF name as the IE at fault
+ * is the JSON Pointer of invalidParams in the 400 of the causes whose note in table 5.2.7.2-1 asks for it; the other errors have none.
+ * TS 29.522 V19.7.0 clause 5.29.7.1: “Protocol errors and application errors specified in clause 5.2.6 of 3GPP TS 29.122 [4] shall be supported for the HTTP status codes specified in table 5.2.6-1 of 3GPP TS 29.122 [4].”
+ * TS 29.122 V19.8.0 clause 5.2.6: “The protocol and application errors in clause 5.2.7.2 of 3GPP TS 29.500 [44] are applicable for the above status codes for the APIs.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “NOTE 1: "invalidParams" attribute shall be included in the "ProblemDetails" data structure indicating unsupported, missing or incorrect IE(s) or query parameter(s) or 3gpp-Sbi-Discovery-* header(s).”
+ * TS 29.571 V19.8.0 Table 5.2.4.6-1: “If the invalid parameter is an attribute in a JSON body, this IE shall contain the attribute's name and shall be encoded as a JSON Pointer.”
+ */
+static void test_error_names_the_invalid_ie_06fc8968b79c(void)
+{
+    cJSON *doc = NULL, *item = NULL;
+    char *pointer = NULL;
+    ogs_sbi_stream_t *stream = (ogs_sbi_stream_t *)&error_stream;
+
+    /* the name of an attribute, or of the attributes down to it, or of the data type of the body as a whole */
+    CHECK_STR("/afId", pointer = nef_json_pointer_of_name("afId"));
+    ogs_free(pointer);
+    CHECK_STR("/mbsSession/serviceType", pointer = nef_json_pointer_of_name("mbsSession.serviceType"));
+    ogs_free(pointer);
+    CHECK_STR("/mbsAuthData/mbsSessionIdList/5mbsSessionIds", pointer = nef_json_pointer_of_name("mbsAuthData.mbsSessionIdList.5mbsSessionIds"));
+    ogs_free(pointer);
+    CHECK_STR("", pointer = nef_json_pointer_of_name("MbsSessionCreateReq"));
+    ogs_free(pointer);
+    CHECK_STR("", pointer = nef_json_pointer_of_name("MBS User Service"));
+    ogs_free(pointer);
+    CHECK_STR("/a~1b~0c", pointer = nef_json_pointer_of_name("a/b~c"));
+    ogs_free(pointer);
+
+    /* a mandatory IE that is missing */
+    error_reset();
+    CHECK(nef_relay_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Mandatory attribute missing",
+            "mbsSession.serviceType", "MANDATORY_IE_MISSING"));
+    CHECK(error_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    item = error_member(&doc, "cause");
+    CHECK(cJSON_IsString(item) && !strcmp(item->valuestring, "MANDATORY_IE_MISSING"));
+    item = cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "invalidParams"), 0), "param");
+    CHECK(cJSON_IsString(item) && !strcmp(item->valuestring, "/mbsSession/serviceType"));
+    cJSON_Delete(doc);
+
+    /* an IE that is incorrect, in the body as a whole */
+    error_reset();
+    CHECK(nef_relay_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Invalid request body", "MbsSessionCreateReq",
+            "MANDATORY_IE_INCORRECT"));
+    error_member(&doc, "cause");
+    item = cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(doc, "invalidParams"), 0), "param");
+    CHECK(cJSON_IsString(item) && !strcmp(item->valuestring, ""));
+    cJSON_Delete(doc);
+
+    /* the errors that name no IE have no invalidParams, whatever the detail is */
+    error_reset();
+    CHECK(nef_relay_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, "Not found", "mbs-sessions/1",
+            "MBS_SESSION_CONTEXT_NOT_FOUND"));
+    CHECK(error_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(error_member(&doc, "invalidParams") == NULL);
+    cJSON_Delete(doc);
+    error_reset();
+    CHECK(nef_relay_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Mandatory attribute missing", NULL,
+            "MANDATORY_IE_MISSING"));
+    CHECK(error_member(&doc, "invalidParams") == NULL);
+    cJSON_Delete(doc);
+    error_reset();
+    CHECK(nef_relay_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, NULL, "AF not authorized", NULL, NULL));
+    CHECK(error_status == OGS_SBI_HTTP_STATUS_FORBIDDEN && error_member(&doc, "cause") == NULL);
+    cJSON_Delete(doc);
+    error_reset();
+}
+
+/*
+ * Cases 06fc8968b79c and ec1645ba2297: a body that cannot be parsed has an invalid format, which is a failure the NEF names with
+ * its own cause; a body that is JSON, whatever its content, is for the check of the API.
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “INVALID_MSG_FORMAT | 400 Bad Request | The HTTP request has an invalid format.”
+ */
+static void test_malformed_body_06fc8968b79c(void)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+
+    ogs_assert(request);
+    CHECK(!nef_request_body_malformed(request));
+    request->http.content = ogs_strdup("{\"afId\":\"af\"}");
+    request->http.content_length = strlen(request->http.content);
+    CHECK(!nef_request_body_malformed(request));
+    ogs_free(request->http.content);
+    request->http.content = ogs_strdup("[1,2]");
+    request->http.content_length = strlen(request->http.content);
+    CHECK(!nef_request_body_malformed(request));
+    ogs_free(request->http.content);
+    request->http.content = ogs_strdup("{\"afId\":");
+    request->http.content_length = strlen(request->http.content);
+    CHECK(nef_request_body_malformed(request));
+    ogs_free(request->http.content);
+    request->http.content = ogs_strdup("not json");
+    request->http.content_length = strlen(request->http.content);
+    CHECK(nef_request_body_malformed(request));
+    ogs_free(request->http.content);
+    request->http.content = ogs_strdup("");
+    request->http.content_length = 0;
+    CHECK(!nef_request_body_malformed(request));
+    ogs_sbi_request_free(request);
+}
+
 static void test_media_types(void)
 {
     static const char *const merge_apis[] = { "3gpp-mbs-us", "3gpp-mbs-ud-ingest", "3gpp-mbs-group-msg" };
@@ -2285,6 +2427,8 @@ int main(void)
     test_session_error_causes_362a9952a498();
     test_session_subsc_of_creation_4e18911085f7();
     test_session_pcf_patch_inside_a07bc3fb1cd3();
+    test_error_names_the_invalid_ie_06fc8968b79c();
+    test_malformed_body_06fc8968b79c();
     test_groupmsg_route();
     test_groupmsg_checks();
     test_groupmsg_representation();

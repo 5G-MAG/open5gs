@@ -68,6 +68,20 @@ const char *nef_request_media_type(const char *api_name, const char *method, con
  */
 ogs_sbi_response_t *nef_media_type_check(const ogs_sbi_request_t *request, const char *api_name, const char *resource);
 
+/*
+ * The JSON Pointer (RFC 6901) of the IE that the check of the NEF named \p name, as a new string: the name of an attribute, or the names of
+ * the attributes down to it joined by dots; the name of a data type or the label of an API (it starts in upper case) stands for the body.
+ */
+char *nef_json_pointer_of_name(const char *name);
+/*
+ * The error answer to the AF, which for the causes whose note asks for it (the IE or the query parameter that is missing or incorrect)
+ * names the IE in invalidParams: \p detail is its name as nef_json_pointer_of_name() takes it.
+ */
+bool nef_relay_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message, const char *title, const char *detail,
+        const char *cause);
+/* Whether the body of \p request is not JSON that can be parsed; a request without a body is not malformed */
+bool nef_request_body_malformed(const ogs_sbi_request_t *request);
+
 /* Replace the string attribute \p member of \p doc by \p value; false if \p doc has no string attribute of that name */
 bool nef_json_replace_string(cJSON *doc, const char *member, const char *value);
 /* The last path segment of \p uri (a Location value), as a new string; NULL if it has none */

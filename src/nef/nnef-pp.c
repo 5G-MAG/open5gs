@@ -673,7 +673,7 @@ static void send_error(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, int
         const char *detail, const char *cause)
 {
     ogs_error("%s [%d]: %s", title, status, detail ? detail : "");
-    ogs_assert(true == ogs_sbi_server_send_error(stream, status, message, title, detail, cause));
+    ogs_assert(true == nef_relay_send_error(stream, status, message, title, detail, cause));
 }
 
 /* {apiRoot}/3gpp-mbs-session/v1/mbs-pp/{mbsPpId} */
@@ -1029,7 +1029,8 @@ void nef_pp_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message,
     ogs_assert(stream);
 
     if (!seg0 || strcmp(seg0, NEF_RESOURCE_NAME_MBS_PP) || message->h.resource.component[2]) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name", seg0, NULL);
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name", seg0,
+                "RESOURCE_URI_STRUCTURE_NOT_FOUND");
         return;
     }
 

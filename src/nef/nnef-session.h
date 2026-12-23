@@ -118,14 +118,14 @@ char *nef_session_af_update_rsp(const char *producer_body);
 char *nef_session_build_subscribe(cJSON *af, const char *callback);
 /* The AF representation \p af_text of a subscription brought up to what the MB-SMF subscribed (StatusSubscribeRspData text) */
 char *nef_session_subsc_answer(const char *af_text, const char *producer_body);
+/* The same for the subscription made with an MBS session: what the MB-SMF confirmed is in the mbsSessionSubsc of the MbsSession of \p producer_body */
+char *nef_session_subsc_of_creation(const char *af_text, const char *producer_body);
 /* The MbsSessionSubsc of the subscription \p id for the AF from its representation \p stored_text (the URI to notify is write-only) */
 char *nef_session_af_subsc(const char *stored_text, const char *id);
 /* The MbsSessionStatusNotif for the AF from the StatusNotifyReqData \p producer of the MB-SMF; NULL if it has no eventList */
 char *nef_session_af_notif(cJSON *producer);
 
 /* The AF request on the API (the API name has been checked) */
-/* The same for the subscription made with an MBS session: what the MB-SMF confirmed is in the mbsSessionSubsc of the MbsSession of \p producer_body */
-char *nef_session_subsc_of_creation(const char *af_text, const char *producer_body);
 void nef_session_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request);
 /* The answer of the MB-SMF to a request that nef_session_handle_request() relayed for \p res */
 void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);

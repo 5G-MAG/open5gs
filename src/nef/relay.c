@@ -340,3 +340,97 @@ ogs_sbi_response_t *nef_media_type_check(const ogs_sbi_request_t *request, const
         ogs_sbi_header_set(response->http.headers, "Accept-Patch", expected);
     return response;
 }
+
+/*
+ * The errors whose note in table 5.2.7.2-1 asks for the IE or the query parameter at fault in invalidParams.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+ */
+static bool cause_names_invalid_param(const char *cause)
+{
+    static const char *const causes[] = {
+        "INVALID_QUERY_PARAM", "MANDATORY_QUERY_PARAM_INCORRECT", "OPTIONAL_QUERY_PARAM_INCORRECT", "MANDATORY_QUERY_PARAM_MISSING",
+        "MANDATORY_IE_INCORRECT", "OPTIONAL_IE_INCORRECT", "MANDATORY_IE_MISSING", "MISSING_PARAMETER", NULL
+    };
+    int i;
+
+    for (i = 0; cause && causes[i]; i++) {
+        if (!strcmp(cause, causes[i]))
+            return true;
+    }
+
+    return false;
+}
+
+char *nef_json_pointer_of_name(const char *name)
+{
+    char *pointer = NULL;
+    const char *p = NULL;
+    size_t len = 0;
+
+    ogs_assert(name);
+    /* the name of a data type, and the label of an API, stand for the body as a whole */
+    if (*name >= 'A' && *name <= 'Z')
+        return ogs_strdup("");
+
+    for (p = name; *p; p++)
+        len += (*p == '~' || *p == '/') ? 2 : 1;
+    pointer = ogs_malloc(len + 2);
+    ogs_assert(pointer);
+    len = 0;
+    pointer[len++] = '/';
+    for (p = name; *p; p++) {
+        if (*p == '.') {
+            pointer[len++] = '/';
+        } else if (*p == '~') {
+            pointer[len++] = '~';
+            pointer[len++] = '0';
+        } else if (*p == '/') {
+            pointer[len++] = '~';
+            pointer[len++] = '1';
+        } else {
+            pointer[len++] = *p;
+        }
+    }
+    pointer[len] = '\0';
+
+    return pointer;
+}
+
+/*
+ * The detail of the error of a check is the IE at fault: the name of an attribute, or of the attributes down to it joined by dots, or the
+ * name of the data type of the body.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+ */
+bool nef_relay_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message, const char *title,
+        const char *detail, const char *cause)
+{
+    char *pointer = NULL;
+    bool done;
+
+    if (!detail || !cause_names_invalid_param(cause))
+        return ogs_sbi_server_send_error(stream, status, message, title, detail, cause);
+
+    pointer = nef_json_pointer_of_name(detail);
+    done = ogs_sbi_server_send_invalid_param(stream, status, message, title, detail, cause, pointer, title);
+    ogs_free(pointer);
+
+    return done;
+}
+
+/*
+ * A body that cannot be parsed has an invalid format; the body of a request is JSON for every operation of the northbound APIs.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+ */
+bool nef_request_body_malformed(const ogs_sbi_request_t *request)
+{
+    cJSON *doc = NULL;
+
+    ogs_assert(request);
+    if (!request->http.content || request->http.content_length == 0)
+        return false;
+
+    doc = cJSON_Parse(request->http.content);
+    cJSON_Delete(doc);
+
+    return doc == NULL;
+}

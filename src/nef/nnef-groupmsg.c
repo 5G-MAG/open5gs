@@ -467,7 +467,7 @@ static void send_error(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, int
         const char *detail, const char *cause)
 {
     ogs_error("%s [%d]: %s", title, status, detail ? detail : "");
-    ogs_assert(true == ogs_sbi_server_send_error(stream, status, message, title, detail, cause));
+    ogs_assert(true == nef_relay_send_error(stream, status, message, title, detail, cause));
 }
 
 /* {apiRoot}/3gpp-mbs-group-msg/v1/deliveries/{delRef} */
@@ -753,7 +753,7 @@ void nef_groupmsg_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
 
     default:
         send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name", message->h.resource.component[0],
-                NULL);
+                "RESOURCE_URI_STRUCTURE_NOT_FOUND");
         break;
     }
 }
@@ -906,7 +906,8 @@ void nef_groupmsg_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_
     ogs_assert(stream);
 
     if (!message->h.resource.component[0] || strcmp(message->h.resource.component[0], NEF_CALLBACK_RESOURCE_GROUP_STATUS) || !id) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name", message->h.resource.component[0], NULL);
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name", message->h.resource.component[0],
+                "RESOURCE_URI_STRUCTURE_NOT_FOUND");
         return;
     }
     if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
@@ -921,7 +922,7 @@ void nef_groupmsg_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_
 
     doc = request->http.content ? cJSON_Parse(request->http.content) : NULL;
     if (!cJSON_IsObject(doc) || !cJSON_IsArray(item(doc, "eventNotifs"))) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "The notification has no eventNotifs", id,
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "The notification has no eventNotifs", "eventNotifs",
                 "MANDATORY_IE_MISSING");
         cJSON_Delete(doc);
         return;

@@ -146,12 +146,16 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
                 break;
             }
 
+            /*
+             * An API version of the URI that the NEF does not offer is an unsupported API version.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+             */
             if (strcmp(message.h.api.version, OGS_SBI_API_V1) != 0) {
                 ogs_error("Not supported version [%s]", message.h.api.version);
                 ogs_assert(true ==
                     ogs_sbi_server_send_error(
                         stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                        &message, "Not supported version", NULL, NULL));
+                        &message, "Not supported version", NULL, "INVALID_API"));
                 break;
             }
 
@@ -163,6 +167,19 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             if (response) {
                 if (!ogs_sbi_server_send_response(stream, response))
                     ogs_error("Cannot send the answer to a request");
+                break;
+            }
+
+            /*
+             * A body that cannot be parsed is a request of an invalid format, which no API of the NEF takes.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+             */
+            if (nef_request_body_malformed(request)) {
+                ogs_error("The body of the request is not JSON");
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                        &message, "Invalid message format", NULL, "INVALID_MSG_FORMAT"));
                 break;
             }
 
@@ -182,11 +199,15 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             api = nef_api_find(message.h.service.name, message.h.resource.component[0]);
             if (!api) {
                 ogs_error("Invalid resource name [%s]", message.h.resource.component[0]);
+                /*
+                 * A first segment of the resource path that is none of the resources of the API is not found.
+                 * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+                 */
                 ogs_assert(true ==
                     ogs_sbi_server_send_error(stream,
                         OGS_SBI_HTTP_STATUS_NOT_FOUND, &message,
                         "Invalid resource name",
-                        message.h.resource.component[0], NULL));
+                        message.h.resource.component[0], "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 break;
             }
 
@@ -210,7 +231,7 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             ogs_assert(true ==
                 ogs_sbi_server_send_error(
                     stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    &message, "Not supported version", NULL, NULL));
+                    &message, "Not supported version", NULL, "INVALID_API"));
             ogs_sbi_message_free(&message);
             break;
         }
@@ -252,7 +273,7 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             ogs_assert(true ==
                 ogs_sbi_server_send_error(stream,
                     OGS_SBI_HTTP_STATUS_BAD_REQUEST, &message,
-                    "Invalid API name", message.h.service.name, NULL));
+                    "Invalid API name", message.h.service.name, "INVALID_API"));
         }
 
         /* In lib/sbi/server.c, notify_completed() releases 'request' buffer. */

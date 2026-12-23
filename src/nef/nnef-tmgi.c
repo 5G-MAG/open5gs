@@ -357,7 +357,7 @@ static void send_error(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, int
         const char *detail, const char *cause)
 {
     ogs_error("%s [%d]: %s", title, status, detail ? detail : "");
-    ogs_assert(true == ogs_sbi_server_send_error(stream, status, message, title, detail, cause));
+    ogs_assert(true == nef_relay_send_error(stream, status, message, title, detail, cause));
 }
 
 /*
@@ -377,7 +377,8 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
     ogs_assert(stream);
 
     if (!allocate && !deallocate) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name", op, NULL);
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name", op,
+                "RESOURCE_URI_STRUCTURE_NOT_FOUND");
         return;
     }
     if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {

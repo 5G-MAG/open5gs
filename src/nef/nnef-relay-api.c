@@ -404,7 +404,7 @@ static void send_error(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, int
         const char *title, const char *detail, const char *cause)
 {
     ogs_error("%s [%d]: %s", title, status, detail ? detail : "");
-    ogs_assert(true == ogs_sbi_server_send_error(stream, status, message, title, detail, cause));
+    ogs_assert(true == nef_relay_send_error(stream, status, message, title, detail, cause));
 }
 
 /* The JSON object of the body of the request, or NULL after the 400 answer to the AF */
@@ -774,7 +774,7 @@ void nef_api_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
     if (!message->h.resource.component[0] || strcmp(message->h.resource.component[0], NEF_CALLBACK_RESOURCE_INGEST_STATUS) ||
         !id) {
         send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Invalid resource name",
-                message->h.resource.component[0], NULL);
+                message->h.resource.component[0], "RESOURCE_URI_STRUCTURE_NOT_FOUND");
         return;
     }
     if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
@@ -791,8 +791,8 @@ void nef_api_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
     doc = request->http.content ? cJSON_Parse(request->http.content) : NULL;
     if (!cJSON_IsObject(doc)) {
         cJSON_Delete(doc);
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "The notification is not a JSON object", id,
-                "MANDATORY_IE_INCORRECT");
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "The notification is not a JSON object",
+                "MbsUserDataIngSessionStatusNotif", "MANDATORY_IE_INCORRECT");
         return;
     }
     if ((missing = nef_json_missing_member(doc, required)) != NULL) {
