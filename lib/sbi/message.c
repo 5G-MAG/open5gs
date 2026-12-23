@@ -2570,6 +2570,10 @@ static int parse_json(ogs_sbi_message_t *message,
                     END
                     break;
 
+                CASE(OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP)
+                    /* the 5G MBS Group data (TS 29.505 clause 5.2.55): the UDR reads the body as it came */
+                    break;
+
                 DEFAULT
                     SWITCH(message->h.resource.component[3])
                     CASE(OGS_SBI_RESOURCE_NAME_PROVISIONED_DATA)

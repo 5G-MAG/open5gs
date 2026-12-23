@@ -110,6 +110,7 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_SMF_REGISTRATIONS     "smf-registrations"
 
 #define OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA     "subscription-data"
+#define OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP  "mbs-group-membership"
 #define OGS_SBI_RESOURCE_NAME_AUTHENTICATION_DATA   "authentication-data"
 #define OGS_SBI_RESOURCE_NAME_AUTHENTICATION_SUBSCRIPTION \
                                             "authentication-subscription"

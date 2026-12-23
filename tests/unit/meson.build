@@ -167,3 +167,12 @@ pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     dependencies : libpfcp_dep)
 
 test('pfcp-bitrate', pfcp_bitrate_unit_exe, is_parallel : false, suite: 'unit')
+
+# The 5G MBS Group data of the UDR (TS 29.505 clauses 5.2.54 to 5.2.56), the groups of the Nudm_PP mbs-group-membership resource
+udr_mbs_group_unit_exe = executable('udr-mbs-group',
+    sources : files('udr-mbs-group-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-mbs-group', udr_mbs_group_unit_exe, is_parallel : false, suite: 'unit')
