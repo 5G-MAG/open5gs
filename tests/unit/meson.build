@@ -246,6 +246,14 @@ smf_mbs_subsc_unit_exe = executable('smf-mbs-subsc',
 
 test('smf-mbs-subsc', smf_mbs_subsc_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_pcc_unit_exe = executable('smf-mbs-pcc',
+    sources : files('smf-mbs-pcc-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-pcc', smf_mbs_pcc_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_nf_instance_unit_exe = executable('smf-nf-instance',
     sources : files('smf-nf-instance-test.c'),
     include_directories : include_directories('../../src/smf'),

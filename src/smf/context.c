@@ -6011,15 +6011,19 @@ void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
 
 /* The bit rates the MB-UPF enforces on a flow: the MFBR and GFBR of a GBR flow, the MBS Session-AMBR of the only
  * non-GBR flow (TS 29.244 clause 7.5.2.5, Maximum Bitrate and Guaranteed Bitrate of the Create QER). Returns whether
- * they changed. */
-static bool smf_mbs_qos_flow_set_qer_bit_rates(const smf_mbs_qos_flow_t *flow, ogs_pfcp_qer_t *qer)
+ * they changed; a rate that is gone is reported in *mbr_removed and *gbr_removed (when given), the Update QER takes it
+ * away with an IE of null length. */
+static bool smf_mbs_qos_flow_set_qer_bit_rates(const smf_mbs_qos_flow_t *flow, ogs_pfcp_qer_t *qer,
+        bool *mbr_removed, bool *gbr_removed)
 {
     uint64_t mbr = flow->gbr ? flow->mfbr : flow->session_ambr;
     uint64_t gbr = flow->gbr ? flow->gfbr : 0;
     bool changed = qer->mbr.downlink != mbr || qer->gbr.downlink != gbr;
 
-    if (qer->mbr.downlink && !mbr)
-        ogs_warn("QER[%d]: the MB-UPF keeps its Maximum Bitrate, a PFCP Update QER cannot take it away", qer->id);
+    if (mbr_removed)
+        *mbr_removed = qer->mbr.downlink && !mbr;
+    if (gbr_removed)
+        *gbr_removed = qer->gbr.downlink && !gbr;
     qer->mbr.downlink = mbr;
     qer->gbr.downlink = gbr;
     return changed;
@@ -6135,7 +6139,7 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
     dl_qer = ogs_pfcp_qer_add(&mbs_sess->pfcp);
     ogs_assert(dl_qer);
     dl_qer->qfi = flow->qfi;
-    smf_mbs_qos_flow_set_qer_bit_rates(flow, dl_qer);
+    smf_mbs_qos_flow_set_qer_bit_rates(flow, dl_qer, NULL, NULL);
     ogs_pfcp_pdr_associate_qer(dl_pdr, dl_qer);
 
     return dl_pdr;
@@ -6317,9 +6321,15 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     }
 
     /* From here nothing can fail. The flows that stay with other bit rates get an Update QER. */
-    ogs_list_for_each(new_flows, flow)
-        if (flow->pdr && smf_mbs_qos_flow_set_qer_bit_rates(flow, flow->pdr->qer))
+    ogs_list_for_each(new_flows, flow) {
+        bool mbr_removed = false, gbr_removed = false;
+
+        if (flow->pdr && smf_mbs_qos_flow_set_qer_bit_rates(flow, flow->pdr->qer, &mbr_removed, &gbr_removed)) {
+            change->updated_mbr_removed[change->num_updated] = mbr_removed;
+            change->updated_gbr_removed[change->num_updated] = gbr_removed;
             change->updated[change->num_updated++] = flow->pdr;
+        }
+    }
     ogs_list_for_each(new_flows, flow) {
         if (!flow->pdr)
             continue;
