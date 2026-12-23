@@ -99,6 +99,14 @@ pcf_mbs_charging_unit_exe = executable('pcf-mbs-charging',
 
 test('pcf-mbs-charging', pcf_mbs_charging_unit_exe, is_parallel : false, suite: 'unit')
 
+pcf_mbs_qoschar_unit_exe = executable('pcf-mbs-qoschar',
+    sources : files('pcf-mbs-qoschar-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-qoschar', pcf_mbs_qoschar_unit_exe, is_parallel : false, suite: 'unit')
+
 bsf_mbs_binding_unit_exe = executable('bsf-mbs-binding',
     sources : files('bsf-mbs-binding-test.c'),
     include_directories : include_directories('../../src/bsf'),

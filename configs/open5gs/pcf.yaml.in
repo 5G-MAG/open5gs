@@ -120,6 +120,12 @@ pcf:
 #   charging           ratingGroup (a number) and meteringMethod (DURATION, VOLUME, DURATION_VOLUME or EVENT; not set: left to the MB-SMF) of
 #                      the MBS Charging Data that the PCF provisions to an MB-SMF that offers the 5MBS2 feature (TS 29.537 clause 5.2.3.2.6);
 #                      every MBS PCC rule refers to it. Not set: no charging data, and 5MBS2 is not offered.
+#   qosChar            the set of MBS QoS characteristics of each 5QI that is dynamically assigned (not standardized, not preconfigured in the
+#                      network): 5qi, resourceType (NON_GBR, NON_CRITICAL_GBR or CRITICAL_GBR), priorityLevel (1 to 127), packetDelayBudget (ms),
+#                      packetErrorRate (for example 1E-3), averWindow (1 to 4095 ms, GBR types only; optional) and maxDataBurstVol (1 to 2000000
+#                      bytes). A decision that uses such a 5QI carries its set in mbsQosChars, once for each association, and the 5QI is a GBR one
+#                      when the resource type says so. Reached by a 5QI of qi, or of the mbsQoSReq of a component. A 5QI with no set is taken as
+#                      preconfigured (TS 29.537 clause 5.2.3.2.3). Up to 16 sets.
 #   udrPolicyData      true: the PCF retrieves the MBS Session policy control data from the UDR (TS 29.519 clause 5.2.16) and authorizes within
 #                      it (the allowed 5QIs, the maximum aggregated GBR, the maximum MBS Session-AMBR). Not needed where the data is local
 #                      to the PCF (default false). Needs an NRF or an SCP to find the UDR.
@@ -141,6 +147,14 @@ pcf:
 #      application: 2
 #      other: 9
 #      qosRef: 9
+#    qosChar:
+#      - 5qi: 130
+#        resourceType: NON_CRITICAL_GBR
+#        priorityLevel: 20
+#        packetDelayBudget: 100
+#        packetErrorRate: 1E-3
+#        averWindow: 2000
+#        maxDataBurstVol: 1000
 #    arp:
 #      priorityLevel: 9
 #      preemptCap: NOT_PREEMPT

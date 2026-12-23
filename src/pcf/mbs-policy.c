@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <ctype.h>
 #include "mbs-policy.h"
 #include "ogs-app.h"
 
@@ -40,12 +41,22 @@ static pcf_mbs_config_t self_config;
     if (json_) cJSON_Delete(json_); \
     copy_; })
 
+static void config_clear(pcf_mbs_config_t *config)
+{
+    int i;
+
+    if (config->session_ambr)
+        ogs_free(config->session_ambr);
+    for (i = 0; i < config->num_qos_char; i++)
+        if (config->qos_char[i].packet_error_rate)
+            ogs_free(config->qos_char[i].packet_error_rate);
+    memset(config, 0, sizeof(*config));
+}
+
 void pcf_mbs_config_default(pcf_mbs_config_t *config)
 {
     ogs_assert(config);
-    if (config->session_ambr)
-        ogs_free(config->session_ambr);
-    memset(config, 0, sizeof(*config));
+    config_clear(config);
 
     /* "as set by the operator": the values below are the operator's when pcf.yaml gives none */
     config->default_max_bitrate = 10 * 1000 * 1000;
@@ -116,10 +127,7 @@ void pcf_mbs_policy_final(void)
         OpenAPI_mbs_policy_decision_free(authorized->decision);
         ogs_free(authorized);
     }
-    if (self_config.session_ambr) {
-        ogs_free(self_config.session_ambr);
-        self_config.session_ambr = NULL;
-    }
+    config_clear(&self_config);
 }
 
 /* The MBS Session ID as a string key: a TMGI, or a source specific IP multicast address.
@@ -268,6 +276,35 @@ static bool qi_is_gbr(int qi)
     }
 }
 
+/* TS 23.501 V19.9.0 table 5.7.4-1: the 5QIs that are standardized, with the characteristics in the table */
+static bool qi_is_standardized(int qi)
+{
+    switch (qi) {
+    case 5: case 6: case 7: case 8: case 9: case 10: case 69: case 70: case 79: case 80:
+        return true;
+    default:
+        return qi_is_gbr(qi);
+    }
+}
+
+/* The set of MBS QoS characteristics that the operator configured for a dynamically assigned 5QI, NULL for any other 5QI */
+static const pcf_mbs_qos_char_t *config_qos_char(const pcf_mbs_config_t *config, int qi)
+{
+    int i;
+
+    for (i = 0; i < config->num_qos_char; i++)
+        if (config->qos_char[i].qi == qi) return &config->qos_char[i];
+    return NULL;
+}
+
+/* A dynamically assigned 5QI is a GBR one when the resource type of its set says so, a standardized one when the table says so */
+static bool config_qi_is_gbr(const pcf_mbs_config_t *config, int qi)
+{
+    const pcf_mbs_qos_char_t *chr = config_qos_char(config, qi);
+
+    return chr ? chr->resource_type != OpenAPI_qos_resource_type_NON_GBR : qi_is_gbr(qi);
+}
+
 /* The entry of a map list with the key, NULL when there is none */
 static OpenAPI_map_t *map_entry(OpenAPI_list_t *list, const char *key)
 {
@@ -350,7 +387,7 @@ static void derive_component(const pcf_mbs_config_t *config, const OpenAPI_mbs_m
         }
         qos->max = info->max_req_mbs_bw_dl ? ogs_sbi_bitrate_from_string(info->max_req_mbs_bw_dl) :
                 config->default_max_bitrate;
-        if (qi_is_gbr(qos->qi)) {
+        if (config_qi_is_gbr(config, qos->qi)) {
             qos->has_gbr = true;
             if (info->min_req_mbs_bw_dl) qos->gbr = ogs_sbi_bitrate_from_string(info->min_req_mbs_bw_dl);
             else if (config->gbr_bitrate) qos->gbr = config->gbr_bitrate;
@@ -361,7 +398,7 @@ static void derive_component(const pcf_mbs_config_t *config, const OpenAPI_mbs_m
 
         qos->qi = req->_5qi;
         qos->max = req->max_bit_rate ? ogs_sbi_bitrate_from_string(req->max_bit_rate) : config->default_max_bitrate;
-        if (qi_is_gbr(qos->qi)) {
+        if (config_qi_is_gbr(config, qos->qi)) {
             qos->has_gbr = true;
             if (req->guar_bit_rate) qos->gbr = ogs_sbi_bitrate_from_string(req->guar_bit_rate);
             else if (config->gbr_bitrate) qos->gbr = config->gbr_bitrate;
@@ -376,7 +413,7 @@ static void derive_component(const pcf_mbs_config_t *config, const OpenAPI_mbs_m
          * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
         qos->qi = config->qi_qos_ref;
         qos->max = config->default_max_bitrate;
-        if (qi_is_gbr(qos->qi)) {
+        if (config_qi_is_gbr(config, qos->qi)) {
             qos->has_gbr = true;
             qos->gbr = config->gbr_bitrate ? config->gbr_bitrate : qos->max;
         }
@@ -503,6 +540,59 @@ static OpenAPI_mbs_policy_decision_t *decision_new(void)
     return decision;
 }
 
+static OpenAPI_map_t *qos_char_entry(const pcf_mbs_qos_char_t *chr)
+{
+    OpenAPI_mbs_qos_char_t *out;
+    char key[16];
+
+    out = OpenAPI_mbs_qos_char_create(chr->qi, chr->priority_level, chr->resource_type, chr->packet_delay_budget,
+            ogs_strdup(chr->packet_error_rate), chr->has_aver_window, chr->aver_window, chr->max_data_burst_vol);
+    ogs_assert(out);
+    snprintf(key, sizeof(key), "%d", chr->qi);
+    return OpenAPI_map_create(ogs_strdup(key), out);
+}
+
+/* The sets of MBS QoS characteristics that the decision needs: the ones provisioned to the association before stay as they were,
+ * and the one of every dynamically assigned 5QI that the QoS decisions name and the association has none for is added.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.3.2.3. */
+static void decision_provision_chars(const pcf_mbs_config_t *config, OpenAPI_mbs_policy_decision_t *decision,
+        const OpenAPI_mbs_policy_decision_t *previous)
+{
+    OpenAPI_lnode_t *node;
+
+    if (previous && previous->mbs_qos_chars)
+        OpenAPI_list_for_each(previous->mbs_qos_chars, node) {
+            OpenAPI_map_t *kv = node->data;
+
+            if (!kv->value || map_entry(decision->mbs_qos_chars, kv->key)) continue;
+            if (!decision->mbs_qos_chars) decision->mbs_qos_chars = OpenAPI_list_create();
+            ogs_assert(decision->mbs_qos_chars);
+            OpenAPI_list_add(decision->mbs_qos_chars,
+                    OpenAPI_map_create(ogs_strdup(kv->key), DUP(mbs_qos_char, kv->value)));
+        }
+
+    if (!decision->mbs_qos_decs) return;
+    OpenAPI_list_for_each(decision->mbs_qos_decs, node) {
+        const OpenAPI_mbs_qos_dec_t *dec = ((OpenAPI_map_t *)node->data)->value;
+        const pcf_mbs_qos_char_t *chr;
+        OpenAPI_map_t *entry;
+
+        if (!dec || !dec->is__5qi) continue;
+        chr = config_qos_char(config, dec->_5qi);
+        if (!chr) continue;
+        entry = qos_char_entry(chr);
+        if (map_entry(decision->mbs_qos_chars, entry->key)) {
+            OpenAPI_mbs_qos_char_free(entry->value);
+            ogs_free(entry->key);
+            OpenAPI_map_free(entry);
+            continue;
+        }
+        if (!decision->mbs_qos_chars) decision->mbs_qos_chars = OpenAPI_list_create();
+        ogs_assert(decision->mbs_qos_chars);
+        OpenAPI_list_add(decision->mbs_qos_chars, entry);
+    }
+}
+
 /* The MBS Session policy control data of the UDR bound the authorization next to the operator policies: the 5QI of every QoS
  * decision is one of the allowed 5QIs, the guaranteed bit rates of the GBR QoS decisions add up to no more than the maximum
  * aggregated bit rate of the GBR QoS flows, and the MBS Session-AMBR is not above the maximum one.
@@ -582,6 +672,8 @@ pcf_mbs_result_e pcf_mbs_policy_authorize_with(const OpenAPI_mbs_service_info_t 
         total += qos.max;
         decision_add_comp(out, &qos, comp);
     }
+
+    decision_provision_chars(config, out, previous);
 
     /* The service information is not authorized beyond what the operator allows, and the acceptable value is returned.
      * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.2.2.2. */
@@ -663,6 +755,22 @@ static OpenAPI_mbs_policy_decision_t *decision_diff(const OpenAPI_mbs_policy_dec
             (!previous || !previous->auth_mbs_sess_ambr || strcmp(previous->auth_mbs_sess_ambr, next->auth_mbs_sess_ambr)))
         delta->auth_mbs_sess_ambr = ogs_strdup(next->auth_mbs_sess_ambr);
 
+    /* A set of MBS QoS characteristics is provisioned once: one that the association has is neither updated nor removed.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.3.2.3. */
+    if (next && next->mbs_qos_chars) {
+        OpenAPI_lnode_t *node;
+
+        OpenAPI_list_for_each(next->mbs_qos_chars, node) {
+            OpenAPI_map_t *kv = node->data;
+
+            if (!kv->value || (previous && map_entry(previous->mbs_qos_chars, kv->key))) continue;
+            if (!delta->mbs_qos_chars) delta->mbs_qos_chars = OpenAPI_list_create();
+            ogs_assert(delta->mbs_qos_chars);
+            OpenAPI_list_add(delta->mbs_qos_chars,
+                    OpenAPI_map_create(ogs_strdup(kv->key), DUP(mbs_qos_char, kv->value)));
+        }
+    }
+
     /* A rule whose MBS QoS decision changed is provisioned again, so that the MB-SMF binds it again.
      * Basis: 3GPP TS 29.513 V19.7.0, clause 6.5.3. */
     if (next && next->mbs_pcc_rules) {
@@ -686,7 +794,7 @@ static OpenAPI_mbs_policy_decision_t *decision_diff(const OpenAPI_mbs_policy_dec
         }
     }
 
-    if (!delta->mbs_pcc_rules->count && !delta->mbs_qos_decs->count && !delta->auth_mbs_sess_ambr) {
+    if (!delta->mbs_pcc_rules->count && !delta->mbs_qos_decs->count && !delta->auth_mbs_sess_ambr && !delta->mbs_qos_chars) {
         OpenAPI_mbs_policy_decision_free(delta);
         return NULL;
     }
@@ -946,6 +1054,7 @@ void pcf_mbs_policy_update_with(const char *id, const OpenAPI_mbs_policy_ctxt_da
         /* no updated service information: the policies that an MBS Application Session Context holds, if they changed */
         next = DUP(mbs_policy_decision, pcf_mbs_authorized_decision(policy->session_key));
         if (!next) next = DUP(mbs_policy_decision, policy->decision);
+        else decision_provision_chars(pcf_mbs_config(), next, policy->decision);
     }
 
     delta = decision_diff(policy->decision, next);
@@ -993,6 +1102,138 @@ static bool parse_rate(const char *value, uint64_t *rate)
     if (!value || !strchr(value, ' ')) return false;
     *rate = ogs_sbi_bitrate_from_string((char *)value);
     return *rate > 0;
+}
+
+/* A whole number of a key of pcf.mbsPolicy.qosChar within its range */
+static bool parse_whole(const char *value, long min, long max, int *out)
+{
+    char *end = NULL;
+    long number;
+
+    if (!value || !*value) return false;
+    number = strtol(value, &end, 10);
+    if (*end || number < min || number > max) return false;
+    *out = (int)number;
+    return true;
+}
+
+/* One set of MBS QoS characteristics of pcf.mbsPolicy.qosChar. The attributes and their value ranges are those of the MbsQosChar.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.6.2.9. */
+static int parse_qos_char(ogs_yaml_iter_t *item, pcf_mbs_qos_char_t *chr)
+{
+    bool has_qi = false, has_type = false, has_priority = false, has_delay = false, has_error = false, has_burst = false;
+
+    while (ogs_yaml_iter_next(item)) {
+        const char *key = ogs_yaml_iter_key(item), *value = ogs_yaml_iter_value(item);
+
+        ogs_assert(key);
+        if (!strcmp(key, "5qi")) {
+            has_qi = parse_whole(value, 0, 255, &chr->qi);
+            if (!has_qi) {
+                ogs_error("`pcf.mbsPolicy.qosChar[].5qi` [%s] is not a 5QI (0 to 255)", value ? value : "");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "resourceType")) {
+            if (value && !strcmp(value, "NON_GBR")) chr->resource_type = OpenAPI_qos_resource_type_NON_GBR;
+            else if (value && !strcmp(value, "NON_CRITICAL_GBR")) chr->resource_type = OpenAPI_qos_resource_type_NON_CRITICAL_GBR;
+            else if (value && !strcmp(value, "CRITICAL_GBR")) chr->resource_type = OpenAPI_qos_resource_type_CRITICAL_GBR;
+            else {
+                ogs_error("`pcf.mbsPolicy.qosChar[].resourceType` [%s] is NON_GBR, NON_CRITICAL_GBR or CRITICAL_GBR",
+                        value ? value : "");
+                return OGS_ERROR;
+            }
+            has_type = true;
+        } else if (!strcmp(key, "priorityLevel")) {
+            has_priority = parse_whole(value, 1, 127, &chr->priority_level);
+            if (!has_priority) {
+                ogs_error("`pcf.mbsPolicy.qosChar[].priorityLevel` [%s] is not 1 to 127", value ? value : "");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "packetDelayBudget")) {
+            has_delay = parse_whole(value, 1, 2147483647L, &chr->packet_delay_budget);
+            if (!has_delay) {
+                ogs_error("`pcf.mbsPolicy.qosChar[].packetDelayBudget` [%s] is not a number of milliseconds, 1 or more",
+                        value ? value : "");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "packetErrorRate")) {
+            /* the pattern of the PacketErrRate: one decimal digit, "E-", one decimal digit */
+            if (!value || strlen(value) != 4 || !isdigit((unsigned char)value[0]) || value[1] != 'E' || value[2] != '-' ||
+                    !isdigit((unsigned char)value[3])) {
+                ogs_error("`pcf.mbsPolicy.qosChar[].packetErrorRate` [%s] is not a digit, E-, and a digit, for example 1E-2",
+                        value ? value : "");
+                return OGS_ERROR;
+            }
+            if (chr->packet_error_rate) ogs_free(chr->packet_error_rate);
+            chr->packet_error_rate = ogs_strdup(value);
+            has_error = true;
+        } else if (!strcmp(key, "averWindow")) {
+            chr->has_aver_window = parse_whole(value, 1, 4095, &chr->aver_window);
+            if (!chr->has_aver_window) {
+                ogs_error("`pcf.mbsPolicy.qosChar[].averWindow` [%s] is not 1 to 4095 milliseconds", value ? value : "");
+                return OGS_ERROR;
+            }
+        } else if (!strcmp(key, "maxDataBurstVol")) {
+            has_burst = parse_whole(value, 1, 2000000, &chr->max_data_burst_vol);
+            if (!has_burst) {
+                ogs_error("`pcf.mbsPolicy.qosChar[].maxDataBurstVol` [%s] is not 1 to 2000000 bytes", value ? value : "");
+                return OGS_ERROR;
+            }
+        } else {
+            ogs_error("unknown key `pcf.mbsPolicy.qosChar[].%s`", key);
+            return OGS_ERROR;
+        }
+    }
+    if (!has_qi || !has_type || !has_priority || !has_delay || !has_error || !has_burst) {
+        ogs_error("`pcf.mbsPolicy.qosChar[]` needs 5qi, resourceType, priorityLevel, packetDelayBudget, packetErrorRate and "
+                "maxDataBurstVol");
+        return OGS_ERROR;
+    }
+    /* the averaging window is for a GBR or a delay critical GBR QoS flow only */
+    if (chr->has_aver_window && chr->resource_type == OpenAPI_qos_resource_type_NON_GBR) {
+        ogs_error("`pcf.mbsPolicy.qosChar[].averWindow` is for a GBR or a delay critical GBR 5QI, not for 5QI %d", chr->qi);
+        return OGS_ERROR;
+    }
+    /* a standardized 5QI has its characteristics in the table, so a set is for a dynamically assigned 5QI only */
+    if (qi_is_standardized(chr->qi)) {
+        ogs_error("`pcf.mbsPolicy.qosChar[].5qi` [%d] is a standardized 5QI, and a set is for a dynamically assigned one", chr->qi);
+        return OGS_ERROR;
+    }
+    return OGS_OK;
+}
+
+static int parse_qos_chars(pcf_mbs_config_t *config, ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t array, item;
+    int i;
+
+    for (i = 0; i < config->num_qos_char; i++)
+        if (config->qos_char[i].packet_error_rate) ogs_free(config->qos_char[i].packet_error_rate);
+    config->num_qos_char = 0;
+
+    ogs_yaml_iter_recurse(parent, &array);
+    do {
+        pcf_mbs_qos_char_t chr;
+
+        OGS_YAML_ARRAY_NEXT(&array, &item);
+        memset(&chr, 0, sizeof(chr));
+        if (parse_qos_char(&item, &chr) != OGS_OK) {
+            if (chr.packet_error_rate) ogs_free(chr.packet_error_rate);
+            return OGS_ERROR;
+        }
+        if (config_qos_char(config, chr.qi)) {
+            ogs_error("`pcf.mbsPolicy.qosChar[]` has two sets for 5QI %d", chr.qi);
+            ogs_free(chr.packet_error_rate);
+            return OGS_ERROR;
+        }
+        if (config->num_qos_char >= PCF_MBS_MAX_QOS_CHAR) {
+            ogs_error("`pcf.mbsPolicy.qosChar[]` has more than %d sets", PCF_MBS_MAX_QOS_CHAR);
+            ogs_free(chr.packet_error_rate);
+            return OGS_ERROR;
+        }
+        config->qos_char[config->num_qos_char++] = chr;
+    } while (ogs_yaml_iter_type(&array) == YAML_SEQUENCE_NODE);
+    return OGS_OK;
 }
 
 int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
@@ -1058,6 +1299,8 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
                     return OGS_ERROR;
                 }
             }
+        } else if (!strcmp(key, "qosChar")) {
+            if (parse_qos_chars(config, &iter) != OGS_OK) return OGS_ERROR;
         } else if (!strcmp(key, "charging")) {
             ogs_yaml_iter_t chg_iter;
 

@@ -29,6 +29,7 @@
 #include "model/mbs_qo_s_req.h"
 #include "model/mbs_pcc_rule.h"
 #include "model/mbs_qos_dec.h"
+#include "model/mbs_qos_char.h"
 #include "model/mbs_app_session_ctxt.h"
 #include "model/mbs_app_session_ctxt_patch.h"
 #include "model/mbs_policy_decision.h"
@@ -49,6 +50,20 @@ extern "C" {
 #define PCF_MBS_FEATURE_5MBS2               0x2     /* 2 5MBS2 */
 #define PCF_MBS_FEATURES_SUPPORTED          PCF_MBS_FEATURE_AREA_SESS_POLICY
 
+/* The set of MBS QoS characteristics of a dynamically assigned 5QI that the operator configured (pcf.mbsPolicy.qosChar), the
+ * attributes of the MbsQosChar of TS 29.537 V19.4.0 clause 6.1.6.2.9 */
+#define PCF_MBS_MAX_QOS_CHAR 16
+typedef struct pcf_mbs_qos_char_s {
+    int      qi;                        /* the 5QI that the set is for; not a standardized one */
+    OpenAPI_qos_resource_type_e resource_type;
+    int      priority_level;            /* 1 to 127 */
+    int      packet_delay_budget;       /* ms */
+    char    *packet_error_rate;         /* "<digit>E-<digit>" */
+    bool     has_aver_window;           /* for a GBR or a delay critical GBR 5QI only */
+    int      aver_window;               /* ms */
+    int      max_data_burst_vol;        /* bytes */
+} pcf_mbs_qos_char_t;
+
 /* What "as set by the operator" means in TS 29.513 table 7.5.2-1 and 7.5.2-2 */
 typedef struct pcf_mbs_config_s {
     uint64_t default_max_bitrate;       /* bit/s: Max_DR_DL when the request gives none */
@@ -65,6 +80,8 @@ typedef struct pcf_mbs_config_s {
     bool     charging;                  /* the PCF provisions an MBS Charging Data when 5MBS2 is negotiated (pcf.mbsPolicy.charging) */
     int      charging_rating_group;     /* mbsRatingGrp of it */
     OpenAPI_metering_method_e charging_metering;  /* meteringMethod of it; NULL = left to the MB-SMF */
+    int      num_qos_char;              /* the sets of MBS QoS characteristics of the dynamically assigned 5QIs (pcf.mbsPolicy.qosChar) */
+    pcf_mbs_qos_char_t qos_char[PCF_MBS_MAX_QOS_CHAR];
 } pcf_mbs_config_t;
 
 typedef enum {
