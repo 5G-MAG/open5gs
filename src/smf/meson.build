@@ -72,6 +72,7 @@ libsmf_sources = files('''
     metrics.h
     pdu-info.h
     nmbsmf-handler.h
+    mbs-nrf.h
     mbs-update.h
     mbs-subsc.h
     mbs-ctxcons.h
@@ -136,6 +137,7 @@ libsmf_sources = files('''
     pdu-info.c
     ../../lib/metrics/prometheus/json_pager.c
     nmbsmf-handler.c
+    mbs-nrf.c
     mbs-update.c
     mbs-subsc.c
     mbs-ctxcons.c

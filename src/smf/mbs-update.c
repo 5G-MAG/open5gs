@@ -23,6 +23,7 @@
 #include "mbs-update.h"
 #include "mbs-security.h"
 #include "nmbsmf-handler.h"
+#include "mbs-nrf.h"
 
 /* ---- RFC 6902 ---- */
 
@@ -897,6 +898,9 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
             ogs_free(mbs_sess->mbs_service_area_json);
         mbs_sess->mbs_service_area_json = area_json;
         area_json = NULL;
+
+        /* the MBS service area of a location dependent session is in the profile at the NRF */
+        smf_mbs_nrf_session_changed(mbs_sess);
     }
     (void)has_area;
     if (update->service_info_changed) {

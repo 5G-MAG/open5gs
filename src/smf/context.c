@@ -24,6 +24,7 @@
 #include "gtp-path.h"
 #include "pfcp-path.h"
 #include "sbi-path.h"
+#include "mbs-nrf.h"
 #include "mbs-n19mb.h"
 #include "mbs-security.h"
 #include "mbs-restore.h"
@@ -5641,6 +5642,9 @@ void smf_mbs_sess_keep_tmgi(smf_mbs_sess_t *smf_mbs_sess)
 
 void smf_mbs_sess_release(smf_mbs_sess_t *smf_mbs_sess)
 {
+    /* the MB-SMF takes the MBS session out of the list of its profile at the NRF */
+    smf_mbs_nrf_session_released(smf_mbs_sess);
+
     smf_mbs_sess_remove(smf_mbs_sess);
 }
 
