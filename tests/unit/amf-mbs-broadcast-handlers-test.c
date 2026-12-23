@@ -7,6 +7,9 @@
  * sending of responses, ld --wrap); the NGAP messages the AMF sends are read from the write queue of the gNB they go to,
  * and those of the gNBs are encoded and decoded as on the wire before they reach the handler.
  *
+ * Case of board 84: edd8bcb6e7f9 (card 352, shall: one broadcast MBS session context per MBS session, or per MBS session and
+ * Area Session ID).
+ *
  * Self-contained (its own main): `meson test amf-mbs-broadcast-handlers`.
  */
 
@@ -326,6 +329,113 @@ static int take_sent(amf_gnb_t *gnb, sent_t *out)
     return count > NUM_SENT ? NUM_SENT : count;
 }
 
+/* What a gNB sends in answer to a Broadcast Session Setup or Release Request of the MBS session (TMGI, and NID if any) */
+static void set_session_id(NGAP_MBS_SessionID_t *id, const char *service_id, const char *nid)
+{
+    ogs_tmgi_t tmgi;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)service_id;
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &id->tMGI);
+    if (nid) {
+        int i;
+
+        id->nID = ogs_calloc(1, sizeof(*id->nID));
+        id->nID->buf = ogs_calloc(6, 1);
+        id->nID->size = 6;
+        id->nID->bits_unused = 4;
+        for (i = 0; i < 11; i++) {
+            unsigned digit = (unsigned)strtoul((char[]){ nid[i], 0 }, NULL, 16);
+
+            id->nID->buf[i / 2] |= (i % 2) ? digit : digit << 4;
+        }
+    }
+}
+
+static void deliver(ogs_ngap_message_t *pdu, amf_gnb_t *gnb, void (*handler)(amf_gnb_t *, ogs_ngap_message_t *))
+{
+    ogs_ngap_message_t decoded;
+    ogs_pkbuf_t *pkbuf = ogs_ngap_encode(pdu);
+
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return;
+    memset(&decoded, 0, sizeof(decoded));
+    CHECK(ogs_ngap_decode(&decoded, pkbuf) == OGS_OK);
+    ogs_pkbuf_free(pkbuf);
+    handler(gnb, &decoded);
+    ogs_ngap_free(&decoded);
+}
+
+/* BROADCAST SESSION SETUP RESPONSE of the gNB, with a Response Transfer opaque to the AMF */
+static void gnb_sends_setup_response(amf_gnb_t *gnb, const char *service_id, const char *nid)
+{
+    static const uint8_t transfer[] = { 0x00, 0x01, 0x02 };
+    ogs_ngap_message_t pdu;
+    NGAP_SuccessfulOutcome_t *outcome;
+    NGAP_BroadcastSessionSetupResponse_t *response;
+    NGAP_BroadcastSessionSetupResponseIEs_t *ie;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+    pdu.choice.successfulOutcome = outcome = ogs_calloc(1, sizeof(*outcome));
+    outcome->procedureCode = NGAP_ProcedureCode_id_BroadcastSessionSetup;
+    outcome->criticality = NGAP_Criticality_reject;
+    outcome->value.present = NGAP_SuccessfulOutcome__value_PR_BroadcastSessionSetupResponse;
+    response = ogs_calloc(1, sizeof(*response));
+    outcome->value.choice.BroadcastSessionSetupResponse = response;
+    response->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_BroadcastSessionSetupResponse);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(response->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_BroadcastSessionSetupResponseIEs__value_PR_MBS_SessionID;
+    ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t));
+    set_session_id(ie->value.choice.MBS_SessionID, service_id, nid);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(response->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetupResponseTransfer;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present =
+        NGAP_BroadcastSessionSetupResponseIEs__value_PR_OCTET_STRING_CONTAINING_MBSSessionSetupOrModResponseTransfer_;
+    ogs_asn_buffer_to_OCTET_STRING((void *)transfer, sizeof(transfer),
+            &ie->value.choice.OCTET_STRING_CONTAINING_MBSSessionSetupOrModResponseTransfer_);
+
+    deliver(&pdu, gnb, ngap_handle_broadcast_session_setup_response);
+}
+
+/* BROADCAST SESSION RELEASE RESPONSE of the gNB */
+static void gnb_sends_release_response(amf_gnb_t *gnb, const char *service_id, const char *nid)
+{
+    ogs_ngap_message_t pdu;
+    NGAP_SuccessfulOutcome_t *outcome;
+    NGAP_BroadcastSessionReleaseResponse_t *response;
+    NGAP_BroadcastSessionReleaseResponseIEs_t *ie;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+    pdu.choice.successfulOutcome = outcome = ogs_calloc(1, sizeof(*outcome));
+    outcome->procedureCode = NGAP_ProcedureCode_id_BroadcastSessionRelease;
+    outcome->criticality = NGAP_Criticality_reject;
+    outcome->value.present = NGAP_SuccessfulOutcome__value_PR_BroadcastSessionReleaseResponse;
+    response = ogs_calloc(1, sizeof(*response));
+    outcome->value.choice.BroadcastSessionReleaseResponse = response;
+    response->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_BroadcastSessionReleaseResponse);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(response->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_BroadcastSessionReleaseResponseIEs__value_PR_MBS_SessionID;
+    ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t));
+    set_session_id(ie->value.choice.MBS_SessionID, service_id, nid);
+
+    deliver(&pdu, gnb, ngap_handle_broadcast_session_release_response);
+}
+
 /*
  * A ContextCreate request of the consumer, as the SBI server hands it to the handler: ContextCreateReqData parsed from JSON
  * and the N2 MBS Session Management container as the second part of the multipart message. \p areas are the Area Session IDs,
@@ -398,6 +508,51 @@ static fake_stream_t *context_create(const char *service_id, const char *nid, co
     return stream;
 }
 
+/* ContextRelease handled: the consumer's DELETE of the context \p ref */
+static fake_stream_t *context_release(const char *ref)
+{
+    fake_stream_t *stream = new_stream();
+    ogs_sbi_message_t recvmsg;
+
+    memset(&recvmsg, 0, sizeof(recvmsg));
+    recvmsg.h.resource.component[1] = (char *)ref;
+    amf_namf_handle_mbs_broadcast_context_delete((ogs_sbi_stream_t *)stream, &recvmsg);
+    return stream;
+}
+
+/* ContextUpdate handled: the consumer's POST to the context \p ref, with ContextUpdateReqData of \p json alone */
+static fake_stream_t *context_update(const char *ref, const char *json)
+{
+    fake_stream_t *stream = new_stream();
+    ogs_sbi_message_t recvmsg;
+    cJSON *body = cJSON_Parse(json);
+    OpenAPI_context_update_req_data_t *data = body ? OpenAPI_context_update_req_data_parseFromJSON(body) : NULL;
+
+    CHECK(data != NULL);
+    if (body)
+        cJSON_Delete(body);
+    memset(&recvmsg, 0, sizeof(recvmsg));
+    recvmsg.ContextUpdateReqData = data;
+    recvmsg.h.resource.component[1] = (char *)ref;
+    amf_namf_handle_mbs_broadcast_context_update((ogs_sbi_stream_t *)stream, &recvmsg);
+    if (data)
+        OpenAPI_context_update_req_data_free(data);
+    return stream;
+}
+
+/* The mbsContextRef that the 201 Created of \p stream names in its Location header, "" if it has none */
+static const char *ref_of(const fake_stream_t *stream)
+{
+    const char *slash = stream->location ? strrchr(stream->location, '/') : NULL;
+
+    return slash ? slash + 1 : "";
+}
+
+static int num_contexts(void)
+{
+    return ogs_list_count(&amf_self()->amf_mbs_context_list);
+}
+
 /* Every context and every notification the earlier test left is gone */
 static void reset(void)
 {
@@ -422,8 +577,9 @@ static void reset(void)
         streams[i].open = false;
 }
 
-/* The TAC of the MBS service area of the tests */
+/* The TAC of the MBS service area of each test: one per NG-RAN node, so that a node takes the contexts of its own area */
 #define TAC_A 1
+#define TAC_B 2
 
 /* Fills the stack below its caller with a pattern that is no pointer, so that what a handler reads of its own frame before it is
  * written is not the zero of a fresh stack */
@@ -461,6 +617,242 @@ static void test_context_create_keeps_no_expiration_time_for_a_tmgi_that_has_non
     CHECK(ctx && ctx->tmgi.expiration_time == NULL);
 }
 
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
+ * session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * Two ContextCreate requests of one TMGI, for two Area Session IDs, make two contexts: the second does not replace the
+ * first, which stays as it was (its request outstanding at its NG-RAN node, nothing released), and each NG-RAN node
+ * answers the request of its own area.
+ */
+static void test_edd8bcb6e7f9_second_area_session_id_makes_a_second_context(void)
+{
+    const int area_1 = 1, area_2 = 2;
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a, *b;
+    fake_stream_t *first, *second;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    b = add_gnb(&tac_b, 1);
+
+    first = context_create("000001", NULL, &area_1, &tac_a, 1);
+    CHECK(last_create_ok);
+    CHECK(num_contexts() == 1);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+    CHECK(take_sent(b, sent) == 0);
+
+    second = context_create("000001", NULL, &area_2, &tac_b, 1);
+    CHECK(last_create_ok);
+    CHECK(num_contexts() == 2);
+    /* the first context is as it was: its ContextCreate is still waiting for its NG-RAN node, and nothing was sent to it */
+    CHECK(first->open && first->status == 0);
+    CHECK(take_sent(a, sent) == 0);
+    CHECK(take_sent(b, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+
+    /* each node's response completes the ContextCreate of its own context */
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(first->status == 201 && second->status == 0);
+    gnb_sends_setup_response(b, "000001", NULL);
+    CHECK(second->status == 201);
+    CHECK(strcmp(ref_of(first), ref_of(second)) != 0);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(first)) != NULL);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(second)) != NULL);
+    CHECK(num_contexts() == 2);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
+ * session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * The ContextRelease of one of two contexts of a TMGI is the release of that one: its NG-RAN node is sent the Release
+ * Request, the other context and its node are not touched.
+ */
+static void test_edd8bcb6e7f9_release_of_one_context_leaves_the_other(void)
+{
+    const int area_1 = 1, area_2 = 2;
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a, *b;
+    fake_stream_t *first, *second, *release;
+    char *first_ref, *second_ref;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    b = add_gnb(&tac_b, 1);
+    first = context_create("000001", NULL, &area_1, &tac_a, 1);
+    second = context_create("000001", NULL, &area_2, &tac_b, 1);
+    gnb_sends_setup_response(a, "000001", NULL);
+    gnb_sends_setup_response(b, "000001", NULL);
+    CHECK(first->status == 201 && second->status == 201);
+    first_ref = ogs_strdup(ref_of(first));
+    second_ref = ogs_strdup(ref_of(second));
+    take_sent(a, sent);
+    take_sent(b, sent);
+
+    release = context_release(second_ref);
+    CHECK(take_sent(b, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    CHECK(take_sent(a, sent) == 0);
+    CHECK(release->open);
+    gnb_sends_release_response(b, "000001", NULL);
+    CHECK(release->status == 204);
+    CHECK(amf_mbs_context_find_by_ref(second_ref) == NULL);
+    CHECK(amf_mbs_context_find_by_ref(first_ref) != NULL);
+    CHECK(num_contexts() == 1);
+
+    ogs_free(first_ref);
+    ogs_free(second_ref);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
+ * session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * A node that serves the areas of both contexts is sent the Setup Request of each; the responses of the node name the MBS
+ * session alone, and answer the requests in the order they were sent.
+ */
+static void test_edd8bcb6e7f9_one_gnb_in_both_areas_answers_in_the_order_it_was_asked(void)
+{
+    const int areas[2] = { 1, 2 };
+    const uint32_t tacs_both[2] = { TAC_A, TAC_B };
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *both;
+    fake_stream_t *first, *second;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    both = add_gnb(tacs_both, 2);
+
+    first = context_create("000001", NULL, &areas[0], &tac_a, 1);
+    second = context_create("000001", NULL, &areas[1], &tac_b, 1);
+    CHECK(num_contexts() == 2);
+    CHECK(take_sent(both, sent) == 2);
+    CHECK(sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+    CHECK(sent[1].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+
+    gnb_sends_setup_response(both, "000001", NULL);
+    CHECK(first->status == 201 && second->status == 0);
+    gnb_sends_setup_response(both, "000001", NULL);
+    CHECK(second->status == 201);
+    CHECK(strcmp(ref_of(first), ref_of(second)) != 0);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
+ * session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * A ContextCreate of the same Area Session ID (a retry, say) is for the context that exists: it replaces it, and the
+ * consumer of the replaced one is answered.
+ */
+static void test_edd8bcb6e7f9_same_area_session_id_replaces_the_context(void)
+{
+    const int area_1 = 1;
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *first, *second;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    (void)a;
+
+    first = context_create("000001", NULL, &area_1, &tac_a, 1);
+    second = context_create("000001", NULL, &area_1, &tac_a, 1);
+    CHECK(last_create_ok);
+    CHECK(num_contexts() == 1);
+    CHECK(first->status == 500);
+    CHECK(second->open);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
+ * session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * The MBS session of a location independent service has one context: a second ContextCreate of its TMGI replaces it.
+ */
+static void test_edd8bcb6e7f9_location_independent_session_has_one_context(void)
+{
+    const uint32_t tac_a = TAC_A;
+    fake_stream_t *first, *second;
+
+    reset();
+    add_gnb(&tac_a, 1);
+
+    first = context_create("000001", NULL, NULL, &tac_a, 0);
+    second = context_create("000001", NULL, NULL, &tac_a, 0);
+    CHECK(num_contexts() == 1);
+    CHECK(first->status == 500);
+    CHECK(second->open);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
+ * session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * The ContextStatusNotify of a context names its own Area Session ID, and the response of the last NG-RAN node of a context
+ * completes that context. TS 29.518 V19.8.0 clause 5.6.2.5: "Area Session ID, if this is a Location dependent broadcast MBS
+ * service;"
+ */
+static void test_edd8bcb6e7f9_status_notification_names_the_area_session_id_of_its_context(void)
+{
+    const int area_1 = 1, area_2 = 2;
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a, *b1, *b2;
+    fake_stream_t *first, *second;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    b1 = add_gnb(&tac_b, 1);
+    b2 = add_gnb(&tac_b, 1);
+
+    first = context_create("000001", NULL, &area_1, &tac_a, 1);
+    second = context_create("000001", NULL, &area_2, &tac_b, 1);
+    CHECK(num_contexts() == 2);
+
+    gnb_sends_setup_response(b1, "000001", NULL);
+    CHECK(second->status == 201 && first->status == 0);
+    CHECK(num_notified == 0);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(first->status == 201);
+    CHECK(num_notified == 0);
+
+    /* the last node of the second context completes it: the notification is that context's */
+    gnb_sends_setup_response(b2, "000001", NULL);
+    CHECK(num_notified == 1);
+    if (num_notified == 1) {
+        CHECK(strstr(notified[0], "\"areaSessionId\":2") != NULL);
+        CHECK(strstr(notified[0], "\"areaSessionId\":1") == NULL);
+        CHECK(strstr(notified[0], "MBS_SESSION_START_COMPLETE") != NULL);
+    }
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
+ * session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * A ContextUpdate is for the context its mbsContextRef names: of two contexts of one TMGI, the other is not changed.
+ */
+static void test_edd8bcb6e7f9_update_is_for_the_context_it_names(void)
+{
+    const int area_1 = 1, area_2 = 2;
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a, *b;
+    fake_stream_t *first, *second, *update;
+    amf_mbs_context_t *ctx_a, *ctx_b;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    b = add_gnb(&tac_b, 1);
+    first = context_create("000001", NULL, &area_1, &tac_a, 1);
+    second = context_create("000001", NULL, &area_2, &tac_b, 1);
+    gnb_sends_setup_response(a, "000001", NULL);
+    gnb_sends_setup_response(b, "000001", NULL);
+    ctx_a = amf_mbs_context_find_by_ref(ref_of(first));
+    ctx_b = amf_mbs_context_find_by_ref(ref_of(second));
+    CHECK(ctx_a && ctx_b && ctx_a != ctx_b);
+    if (!ctx_a || !ctx_b)
+        return;
+
+    update = context_update(ref_of(second), "{\"notifyUri\":\"http://127.0.0.9:7777/other\"}");
+    CHECK(update->status == 204);
+    CHECK(strcmp(ctx_b->notify_uri, "http://127.0.0.9:7777/other") == 0);
+    CHECK(strcmp(ctx_a->notify_uri, "http://127.0.0.9:7777/notify") == 0);
+    CHECK(ctx_a->area_session_id == 1 && ctx_b->area_session_id == 2);
+}
+
 int main(void)
 {
     int i;
@@ -471,6 +863,13 @@ int main(void)
     }
 
     test_context_create_keeps_no_expiration_time_for_a_tmgi_that_has_none();
+    test_edd8bcb6e7f9_second_area_session_id_makes_a_second_context();
+    test_edd8bcb6e7f9_release_of_one_context_leaves_the_other();
+    test_edd8bcb6e7f9_one_gnb_in_both_areas_answers_in_the_order_it_was_asked();
+    test_edd8bcb6e7f9_same_area_session_id_replaces_the_context();
+    test_edd8bcb6e7f9_location_independent_session_has_one_context();
+    test_edd8bcb6e7f9_status_notification_names_the_area_session_id_of_its_context();
+    test_edd8bcb6e7f9_update_is_for_the_context_it_names();
 
     reset();
     for (i = 0; i < NUM_STREAMS; i++) {

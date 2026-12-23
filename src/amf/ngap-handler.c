@@ -5611,7 +5611,7 @@ void ngap_handle_broadcast_session_release_required(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
 
-    mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
+    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, gnb);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_release_required(mbs_context, gnb);
     else
@@ -5725,7 +5725,7 @@ void ngap_handle_broadcast_session_release_response(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
 
-    mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
+    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, gnb);
     if (mbs_context && amf_namf_handle_mbs_broadcast_required_release_response(mbs_context, gnb, transfer))
         ;   // the answer to a release that this NG-RAN asked for
     else if (mbs_context && amf_namf_handle_mbs_broadcast_area_release_response(mbs_context, gnb, transfer))
@@ -5800,7 +5800,7 @@ void ngap_handle_broadcast_session_setup_response(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
 
-    mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
+    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, gnb);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
                 false, true, OpenAPI_ngap_ie_type_MBS_SES_RSP, transfer);
@@ -5874,7 +5874,7 @@ void ngap_handle_broadcast_session_setup_failure(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
 
-    mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
+    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, gnb);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
                 false, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, transfer);
@@ -5940,7 +5940,7 @@ void ngap_handle_broadcast_session_modification_response(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
 
-    mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
+    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, gnb);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
                 true, true, OpenAPI_ngap_ie_type_MBS_SES_RSP, transfer);
@@ -6014,7 +6014,7 @@ void ngap_handle_broadcast_session_modification_failure(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
 
-    mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
+    mbs_context = amf_mbs_context_find_for_gnb(&tmgi, gnb);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
                 true, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, transfer);

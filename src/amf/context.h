@@ -1406,6 +1406,9 @@ void amf_ue_save_to_release_session_list(amf_ue_t *amf_ue);
 amf_mbs_context_t *amf_mbs_context_create(ogs_tmgi_t *tmgi);
 amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref);
 amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi);
+amf_mbs_context_t *amf_mbs_context_find_by_session(
+        const ogs_tmgi_t *tmgi, const uint16_t *area_session_ids, int num_area_session_ids);
+amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, amf_gnb_t *gnb);
 amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index);
 void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context);
 
