@@ -1831,6 +1831,16 @@ void ngap_handle_ue_context_release_request(
                 NGAP_UE_CTX_REL_NG_CONTEXT_REMOVE, 0);
         ogs_expect(r == OGS_OK);
         ogs_assert(r != OGS_ERROR);
+    } else if (Cause->present == NGAP_Cause_PR_nas &&
+            Cause->choice.nas == NGAP_CauseNas_mobile_IAB_not_authorized &&
+            amf_ue->mbsr.node && OGS_FSM_CHECK(&amf_ue->sm, gmm_state_registered) &&
+            amf_namf_network_initiated_deregistration(amf_ue,
+                OpenAPI_deregistration_reason_REREGISTRATION_REQUIRED, 0) == OGS_OK) {
+        /* The MBSR that the NG-RAN node released because it is not authorized is deregistered first; the release of the
+         * signalling connection that ends the procedure continues the AN release. The MBSR is registered because it
+         * is allowed to operate as a UE, so the UE is asked to register again.
+         * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.6. */
+        ogs_info("[%s] MBSR released as not authorized: Network-initiated Deregistration", amf_ue->supi);
     } else {
         int xact_count = amf_sess_xact_count(amf_ue);
 

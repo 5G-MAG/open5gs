@@ -1015,6 +1015,46 @@ int amf_namf_update_mbsr_operation_allowed(
     return OGS_OK;
 }
 
+/*
+ * Starts the Network-initiated Deregistration of a UE in CM-CONNECTED state: the DEREGISTRATION REQUEST, then the
+ * release of the subscription and policy association, which carries the procedure on (the PDU sessions, the signalling
+ * connection) as for the other triggers of this file.
+ */
+int amf_namf_network_initiated_deregistration(
+        amf_ue_t *amf_ue, OpenAPI_deregistration_reason_e dereg_reason, ogs_nas_5gmm_cause_t gmm_cause)
+{
+    int r;
+    int state = AMF_NETWORK_INITIATED_EXPLICIT_DE_REGISTERED;
+
+    ogs_assert(amf_ue);
+
+    if (!CM_CONNECTED(amf_ue))
+        return OGS_NOTFOUND;
+
+    r = nas_5gs_send_de_registration_request(amf_ue, dereg_reason, gmm_cause);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+
+    if (UDM_SDM_SUBSCRIBED(amf_ue)) {
+        r = amf_ue_sbi_discover_and_send(
+                OpenAPI_service_name_nudm_sdm, NULL,
+                amf_nudm_sdm_build_subscription_delete,
+                amf_ue, state, NULL);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+    } else if (PCF_AM_POLICY_ASSOCIATED(amf_ue)) {
+        r = amf_ue_sbi_discover_and_send(
+                OpenAPI_service_name_npcf_am_policy_control,
+                NULL,
+                amf_npcf_am_policy_control_build_delete,
+                amf_ue, state, NULL);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+    }
+
+    return OGS_OK;
+}
+
 int amf_namf_callback_handle_sdm_data_change_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {

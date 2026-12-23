@@ -30,6 +30,10 @@ int amf_namf_comm_handle_n1_n2_message_transfer(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 int amf_namf_callback_handle_sm_context_status(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+/* Starts the Network-initiated Deregistration of a UE in CM-CONNECTED state (OGS_NOTFOUND for another) */
+int amf_namf_network_initiated_deregistration(
+        amf_ue_t *amf_ue, OpenAPI_deregistration_reason_e dereg_reason, ogs_nas_5gmm_cause_t gmm_cause);
+
 int amf_namf_callback_handle_dereg_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 /* A change item of the Access and Mobility Subscription data that notifies the mbsrOperationAllowed; \p changed is set when

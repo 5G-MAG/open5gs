@@ -197,6 +197,15 @@ amf_mbsr_handover_unit_exe = executable('amf-mbsr-handover',
 
 test('amf-mbsr-handover', amf_mbsr_handover_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbsr_dereg_unit_exe = executable('amf-mbsr-deregistration',
+    sources : files('amf-mbsr-deregistration-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=nas_5gs_send_de_registration_request'],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-deregistration', amf_mbsr_dereg_unit_exe, is_parallel : false, suite: 'unit')
+
 pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     sources : files('pfcp-bitrate-test.c'),
     c_args : testunit_core_cc_flags,
