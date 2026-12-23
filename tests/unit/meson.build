@@ -409,3 +409,10 @@ pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     dependencies : libpfcp_dep)
 
 test('pfcp-bitrate', pfcp_bitrate_unit_exe, is_parallel : false, suite: 'unit')
+
+pfcp_update_pdr_unit_exe = executable('pfcp-update-pdr',
+    sources : files('pfcp-update-pdr-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libpfcp_dep)
+
+test('pfcp-update-pdr', pfcp_update_pdr_unit_exe, is_parallel : false, suite: 'unit')

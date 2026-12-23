@@ -510,6 +510,47 @@ int ogs_pfcp_check_sdf_filters(const ogs_pfcp_tlv_pdi_t *pdi)
     return OGS_OK;
 }
 
+/*
+ * The IP multicast address(es) of a request replace the ones the PDR had, no part of the earlier ones stays.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.2.
+ */
+static void store_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr,
+        const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info)
+{
+    ogs_assert(pdr);
+    ogs_assert(info);
+
+    if (!info->presence)
+        return;
+
+    memset(&pdr->ip_multicast_addressing_info, 0,
+            sizeof(pdr->ip_multicast_addressing_info));
+
+    if (info->ip_multicast_address.presence) {
+        pdr->ip_multicast_addressing_info.ip_multicast_address_len =
+            ogs_min(info->ip_multicast_address.len,
+                    sizeof(pdr->ip_multicast_addressing_info.ip_multicast_address));
+
+        memcpy(&pdr->ip_multicast_addressing_info.ip_multicast_address,
+            info->ip_multicast_address.data,
+            pdr->ip_multicast_addressing_info.ip_multicast_address_len);
+    }
+
+    if (info->source_ip_address.presence) {
+        pdr->ip_multicast_addressing_info.source_ip_address_len =
+            ogs_min(info->source_ip_address.len,
+                sizeof(pdr->ip_multicast_addressing_info.source_ip_address));
+
+        memcpy(&pdr->ip_multicast_addressing_info.source_ip_address,
+            info->source_ip_address.data,
+            pdr->ip_multicast_addressing_info.source_ip_address_len);
+    }
+
+    pdr->ip_multicast_addressing_info_len =
+        pdr->ip_multicast_addressing_info.ip_multicast_address_len +
+        pdr->ip_multicast_addressing_info.source_ip_address_len;
+}
+
 ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         ogs_pfcp_tlv_create_pdr_t *message,
         ogs_pfcp_sereq_flags_t *sereq_flags,
@@ -937,31 +978,8 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
     }
 
     // IP Multicast Addressing Info in PDI IE
-    if (message->pdi.ip_multicast_addressing_info.presence) {
-        if (message->pdi.ip_multicast_addressing_info.ip_multicast_address.presence) {
-            pdr->ip_multicast_addressing_info.ip_multicast_address_len =
-            ogs_min(message->pdi.ip_multicast_addressing_info.ip_multicast_address.len,
-                    sizeof(pdr->ip_multicast_addressing_info.ip_multicast_address));
-
-            memcpy(&pdr->ip_multicast_addressing_info.ip_multicast_address,
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.data,
-                pdr->ip_multicast_addressing_info.ip_multicast_address_len);
-        }
-
-        if (message->pdi.ip_multicast_addressing_info.source_ip_address.presence) {
-            pdr->ip_multicast_addressing_info.source_ip_address_len =
-            ogs_min(message->pdi.ip_multicast_addressing_info.source_ip_address.len,
-                sizeof(pdr->ip_multicast_addressing_info.source_ip_address));
-
-            memcpy(&pdr->ip_multicast_addressing_info.source_ip_address,
-                message->pdi.ip_multicast_addressing_info.source_ip_address.data,
-                pdr->ip_multicast_addressing_info.source_ip_address_len);
-        }
-
-        pdr->ip_multicast_addressing_info_len =
-            pdr->ip_multicast_addressing_info.ip_multicast_address_len +
-            pdr->ip_multicast_addressing_info.source_ip_address_len;
-    }
+    store_ip_multicast_addressing_info(
+            pdr, &message->pdi.ip_multicast_addressing_info);
 
     return pdr;
 }
@@ -1235,6 +1253,9 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         memcpy(&pdr->outer_header_removal, message->outer_header_removal.data,
                 pdr->outer_header_removal_len);
     }
+
+    store_ip_multicast_addressing_info(
+            pdr, &message->ip_multicast_addressing_info);
 
     /* TS 29.244 table 7.5.4.2-1: URR IDs in the Update PDR replace the URRs of the PDR */
     if (message->urr_id[0].presence) {
