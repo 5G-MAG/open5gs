@@ -28,6 +28,7 @@ libudr_sources = files('''
 
     mbs-group.c
     mbs-group-dbi.c
+    mbs-subscription.c
 '''.split())
 
 libudr = static_library('udr',

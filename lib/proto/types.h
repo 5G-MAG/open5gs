@@ -192,6 +192,7 @@ bool ogs_pdu_session_id_is_valid(int psi);
 #define OGS_SLICE_STRING "slice"
 #define OGS_MBS_ALLOWED_STRING "mbs_allowed"
 #define OGS_MBS_ALLOWED_SESSION_ID_STRING "mbs_allowed_session_id"
+#define OGS_UE_MBS_ASSISTANCE_INFO_STRING "ue_mbs_assistance_info"
 #define OGS_MBS_SERVICE_ID_STRING "mbs_service_id"
 #define OGS_QMC_CONFIG_INFO_STRING "qmc_config_info"
 #define OGS_MCC_STRING "mcc"
@@ -953,10 +954,12 @@ ogs_slice_data_t *ogs_slice_find_by_s_nssai(
 
 /* TS 23.247 V18.8.0 cl.6.4.2 "MBS subscription data in UDM", Table 6.4.2-2:
  * "MBS allowed" and "Allowed MBS Session ID(s)", keyed by SUPI only (no
- * sub-key). A third field, "MBS assistance information", is not modeled
- * here -- out of scope, not present in the generated OpenAPI schema this
- * codebase already pins either (OpenAPI_mbs_subscription_data_t,
- * lib/sbi/openapi/model/mbs_subscription_data.h).
+ * sub-key). The list of the MBS Session IDs that are eligible for MBS
+ * assistance (ueMbsAssistanceInfo of TS 29.503 V19.7.0 table 6.1.6.2.84-1)
+ * has the same shape and is kept next to them (assumption A-D8, the
+ * coordinator's decision D8: the MBS subscription data is an element of the
+ * subscriber document, read by the same DBI path as the other subscription
+ * data).
  *
  * The two sizes below intentionally restate, as plain numeric literals,
  * the values of two constants already established elsewhere in this same
@@ -1021,6 +1024,10 @@ typedef struct ogs_subscription_data_s {
     int num_of_mbs_allowed_session_id;
     ogs_mbs_allowed_session_id_t
         mbs_allowed_session_id[OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID];
+    /* key "ue_mbs_assistance_info" of the subscriber document */
+    int num_of_ue_mbs_assistance_info;
+    ogs_mbs_allowed_session_id_t
+        ue_mbs_assistance_info[OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID];
 
     /*
      * The QMC job of the UE (QoE measurement collection by signalling), as

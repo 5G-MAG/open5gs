@@ -28,6 +28,7 @@ display_help() {
     echo "   subscriber_status {imsi subscriber_status_val={0,1} operator_determined_barring={0..8}}: Change TS 29.272 values for Subscriber-Status (7.3.29) and Operator-Determined-Barring (7.3.30)"
     echo "   lbo_roaming_allowed {imsi lbo_roaming_allowed={0,1}}: Change roaming type for a specific subscriber: 0 = LBO roaming (default), 1 = HR roaming"
     echo "   mbs_subscription_data {imsi allowed={0,1} tmgi1[,tmgi2,...]}: Set TS 23.247 cl.6.4.2 MBS subscription data (mbsAllowed and Allowed MBS Session ID(s)); each tmgi is mbs_service_id/mcc/mnc, e.g. 000001/001/01"
+    echo "   mbs_assistance_info {imsi tmgi1[,tmgi2,...]}: Set the MBS Session IDs of the UE that are eligible for MBS assistance (ueMbsAssistanceInfo, TS 29.503 table 6.1.6.2.84-1); same tmgi format"
 
 }
 
@@ -920,6 +921,44 @@ if [ "$1" = "mbs_subscription_data" ]; then
         exit $?
     fi
     echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl mbs_subscription_data imsi allowed{0,1} tmgi1[,tmgi2,...] where each tmgi is mbs_service_id/mcc/mnc\""
+    exit 1
+fi
+
+# MBS Session IDs of the UE that are eligible for MBS assistance (ueMbsAssistanceInfo of
+# MbsSubscriptionData, TS 29.503 V19.7.0 table 6.1.6.2.84-1), in the key ue_mbs_assistance_info of the
+# subscriber document. Same list format as mbs_subscription_data. NON-STANDARD command: the
+# specifications define no interface that provisions this data, only the data itself.
+if [ "$1" = "mbs_assistance_info" ]; then
+    if [ "$#" -eq 3 ]; then
+        IMSI=$2
+        TMGI_LIST=$3
+
+        SESSION_ID_ARRAY="["
+        FIRST=1
+        IFS=',' read -ra TMGIS <<< "$TMGI_LIST"
+        for TMGI in "${TMGIS[@]}"; do
+            IFS='/' read -r SERVICE_ID MCC MNC <<< "$TMGI"
+            if [ -z "$SERVICE_ID" ] || [ -z "$MCC" ] || [ -z "$MNC" ]; then
+                echo "open5gs-dbctl: mbs_assistance_info: malformed tmgi \"$TMGI\", expected mbs_service_id/mcc/mnc"
+                exit 1
+            fi
+            if [ "$FIRST" -eq 0 ]; then
+                SESSION_ID_ARRAY="$SESSION_ID_ARRAY,"
+            fi
+            SESSION_ID_ARRAY="$SESSION_ID_ARRAY{\"mbs_service_id\":\"$SERVICE_ID\",\"mcc\":\"$MCC\",\"mnc\":\"$MNC\"}"
+            FIRST=0
+        done
+        SESSION_ID_ARRAY="$SESSION_ID_ARRAY]"
+
+        mongosh --eval "db.subscribers.updateOne({\"imsi\": \"$IMSI\"},
+            {\$set: {
+                \"ue_mbs_assistance_info\" : $SESSION_ID_ARRAY
+                     }
+            });" $DB_URI
+
+        exit $?
+    fi
+    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl mbs_assistance_info imsi tmgi1[,tmgi2,...] where each tmgi is mbs_service_id/mcc/mnc\""
     exit 1
 fi
 

@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "mbs-subscription.h"
 #include "sbi-path.h"
 #include "nudr-handler.h"
 
@@ -597,75 +598,23 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             processAmData = true;
             break;
         CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
-        int i;
+        {
+            OpenAPI_mbs_subscription_data_t *MbsSubscriptionData = NULL;
 
-        OpenAPI_mbs_subscription_data_t MbsSubscriptionData;
-        OpenAPI_list_t *MbsSessionIdList = NULL;
-        OpenAPI_lnode_t *node = NULL;
+            MbsSubscriptionData =
+                udr_mbs_subscription_data_build(&subscription_data);
+            ogs_assert(MbsSubscriptionData);
 
-        MbsSessionIdList = OpenAPI_list_create();
-        ogs_assert(MbsSessionIdList);
+            memset(&sendmsg, 0, sizeof(sendmsg));
+            sendmsg.MbsSubscriptionData = MbsSubscriptionData;
 
-        for (i = 0; i < subscription_data.num_of_mbs_allowed_session_id;
-                i++) {
-            ogs_mbs_allowed_session_id_t *allowed =
-                &subscription_data.mbs_allowed_session_id[i];
-            OpenAPI_plmn_id_t *PlmnId = NULL;
-            OpenAPI_tmgi_t *Tmgi = NULL;
-            OpenAPI_mbs_session_id_t *MbsSessionId = NULL;
+            response = ogs_sbi_build_response(
+                    &sendmsg, OGS_SBI_HTTP_STATUS_OK);
+            ogs_assert(response);
+            ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 
-            PlmnId = ogs_calloc(1, sizeof(*PlmnId));
-            ogs_assert(PlmnId);
-            PlmnId->mcc = ogs_strdup(allowed->mcc);
-            ogs_assert(PlmnId->mcc);
-            PlmnId->mnc = ogs_strdup(allowed->mnc);
-            ogs_assert(PlmnId->mnc);
-
-            Tmgi = ogs_calloc(1, sizeof(*Tmgi));
-            ogs_assert(Tmgi);
-            Tmgi->mbs_service_id = ogs_strdup(allowed->mbs_service_id);
-            ogs_assert(Tmgi->mbs_service_id);
-            Tmgi->plmn_id = PlmnId;
-
-            MbsSessionId = ogs_calloc(1, sizeof(*MbsSessionId));
-            ogs_assert(MbsSessionId);
-            MbsSessionId->tmgi = Tmgi;
-
-            OpenAPI_list_add(MbsSessionIdList, MbsSessionId);
+            udr_mbs_subscription_data_free(MbsSubscriptionData);
         }
-
-        memset(&MbsSubscriptionData, 0, sizeof(MbsSubscriptionData));
-        MbsSubscriptionData.is_mbs_allowed = true;
-        MbsSubscriptionData.mbs_allowed = subscription_data.mbs_allowed;
-        if (MbsSessionIdList->count)
-            MbsSubscriptionData.mbs_session_id_list = MbsSessionIdList;
-
-        memset(&sendmsg, 0, sizeof(sendmsg));
-        sendmsg.MbsSubscriptionData = &MbsSubscriptionData;
-
-        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
-        ogs_assert(response);
-        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
-
-        OpenAPI_list_for_each(MbsSessionIdList, node) {
-            OpenAPI_mbs_session_id_t *item = node->data;
-            if (item) {
-                if (item->tmgi) {
-                    if (item->tmgi->mbs_service_id)
-                        ogs_free(item->tmgi->mbs_service_id);
-                    if (item->tmgi->plmn_id) {
-                        if (item->tmgi->plmn_id->mcc)
-                            ogs_free(item->tmgi->plmn_id->mcc);
-                        if (item->tmgi->plmn_id->mnc)
-                            ogs_free(item->tmgi->plmn_id->mnc);
-                        ogs_free(item->tmgi->plmn_id);
-                    }
-                    ogs_free(item->tmgi);
-                }
-                ogs_free(item);
-            }
-        }
-        OpenAPI_list_free(MbsSessionIdList);
         break;
 
     CASE(OGS_SBI_RESOURCE_NAME_SMF_SELECTION_SUBSCRIPTION_DATA)

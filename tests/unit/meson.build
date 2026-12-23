@@ -185,3 +185,12 @@ udm_mbs_group_unit_exe = executable('udm-mbs-group',
     dependencies : libudm_dep)
 
 test('udm-mbs-group', udm_mbs_group_unit_exe, is_parallel : false, suite: 'unit')
+
+# The MBS subscription data of the UDR (TS 29.503 clause 6.1.6.2.84, TS 29.505 clauses 5.2.46 and 5.4.2.8) built from the subscriber record
+udr_mbs_subscription_unit_exe = executable('udr-mbs-subscription',
+    sources : files('udr-mbs-subscription-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-mbs-subscription', udr_mbs_subscription_unit_exe, is_parallel : false, suite: 'unit')

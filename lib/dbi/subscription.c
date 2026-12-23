@@ -305,6 +305,62 @@ out:
     return rv;
 }
 
+/*
+ * A list of MBS Session IDs of the subscriber document: an array of
+ * documents with the members mbs_service_id, mcc and mnc. The entries
+ * beyond OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID are not read.
+ */
+static void mbs_session_id_list_parse(bson_iter_t *iter,
+        ogs_mbs_allowed_session_id_t *list, int *num)
+{
+    bson_iter_t child1_iter, child2_iter;
+    const char *utf8 = NULL;
+    uint32_t length = 0;
+
+    bson_iter_recurse(iter, &child1_iter);
+    while (bson_iter_next(&child1_iter)) {
+        ogs_mbs_allowed_session_id_t *session_id = NULL;
+
+        if (!BSON_ITER_HOLDS_DOCUMENT(&child1_iter))
+            continue;
+
+        if (*num >= OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID) {
+            ogs_error("More than %d MBS Session IDs in a list: the rest is not read",
+                    OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID);
+            break;
+        }
+
+        session_id = &list[*num];
+
+        bson_iter_recurse(&child1_iter, &child2_iter);
+        while (bson_iter_next(&child2_iter)) {
+            const char *child2_key = bson_iter_key(&child2_iter);
+
+            if (!strcmp(child2_key, OGS_MBS_SERVICE_ID_STRING) &&
+                BSON_ITER_HOLDS_UTF8(&child2_iter)) {
+                utf8 = bson_iter_utf8(&child2_iter, &length);
+                ogs_cpystrn(session_id->mbs_service_id, utf8,
+                    ogs_min(length,
+                        (int)sizeof(session_id->mbs_service_id)-1)+1);
+            } else if (!strcmp(child2_key, OGS_MCC_STRING) &&
+                BSON_ITER_HOLDS_UTF8(&child2_iter)) {
+                utf8 = bson_iter_utf8(&child2_iter, &length);
+                ogs_cpystrn(session_id->mcc, utf8,
+                    ogs_min(length,
+                        (int)sizeof(session_id->mcc)-1)+1);
+            } else if (!strcmp(child2_key, OGS_MNC_STRING) &&
+                BSON_ITER_HOLDS_UTF8(&child2_iter)) {
+                utf8 = bson_iter_utf8(&child2_iter, &length);
+                ogs_cpystrn(session_id->mnc, utf8,
+                    ogs_min(length,
+                        (int)sizeof(session_id->mnc)-1)+1);
+            }
+        }
+
+        (*num)++;
+    }
+}
+
 int ogs_dbi_subscription_data(char *supi,
         ogs_subscription_data_t *subscription_data)
 {
@@ -814,44 +870,19 @@ int ogs_dbi_subscription_data(char *supi,
             subscription_data->mbs_allowed = bson_iter_bool(&iter);
         } else if (!strcmp(key, OGS_MBS_ALLOWED_SESSION_ID_STRING) &&
                 BSON_ITER_HOLDS_ARRAY(&iter)) {
-
-            bson_iter_recurse(&iter, &child1_iter);
-            while (bson_iter_next(&child1_iter)) {
-                ogs_mbs_allowed_session_id_t *session_id = NULL;
-
-                ogs_assert(subscription_data->num_of_mbs_allowed_session_id <
-                        OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID);
-
-                session_id = &subscription_data->mbs_allowed_session_id[
-                    subscription_data->num_of_mbs_allowed_session_id];
-
-                bson_iter_recurse(&child1_iter, &child2_iter);
-                while (bson_iter_next(&child2_iter)) {
-                    const char *child2_key = bson_iter_key(&child2_iter);
-
-                    if (!strcmp(child2_key, OGS_MBS_SERVICE_ID_STRING) &&
-                        BSON_ITER_HOLDS_UTF8(&child2_iter)) {
-                        utf8 = bson_iter_utf8(&child2_iter, &length);
-                        ogs_cpystrn(session_id->mbs_service_id, utf8,
-                            ogs_min(length,
-                                (int)sizeof(session_id->mbs_service_id)-1)+1);
-                    } else if (!strcmp(child2_key, OGS_MCC_STRING) &&
-                        BSON_ITER_HOLDS_UTF8(&child2_iter)) {
-                        utf8 = bson_iter_utf8(&child2_iter, &length);
-                        ogs_cpystrn(session_id->mcc, utf8,
-                            ogs_min(length,
-                                (int)sizeof(session_id->mcc)-1)+1);
-                    } else if (!strcmp(child2_key, OGS_MNC_STRING) &&
-                        BSON_ITER_HOLDS_UTF8(&child2_iter)) {
-                        utf8 = bson_iter_utf8(&child2_iter, &length);
-                        ogs_cpystrn(session_id->mnc, utf8,
-                            ogs_min(length,
-                                (int)sizeof(session_id->mnc)-1)+1);
-                    }
-                }
-
-                subscription_data->num_of_mbs_allowed_session_id++;
-            }
+            mbs_session_id_list_parse(&iter,
+                    subscription_data->mbs_allowed_session_id,
+                    &subscription_data->num_of_mbs_allowed_session_id);
+        } else if (!strcmp(key, OGS_UE_MBS_ASSISTANCE_INFO_STRING) &&
+                BSON_ITER_HOLDS_ARRAY(&iter)) {
+            /*
+             * Same shape as the allowed sessions: the MBS Session IDs that
+             * are eligible for MBS assistance (ueMbsAssistanceInfo).
+             * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.84.
+             */
+            mbs_session_id_list_parse(&iter,
+                    subscription_data->ue_mbs_assistance_info,
+                    &subscription_data->num_of_ue_mbs_assistance_info);
         } else if (!strcmp(key, OGS_QMC_CONFIG_INFO_STRING) &&
                 BSON_ITER_HOLDS_DOCUMENT(&iter)) {
             const uint8_t *doc_data = NULL;
