@@ -1661,25 +1661,24 @@ static void test_session_policy_authorization(void)
      * TS 29.522 V19.7.0 clause 4.4.29.3.3: “if updated MBS Service Information is provided and the NEF decided to interact with the PCF during MBS Session Creation as specified in clause 4.4.29.3.2, the NEF shall also interact with the PCF for MBS policy authorization of the received updated MBS Service Information and the update of the corresponding MBS Application Session Context, as specified in 3GPP TS 29.537 [63];”
      */
     {
-        char *patch = NULL;
+        char *patch = NULL, *held = NULL;
         cJSON *items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfo\",\"value\":{\"mbsSessionAmbr\":\"2 Mbps\"}},"
                 "{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]");
 
-        CHECK(nef_session_pcf_patch(items, &patch) == 1);
+        CHECK(nef_session_pcf_patch(items, NULL, &patch, &held) == 1);
         CHECK(json_is(patch, "{\"mbsServInfo\":{\"mbsSessionAmbr\":\"2 Mbps\"}}"));
+        CHECK(json_is(held, "{\"mbsSessionAmbr\":\"2 Mbps\"}"));
         cJSON_Delete(items);
 
         items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]");
         patch = NULL;
-        CHECK(nef_session_pcf_patch(items, &patch) == 0 && patch == NULL);
+        held = NULL;
+        CHECK(nef_session_pcf_patch(items, NULL, &patch, &held) == 0 && patch == NULL && held == NULL);
         cJSON_Delete(items);
 
-        /* a change inside the attribute, or its removal, needs the representation the NEF does not keep */
-        items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsSessionAmbr\",\"value\":\"2 Mbps\"}]");
-        CHECK(nef_session_pcf_patch(items, &patch) < 0);
-        cJSON_Delete(items);
+        /* the removal of the attribute as a whole is not passed on */
         items = cJSON_Parse("[{\"op\":\"remove\",\"path\":\"/mbsServInfo\"}]");
-        CHECK(nef_session_pcf_patch(items, &patch) < 0);
+        CHECK(nef_session_pcf_patch(items, NULL, &patch, &held) == NEF_SESSION_PATCH_NOT_SERVED);
         cJSON_Delete(items);
 
         /*
@@ -1874,6 +1873,99 @@ static void test_session_subsc_of_creation_4e18911085f7(void)
     }
     CHECK(nef_session_subsc_of_creation("not json", answer) == NULL);
     CHECK(nef_session_subsc_of_creation("{\"afId\":\"af\"}", answer) == NULL);
+}
+
+/*
+ * Case a07bc3fb1cd3: a modification inside the MBS service information, which the AF gives as the PatchItem of the JSON Patch, is a
+ * modification of that attribute, so the PCF authorizes it and updates the MBS Application Session Context with it. The NEF holds the
+ * MBS service information as it gave it to the PCF, applies the PatchItems to it, and sends the PCF what changed as the
+ * MbsAppSessionCtxtPatch, a JSON Merge Patch: an element of an array goes in the array it is in, as the merge patch cannot name it.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.3: “For a multicast or a broadcast MBS session, only the "mbsServiceArea" attribute, and/or the "mbsServInfo" attribute may be modified.”
+ * TS 29.522 V19.7.0 clause 4.4.29.3.3: “if updated MBS Service Information is provided and the NEF decided to interact with the PCF during MBS Session Creation as specified in clause 4.4.29.3.2, the NEF shall also interact with the PCF for MBS policy authorization of the received updated MBS Service Information and the update of the corresponding MBS Application Session Context, as specified in 3GPP TS 29.537 [63];”
+ * TS 29.537 V19.4.0 clause 5.3.2.3.2: “the requested modifications to the MBS Service Information, within the "mbsServInfo" attribute.”
+ * TS 29.501 V19.5.0 clause 4.6.1.1.3.2: “"JSON Merge Patch" does not support the modification of individual elements within an array.”
+ */
+static void test_session_pcf_patch_inside_a07bc3fb1cd3(void)
+{
+    static const char held[] = "{\"mbsSessionAmbr\":\"1 Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMediaCompNum\":1,"
+            "\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 224.0.0.1\",\"permit out 17 from 10.0.0.2 to 224.0.0.1\"]}}}";
+    char *patch = NULL, *now = NULL;
+    cJSON *items = NULL;
+
+    /* a member of the attribute */
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsSessionAmbr\",\"value\":\"2 Mbps\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == 1);
+    CHECK(json_is(patch, "{\"mbsServInfo\":{\"mbsSessionAmbr\":\"2 Mbps\"}}"));
+    CHECK(json_is(now, "{\"mbsSessionAmbr\":\"2 Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMediaCompNum\":1,"
+            "\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 224.0.0.1\",\"permit out 17 from 10.0.0.2 to 224.0.0.1\"]}}}"));
+    cJSON_Delete(items);
+
+    /* an element of a map is added, and one is removed: the removal is the null of the merge patch */
+    items = cJSON_Parse("[{\"op\":\"add\",\"path\":\"/mbsServInfo/mbsMediaComps/2\",\"value\":{\"mbsMediaCompNum\":2}},"
+            "{\"op\":\"remove\",\"path\":\"/mbsServInfo/mbsMediaComps/1\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == 1);
+    CHECK(json_is(patch, "{\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":null,\"2\":{\"mbsMediaCompNum\":2}}}}"));
+    CHECK(json_is(now, "{\"mbsSessionAmbr\":\"1 Mbps\",\"mbsMediaComps\":{\"2\":{\"mbsMediaCompNum\":2}}}"));
+    cJSON_Delete(items);
+
+    /* an element of an array goes with the array: replaced, appended, inserted at an index, removed */
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsFlowDescs/1\",\"value\":\"b\"},"
+            "{\"op\":\"add\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsFlowDescs/-\",\"value\":\"c\"},"
+            "{\"op\":\"add\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsFlowDescs/0\",\"value\":\"a\"},"
+            "{\"op\":\"remove\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsFlowDescs/1\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == 1);
+    CHECK(json_is(patch, "{\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsFlowDescs\":[\"a\",\"b\",\"c\"]}}}}"));
+    CHECK(json_is(now, "{\"mbsSessionAmbr\":\"1 Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMediaCompNum\":1,\"mbsFlowDescs\":[\"a\",\"b\",\"c\"]}}}"));
+    cJSON_Delete(items);
+
+    /* what the other items change is not for the PCF, and the items apply in the order given */
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"},"
+            "{\"op\":\"add\",\"path\":\"/mbsServInfo/mbsSessionAmbr2\",\"value\":\"3 Mbps\"},"
+            "{\"op\":\"move\",\"from\":\"/mbsServInfo/mbsSessionAmbr2\",\"path\":\"/mbsServInfo/mbsSessionAmbr\"},"
+            "{\"op\":\"copy\",\"from\":\"/mbsServInfo/mbsSessionAmbr\",\"path\":\"/mbsServInfo/mbsSessionAmbr3\"},"
+            "{\"op\":\"test\",\"path\":\"/mbsServInfo/mbsSessionAmbr3\",\"value\":\"3 Mbps\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == 1);
+    CHECK(json_is(patch, "{\"mbsServInfo\":{\"mbsSessionAmbr\":\"3 Mbps\",\"mbsSessionAmbr3\":\"3 Mbps\"}}"));
+    cJSON_Delete(items);
+
+    /* an item that sets the attribute back to what it is changes nothing, and the PCF is still asked */
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsSessionAmbr\",\"value\":\"1 Mbps\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == 1);
+    CHECK(json_is(patch, "{\"mbsServInfo\":{}}"));
+    cJSON_Delete(items);
+
+    /* a name that only starts like the attribute is another attribute */
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfoOther\",\"value\":1}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == 0);
+    cJSON_Delete(items);
+
+    /* the PatchItems that cannot be applied to what the PCF holds are refused as a whole (RFC 6902 clause 5), and nothing is passed on */
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsSessionAmbr\",\"value\":\"2 Mbps\"},"
+            "{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsMediaComps/9/mbsMediaCompNum\",\"value\":9}]");
+    patch = NULL;
+    now = NULL;
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == NEF_SESSION_PATCH_NOT_APPLICABLE && patch == NULL && now == NULL);
+    cJSON_Delete(items);
+    items = cJSON_Parse("[{\"op\":\"test\",\"path\":\"/mbsServInfo/mbsSessionAmbr\",\"value\":\"9 Mbps\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == NEF_SESSION_PATCH_NOT_APPLICABLE);
+    cJSON_Delete(items);
+    items = cJSON_Parse("[{\"op\":\"remove\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsFlowDescs/5\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == NEF_SESSION_PATCH_NOT_APPLICABLE);
+    cJSON_Delete(items);
+    items = cJSON_Parse("[{\"op\":\"add\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsFlowDescs/7\",\"value\":\"x\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == NEF_SESSION_PATCH_NOT_APPLICABLE);
+    cJSON_Delete(items);
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsSessionAmbr\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == NEF_SESSION_PATCH_NOT_APPLICABLE);
+    cJSON_Delete(items);
+    items = cJSON_Parse("[{\"op\":\"frobnicate\",\"path\":\"/mbsServInfo/mbsSessionAmbr\",\"value\":1}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == NEF_SESSION_PATCH_NOT_APPLICABLE);
+    cJSON_Delete(items);
+
+    /* a copy or a move from outside the attribute needs what the NEF does not hold */
+    items = cJSON_Parse("[{\"op\":\"copy\",\"from\":\"/mbsServiceArea\",\"path\":\"/mbsServInfo/area\"}]");
+    CHECK(nef_session_pcf_patch(items, held, &patch, &now) == NEF_SESSION_PATCH_NOT_SERVED);
+    cJSON_Delete(items);
 }
 
 static void test_media_types(void)
@@ -2192,6 +2284,7 @@ int main(void)
     test_session_pcf_binding();
     test_session_error_causes_362a9952a498();
     test_session_subsc_of_creation_4e18911085f7();
+    test_session_pcf_patch_inside_a07bc3fb1cd3();
     test_groupmsg_route();
     test_groupmsg_checks();
     test_groupmsg_representation();

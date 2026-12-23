@@ -494,40 +494,312 @@ char *nef_session_bsf_pcf_id(const char *answer)
     return pcf_id;
 }
 
-int nef_session_pcf_patch(cJSON *items, char **patch_text)
+/* A token of a JSON Pointer (RFC 6901) as a new string, with ~1 and ~0 undone */
+static char *pointer_token(const char *begin, size_t len)
+{
+    char *token = ogs_malloc(len + 1), *out = token;
+    size_t i;
+
+    ogs_assert(token);
+    for (i = 0; i < len; i++) {
+        if (begin[i] == '~' && i + 1 < len && begin[i + 1] == '1') {
+            *out++ = '/';
+            i++;
+        } else if (begin[i] == '~' && i + 1 < len && begin[i + 1] == '0') {
+            *out++ = '~';
+            i++;
+        } else {
+            *out++ = begin[i];
+        }
+    }
+    *out = '\0';
+
+    return token;
+}
+
+/* The index that a token of an array names (digits without a leading zero), -1 if it names none */
+static int array_index(const char *token)
+{
+    if (!*token || strlen(token) > 9 || (token[0] == '0' && token[1]) || strspn(token, "0123456789") != strlen(token))
+        return -1;
+
+    return atoi(token);
+}
+
+static cJSON *child_of(cJSON *node, const char *token)
+{
+    if (cJSON_IsObject(node))
+        return cJSON_GetObjectItemCaseSensitive(node, token);
+    if (cJSON_IsArray(node) && array_index(token) >= 0)
+        return cJSON_GetArrayItem(node, array_index(token));
+
+    return NULL;
+}
+
+/* The value of \p doc that the JSON Pointer \p ptr names; NULL if there is none */
+static cJSON *pointer_get(cJSON *doc, const char *ptr)
+{
+    cJSON *node = doc;
+
+    while (node && *ptr) {
+        const char *end = NULL;
+        char *token = NULL;
+
+        if (*ptr != '/')
+            return NULL;
+        end = ptr + 1 + strcspn(ptr + 1, "/");
+        token = pointer_token(ptr + 1, end - ptr - 1);
+        node = child_of(node, token);
+        ogs_free(token);
+        ptr = end;
+    }
+
+    return node;
+}
+
+/* The object or array that holds the value \p ptr names, and the last token of \p ptr as a new string; NULL if \p ptr names the document */
+static cJSON *pointer_parent(cJSON *doc, const char *ptr, char **last)
+{
+    const char *slash = strrchr(ptr, '/');
+    char *parent_ptr = NULL;
+    cJSON *parent = NULL;
+
+    *last = NULL;
+    if (!slash)
+        return NULL;
+    parent_ptr = ogs_strndup(ptr, slash - ptr);
+    ogs_assert(parent_ptr);
+    parent = pointer_get(doc, parent_ptr);
+    ogs_free(parent_ptr);
+    *last = pointer_token(slash + 1, strlen(slash + 1));
+
+    return parent;
+}
+
+/* The operation "add" of RFC 6902 clause 4.1, which takes over \p value; false (and \p value freed) where it cannot be done */
+static bool patch_add(cJSON *doc, const char *ptr, cJSON *value)
+{
+    char *last = NULL;
+    cJSON *parent = pointer_parent(doc, ptr, &last);
+    bool done = false;
+
+    if (cJSON_IsObject(parent)) {
+        cJSON_DeleteItemFromObjectCaseSensitive(parent, last);
+        done = cJSON_AddItemToObject(parent, last, value);
+    } else if (cJSON_IsArray(parent)) {
+        int size = cJSON_GetArraySize(parent), at = !strcmp(last, "-") ? size : array_index(last);
+
+        done = at >= 0 && at <= size && cJSON_InsertItemInArray(parent, at, value);
+    }
+    if (!done)
+        cJSON_Delete(value);
+    if (last)
+        ogs_free(last);
+
+    return done;
+}
+
+/* The operation "replace" of RFC 6902 clause 4.3, which takes over \p value; false (and \p value freed) if the target does not exist */
+static bool patch_replace(cJSON *doc, const char *ptr, cJSON *value)
+{
+    char *last = NULL;
+    cJSON *parent = pointer_parent(doc, ptr, &last);
+    bool done = false;
+
+    if (cJSON_IsObject(parent))
+        done = cJSON_ReplaceItemInObjectCaseSensitive(parent, last, value);
+    else if (cJSON_IsArray(parent) && array_index(last) >= 0 && array_index(last) < cJSON_GetArraySize(parent))
+        done = cJSON_ReplaceItemInArray(parent, array_index(last), value);
+    if (!done)
+        cJSON_Delete(value);
+    if (last)
+        ogs_free(last);
+
+    return done;
+}
+
+/* The operation "remove" of RFC 6902 clause 4.2; false if the target does not exist */
+static bool patch_remove(cJSON *doc, const char *ptr)
+{
+    char *last = NULL;
+    cJSON *parent = pointer_parent(doc, ptr, &last);
+    bool done = false;
+
+    if (cJSON_IsObject(parent) && cJSON_GetObjectItemCaseSensitive(parent, last)) {
+        cJSON_DeleteItemFromObjectCaseSensitive(parent, last);
+        done = true;
+    } else if (cJSON_IsArray(parent) && array_index(last) >= 0 && array_index(last) < cJSON_GetArraySize(parent)) {
+        cJSON_DeleteItemFromArray(parent, array_index(last));
+        done = true;
+    }
+    if (last)
+        ogs_free(last);
+
+    return done;
+}
+
+/* What of \p path is below the MBS service information: the JSON Pointer within it ("" for the attribute itself); NULL if it is not */
+static const char *below_serv_info(const char *path)
 {
     static const char attribute[] = "/mbsServInfo";
-    cJSON *item = NULL, *out = NULL;
+
+    if (strncmp(path, attribute, sizeof(attribute) - 1) || (path[sizeof(attribute) - 1] && path[sizeof(attribute) - 1] != '/'))
+        return NULL;
+
+    return path + sizeof(attribute) - 1;
+}
+
+/* One PatchItem applied to the MBS service information \p *doc: 0, or what nef_session_pcf_patch() answers when it cannot */
+static int apply_patch_item(cJSON **doc, cJSON *item)
+{
+    const char *op = cJSON_GetObjectItemCaseSensitive(item, "op")->valuestring;
+    const char *at = below_serv_info(cJSON_GetObjectItemCaseSensitive(item, "path")->valuestring), *from = NULL;
+    cJSON *value = cJSON_GetObjectItemCaseSensitive(item, "value"), *source = NULL, *target = NULL;
+    cJSON *from_item = cJSON_GetObjectItemCaseSensitive(item, "from");
+    bool copy = !strcmp(op, "copy"), move = !strcmp(op, "move");
+
+    if (copy || move) {
+        from = cJSON_IsString(from_item) ? below_serv_info(from_item->valuestring) : NULL;
+        if (!from)
+            return cJSON_IsString(from_item) ? NEF_SESSION_PATCH_NOT_SERVED : NEF_SESSION_PATCH_NOT_APPLICABLE;
+        source = pointer_get(*doc, from);
+        if (!source)
+            return NEF_SESSION_PATCH_NOT_APPLICABLE;
+        /* the source cannot be moved into itself */
+        if (move && (!*from || (!strncmp(at, from, strlen(from)) && (at[strlen(from)] == '/')))) {
+            return !*from ? NEF_SESSION_PATCH_NOT_SERVED : NEF_SESSION_PATCH_NOT_APPLICABLE;
+        }
+        if (move && !strcmp(at, from))
+            return 0;
+        value = cJSON_Duplicate(source, 1);
+        ogs_assert(value);
+        if (move && !patch_remove(*doc, from)) {
+            cJSON_Delete(value);
+            return NEF_SESSION_PATCH_NOT_APPLICABLE;
+        }
+        if (!*at) {
+            cJSON_Delete(value);
+            return NEF_SESSION_PATCH_NOT_SERVED;
+        }
+        return patch_add(*doc, at, value) ? 0 : NEF_SESSION_PATCH_NOT_APPLICABLE;
+    }
+
+    if (!strcmp(op, "remove")) {
+        if (!*at)
+            return NEF_SESSION_PATCH_NOT_SERVED;
+        return patch_remove(*doc, at) ? 0 : NEF_SESSION_PATCH_NOT_APPLICABLE;
+    }
+
+    if (strcmp(op, "add") && strcmp(op, "replace") && strcmp(op, "test"))
+        return NEF_SESSION_PATCH_NOT_APPLICABLE;
+    if (!value)
+        return NEF_SESSION_PATCH_NOT_APPLICABLE;
+
+    target = pointer_get(*doc, at);
+    if (!strcmp(op, "test"))
+        return target && cJSON_Compare(target, value, true) ? 0 : NEF_SESSION_PATCH_NOT_APPLICABLE;
+
+    /* the attribute as a whole is an object, which the whole of the MBS service information is replaced by */
+    if (!*at) {
+        if (!cJSON_IsObject(value))
+            return NEF_SESSION_PATCH_NOT_SERVED;
+        cJSON_Delete(*doc);
+        *doc = cJSON_Duplicate(value, 1);
+        ogs_assert(*doc);
+        return 0;
+    }
+
+    value = cJSON_Duplicate(value, 1);
+    ogs_assert(value);
+
+    return (!strcmp(op, "add") ? patch_add(*doc, at, value) : patch_replace(*doc, at, value)) ? 0 : NEF_SESSION_PATCH_NOT_APPLICABLE;
+}
+
+/*
+ * The JSON Merge Patch (RFC 7396) that turns \p old into \p now, a new object; NULL if they are the same. What is in \p old and not in
+ * \p now is the null of the merge patch, an array or another value that is not an object goes whole.
+ */
+static cJSON *merge_diff(const cJSON *old, const cJSON *now)
+{
+    cJSON *out = NULL, *member = NULL, *change = NULL;
+
+    if (!cJSON_IsObject(old) || !cJSON_IsObject(now))
+        return cJSON_Compare(old, now, true) ? NULL : cJSON_Duplicate(now, 1);
+
+    out = cJSON_CreateObject();
+    ogs_assert(out);
+    cJSON_ArrayForEach(member, old) {
+        if (!cJSON_GetObjectItemCaseSensitive(now, member->string))
+            cJSON_AddNullToObject(out, member->string);
+    }
+    cJSON_ArrayForEach(member, now) {
+        cJSON *before = cJSON_GetObjectItemCaseSensitive(old, member->string);
+
+        change = before ? merge_diff(before, member) : cJSON_Duplicate(member, 1);
+        if (change)
+            cJSON_AddItemToObject(out, member->string, change);
+    }
+    if (!out->child) {
+        cJSON_Delete(out);
+        return NULL;
+    }
+
+    return out;
+}
+
+/*
+ * The modifications of the MBS service information go to the PCF, which authorizes them and updates the MBS application session
+ * context; what the NEF sends is what changes in the representation that the PCF holds, a JSON Merge Patch.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.3.
+ */
+int nef_session_pcf_patch(cJSON *items, const char *held, char **patch_text, char **new_held)
+{
+    cJSON *item = NULL, *old = NULL, *now = NULL, *diff = NULL, *out = NULL;
     int rv = 0;
 
     ogs_assert(patch_text);
+    ogs_assert(new_held);
     *patch_text = NULL;
+    *new_held = NULL;
 
     cJSON_ArrayForEach(item, items) {
         cJSON *path = cJSON_GetObjectItemCaseSensitive(item, "path"), *op = cJSON_GetObjectItemCaseSensitive(item, "op");
-        cJSON *value = cJSON_GetObjectItemCaseSensitive(item, "value");
 
-        if (!cJSON_IsString(path) || strncmp(path->valuestring, attribute, sizeof(attribute) - 1))
+        if (!cJSON_IsString(path) || !below_serv_info(path->valuestring))
             continue;
-        if (path->valuestring[sizeof(attribute) - 1] != '\0' || !cJSON_IsString(op) ||
-            (strcmp(op->valuestring, "add") && strcmp(op->valuestring, "replace")) || !cJSON_IsObject(value)) {
-            rv = -1;
+        if (!cJSON_IsString(op)) {
+            rv = NEF_SESSION_PATCH_NOT_APPLICABLE;
             break;
         }
-        if (!out) {
-            out = cJSON_CreateObject();
-            ogs_assert(out);
+        if (!now) {
+            old = held ? cJSON_Parse(held) : NULL;
+            if (!cJSON_IsObject(old)) {
+                cJSON_Delete(old);
+                old = cJSON_CreateObject();
+                ogs_assert(old);
+            }
+            now = cJSON_Duplicate(old, 1);
+            ogs_assert(now);
         }
-        cJSON_DeleteItemFromObjectCaseSensitive(out, "mbsServInfo");
-        cJSON_AddItemToObject(out, "mbsServInfo", cJSON_Duplicate(value, 1));
+        rv = apply_patch_item(&now, item);
+        if (rv)
+            break;
         rv = 1;
     }
 
     if (rv > 0) {
+        diff = merge_diff(old, now);
+        out = cJSON_CreateObject();
+        ogs_assert(out);
+        cJSON_AddItemToObject(out, "mbsServInfo", diff ? diff : cJSON_CreateObject());
         *patch_text = cJSON_PrintUnformatted(out);
         ogs_assert(*patch_text);
+        *new_held = cJSON_PrintUnformatted(now);
+        ogs_assert(*new_held);
     }
     cJSON_Delete(out);
+    cJSON_Delete(old);
+    cJSON_Delete(now);
 
     return rv;
 }
@@ -951,6 +1223,24 @@ static void create_mbsmf(nef_res_t *res, ogs_sbi_stream_t *stream)
 }
 
 /*
+ * The MBS service information the PCF authorized is the AF's, which the PatchItems of a later modification are applied to.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.3.
+ */
+static void hold_serv_info(nef_res_t *res)
+{
+    cJSON *af = res->body ? cJSON_Parse(res->body) : NULL;
+    cJSON *info = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(af, "mbsSession"), "mbsServInfo");
+    char *text = info ? cJSON_PrintUnformatted(info) : NULL;
+
+    if (res->serv_info)
+        ogs_free(res->serv_info);
+    res->serv_info = text ? ogs_strdup(text) : NULL;
+    if (text)
+        cJSON_free(text);
+    cJSON_Delete(af);
+}
+
+/*
  * The PCF authorizes the MBS service information and creates the MBS application session context of the session.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
  */
@@ -1183,12 +1473,18 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
      * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.3.
      */
     if (res->pcf_uri) {
-        char *patch = NULL;
-        int rv = nef_session_pcf_patch(doc, &patch);
+        char *patch = NULL, *held = NULL;
+        int rv = nef_session_pcf_patch(doc, res->serv_info, &patch, &held);
 
-        if (rv < 0) {
+        if (rv == NEF_SESSION_PATCH_NOT_SERVED) {
             cJSON_Delete(doc);
             send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, "Not implemented", "mbsServInfo", NULL);
+            return;
+        }
+        if (rv == NEF_SESSION_PATCH_NOT_APPLICABLE) {
+            cJSON_Delete(doc);
+            send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    "The modification of the MBS service information cannot be applied", "mbsServInfo", NULL);
             return;
         }
         if (rv > 0) {
@@ -1196,6 +1492,12 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
                 ogs_free(res->pending_body);
             res->pending_body = ogs_strdup(request->http.content);
             ogs_assert(res->pending_body);
+            /* the PCF holds the new MBS service information once it accepts the modification */
+            if (res->pending_serv_info)
+                ogs_free(res->pending_serv_info);
+            res->pending_serv_info = ogs_strdup(held);
+            ogs_assert(res->pending_serv_info);
+            cJSON_free(held);
             res->phase = PH_UPDATE_PCF;
             send_pcf(res, stream, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_MERGE_PATCH_TYPE, patch);
             cJSON_free(patch);
@@ -1573,6 +1875,10 @@ void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_s
                 ogs_free(res->pending_body);
                 res->pending_body = NULL;
             }
+            if (res->pending_serv_info) {
+                ogs_free(res->pending_serv_info);
+                res->pending_serv_info = NULL;
+            }
             res->phase = PH_NONE;
         }
         return;
@@ -1610,6 +1916,7 @@ void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_s
         res->pcf_uri = ogs_strdup(location);
         res->pcf_text = ogs_strdup(content);
         ogs_assert(res->pcf_uri && res->pcf_text);
+        hold_serv_info(res);
         create_mbsmf(res, stream);
         break;
 
@@ -1619,6 +1926,13 @@ void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_s
         char *body = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(rsp, "contactPcfInd")) ?
                 nef_session_patch_contact_pcf(res->pending_body) : NULL;
 
+        /* the PCF holds the new MBS service information, which is what the next modification is applied to */
+        if (res->pending_serv_info) {
+            if (res->serv_info)
+                ogs_free(res->serv_info);
+            res->serv_info = res->pending_serv_info;
+            res->pending_serv_info = NULL;
+        }
         cJSON_Delete(rsp);
         res->phase = PH_UPDATE_MBSMF;
         forward(res, stream, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_PATCH_TYPE, body ? body : res->pending_body, false);

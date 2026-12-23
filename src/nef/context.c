@@ -360,6 +360,10 @@ void nef_res_remove(nef_res_t *res)
         ogs_free(res->alloc_text);
     if (res->pcf_text)
         ogs_free(res->pcf_text);
+    if (res->serv_info)
+        ogs_free(res->serv_info);
+    if (res->pending_serv_info)
+        ogs_free(res->pending_serv_info);
     if (res->us_uri)
         ogs_free(res->us_uri);
     if (res->subsc_uri)

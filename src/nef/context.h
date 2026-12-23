@@ -140,6 +140,8 @@ typedef struct nef_res_s {
     char *pcf_nf_id;            /* the instance of the PCF the BSF named for the session, which the requests for its context go to */
     char *alloc_text;           /* the TMGI the NEF allocated for the AF and its expiry, as JSON text */
     char *pcf_text;             /* what the PCF answered to the creation of the context, as JSON text */
+    char *serv_info;            /* the MBS service information of the session as the PCF holds it, as JSON text */
+    char *pending_serv_info;    /* what it becomes when the PCF accepts the modification not answered yet */
     bool supp_feat_given;       /* the AF named features in its creation request */
     unsigned pending_features;  /* the features of the AF a POST or PUT to the MBSF not answered yet names, and whether it names any */
     bool pending_features_given;
