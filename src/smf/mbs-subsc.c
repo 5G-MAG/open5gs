@@ -516,6 +516,37 @@ ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subs
     return request;
 }
 
+bool smf_mbs_subsc_notify_answered(const char *subscription_id, int status, const char *cause)
+{
+    smf_mbs_subsc_t *subsc = smf_mbs_subsc_find_by_id(subscription_id);
+
+    if (!subsc)
+        return false;
+
+    /* Why: the subscriber that no longer knows the subscription, or the resource of the notification, is not to be
+     * notified again.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.2.3. */
+    if (status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && cause && !strcmp(cause, "RESOURCE_CONTEXT_NOT_FOUND"))
+        goto ended;
+    if (status == OGS_SBI_HTTP_STATUS_NOT_FOUND) {
+        if (cause && !strcmp(cause, "SUBSCRIPTION_NOT_FOUND"))
+            goto ended;
+        if (++subsc->not_found_answers >= SMF_MBS_SUBSC_MAX_NOT_FOUND)
+            goto ended;
+        ogs_warn("MBS subscription [%s]: the subscriber answered 404 [%d] time(s) in a row", subsc->id,
+                subsc->not_found_answers);
+        return false;
+    }
+    subsc->not_found_answers = 0;
+    return false;
+
+ended:
+    ogs_warn("MBS subscription [%s]: the subscriber answered [%d] [%s]: the subscription is ended", subsc->id, status,
+            cause ? cause : "no cause");
+    smf_mbs_subsc_remove(subsc);
+    return true;
+}
+
 static void report_event(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_session_event_type_e event_type,
         OpenAPI_broadcast_delivery_status_e status)
 {

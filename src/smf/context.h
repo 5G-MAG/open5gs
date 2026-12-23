@@ -1114,6 +1114,7 @@ typedef struct smf_mbs_subsc_s {
     char *expiry_time;              /* DateTime, NULL for none */
     char *nf_instance_id;           /* of the subscribing NF */
     ogs_sbi_client_t *client;       /* of the notification URI */
+    int not_found_answers;          /* the 404 answers without a cause that tells the subscription is gone, in a row */
 } smf_mbs_subsc_t;
 
 /* A subscription to the events of a multicast MBS session context (ContextStatusSubscribe), the resource
