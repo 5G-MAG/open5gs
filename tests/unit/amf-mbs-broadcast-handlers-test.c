@@ -20,6 +20,8 @@
 #include "ogs-app.h"
 #include "ogs-sbi.h"
 #include "context.h"
+#include "event.h"
+#include "amf-sm.h"
 #include "namf-handler.h"
 #include "ngap-handler.h"
 #include "ngap-build.h"
@@ -119,8 +121,11 @@ typedef struct fake_stream_s {
     bool open;
     int status;                         /* of the response, 0 until there is one */
     char *content;
+    char *content_type;
     char *location;
-    char *title;
+    char *title;                        /* of the ProblemDetails of a failure */
+    char *detail;
+    char *cause;
 } fake_stream_t;
 
 static fake_stream_t streams[NUM_STREAMS];
@@ -140,17 +145,29 @@ static fake_stream_t *new_stream(void)
     return stream;
 }
 
-static void stream_answered(fake_stream_t *stream, int status, const char *content, const char *location,
-        const char *title)
+static void stream_free_strings(fake_stream_t *stream)
+{
+    ogs_free(stream->content);
+    ogs_free(stream->content_type);
+    ogs_free(stream->location);
+    ogs_free(stream->title);
+    ogs_free(stream->detail);
+    ogs_free(stream->cause);
+    stream->content = stream->content_type = stream->location = stream->title = stream->detail = stream->cause = NULL;
+}
+
+static void stream_answered(fake_stream_t *stream, int status, const char *content, const char *content_type,
+        const char *location, const char *title, const char *detail, const char *cause)
 {
     stream->open = false;
     stream->status = status;
-    ogs_free(stream->content);
-    ogs_free(stream->location);
-    ogs_free(stream->title);
+    stream_free_strings(stream);
     stream->content = content ? ogs_strdup(content) : NULL;
+    stream->content_type = content_type ? ogs_strdup(content_type) : NULL;
     stream->location = location ? ogs_strdup(location) : NULL;
     stream->title = title ? ogs_strdup(title) : NULL;
+    stream->detail = detail ? ogs_strdup(detail) : NULL;
+    stream->cause = cause ? ogs_strdup(cause) : NULL;
 }
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
@@ -163,9 +180,11 @@ bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_cli
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
+    ogs_hash_t *headers = response->http.headers;
+
     stream_answered((fake_stream_t *)stream, response->status, response->http.content,
-            response->http.headers ? ogs_hash_get(response->http.headers, OGS_SBI_LOCATION, OGS_HASH_KEY_STRING) : NULL,
-            NULL);
+            headers ? ogs_hash_get(headers, OGS_SBI_CONTENT_TYPE, OGS_HASH_KEY_STRING) : NULL,
+            headers ? ogs_hash_get(headers, OGS_SBI_LOCATION, OGS_HASH_KEY_STRING) : NULL, NULL, NULL, NULL);
     ogs_sbi_response_free(response);
     return true;
 }
@@ -174,9 +193,7 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
         const char *title, const char *detail, const char *cause)
 {
     (void)message;
-    (void)detail;
-    (void)cause;
-    stream_answered((fake_stream_t *)stream, status, NULL, NULL, title);
+    stream_answered((fake_stream_t *)stream, status, NULL, NULL, NULL, title, detail, cause);
     return true;
 }
 
@@ -425,6 +442,47 @@ static void gnb_sends_setup_response(amf_gnb_t *gnb, const char *service_id, con
     deliver(&pdu, gnb, ngap_handle_broadcast_session_setup_response);
 }
 
+/* BROADCAST SESSION MODIFICATION RESPONSE of the gNB, with a Response Transfer opaque to the AMF if \p transfer */
+static void gnb_sends_modification_response(amf_gnb_t *gnb, const char *service_id, const char *nid, bool transfer)
+{
+    static const uint8_t octets[] = { 0x00, 0x01, 0x02 };
+    ogs_ngap_message_t pdu;
+    NGAP_SuccessfulOutcome_t *outcome;
+    NGAP_BroadcastSessionModificationResponse_t *response;
+    NGAP_BroadcastSessionModificationResponseIEs_t *ie;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+    pdu.choice.successfulOutcome = outcome = ogs_calloc(1, sizeof(*outcome));
+    outcome->procedureCode = NGAP_ProcedureCode_id_BroadcastSessionModification;
+    outcome->criticality = NGAP_Criticality_reject;
+    outcome->value.present = NGAP_SuccessfulOutcome__value_PR_BroadcastSessionModificationResponse;
+    response = ogs_calloc(1, sizeof(*response));
+    outcome->value.choice.BroadcastSessionModificationResponse = response;
+    response->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_BroadcastSessionModificationResponse);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(response->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_BroadcastSessionModificationResponseIEs__value_PR_MBS_SessionID;
+    ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t));
+    set_session_id(ie->value.choice.MBS_SessionID, service_id, nid);
+
+    if (transfer) {
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(response->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBSSessionModificationResponseTransfer;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present =
+            NGAP_BroadcastSessionModificationResponseIEs__value_PR_OCTET_STRING_CONTAINING_MBSSessionSetupOrModResponseTransfer_;
+        ogs_asn_buffer_to_OCTET_STRING((void *)octets, sizeof(octets),
+                &ie->value.choice.OCTET_STRING_CONTAINING_MBSSessionSetupOrModResponseTransfer_);
+    }
+
+    deliver(&pdu, gnb, ngap_handle_broadcast_session_modification_response);
+}
+
 /* BROADCAST SESSION RELEASE RESPONSE of the gNB */
 static void gnb_sends_release_response(amf_gnb_t *gnb, const char *service_id, const char *nid)
 {
@@ -610,6 +668,56 @@ static int num_contexts(void)
     return ogs_list_count(&amf_self()->amf_mbs_context_list);
 }
 
+/*
+ * A request of the consumer as the SBI server hands it to the AMF, and the AMF's state machine takes it: the method, the
+ * path below /namf-mbs-bc/v1, and the body, as multipart/related with the N2 MBS Session Management container as its
+ * binary part ("n2") if \p with_n2, as JSON alone if not, none if \p json is NULL. The stream the response goes on is
+ * returned.
+ */
+static fake_stream_t *consumer_sends(const char *method, const char *path, const char *json, bool with_n2)
+{
+    static const char boundary[] = "=-test-boundary";
+    static const uint8_t container[] = { 0x00, 0x01, 0x02, 0x03 };
+    fake_stream_t *stream = new_stream();
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    amf_event_t e;
+    ogs_fsm_t fsm;
+
+    ogs_assert(request);
+    request->h.method = ogs_strdup(method);
+    request->h.uri = ogs_msprintf("/namf-mbs-bc/v1%s", path);
+    if (json && with_n2) {
+        char *head = ogs_msprintf("--%s\r\nContent-Type: application/json\r\n\r\n%s\r\n--%s\r\n"
+                "Content-Id: n2\r\nContent-Type: application/vnd.3gpp.ngap\r\n\r\n", boundary, json, boundary);
+        char *tail = ogs_msprintf("\r\n--%s--\r\n", boundary);
+        size_t head_len = strlen(head), tail_len = strlen(tail);
+        char *content_type = ogs_msprintf("multipart/related; type=\"application/json\"; boundary=\"%s\"", boundary);
+
+        request->http.content = ogs_malloc(head_len + sizeof(container) + tail_len + 1);
+        memcpy(request->http.content, head, head_len);
+        memcpy(request->http.content + head_len, container, sizeof(container));
+        memcpy(request->http.content + head_len + sizeof(container), tail, tail_len + 1);
+        request->http.content_length = head_len + sizeof(container) + tail_len;
+        ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, content_type);
+        ogs_free(head);
+        ogs_free(tail);
+        ogs_free(content_type);
+    } else if (json) {
+        request->http.content = ogs_strdup(json);
+        request->http.content_length = strlen(json);
+        ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    }
+
+    memset(&e, 0, sizeof(e));
+    memset(&fsm, 0, sizeof(fsm));
+    e.h.id = OGS_EVENT_SBI_SERVER;
+    e.h.sbi.request = request;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(stream->common.id);
+    amf_state_operational(&fsm, &e);
+    ogs_sbi_request_free(request);
+    return stream;
+}
+
 /* Every context and every notification the earlier test left is gone */
 static void reset(void)
 {
@@ -630,8 +738,11 @@ static void reset(void)
         notified[i] = NULL;
     }
     num_notified = 0;
-    for (i = 0; i < num_streams; i++)
+    for (i = 0; i < num_streams; i++) {
         streams[i].open = false;
+        stream_free_strings(&streams[i]);
+    }
+    num_streams = 0;
 }
 
 /* The TAC of the MBS service area of each test: one per NG-RAN node, so that a node takes the contexts of its own area */
@@ -1119,10 +1230,177 @@ static void test_221644ed6b04_status_notification_names_the_nid_of_the_session(v
         CHECK(strstr(notified[0], "\"nid\"") == NULL);
 }
 
+/* The N2 MBS Session Management container of a ContextUpdate request, the second part of its multipart message */
+static const char update_n2_json[] = "{\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_REQ\",\"ngapData\":{\"contentId\":\"n2\"}}}";
+
+/* A ContextCreate request over the wire for a location independent session of the TAC \p tac; the context it makes is not
+ * answered until the NG-RAN node is */
+static fake_stream_t *create_on_the_wire(const char *service_id, uint32_t tac)
+{
+    char *json = create_json(service_id, NULL, NULL, &tac, 0);
+    fake_stream_t *stream = consumer_sends("POST", "/mbs-contexts", json, true);
+
+    ogs_free(json);
+    return stream;
+}
+
+/* The path below /namf-mbs-bc/v1 of the context that the 201 Created of \p created made, with \p suffix */
+static char *context_path(const fake_stream_t *created, const char *suffix)
+{
+    return ogs_msprintf("/mbs-contexts/%s%s", ref_of(created), suffix);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.3.1: "Broadcast MBS session contexts collection | /mbs-contexts | POST | ContextCreate"
+ * A POST on /mbs-contexts, as the SBI server hands it over, is a ContextCreate: the AMF makes the context, sets the session up
+ * in the NG-RAN node of the service area and answers 201 Created when the node has answered.
+ */
+static void test_21cdfddc45d2_a_post_on_mbs_contexts_is_a_context_create(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *created;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+
+    CHECK(num_contexts() == 1);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup);
+    CHECK(created->open);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) != NULL);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.3.1: "Individual broadcast MBS session context | /mbs-contexts/{mbsContextRef}/update | update
+ * (POST) | ContextUpdate"
+ * A POST on /mbs-contexts/{mbsContextRef}/update is a ContextUpdate of that context: the Modification Request goes to the
+ * NG-RAN node, and its response is the 200 OK of the ContextUpdate. The same POST with only a new notification URI is the
+ * ContextUpdate too, answered with 204 No Content.
+ */
+static void test_82a76cb68cb4_a_post_on_update_of_a_context_is_a_context_update(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *created, *update, *uri_update;
+    amf_mbs_context_t *ctx;
+    sent_t sent[NUM_SENT];
+    char *path;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a, sent);
+
+    path = context_path(created, "/update");
+    update = consumer_sends("POST", path, update_n2_json, true);
+    CHECK(update->open);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionModification);
+    gnb_sends_modification_response(a, "000001", NULL, true);
+    CHECK(update->status == 200);
+
+    uri_update = consumer_sends("POST", path, "{\"notifyUri\":\"http://127.0.0.9:7777/other\"}", false);
+    CHECK(uri_update->status == 204);
+    ctx = amf_mbs_context_find_by_ref(ref_of(created));
+    CHECK(ctx && strcmp(ctx->notify_uri, "http://127.0.0.9:7777/other") == 0);
+    CHECK(take_sent(a, sent) == 0);
+    ogs_free(path);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.3.1: "Individual broadcast MBS session context | /mbs-contexts/{mbsContextRef} | DELETE |
+ * ContextRelease"
+ * A DELETE on /mbs-contexts/{mbsContextRef} is a ContextRelease of that context: the Release Request goes to the NG-RAN node,
+ * and when it has answered the context is gone and the consumer has its 204 No Content.
+ */
+static void test_3f30b1ad807e_a_delete_on_a_context_is_a_context_release(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *created, *released;
+    sent_t sent[NUM_SENT];
+    char *path;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a, sent);
+
+    path = context_path(created, "");
+    released = consumer_sends("DELETE", path, NULL, false);
+    CHECK(released->open);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) != NULL);
+    gnb_sends_release_response(a, "000001", NULL);
+    CHECK(released->status == 204);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) == NULL);
+    CHECK(num_contexts() == 0);
+    ogs_free(path);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.5.1: "{apiRoot}/<apiName>/<apiVersion>/<apiSpecificResourceUriPart>"
+ * TS 29.518 V19.8.0 clause 6.5.1: “The <apiName> shall be "namf-mbs-bc".”
+ * TS 29.518 V19.8.0 clause 6.5.3.2.3.1: "Contains the URI of the newly created resource, according to the structure:
+ * {apiRoot}/namf-mbs-bc/<apiVersion>/mbs-contexts/{mbsContextRef}"
+ * TS 29.518 V19.8.0 clause A.6: "Contains the URI of the newly created resource, according to the structure:
+ * {apiRoot}/namf-mbs-bc/<apiVersion>/mbs-contexts/{mbsContextRef}"
+ * The Location header of the 201 Created is the URI of the new context: the API name is namf-mbs-bc, the version v1 and the
+ * resource part /mbs-contexts/{mbsContextRef}, where mbsContextRef is that of the context the AMF holds. That URI is the one
+ * that the update and the release of the context are made on: a POST on it with /update is accepted as the ContextUpdate and a
+ * DELETE on it releases the context.
+ */
+static void test_ba5be0188a43_2a9bc01be1ba_93ebda509140_7c78b27ab149_location_is_the_uri_of_the_context(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    fake_stream_t *created, *update, *released;
+    sent_t sent[NUM_SENT];
+    char *expected, *update_path, *released_path;
+    const char *resource;
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    created = create_on_the_wire("000001", tac_a);
+    gnb_sends_setup_response(a, "000001", NULL);
+    CHECK(created->status == 201);
+    take_sent(a, sent);
+
+    CHECK(ref_of(created)[0] != '\0');
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) != NULL);
+    expected = ogs_msprintf("http://127.0.0.5:7777/namf-mbs-bc/v1/mbs-contexts/%s", ref_of(created));
+    CHECK(created->location && strcmp(created->location, expected) == 0);
+    ogs_free(expected);
+
+    /* the path of that URI, after {apiRoot}/namf-mbs-bc/<apiVersion> */
+    resource = created->location ? strstr(created->location, "/namf-mbs-bc/v1") : NULL;
+    CHECK(resource != NULL);
+    if (!resource)
+        return;
+    resource += strlen("/namf-mbs-bc/v1");
+    update_path = ogs_msprintf("%s/update", resource);
+    update = consumer_sends("POST", update_path, "{\"notifyUri\":\"http://127.0.0.9:7777/other\"}", false);
+    CHECK(update->status == 204);
+    released_path = ogs_msprintf("%s", resource);
+    released = consumer_sends("DELETE", released_path, NULL, false);
+    CHECK(released->open);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    gnb_sends_release_response(a, "000001", NULL);
+    CHECK(released->status == 204);
+    CHECK(amf_mbs_context_find_by_ref(ref_of(created)) == NULL);
+    ogs_free(update_path);
+    ogs_free(released_path);
+}
+
 int main(void)
 {
-    int i;
-
     if (amf_context_setup() != OGS_OK) {
         fprintf(stderr, "FAIL: cannot set up the AMF context\n");
         return 2;
@@ -1143,13 +1421,12 @@ int main(void)
     test_52b548041781_transport_request_names_the_nid();
     test_221644ed6b04_created_response_names_the_nid_of_the_session();
     test_221644ed6b04_status_notification_names_the_nid_of_the_session();
+    test_21cdfddc45d2_a_post_on_mbs_contexts_is_a_context_create();
+    test_82a76cb68cb4_a_post_on_update_of_a_context_is_a_context_update();
+    test_3f30b1ad807e_a_delete_on_a_context_is_a_context_release();
+    test_ba5be0188a43_2a9bc01be1ba_93ebda509140_7c78b27ab149_location_is_the_uri_of_the_context();
 
     reset();
-    for (i = 0; i < NUM_STREAMS; i++) {
-        ogs_free(streams[i].content);
-        ogs_free(streams[i].location);
-        ogs_free(streams[i].title);
-    }
     amf_context_final();
     ogs_sbi_context_final();
     amf_metrics_final();
