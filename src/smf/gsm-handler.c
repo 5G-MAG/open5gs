@@ -24,6 +24,7 @@
 #include "mbs-nas.h"
 #include "mbs-join.h"
 #include "mbs-ctxcons.h"
+#include "mbs-qosflow.h"
 
 #include "ipfw/ipfw2.h"
 
@@ -92,6 +93,8 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
                 continue;
             }
             smf_mbs_ctx_cons_add_joined_ue(cons, sess->id);
+            /* with a QoS flow dedicated for multicast for each of its QoS flows. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+            smf_mbs_assoc_flows_join_cons(sess, &info->tmgi, &cons->flow_list);
             ogs_info("[%s:%d] MBS join with the PDU session establishment (authorized, the context of another MB-SMF)",
                     smf_ue->supi, sess->psi);
             continue;
@@ -120,6 +123,8 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
         }
 
         smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+        /* with a QoS flow dedicated for multicast for each of its QoS flows. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+        smf_mbs_assoc_flows_join(sess, &info->tmgi, &mbs_sess->mbs_qos_flow_list);
         ogs_info("[%s:%d] MBS Session[%d]: joined with the PDU session establishment (authorized)",
                 smf_ue->supi, sess->psi, mbs_sess->index);
     }
@@ -745,6 +750,8 @@ int gsm_handle_pdu_session_modification_request(
      * initialized in that case. */
     bool has_mbs_container = false;
     ogs_list_t mbs_nas_session_info_list;
+    /* the request has a Requested MBS container and no QoS rules or QoS flow descriptions: it is answered with the MBS decisions only */
+    bool mbs_only;
 
     ogs_assert(sess);
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
@@ -755,6 +762,14 @@ int gsm_handle_pdu_session_modification_request(
     ogs_list_init(&sess->qos_flow_to_modify_list);
 
     ignore_syntactically_incorrect_qos_ies(smf_ue, sess, pdu_session_modification_request);
+
+    /* after the IEs that are not correct are taken as not present */
+    mbs_only = (pdu_session_modification_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT) &&
+        !(pdu_session_modification_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) &&
+        !(pdu_session_modification_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT);
 
     if (pdu_session_modification_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_5GSM_CAUSE_PRESENT) {
@@ -831,6 +846,8 @@ int gsm_handle_pdu_session_modification_request(
                         if (smf_ue_mbs_join_authorized(smf_ue, &mbs_nas_session_info->tmgi,
                                     cons->has_any_ue_ind && cons->any_ue_ind)) {
                             smf_mbs_ctx_cons_add_joined_ue(cons, sess->id);
+                            if (mbs_only)
+                                smf_mbs_assoc_flows_join_cons(sess, &mbs_nas_session_info->tmgi, &cons->flow_list);
                             ogs_info("[%s:%d] MBS Session of another MB-SMF: joined (authorized)",
                                     smf_ue->supi, sess->psi);
                         } else {
@@ -840,6 +857,8 @@ int gsm_handle_pdu_session_modification_request(
                         }
                     } else {
                         smf_mbs_ctx_cons_remove_joined_ue(cons, sess->id);
+                        if (mbs_only)
+                            smf_mbs_assoc_flows_leave(sess, &mbs_nas_session_info->tmgi);
                         ogs_info("[%s:%d] MBS Session of another MB-SMF: left", smf_ue->supi, sess->psi);
                     }
                     continue;
@@ -879,6 +898,9 @@ int gsm_handle_pdu_session_modification_request(
                                 &mbs_nas_session_info->tmgi,
                                 mbs_sess->any_ue_ind)) {
                         smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+                        /* with a QoS flow dedicated for multicast for each of its QoS flows. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+                        if (mbs_only)
+                            smf_mbs_assoc_flows_join(sess, &mbs_nas_session_info->tmgi, &mbs_sess->mbs_qos_flow_list);
                         ogs_info("[%s:%d] MBS Session[%d]: joined "
                                 "(authorized)",
                                 smf_ue->supi, sess->psi, mbs_sess->index);
@@ -894,6 +916,9 @@ int gsm_handle_pdu_session_modification_request(
                     }
                 } else { /* SMF_MBS_NAS_OPERATION_LEAVE */
                     smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+                    /* its QoS flows dedicated for multicast go. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+                    if (mbs_only)
+                        smf_mbs_assoc_flows_leave(sess, &mbs_nas_session_info->tmgi);
                     ogs_info("[%s:%d] MBS Session[%d]: left",
                             smf_ue->supi, sess->psi, mbs_sess->index);
                 }
@@ -910,11 +935,7 @@ int gsm_handle_pdu_session_modification_request(
          * that branch (immediately following this block) still reads it. */
     }
 
-    if (has_mbs_container &&
-        !(pdu_session_modification_request->presencemask &
-            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) &&
-        !(pdu_session_modification_request->presencemask &
-            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT)) {
+    if (has_mbs_container && mbs_only) {
         /* MBS-only request: the Requested MBS container was present and
          * carried no QoS rules/flow descriptions at all. The existing
          * QoS/PFCP path below requires exactly one qos_flow_to_modify_list
@@ -956,6 +977,9 @@ int gsm_handle_pdu_session_modification_request(
         smf_sbi_send_sm_context_updated_data_n1_n2_message(
                 sess, stream, n1smbuf,
                 n2smbuf ? OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ : OpenAPI_n2_sm_info_type_NULL, n2smbuf);
+
+        /* the UE and the NG-RAN node have the QoS flows dedicated for multicast that the messages give, and have lost those they take */
+        smf_mbs_assoc_flows_confirm(sess);
 
         smf_mbs_nas_session_info_list_free(&mbs_nas_session_info_list);
 

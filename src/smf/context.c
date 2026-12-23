@@ -33,6 +33,7 @@
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
 #include "mbs-removal.h"
+#include "mbs-qosflow.h"
 #include "mbs-update.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
@@ -2757,6 +2758,7 @@ void smf_sess_remove(smf_sess_t *sess)
     smf_sess_delete_cp_up_data_forwarding(sess);
 
     ogs_pfcp_pool_final(&sess->pfcp);
+    smf_mbs_assoc_flows_remove_all(sess);
     smf_qfi_pool_final(sess);
     smf_pf_precedence_pool_final(sess);
 

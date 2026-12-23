@@ -1,0 +1,89 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef SMF_MBS_QOSFLOW_H
+#define SMF_MBS_QOSFLOW_H
+
+#include "context.h"
+#include "mbs-ctxcons.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The QoS flows of a PDU session that are dedicated for multicast: for each QoS flow of a multicast MBS session that the PDU session
+ * joined, a unicast QoS flow of the PDU session with an unused QFI and the QoS of the multicast QoS flow (the associated QoS flow). The
+ * UE is given it in the Authorized QoS flow descriptions IE, the NG-RAN node in the mapping between the multicast QoS flow and the
+ * associated unicast QoS flow, and the data of the session goes over it when the NG-RAN node does not support MBS.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3; 3GPP TS 24.501 V19.9.0, clause 6.3.2.2.
+ */
+
+/* What the UE and the NG-RAN node are to be told of the flow, and what they have been told */
+typedef enum smf_mbs_assoc_flow_state_e {
+    SMF_MBS_ASSOC_FLOW_TO_CREATE = 1,   /* the flow is new, no message has given it yet */
+    SMF_MBS_ASSOC_FLOW_ACTIVE,          /* the UE and the NG-RAN node have it */
+    SMF_MBS_ASSOC_FLOW_TO_DELETE,       /* it goes, no message has told that yet */
+} smf_mbs_assoc_flow_state_e;
+
+typedef struct smf_mbs_assoc_flow_s {
+    ogs_lnode_t lnode;
+    ogs_tmgi_t tmgi;                    /* of the multicast MBS session (the service ID is a copy) */
+    uint8_t mbs_qfi;                    /* the QFI of the multicast QoS flow */
+    uint8_t qfi;                        /* the QFI of the associated unicast QoS flow, one that the PDU session had no use for */
+    uint8_t *qfi_node;                  /* of the QFI pool of the PDU session */
+    ogs_qos_t qos;                      /* 5QI and ARP, those of the multicast QoS flow */
+    smf_mbs_assoc_flow_state_e state;
+} smf_mbs_assoc_flow_t;
+
+/* The most flows a PDU session is given: the Authorized QoS flow descriptions of one message are at most OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION,
+ * with the one of the default QoS flow in the PDU SESSION ESTABLISHMENT ACCEPT. */
+#define SMF_MBS_ASSOC_FLOW_MAX (OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION - 1)
+
+/* Whether the 5QI is a standardized one of a GBR or a delay-critical GBR QoS flow.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.4. */
+bool smf_mbs_five_qi_is_gbr(uint8_t five_qi);
+
+/* The PDU session joined the multicast MBS session: each of its multicast QoS flows that the PDU session has no flow for gets one (to be
+ * created, nothing is sent here). \p flows is the list of the session: smf_mbs_qos_flow_t of an MBS session this SMF holds, or
+ * smf_mbs_cons_flow_t of the context of another MB-SMF. Returns the number of flows added. */
+int smf_mbs_assoc_flows_join(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows);
+int smf_mbs_assoc_flows_join_cons(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows);
+
+/* The PDU session leaves the multicast MBS session (or is removed from it): its flows go. A flow that no message has given goes at once, the
+ * others are to be deleted. Returns the number of flows that are to be deleted. */
+int smf_mbs_assoc_flows_leave(smf_sess_t *sess, const ogs_tmgi_t *tmgi);
+
+smf_mbs_assoc_flow_t *smf_mbs_assoc_flow_find(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi);
+smf_mbs_assoc_flow_t *smf_mbs_assoc_flow_find_by_qfi(smf_sess_t *sess, uint8_t qfi);
+int smf_mbs_assoc_flows_count(smf_sess_t *sess, smf_mbs_assoc_flow_state_e state);
+
+/* The messages that carry what is to be created and deleted have been built: the flows to create are active, those to delete are gone. */
+void smf_mbs_assoc_flows_confirm(smf_sess_t *sess);
+
+/* The PDU session goes (before its QFI pool does) */
+void smf_mbs_assoc_flows_remove_all(smf_sess_t *sess);
+
+bool smf_mbs_tmgi_equal(const ogs_tmgi_t *a, const ogs_tmgi_t *b);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SMF_MBS_QOSFLOW_H */

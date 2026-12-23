@@ -1,0 +1,236 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "mbs-qosflow.h"
+
+bool smf_mbs_tmgi_equal(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
+{
+    if (!a || !b || !a->mbs_service_id || !b->mbs_service_id)
+        return false;
+    return strcasecmp(a->mbs_service_id, b->mbs_service_id) == 0 &&
+        ogs_plmn_id_mcc(&a->plmn_id) == ogs_plmn_id_mcc(&b->plmn_id) &&
+        ogs_plmn_id_mnc(&a->plmn_id) == ogs_plmn_id_mnc(&b->plmn_id) &&
+        ogs_plmn_id_mnc_len(&a->plmn_id) == ogs_plmn_id_mnc_len(&b->plmn_id);
+}
+
+/* The 5QIs of the GBR and of the delay-critical GBR resource types of the table. A non-standardized 5QI is not one the SMF can tell the type
+ * of, and is taken as a non-GBR one: the flow has no GFBR or MFBR in the SMF either way.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.4. */
+bool smf_mbs_five_qi_is_gbr(uint8_t five_qi)
+{
+    switch (five_qi) {
+    case 1: case 2: case 3: case 4:
+    case 65: case 66: case 67:
+    case 71: case 72: case 73: case 74: case 75: case 76:
+    case 82: case 83: case 84: case 85: case 86: case 87: case 88: case 89: case 90:
+        return true;
+    default:
+        return false;
+    }
+}
+
+smf_mbs_assoc_flow_t *smf_mbs_assoc_flow_find(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow)
+        if (flow->mbs_qfi == mbs_qfi && smf_mbs_tmgi_equal(&flow->tmgi, tmgi))
+            return flow;
+    return NULL;
+}
+
+smf_mbs_assoc_flow_t *smf_mbs_assoc_flow_find_by_qfi(smf_sess_t *sess, uint8_t qfi)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow)
+        if (flow->qfi == qfi)
+            return flow;
+    return NULL;
+}
+
+int smf_mbs_assoc_flows_count(smf_sess_t *sess, smf_mbs_assoc_flow_state_e state)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+    int count = 0;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow)
+        if (flow->state == state)
+            count++;
+    return count;
+}
+
+static void flow_free(smf_sess_t *sess, smf_mbs_assoc_flow_t *flow)
+{
+    ogs_list_remove(&sess->mbs_assoc_flow_list, &flow->lnode);
+    if (flow->qfi_node)
+        ogs_pool_free(&sess->qfi_pool, flow->qfi_node);
+    if (flow->tmgi.mbs_service_id)
+        ogs_free(flow->tmgi.mbs_service_id);
+    ogs_free(flow);
+}
+
+static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, uint8_t five_qi,
+        bool has_arp, int arp_priority_level, bool arp_may_preempt, bool arp_preemptable)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+    ogs_qos_t qos;
+
+    /* the PDU session has a flow for it already: it joined before, no flow is created again */
+    if (smf_mbs_assoc_flow_find(sess, tmgi, mbs_qfi))
+        return false;
+
+    /* The Authorized QoS flow description of a GBR QoS flow needs the GFBR and the MFBR, which the SMF holds none of for a multicast QoS flow:
+     * the flow is not given. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+    if (smf_mbs_five_qi_is_gbr(five_qi)) {
+        ogs_warn("[%d] The multicast QoS flow [QFI:%d] has the GBR 5QI [%d]: no QoS flow dedicated for multicast, the SMF holds no GFBR "
+                "and MFBR for it", sess->psi, mbs_qfi, five_qi);
+        return false;
+    }
+    if (ogs_list_count(&sess->mbs_assoc_flow_list) >= SMF_MBS_ASSOC_FLOW_MAX) {
+        ogs_warn("[%d] The PDU session has the most QoS flows dedicated for multicast [%d]: none for the multicast QoS flow [QFI:%d]",
+                sess->psi, SMF_MBS_ASSOC_FLOW_MAX, mbs_qfi);
+        return false;
+    }
+
+    /* the same QoS as the multicast QoS flow; the ARP that the AF did not give is the one of the default QoS of the PDU session.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    memset(&qos, 0, sizeof(qos));
+    qos.index = five_qi;
+    if (has_arp) {
+        qos.arp.priority_level = arp_priority_level;
+        qos.arp.pre_emption_capability = arp_may_preempt ? OGS_5GC_PRE_EMPTION_ENABLED : OGS_5GC_PRE_EMPTION_DISABLED;
+        qos.arp.pre_emption_vulnerability = arp_preemptable ? OGS_5GC_PRE_EMPTION_ENABLED : OGS_5GC_PRE_EMPTION_DISABLED;
+    } else {
+        qos.arp = sess->session.qos.arp;
+    }
+    /* a priority level of the ARP is 1 to 15: a QoS flow without one cannot be told to the NG-RAN node. Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.19. */
+    if (qos.arp.priority_level < 1 || qos.arp.priority_level > 15) {
+        ogs_warn("[%d] The multicast QoS flow [QFI:%d] has no valid ARP (priority level %d) and the PDU session has none to give: no QoS flow "
+                "dedicated for multicast", sess->psi, mbs_qfi, qos.arp.priority_level);
+        return false;
+    }
+
+    flow = ogs_calloc(1, sizeof(*flow));
+    ogs_assert(flow);
+
+    /* an unused QFI: the pool of the PDU session gives only those that no QoS flow of it has. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    ogs_pool_alloc(&sess->qfi_pool, &flow->qfi_node);
+    if (!flow->qfi_node) {
+        ogs_warn("[%d] The PDU session has no QFI to spare: none for the multicast QoS flow [QFI:%d]", sess->psi, mbs_qfi);
+        ogs_free(flow);
+        return false;
+    }
+    flow->qfi = *flow->qfi_node;
+
+    flow->tmgi.plmn_id = tmgi->plmn_id;
+    flow->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    ogs_assert(flow->tmgi.mbs_service_id);
+    flow->mbs_qfi = mbs_qfi;
+    flow->qos = qos;
+    flow->state = SMF_MBS_ASSOC_FLOW_TO_CREATE;
+
+    ogs_list_add(&sess->mbs_assoc_flow_list, &flow->lnode);
+    ogs_info("[%d] QoS flow dedicated for multicast: QFI [%d] for the multicast QoS flow [QFI:%d, 5QI:%d]", sess->psi, flow->qfi,
+            mbs_qfi, five_qi);
+    return true;
+}
+
+int smf_mbs_assoc_flows_join(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows)
+{
+    smf_mbs_qos_flow_t *flow = NULL;
+    int added = 0;
+
+    ogs_assert(sess);
+    ogs_assert(tmgi);
+    ogs_assert(flows);
+
+    ogs_list_for_each(flows, flow)
+        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->arp_present, flow->arp_priority_level,
+                    flow->arp_may_preempt, flow->arp_preemptable))
+            added++;
+    return added;
+}
+
+int smf_mbs_assoc_flows_join_cons(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows)
+{
+    smf_mbs_cons_flow_t *flow = NULL;
+    int added = 0;
+
+    ogs_assert(sess);
+    ogs_assert(tmgi);
+    ogs_assert(flows);
+
+    ogs_list_for_each(flows, flow)
+        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->has_arp, flow->arp_priority_level,
+                    flow->arp_may_preempt, flow->arp_preemptable))
+            added++;
+    return added;
+}
+
+int smf_mbs_assoc_flows_leave(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
+{
+    smf_mbs_assoc_flow_t *flow = NULL, *next = NULL;
+    int to_delete = 0;
+
+    ogs_assert(sess);
+    ogs_assert(tmgi);
+
+    ogs_list_for_each_safe(&sess->mbs_assoc_flow_list, next, flow) {
+        if (!smf_mbs_tmgi_equal(&flow->tmgi, tmgi))
+            continue;
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_CREATE)
+            flow_free(sess, flow);
+        else {
+            flow->state = SMF_MBS_ASSOC_FLOW_TO_DELETE;
+            to_delete++;
+        }
+    }
+    return to_delete;
+}
+
+void smf_mbs_assoc_flows_confirm(smf_sess_t *sess)
+{
+    smf_mbs_assoc_flow_t *flow = NULL, *next = NULL;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each_safe(&sess->mbs_assoc_flow_list, next, flow) {
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_CREATE)
+            flow->state = SMF_MBS_ASSOC_FLOW_ACTIVE;
+        else if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE)
+            flow_free(sess, flow);
+    }
+}
+
+void smf_mbs_assoc_flows_remove_all(smf_sess_t *sess)
+{
+    smf_mbs_assoc_flow_t *flow = NULL, *next = NULL;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each_safe(&sess->mbs_assoc_flow_list, next, flow)
+        flow_free(sess, flow);
+}

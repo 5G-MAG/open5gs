@@ -18,6 +18,7 @@
  */
 
 #include "ngap-handler.h"
+#include "mbs-qosflow.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-path.h"
@@ -768,7 +769,7 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
 {
     smf_ue_t *smf_ue = NULL;
     smf_bearer_t *qos_flow = NULL;
-    int rv, i;
+    int rv, i, num_of_assoc = 0;
 
     ogs_pfcp_far_t *dl_far = NULL;
 
@@ -864,6 +865,11 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
             if (qosFlowAddOrModifyResponseItem) {
                 qos_flow = smf_qos_flow_find_by_qfi(sess,
                         qosFlowAddOrModifyResponseItem->qosFlowIdentifier);
+                /* a QoS flow dedicated for multicast has no QoS flow of the PDU session to report: it is the NG-RAN node's answer to the join */
+                if (!qos_flow && smf_mbs_assoc_flow_find_by_qfi(sess, qosFlowAddOrModifyResponseItem->qosFlowIdentifier)) {
+                    num_of_assoc++;
+                    continue;
+                }
                 if (qos_flow) {
                     qos_flow->alt_current = current_set_index(
                             (NGAP_ProtocolExtensionContainer_14713P340_t *)qosFlowAddOrModifyResponseItem->iE_Extensions);
@@ -890,8 +896,9 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
          * Late response: the QoS flows were released after the request
          * was sent, nothing is left to activate. Not an error of the session.
          */
-        ogs_warn("[%s:%d] The QoS flows of the response no longer exist",
-                smf_ue->supi, sess->psi);
+        if (!num_of_assoc)
+            ogs_warn("[%s:%d] The QoS flows of the response no longer exist",
+                    smf_ue->supi, sess->psi);
         ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
         rv = OGS_OK;
         goto cleanup;

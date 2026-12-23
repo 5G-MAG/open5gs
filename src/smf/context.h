@@ -927,6 +927,10 @@ typedef struct smf_sess_s {
     ogs_list_t mbs_join_request_list;
     bool mbs_join_decided;
 
+    /* The QoS flows of this PDU session that are dedicated for multicast (smf_mbs_assoc_flow_t, mbs-qosflow.h): one for each QoS flow of a
+     * multicast MBS session that the PDU session joined. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    ogs_list_t mbs_assoc_flow_list;
+
     /* The multicast MBS sessions of the join requests that this process holds no session of and whose context of another MB-SMF is
      * still being got (mbs-ctxcons.h): how many are pending, and whether the PDU SESSION ESTABLISHMENT ACCEPT is put off for them.
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
