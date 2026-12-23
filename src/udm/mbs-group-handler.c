@@ -20,6 +20,7 @@
 #include "context.h"
 #include "sbi-path.h"
 #include "mbs-group.h"
+#include "pp-data.h"
 
 static OGS_POOL(udm_mbs_group_pool, udm_mbs_group_t);
 
@@ -61,6 +62,10 @@ static void group_remove(udm_mbs_group_t *group)
     if (group->ext_group_id) ogs_free(group->ext_group_id);
     if (group->method) ogs_free(group->method);
     udm_mbs_group_nudr_request_clear(&group->nudr);
+    if (group->pp) {
+        udm_pp_data_plan_clear(group->pp);
+        ogs_free(group->pp);
+    }
     ogs_pool_id_free(&udm_mbs_group_pool, group);
 }
 
@@ -136,12 +141,28 @@ static ogs_sbi_request_t *build_nudr_request(udm_mbs_group_t *group, void *data)
     message.h.service.name = OpenAPI_service_name_ToString(OpenAPI_service_name_nudr_dr);
     message.h.api.version = (char *)OGS_SBI_API_V1;
     message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA;
-    message.h.resource.component[1] = (char *)"group-data";
-    message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP;
-    message.h.resource.component[3] = group->ext_group_id;
+    if (group->pp && group->pp_action == UDM_PP_DATA_UPDATE) {
+        /* a step of the update of pp-data: PATCH of the pp-data of one target */
+        message.h.method = (char *)OGS_SBI_HTTP_METHOD_PATCH;
+        message.h.resource.component[1] = (char *)udm_pp_data_item_ue_id(group->pp);
+        message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_PP_DATA;
+    } else {
+        if (group->pp) message.h.method = (char *)OGS_SBI_HTTP_METHOD_GET;
+        message.h.resource.component[1] = (char *)"group-data";
+        message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP;
+        message.h.resource.component[3] = group->pp ? group->pp->group_id : group->ext_group_id;
+    }
 
     request = ogs_sbi_build_request(&message);
     ogs_assert(request);
+
+    if (group->pp && group->pp_action == UDM_PP_DATA_UPDATE) {
+        request->http.content = ogs_strdup(udm_pp_data_item_patch(group->pp));
+        ogs_assert(request->http.content);
+        request->http.content_length = strlen(request->http.content);
+        ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_PATCH_TYPE);
+        return request;
+    }
 
     /* the body is the JSON that udm_mbs_group_pp_request() made, as it is */
     if (group->nudr.content) {
@@ -199,6 +220,85 @@ bool udm_nudm_pp_handle_mbs_group(ogs_sbi_stream_t *stream, ogs_sbi_request_t *r
     return true;
 }
 
+/* ---------------------------------------------------------------- the update of pp-data */
+
+/* The action of the update: the next request to the UDR, or the answer (and the end of the request) */
+static void pp_data_do(udm_mbs_group_t *group, ogs_sbi_stream_t *stream, udm_pp_data_action_e action,
+        udm_mbs_group_answer_t *answer)
+{
+    ogs_sbi_message_t message;
+
+    if (action == UDM_PP_DATA_ANSWER) {
+        memset(&message, 0, sizeof(message));
+        message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nudm_pp);
+        message.h.api.version = (char *)OGS_SBI_API_V1;
+        send_answer(stream, &message, answer);
+        udm_mbs_group_answer_clear(answer);
+        group_remove(group);
+        return;
+    }
+    group->pp_action = action;
+    if (udm_mbs_group_sbi_discover_and_send(OpenAPI_service_name_nudr_dr, NULL, build_nudr_request, group, stream,
+                UDM_SBI_NO_STATE, NULL) != OGS_OK) {
+        /* the stream is answered by udm_mbs_group_sbi_discover_and_send() */
+        group_remove(group);
+    }
+}
+
+/* The response of the UDR to the read of the group or to the update of one target: the next action */
+static void pp_data_step(udm_mbs_group_t *group, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    udm_mbs_group_answer_t answer;
+    udm_pp_data_action_e action;
+
+    memset(&answer, 0, sizeof(answer));
+    if (group->pp_action == UDM_PP_DATA_READ_GROUP)
+        action = udm_pp_data_group_read(group->pp, response->status, response->http.content, &answer);
+    else
+        action = udm_pp_data_updated(group->pp, response->status, response->http.content, &answer);
+    pp_data_do(group, stream, action, &answer);
+}
+
+/*
+ * The request of the NF service consumer on .../nudm-pp/v1/{ueId}/pp-data: what cannot be accepted is answered here, the rest is
+ * made into requests to the UDR (one for a UE, a read of the group and one per target for a group).
+ * Basis: 3GPP TS 29.503 V19.7.0, clauses 5.6.2.2.2 and 6.5.3.2.3.1.
+ */
+bool udm_nudm_pp_handle_pp_data(ogs_sbi_stream_t *stream, ogs_sbi_request_t *request, ogs_sbi_message_t *message)
+{
+    udm_mbs_group_nudr_request_t no_request;
+    udm_mbs_group_answer_t answer;
+    udm_pp_data_plan_t plan;
+    udm_mbs_group_t *group;
+    const char *af_id;
+
+    ogs_assert(stream && request && message);
+    memset(&answer, 0, sizeof(answer));
+    memset(&no_request, 0, sizeof(no_request));
+
+    af_id = ogs_hash_get(request->http.params, "af-instance-id", OGS_HASH_KEY_STRING);
+    if (!udm_pp_data_request(udm_mbs_group_config(), message->h.method, message->h.resource.component[0],
+                message->http.content_type, request->http.content, af_id, &plan, &answer)) {
+        send_answer(stream, message, &answer);
+        udm_mbs_group_answer_clear(&answer);
+        return true;
+    }
+
+    group = group_add(message->h.resource.component[0], message->h.method, &no_request);
+    if (!group) {
+        udm_pp_data_plan_clear(&plan);
+        answer.status = OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE;
+        answer.title = "No memory for the request";
+        send_answer(stream, message, &answer);
+        return true;
+    }
+    group->pp = ogs_malloc(sizeof(plan));
+    ogs_assert(group->pp);
+    *group->pp = plan;
+    pp_data_do(group, stream, udm_pp_data_first(group->pp, &answer), &answer);
+    return true;
+}
+
 /*
  * The response of the UDR: its status and body give the response to the NF service consumer, on the stream of its request.
  * Basis: 3GPP TS 29.503 V19.7.0, clauses 5.6.2.2.6, 5.6.2.3.4, 5.6.2.4.4 and 5.6.2.5.4.
@@ -238,6 +338,10 @@ bool udm_nudr_dr_handle_mbs_group_response(ogs_pool_id_t xact_id, ogs_sbi_respon
     }
 
     memset(&answer, 0, sizeof(answer));
+    if (group->pp) {
+        pp_data_step(group, stream, response);
+        return true;
+    }
     udm_mbs_group_pp_response(group->method, response->status, response->http.content, &answer);
 
     memset(&message, 0, sizeof(message));

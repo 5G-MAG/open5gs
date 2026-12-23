@@ -213,3 +213,11 @@ udr_pp_data_unit_exe = executable('udr-pp-data',
 
 test('udr-pp-data', udr_pp_data_unit_exe, is_parallel : false, suite: 'unit')
 
+# The update of the provisioned parameter data of the UDM (TS 29.503 clauses 5.6.2.2.2 and 6.5.3.2.3.1): mbsAssistanceInfo and 5mbsAuthorizationInfo of PpData
+udm_pp_data_unit_exe = executable('udm-pp-data',
+    sources : files('udm-pp-data-test.c'),
+    include_directories : include_directories('../../src/udm'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudm_dep)
+
+test('udm-pp-data', udm_pp_data_unit_exe, is_parallel : false, suite: 'unit')

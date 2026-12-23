@@ -105,13 +105,21 @@ typedef struct udm_mbs_group_s {
     char *ext_group_id;
     char *method;                       /* of the request of the NF service consumer */
     udm_mbs_group_nudr_request_t nudr;  /* what goes to the UDR */
+    /* the update of pp-data (src/udm/pp-data.c) that this request is a step of, or NULL; pp_action is its next step */
+    struct udm_pp_data_plan_s *pp;
+    int pp_action;
 } udm_mbs_group_t;
 
 void udm_mbs_group_init(void);
 void udm_mbs_group_final(void);
 udm_mbs_group_t *udm_mbs_group_find_by_id(ogs_pool_id_t id);
 bool udm_nudm_pp_handle_mbs_group(ogs_sbi_stream_t *stream, ogs_sbi_request_t *request, ogs_sbi_message_t *message);
-/* The response of the UDR to a request of the UDM for a group (the resource .../subscription-data/group-data/mbs-group-membership/...) */
+/* The update of the pp-data of a UE or a group (.../nudm-pp/v1/{ueId}/pp-data) */
+bool udm_nudm_pp_handle_pp_data(ogs_sbi_stream_t *stream, ogs_sbi_request_t *request, ogs_sbi_message_t *message);
+/*
+ * The response of the UDR to a request of the UDM for a group (the resource .../subscription-data/group-data/mbs-group-membership/...)
+ * or to a step of the update of pp-data (.../subscription-data/{ueId}/pp-data)
+ */
 bool udm_nudr_dr_handle_mbs_group_response(ogs_pool_id_t xact_id, ogs_sbi_response_t *response);
 
 #ifdef __cplusplus

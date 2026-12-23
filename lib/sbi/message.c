@@ -4013,6 +4013,10 @@ static int parse_json(ogs_sbi_message_t *message,
                 break;
 
             DEFAULT
+                /* .../nudm-pp/v1/{ueId}/pp-data (TS 29.503 clause 6.5.3.2): the UDM reads the body as it came */
+                if (message->h.resource.component[1] &&
+                        !strcmp(message->h.resource.component[1], OGS_SBI_RESOURCE_NAME_PP_DATA))
+                    break;
                 rv = OGS_ERROR;
                 ogs_error("Unknown resource name [%s]",
                         message->h.resource.component[0]);

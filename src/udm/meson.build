@@ -35,6 +35,7 @@ libudm_sources = files('''
     init.c
 
     subscription-data-sets.c
+    pp-data.c
 '''.split())
 
 libudm = static_library('udm',
