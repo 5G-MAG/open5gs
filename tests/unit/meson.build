@@ -120,6 +120,19 @@ amf_mbs_distribution_setup_unit_exe = executable('amf-mbs-distribution-setup',
 
 test('amf-mbs-distribution-setup', amf_mbs_distribution_setup_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbs_broadcast_handlers_unit_exe = executable('amf-mbs-broadcast-handlers',
+    sources : files('amf-mbs-broadcast-handlers-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libamf_dep)
+
+test('amf-mbs-broadcast-handlers', amf_mbs_broadcast_handlers_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_qmc_unit_exe = executable('amf-qmc',
     sources : files('amf-qmc-test.c'),
     include_directories : include_directories('../../src/amf'),
@@ -138,19 +151,6 @@ amf_mbs_context_unit_exe = executable('amf-mbs-context',
     dependencies : libamf_dep)
 
 test('amf-mbs-context', amf_mbs_context_unit_exe, is_parallel : false, suite: 'unit')
-
-amf_mbs_broadcast_handlers_unit_exe = executable('amf-mbs-broadcast-handlers',
-    sources : files('amf-mbs-broadcast-handlers-test.c'),
-    include_directories : include_directories('../../src/amf'),
-    c_args : [testunit_core_cc_flags, sbi_cc_flags],
-    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
-                 '-Wl,--wrap=ogs_sbi_server_send_response',
-                 '-Wl,--wrap=ogs_sbi_id_from_stream',
-                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
-                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
-    dependencies : libamf_dep)
-
-test('amf-mbs-broadcast-handlers', amf_mbs_broadcast_handlers_unit_exe, is_parallel : false, suite: 'unit')
 
 smf_mbs_unit_exe = executable('smf-mbs',
     sources : files('smf-mbs-test.c'),
