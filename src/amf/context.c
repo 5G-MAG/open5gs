@@ -3915,35 +3915,6 @@ amf_mbs_context_t *amf_mbs_context_create(ogs_tmgi_t *tmgi)
     return amf_mbs_context;
 }
 
-// Locates the context a DELETE addresses by its mbsContextRef
-// (/namf-mbs-bc/v1/mbs-contexts/{mbsContextRef}, TS 29.518 cl.5.6.2.4), so it can be released.
-amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref)
-{
-    amf_mbs_context_t *amf_mbs_context = NULL;
-
-    ogs_assert(mbs_context_ref);
-
-    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (amf_mbs_context->mbs_context_ref &&
-                strcmp(amf_mbs_context->mbs_context_ref, mbs_context_ref) == 0)
-            return amf_mbs_context;
-    }
-
-    return NULL;
-}
-
-amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index)
-{
-    amf_mbs_context_t *amf_mbs_context = NULL;
-
-    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (amf_mbs_context->index == index)
-            return amf_mbs_context;
-    }
-
-    return NULL;
-}
-
 /* Whether two TMGIs name one MBS session: the MBS Service ID is six hexadecimal digits of either case (TS 29.571 Tmgi.mbsServiceId
  * pattern '^[A-Fa-f0-9]{6}$'), so "00001a" and "00001A" are the same one. */
 static bool amf_mbs_tmgi_same(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
@@ -3984,24 +3955,6 @@ bool amf_mbs_context_set_nid(amf_mbs_context_t *amf_mbs_context, const char *nid
     amf_mbs_context->nid = copy;
 
     return true;
-}
-
-// Finds the first context of a TMGI, whatever its NID. A TMGI may have several contexts, one for each Area Session ID of a location
-// dependent service and one for each NID; see amf_mbs_context_find_by_session() for the one a ContextCreate is for, and
-// amf_mbs_context_find_for_gnb() for the one a message of an NG-RAN node is for.
-amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
-{
-    amf_mbs_context_t *amf_mbs_context = NULL;
-
-    ogs_assert(tmgi);
-    ogs_assert(tmgi->mbs_service_id);
-
-    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (amf_mbs_tmgi_same(&amf_mbs_context->tmgi, tmgi))
-            return amf_mbs_context;
-    }
-
-    return NULL;
 }
 
 /* Whether the context serves the Area Session ID: it is one of the Area Session IDs of its service areas */
@@ -4092,4 +4045,57 @@ amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const ch
     }
 
     return best;
+}
+
+// Locates the context a DELETE addresses by its mbsContextRef
+// (/namf-mbs-bc/v1/mbs-contexts/{mbsContextRef}, TS 29.518 cl.5.6.2.4), so it can be released.
+amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL;
+
+    ogs_assert(mbs_context_ref);
+
+    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
+        if (amf_mbs_context->mbs_context_ref &&
+                strcmp(amf_mbs_context->mbs_context_ref, mbs_context_ref) == 0)
+            return amf_mbs_context;
+    }
+
+    return NULL;
+}
+
+amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL;
+
+    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
+        if (amf_mbs_context->index == index)
+            return amf_mbs_context;
+    }
+
+    return NULL;
+}
+
+// Finds an existing context by TMGI, so ContextCreate can deduplicate rather than always allocating.
+// The MBS Service ID is six hexadecimal digits of either case (TS 29.571 Tmgi.mbsServiceId pattern '^[A-Fa-f0-9]{6}$'),
+// so "00001a" and "00001A" are the same TMGI.
+// A retried or duplicate ContextCreate for the same broadcast session, after a lost response say, would
+// otherwise consume another slot in the fixed-size pool (OGS_MAX_NUM_OF_MBS_SESSIONS) and orphan the
+// earlier context: the SMF tracks only the last mbsContextRef it received, so it can never reach the
+// earlier one through ContextDelete. Mirrors amf_mbs_context_find_by_ref() above.
+amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+
+    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
+        if (amf_mbs_context->tmgi.mbs_service_id &&
+                strcasecmp(amf_mbs_context->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
+                memcmp(&amf_mbs_context->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0)
+            return amf_mbs_context;
+    }
+
+    return NULL;
 }

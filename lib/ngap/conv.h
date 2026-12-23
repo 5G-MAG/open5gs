@@ -51,11 +51,11 @@ void ogs_ngap_ASN_to_nr_cgi(NGAP_NR_CGI_t *nR_CGI, ogs_nr_cgi_t *cgi);
 void ogs_ngap_5gs_tai_to_ASN(ogs_5gs_tai_t *tai, NGAP_TAI_t *tAI);
 void ogs_ngap_ASN_to_5gs_tai(NGAP_TAI_t *tAI, ogs_5gs_tai_t *tai);
 
-void ogs_ngap_5gs_tmgi_to_ASN(ogs_tmgi_t *tmgi, NGAP_TMGI_t *tMGI);
-void ogs_ngap_ASN_to_5gs_tmgi(NGAP_TMGI_t *tMGI, ogs_tmgi_t *tmgi);
-
 void ogs_ngap_mbs_session_id_to_ASN(ogs_tmgi_t *tmgi, const char *nid, NGAP_MBS_SessionID_t *id);
 char *ogs_ngap_ASN_to_mbs_session_nid(const NGAP_MBS_SessionID_t *id);
+
+void ogs_ngap_5gs_tmgi_to_ASN(ogs_tmgi_t *tmgi, NGAP_TMGI_t *tMGI);
+void ogs_ngap_ASN_to_5gs_tmgi(NGAP_TMGI_t *tMGI, ogs_tmgi_t *tmgi);
 
 void ogs_ngap_mbs_service_area_information_to_ASN(
         const ogs_mbs_service_area_t *service_area, NGAP_MBS_ServiceAreaInformation_t *info);
