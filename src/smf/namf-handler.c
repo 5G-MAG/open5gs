@@ -24,6 +24,7 @@
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
 #include "mbs-join.h"
+#include "mbs-qosflow.h"
 #include "mbs-nas.h"
 #include "ngap-build.h"
 
@@ -912,8 +913,9 @@ void smf_mbs_send_activation_n2_transfer(
 
 /* TS 23.247 V19.3.0 clause 7.2.5.2 step 2: "If the SMF determines the user plane of the associated PDU session(s) of the
  * UE(s) with respect to the TMGI are activated already, steps 3-8a will be skipped for those UE(s), i.e. executed from step
- * 8b." The joined PDU sessions whose user plane is active get the N2 SM information of step 8b now; for the others the
- * AMF is asked, in step 3, to reach their UEs. */
+ * 8b." Step 8b is only for what the NG-RAN was not given: a joined PDU session whose user plane is active gets the N2 SM
+ * information now only when it has a QoS flow dedicated for multicast to provide; for the others the AMF is asked, in step
+ * 3, to reach their UEs. */
 void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_join_t *join = NULL;
@@ -936,6 +938,23 @@ void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess)
         ogs_expect(smf_sbi_send_enable_group_reachability(mbs_sess) == 0);
 }
 
+/* Whether the joined PDU session \p sess has a QoS flow dedicated for multicast of the MBS session \p tmgi that the NG-RAN does not have yet: one
+ * that is new or modified, or one that the setup left out while the MBS session was inactive and that is given now (smf_mbs_assoc_flow_held_back()) */
+static bool assoc_flows_to_provide(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow) {
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE || !smf_mbs_tmgi_equal(&flow->tmgi, tmgi))
+            continue;
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_CREATE || flow->state == SMF_MBS_ASSOC_FLOW_TO_MODIFY)
+            return true;
+        if (flow->ngran_missing && !smf_mbs_assoc_flow_held_back(sess, flow))
+            return true;
+    }
+    return false;
+}
+
 /* The N2 SM information of step 4b or 8b for the joined PDU session \p sess */
 static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess)
 {
@@ -945,6 +964,15 @@ static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *se
     smf_n1_n2_message_transfer_param_t param;
 
     memset(&param, 0, sizeof(param));
+
+    if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED && !assoc_flows_to_provide(sess, mbs_sess->tmgi)) {
+        /* The NG-RAN has the joined MBS session from the join or from the setup of the user plane, and there is no QoS flow dedicated for
+         * multicast of it to give: sending the Modify Request would only page a UE in RRC_INACTIVE to have it named again. TS 23.247
+         * V19.3.0 clause 7.2.5.2: "For UE(s) that is indicated as reachable via the Namf_MT_UEReachabilityInfoNotify message, or user
+         * plane of the associated PDU session is activated already but the QoS profile(s) for associated QoS flow(s) needs to be
+         * provided for the PDU session, the SMF invokes Namf_Communication_N1N2MessageTransfer" */
+        return;
+    }
 
     if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED) {
         /* A Modify Request needs the PDU session resources at NG-RAN; without them the user plane is activated, TS 23.502

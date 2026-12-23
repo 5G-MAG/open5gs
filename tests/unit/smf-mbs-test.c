@@ -20415,11 +20415,16 @@ static void test_activation_goes_once_to_each_joined_pdu_session(void)
     smf_sess_t *sess1 = ue ? smf_sess_add_by_psi(ue, 5) : NULL;
     smf_sess_t *sess2 = ue ? smf_sess_add_by_psi(ue, 6) : NULL;
     OpenAPI_list_t *supi_list = OpenAPI_list_create();
+    char ids[2][7];
 
     CHECK(mbs_sess && sess1 && sess2 && supi_list);
     if (!mbs_sess || !sess1 || !sess2 || !supi_list) return;
     ogs_free(mbs_sess->service_type);
     mbs_sess->service_type = ogs_strdup("MULTICAST");
+    setup_transfer_ready(sess1);
+    setup_transfer_ready(sess2);
+    sess1->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    sess2->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
     smf_mbs_sess_add_joined_ue(mbs_sess, sess1->id);
     smf_mbs_sess_add_joined_ue(mbs_sess, sess2->id);
     OpenAPI_list_add(supi_list, (char *)"imsi-001011234567803");
@@ -20427,8 +20432,9 @@ static void test_activation_goes_once_to_each_joined_pdu_session(void)
     n1n2_sent_reset();
 
     smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
-    CHECK(n1n2_sent.count == 2 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
-    CHECK(modify_transfer_names_mbs_session(n1n2_sent.n2));
+    CHECK(n1n2_sent.count == 2 && n1n2_sent.state == SMF_NETWORK_TRIGGERED_SERVICE_REQUEST);
+    CHECK(setup_transfer_mbs_items(n1n2_sent.n2, ids, 2) == 1 &&
+            ogs_strcasecmp(ids[0], mbs_sess->tmgi->mbs_service_id) == 0);
 
     n1n2_sent_reset();
     OpenAPI_list_free(supi_list);
@@ -20439,9 +20445,9 @@ static void test_activation_goes_once_to_each_joined_pdu_session(void)
 
 /* TS 23.502 V19.10.0 clause 4.2.3.3: "The SMF needs to setup N3 tunnel to deliver downlink packet to the UE for a PDU
  * Session and the UE is in CM-CONNECTED state: Step 3a contains an N2 message and Step 4a (UP reactivation) is performed."
- * A PDU Session Resource Modify Request needs the PDU session resources at NG-RAN: for a joined PDU session whose user
- * plane is deactivated, the activation of the MBS session sends a PDU Session Resource Setup Request Transfer that names
- * it, as a network triggered Service Request; a PDU session whose user plane is active gets the Modify Request Transfer. */
+ * For a joined PDU session whose user plane is deactivated, the activation of the MBS session sends a PDU Session Resource
+ * Setup Request Transfer that names it, as a network triggered Service Request; the NG-RAN already has the joined MBS
+ * sessions of one whose user plane is active, which gets nothing. */
 static void test_activation_sets_up_a_deactivated_user_plane(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
@@ -20467,8 +20473,7 @@ static void test_activation_sets_up_a_deactivated_user_plane(void)
 
     sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
     smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
-    CHECK(n1n2_sent.count == 2 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
-    CHECK(modify_transfer_names_mbs_session(n1n2_sent.n2));
+    CHECK(n1n2_sent.count == 1);
 
     n1n2_sent_reset();
     OpenAPI_list_free(supi_list);
@@ -20519,9 +20524,15 @@ static int reachability_requests(smf_mbs_sess_t *mbs_sess, const char *supi, boo
 
 /* TS 23.247 V19.3.0 clause 7.2.5.2 step 2: "If the SMF determines the user plane of the associated PDU session(s) of the
  * UE(s) with respect to the TMGI are activated already, steps 3-8a will be skipped for those UE(s), i.e. executed from step
- * 8b." At the activation of a multicast MBS session, a joined PDU session whose user plane is active gets the N2 SM
- * information at once and is left out of the EnableGroupReachability; one whose user plane is deactivated is in it. With
- * no deactivated user plane, no EnableGroupReachability is sent. */
+ * 8b."
+ *
+ * TS 23.247 V19.3.0 clause 7.2.5.2: "For UE(s) that is indicated as reachable via the Namf_MT_UEReachabilityInfoNotify
+ * message, or user plane of the associated PDU session is activated already but the QoS profile(s) for associated QoS
+ * flow(s) needs to be provided for the PDU session, the SMF invokes Namf_Communication_N1N2MessageTransfer"
+ *
+ * At the activation of a multicast MBS session, a joined PDU session whose user plane is active gets no N2 SM information,
+ * which the NG-RAN had at the join, and is left out of the EnableGroupReachability; one whose user plane is deactivated is
+ * in it. With no deactivated user plane, no EnableGroupReachability is sent. */
 static void test_activation_reaches_only_the_deactivated_user_planes(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
@@ -20547,7 +20558,7 @@ static void test_activation_reaches_only_the_deactivated_user_planes(void)
     items = OpenAPI_list_create();
     OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
     CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
-    CHECK(n1n2_sent.count == 1 && n1n2_sent.psi == 5 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(n1n2_sent.count == 0);
     CHECK(reachability_requests(mbs_sess, "imsi-001011234567807", &names_idle) == 1 && names_idle);
     CHECK(reachability_requests(mbs_sess, "imsi-001011234567806", &names_active) == 1 && !names_active);
     ogs_sbi_xact_remove_all(&mbs_sess->sbi);
@@ -20560,7 +20571,7 @@ static void test_activation_reaches_only_the_deactivated_user_planes(void)
     items = OpenAPI_list_create();
     OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
     CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
-    CHECK(n1n2_sent.count == 3);
+    CHECK(n1n2_sent.count == 0);
     CHECK(reachability_requests(mbs_sess, "imsi-001011234567807", &names_idle) == 0);
 
     n1n2_sent_reset();
@@ -20822,13 +20833,9 @@ static void test_location_dependent_join_takes_the_part_of_the_ue(void)
     CHECK(smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
     CHECK(!smf_mbs_sess_has_joined_ue(part[0], f.sess->id));
     CHECK(modify_transfer_area_session_id(join_answer.n2) == part[1]->area_session_id);
-    /* the Service Request and the activation name the same part */
+    /* the Service Request names the same part */
     setup_transfer_ready(f.sess);
     CHECK(setup_transfer_area_session_id(f.sess) == part[1]->area_session_id);
-    n1n2_sent_reset();
-    smf_mbs_activate_joined_ues(part[1]);
-    CHECK(n1n2_sent.count == 1 && modify_transfer_area_session_id(n1n2_sent.n2) == part[1]->area_session_id);
-    n1n2_sent_reset();
 
     /* it leaves the part it joined, wherever it is now */
     f.sess->nr_tai.tac.v = 3;
@@ -23520,8 +23527,9 @@ static void test_f07d66fffa68_service_request_leaves_out_the_flows_of_an_inactiv
     CHECK(n2.add_count == 2 && qosflow_n2_adds(&n2, qfi_a) && qosflow_n2_adds(&n2, qfi_b) && n2.map_count == 2);
     CHECK(!flow_a->ngran_missing && !flow_b->ngran_missing && smf_mbs_assoc_flows_count_missing(f.sess) == 0);
     n1n2_sent_reset();
+    /* the NG-RAN node has the flows now: nothing is left to provide for the UE */
     smf_mbs_send_activation_n2_transfer(f.mbs_sess, supi_list);
-    CHECK(n1n2_sent.count == 1 && qosflow_n2_of_modify(n1n2_sent.n2, &n2) && n2.add_count == 0 && n2.map_count == 2);
+    CHECK(n1n2_sent.count == 0);
 
     /* a flow that goes while the NG-RAN node does not have it is not released there */
     f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
