@@ -33,6 +33,12 @@ int ogs_sbi_client_handler(
 int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact);
 int ogs_sbi_discover_only(ogs_sbi_xact_t *xact);
 
+/* The discovery parameters of an MBS session (mbs-session-id-list, area-session-id) of \p discovery_option as the 3gpp-Sbi-Discovery
+ * headers of \p request, to be conveyed to the SCP in indirect communication.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.7. */
+void ogs_sbi_set_discovery_mbs_headers(
+        ogs_sbi_request_t *request, ogs_sbi_discovery_option_t *discovery_option);
+
 bool ogs_sbi_send_request_to_nf_instance(
         ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_xact_t *xact);
 bool ogs_sbi_send_request_with_sepp_discovery(

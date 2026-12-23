@@ -363,6 +363,10 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_GUAMI
 #define OGS_SBI_CUSTOM_DISCOVERY_HNRF_URI  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_HNRF_URI
+#define OGS_SBI_CUSTOM_DISCOVERY_MBS_SESSION_ID_LIST  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_MBS_SESSION_ID_LIST
+#define OGS_SBI_CUSTOM_DISCOVERY_AREA_SESSION_ID  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_AREA_SESSION_ID
 #define OGS_SBI_CUSTOM_PRODUCER_ID       \
     OGS_SBI_CUSTOM_3GPP_COMMON "Producer-Id"
 #define OGS_SBI_CUSTOM_OCI               \
@@ -863,6 +867,12 @@ void ogs_sbi_discovery_option_set_tai(
         ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai);
 char *ogs_sbi_discovery_option_build_tai(
         ogs_sbi_discovery_option_t *discovery_option);
+/* The value of a 3gpp-Sbi-Discovery-mbs-session-id-list or 3gpp-Sbi-Discovery-area-session-id header of a request to the SCP: the
+ * same text as the discovery parameter (a percent-encoded one is decoded). OGS_ERROR when the value is not that of the parameter. */
+int ogs_sbi_discovery_option_parse_mbs_session_id_list(
+        ogs_sbi_discovery_option_t *discovery_option, char *list);
+int ogs_sbi_discovery_option_parse_area_session_id(
+        ogs_sbi_discovery_option_t *discovery_option, char *area_session_id);
 int ogs_sbi_discovery_option_parse_tai(
         ogs_sbi_discovery_option_t *discovery_option, char *tai);
 

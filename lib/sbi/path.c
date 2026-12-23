@@ -253,6 +253,31 @@ static int client_discover_cb(
     return OGS_OK;
 }
 
+void ogs_sbi_set_discovery_mbs_headers(
+        ogs_sbi_request_t *request, ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_assert(request);
+
+    if (!discovery_option)
+        return;
+
+    /* The value of a discovery header is encoded as the discovery parameter is: the JSON array of the MbsSessionId and the number of
+     * the Area Session ID.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.7. */
+    if (discovery_option->mbs_session_id_list)
+        ogs_sbi_header_set(request->http.headers,
+                OGS_SBI_CUSTOM_DISCOVERY_MBS_SESSION_ID_LIST,
+                discovery_option->mbs_session_id_list);
+
+    if (discovery_option->has_area_session_id) {
+        char v[8];
+
+        ogs_snprintf(v, sizeof(v), "%u", discovery_option->area_session_id);
+        ogs_sbi_header_set(request->http.headers,
+                OGS_SBI_CUSTOM_DISCOVERY_AREA_SESSION_ID, v);
+    }
+}
+
 int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
 {
     bool rc;
@@ -554,6 +579,8 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
                         OGS_SBI_CUSTOM_DISCOVERY_HNRF_URI,
                         discovery_option->hnrf_uri);
             }
+
+            ogs_sbi_set_discovery_mbs_headers(request, discovery_option);
 
             rc = ogs_sbi_client_send_via_scp_or_sepp(
                     scp_client, client_discover_cb, request,
