@@ -30,6 +30,7 @@
 #include "mbs-charging.h"
 #include "mbs-chf.h"
 #include "mbs-pcf.h"
+#include "mbs-pcc.h"
 #include "mbs-update.h"
 #include "mbs-session-id.h"
 #include "mbs-join.h"
@@ -5417,6 +5418,7 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
         ogs_free(smf_mbs_sess->termination_time);
 
     smf_mbs_pcf_sess_clear(smf_mbs_sess);
+    smf_mbs_pcc_free(smf_mbs_sess);
     smf_mbs_chf_sess_clear(smf_mbs_sess);
 
     if (smf_mbs_sess->mbs_serv_info_json)
@@ -6197,6 +6199,20 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
     return true;
 }
 
+/* The Priority Level, Averaging Window, Maximum Data Burst Volume and, for a dynamically assigned 5QI, its MBS QoS
+ * Characteristics of two flows differ: the QoS Flow Level QoS Parameters for NG-RAN change. */
+static bool smf_mbs_qos_flow_characteristics_differ(const smf_mbs_qos_flow_t *a, const smf_mbs_qos_flow_t *b)
+{
+    return a->has_priority_level != b->has_priority_level ||
+        (a->has_priority_level && a->priority_level != b->priority_level) ||
+        a->has_aver_window != b->has_aver_window || (a->has_aver_window && a->aver_window != b->aver_window) ||
+        a->has_max_data_burst_vol != b->has_max_data_burst_vol ||
+        (a->has_max_data_burst_vol && a->max_data_burst_vol != b->max_data_burst_vol) ||
+        a->dynamic_5qi != b->dynamic_5qi || a->delay_critical != b->delay_critical ||
+        a->packet_delay_budget != b->packet_delay_budget || a->per_scalar != b->per_scalar ||
+        a->per_exponent != b->per_exponent;
+}
+
 static bool smf_mbs_qos_flow_same_media_component(
         const smf_mbs_qos_flow_t *a, const smf_mbs_qos_flow_t *b)
 {
@@ -6295,7 +6311,8 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
             if (flow->five_qi != old->five_qi || flow->arp_present != old->arp_present ||
                     flow->arp_priority_level != old->arp_priority_level ||
                     flow->arp_may_preempt != old->arp_may_preempt || flow->arp_preemptable != old->arp_preemptable ||
-                    flow->gbr != old->gbr || flow->mfbr != old->mfbr || flow->gfbr != old->gfbr) {
+                    flow->gbr != old->gbr || flow->mfbr != old->mfbr || flow->gfbr != old->gfbr ||
+                    smf_mbs_qos_flow_characteristics_differ(flow, old)) {
                 change->qos_changed = true;
                 change->modified_qfi[change->num_modified++] = flow->qfi;
             }

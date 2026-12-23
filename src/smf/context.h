@@ -950,6 +950,20 @@ typedef struct smf_mbs_qos_flow_s {
     char *flow_desc[OGS_MAX_NUM_OF_FLOW_IN_PDR];
     /* The downlink PDR of the flow in the PFCP session (its FAR and QER are the PDR's own) */
     ogs_pfcp_pdr_t *pdr;
+    /* The other QoS parameters of the flow that NG-RAN takes in the 5QI descriptor (TS 38.413 clauses 9.3.1.28 and
+     * 9.3.1.18): the Priority Level, the Averaging Window (of a GBR flow) and the Maximum Data Burst Volume that differ
+     * from those of the 5QI, and, for a dynamically assigned 5QI, its MBS QoS Characteristics */
+    bool has_priority_level;
+    uint8_t priority_level;
+    bool has_aver_window;
+    uint16_t aver_window;
+    bool has_max_data_burst_vol;
+    uint32_t max_data_burst_vol;     /* bytes, up to 2000000 */
+    bool dynamic_5qi;
+    bool delay_critical;
+    uint16_t packet_delay_budget;   /* ms */
+    uint8_t per_scalar;             /* the packet error rate is per_scalar x 10^-per_exponent */
+    uint8_t per_exponent;
 } smf_mbs_qos_flow_t;
 
 void smf_mbs_qos_flow_free(smf_mbs_qos_flow_t *flow);
@@ -1185,6 +1199,9 @@ typedef struct smf_mbs_sess_s {
     ogs_timer_t *pcf_timer;
     int pcf_serial;
     char *pcf_patch_json;       /* the Update waiting for the answer of the PCF: its patch items, as a JSON array */
+    char *pcf_report_json;      /* the MbsErrorReport that waits to be sent to the PCF, as JSON */
+    char *pcf_report_sent;      /* the one that is in flight */
+    struct smf_mbs_pcc_s *pcc;  /* the MBS PCC rules of the MBS Policy Decision of the PCF (src/smf/mbs-pcc.c), NULL for none */
 
     /* The charging session of the MBS session at the CHF (src/smf/mbs-chf.c), NULL when MBS charging does not use a CHF */
     struct smf_mbs_chf_s *chf;
@@ -1556,7 +1573,7 @@ typedef struct smf_mbs_flow_change_s {
     ogs_pfcp_pdr_t *updated[OGS_MAX_NUM_OF_PDR];
     bool updated_mbr_removed[OGS_MAX_NUM_OF_PDR];   /* the QER had a Maximum Bitrate that is gone */
     bool updated_gbr_removed[OGS_MAX_NUM_OF_PDR];   /* the QER had a Guaranteed Bitrate that is gone */
-    bool qos_changed;       /* a flow that stays has another 5QI, ARP or flow bit rate */
+    bool qos_changed;       /* a flow that stays has other QoS parameters (5QI, ARP, bit rates, Averaging Window...) */
     int num_modified;       /* those flows */
     uint8_t modified_qfi[OGS_MAX_NUM_OF_PDR];
 } smf_mbs_flow_change_t;

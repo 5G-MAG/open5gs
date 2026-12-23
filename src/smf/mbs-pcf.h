@@ -35,6 +35,7 @@ typedef enum smf_mbs_pcf_op_e {
     SMF_MBS_PCF_OP_CREATE,
     SMF_MBS_PCF_OP_UPDATE,
     SMF_MBS_PCF_OP_DELETE,
+    SMF_MBS_PCF_OP_REPORT,          /* an Update that only carries the mbsErrorReport (TS 29.537 clause 5.2.4.1) */
 } smf_mbs_pcf_op_e;
 
 typedef enum smf_mbs_pcf_outcome_e {
@@ -82,6 +83,12 @@ bool smf_mbs_pcf_create_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
  * the PCF has answered (or not, in time). Returns false when the exchange could not be started: nothing has been
  * answered, the caller goes on with the release. */
 bool smf_mbs_pcf_delete_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
+
+/* Queues the MbsErrorReport of failures during the installation or enforcement of the MBS Policy Decision (TS 29.537
+ * clause 5.2.4.1); \p report is taken over. It goes to the PCF in an Npcf_MBSPolicyControl_Update as soon as no other
+ * exchange with the PCF is in flight and the MBS session is set up: smf_mbs_pcf_report_flush() sends it. */
+void smf_mbs_pcf_report_queue(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_error_report_t *report);
+void smf_mbs_pcf_report_flush(smf_mbs_sess_t *mbs_sess);
 
 /* The answer of the PCF to the request in flight of the session (the SBI response event) */
 void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_message_t *recvmsg);

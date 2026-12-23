@@ -18,6 +18,9 @@
  */
 
 #include "mbs-pcf.h"
+#include "mbs-pcc.h"
+#include "n4mb-build.h"
+#include "pfcp-path.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -31,7 +34,7 @@ void smf_mbs_pcf_classify(smf_mbs_pcf_op_e op, int pcf_status, const char *pcf_c
     memset(answer, 0, sizeof(*answer));
 
     if ((op == SMF_MBS_PCF_OP_CREATE && pcf_status == OGS_SBI_HTTP_STATUS_CREATED) ||
-            (op == SMF_MBS_PCF_OP_UPDATE && pcf_status == OGS_SBI_HTTP_STATUS_OK) ||
+            ((op == SMF_MBS_PCF_OP_UPDATE || op == SMF_MBS_PCF_OP_REPORT) && pcf_status == OGS_SBI_HTTP_STATUS_OK) ||
             (op == SMF_MBS_PCF_OP_DELETE && pcf_status == OGS_SBI_HTTP_STATUS_NO_CONTENT)) {
         answer->outcome = SMF_MBS_PCF_OUTCOME_OK;
         return;
@@ -188,11 +191,61 @@ ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_update(smf_mbs_sess_t *mbs_se
     message.h.resource.component[1] = mbs_sess->pcf_policy_id;
     message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_UPDATE;
 
+    /* The trigger is reported when the PCF armed it, and when it gave no list of triggers.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.2.3.2. */
     pcrts = OpenAPI_list_create();
-    OpenAPI_list_add(pcrts, (void *)(intptr_t)OpenAPI_mbs_pcrt_MBS_SESSION_UPDATE);
-    update = OpenAPI_mbs_policy_ctxt_data_update_create(build_mbs_service_info(data), pcrts, NULL);
+    if (smf_mbs_pcc_trigger_armed(mbs_sess, OpenAPI_mbs_pcrt_MBS_SESSION_UPDATE))
+        OpenAPI_list_add(pcrts, (void *)(intptr_t)OpenAPI_mbs_pcrt_MBS_SESSION_UPDATE);
+    update = OpenAPI_mbs_policy_ctxt_data_update_create(build_mbs_service_info(data),
+            pcrts->count ? pcrts : NULL, NULL);
+    if (!update->mbs_pcrts)
+        OpenAPI_list_free(pcrts);
     message.MbsPolicyCtxtDataUpdate = update;
 
+    message.http.accept = (char *)(OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    OpenAPI_mbs_policy_ctxt_data_update_free(update);
+
+    return request;
+}
+
+/* The MbsErrorReport of the failures goes in an Update that carries nothing else, the one in flight of the session.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+static ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_report(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_mbs_policy_ctxt_data_update_t *update = NULL;
+    OpenAPI_mbs_error_report_t *report = NULL;
+    cJSON *json;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->pcf_policy_id);
+    ogs_assert(mbs_sess->pcf_report_sent);
+
+    json = cJSON_Parse(mbs_sess->pcf_report_sent);
+    if (json) {
+        report = OpenAPI_mbs_error_report_parseFromJSON(json);
+        cJSON_Delete(json);
+    }
+    if (!report) {
+        ogs_error("MBS session mbsSessionRef[%s]: the error report is not an MbsErrorReport", mbs_sess->mbs_session_ref);
+        return NULL;
+    }
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_mbspolicycontrol);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_POLICIES;
+    message.h.resource.component[1] = mbs_sess->pcf_policy_id;
+    message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_UPDATE;
+
+    update = OpenAPI_mbs_policy_ctxt_data_update_create(NULL, NULL, report);
+    message.MbsPolicyCtxtDataUpdate = update;
     message.http.accept = (char *)(OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
 
     request = ogs_sbi_build_request(&message);
@@ -261,6 +314,14 @@ void smf_mbs_pcf_sess_clear(smf_mbs_sess_t *mbs_sess)
     if (mbs_sess->pcf_patch_json) {
         ogs_free(mbs_sess->pcf_patch_json);
         mbs_sess->pcf_patch_json = NULL;
+    }
+    if (mbs_sess->pcf_report_json) {
+        ogs_free(mbs_sess->pcf_report_json);
+        mbs_sess->pcf_report_json = NULL;
+    }
+    if (mbs_sess->pcf_report_sent) {
+        ogs_free(mbs_sess->pcf_report_sent);
+        mbs_sess->pcf_report_sent = NULL;
     }
     mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
 }
@@ -395,6 +456,9 @@ static bool take_policy_id(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
     return ok;
 }
 
+static bool decision_install(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg, bool replace_flows,
+        smf_mbs_pcc_result_t *result);
+
 static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
 {
     smf_mbs_pcf_failure_action_e action = SMF_MBS_PCF_FAILURE_ACTION_NONE;
@@ -437,7 +501,107 @@ static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         return;
     }
 
+    /* The MBS Policy Decision of the 201 (TS 29.537 clause 5.2.2.2.2) is installed before the creation goes on: the MBS QoS
+     * flows are those of its binding, and the MB-UPF is told of them when the PFCP session is established. */
+    {
+        smf_mbs_pcc_result_t result;
+
+        decision_install(mbs_sess, recvmsg, true, &result);
+        smf_mbs_pcc_result_clear(&result);
+    }
+
     smf_nmbsmf_mbs_session_create_continue(mbs_sess, stream);
+}
+
+/* The MBS Policy Decision of an answer of the PCF */
+
+static OpenAPI_mbs_policy_decision_t *answer_decision(ogs_sbi_message_t *recvmsg)
+{
+    return recvmsg->MbsPolicyData ? recvmsg->MbsPolicyData->mbs_policies : NULL;
+}
+
+void smf_mbs_pcf_report_queue(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_error_report_t *report)
+{
+    cJSON *json, *old = NULL;
+
+    ogs_assert(mbs_sess);
+    if (!report)
+        return;
+    json = OpenAPI_mbs_error_report_convertToJSON(report);
+    OpenAPI_mbs_error_report_free(report);
+    if (!json) {
+        ogs_error("MBS session mbsSessionRef[%s]: the error report could not be encoded", mbs_sess->mbs_session_ref);
+        return;
+    }
+    if (mbs_sess->pcf_report_json)
+        old = cJSON_Parse(mbs_sess->pcf_report_json);
+    if (old) {
+        /* the reports that wait go together */
+        cJSON *have = cJSON_GetObjectItemCaseSensitive(old, "mbsReports");
+        cJSON *more = cJSON_GetObjectItemCaseSensitive(json, "mbsReports");
+        cJSON *item;
+
+        if (cJSON_IsArray(have) && cJSON_IsArray(more))
+            while ((item = cJSON_DetachItemFromArray(more, 0)) != NULL)
+                cJSON_AddItemToArray(have, item);
+        cJSON_Delete(json);
+        json = old;
+    }
+    if (mbs_sess->pcf_report_json)
+        ogs_free(mbs_sess->pcf_report_json);
+    mbs_sess->pcf_report_json = cJSON_PrintUnformatted(json);
+    ogs_assert(mbs_sess->pcf_report_json);
+    cJSON_Delete(json);
+}
+
+void smf_mbs_pcf_report_flush(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->pcf_report_json || !mbs_sess->pcf_policy_id || mbs_sess->pcf_pending ||
+            mbs_sess->release_triggered)
+        return;
+    if (mbs_sess->pcf_report_sent)
+        ogs_free(mbs_sess->pcf_report_sent);
+    mbs_sess->pcf_report_sent = mbs_sess->pcf_report_json;
+    mbs_sess->pcf_report_json = NULL;
+    if (!pcf_send(mbs_sess, SMF_MBS_PCF_OP_REPORT, NULL, smf_npcf_mbspolicycontrol_build_report, NULL)) {
+        ogs_warn("MBS session mbsSessionRef[%s]: the error report could not be sent to the PCF", mbs_sess->mbs_session_ref);
+        ogs_free(mbs_sess->pcf_report_sent);
+        mbs_sess->pcf_report_sent = NULL;
+    }
+}
+
+/* The change of the flows that the decision brought, told to the MB-UPF and the NG-RAN as an Update does it. */
+static void decision_flows_applied(smf_mbs_sess_t *mbs_sess, const smf_mbs_pcc_result_t *result)
+{
+    if (result->flow_change.num_added || result->flow_change.num_removed || result->flow_change.num_updated) {
+        smf_n4mb_modification_t mod;
+
+        memset(&mod, 0, sizeof(mod));
+        mod.flows = &result->flow_change;
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+            ogs_error("MBS session mbsSessionRef[%s]: the MB-UPF could not be told of the change of the QoS flows of the "
+                    "MBS policy", mbs_sess->mbs_session_ref);
+    }
+    if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0 && result->flows_changed)
+        smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
+}
+
+/* Installs the MBS Policy Decision that an answer of the PCF carries, and queues the report of what failed. Returns
+ * whether the decision was installed. */
+static bool decision_install(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg, bool replace_flows,
+        smf_mbs_pcc_result_t *result)
+{
+    OpenAPI_mbs_policy_decision_t *decision = answer_decision(recvmsg);
+    bool installed;
+
+    memset(result, 0, sizeof(*result));
+    if (!decision)
+        return false;
+    installed = smf_mbs_pcc_install(mbs_sess, decision, result, replace_flows);
+    smf_mbs_pcf_report_queue(mbs_sess, smf_mbs_pcc_build_error_report(result));
+    return installed;
 }
 
 /* The Update */
@@ -597,8 +761,46 @@ static void update_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         return;
     }
 
-    smf_nmbsmf_mbs_session_patch_apply(mbs_sess, stream, NULL, items, true);
+    /* The changes of the MBS Policy Decision of the 200 (TS 29.537 clause 5.2.2.3.2) go into the rules first: the Update
+     * of the session derives its MBS QoS flows from them. */
+    {
+        smf_mbs_pcc_result_t result;
+        bool installed = decision_install(mbs_sess, recvmsg, false, &result);
+
+        smf_mbs_pcc_result_clear(&result);
+        if (!smf_nmbsmf_mbs_session_patch_apply(mbs_sess, stream, NULL, items, true) && installed) {
+            /* the Update of the consumer was refused: the flows follow the rules all the same */
+            if (smf_mbs_pcc_resync_flows(mbs_sess, &result))
+                decision_flows_applied(mbs_sess, &result);
+            smf_mbs_pcc_result_clear(&result);
+        }
+    }
     free_patch_items(items);
+    smf_mbs_pcf_report_flush(mbs_sess);
+}
+
+/* The answer to an error report (TS 29.537 clause 5.2.4.1): the PCF "may decide on the necessary updates to be applied to
+ * the MBS Policy Decision", which an answer with a decision carries. */
+static void report_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    smf_mbs_pcc_result_t result;
+
+    pcf_take_stream(mbs_sess);
+    if (mbs_sess->pcf_report_sent) {
+        ogs_free(mbs_sess->pcf_report_sent);
+        mbs_sess->pcf_report_sent = NULL;
+    }
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK) {
+        ogs_warn("MBS session mbsSessionRef[%s]: the PCF answered %d [%s] to the error report", mbs_sess->mbs_session_ref,
+                recvmsg->res_status, problem_cause(recvmsg) ? problem_cause(recvmsg) : "");
+        return;
+    }
+    if (mbs_sess->release_triggered)
+        return;
+    if (decision_install(mbs_sess, recvmsg, true, &result))
+        decision_flows_applied(mbs_sess, &result);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_pcf_report_flush(mbs_sess);
 }
 
 /* The Delete */
@@ -650,6 +852,9 @@ void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_s
     case SMF_MBS_PCF_OP_DELETE:
         delete_answered(mbs_sess, recvmsg);
         break;
+    case SMF_MBS_PCF_OP_REPORT:
+        report_answered(mbs_sess, recvmsg);
+        break;
     default:
         ogs_error("MBS session mbsSessionRef[%s]: unknown exchange with the PCF", mbs_sess->mbs_session_ref);
         pcf_exchange_end(mbs_sess);
@@ -685,6 +890,13 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
         if (stream)
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot receive SBI message",
                     "Requested MBS Session Update failed, the PCF did not answer", NULL);
+        break;
+    case SMF_MBS_PCF_OP_REPORT:
+        /* the report is not sent again: the PCF learns of the state with the next Update */
+        if (mbs_sess->pcf_report_sent) {
+            ogs_free(mbs_sess->pcf_report_sent);
+            mbs_sess->pcf_report_sent = NULL;
+        }
         break;
     case SMF_MBS_PCF_OP_DELETE:
         /* no answer: the MBS session is released, the association is left to the PCF */

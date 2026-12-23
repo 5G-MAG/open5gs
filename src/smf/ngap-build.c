@@ -1236,6 +1236,48 @@ ogs_pkbuf_t *ngap_build_handover_command_transfer(smf_sess_t *sess)
     return ogs_asn_encode(&asn_DEF_NGAP_HandoverCommandTransfer, &message);
 }
 
+/* Why: the descriptor carries what the PCF set for the flow beyond its 5QI, or the characteristics of a dynamic 5QI.
+ * Basis: 3GPP TS 38.413 V19.4.0, clauses 9.3.1.28 and 9.3.1.18. */
+static void mbs_qos_flow_characteristics(NGAP_QosFlowLevelQosParameters_t *params, const smf_mbs_qos_flow_t *qos_flow)
+{
+    NGAP_QosCharacteristics_t *characteristics = params->qosCharacteristics;
+    NGAP_NonDynamic5QIDescriptor_t *non_dynamic = characteristics->choice.nonDynamic5QI;
+
+    if (qos_flow->dynamic_5qi) {
+        NGAP_Dynamic5QIDescriptor_t *dynamic = CALLOC(1, sizeof(*dynamic));
+
+        ogs_assert(dynamic);
+        ogs_free(non_dynamic);
+        characteristics->present = NGAP_QosCharacteristics_PR_dynamic5QI;
+        characteristics->choice.dynamic5QI = dynamic;
+        dynamic->priorityLevelQos = qos_flow->has_priority_level ? qos_flow->priority_level : 1;
+        /* Why: the packet delay budget is in units of 0.5 ms.
+         * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.80. */
+        dynamic->packetDelayBudget = (long)qos_flow->packet_delay_budget * 2;
+        dynamic->packetErrorRate = CALLOC(1, sizeof(*dynamic->packetErrorRate));
+        ogs_assert(dynamic->packetErrorRate);
+        dynamic->packetErrorRate->pERScalar = qos_flow->per_scalar;
+        dynamic->packetErrorRate->pERExponent = qos_flow->per_exponent;
+        dynamic->fiveQI = long_alloc(qos_flow->five_qi);
+        if (qos_flow->gbr)
+            dynamic->delayCritical = long_alloc(qos_flow->delay_critical ?
+                    NGAP_DelayCritical_delay_critical : NGAP_DelayCritical_non_delay_critical);
+        /* Why: the Averaging Window is for a GBR flow, 2000 ms when none is given; the burst volume for a delay critical one.
+         * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.18. */
+        if (qos_flow->gbr)
+            dynamic->averagingWindow = long_alloc(qos_flow->has_aver_window ? qos_flow->aver_window : 2000);
+        if (qos_flow->delay_critical && qos_flow->has_max_data_burst_vol)
+            dynamic->maximumDataBurstVolume = long_alloc(qos_flow->max_data_burst_vol);
+        return;
+    }
+    if (qos_flow->has_priority_level)
+        non_dynamic->priorityLevelQos = long_alloc(qos_flow->priority_level);
+    if (qos_flow->has_aver_window)
+        non_dynamic->averagingWindow = long_alloc(qos_flow->aver_window);
+    if (qos_flow->has_max_data_burst_vol)
+        non_dynamic->maximumDataBurstVolume = long_alloc(qos_flow->max_data_burst_vol);
+}
+
 /* The MBS QoS Flow Level QoS Parameters of one MBS QoS flow (TS 38.413 clause 9.3.1.236), of type QoS Flow Level
  * QoS Parameters (clause 9.3.1.12). The Allocation and Retention Priority is the reqMbsArp of the mbsQoSReq when the
  * AF gave one (no PCF decides the MBS policy here); otherwise priority 8, no pre-emption either way. A GBR flow carries
@@ -1279,6 +1321,8 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
         asn_uint642INTEGER(&gbr->guaranteedFlowBitRateDL, qos_flow->gfbr);
         asn_uint642INTEGER(&gbr->guaranteedFlowBitRateUL, 0);
     }
+
+    mbs_qos_flow_characteristics(params, qos_flow);
 
     return params;
 }
