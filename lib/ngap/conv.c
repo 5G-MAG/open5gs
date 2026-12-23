@@ -224,3 +224,73 @@ void ogs_ngap_ASN_to_5gs_tmgi(NGAP_TMGI_t *tMGI, ogs_tmgi_t *tmgi)
     // field with no NGAP representation.
     tmgi->expiration_time = NULL;
 }
+
+/*
+ * The MBS Session ID IE: the TMGI and, for an MBS session in an SNPN, the NID, a BIT STRING of 44 bits. \p nid is the Nid of
+ * TS 29.571, 11 hexadecimal digits of either case, or NULL for none; the first digit is the first four bits of the bit string, and
+ * the last four bits of the sixth octet are unused. A string that is not 11 hexadecimal digits sets no NID.
+ * Basis: 3GPP TS 38.413 V19.4.0, clauses 9.3.1.206 and 9.3.3.42; 3GPP TS 29.571 V19.8.0, clause 5.4.2.
+ */
+void ogs_ngap_mbs_session_id_to_ASN(ogs_tmgi_t *tmgi, const char *nid, NGAP_MBS_SessionID_t *id)
+{
+    int i;
+
+    ogs_assert(tmgi);
+    ogs_assert(id);
+
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &id->tMGI);
+
+    if (!nid)
+        return;
+    if (strlen(nid) != OGS_MAX_NID_LEN) {
+        ogs_error("The NID [%s] is not %d hexadecimal digits, left out", nid, OGS_MAX_NID_LEN);
+        return;
+    }
+    for (i = 0; i < OGS_MAX_NID_LEN; i++) {
+        if (!isxdigit((unsigned char)nid[i])) {
+            ogs_error("The NID [%s] is not %d hexadecimal digits, left out", nid, OGS_MAX_NID_LEN);
+            return;
+        }
+    }
+
+    id->nID = CALLOC(1, sizeof(*id->nID));
+    id->nID->size = 6;
+    id->nID->buf = CALLOC(id->nID->size, sizeof(uint8_t));
+    id->nID->bits_unused = 4;
+    for (i = 0; i < OGS_MAX_NID_LEN; i++) {
+        char digit[2] = { nid[i], '\0' };
+        unsigned value = (unsigned)strtoul(digit, NULL, 16);
+
+        id->nID->buf[i / 2] |= (i % 2) ? value : value << 4;
+    }
+}
+
+/*
+ * Inverse of the NID of ogs_ngap_mbs_session_id_to_ASN(): the Nid of the MBS Session ID IE as 11 hexadecimal digits in upper
+ * case (to be freed by the caller), NULL when the IE carries none or a bit string of another length than 44 bits.
+ * Basis: 3GPP TS 38.413 V19.4.0, clauses 9.3.1.206 and 9.3.3.42.
+ */
+char *ogs_ngap_ASN_to_mbs_session_nid(const NGAP_MBS_SessionID_t *id)
+{
+    char nid[OGS_MAX_NID_LEN + 1];
+    int i;
+
+    ogs_assert(id);
+
+    if (!id->nID)
+        return NULL;
+    if (!id->nID->buf || id->nID->size != 6 || id->nID->bits_unused != 4) {
+        ogs_error("The NID of the MBS Session ID is not 44 bits");
+        return NULL;
+    }
+
+    for (i = 0; i < OGS_MAX_NID_LEN; i++) {
+        unsigned byte = id->nID->buf[i / 2];
+
+        snprintf(&nid[i], 2, "%X", (i % 2) ? (byte & 0xf) : (byte >> 4));
+    }
+    nid[OGS_MAX_NID_LEN] = '\0';
+
+    return ogs_strdup(nid);
+}
+

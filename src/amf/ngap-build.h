@@ -93,11 +93,11 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
  * cannot set up the shared NG-U transport, and the messages of the Broadcast Session Transport procedure (clause
  * 8.17.5) that answer a BROADCAST SESSION TRANSPORT REQUEST: the transfers are the MB-SMF's, relayed unchanged. */
 ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(
-    const ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+    const ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR group, long cause);
 ogs_pkbuf_t *ngap_build_broadcast_session_transport_response(
-    const ogs_tmgi_t *tmgi, const uint8_t *transfer, size_t transfer_len);
+    const ogs_tmgi_t *tmgi, const char *nid, const uint8_t *transfer, size_t transfer_len);
 ogs_pkbuf_t *ngap_build_broadcast_session_transport_failure(
-    const ogs_tmgi_t *tmgi, const uint8_t *transfer, size_t transfer_len, NGAP_Cause_PR group, long cause);
+    const ogs_tmgi_t *tmgi, const char *nid, const uint8_t *transfer, size_t transfer_len, NGAP_Cause_PR group, long cause);
 
 /*
  * Namf_MBSCommunication_N2MessageTransfer relays (TS 29.518 cl.5.7.2.2): the caller (MB-SMF) has already

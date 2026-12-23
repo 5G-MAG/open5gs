@@ -1061,12 +1061,15 @@ int amf_sbi_parse_context_status_notify_response(ogs_sbi_message_t *message, ogs
 typedef struct transport_request_s {
     ogs_pool_id_t gnb_id;
     ogs_tmgi_t tmgi;
+    char *nid;
 } transport_request_t;
 
 static void transport_request_free(transport_request_t *request)
 {
     if (request->tmgi.mbs_service_id)
         ogs_free(request->tmgi.mbs_service_id);
+    if (request->nid)
+        ogs_free(request->nid);
     ogs_free(request);
 }
 
@@ -1094,7 +1097,8 @@ static int client_transport_cb(int status, ogs_sbi_response_t *response, void *d
         if (amf_sbi_parse_context_status_notify_response(&message, response) != OGS_OK)
             ogs_error("BROADCAST SESSION TRANSPORT: cannot parse the HTTP response of the MB-SMF");
         else if (message.res_status == OGS_SBI_HTTP_STATUS_OK && gnb)
-            count = amf_namf_mbs_transport_answers(gnb, &request->tmgi, &message, answers, OGS_ARRAY_SIZE(answers));
+            count = amf_namf_mbs_transport_answers(gnb, &request->tmgi, request->nid, &message, answers,
+                    OGS_ARRAY_SIZE(answers));
         else if (message.res_status != OGS_SBI_HTTP_STATUS_OK)
             ogs_error("BROADCAST SESSION TRANSPORT: the MB-SMF answered [%d], not 200", message.res_status);
     } else if (status != OGS_DONE) {
@@ -1107,7 +1111,7 @@ static int client_transport_cb(int status, ogs_sbi_response_t *response, void *d
         for (i = 0; i < count; i++)
             ngap_send_to_gnb(gnb, answers[i], NGAP_NON_UE_SIGNALLING);
     } else if (status != OGS_DONE) {
-        amf_namf_send_transport_failure(gnb, &request->tmgi, NGAP_Cause_PR_transport,
+        amf_namf_send_transport_failure(gnb, &request->tmgi, request->nid, NGAP_Cause_PR_transport,
                 NGAP_CauseTransport_transport_resource_unavailable);
     }
 
@@ -1156,6 +1160,10 @@ bool amf_sbi_send_mbs_broadcast_transport_request(
     data->tmgi.plmn_id = mbs_context->tmgi.plmn_id;
     data->tmgi.mbs_service_id = ogs_strdup(mbs_context->tmgi.mbs_service_id);
     ogs_assert(data->tmgi.mbs_service_id);
+    if (mbs_context->nid) {
+        data->nid = ogs_strdup(mbs_context->nid);
+        ogs_assert(data->nid);
+    }
 
     rc = ogs_sbi_send_request_to_client(mbs_context->notify_client, client_transport_cb, request, data);
     ogs_expect(rc == true);

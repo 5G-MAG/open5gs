@@ -37,9 +37,9 @@ ogs_sock_t *ngap_server(ogs_socknode_t *node);
 void ngap_recv_upcall(short when, ogs_socket_t fd, void *data);
 
 int ngap_send_broadcast_session_transport_response(
-        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const uint8_t *transfer, size_t transfer_len);
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, const uint8_t *transfer, size_t transfer_len);
 int ngap_send_broadcast_session_transport_failure(
-        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const uint8_t *transfer, size_t transfer_len,
+        amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid, const uint8_t *transfer, size_t transfer_len,
         NGAP_Cause_PR group, long cause);
 
 int ngap_send_to_gnb(
