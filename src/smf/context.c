@@ -5818,6 +5818,47 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id)
     return ogs_pool_find_by_id(&smf_mbs_sess_pool, id);
 }
 
+smf_mbs_sess_t *smf_mbs_sess_stand_in_add(ogs_pool_id_t cons_id)
+{
+    smf_mbs_sess_t *stand_in = NULL;
+
+    ogs_assert(cons_id);
+
+    ogs_pool_id_calloc(&smf_mbs_sess_pool, &stand_in);
+    if (!stand_in) {
+        ogs_error("Maximum number of MBS Sessions[%" PRIu64 "] reached", ogs_global_conf()->max.mbs.mbs_sessions);
+        return NULL;
+    }
+    stand_in->index = ogs_pool_index(&smf_mbs_sess_pool, stand_in);
+    stand_in->cons_id = cons_id;
+    ogs_list_init(&stand_in->joined_sess_list);
+    ogs_list_init(&stand_in->n19mb_upf_list);
+    ogs_list_init(&stand_in->mbs_qos_flow_list);
+    stand_in->service_type = ogs_strdup("MULTICAST");
+    ogs_assert(stand_in->service_type);
+    stand_in->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    return stand_in;
+}
+
+void smf_mbs_sess_stand_in_remove(smf_mbs_sess_t *stand_in)
+{
+    smf_mbs_join_t *join = NULL, *next_join = NULL;
+    smf_mbs_n19mb_upf_t *upf = NULL, *next_upf = NULL;
+    smf_mbs_qos_flow_t *flow = NULL, *next_flow = NULL;
+
+    ogs_assert(stand_in);
+    ogs_assert(stand_in->cons_id);
+
+    ogs_list_for_each_safe(&stand_in->joined_sess_list, next_join, join)
+        ogs_free(join);
+    ogs_list_for_each_safe(&stand_in->n19mb_upf_list, next_upf, upf)
+        ogs_free(upf);
+    ogs_list_for_each_safe(&stand_in->mbs_qos_flow_list, next_flow, flow)
+        ogs_free(flow);
+    ogs_free(stand_in->service_type);
+    ogs_pool_id_free(&smf_mbs_sess_pool, stand_in);
+}
+
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref)
 {
     ogs_assert(mbs_session_ref);

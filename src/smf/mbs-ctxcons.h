@@ -97,6 +97,10 @@ typedef struct smf_mbs_ctx_cons_s {
     uint32_t c_teid;
     OpenAPI_mbs_security_context_t *security_context;
 
+    bool released;                  /* the MB-SMF said that the session is released: nothing is told to it any more */
+    smf_mbs_sess_t *stand_in;       /* the session as the 5GC Individual MBS traffic delivery works on it (mbs-indiv.h), NULL until a PDU session joins */
+    bool transport_asked;           /* the MB-SMF was asked for the multicast transport address, which it had not reported */
+
     ogs_list_t join_list;           /* of smf_mbs_cons_join_t: the PDU sessions that joined */
     ogs_list_t waiter_list;         /* of smf_mbs_cons_waiter_t */
     ogs_list_t parked_list;         /* of smf_mbs_cons_parked_t */
@@ -134,6 +138,22 @@ ogs_sbi_request_t *smf_mbs_ctx_cons_build_context_update(smf_mbs_ctx_cons_t *con
 /* The answer of the MB-SMF to that request: false when it did not accept it; the multicast source address and the C-TEID of the MB-UPF
  * that a 200 gives are kept in the context (ll_ssm, c_teid). */
 bool smf_mbs_ctx_cons_handle_context_update_response(smf_mbs_ctx_cons_t *cons, const ogs_sbi_message_t *message);
+
+/* The ContextUpdate request of this SMF, to start or terminate the MBS data reception of a UPF (\p addr, \p teid: the DL F-TEID of its
+ * N19mb tunnel) or, with \p addr NULL, to get the multicast transport address; the sender, or the client of the context when none is
+ * set. A test replaces it; the answer is given to smf_mbs_ctx_cons_context_update_answered(). */
+typedef bool (*smf_mbs_ctx_cons_update_sender_f)(smf_mbs_ctx_cons_t *cons, ogs_sbi_request_t *request, bool start);
+void smf_mbs_ctx_cons_set_update_sender(smf_mbs_ctx_cons_update_sender_f sender);
+bool smf_mbs_ctx_cons_send_context_update(smf_mbs_ctx_cons_t *cons, bool start, const ogs_ip_t *addr, uint32_t teid);
+/* The answer of the MB-SMF to such a request (\p message: the status and the body); the context is the one that was asked, if it is there */
+void smf_mbs_ctx_cons_context_update_answered(ogs_pool_id_t cons_id, ogs_sbi_message_t *message);
+
+/* The stand-in session of the context that the individual delivery works on (NULL while no PDU session has joined), and the contexts */
+smf_mbs_sess_t *smf_mbs_ctx_cons_stand_in(const smf_mbs_ctx_cons_t *cons);
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_first(void);
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next(const smf_mbs_ctx_cons_t *cons);
+/* The multicast transport address of the context is known, or the MB-SMF is asked for it (once); false while it is not known */
+bool smf_mbs_ctx_cons_transport_known(smf_mbs_ctx_cons_t *cons);
 
 /* The answer of the MB-SMF to the ContextStatusSubscribe request: the context becomes the one it reported. */
 bool smf_mbs_ctx_cons_handle_subscribe_response(smf_mbs_ctx_cons_t *cons, ogs_sbi_message_t *message);

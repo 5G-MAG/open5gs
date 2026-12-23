@@ -1344,6 +1344,11 @@ typedef struct smf_mbs_sess_s {
     /* the N3mb DL tunnel changes that came while the restoration was pending, for the MB-UPF to be given once the
      * PFCP session is restored (smf_mbs_sess_send_tunnel_changes()) */
     smf_mbs_tunnel_changes_t deferred_tunnel_changes;
+
+    /* Not 0: the session is the stand-in of the context of a multicast MBS session that another MB-SMF holds (smf_mbs_ctx_cons_t, its
+     * pool ID is this): it is in no list and no hash table of this SMF, and has what the 5GC Individual MBS traffic delivery works on
+     * (mbs-indiv.h): the TMGI, the multicast QoS flows, the transport address, the PDU sessions that joined, the UPFs' tunnels. */
+    ogs_pool_id_t cons_id;
 } smf_mbs_sess_t;
 
 // NOTE (borieher): Not defined in the specs, default to 2 extra hours
@@ -1530,6 +1535,9 @@ void smf_mbs_sess_release(smf_mbs_sess_t *smf_mbs_sess);
 void smf_mbs_sess_keep_tmgi(smf_mbs_sess_t *smf_mbs_sess);
 
 smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id);
+/* The stand-in of the context of another MB-SMF (cons_id of the session), and its end */
+smf_mbs_sess_t *smf_mbs_sess_stand_in_add(ogs_pool_id_t cons_id);
+void smf_mbs_sess_stand_in_remove(smf_mbs_sess_t *stand_in);
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref);
 smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid);
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find);

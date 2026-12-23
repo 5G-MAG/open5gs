@@ -22,6 +22,8 @@
 #include "gsm-build.h"
 #include "mbs-nas.h"
 #include "mbs-n19mb.h"
+#include "mbs-indiv.h"
+#include "mbs-join.h"
 #include "mbs-security.h"
 #include "mbs-update.h"
 #include "mbs-removal.h"
@@ -42,8 +44,10 @@ void smf_mbs_ctx_cons_final(void)
 {
     smf_mbs_ctx_cons_t *cons = NULL, *next = NULL;
 
-    ogs_list_for_each_safe(&cons_list, next, cons)
+    ogs_list_for_each_safe(&cons_list, next, cons) {
+        cons->released = true;      /* the SMF ends: nothing is told to the MB-SMF */
         smf_mbs_ctx_cons_remove(cons);
+    }
     ogs_pool_final(&cons_pool);
 }
 
@@ -131,6 +135,95 @@ static void flow_list_clear(ogs_list_t *list)
     }
 }
 
+/*
+ * The stand-in session of the context (cons->stand_in): what the 5GC Individual MBS traffic delivery of mbs-indiv.c works on for a
+ * session that another MB-SMF holds. It has the TMGI, the activity status, the multicast QoS flows, the multicast transport address and
+ * the PDU sessions that joined, as the MB-SMF reported them; and it keeps the UPFs' N19mb tunnels, which this SMF asks the MB-SMF to
+ * send the data to with the ContextUpdate. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3, steps 11b to 11d.
+ */
+static void stand_in_refresh(smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_sess_t *stand_in = cons->stand_in;
+    smf_mbs_cons_flow_t *flow = NULL;
+    smf_mbs_qos_flow_t *item = NULL, *next = NULL;
+
+    if (!stand_in)
+        return;
+
+    stand_in->mbs_session_id.is_tmgi = true;
+    stand_in->mbs_session_id.tmgi = &cons->tmgi;
+    stand_in->tmgi = &cons->tmgi;
+    stand_in->activity_status = cons->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE ?
+        OpenAPI_mbs_session_activity_status_INACTIVE : OpenAPI_mbs_session_activity_status_ACTIVE;
+    memset(&stand_in->ll_ssm, 0, sizeof(stand_in->ll_ssm));
+    if (cons->has_ll_ssm)
+        stand_in->ll_ssm = cons->ll_ssm;
+    stand_in->c_teid = cons->has_c_teid ? cons->c_teid : 0;
+    stand_in->release_triggered = cons->released;
+
+    ogs_list_for_each_safe(&stand_in->mbs_qos_flow_list, next, item) {
+        ogs_list_remove(&stand_in->mbs_qos_flow_list, item);
+        ogs_free(item);
+    }
+    ogs_list_for_each(&cons->flow_list, flow) {
+        item = ogs_calloc(1, sizeof(*item));
+        ogs_assert(item);
+        item->qfi = flow->qfi;
+        item->five_qi = flow->five_qi;
+        item->arp_present = flow->has_arp;
+        item->arp_priority_level = flow->arp_priority_level;
+        item->arp_may_preempt = flow->arp_may_preempt;
+        item->arp_preemptable = flow->arp_preemptable;
+        ogs_list_add(&stand_in->mbs_qos_flow_list, item);
+    }
+}
+
+/* What the MB-SMF reported has changed: the individual delivery of the PDU sessions that joined is looked at again */
+static void changed(smf_mbs_ctx_cons_t *cons)
+{
+    stand_in_refresh(cons);
+    if (cons->stand_in)
+        smf_mbs_indiv_session_changed(cons->stand_in);
+}
+
+smf_mbs_sess_t *smf_mbs_ctx_cons_stand_in(const smf_mbs_ctx_cons_t *cons)
+{
+    ogs_assert(cons);
+    return cons->stand_in;
+}
+
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_first(void)
+{
+    return ogs_list_first(&cons_list);
+}
+
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next(const smf_mbs_ctx_cons_t *cons)
+{
+    ogs_assert(cons);
+    return ogs_list_next((void *)cons);
+}
+
+/* The tunnels that this SMF gave the MB-SMF are taken back, the PDU sessions that are still in the stand-in leave it (their DL PDRs go),
+ * and it goes. Not when the MB-SMF released the session itself: it has no tunnel then. */
+static void stand_in_release(smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_sess_t *stand_in = cons->stand_in;
+    smf_mbs_n19mb_upf_t *upf = NULL;
+    smf_mbs_join_t *join = NULL, *next_join = NULL;
+
+    if (!stand_in)
+        return;
+    cons->stand_in = NULL;
+
+    ogs_list_for_each_safe(&stand_in->joined_sess_list, next_join, join)
+        smf_mbs_sess_remove_joined_ue(stand_in, join->sess_id);
+    ogs_list_for_each(&stand_in->n19mb_upf_list, upf) {
+        if (upf->started && !cons->released)
+            smf_mbs_ctx_cons_send_context_update(cons, false, &upf->addr, upf->teid);
+    }
+    smf_mbs_sess_stand_in_remove(stand_in);
+}
+
 smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_add(const ogs_tmgi_t *tmgi)
 {
     smf_mbs_ctx_cons_t *cons = NULL;
@@ -173,6 +266,7 @@ void smf_mbs_ctx_cons_remove(smf_mbs_ctx_cons_t *cons)
 
     ogs_assert(cons);
 
+    stand_in_release(cons);
     ogs_list_remove(&cons_list, cons);
     if (cons->timer) {
         ogs_timer_delete(cons->timer);
@@ -423,6 +517,80 @@ ogs_sbi_request_t *smf_mbs_ctx_cons_build_context_update(smf_mbs_ctx_cons_t *con
     return request;
 }
 
+static smf_mbs_ctx_cons_update_sender_f update_sender;
+
+void smf_mbs_ctx_cons_set_update_sender(smf_mbs_ctx_cons_update_sender_f sender)
+{
+    update_sender = sender;
+}
+
+static int update_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    ogs_sbi_message_t message;
+    cJSON *json = NULL;
+
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0, "MBS context ContextUpdate failed [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+    memset(&message, 0, sizeof(message));
+    message.res_status = response->status;
+    if (response->status == OGS_SBI_HTTP_STATUS_OK && response->http.content) {
+        json = cJSON_Parse(response->http.content);
+        if (json)
+            message.NmbsmfContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_parseFromJSON(json);
+    }
+    smf_mbs_ctx_cons_context_update_answered(OGS_POINTER_TO_UINT(data), &message);
+    if (message.NmbsmfContextUpdateRspData)
+        OpenAPI_nmbsmf_context_update_rsp_data_free(message.NmbsmfContextUpdateRspData);
+    if (json)
+        cJSON_Delete(json);
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+bool smf_mbs_ctx_cons_send_context_update(smf_mbs_ctx_cons_t *cons, bool start, const ogs_ip_t *addr, uint32_t teid)
+{
+    ogs_sbi_request_t *request = NULL;
+    bool rv;
+
+    ogs_assert(cons);
+
+    request = smf_mbs_ctx_cons_build_context_update(cons, start, addr, teid);
+    if (!request)
+        return false;
+
+    if (update_sender) {
+        rv = update_sender(cons, request, start);
+    } else if (cons->client) {
+        rv = ogs_sbi_send_request_to_client(cons->client, update_cb, request, OGS_UINT_TO_POINTER(cons->id));
+    } else {
+        ogs_error("MBS context of the TMGI [%s]: no MB-SMF to send the ContextUpdate to", cons->tmgi.mbs_service_id);
+        rv = false;
+    }
+    if (!rv)
+        ogs_error("MBS context of the TMGI [%s]: the ContextUpdate could not be sent", cons->tmgi.mbs_service_id);
+    ogs_sbi_request_free(request);
+    return rv;
+}
+
+bool smf_mbs_ctx_cons_transport_known(smf_mbs_ctx_cons_t *cons)
+{
+    ogs_assert(cons);
+
+    if (cons->has_ll_ssm)
+        return true;
+    /* The MB-SMF gives the multicast transport address in the answer to a start without a DL F-TEID.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+    if (!cons->transport_asked) {
+        cons->transport_asked = true;
+        smf_mbs_ctx_cons_send_context_update(cons, true, NULL, 0);
+    }
+    return false;
+}
+
 static ogs_sbi_request_t *build_subscribe_cb(smf_mbs_ctx_cons_t *cons, void *data)
 {
     return smf_mbs_ctx_cons_build_subscribe(cons);
@@ -639,6 +807,19 @@ bool smf_mbs_ctx_cons_handle_context_update_response(smf_mbs_ctx_cons_t *cons, c
     return false;
 }
 
+void smf_mbs_ctx_cons_context_update_answered(ogs_pool_id_t cons_id, ogs_sbi_message_t *message)
+{
+    smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_id(cons_id);
+
+    ogs_assert(message);
+
+    /* the context was given up while the request was out: nothing to keep */
+    if (!cons)
+        return;
+    if (smf_mbs_ctx_cons_handle_context_update_response(cons, message))
+        changed(cons);
+}
+
 /* the UEs that joined the session are given the new keys of the session */
 static void send_security_updates(smf_mbs_ctx_cons_t *cons)
 {
@@ -736,6 +917,8 @@ void smf_mbs_ctx_cons_apply_report(smf_mbs_ctx_cons_t *cons, const OpenAPI_conte
     default:
         break;
     }
+
+    changed(cons);
 }
 
 /* The client of the subscription of the Location, the one of the MB-SMF that was found */
@@ -862,6 +1045,7 @@ bool smf_mbs_ctx_cons_handle_subscribe_response(smf_mbs_ctx_cons_t *cons, ogs_sb
     ogs_info("MBS context of the TMGI [%s]: subscribed at [%s], %d QoS flow(s), %s", cons->tmgi.mbs_service_id,
             cons->subscription_uri, ogs_list_count(&cons->flow_list),
             cons->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE ? "inactive" : "active");
+    changed(cons);
     resume(cons);
     return true;
 }
@@ -950,6 +1134,8 @@ void smf_mbs_ctx_cons_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t 
         ogs_info("MBS context of the TMGI [%s]: released by the MB-SMF, %d joined PDU session(s) leave",
                 cons->tmgi.mbs_service_id, ogs_list_count(&cons->join_list));
         /* The SMF removes the joined UEs from the MBS session. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3. */
+        cons->released = true;
+        stand_in_refresh(cons);
         smf_mbs_removal_tell_context_released(cons);
         smf_mbs_ctx_cons_remove(cons);
     }
@@ -978,6 +1164,15 @@ bool smf_mbs_ctx_cons_add_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess
     ogs_assert(join);
     join->sess_id = sess_id;
     ogs_list_add(&cons->join_list, join);
+
+    /* the PDU session is one of those that the individual delivery looks after, for the NG-RAN node that does not support MBS */
+    if (!cons->stand_in)
+        cons->stand_in = smf_mbs_sess_stand_in_add(cons->id);
+    if (cons->stand_in) {
+        stand_in_refresh(cons);
+        smf_mbs_sess_add_joined_ue(cons->stand_in, sess_id);
+        smf_mbs_indiv_session_changed(cons->stand_in);
+    }
     return true;
 }
 
@@ -993,6 +1188,9 @@ bool smf_mbs_ctx_cons_remove_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t s
         return false;
     ogs_list_remove(&cons->join_list, join);
     ogs_free(join);
+    /* the DL PDRs of the data of the session come out of its PFCP session */
+    if (cons->stand_in)
+        smf_mbs_sess_remove_joined_ue(cons->stand_in, sess_id);
 
     /* The SMF unsubscribes when the last UE it serves has left, and the MB-SMF stops notifying it.
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.2. */

@@ -24,6 +24,7 @@
 #include "mbs-indiv.h"
 #include "mbs-qosflow.h"
 #include "mbs-charging.h"
+#include "mbs-ctxcons.h"
 #include "n4mb-build.h"
 #include "n4mb-ids.h"
 #include "pfcp-path.h"
@@ -138,6 +139,16 @@ static bool delivery_possible(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
         return false;
     if (sess->mbs_ngran_support != SMF_MBS_NGRAN_SUPPORT_NO)
         return false;
+    /* the session of another MB-SMF is delivered while the context that it reported is the subscribed one, and the multicast
+     * transport address is known when the data is to come by multicast transport */
+    if (mbs_sess->cons_id) {
+        smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_id(mbs_sess->cons_id);
+
+        if (!cons || !smf_mbs_ctx_cons_is_ready(cons))
+            return false;
+        if (!smf_mbs_n19mb_unicast_configured() && !smf_mbs_ctx_cons_transport_known(cons))
+            return false;
+    }
 
     /* The requirements of the N4 association apply when both the SMF and the UPF support MBSN4.
      * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.1. */
@@ -266,6 +277,7 @@ smf_mbs_n19mb_upf_t *smf_mbs_indiv_find_upf(smf_mbs_sess_t *mbs_sess, const ogs_
 static smf_mbs_sess_t *find_session(const uint8_t *id, int id_len, bool area_presence, const uint8_t *area)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_ctx_cons_t *cons = NULL;
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
         uint8_t octets[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
@@ -278,6 +290,19 @@ static smf_mbs_sess_t *find_session(const uint8_t *id, int id_len, bool area_pre
         if (area_presence && (area[0] != (mbs_sess->area_session_id >> 8) || area[1] != (mbs_sess->area_session_id & 0xff)))
             continue;
         return mbs_sess;
+    }
+
+    /* the stand-ins of the contexts of other MB-SMFs */
+    for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons)) {
+        uint8_t octets[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
+        int len;
+
+        mbs_sess = smf_mbs_ctx_cons_stand_in(cons);
+        if (!mbs_sess || area_presence != mbs_sess->location_dependent)
+            continue;
+        len = smf_n4mb_encode_mbs_session_identifier(mbs_sess, octets, sizeof(octets));
+        if (len == id_len && memcmp(octets, id, len) == 0)
+            return mbs_sess;
     }
     return NULL;
 }
@@ -352,7 +377,8 @@ static void charging_urr_create(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_
     uint32_t period = 0;
     int i;
 
-    if (!join || !smf_mbs_charging_enabled(&volume, &period))
+    /* the session of another MB-SMF is not charged by this SMF */
+    if (!join || mbs_sess->cons_id || !smf_mbs_charging_enabled(&volume, &period))
         return;
 
     /* an URR of a former association that was never taken away is not the one of this request */
@@ -575,11 +601,17 @@ static void sync_join(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 void smf_mbs_indiv_sync(smf_sess_t *sess)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_ctx_cons_t *cons = NULL;
 
     ogs_assert(sess);
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess)
         sync_join(sess, mbs_sess);
+    for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons)) {
+        mbs_sess = smf_mbs_ctx_cons_stand_in(cons);
+        if (mbs_sess)
+            sync_join(sess, mbs_sess);
+    }
 }
 
 void smf_mbs_indiv_ngran_support(smf_sess_t *sess, bool supported)
@@ -647,6 +679,20 @@ static bool same_address(const ogs_ip_t *a, const ogs_ip_t *b)
     return true;
 }
 
+/* The MB-UPF is to send the data of the session to the tunnel of the UPF, or to stop: the MB-SMF of the session is asked for it, which
+ * is this SMF for a session that it holds. Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.1.3 (step 11b) and 7.2.2.2 (step 4). */
+static void n19mb_apply(smf_mbs_sess_t *mbs_sess, bool start, const ogs_ip_t *addr, uint32_t teid)
+{
+    if (mbs_sess->cons_id) {
+        smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_id(mbs_sess->cons_id);
+
+        if (cons)
+            smf_mbs_ctx_cons_send_context_update(cons, start, addr, teid);
+        return;
+    }
+    smf_mbs_sess_n19mb_apply(mbs_sess, start, addr, teid);
+}
+
 void smf_mbs_indiv_handle_n4_information(smf_sess_t *sess, const ogs_pfcp_mbs_session_n4_info_t *info)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
@@ -667,7 +713,7 @@ void smf_mbs_indiv_handle_n4_information(smf_sess_t *sess, const ogs_pfcp_mbs_se
         upf = smf_mbs_indiv_find_upf(mbs_sess, sess->pfcp_node);
         if (upf) {
             if (!mbs_sess->release_triggered)
-                smf_mbs_sess_n19mb_apply(mbs_sess, false, &upf->addr, upf->teid);
+                n19mb_apply(mbs_sess, false, &upf->addr, upf->teid);
             ogs_list_remove(&mbs_sess->n19mb_upf_list, upf);
             ogs_free(upf);
         }
@@ -694,7 +740,7 @@ void smf_mbs_indiv_handle_n4_information(smf_sess_t *sess, const ogs_pfcp_mbs_se
         upf = smf_mbs_indiv_find_upf(mbs_sess, sess->pfcp_node);
         if (upf && (upf->teid != teid || !same_address(&upf->addr, &addr))) {
             /* The UPF has another tunnel now: the MB-UPF stops sending to the old one. */
-            smf_mbs_sess_n19mb_apply(mbs_sess, false, &upf->addr, upf->teid);
+            n19mb_apply(mbs_sess, false, &upf->addr, upf->teid);
             upf->started = false;
         }
         if (!upf) {
@@ -709,7 +755,7 @@ void smf_mbs_indiv_handle_n4_information(smf_sess_t *sess, const ogs_pfcp_mbs_se
         /* The MB-UPF is told to send the data to the tunnel when the UPF allocated it, and when the SMF has no record of having done so:
          * the tunnel may have been allocated for another SMF, which told it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
         if (!upf->started) {
-            smf_mbs_sess_n19mb_apply(mbs_sess, true, &upf->addr, upf->teid);
+            n19mb_apply(mbs_sess, true, &upf->addr, upf->teid);
             upf->started = true;
         }
     }

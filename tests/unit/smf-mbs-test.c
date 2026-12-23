@@ -14465,6 +14465,272 @@ static void test_context_update_consumer_9227ba0db24f(void)
     cons_env_end();
 }
 
+/*
+ * The 5GC Individual MBS traffic delivery of a multicast MBS session that another MB-SMF holds (the context that this SMF consumes): the
+ * PDU sessions that joined it are delivered the data when their NG-RAN node does not support MBS, and the MB-SMF is asked to send the
+ * data to the UPF.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “If the UPF indicates the DL N19mb Tunnel is newly allocated, the SMF invokes Nmbsmf_MBSSession_ContextUpdate request (MBS Session ID, [DL tunnel info]) towards the MB-SMF for establishing the multicast MBS session transport between MB-UPF and UPF.”
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “If the UPF DL tunnel info for unicast transport is not received by the MB-SMF, multicast transport between MB-UPF and UPF is to be used, and the MB-SMF includes the downlink tunnel information with the low layer transport multicast address for the multicast MBS session.”
+ * TS 23.247 V19.3.0 clause 7.2.2.2: “[Conditional] If the UPF indicates the tunnel release (i.e. unicast transport was used), the SMF invokes Nmbsmf_MBSSession_ContextUpdate Request (Release, MBS Session ID, tunnel information) to release the tunnel between UPF and MB-UPF for this multicast MBS session.”
+ */
+static struct {
+    int count;
+    bool start;
+    char *dl_tunnel_info;
+    bool has_action;
+} ci_sent;
+
+static void ci_forget(void)
+{
+    if (ci_sent.dl_tunnel_info)
+        ogs_free(ci_sent.dl_tunnel_info);
+    memset(&ci_sent, 0, sizeof(ci_sent));
+}
+
+/* the ContextUpdate request of the SMF, as the test sees it instead of the MB-SMF */
+static bool ci_sender(smf_mbs_ctx_cons_t *cons, ogs_sbi_request_t *request, bool start)
+{
+    cJSON *json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    cJSON *tunnel = json ? cJSON_GetObjectItemCaseSensitive(json, "dlTunnelInfo") : NULL;
+
+    if (ci_sent.dl_tunnel_info)
+        ogs_free(ci_sent.dl_tunnel_info);
+    ci_sent.dl_tunnel_info = (tunnel && cJSON_IsString(tunnel)) ? ogs_strdup(tunnel->valuestring) : NULL;
+    ci_sent.has_action = json && cJSON_GetObjectItemCaseSensitive(json, "requestedAction") != NULL;
+    ci_sent.start = start;
+    ci_sent.count++;
+    if (json)
+        cJSON_Delete(json);
+    return true;
+}
+
+typedef struct ci_fixture_s {
+    smf_sess_t *sess;
+    smf_ue_t *smf_ue;
+    smf_bearer_t *qos_flow;
+    ogs_pfcp_node_t node;
+    ogs_sockaddr_t addr;
+    ogs_tmgi_t tmgi;
+    smf_mbs_ctx_cons_t *cons;
+} ci_fixture_t;
+
+static void ci_init(ci_fixture_t *f)
+{
+    int i;
+
+    memset(f, 0, sizeof(*f));
+    cons_env_begin();
+    cons_forget(MBS_JOIN_TMGI_A);
+    ci_forget();
+    smf_mbs_ctx_cons_set_update_sender(ci_sender);
+
+    f->sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    f->smf_ue = smf_ue_find_by_id(f->sess->smf_ue_id);
+    f->qos_flow = smf_qos_flow_add(f->sess);
+    f->addr.ogs_sa_family = AF_INET;
+    f->addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    f->addr.sin.sin_port = htobe16(8805);
+    f->node.addr_list = &f->addr;
+    f->node.up_function_features.mbsn4 = 1;
+    f->sess->pfcp_node = &f->node;
+    f->sess->upf_n4_seid = 1;
+    f->sess->smf_n4_seid = 1;
+    f->sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+
+    make_tmgi_for_test(&f->tmgi, MBS_JOIN_TMGI_A);
+    f->cons = smf_mbs_ctx_cons_add(&f->tmgi);
+    ogs_assert(f->cons);
+    f->cons->state = SMF_MBS_CONS_READY;
+    for (i = 0; i < 2; i++) {
+        smf_mbs_cons_flow_t *flow = ogs_calloc(1, sizeof(*flow));
+
+        ogs_assert(flow);
+        flow->qfi = i + 1;
+        flow->five_qi = 9;
+        ogs_list_add(&f->cons->flow_list, flow);
+    }
+}
+
+static void ci_final(ci_fixture_t *f)
+{
+    ogs_pfcp_xact_t *xact, *next;
+
+    if (f->cons)
+        smf_mbs_ctx_cons_remove(f->cons);
+    ogs_list_for_each_safe(&f->node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    f->sess->pfcp_node = NULL;
+    smf_ue_remove(f->smf_ue);
+    smf_mbs_ctx_cons_set_update_sender(NULL);
+    CHECK(smf_mbs_n19mb_transport_configure("multicast"));
+    ci_forget();
+    cons_env_end();
+}
+
+/* The MB-SMF answers the ContextUpdate with the multicast source address and the C-TEID of the MB-UPF */
+static void ci_answer_with_transport(ci_fixture_t *f)
+{
+    ogs_ssm_t ssm;
+    OpenAPI_nmbsmf_context_update_rsp_data_t *rsp;
+    ogs_sbi_message_t answer;
+
+    memset(&ssm, 0, sizeof(ssm));
+    ssm.dest_ip_addr = ip4_of("232.1.2.3");
+    ssm.src_ip_addr = ip4_of("10.0.0.1");
+    rsp = OpenAPI_nmbsmf_context_update_rsp_data_create(ogs_sbi_build_ssm(&ssm), true, 0x77, NULL);
+    memset(&answer, 0, sizeof(answer));
+    answer.res_status = OGS_SBI_HTTP_STATUS_OK;
+    answer.NmbsmfContextUpdateRspData = rsp;
+    smf_mbs_ctx_cons_context_update_answered(f->cons->id, &answer);
+    OpenAPI_nmbsmf_context_update_rsp_data_free(rsp);
+}
+
+/* The MBS Session N4 Information of the UPF's answer: the N19mb DL tunnel that it allocated, or its release */
+static void ci_n4_information(ci_fixture_t *f, smf_mbs_sess_t *stand_in, const ogs_ip_t *upf, uint32_t teid, bool release)
+{
+    ogs_pfcp_mbs_session_n4_info_t info;
+    ogs_pfcp_tlv_mbs_session_n4_information_t tlv[OGS_PFCP_MAX_NUM_OF_MBS_N4_INFO];
+
+    memset(&info, 0, sizeof(info));
+    info.id_len = smf_n4mb_encode_mbs_session_identifier(stand_in, info.id, sizeof(info.id));
+    if (release) {
+        info.flags.n19dtr = 1;
+    } else {
+        info.n19mb_dl_tunnel_presence = true;
+        info.n19mb_dl_tunnel.ipv4 = 1;
+        info.n19mb_dl_tunnel.teid = htobe32(teid);
+        info.n19mb_dl_tunnel.addr = upf->addr;
+        info.n19mb_dl_tunnel_len = 1 + 4 + OGS_IPV4_LEN;
+        info.flags.nn19dt = 1;
+    }
+    memset(tlv, 0, sizeof(tlv));
+    ogs_pfcp_build_mbs_session_n4_information(&tlv[0], &info);
+    smf_mbs_indiv_handle_response_informations(f->sess, tlv);
+}
+
+static void test_individual_delivery_of_a_context_of_another_mb_smf_574be963b2a3(void)
+{
+    ci_fixture_t f;
+    smf_mbs_sess_t *stand_in;
+    smf_mbs_join_t *join;
+    ogs_pfcp_xact_t *xact;
+    ogs_pfcp_pdr_t *pdrs[8];
+    ogs_ip_t upf = ip4_of("10.20.30.40");
+    char *expected;
+    int n_pdrs_before;
+
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+
+    /* multicast transport: the MB-SMF is asked for the multicast address that it has not reported, and the PDU session is associated when
+     * the answer has it */
+    ci_init(&f);
+    n_pdrs_before = ogs_list_count(&f.sess->pfcp.pdr_list);
+    CHECK(smf_mbs_n19mb_transport_configure("multicast"));
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+    stand_in = smf_mbs_ctx_cons_stand_in(f.cons);
+    CHECK(stand_in != NULL && stand_in->cons_id == f.cons->id && smf_mbs_sess_find_by_tmgi(&f.tmgi) == NULL);
+    if (!stand_in) {
+        ci_final(&f);
+        ogs_pfcp_xact_final();
+        return;
+    }
+    join = smf_mbs_sess_find_join(stand_in, f.sess->id);
+    CHECK(join != NULL && !join->n4_associated && ogs_list_empty(&f.node.local_list));
+    CHECK(ci_sent.count == 1 && ci_sent.start && ci_sent.has_action && ci_sent.dl_tunnel_info == NULL);
+
+    ci_answer_with_transport(&f);
+    CHECK(f.cons->has_ll_ssm && f.cons->has_c_teid && f.cons->c_teid == 0x77);
+    CHECK(join->n4_associated && join->n4_pending && ogs_list_count(&f.node.local_list) == 1);
+    xact = ogs_list_first(&f.node.local_list);
+    CHECK(xact != NULL && xact->modify_flags == OGS_PFCP_MODIFY_MBS_ASSOCIATE && OGS_POINTER_TO_UINT(xact->data) == stand_in->id);
+    /* one DL PDR for each multicast QoS flow of the context, with the identifier of the session */
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before + 2);
+    CHECK(smf_mbs_indiv_find_pdrs(f.sess, stand_in, pdrs, OGS_ARRAY_SIZE(pdrs)) == 2);
+    CHECK(ci_sent.count == 1);
+
+    /* the UPF accepts; the answer is the one of this session */
+    smf_mbs_indiv_handle_response(f.sess, stand_in->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(!join->n4_pending && join->n4_associated);
+
+    /* the UE leaves, the last one: the PDRs go, the context is given up; the multicast transport has no tunnel to take back */
+    CHECK(smf_mbs_ctx_cons_remove_joined_ue(f.cons, f.sess->id));
+    f.cons = NULL;
+    CHECK(smf_mbs_ctx_cons_find_by_tmgi(&f.tmgi) == NULL);
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before);
+    CHECK(ogs_list_count(&f.node.local_list) == 2 && ci_sent.count == 1);
+    ci_final(&f);
+
+    /* unicast transport: the PDU session is associated at once, the UPF gives its N19mb DL tunnel, and the MB-SMF is asked to send the data
+     * to it, once for the tunnel */
+    ci_init(&f);
+    CHECK(smf_mbs_n19mb_transport_configure("unicast"));
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+    stand_in = smf_mbs_ctx_cons_stand_in(f.cons);
+    join = stand_in ? smf_mbs_sess_find_join(stand_in, f.sess->id) : NULL;
+    CHECK(join != NULL && join->n4_associated && ogs_list_count(&f.node.local_list) == 1 && ci_sent.count == 0);
+    if (!join) {
+        ci_final(&f);
+        ogs_pfcp_xact_final();
+        return;
+    }
+    expected = smf_mbs_n19mb_build_dl_tunnel_info(&upf, 0x2468);
+    ci_n4_information(&f, stand_in, &upf, 0x2468, false);
+    CHECK(ci_sent.count == 1 && ci_sent.start && ci_sent.dl_tunnel_info && expected && strcmp(ci_sent.dl_tunnel_info, expected) == 0);
+    CHECK(smf_mbs_indiv_find_upf(stand_in, &f.node) != NULL && smf_mbs_indiv_find_upf(stand_in, &f.node)->started);
+    ci_n4_information(&f, stand_in, &upf, 0x2468, false);       /* a second PDU session of the UPF has the same tunnel */
+    CHECK(ci_sent.count == 1);
+
+    /* the UPF removes the tunnel (the last PDU session left it): the MB-SMF is asked to stop */
+    ci_n4_information(&f, stand_in, &upf, 0, true);
+    CHECK(ci_sent.count == 2 && !ci_sent.start && ci_sent.dl_tunnel_info && expected && strcmp(ci_sent.dl_tunnel_info, expected) == 0);
+    CHECK(smf_mbs_indiv_find_upf(stand_in, &f.node) == NULL);
+
+    /* the tunnel is there again, and the last UE leaves before the UPF has said anything of it: the tunnel is taken back with the context */
+    ci_n4_information(&f, stand_in, &upf, 0x2468, false);
+    CHECK(ci_sent.count == 3 && ci_sent.start);
+    CHECK(smf_mbs_ctx_cons_remove_joined_ue(f.cons, f.sess->id));
+    f.cons = NULL;
+    CHECK(ci_sent.count == 4 && !ci_sent.start && ci_sent.dl_tunnel_info && expected && strcmp(ci_sent.dl_tunnel_info, expected) == 0);
+    ogs_free(expected);
+    ci_final(&f);
+
+    /* the MB-SMF released the session itself: it holds no tunnel, and nothing is told to it */
+    ci_init(&f);
+    CHECK(smf_mbs_n19mb_transport_configure("unicast"));
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+    stand_in = smf_mbs_ctx_cons_stand_in(f.cons);
+    if (stand_in) {
+        ci_n4_information(&f, stand_in, &upf, 0x2468, false);
+        CHECK(ci_sent.count == 1);
+        f.cons->released = true;
+        CHECK(smf_mbs_ctx_cons_remove_joined_ue(f.cons, f.sess->id));
+        f.cons = NULL;
+        CHECK(ci_sent.count == 1);
+    }
+    ci_final(&f);
+
+    /* a context that is not the subscribed one, or an NG-RAN node that supports MBS: no individual delivery */
+    ci_init(&f);
+    CHECK(smf_mbs_n19mb_transport_configure("unicast"));
+    f.cons->state = SMF_MBS_CONS_FAILED;
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+    stand_in = smf_mbs_ctx_cons_stand_in(f.cons);
+    CHECK(stand_in != NULL && !smf_mbs_indiv_wanted(f.sess, stand_in) && ogs_list_empty(&f.node.local_list));
+    f.cons->state = SMF_MBS_CONS_READY;
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_YES;
+    CHECK(stand_in && !smf_mbs_indiv_wanted(f.sess, stand_in));
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    CHECK(stand_in && smf_mbs_indiv_wanted(f.sess, stand_in));
+    /* the PDU session that comes to its N4 session later is associated with the context that it joined */
+    smf_mbs_indiv_sync(f.sess);
+    join = stand_in ? smf_mbs_sess_find_join(stand_in, f.sess->id) : NULL;
+    CHECK(join != NULL && join->n4_associated && ogs_list_count(&f.node.local_list) == 1);
+    smf_mbs_ctx_cons_context_update_answered(0x7ffffff0, &(ogs_sbi_message_t){ .res_status = OGS_SBI_HTTP_STATUS_NO_CONTENT });
+    ci_final(&f);
+    ogs_pfcp_xact_final();
+}
+
 /* The Received MBS container of the COMMAND (or the ACCEPT) that answers a join: copied to \p out, its length returned, 0 when
  * the message has none */
 static int cons_command_container(uint8_t *out, int max)
@@ -17711,6 +17977,7 @@ int main(void)
     test_join_gives_the_service_area();
     test_join_more_mbs_sessions_than_a_pdu_session_takes();
     test_join_of_a_broadcast_session_is_rejected();
+    test_individual_delivery_of_a_context_of_another_mb_smf_574be963b2a3();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
     test_rejected_request_applies_the_leaves_and_no_join();
