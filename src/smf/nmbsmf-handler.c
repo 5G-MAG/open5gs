@@ -33,6 +33,7 @@
 #include "mbs-n3mb.h"
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
+#include "mbs-security.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -903,6 +904,25 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
     // Extract the SSM
     is_multicast_service = (ogs_strcasecmp(service_type, "MULTICAST") == 0);
+
+    /* The security context of a multicast MBS session is kept and reported as given, so a context the MB-SMF cannot read back
+     * (a key of another length) is an erroneous input.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.2.1. */
+    if (is_multicast_service && CreateReqData->mbs_session->mbs_security_context) {
+        const char *security_detail = NULL;
+
+        if (!smf_mbs_security_context_check(CreateReqData->mbs_session->mbs_security_context, &security_detail)) {
+            char text[160];
+
+            ogs_error("MBS Session Create: %s", security_detail);
+            ogs_snprintf(text, sizeof(text), "MBS Session Create failed, %s", security_detail);
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                message, "Error input parameters", text, NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+            rv = OGS_ERROR;
+            goto cleanup;
+        }
+    }
+
     if (CreateReqData->mbs_session->mbs_session_id && CreateReqData->mbs_session->mbs_session_id->ssm && is_multicast_service) {
         ssm = ogs_malloc(sizeof(*ssm));
         ogs_assert(ssm);
@@ -1313,6 +1333,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
     }
 
     smf_nmbsmf_take_fsa_ids(mbs_sess, CreateReqData->mbs_session, is_multicast_service);
+    smf_mbs_sess_take_security_context(mbs_sess, CreateReqData->mbs_session, is_multicast_service);
 
     /* TS 29.532 V18.6.0 cl. 5.3.2.2.1: the Create request of a broadcast session may carry the "NR RedCap UE
      * information"; the MB-SMF forwards it in the N2 SM information (see the builder of the transfer). */
@@ -1732,6 +1753,14 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     if (update.area_changed)
         smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_SERVICE_AREA_INFO, NULL);
 
+    /* The subscribers are given the security context an Update changed, and the UEs that joined the session are given the keys
+     * again when an MSK changed (one that only changed an MTK leaves them as they are).
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1 and 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+    if (update.security_changed)
+        smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_SECURITY_INFO, NULL);
+    if (update.msk_changed)
+        smf_mbs_security_send_updates(mbs_sess);
+
     return true;
 }
 
@@ -1812,6 +1841,14 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
          * MBS service area, the MBS service information, the list of MBS FSA IDs) and contactPcfInd are applied
          * together, below. */
         if (smf_mbs_update_path_is_modifiable(patch_item->path)) {
+            /* A broadcast MBS session has no security context to modify.
+             * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.3.1. */
+            if (strncmp(patch_item->path, "/mbsSecurityContext", 19) == 0 && strcmp(mbs_sess->service_type, "MULTICAST")) {
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, message, "Update forbidden",
+                        "Requested MBS Session Update failed, mbsSecurityContext can only be updated for multicast services",
+                        "MODIFICATION_NOT_ALLOWED");
+                return false;
+            }
             has_modifications = true;
             continue;
         }
@@ -1907,13 +1944,6 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
         CASE("/extMbsServiceArea")
         CASE("/extMbsServiceArea/geographicAreaList")
         CASE("/extMbsServiceArea/civicAddressList")
-        /* TS 29.532 clause 5.3.2.3.1 lists mbsSecurityContext (MSK/MTK key rotation) as modifiable for a
-         * multicast session, unlike the fields above this block, which the same clause never lists as
-         * updatable at all. This SMF has no multicast security-context state to update (mbsSecurityContext
-         * is stubbed NULL throughout -- see this file's own Multicast-scope survey), so the honest response
-         * is "not implemented", not "forbidden". */
-        CASE("/mbsSecurityContext")
-        CASE("/mbsSecurityContext/keyList")
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, message, "Update not implemented",
                     "Requested MBS Session Update failed, update for requested field path is not implemented", NULL);
             return false;

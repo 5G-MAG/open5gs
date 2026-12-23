@@ -49,6 +49,10 @@ typedef struct smf_n1_n2_message_transfer_param_s {
  * QOS_FLOW_MODIFICATION so the log and any future response handling can tell the two apart; the N2 IE
  * type and the response handling are the same as that state's, and both switches say so. */
 #define SMF_MBS_SESSION_ACTIVATION                      8
+/* TS 23.247 cl.7.2.6 step 12: the N1 SM container the SMF pushes to a UE that joined a multicast MBS session whose MSK was updated
+ * (a PDU SESSION MODIFICATION COMMAND with the MBS security container). No N2 SM information goes with it, so namf-build.c has no
+ * IE type for it; the response handling is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_SECURITY_UPDATE                         9
     int state;
 
     ogs_pkbuf_t *n1smbuf;

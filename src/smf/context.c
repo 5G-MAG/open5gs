@@ -25,6 +25,7 @@
 #include "pfcp-path.h"
 #include "sbi-path.h"
 #include "mbs-n19mb.h"
+#include "mbs-security.h"
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
@@ -5244,6 +5245,8 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
             ogs_free(upf);
         }
     }
+
+    smf_mbs_sess_set_security_context(smf_mbs_sess, NULL);
 
     if (smf_mbs_sess->service_type)
         ogs_free(smf_mbs_sess->service_type);

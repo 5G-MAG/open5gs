@@ -1145,6 +1145,9 @@ typedef struct smf_mbs_sess_s {
     /* the N19mb DL tunnels of the UPFs that receive the session for the PDU sessions that joined it (list of smf_mbs_n19mb_upf_t) */
     ogs_list_t n19mb_upf_list;
 
+    /* the security context of a multicast MBS session (MSK, MTK and their identifiers), as the MBSF gave it; NULL for none */
+    OpenAPI_mbs_security_context_t *security_context;
+
     // Multicast specific
     OpenAPI_mbs_session_activity_status_e activity_status;
     const char *state;

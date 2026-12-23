@@ -35,6 +35,8 @@
 #include "namf-handler.h"
 #include "nmbsmf-handler.h"
 #include "mbs-update.h"
+#include "mbs-security.h"
+#include "mbs-nas.h"
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
@@ -2758,7 +2760,7 @@ static void test_context_status_subscription(void)
             info->mbs_service_area != NULL && info->mbs_service_area_info_list == NULL);
     if (info) OpenAPI_mbs_context_info_free(info);
 
-    /* SECURITY_INFO: no security protection is applied, nothing to report */
+    /* SECURITY_INFO: with no security protection applied there is nothing to report */
     CHECK(smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_SECURITY_INFO, NULL) == NULL);
 
     /* the release: the subscriptions about the session end with it, those about another session stay */
@@ -9744,6 +9746,522 @@ static void test_leaving_takes_the_dl_pdrs_out(void)
     indiv_fixture_final(&f);
 }
 
+/* The key information of an MbsSecurityContext: the Base64 texts of 3 bytes (01 02 03), 4 bytes (04 05 06 07), 16 bytes (10 to 1f),
+ * 2 bytes (08 09) and 16 bytes (20 to 2f); the second MSK (40 to 4f), the second MTK (50 to 5f) */
+#define SEC_KEY_DOMAIN_ID "AQID"
+#define SEC_MSK_ID "BAUGBw=="
+#define SEC_MSK "EBESExQVFhcYGRobHB0eHw=="
+#define SEC_MTK_ID "CAk="
+#define SEC_MTK "ICEiIyQlJicoKSorLC0uLw=="
+#define SEC_MSK_2 "QEFCQ0RFRkdISUpLTE1OTw=="
+#define SEC_MTK_2 "UFFSU1RVVldYWVpbXF1eXw=="
+
+/* The text of an MbsSecurityContext with one key of the keyList; an attribute that is NULL is left out */
+static void security_text(char *out, size_t size, const char *name, const char *key_domain_id, const char *msk_id, const char *msk,
+        const char *mtk_id, const char *mtk)
+{
+    int n = snprintf(out, size, "{\"keyList\":{\"%s\":{", name);
+    const char *sep = "";
+
+#define SEC_ADD(attribute, value) do { \
+        if (value) { n += snprintf(out + n, size - n, "%s\"" attribute "\":\"%s\"", sep, value); sep = ","; } \
+    } while (0)
+    SEC_ADD("keyDomainId", key_domain_id);
+    SEC_ADD("mskId", msk_id);
+    SEC_ADD("msk", msk);
+    SEC_ADD("mtkId", mtk_id);
+    SEC_ADD("mtk", mtk);
+#undef SEC_ADD
+    snprintf(out + n, size - n, "}}}");
+}
+
+static OpenAPI_mbs_security_context_t *security_of(const char *text)
+{
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_mbs_security_context_t *context = json ? OpenAPI_mbs_security_context_parseFromJSON(json) : NULL;
+
+    if (json) cJSON_Delete(json);
+    return context;
+}
+
+static bool security_ok(const char *name, const char *key_domain_id, const char *msk_id, const char *msk, const char *mtk_id,
+        const char *mtk)
+{
+    char text[512];
+    const char *detail = NULL;
+    OpenAPI_mbs_security_context_t *context;
+    bool ok;
+
+    security_text(text, sizeof(text), name, key_domain_id, msk_id, msk, mtk_id, mtk);
+    context = security_of(text);
+    ok = context && smf_mbs_security_context_check(context, &detail);
+    if (!ok)
+        CHECK(detail != NULL);
+    if (context) smf_mbs_security_context_free(context);
+    return ok;
+}
+
+/* The msk of the key "k1" of the security context the session holds, NULL for none */
+static const char *held_msk(smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_lnode_t *node;
+
+    if (!mbs_sess->security_context || !mbs_sess->security_context->key_list)
+        return NULL;
+    OpenAPI_list_for_each(mbs_sess->security_context->key_list, node) {
+        OpenAPI_map_t *entry = node->data;
+
+        if (entry && !strcmp(entry->key, "k1") && entry->value)
+            return ((OpenAPI_mbs_key_info_t *)entry->value)->msk;
+    }
+    return NULL;
+}
+
+static const char *held_mtk(smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_lnode_t *node;
+
+    if (!mbs_sess->security_context || !mbs_sess->security_context->key_list)
+        return NULL;
+    OpenAPI_list_for_each(mbs_sess->security_context->key_list, node) {
+        OpenAPI_map_t *entry = node->data;
+
+        if (entry && !strcmp(entry->key, "k1") && entry->value)
+            return ((OpenAPI_mbs_key_info_t *)entry->value)->mtk;
+    }
+    return NULL;
+}
+
+/* An Update of the session with one operation on the representation; returns the result */
+static smf_mbs_update_result_e security_update(smf_mbs_sess_t *mbs_sess, OpenAPI_patch_operation_e op, const char *path,
+        const char *value, smf_mbs_update_t *update)
+{
+    OpenAPI_list_t *items = OpenAPI_list_create();
+    const char *detail = NULL;
+    smf_mbs_update_result_e result;
+
+    OpenAPI_list_add(items, patch_item(op, path, NULL, value));
+    result = smf_mbs_sess_update(mbs_sess, items, update, &detail);
+    free_patch_items(items);
+    return result;
+}
+
+/* TS 29.571 V19.8.0 clause 5.9.4.13: “i.e. base64-encoded characters, representing the Key Domain ID (encoded in 3 bytes)”
+ * TS 29.571 V19.8.0 clause 5.9.4.13: “i.e. base64-encoded characters, representing the MSK ID (encoded in 4 bytes)”
+ * TS 29.571 V19.8.0 clause 5.9.4.13: “i.e. base64-encoded characters, representing the MSK (encoded in 16 bytes)”
+ * TS 29.571 V19.8.0 clause 5.9.4.13: “i.e. base64-encoded characters, representing the MTK ID (encoded in 2 bytes)”
+ * TS 29.571 V19.8.0 clause 5.9.4.13: “i.e. base64-encoded characters, representing the MTK (encoded in 16 bytes)”
+ * TS 29.571 V19.8.0 clause 5.9.4.13: “Shall be present otherwise.”
+ * TS 29.571 V19.8.0 clause 5.9.4.12: “The key of the map shall be a (unique) valid JSON string per clause 7 of IETF RFC 8259 [78], with
+ * a maximum of 32 characters” */
+static void test_mbs_security_context_check(void)
+{
+    char text[512];
+    const char *detail = NULL;
+    OpenAPI_mbs_security_context_t *context, *copy;
+    char name32[33], name33[34];
+
+    memset(name32, 'a', 32);
+    name32[32] = '\0';
+    memset(name33, 'a', 33);
+    name33[33] = '\0';
+    CHECK(security_ok("k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK));
+    /* the MTK and its ID are optional; the key domain ID, the MSK ID and the MSK are not */
+    CHECK(security_ok("k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, NULL, NULL));
+    CHECK(!security_ok("k1", NULL, SEC_MSK_ID, SEC_MSK, NULL, NULL));
+    CHECK(!security_ok("k1", SEC_KEY_DOMAIN_ID, NULL, SEC_MSK, NULL, NULL));
+    CHECK(!security_ok("k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, NULL, NULL, NULL));
+    /* the lengths the Base64 texts encode */
+    CHECK(!security_ok("k1", SEC_MSK_ID, SEC_MSK_ID, SEC_MSK, NULL, NULL));
+    CHECK(!security_ok("k1", SEC_KEY_DOMAIN_ID, SEC_KEY_DOMAIN_ID, SEC_MSK, NULL, NULL));
+    CHECK(!security_ok("k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, "AAAAAAAAAAAAAAAAAAAA", NULL, NULL));
+    CHECK(!security_ok("k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MSK_ID, SEC_MTK));
+    CHECK(!security_ok("k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, "AAAAAAAAAAAAAAAAAAAA"));
+    CHECK(!security_ok("k1", "not base64!", SEC_MSK_ID, SEC_MSK, NULL, NULL));
+    /* the key of the map: 32 characters at the most */
+    CHECK(security_ok(name32, SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, NULL, NULL));
+    CHECK(!security_ok(name33, SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, NULL, NULL));
+    /* a keyList of no entry */
+    context = security_of("{\"keyList\":{}}");
+    CHECK(!context || !smf_mbs_security_context_check(context, &detail));
+    if (context) smf_mbs_security_context_free(context);
+    CHECK(!smf_mbs_security_context_check(NULL, &detail));
+
+    /* a copy holds the same keys and does not share them; two entries of the keyList */
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK);
+    context = security_of(text);
+    CHECK(context != NULL);
+    copy = smf_mbs_security_context_copy(context);
+    CHECK(copy != NULL && context && !smf_mbs_security_msk_differs(context, copy));
+    if (context && copy) {
+        OpenAPI_map_t *a = context->key_list->first->data, *b = copy->key_list->first->data;
+
+        CHECK(a->value != b->value && ((OpenAPI_mbs_key_info_t *)a->value)->msk != ((OpenAPI_mbs_key_info_t *)b->value)->msk);
+    }
+    if (context) smf_mbs_security_context_free(context);
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK_2, SEC_MTK_ID, SEC_MTK);
+    context = security_of(text);
+    CHECK(context && copy && smf_mbs_security_msk_differs(context, copy) && smf_mbs_security_msk_differs(NULL, copy) &&
+            smf_mbs_security_msk_differs(copy, NULL) && !smf_mbs_security_msk_differs(NULL, NULL));
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK_2);
+    if (context) smf_mbs_security_context_free(context);
+    context = security_of(text);
+    /* an MTK alone is not an MSK that differs */
+    CHECK(context && copy && !smf_mbs_security_msk_differs(context, copy));
+    if (context) smf_mbs_security_context_free(context);
+    if (copy) smf_mbs_security_context_free(copy);
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.2.1: “if security protection is applied, the multicast session security context containing MBS
+ * Service Key (MSK), MBS Traffic Key (MTK) and the corresponding key IDs.”
+ * TS 29.532 V19.3.0 clause 6.2.6.2.4: “This IE may be present if security protection is applied to the MBS Session.” */
+static void test_mbs_security_context_create(void)
+{
+    char text[600];
+    cJSON *json;
+    OpenAPI_ext_mbs_session_t *session;
+    smf_mbs_sess_t *multicast = make_session(NULL, area_1_text), *broadcast = make_session(NULL, area_1_text);
+
+    CHECK(multicast != NULL && broadcast != NULL);
+    if (!multicast || !broadcast) return;
+    ogs_free(multicast->service_type);
+    multicast->service_type = ogs_strdup("MULTICAST");
+
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK);
+    {
+        char request[800];
+
+        snprintf(request, sizeof(request), "{\"serviceType\":\"MULTICAST\",\"mbsSecurityContext\":%s}", text);
+        json = cJSON_Parse(request);
+    }
+    session = OpenAPI_ext_mbs_session_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(session && session->mbs_security_context);
+    if (!session) return;
+
+    /* a session without a context holds none */
+    CHECK(multicast->security_context == NULL && !smf_mbs_sess_take_security_context(multicast, session, false));
+    CHECK(broadcast->security_context == NULL);
+
+    /* a multicast MBS session keeps it, a broadcast MBS session has none */
+    CHECK(smf_mbs_sess_take_security_context(multicast, session, true));
+    CHECK(multicast->security_context != NULL && held_msk(multicast) && !strcmp(held_msk(multicast), SEC_MSK) &&
+            held_mtk(multicast) && !strcmp(held_mtk(multicast), SEC_MTK));
+    CHECK(!smf_mbs_sess_take_security_context(broadcast, session, false) && broadcast->security_context == NULL);
+
+    /* the request is freed with the keys the session holds still there */
+    OpenAPI_ext_mbs_session_free(session);
+    CHECK(held_msk(multicast) && !strcmp(held_msk(multicast), SEC_MSK));
+
+    smf_mbs_sess_release(multicast);
+    smf_mbs_sess_release(broadcast);
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.3.1: “if security protection is applied, the multicast session security context containing MBS
+ * Service Key (MSK), MBS Traffic Key (MTK) and the corresponding key IDs.”
+ * TS 23.247 V19.3.0 clause 7.2.6: “NOTE: The procedure is not applicable if no MSK but only the MTK is to be updated.” */
+static void test_mbs_security_context_update(void)
+{
+    char text[600];
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_mbs_update_t update;
+    OpenAPI_mbs_security_context_t *context;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+
+    CHECK(smf_mbs_update_path_is_modifiable("/mbsSecurityContext") && smf_mbs_update_path_is_modifiable("/mbsSecurityContext/keyList"));
+
+    /* the MBSF gives the context: it is kept, and the MSK is new */
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK);
+    CHECK(security_update(mbs_sess, OpenAPI_patch_operation_add, "/mbsSecurityContext", text, &update) == SMF_MBS_UPDATE_OK);
+    CHECK(update.security_changed && update.msk_changed);
+    CHECK(held_msk(mbs_sess) && !strcmp(held_msk(mbs_sess), SEC_MSK));
+
+    /* the same context again changes nothing */
+    CHECK(security_update(mbs_sess, OpenAPI_patch_operation_replace, "/mbsSecurityContext", text, &update) == SMF_MBS_UPDATE_OK);
+    CHECK(!update.security_changed && !update.msk_changed);
+
+    /* a new MTK alone is kept, and does not make the UEs be told again */
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK_2);
+    CHECK(security_update(mbs_sess, OpenAPI_patch_operation_replace, "/mbsSecurityContext", text, &update) == SMF_MBS_UPDATE_OK);
+    CHECK(update.security_changed && !update.msk_changed);
+    CHECK(held_msk(mbs_sess) && !strcmp(held_msk(mbs_sess), SEC_MSK) && held_mtk(mbs_sess) && !strcmp(held_mtk(mbs_sess), SEC_MTK_2));
+
+    /* a new MSK is kept and is told */
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK_2, SEC_MTK_ID, SEC_MTK_2);
+    CHECK(security_update(mbs_sess, OpenAPI_patch_operation_replace, "/mbsSecurityContext", text, &update) == SMF_MBS_UPDATE_OK);
+    CHECK(update.security_changed && update.msk_changed && held_msk(mbs_sess) && !strcmp(held_msk(mbs_sess), SEC_MSK_2));
+
+    /* one attribute of one key */
+    CHECK(security_update(mbs_sess, OpenAPI_patch_operation_replace, "/mbsSecurityContext/keyList/k1/mtk", "\"" SEC_MTK "\"", &update) ==
+            SMF_MBS_UPDATE_OK);
+    CHECK(update.security_changed && !update.msk_changed && held_mtk(mbs_sess) && !strcmp(held_mtk(mbs_sess), SEC_MTK));
+
+    /* a context the MB-SMF cannot read back is refused and the one held stays */
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, "AAAAAAAAAAAAAAAAAAAA", SEC_MTK_ID, SEC_MTK);
+    CHECK(security_update(mbs_sess, OpenAPI_patch_operation_replace, "/mbsSecurityContext", text, &update) ==
+            SMF_MBS_UPDATE_ERROR_INPUT_PARAMETERS);
+    CHECK(!update.security_changed && held_msk(mbs_sess) && !strcmp(held_msk(mbs_sess), SEC_MSK_2));
+    CHECK(security_update(mbs_sess, OpenAPI_patch_operation_replace, "/mbsSecurityContext", "{\"keyList\":{}}", &update) ==
+            SMF_MBS_UPDATE_ERROR_INPUT_PARAMETERS);
+    CHECK(held_msk(mbs_sess) && !strcmp(held_msk(mbs_sess), SEC_MSK_2));
+
+    /* only a check: nothing is kept */
+    {
+        OpenAPI_list_t *items = OpenAPI_list_create();
+        const char *detail = NULL;
+
+        security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK);
+        OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsSecurityContext", NULL, text));
+        CHECK(smf_mbs_sess_update_check(mbs_sess, items, &update, &detail, true) == SMF_MBS_UPDATE_OK);
+        free_patch_items(items);
+        CHECK(held_msk(mbs_sess) && !strcmp(held_msk(mbs_sess), SEC_MSK_2));
+    }
+
+    /* the other attributes of the session are not touched by it */
+    context = smf_mbs_security_context_copy(mbs_sess->security_context);
+    CHECK(security_update(mbs_sess, OpenAPI_patch_operation_add, "/contactPcfInd", "true", &update) == SMF_MBS_UPDATE_OK);
+    CHECK(!update.security_changed && !update.msk_changed && context && !smf_mbs_security_msk_differs(context, mbs_sess->security_context));
+    if (context) smf_mbs_security_context_free(context);
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.9.2: “if security protection is applied, the multicast session security context containing MBS
+ * Service Key (MSK), MBS Traffic Key (MTK) and the corresponding key IDs.”
+ * TS 29.532 V19.3.0 clause 5.3.2.11.1: “When reporting a SECURITY_INFO event:”
+ * TS 29.532 V19.3.0 clause 6.2.6.2.17: “This IE shall be present in the eventType IE indicates "SECURITY_INFO".” */
+static void test_mbs_security_context_report(void)
+{
+    char text[600];
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_mbs_ctx_subsc_t *subsc;
+    OpenAPI_context_status_event_report_t *report;
+    ogs_sbi_request_t *request;
+    cJSON *json = NULL, *rep, *keys, *key;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    subsc = smf_mbs_ctx_subsc_add(mbs_sess->tmgi, NULL, SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_SECURITY_INFO), 0,
+            "http://127.0.91.51:9000/notify", "corr-sec", NULL, "6d8e1b4a-0000-4000-8000-000000000002");
+    CHECK(subsc != NULL);
+
+    /* no security protection: nothing to report */
+    CHECK(smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_SECURITY_INFO, NULL) == NULL);
+
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK);
+    smf_mbs_sess_set_security_context(mbs_sess, security_of(text));
+    report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_SECURITY_INFO, NULL);
+    CHECK(report != NULL && report->mbs_security_context != NULL && report->event_type == OpenAPI_context_status_event_type_SECURITY_INFO);
+    CHECK(report && report->mbs_security_context && report->mbs_security_context != mbs_sess->security_context);
+
+    request = report && subsc ? smf_mbs_ctx_subsc_build_notify(subsc, report) : NULL;
+    CHECK(request != NULL);
+    if (request) {
+        rep = ctx_notify_report(request, &json);
+        CHECK(rep != NULL);
+        if (rep) {
+            CHECK_STR("SECURITY_INFO", cJSON_GetObjectItemCaseSensitive(rep, "eventType")->valuestring);
+            keys = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(rep, "mbsSecurityContext"), "keyList");
+            key = keys ? cJSON_GetObjectItemCaseSensitive(keys, "k1") : NULL;
+            CHECK(key && cJSON_GetObjectItemCaseSensitive(key, "msk") && cJSON_GetObjectItemCaseSensitive(key, "mskId") &&
+                    cJSON_GetObjectItemCaseSensitive(key, "keyDomainId"));
+            if (key && cJSON_GetObjectItemCaseSensitive(key, "msk"))
+                CHECK_STR(SEC_MSK, cJSON_GetObjectItemCaseSensitive(key, "msk")->valuestring);
+            if (key && cJSON_GetObjectItemCaseSensitive(key, "mtk"))
+                CHECK_STR(SEC_MTK, cJSON_GetObjectItemCaseSensitive(key, "mtk")->valuestring);
+        }
+        if (json) cJSON_Delete(json);
+        ogs_sbi_request_free(request);
+    }
+
+    if (subsc) smf_mbs_ctx_subsc_remove(subsc);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* TS 24.501 V19.9.0 clause 6.3.2.2 and TS 23.247 V19.3.0 clause 6.13: the UE that is accepted into a multicast MBS session that has
+ * security protection receives the keys; the PDU session modification command that updates them is built by the network.
+ * TS 23.247 V19.3.0 clause 6.13: “If the UE is authorized to join the Multicast MBS session, the SMF shall provide the multicast
+ * session security context to the UE in N1 SM container if it received the multicast session security context from the MB-SMF.”
+ * TS 23.247 V19.3.0 clause 7.2.6: “For MSK updates, the SMF also triggers PDU Session Modification procedure and provides the updated
+ * multicast session security context in the N1 SM container.” */
+/* A join of the multicast MBS session of \p tmgi, as the parser of the Requested MBS container makes it, added to \p list */
+static smf_mbs_nas_session_info_t *join_info(ogs_list_t *list, const ogs_tmgi_t *tmgi, uint8_t rejection_cause)
+{
+    smf_mbs_nas_session_info_t *info = ogs_calloc(1, sizeof(*info));
+
+    info->recognized = true;
+    info->operation = SMF_MBS_NAS_OPERATION_JOIN;
+    info->mbs_sess_found = true;
+    info->rejection_cause = rejection_cause;
+    info->tmgi = *tmgi;
+    info->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    ogs_list_add(list, &info->lnode);
+    return info;
+}
+
+/* The MBS security container of a Received MBS information (TS 24.501 V19.9.0 clause 9.11.4.31, figures 9.11.4.31.2, 9.11.4.31.10
+ * and 9.11.4.31.11): the entry that carries one sets MSCI, bit 4 of octet 5, and has it after the TMGI: the number of MBS security
+ * keys sets, then per set the octet with MTKI (0: no MTK ID and no Encrypted MTK), the key domain ID (3 octets), the MSK ID (4
+ * octets) and the MSK (16 octets); a join that is accepted of a session that holds a context gets it.
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The MSCI indicates whether the MBS security container is included in the IE or not”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The MTKI indicates whether the MTK ID and Encrypted MTK are included in the MBS security
+ * keys set or not.”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The MSK ID is 4 bytes long and is defined in 3GPP TS 33.246 [57].”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The MSK is 16 bytes long and is defined in 3GPP TS 33.246 [57].”
+ * The decision of the update is 101, the MBS security information update (octet 4 = 05), which the clause says the MD indicates:
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “the network request to update the MBS service area or the security information of multicast
+ * MBS session” */
+static void test_mbs_security_nas_container(void)
+{
+    static const uint8_t keys[] = {
+        0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f };
+    indiv_fixture_t f;
+    char text[600];
+    ogs_list_t list;
+    smf_mbs_nas_session_info_t *info;
+    uint8_t expected[9 + sizeof(keys)];
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL);
+    if (!f.mbs_sess || !f.mbs_sess->tmgi) return;
+
+    /* octet 4 and octet 5, the TMGI (its length octet, the MBMS Service ID, the PLMN) and the keys */
+    expected[2] = 6;
+    ogs_ascii_to_hex(f.mbs_sess->tmgi->mbs_service_id, (int)strlen(f.mbs_sess->tmgi->mbs_service_id), expected + 3, 3);
+    memcpy(expected + 6, &f.mbs_sess->tmgi->plmn_id, OGS_PLMN_ID_LEN);
+    memcpy(expected + 9, keys, sizeof(keys));
+
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK);
+    smf_mbs_sess_set_security_context(f.mbs_sess, security_of(text));
+
+    /* the join that is accepted: MD 010, MSCI 1 */
+    ogs_list_init(&list);
+    info = join_info(&list, f.mbs_sess->tmgi, 0);
+    expected[0] = 0x02;
+    expected[1] = 0x08;
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1);
+    CHECK(length == sizeof(expected) && buffer && memcmp(buffer, expected, sizeof(expected)) == 0);
+    if (buffer) ogs_free(buffer);
+    buffer = NULL;
+
+    /* the join that is rejected has none */
+    info->rejection_cause = 5;
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1);
+    CHECK(length == 9 && buffer && (buffer[0] & 0x07) == 0x03 && buffer[1] == 0x00);
+    if (buffer) ogs_free(buffer);
+    buffer = NULL;
+
+    /* the security information update: MD 101, with the keys of the entry */
+    info->rejection_cause = 0;
+    info->operation = SMF_MBS_NAS_OPERATION_SECURITY_UPDATE;
+    info->security_container = ogs_malloc(sizeof(keys));
+    memcpy(info->security_container, keys, sizeof(keys));
+    info->security_container_len = sizeof(keys);
+    expected[0] = 0x05;
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1);
+    CHECK(length == sizeof(expected) && buffer && memcmp(buffer, expected, sizeof(expected)) == 0);
+    if (buffer) ogs_free(buffer);
+    buffer = NULL;
+
+    /* a session without a context: the join that is accepted ends after the TMGI, MSCI 0 */
+    ogs_free(info->security_container);
+    info->security_container = NULL;
+    info->security_container_len = 0;
+    info->operation = SMF_MBS_NAS_OPERATION_JOIN;
+    smf_mbs_sess_set_security_context(f.mbs_sess, NULL);
+    CHECK(smf_mbs_nas_build_received_mbs_container(&list, &buffer, &length) == 1);
+    CHECK(length == 9 && buffer && buffer[0] == 0x02 && buffer[1] == 0x00);
+    if (buffer) ogs_free(buffer);
+
+    smf_mbs_nas_session_info_list_free(&list);
+    indiv_fixture_final(&f);
+}
+
+static void test_mbs_security_context_n1(void)
+{
+    static const uint8_t keys[] = {
+        0x01, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f };
+    indiv_fixture_t f;
+    char text[600];
+    uint16_t length = 0;
+    uint8_t *container;
+    smf_mbs_nas_session_info_t *info, *rejected;
+    ogs_list_t list;
+    ogs_pkbuf_t *pkbuf;
+    ogs_nas_5gs_message_t message;
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL);
+
+    /* no context: no container, no command */
+    CHECK(smf_mbs_security_build_nas_container(NULL, &length) == NULL && length == 0);
+    CHECK(smf_mbs_security_build_update_command(f.sess, f.mbs_sess) == NULL);
+    ogs_list_init(&list);
+    info = join_info(&list, f.mbs_sess->tmgi, 0);
+    smf_mbs_security_attach_containers(&list);
+    CHECK(info->security_container == NULL && info->security_container_len == 0);
+
+    /* the context as the NAS container carries it: the number of sets, then MTKI 0 and the key domain ID, the MSK ID and the MSK */
+    security_text(text, sizeof(text), "k1", SEC_KEY_DOMAIN_ID, SEC_MSK_ID, SEC_MSK, SEC_MTK_ID, SEC_MTK);
+    smf_mbs_sess_set_security_context(f.mbs_sess, security_of(text));
+    container = smf_mbs_security_build_nas_container(f.mbs_sess->security_context, &length);
+    CHECK(container != NULL && length == sizeof(keys) && memcmp(container, keys, sizeof(keys)) == 0);
+    if (container) ogs_free(container);
+
+    /* the join that is accepted gets it; one that is rejected does not */
+    smf_mbs_security_attach_containers(&list);
+    CHECK(info->security_container != NULL && info->security_container_len == sizeof(keys) &&
+            memcmp(info->security_container, keys, sizeof(keys)) == 0);
+    rejected = join_info(&list, f.mbs_sess->tmgi, 5);
+    smf_mbs_security_attach_containers(&list);
+    CHECK(rejected->security_container == NULL);
+
+    /* the session lost its context: the next container of the entry has none */
+    smf_mbs_sess_set_security_context(f.mbs_sess, NULL);
+    smf_mbs_security_attach_containers(&list);
+    CHECK(info->security_container == NULL && info->security_container_len == 0);
+
+    /* the command that updates the keys: PDU SESSION MODIFICATION COMMAND, PTI not assigned, the Received MBS container with the
+     * decision to update the MBS security information, the TMGI and the security container */
+    smf_mbs_sess_set_security_context(f.mbs_sess, security_of(text));
+    f.sess->pti = 7;
+    pkbuf = smf_mbs_security_build_update_command(f.sess, f.mbs_sess);
+    CHECK(pkbuf != NULL && f.sess->pti == 7);
+    if (pkbuf) {
+        memset(&message, 0, sizeof(message));
+        CHECK(ogs_nas_5gsm_decode(&message, pkbuf) == OGS_OK);
+        CHECK(message.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+                message.gsm.h.procedure_transaction_identity == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED &&
+                message.gsm.h.pdu_session_identity == f.sess->psi);
+        {
+            ogs_nas_received_mbs_container_t *received = &message.gsm.pdu_session_modification_command.received_mbs_container;
+            const uint8_t *octets = received->buffer;
+
+            CHECK(message.gsm.pdu_session_modification_command.presencemask &
+                    OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT);
+
+            CHECK(received->length == 9 + sizeof(keys) && octets && (octets[0] & 0x07) == 0x05 && (octets[1] & 0x08) == 0x08 &&
+                    memcmp(octets + 9, keys, sizeof(keys)) == 0);
+        }
+        ogs_pkbuf_free(pkbuf);
+    }
+
+    smf_mbs_nas_session_info_list_free(&list);
+    indiv_fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -9862,6 +10380,12 @@ int main(void)
     test_n19mb_tunnel_of_the_upf();
     test_refused_association_leaves_no_pdrs();
     test_leaving_takes_the_dl_pdrs_out();
+    test_mbs_security_context_check();
+    test_mbs_security_context_create();
+    test_mbs_security_context_update();
+    test_mbs_security_context_report();
+    test_mbs_security_context_n1();
+    test_mbs_security_nas_container();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
 

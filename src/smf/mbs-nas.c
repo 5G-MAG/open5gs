@@ -230,13 +230,23 @@ int smf_mbs_nas_parse_requested_mbs_container(
 #define SMF_MBS_NAS_DECISION_JOIN_ACCEPTED      0x2
 #define SMF_MBS_NAS_DECISION_JOIN_REJECTED      0x3
 #define SMF_MBS_NAS_DECISION_REMOVE_UE          0x4
+#define SMF_MBS_NAS_DECISION_SECURITY_UPDATE    0x5
+/* Octet 5 of a Received MBS information: the MBS security container indication (MSCI), bit 4 */
+#define SMF_MBS_NAS_MSCI                        0x08
 #define SMF_MBS_NAS_CAUSE_SESSION_CONTEXT_NOT_FOUND  0x5
 
 /* One Received MBS information of this SMF, in octets: octet 4, octet 5, the
  * length octet of the TMGI, the MBMS Service ID (3) and the MCC and MNC (3).
- * No IP address information, MBS service area, MBS timer or MBS security
- * container is included. */
+ * No IP address information, MBS service area or MBS timer is included; the
+ * MBS security container follows when the entry has one. */
 #define SMF_MBS_NAS_RECEIVED_INFO_LEN  (2 + 1 + 3 + OGS_PLMN_ID_LEN)
+
+static smf_mbs_nas_container_hook_f container_hook;
+
+void smf_mbs_nas_set_container_hook(smf_mbs_nas_container_hook_f hook)
+{
+    container_hook = hook;
+}
 
 int smf_mbs_nas_build_received_mbs_container(
         ogs_list_t *list, uint8_t **buffer, uint16_t *length)
@@ -244,6 +254,7 @@ int smf_mbs_nas_build_received_mbs_container(
     smf_mbs_nas_session_info_t *info = NULL;
     uint8_t *buf, *p;
     int count = 0;
+    size_t size = 0;
 
     ogs_assert(list);
     ogs_assert(buffer);
@@ -252,14 +263,19 @@ int smf_mbs_nas_build_received_mbs_container(
     *buffer = NULL;
     *length = 0;
 
+    if (container_hook)
+        container_hook(list);
+
     ogs_list_for_each(list, info) {
-        if (info->recognized)
+        if (info->recognized) {
             count++;
+            size += SMF_MBS_NAS_RECEIVED_INFO_LEN + info->security_container_len;
+        }
     }
     if (!count)
         return 0;
 
-    buf = ogs_malloc(count * SMF_MBS_NAS_RECEIVED_INFO_LEN);
+    buf = ogs_malloc(size);
     ogs_assert(buf);
     p = buf;
 
@@ -279,14 +295,17 @@ int smf_mbs_nas_build_received_mbs_container(
                 decision = SMF_MBS_NAS_DECISION_JOIN_REJECTED;
                 cause = SMF_MBS_NAS_CAUSE_SESSION_CONTEXT_NOT_FOUND;
             }
+        } else if (info->operation == SMF_MBS_NAS_OPERATION_SECURITY_UPDATE) {
+            decision = SMF_MBS_NAS_DECISION_SECURITY_UPDATE;
         } else {
             decision = SMF_MBS_NAS_DECISION_REMOVE_UE;
         }
 
         /* Octet 4: Rejection cause (bits 6 to 8), MSAI 0 (bits 4 and 5), MBS
-         * decision (bits 1 to 3). Octet 5: IPAE, MTI, MSCI and IPAT 0. */
+         * decision (bits 1 to 3). Octet 5: IPAE, MTI and IPAT 0, MSCI 1 with a
+         * MBS security container. */
         *p++ = (uint8_t)((cause << 5) | decision);
-        *p++ = 0;
+        *p++ = info->security_container_len ? SMF_MBS_NAS_MSCI : 0;
         /* The TMGI from octet 2 of TS 24.008 figure 10.5.154, with the PLMN. */
         *p++ = SMF_MBS_NAS_TMGI_CONTENT_LEN_WITH_PLMN;
         ogs_ascii_to_hex(info->tmgi.mbs_service_id,
@@ -294,6 +313,10 @@ int smf_mbs_nas_build_received_mbs_container(
         p += 3;
         memcpy(p, &info->tmgi.plmn_id, OGS_PLMN_ID_LEN);
         p += OGS_PLMN_ID_LEN;
+        if (info->security_container_len) {
+            memcpy(p, info->security_container, info->security_container_len);
+            p += info->security_container_len;
+        }
     }
 
     *buffer = buf;
@@ -313,6 +336,12 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list)
 
         if (info->recognized && info->tmgi.mbs_service_id)
             ogs_free(info->tmgi.mbs_service_id);
+
+        if (info->security_container) {
+            /* the keys do not stay in the freed memory */
+            memset(info->security_container, 0, info->security_container_len);
+            ogs_free(info->security_container);
+        }
 
         ogs_free(info);
     }

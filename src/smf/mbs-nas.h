@@ -26,11 +26,20 @@
 extern "C" {
 #endif
 
+/* The hook that smf_mbs_nas_build_received_mbs_container() calls with its list before it builds the container, so that the entries
+ * of the joins it accepts get their security_container from the MBS sessions this SMF holds; NULL for none. It is set where the
+ * first security context is stored, so that this file needs nothing of the SMF context (a unit test links it alone). */
+typedef void (*smf_mbs_nas_container_hook_f)(ogs_list_t *list);
+void smf_mbs_nas_set_container_hook(smf_mbs_nas_container_hook_f hook);
+
 /* TS 24.501 clause 9.11.4.30, "MBS operation" field of one multicast MBS
  * session information entry. */
 typedef enum {
     SMF_MBS_NAS_OPERATION_JOIN = 1,
     SMF_MBS_NAS_OPERATION_LEAVE = 2,
+    /* Not an operation of a UE: the network gives the UE the updated security information of a multicast MBS session
+     * it joined (the Received MBS information with the decision "MBS security information update"). */
+    SMF_MBS_NAS_OPERATION_SECURITY_UPDATE = 3,
 } smf_mbs_nas_operation_e;
 
 /* One "multicast MBS session information" entry (TS 24.501 clause 9.11.4.30)
@@ -50,6 +59,14 @@ typedef struct smf_mbs_nas_session_info_s {
                                            * (ogs_strdup()), same allocation
                                            * convention as
                                            * ogs_ngap_ASN_to_5gs_tmgi() */
+
+    /* The MBS security container of the Received MBS information of this entry (TS 24.501 V19.9.0 clause 9.11.4.31): the
+     * number of MBS security keys sets and the sets. It follows the TMGI and sets MSCI. The hook of
+     * smf_mbs_nas_set_container_hook() gives it to a join that is accepted, and the caller that tells the UE the security
+     * information update (SMF_MBS_NAS_OPERATION_SECURITY_UPDATE, decision "MBS security information update") sets it.
+     * NULL, with length 0, for none; freed, after it is overwritten, with the entry. */
+    uint8_t *security_container;
+    uint16_t security_container_len;
 
     /* Set by the caller for a join of a session found that it refuses: the
      * Rejection cause of its Received MBS information (TS 24.501 V19.9.0

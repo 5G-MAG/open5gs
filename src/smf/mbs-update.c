@@ -21,6 +21,7 @@
 
 #include "context.h"
 #include "mbs-update.h"
+#include "mbs-security.h"
 #include "nmbsmf-handler.h"
 
 /* ---- RFC 6902 ---- */
@@ -578,7 +579,7 @@ bool smf_mbs_sess_select_fsa_ids(smf_mbs_sess_t *mbs_sess)
 bool smf_mbs_update_path_is_modifiable(const char *path)
 {
     static const char *const attributes[] = { "/mbsServiceArea", "/mbsServInfo", "/mbsFsaIdList", "/contactPcfInd",
-        "/nrRedCapUeInfo" };
+        "/nrRedCapUeInfo", "/mbsSecurityContext" };
     size_t i;
 
     if (!path)
@@ -590,6 +591,14 @@ bool smf_mbs_update_path_is_modifiable(const char *path)
             return true;
     }
     return false;
+}
+
+/* Whether the document holds an mbsSecurityContext */
+static bool member_is_security(cJSON *doc)
+{
+    cJSON *member = cJSON_GetObjectItemCaseSensitive(doc, "mbsSecurityContext");
+
+    return member && !cJSON_IsNull(member);
 }
 
 static bool fsa_ids_equal(const ogs_list_t *current, char **ids, int num)
@@ -628,6 +637,7 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
     int num_fsa_ids = 0, i;
     bool has_contact_pcf_ind = false, contact_pcf_ind = false;
     smf_mbs_nr_red_cap_e nr_red_cap = SMF_MBS_NR_RED_CAP_NONE;
+    OpenAPI_mbs_security_context_t *security = NULL;
     char *area_json = NULL, *serv_info_json = NULL;
     bool has_area = false, has_serv_info = false;
     bool flows_replaced = false;
@@ -669,6 +679,12 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
             "NON_REDCAP_UE_ONLY" };
 
         cJSON_AddItemToObject(doc, "nrRedCapUeInfo", cJSON_CreateString(values[mbs_sess->nr_red_cap_ue_info]));
+    }
+    if (mbs_sess->security_context) {
+        cJSON *current = OpenAPI_mbs_security_context_convertToJSON(mbs_sess->security_context);
+
+        if (current)
+            cJSON_AddItemToObject(doc, "mbsSecurityContext", current);
     }
 
     /* the items that name what an Update modifies, in their order */
@@ -799,6 +815,22 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         nr_red_cap = smf_mbs_nr_red_cap_from_string(member->valuestring);
     }
 
+    /* A multicast MBS session's security context that the request leaves is read back as it is stored and reported, so one the
+     * MB-SMF could not read back is an erroneous result.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.3.1. */
+    member = cJSON_GetObjectItemCaseSensitive(doc, "mbsSecurityContext");
+    if (member && !cJSON_IsNull(member)) {
+        const char *security_detail = NULL;
+
+        security = OpenAPI_mbs_security_context_parseFromJSON(member);
+        if (!security || !smf_mbs_security_context_check(security, &security_detail)) {
+            if (detail)
+                *detail = security_detail ? security_detail : "[mbsSecurityContext] is not an MbsSecurityContext";
+            result = SMF_MBS_UPDATE_ERROR_INPUT_PARAMETERS;
+            goto done;
+        }
+    }
+
     /* Only asked whether the result is acceptable: nothing is applied, and the service information the request leaves
      * is given */
     if (check_only) {
@@ -892,6 +924,25 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
     mbs_sess->contact_pcf_ind = contact_pcf_ind;
     mbs_sess->nr_red_cap_ue_info = nr_red_cap;
 
+    /* The keys the MBS session holds are replaced when any of them changed; only an MSK that changed needs the UEs to be told
+     * again (an MTK is not given to them in the N1 SM container).
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+    {
+        cJSON *current = mbs_sess->security_context ?
+            OpenAPI_mbs_security_context_convertToJSON(mbs_sess->security_context) : NULL;
+        bool same = (!current && !member_is_security(doc)) || (current && member_is_security(doc) &&
+                cJSON_Compare(current, cJSON_GetObjectItemCaseSensitive(doc, "mbsSecurityContext"), true));
+
+        if (current)
+            cJSON_Delete(current);
+        update->security_changed = !same;
+        update->msk_changed = smf_mbs_security_msk_differs(mbs_sess->security_context, security);
+        if (update->security_changed) {
+            smf_mbs_sess_set_security_context(mbs_sess, security);
+            security = NULL;
+        }
+    }
+
 done:
     (void)flows_replaced;
     qos_flows_free(&new_flows);
@@ -907,6 +958,8 @@ done:
         ogs_free(serv_info_json);
     if (fsa_ids)
         ogs_free(fsa_ids);
+    if (security)
+        smf_mbs_security_context_free(security);
     if (doc)
         cJSON_Delete(doc);
     if (modifications)

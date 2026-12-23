@@ -28,7 +28,8 @@ extern "C" {
 
 /* The modification of an MBS session by an Nmbsmf_MBSSession Update (TS 29.532 V18.6.0 cl. 5.3.2.3.1): the
  * attributes of the representation the clause lets the consumer modify and this MB-SMF models are the MBS
- * service area, the MBS service information, the list of MBS FSA IDs, contactPcfInd and nrRedCapUeInfo. */
+ * service area, the MBS service information, the list of MBS FSA IDs, contactPcfInd, nrRedCapUeInfo and the security context of
+ * a multicast MBS session. */
 
 typedef enum smf_mbs_update_result_e {
     SMF_MBS_UPDATE_OK = 0,
@@ -49,6 +50,8 @@ typedef struct smf_mbs_update_s {
     bool contact_pcf_ind_changed;
     smf_mbs_flow_change_t flow_change;
     bool n2_info_changed;       /* the N2 MBS Session Management information is another one: QoS flows, FSA IDs */
+    bool security_changed;      /* the security context of the multicast MBS session is another one */
+    bool msk_changed;           /* an MSK of it is another one (an MTK that changed alone does not set this) */
 } smf_mbs_update_t;
 
 /* Whether \p id is an MBS FSA ID: six hexadecimal digits (TS 29.571 V18.12.0 MbsFsaId, pattern '^[A-Fa-f0-9]{6}$') */
@@ -69,7 +72,7 @@ bool smf_mbs_fsa_id_configure(const char *id);
 bool smf_mbs_sess_select_fsa_ids(smf_mbs_sess_t *mbs_sess);
 
 /* Whether the patch path names an attribute smf_mbs_sess_update() applies: the first segment is mbsServiceArea,
- * mbsServInfo, mbsFsaIdList, contactPcfInd or nrRedCapUeInfo. */
+ * mbsServInfo, mbsFsaIdList, contactPcfInd, nrRedCapUeInfo or mbsSecurityContext. */
 bool smf_mbs_update_path_is_modifiable(const char *path);
 
 /* Applies the patch items to the representation of the MBS session and, if the result is acceptable, to the

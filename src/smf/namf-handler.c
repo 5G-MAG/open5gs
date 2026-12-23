@@ -72,6 +72,8 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
     /* Same shape again: the SMF pushed N2 content on its own initiative with nothing waiting on a
      * stream, and this switch branches on the AMF's generic status and cause, never on why. */
     case SMF_MBS_SESSION_ACTIVATION:
+    /* And again for the N1 SM container of an MBS security information update. */
+    case SMF_MBS_SECURITY_UPDATE:
         N1N2MessageTransferRspData = recvmsg->N1N2MessageTransferRspData;
         if (!N1N2MessageTransferRspData) {
             ogs_error("No N1N2MessageTransferRspData [status:%d]",

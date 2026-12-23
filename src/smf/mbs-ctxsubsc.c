@@ -20,6 +20,7 @@
 #include "context.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-update.h"
+#include "mbs-security.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 
@@ -285,6 +286,7 @@ OpenAPI_context_status_event_report_t *smf_mbs_ctx_event_report_build(smf_mbs_se
     OpenAPI_mbs_service_area_t *area = NULL;
     OpenAPI_list_t *area_list = NULL;
     OpenAPI_multicast_transport_address_change_info_t *transport = NULL;
+    OpenAPI_mbs_security_context_t *security = NULL;
 
     ogs_assert(mbs_sess);
 
@@ -318,13 +320,20 @@ OpenAPI_context_status_event_report_t *smf_mbs_ctx_event_report_build(smf_mbs_se
         break;
     case OpenAPI_context_status_event_type_SESSION_RELEASE:
         break;
+    case OpenAPI_context_status_event_type_SECURITY_INFO:
+        /* The multicast session security context, when security protection is applied; with none there is
+         * nothing to report.
+         * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.17. */
+        security = smf_mbs_security_context_copy(mbs_sess->security_context);
+        if (!security)
+            return NULL;
+        break;
     default:
-        /* SECURITY_INFO: no security protection is applied by this MB-SMF */
         return NULL;
     }
 
     return OpenAPI_context_status_event_report_create(event_type, ogs_sbi_gmtime_string(ogs_time_now()), qos_info,
-            status_info, false, area, area_list, transport, NULL);
+            status_info, false, area, area_list, transport, security);
 }
 
 ogs_sbi_request_t *smf_mbs_ctx_subsc_build_notify(smf_mbs_ctx_subsc_t *subsc,
