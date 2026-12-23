@@ -75,6 +75,14 @@ amf_mbs_ran_failure_unit_exe = executable('amf-mbs-ran-failure',
 
 test('amf-mbs-ran-failure', amf_mbs_ran_failure_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_path_switch_ack_unit_exe = executable('amf-path-switch-ack',
+    sources : files('amf-path-switch-ack-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-path-switch-ack', amf_path_switch_ack_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_mbs_n2_transfer_unit_exe = executable('amf-mbs-n2-transfer',
     sources : files('amf-mbs-n2-transfer-test.c'),
     include_directories : include_directories('../../src/amf'),
