@@ -435,6 +435,55 @@ static void test_ue_mbs_assistance_info_follows_the_pp_data(void)
     CHECK(!assistance_of(&sd));
 }
 
+/* The mbsSessionIdList of the 5MBS subscription data of the record, as a JSON array (NULL when there is none) */
+static cJSON *allowed_sessions_of(ogs_subscription_data_t *sd)
+{
+    OpenAPI_mbs_subscription_data_t *data = udr_mbs_subscription_data_build(sd);
+    cJSON *json = data ? OpenAPI_mbs_subscription_data_convertToJSON(data) : NULL;
+    cJSON *list = json ? cJSON_DetachItemFromObjectCaseSensitive(json, "mbsSessionIdList") : NULL;
+
+    cJSON_Delete(json);
+    udr_mbs_subscription_data_free(data);
+    return list;
+}
+
+/*
+ * Cases 26e08bac20a4 and 48e1e59a5ffd: the MBS Session Authorization information that was provisioned in the PpData of the UE
+ * is part of its MBS subscription data (the sessions that the UE is allowed to join).
+ * TS 23.247 V19.3.0 clause 7.2.9: “If the AF is authorised by the UDM to provision the MBS Session Authorization information, the UDM resolves the GPSI of each MBS session group member to SUPI, and requests to create, update or delete the provisioned MBS Session Authorization information as part of the MBS subscription data for each SUPI via Nudr_DM_Create/Update/Delete Request message, and the message includes the provisioned MBS Session Authorization information.”
+ * TS 29.503 V19.7.0 clause 6.1.6.2.84: “If present, this IE identifies the MBS Session(s) that the UE is allowed to join.”
+ */
+static void test_mbs_session_id_list_follows_the_pp_data(void)
+{
+    ogs_subscription_data_t sd;
+    cJSON *list;
+
+    record_with_pp_data(&sd, "{\"5mbsAuthorizationInfo\":{\"5mbsSessionIds\":[" SESSION_A "]}}");
+    sd.mbs_allowed = true;
+    list = allowed_sessions_of(&sd);
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+    CHECK(list && is_tmgi(cJSON_GetArrayItem(list, 0), "00000a", "999", "70"));
+    cJSON_Delete(list);
+
+    /* a session that the subscriber document lists as well is given once, the other one is added */
+    record_with_pp_data(&sd, "{\"5mbsAuthorizationInfo\":{\"5mbsSessionIds\":[" SESSION_A "]}}");
+    sd.mbs_allowed = true;
+    set_id(&sd.mbs_allowed_session_id[0], "00000a", "999", "70");
+    set_id(&sd.mbs_allowed_session_id[1], "00000b", "999", "70");
+    sd.num_of_mbs_allowed_session_id = 2;
+    list = allowed_sessions_of(&sd);
+    CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 2);
+    cJSON_Delete(list);
+
+    /* no PpData, a PpData without the attribute, a PpData that is not JSON: what the record lists, nothing else */
+    record_with_pp_data(&sd, NULL);
+    CHECK(!allowed_sessions_of(&sd));
+    record_with_pp_data(&sd, "{\"mbsAssistanceInfo\":{\"mbsSessionId\":" SESSION_A "}}");
+    CHECK(!allowed_sessions_of(&sd));
+    record_with_pp_data(&sd, "not json");
+    CHECK(!allowed_sessions_of(&sd));
+}
+
 int main(void)
 {
     ogs_core_initialize();
@@ -448,6 +497,7 @@ int main(void)
     test_f09606f43062_0699adc02ddd_mbsr_location();
     test_354b5c1b5e5d_c00e023bf5cd_1a39798c7aaf_mbsr_time();
     test_ue_mbs_assistance_info_follows_the_pp_data();
+    test_mbs_session_id_list_follows_the_pp_data();
 
     ogs_core_terminate();
     printf("udr-mbs-subscription: %d checks, %d failed\n", checks, failures);

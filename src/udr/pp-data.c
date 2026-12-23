@@ -136,29 +136,43 @@ void udr_pp_data_get(udr_pp_data_store_t *store, const char *ue_id, udr_mbs_grou
     answer->content = json ? json : ogs_strdup("{}");
 }
 
+/* An MbsSessionId has a TMGI or an SSM (TS 29.571 clause 5.9.4.1) */
+static bool session_id_is_valid(const cJSON *session)
+{
+    return cJSON_IsObject(session) &&
+            (cJSON_GetObjectItemCaseSensitive(session, "tmgi") || cJSON_GetObjectItemCaseSensitive(session, "ssm"));
+}
+
 /*
- * What the PpData must be after a modification: a PpData of the data model, and, for mbsAssistanceInfo, an MBS Session ID that
- * has a TMGI or an SSM and a list of GPSIs of at least one when there is one.
- * Basis: 3GPP TS 29.503 V19.7.0, clause 6.5.6.2.27.
+ * What the PpData must be after a modification: a PpData of the data model; for mbsAssistanceInfo, an MBS Session ID that has a
+ * TMGI or an SSM and a list of GPSIs of at least one when there is one; for 5mbsAuthorizationInfo, a list of at least one MBS
+ * Session ID.
+ * Basis: 3GPP TS 29.503 V19.7.0, clauses 6.5.6.2.27 and 6.5.6.2.22.
  */
 static bool pp_data_is_valid(cJSON *doc)
 {
     OpenAPI_pp_data_t *pp_data;
-    cJSON *info = cJSON_GetObjectItemCaseSensitive(doc, "mbsAssistanceInfo"), *session, *list, *gpsi;
+    cJSON *info, *auth, *session, *list, *gpsi;
 
     if (!cJSON_IsObject(doc)) return false;
+    info = cJSON_GetObjectItemCaseSensitive(doc, "mbsAssistanceInfo");
+    auth = cJSON_GetObjectItemCaseSensitive(doc, "5mbsAuthorizationInfo");
     if (info) {
         if (!cJSON_IsObject(info)) return false;
-        session = cJSON_GetObjectItemCaseSensitive(info, "mbsSessionId");
-        if (!cJSON_IsObject(session) ||
-                (!cJSON_GetObjectItemCaseSensitive(session, "tmgi") && !cJSON_GetObjectItemCaseSensitive(session, "ssm")))
-            return false;
+        if (!session_id_is_valid(cJSON_GetObjectItemCaseSensitive(info, "mbsSessionId"))) return false;
         list = cJSON_GetObjectItemCaseSensitive(info, "assistanceInfo");
         if (list) {
             if (!cJSON_IsArray(list) || cJSON_GetArraySize(list) < 1) return false;
             cJSON_ArrayForEach(gpsi, list)
                 if (!cJSON_IsString(gpsi) || !*gpsi->valuestring) return false;
         }
+    }
+    if (auth) {
+        if (!cJSON_IsObject(auth)) return false;
+        list = cJSON_GetObjectItemCaseSensitive(auth, "5mbsSessionIds");
+        if (!cJSON_IsArray(list) || cJSON_GetArraySize(list) < 1) return false;
+        cJSON_ArrayForEach(session, list)
+            if (!session_id_is_valid(session)) return false;
     }
     pp_data = OpenAPI_pp_data_parseFromJSON(doc);
     if (!pp_data) return false;

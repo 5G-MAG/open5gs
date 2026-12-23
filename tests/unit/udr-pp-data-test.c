@@ -4,7 +4,8 @@
  * database store (assumption A-D9) has the same interface.
  *
  * It backs the cases of card 426 (board 84) about the MBS Session Assistance Information in PpData: 1e57a2f42964 (the
- * attribute mbsAssistanceInfo), 36e261c8f12c (its mbsSessionId) and 5a753e69c674 (its assistanceInfo).
+ * attribute mbsAssistanceInfo), 36e261c8f12c (its mbsSessionId) and 5a753e69c674 (its assistanceInfo); 26e08bac20a4 (attribute
+ * 5mbsAuthorizationInfo) and 48e1e59a5ffd (its 5mbsSessionIds).
  *
  * Self-contained (its own main): `meson test udr-pp-data`.
  */
@@ -204,6 +205,45 @@ static void test_5a753e69c674_assistance_info_is_a_list_of_gpsis(void)
     ogs_free(body);
 }
 
+/*
+ * Cases 26e08bac20a4 (card 422, shall: the attribute 5mbsAuthorizationInfo) and 48e1e59a5ffd (shall: its 5mbsSessionIds, 1..N).
+ * TS 29.503 V19.7.0 clause 6.5.6.2.2: “When present, this IE shall include the 5MBS Session Authorization Information as specified in TS 23.247 [59]”
+ * TS 29.503 V19.7.0 clause 6.5.6.2.22: “5MBS Session Identifiers (TMGI or SSM)”
+ */
+static void test_26e08bac20a4_48e1e59a5ffd_5mbs_authorization_info(void)
+{
+    cJSON *data, *info, *ids;
+    char *body = ogs_msprintf("[{\"op\":\"add\",\"path\":\"/5mbsAuthorizationInfo\",\"value\":{\"5mbsSessionIds\":[%s]}}]", SESSION);
+
+    call("PATCH", UE1, body);
+    ogs_free(body);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    data = get(UE1);
+    info = data ? cJSON_GetObjectItemCaseSensitive(data, "5mbsAuthorizationInfo") : NULL;
+    ids = info ? cJSON_GetObjectItemCaseSensitive(info, "5mbsSessionIds") : NULL;
+    CHECK(cJSON_IsArray(ids) && cJSON_GetArraySize(ids) == 1);
+    cJSON_Delete(data);
+
+    /* the list is mandatory and 1..N, each member has a TMGI or an SSM */
+    call("PATCH", UE2, "[{\"op\":\"add\",\"path\":\"/5mbsAuthorizationInfo\",\"value\":{}}]");
+    CHECK(answer.status == UDR_PP_DATA_STATUS_UNPROCESSABLE);
+    call("PATCH", UE2, "[{\"op\":\"add\",\"path\":\"/5mbsAuthorizationInfo\",\"value\":{\"5mbsSessionIds\":[]}}]");
+    CHECK(answer.status == UDR_PP_DATA_STATUS_UNPROCESSABLE);
+    call("PATCH", UE2, "[{\"op\":\"add\",\"path\":\"/5mbsAuthorizationInfo\",\"value\":{\"5mbsSessionIds\":[{}]}}]");
+    CHECK(answer.status == UDR_PP_DATA_STATUS_UNPROCESSABLE);
+    call("PATCH", UE2, "[{\"op\":\"add\",\"path\":\"/5mbsAuthorizationInfo\",\"value\":{\"5mbsSessionIds\":[\"x\"]}}]");
+    CHECK(answer.status == UDR_PP_DATA_STATUS_UNPROCESSABLE);
+    data = get(UE2);
+    CHECK(cJSON_IsObject(data) && !cJSON_GetObjectItemCaseSensitive(data, "5mbsAuthorizationInfo"));
+    cJSON_Delete(data);
+
+    call("PATCH", UE1, "[{\"op\":\"remove\",\"path\":\"/5mbsAuthorizationInfo\"}]");
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    data = get(UE1);
+    CHECK(cJSON_IsObject(data) && !cJSON_GetObjectItemCaseSensitive(data, "5mbsAuthorizationInfo"));
+    cJSON_Delete(data);
+}
+
 /* The patch is applied as a whole or not at all; what is not a patch, or not an operation of one, is refused */
 static void test_patch_is_all_or_nothing_and_checked(void)
 {
@@ -251,6 +291,7 @@ int main(void)
         test_1e57a2f42964_mbs_assistance_info_in_pp_data();
         test_36e261c8f12c_mbs_session_id_is_mandatory();
         test_5a753e69c674_assistance_info_is_a_list_of_gpsis();
+        test_26e08bac20a4_48e1e59a5ffd_5mbs_authorization_info();
         test_patch_is_all_or_nothing_and_checked();
         udr_pp_data_store_memory_final(store);
     }

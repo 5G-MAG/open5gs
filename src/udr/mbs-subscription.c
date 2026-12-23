@@ -112,9 +112,41 @@ static bool list_has_session(OpenAPI_list_t *list, OpenAPI_mbs_session_id_t *id)
     return found;
 }
 
+/*
+ * The MBS Session IDs of the 5mbsAuthorizationInfo in the PpData of the UE are added to the list: the sessions that the AF
+ * authorized for it, as part of its MBS subscription data. A session that the list has is not added again.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.9.
+ */
+static OpenAPI_list_t *add_pp_data_authorized_sessions(const ogs_subscription_data_t *subscription_data, OpenAPI_list_t *list)
+{
+    cJSON *pp_data, *auth, *ids, *session;
+
+    if (!subscription_data->pp_data)
+        return list;
+    pp_data = cJSON_Parse(subscription_data->pp_data);
+    auth = pp_data ? cJSON_GetObjectItemCaseSensitive(pp_data, "5mbsAuthorizationInfo") : NULL;
+    ids = auth ? cJSON_GetObjectItemCaseSensitive(auth, "5mbsSessionIds") : NULL;
+    cJSON_ArrayForEach(session, ids) {
+        OpenAPI_mbs_session_id_t *id = cJSON_IsObject(session) ? OpenAPI_mbs_session_id_parseFromJSON(session) : NULL;
+
+        if (!id)
+            continue;
+        if (!list) {
+            list = OpenAPI_list_create();
+            ogs_assert(list);
+        }
+        if (list_has_session(list, id))
+            OpenAPI_mbs_session_id_free(id);
+        else
+            OpenAPI_list_add(list, id);
+    }
+    cJSON_Delete(pp_data);
+    return list;
+}
+
 OpenAPI_mbs_subscription_data_t *udr_mbs_subscription_data_build(const ogs_subscription_data_t *subscription_data)
 {
-    OpenAPI_list_t *assistance = NULL;
+    OpenAPI_list_t *assistance = NULL, *allowed = NULL;
     OpenAPI_mbs_session_id_t *from_pp_data = NULL;
 
     ogs_assert(subscription_data);
@@ -140,11 +172,10 @@ OpenAPI_mbs_subscription_data_t *udr_mbs_subscription_data_build(const ogs_subsc
      * list), whether or not the UE is allowed to join.
      * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.84.
      */
-    return OpenAPI_mbs_subscription_data_create(
-            true, subscription_data->mbs_allowed,
-            session_id_list_build(subscription_data->mbs_allowed_session_id,
-                subscription_data->num_of_mbs_allowed_session_id),
-            assistance);
+    allowed = session_id_list_build(subscription_data->mbs_allowed_session_id,
+            subscription_data->num_of_mbs_allowed_session_id);
+    allowed = add_pp_data_authorized_sessions(subscription_data, allowed);
+    return OpenAPI_mbs_subscription_data_create(true, subscription_data->mbs_allowed, allowed, assistance);
 }
 
 void udr_mbs_subscription_data_free(OpenAPI_mbs_subscription_data_t *data)
