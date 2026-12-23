@@ -756,6 +756,300 @@ static void test_mbs_session_list_kept_by_the_nrf(void)
     ogs_sbi_nf_instance_remove(mbsmf);
 }
 
+/* an MB-SMF as the NRF holds it after the registration: the profile built, sent as JSON and handled by the NRF side */
+static ogs_sbi_nf_instance_t *registered_mb_smf(const char *id, const char *info_key)
+{
+    ogs_sbi_nf_instance_t *mbsmf, *stored = NULL;
+    ogs_sbi_nf_info_t *nf_info;
+    OpenAPI_nf_profile_t *profile, *parsed = NULL;
+    char *text;
+    cJSON *json, *list, *item;
+
+    mbsmf = ogs_sbi_nf_instance_add();
+    if (!mbsmf)
+        return NULL;
+    ogs_sbi_nf_instance_set_id(mbsmf, (char *)id);
+    ogs_sbi_nf_instance_set_type(mbsmf, OpenAPI_nf_type_MB_SMF);
+    ogs_sbi_nf_instance_set_status(mbsmf, OpenAPI_nf_status_REGISTERED);
+    nf_info = ogs_sbi_nf_info_add(&mbsmf->nf_info_list, OpenAPI_nf_type_MB_SMF);
+    nf_info->mb_smf.served.num_of_slice = 1;
+    nf_info->mb_smf.served.slice[0].s_nssai.sst = 1;
+    nf_info->mb_smf.served.slice[0].s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    nf_info->mb_smf.served.slice[0].num_of_dnn = 1;
+    nf_info->mb_smf.served.slice[0].dnn[0] = ogs_strdup("internet");
+
+    profile = ogs_nnrf_nfm_build_nf_profile(mbsmf, OpenAPI_service_name_NULL, NULL, false);
+    if (profile) {
+        json = OpenAPI_nf_profile_convertToJSON(profile);
+        text = json ? cJSON_PrintUnformatted(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        ogs_nnrf_nfm_free_nf_profile(profile);
+        json = text ? cJSON_Parse(text) : NULL;
+        if (text)
+            cJSON_free(text);
+        /* the NF that registers names its MbSmfInfo as it likes */
+        list = json ? cJSON_GetObjectItemCaseSensitive(json, "mbSmfInfoList") : NULL;
+        item = list ? list->child : NULL;
+        if (item) {
+            cJSON_DetachItemViaPointer(list, item);
+            cJSON_AddItemToObject(list, info_key, item);
+        }
+        parsed = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+    }
+    ogs_sbi_nf_instance_remove(mbsmf);
+    if (!parsed)
+        return NULL;
+
+    stored = ogs_sbi_nf_instance_add();
+    if (stored) {
+        ogs_sbi_nf_instance_set_id(stored, parsed->nf_instance_id);
+        if (ogs_nnrf_nfm_handle_nf_profile(stored, parsed) == false) {
+            ogs_sbi_nf_instance_remove(stored);
+            stored = NULL;
+        }
+    }
+    OpenAPI_nf_profile_free(parsed);
+    return stored;
+}
+
+/* what the NRF does with the NFUpdate that an NF sends: built, serialised, parsed again, applied; returns the HTTP status (0: applied) */
+static int nf_update_mbs_session(ogs_sbi_nf_instance_t *stored, OpenAPI_patch_operation_e op,
+        const char *info_key, const char *session_key, const char *value)
+{
+    ogs_sbi_request_t *request = ogs_nnrf_nfm_build_mb_smf_session_update_for(stored, op, info_key, session_key, value);
+    ogs_sbi_message_t message;
+    const char *detail = NULL;
+    int status = -1;
+
+    CHECK(request != NULL);
+    if (!request)
+        return -1;
+    CHECK_STR(OGS_SBI_HTTP_METHOD_PATCH, request->h.method);
+    CHECK_STR(stored->id, request->h.resource.component[1]);
+    if (!request->h.uri)
+        request->h.uri = ogs_msprintf("/nnrf-nfm/v1/nf-instances/%s", stored->id);
+    memset(&message, 0, sizeof(message));
+    CHECK(ogs_sbi_parse_request(&message, request) == OGS_OK);
+    CHECK(message.PatchItemList != NULL && message.PatchItemList->count == 1);
+    if (message.PatchItemList)
+        status = ogs_nnrf_handle_mb_smf_patch(stored, message.PatchItemList, true, &detail);
+    ogs_sbi_message_free(&message);
+    ogs_sbi_request_free(request);
+    return status;
+}
+
+static void free_patch_items(OpenAPI_list_t *items)
+{
+    OpenAPI_lnode_t *node;
+
+    OpenAPI_list_for_each(items, node)
+        OpenAPI_patch_item_free(node->data);
+    OpenAPI_list_free(items);
+}
+
+static const char *const upd_tmgi_session =
+    "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000123\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}";
+static const char *const upd_ssm_session =
+    "{\"mbsSessionId\":{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}}}";
+static const char *const upd_area_session =
+    "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000123\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+    "\"mbsAreaSessions\":{\"1\":{\"areaSessionId\":1,\"mbsServiceArea\":{\"taiList\":"
+    "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"}]}}}}";
+
+static const ogs_sbi_mb_smf_info_t *mb_smf_of(ogs_sbi_nf_instance_t *stored)
+{
+    ogs_sbi_nf_info_t *nf_info = ogs_sbi_nf_info_find(&stored->nf_info_list, OpenAPI_nf_type_MB_SMF);
+
+    return nf_info ? &nf_info->mb_smf : NULL;
+}
+
+static const ogs_sbi_mbs_session_entry_t *kept_session(ogs_sbi_nf_instance_t *stored, const char *key)
+{
+    const ogs_sbi_mb_smf_info_t *info = mb_smf_of(stored);
+    int i;
+
+    for (i = 0; info && i < info->num_of_mbs_session; i++)
+        if (strcmp(info->mbs_session[i].key, key) == 0)
+            return &info->mbs_session[i];
+    return NULL;
+}
+
+/*
+ * The NRF takes the NFUpdate (HTTP PATCH of the NF profile) with which an MB-SMF adds, replaces and deletes the MBS sessions of the
+ * mbsSessionList of its MbSmfInfo, one operation on one entry of the map, and keeps the profile it returns in step.
+ *
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “This partial update shall be used to add/delete/replace individual parameters of the NF Instance, and also to add/delete/replace any of the services (and their parameters) offered by the NF Instance.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.85: “The key of the map shall be a (unique) valid JSON string per clause 7 of IETF RFC 8259 [22], with a maximum of 32 characters.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.87: “The key of the map shall be the areaSessionId.”
+ */
+static void test_mbs_session_list_updated_by_nfupdate(void)
+{
+    ogs_sbi_nf_instance_t *stored = registered_mb_smf("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c010", "1");
+    const ogs_sbi_mb_smf_info_t *info;
+    OpenAPI_nf_profile_t *again;
+
+    CHECK(stored != NULL);
+    if (!stored)
+        return;
+    info = mb_smf_of(stored);
+    CHECK(info != NULL && info->num_of_mbs_session == 0);
+    /* the NRF keeps the key the MbSmfInfo was registered under, and answers with it */
+    CHECK(info != NULL && info->key != NULL && strcmp(info->key, "1") == 0);
+
+    /* the first session: the whole list is added (the list is 1..N, it does not exist without a session) */
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", NULL,
+            "{\"tmgi-000123-00101\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000123\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}}") == 0);
+    info = mb_smf_of(stored);
+    CHECK(info != NULL && info->num_of_mbs_session == 1);
+    CHECK(kept_session(stored, "tmgi-000123-00101") != NULL);
+
+    /* a further session: one entry added */
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", "ssm4-0a000001-e8010101", upd_ssm_session) == 0);
+    info = mb_smf_of(stored);
+    CHECK(info != NULL && info->num_of_mbs_session == 2);
+    CHECK(kept_session(stored, "ssm4-0a000001-e8010101") != NULL);
+    CHECK(kept_session(stored, "ssm4-0a000001-e8010101") != NULL &&
+            strstr(kept_session(stored, "ssm4-0a000001-e8010101")->json, "232.1.1.1") != NULL);
+
+    /* an entry replaced: the session with an area session, keyed by the area session id inside */
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_replace, "1", "tmgi-000123-00101", upd_area_session) == 0);
+    info = mb_smf_of(stored);
+    CHECK(info != NULL && info->num_of_mbs_session == 2);
+    CHECK(kept_session(stored, "tmgi-000123-00101") != NULL &&
+            strstr(kept_session(stored, "tmgi-000123-00101")->json, "areaSessionId") != NULL);
+
+    /* the profile the NRF returns holds the list */
+    again = ogs_nnrf_nfm_build_nf_profile(stored, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(again != NULL);
+    if (again) {
+        const OpenAPI_mb_smf_info_t *built = first_mb_smf_info(again);
+        OpenAPI_map_t *entry = again->mb_smf_info_list && again->mb_smf_info_list->first ?
+            again->mb_smf_info_list->first->data : NULL;
+
+        CHECK(built != NULL && built->mbs_session_list != NULL && built->mbs_session_list->count == 2);
+        CHECK(entry != NULL && entry->key != NULL && strcmp(entry->key, "1") == 0);
+        ogs_nnrf_nfm_free_nf_profile(again);
+    }
+
+    /* an entry deleted, then the last one: the list is gone with it */
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation__remove, "1", "ssm4-0a000001-e8010101", NULL) == 0);
+    info = mb_smf_of(stored);
+    CHECK(info != NULL && info->num_of_mbs_session == 1);
+    CHECK(kept_session(stored, "ssm4-0a000001-e8010101") == NULL);
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation__remove, "1", NULL, NULL) == 0);
+    info = mb_smf_of(stored);
+    CHECK(info != NULL && info->num_of_mbs_session == 0 && info->mbs_session == NULL);
+    again = ogs_nnrf_nfm_build_nf_profile(stored, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(again != NULL);
+    if (again) {
+        const OpenAPI_mb_smf_info_t *built = first_mb_smf_info(again);
+
+        CHECK(built != NULL && built->mbs_session_list == NULL);
+        ogs_nnrf_nfm_free_nf_profile(again);
+    }
+
+    ogs_sbi_nf_instance_remove(stored);
+}
+
+/*
+ * What an NF may not do to the mbsSessionList is refused with nothing changed: a change of something that is not there is a
+ * conflict, and what is no MbsSession or no key of the map is a bad request. The operations of one request are applied
+ * together or not at all.
+ *
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “If no precondition was defined in the request and another confliction has been detected (e.g. to change value of a non-existing IE), the NRF shall return "409 Conflicting" status code with the ProblemDetails IE providing details of the error.”
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “In order to leave the NF Profile in a consistent state, all the operations specified by the PATCH request body shall be executed atomically.”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.87: “mbsSessionId | MbsSessionId | M | 1 | MBS session identifier”
+ */
+static void test_mbs_session_list_update_refused(void)
+{
+    ogs_sbi_nf_instance_t *stored = registered_mb_smf("3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c011", "1");
+    const ogs_sbi_mb_smf_info_t *info;
+    OpenAPI_list_t *items;
+    const char *detail = NULL;
+    char key33[40];
+
+    CHECK(stored != NULL);
+    if (!stored)
+        return;
+
+    /* nothing to delete, replace or add an entry to: 409 */
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation__remove, "1", NULL, NULL) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation__remove, "1", "a", NULL) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_replace, "1", "a", upd_tmgi_session) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", "a", upd_tmgi_session) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    /* an MbSmfInfo that is not in the profile: 409 */
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "2", NULL, "{\"a\":" "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000123\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}}") == OGS_SBI_HTTP_STATUS_CONFLICT);
+    info = mb_smf_of(stored);
+    CHECK(info != NULL && info->num_of_mbs_session == 0);
+
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", NULL,
+            "{\"a\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000123\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}}") == 0);
+    /* what is no MbsSession (no mbsSessionId), a value that is no JSON object, a key that is too long or empty: 400 */
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", "b", "{\"mbsAreaSessions\":{}}") == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", "b", "[1]") == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", NULL, "{\"b\":{\"mbsAreaSessions\":{}}}") == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    memset(key33, 'k', 33);
+    key33[33] = '\0';
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", key33, upd_tmgi_session) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    key33[32] = '\0';
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", key33, upd_tmgi_session) == 0);
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation__remove, "1", key33, NULL) == 0);
+    info = mb_smf_of(stored);
+    CHECK(info != NULL && info->num_of_mbs_session == 1 && kept_session(stored, "a") != NULL);
+
+    /* a key with the two characters of the JSON pointer that are escaped */
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation_add, "1", "x/y~z", upd_ssm_session) == 0);
+    CHECK(kept_session(stored, "x/y~z") != NULL);
+    CHECK(nf_update_mbs_session(stored, OpenAPI_patch_operation__remove, "1", "x/y~z", NULL) == 0);
+    CHECK(kept_session(stored, "x/y~z") == NULL);
+
+    /* the operations of one request are executed atomically: the second fails, the first is not kept */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, OpenAPI_patch_item_create(OpenAPI_patch_operation_add,
+            ogs_strdup("/mbSmfInfoList/1/mbsSessionList/c"), NULL, false,
+            OpenAPI_any_type_create(cJSON_Parse(upd_ssm_session))));
+    OpenAPI_list_add(items, OpenAPI_patch_item_create(OpenAPI_patch_operation__remove,
+            ogs_strdup("/mbSmfInfoList/1/mbsSessionList/not-there"), NULL, false, NULL));
+    CHECK(ogs_nnrf_handle_mb_smf_patch(stored, items, true, &detail) == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK(detail != NULL);
+    CHECK(kept_session(stored, "c") == NULL);
+    info = mb_smf_of(stored);
+    CHECK(info != NULL && info->num_of_mbs_session == 1);
+    free_patch_items(items);
+
+    /* a request that would be accepted changes nothing when it is only checked, and is kept when it is applied */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, OpenAPI_patch_item_create(OpenAPI_patch_operation_add,
+            ogs_strdup("/mbSmfInfoList/1/mbsSessionList/c"), NULL, false,
+            OpenAPI_any_type_create(cJSON_Parse(upd_ssm_session))));
+    OpenAPI_list_add(items, OpenAPI_patch_item_create(OpenAPI_patch_operation__remove,
+            ogs_strdup("/mbSmfInfoList/1/mbsSessionList/a"), NULL, false, NULL));
+    CHECK(ogs_nnrf_handle_mb_smf_patch(stored, items, false, &detail) == 0);
+    CHECK(kept_session(stored, "c") == NULL && kept_session(stored, "a") != NULL);
+    CHECK(ogs_nnrf_handle_mb_smf_patch(stored, items, true, &detail) == 0);
+    CHECK(kept_session(stored, "c") != NULL && kept_session(stored, "a") == NULL);
+    free_patch_items(items);
+
+    /* a path under mbSmfInfoList that is not mbsSessionList is not applied, and said so */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, OpenAPI_patch_item_create(OpenAPI_patch_operation_replace,
+            ogs_strdup("/mbSmfInfoList/1/tmgiRangeList"), NULL, false, OpenAPI_any_type_create(cJSON_Parse("{}"))));
+    CHECK(ogs_nnrf_handle_mb_smf_patch(stored, items, true, &detail) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    free_patch_items(items);
+
+    /* the items of other paths are left to the caller */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, OpenAPI_patch_item_create(OpenAPI_patch_operation_replace,
+            ogs_strdup("/load"), NULL, false, OpenAPI_any_type_create_number(5)));
+    CHECK(ogs_nnrf_handle_mb_smf_patch(stored, items, true, &detail) == 0);
+    free_patch_items(items);
+
+    ogs_sbi_nf_instance_remove(stored);
+}
+
 /* a discovery request of an SMF for an MB-UPF: the S-NSSAI, the DNN, the serving area of its MB-SMF and the PFCP features */
 static bool mb_upf_discovery_matches(ogs_sbi_nf_instance_t *nf_instance, const char *serving_area, const char *features)
 {
@@ -1224,6 +1518,8 @@ int main(void)
     test_mb_upf_info_kept_by_the_nrf();
     test_mb_upf_discovery_query();
     test_mbs_session_list_kept_by_the_nrf();
+    test_mbs_session_list_updated_by_nfupdate();
+    test_mbs_session_list_update_refused();
     test_mb_smf_discovery_by_mbs_session();
     test_mb_smf_discovery_scp_headers();
 

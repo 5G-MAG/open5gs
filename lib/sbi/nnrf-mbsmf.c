@@ -20,10 +20,12 @@
 /*
  * The MbSmfInfo of the NF profile of an MB-SMF. Its S-NSSAIs with DNNs and its TAIs are those an SmfInfo has, and are
  * kept in the same structure (ogs_sbi_mb_smf_info_t.served); the TMGI ranges are the MbSmfInfo's own.
- * The sessions currently served (mbsSessionList) are kept as they were registered (each MbsSession as its JSON text); the
- * MB-SMF of this library does not register them, as the list changes with every session and would need an NFUpdate of the
- * profile for each of them.
- * Basis: 3GPP TS 29.510 V19.8.0, clauses 6.1.6.2.2 and 6.1.6.2.85.
+ * The sessions currently served (mbsSessionList) are kept as they were registered (each MbsSession as its JSON text). They
+ * change with every session of the MB-SMF, so the MB-SMF does not register the list again for each change: it sends an NFUpdate
+ * (HTTP PATCH of the NF profile) that adds, replaces or deletes one entry of the map (or the whole list, which has 1..N entries),
+ * and the NRF applies it to what it keeps (ogs_nnrf_handle_mb_smf_patch()). The MbSmfInfo is addressed by the key it has in the
+ * mbSmfInfoList.
+ * Basis: 3GPP TS 29.510 V19.8.0, clauses 5.2.2.3.1B, 6.1.6.2.2 and 6.1.6.2.85.
  */
 
 #include "ogs-sbi.h"
@@ -230,24 +232,49 @@ OpenAPI_mb_smf_info_t *ogs_nnrf_build_mb_smf_info(ogs_sbi_nf_info_t *nf_info)
     return MbSmfInfo;
 }
 
+/* The key of an MbSmfInfo in the mbSmfInfoList of the profile built for the NF instance: the key it was registered under, else its position */
+char *ogs_nnrf_mb_smf_info_key(ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_nf_info_t *nf_info)
+{
+    ogs_sbi_nf_info_t *other = NULL;
+    int ordinal = 0;
+
+    ogs_assert(nf_instance);
+    ogs_assert(nf_info);
+    ogs_assert(nf_info->nf_type == OpenAPI_nf_type_MB_SMF);
+
+    if (nf_info->mb_smf.key)
+        return ogs_strdup(nf_info->mb_smf.key);
+
+    ogs_list_for_each(&nf_instance->nf_info_list, other) {
+        if (other->nf_type != OpenAPI_nf_type_MB_SMF)
+            continue;
+        ordinal++;
+        if (other == nf_info)
+            break;
+    }
+    return map_key(ordinal);
+}
+
 OpenAPI_list_t *ogs_nnrf_build_mb_smf_info_list(ogs_sbi_nf_instance_t *nf_instance)
 {
     OpenAPI_list_t *list = NULL;
     ogs_sbi_nf_info_t *nf_info = NULL;
-    int ordinal = 0;
 
     ogs_assert(nf_instance);
 
     ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
         OpenAPI_mb_smf_info_t *MbSmfInfo = NULL;
         OpenAPI_map_t *entry = NULL;
+        char *key = NULL;
 
         if (nf_info->nf_type != OpenAPI_nf_type_MB_SMF)
             continue;
 
         MbSmfInfo = ogs_nnrf_build_mb_smf_info(nf_info);
         ogs_assert(MbSmfInfo);
-        entry = map_entry(++ordinal, MbSmfInfo);
+        key = ogs_nnrf_mb_smf_info_key(nf_instance, nf_info);
+        ogs_assert(key);
+        entry = OpenAPI_map_create(key, MbSmfInfo);
         ogs_assert(entry);
 
         if (!list) {
@@ -279,6 +306,130 @@ void ogs_nnrf_free_mb_smf_info_list(OpenAPI_list_t *MbSmfInfoList)
         OpenAPI_map_free(entry);
     }
     OpenAPI_list_free(MbSmfInfoList);
+}
+
+/* The MbsSession as the text it is kept in, to be released with cJSON_free() */
+static char *mbs_session_text(OpenAPI_mbs_session_t *session)
+{
+    cJSON *json = OpenAPI_mbs_session_convertToJSON(session);
+    char *text = json ? cJSON_PrintUnformatted(json) : NULL;
+
+    if (json)
+        cJSON_Delete(json);
+    return text;
+}
+
+/* An entry of the sessions kept: added, or its MbsSession replaced when the key is there already */
+static bool entries_set(ogs_sbi_mbs_session_entry_t **entries, int *num, const char *key, const char *json)
+{
+    ogs_sbi_mbs_session_entry_t *kept;
+    char *copy = ogs_strdup(json);
+    int i;
+
+    if (!copy)
+        return false;
+    for (i = 0; i < *num; i++) {
+        if (strcmp((*entries)[i].key, key) == 0) {
+            ogs_free((*entries)[i].json);
+            (*entries)[i].json = copy;
+            return true;
+        }
+    }
+
+    kept = ogs_realloc(*entries, sizeof(*kept) * (*num + 1));
+    if (!kept) {
+        ogs_free(copy);
+        return false;
+    }
+    *entries = kept;
+    kept[*num].key = ogs_strdup(key);
+    kept[*num].json = copy;
+    if (!kept[*num].key) {
+        ogs_free(copy);
+        return false;
+    }
+    (*num)++;
+    return true;
+}
+
+static bool entries_remove(ogs_sbi_mbs_session_entry_t **entries, int *num, const char *key)
+{
+    int i;
+
+    for (i = 0; i < *num; i++) {
+        if (strcmp((*entries)[i].key, key) != 0)
+            continue;
+        ogs_free((*entries)[i].key);
+        ogs_free((*entries)[i].json);
+        memmove(&(*entries)[i], &(*entries)[i + 1], sizeof(**entries) * (*num - i - 1));
+        (*num)--;
+        if (*num == 0) {
+            ogs_free(*entries);
+            *entries = NULL;
+        }
+        return true;
+    }
+    return false;
+}
+
+static void entries_free(ogs_sbi_mbs_session_entry_t **entries, int *num)
+{
+    int i;
+
+    for (i = 0; i < *num; i++) {
+        ogs_free((*entries)[i].key);
+        ogs_free((*entries)[i].json);
+    }
+    if (*entries)
+        ogs_free(*entries);
+    *entries = NULL;
+    *num = 0;
+}
+
+static bool entries_copy(const ogs_sbi_mbs_session_entry_t *from, int num,
+        ogs_sbi_mbs_session_entry_t **entries, int *kept)
+{
+    int i;
+
+    *entries = NULL;
+    *kept = 0;
+    for (i = 0; i < num; i++) {
+        if (!entries_set(entries, kept, from[i].key, from[i].json)) {
+            entries_free(entries, kept);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ogs_nnrf_mb_smf_keep_mbs_session(ogs_sbi_mb_smf_info_t *info, const char *key, const char *json)
+{
+    ogs_assert(info);
+    ogs_assert(key);
+    ogs_assert(json);
+
+    return entries_set(&info->mbs_session, &info->num_of_mbs_session, key, json);
+}
+
+bool ogs_nnrf_mb_smf_drop_mbs_session(ogs_sbi_mb_smf_info_t *info, const char *key)
+{
+    ogs_assert(info);
+    ogs_assert(key);
+
+    return entries_remove(&info->mbs_session, &info->num_of_mbs_session, key);
+}
+
+const ogs_sbi_mbs_session_entry_t *ogs_nnrf_mb_smf_find_mbs_session(const ogs_sbi_mb_smf_info_t *info, const char *key)
+{
+    int i;
+
+    ogs_assert(info);
+    ogs_assert(key);
+
+    for (i = 0; i < info->num_of_mbs_session; i++)
+        if (strcmp(info->mbs_session[i].key, key) == 0)
+            return &info->mbs_session[i];
+    return NULL;
 }
 
 /* a TMGI range limit is six hexadecimal digits, TS 29.510 V19.8.0 clause 6.1.6.2.86 */
@@ -347,7 +498,7 @@ bool ogs_nnrf_handle_served_tai(ogs_sbi_smf_info_t *served, OpenAPI_list_t *tai_
 }
 
 bool ogs_nnrf_handle_mb_smf_info(
-        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_mb_smf_info_t *MbSmfInfo)
+        ogs_sbi_nf_instance_t *nf_instance, const char *key, OpenAPI_mb_smf_info_t *MbSmfInfo)
 {
     ogs_sbi_nf_info_t *nf_info = NULL;
     ogs_sbi_smf_info_t *served = NULL;
@@ -363,6 +514,8 @@ bool ogs_nnrf_handle_mb_smf_info(
         return false;
     }
     served = &nf_info->mb_smf.served;
+    if (key)
+        nf_info->mb_smf.key = ogs_strdup(key);
 
     OpenAPI_list_for_each(MbSmfInfo->s_nssai_info_list, node) {
         OpenAPI_map_t *entry = node->data;
@@ -437,34 +590,18 @@ bool ogs_nnrf_handle_mb_smf_info(
     OpenAPI_list_for_each(MbSmfInfo->mbs_session_list, node) {
         OpenAPI_map_t *entry = node->data;
         OpenAPI_mbs_session_t *session = entry ? entry->value : NULL;
-        ogs_sbi_mbs_session_entry_t *kept;
-        cJSON *json;
         char *text;
 
         if (!entry || !entry->key || !session || !session->mbs_session_id)
             continue;
-        json = OpenAPI_mbs_session_convertToJSON(session);
-        text = json ? cJSON_PrintUnformatted(json) : NULL;
-        if (json)
-            cJSON_Delete(json);
-        if (!text) {
+        text = mbs_session_text(session);
+        if (!text || !entries_set(&nf_info->mb_smf.mbs_session, &nf_info->mb_smf.num_of_mbs_session, entry->key, text)) {
             ogs_error("Failed to keep the MbsSession [%s]", entry->key);
+            if (text)
+                cJSON_free(text);
             rv = false;
             goto out;
         }
-
-        kept = ogs_realloc(nf_info->mb_smf.mbs_session,
-                sizeof(*kept) * (nf_info->mb_smf.num_of_mbs_session + 1));
-        if (!kept) {
-            ogs_error("No memory for the MbsSession [%s]", entry->key);
-            cJSON_free(text);
-            rv = false;
-            goto out;
-        }
-        nf_info->mb_smf.mbs_session = kept;
-        kept = &nf_info->mb_smf.mbs_session[nf_info->mb_smf.num_of_mbs_session++];
-        kept->key = ogs_strdup(entry->key);
-        kept->json = ogs_strdup(text);
         cJSON_free(text);
     }
 
@@ -475,4 +612,426 @@ out:
     }
 
     return true;
+}
+
+/*
+ * NFUpdate of the mbsSessionList: the PATCH an MB-SMF sends and the NRF applies.
+ *
+ * The paths are JSON pointers (IETF RFC 6901): /mbSmfInfoList/{key of the MbSmfInfo}/mbsSessionList for the whole list and
+ * .../mbsSessionList/{key of the MbsSession} for one entry; in a key "~" is written "~0" and "/" is written "~1".
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 5.2.2.3.1B.
+ */
+#define PATH_MB_SMF_INFO_LIST   "mbSmfInfoList"
+#define PATH_MBS_SESSION_LIST   "mbsSessionList"
+#define MBS_SESSION_KEY_MAX     32
+
+/* a path token of a key: "~" and "/" escaped */
+static char *pointer_token(const char *key)
+{
+    size_t n = 0;
+    const char *c;
+    char *token, *t;
+
+    for (c = key; *c; c++)
+        n += (*c == '~' || *c == '/') ? 2 : 1;
+    token = ogs_malloc(n + 1);
+    if (!token)
+        return NULL;
+    for (c = key, t = token; *c; c++) {
+        if (*c == '~') {
+            *t++ = '~';
+            *t++ = '0';
+        } else if (*c == '/') {
+            *t++ = '~';
+            *t++ = '1';
+        } else {
+            *t++ = *c;
+        }
+    }
+    *t = '\0';
+    return token;
+}
+
+/* The tokens of a JSON pointer, unescaped, into \p token (at most \p max, each to be freed). Returns their number, or -1 when
+ * the path is no JSON pointer or has more tokens than \p max. */
+static int split_pointer(const char *path, char **token, int max)
+{
+    int n = 0;
+    const char *c = path;
+
+    if (!path || path[0] != '/')
+        return -1;
+    while (*c == '/') {
+        const char *end = ++c;
+        char *t, *w;
+
+        while (*end && *end != '/')
+            end++;
+        if (n >= max) {
+            while (n > 0)
+                ogs_free(token[--n]);
+            return -1;
+        }
+        t = ogs_malloc(end - c + 1);
+        if (!t) {
+            while (n > 0)
+                ogs_free(token[--n]);
+            return -1;
+        }
+        for (w = t; c < end; c++) {
+            if (*c == '~' && c[1] == '0') {
+                *w++ = '~';
+                c++;
+            } else if (*c == '~' && c[1] == '1') {
+                *w++ = '/';
+                c++;
+            } else {
+                *w++ = *c;
+            }
+        }
+        *w = '\0';
+        token[n++] = t;
+    }
+    return n;
+}
+
+bool ogs_nnrf_is_mb_smf_info_list_path(const char *path)
+{
+    size_t n = strlen("/" PATH_MB_SMF_INFO_LIST);
+
+    return path && strncmp(path, "/" PATH_MB_SMF_INFO_LIST, n) == 0 && (path[n] == '\0' || path[n] == '/');
+}
+
+/* The sessions of one MbSmfInfo as an NFUpdate works on them: a copy, put in place when the whole request is accepted */
+typedef struct mb_smf_work_s {
+    ogs_sbi_nf_info_t *nf_info;
+    char *key;
+    ogs_sbi_mbs_session_entry_t *entry;
+    int num;
+} mb_smf_work_t;
+
+/* The MbsSession of a value of the PATCH, as the text it is kept in; NULL when the value is not an MbsSession (the mbsSessionId is mandatory) */
+static char *mbs_session_value(cJSON *json)
+{
+    OpenAPI_mbs_session_t *session = NULL;
+    char *text = NULL;
+
+    if (!cJSON_IsObject(json))
+        return NULL;
+    session = OpenAPI_mbs_session_parseFromJSON(json);
+    if (!session)
+        return NULL;
+    if (session->mbs_session_id)
+        text = mbs_session_text(session);
+    OpenAPI_mbs_session_free(session);
+    return text;
+}
+
+static bool session_key_valid(const char *key)
+{
+    size_t n = key ? strlen(key) : 0;
+
+    return n >= 1 && n <= MBS_SESSION_KEY_MAX;
+}
+
+/* add and replace of the whole mbsSessionList, and remove of it */
+static int apply_to_list(mb_smf_work_t *work, const OpenAPI_patch_item_t *item, const char **detail)
+{
+    ogs_sbi_mbs_session_entry_t *entry = NULL;
+    int num = 0;
+    cJSON *member;
+
+    if (item->op == OpenAPI_patch_operation__remove) {
+        if (work->num == 0) {
+            *detail = "The MbSmfInfo has no mbsSessionList to delete";
+            return OGS_SBI_HTTP_STATUS_CONFLICT;
+        }
+        entries_free(&work->entry, &work->num);
+        return 0;
+    }
+
+    if (item->op != OpenAPI_patch_operation_add && item->op != OpenAPI_patch_operation_replace) {
+        *detail = "Only add, replace and remove are applied to mbsSessionList";
+        return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+    if (item->op == OpenAPI_patch_operation_replace && work->num == 0) {
+        *detail = "The MbSmfInfo has no mbsSessionList to replace";
+        return OGS_SBI_HTTP_STATUS_CONFLICT;
+    }
+    if (!item->value || !cJSON_IsObject(item->value->json) || !item->value->json->child) {
+        *detail = "The value of mbsSessionList is a map of at least one MbsSession";
+        return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+
+    cJSON_ArrayForEach(member, item->value->json) {
+        char *text;
+        bool ok;
+
+        if (!session_key_valid(member->string)) {
+            *detail = "The key of an MbsSession is a string of 1 to 32 characters";
+            entries_free(&entry, &num);
+            return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        }
+        text = mbs_session_value(member);
+        if (!text) {
+            *detail = "The value of mbsSessionList holds what is not an MbsSession";
+            entries_free(&entry, &num);
+            return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        }
+        ok = entries_set(&entry, &num, member->string, text);
+        cJSON_free(text);
+        if (!ok) {
+            *detail = "No memory for the MbsSession";
+            entries_free(&entry, &num);
+            return OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+        }
+    }
+
+    entries_free(&work->entry, &work->num);
+    work->entry = entry;
+    work->num = num;
+    return 0;
+}
+
+static bool work_has(const mb_smf_work_t *work, const char *key)
+{
+    int i;
+
+    for (i = 0; i < work->num; i++)
+        if (strcmp(work->entry[i].key, key) == 0)
+            return true;
+    return false;
+}
+
+/* add, replace and remove of one entry of the mbsSessionList */
+static int apply_to_member(mb_smf_work_t *work, const OpenAPI_patch_item_t *item, const char *key, const char **detail)
+{
+    char *text;
+    bool ok;
+
+    if (!session_key_valid(key)) {
+        *detail = "The key of an MbsSession is a string of 1 to 32 characters";
+        return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+
+    if (item->op == OpenAPI_patch_operation__remove) {
+        if (!entries_remove(&work->entry, &work->num, key)) {
+            *detail = "The mbsSessionList has no such MbsSession to delete";
+            return OGS_SBI_HTTP_STATUS_CONFLICT;
+        }
+        return 0;
+    }
+
+    if (item->op != OpenAPI_patch_operation_add && item->op != OpenAPI_patch_operation_replace) {
+        *detail = "Only add, replace and remove are applied to mbsSessionList";
+        return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+    /* an entry is added to a list that exists, and replaces one that does exist (IETF RFC 6902 clauses 4.1 and 4.3) */
+    if (work->num == 0) {
+        *detail = "The MbSmfInfo has no mbsSessionList to put the MbsSession in";
+        return OGS_SBI_HTTP_STATUS_CONFLICT;
+    }
+    if (item->op == OpenAPI_patch_operation_replace && !work_has(work, key)) {
+        *detail = "The mbsSessionList has no such MbsSession to replace";
+        return OGS_SBI_HTTP_STATUS_CONFLICT;
+    }
+    if (!item->value) {
+        *detail = "No value for the MbsSession";
+        return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+    text = mbs_session_value(item->value->json);
+    if (!text) {
+        *detail = "The value is not an MbsSession";
+        return OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    }
+    ok = entries_set(&work->entry, &work->num, key, text);
+    cJSON_free(text);
+    if (!ok) {
+        *detail = "No memory for the MbsSession";
+        return OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+    }
+    return 0;
+}
+
+static int apply_item(mb_smf_work_t *work, int num_of_work, const OpenAPI_patch_item_t *item, const char **detail)
+{
+    char *token[5];
+    int count, i, status;
+    mb_smf_work_t *target = NULL;
+
+    count = split_pointer(item->path, token, 5);
+    if (count < 3 || count > 4 || strcmp(token[0], PATH_MB_SMF_INFO_LIST) != 0 || strcmp(token[2], PATH_MBS_SESSION_LIST) != 0) {
+        *detail = "Of the mbSmfInfoList only the mbsSessionList of an MbSmfInfo can be updated";
+        status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        goto out;
+    }
+
+    for (i = 0; i < num_of_work; i++) {
+        if (strcmp(work[i].key, token[1]) == 0) {
+            target = &work[i];
+            break;
+        }
+    }
+    if (!target) {
+        *detail = "The profile has no such MbSmfInfo";
+        status = OGS_SBI_HTTP_STATUS_CONFLICT;
+        goto out;
+    }
+
+    status = count == 3 ? apply_to_list(target, item, detail) : apply_to_member(target, item, token[3], detail);
+
+out:
+    for (i = 0; i < count && i < 5; i++)
+        ogs_free(token[i]);
+    return status;
+}
+
+int ogs_nnrf_handle_mb_smf_patch(ogs_sbi_nf_instance_t *nf_instance, OpenAPI_list_t *PatchItemList, bool commit, const char **detail)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    mb_smf_work_t *work = NULL;
+    const char *why = NULL;
+    int num = 0, status = 0, i;
+
+    ogs_assert(nf_instance);
+
+    if (detail)
+        *detail = NULL;
+
+    OpenAPI_list_for_each(PatchItemList, node) {
+        const OpenAPI_patch_item_t *item = node->data;
+
+        if (!item || !ogs_nnrf_is_mb_smf_info_list_path(item->path))
+            continue;
+
+        if (!work) {
+            ogs_list_for_each(&nf_instance->nf_info_list, nf_info)
+                if (nf_info->nf_type == OpenAPI_nf_type_MB_SMF)
+                    num++;
+            work = ogs_calloc(num ? num : 1, sizeof(*work));
+            ogs_assert(work);
+            num = 0;
+            ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+                if (nf_info->nf_type != OpenAPI_nf_type_MB_SMF)
+                    continue;
+                work[num].nf_info = nf_info;
+                work[num].key = ogs_nnrf_mb_smf_info_key(nf_instance, nf_info);
+                if (!work[num].key || !entries_copy(nf_info->mb_smf.mbs_session, nf_info->mb_smf.num_of_mbs_session,
+                            &work[num].entry, &work[num].num)) {
+                    why = "No memory for the MbSmfInfo";
+                    status = OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+                    num++;
+                    break;
+                }
+                num++;
+            }
+            if (status)
+                break;
+        }
+
+        status = apply_item(work, num, item, &why);
+        if (status)
+            break;
+    }
+
+    if (!status && commit) {
+        for (i = 0; i < num; i++) {
+            ogs_sbi_mb_smf_info_t *info = &work[i].nf_info->mb_smf;
+
+            entries_free(&info->mbs_session, &info->num_of_mbs_session);
+            info->mbs_session = work[i].entry;
+            info->num_of_mbs_session = work[i].num;
+            work[i].entry = NULL;
+            work[i].num = 0;
+        }
+    }
+
+    for (i = 0; i < num; i++) {
+        entries_free(&work[i].entry, &work[i].num);
+        if (work[i].key)
+            ogs_free(work[i].key);
+    }
+    if (work)
+        ogs_free(work);
+
+    if (status && detail)
+        *detail = why;
+    return status;
+}
+
+ogs_sbi_request_t *ogs_nnrf_nfm_build_mb_smf_session_update_for(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_patch_operation_e op,
+        const char *info_key, const char *session_key, const char *value)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_list_t *PatchItemList = NULL;
+    OpenAPI_patch_item_t *item = NULL;
+    OpenAPI_any_type_t *any = NULL;
+    char *info_token = NULL, *session_token = NULL, *path = NULL;
+
+    ogs_assert(nf_instance);
+    ogs_assert(nf_instance->id);
+    ogs_assert(info_key);
+    ogs_assert(op == OpenAPI_patch_operation__remove || value);
+
+    info_token = pointer_token(info_key);
+    session_token = session_key ? pointer_token(session_key) : NULL;
+    if (!info_token || (session_key && !session_token)) {
+        ogs_error("No memory for the path of the NFUpdate");
+        goto end;
+    }
+    path = session_key ?
+        ogs_msprintf("/" PATH_MB_SMF_INFO_LIST "/%s/" PATH_MBS_SESSION_LIST "/%s", info_token, session_token) :
+        ogs_msprintf("/" PATH_MB_SMF_INFO_LIST "/%s/" PATH_MBS_SESSION_LIST, info_token);
+    ogs_assert(path);
+
+    if (value) {
+        cJSON *json = cJSON_Parse(value);
+
+        if (!json) {
+            ogs_error("The value of the NFUpdate is no JSON");
+            goto end;
+        }
+        any = OpenAPI_any_type_create(json);
+        cJSON_Delete(json);
+        ogs_assert(any);
+    }
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_PATCH;
+    message.h.service.name = OpenAPI_service_name_ToString(OpenAPI_service_name_nnrf_nfm);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_NF_INSTANCES;
+    message.h.resource.component[1] = nf_instance->id;
+    message.http.content_type = (char *)OGS_SBI_CONTENT_PATCH_TYPE;
+
+    PatchItemList = OpenAPI_list_create();
+    ogs_assert(PatchItemList);
+    item = OpenAPI_patch_item_create(op, path, NULL, false, any);
+    ogs_assert(item);
+    path = NULL;
+    any = NULL;
+    OpenAPI_list_add(PatchItemList, item);
+    message.PatchItemList = PatchItemList;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+end:
+    if (item)
+        OpenAPI_patch_item_free(item);
+    if (PatchItemList)
+        OpenAPI_list_free(PatchItemList);
+    if (any)
+        OpenAPI_any_type_free(any);
+    if (path)
+        ogs_free(path);
+    if (info_token)
+        ogs_free(info_token);
+    if (session_token)
+        ogs_free(session_token);
+
+    return request;
 }

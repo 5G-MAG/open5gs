@@ -174,6 +174,7 @@
 #include "sbi/nf-sm.h"
 
 #include "sbi/nnrf-build.h"
+#include "sbi/nnrf-mbsmf.h"
 #include "sbi/nnrf-handler.h"
 #include "sbi/nnrf-path.h"
 
