@@ -585,11 +585,7 @@ int ngap_send_downlink_ran_configuration_transfer(
 
 int ngap_send_path_switch_ack(amf_sess_t *sess)
 {
-    int rv;
-
     amf_ue_t *amf_ue = NULL;
-    ran_ue_t *ran_ue = NULL;
-    ogs_pkbuf_t *ngapbuf = NULL;
 
     if (!sess) {
         ogs_error("Session has already been removed");
@@ -601,6 +597,18 @@ int ngap_send_path_switch_ack(amf_sess_t *sess)
         ogs_error("UE(amf-ue) context has already been removed");
         return OGS_NOTFOUND;
     }
+
+    return ngap_send_path_switch_ack_to_ue(amf_ue);
+}
+
+int ngap_send_path_switch_ack_to_ue(amf_ue_t *amf_ue)
+{
+    int rv;
+
+    ran_ue_t *ran_ue = NULL;
+    ogs_pkbuf_t *ngapbuf = NULL;
+
+    ogs_assert(amf_ue);
 
     ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
     if (!ran_ue) {

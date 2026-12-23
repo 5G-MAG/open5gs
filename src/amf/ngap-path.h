@@ -70,6 +70,8 @@ int ngap_send_downlink_ran_configuration_transfer(
         amf_gnb_t *target_gnb, NGAP_SONConfigurationTransfer_t *transfer);
 
 int ngap_send_path_switch_ack(amf_sess_t *sess);
+/* The PATH SWITCH REQUEST ACKNOWLEDGE of the UE, also for an MBSR that switches a dummy PDU session (no SMF involved) */
+int ngap_send_path_switch_ack_to_ue(amf_ue_t *amf_ue);
 
 int ngap_send_handover_request(amf_ue_t *amf_ue);
 int ngap_send_handover_preparation_failure(

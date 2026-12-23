@@ -2197,6 +2197,7 @@ void amf_ue_remove(amf_ue_t *amf_ue)
 
     /* Clear Transparent Container */
     OGS_ASN_CLEAR_DATA(&amf_ue->handover.container);
+    OGS_ASN_CLEAR_DATA(&amf_ue->handover.dummy_transfer);
 
     /* Delete All Timers */
     CLEAR_AMF_UE_ALL_TIMERS(amf_ue);
@@ -3087,6 +3088,24 @@ bool amf_handover_request_transfer_needed(amf_ue_t *amf_ue)
             return true;
 
     return false;
+}
+
+bool amf_ue_mbsr_dummy_pdu_session(amf_ue_t *amf_ue, int count, NGAP_PDUSessionID_t psi)
+{
+    amf_sess_t *sess = NULL;
+
+    ogs_assert(amf_ue);
+
+    /* A mobile IAB-MT that has no PDU session hands over with a dummy PDU session, which no SMF knows.
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.4.1.2. */
+    if (!amf_ue->mbsr.node || count != 1 || psi != OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED)
+        return false;
+
+    ogs_list_for_each(&amf_ue->sess_list, sess)
+        if (SESSION_CONTEXT_IN_SMF(sess))
+            return false;
+
+    return true;
 }
 
 bool amf_paging_ongoing(amf_ue_t *amf_ue)

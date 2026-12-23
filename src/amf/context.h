@@ -696,6 +696,14 @@ struct amf_ue_s {
         OCTET_STRING_t container;
         NGAP_Cause_PR group;
         long cause;
+
+        /* An MBSR (a mobile IAB-MT) that operates without PDU sessions hands over with a dummy PDU session: its PDU
+         * session information goes to the target NG-RAN node and to no SMF. dummy_transfer is the transfer container of
+         * the HANDOVER REQUIRED item, dummy_path_switch the PATH SWITCH REQUEST that carried the dummy item. */
+        bool dummy_pdu_session;
+        NGAP_PDUSessionID_t dummy_psi;
+        OCTET_STRING_t dummy_transfer;
+        bool dummy_path_switch;
     } handover;
 
     /* SubscriptionId of Subscription to Data Change Notification to UDM */
@@ -1351,6 +1359,11 @@ bool amf_pdu_res_setup_req_transfer_needed(amf_ue_t *amf_ue);
 #define HANDOVER_REQUEST_TRANSFER_NEEDED(__aMF) \
     (amf_handover_request_transfer_needed(__aMF) == true)
 bool amf_handover_request_transfer_needed(amf_ue_t *amf_ue);
+
+/* The UE is an MBSR (mobile IAB-MT) without PDU sessions that hands over with a dummy PDU session (PDU session identity
+ * 0, "no PDU session identity assigned"): \p count is the length of the PDU session list of the HANDOVER REQUIRED or of
+ * the PATH SWITCH REQUEST and \p psi the PDU session identity of its first item */
+bool amf_ue_mbsr_dummy_pdu_session(amf_ue_t *amf_ue, int count, NGAP_PDUSessionID_t psi);
 
 #define PAGING_ONGOING(__aMF) \
     (amf_paging_ongoing(__aMF) == true)

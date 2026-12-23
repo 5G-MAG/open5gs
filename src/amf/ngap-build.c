@@ -2440,6 +2440,25 @@ ogs_pkbuf_t *ngap_build_path_switch_ack(amf_ue_t *amf_ue)
     ogs_assert(PDUSessionResourceSwitchedList);
     ie->value.choice.PDUSessionResourceSwitchedList = PDUSessionResourceSwitchedList;
 
+    /* The dummy PDU session information of an MBSR without PDU sessions, which the NG-RAN node ignores.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.3.4. */
+    if (amf_ue->handover.dummy_path_switch) {
+        NGAP_PDUSessionResourceSwitchedItem_t *DummyItem = NULL;
+        NGAP_PathSwitchRequestAcknowledgeTransfer_t DummyTransfer;
+        ogs_pkbuf_t *dummy = NULL;
+
+        memset(&DummyTransfer, 0, sizeof(DummyTransfer));
+        dummy = ogs_asn_encode(&asn_DEF_NGAP_PathSwitchRequestAcknowledgeTransfer, &DummyTransfer);
+        ogs_assert(dummy);
+
+        DummyItem = CALLOC(1, sizeof(NGAP_PDUSessionResourceSwitchedItem_t));
+        ogs_assert(DummyItem);
+        ASN_SEQUENCE_ADD(&PDUSessionResourceSwitchedList->list, DummyItem);
+        DummyItem->pDUSessionID = OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED;
+        ogs_asn_buffer_to_OCTET_STRING(dummy->data, dummy->len, &DummyItem->pathSwitchRequestAcknowledgeTransfer);
+        ogs_pkbuf_free(dummy);
+    }
+
     ogs_list_for_each(&amf_ue->sess_list, sess) {
         OCTET_STRING_t *transfer = NULL;
         NGAP_PDUSessionResourceSwitchedItem_t *PDUSessionItem = NULL;
@@ -2753,6 +2772,45 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
                 sess->transfer.handover_request->data, transfer->size);
     }
 
+    /* The dummy PDU session of an MBSR without PDU sessions: the PDU session information that the HANDOVER REQUIRED
+     * carried, which the target NG-RAN node is told to ignore (No PDU Session Indication, below).
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.3.4. */
+    if (amf_ue->handover.dummy_pdu_session && amf_ue->allowed_nssai.num_of_s_nssai) {
+        OCTET_STRING_t *transfer = NULL;
+        NGAP_S_NSSAI_t *s_NSSAI = NULL;
+
+        ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_PDUSessionResourceSetupListHOReq;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_HandoverRequestIEs__value_PR_PDUSessionResourceSetupListHOReq;
+
+        PDUSessionList = CALLOC(1, sizeof(*PDUSessionList));
+        ogs_assert(PDUSessionList);
+        ie->value.choice.PDUSessionResourceSetupListHOReq = PDUSessionList;
+
+        PDUSessionItem = CALLOC(1, sizeof(struct NGAP_PDUSessionResourceSetupItemHOReq));
+        ogs_assert(PDUSessionItem);
+        ASN_SEQUENCE_ADD(&PDUSessionList->list, PDUSessionItem);
+
+        PDUSessionItem->pDUSessionID = amf_ue->handover.dummy_psi;
+
+        s_NSSAI = CALLOC(1, sizeof(*s_NSSAI));
+        ogs_assert(s_NSSAI);
+        PDUSessionItem->s_NSSAI = s_NSSAI;
+        ogs_asn_uint8_to_OCTET_STRING(amf_ue->allowed_nssai.s_nssai[0].sst, &s_NSSAI->sST);
+        if (amf_ue->allowed_nssai.s_nssai[0].sd.v != OGS_S_NSSAI_NO_SD_VALUE) {
+            s_NSSAI->sD = CALLOC(1, sizeof(NGAP_SD_t));
+            ogs_asn_uint24_to_OCTET_STRING(amf_ue->allowed_nssai.s_nssai[0].sd, s_NSSAI->sD);
+        }
+
+        transfer = &PDUSessionItem->handoverRequestTransfer;
+        ogs_asn_buffer_to_OCTET_STRING(amf_ue->handover.dummy_transfer.buf, amf_ue->handover.dummy_transfer.size,
+                transfer);
+    }
+
     ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
     ogs_assert(ie);
     ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
@@ -2854,6 +2912,34 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
             &GUAMI->aMFSetID);
     ogs_ngap_uint8_to_AMFPointer(ogs_amf_pointer(&amf_ue->guami->amf_id),
             &GUAMI->aMFPointer);
+
+    /* The handover is for a mobile IAB node that has no PDU session. Basis: 3GPP TS 38.413 V19.4.0, clause 8.4.2.2. */
+    if (amf_ue->handover.dummy_pdu_session) {
+        ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_Authorized;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_HandoverRequestIEs__value_PR_MobileIAB_Authorized;
+
+        ie->value.choice.MobileIAB_Authorized = CALLOC(1, sizeof(NGAP_MobileIAB_Authorized_t));
+        ogs_assert(ie->value.choice.MobileIAB_Authorized);
+        *ie->value.choice.MobileIAB_Authorized = amf_ue_mbsr_authorization(amf_ue) == AMF_MBSR_AUTHORIZED ?
+            NGAP_MobileIAB_Authorized_authorized : NGAP_MobileIAB_Authorized_not_authorized;
+
+        ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_NoPDUSessionIndication;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_HandoverRequestIEs__value_PR_NoPDUSessionIndication;
+
+        ie->value.choice.NoPDUSessionIndication = CALLOC(1, sizeof(NGAP_NoPDUSessionIndication_t));
+        ogs_assert(ie->value.choice.NoPDUSessionIndication);
+        *ie->value.choice.NoPDUSessionIndication = NGAP_NoPDUSessionIndication_true;
+    }
 
     return ogs_ngap_encode(&pdu);
 }

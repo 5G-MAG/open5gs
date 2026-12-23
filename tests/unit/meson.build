@@ -189,6 +189,14 @@ amf_mbsr_unit_exe = executable('amf-mbsr',
 
 test('amf-mbsr', amf_mbsr_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbsr_handover_unit_exe = executable('amf-mbsr-handover',
+    sources : files('amf-mbsr-handover-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-handover', amf_mbsr_handover_unit_exe, is_parallel : false, suite: 'unit')
+
 pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     sources : files('pfcp-bitrate-test.c'),
     c_args : testunit_core_cc_flags,

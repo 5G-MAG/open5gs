@@ -3382,6 +3382,25 @@ void ngap_handle_path_switch_request(
                 received_eutra_ea, received_eutra_ia);
     }
 
+    /* A mobile IAB-MT without PDU sessions switches the path of a dummy PDU session, which no SMF knows: the AMF
+     * answers with the dummy PDU session information.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.3.4. */
+    amf_ue->handover.dummy_path_switch = false;
+    PDUSessionItem = OGS_ASN_LIST_COUNT(PDUSessionResourceToBeSwitchedDLList) ?
+        (NGAP_PDUSessionResourceToBeSwitchedDLItem_t *)OGS_ASN_LIST_GET(PDUSessionResourceToBeSwitchedDLList, 0) : NULL;
+    if (PDUSessionItem && amf_ue_mbsr_dummy_pdu_session(amf_ue,
+                OGS_ASN_LIST_COUNT(PDUSessionResourceToBeSwitchedDLList), PDUSessionItem->pDUSessionID)) {
+        amf_ue->handover.dummy_path_switch = true;
+
+        amf_ue->nhcc++;
+        ogs_kdf_nh_gnb(amf_ue->kamf, amf_ue->nh, amf_ue->nh);
+
+        r = ngap_send_path_switch_ack_to_ue(amf_ue);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return;
+    }
+
     for (i = 0; i < OGS_ASN_LIST_COUNT(PDUSessionResourceToBeSwitchedDLList); i++) {
         amf_sess_t *sess = NULL;
         PDUSessionItem = (NGAP_PDUSessionResourceToBeSwitchedDLItem_t *)
@@ -3795,6 +3814,28 @@ void ngap_handle_handover_required(
     OGS_ASN_STORE_DATA(&amf_ue->handover.container,
             SourceToTarget_TransparentContainer);
 
+    /* A mobile IAB-MT without PDU sessions hands over with a dummy PDU session, which no SMF knows: its PDU session
+     * information goes to the target NG-RAN node only, with the No PDU Session Indication.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.3.4. */
+    amf_ue->handover.dummy_pdu_session = false;
+    OGS_ASN_CLEAR_DATA(&amf_ue->handover.dummy_transfer);
+    PDUSessionItem = OGS_ASN_LIST_COUNT(PDUSessionList) ?
+        (NGAP_PDUSessionResourceItemHORqd_t *)OGS_ASN_LIST_GET(PDUSessionList, 0) : NULL;
+    if (PDUSessionItem && amf_ue_mbsr_dummy_pdu_session(amf_ue,
+                OGS_ASN_LIST_COUNT(PDUSessionList), PDUSessionItem->pDUSessionID)) {
+        amf_ue->handover.dummy_pdu_session = true;
+        amf_ue->handover.dummy_psi = PDUSessionItem->pDUSessionID;
+        OGS_ASN_STORE_DATA(&amf_ue->handover.dummy_transfer, &PDUSessionItem->handoverRequiredTransfer);
+
+        amf_ue->nhcc++;
+        ogs_kdf_nh_gnb(amf_ue->kamf, amf_ue->nh, amf_ue->nh);
+
+        r = ngap_send_handover_request(amf_ue);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return;
+    }
+
     for (i = 0; i < OGS_ASN_LIST_COUNT(PDUSessionList); i++) {
         amf_sess_t *sess = NULL;
         PDUSessionItem = (NGAP_PDUSessionResourceItemHORqd_t *)
@@ -4037,7 +4078,7 @@ void ngap_handle_handover_request_ack(
         (long long)target_ue->ran_ue_ngap_id,
         (long long)target_ue->amf_ue_ngap_id);
 
-    if (!PDUSessionList) {
+    if (!PDUSessionList && !amf_ue->handover.dummy_pdu_session) {
         ogs_error("No PDUSessionList");
         r = ngap_send_error_indication2(target_ue,
                 NGAP_Cause_PR_protocol, NGAP_CauseProtocol_semantic_error);
@@ -4058,6 +4099,16 @@ void ngap_handle_handover_request_ack(
     /* Store Container */
     OGS_ASN_STORE_DATA(&amf_ue->handover.container,
             TargetToSource_TransparentContainer);
+
+    /* The target NG-RAN node was asked for the dummy PDU session of an MBSR, and the AMF ignores the PDU Session
+     * Resources Admitted List of the answer: no SMF is involved, the source NG-RAN node is answered at once.
+     * Basis: 3GPP TS 38.413 V19.4.0, clause 8.4.2.2. */
+    if (amf_ue->handover.dummy_pdu_session) {
+        r = ngap_send_handover_command(amf_ue);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return;
+    }
 
     for (i = 0; i < OGS_ASN_LIST_COUNT(PDUSessionList); i++) {
         amf_sess_t *sess = NULL;
