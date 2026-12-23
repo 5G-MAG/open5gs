@@ -23,7 +23,9 @@
 #include "mbs-ctxsubsc.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
+#include "mbs-qosflow.h"
 #include "mbs-removal.h"
+#include "ngap-build.h"
 #include "namf-build.h"
 #include "sbi-path.h"
 
@@ -108,16 +110,44 @@ static void pending_add(ogs_pool_id_t sess_id, const ogs_tmgi_t *tmgi, uint8_t c
     ogs_list_add(&pending_list, pending);
 }
 
+/* The N2 SM information that releases the QoS flows dedicated for multicast of the PDU session that are to be deleted, with the release of the
+ * MBS session for the PDU session. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3. */
+static ogs_pkbuf_t *build_n2(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
+{
+    smf_mbs_nas_session_info_t info;
+    ogs_list_t list;
+
+    memset(&info, 0, sizeof(info));
+    info.recognized = true;
+    info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
+    info.mbs_sess_found = true;
+    info.tmgi = *tmgi;
+
+    ogs_list_init(&list);
+    ogs_list_add(&list, &info.lnode);
+    return ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &list);
+}
+
 static bool send_command(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t cause)
 {
     smf_n1_n2_message_transfer_param_t param;
+
+    if (!tmgi || !tmgi->mbs_service_id)
+        return false;
+
+    /* The QoS flows dedicated for multicast of the PDU session go with the UE's removal: the UE is told in the command, the NG-RAN node in the
+     * N2 SM information. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+    smf_mbs_assoc_flows_leave(sess, tmgi);
 
     memset(&param, 0, sizeof(param));
     param.state = SMF_MBS_UE_REMOVAL;
     param.n1smbuf = smf_mbs_removal_build_command(sess, tmgi, cause);
     if (!param.n1smbuf)
         return false;
+    if (smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_DELETE))
+        param.n2smbuf = build_n2(sess, tmgi);
     sender(sess, &param);
+    smf_mbs_assoc_flows_confirm(sess);
     return true;
 }
 

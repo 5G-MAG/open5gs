@@ -11031,12 +11031,15 @@ static struct {
     smf_sess_t *sess;               /* the last one */
     int state;
     ogs_pkbuf_t *n1;                /* its container, kept for the checks */
+    ogs_pkbuf_t *n2;                /* its N2 SM information (none for most), kept for the checks */
 } removal_sent;
 
 static void removal_reset(void)
 {
     if (removal_sent.n1)
         ogs_pkbuf_free(removal_sent.n1);
+    if (removal_sent.n2)
+        ogs_pkbuf_free(removal_sent.n2);
     memset(&removal_sent, 0, sizeof(removal_sent));
 }
 
@@ -11050,6 +11053,8 @@ static void removal_capture(smf_sess_t *sess, smf_n1_n2_message_transfer_param_t
     removal_sent.state = param->state;
     removal_sent.n1 = param->n1smbuf;
     param->n1smbuf = NULL;
+    removal_sent.n2 = param->n2smbuf;
+    param->n2smbuf = NULL;
 }
 
 /* Whether the PDU SESSION MODIFICATION COMMAND of \p pkbuf removes the UE of \p sess from the session of \p tmgi for the reason \p cause:
@@ -11627,6 +11632,76 @@ static void test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_mu
     CHECK(establishment_accept_descriptions(f.sess, desc) == 1);
     CHECK(qosflow_n2_of_setup(f.sess, &n2) && n2.add_count == 1 && n2.map_count == 0);
     join_fixture_final(&f);
+}
+
+/* TS 24.501 V19.9.0 clause 6.3.2.2: “The SMF may delete the QoS flows associated for the multicast by including the Authorized QoS flow descriptions IE in the PDU SESSION MODIFICATION COMMAND message.”
+ * TS 23.247 V19.3.0 clause 7.2.2.3: “If there are associated QoS Flow(s) for individual delivery, the SMF also releases those QoS Flow(s) as specified in TS 23.502 [6] clause 4.3.3.2.”
+ * The removal of the UE from a session that is released deletes its QoS flows dedicated for multicast too: the command with the descriptions
+ * to delete, and the N2 SM information that releases the QoS flows and the MBS session of the PDU session. */
+static void test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multicast(void)
+{
+    indiv_fixture_t f;
+    ogs_nas_qos_flow_description_t desc[QOSFLOW_MAX];
+    uint8_t qfi1, qfi2;
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL);
+    if (!f.mbs_sess || !f.mbs_sess->tmgi) {
+        indiv_fixture_final(&f);
+        return;
+    }
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    qosflow_session_arp(f.sess);
+
+    /* the PDU session has the QoS flows of the two multicast QoS flows of the session */
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 2);
+
+    CHECK(smf_mbs_removal_tell_released(f.mbs_sess) == 1);
+    CHECK(removal_sent.count == 1 && removal_sent.state == SMF_MBS_UE_REMOVAL);
+    CHECK(qosflow_descriptions_of(removal_sent.n1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND, desc) == 2);
+    qfi1 = desc[0].identifier;
+    qfi2 = desc[1].identifier;
+    CHECK(qosflow_description_is(&desc[0], OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION, qfi1, 0));
+    CHECK(qosflow_description_is(&desc[1], OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION, qfi2, 0));
+    CHECK(removal_sent.n2 != NULL);
+    if (removal_sent.n2) {
+        NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+        ogs_pkbuf_t *copy = ogs_pkbuf_copy(removal_sent.n2);
+        int i, released_flows = 0, released_sessions = 0;
+
+        memset(&message, 0, sizeof(message));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message), copy) == OGS_OK);
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+            if (ie->id == NGAP_ProtocolIE_ID_id_QosFlowToReleaseList) {
+                released_flows = ie->value.choice.QosFlowListWithCause->list.count;
+                CHECK(ie->value.choice.QosFlowListWithCause->list.array[0]->qosFlowIdentifier == qfi1 &&
+                        ie->value.choice.QosFlowListWithCause->list.array[1]->qosFlowIdentifier == qfi2);
+            }
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList)
+                released_sessions = ie->value.choice.MBSSessionToReleaseList->list.count;
+        }
+        CHECK(released_flows == 2 && released_sessions == 1);
+        ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+        ogs_pkbuf_free(copy);
+    }
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 0 &&
+            smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_DELETE) == 0);
+    removal_reset();
+
+    /* the PDU session that goes takes its flows with it: no flow is left to free after the session */
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    smf_mbs_assoc_flows_confirm(f.sess);
+
+    smf_mbs_removal_final();
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    indiv_fixture_final(&f);
 }
 
 /*
@@ -12730,6 +12805,7 @@ int main(void)
     test_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast();
     test_bbbfa311fd5b_leave_deletes_the_qos_flows_dedicated_for_multicast();
     test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_multicast();
+    test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multicast();
     test_mbs_security_nas_container();
     test_mbs_start_time();
     test_context_status_consumer_request();
