@@ -45,7 +45,9 @@ nef:
   # which civic addresses (the elements of CivicAddress, TS 29.572: an address stands for the entry when no element both have
   # differs, ignoring case, and one is shared) and which geographical areas (the area overlaps the box, in degrees) it stands for,
   # and the TAIs (tac is a number) and cells (nr_cell_id is 9 hexadecimal digits) it translates to. An area that some entry does not
-  # cover is refused 403 MBS_SERVICE_AREA_NOT_SUPPORTED. With no table every external area is.
+  # cover is refused 403 MBS_SERVICE_AREA_NOT_SUPPORTED. With no table every external area is. An entry that is covered over
+  # NR NTN also has intended_service_area, the NR NTN Intended Service Areas (MBS Intended Service Area List of TS 38.413, in
+  # Base64) that go with the TAIs and cells when an AF gives a geographical area that overlaps its box (TS 23.247, clause 6.21).
   #external_areas:
   #  - name: Geneva
   #    civic:
@@ -67,6 +69,8 @@ nef:
   #          mnc: 70
   #        tac: 1
   #        nr_cell_id: 00000001A
+  #    intended_service_area:
+  #      - AAEC
 
   # The MBSGroupMsgDelivery API (3gpp-mbs-group-msg) provisions the MBSF with an MBS User Service and an MBS User Data Ingest Session of the
   # Object Distribution Method for each group message, and serves the file the MBSTF pulls on an HTTP/1.1 server of its own. A request

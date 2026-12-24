@@ -84,6 +84,22 @@ static const char *test_config =
     "            mcc: 999\n"
     "            mnc: 70\n"
     "          tac: 2\n"
+    "    - name: Liechtenstein\n"
+    "      civic:\n"
+    "        country: LI\n"
+    "      box:\n"
+    "        min_lat: 47.00\n"
+    "        max_lat: 47.30\n"
+    "        min_lon: 9.45\n"
+    "        max_lon: 9.65\n"
+    "      tai:\n"
+    "        - plmn_id:\n"
+    "            mcc: 999\n"
+    "            mnc: 70\n"
+    "          tac: 3\n"
+    "      intended_service_area:\n"
+    "        - AAEC\n"
+    "        - AwQF\n"
     "  group_msg_delivery:\n"
     "    service_id_prefix: \"urn:example:group:\"\n"
     "    service_class: urn:example:class\n"
@@ -1915,7 +1931,7 @@ static void test_area_table_6cf1317690b2(void)
 {
     cJSON *got = NULL, *want = NULL, *area = NULL;
 
-    CHECK(nef_area_table_count() == 2);
+    CHECK(nef_area_table_count() == 3);
 
     /* a civic address of Geneva, with more elements than the entry has, is the TAI and the cell of the entry */
     area = cJSON_Parse("{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"ge\",\"A3\":\"Carouge\",\"STS\":\"Rue Ancienne\"}]}");
@@ -2004,6 +2020,57 @@ static void test_area_table_6cf1317690b2(void)
     cJSON_Delete(area);
     area = cJSON_Parse("{\"ncgiList\":[]}");
     CHECK(nef_area_form(area) == NEF_AREA_FORM_INTERNAL);
+    cJSON_Delete(area);
+}
+
+/*
+ * Cases f5505576c30e and a29198337de9: an entry of the table that stands for an area covered over NR NTN names its NR NTN Intended
+ * Service Areas (intended_service_area, Base64 as the Bytes of intendedServAreaList are), and the translation of a geographical
+ * area that matches the entry has them together with the TAIs and cells; a civic address is no geographical area information, so
+ * its translation has none.
+ * TS 23.247 V19.3.0 clause 6.21: “Based on local configuration (e.g. related to the received geographical area from an AF), the NEF may determine that an MBS session is targeting a NR NTN network and may be configured to include the NR NTN Intended Service Area derived from the geographical area information in an MBS service area, and to provide this information to the MB-SMF as part of the MBS session creation procedure (see clause 7.1.1.2) and the MB-SMF then forwards the MBS Service Area during MBS Session Start procedures for Broadcast (see clause 7.3.1) towards the AMF.”
+ * TS 23.247 V19.3.0 clause 7.1.1.2: “For broadcast communication, if the NEF/MBSF determines based on local configuration about the received service area that the MBS session is to be transmitted over NR NTN, and if the MBS service area received in step 8 is geographical area information, the MBS service area sent by the NEF/MBSF to MB-SMF may also include a NR NTN Intended Service Area in combination with a TAI list and/or cell ID list.”
+ */
+static void test_area_ntn_isa_f5505576c30e(void)
+{
+    cJSON *got = NULL, *area = NULL, *list = NULL;
+
+    /* a point in the box of the entry: its TAI and its Intended Service Areas */
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":9.52,\"lat\":47.14}}]}");
+    got = nef_area_internal(area);
+    CHECK(got != NULL);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 1);
+    list = got ? cJSON_GetObjectItemCaseSensitive(got, "intendedServAreaList") : NULL;
+    CHECK(cJSON_GetArraySize(list) == 2);
+    CHECK_STR("AAEC", cJSON_GetArrayItem(list, 0) ? cJSON_GetArrayItem(list, 0)->valuestring : NULL);
+    CHECK_STR("AwQF", cJSON_GetArrayItem(list, 1) ? cJSON_GetArrayItem(list, 1)->valuestring : NULL);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+
+    /* two points of the one entry have its Intended Service Areas once; with a point of an entry that has none they are the same */
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":9.52,\"lat\":47.14}},"
+            "{\"shape\":\"POINT\",\"point\":{\"lon\":9.50,\"lat\":47.10}},"
+            "{\"shape\":\"POINT\",\"point\":{\"lon\":6.14,\"lat\":46.20}}]}");
+    got = nef_area_internal(area);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 2);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "intendedServAreaList")) == 2);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+
+    /* an entry without Intended Service Areas gives none */
+    area = cJSON_Parse("{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.14,\"lat\":46.20}}]}");
+    got = nef_area_internal(area);
+    CHECK(got != NULL);
+    CHECK(got && cJSON_GetObjectItemCaseSensitive(got, "intendedServAreaList") == NULL);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+
+    /* a civic address of the entry is not geographical area information: the TAI, and no Intended Service Area */
+    area = cJSON_Parse("{\"civicAddressList\":[{\"country\":\"LI\"}]}");
+    got = nef_area_internal(area);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 1);
+    CHECK(got && cJSON_GetObjectItemCaseSensitive(got, "intendedServAreaList") == NULL);
+    cJSON_Delete(got);
     cJSON_Delete(area);
 }
 
@@ -3494,6 +3561,7 @@ int main(void)
     test_groupmsg_patch_mandatory_members_538d61aac182();
     test_groupmsg_announcement_a1c71ecc3b38();
     test_area_table_6cf1317690b2();
+    test_area_ntn_isa_f5505576c30e();
     test_groupmsg_external_area_create_6cf1317690b2();
     test_groupmsg_area_without_mbs_2b2e6a4aa637();
     test_groupmsg_external_area_update_39fdac2b6ff2();

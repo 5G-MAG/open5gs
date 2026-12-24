@@ -30,7 +30,7 @@ typedef struct nef_area_entry_s {
     cJSON *civic;               /* object of string members named as CivicAddress names them, or NULL */
     bool has_box;
     double min_lat, max_lat, min_lon, max_lon;
-    cJSON *area;                /* MbsServiceArea */
+    cJSON *area;                /* MbsServiceArea, with the NR NTN Intended Service Areas (intendedServAreaList) of the entry */
 } nef_area_entry_t;
 
 static ogs_list_t table;
@@ -209,6 +209,26 @@ static int parse_place(ogs_yaml_iter_t *place, bool cell, cJSON *area)
     return OGS_OK;
 }
 
+/* Whether \p text is Base64 as the Bytes type of the OpenAPI files is (a multiple of 4 characters, '=' only as the last one or two) */
+static bool is_base64(const char *text)
+{
+    size_t len = text ? strlen(text) : 0, i;
+
+    if (!len || len % 4)
+        return false;
+    for (i = 0; i < len; i++) {
+        char c = text[i];
+
+        if (isalnum((unsigned char)c) || c == '+' || c == '/')
+            continue;
+        if (c == '=' && i >= len - 2 && (i == len - 1 || text[len - 1] == '='))
+            continue;
+        return false;
+    }
+
+    return true;
+}
+
 static int parse_entry(ogs_yaml_iter_t *entry)
 {
     ogs_yaml_iter_t iter, sub;
@@ -220,6 +240,7 @@ static int parse_entry(ogs_yaml_iter_t *entry)
     ogs_assert(e->area);
     cJSON_AddItemToObject(e->area, "taiList", cJSON_CreateArray());
     cJSON_AddItemToObject(e->area, "ncgiList", cJSON_CreateArray());
+    cJSON_AddItemToObject(e->area, "intendedServAreaList", cJSON_CreateArray());
 
     ogs_yaml_iter_recurse(entry, &iter);
     while (rv == OGS_OK && ogs_yaml_iter_next(&iter)) {
@@ -267,6 +288,20 @@ static int parse_entry(ogs_yaml_iter_t *entry)
                     ogs_warn("unknown key `%s`", k);
                 }
             }
+        } else if (!strcmp(key, "intended_service_area")) {
+            ogs_yaml_iter_t isas;
+
+            ogs_yaml_iter_recurse(&iter, &isas);
+            while (ogs_yaml_iter_next(&isas)) {
+                const char *x = ogs_yaml_iter_has_value(&isas) ? ogs_yaml_iter_value(&isas) : NULL;
+
+                if (!is_base64(x)) {
+                    ogs_error("`nef.external_areas`: `intended_service_area` is a list of NR NTN Intended Service Areas in Base64");
+                    rv = OGS_ERROR;
+                    break;
+                }
+                cJSON_AddItemToArray(item(e->area, "intendedServAreaList"), cJSON_CreateString(x));
+            }
         } else if (!strcmp(key, "tai") || !strcmp(key, "ncgi")) {
             ogs_yaml_iter_t places;
 
@@ -304,6 +339,8 @@ static int parse_entry(ogs_yaml_iter_t *entry)
         cJSON_DeleteItemFromObjectCaseSensitive(e->area, "taiList");
     if (!cJSON_GetArraySize(item(e->area, "ncgiList")))
         cJSON_DeleteItemFromObjectCaseSensitive(e->area, "ncgiList");
+    if (!cJSON_GetArraySize(item(e->area, "intendedServAreaList")))
+        cJSON_DeleteItemFromObjectCaseSensitive(e->area, "intendedServAreaList");
     ogs_list_add(&table, e);
 
     return OGS_OK;
@@ -433,7 +470,7 @@ static void add_unique(cJSON *list, cJSON *entry_item)
     cJSON_AddItemToArray(list, cJSON_Duplicate(entry_item, 1));
 }
 
-/* Put what \p from has of \p name (taiList or ncgiList) into the array of that name of \p to */
+/* Put what \p from has of \p name (taiList, ncgiList or intendedServAreaList) into the array of that name of \p to */
 static void merge_list(cJSON *to, cJSON *from, const char *name)
 {
     cJSON *x = NULL, *list = item(to, name);
@@ -452,8 +489,9 @@ static void merge_list(cJSON *to, cJSON *from, const char *name)
 /*
  * What the NEF translates an element of an external area to, with what the specification leaves to the operator: the table of
  * nef.external_areas. A civic address is the entries whose elements it does not contradict, a geographical area the entries whose
- * box it overlaps.
- * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.7.2.
+ * box it overlaps; the NR NTN Intended Service Areas of an entry go with the translation of a geographical area only, as the
+ * Intended Service Area is derived from geographical area information.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.7.2; 3GPP TS 23.247 V19.3.0, clause 7.1.1.2.
  */
 cJSON *nef_area_translate_element(cJSON *element, bool geographic)
 {
@@ -473,6 +511,8 @@ cJSON *nef_area_translate_element(cJSON *element, bool geographic)
             continue;
         merge_list(out, e->area, "taiList");
         merge_list(out, e->area, "ncgiList");
+        if (geographic)
+            merge_list(out, e->area, "intendedServAreaList");
     }
     if (!item(out, "taiList") && !item(out, "ncgiList")) {
         cJSON_Delete(out);
@@ -506,6 +546,7 @@ cJSON *nef_area_internal(cJSON *area)
         }
         merge_list(out, part, "taiList");
         merge_list(out, part, "ncgiList");
+        merge_list(out, part, "intendedServAreaList");
         cJSON_Delete(part);
     }
     if (!item(out, "taiList") && !item(out, "ncgiList")) {
