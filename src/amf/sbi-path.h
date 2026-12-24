@@ -94,6 +94,11 @@ int amf_sess_sbi_discover_and_send(
         ogs_sbi_discovery_option_t *discovery_option,
         ogs_sbi_request_t *(*build)(amf_sess_t *sess, void *data),
         ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data);
+int amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+        OpenAPI_service_name_e service_name,
+        ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(void *context, void *data),
+        amf_mbs_multicast_gnb_context_t *mc_ctx, void *data);
 
 int amf_sess_sbi_discover_by_nsi(
         ran_ue_t *ran_ue, amf_sess_t *sess,
@@ -122,6 +127,10 @@ bool amf_sbi_send_mbs_broadcast_context_status_notify(
         bool released_ind, const amf_gnb_t *required_release_gnb);
 
 /* The same, reporting the NG-RAN \p ngran_gnb as \p indication in the operation event */
+/* Namf_MBSCommunication_Notify (TS 29.518 V19.8.0 clause 5.7.2.3): POSTs \p request, built for \p notify_uri, to that URI and
+ * answers whether it was handed to the SBI. Takes the request. */
+bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *request);
+
 bool amf_sbi_send_mbs_broadcast_ngran_event(
         amf_mbs_context_t *mbs_context, const amf_gnb_t *ngran_gnb, OpenAPI_ngran_failure_indication_e indication);
 
@@ -143,6 +152,9 @@ bool amf_sbi_send_mbs_broadcast_transport_request(
 
 bool amf_ue_have_session_release_pending(amf_ue_t *amf_ue);
 bool amf_sess_have_session_release_pending(amf_sess_t *sess);
+
+/* UEReachabilityInfoNotify for a UE that has just become CM-CONNECTED (TS 23.247 cl.7.2.5.2 step 6) */
+void amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue);
 
 #ifdef __cplusplus
 }

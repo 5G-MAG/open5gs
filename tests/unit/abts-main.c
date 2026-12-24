@@ -25,6 +25,13 @@ extern int __ogs_ngap_domain;
 extern int __ogs_nas_domain;
 extern int __ogs_gtp_domain;
 extern int __ogs_sbi_domain;
+/* Defined in mbs-join-test.c, not src/smf/context.c: this test binary does
+ * not link context.c (see mbs-join-test.c's own comment on why), so this is
+ * this test binary's own instance of the storage smf_context_init() would
+ * otherwise own. Needed so ogs_warn()/ogs_error() calls inside mbs-join.c
+ * (src/smf), which resolve OGS_LOG_DOMAIN to __smf_log_domain via
+ * src/smf/context.h, have an installed, non-zero domain id to log through. */
+extern int __smf_log_domain;
 
 void ogs_sbi_message_init(int num_of_request_pool, int num_of_response_pool);
 void ogs_sbi_message_final(void);
@@ -32,6 +39,7 @@ void ogs_sbi_message_final(void);
 abts_suite *test_proto_message(abts_suite *suite);
 abts_suite *test_s1ap_message(abts_suite *suite);
 abts_suite *test_nas_message(abts_suite *suite);
+abts_suite *test_nas_qos_parse(abts_suite *suite);
 abts_suite *test_gtp_message(abts_suite *suite);
 abts_suite *test_ngap_message(abts_suite *suite);
 abts_suite *test_sbi_message(abts_suite *suite);
@@ -40,6 +48,10 @@ abts_suite *test_nrf_discovery(abts_suite *suite);
 abts_suite *test_pfcp_qer(abts_suite *suite);
 abts_suite *test_crash(abts_suite *suite);
 abts_suite *test_pfcp_types(abts_suite *suite);
+abts_suite *test_mbs_nas_container(abts_suite *suite);
+abts_suite *test_mbs_join(abts_suite *suite);
+abts_suite *test_mbs_join_relay(abts_suite *suite);
+abts_suite *test_test_only_mbs_join(abts_suite *suite);
 
 const struct testlist {
     abts_suite *(*func)(abts_suite *suite);
@@ -47,6 +59,7 @@ const struct testlist {
     {test_proto_message},
     {test_s1ap_message},
     {test_nas_message},
+    {test_nas_qos_parse},
     {test_gtp_message},
     {test_ngap_message},
     {test_sbi_message},
@@ -55,6 +68,10 @@ const struct testlist {
     {test_pfcp_qer},
     {test_crash},
     {test_pfcp_types},
+    {test_mbs_nas_container},
+    {test_mbs_join},
+    {test_mbs_join_relay},
+    {test_test_only_mbs_join},
     {NULL},
 };
 
@@ -113,6 +130,7 @@ int main(int argc, const char *const argv[])
     ogs_log_install_domain(&__ogs_nas_domain, "nas", OGS_LOG_ERROR);
     ogs_log_install_domain(&__ogs_gtp_domain, "gtp", OGS_LOG_ERROR);
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_ERROR);
+    ogs_log_install_domain(&__smf_log_domain, "smf", OGS_LOG_ERROR);
 
     atexit(terminate);
 

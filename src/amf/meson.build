@@ -40,6 +40,9 @@ libamf_sources = files('''
     nnrf-build.c
     nnrf-handler.c
 
+    nmbsmf-build.c
+    nmbsmf-handler.c
+
     namf-build.c
     namf-evts.c
     namf-handler.c
@@ -53,6 +56,8 @@ libamf_sources = files('''
     ngap-sm.c
 
     nas-security.c
+
+    qmc.c
 
     gmm-build.c
     gmm-handler.c

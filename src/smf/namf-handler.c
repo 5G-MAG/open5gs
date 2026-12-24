@@ -23,6 +23,9 @@
 #include "namf-handler.h"
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
+#include "mbs-join.h"
+#include "mbs-nas.h"
+#include "ngap-build.h"
 
 bool smf_namf_comm_handle_n1_n2_message_transfer(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
@@ -57,7 +60,19 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
         break;
 
     case SMF_NETWORK_TRIGGERED_SERVICE_REQUEST:
+    case SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION:
     case SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION:
+    /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h): the
+     * response to this trigger's own smf_namf_comm_send_n1_n2_message_
+     * transfer() call needs no handling beyond what this case already gives
+     * SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION -- both are "SMF pushed
+     * N1/N2 content, nothing was waiting on a stream" pushes, and this
+     * switch branches only on the AMF's own generic HTTP status/cause here,
+     * never on why the SMF decided to push. */
+    case SMF_TEST_ONLY_MBS_JOIN_TRIGGER:
+    /* Same shape again: the SMF pushed N2 content on its own initiative with nothing waiting on a
+     * stream, and this switch branches on the AMF's generic status and cause, never on why. */
+    case SMF_MBS_SESSION_ACTIVATION:
         N1N2MessageTransferRspData = recvmsg->N1N2MessageTransferRspData;
         if (!N1N2MessageTransferRspData) {
             ogs_error("No N1N2MessageTransferRspData [status:%d]",
@@ -774,5 +789,416 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
     ogs_assert(response);
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 
+    return true;
+}
+
+static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess);
+
+/*
+ * Namf_MT EnableGroupReachability response (TS 29.518 V18.14.0 cl.5.4.2.4.1).
+ *
+ * The AMF answers 200 either way; what distinguishes the two cases is whether a body is present. With
+ * one, ueConnectedList names the UEs that were already CM-CONNECTED. Without one, every requested UE
+ * was CM-IDLE and the AMF has paged them, so the answer arrives later over UEReachabilityInfoNotify
+ * instead.
+ *
+ * ueConnectedList is acted on through smf_mbs_send_activation_n2_transfer() above, which is where
+ * cl.7.2.5.2 step 4b's obligation is quoted and where step 8b's identical one also lands.
+ */
+/*
+ * TS 23.247 V18.8.0 cl.7.2.5.2 step 4b: "For each UE in the UE list included in step 4a, if the QoS
+ * profile(s) for associated PDU Session has not yet been provided, the SMF invokes
+ * Namf_Communication_N1N2MessageTransfer (N2 SM information (PDU Session ID, MBS Session ID, [QoS
+ * profile(s) for associated QoS flow(s)], [mapping information between the unicast QoS flow and
+ * multicast QoS flow])) to the AMF for the UE which is identified in step 4a."
+ *
+ * Step 8b asks for the same transfer for the UEs that answer paging, so both callers land here.
+ *
+ * \p supi_list names the UEs. Each is matched against this MBS session's own joined list rather than
+ * looked up globally, so a SUPI the AMF names that never joined this session is ignored rather than
+ * sent a modification for a session it is not part of.
+ *
+ * The N2 SM information is the same PDUSessionResourceModifyRequestTransfer the join path builds,
+ * carrying the MBS Session ID in the MBS Session Setup or Modify Request List. The bracketed QoS
+ * profile and QoS-flow mapping the clause allows are not built: ngap_build_pdu_session_resource_
+ * modify_request_transfer() has no source for either in this SMF, which its own comment records.
+ * No N1 content is sent, the clause listing only N2 SM information here.
+ */
+void smf_mbs_send_activation_n2_transfer(
+        smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *supi_list)
+{
+    OpenAPI_lnode_t *supi_node = NULL, *before = NULL;
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!supi_list)
+        return;
+
+    if (!mbs_sess->tmgi) {
+        /* The N2 IE identifies the session by TMGI only, so a session known solely by SSM has nothing
+         * to put in it. */
+        ogs_error("MBS activation transfer: MBS session has no TMGI");
+        return;
+    }
+
+    OpenAPI_list_for_each(supi_list, supi_node) {
+        char *supi = supi_node->data;
+
+        if (!supi)
+            continue;
+
+        /* a UE named again (one per joined PDU session) is sent nothing more */
+        for (before = supi_list->first; before != supi_node;
+                before = before->next) {
+            if (before->data && !strcmp(before->data, supi))
+                break;
+        }
+        if (before != supi_node)
+            continue;
+
+        ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+            smf_sess_t *sess = NULL;
+            smf_ue_t *smf_ue = NULL;
+
+            sess = smf_sess_find_by_id(join->sess_id);
+            if (!sess) continue;
+
+            smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+            if (!smf_ue || !smf_ue->supi) continue;
+
+            if (strcmp(smf_ue->supi, supi) != 0) continue;
+
+            send_activation_n2_transfer(mbs_sess, sess);
+        }
+    }
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 2: "If the SMF determines the user plane of the associated PDU session(s) of the
+ * UE(s) with respect to the TMGI are activated already, steps 3-8a will be skipped for those UE(s), i.e. executed from step
+ * 8b." The joined PDU sessions whose user plane is active get the N2 SM information of step 8b now; for the others the
+ * AMF is asked, in step 3, to reach their UEs. */
+void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    bool reach = false;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+        if (!sess || !smf_ue_find_by_id(sess->smf_ue_id))
+            continue;
+        if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED)
+            reach = true;
+        else
+            send_activation_n2_transfer(mbs_sess, sess);
+    }
+
+    if (reach)
+        ogs_expect(smf_sbi_send_enable_group_reachability(mbs_sess) == 0);
+}
+
+/* The N2 SM information of step 4b or 8b for the joined PDU session \p sess */
+static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_nas_session_info_t info;
+    ogs_list_t mbs_list;
+    smf_n1_n2_message_transfer_param_t param;
+
+    memset(&param, 0, sizeof(param));
+
+    if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED) {
+        /* A Modify Request needs the PDU session resources at NG-RAN; without them the user plane is activated, TS 23.502
+         * V19.10.0 clause 4.2.3.3: "The SMF needs to setup N3 tunnel to deliver downlink packet to the UE for a PDU Session
+         * and the UE is in CM-CONNECTED state: Step 3a contains an N2 message and Step 4a (UP reactivation) is performed."
+         * Its PDU Session Resource Setup Request Transfer names the joined MBS sessions. */
+        param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
+        param.n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+        param.n1n2_failure_txf_notif_uri = true;
+    } else {
+        /* The fields ngap_build_pdu_session_resource_modify_request_transfer() gates the MBS
+         * Session Setup or Modify Request List on, set here from established facts rather than
+         * from a parsed NAS container: this SUPI is on this session's joined list, so the join is
+         * recognised and its session found by construction. */
+        memset(&info, 0, sizeof(info));
+        info.recognized = true;
+        info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+        info.mbs_sess_found = true;
+        info.accepted = true;
+        info.tmgi = *mbs_sess->tmgi;
+        info.has_area_session_id = mbs_sess->location_dependent;
+        info.area_session_id = mbs_sess->area_session_id;
+
+        ogs_list_init(&mbs_list);
+        ogs_list_add(&mbs_list, &info.lnode);
+
+        param.state = SMF_MBS_SESSION_ACTIVATION;
+        param.n2smbuf =
+            ngap_build_pdu_session_resource_modify_request_transfer(
+                    sess, false, &mbs_list);
+    }
+    if (!param.n2smbuf) {
+        ogs_error("[%s:%d] MBS activation transfer: build failed",
+                smf_ue->supi, sess->psi);
+        return;
+    }
+
+    ogs_info("[%s:%d] MBS activation: N2 SM information sent",
+            smf_ue->supi, sess->psi);
+    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+}
+
+/* For step 12, TS 23.247 V19.3.0 clause 7.2.6: "Towards the UE, the SMF provides the MBS service area in N1 SM
+ * container to the UE." The N2 SM information names the multicast MBS session: the MBS Session Setup or Modify Request
+ * Item has no area (TS 38.413 V19.4.0 clause 9.3.1.212), which the NG-RAN has from steps 3 to 7. The UEs stay joined
+ * whatever their location: their removal is optional and needs the location of each UE. */
+void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->tmgi);
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+        smf_mbs_nas_session_info_t info;
+        ogs_list_t mbs_list;
+        smf_n1_n2_message_transfer_param_t param;
+
+        if (!sess)
+            continue;
+
+        memset(&param, 0, sizeof(param));
+        param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
+        param.n1smbuf = gsm_build_pdu_session_modification_command_mbs_area_update(
+                sess, mbs_sess->tmgi, mbs_sess->mbs_service_area);
+        if (!param.n1smbuf) {
+            ogs_error("[%d] MBS service area update: the area cannot be given to the UE", sess->psi);
+            return;
+        }
+
+        memset(&info, 0, sizeof(info));
+        info.recognized = true;
+        info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+        info.mbs_sess_found = true;
+        info.accepted = true;
+        info.tmgi = *mbs_sess->tmgi;
+        info.has_area_session_id = mbs_sess->location_dependent;
+        info.area_session_id = mbs_sess->area_session_id;
+        ogs_list_init(&mbs_list);
+        ogs_list_add(&mbs_list, &info.lnode);
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &mbs_list);
+        ogs_assert(param.n2smbuf);
+
+        ogs_info("[%d] MBS service area update: PDU Session Modification sent", sess->psi);
+        smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+    }
+}
+
+void smf_namf_mt_handle_enable_group_reachability_response(
+        smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    OpenAPI_enable_group_reachability_rsp_data_t *EnableGroupReachabilityRspData = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(recvmsg);
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK) {
+        ogs_error("EnableGroupReachability failed [%d]", recvmsg->res_status);
+        return;
+    }
+
+    EnableGroupReachabilityRspData = recvmsg->EnableGroupReachabilityRspData;
+
+    if (EnableGroupReachabilityRspData &&
+        EnableGroupReachabilityRspData->ue_connected_list) {
+        ogs_info("EnableGroupReachability: %d UE(s) already CM-CONNECTED",
+                (int)EnableGroupReachabilityRspData->ue_connected_list->count);
+        smf_mbs_send_activation_n2_transfer(
+                mbs_sess, EnableGroupReachabilityRspData->ue_connected_list);
+    } else {
+        ogs_info("EnableGroupReachability: no UE CM-CONNECTED, AMF is paging");
+    }
+}
+
+/*
+ * Namf_MT UEReachabilityInfoNotify, this SMF's own callback.
+ *
+ * TS 29.518 V18.14.0 cl.5.4.2.5.1: "The UEReachabilityInfoNotify service operation shall be invoked by
+ * the AMF to send a notification towards the notification URI for the UE(s) which are reachable or do
+ * not respond to paging."
+ *
+ * Which MBS session it concerns is not in the body: ReachabilityNotificationData carries only the two
+ * UE lists (table 6.3.6.2.10-1). It is carried instead in the URI this SMF chose when it sent the
+ * request, whose second path component is the MBS session's own id.
+ *
+ * The two lists get the two treatments TS 23.247 V18.8.0 cl.7.2.5.2 gives them. reachableUeList is
+ * step 8b, the same N2 SM information push step 4b owes the already-connected UEs, so it goes through
+ * smf_mbs_send_activation_n2_transfer(). unreachableUeList is step 8a's paging failure: there is
+ * nothing to send to a UE that did not answer, so it is recorded and no further attempt is made here.
+ */
+void smf_namf_mt_handle_ue_reachability_info_notify(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    OpenAPI_reachability_notification_data_t *ReachabilityNotificationData = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+    ogs_pool_id_t mbs_sess_id;
+
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    ReachabilityNotificationData = recvmsg->ReachabilityNotificationData;
+    if (!ReachabilityNotificationData) {
+        ogs_error("No ReachabilityNotificationData");
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "No ReachabilityNotificationData", NULL, NULL));
+        return;
+    }
+
+    if (!recvmsg->h.resource.component[1]) {
+        ogs_error("No MBS session in the notification URI");
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "No MBS session in the notification URI", NULL, NULL));
+        return;
+    }
+
+    mbs_sess_id = (ogs_pool_id_t)atoll(recvmsg->h.resource.component[1]);
+    mbs_sess = smf_mbs_sess_find_by_id(mbs_sess_id);
+    if (!mbs_sess) {
+        /* The session was released while its UEs were being paged. Nothing to modify, and nothing the
+         * AMF can do about it, so this is answered as a bad reference rather than acted on. */
+        ogs_error("MBS Session has already been removed [%s]",
+                recvmsg->h.resource.component[1]);
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                recvmsg, "MBS Session not found",
+                recvmsg->h.resource.component[1], NULL));
+        return;
+    }
+
+    if (ReachabilityNotificationData->unreachable_ue_list) {
+        OpenAPI_list_for_each(
+                ReachabilityNotificationData->unreachable_ue_list, node) {
+            if (node->data)
+                ogs_warn("MBS activation: UE [%s] did not answer paging",
+                        (char *)node->data);
+        }
+    }
+
+    if (ReachabilityNotificationData->reachable_ue_list) {
+        OpenAPI_lnode_t *info_node = NULL;
+
+        OpenAPI_list_for_each(
+                ReachabilityNotificationData->reachable_ue_list, info_node) {
+            OpenAPI_reachable_ue_info_t *info = info_node->data;
+
+            /* userLocation is read but not used: nothing in this SMF's N2 SM information depends on
+             * where the UE came back, and clause 7.2.5.2 gives it no role at step 8b. */
+            if (info && info->ue_list)
+                smf_mbs_send_activation_n2_transfer(mbs_sess, info->ue_list);
+        }
+    }
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    response = ogs_sbi_build_response(
+            &sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+}
+
+void smf_namf_handle_mbs_multicast_n2_message_transfer_response(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(recvmsg);
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK || !recvmsg->MbsN2MessageTransferRspData) {
+        ogs_error("MBS session mbsSessionRef[%s]: the AMF refused the N2MessageTransfer [%d]",
+                mbs_sess->mbs_session_ref, recvmsg->res_status);
+        return;
+    }
+
+    ogs_info("MBS session mbsSessionRef[%s]: the AMF answered the N2MessageTransfer with [%s]",
+            mbs_sess->mbs_session_ref,
+            recvmsg->MbsN2MessageTransferRspData->result == OpenAPI_n2_information_transfer_result_N2_INFO_TRANSFER_INITIATED ?
+                "N2_INFO_TRANSFER_INITIATED" : "PARTIAL_N2_INFO_TRANSFER");
+}
+
+int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notification)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_tmgi_t tmgi;
+    OpenAPI_lnode_t *node = NULL;
+    int removed = 0;
+
+    ogs_assert(notification);
+
+    if (!notification->mbs_session_id || !notification->mbs_session_id->tmgi)
+        return -1;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_sbi_parse_tmgi(&tmgi, notification->mbs_session_id->tmgi);
+    mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi, notification->is_area_session_id,
+            (uint16_t)notification->area_session_id);
+    if (!mbs_sess)
+        return -1;
+
+    OpenAPI_list_for_each(notification->failure_list, node) {
+        OpenAPI_ran_failure_t *failure = node->data;
+        char *ran_id = NULL;
+        int n;
+
+        if (!failure || !failure->ran_id)
+            continue;
+        ran_id = smf_mbs_ran_id_text(failure->ran_id);
+        ogs_assert(ran_id);
+        n = smf_mbs_sess_shared_node_remove_ran(mbs_sess, ran_id);
+        ogs_warn("MBS session mbsSessionRef[%s]: the N2 message failed at NG-RAN node %s (%s), %d entr%s removed from the context",
+                mbs_sess->mbs_session_ref, ran_id,
+                failure->ran_failure_cause ? "NGAP cause" : OpenAPI_ran_failure_indication_ToString(failure->ran_failure_indication),
+                n, n == 1 ? "y" : "ies");
+        removed += n;
+        ogs_free(ran_id);
+    }
+
+    return removed;
+}
+
+bool smf_namf_handle_mbs_comm_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    /* table 6.6.6.2.5-1: mbsSessionId (M), failureList (M, 1..N) */
+    if (!recvmsg->MbsCommNotification || !recvmsg->MbsCommNotification->mbs_session_id ||
+            !recvmsg->MbsCommNotification->failure_list) {
+        ogs_error("Namf_MBSCommunication Notify: no Notification, or without mbsSessionId or failureList");
+        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                    "Bad Request", "Namf_MBSCommunication Notify without mbsSessionId or failureList", NULL));
+        return false;
+    }
+
+    if (smf_namf_take_mbs_comm_notification(recvmsg->MbsCommNotification) < 0) {
+        ogs_error("Namf_MBSCommunication Notify: no multicast MBS session of the notification");
+        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, recvmsg,
+                    "Not Found", "no multicast MBS session has the MBS Session ID of the notification", NULL));
+        return false;
+    }
+
+    /* TS 29.518 V19.8.0 clause 5.7.2.3 step 2a: "On success, the NF Service Consumer shall return a "204 No Content" response." */
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
     return true;
 }

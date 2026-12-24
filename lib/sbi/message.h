@@ -94,6 +94,10 @@ extern "C" {
 
 #define OGS_SBI_RESOURCE_NAME_AM_DATA               "am-data"
 #define OGS_SBI_RESOURCE_NAME_SM_DATA               "sm-data"
+/* TS 29.503 (pinned schema: lib/sbi/support/r17-20231214-openapitools-6.4.0/
+ * modified/TS29503_Nudm_SDM.yaml, "/{supi}/5mbs-data") -- TS 23.247 V18.8.0
+ * cl.6.4.2's own "MBS subscription data in UDM". */
+#define OGS_SBI_RESOURCE_NAME_5MBS_DATA              "5mbs-data"
 #define OGS_SBI_RESOURCE_NAME_SMF_SELECT_DATA       "smf-select-data"
 #define OGS_SBI_RESOURCE_NAME_UE_CONTEXT_IN_SMF_DATA "ue-context-in-smf-data"
 #define OGS_SBI_RESOURCE_NAME_NSSAI                 "nssai"
@@ -130,6 +134,15 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_N1_N2_FAILURE_NOTIFY  "n1-n2-failure-notify"
 
 #define OGS_SBI_RESOURCE_NAME_UE_CONTEXTS           "ue-contexts"
+/* Namf_MT custom operation on the ueContexts collection.
+ *
+ * TS 29.518 V18.14.0 table 6.3.3.4.4.1-1 gives the custom operation URI as
+ * "/ue-contexts/enable-group-reachability", and the OpenAPI embedded in that same version agrees.
+ * The Namf_MT OpenAPI vendored under lib/sbi/support/ maps this operation onto a bare
+ * "POST /ue-contexts" instead; that is the form 3GPP corrected in TS 29.518 V18.1.0 (CR 0847,
+ * CP-230077, "Incorrect enable-group-reachability operation resource URI in the OpenAPI"), so the
+ * specification's URI is used here rather than the vendored file's. */
+#define OGS_SBI_RESOURCE_NAME_ENABLE_GROUP_REACHABILITY "enable-group-reachability"
 #define OGS_SBI_RESOURCE_NAME_N1_N2_MESSAGES        "n1-n2-messages"
 #define OGS_SBI_RESOURCE_NAME_TRANSFER              "transfer"
 #define OGS_SBI_RESOURCE_NAME_TRANSFER_UPDATE       "transfer-update"
@@ -164,6 +177,9 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA  "mbs-session-pol-data"
 #define OGS_SBI_RESOURCE_NAME_CONTEXTS              "contexts"
 #define OGS_SBI_RESOURCE_NAME_MBS_CONTEXTS          "mbs-contexts"
+/* Nmbsmf_MBSSession's own ContextUpdate (TS 29.532), POST /mbs-sessions/contexts/update -- component[1]
+ * of the same OGS_SBI_RESOURCE_NAME_MBS_SESSIONS resource Create/Update/Delete already use. */
+#define OGS_SBI_RESOURCE_NAME_CONTEXTS              "contexts"
 /* TS 32.291 V19.7.0 clause 6.1.3.1: {apiRoot}/nchf-convergedcharging/{apiVersion}/chargingdata, with the custom
  * operations .../chargingdata/{ChargingDataRef}/update and .../release */
 #define OGS_SBI_RESOURCE_NAME_CHARGING_DATA         "chargingdata"
@@ -175,6 +191,14 @@ extern "C" {
  * the notifyUri is caller-defined (this SMF's own choice, per namf-build.c), named to match
  * OGS_SBI_RESOURCE_NAME_NF_STATUS_NOTIFY's own "<subject>-notify" convention. */
 #define OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY "mbs-context-status-notify"
+/* This SMF's own callback resource for Namf_MBSCommunication_Notify (TS 29.518 V19.8.0 clause 5.7.2.3, table 6.6.5.1-1: the
+ * notification is POSTed to the {notifyUri} the consumer gave in its N2MessageTransfer request). */
+#define OGS_SBI_RESOURCE_NAME_MBS_COMM_NOTIFY       "mbs-comm-notify"
+/* This SMF's own callback resource for Namf_MT_UEReachabilityInfoNotify (TS 29.518 cl.5.4.2.5.1). The
+ * URI is caller-defined: the vendored TS29518_Namf_MT.yaml declares the callback path as
+ * "{request.body#/reachabilityNotifyUri}", so the consumer chooses it. Named to the same
+ * "<subject>-notify" convention as the resource above. */
+#define OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY "ue-reachability-info-notify"
 
 #define OGS_SBI_PATCH_PATH_NF_STATUS                "/nfStatus"
 #define OGS_SBI_PATCH_PATH_LOAD                     "/load"
@@ -314,6 +338,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_USER_AGENT                          "User-Agent"
 #define OGS_SBI_CONTENT_TYPE                        "Content-Type"
 #define OGS_SBI_LOCATION                            "Location"
+#define OGS_SBI_ALLOW                               "Allow"
 #define OGS_SBI_EXPECT                              "Expect"
 #define OGS_SBI_APPLICATION_TYPE                    "application"
 #define OGS_SBI_APPLICATION_JSON_TYPE               "json"
@@ -433,6 +458,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_FIELDS_GPSIS                       "gpsis"
 #define OGS_SBI_PARAM_FIELDS_SUBSCRIBED_UE_AMBR          "subscribedUeAmbr"
 #define OGS_SBI_PARAM_FIELDS_NSSAI                       "nssai"
+#define OGS_SBI_PARAM_FIELDS_QMC_CONFIG_INFO             "qmcConfigInfo"
 #define OGS_SBI_MAX_NUM_OF_FIELDS                         8
 
 #define OGS_SBI_PARAM_DATASET_NAME_AM                    "AM"
@@ -659,6 +685,10 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_nssai_t *Nssai;
     OpenAPI_access_and_mobility_subscription_data_t
         *AccessAndMobilitySubscriptionData;
+    /* TS 23.247 V18.8.0 cl.6.4.2, "MBS subscription data in UDM" --
+     * Nudm_SDM_Get response body, singular object (like
+     * AccessAndMobilitySubscriptionData above), not a list. */
+    OpenAPI_mbs_subscription_data_t *MbsSubscriptionData;
     OpenAPI_smf_selection_subscription_data_t *SmfSelectionSubscriptionData;
     OpenAPI_ue_context_in_smf_data_t *UeContextInSmfData;
     OpenAPI_sm_context_create_data_t *SmContextCreateData;
@@ -733,8 +763,15 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_context_status_notification_response_t *ContextStatusNotificationResponse;
     OpenAPI_context_update_req_data_t *ContextUpdateReqData;
     OpenAPI_context_update_rsp_data_t *ContextUpdateRspData;
+    /* Nmbsmf_MBSSession's own ContextUpdate (TS 29.532), a schema distinct from
+     * Namf_MBSBroadcast's ContextUpdateReqData/RspData above despite the shared 3GPP name --
+     * see 384da394e's own account of the two colliding under one generated identifier. */
+    OpenAPI_nmbsmf_context_update_req_data_t *NmbsmfContextUpdateReqData;
+    OpenAPI_nmbsmf_context_update_rsp_data_t *NmbsmfContextUpdateRspData;
     OpenAPI_mbs_n2_message_transfer_req_data_t *MbsN2MessageTransferReqData;
     OpenAPI_mbs_n2_message_transfer_rsp_data_t *MbsN2MessageTransferRspData;
+    /* Namf_MBSCommunication_Notify (TS 29.518 V19.8.0 clause 5.7.2.3), the body of a POST to the notifyUri */
+    OpenAPI_notification_t *MbsCommNotification;
     OpenAPI_mbs_policy_ctxt_data_t *MbsPolicyCtxtData;
     OpenAPI_mbs_policy_ctxt_data_update_t *MbsPolicyCtxtDataUpdate;
     OpenAPI_mbs_policy_data_t *MbsPolicyData;
@@ -752,6 +789,9 @@ typedef struct ogs_sbi_message_s {
      * accMbsServInfo and accMaxMbsBw (Npcf_MBSPolicyControl, TS 29.537) or pcfFqdn and pcfIpEndPoints
      * (Nbsf_Management, TS 29.521). */
     cJSON *AcceptableMbsServInfo;
+    OpenAPI_enable_group_reachability_req_data_t *EnableGroupReachabilityReqData;
+    OpenAPI_enable_group_reachability_rsp_data_t *EnableGroupReachabilityRspData;
+    OpenAPI_reachability_notification_data_t *ReachabilityNotificationData;
 
     ogs_sbi_links_t *links;
 

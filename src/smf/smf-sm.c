@@ -31,10 +31,12 @@
 #include "nsmf-handler.h"
 #include "npcf-handler.h"
 #include "nsmf-handler.h"
+#include "nudm-handler.h"
 #include "binding.h"
 #include "nmbsmf-handler.h"
 #include "mbs-subsc.h"
 #include "mbs-restore.h"
+#include "mbs-tmgi.h"
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
 
@@ -463,6 +465,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         smf_mbs_context_retry_expired();
         break;
 
+    case SMF_EVT_MBS_TMGI_EXPIRY:
+        smf_tmgi_expiry_expired();
+        break;
+
     case SMF_EVT_MBS_PCF_TIMEOUT:
         smf_mbs_pcf_timeout(e->mbs_sess_id, e->h.sbi.state);
         break;
@@ -882,6 +888,26 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         case OpenAPI_service_name_nmbsmf_mbssession:
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSIONS)
+                // TS 29.532 ContextUpdate: POST /mbs-sessions/contexts/update, a fixed sub-resource of
+                // /mbs-sessions, not a session ref -- checked before the SWITCH below, which otherwise
+                // treats any non-NULL component[1] as an unknown session's own mbsSessionRef.
+                if (sbi_message.h.resource.component[1] &&
+                        ogs_strcasecmp(sbi_message.h.resource.component[1],
+                            OGS_SBI_RESOURCE_NAME_CONTEXTS) == 0) {
+                    SWITCH(sbi_message.h.method)
+                    CASE(OGS_SBI_HTTP_METHOD_POST)
+                        smf_nmbsmf_handle_mbs_session_context_update(stream, &sbi_message);
+                        break;
+                    DEFAULT
+                        ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                        ogs_assert(true ==
+                            ogs_sbi_server_send_error(stream,
+                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
+                                    "Invalid HTTP method", sbi_message.h.method, NULL));
+                    END
+                    break;
+                }
+
                 SWITCH(sbi_message.h.resource.component[1])
                 CASE("OGS_SWITCH_NULL")
                     SWITCH(sbi_message.h.method)
@@ -1006,6 +1032,59 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 SWITCH(sbi_message.h.method)
                 CASE(OGS_SBI_HTTP_METHOD_POST)
                     smf_namf_handle_mbs_broadcast_context_status_notify(
+                            stream, &sbi_message);
+                    break;
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
+                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                END
+                break;
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        sbi_message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                        "Invalid resource name",
+                        sbi_message.h.resource.component[0], NULL));
+            END
+            break;
+
+        case OpenAPI_service_name_namf_mbs_comm:
+            SWITCH(sbi_message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_COMM_NOTIFY)
+                SWITCH(sbi_message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    smf_namf_handle_mbs_comm_notify(stream, &sbi_message);
+                    break;
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
+                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                END
+                break;
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        sbi_message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                        "Invalid resource name",
+                        sbi_message.h.resource.component[0], NULL));
+            END
+            break;
+
+        case OpenAPI_service_name_namf_mt:
+            SWITCH(sbi_message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY)
+                SWITCH(sbi_message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    smf_namf_mt_handle_ue_reachability_info_notify(
                             stream, &sbi_message);
                     break;
                 DEFAULT
@@ -1235,6 +1314,15 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
             ogs_sbi_xact_remove(sbi_xact);
 
+            /* The answer of the Nudm_SDM_Subscribe of the MBS subscription data (smf_nudm_sdm_subscribe_mbs_data()) belongs to
+             * the UE, not to the PDU session whose transaction carried the request: it is handled whether or not that session
+             * is still there. */
+            if (service_name_id == OpenAPI_service_name_nudm_sdm &&
+                e->h.sbi.state == SMF_SDM_STATE_MBS_SUBSCRIBE) {
+                smf_nudm_sdm_handle_mbs_data_subscription(&sbi_message);
+                break;
+            }
+
             sess = smf_sess_find_by_id(sbi_object_id);
             if (!sess) {
                 ogs_error("Session has already been removed");
@@ -1242,6 +1330,18 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             }
             smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
             ogs_assert(smf_ue);
+
+            /* The MBS subscription data fetched at the establishment of the PDU session
+             * (gsm_handle_pdu_session_establishment_request()) belongs to no stream and to no state of the session:
+             * its answer is only cached, in whatever state the session is when it comes. */
+            if (service_name_id == OpenAPI_service_name_nudm_sdm &&
+                sbi_message.h.resource.component[1] &&
+                strcmp(sbi_message.h.resource.component[1],
+                    OGS_SBI_RESOURCE_NAME_5MBS_DATA) == 0) {
+                smf_nudm_sdm_handle_mbs_data(sess, &sbi_message);
+                break;
+            }
+
             ogs_assert(OGS_FSM_STATE(&sess->sm));
 
             e->sess_id = sess->id;
@@ -1632,6 +1732,77 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             }
             break;
 
+        case OpenAPI_service_name_namf_mt:
+            sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+            ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact_id <= OGS_MAX_POOL_ID);
+
+            sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+            if (!sbi_xact) {
+                /* CLIENT_WAIT timer could remove SBI transaction
+                 * before receiving SBI message */
+                ogs_error("SBI transaction has already been removed [%d]",
+                        sbi_xact_id);
+                break;
+            }
+
+            mbs_sess = smf_mbs_sess_find_by_id(sbi_xact->sbi_object_id);
+
+            ogs_sbi_xact_remove(sbi_xact);
+
+            if (!mbs_sess) {
+                ogs_error("MBS Session has already been removed");
+                break;
+            }
+
+            SWITCH(sbi_message.h.resource.component[1])
+            CASE(OGS_SBI_RESOURCE_NAME_ENABLE_GROUP_REACHABILITY)
+                smf_namf_mt_handle_enable_group_reachability_response(
+                        mbs_sess, &sbi_message);
+                break;
+
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        sbi_message.h.resource.component[1]);
+                ogs_assert_if_reached();
+            END
+            break;
+
+        case OpenAPI_service_name_namf_mbs_comm:
+            sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+            ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact_id <= OGS_MAX_POOL_ID);
+
+            sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+            if (!sbi_xact) {
+                /* CLIENT_WAIT timer could remove SBI transaction
+                 * before receiving SBI message */
+                ogs_error("SBI transaction has already been removed [%d]",
+                        sbi_xact_id);
+                break;
+            }
+
+            mbs_sess = smf_mbs_sess_find_by_id(sbi_xact->sbi_object_id);
+
+            ogs_sbi_xact_remove(sbi_xact);
+
+            if (!mbs_sess) {
+                ogs_error("MBS Session has already been removed");
+                break;
+            }
+
+            SWITCH(sbi_message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_N2_MESSAGES)
+                smf_namf_handle_mbs_multicast_n2_message_transfer_response(mbs_sess, &sbi_message);
+                break;
+
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        sbi_message.h.resource.component[0]);
+                ogs_assert_if_reached();
+            END
+            break;
+
         default:
             ogs_error("Invalid service name [%s]", sbi_message.h.service.name);
             ogs_assert_if_reached();
@@ -1757,12 +1928,39 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 break;
             }
 
+            if (sbi_xact->service_name == OpenAPI_service_name_namf_mbs_comm) {
+                /* an N2MessageTransfer of a multicast MBS session that nothing answered */
+                ogs_sbi_xact_remove(sbi_xact);
+                ogs_error("Cannot receive SBI message: Namf_MBSCommunication N2MessageTransfer");
+                break;
+            }
+
             sbi_object = sbi_xact->sbi_object;
             ogs_assert(sbi_object);
 
             sbi_object_id = sbi_xact->sbi_object_id;
             ogs_assert(sbi_object_id >= OGS_MIN_POOL_ID &&
                     sbi_object_id <= OGS_MAX_POOL_ID);
+
+            if (sbi_xact->service_name == OpenAPI_service_name_nudm_sdm &&
+                sbi_xact->state == SMF_SDM_STATE_MBS_SUBSCRIBE) {
+                /* A Nudm_SDM_Subscribe of the MBS subscription data that nothing answered: the UE may take another one. The
+                 * UE is named by the request, the PDU session may be gone. */
+                smf_ue_t *timed_out_ue = NULL;
+
+                if (sbi_xact->request &&
+                        sbi_xact->request->h.resource.component[0])
+                    timed_out_ue = smf_ue_find_by_supi(
+                            sbi_xact->request->h.resource.component[0]);
+                if (timed_out_ue)
+                    timed_out_ue->mbs_data_subscription.pending = false;
+
+                ogs_sbi_xact_remove(sbi_xact);
+
+                ogs_error("Cannot receive SBI message: Nudm_SDM_Subscribe of "
+                        "the MBS subscription data");
+                break;
+            }
 
             ogs_sbi_xact_remove(sbi_xact);
 

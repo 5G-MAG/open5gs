@@ -14,8 +14,8 @@
 #include "../include/binary.h"
 typedef struct OpenAPI_mbs_n2_message_transfer_req_data_s OpenAPI_mbs_n2_message_transfer_req_data_t;
 #include "global_ran_node_id.h"
+#include "mbs_comm_n2_mbs_sm_info.h"
 #include "mbs_session_id.h"
-#include "n2_mbs_sm_info.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,7 +25,7 @@ struct OpenAPI_mbs_n2_message_transfer_req_data_s {
     struct OpenAPI_mbs_session_id_s *mbs_session_id;
     bool is_area_session_id;
     int area_session_id;
-    struct OpenAPI_n2_mbs_sm_info_s *n2_mbs_sm_info;
+    struct OpenAPI_mbs_comm_n2_mbs_sm_info_s *n2_mbs_sm_info;
     char *supported_features;
     OpenAPI_list_t *ran_node_id_list;
     char *notify_uri;
@@ -36,7 +36,7 @@ OpenAPI_mbs_n2_message_transfer_req_data_t *OpenAPI_mbs_n2_message_transfer_req_
     OpenAPI_mbs_session_id_t *mbs_session_id,
     bool is_area_session_id,
     int area_session_id,
-    OpenAPI_n2_mbs_sm_info_t *n2_mbs_sm_info,
+    OpenAPI_mbs_comm_n2_mbs_sm_info_t *n2_mbs_sm_info,
     char *supported_features,
     OpenAPI_list_t *ran_node_id_list,
     char *notify_uri,

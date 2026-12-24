@@ -713,6 +713,34 @@ bool udm_nudr_dr_handle_subscription_provisioned(
                 sendmsg.AccessAndMobilitySubscriptionData);
         break;
 
+    CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+        OpenAPI_mbs_subscription_data_t *MbsSubscriptionData = NULL;
+
+        MbsSubscriptionData = recvmsg->MbsSubscriptionData;
+        if (!MbsSubscriptionData) {
+            ogs_error("[%s] No MbsSubscriptionData", udm_ue->supi);
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    recvmsg, "No MbsSubscriptionData",
+                    udm_ue->supi, NULL));
+            return false;
+        }
+
+        memset(&sendmsg, 0, sizeof(sendmsg));
+
+        sendmsg.MbsSubscriptionData =
+            OpenAPI_mbs_subscription_data_copy(
+                sendmsg.MbsSubscriptionData,
+                    recvmsg->MbsSubscriptionData);
+
+        response = ogs_sbi_build_response(&sendmsg, recvmsg->res_status);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+        OpenAPI_mbs_subscription_data_free(sendmsg.MbsSubscriptionData);
+        break;
+
     CASE(OGS_SBI_RESOURCE_NAME_SMF_SELECTION_SUBSCRIPTION_DATA)
         OpenAPI_smf_selection_subscription_data_t *SmfSelectionSubscriptionData;
 

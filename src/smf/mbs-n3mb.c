@@ -640,3 +640,30 @@ bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_sess_t *mbs_sess)
     }
     return changed;
 }
+
+/* TS 23.247 V19.3.0 clause 4.3: "Inactive state: Multicast MBS session is established but no MBS data is transmitted
+ * to the UEs that have joined the Multicast MBS session." */
+bool smf_mbs_sess_forwarding_stopped(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    return mbs_sess->service_type && !strcmp(mbs_sess->service_type, "MULTICAST") &&
+            mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE;
+}
+
+int smf_mbs_sess_send_apply_action(smf_mbs_sess_t *mbs_sess)
+{
+    smf_n4mb_modification_t mod;
+    int rv;
+
+    ogs_assert(mbs_sess);
+
+    memset(&mod, 0, sizeof(mod));
+    mod.update_apply_action = true;
+    mod.modify_flags = OGS_PFCP_MODIFY_MBS_APPLY_ACTION;
+    rv = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod);
+    if (rv != OGS_OK)
+        ogs_error("The MB-UPF could not be told of the Apply Action of the FARs of mbsSessionRef[%s]",
+                mbs_sess->mbs_session_ref);
+    return rv;
+}

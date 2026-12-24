@@ -21,6 +21,7 @@
 #include "ngap-path.h"
 #include "sbi-path.h"
 #include "namf-build.h"
+#include "mbs-join.h"
 
 /* The NF instance of the MB-SMF collocated with this SMF, NULL when the MBS services are not offered. */
 static ogs_sbi_nf_instance_t *mbs_nf_instance = NULL;
@@ -138,6 +139,10 @@ static ogs_sbi_nf_instance_t *build_mbs_nf_instance(ogs_sbi_nf_instance_t *smf)
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MBSF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AF);
+        /* The AMF and the SMF consume ContextUpdate: TS 29.532 V19.3.0 clause 5.3.2.5.1, "The NF Service Consumer
+         * (e.g. AMF or SMF) shall update the MBS session context" */
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
     }
 
     return mbs;
@@ -1117,6 +1122,53 @@ static int mbs_status_notify_cb(
     return OGS_OK;
 }
 
+static int mbs_data_unsubscribe_cb(
+        int status, ogs_sbi_response_t *response, void *data)
+{
+    if (status != OGS_OK) {
+        ogs_log_message(
+                status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "mbs_data_unsubscribe_cb() failed [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+
+    /* TS 29.503 V19.7.0 clause 5.2.2.4.2 step 2a: "On success, the UDM responds with "204 No Content"." The answer has no body
+     * to parse; its header carries the URI of the request. */
+    if (response->status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+        ogs_warn("Nudm_SDM_Unsubscribe of the MBS subscription data [%s] failed [%d]",
+                response->h.uri ? response->h.uri : "", response->status);
+    else
+        ogs_info("MBS subscription data subscription removed at the UDM [%s]",
+                response->h.uri ? response->h.uri : "");
+
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri)
+{
+    bool rc;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(client);
+    ogs_assert(resource_uri);
+
+    request = smf_nudm_sdm_build_mbs_data_unsubscription(resource_uri);
+    if (!request) {
+        ogs_error("smf_nudm_sdm_build_mbs_data_unsubscription() failed");
+        return false;
+    }
+
+    rc = ogs_sbi_send_request_to_client(client, mbs_data_unsubscribe_cb, request, NULL);
+    ogs_expect(rc == true);
+
+    ogs_sbi_request_free(request);
+
+    return rc;
+}
+
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request)
 {
     bool rc;
@@ -1807,6 +1859,113 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
                 smf_namf_build_mbs_broadcast_context_update_request,
                 mbs_sess, NULL, amf->id, &param) != OGS_OK) {
             ogs_error("Failed to send MBS Broadcast ContextUpdate for mbsContextRef[%s]", amf->mbs_context_ref);
+            failures++;
+        }
+    }
+
+    return failures;
+}
+
+/* Whether a PDU session joined to \p mbs_sess before \p join, whose user plane is deactivated, has the AMF \p amf_nf_id */
+static bool reachability_amf_named_before(smf_mbs_sess_t *mbs_sess, smf_mbs_join_t *join, const char *amf_nf_id)
+{
+    smf_mbs_join_t *earlier = NULL;
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, earlier) {
+        smf_sess_t *sess = NULL;
+
+        if (earlier == join)
+            return false;
+        sess = smf_sess_find_by_id(earlier->sess_id);
+        if (sess && sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED &&
+                smf_namf_mt_same_amf(sess->amf_nf_id, amf_nf_id))
+            return true;
+    }
+    return false;
+}
+
+int smf_sbi_send_enable_group_reachability(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    int failures = 0;
+
+    ogs_assert(mbs_sess);
+
+    /* TS 23.247 V19.3.0 clause 7.2.5.2: "If there are UEs involved in the multicast MBS Session and in CM-CONNECTED state,
+     * the AMF indicates those UEs to the SMF, using Namf_MT_EnableGroupReachability Response (UE list)." Each AMF answers for
+     * its own UEs: each gets the UEs it serves. */
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+        ogs_sbi_discovery_option_t *discovery_option = NULL;
+
+        if (!sess || sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED)
+            continue;
+        if (reachability_amf_named_before(mbs_sess, join, sess->amf_nf_id))
+            continue;
+
+        /* the instance cached for the service is the AMF of an earlier request */
+        if (mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mt].nf_instance_id)
+            ogs_free(mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mt].nf_instance_id);
+        mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mt].nf_instance_id = NULL;
+
+        if (sess->amf_nf_id) {
+            discovery_option = ogs_sbi_discovery_option_new();
+            ogs_assert(discovery_option);
+            ogs_sbi_discovery_option_set_target_nf_instance_id(discovery_option, sess->amf_nf_id);
+        }
+
+        if (smf_sbi_old_discover_and_send(
+                OpenAPI_service_name_namf_mt, discovery_option,
+                smf_namf_mt_build_enable_group_reachability_request,
+                mbs_sess, NULL, 0, sess->amf_nf_id) != OGS_OK) {
+            ogs_error("Failed to send Namf_MT_EnableGroupReachability to the AMF instance [%s]",
+                    sess->amf_nf_id ? sess->amf_nf_id : "any");
+            failures++;
+        }
+    }
+
+    return failures;
+}
+
+int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
+        bool area, const smf_mbs_flow_change_t *flows)
+{
+    const char *amf_ids[SMF_MBS_MAX_SHARED_AMFS];
+    int num_of_amf, i, failures = 0;
+
+    ogs_assert(mbs_sess);
+
+    num_of_amf = smf_mbs_sess_shared_amf_instances(mbs_sess, amf_ids, OGS_ARRAY_SIZE(amf_ids));
+    if (num_of_amf > (int)OGS_ARRAY_SIZE(amf_ids)) {
+        ogs_error("MBS session mbsSessionRef[%s]: %d AMF instances hold shared delivery of it, the first %d are sent the "
+                "N2MessageTransfer", mbs_sess->mbs_session_ref, num_of_amf, (int)OGS_ARRAY_SIZE(amf_ids));
+        num_of_amf = OGS_ARRAY_SIZE(amf_ids);
+    }
+
+    for (i = 0; i < num_of_amf; i++) {
+        smf_namf_n2_transfer_param_t param;
+        ogs_sbi_discovery_option_t *discovery_option = NULL;
+
+        memset(&param, 0, sizeof(param));
+        param.ngap_ie_type = ngap_ie_type;
+        param.amf_instance_id = amf_ids[i];
+        param.area = area;
+        param.flows = flows;
+
+        /* the instance cached for the service is the AMF of an earlier call: the AMF of this entry is addressed by its
+         * instance ID (TS 29.500 V19.7.1 clause 6.10.3.2, 3gpp-Sbi-Discovery-target-nf-instance-id) */
+        if (mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id)
+            ogs_free(mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id);
+        mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id = NULL;
+
+        discovery_option = ogs_sbi_discovery_option_new();
+        ogs_assert(discovery_option);
+        ogs_sbi_discovery_option_set_target_nf_instance_id(discovery_option, (char *)amf_ids[i]);
+
+        if (smf_sbi_old_discover_and_send(
+                OpenAPI_service_name_namf_mbs_comm, discovery_option,
+                smf_namf_mbs_comm_build_n2_message_transfer, mbs_sess, NULL, 0, &param) != OGS_OK) {
+            ogs_error("Failed to send Namf_MBSCommunication N2MessageTransfer to the AMF instance [%s]", amf_ids[i]);
             failures++;
         }
     }

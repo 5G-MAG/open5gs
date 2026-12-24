@@ -21,6 +21,7 @@
 #include "ngap-build.h"
 #include "gmm-build.h"
 #include "nas-path.h"
+#include "sbi-path.h"
 
 int nas_5gs_send_to_gnb(amf_ue_t *amf_ue, ogs_pkbuf_t *pkbuf)
 {
@@ -67,6 +68,16 @@ int nas_5gs_send_to_downlink_nas_transport(
     ogs_expect(rv == OGS_OK);
 
     return rv;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2: "Based on the received UE reachability Notification Address in step 3, the AMF
+ * identifies and notifies the related SMF of the UE(s), which are reachable now and the Location Information, by using
+ * the Namf_MT_UEReachabilityInfoNotify message." A UE paged for a multicast MBS session is reachable once its Service
+ * Request, or the registration it makes instead, is accepted. */
+static void mbs_reachability_notify(amf_ue_t *amf_ue)
+{
+    if (ogs_list_first(&amf_ue->mbs_reachability_list))
+        amf_sbi_send_ue_reachability_info_notify(amf_ue);
 }
 
 int nas_5gs_send_registration_accept(amf_ue_t *amf_ue)
@@ -175,6 +186,8 @@ int nas_5gs_send_registration_accept(amf_ue_t *amf_ue)
             ogs_expect(rv == OGS_OK);
         }
     }
+
+    mbs_reachability_notify(amf_ue);
 
     return rv;
 }
@@ -301,6 +314,8 @@ int nas_5gs_send_service_accept(amf_ue_t *amf_ue)
             ogs_expect(rv == OGS_OK);
         }
     }
+
+    mbs_reachability_notify(amf_ue);
 
     return rv;
 }

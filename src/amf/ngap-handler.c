@@ -23,6 +23,7 @@
 #include "sbi-path.h"
 #include "nas-path.h"
 #include "namf-handler.h"
+#include "nmbsmf-build.h"
 
 static bool maximum_number_of_gnbs_is_reached(void)
 {
@@ -6054,4 +6055,433 @@ void ngap_handle_broadcast_session_modification_failure(
     ogs_free(tmgi.mbs_service_id);
     if (nid)
         ogs_free(nid);
+}
+
+/*
+ * TS 38.413 V18.10.0 cl.8.18.1 (Distribution Setup): NG-RAN-initiated, non-UE-associated. Realizes
+ * TS 23.247 V18.8.0 cl.7.2.1.4 steps 2/7 ("the NG-RAN sends an N2 MBS Session request message ... towards
+ * the AMF" / "the AMF sends an N2 MBS Session response message ... to the NG-RAN node"), confirmed against
+ * primary text while scoping this item (srsRAN_Project_mbs.md's own "Which NGAP procedure is 'Distribution
+ * Setup/Release', resolved" entry, 2026-08-24).
+ *
+ * This AMF has no Nmbsmf_MBSSession_ContextUpdate client yet (cl.7.2.1.4 step 3, the SBI call this handler
+ * would need to make to MB-SMF to actually establish the shared tunnel) -- an absent feature, not a defect
+ * (RULES.md S11), so this handler parses the request correctly and responds with an honest
+ * DistributionSetupFailure rather than fabricating a success or silently dropping the request (this NGAP
+ * procedure previously fell to ngap-sm.c's own "Not implemented" default case, which never replies at all,
+ * leaving the gNB to time out instead of receiving a real answer).
+ */
+void ngap_handle_distribution_setup_request(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_DistributionSetupRequest_t *DistributionSetupRequest = NULL;
+    NGAP_DistributionSetupRequestIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_MBS_AreaSessionID_t *MBS_AreaSessionID = NULL;
+    OCTET_STRING_t *transfer = NULL;
+
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(gnb->sctp.sock);
+
+    ogs_assert(message);
+    initiatingMessage = message->choice.initiatingMessage;
+    ogs_assert(initiatingMessage);
+
+    DistributionSetupRequest = initiatingMessage->value.choice.DistributionSetupRequest;
+    ogs_assert(DistributionSetupRequest);
+
+    ogs_warn("DISTRIBUTION SETUP REQUEST");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(DistributionSetupRequest->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(DistributionSetupRequest->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_DistributionSetupRequestIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_DistributionSetupRequestIEs__value_PR_MBS_AreaSessionID:
+            MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
+            break;
+        case NGAP_DistributionSetupRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_:
+            /* Shared NG-U Unicast TNL Info / TAI MBS Support List (cl.8.18.1.2) -- not yet consumed:
+             * nothing downstream of this handler can act on it until the MB-SMF client above exists. */
+            transfer = &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("DISTRIBUTION SETUP REQUEST: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+
+    if (MBS_AreaSessionID)
+        ogs_debug("    MBS Area Session ID[%d]", (int)*MBS_AreaSessionID);
+    if (transfer)
+        ogs_debug("    MBS Distribution Setup Request Transfer present, %d octets", (int)transfer->size);
+
+    {
+        amf_mbs_multicast_gnb_context_t *mc_ctx = amf_mbs_multicast_gnb_context_create(
+                &tmgi, MBS_AreaSessionID ? true : false,
+                MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0,
+                gnb);
+        if (!mc_ctx) {
+            ngap_send_distribution_setup_failure(
+                    gnb, &tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+        } else {
+            int rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+                    OpenAPI_service_name_nmbsmf_mbssession, NULL,
+                    amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL);
+            ogs_expect(rv == OGS_OK);
+        }
+    }
+
+    ogs_free(tmgi.mbs_service_id);
+}
+
+/*
+ * TS 38.413 V18.10.0 cl.8.18.2 (Distribution Release): NG-RAN-initiated, non-UE-associated, realizing
+ * TS 23.247 V18.8.0 cl.7.2.2.4 ("Release of shared delivery toward RAN node"). Unlike Distribution Setup,
+ * this procedure's own "Unsuccessful Operation" is "Not applicable" (cl.8.18.2.3) -- no Failure message
+ * exists at this layer at all, so the AMF always answers with a Response. The information of the node is removed
+ * from the shared-delivery registry (the entries of amf_mbs_multicast_gnb_context_t) before the answer. The Release
+ * Request Transfer is not relayed: the Setup Request Transfer is not either, so no unicast shared NG-U transport is
+ * established through this AMF.
+ */
+void ngap_handle_distribution_release_request(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_DistributionReleaseRequest_t *DistributionReleaseRequest = NULL;
+    NGAP_DistributionReleaseRequestIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_MBS_AreaSessionID_t *MBS_AreaSessionID = NULL;
+
+    ogs_tmgi_t tmgi;
+    amf_mbs_multicast_gnb_context_t *mc_ctx = NULL;
+
+    ogs_assert(gnb);
+    ogs_assert(gnb->sctp.sock);
+
+    ogs_assert(message);
+    initiatingMessage = message->choice.initiatingMessage;
+    ogs_assert(initiatingMessage);
+
+    DistributionReleaseRequest = initiatingMessage->value.choice.DistributionReleaseRequest;
+    ogs_assert(DistributionReleaseRequest);
+
+    ogs_warn("DISTRIBUTION RELEASE REQUEST");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(DistributionReleaseRequest->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(DistributionReleaseRequest->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_DistributionReleaseRequestIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_DistributionReleaseRequestIEs__value_PR_MBS_AreaSessionID:
+            MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("DISTRIBUTION RELEASE REQUEST: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+
+    if (MBS_AreaSessionID)
+        ogs_debug("    MBS Area Session ID[%d]", (int)*MBS_AreaSessionID);
+
+    mc_ctx = amf_mbs_multicast_gnb_context_find(&tmgi,
+            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, gnb);
+    if (mc_ctx && mc_ctx->leaving) {
+        ogs_warn("DISTRIBUTION RELEASE REQUEST: the release of the node is under way");
+        ogs_free(tmgi.mbs_service_id);
+        return;
+    }
+    if (mc_ctx && mc_ctx->established && amf_mbs_multicast_gnb_context_is_last(mc_ctx)) {
+        /* Step 3, TS 23.247 V19.3.0 clause 7.2.2.4: "If it is the last RAN node controlled by the AMF serving the
+         * multicast MBS session identified by the MBS Session ID or both the MBS Session ID and Area Session ID (if
+         * exists), the leave indication is included." The node is answered after the MB-SMF (steps 5 to 7). */
+        int rv;
+
+        mc_ctx->leaving = true;
+        mc_ctx->gnb_id = gnb->id;
+        rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+                OpenAPI_service_name_nmbsmf_mbssession, NULL,
+                amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL);
+        ogs_expect(rv == OGS_OK);
+        ogs_free(tmgi.mbs_service_id);
+        return;
+    }
+
+    /* TS 38.413 V19.4.0 clause 8.18.2.2: "the AMF shall send the DISTRIBUTION RELEASE RESPONSE message after successfully
+     * removing the corresponding NG-U resource for the MBS session." The NG-U resource is the information of the
+     * node in the context of the session (TS 23.247 V19.3.0 clause 7.2.2.4 step 6). */
+    amf_mbs_multicast_gnb_context_release(&tmgi,
+            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, gnb);
+
+    ngap_send_distribution_release_response(gnb, &tmgi,
+            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0);
+
+    ogs_free(tmgi.mbs_service_id);
+}
+
+/*
+ * Receive side for the three Multicast Session procedures this AMF already sends
+ * (ngap_build_multicast_session_activation/deactivation/update_request(), ngap-build.c) as a pure relay
+ * of MB-SMF's own Namf_MBSCommunication_N2MessageTransfer request (TS 29.518 cl.5.7.2.2). TS 38.413
+ * V18.10.0 cl.8.18.3-5 (Multicast Session Activation/Deactivation/Update): AMF-initiated, so these are
+ * responses/failures, not new requests.
+ *
+ * Each answer goes to amf_namf_mbs_comm_ran_answered(): the N2MessageTransfer waiting for it is answered,
+ * and a failure is notified to the MB-SMF when the request gave a notification URI.
+ */
+void ngap_handle_multicast_session_activation_response(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
+    NGAP_MulticastSessionActivationResponse_t *MulticastSessionActivationResponse = NULL;
+    NGAP_MulticastSessionActivationResponseIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    successfulOutcome = message->choice.successfulOutcome;
+    ogs_assert(successfulOutcome);
+
+    MulticastSessionActivationResponse = successfulOutcome->value.choice.MulticastSessionActivationResponse;
+    ogs_assert(MulticastSessionActivationResponse);
+
+    ogs_warn("MULTICAST SESSION ACTIVATION RESPONSE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionActivationResponse->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionActivationResponse->protocolIEs, i);
+        if (ie->value.present ==
+                NGAP_MulticastSessionActivationResponseIEs__value_PR_MBS_SessionID)
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION ACTIVATION RESPONSE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    ogs_free(tmgi.mbs_service_id);
+}
+
+void ngap_handle_multicast_session_activation_failure(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_UnsuccessfulOutcome_t *unsuccessfulOutcome = NULL;
+    NGAP_MulticastSessionActivationFailure_t *MulticastSessionActivationFailure = NULL;
+    NGAP_MulticastSessionActivationFailureIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_Cause_t *Cause = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    unsuccessfulOutcome = message->choice.unsuccessfulOutcome;
+    ogs_assert(unsuccessfulOutcome);
+
+    MulticastSessionActivationFailure = unsuccessfulOutcome->value.choice.MulticastSessionActivationFailure;
+    ogs_assert(MulticastSessionActivationFailure);
+
+    ogs_warn("MULTICAST SESSION ACTIVATION FAILURE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionActivationFailure->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionActivationFailure->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_MulticastSessionActivationFailureIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_MulticastSessionActivationFailureIEs__value_PR_Cause:
+            Cause = ie->value.choice.Cause;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION ACTIVATION FAILURE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    if (Cause)
+        ogs_warn("    TMGI[MBS_ServiceID:%s] Cause[Group:%d Cause:%d]",
+                tmgi.mbs_service_id, Cause->present, (int)Cause->choice.radioNetwork);
+    else
+        ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
+    /* the Cause is mandatory in the failure (TS 38.413 V19.4.0 clause 9.2.17.8); without it nothing is notified */
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, Cause);
+    ogs_free(tmgi.mbs_service_id);
+}
+
+void ngap_handle_multicast_session_deactivation_response(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
+    NGAP_MulticastSessionDeactivationResponse_t *MulticastSessionDeactivationResponse = NULL;
+    NGAP_MulticastSessionDeactivationResponseIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    successfulOutcome = message->choice.successfulOutcome;
+    ogs_assert(successfulOutcome);
+
+    MulticastSessionDeactivationResponse = successfulOutcome->value.choice.MulticastSessionDeactivationResponse;
+    ogs_assert(MulticastSessionDeactivationResponse);
+
+    ogs_warn("MULTICAST SESSION DEACTIVATION RESPONSE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionDeactivationResponse->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionDeactivationResponse->protocolIEs, i);
+        if (ie->value.present ==
+                NGAP_MulticastSessionDeactivationResponseIEs__value_PR_MBS_SessionID)
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION DEACTIVATION RESPONSE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, NULL);
+    ogs_free(tmgi.mbs_service_id);
+}
+
+void ngap_handle_multicast_session_update_response(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
+    NGAP_MulticastSessionUpdateResponse_t *MulticastSessionUpdateResponse = NULL;
+    NGAP_MulticastSessionUpdateResponseIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_MBS_AreaSessionID_t *MBS_AreaSessionID = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    successfulOutcome = message->choice.successfulOutcome;
+    ogs_assert(successfulOutcome);
+
+    MulticastSessionUpdateResponse = successfulOutcome->value.choice.MulticastSessionUpdateResponse;
+    ogs_assert(MulticastSessionUpdateResponse);
+
+    ogs_warn("MULTICAST SESSION UPDATE RESPONSE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionUpdateResponse->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionUpdateResponse->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_MulticastSessionUpdateResponseIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_MulticastSessionUpdateResponseIEs__value_PR_MBS_AreaSessionID:
+            MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION UPDATE RESPONSE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    if (MBS_AreaSessionID)
+        ogs_info("    TMGI[MBS_ServiceID:%s] AreaSessionID[%d]",
+                tmgi.mbs_service_id, (int)*MBS_AreaSessionID);
+    else
+        ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, NULL);
+    ogs_free(tmgi.mbs_service_id);
+}
+
+void ngap_handle_multicast_session_update_failure(
+        amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    NGAP_UnsuccessfulOutcome_t *unsuccessfulOutcome = NULL;
+    NGAP_MulticastSessionUpdateFailure_t *MulticastSessionUpdateFailure = NULL;
+    NGAP_MulticastSessionUpdateFailureIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
+    NGAP_Cause_t *Cause = NULL;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    unsuccessfulOutcome = message->choice.unsuccessfulOutcome;
+    ogs_assert(unsuccessfulOutcome);
+
+    MulticastSessionUpdateFailure = unsuccessfulOutcome->value.choice.MulticastSessionUpdateFailure;
+    ogs_assert(MulticastSessionUpdateFailure);
+
+    ogs_warn("MULTICAST SESSION UPDATE FAILURE");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(MulticastSessionUpdateFailure->protocolIEs); i++) {
+        ie = OGS_ASN_LIST_GET(MulticastSessionUpdateFailure->protocolIEs, i);
+        switch (ie->value.present) {
+        case NGAP_MulticastSessionUpdateFailureIEs__value_PR_MBS_SessionID:
+            MBS_SessionID = ie->value.choice.MBS_SessionID;
+            break;
+        case NGAP_MulticastSessionUpdateFailureIEs__value_PR_Cause:
+            Cause = ie->value.choice.Cause;
+            break;
+        default:
+            break;
+        }
+    }
+
+    if (!MBS_SessionID) {
+        ogs_error("MULTICAST SESSION UPDATE FAILURE: No MBS-SessionID IE");
+        return;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    if (Cause)
+        ogs_warn("    TMGI[MBS_ServiceID:%s] Cause[Group:%d Cause:%d]",
+                tmgi.mbs_service_id, Cause->present, (int)Cause->choice.radioNetwork);
+    else
+        ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
+    /* the Cause is mandatory in the failure (TS 38.413 V19.4.0 clause 9.2.17.13); without it nothing is notified */
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, Cause);
+    ogs_free(tmgi.mbs_service_id);
 }

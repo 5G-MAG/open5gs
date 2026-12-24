@@ -47,12 +47,32 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
 /* Whether the n2MbsSmInfo entry's ranId \p ran_id names \p gnb (the same GlobalRanNodeId the AMF builds for it) */
 bool amf_namf_ran_id_is_gnb(const amf_gnb_t *gnb, OpenAPI_global_ran_node_id_t *ran_id);
 
+/*
+ * The Namf_MBSCommunication_Notify request for the failure of the N2 message of \p pending at \p gnb with the NGAP \p cause
+ * (TS 29.518 V19.8.0 clause 5.7.2.3 and table 6.6.6.2.5-1, Notification: mbsSessionId, areaSessionId, failureList with the
+ * ranId and the ranFailureCause of the failure, notifyCorrelationId). NULL when the node has no valid gNB ID.
+ */
+ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
+        const amf_mbs_comm_pending_t *pending, const amf_gnb_t *gnb, const NGAP_Cause_t *cause);
+
+/* The GlobalRanNodeId of \p gnb, as the AMF writes it everywhere (NULL when the node has no gNB ID); free it with
+ * OpenAPI_global_ran_node_id_free() */
+OpenAPI_global_ran_node_id_t *amf_namf_build_gnb_ran_id(const amf_gnb_t *gnb);
+
+/* The same from the identity a record kept (NULL when the gNB ID length is not 22 to 32 bits) */
+OpenAPI_global_ran_node_id_t *amf_namf_build_ran_node_id(
+        const ogs_plmn_id_t *plmn_id, const uint8_t *gnb_id_buf, size_t gnb_id_buf_size, uint8_t gnb_id_bit_length);
+
 /* Whether one of the GlobalRanNodeId items of \p ran_id_list names \p gnb */
 bool amf_namf_ran_id_list_has_gnb(const OpenAPI_list_t *ran_id_list, const amf_gnb_t *gnb);
 
 /* n2MbsSmInfoList of a Namf_MBSBroadcast response or notification, with its binary parts added to \p message */
 OpenAPI_list_t *amf_namf_build_n2_mbs_sm_info_list(ogs_sbi_message_t *message, ogs_list_t *n2_info_list);
 void amf_namf_free_n2_mbs_sm_info_list(OpenAPI_list_t *list);
+
+/* Namf_MT UEReachabilityInfoNotify for one reachable UE (TS 29.518 cl.5.4.2.5.1) */
+ogs_sbi_request_t *amf_namf_mt_build_ue_reachability_info_notify(
+        amf_mbs_reachability_t *reachability, char *supi);
 
 #ifdef __cplusplus
 }

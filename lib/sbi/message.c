@@ -130,6 +130,8 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
     if (message->AccessAndMobilitySubscriptionData)
         OpenAPI_access_and_mobility_subscription_data_free(
                 message->AccessAndMobilitySubscriptionData);
+    if (message->MbsSubscriptionData)
+        OpenAPI_mbs_subscription_data_free(message->MbsSubscriptionData);
     if (message->SmfSelectionSubscriptionData)
         OpenAPI_smf_selection_subscription_data_free(
                 message->SmfSelectionSubscriptionData);
@@ -297,12 +299,18 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_context_update_req_data_free(message->ContextUpdateReqData);
     if (message->ContextUpdateRspData)
         OpenAPI_context_update_rsp_data_free(message->ContextUpdateRspData);
+    if (message->NmbsmfContextUpdateReqData)
+        OpenAPI_nmbsmf_context_update_req_data_free(message->NmbsmfContextUpdateReqData);
+    if (message->NmbsmfContextUpdateRspData)
+        OpenAPI_nmbsmf_context_update_rsp_data_free(message->NmbsmfContextUpdateRspData);
     if (message->MbsN2MessageTransferReqData)
         OpenAPI_mbs_n2_message_transfer_req_data_free(
                 message->MbsN2MessageTransferReqData);
     if (message->MbsN2MessageTransferRspData)
         OpenAPI_mbs_n2_message_transfer_rsp_data_free(
                 message->MbsN2MessageTransferRspData);
+    if (message->MbsCommNotification)
+        OpenAPI_notification_free(message->MbsCommNotification);
     if (message->MbsPolicyCtxtData)
         OpenAPI_mbs_policy_ctxt_data_free(message->MbsPolicyCtxtData);
     if (message->MbsPolicyCtxtDataUpdate)
@@ -332,6 +340,15 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_amf_event_notification_free(message->AmfEventNotification);
     if (message->AcceptableMbsServInfo)
         cJSON_Delete(message->AcceptableMbsServInfo);
+    if (message->EnableGroupReachabilityReqData)
+        OpenAPI_enable_group_reachability_req_data_free(
+                message->EnableGroupReachabilityReqData);
+    if (message->EnableGroupReachabilityRspData)
+        OpenAPI_enable_group_reachability_rsp_data_free(
+                message->EnableGroupReachabilityRspData);
+    if (message->ReachabilityNotificationData)
+        OpenAPI_reachability_notification_data_free(
+                message->ReachabilityNotificationData);
 
     /* HTTP Part */
     for (i = 0; i < message->num_of_part; i++) {
@@ -1842,6 +1859,10 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_access_and_mobility_subscription_data_convertToJSON(
                 message->AccessAndMobilitySubscriptionData);
         ogs_assert(item);
+    } else if (message->MbsSubscriptionData) {
+        item = OpenAPI_mbs_subscription_data_convertToJSON(
+                message->MbsSubscriptionData);
+        ogs_assert(item);
     } else if (message->SmfSelectionSubscriptionData) {
         item = OpenAPI_smf_selection_subscription_data_convertToJSON(
                 message->SmfSelectionSubscriptionData);
@@ -2128,6 +2149,14 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_context_update_rsp_data_convertToJSON(
                 message->ContextUpdateRspData);
         ogs_assert(item);
+    } else if (message->NmbsmfContextUpdateReqData) {
+        item = OpenAPI_nmbsmf_context_update_req_data_convertToJSON(
+                message->NmbsmfContextUpdateReqData);
+        ogs_assert(item);
+    } else if (message->NmbsmfContextUpdateRspData) {
+        item = OpenAPI_nmbsmf_context_update_rsp_data_convertToJSON(
+                message->NmbsmfContextUpdateRspData);
+        ogs_assert(item);
     } else if (message->MbsN2MessageTransferReqData) {
         item = OpenAPI_mbs_n2_message_transfer_req_data_convertToJSON(
                 message->MbsN2MessageTransferReqData);
@@ -2135,6 +2164,9 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->MbsN2MessageTransferRspData) {
         item = OpenAPI_mbs_n2_message_transfer_rsp_data_convertToJSON(
                 message->MbsN2MessageTransferRspData);
+        ogs_assert(item);
+    } else if (message->MbsCommNotification) {
+        item = OpenAPI_notification_convertToJSON(message->MbsCommNotification);
         ogs_assert(item);
     } else if (message->MbsPolicyCtxtData) {
         item = OpenAPI_mbs_policy_ctxt_data_convertToJSON(
@@ -2159,6 +2191,18 @@ static char *build_json(ogs_sbi_message_t *message)
     } else if (message->MbsAppSessionCtxtPatch) {
         item = OpenAPI_mbs_app_session_ctxt_patch_convertToJSON(
                 message->MbsAppSessionCtxtPatch);
+        ogs_assert(item);
+    } else if (message->EnableGroupReachabilityReqData) {
+        item = OpenAPI_enable_group_reachability_req_data_convertToJSON(
+                message->EnableGroupReachabilityReqData);
+        ogs_assert(item);
+    } else if (message->EnableGroupReachabilityRspData) {
+        item = OpenAPI_enable_group_reachability_rsp_data_convertToJSON(
+                message->EnableGroupReachabilityRspData);
+        ogs_assert(item);
+    } else if (message->ReachabilityNotificationData) {
+        item = OpenAPI_reachability_notification_data_convertToJSON(
+                message->ReachabilityNotificationData);
         ogs_assert(item);
     } else if (message->ChargingDataRequest) {
         item = OpenAPI_charging_data_request_convertToJSON(
@@ -2555,6 +2599,19 @@ static int parse_json(ogs_sbi_message_t *message,
                 }
                 break;
 
+            CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                if (message->res_status < 300) {
+                    message->MbsSubscriptionData =
+                        OpenAPI_mbs_subscription_data_parseFromJSON(item);
+                    if (!message->MbsSubscriptionData) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                } else {
+                    ogs_error("HTTP ERROR Status : %d", message->res_status);
+                }
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_SMF_SELECT_DATA)
                 if (message->res_status < 300) {
                     message->SmfSelectionSubscriptionData =
@@ -2727,6 +2784,20 @@ static int parse_json(ogs_sbi_message_t *message,
                                     OpenAPI_access_and_mobility_subscription_data_parseFromJSON(item);
                                 if (!message->
                                         AccessAndMobilitySubscriptionData) {
+                                    rv = OGS_ERROR;
+                                    ogs_error("JSON parse error");
+                                }
+                            } else {
+                                ogs_error("HTTP ERROR Status : %d",
+                                        message->res_status);
+                            }
+                            break;
+
+                        CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                            if (message->res_status < 300) {
+                                message->MbsSubscriptionData =
+                                    OpenAPI_mbs_subscription_data_parseFromJSON(item);
+                                if (!message->MbsSubscriptionData) {
                                     rv = OGS_ERROR;
                                     ogs_error("JSON parse error");
                                 }
@@ -3730,6 +3801,35 @@ static int parse_json(ogs_sbi_message_t *message,
         case OpenAPI_service_name_nmbsmf_mbssession:
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSIONS)
+                /* POST /mbs-sessions/contexts/update (ContextUpdate) is a distinct sub-resource of /mbs-sessions, not the
+                 * bare collection Create uses: component[1] tells them apart before the method-level switch below. Its
+                 * models carry their own names (see the Nmbsmf_MBSSession YAML), not those of Namf_MBSBroadcast. */
+                if (message->h.resource.component[1] &&
+                        !strcmp(message->h.resource.component[1],
+                            OGS_SBI_RESOURCE_NAME_CONTEXTS)) {
+                    if (!strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
+                        if (message->res_status == 0) {
+                            message->NmbsmfContextUpdateReqData =
+                                OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(item);
+                            if (!message->NmbsmfContextUpdateReqData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        } else {
+                            message->NmbsmfContextUpdateRspData =
+                                OpenAPI_nmbsmf_context_update_rsp_data_parseFromJSON(item);
+                            if (!message->NmbsmfContextUpdateRspData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                    } else {
+                        rv = OGS_ERROR;
+                        ogs_error("Unknown method [%s]", message->h.method);
+                    }
+                    break;
+                }
+
                 /* The subscriptions of the StatusSubscribe service operation (TS 29.532 V18.6.0 cl. 6.2.3.4 and
                  * 6.2.3.5): POST /mbs-sessions/subscriptions (StatusSubscribeReqData, the 201 answer
                  * StatusSubscribeRspData) and PATCH /mbs-sessions/subscriptions/{subscriptionId} (the patch is
@@ -3987,6 +4087,74 @@ static int parse_json(ogs_sbi_message_t *message,
             END
             break;
 
+        case OpenAPI_service_name_namf_mt:
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_UE_CONTEXTS)
+                /* The EnableGroupReachability custom operation, whose URI puts the operation name in
+                 * the second path component: TS 29.518 V18.14.0 table 6.3.3.4.4.1-1 gives
+                 * "/ue-contexts/enable-group-reachability". Only that operation is decoded here;
+                 * this service's other operations act on an individual ueContext, whose own
+                 * identifier occupies that same component, so they are left to fall through. */
+                if (message->h.resource.component[1] &&
+                    !strcmp(message->h.resource.component[1],
+                            OGS_SBI_RESOURCE_NAME_ENABLE_GROUP_REACHABILITY)) {
+                    SWITCH(message->h.method)
+                    CASE(OGS_SBI_HTTP_METHOD_POST)
+                        if (message->res_status == 0) {
+                            message->EnableGroupReachabilityReqData =
+                                OpenAPI_enable_group_reachability_req_data_parseFromJSON(item);
+                            if (!message->EnableGroupReachabilityReqData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        } else if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                            message->EnableGroupReachabilityRspData =
+                                OpenAPI_enable_group_reachability_rsp_data_parseFromJSON(item);
+                            if (!message->EnableGroupReachabilityRspData) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                        break;
+
+                    DEFAULT
+                        rv = OGS_ERROR;
+                        ogs_error("Unknown method [%s]", message->h.method);
+                    END
+                }
+                break;
+
+            /* The UEReachabilityInfoNotify callback this SMF hosts. Its path is this SMF's own
+             * choice (TS29518_Namf_MT.yaml declares the callback as
+             * "{request.body#/reachabilityNotifyUri}"), and the second component carries the MBS
+             * session it belongs to, so the receiver can correlate without holding a subscription
+             * table. */
+            CASE(OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY)
+                SWITCH(message->h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    if (message->res_status == 0) {
+                        message->ReachabilityNotificationData =
+                            OpenAPI_reachability_notification_data_parseFromJSON(item);
+                        if (!message->ReachabilityNotificationData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                DEFAULT
+                    rv = OGS_ERROR;
+                    ogs_error("Unknown method [%s]", message->h.method);
+                END
+                break;
+
+            DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
         case OpenAPI_service_name_nchf_convergedcharging:
             /* TS 32.291 V19.7.0 clause 6.1.3: POST /chargingdata (Create, "201 Created" with a ChargingDataResponse),
              * POST /chargingdata/{ChargingDataRef}/update ("200 OK" with a ChargingDataResponse) and
@@ -4037,6 +4205,26 @@ static int parse_json(ogs_sbi_message_t *message,
 
         case OpenAPI_service_name_namf_mbs_comm:
             SWITCH(message->h.resource.component[0])
+            /* The notifyUri of an N2MessageTransfer request is the consumer's own: the MB-SMF gives this resource
+             * (TS 29.518 V19.8.0 table 6.6.5.1-1, Notify, POST {notifyUri}). */
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_COMM_NOTIFY)
+                SWITCH(message->h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    if (message->res_status == 0) {
+                        message->MbsCommNotification = OpenAPI_notification_parseFromJSON(item);
+                        if (!message->MbsCommNotification) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                DEFAULT
+                    rv = OGS_ERROR;
+                    ogs_error("Unknown method [%s]", message->h.method);
+                END
+                break;
+
             CASE(OGS_SBI_RESOURCE_NAME_N2_MESSAGES)
                 SWITCH(message->h.method)
                 CASE(OGS_SBI_HTTP_METHOD_POST)

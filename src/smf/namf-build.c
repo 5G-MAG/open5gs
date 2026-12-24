@@ -21,6 +21,7 @@
 #include "gsm-build.h"
 #include "ngap-build.h"
 #include "sbi-path.h"
+#include "mbs-join.h"
 
 ogs_sbi_request_t *smf_namf_comm_build_n1_n2_message_transfer(
         smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param)
@@ -105,6 +106,24 @@ ogs_sbi_request_t *smf_namf_comm_build_n1_n2_message_transfer(
             break;
         case SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION:
         case SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION:
+        /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). Missed
+         * when this state was added: namf-build.h's own doc comment on
+         * SMF_TEST_ONLY_MBS_JOIN_TRIGGER states it is handled identically to
+         * SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION, but that was only ever
+         * true of the *response* handler (smf_namf_comm_handle_n1_n2_message_
+         * transfer(), namf-handler.c); this *request builder* had no case for
+         * it at all, so every real trigger (a genuine PDUSessionResourceModify
+         * RequestTransfer, logged immediately above this switch by
+         * ngap-build.c) hit the default branch's ogs_assert_if_reached() and
+         * aborted the whole SMF process. Observed live: "FATAL: Unexpected
+         * state [7]" / "should not be reached", right after "TEST-ONLY,
+         * NON-STANDARD TRIGGER: synthetic multicast join fired". code-derived,
+         * no spec claim (this whole trigger is outside any 3GPP procedure). */
+        case SMF_TEST_ONLY_MBS_JOIN_TRIGGER:
+        /* Same IE type: the MBS Session Setup or Modify Request List that carries the TMGI rides in a
+         * PDUSessionResourceModifyRequestTransfer (ngap-build.c), so the AMF must be told to relay it
+         * as PDU_RES_MOD_REQ. */
+        case SMF_MBS_SESSION_ACTIVATION:
             n2InfoContent.ngap_ie_type = OpenAPI_ngap_ie_type_PDU_RES_MOD_REQ;
             break;
         case SMF_UE_OR_NETWORK_REQUESTED_PDU_SESSION_RELEASE:
@@ -559,6 +578,272 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
     /* the request holds a copy of the part */
     if (n2_pkbuf)
         ogs_pkbuf_free(n2_pkbuf);
+
+    return request;
+}
+
+/* TS 23.247 V18.8.0 clause 7.2.5.2 step 3: "The SMF invokes Namf_MT_EnableGroupReachability Request
+ * (List of UEs, [PDU Session ID of the associated PDU Sessions], TMGI, [UE reachability Notification
+ * Address], [most demanding ARP, 5QI of all MBS QoS Flow within MBS session], [MBS service area]) to
+ * AMF(s)."
+ *
+ * Three of the attributes are sent: the two required ones, ueInfoList and tmgi (TS29518_Namf_MT.yaml,
+ * EnableGroupReachabilityReqData), and reachabilityNotifyUri, the clause's "UE reachability
+ * Notification Address". The rest of the bracketed optional ones are deliberately omitted rather than
+ * fabricated: this SMF has no source for the most demanding ARP or 5QI of the session's QoS flows, and
+ * none for an MBS service area.
+ *
+ * The notification URI's second path component is this MBS session's own id, because
+ * ReachabilityNotificationData carries no session identifier of its own (TS 29.518 table 6.3.6.2.10-1
+ * has only the two UE lists), so without it the receiver could not tell which session a notification
+ * concerns.
+ *
+ * One UeInfo per joined PDU session rather than one carrying every SUPI: UeInfo pairs a ueList with a
+ * single pduSessionId, and the clause asks for the PDU Session ID of each UE's associated PDU
+ * session, which differs per UE.
+ */
+bool smf_namf_mt_same_amf(const char *a, const char *b)
+{
+    return a == b || (a && b && strcmp(a, b) == 0);
+}
+
+ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
+        smf_mbs_sess_t *mbs_sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    OpenAPI_enable_group_reachability_req_data_t *EnableGroupReachabilityReqData = NULL;
+    OpenAPI_list_t *ue_info_list = NULL;
+    OpenAPI_tmgi_t *tmgi = NULL;
+    OpenAPI_plmn_id_t *plmn_id = NULL;
+    char *mcc = NULL, *mnc = NULL;
+
+    ogs_sbi_server_t *server = NULL;
+    ogs_sbi_header_t header;
+    char *notify_uri = NULL;
+    /* ogs_pool_id_t is an int: 11 digits, a sign, and the terminator. */
+    char mbs_sess_id_str[13];
+
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+
+    /* A Multicast session identified by an SSM alone carries no TMGI, and tmgi is required here, so
+     * there is no request to build. */
+    if (!mbs_sess->tmgi) {
+        ogs_error("EnableGroupReachability: MBS session has no TMGI");
+        return NULL;
+    }
+
+    ue_info_list = OpenAPI_list_create();
+    ogs_assert(ue_info_list);
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = NULL;
+        smf_ue_t *smf_ue = NULL;
+        OpenAPI_list_t *ue_list = NULL;
+        OpenAPI_ue_info_t *ue_info = NULL;
+
+        /* Resolved by id, so an entry whose PDU session has already gone simply drops out here
+         * rather than being reported to the AMF as reachable. See mbs-join.h on why the list holds
+         * ids and not pointers. */
+        sess = smf_sess_find_by_id(join->sess_id);
+        if (!sess) continue;
+        /* a user plane already active goes to step 8b without step 3 (TS 23.247 V19.3.0 clause 7.2.5.2 step 2) */
+        if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED) continue;
+        /* the UEs of the AMF \p data (an AMF NF instance ID, NULL for those of no known AMF) */
+        if (!smf_namf_mt_same_amf(sess->amf_nf_id, data)) continue;
+
+        smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+        if (!smf_ue || !smf_ue->supi) continue;
+
+        ue_list = OpenAPI_list_create();
+        ogs_assert(ue_list);
+        OpenAPI_list_add(ue_list, ogs_strdup(smf_ue->supi));
+
+        ue_info = OpenAPI_ue_info_create(ue_list, true, sess->psi);
+        ogs_assert(ue_info);
+        OpenAPI_list_add(ue_info_list, ue_info);
+    }
+
+    if (!ue_info_list->count) {
+        ogs_debug("EnableGroupReachability: no joined UE on this MBS session, not sending");
+        OpenAPI_list_free(ue_info_list);
+        return NULL;
+    }
+
+    mcc = ogs_plmn_id_mcc_string(&mbs_sess->tmgi->plmn_id);
+    mnc = ogs_plmn_id_mnc_string(&mbs_sess->tmgi->plmn_id);
+    plmn_id = OpenAPI_plmn_id_create(mcc, mnc);
+    ogs_assert(plmn_id);
+    tmgi = OpenAPI_tmgi_create(ogs_strdup(mbs_sess->tmgi->mbs_service_id), plmn_id);
+    ogs_assert(tmgi);
+
+    server = ogs_sbi_server_first();
+    ogs_assert(server);
+
+    ogs_snprintf(mbs_sess_id_str, sizeof(mbs_sess_id_str), "%d",
+            (int)mbs_sess->id);
+
+    memset(&header, 0, sizeof(header));
+    header.service.name = (char *) OpenAPI_service_name_ToString(OpenAPI_service_name_namf_mt);
+    header.api.version = (char *) OGS_SBI_API_V1;
+    header.resource.component[0] =
+        (char *) OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY;
+    header.resource.component[1] = mbs_sess_id_str;
+    notify_uri = ogs_sbi_server_uri(server, &header);
+    ogs_assert(notify_uri);
+
+    EnableGroupReachabilityReqData = OpenAPI_enable_group_reachability_req_data_create(
+            ue_info_list, tmgi, notify_uri /* reachability_notify_uri */,
+            false /* is_mbs_service_area_null */, NULL /* mbs_service_area */, NULL /* mbs_service_area_info_list */,
+            NULL /* arp */, false /* is__5qi */, 0 /* _5qi */, NULL /* supported_features */);
+    ogs_assert(EnableGroupReachabilityReqData);
+
+    ogs_debug("Building EnableGroupReachability request [%d UE(s)]",
+            (int)ue_info_list->count);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *) OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *) OpenAPI_service_name_ToString(OpenAPI_service_name_namf_mt);
+    message.h.api.version = (char *) OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *) OGS_SBI_RESOURCE_NAME_UE_CONTEXTS;
+    message.h.resource.component[1] =
+        (char *) OGS_SBI_RESOURCE_NAME_ENABLE_GROUP_REACHABILITY;
+    message.EnableGroupReachabilityReqData = EnableGroupReachabilityReqData;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    OpenAPI_enable_group_reachability_req_data_free(EnableGroupReachabilityReqData);
+
+    return request;
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM
+ * Information (Activation, TMGI)) to the AMF" and clause 7.2.5.3 step 5: "the MB-SMF sends Namf_MBSCommunication_N2MessageTransfer
+ * Request (TMGI, N2 SM information (Deactivation, TMGI)) to the AMFs." TS 29.518 V19.8.0 table 6.6.6.2.2-1: mbsSessionId (M), areaSessionId
+ * ("This IE may be present, if this is a Location dependent multicast MBS session."), n2MbsSmInfo (M) with ngapIeType
+ * MBS_SES_ACT_REQ or MBS_SES_DEACT_REQ and the NGAP IE as the binary part (clause 6.6.6.4.2.2, table 6.6.6.4.2.2-1).
+ */
+ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    smf_namf_n2_transfer_param_t *param = data;
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *ReqData = NULL;
+    OpenAPI_mbs_session_id_t *mbs_session_id = NULL;
+    OpenAPI_mbs_comm_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
+    OpenAPI_list_t *ran_node_id_list = NULL;
+    char *notify_uri = NULL, *supported_features = NULL;
+    ogs_pkbuf_t *n2_pkbuf = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(param);
+    ogs_assert(param->amf_instance_id);
+
+    if (!mbs_sess->tmgi) {
+        ogs_error("N2MessageTransfer: MBS session has no TMGI");
+        return NULL;
+    }
+
+    switch (param->ngap_ie_type) {
+    case OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ:
+        n2_pkbuf = ngap_build_multicast_session_activation_request_transfer(mbs_sess->tmgi);
+        break;
+    case OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ:
+        n2_pkbuf = ngap_build_multicast_session_deactivation_request_transfer(mbs_sess->tmgi);
+        break;
+    case OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ:
+        n2_pkbuf = ngap_build_multicast_session_update_request_transfer(mbs_sess, param->area, param->flows);
+        break;
+    default:
+        ogs_error("N2MessageTransfer: ngapIeType [%d] is not built", (int)param->ngap_ie_type);
+        return NULL;
+    }
+    if (!n2_pkbuf) {
+        ogs_error("N2MessageTransfer: the N2 MBS Session Management information cannot be encoded");
+        return NULL;
+    }
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *) OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *) OGS_SBI_SERVICE_NAME_NAMF_MBS_COMM;
+    message.h.api.version = (char *) OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *) OGS_SBI_RESOURCE_NAME_N2_MESSAGES;
+    message.h.resource.component[1] = (char *) OGS_SBI_RESOURCE_NAME_TRANSFER;
+
+    mbs_session_id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, NULL);
+    ogs_assert(mbs_session_id);
+    n2_mbs_sm_info = OpenAPI_mbs_comm_n2_mbs_sm_info_create(param->ngap_ie_type,
+            OpenAPI_ref_to_binary_data_create(ogs_strdup((char *) OGS_SBI_CONTENT_NGAP_SM_ID)));
+    ogs_assert(n2_mbs_sm_info);
+
+    message.part[message.num_of_part].pkbuf = n2_pkbuf;
+    message.part[message.num_of_part].content_id = (char *) OGS_SBI_CONTENT_NGAP_SM_ID;
+    message.part[message.num_of_part].content_type = (char *) OGS_SBI_CONTENT_NGAP_TYPE;
+    message.num_of_part++;
+
+    /* TS 23.527 V18.6.0 clause 8.4.1.2 step 3: "but with the request further including the list of NG RAN Node IDs known by the
+     * MB-SMF to have established shared delivery through the respective AMF." and: "the MB-SMF shall include a notification URI
+     * in every Namf_MBSCommunication_N2MessageTransfer Request it sends". TS 29.518 V19.8.0 table 6.6.6.2.2-1: ranNodeIdList and
+     * notifyUri apply to the feature RAN-ID-LIST, which the request indicates in supportedFeatures (TS 29.500 V19.7.1 clause
+     * 6.6.2: "The client invoking that custom operation or notification shall indicate its supported features for that API
+     * within the corresponding HTTP request."). */
+    smf_mbs_shared_node_t *node = NULL;
+
+    ogs_list_for_each(&mbs_sess->shared_node_list, node) {
+        cJSON *json = NULL;
+        OpenAPI_global_ran_node_id_t *ran = NULL;
+
+        if (strcmp(node->amf_instance_id, param->amf_instance_id) != 0)
+            continue;
+        json = cJSON_Parse(node->ran_id);
+        ran = json ? OpenAPI_global_ran_node_id_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        if (!ran) {
+            ogs_error("N2MessageTransfer: NG-RAN ID [%s] cannot be read", node->ran_id);
+            continue;
+        }
+        if (!ran_node_id_list)
+            ran_node_id_list = OpenAPI_list_create();
+        OpenAPI_list_add(ran_node_id_list, ran);
+    }
+
+    {
+        ogs_sbi_server_t *server = ogs_sbi_server_first();
+        ogs_sbi_header_t header;
+        uint64_t features = 0;
+
+        ogs_assert(server);
+        memset(&header, 0, sizeof(header));
+        header.service.name = (char *) OGS_SBI_SERVICE_NAME_NAMF_MBS_COMM;
+        header.api.version = (char *) OGS_SBI_API_V1;
+        header.resource.component[0] = (char *) OGS_SBI_RESOURCE_NAME_MBS_COMM_NOTIFY;
+        notify_uri = ogs_sbi_server_uri(server, &header);
+        ogs_assert(notify_uri);
+
+        OGS_SBI_FEATURES_SET(features, SMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST);
+        supported_features = ogs_uint64_to_string(features);
+    }
+
+    ReqData = OpenAPI_mbs_n2_message_transfer_req_data_create(mbs_session_id,
+            mbs_sess->location_dependent, mbs_sess->area_session_id, n2_mbs_sm_info,
+            supported_features, ran_node_id_list, notify_uri, NULL /* notify_correlation_id */);
+    ogs_assert(ReqData);
+    message.MbsN2MessageTransferReqData = ReqData;
+
+    message.http.accept = (char *) (OGS_SBI_CONTENT_JSON_TYPE "," OGS_SBI_CONTENT_PROBLEM_TYPE);
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    OpenAPI_mbs_n2_message_transfer_req_data_free(ReqData);
+    /* the request holds a copy of the part */
+    ogs_pkbuf_free(n2_pkbuf);
 
     return request;
 }

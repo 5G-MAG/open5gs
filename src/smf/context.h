@@ -226,10 +226,22 @@ typedef struct smf_context_s {
      * session, a TMGI that another MB-SMF allocated. Off unless configured. */
     bool mbs_accept_foreign_tmgi;
 
+    /* Seconds a TMGI stays allocated from its allocation or refresh (smf.yaml `mbsTmgiValidity`) */
+    int mbs_tmgi_validity;
+
     /* Whether the MB-SMF requests MBS policies of a PCF (smf.yaml `mbsPolicyControl`), and what it does with an
      * MBS session the PCF denies (`failureAction`). Off unless configured. */
     bool mbs_pcf_enabled;
     smf_mbs_pcf_failure_action_e mbs_pcf_failure_action;
+    /* TEST-ONLY, NON-STANDARD BRIDGE (smf.yaml test_only_mbs_join.tmgi). See
+     * src/smf/test-only-mbs-join.h's own top-of-file comment for what this
+     * is, why it exists, and why it MUST NOT be used outside
+     * test/development. NULL (the default): unconfigured, behaviour
+     * unchanged from before this option existed. Not freed in
+     * smf_context_final() -- matching this same struct's own existing
+     * mbs_service_area field just above, also parsed-once and never freed
+     * there. */
+    ogs_tmgi_t *test_only_mbs_join_tmgi;
 } smf_context_t;
 
 typedef struct smf_gtp_node_s {
@@ -263,7 +275,48 @@ typedef struct smf_ue_s {
     char  imeisv_bcd[OGS_MAX_IMEISV_BCD_LEN+1];
 
     ogs_list_t sess_list;
+
+    /* TS 23.247 V18.8.0 cl.6.4.2, "MBS subscription data in UDM" -- fetched
+     * once via Nudm_SDM_Get (proactively, at PDU Session Establishment time,
+     * see gsm_handle_pdu_session_establishment_request(), src/smf/gsm-
+     * handler.c) and cached here, keyed by SUPI only like the UDM's own
+     * copy (no per-session sub-key). Consulted synchronously by a later
+     * join request -- smf_ue_mbs_join_authorized(), src/smf/mbs-join.h.
+     *
+     * mbs_subscription_data_valid distinguishes "never fetched, or the
+     * fetch failed" (false, mbs_subscription_data is NULL) from "fetched
+     * and the UDM holds no MBS subscription at all for this SUPI" -- the
+     * latter is not representable by this OpenAPI type on its own (an empty
+     * body and a genuine "not allowed" response are not obviously
+     * distinguishable from mbsAllowed=false alone), so this slice does not
+     * attempt that distinction: any successfully-parsed response, however
+     * unfavourable its content, sets this true. See
+     * smf_nudm_sdm_handle_mbs_data(), src/smf/nudm-handler.c. */
+    OpenAPI_mbs_subscription_data_t *mbs_subscription_data;
+    bool mbs_subscription_data_valid;
+
+    /* TS 23.247 V18.8.0 clause 7.2.1.2 step 4: "subscribes to be notified when
+     * this subscription data is modified using Nudm_SDM_Subscribe". The data
+     * above is the UE's (keyed by SUPI, whatever the number of its PDU
+     * sessions), so the subscription is the UE's too: one at a time, made
+     * once the first fetch has answered (smf_nudm_sdm_handle_mbs_data(),
+     * src/smf/nudm-handler.c) and removed when the last PDU session of the UE
+     * goes (SMF_SESS_CLEAR below).
+     *
+     * pending: the request is out and not answered. resource_uri and id: the
+     * Location of the subscription at the UDM and its subscription id.
+     * client: the client of that Location, held until the UE is removed. */
+    struct {
+        bool pending;
+        char *resource_uri;
+        char *id;
+        ogs_sbi_client_t *client;
+    } mbs_data_subscription;
 } smf_ue_t;
+
+/* The Nudm_SDM_Unsubscribe of the subscription for a change of the MBS subscription data of \p smf_ue, if the UE holds one.
+ * Returns true if the request was sent. */
+bool smf_nudm_sdm_unsubscribe_mbs_data(smf_ue_t *smf_ue);
 
 #define SMF_SESS_CLEAR(__sESS) \
     do { \
@@ -273,9 +326,10 @@ typedef struct smf_ue_s {
         ogs_assert(smf_ue); \
         smf_metrics_inst_by_slice_add(&(__sESS)->serving_plmn_id, \
                 &(__sESS)->s_nssai, SMF_METR_GAUGE_SM_SESSIONNBR, -1); \
-        if (SMF_UE_IS_LAST_SESSION(smf_ue)) \
+        if (SMF_UE_IS_LAST_SESSION(smf_ue)) { \
+            smf_nudm_sdm_unsubscribe_mbs_data(smf_ue); \
             smf_ue_remove(smf_ue); \
-        else \
+        } else \
             smf_sess_remove(__sESS); \
     } while(0)
 
@@ -810,6 +864,8 @@ typedef struct smf_sess_s {
 
     ogs_list_t      pdr_to_modify_list;
     ogs_list_t      qos_flow_to_modify_list;
+    /* the Requested MBS container (mbs-nas.h) of a request with QoS operations, until the UPF takes them */
+    ogs_list_t      mbs_request_list;
     bool            binding_install_deferred; /* a decision that removed and created flows: the creations follow the removal */
 
     ogs_gtp_node_t  *gnode;
@@ -854,6 +910,15 @@ typedef struct smf_sess_s {
     bool establishment_accept_sent;
     ogs_sbi_xact_t *pending_modification_xact;
 
+
+    /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). Set the
+     * first time test_only_mbs_join_trigger() is considered for this PDU
+     * session (smf_gsm_state_wait_pfcp_establishment(), src/smf/gsm-sm.c),
+     * regardless of whether it actually fired -- guards against re-firing
+     * on every later, unrelated event that might revisit that same code
+     * path. false (the default) for every session while this bridge is
+     * unconfigured. */
+    bool test_only_mbs_join_fired;
 } smf_sess_t;
 
 /* TS 29.571 MbsQoSReq, as carried per media component in TS 29.532's MbsSession.mbsServInfo.mbsMediaComps
@@ -869,13 +934,25 @@ typedef struct smf_mbs_qos_flow_s {
     uint8_t arp_priority_level;
     bool arp_may_preempt;
     bool arp_preemptable;
+    /* A GBR flow, and its MFBR and GFBR in the downlink in bit/s (guarBitRate and maxBitRate of the mbsQoSReq) */
+    bool gbr;
+    uint64_t mfbr;
+    uint64_t gfbr;
+    /* The MBS Session-AMBR in bit/s when this is the only non-GBR flow of the session, else 0 */
+    uint64_t session_ambr;
     /* The key of the media component in mbsMediaComps (the mbsMedCompNum attribute) that gave the flow, NULL
      * for the default flow of a session without MBS service information. An update keeps the QFI and the user
      * plane rules of the flow with the same key. */
     char *med_comp_num;
+    /* The mbsFlowDescs of the media component: the SDF filters of the PDR of the flow. A flow without them matches
+     * every packet of the session. */
+    int num_of_flow_desc;
+    char *flow_desc[OGS_MAX_NUM_OF_FLOW_IN_PDR];
     /* The downlink PDR of the flow in the PFCP session (its FAR and QER are the PDR's own) */
     ogs_pfcp_pdr_t *pdr;
 } smf_mbs_qos_flow_t;
+
+void smf_mbs_qos_flow_free(smf_mbs_qos_flow_t *flow);
 
 /* TS 29.571 MbsFsaId (a 24-bit value, hex-encoded on the wire), as carried in TS 29.532's
  * MbsSession.mbsFsaIdList (MBS Session Create/Update request). */
@@ -947,6 +1024,20 @@ typedef struct smf_mbs_dl_tunnel_s {
     uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1 */
 } smf_mbs_dl_tunnel_t;
 
+/* The most AMF instances of one multicast MBS session that are sent a request at once */
+#define SMF_MBS_MAX_SHARED_AMFS 16
+
+/* An NG-RAN node that established shared delivery of a multicast MBS session, with the AMF through which it did
+ * (TS 23.527 V18.6.0 cl. 8.4.1.2: "the MB-SMF stores, for each AMF involved in the establishment of shared delivery, the
+ * list of NG-RAN Node IDs having shared delivery established through the AMF"; cl. 8.4.1.1: "the MB-SMF stores in its
+ * multicast MBS session context the NF Instance ID of each AMF involved in the establishment of shared delivery") */
+typedef struct smf_mbs_shared_node_s {
+    ogs_lnode_t lnode;
+
+    char *amf_instance_id;      /* NF Instance ID of the AMF (nfcInstanceId of its ContextUpdate) */
+    char *ran_id;               /* the NG-RAN node: its GlobalRanNodeId as the AMF sent it (JSON text) */
+} smf_mbs_shared_node_t;
+
 /* A status subscription of an MBS session (TS 29.532 V18.6.0 cl. 5.3.2.6, StatusSubscribe), the resource
  * /mbs-sessions/subscriptions/{subscriptionId} */
 #define SMF_MBS_EVENT(type) ((uint32_t)1 << (type))
@@ -1009,6 +1100,10 @@ typedef struct smf_mbs_sess_s {
 
     /* every AMF that holds a context has reported the start complete: the session has started */
     bool started;
+
+    /* The NG-RAN nodes that established shared delivery of a multicast session and the AMFs they did it through (list
+     * of smf_mbs_shared_node_t); empty for a broadcast session, whose AMFs are in amf_list */
+    ogs_list_t shared_node_list;
 
     /* the N3mb DL tunnels the NG-RANs gave (unicast transport between the MB-UPF and the NG-RAN) */
     ogs_list_t dl_tunnel_list;
@@ -1092,6 +1187,12 @@ typedef struct smf_mbs_sess_s {
     /* TS 29.532 MbsSession.nrRedCapUeInfo of a broadcast session, from the Create request or the last Update */
     smf_mbs_nr_red_cap_e nr_red_cap_ue_info;
 
+    /* TS 23.247 cl.7.2.1.3, the UE-initiated multicast session join relay: which UE PDU sessions
+     * (identified by smf_sess_t's own stable pool id, not a raw pointer -- see mbs-join.h for why)
+     * have joined this MBS session. List of smf_mbs_join_t (mbs-join.h). Managed via
+     * smf_mbs_sess_add_joined_ue()/smf_mbs_sess_remove_joined_ue(). */
+    ogs_list_t joined_sess_list;
+
     /* TS 29.532 V18.6.0 cl.5.3.2.2.1: "For a location dependent MBS service, the MB-SMF shall allocate
      * a unique Area Session ID within the MBS session for the MBS Service Area." smf_mbs_sess_create()
      * allocates it: the lowest value from 1 that no other location dependent session of the TMGI holds. */
@@ -1112,6 +1213,13 @@ typedef struct smf_mbs_sess_s {
      * cl. 7.3.1a, step 2: "The MB-SMF includes Associated Session ID in the N2 SM information in
      * Namf_MBSBroadcast_ContextCreate." */
     OpenAPI_associated_session_id_t *associated_session_id;
+    /* TS 29.532 ExtMbsSession.anyUeInd, echoed back from the Create request
+     * (smf_nmbsmf_handle_mbs_session_create(), src/smf/nmbsmf-handler.c) --
+     * TS 23.247 V18.8.0 cl.7.2.1.3 step 4's own "Any UE indication if
+     * received from the MB-SMF", consulted by
+     * smf_ue_mbs_join_authorized() (src/smf/mbs-join.h) alongside the UDM
+     * subscription data. */
+    bool any_ue_ind;
 
     /* BUG FIX: confirmed live this session -- MBSF's own delete-cascade sends up to three duplicate
      * Nmbsmf_MBSSession Release requests for the exact same distribution session (same URL,
@@ -1274,6 +1382,8 @@ bool smf_is_date_time(const char *date_time);
 OpenAPI_snssai_t *smf_mbs_sess_build_snssai(const smf_mbs_sess_t *mbs_sess);
 const ogs_s_nssai_t *smf_mbs_default_s_nssai(void);
 OpenAPI_list_t *smf_mbs_sess_build_fsa_id_list(const smf_mbs_sess_t *mbs_sess);
+OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_t *mbs_sess,
+        OpenAPI_mbs_service_area_t *red_mbs_serv_area, OpenAPI_mbs_session_subscription_t *mbs_session_subsc);
 smf_mbs_nr_red_cap_e smf_mbs_nr_red_cap_from_string(const char *value);
 const char *smf_own_nid(void);
 bool smf_mbs_max_response_time(int *seconds);
@@ -1289,6 +1399,8 @@ bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_a
  * text. */
 bool smf_mbs_foreign_tmgi_configure(const char *value);
 bool smf_mbs_accepts_foreign_tmgi(void);
+bool smf_mbs_tmgi_validity_configure(const char *value);
+int smf_mbs_tmgi_validity(void);
 /* Adds a TMGI that another MB-SMF allocated, as received in a Create request, to the TMGIs of this MB-SMF (it has no
  * expiration time here). Returns NULL, with nothing added, when the MBS Service ID is not six hexadecimal digits or
  * the pool of TMGIs is full; \p invalid says which. */
@@ -1322,6 +1434,7 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id);
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref);
 smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid);
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find);
+smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm);
 smf_mbs_amf_t *smf_mbs_sess_amf_add(smf_mbs_sess_t *mbs_sess);
 smf_mbs_amf_t *smf_mbs_sess_amf_find(smf_mbs_sess_t *mbs_sess, uint32_t id);
 void smf_mbs_sess_amf_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
@@ -1334,9 +1447,30 @@ smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_find(smf_mbs_sess_t *mbs_sess, const
  * share a common user plane entity give the same tunnel, which the MB-UPF has once, under one ID. */
 bool smf_mbs_sess_dl_tunnel_id_given_before(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel);
 void smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel);
+
+/* The NG-RAN node \p ran_id (GlobalRanNodeId as JSON text) has established shared delivery through the AMF instance
+ * \p amf_instance_id: one entry for each pair (each AMF has its own list of NG-RAN Node IDs). Returns true when the
+ * entry is new. */
+bool smf_mbs_sess_shared_node_set(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id);
+smf_mbs_shared_node_t *smf_mbs_sess_shared_node_find(
+        smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id);
+void smf_mbs_sess_shared_node_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_shared_node_t *node);
+/* Takes the NG-RAN node out of the context, whatever AMF it is with. Returns the number of entries removed. */
+int smf_mbs_sess_shared_node_remove_ran(smf_mbs_sess_t *mbs_sess, const char *ran_id);
+/* The AMF instances of the shared delivery of the session, each once, in the order they were stored: up to \p max of
+ * them go to \p ids (owned by the session). Returns how many there are in all. */
+int smf_mbs_sess_shared_amf_instances(smf_mbs_sess_t *mbs_sess, const char **ids, int max);
+/* Forgets the AMF instance and the NG-RAN nodes that are with it. Returns the number of nodes forgotten. */
+int smf_mbs_sess_shared_amf_remove(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id);
 /* The AMF reported its broadcast MBS session context released: the entry goes. */
 void smf_mbs_sess_context_released(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(ogs_tmgi_t *tmgi_to_find, bool has_area_session_id, uint16_t area_session_id);
+/* The part of a location dependent MBS session of \p tmgi whose MBS service area covers the TAI \p tai or the NR cell
+ * \p cgi (TS 23.247 V19.3.0 clause 7.2.4.2.1); NULL when none does */
+smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
+        const ogs_nr_cgi_t *cgi);
+/* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
+smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
 
 smf_mbs_subsc_t *smf_mbs_subsc_add(smf_mbs_sess_t *mbs_sess, uint32_t events, const char *notify_uri,
@@ -1362,8 +1496,13 @@ typedef struct smf_mbs_flow_change_s {
         uint16_t pdr_id;
         uint32_t far_id;
         uint32_t qer_id;
+        uint8_t qfi;
     } removed[OGS_MAX_NUM_OF_PDR];
-    bool qos_changed;       /* a flow that stays has another 5QI */
+    int num_updated;        /* flows that stay and whose QER has other bit rates */
+    ogs_pfcp_pdr_t *updated[OGS_MAX_NUM_OF_PDR];
+    bool qos_changed;       /* a flow that stays has another 5QI, ARP or flow bit rate */
+    int num_modified;       /* those flows */
+    uint8_t modified_qfi[OGS_MAX_NUM_OF_PDR];
 } smf_mbs_flow_change_t;
 
 bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *change);

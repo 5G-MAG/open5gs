@@ -158,8 +158,20 @@ typedef struct amf_context_s {
     } time;
 
     ogs_list_t      amf_mbs_context_list;
+    ogs_list_t      amf_mbs_multicast_gnb_context_list;
+    ogs_list_t      amf_mbs_comm_pending_list;  /* amf_mbs_comm_pending_t */
+    ogs_list_t      amf_mbs_comm_transfer_list; /* amf_mbs_comm_transfer_t */
 
 } amf_context_t;
+
+/* A pending UE reachability notification: which MBS session, and where to report it. */
+typedef struct amf_mbs_reachability_s {
+    ogs_lnode_t         lnode;
+
+    ogs_tmgi_t          tmgi;       /* mbs_service_id is owned here */
+    char                *notify_uri;
+    ogs_sbi_client_t    *client;
+} amf_mbs_reachability_t;
 
 typedef struct amf_gnb_s {
     ogs_lnode_t     lnode;
@@ -234,6 +246,10 @@ struct ran_ue_s {
      initial_context_setup_response_received == true)
     bool            initial_context_setup_response_received;
     bool            ue_ambr_sent;
+    /* The 5G-TMSI of the Core Network Assistance Information for RRC
+     * INACTIVE given to the NG-RAN node, if given */
+    bool            cn_assist_info_sent;
+    uint32_t        cn_assist_info_m_tmsi;
 
     /* Handover Info */
     ogs_pool_id_t   source_ue_id;
@@ -580,7 +596,19 @@ struct amf_ue_s {
     OpenAPI_list_t *rat_restrictions;
     ogs_slice_data_t slice[OGS_MAX_NUM_OF_SLICE];
 
+    /* The QMC job of the UE, from the qmcConfigInfo of its Access and Mobility Subscription Data (TS 29.503 V19.7.0
+     * table 6.1.6.2.4-1); NULL if it has none. It is given to the NG-RAN node in the QMC Configuration Information
+     * IE (see qmc.h). */
+    OpenAPI_qmc_config_info_t *qmc_config_info;
+
     uint64_t        am_policy_control_features; /* SBI Features */
+
+    /* One entry per multicast MBS session this UE is being paged for, added when the AMF answers
+     * Namf_MT EnableGroupReachability with this UE in CM-IDLE and the request carried a
+     * reachabilityNotifyUri, removed when the UE becomes CM-CONNECTED and the notification is sent
+     * (TS 23.247 cl.7.2.5.2 steps 5 and 6). A list rather than a single entry because two sessions
+     * can activate while the same UE is idle. */
+    ogs_list_t      mbs_reachability_list;
 
 #define CM_CONNECTED(__aMF) \
     ((__aMF) && \
@@ -1221,6 +1249,119 @@ typedef struct amf_mbs_context_s {
 
 } amf_mbs_context_t;
 
+/*
+ * TS 23.247 V18.8.0 cl.7.2.1.4's own shared-delivery tracking, per (multicast MBS session, NG-RAN node)
+ * pair -- more than one gNB can independently join the same multicast session, each needing its own
+ * tracked entry, unlike amf_mbs_context_t above (Broadcast, one context per TMGI, one deferred response
+ * for a request sent to every connected gNB at once). Not a Broadcast/Multicast merge of that struct:
+ * the two track genuinely different shapes (RULES.md rule 6).
+ */
+typedef struct amf_mbs_multicast_gnb_context_s {
+    /*
+     * ogs_sbi_object_t first, matching amf_ue_t/amf_sess_t exactly (context.h's own layout for both) --
+     * required, not stylistic: amf_nnrf_handle_nf_discover() and amf_sbi_select_nf() cast a bare
+     * ogs_sbi_object_t* back to the owning struct, which is only well-defined when the embedded object
+     * sits at offset 0. Its own ogs_lnode_t (ogs_sbi_object_t's first member) doubles as this struct's
+     * own list node for the same reason amf_ue_t/amf_sess_t declare no separate one -- one list
+     * membership, not two competing ones.
+     *
+     * Discovery cache and transaction list for this entry's own Nmbsmf_MBSSession_ContextUpdate calls
+     * to MB-SMF -- this entry has a lasting relationship with MB-SMF for as long as shared delivery to
+     * this gNB stays established, not a one-shot call.
+     */
+    ogs_sbi_object_t sbi;
+
+    /*
+     * ogs_pool_id_t/ogs_pool_id_calloc(), not the plain index/ogs_pool_alloc() style
+     * amf_mbs_context_t uses above -- this struct must survive an async Nmbsmf_MBSSession_ContextUpdate
+     * SBI round trip (ogs_sbi_xact_add()'s own sbi_object_id is exactly this id, re-resolved via
+     * amf_mbs_multicast_gnb_context_find_by_id() once the response arrives, the same safety idiom
+     * amf_ue_t/amf_gnb_t/ran_ue_t already use for the same reason). amf_mbs_context_t's own TMGI-lookup
+     * correlation doesn't need this because it never keeps an SBI transaction open across the call --
+     * its own stream_id instead defers an already-received SBI request's response, not an outbound one.
+     */
+    ogs_pool_id_t id;
+
+    /*
+     * TS 23.247 V18.8.0 cl.7.2.1.4's own shared-delivery tracking, per (multicast MBS session, NG-RAN
+     * node) pair -- more than one gNB can independently join the same multicast session, each needing
+     * its own tracked entry, unlike amf_mbs_context_t above (Broadcast, one context per TMGI, one
+     * deferred response for a request sent to every connected gNB at once). Not a Broadcast/Multicast
+     * merge of that struct: the two track genuinely different shapes (RULES.md rule 6).
+     */
+    ogs_tmgi_t tmgi;
+    bool has_area_session_id;
+    uint16_t area_session_id;
+
+    /* The NG-RAN node this shared-delivery tunnel is established towards -- looked up again via
+     * amf_gnb_find_by_id() when needed, the same safe idiom amf_mbs_context_t's own stream_id
+     * comment already established, since the raw gNB could disconnect while this entry exists. */
+    ogs_pool_id_t gnb_id;
+
+    /* The Global RAN Node ID of the node, kept as the node had it: the association may end and the node connect anew
+     * (amf_gnb_t.id then differs), and the MB-SMF is told this identity (TS 23.527 V18.6.0 cl. 8.4.1.1: "each AMF
+     * involved in the establishment of shared delivery stores in its multicast MBS session context the RAN-ID of the
+     * NG-RAN nodes that have established shared delivery via this AMF") */
+    ogs_plmn_id_t ran_plmn_id;
+    uint8_t ran_gnb_id_buf[4];
+    uint8_t ran_gnb_id_bit_length;
+
+    /* The MB-SMF answered the ContextUpdate of the Distribution Setup with success: the node has established shared
+     * delivery of the session through this AMF. Until then the entry is a setup under way. */
+    bool established;
+
+    /* The node released the shared delivery as the last node of the AMF for the session (and area): the ContextUpdate
+     * in flight carries the leave indication, and the release is answered when it ends (TS 23.247 V19.3.0 clause
+     * 7.2.2.4 steps 3 to 7). */
+    bool leaving;
+} amf_mbs_multicast_gnb_context_t;
+
+/*
+ * An N2 message of a multicast MBS session that was handed to an NG-RAN node for an N2MessageTransfer request that had a
+ * notification URI: if the node answers with a failure, the AMF notifies it there (TS 23.527 V18.6.0 clause 8.4.1.2: "the
+ * AMF shall notify a failure received from an NG RAN node towards the MB-SMF by sending an Namf_MBSCommunication_Notify
+ * request to the notification URI that was received in the request."). One for each (session, area, NG-RAN node); a later
+ * request for the same replaces it, an answer of the node removes it.
+ */
+typedef struct amf_mbs_comm_pending_s {
+    ogs_lnode_t lnode;
+
+    ogs_tmgi_t tmgi;
+    bool has_area_session_id;
+    uint16_t area_session_id;
+
+    /* the Global RAN Node ID of the node, as for the entries of the shared delivery registry */
+    ogs_plmn_id_t ran_plmn_id;
+    uint8_t ran_gnb_id_buf[4];
+    uint8_t ran_gnb_id_bit_length;
+
+    char *notify_uri;
+    char *notify_correlation_id;    /* NULL when the request had none */
+} amf_mbs_comm_pending_t;
+
+/*
+ * An N2MessageTransfer request of a multicast MBS session whose response waits for the NG-RAN nodes it was handed to
+ * (TS 29.518 V19.8.0 clause 5.7.2.2: "The AMF should respond success when it receives the first successful response
+ * from the NG-RAN(s).").
+ */
+typedef struct amf_mbs_comm_transfer_s {
+    ogs_lnode_t lnode;
+
+    ogs_pool_id_t stream_id;
+    ogs_tmgi_t tmgi;
+    OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* the N2 message the answers are to */
+
+    /* what the response says once it is sent */
+    OpenAPI_n2_information_transfer_result_e result;
+    uint64_t features;
+    bool responded;
+
+    /* the NG-RAN nodes (amf_gnb_t ids) that have not answered yet */
+    ogs_pool_id_t *awaited;
+    int num_of_awaited;
+    int max_num_of_awaited;
+} amf_mbs_comm_transfer_t;
+
 void amf_context_init(void);
 void amf_context_final(void);
 amf_context_t *amf_self(void);
@@ -1318,6 +1459,11 @@ OpenAPI_rat_type_e amf_ue_rat_type(amf_ue_t *amf_ue);
  */
 void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue);
 void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue);
+
+/* Pending UE reachability notifications (TS 23.247 cl.7.2.5.2 steps 5 to 6) */
+void amf_ue_add_mbs_reachability(
+        amf_ue_t *amf_ue, ogs_tmgi_t *tmgi, char *notify_uri);
+void amf_ue_remove_all_mbs_reachability(amf_ue_t *amf_ue);
 void source_ue_associate_target_ue(ran_ue_t *source_ue, ran_ue_t *target_ue);
 void source_ue_deassociate_target_ue(ran_ue_t *ran_ue);
 
@@ -1473,6 +1619,38 @@ void amf_mbs_n2_info_free(amf_mbs_n2_info_t *n2_info);
 void amf_mbs_n2_info_remove_all(ogs_list_t *n2_info_list);
 /* Moves the items of \p n2_info_list after its first \p keep to \p rest, in order (\p rest is appended to) */
 void amf_mbs_n2_info_split(ogs_list_t *n2_info_list, ogs_list_t *rest, int keep);
+/* The entry of \p gnb (the node, not the association: found again when the node connects anew) for the session */
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_gnb_t *gnb);
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_gnb_t *gnb);
+/* TS 23.247 V19.3.0 clause 7.2.2.4 step 6: "The AMF removes the information of the RAN node from the context of the multicast
+ * MBS session (or location dependent part of the multicast MBS session if an Area Session ID was received)." Returns
+ * false when the node had no entry for the session (or area). */
+bool amf_mbs_multicast_gnb_context_release(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb);
+/* Whether no other entry of the AMF, but those leaving, is for the session (and area) of \p ctx */
+bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t *ctx);
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
+/* The ContextUpdate of the entry got no answer from an MB-SMF: a setup fails, a release is answered all the same */
+void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *ctx);
+/* The node of the entry is answered with a DISTRIBUTION RELEASE RESPONSE and the entry goes */
+void amf_mbs_multicast_gnb_context_end_release(amf_mbs_multicast_gnb_context_t *ctx);
+void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);
+
+/* Records that an N2 message of the session (and area) was handed to \p gnb for a request with \p notify_uri (and the
+ * correlation ID, NULL for none); replaces the record the node has for the session and area. */
+void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_gnb_t *gnb, const char *notify_uri, const char *notify_correlation_id);
+/* The record of \p gnb for the session, the latest set when the node has several areas of it; NULL for none */
+amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb);
+void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending);
+/* A transfer for the request on \p stream_id that can wait for each NG-RAN node connected now */
+amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
+        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer);
 
 #ifdef __cplusplus
 }

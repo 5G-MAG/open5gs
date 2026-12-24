@@ -89,6 +89,20 @@ int amf_sbi_open(void)
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
     }
 
+    /* Build NF service information. It will be transmitted to NRF.
+     * Namf_MT carries EnableGroupReachability (TS 29.518 cl.5.4.2.4.1; the handler in namf-handler.c
+     * carries the reading). Its consumer is the MB-SMF, so the AMF has to advertise namf-mt for the
+     * MB-SMF's NF discovery to resolve it. */
+    if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_namf_mt)) {
+        service = ogs_sbi_nf_service_build_default(
+                    nf_instance, OpenAPI_service_name_namf_mt);
+        ogs_assert(service);
+        ogs_sbi_nf_service_add_version(
+                    service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
+    }
+
     /* Initialize NRF NF Instance */
     nf_instance = ogs_sbi_self()->nrf_instance;
     if (nf_instance)
@@ -286,6 +300,39 @@ int amf_sess_sbi_discover_and_send(
 
     return OGS_OK;
 }
+
+int amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+        OpenAPI_service_name_e service_name,
+        ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(void *context, void *data),
+        amf_mbs_multicast_gnb_context_t *mc_ctx, void *data)
+{
+    int rv;
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_assert(service_name);
+    ogs_assert(mc_ctx);
+    ogs_assert(build);
+
+    xact = ogs_sbi_xact_add(
+            mc_ctx->id, &mc_ctx->sbi, service_name, discovery_option,
+            (ogs_sbi_build_f)build, mc_ctx, data);
+    if (xact)
+        rv = ogs_sbi_discover_and_send(xact);
+    else
+        rv = OGS_ERROR;
+
+    if (rv != OGS_OK) {
+        ogs_error("amf_mbs_multicast_gnb_context_sbi_discover_and_send() failed");
+        if (xact)
+            ogs_sbi_xact_remove(xact);
+        amf_mbs_multicast_gnb_context_fail_update(mc_ctx);
+        return rv;
+    }
+
+    return OGS_OK;
+}
+
 static int client_discover_cb(
         int status, ogs_sbi_response_t *response, void *data)
 {
@@ -898,6 +945,70 @@ bool amf_sbi_send_mbs_broadcast_ngran_event(
             mbs_context, &n2_info_list, OpenAPI_operation_status_NULL, false, ngran_gnb, indication);
 }
 
+/* The answer to a Namf_MBSCommunication_Notify: TS 29.518 V19.8.0 table 6.6.5.2.3.1-3 gives "204 No Content" */
+static int client_mbs_comm_notify_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    int rv;
+    ogs_sbi_message_t message;
+
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "Namf_MBSCommunication Notify: the consumer could not be reached [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+
+    rv = ogs_sbi_parse_response(&message, response);
+    if (rv != OGS_OK) {
+        ogs_error("cannot parse HTTP response");
+        ogs_sbi_message_free(&message);
+        ogs_sbi_response_free(response);
+        return OGS_ERROR;
+    }
+
+    if (message.res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+        ogs_error("Namf_MBSCommunication Notify failed [%d]", message.res_status);
+
+    ogs_sbi_message_free(&message);
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *request)
+{
+    bool rc = false;
+    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+    char *fqdn = NULL;
+    uint16_t fqdn_port = 0;
+    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+    ogs_sbi_client_t *client = NULL;
+
+    ogs_assert(notify_uri);
+    ogs_assert(request);
+
+    /* the notification URI is the consumer's own, not a discovered NF: the client is made from it (as for the notifyUri of a
+     * Broadcast context, amf_namf_set_mbs_context_notify_client()) */
+    if (ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)notify_uri) == false ||
+            scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("Namf_MBSCommunication Notify: invalid notifyUri [%s]", notify_uri);
+    } else {
+        client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!client)
+            client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!client)
+            ogs_error("Namf_MBSCommunication Notify: ogs_sbi_client_add() failed for [%s]", notify_uri);
+        else
+            rc = ogs_sbi_send_request_to_client(client, client_mbs_comm_notify_cb, request, NULL);
+    }
+    ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+    ogs_sbi_request_free(request);
+
+    return rc;
+}
+
 int amf_sbi_parse_context_status_notify_response(ogs_sbi_message_t *message, ogs_sbi_response_t *response)
 {
     char *uri = NULL;
@@ -1071,4 +1182,51 @@ bool amf_sess_have_session_release_pending(amf_sess_t *sess)
         return true;
 
     return false;
+}
+
+/*
+ * Sends UEReachabilityInfoNotify for every multicast MBS session this UE was being paged for, then
+ * clears them, since once reported the UE is no longer pending for that session.
+ *
+ * TS 23.247 V18.8.0 cl.7.2.5.2 step 6: "Based on the received UE reachability Notification Address in
+ * step 3, the AMF identifies and notifies the related SMF of the UE(s), which are reachable now and
+ * the Location Information, by using the Namf_MT_UEReachabilityInfoNotify message."
+ *
+ * Called when the Service Request or the registration of the UE is accepted (nas-path.c).
+ */
+void amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue)
+{
+    amf_mbs_reachability_t *reachability = NULL, *next = NULL;
+
+    ogs_assert(amf_ue);
+
+    if (!amf_ue->supi) {
+        ogs_error("UEReachabilityInfoNotify: UE has no SUPI, not sent");
+        amf_ue_remove_all_mbs_reachability(amf_ue);
+        return;
+    }
+
+    ogs_list_for_each_safe(&amf_ue->mbs_reachability_list, next, reachability) {
+        ogs_sbi_request_t *request = NULL;
+
+        if (!reachability->client) {
+            ogs_error("UEReachabilityInfoNotify: no client for [%s], not sent",
+                    reachability->notify_uri);
+            continue;
+        }
+
+        request = amf_namf_mt_build_ue_reachability_info_notify(
+                reachability, amf_ue->supi);
+        if (!request) {
+            ogs_error("amf_namf_mt_build_ue_reachability_info_notify() failed");
+            continue;
+        }
+
+        ogs_expect(true == ogs_sbi_send_request_to_client(
+                    reachability->client, client_notify_cb, request, NULL));
+
+        ogs_sbi_request_free(request);
+    }
+
+    amf_ue_remove_all_mbs_reachability(amf_ue);
 }

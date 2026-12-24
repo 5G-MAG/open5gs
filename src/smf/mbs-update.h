@@ -96,6 +96,12 @@ bool smf_mbs_service_area_take_intended(ogs_mbs_service_area_t **area, OpenAPI_l
  * by the media component number, QFI and PDR not set; with no such component the default flow of 5QI 9. */
 void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_info, ogs_list_t *flows);
 
+/* Whether a standardised 5QI is of resource type GBR or Delay-critical GBR (TS 23.501 table 5.7.4-1) */
+bool smf_mbs_5qi_is_gbr(int five_qi);
+
+/* Whether str is a TS 29.571 BitRate; its value in bit/s goes to *bps when bps is not NULL */
+bool smf_mbs_bitrate_parse(const char *str, uint64_t *bps);
+
 /* The cJSON document of a model and its text, NULL for no model. */
 char *smf_mbs_service_area_to_json(OpenAPI_mbs_service_area_t *api_area);
 char *smf_mbs_service_info_to_json(OpenAPI_mbs_service_info_t *mbs_serv_info);

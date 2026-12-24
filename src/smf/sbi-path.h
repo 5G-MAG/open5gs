@@ -98,6 +98,14 @@ bool smf_sbi_send_request(
 #define SMF_UECM_STATE_DEREG_BY_N1N2        \
     (SMF_UECM_STATE_BASE + 0x03U)  /* 0x23 */
 
+/* Base offset for SMF_SDM states */
+#define SMF_SDM_STATE_BASE          0x50U           /* SDM at 0x50 */
+
+/* The Nudm_SDM_Subscribe of the MBS subscription data of a UE (TS 23.247 V18.8.0 clause 7.2.1.2 step 4): the answer belongs to
+ * the UE, not to the PDU session whose transaction carried the request */
+#define SMF_SDM_STATE_MBS_SUBSCRIBE                 \
+    (SMF_SDM_STATE_BASE + 0x00U)     /* 0x50 */
+
 /* HR variants for SMF_UECM */
 #define SMF_UECM_STATE_REGISTERED_HR                \
     (SMF_UECM_STATE_REGISTERED | SMF_STATE_HR)      /* 0xC1 */
@@ -285,6 +293,10 @@ int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess);
  * requests that could not be sent. */
 int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess);
 
+/* The Nudm_SDM_Unsubscribe of the MBS subscription data of a UE: a DELETE of \p resource_uri through \p client, which no
+ * transaction and no PDU session is waiting for. Returns false if the request could not be sent. */
+bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri);
+
 /* A StatusNotify request to the notification URI of a status subscription */
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request);
 
@@ -293,6 +305,20 @@ bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *r
  * could not be sent. */
 int smf_sbi_send_mbs_broadcast_context_update_all(
         smf_mbs_sess_t *mbs_sess, bool service_area, bool n2_info_changed);
+
+/*
+ * TS 23.247 V19.3.0 clauses 7.2.5.2 step 11 and 7.2.5.3 step 5: the Namf_MBSCommunication_N2MessageTransfer of a multicast MBS
+ * session (\p ngap_ie_type MBS_SES_ACT_REQ or MBS_SES_DEACT_REQ) goes to each AMF that has the shared delivery of the session
+ * stored in the context (smf_mbs_sess_t.shared_node_list), once for each AMF. Returns the number of requests that could not be
+ * handed to the SBI, and sends nothing when no AMF is stored.
+ */
+int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
+        bool area, const smf_mbs_flow_change_t *flows);
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 3: one Namf_MT_EnableGroupReachability to each AMF that serves a UE joined to
+ * \p mbs_sess by a PDU session whose user plane is deactivated, naming those UEs. Returns the number of requests that
+ * could not be handed to the SBI. */
+int smf_sbi_send_enable_group_reachability(smf_mbs_sess_t *mbs_sess);
 
 /* Namf_MBSBroadcast ContextUpdate towards the one AMF param->amf, built from \p param (which has to stay valid until
  * the request is built). Returns OGS_OK when the request was handed to the SBI. */

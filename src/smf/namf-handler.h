@@ -52,6 +52,43 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
  * answer of \p answers for each, \p count of them (1..SMF_MBS_MAX_TRANSPORT_ANSWERS). */
 ogs_sbi_response_t *smf_namf_build_transport_answers_response(
         OpenAPI_context_status_notification_t *notification, const smf_mbs_transport_answer_t *answers, int count);
+/* N2 SM information push for the UEs of an activating multicast MBS session (TS 23.247 cl.7.2.5.2
+ * steps 4b and 8b) */
+void smf_mbs_send_activation_n2_transfer(
+        smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *supi_list);
+/* The joined UEs of a multicast MBS session that is activated: step 8b, or step 3 for a deactivated user plane (TS
+ * 23.247 V19.3.0 clause 7.2.5.2) */
+void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess);
+/* PDU Session Modification of every UE joined to a multicast MBS session whose MBS service area was updated (TS 23.247
+ * V19.3.0 clause 7.2.6 step 12) */
+void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess);
+
+/* Namf_MT UEReachabilityInfoNotify, served by this SMF (TS 29.518 cl.5.4.2.5.1) */
+void smf_namf_mt_handle_ue_reachability_info_notify(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
+/* Namf_MT EnableGroupReachability response (TS 29.518 cl.5.4.2.4.1) */
+/*
+ * The response of an AMF to a Namf_MBSCommunication_N2MessageTransfer request (TS 29.518 V19.8.0 clause 5.7.2.2 step 2a: "On
+ * success, the AMF shall respond with a "200 OK" status code with MbsN2MessageTransferRspData data structure."): logged.
+ */
+/*
+ * The notification of an AMF about the failure of an N2 message of a multicast MBS session at NG-RAN nodes (TS 29.518 V19.8.0
+ * clause 5.7.2.3, the POST to the notification URI of the N2MessageTransfer request): for each failure the NG-RAN node is taken
+ * out of the context of the session (TS 23.527 V18.6.0 clause 8.4.1.2: "To enable the MB-SMF to be notified about this
+ * failure and to remove the NG RAN node ID from its MBS session context, the MB-SMF shall include a notification URI in every
+ * Namf_MBSCommunication_N2MessageTransfer Request it sends"). Returns the number of entries removed, or -1 when no multicast
+ * session has the MBS Session ID (and Area Session ID) of the notification.
+ */
+int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notification);
+
+/* Namf_MBSCommunication Notify, received at the notification URI the MB-SMF gave: answered "204 No Content" */
+bool smf_namf_handle_mbs_comm_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
+void smf_namf_handle_mbs_multicast_n2_message_transfer_response(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg);
+
+void smf_namf_mt_handle_enable_group_reachability_response(
+        smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg);
 
 #ifdef __cplusplus
 }

@@ -26,6 +26,8 @@
 #include "sbi-path.h"
 #include "ngap-path.h"
 #include "fd-path.h"
+#include "gsm-handler.h"
+#include "mbs-nas.h"
 
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
 {
@@ -502,6 +504,9 @@ void smf_5gc_n4_handle_session_modification_response(
                     stream, status, strerror, NULL);
         ogs_error("%s", strerror);
         ogs_free(strerror);
+        /* the UE gets no answer: its joins and leaves are not applied */
+        if (sess && (flags & OGS_PFCP_MODIFY_UE_REQUESTED))
+            smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
         return;
     }
 
@@ -1008,7 +1013,8 @@ void smf_5gc_n4_handle_session_modification_response(
             param.n2smbuf =
                 ngap_build_pdu_session_resource_release_request_transfer(
                         sess,
-                        NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release);
+                        NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release,
+                        NULL);
             ogs_assert(param.n2smbuf);
 
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
@@ -1035,20 +1041,23 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(stream);
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
-            n1smbuf = gsm_build_pdu_session_modification_command(
+            n1smbuf = gsm_build_pdu_session_modification_command_with_mbs(
                     sess,
                     OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE,
-                    OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION);
+                    OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION,
+                    &sess->mbs_request_list);
             ogs_assert(n1smbuf);
 
             n2smbuf = ngap_build_pdu_session_resource_release_request_transfer(
                         sess,
-                        NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release);
+                        NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release,
+                        &sess->mbs_request_list);
             ogs_assert(n2smbuf);
 
             smf_sbi_send_sm_context_updated_data_n1_n2_message(
                         sess, stream, n1smbuf,
                         OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
+            gsm_mbs_joins_and_leaves_apply(sess, &sess->mbs_request_list, true);
 
             ogs_list_for_each_entry_safe(&sess->qos_flow_to_modify_list,
                     next, qos_flow, to_modify_node) {
@@ -1102,7 +1111,7 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(param.n1smbuf);
             param.n2smbuf =
                 ngap_build_pdu_session_resource_modify_request_transfer(
-                        sess, true);
+                        sess, true, NULL);
             ogs_assert(param.n2smbuf);
 
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
@@ -1148,7 +1157,8 @@ void smf_5gc_n4_handle_session_modification_response(
             param.n2smbuf =
                 ngap_build_pdu_session_resource_modify_request_transfer(
                     sess,
-                    (flags & OGS_PFCP_MODIFY_QOS_MODIFY) ? true : false);
+                    (flags & OGS_PFCP_MODIFY_QOS_MODIFY) ? true : false,
+                    NULL);
             ogs_assert(param.n2smbuf);
 
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
@@ -1159,17 +1169,20 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(stream);
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
-            n1smbuf = gsm_build_pdu_session_modification_command(
-                    sess, qos_rule_code, qos_flow_description_code);
+            n1smbuf = gsm_build_pdu_session_modification_command_with_mbs(
+                    sess, qos_rule_code, qos_flow_description_code,
+                    &sess->mbs_request_list);
             ogs_assert(n1smbuf);
 
             n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(
                     sess,
-                    (flags & OGS_PFCP_MODIFY_QOS_MODIFY) ? true : false);
+                    (flags & OGS_PFCP_MODIFY_QOS_MODIFY) ? true : false,
+                    &sess->mbs_request_list);
             ogs_assert(n2smbuf);
 
             smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream,
                     n1smbuf, OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
+            gsm_mbs_joins_and_leaves_apply(sess, &sess->mbs_request_list, true);
         } else {
             ogs_fatal("Unknown flags [0x%llx]", (long long)flags);
             ogs_assert_if_reached();

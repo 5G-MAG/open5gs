@@ -21,13 +21,18 @@
 #include "ogs-proto.h"
 
 #include "sbi-path.h"
+#include "namf-build.h"
 #include "pfcp-path.h"
+#include "ngap-build.h"
 #include "nmbsmf-handler.h"
 #include "n4mb-handler.h"
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
 #include "mbs-update.h"
 #include "mbs-subsc.h"
+#include "mbs-n3mb.h"
+#include "mbs-tmgi.h"
+#include "namf-handler.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -162,7 +167,7 @@ bool smf_nmbsmf_handle_tmgi_allocate(
         }
     }
 
-    expiration_time = smf_tmgi_gen_expiration_time(OGS_DEFAULT_EXPIRATION_TIME_VALIDITY);
+    expiration_time = smf_tmgi_gen_expiration_time(smf_mbs_tmgi_validity());
 
     tmgi_list = OpenAPI_list_create();
 
@@ -222,6 +227,8 @@ bool smf_nmbsmf_handle_tmgi_allocate(
      * MB-SMF belongs to an SNPN (smf.nid), absent for a PLMN. */
     TmgiAllocated = OpenAPI_tmgi_allocated_create(tmgi_list, ogs_strdup(expiration_time),
             smf_own_nid() ? ogs_strdup(smf_own_nid()) : NULL);
+
+    smf_tmgi_expiry_schedule();
 
     /*********************************************************************
      * Send HTTP_STATUS_OK (/nmbsmf-tmgi/v1/tmgi) to the consumer NF
@@ -367,14 +374,36 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
     OpenAPI_lnode_t *node;
     int flows = 0;
 
-    if (!mbs_serv_info || !mbs_serv_info->mbs_media_comps)
+    if (!mbs_serv_info)
+        return true;
+    if (mbs_serv_info->mbs_session_ambr && !smf_mbs_bitrate_parse(mbs_serv_info->mbs_session_ambr, NULL)) {
+        if (detail)
+            *detail = "[mbsSessionAmbr] is not a BitRate";
+        return false;
+    }
+    if (!mbs_serv_info->mbs_media_comps)
         return true;
 
     OpenAPI_list_for_each(mbs_serv_info->mbs_media_comps, node) {
         OpenAPI_map_t *pair = (OpenAPI_map_t *)node->data;
         OpenAPI_mbs_media_comp_rm_t *media_comp = pair ? (OpenAPI_mbs_media_comp_rm_t *)pair->value : NULL;
 
-        if (!media_comp || !media_comp->mbs_qo_s_req)
+        if (!media_comp)
+            continue;
+        /* TS 29.571 table 5.9.4.17-1 NOTE 1: one of mbsMediaInfo, qosRef and mbsQoSReq at most. */
+        if (!!media_comp->mbs_media_info + !!media_comp->qos_ref + !!media_comp->mbs_qo_s_req > 1) {
+            if (detail)
+                *detail = "an MBS media component has more than one of [mbsMediaInfo], [qosRef] and [mbsQoSReq]";
+            return false;
+        }
+        /* [Implementation-defined] Jaime (UPV): The MB-SMF derives the QoS locally (TS 23.247 clause 7.1.1.2) from
+         * mbsQoSReq only; it has no pre-defined QoS for a qosRef and no rule to map mbsMediaInfo to QoS. */
+        if (media_comp->qos_ref || media_comp->mbs_media_info) {
+            if (detail)
+                *detail = "the QoS of an MBS media component is taken from [mbsQoSReq] only, not from [qosRef] or [mbsMediaInfo]";
+            return false;
+        }
+        if (!media_comp->mbs_qo_s_req)
             continue;
         if (media_comp->mbs_qo_s_req->_5qi < 0 || media_comp->mbs_qo_s_req->_5qi > 255) {
             if (detail)
@@ -392,6 +421,21 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
                     *detail = "[reqMbsArp] of an [mbsQoSReq] is not a valid ARP";
                 return false;
             }
+        }
+        if ((media_comp->mbs_qo_s_req->guar_bit_rate &&
+                    !smf_mbs_bitrate_parse(media_comp->mbs_qo_s_req->guar_bit_rate, NULL)) ||
+                (media_comp->mbs_qo_s_req->max_bit_rate &&
+                    !smf_mbs_bitrate_parse(media_comp->mbs_qo_s_req->max_bit_rate, NULL))) {
+            if (detail)
+                *detail = "[guarBitRate] or [maxBitRate] of an [mbsQoSReq] is not a BitRate";
+            return false;
+        }
+        /* The GBR QoS Flow Information of a GBR flow carries its MFBR and GFBR (TS 38.413 clause 9.3.1.10). */
+        if (smf_mbs_5qi_is_gbr(media_comp->mbs_qo_s_req->_5qi) &&
+                (!media_comp->mbs_qo_s_req->guar_bit_rate || !media_comp->mbs_qo_s_req->max_bit_rate)) {
+            if (detail)
+                *detail = "an [mbsQoSReq] with a GBR [5qi] has no [guarBitRate] or no [maxBitRate]";
+            return false;
         }
         flows++;
     }
@@ -568,6 +612,14 @@ smf_nmbsmf_flow_desc_result_e smf_nmbsmf_mbs_flow_descriptions_check(
 
         if (!media_comp || !media_comp->mbs_flow_descs)
             continue;
+        if (media_comp->mbs_flow_descs->count > OGS_MAX_NUM_OF_FLOW_IN_PDR) {
+            if (detail) {
+                snprintf(message, sizeof(message), "[mbsFlowDescs] of media component %s: more than %d",
+                        pair->key ? pair->key : "?", OGS_MAX_NUM_OF_FLOW_IN_PDR);
+                *detail = message;
+            }
+            return SMF_NMBSMF_FLOW_DESC_TOO_MANY;
+        }
         OpenAPI_list_for_each(media_comp->mbs_flow_descs, desc_node) {
             const char *fault = NULL;
             smf_nmbsmf_flow_desc_result_e result =
@@ -762,6 +814,18 @@ bool smf_nmbsmf_handle_mbs_session_create(
         goto cleanup;
     }
 
+    /* TS 29.571 V19.8.0 table 5.9.4.1-1: "At least one of the tmgi IE and ssm IE shall be present." */
+    if (CreateReqData->mbs_session->mbs_session_id &&
+            !CreateReqData->mbs_session->mbs_session_id->tmgi &&
+            !CreateReqData->mbs_session->mbs_session_id->ssm) {
+        ogs_error("MBS Session Create: mbsSessionId has neither a TMGI nor an SSM");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            message, "Error input parameters", "MBS Session Create failed, [mbsSessionId] has neither [tmgi] nor [ssm]",
+            NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+        rv = OGS_ERROR;
+        goto cleanup;
+    }
+
     /* TS 29.571 V18.12.0 Nid, pattern '^[A-Fa-f0-9]{11}$': a NID that is not 11 hexadecimal digits is an
      * erroneous input (TS 29.532 V18.6.0 table 6.2.7.3-1, ERROR_INPUT_PARAMETERS: "the provided set of input
      * parameters are incomplete, erroneous or missing necessary information"). */
@@ -899,14 +963,26 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
     // Extract the SSM
     is_multicast_service = (ogs_strcasecmp(service_type, "MULTICAST") == 0);
-    if (CreateReqData->mbs_session->mbs_session_id && CreateReqData->mbs_session->mbs_session_id->ssm && is_multicast_service) {
-        ssm = ogs_malloc(sizeof(*ssm));
-        ogs_assert(ssm);
-        ogs_sbi_parse_ssm(ssm, CreateReqData->mbs_session->mbs_session_id->ssm);
-    } else if (CreateReqData->mbs_session->ssm) {
-        ssm = ogs_malloc(sizeof(*ssm));
-        ogs_assert(ssm);
-        ogs_sbi_parse_ssm(ssm, CreateReqData->mbs_session->ssm);
+    {
+        OpenAPI_ssm_t *Ssm = NULL;
+
+        if (CreateReqData->mbs_session->mbs_session_id && CreateReqData->mbs_session->mbs_session_id->ssm && is_multicast_service)
+            Ssm = CreateReqData->mbs_session->mbs_session_id->ssm;
+        else if (CreateReqData->mbs_session->ssm)
+            Ssm = CreateReqData->mbs_session->ssm;
+        if (Ssm) {
+            ssm = ogs_malloc(sizeof(*ssm));
+            ogs_assert(ssm);
+            if (!ogs_sbi_parse_ssm(ssm, Ssm)) {
+                ogs_error("MBS Session Create: the source or the destination of the SSM is not an IP address");
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    message, "Error input parameters",
+                    "MBS Session Create failed, [sourceIpAddr] and [destIpAddr] of an SSM must be IPv4 or IPv6 addresses",
+                    NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+                rv = OGS_ERROR;
+                goto cleanup;
+            }
+        }
     }
 
     // Perform the TMGI allocate operation
@@ -952,7 +1028,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
 
         // TMGI allocate
-        expiration_time = smf_tmgi_gen_expiration_time(OGS_DEFAULT_EXPIRATION_TIME_VALIDITY);
+        expiration_time = smf_tmgi_gen_expiration_time(smf_mbs_tmgi_validity());
         tmgi = smf_tmgi_allocate(expiration_time);
         if (!tmgi) {
             ogs_error("MBS Session Create: smf_tmgi_allocate() failed");
@@ -966,6 +1042,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
         tmgi_allocated = true;
         tmgi_for_alloc_req = true;
+        smf_tmgi_expiry_schedule();
     }
 
     // Grab the provided TMGI as MBS Session ID
@@ -1277,12 +1354,25 @@ bool smf_nmbsmf_handle_mbs_session_create(
     mbs_sess->ingress_tun_addr_req = (CreateReqData->mbs_session->is_ingress_tun_addr_req &&
                                       CreateReqData->mbs_session->ingress_tun_addr_req != 0);
 
+    // TS 23.247 V18.8.0 cl.7.2.1.3 step 4: "The SMF determines whether the user is authorized to
+    // join the Multicast MBS session taking into account the MBS subscription data received from
+    // the UDM and the Any UE indication if received from the MB-SMF." Stored here so a later join
+    // request's own authorization check (smf_ue_mbs_join_authorized(), src/smf/mbs-join.h) can
+    // consult it.
+    mbs_sess->any_ue_ind = (CreateReqData->mbs_session->is_any_ue_ind &&
+                            CreateReqData->mbs_session->any_ue_ind != 0);
+
         // locationDependent and areaSessionId in the response reflect what was requested: smf_mbs_sess_create()
         // sets the first and allocates the Area Session ID (TS 29.532 V18.6.0 cl. 5.3.2.2.1: "the MB-SMF shall
         // allocate a unique Area Session ID within the MBS session for the MBS Service Area").
 
+    /* [Implementation-defined] Jaime (UPV): without activityStatus a multicast MBS session is created active.
+     * TS 29.571 V19.8.0 clause 5.9.4.6 gives the attribute no default (“This IE may be provided if the "serviceType"
+     * attribute indicates a multicast MBS session.”). This one value is what the MB-UPF, the NG-RAN and the consumer
+     * are given. */
     if (is_multicast_service) {
-        mbs_sess->activity_status = CreateReqData->mbs_session->activity_status;
+        mbs_sess->activity_status = CreateReqData->mbs_session->activity_status ?
+            CreateReqData->mbs_session->activity_status : OpenAPI_mbs_session_activity_status_ACTIVE;
     }
 
         // MBS QoS Flow information supplied by the AF is read here: TS 29.571
@@ -1598,6 +1688,77 @@ static bool patch_update_refused(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
     }
 }
 
+/* The activity status a patch item sets: "ACTIVE" or "INACTIVE" by "add" or "replace"; NULL otherwise */
+static OpenAPI_mbs_session_activity_status_e patch_item_activity_status(OpenAPI_patch_item_t *item)
+{
+    char *value;
+
+    if (item->op != OpenAPI_patch_operation_add && item->op != OpenAPI_patch_operation_replace)
+        return OpenAPI_mbs_session_activity_status_NULL;
+    value = item->value ? cJSON_GetStringValue(item->value->json) : NULL;
+    return value ? OpenAPI_mbs_session_activity_status_FromString(value) : OpenAPI_mbs_session_activity_status_NULL;
+}
+
+/* The activity status of an Update that was applied: the session takes it, then the MB-UPF and the AMFs are told */
+static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patch_items)
+{
+    OpenAPI_mbs_session_activity_status_e was = mbs_sess->activity_status;
+    OpenAPI_mbs_session_activity_status_e status = OpenAPI_mbs_session_activity_status_NULL;
+    bool forwarding_stopped = smf_mbs_sess_forwarding_stopped(mbs_sess);
+    bool activation_started, deactivation_started, stop_forwarding, resume_forwarding;
+    OpenAPI_lnode_t *node;
+
+    OpenAPI_list_for_each(patch_items, node) {
+        OpenAPI_patch_item_t *item = node->data;
+
+        if (item && item->path && !strcmp(item->path, "/activityStatus"))
+            status = patch_item_activity_status(item);
+    }
+    if (!status)
+        return;
+    mbs_sess->activity_status = status;
+
+    /* Only the transition into ACTIVE starts the activation procedure, not every PATCH
+     * naming activityStatus. TS 23.247 V18.8.0 clause 7.2.5.1 describes it as the state
+     * change: "The multicast session state transits from Inactive to Active after MBS
+     * Session activation procedure". Acting on an ACTIVE-to-ACTIVE write would page the
+     * UEs again for a session that is already active. */
+    activation_started = status == OpenAPI_mbs_session_activity_status_ACTIVE &&
+        was != OpenAPI_mbs_session_activity_status_ACTIVE;
+    /* TS 23.247 V19.3.0 clause 7.2.5.3 step 1: "AF sends MBS Deactivation request (TMGI) to the MB-SMF directly" */
+    deactivation_started = status == OpenAPI_mbs_session_activity_status_INACTIVE &&
+        was == OpenAPI_mbs_session_activity_status_ACTIVE;
+    stop_forwarding = !forwarding_stopped && smf_mbs_sess_forwarding_stopped(mbs_sess);
+    resume_forwarding = forwarding_stopped && !smf_mbs_sess_forwarding_stopped(mbs_sess);
+
+    /* TS 23.247 V19.3.0 clause 7.2.5.3 step 2: "the MB-SMF still instructs the MB-UPF to stop forwarding and
+     * possibly to buffer MBS data." */
+    if (stop_forwarding)
+        smf_mbs_sess_send_apply_action(mbs_sess);
+
+    /* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "If the MB-SMF finds out there are shared tunnel established, step11-15
+     * are performed. The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM Information
+     * (Activation, TMGI)) to the AMF for those NG-RAN nodes, which have shared tunnel with MB-UPF." Steps 12 to 14 are
+     * the AMF's. */
+    if (activation_started)
+        smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, false, NULL);
+    /* clause 7.2.5.3 step 5: "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the
+     * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the
+     * AMFs." Steps 3 and 4 (the notification of the SMFs, for 5GC individual MBS traffic delivery) are not done. */
+    if (deactivation_started)
+        smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, NULL);
+    /* clause 7.2.5.2 step 15: "The MB-SMF sends N4mb Session Modification Request to the MB-UPF to forward the
+     * received MBS packets." Sent without waiting for the AMFs (NOTE 6 leaves it to the implementation): at the
+     * deactivation the NG-RAN node keeps the context and the N3mb shared tunnel (clause 7.2.5.3 step 7). */
+    if (resume_forwarding)
+        smf_mbs_sess_send_apply_action(mbs_sess);
+
+    /* TS 23.247 V19.3.0 clause 7.2.5.2 steps 3 and 8b, issued after the AF has been answered so that a slow or
+     * unreachable AMF cannot delay this Update response */
+    if (activation_started)
+        smf_mbs_activate_joined_ues(mbs_sess);
+}
+
 /* The Update applied to the session, the user plane and the AMFs, and the answer to the consumer on \p stream */
 bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *message, OpenAPI_list_t *patch_items, bool has_modifications)
@@ -1631,93 +1792,11 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     if (!area_reduced) {
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
     } else {
-        OpenAPI_mbs_session_id_t *Mbs_session_id = NULL;
-        OpenAPI_tmgi_t *Tmgi = NULL;
-        OpenAPI_tmgi_t *Tmgi_copy = NULL;
-        OpenAPI_ssm_t *Ssm = NULL;
-        OpenAPI_ssm_t *Ssm_copy = NULL;
-        char *expiration_time = NULL;
-        OpenAPI_mbs_service_type_e Mbs_service_type = OpenAPI_mbs_service_type_NULL;
-        OpenAPI_list_t *ingress_tun_addr = NULL;
-        OpenAPI_ext_mbs_session_t *Ext_mbs_session = NULL;
         OpenAPI_update_rsp_data_t *UpdateRspData = NULL;
 
         Red_mbs_service_area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
-
-        /* Same field population as smf_n4mb_handle_session_establishment_response()'s own Create
-         * response (n4mb-handler.c) -- kept identical rather than inventing new field coverage
-         * this item does not need; see that function's own comments for why each field is (or is
-         * not) populated. */
-        Tmgi = ogs_sbi_build_tmgi(mbs_sess->tmgi);
-        if (mbs_sess->mbs_session_id.is_tmgi) {
-            Tmgi_copy = OpenAPI_tmgi_copy(Tmgi_copy, Tmgi);
-            Mbs_session_id = OpenAPI_mbs_session_id_create(Tmgi_copy, NULL,
-                    mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
-        }
-        if (mbs_sess->mbs_session_id.is_ssm) {
-            Ssm = ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm);
-            Ssm_copy = OpenAPI_ssm_copy(Ssm_copy, Ssm);
-            Mbs_session_id = OpenAPI_mbs_session_id_create(NULL, Ssm_copy, NULL /* nid */);
-        }
-
-        Mbs_service_type = OpenAPI_mbs_service_type_FromString(mbs_sess->service_type);
-
-        if (mbs_sess->ingress_tun_addr) {
-            char *ipv4_str = NULL;
-            char *ipv6_str = NULL;
-            int port;
-            ingress_tun_addr = OpenAPI_list_create();
-            if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET) {
-                char buf[OGS_ADDRSTRLEN];
-                ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-            } else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6) {
-                char buf[OGS_ADDRSTRLEN];
-                ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-            }
-            port = OGS_PORT(mbs_sess->ingress_tun_addr);
-            OpenAPI_list_add(ingress_tun_addr, OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, port));
-        }
-
-        if (mbs_sess->tmgi)
-            expiration_time = ogs_strdup(mbs_sess->tmgi->expiration_time);
-
-        Ext_mbs_session = OpenAPI_ext_mbs_session_create(
-            false            /* is_mbs_session_id_null */,
-            Mbs_session_id   /* mbs_session_id */,
-            false            /* is_tmgi_alloc_req */, 0 /* tmgi_alloc_req */,
-            Tmgi             /* tmgi */,
-            expiration_time  /* expiration_time */,
-            Mbs_service_type /* service_type */,
-            /* These report the allocation actually made, not a fixed false/0; see
-             * smf_nmbsmf_handle_mbs_session_create() (TS 29.532 cl.5.3.2.2.1). */
-            mbs_sess->location_dependent /* is_location_dependent */, mbs_sess->location_dependent /* location_dependent */,
-            mbs_sess->location_dependent /* is_area_session_id */, mbs_sess->area_session_id /* area_session_id */,
-            false            /* is_ingress_tun_addr_req */, 0 /* ingress_tun_addr_req */,
-            ingress_tun_addr /* ingress_tun_addr */,
-            Ssm              /* ssm */,
-            false            /* is_mbs_service_area_null */,
-            NULL             /* mbs_service_area */,
-            NULL             /* ext_mbs_service_area */,
-            false            /* is_red_mbs_serv_area_null */,
-            Red_mbs_service_area /* red_mbs_serv_area */,
-            NULL             /* ext_red_mbs_serv_area */,
-            mbs_sess->dnn ? ogs_strdup(mbs_sess->dnn) : NULL /* dnn */,
-            smf_mbs_sess_build_snssai(mbs_sess) /* snssai */,
-            NULL             /* activation_time */,
-            mbs_sess->start_time ? ogs_strdup(mbs_sess->start_time) : NULL /* start_time */,
-            mbs_sess->termination_time ? ogs_strdup(mbs_sess->termination_time) : NULL /* termination_time */,
-            NULL             /* mbs_serv_info */,
-            NULL             /* mbs_session_subsc */,
-            mbs_sess->activity_status /* activity_status */,
-            false            /* is_any_ue_ind */, 0 /* any_ue_ind */,
-            smf_mbs_sess_build_fsa_id_list(mbs_sess) /* mbs_fsa_id_list */,
-            NULL             /* associated_session_id */,
-            OpenAPI_nr_red_cap_ue_info_NULL /* nr_red_cap_ue_info */,
-            NULL             /* mbs_security_context */,
-            false            /* is_contact_pcf_ind */, 0 /* contact_pcf_ind */,
-            false            /* is_area_session_policy_id */, 0 /* area_session_policy_id */);
-
-        UpdateRspData = OpenAPI_update_rsp_data_create(Ext_mbs_session);
+        UpdateRspData = OpenAPI_update_rsp_data_create(
+                smf_mbs_sess_build_representation(mbs_sess, Red_mbs_service_area, NULL));
         sendmsg.UpdateRspData = UpdateRspData;
 
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
@@ -1728,7 +1807,7 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
 
     /* TS 23.247 V18.8.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
      * created, or existing MBS QoS Flow is to be deleted." */
-    if (update.flow_change.num_added || update.flow_change.num_removed) {
+    if (update.flow_change.num_added || update.flow_change.num_removed || update.flow_change.num_updated) {
         smf_n4mb_modification_t mod;
 
         memset(&mod, 0, sizeof(mod));
@@ -1736,6 +1815,9 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
         if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
             ogs_error("MBS Session Update: the MB-UPF could not be told of the change of the QoS flows "
                     "(mbsSessionRef[%s])", mbs_sess->mbs_session_ref);
+        /* the Create FAR of a new flow forwards: in an inactive session it drops */
+        if (update.flow_change.num_added && smf_mbs_sess_forwarding_stopped(mbs_sess))
+            smf_mbs_sess_send_apply_action(mbs_sess);
     }
 
     /* TS 23.247 V18.8.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
@@ -1745,9 +1827,27 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
             (update.area_changed || update.n2_info_changed))
         smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, update.area_changed, update.n2_info_changed);
 
+    /* TS 23.247 V19.3.0 clause 7.2.6: "For QoS updates steps 3 to 7 are performed." and "For MBS Service Area update
+     * steps 3 to 7 may be performed to allow NG-RAN to terminate data transmission in the area which is no longer in the
+     * MBS Service Area." One update carries both. */
+    if (ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") == 0) {
+        bool area = update.area_changed && mbs_sess->mbs_service_area;
+        bool flows = update.flow_change.num_added || update.flow_change.num_removed ||
+            update.flow_change.num_modified;
+
+        if (area || flows)
+            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ,
+                    area, flows ? &update.flow_change : NULL);
+        if (area)
+            smf_mbs_send_service_area_update(mbs_sess);
+    }
+
     ogs_assert(response);
 
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+    /* the activity status is taken with the rest of the Update, after the PCF if it was asked */
+    activity_status_apply(mbs_sess, patch_items);
 
     return true;
 }
@@ -1831,7 +1931,15 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
                         "MODIFICATION_NOT_ALLOWED");
                 return false;
             }
-            mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_FromString(cJSON_GetStringValue(patch_item->value->json));
+            /* Taken once the whole Update is accepted (activity_status_apply()). A value that is not of
+             * MbsSessionActivityStatus: 400 INVALID_MSG_FORMAT (TS 29.500 clause 5.2.7.2). */
+            /* [Implementation-defined] Jaime (UPV): The same for an operation other than "add" or "replace". */
+            if (!patch_item_activity_status(patch_item)) {
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad activity status",
+                        "Requested MBS Session Update failed, activityStatus is not set to ACTIVE or INACTIVE",
+                        "INVALID_MSG_FORMAT");
+                return false;
+            }
             break;
         CASE("/mbsSessionId")
         CASE("/mbsSessionId/tmgi")
@@ -2023,6 +2131,257 @@ static bool smf_nmbsmf_parse_geographic_area(ogs_sbi_stream_t *stream, ogs_sbi_m
     geog_area->shape = ogs_supported_gad_shape_POINT;
     geog_area->point.point.lon = 0.0;
     geog_area->point.point.lat = 0.0;
+
+    return true;
+}
+
+smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
+        smf_mbs_sess_t *mbs_sess, const OpenAPI_nmbsmf_context_update_req_data_t *request)
+{
+    char *ran_id = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(request);
+    ogs_assert(request->nfc_instance_id);
+
+    if (request->is_leave_ind && request->leave_ind) {
+        int removed = smf_mbs_sess_shared_amf_remove(mbs_sess, request->nfc_instance_id);
+
+        ogs_info("MBS session mbsSessionRef[%s]: the AMF instance [%s] left the context, %d NG-RAN node(s) forgotten",
+                mbs_sess->mbs_session_ref, request->nfc_instance_id, removed);
+        return SMF_MBS_SHARED_LEFT;
+    }
+
+    if (!request->ran_node_id) {
+        /* table 6.2.6.2.5-1: "This IE shall be included by the AMF." */
+        ogs_warn("MBS session mbsSessionRef[%s]: the ContextUpdate of the AMF instance [%s] names no NG-RAN node",
+                mbs_sess->mbs_session_ref, request->nfc_instance_id);
+        return SMF_MBS_SHARED_UNCHANGED;
+    }
+
+    ran_id = smf_mbs_ran_id_text(request->ran_node_id);
+    ogs_assert(ran_id);
+    if (smf_mbs_sess_shared_node_set(mbs_sess, request->nfc_instance_id, ran_id))
+        ogs_info("MBS session mbsSessionRef[%s]: NG-RAN node %s has established shared delivery through the AMF "
+                "instance [%s]", mbs_sess->mbs_session_ref, ran_id, request->nfc_instance_id);
+    ogs_free(ran_id);
+    return SMF_MBS_SHARED_STORED;
+}
+
+/* The MBS session a ContextUpdate names: by TMGI, and for a location dependent multicast MBS session the part of
+ * its Area Session ID. Otherwise NULL, with the status, cause and detail of the error response. TS 29.532 V19.3.0
+ * clause 5.3.2.5.1: "The ContextUpdate service operation shall be used to start or terminate MBS data reception of a
+ * multicast MBS session, or for a location dependent multicast MBS session, for the part of an MBS session within an
+ * MBS service area." */
+static smf_mbs_sess_t *context_update_session(OpenAPI_nmbsmf_context_update_req_data_t *request, ogs_tmgi_t *tmgi,
+        int *status, const char **cause, const char **detail)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_tmgi(tmgi);
+
+    if (!mbs_sess) {
+        *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+        *cause = NMBSMF_MBSSESSION_UNKNOWN_TMGI;
+        *detail = "Requested ContextUpdate failed, unknown MBS session";
+        return NULL;
+    }
+    /* TS 29.532 V19.3.0 clause 6.2.6.2.5, areaSessionId: "This IE shall be present if this is a location dependent
+     * multicast MBS session." */
+    if (mbs_sess->location_dependent && !request->is_area_session_id) {
+        *status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        *cause = NMBSMF_MBSSESSION_MANDATORY_IE_MISSING;
+        *detail = "Requested ContextUpdate failed, no [areaSessionId] for a location dependent MBS session";
+        return NULL;
+    }
+    mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(tmgi, request->is_area_session_id,
+            (uint16_t)request->area_session_id);
+    if (!mbs_sess) {
+        *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+        *cause = "UNKNOWN_MBS_SERVICE_AREA";
+        *detail = "Requested ContextUpdate failed, the Area Session ID is not that of a part of the MBS session";
+        return NULL;
+    }
+    /* [Implementation-defined] Jaime (UPV): An MBS session that is not multicast, or one in release other than for a
+     * leave, is not the multicast MBS session indicated: TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2, "UNKNOWN_MBS_SESSION,
+     * if the indicated MBS session is not found in the MB-SMF." */
+    if (ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") ||
+            (mbs_sess->release_triggered && !(request->is_leave_ind && request->leave_ind))) {
+        *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
+        *cause = NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION;
+        *detail = "Requested ContextUpdate failed, no multicast MBS session of the TMGI";
+        return NULL;
+    }
+    return mbs_sess;
+}
+
+/*
+ * TS 29.532 V18.6.0, Nmbsmf_MBSSession ContextUpdate: TS 23.247 cl.7.2.1.4 steps 3-6 (the AMF invokes this
+ * once it receives an NG-RAN node's own Distribution Setup request; this MB-SMF selects/verifies the
+ * session, would establish the shared NG-U tunnel to MB-UPF if not already up, and responds).
+ *
+ * cl.7.2.1.4 step 6: "If the MB-SMF did not receive unicast DL tunnel Info in step 3, it provides the
+ * multicast DL tunnel info that includes transport multicast address (e.g. a LL SSM) and a GTP tunnel
+ * endpoint for multicast transport of the shared delivery." This AMF's own client (ca5d7b09c) never sends
+ * dlTunnelInfo (deliberately deferred there), so every request this handler receives falls in that branch
+ * -- and this MB-SMF already has exactly that multicast address and tunnel endpoint on hand:
+ * mbs_sess->ll_ssm/c_teid are populated at MBS Session Create time from MB-UPF's own PFCP Session
+ * Establishment Response (n4mb-handler.c), the identical fields Broadcast's own NGAP builder
+ * (src/smf/ngap-build.c:620-624) already relays to the gNB for the same purpose. No new PFCP work is
+ * needed for this branch -- the shared multicast tunnel was already established when the session was
+ * created; this response only needs to relay what MB-UPF already told this MB-SMF.
+ *
+ * The unicast-DL-tunnel-Info branch (cl.7.2.1.4 step 4, "the MB-SMF only establishes the shared tunnel
+ * towards the DL GTP tunnel endpoint...") is genuinely not built -- this AMF never sends that IE yet, so
+ * nothing exercises it; tracked as its own follow-up, not guessed at here.
+ */
+bool smf_nmbsmf_handle_mbs_session_context_update(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
+{
+    OpenAPI_nmbsmf_context_update_req_data_t *ContextUpdateReqData = NULL;
+    ogs_tmgi_t tmgi;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    int status = 0;
+    const char *cause = NULL, *detail = NULL;
+
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+    OpenAPI_nmbsmf_context_update_rsp_data_t *ContextUpdateRspData = NULL;
+    OpenAPI_ssm_t *LlSsm = NULL;
+    OpenAPI_ref_to_binary_data_t *ngap_data = NULL;
+    OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(message);
+
+    ContextUpdateReqData = message->NmbsmfContextUpdateReqData;
+    if (!ContextUpdateReqData) {
+        ogs_error("ContextUpdate: No ContextUpdateReqData");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                message, "Bad Request", "Requested ContextUpdate failed, no ContextUpdateReqData",
+                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+        return false;
+    }
+
+    if (!ContextUpdateReqData->nfc_instance_id || !ContextUpdateReqData->mbs_session_id) {
+        ogs_error("ContextUpdate: No [nfcInstanceId] or [mbsSessionId]");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                message, "Mandatory IE missing",
+                "Requested ContextUpdate failed, no [nfcInstanceId] or [mbsSessionId] present",
+                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+        return false;
+    }
+
+    if (!ContextUpdateReqData->mbs_session_id->tmgi) {
+        // The AMF's own client (this fork, item 1) always sends a TMGI-form mbsSessionId; an SSM-form
+        // one would need this MB-SMF's own SSM-keyed session lookup instead, not built here.
+        ogs_error("ContextUpdate: mbsSessionId carries no [tmgi]");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
+                message, "Not Implemented",
+                "Requested ContextUpdate failed, SSM-form mbsSessionId lookup is not implemented", NULL);
+        return false;
+    }
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_sbi_parse_tmgi(&tmgi, ContextUpdateReqData->mbs_session_id->tmgi);
+
+    mbs_sess = context_update_session(ContextUpdateReqData, &tmgi, &status, &cause, &detail);
+    /* UNCOMMITTED FIX: this used to free tmgi.mbs_service_id here, but
+     * ogs_sbi_parse_tmgi() (lib/sbi/conv.c) does not duplicate the string --
+     * "tmgi->mbs_service_id = Tmgi->mbs_service_id;" -- it aliases the same
+     * heap block ContextUpdateReqData->mbs_session_id->tmgi->mbs_service_id
+     * already owns. Freeing it here was a double free: this same request's
+     * own cleanup (ogs_sbi_message_free() -> OpenAPI_nmbsmf_context_update_
+     * req_data_free() -> ... -> OpenAPI_tmgi_free()) frees the identical
+     * pointer again once this handler returns, corrupting the heap. Found
+     * live: every ContextUpdate this SMF received aborted the whole process
+     * in libtalloc's own consistency check, inside OpenAPI_tmgi_free(), a
+     * few statements after this function had already sent its own real
+     * response. Reproduced 4/4 times, gdb backtrace confirmed the double
+     * free precisely. code-derived, no spec claim. */
+
+    if (!mbs_sess) {
+        ogs_warn("ContextUpdate: %s", detail);
+        ogs_sbi_server_send_error(stream, status, message,
+                status == OGS_SBI_HTTP_STATUS_BAD_REQUEST ? "Bad Request" : "Not Found", detail, cause);
+        return false;
+    }
+
+    if (ContextUpdateReqData->is_leave_ind && ContextUpdateReqData->leave_ind) {
+        /* TS 29.532 V19.3.0 clause 5.3.2.5.1, step 2b: "the MB-SMF shall return a "204 No Content" response if no additional
+         * information needs to be returned in the response" */
+        smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        return true;
+    }
+
+    if (ContextUpdateReqData->dl_tunnel_info) {
+        // Genuine follow-up, not reachable today: no caller in this stack sends unicast DL tunnel info
+        // yet (checked, not assumed -- this AMF's own builder never populates it).
+        ogs_error("ContextUpdate: unicast dlTunnelInfo handling is not implemented");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
+                message, "Not Implemented",
+                "Requested ContextUpdate failed, unicast DL tunnel establishment is not implemented", NULL);
+        return false;
+    }
+
+    if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+        // The session exists but this MB-SMF never received a populated LL-SSM from MB-UPF for it (e.g.
+        // MB-UPF's own PFCP establishment for this session is still pending, or failed silently upstream
+        // of this handler) -- honestly reported, not fabricated.
+        ogs_warn("ContextUpdate: session found, but no multicast transport address established yet");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
+                message, "Service Unavailable",
+                "Requested ContextUpdate failed, no multicast transport address established for this "
+                "session yet", NULL);
+        return false;
+    }
+
+    /* TS 23.247 V19.3.0 clause 7.2.1.4 step 5: "The MB-SMF stores the information of the AMF (e.g. AMF ID) in the Multicast
+     * MBS session context ... to enable subsequent signalling towards that AMF." */
+    smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
+
+    LlSsm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
+    ogs_assert(LlSsm);
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+
+    // MBS Distribution Setup Response Transfer (TS 38.413 cl.9.3.5.8, "transparent to the AMF") --
+    // this MB-SMF builds and ASN.1-encodes it in full; the AMF only relays the bytes verbatim into
+    // its own NGAP DISTRIBUTION SETUP RESPONSE, see ngap_build_distribution_setup_response_transfer()'s
+    // own comments for what it contains and what it deliberately omits.
+    sendmsg.part[sendmsg.num_of_part].pkbuf =
+            ngap_build_distribution_setup_response_transfer(mbs_sess);
+    if (!sendmsg.part[sendmsg.num_of_part].pkbuf) {
+        OpenAPI_ssm_free(LlSsm);
+        ogs_error("ContextUpdate: could not build MBS Distribution Setup Response Transfer");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                message, "Internal Server Error",
+                "Requested ContextUpdate failed, could not build the N2 SM information", NULL);
+        return false;
+    }
+    sendmsg.part[sendmsg.num_of_part].content_id = (char *) OGS_SBI_CONTENT_NGAP_SM_ID;
+    sendmsg.part[sendmsg.num_of_part].content_type = (char *) OGS_SBI_CONTENT_NGAP_TYPE;
+    sendmsg.num_of_part++;
+
+    ngap_data = OpenAPI_ref_to_binary_data_create(ogs_strdup((char *) OGS_SBI_CONTENT_NGAP_SM_ID));
+    ogs_assert(ngap_data);
+    n2_mbs_sm_info = OpenAPI_nmbsmf_n2_mbs_sm_info_create(
+            OpenAPI_ngap_ie_type_MBS_DIS_SETUP_RSP, ngap_data);
+    ogs_assert(n2_mbs_sm_info);
+
+    ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
+            LlSsm, true /* is_c_teid */, mbs_sess->c_teid, n2_mbs_sm_info);
+    ogs_assert(ContextUpdateRspData);
+
+    sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;
+
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+    OpenAPI_nmbsmf_context_update_rsp_data_free(ContextUpdateRspData);
 
     return true;
 }

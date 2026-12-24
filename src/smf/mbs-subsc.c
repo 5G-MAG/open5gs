@@ -190,6 +190,15 @@ bool smf_nmbsmf_handle_status_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_messag
         return false;
     }
 
+    /* TS 29.571 V19.8.0 table 5.9.4.7-1, areaSessionId: "It shall be present for a location dependent MBS session,
+     * except for an MBS session subscription request that is sent within an MBS session creation request" */
+    if (mbs_sess->location_dependent && !request->is_area_session_id) {
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
+                "Requested MBS Session StatusSubscribe failed, [areaSessionId] is mandatory for a location dependent "
+                "MBS session", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+        return false;
+    }
+
     subsc = smf_mbs_subsc_add(mbs_sess, events, request->notify_uri, request->notify_correlation_id,
             request->expiry_time, request->nfc_instance_id);
     if (!subsc) {
@@ -542,4 +551,9 @@ void smf_mbs_sess_report_ingress_tunnel_change(smf_mbs_sess_t *mbs_sess)
 {
     report_event(mbs_sess, OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE,
             OpenAPI_broadcast_delivery_status_NULL);
+}
+
+void smf_mbs_sess_report_tmgi_expiry(smf_mbs_sess_t *mbs_sess)
+{
+    report_event(mbs_sess, OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY, OpenAPI_broadcast_delivery_status_NULL);
 }

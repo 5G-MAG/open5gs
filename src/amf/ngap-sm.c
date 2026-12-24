@@ -133,6 +133,12 @@ void ngap_state_operational(ogs_fsm_t *s, amf_event_t *e)
             case NGAP_ProcedureCode_id_BroadcastSessionTransport:
                 ngap_handle_broadcast_session_transport_request(gnb, pdu);
                 break;
+            case NGAP_ProcedureCode_id_DistributionSetup:
+                ngap_handle_distribution_setup_request(gnb, pdu);
+                break;
+            case NGAP_ProcedureCode_id_DistributionRelease:
+                ngap_handle_distribution_release_request(gnb, pdu);
+                break;
             default:
                 ogs_error("Not implemented(choice:%d, proc:%d)",
                         pdu->present, (int)initiatingMessage->procedureCode);
@@ -174,6 +180,15 @@ void ngap_state_operational(ogs_fsm_t *s, amf_event_t *e)
             case NGAP_ProcedureCode_id_BroadcastSessionRelease:
                 ngap_handle_broadcast_session_release_response(gnb, pdu);
                 break;
+            case NGAP_ProcedureCode_id_MulticastSessionActivation:
+                ngap_handle_multicast_session_activation_response(gnb, pdu);
+                break;
+            case NGAP_ProcedureCode_id_MulticastSessionDeactivation:
+                ngap_handle_multicast_session_deactivation_response(gnb, pdu);
+                break;
+            case NGAP_ProcedureCode_id_MulticastSessionUpdate:
+                ngap_handle_multicast_session_update_response(gnb, pdu);
+                break;
             default:
                 ogs_error("Not implemented(choice:%d, proc:%d)",
                         pdu->present, (int)successfulOutcome->procedureCode);
@@ -199,6 +214,12 @@ void ngap_state_operational(ogs_fsm_t *s, amf_event_t *e)
                 break;
             case NGAP_ProcedureCode_id_BroadcastSessionSetup:
                 ngap_handle_broadcast_session_setup_failure(gnb, pdu);
+                break;
+            case NGAP_ProcedureCode_id_MulticastSessionActivation:
+                ngap_handle_multicast_session_activation_failure(gnb, pdu);
+                break;
+            case NGAP_ProcedureCode_id_MulticastSessionUpdate:
+                ngap_handle_multicast_session_update_failure(gnb, pdu);
                 break;
             default:
                 ogs_error("Not implemented(choice:%d, proc:%d)",

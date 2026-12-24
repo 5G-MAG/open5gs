@@ -43,6 +43,13 @@ ogs_pkbuf_t *ngap_build_downlink_nas_transport(
 ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
     amf_ue_t *amf_ue, ogs_pkbuf_t *gmmbuf);
 ogs_pkbuf_t *ngap_build_ue_context_modification_request(amf_ue_t *amf_ue);
+ogs_pkbuf_t *ngap_build_ue_context_modification_request_cn_assist(
+        amf_ue_t *amf_ue);
+/* A UE CONTEXT MODIFICATION REQUEST with only the QMC IEs: the QMC Configuration Information of the job of the UE if
+ * \p configure, and the QMC Deactivation of \p old_reference (six octets) if it is not NULL. NULL, nothing to send, if
+ * neither can be built. */
+ogs_pkbuf_t *ngap_build_ue_context_modification_request_qmc(
+        amf_ue_t *amf_ue, bool configure, const uint8_t *old_reference);
 ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
     ran_ue_t *ran_ue, amf_sess_t *sess,
     ogs_pkbuf_t *gmmbuf, ogs_pkbuf_t *n2smbuf);
@@ -109,6 +116,41 @@ ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request(
  * ones omit it. */
 ogs_pkbuf_t *ngap_build_multicast_session_update_request(
     ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pkbuf_t *pkbuf);
+
+/*
+ * TS 38.413 V18.10.0 cl.8.18.1 (Distribution Setup): NG-RAN-initiated. This AMF has no
+ * Nmbsmf_MBSSession_ContextUpdate client yet (TS 23.247 cl.7.2.1.4 step 3), so it cannot yet complete
+ * the procedure -- an honest failure, not a fabricated success, per RULES.md S11.
+ */
+ogs_pkbuf_t *ngap_build_distribution_setup_failure(
+    ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+
+/*
+ * BUG FIX: an earlier version of this comment read the MBS Distribution Setup Response Transfer IE as
+ * optional and left it unbuilt. TS 38.413 V18.10.0 table 9.2.17.2 (DISTRIBUTION SETUP RESPONSE) lists it
+ * "M" ("MBS Distribution Setup Response Transfer | M | | OCTET STRING | Containing the MBS Distribution
+ * Setup Response Transfer IE specified in subclause 9.3.5.8"), so a response built without it was never
+ * conformant; that clause's own table 9.3.5.8 separately marks this whole IE "transparent to the AMF" --
+ * MB-SMF builds and ASN.1-encodes it (smf's own ngap_build_distribution_setup_response_transfer()), this
+ * AMF only relays transfer_pkbuf's bytes verbatim into the OCTET STRING, per amf_nmbsmf_mbs_session_
+ * handle_context_update()'s own extraction from the received multipart body.
+ */
+ogs_pkbuf_t *ngap_build_distribution_setup_response(
+    ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+    ogs_pkbuf_t *transfer_pkbuf);
+
+/*
+ * TS 38.413 V18.10.0 cl.8.18.2.3, the Distribution Release procedure's Unsuccessful Operation, reads in
+ * full "Not applicable." -- no Failure message exists for this procedure at all, so this AMF always
+ * answers with a Response, whether or not it held any state to release (this AMF's shared-delivery registry, TS 23.247 cl.7.2.1.4, is not
+ * built yet -- releasing nothing it never tracked is not a fabrication, it is vacuously correct).
+ */
+ogs_pkbuf_t *ngap_build_distribution_release_response(
+        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
+
+/* MULTICAST GROUP PAGING (TS 38.413 cl.8.5.2); see the definition for what is and is not built. */
+ogs_pkbuf_t *ngap_build_multicast_group_paging(
+    ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai);
 
 #ifdef __cplusplus
 }

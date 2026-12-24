@@ -30,6 +30,8 @@
 #include "mbs-chf.h"
 #include "mbs-pcf.h"
 #include "mbs-update.h"
+#include "mbs-join.h"
+#include "mbs-nas.h"
 
 static smf_context_t self;
 static ogs_diam_config_t g_diam_conf;
@@ -55,6 +57,7 @@ static int num_of_smf_sess = 0;
 static void stats_add_smf_session(void);
 static void stats_remove_smf_session(smf_sess_t *sess);
 
+static ogs_tmgi_t *smf_tmgi_add(void);
 static void smf_tmgi_remove(ogs_tmgi_t *tmgi);
 static void smf_tmgi_remove_all(void);
 
@@ -123,6 +126,7 @@ void smf_context_init(void)
     /* Initialize SMF context */
     memset(&self, 0, sizeof(smf_context_t));
     smf_ctf_config_init(&self.ctf_config);
+    self.mbs_tmgi_validity = OGS_DEFAULT_EXPIRATION_TIME_VALIDITY;
     self.diam_config = &g_diam_conf;
 
     ogs_log_install_domain(&__ogs_ngap_domain, "ngap", ogs_core()->log.level);
@@ -1220,6 +1224,16 @@ int smf_context_parse_config(void)
                         ogs_error("`smf.mbsAcceptForeignTmgi` [%s] is not true or false", value ? value : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsTmgiValidity")) {
+                    /* [Implementation-defined] Jaime (UPV): The MB-SMF sets the expiration time of the TMGIs it
+                     * allocates or refreshes; no clause names a value, so it is this key, in seconds. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_tmgi_validity_configure(value)) {
+                        ogs_error("`smf.mbsTmgiValidity` [%s] is not a positive number of seconds",
+                                value ? value : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsPolicyControl")) {
                     /* TS 23.247 V18.8.0 cl. 7.1.1.3: "Deployment of dynamic PCC is optional." Off unless
                      * `enabled: true`; `failureAction` (reject or allow) is required with it, no clause names a
@@ -1434,6 +1448,117 @@ int smf_context_parse_config(void)
                         } else
                             ogs_warn("unknown key `mbsServiceArea.%s`",
                                     area_key);
+                    }
+                } else if (!strcmp(smf_key, "test_only_mbs_join")) {
+                    /* TEST-ONLY, NON-STANDARD BRIDGE. See src/smf/
+                     * test-only-mbs-join.h's own top-of-file comment for
+                     * what this is, why it exists, and why it MUST NOT be
+                     * used outside test/development. Shape mirrors this
+                     * same function's own "mbsServiceArea.taiList" block
+                     * just above (nested ogs_yaml_iter_recurse()), not
+                     * re-explained here. */
+                    ogs_yaml_iter_t test_only_iter;
+                    ogs_yaml_iter_recurse(&smf_iter, &test_only_iter);
+                    while (ogs_yaml_iter_next(&test_only_iter)) {
+                        const char *test_only_key =
+                            ogs_yaml_iter_key(&test_only_iter);
+                        ogs_assert(test_only_key);
+                        if (!strcmp(test_only_key, "tmgi")) {
+                            ogs_yaml_iter_t tmgi_iter;
+                            const char *mbs_service_id = NULL;
+                            const char *mcc = NULL, *mnc = NULL;
+
+                            ogs_yaml_iter_recurse(
+                                    &test_only_iter, &tmgi_iter);
+                            while (ogs_yaml_iter_next(&tmgi_iter)) {
+                                const char *tmgi_key =
+                                    ogs_yaml_iter_key(&tmgi_iter);
+                                ogs_assert(tmgi_key);
+                                if (!strcmp(tmgi_key, "mbs_service_id")) {
+                                    mbs_service_id =
+                                        ogs_yaml_iter_value(&tmgi_iter);
+                                } else if (!strcmp(tmgi_key, "plmn_id")) {
+                                    ogs_yaml_iter_t plmn_id_iter;
+                                    ogs_yaml_iter_recurse(
+                                            &tmgi_iter, &plmn_id_iter);
+                                    while (ogs_yaml_iter_next(
+                                            &plmn_id_iter)) {
+                                        const char *plmn_id_key =
+                                            ogs_yaml_iter_key(&plmn_id_iter);
+                                        ogs_assert(plmn_id_key);
+                                        if (!strcmp(plmn_id_key, "mcc"))
+                                            mcc = ogs_yaml_iter_value(
+                                                    &plmn_id_iter);
+                                        else if (!strcmp(
+                                                plmn_id_key, "mnc"))
+                                            mnc = ogs_yaml_iter_value(
+                                                    &plmn_id_iter);
+                                    }
+                                } else
+                                    ogs_warn("unknown key "
+                                            "`test_only_mbs_join.tmgi.%s`",
+                                            tmgi_key);
+                            }
+
+                            if (mbs_service_id && mcc && mnc) {
+                                self.test_only_mbs_join_tmgi = ogs_calloc(
+                                        1, sizeof(
+                                            *self.test_only_mbs_join_tmgi));
+                                ogs_assert(self.test_only_mbs_join_tmgi);
+                                self.test_only_mbs_join_tmgi->mbs_service_id =
+                                    ogs_strdup(mbs_service_id);
+                                ogs_plmn_id_build(
+                                        &self.test_only_mbs_join_tmgi->
+                                            plmn_id,
+                                        atoi(mcc), atoi(mnc), strlen(mnc));
+
+                                /* UNCOMMITTED, TEST-ONLY: pre-register this
+                                 * configured TMGI in tmgi_list, exactly as a
+                                 * real Nmbsmf_TMGI Allocate would (see
+                                 * smf_tmgi_add()/smf_tmgi_allocate() below).
+                                 * Without this, no AF can ever create a real
+                                 * smf_mbs_sess_t carrying this exact,
+                                 * config-fixed TMGI: nmbsmf-handler.c's own
+                                 * "already allocated" Create path requires
+                                 * the TMGI to already be in tmgi_list via
+                                 * smf_tmgi_find_by_tmgi(), which nothing
+                                 * populates for a value fixed in config
+                                 * before this process starts, and Create's
+                                 * other path (tmgi_alloc_req=true) always
+                                 * allocates a fresh *random* value
+                                 * (smf_tmgi_gen_random_mbs_service_id(),
+                                 * ogs_random32()) that can never match a
+                                 * value chosen in advance. Found live while
+                                 * attempting an end-to-end run of this same
+                                 * test-only bridge; reported, not committed,
+                                 * per this project's own rule 5/9. */
+                                {
+                                    ogs_tmgi_t *test_only_tmgi =
+                                        smf_tmgi_add();
+                                    if (test_only_tmgi) {
+                                        test_only_tmgi->mbs_service_id =
+                                            ogs_strdup(mbs_service_id);
+                                        ogs_plmn_id_build(
+                                                &test_only_tmgi->plmn_id,
+                                                atoi(mcc), atoi(mnc),
+                                                strlen(mnc));
+                                        test_only_tmgi->expiration_time =
+                                            smf_tmgi_gen_expiration_time(
+                                                smf_mbs_tmgi_validity());
+                                    } else {
+                                        ogs_error("test_only_mbs_join.tmgi: "
+                                            "could not pre-register TMGI "
+                                            "(pool exhausted?)");
+                                    }
+                                }
+                            } else {
+                                ogs_warn("test_only_mbs_join.tmgi: missing "
+                                        "mbs_service_id, plmn_id.mcc or "
+                                        "plmn_id.mnc, ignored");
+                            }
+                        } else
+                            ogs_warn("unknown key `test_only_mbs_join.%s`",
+                                    test_only_key);
                     }
                 } else
                     ogs_warn("unknown key `%s`", smf_key);
@@ -1757,6 +1882,16 @@ void smf_ue_remove(smf_ue_t *smf_ue)
     ogs_list_remove(&self.smf_ue_list, smf_ue);
 
     smf_sess_remove_all(smf_ue);
+
+    if (smf_ue->mbs_subscription_data)
+        OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
+
+    if (smf_ue->mbs_data_subscription.resource_uri)
+        ogs_free(smf_ue->mbs_data_subscription.resource_uri);
+    if (smf_ue->mbs_data_subscription.id)
+        ogs_free(smf_ue->mbs_data_subscription.id);
+    if (smf_ue->mbs_data_subscription.client)
+        ogs_sbi_client_remove(smf_ue->mbs_data_subscription.client);
 
     if (smf_ue->supi) {
         ogs_hash_set(self.supi_hash, smf_ue->supi, strlen(smf_ue->supi), NULL);
@@ -2497,6 +2632,8 @@ void smf_sess_remove(smf_sess_t *sess)
     OGS_TLV_CLEAR_DATA(&sess->gtp.v1.qos);
 
     OGS_NAS_CLEAR_DATA(&sess->nas.ue_epco);
+
+    smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
 
     for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
         OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);
@@ -4481,6 +4618,22 @@ bool smf_mbs_accepts_foreign_tmgi(void)
     return self.mbs_accept_foreign_tmgi;
 }
 
+bool smf_mbs_tmgi_validity_configure(const char *value)
+{
+    char *end = NULL;
+    long seconds = value ? strtol(value, &end, 10) : 0;
+
+    if (!value || !*value || *end || seconds <= 0 || seconds > INT_MAX)
+        return false;
+    self.mbs_tmgi_validity = (int)seconds;
+    return true;
+}
+
+int smf_mbs_tmgi_validity(void)
+{
+    return self.mbs_tmgi_validity;
+}
+
 ogs_tmgi_t *smf_tmgi_add_foreign(const ogs_tmgi_t *received, bool *invalid)
 {
     ogs_tmgi_t *tmgi = NULL;
@@ -4813,6 +4966,21 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find)
     return NULL;
 }
 
+/* The MBS session of an SSM */
+smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(ssm);
+
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
+        if (mbs_sess->ssm && ogs_ssm_equal(mbs_sess->ssm, ssm))
+            return mbs_sess;
+    }
+
+    return NULL;
+}
+
 smf_mbs_amf_t *smf_mbs_sess_amf_add(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_amf_t *amf = NULL;
@@ -4922,6 +5090,114 @@ void smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t
     ogs_free(tunnel);
 }
 
+smf_mbs_shared_node_t *smf_mbs_sess_shared_node_find(
+        smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id)
+{
+    smf_mbs_shared_node_t *node = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(amf_instance_id);
+    ogs_assert(ran_id);
+
+    ogs_list_for_each(&mbs_sess->shared_node_list, node)
+        if (strcmp(node->amf_instance_id, amf_instance_id) == 0 && strcmp(node->ran_id, ran_id) == 0)
+            return node;
+
+    return NULL;
+}
+
+bool smf_mbs_sess_shared_node_set(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id, const char *ran_id)
+{
+    smf_mbs_shared_node_t *node = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(amf_instance_id);
+    ogs_assert(ran_id);
+
+    if (smf_mbs_sess_shared_node_find(mbs_sess, amf_instance_id, ran_id))
+        return false;
+
+    node = ogs_calloc(1, sizeof(*node));
+    ogs_assert(node);
+    node->amf_instance_id = ogs_strdup(amf_instance_id);
+    node->ran_id = ogs_strdup(ran_id);
+    ogs_assert(node->amf_instance_id && node->ran_id);
+    ogs_list_add(&mbs_sess->shared_node_list, node);
+    return true;
+}
+
+void smf_mbs_sess_shared_node_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_shared_node_t *node)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(node);
+
+    ogs_list_remove(&mbs_sess->shared_node_list, node);
+    ogs_free(node->amf_instance_id);
+    ogs_free(node->ran_id);
+    ogs_free(node);
+}
+
+int smf_mbs_sess_shared_node_remove_ran(smf_mbs_sess_t *mbs_sess, const char *ran_id)
+{
+    smf_mbs_shared_node_t *node = NULL, *next = NULL;
+    int removed = 0;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(ran_id);
+
+    ogs_list_for_each_safe(&mbs_sess->shared_node_list, next, node) {
+        if (strcmp(node->ran_id, ran_id) != 0)
+            continue;
+        smf_mbs_sess_shared_node_remove(mbs_sess, node);
+        removed++;
+    }
+
+    return removed;
+}
+
+int smf_mbs_sess_shared_amf_instances(smf_mbs_sess_t *mbs_sess, const char **ids, int max)
+{
+    smf_mbs_shared_node_t *node = NULL;
+    int count = 0, i;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&mbs_sess->shared_node_list, node) {
+        bool seen = false;
+
+        for (i = 0; i < count && i < max; i++)
+            if (strcmp(ids[i], node->amf_instance_id) == 0) {
+                seen = true;
+                break;
+            }
+        if (seen)
+            continue;
+        if (count < max)
+            ids[count] = node->amf_instance_id;
+        count++;
+    }
+
+    return count;
+}
+
+int smf_mbs_sess_shared_amf_remove(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id)
+{
+    smf_mbs_shared_node_t *node = NULL, *next = NULL;
+    int removed = 0;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(amf_instance_id);
+
+    ogs_list_for_each_safe(&mbs_sess->shared_node_list, next, node) {
+        if (strcmp(node->amf_instance_id, amf_instance_id) != 0)
+            continue;
+        smf_mbs_sess_shared_node_remove(mbs_sess, node);
+        removed++;
+    }
+
+    return removed;
+}
+
 /* The AMF reported its broadcast MBS session context released: there is no mbsContextRef to address any more, so
  * a later release of the MBS session sends nothing to that AMF. */
 void smf_mbs_sess_context_released(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
@@ -4958,6 +5234,76 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(
     return NULL;
 }
 
+static bool mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi)
+{
+    return mbs_sess->tmgi && strcasecmp(mbs_sess->tmgi->mbs_service_id, tmgi->mbs_service_id) == 0 &&
+        ogs_plmn_id_mcc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mcc(&tmgi->plmn_id) &&
+        ogs_plmn_id_mnc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc(&tmgi->plmn_id) &&
+        ogs_plmn_id_mnc_len(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc_len(&tmgi->plmn_id);
+}
+
+/* Whether the TAI or the NR cell lies in the MBS service area (its TAIs and its cells) */
+static bool mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tai,
+        const ogs_nr_cgi_t *cgi)
+{
+    ogs_tai_t *area_tai = NULL;
+    ogs_ncgi_tai_t *ncgi_tai = NULL;
+
+    if (!area)
+        return false;
+    if (area->tai_list) {
+        ogs_list_for_each(area->tai_list, area_tai) {
+            if (memcmp(&area_tai->plmn_id, &tai->plmn_id, OGS_PLMN_ID_LEN) == 0 && area_tai->tac &&
+                    ogs_uint24_from_string_hexadecimal(area_tai->tac).v == tai->tac.v)
+                return true;
+        }
+    }
+    if (area->ncgi_tai_list) {
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai) {
+            ogs_ncgi_t *ncgi = NULL;
+
+            ogs_list_for_each(&ncgi_tai->cell_list, ncgi) {
+                if (memcmp(&ncgi->plmn_id, &cgi->plmn_id, OGS_PLMN_ID_LEN) == 0 && ncgi->nr_cell_id &&
+                        ogs_uint64_from_string_hexadecimal(ncgi->nr_cell_id) == cgi->cell_id)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
+        const ogs_nr_cgi_t *cgi)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tai);
+    ogs_assert(cgi);
+
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
+        if (mbs_sess->location_dependent && mbs_sess_has_tmgi(mbs_sess, tmgi) &&
+                mbs_service_area_covers(mbs_sess->mbs_service_area, tai, cgi))
+            return mbs_sess;
+    }
+
+    return NULL;
+}
+
+smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(tmgi);
+
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
+        if (mbs_sess_has_tmgi(mbs_sess, tmgi) && smf_mbs_sess_has_joined_ue(mbs_sess, sess_id))
+            return mbs_sess;
+    }
+
+    return NULL;
+}
+
 static smf_mbs_sess_t *smf_mbs_sess_add(void)
 {
     smf_mbs_sess_t *smf_mbs_sess = NULL;
@@ -4971,6 +5317,10 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
 
     smf_mbs_sess->index = ogs_pool_index(&smf_mbs_sess_pool, smf_mbs_sess);
     ogs_assert(smf_mbs_sess->index > 0 && smf_mbs_sess->index <= ogs_global_conf()->max.mbs.mbs_sessions);
+
+    // TS 23.247 cl.7.2.1.3 join-state tracking (mbs-join.h) -- empty until a UE joins.
+    ogs_list_init(&smf_mbs_sess->joined_sess_list);
+    ogs_list_init(&smf_mbs_sess->shared_node_list);
 
     // Set mbsSessionRef
     smf_mbs_sess->mbs_session_ref = ogs_msprintf("%d", smf_mbs_sess->index);
@@ -5020,6 +5370,13 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
             smf_mbs_sess_dl_tunnel_remove(smf_mbs_sess, tunnel);
     }
 
+    {
+        smf_mbs_shared_node_t *node = NULL, *next_node = NULL;
+
+        ogs_list_for_each_safe(&smf_mbs_sess->shared_node_list, next_node, node)
+            smf_mbs_sess_shared_node_remove(smf_mbs_sess, node);
+    }
+
     if (smf_mbs_sess->service_type)
         ogs_free(smf_mbs_sess->service_type);
 
@@ -5044,14 +5401,16 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
     if (smf_mbs_sess->mbs_service_area_json)
         ogs_free(smf_mbs_sess->mbs_service_area_json);
 
-    // If not allocated with MBS session, TMGI is allocated/freed separately. Location dependent sessions of
-    // one TMGI share it: it goes with the last of them.
-    if (smf_mbs_sess->tmgi_allocated && smf_mbs_sess->tmgi) {
+    // If not allocated with MBS session, TMGI is allocated/freed separately, unless it has expired. Location
+    // dependent sessions of one TMGI share it: it goes with the last of them.
+    if (smf_mbs_sess->tmgi) {
         smf_mbs_sess_t *sharing = smf_mbs_sess_find_by_tmgi(smf_mbs_sess->tmgi);
-        if (sharing)
-            sharing->tmgi_allocated = true;     /* the TMGI now goes with that session */
-        else
+        if (sharing) {
+            if (smf_mbs_sess->tmgi_allocated)
+                sharing->tmgi_allocated = true;     /* the TMGI now goes with that session */
+        } else if (smf_mbs_sess->tmgi_allocated || smf_tmgi_is_expired(smf_mbs_sess->tmgi)) {
             smf_tmgi_deallocate(smf_mbs_sess->tmgi);
+        }
     }
 
     if (smf_mbs_sess->mbs_session_id.is_ssm) {
@@ -5083,17 +5442,24 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 
     {
         smf_mbs_qos_flow_t *qos_flow = NULL, *next_qos_flow = NULL;
-        ogs_list_for_each_safe(&smf_mbs_sess->mbs_qos_flow_list, next_qos_flow, qos_flow) {
-            if (qos_flow->med_comp_num)
-                ogs_free(qos_flow->med_comp_num);
-            ogs_free(qos_flow);
-        }
+        ogs_list_for_each_safe(&smf_mbs_sess->mbs_qos_flow_list, next_qos_flow, qos_flow)
+            smf_mbs_qos_flow_free(qos_flow);
     }
 
     {
         smf_mbs_fsa_id_t *fsa_id = NULL, *next_fsa_id = NULL;
         ogs_list_for_each_safe(&smf_mbs_sess->mbs_fsa_id_list, next_fsa_id, fsa_id)
             ogs_free(fsa_id);
+    }
+
+    {
+        /* TS 23.247 cl.7.2.1.3 join-state tracking (mbs-join.h). Frees the
+         * bookkeeping node only -- the joined smf_sess_t itself is owned and
+         * freed independently (see mbs-join.h's own comment on why this
+         * list stores a stable id, not a pointer). */
+        smf_mbs_join_t *join = NULL, *next_join = NULL;
+        ogs_list_for_each_safe(&smf_mbs_sess->joined_sess_list, next_join, join)
+            ogs_free(join);
     }
 
     ogs_pool_id_free(&smf_mbs_sess_pool, smf_mbs_sess);
@@ -5454,6 +5820,84 @@ OpenAPI_list_t *smf_mbs_sess_build_fsa_id_list(const smf_mbs_sess_t *mbs_sess)
     return list;
 }
 
+/* The MBS session of the Create (201) and Update (200) responses. The attributes the AF writes (tmgiAllocReq,
+ * ingressTunAddrReq, ssm, mbsServiceArea, extMbsServiceArea, dnn, snssai, anyUeInd) are not given back:
+ * TS 29.571 table 5.9.4.6-1 marks them Write-Only. serviceType is Write-Only too, but the generated encoder
+ * refuses an MbsSession without it. red_mbs_serv_area and mbs_session_subsc go into the result. */
+OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_t *mbs_sess,
+        OpenAPI_mbs_service_area_t *red_mbs_serv_area, OpenAPI_mbs_session_subscription_t *mbs_session_subsc)
+{
+    OpenAPI_mbs_session_id_t *mbs_session_id = NULL;
+    OpenAPI_tmgi_t *tmgi = NULL;
+    OpenAPI_list_t *ingress_tun_addr = NULL;
+    char *expiration_time = NULL;
+
+    ogs_assert(mbs_sess);
+
+    tmgi = ogs_sbi_build_tmgi(mbs_sess->tmgi);
+    if (mbs_sess->mbs_session_id.is_tmgi)
+        mbs_session_id = OpenAPI_mbs_session_id_create(OpenAPI_tmgi_copy(NULL, tmgi), NULL,
+                mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
+    if (mbs_sess->mbs_session_id.is_ssm) {
+        if (mbs_session_id)
+            OpenAPI_mbs_session_id_free(mbs_session_id);
+        mbs_session_id = OpenAPI_mbs_session_id_create(
+                NULL, ogs_sbi_build_ssm(mbs_sess->mbs_session_id.ssm), NULL /* nid */);
+    }
+
+    if (mbs_sess->ingress_tun_addr) {
+        char buf[OGS_ADDRSTRLEN];
+        char *ipv4_str = NULL;
+        char *ipv6_str = NULL;
+
+        if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET)
+            ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
+        else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6)
+            ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
+        ingress_tun_addr = OpenAPI_list_create();
+        OpenAPI_list_add(ingress_tun_addr,
+                OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->ingress_tun_addr)));
+    }
+
+    if (mbs_sess->tmgi)
+        expiration_time = ogs_strdup(mbs_sess->tmgi->expiration_time);
+
+    return OpenAPI_ext_mbs_session_create(
+            false            /* is_mbs_session_id_null */,
+            mbs_session_id   /* mbs_session_id */,
+            false            /* is_tmgi_alloc_req */, 0 /* tmgi_alloc_req */,
+            tmgi             /* tmgi */,
+            expiration_time  /* expiration_time */,
+            OpenAPI_mbs_service_type_FromString(mbs_sess->service_type) /* service_type */,
+            /* the allocation made (TS 29.532 clause 5.3.2.2.1) */
+            mbs_sess->location_dependent /* is_location_dependent */, mbs_sess->location_dependent /* location_dependent */,
+            mbs_sess->location_dependent /* is_area_session_id */, mbs_sess->area_session_id /* area_session_id */,
+            false            /* is_ingress_tun_addr_req */, 0 /* ingress_tun_addr_req */,
+            ingress_tun_addr /* ingress_tun_addr */,
+            NULL             /* ssm */,
+            false            /* is_mbs_service_area_null */,
+            NULL             /* mbs_service_area */,
+            NULL             /* ext_mbs_service_area */,
+            false            /* is_red_mbs_serv_area_null */,
+            red_mbs_serv_area /* red_mbs_serv_area */,
+            NULL             /* ext_red_mbs_serv_area */,
+            NULL             /* dnn */,
+            NULL             /* snssai */,
+            NULL             /* activation_time */,
+            mbs_sess->start_time ? ogs_strdup(mbs_sess->start_time) : NULL /* start_time */,
+            mbs_sess->termination_time ? ogs_strdup(mbs_sess->termination_time) : NULL /* termination_time */,
+            NULL             /* mbs_serv_info */,
+            mbs_session_subsc /* mbs_session_subsc */,
+            mbs_sess->activity_status /* activity_status */,
+            false            /* is_any_ue_ind */, 0 /* any_ue_ind */,
+            smf_mbs_sess_build_fsa_id_list(mbs_sess) /* mbs_fsa_id_list */,
+            NULL             /* associated_session_id */,
+            OpenAPI_nr_red_cap_ue_info_NULL /* nr_red_cap_ue_info */,
+            NULL             /* mbs_security_context */,
+            false            /* is_contact_pcf_ind */, 0 /* contact_pcf_ind */,
+            false            /* is_area_session_policy_id */, 0 /* area_session_policy_id */);
+}
+
 smf_mbs_nr_red_cap_e smf_mbs_nr_red_cap_from_string(const char *value)
 {
     if (!value)
@@ -5546,13 +5990,35 @@ void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
     OGS_SETUP_PFCP_NODE(mbs_sess, ogs_pfcp_self()->pfcp_node);
 }
 
-/* The downlink PDR, FAR and QER of one MBS QoS flow (see below). precedence is the ordinal of the flow, from 1: a
+/* The bit rates the MB-UPF enforces on a flow: the MFBR and GFBR of a GBR flow, the MBS Session-AMBR of the only
+ * non-GBR flow (TS 29.244 clause 7.5.2.5, Maximum Bitrate and Guaranteed Bitrate of the Create QER). Returns whether
+ * they changed. */
+static bool smf_mbs_qos_flow_set_qer_bit_rates(const smf_mbs_qos_flow_t *flow, ogs_pfcp_qer_t *qer)
+{
+    uint64_t mbr = flow->gbr ? flow->mfbr : flow->session_ambr;
+    uint64_t gbr = flow->gbr ? flow->gfbr : 0;
+    bool changed = qer->mbr.downlink != mbr || qer->gbr.downlink != gbr;
+
+    if (qer->mbr.downlink && !mbr)
+        ogs_warn("QER[%d]: the MB-UPF keeps its Maximum Bitrate, a PFCP Update QER cannot take it away", qer->id);
+    qer->mbr.downlink = mbr;
+    qer->gbr.downlink = gbr;
+    return changed;
+}
+
+/* Added to the Precedence of the PDR of a flow without SDF filters, which matches every packet: the PDRs with
+ * filters are looked up first (TS 29.244 clause 5.2.1). */
+#define SMF_MBS_UNFILTERED_PRECEDENCE (UINT32_C(1) << 31)
+
+/* The downlink PDR, FAR and QER of one MBS QoS flow (see below). ordinal is the ordinal of the flow, from 1: a
  * Precedence of 0 is not sent (ogs_pfcp_build_create_pdr() leaves it out) and the MB-UPF requires the IE. */
-static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(smf_mbs_sess_t *mbs_sess, uint8_t qfi, uint32_t precedence)
+static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
+        smf_mbs_sess_t *mbs_sess, const smf_mbs_qos_flow_t *flow, uint32_t ordinal)
 {
     ogs_pfcp_pdr_t *dl_pdr = NULL;
     ogs_pfcp_far_t *dl_far = NULL;
     ogs_pfcp_qer_t *dl_qer = NULL;
+    int i;
 
     ogs_assert(mbs_sess);
 
@@ -5560,7 +6026,15 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(smf_mbs_sess_t *mbs_sess
     dl_pdr = ogs_pfcp_pdr_add(&mbs_sess->pfcp);
     ogs_assert(dl_pdr);
     dl_pdr->src_if = OGS_PFCP_INTERFACE_CORE;
-    dl_pdr->precedence = precedence;
+    dl_pdr->precedence = ordinal + (flow->num_of_flow_desc ? 0 : SMF_MBS_UNFILTERED_PRECEDENCE);
+
+    /* TS 29.244 table 7.5.2.2-2, SDF Filter: "this IE shall identify the SDF filter to match for the incoming
+     * packet"; the PDR points to the descriptions of the flow. */
+    for (i = 0; i < flow->num_of_flow_desc; i++) {
+        dl_pdr->flow[i].fd = 1;
+        dl_pdr->flow[i].description = flow->flow_desc[i];
+    }
+    dl_pdr->num_of_flow = flow->num_of_flow_desc;
 
     // For the PDR in MBS
     if (mbs_sess->ssm) {
@@ -5634,7 +6108,8 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(smf_mbs_sess_t *mbs_sess
         // the QER and the FAR associated with the PDR. This is that set for one flow, with the QFI of the flow.
     dl_qer = ogs_pfcp_qer_add(&mbs_sess->pfcp);
     ogs_assert(dl_qer);
-    dl_qer->qfi = qfi;
+    dl_qer->qfi = flow->qfi;
+    smf_mbs_qos_flow_set_qer_bit_rates(flow, dl_qer);
     ogs_pfcp_pdr_associate_qer(dl_pdr, dl_qer);
 
     return dl_pdr;
@@ -5687,7 +6162,7 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
     }
 
     ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, flow)
-        flow->pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow->qfi, ordinal++);
+        flow->pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow, ordinal++);
 
     return true;
 }
@@ -5698,6 +6173,39 @@ static bool smf_mbs_qos_flow_same_media_component(
     if (!a->med_comp_num || !b->med_comp_num)
         return !a->med_comp_num && !b->med_comp_num;
     return strcmp(a->med_comp_num, b->med_comp_num) == 0;
+}
+
+/* The flow that stays, flow, takes over the descriptions its PDR points to from old. The MB-UPF is not told of
+ * other descriptions (that needs an Update PDR), so it keeps those it has. */
+static void smf_mbs_qos_flow_keep_sdf_filters(smf_mbs_qos_flow_t *flow, smf_mbs_qos_flow_t *old)
+{
+    bool same = flow->num_of_flow_desc == old->num_of_flow_desc;
+    char *swap[OGS_MAX_NUM_OF_FLOW_IN_PDR];
+    int i, num;
+
+    for (i = 0; same && i < flow->num_of_flow_desc; i++)
+        same = strcmp(flow->flow_desc[i], old->flow_desc[i]) == 0;
+    if (!same)
+        ogs_warn("MBS QoS flow [QFI:%d]: the MB-UPF keeps the SDF filters of the flow, the new mbsFlowDescs of media "
+                "component %s are not applied", old->qfi, old->med_comp_num ? old->med_comp_num : "?");
+
+    memcpy(swap, flow->flow_desc, sizeof(swap));
+    num = flow->num_of_flow_desc;
+    memcpy(flow->flow_desc, old->flow_desc, sizeof(swap));
+    flow->num_of_flow_desc = old->num_of_flow_desc;
+    memcpy(old->flow_desc, swap, sizeof(swap));
+    old->num_of_flow_desc = num;
+}
+
+void smf_mbs_qos_flow_free(smf_mbs_qos_flow_t *flow)
+{
+    int i;
+
+    if (flow->med_comp_num)
+        ogs_free(flow->med_comp_num);
+    for (i = 0; i < flow->num_of_flow_desc; i++)
+        ogs_free(flow->flow_desc[i]);
+    ogs_free(flow);
 }
 
 /* Replaces the QoS flows of an MBS session by new_flows (their key and 5QI set, QFI and PDR not), and the
@@ -5744,8 +6252,8 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     }
 
     ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old)
-        if (old->pdr && old->pdr->precedence > precedence)
-            precedence = old->pdr->precedence;
+        if (old->pdr && old->pdr->precedence % SMF_MBS_UNFILTERED_PRECEDENCE > precedence)
+            precedence = old->pdr->precedence % SMF_MBS_UNFILTERED_PRECEDENCE;
 
     /* flows that stay */
     ogs_list_for_each(new_flows, flow) {
@@ -5756,8 +6264,11 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
             flow->pdr = old->pdr;
             if (flow->five_qi != old->five_qi || flow->arp_present != old->arp_present ||
                     flow->arp_priority_level != old->arp_priority_level ||
-                    flow->arp_may_preempt != old->arp_may_preempt || flow->arp_preemptable != old->arp_preemptable)
+                    flow->arp_may_preempt != old->arp_may_preempt || flow->arp_preemptable != old->arp_preemptable ||
+                    flow->gbr != old->gbr || flow->mfbr != old->mfbr || flow->gfbr != old->gfbr) {
                 change->qos_changed = true;
+                change->modified_qfi[change->num_modified++] = flow->qfi;
+            }
             used_qfi |= (uint64_t)1 << flow->qfi;
             break;
         }
@@ -5779,12 +6290,23 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
         used_qfi |= (uint64_t)1 << qfi;
     }
 
-    /* From here nothing can fail but the allocation of the rules: those of the flows that come are added
-     * first. */
+    /* From here nothing can fail. The flows that stay with other bit rates get an Update QER. */
+    ogs_list_for_each(new_flows, flow)
+        if (flow->pdr && smf_mbs_qos_flow_set_qer_bit_rates(flow, flow->pdr->qer))
+            change->updated[change->num_updated++] = flow->pdr;
+    ogs_list_for_each(new_flows, flow) {
+        if (!flow->pdr)
+            continue;
+        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old)
+            if (old->pdr == flow->pdr)
+                smf_mbs_qos_flow_keep_sdf_filters(flow, old);
+    }
+
+    /* The rules of the flows that come are added first. */
     ogs_list_for_each(new_flows, flow) {
         if (flow->pdr)
             continue;
-        pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow->qfi, ++precedence);
+        pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow, ++precedence);
         flow->pdr = pdr;
         change->added[change->num_added++] = pdr;
     }
@@ -5804,14 +6326,13 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
             change->removed[change->num_removed].pdr_id = old->pdr->id;
             change->removed[change->num_removed].far_id = old->pdr->far->id;
             change->removed[change->num_removed].qer_id = old->pdr->qer->id;
+            change->removed[change->num_removed].qfi = old->qfi;
             change->num_removed++;
             ogs_pfcp_far_remove(old->pdr->far);
             ogs_pfcp_qer_remove(old->pdr->qer);
             ogs_pfcp_pdr_remove(old->pdr);
         }
-        if (old->med_comp_num)
-            ogs_free(old->med_comp_num);
-        ogs_free(old);
+        smf_mbs_qos_flow_free(old);
     }
 
     ogs_list_for_each_safe(new_flows, next, flow) {

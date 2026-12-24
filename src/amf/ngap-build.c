@@ -18,6 +18,7 @@
  */
 
 #include "ngap-build.h"
+#include "qmc.h"
 
 static void ngap_build_plmn_support_list(NGAP_PLMNSupportList_t *PLMNSupportList)
 {
@@ -635,6 +636,173 @@ ogs_pkbuf_t *ngap_build_downlink_nas_transport(
     return ogs_ngap_encode(&pdu);
 }
 
+/*
+ * The QMC job of the UE in an INITIAL CONTEXT SETUP REQUEST. TS 38.413 V19.4.0 clause 9.2.2.1: "QMC Configuration
+ * Information | O | | 9.3.1.223 | | YES | ignore", and clause 8.3.1.2: "If the QMC Configuration Information IE is included
+ * in the INITIAL CONTEXT SETUP REQUEST message, the NG-RAN node shall, if supported, use it for QoE management, as
+ * described in TS 38.300 [8]." A job that cannot be carried is left out and the reason logged (see qmc.h).
+ */
+static void ngap_add_qmc_config_info(
+        NGAP_InitialContextSetupRequest_t *InitialContextSetupRequest, amf_ue_t *amf_ue)
+{
+    NGAP_InitialContextSetupRequestIEs_t *ie = NULL;
+    NGAP_QMCConfigInfo_t *QMCConfigInfo = NULL;
+
+    ogs_assert(InitialContextSetupRequest);
+    ogs_assert(amf_ue);
+
+    QMCConfigInfo = amf_qmc_build_config_info(amf_ue->qmc_config_info, &amf_ue->nr_tai.plmn_id, amf_ue->supi);
+    if (!QMCConfigInfo)
+        return;
+    ogs_info("[%s] QMC job [%s] given to the NG-RAN node in the INITIAL CONTEXT SETUP REQUEST", amf_ue->supi,
+            amf_ue->qmc_config_info->qoe_reference);
+
+    ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_QMCConfigInfo;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_InitialContextSetupRequestIEs__value_PR_QMCConfigInfo;
+    ie->value.choice.QMCConfigInfo = QMCConfigInfo;
+}
+
+/*
+ * The 5G-TMSI the NG-RAN node pages the UE by: the one of the 5G-GUTI being
+ * given to the UE, if any, else the current one.
+ */
+static uint32_t cn_assist_info_m_tmsi(amf_ue_t *amf_ue)
+{
+    return amf_ue->next.m_tmsi ?
+        amf_ue->next.guti.m_tmsi : amf_ue->current.guti.m_tmsi;
+}
+
+/*
+ * TS 38.413 V19.4.0 clause 9.3.1.15: the mandatory IEs, with the
+ * registration area of the UE as the TAI List for RRC Inactive.
+ * Records on the NG connection the 5G-TMSI the information was given for.
+ */
+static NGAP_CoreNetworkAssistanceInformationForInactive_t *
+    cn_assist_info_for_inactive(ran_ue_t *ran_ue, amf_ue_t *amf_ue)
+{
+    NGAP_CoreNetworkAssistanceInformationForInactive_t *info = NULL;
+    BIT_STRING_t *index = NULL;
+    ogs_nas_gprs_timer_t t3512;
+    ogs_5gs_tai_t tai[OGS_MAX_NUM_OF_TAI];
+    int served_tai_index, num_of_tai = 0, i, j;
+    uint32_t m_tmsi, ue_id;
+
+    served_tai_index = amf_find_served_tai(&amf_ue->nr_tai);
+    if (served_tai_index < 0) {
+        ogs_error("[%s] TAI[PLMN_ID:%06x,TAC:%d] not served: no Core Network "
+                "Assistance Information for RRC INACTIVE", amf_ue->supi,
+                ogs_plmn_id_hexdump(&amf_ue->nr_tai.plmn_id),
+                amf_ue->nr_tai.tac.v);
+        return NULL;
+    }
+    if (ogs_nas_gprs_timer_3_from_sec(
+                &t3512, amf_self()->time.t3512.value) != OGS_OK) {
+        ogs_error("[%s] T3512 not codable: no Core Network Assistance "
+                "Information for RRC INACTIVE", amf_ue->supi);
+        return NULL;
+    }
+
+    /* maxnoofTAIforInactive is 16: the first TAIs of the registration area */
+#define ADD_TAI(__pLMN, __tAC) \
+    if (num_of_tai < OGS_MAX_NUM_OF_TAI) { \
+        tai[num_of_tai].plmn_id = (__pLMN); \
+        tai[num_of_tai].tac = (__tAC); \
+        num_of_tai++; \
+    }
+    {
+        ogs_5gs_tai0_list_t *list0 = &amf_self()->served_tai[served_tai_index].list0;
+        ogs_5gs_tai1_list_t *list1 = &amf_self()->served_tai[served_tai_index].list1;
+        ogs_5gs_tai2_list_t *list2 = &amf_self()->served_tai[served_tai_index].list2;
+
+        for (i = 0; i < OGS_MAX_NUM_OF_TAI && list0->tai[i].num; i++)
+            for (j = 0; j < list0->tai[i].num; j++)
+                ADD_TAI(list0->tai[i].plmn_id, list0->tai[i].tac[j]);
+        for (i = 0; i < OGS_MAX_NUM_OF_TAI && list1->tai[i].num; i++)
+            for (j = 0; j < list1->tai[i].num; j++) {
+                ogs_uint24_t tac = { .v = list1->tai[i].tac.v + j };
+                ADD_TAI(list1->tai[i].plmn_id, tac);
+            }
+        for (i = 0; i < list2->num; i++)
+            ADD_TAI(list2->tai[i].plmn_id, list2->tai[i].tac);
+    }
+#undef ADD_TAI
+
+    info = CALLOC(1, sizeof(*info));
+    ogs_assert(info);
+
+    /* TS 38.304 V19.3.0 clause 7.1: UE_ID "5G-S-TMSI mod 1024", the least
+     * significant bits of the 5G-TMSI (TS 23.003 clause 2.11) */
+    m_tmsi = cn_assist_info_m_tmsi(amf_ue);
+    ue_id = m_tmsi % 1024;
+    info->uEIdentityIndexValue = CALLOC(1, sizeof(*info->uEIdentityIndexValue));
+    ogs_assert(info->uEIdentityIndexValue);
+    info->uEIdentityIndexValue->present =
+        NGAP_UEIdentityIndexValue_PR_indexLength10;
+    index = &info->uEIdentityIndexValue->choice.indexLength10;
+    index->size = 2;
+    index->buf = CALLOC(index->size, sizeof(uint8_t));
+    ogs_assert(index->buf);
+    index->bits_unused = 6;
+    index->buf[0] = ue_id >> 2;
+    index->buf[1] = (ue_id & 0x03) << 6;
+
+    /* TS 38.413 V19.4.0 clause 9.3.3.24: the coding of the GPRS Timer 3 */
+    info->periodicRegistrationUpdateTimer.size = 1;
+    info->periodicRegistrationUpdateTimer.buf = CALLOC(1, sizeof(uint8_t));
+    ogs_assert(info->periodicRegistrationUpdateTimer.buf);
+    info->periodicRegistrationUpdateTimer.bits_unused = 0;
+    info->periodicRegistrationUpdateTimer.buf[0] =
+        (t3512.unit << 5) | t3512.value;
+
+    info->tAIListForInactive = CALLOC(1, sizeof(*info->tAIListForInactive));
+    ogs_assert(info->tAIListForInactive);
+    for (i = 0; i < num_of_tai; i++) {
+        NGAP_TAIListForInactiveItem_t *item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        item->tAI = CALLOC(1, sizeof(*item->tAI));
+        ogs_assert(item->tAI);
+        ogs_ngap_5gs_tai_to_ASN(&tai[i], item->tAI);
+        ASN_SEQUENCE_ADD(&info->tAIListForInactive->list, item);
+    }
+
+    ran_ue->cn_assist_info_sent = true;
+    ran_ue->cn_assist_info_m_tmsi = m_tmsi;
+
+    ogs_info("[%s] Core Network Assistance Information for RRC INACTIVE: "
+            "UE Identity Index Value %u", amf_ue->supi, ue_id);
+    return info;
+}
+
+/*
+ * TS 23.501 V19.9.0 clause 5.3.3.2.5: provided "during N2 activation with
+ * the (new) serving NG-RAN node"
+ */
+static void ngap_add_cn_assist_info_for_inactive(
+        NGAP_InitialContextSetupRequest_t *InitialContextSetupRequest,
+        ran_ue_t *ran_ue, amf_ue_t *amf_ue)
+{
+    NGAP_InitialContextSetupRequestIEs_t *ie = NULL;
+    NGAP_CoreNetworkAssistanceInformationForInactive_t *info = NULL;
+
+    info = cn_assist_info_for_inactive(ran_ue, amf_ue);
+    if (!info)
+        return;
+
+    ie = CALLOC(1, sizeof(NGAP_InitialContextSetupRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(InitialContextSetupRequest->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_InitialContextSetupRequestIEs__value_PR_CoreNetworkAssistanceInformationForInactive;
+    ie->value.choice.CoreNetworkAssistanceInformationForInactive = info;
+}
+
 ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
             amf_ue_t *amf_ue, ogs_pkbuf_t *gmmbuf)
 {
@@ -1005,6 +1173,10 @@ ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
         ogs_pkbuf_free(gmmbuf);
     }
 
+    ngap_add_cn_assist_info_for_inactive(
+            InitialContextSetupRequest, ran_ue, amf_ue);
+    ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
+
     return ogs_ngap_encode(&pdu);
 }
 
@@ -1180,6 +1352,198 @@ ogs_pkbuf_t *ngap_build_ue_context_modification_request(amf_ue_t *amf_ue)
         ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_MobileIAB_Authorized;
         ie->value.choice.MobileIAB_Authorized = MobileIAB_Authorized;
     }
+
+    return ogs_ngap_encode(&pdu);
+}
+
+/*
+ * TS 38.413 V19.4.0 clause 9.2.2.7: "QMC Configuration Information | O | | 9.3.1.223 | | YES | ignore" and "QMC
+ * Deactivation | O | | 9.3.1.222 | | YES | ignore" in the UE CONTEXT MODIFICATION REQUEST, whose other IEs are optional too.
+ * The QoE Reference List of the deactivation is the one reference of the job that the UE had.
+ */
+ogs_pkbuf_t *ngap_build_ue_context_modification_request_qmc(
+        amf_ue_t *amf_ue, bool configure, const uint8_t *old_reference)
+{
+    ran_ue_t *ran_ue = NULL;
+
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_UEContextModificationRequest_t *UEContextModificationRequest = NULL;
+
+    NGAP_UEContextModificationRequestIEs_t *ie = NULL;
+    NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
+    NGAP_RAN_UE_NGAP_ID_t *RAN_UE_NGAP_ID = NULL;
+    NGAP_QMCConfigInfo_t *QMCConfigInfo = NULL;
+    NGAP_QMCDeactivation_t *QMCDeactivation = NULL;
+
+    ogs_assert(amf_ue);
+    ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ogs_assert(ran_ue);
+
+    if (configure) {
+        QMCConfigInfo = amf_qmc_build_config_info(amf_ue->qmc_config_info, &amf_ue->nr_tai.plmn_id, amf_ue->supi);
+    }
+    if (!QMCConfigInfo && !old_reference)
+        return NULL;
+
+    ogs_debug("UEContextModificationRequest(QMC)");
+
+    memset(&pdu, 0, sizeof (NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(NGAP_InitiatingMessage_t));
+
+    initiatingMessage = pdu.choice.initiatingMessage;
+    initiatingMessage->procedureCode = NGAP_ProcedureCode_id_UEContextModification;
+    initiatingMessage->criticality = NGAP_Criticality_reject;
+    initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_UEContextModificationRequest;
+
+    UEContextModificationRequest = CALLOC(1, sizeof(*UEContextModificationRequest));
+    ogs_assert(UEContextModificationRequest);
+    initiatingMessage->value.choice.UEContextModificationRequest = UEContextModificationRequest;
+
+    UEContextModificationRequest->protocolIEs =
+        ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_UEContextModificationRequest);
+    ogs_assert(UEContextModificationRequest->protocolIEs);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_AMF_UE_NGAP_ID;
+    AMF_UE_NGAP_ID = CALLOC(1, sizeof(*AMF_UE_NGAP_ID));
+    ogs_assert(AMF_UE_NGAP_ID);
+    ie->value.choice.AMF_UE_NGAP_ID = AMF_UE_NGAP_ID;
+    asn_uint642INTEGER(AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_RAN_UE_NGAP_ID;
+    RAN_UE_NGAP_ID = CALLOC(1, sizeof(*RAN_UE_NGAP_ID));
+    ogs_assert(RAN_UE_NGAP_ID);
+    ie->value.choice.RAN_UE_NGAP_ID = RAN_UE_NGAP_ID;
+    *RAN_UE_NGAP_ID = ran_ue->ran_ue_ngap_id;
+
+    if (QMCConfigInfo) {
+        ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_QMCConfigInfo;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_QMCConfigInfo;
+        ie->value.choice.QMCConfigInfo = QMCConfigInfo;
+        ogs_info("[%s] QMC job [%s] given to the NG-RAN node in the UE CONTEXT MODIFICATION REQUEST", amf_ue->supi,
+                amf_ue->qmc_config_info->qoe_reference);
+    }
+
+    if (old_reference) {
+        NGAP_QoEReference_t *reference;
+
+        QMCDeactivation = CALLOC(1, sizeof(*QMCDeactivation));
+        ogs_assert(QMCDeactivation);
+        QMCDeactivation->qoEReferenceList = CALLOC(1, sizeof(*QMCDeactivation->qoEReferenceList));
+        ogs_assert(QMCDeactivation->qoEReferenceList);
+        reference = CALLOC(1, sizeof(*reference));
+        ogs_assert(reference);
+        ASN_SEQUENCE_ADD(&QMCDeactivation->qoEReferenceList->list, reference);
+        ogs_asn_buffer_to_OCTET_STRING((void *)old_reference, 6, reference);
+
+        ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_QMCDeactivation;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_QMCDeactivation;
+        ie->value.choice.QMCDeactivation = QMCDeactivation;
+        ogs_info("[%s] QMC job deactivated at the NG-RAN node in the UE CONTEXT MODIFICATION REQUEST", amf_ue->supi);
+    }
+
+    return ogs_ngap_encode(&pdu);
+}
+
+/*
+ * TS 23.501 V19.9.0 clause 5.3.3.2.5: "If any of the parameters included in
+ * the RRC Inactive Assistance Information changes as the result of NAS
+ * procedure, the AMF shall update the RRC Inactive Assistance Information to
+ * the NG-RAN node." The UE CONTEXT MODIFICATION REQUEST that does it when the
+ * 5G-TMSI of the UE is no longer the one the NG-RAN node was given, NULL when
+ * nothing was given on this NG connection or nothing changed.
+ */
+ogs_pkbuf_t *ngap_build_ue_context_modification_request_cn_assist(
+        amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = NULL;
+
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_UEContextModificationRequest_t *UEContextModificationRequest = NULL;
+
+    NGAP_UEContextModificationRequestIEs_t *ie = NULL;
+    NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
+    NGAP_RAN_UE_NGAP_ID_t *RAN_UE_NGAP_ID = NULL;
+    NGAP_CoreNetworkAssistanceInformationForInactive_t *info = NULL;
+
+    ogs_assert(amf_ue);
+    ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    if (!ran_ue || !ran_ue->cn_assist_info_sent ||
+            ran_ue->cn_assist_info_m_tmsi == cn_assist_info_m_tmsi(amf_ue))
+        return NULL;
+
+    info = cn_assist_info_for_inactive(ran_ue, amf_ue);
+    if (!info)
+        return NULL;
+
+    ogs_debug("UEContextModificationRequest(Inactive)");
+
+    memset(&pdu, 0, sizeof (NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(NGAP_InitiatingMessage_t));
+
+    initiatingMessage = pdu.choice.initiatingMessage;
+    initiatingMessage->procedureCode = NGAP_ProcedureCode_id_UEContextModification;
+    initiatingMessage->criticality = NGAP_Criticality_reject;
+    initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_UEContextModificationRequest;
+
+    UEContextModificationRequest = CALLOC(1, sizeof(*UEContextModificationRequest));
+    ogs_assert(UEContextModificationRequest);
+    initiatingMessage->value.choice.UEContextModificationRequest = UEContextModificationRequest;
+
+    UEContextModificationRequest->protocolIEs =
+        ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_UEContextModificationRequest);
+    ogs_assert(UEContextModificationRequest->protocolIEs);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_AMF_UE_NGAP_ID;
+    AMF_UE_NGAP_ID = CALLOC(1, sizeof(*AMF_UE_NGAP_ID));
+    ogs_assert(AMF_UE_NGAP_ID);
+    ie->value.choice.AMF_UE_NGAP_ID = AMF_UE_NGAP_ID;
+    asn_uint642INTEGER(AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_RAN_UE_NGAP_ID;
+    RAN_UE_NGAP_ID = CALLOC(1, sizeof(*RAN_UE_NGAP_ID));
+    ogs_assert(RAN_UE_NGAP_ID);
+    ie->value.choice.RAN_UE_NGAP_ID = RAN_UE_NGAP_ID;
+    *RAN_UE_NGAP_ID = ran_ue->ran_ue_ngap_id;
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_CoreNetworkAssistanceInformationForInactive;
+    ie->value.choice.CoreNetworkAssistanceInformationForInactive = info;
 
     return ogs_ngap_encode(&pdu);
 }
@@ -1534,6 +1898,10 @@ ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
         MaskedIMEISV->bits_unused = 0;
         memcpy(MaskedIMEISV->buf, amf_ue->masked_imeisv, MaskedIMEISV->size);
     }
+
+    ngap_add_cn_assist_info_for_inactive(
+            InitialContextSetupRequest, ran_ue, amf_ue);
+    ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
 
     return ogs_ngap_encode(&pdu);
 }
@@ -1981,7 +2349,6 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request(
     NGAP_NAS_PDU_t *nAS_PDU = NULL;
     OCTET_STRING_t *transfer = NULL;
 
-    ogs_assert(gmmbuf);
     ogs_assert(n2smbuf);
     ogs_assert(sess);
 
@@ -2062,11 +2429,14 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request(
 
     PDUSessionItem->pDUSessionID = sess->psi;
 
-    PDUSessionItem->nAS_PDU = nAS_PDU = CALLOC(1, sizeof(NGAP_NAS_PDU_t));
-    nAS_PDU->size = gmmbuf->len;
-    nAS_PDU->buf = CALLOC(nAS_PDU->size, sizeof(uint8_t));
-    memcpy(nAS_PDU->buf, gmmbuf->data, nAS_PDU->size);
-    ogs_pkbuf_free(gmmbuf);
+    /* NAS-PDU (O), TS 38.413 V19.4.0 clause 9.2.1.5 */
+    if (gmmbuf) {
+        PDUSessionItem->nAS_PDU = nAS_PDU = CALLOC(1, sizeof(NGAP_NAS_PDU_t));
+        nAS_PDU->size = gmmbuf->len;
+        nAS_PDU->buf = CALLOC(nAS_PDU->size, sizeof(uint8_t));
+        memcpy(nAS_PDU->buf, gmmbuf->data, nAS_PDU->size);
+        ogs_pkbuf_free(gmmbuf);
+    }
 
     transfer = &PDUSessionItem->pDUSessionResourceModifyRequestTransfer;
     transfer->size = n2smbuf->len;
@@ -2369,6 +2739,8 @@ ogs_pkbuf_t *ngap_build_path_switch_ack(amf_ue_t *amf_ue)
     NGAP_UESecurityCapabilities_t *UESecurityCapabilities = NULL;
     NGAP_PDUSessionResourceSwitchedList_t *PDUSessionResourceSwitchedList;
     NGAP_AllowedNSSAI_t *AllowedNSSAI = NULL;
+    NGAP_CoreNetworkAssistanceInformationForInactive_t
+        *CoreNetworkAssistanceInformationForInactive = NULL;
     bool send_ue_security_capability = false;
 
     ogs_assert(amf_ue);
@@ -2603,6 +2975,21 @@ ogs_pkbuf_t *ngap_build_path_switch_ack(amf_ue_t *amf_ue)
         ASN_SEQUENCE_ADD(&AllowedNSSAI->list, NGAP_AllowedNSSAI_Item);
     }
 
+    /* TS 23.501 V19.9.0 clause 5.3.3.2.5: also given on handover */
+    CoreNetworkAssistanceInformationForInactive =
+        cn_assist_info_for_inactive(ran_ue, amf_ue);
+    if (CoreNetworkAssistanceInformationForInactive) {
+        ie = CALLOC(1, sizeof(NGAP_PathSwitchRequestAcknowledgeIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(PathSwitchRequestAcknowledge->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_PathSwitchRequestAcknowledgeIEs__value_PR_CoreNetworkAssistanceInformationForInactive;
+        ie->value.choice.CoreNetworkAssistanceInformationForInactive =
+            CoreNetworkAssistanceInformationForInactive;
+    }
+
     return ogs_ngap_encode(&pdu);
 }
 
@@ -2631,6 +3018,8 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
     NGAP_SourceToTarget_TransparentContainer_t
         *SourceToTarget_TransparentContainer = NULL;
     NGAP_GUAMI_t *GUAMI = NULL;
+    NGAP_CoreNetworkAssistanceInformationForInactive_t
+        *CoreNetworkAssistanceInformationForInactive = NULL;
 
     ogs_assert(target_ue);
     amf_ue = amf_ue_find_by_id(target_ue->amf_ue_id);
@@ -2732,6 +3121,21 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
                 amf_ue->ue_ambr.downlink);
 
         target_ue->ue_ambr_sent = true;
+    }
+
+    /* TS 23.501 V19.9.0 clause 5.3.3.2.5: also given on handover */
+    CoreNetworkAssistanceInformationForInactive =
+        cn_assist_info_for_inactive(target_ue, amf_ue);
+    if (CoreNetworkAssistanceInformationForInactive) {
+        ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_CoreNetworkAssistanceInformationForInactive;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_HandoverRequestIEs__value_PR_CoreNetworkAssistanceInformationForInactive;
+        ie->value.choice.CoreNetworkAssistanceInformationForInactive =
+            CoreNetworkAssistanceInformationForInactive;
     }
 
     ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
@@ -4249,3 +4653,406 @@ ogs_pkbuf_t *ngap_build_broadcast_session_transport_failure(
     return ogs_ngap_encode(&pdu);
 }
 
+
+/*
+ * DISTRIBUTION SETUP FAILURE. TS 38.413 V19.4.0 clause 9.2.17.3: "MBS Distribution Setup Unsuccessful Transfer | M |  | OCTET STRING | Containing the MBS Distribution Setup Unsuccessful Transfer IE"
+ * (criticality ignore).
+ * The IE is mandatory, so it is always built, from the MBS Session ID and the Cause the caller already supplies (the only two of
+ * its IEs this AMF has a source for; the Area Session ID and the Criticality Diagnostics are optional and not sent). A failure
+ * without it is not decodable by the NG-RAN node: the earlier version of this function sent one and the gNB's NGAP codec rejected
+ * it ("Mandatory fields are missing", observed with srsRAN on the Release 18 line), so the gNB never saw an answer.
+ */
+ogs_pkbuf_t *ngap_build_distribution_setup_failure(
+        ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_UnsuccessfulOutcome_t *unsuccessfulOutcome = NULL;
+    NGAP_DistributionSetupFailure_t *DistributionSetupFailure = NULL;
+
+    NGAP_DistributionSetupFailureIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
+    NGAP_Cause_t *Cause = NULL;
+    NGAP_MBS_DistributionSetupUnsuccessfulTransfer_t transfer;
+    ogs_pkbuf_t *transfer_pkbuf = NULL;
+
+    ogs_assert(tmgi);
+
+    ogs_debug("DISTRIBUTION SETUP FAILURE");
+
+    memset(&pdu, 0, sizeof(NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_unsuccessfulOutcome;
+    pdu.choice.unsuccessfulOutcome = CALLOC(1, sizeof(NGAP_UnsuccessfulOutcome_t));
+
+    unsuccessfulOutcome = pdu.choice.unsuccessfulOutcome;
+    unsuccessfulOutcome->procedureCode = NGAP_ProcedureCode_id_DistributionSetup;
+    unsuccessfulOutcome->criticality = NGAP_Criticality_reject;
+    unsuccessfulOutcome->value.present =
+        NGAP_UnsuccessfulOutcome__value_PR_DistributionSetupFailure;
+
+    DistributionSetupFailure = CALLOC(1, sizeof(*DistributionSetupFailure));
+    ogs_assert(DistributionSetupFailure);
+    unsuccessfulOutcome->value.choice.DistributionSetupFailure = DistributionSetupFailure;
+    DistributionSetupFailure->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_DistributionSetupFailure);
+    ogs_assert(DistributionSetupFailure->protocolIEs);
+
+    // MBS Session ID (M)
+    ie = CALLOC(1, sizeof(NGAP_DistributionSetupFailureIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionSetupFailure->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_DistributionSetupFailureIEs__value_PR_MBS_SessionID;
+
+    ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
+    ogs_assert(ie->value.choice.MBS_SessionID);
+    mBS_SessionID = ie->value.choice.MBS_SessionID;
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+
+    // Cause (M)
+    ie = CALLOC(1, sizeof(NGAP_DistributionSetupFailureIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionSetupFailure->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_Cause;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_DistributionSetupFailureIEs__value_PR_Cause;
+
+    ie->value.choice.Cause = CALLOC(1, sizeof(*ie->value.choice.Cause));
+    ogs_assert(ie->value.choice.Cause);
+    Cause = ie->value.choice.Cause;
+    Cause->present = group;
+    switch (group) {
+    case NGAP_Cause_PR_radioNetwork:
+        Cause->choice.radioNetwork = cause;
+        break;
+    case NGAP_Cause_PR_transport:
+        Cause->choice.transport = cause;
+        break;
+    case NGAP_Cause_PR_nas:
+        Cause->choice.nas = cause;
+        break;
+    case NGAP_Cause_PR_protocol:
+        Cause->choice.protocol = cause;
+        break;
+    case NGAP_Cause_PR_misc:
+        Cause->choice.misc = cause;
+        break;
+    default:
+        ogs_error("Invalid cause group [%d]", group);
+        Cause->present = NGAP_Cause_PR_misc;
+        Cause->choice.misc = NGAP_CauseMisc_unspecified;
+        break;
+    }
+
+    // MBS Distribution Setup Unsuccessful Transfer (M) -- see this function's own header comment.
+    memset(&transfer, 0, sizeof(NGAP_MBS_DistributionSetupUnsuccessfulTransfer_t));
+    transfer.mBS_SessionID = CALLOC(1, sizeof(*transfer.mBS_SessionID));
+    ogs_assert(transfer.mBS_SessionID);
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &transfer.mBS_SessionID->tMGI);
+    transfer.cause = CALLOC(1, sizeof(*transfer.cause));
+    ogs_assert(transfer.cause);
+    transfer.cause->present = Cause->present;
+    transfer.cause->choice = Cause->choice;
+
+    transfer_pkbuf = ogs_asn_encode(
+            &asn_DEF_NGAP_MBS_DistributionSetupUnsuccessfulTransfer, &transfer);
+    if (!transfer_pkbuf) {
+        ogs_error("ogs_asn_encode() for MBS-DistributionSetupUnsuccessfulTransfer failed");
+        return NULL;
+    }
+
+    ie = CALLOC(1, sizeof(NGAP_DistributionSetupFailureIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionSetupFailure->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionSetupUnsuccessfulTransfer;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present =
+        NGAP_DistributionSetupFailureIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupUnsuccessfulTransfer_;
+
+    ogs_asn_buffer_to_OCTET_STRING(transfer_pkbuf->data, transfer_pkbuf->len,
+            &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupUnsuccessfulTransfer_);
+    ogs_pkbuf_free(transfer_pkbuf);
+
+    return ogs_ngap_encode(&pdu);
+}
+
+ogs_pkbuf_t *ngap_build_distribution_release_response(
+        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
+    NGAP_DistributionReleaseResponse_t *DistributionReleaseResponse = NULL;
+
+    NGAP_DistributionReleaseResponseIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
+
+    ogs_assert(tmgi);
+
+    ogs_debug("DISTRIBUTION RELEASE RESPONSE");
+
+    memset(&pdu, 0, sizeof(NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+    pdu.choice.successfulOutcome = CALLOC(1, sizeof(NGAP_SuccessfulOutcome_t));
+
+    successfulOutcome = pdu.choice.successfulOutcome;
+    successfulOutcome->procedureCode = NGAP_ProcedureCode_id_DistributionRelease;
+    successfulOutcome->criticality = NGAP_Criticality_reject;
+    successfulOutcome->value.present =
+        NGAP_SuccessfulOutcome__value_PR_DistributionReleaseResponse;
+
+    DistributionReleaseResponse = CALLOC(1, sizeof(*DistributionReleaseResponse));
+    ogs_assert(DistributionReleaseResponse);
+    successfulOutcome->value.choice.DistributionReleaseResponse = DistributionReleaseResponse;
+    DistributionReleaseResponse->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_DistributionReleaseResponse);
+    ogs_assert(DistributionReleaseResponse->protocolIEs);
+
+    // MBS Session ID (M)
+    ie = CALLOC(1, sizeof(NGAP_DistributionReleaseResponseIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionReleaseResponse->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_DistributionReleaseResponseIEs__value_PR_MBS_SessionID;
+
+    ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
+    ogs_assert(ie->value.choice.MBS_SessionID);
+    mBS_SessionID = ie->value.choice.MBS_SessionID;
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+
+    /* MBS Area Session ID (O), TS 38.413 V19.4.0 clause 8.18.2.2: "the AMF shall provide the same value of the MBS
+     * Area Session ID IE in the DISTRIBUTION RELEASE RESPONSE message." */
+    if (has_area_session_id) {
+        ie = CALLOC(1, sizeof(NGAP_DistributionReleaseResponseIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(DistributionReleaseResponse->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_AreaSessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_DistributionReleaseResponseIEs__value_PR_MBS_AreaSessionID;
+        ie->value.choice.MBS_AreaSessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_AreaSessionID));
+        ogs_assert(ie->value.choice.MBS_AreaSessionID);
+        *ie->value.choice.MBS_AreaSessionID = area_session_id;
+    }
+
+    return ogs_ngap_encode(&pdu);
+}
+
+ogs_pkbuf_t *ngap_build_distribution_setup_response(
+        ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        ogs_pkbuf_t *transfer_pkbuf)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_SuccessfulOutcome_t *successfulOutcome = NULL;
+    NGAP_DistributionSetupResponse_t *DistributionSetupResponse = NULL;
+
+    NGAP_DistributionSetupResponseIEs_t *ie = NULL;
+    NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
+    NGAP_MBS_AreaSessionID_t *mBS_AreaSessionID = NULL;
+    OCTET_STRING_t *oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer = NULL;
+
+    ogs_assert(tmgi);
+    // 38413-h30.asn table 9.2.17.2 lists this IE "M" -- not optional, unlike the sub-fields inside it
+    // (see ngap_build_distribution_setup_response_transfer()'s own comments for what those omit and
+    // why); the caller (amf_nmbsmf_mbs_session_handle_context_update()) must have real bytes to relay.
+    ogs_assert(transfer_pkbuf);
+
+    ogs_debug("DISTRIBUTION SETUP RESPONSE");
+
+    memset(&pdu, 0, sizeof(NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+    pdu.choice.successfulOutcome = CALLOC(1, sizeof(NGAP_SuccessfulOutcome_t));
+
+    successfulOutcome = pdu.choice.successfulOutcome;
+    successfulOutcome->procedureCode = NGAP_ProcedureCode_id_DistributionSetup;
+    successfulOutcome->criticality = NGAP_Criticality_reject;
+    successfulOutcome->value.present =
+        NGAP_SuccessfulOutcome__value_PR_DistributionSetupResponse;
+
+    DistributionSetupResponse = CALLOC(1, sizeof(*DistributionSetupResponse));
+    ogs_assert(DistributionSetupResponse);
+    successfulOutcome->value.choice.DistributionSetupResponse = DistributionSetupResponse;
+    DistributionSetupResponse->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_DistributionSetupResponse);
+    ogs_assert(DistributionSetupResponse->protocolIEs);
+
+    // MBS Session ID (M)
+    ie = CALLOC(1, sizeof(NGAP_DistributionSetupResponseIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionSetupResponse->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_DistributionSetupResponseIEs__value_PR_MBS_SessionID;
+
+    ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
+    ogs_assert(ie->value.choice.MBS_SessionID);
+    mBS_SessionID = ie->value.choice.MBS_SessionID;
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+
+    // MBS Area Session ID (O) -- echoed back for location-dependent multicast sessions, per cl.8.18.1.2:
+    // "the AMF shall provide the same value of the MBS Area Session ID IE in the DISTRIBUTION SETUP
+    // RESPONSE message."
+    if (has_area_session_id) {
+        ie = CALLOC(1, sizeof(NGAP_DistributionSetupResponseIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(DistributionSetupResponse->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_AreaSessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_DistributionSetupResponseIEs__value_PR_MBS_AreaSessionID;
+
+        ie->value.choice.MBS_AreaSessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_AreaSessionID));
+        ogs_assert(ie->value.choice.MBS_AreaSessionID);
+        mBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
+        *mBS_AreaSessionID = area_session_id;
+    }
+
+    // MBS Distribution Setup Response Transfer (M) -- OCTET STRING, "transparent to the AMF" (cl.9.3.5.8):
+    // relayed verbatim from MB-SMF's own encoding, not decoded or rebuilt here.
+    ie = CALLOC(1, sizeof(NGAP_DistributionSetupResponseIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(DistributionSetupResponse->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionSetupResponseTransfer;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present =
+        NGAP_DistributionSetupResponseIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer_;
+
+    oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer =
+        &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer_;
+    oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer->buf =
+        CALLOC(transfer_pkbuf->len, sizeof(uint8_t));
+    oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer->size = transfer_pkbuf->len;
+    memcpy(oCTET_STRING_CONTAINING_MBS_DistributionSetupResponseTransfer->buf,
+            transfer_pkbuf->data, transfer_pkbuf->len);
+
+    return ogs_ngap_encode(&pdu);
+}
+
+/*
+ * MULTICAST GROUP PAGING (TS 38.413 V18.10.0 cl.8.5.2.1): "The purpose of the Multicast Group Paging
+ * procedure is to enable the AMF to notify CM-IDLE UEs which have joined a multicast MBS session about
+ * its activation."
+ *
+ * \p tai_list carries the TAIs making up the paging area. cl.9.2.4.2's range bounds cap one Multicast
+ * Group Paging Area Item at maxnoofTAIforPaging TAIs and the list at maxnoofPagingAreas items, so the TAIs are split
+ * across as many items as they need rather than truncated: the paging area is the union of the items.
+ * Only if the split needs more than maxnoofPagingAreas items are the remaining TAIs dropped, which is
+ * logged as an error rather than passed over, since it means part of the area is not paged.
+ *
+ * The UE Paging List IE is deliberately not built. Its UE Identity Index Value is defined in cl.9.3.3.23
+ * only by reference to TS 38.304, a document this work does not hold, so no encoding of it
+ * can be claimed correct here. The IE is optional, and the message stays conformant without it:
+ *
+ * TS 38.413 V18.10.0 cl.8.5.2.2: "If absent, the NG-RAN node shall perform multicast group paging of
+ * the MBS session in all paging occasions within at least one default paging cycle, as specified in
+ * TS 38.304 [12]."
+ *
+ * That is a wider page than a UE list would give, not a missed one.
+ */
+ogs_pkbuf_t *ngap_build_multicast_group_paging(
+        ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_MulticastGroupPaging_t *MulticastGroupPaging = NULL;
+
+    NGAP_MulticastGroupPagingIEs_t *ie = NULL;
+
+    NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
+    NGAP_MulticastGroupPagingAreaList_t *MulticastGroupPagingAreaList = NULL;
+
+    int i;
+
+    ogs_assert(tmgi);
+    ogs_assert(tai_list);
+
+    if (num_of_tai < 1) {
+        ogs_error("MulticastGroupPaging: no TAI in the paging area");
+        return NULL;
+    }
+
+    ogs_debug("MulticastGroupPaging");
+
+    memset(&pdu, 0, sizeof (NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(NGAP_InitiatingMessage_t));
+    ogs_assert(pdu.choice.initiatingMessage);
+
+    initiatingMessage = pdu.choice.initiatingMessage;
+    initiatingMessage->procedureCode =
+        NGAP_ProcedureCode_id_MulticastGroupPaging;
+    initiatingMessage->criticality = NGAP_Criticality_ignore;
+    initiatingMessage->value.present =
+        NGAP_InitiatingMessage__value_PR_MulticastGroupPaging;
+
+    MulticastGroupPaging = CALLOC(1, sizeof(*MulticastGroupPaging));
+    ogs_assert(MulticastGroupPaging);
+    initiatingMessage->value.choice.MulticastGroupPaging = MulticastGroupPaging;
+    MulticastGroupPaging->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_MulticastGroupPaging);
+    ogs_assert(MulticastGroupPaging->protocolIEs);
+
+    ie = CALLOC(1, sizeof(NGAP_MulticastGroupPagingIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(MulticastGroupPaging->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_MulticastGroupPagingIEs__value_PR_MBS_SessionID;
+
+    ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
+    ogs_assert(ie->value.choice.MBS_SessionID);
+    mBS_SessionID = ie->value.choice.MBS_SessionID;
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+
+    ie = CALLOC(1, sizeof(NGAP_MulticastGroupPagingIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(MulticastGroupPaging->protocolIEs, ie);
+
+    ie->id = NGAP_ProtocolIE_ID_id_MulticastGroupPagingAreaList;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present =
+        NGAP_MulticastGroupPagingIEs__value_PR_MulticastGroupPagingAreaList;
+
+    ie->value.choice.MulticastGroupPagingAreaList =
+        CALLOC(1, sizeof(*ie->value.choice.MulticastGroupPagingAreaList));
+    ogs_assert(ie->value.choice.MulticastGroupPagingAreaList);
+    MulticastGroupPagingAreaList = ie->value.choice.MulticastGroupPagingAreaList;
+
+    for (i = 0; i < num_of_tai; i++) {
+        NGAP_MulticastGroupPagingAreaItem_t *AreaItem = NULL;
+        NGAP_TAI_t *tAI = NULL;
+
+        if (i % NGAP_maxnoofTAIforPaging == 0) {
+            if (MulticastGroupPagingAreaList->list.count >=
+                    NGAP_maxnoofPagingAreas) {
+                ogs_error("MulticastGroupPaging: paging area needs more than "
+                        "%d items for %d TAIs, %d TAIs not paged",
+                        NGAP_maxnoofPagingAreas, num_of_tai, num_of_tai - i);
+                break;
+            }
+            AreaItem = CALLOC(1, sizeof(NGAP_MulticastGroupPagingAreaItem_t));
+            ogs_assert(AreaItem);
+            AreaItem->multicastGroupPagingArea =
+                CALLOC(1, sizeof(*AreaItem->multicastGroupPagingArea));
+            ogs_assert(AreaItem->multicastGroupPagingArea);
+            AreaItem->multicastGroupPagingArea->mBS_AreaTAIList =
+                CALLOC(1, sizeof(*AreaItem->multicastGroupPagingArea->mBS_AreaTAIList));
+            ogs_assert(AreaItem->multicastGroupPagingArea->mBS_AreaTAIList);
+            ASN_SEQUENCE_ADD(&MulticastGroupPagingAreaList->list, AreaItem);
+        }
+
+        AreaItem = MulticastGroupPagingAreaList->list.array[
+                MulticastGroupPagingAreaList->list.count - 1];
+
+        tAI = CALLOC(1, sizeof(NGAP_TAI_t));
+        ogs_assert(tAI);
+        ASN_SEQUENCE_ADD(
+                &AreaItem->multicastGroupPagingArea->mBS_AreaTAIList->list, tAI);
+        ogs_ngap_5gs_tai_to_ASN(&tai_list[i], tAI);
+    }
+
+    return ogs_ngap_encode(&pdu);
+}

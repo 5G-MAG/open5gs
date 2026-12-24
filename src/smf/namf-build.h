@@ -34,6 +34,21 @@ typedef struct smf_n1_n2_message_transfer_param_s {
 #define SMF_UE_OR_NETWORK_REQUESTED_PDU_SESSION_RELEASE 4
 #define SMF_NETWORK_TRIGGERED_SERVICE_REQUEST           5
 #define SMF_ERROR_INDICATON_RECEIVED_FROM_5G_AN         6
+/* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). A separate
+ * state, not a reuse of SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION, purely
+ * so the test_only_ naming discipline that file's own header comment
+ * requires ("name everything test_only_ throughout") extends to this state
+ * value too -- smf_namf_comm_handle_n1_n2_message_transfer() (src/smf/
+ * namf-handler.c) handles it identically to SMF_NETWORK_TRIGGERED_
+ * SERVICE_REQUEST/SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION (same generic
+ * "SMF pushed N1/N2 content with nothing waiting on a stream" response
+ * shape), not a distinct response handling path. */
+#define SMF_TEST_ONLY_MBS_JOIN_TRIGGER                  7
+/* TS 23.247 cl.7.2.5.2 step 4b: the N2 SM information the SMF pushes for a UE named as reachable while
+ * a multicast MBS session activates. A state of its own rather than a reuse of SMF_NETWORK_REQUESTED_
+ * QOS_FLOW_MODIFICATION so the log and any future response handling can tell the two apart; the N2 IE
+ * type and the response handling are the same as that state's, and both switches say so. */
+#define SMF_MBS_SESSION_ACTIVATION                      8
     int state;
 
     ogs_pkbuf_t *n1smbuf;
@@ -77,6 +92,34 @@ typedef struct smf_namf_context_update_param_s {
 /* POST /namf-mbs-bc/v1/mbs-contexts/{mbsContextRef}/update, TS 29.518 V18.14.0 cl. 5.6.2.3 */
 ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
         smf_mbs_sess_t *mbs_sess, void *data);
+
+/* Namf_MBSCommunication_N2MessageTransfer of a multicast MBS session (TS 29.518 V19.8.0 clause 5.7.2.2): what a request is built from
+ * (the data of the builder) */
+typedef struct smf_namf_n2_transfer_param_s {
+    OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* MBS_SES_ACT_REQ, MBS_SES_DEACT_REQ or MBS_SES_UPD_REQ */
+    /* the AMF instance the request is for: the NG-RAN Node IDs stored with it are the ranNodeIdList of the request */
+    const char *amf_instance_id;
+    /* MBS_SES_UPD_REQ: whether it carries the MBS service area, and the MBS QoS flow changes it carries (NULL for none) */
+    bool area;
+    const smf_mbs_flow_change_t *flows;
+} smf_namf_n2_transfer_param_t;
+
+/* TS 29.518 V19.8.0 table 6.6.8-1, Namf_MBSCommunication feature number 1: RAN-ID-LIST */
+#define SMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST 1
+
+/* POST /namf-mbs-comm/v1/n2-messages/transfer, TS 29.518 V19.8.0 table 6.6.3.1.4.1-1 */
+ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *mbs_sess, void *data);
+
+/* Namf_MT_EnableGroupReachability, TS 23.247 V18.8.0 clause 7.2.5.2 step 3, sent when a Multicast MBS
+ * session activates so the AMF can page the joined UEs that are not already connected.
+ *
+ * Returns NULL, sending nothing, when the session has no joined UE whose PDU session still resolves:
+ * ueInfoList is a required attribute with minItems 1 (TS29518_Namf_MT.yaml,
+ * EnableGroupReachabilityReqData), so there is no empty form of this request to send. */
+ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
+        smf_mbs_sess_t *mbs_sess, void *data);
+/* Whether two AMF NF instance IDs (NULL: no known AMF) name the same AMF */
+bool smf_namf_mt_same_amf(const char *a, const char *b);
 
 #ifdef __cplusplus
 }

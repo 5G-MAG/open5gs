@@ -26,10 +26,10 @@
 extern "C" {
 #endif
 
-/* The events of TS 29.571 V18.12.0 MbsSessionEventType that this MB-SMF can report. MBS_REL_TMGI_EXPIRY is not
- * among them: no release is made for the expiry of a TMGI. */
+/* The events of TS 29.571 V19.8.0 MbsSessionEventType that this MB-SMF can report: all of them */
 #define SMF_MBS_SUPPORTED_EVENTS \
-    (SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS) | \
+    (SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY) | \
+     SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS) | \
      SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE))
 
 /* The events of an eventList that are supported, as a mask; *unsupported tells whether others were listed. A list
@@ -56,6 +56,8 @@ bool smf_nmbsmf_handle_status_unsubscribe(
  * broadcast delivery status, the new ingress tunnel address (the current one of the session). */
 void smf_mbs_sess_report_broadcast_delivery_status(smf_mbs_sess_t *mbs_sess, OpenAPI_broadcast_delivery_status_e status);
 void smf_mbs_sess_report_ingress_tunnel_change(smf_mbs_sess_t *mbs_sess);
+/* MBS_REL_TMGI_EXPIRY: the session is released because its TMGI expired */
+void smf_mbs_sess_report_tmgi_expiry(smf_mbs_sess_t *mbs_sess);
 
 /* The request of a StatusNotify to the subscriber of subsc (NULL if the event is not subscribed, or the
  * subscription expired) */

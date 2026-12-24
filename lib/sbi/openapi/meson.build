@@ -1871,9 +1871,12 @@ libsbi_openapi_sources = files('''
     model/context_update_rsp_data.c
     model/create_req_data.c
     model/create_rsp_data.c
+    model/enable_group_reachability_req_data.c
+    model/enable_group_reachability_rsp_data.c
     model/ext_mbs_session.c
     model/external_mbs_service_area.c
     model/ingress_tun_addr_info.c
+    model/mbs_comm_n2_mbs_sm_info.c
     model/mbs_context_info.c
     model/mbs_key_info.c
     model/mbs_media_comp.c
@@ -1899,6 +1902,9 @@ libsbi_openapi_sources = files('''
     model/n2_message_transfer_request.c
     model/ngran_failure_event.c
     model/ngran_failure_indication.c
+    model/nmbsmf_context_update_req_data.c
+    model/nmbsmf_context_update_rsp_data.c
+    model/nmbsmf_n2_mbs_sm_info.c
     model/notification.c
     model/nr_red_cap_ue_info.c
     model/op_event_type.c
@@ -1908,6 +1914,8 @@ libsbi_openapi_sources = files('''
     model/qos_info.c
     model/ran_failure.c
     model/ran_failure_indication.c
+    model/reachability_notification_data.c
+    model/reachable_ue_info.c
     model/reporting_mode.c
     model/status_notify_req_data.c
     model/status_subscribe_req_data.c
@@ -1915,6 +1923,7 @@ libsbi_openapi_sources = files('''
     model/tmgi_allocate.c
     model/tmgi_allocated.c
     model/tunnel_address.c
+    model/ue_info.c
     model/update_rsp_data.c
     model/mbs_app_session_ctxt.c
     model/mbs_app_session_ctxt_patch.c

@@ -1365,6 +1365,7 @@ int smf_5gc_pfcp_n4mb_send_session_modification_request(
     }
 
     xact->local_seid = mbs_sess->smf_n4mb_seid;
+    xact->modify_flags = mod->modify_flags;
 
     memset(&h, 0, sizeof(ogs_pfcp_header_t));
     h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;

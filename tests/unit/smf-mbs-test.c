@@ -13,6 +13,12 @@
 #include "ogs-sbi.h"
 #include "context.h"
 #include "n4mb-build.h"
+#include "nudm-build.h"
+#include "nudm-handler.h"
+#include "nsmf-handler.h"
+#include "sbi-path.h"
+#include "mbs-join.h"
+#include "metrics.h"
 #include "smf-sm.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
@@ -26,8 +32,12 @@
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
+#include "mbs-tmgi.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
+#include "gsm-handler.h"
+#include "gsm-build.h"
+#include "mbs-nas.h"
 #include "mbs-chf.h"
 #include "asn_internal.h"
 
@@ -127,13 +137,16 @@ static void test_pick_mbs_service_id(void)
 
 
 /* A configuration that gives the SMF context what the MBS functions read: two tracking areas of two
- * PLMNs (the first listed is 001/01), one slice. No socket is opened. */
+ * PLMNs (the first listed is 001/01), one slice, room for the MBS sessions of a PDU session that joins more than 32.
+ * No socket is opened. */
 static const char *test_config =
     "logger:\n"
     "  level: error\n"
     "global:\n"
     "  max:\n"
     "    ue: 1024\n"
+    "    mbs:\n"
+    "      mbs_sessions: 48\n"
     "smf:\n"
     "  sbi:\n"
     "    server:\n"
@@ -157,6 +170,7 @@ static const char *test_config =
     "  dns:\n"
     "    - 8.8.8.8\n"
     "  mbsAcceptForeignTmgi: true\n"
+    "  mbsTmgiValidity: 600\n"
     "  mbsFsaIds:\n"
     "    - 00A001\n"
     "    - 00a002\n"
@@ -611,6 +625,67 @@ static void test_tmgi_kept_after_release(void)
     smf_mbs_sess_release(sess);
     CHECK(smf_tmgi_count() == count);
     CHECK(smf_tmgi_find_by_tmgi(&key) == NULL);
+}
+
+/* The expiration time of an allocated TMGI comes from smf.mbsTmgiValidity, 600 seconds in the test configuration.
+ * TS 29.532 V19.3.0 clause 5.2.2.2.1: "On success, the MB-SMF shall return a 200 OK response with a content (TmgiAllocated data structure), which contains the allocated TMGI(s) and their expiration time, i.e. one expiration time for all TMGIs." */
+static struct {
+    ogs_sbi_stream_common_t common;
+} tmgi_stream;
+static ogs_sbi_server_t tmgi_server;
+static ogs_sbi_server_actions_t tmgi_server_actions;
+static int tmgi_answer_status;
+static char tmgi_answer_body[1024];
+
+static bool tmgi_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    tmgi_answer_status = response->status;
+    ogs_cpystrn(tmgi_answer_body, response->http.content ? response->http.content : "", sizeof(tmgi_answer_body));
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static void test_tmgi_validity(void)
+{
+    static const char *invalid[] = { "0", "-600", "abc", "600s", "", "99999999999" };
+    OpenAPI_tmgi_allocate_t allocate;
+    ogs_sbi_message_t message;
+    ogs_tmgi_t *tmgi;
+    ogs_time_t now, expiry = 0, wanted;
+    size_t i;
+
+    CHECK(smf_mbs_tmgi_validity() == 600);
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+
+    memset(&allocate, 0, sizeof(allocate));
+    allocate.is_tmgi_number = true;
+    allocate.tmgi_number = 1;
+    memset(&message, 0, sizeof(message));
+    message.TmgiAllocate = &allocate;
+
+    now = ogs_time_now();
+    CHECK(smf_nmbsmf_handle_tmgi_allocate((ogs_sbi_stream_t *)&tmgi_stream, &message));
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
+
+    tmgi = ogs_list_last(&smf_self()->tmgi_list);
+    CHECK(tmgi && tmgi->expiration_time && ogs_sbi_time_from_string(&expiry, tmgi->expiration_time));
+    wanted = now + ogs_time_from_sec(600);
+    CHECK(expiry > wanted - ogs_time_from_sec(2) && expiry < wanted + ogs_time_from_sec(2));
+    if (tmgi)
+        smf_tmgi_deallocate(tmgi);
+
+    /* a value that is not a positive number of seconds is refused and the validity stays */
+    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++)
+        CHECK(!smf_mbs_tmgi_validity_configure(invalid[i]));
+    CHECK(!smf_mbs_tmgi_validity_configure(NULL));
+    CHECK(smf_mbs_tmgi_validity() == 600);
 }
 
 static ogs_mbs_service_area_t *area_of_tacs(const char *tac1, const char *tac2)
@@ -1238,6 +1313,119 @@ static void test_context_create_optional_ids(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 29.571 V19.8.0 table 5.9.4.3-1: “IP multicast address used as destination address in related IP packets for identifying the multicast service associated with the source.” */
+static void test_ssm_addresses_are_ip_addresses(void)
+{
+    static const struct {
+        const char *json;
+        bool valid;
+    } cases[] = {
+        { "{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.1\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}", true },
+        { "{\"sourceIpAddr\":{\"ipv6Addr\":\"2001:db8::1\"},\"destIpAddr\":{\"ipv6Addr\":\"ff3e::1\"}}", true },
+        { "{\"sourceIpAddr\":{\"ipv6Prefix\":\"2001:db8::/64\"},\"destIpAddr\":{\"ipv6Addr\":\"ff3e::1\"}}", false },
+        { "{\"sourceIpAddr\":{\"ipv6Addr\":\"2001:db8::1\"},\"destIpAddr\":{\"ipv6Prefix\":\"ff3e::/96\"}}", false },
+        { "{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0\"},\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}", false },
+        { "{\"sourceIpAddr\":{\"ipv6Addr\":\"2001:db8::1\"},\"destIpAddr\":{\"ipv6Addr\":\"ff3e::1::2\"}}", false },
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        cJSON *json = cJSON_Parse(cases[i].json);
+        OpenAPI_ssm_t *Ssm = OpenAPI_ssm_parseFromJSON(json);
+        ogs_ssm_t ssm;
+
+        cJSON_Delete(json);
+        CHECK(Ssm != NULL);
+        if (!Ssm)
+            continue;
+        memset(&ssm, 0xff, sizeof(ssm));
+        CHECK(ogs_sbi_parse_ssm(&ssm, Ssm) == cases[i].valid);
+        if (i == 0)
+            CHECK(ssm.src_ip_addr.ipv4 && !ssm.src_ip_addr.ipv6 && ssm.src_ip_addr.len == OGS_IPV4_LEN &&
+                    ssm.dest_ip_addr.ipv4 && !ssm.dest_ip_addr.ipv6 &&
+                    ssm.dest_ip_addr.addr == htobe32(0xe8010101));
+        OpenAPI_ssm_free(Ssm);
+    }
+}
+
+/* An SSM that is not two IP addresses is refused before anything is allocated: 400 ERROR_INPUT_PARAMETERS
+ * (TS 29.532 V19.3.0 table 6.2.7.3-1). */
+static void test_create_with_an_ssm_prefix_is_refused(void)
+{
+    static const char *const body =
+        "{\"mbsSession\":{\"mbsSessionId\":{\"ssm\":{\"sourceIpAddr\":{\"ipv6Prefix\":\"2001:db8::/64\"},"
+        "\"destIpAddr\":{\"ipv6Addr\":\"ff3e::1\"}}},\"tmgiAllocReq\":true,\"serviceType\":\"MULTICAST\","
+        "\"snssai\":{\"sst\":1}}}";
+    cJSON *json = cJSON_Parse(body);
+    OpenAPI_create_req_data_t *req = OpenAPI_create_req_data_parseFromJSON(json);
+    ogs_sbi_message_t message;
+    int sessions = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    int tmgis = smf_tmgi_count();
+
+    cJSON_Delete(json);
+    CHECK(req != NULL);
+    if (!req)
+        return;
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    memset(&message, 0, sizeof(message));
+    message.CreateReqData = req;
+
+    smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "ERROR_INPUT_PARAMETERS") != NULL);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions);
+    CHECK(smf_tmgi_count() == tmgis);
+    OpenAPI_create_req_data_free(req);
+}
+
+/* TS 29.571 V19.8.0 table 5.9.4.1-1: “At least one of the tmgi IE and ssm IE shall be present.” */
+
+static void check_create_is_refused_as_erroneous(const char *body)
+{
+    cJSON *json = cJSON_Parse(body);
+    OpenAPI_create_req_data_t *req = OpenAPI_create_req_data_parseFromJSON(json);
+    ogs_sbi_message_t message;
+    int sessions = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    int tmgis = smf_tmgi_count();
+
+    cJSON_Delete(json);
+    CHECK(req != NULL);
+    if (!req)
+        return;
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    memset(&message, 0, sizeof(message));
+    message.CreateReqData = req;
+
+    smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "ERROR_INPUT_PARAMETERS") != NULL);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions);
+    CHECK(smf_tmgi_count() == tmgis);
+    OpenAPI_create_req_data_free(req);
+}
+
+static void test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused(void)
+{
+    check_create_is_refused_as_erroneous(
+        "{\"mbsSession\":{\"mbsSessionId\":{\"nid\":\"00000000001\"},\"serviceType\":\"BROADCAST\","
+        "\"snssai\":{\"sst\":1}}}");
+    check_create_is_refused_as_erroneous(
+        "{\"mbsSession\":{\"mbsSessionId\":{\"nid\":\"00000000001\"},\"tmgiAllocReq\":true,"
+        "\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1}}}");
+}
+
 /* TS 29.571 V18.12.0 DateTime (RFC 3339 date-time): the MBS start and termination times of a Create request */
 static void test_date_time(void)
 {
@@ -1680,38 +1868,60 @@ static ogs_pfcp_message_t *build_and_parse_modification(smf_mbs_sess_t *mbs_sess
 /* TS 29.571 MbsQoSReq: "reqMbsArp | Arp | O | 0..1". The MBS QoS Flow Level QoS Parameters of the N2 SM information
  * carry the ARP the AF requested for the flow, and priority 8 without pre-emption for a flow without one. TS 38.413
  * clause 9.3.1.19: Priority Level, Pre-emption Capability and Pre-emption Vulnerability are mandatory. */
-static int arp_of_flow(smf_mbs_sess_t *mbs_sess, long qfi, long *level, long *cap, long *vuln)
+/* The MBS QoS Flow Level QoS Parameters of the flow qfi in the N2 SM information of mbs_sess: the MBS Session Setup or
+ * Modification Request Transfer of a broadcast session, or the MBS Distribution Setup Response Transfer of a multicast
+ * one. NULL when the flow is not there; valid until the next call. */
+static NGAP_QosFlowLevelQosParameters_t *qos_parameters_of_flow(smf_mbs_sess_t *mbs_sess, bool multicast, long qfi)
 {
-    ogs_pkbuf_t *pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
-    NGAP_MBSSessionSetupOrModRequestTransfer_t message;
-    int i, n, found = 0;
+    static NGAP_MBSSessionSetupOrModRequestTransfer_t broadcast;
+    static NGAP_MBS_DistributionSetupResponseTransfer_t distribution;
+    NGAP_MBS_QoSFlowsToBeSetupList_t *list = NULL;
+    ogs_pkbuf_t *pkbuf;
+    int i, n;
 
-    if (!pkbuf)
-        return 0;
-    memset(&message, 0, sizeof(message));
-    CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message, sizeof(message), pkbuf) ==
-            OGS_OK);
-    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
-        NGAP_MBSSessionSetupOrModRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+    ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &broadcast);
+    ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &distribution);
+    memset(&broadcast, 0, sizeof(broadcast));
+    memset(&distribution, 0, sizeof(distribution));
 
-        if (ie->id != NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupModList)
-            continue;
-        for (n = 0; n < ie->value.choice.MBS_QoSFlowsToBeSetupList->list.count; n++) {
-            NGAP_MBS_QoSFlowsToBeSetupItem_t *item = ie->value.choice.MBS_QoSFlowsToBeSetupList->list.array[n];
-            NGAP_AllocationAndRetentionPriority_t *arp =
-                item->mBSqosFlowLevelQosParameters->allocationAndRetentionPriority;
+    if (multicast) {
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess);
+        if (!pkbuf)
+            return NULL;
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &distribution,
+                    sizeof(distribution), pkbuf) == OGS_OK);
+        list = distribution.mBS_QoSFlowsToBeSetupList;
+    } else {
+        pkbuf = ngap_build_mbs_session_setup_or_modification_request_transfer(mbs_sess);
+        if (!pkbuf)
+            return NULL;
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &broadcast, sizeof(broadcast), pkbuf) ==
+                OGS_OK);
+        for (i = 0; i < OGS_ASN_LIST_COUNT(broadcast.protocolIEs); i++) {
+            NGAP_MBSSessionSetupOrModRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(broadcast.protocolIEs, i);
 
-            if (item->mBSqosFlowIdentifier != qfi)
-                continue;
-            *level = arp->priorityLevelARP;
-            *cap = arp->pre_emptionCapability;
-            *vuln = arp->pre_emptionVulnerability;
-            found = 1;
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupModList)
+                list = ie->value.choice.MBS_QoSFlowsToBeSetupList;
         }
     }
-    ogs_asn_free(&asn_DEF_NGAP_MBSSessionSetupOrModRequestTransfer, &message);
     ogs_pkbuf_free(pkbuf);
-    return found;
+
+    for (n = 0; list && n < list->list.count; n++)
+        if (list->list.array[n]->mBSqosFlowIdentifier == qfi)
+            return list->list.array[n]->mBSqosFlowLevelQosParameters;
+    return NULL;
+}
+
+static int arp_of_flow(smf_mbs_sess_t *mbs_sess, bool multicast, long qfi, long *level, long *cap, long *vuln)
+{
+    NGAP_QosFlowLevelQosParameters_t *params = qos_parameters_of_flow(mbs_sess, multicast, qfi);
+
+    if (!params)
+        return 0;
+    *level = params->allocationAndRetentionPriority->priorityLevelARP;
+    *cap = params->allocationAndRetentionPriority->pre_emptionCapability;
+    *vuln = params->allocationAndRetentionPriority->pre_emptionVulnerability;
+    return 1;
 }
 
 static void test_requested_arp(void)
@@ -1732,10 +1942,19 @@ static void test_requested_arp(void)
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
-    CHECK(arp_of_flow(mbs_sess, 1, &level, &cap, &vuln));
+    CHECK(arp_of_flow(mbs_sess, false, 1, &level, &cap, &vuln));
     CHECK(level == 3 && cap == NGAP_Pre_emptionCapability_may_trigger_pre_emption &&
             vuln == NGAP_Pre_emptionVulnerability_pre_emptable);
-    CHECK(arp_of_flow(mbs_sess, 2, &level, &cap, &vuln));
+    CHECK(arp_of_flow(mbs_sess, false, 2, &level, &cap, &vuln));
+    CHECK(level == 8 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    /* the same in the MBS Distribution Setup Response Transfer of a multicast session */
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    CHECK(arp_of_flow(mbs_sess, true, 1, &level, &cap, &vuln));
+    CHECK(level == 3 && cap == NGAP_Pre_emptionCapability_may_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_pre_emptable);
+    CHECK(arp_of_flow(mbs_sess, true, 2, &level, &cap, &vuln));
     CHECK(level == 8 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
             vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
     smf_mbs_sess_release(mbs_sess);
@@ -1749,6 +1968,237 @@ static void test_requested_arp(void)
     CHECK(detail && strstr(detail, "reqMbsArp") != NULL);
     if (info)
         OpenAPI_mbs_service_info_free(info);
+}
+
+/* The GBR QoS Flow Information of a GBR flow: its Maximum and Guaranteed Flow Bit Rates (TS 38.413 clause 9.3.1.10)
+ * are the maxBitRate and guarBitRate of the mbsQoSReq of the flow, in the downlink.
+ * - TS 38.413 V19.4.0 clause 9.3.1.12: "This IE shall be present for GBR QoS flows and is ignored otherwise."
+ */
+static int gbr_of_flow(smf_mbs_sess_t *mbs_sess, bool multicast, long qfi, uint64_t *mfbr_dl, uint64_t *gfbr_dl,
+        uint64_t *mfbr_ul, uint64_t *gfbr_ul)
+{
+    NGAP_QosFlowLevelQosParameters_t *params = qos_parameters_of_flow(mbs_sess, multicast, qfi);
+    NGAP_GBR_QosInformation_t *gbr = params ? params->gBR_QosInformation : NULL;
+
+    if (!gbr)
+        return 0;
+    asn_INTEGER2uint64(&gbr->maximumFlowBitRateDL, mfbr_dl);
+    asn_INTEGER2uint64(&gbr->guaranteedFlowBitRateDL, gfbr_dl);
+    asn_INTEGER2uint64(&gbr->maximumFlowBitRateUL, mfbr_ul);
+    asn_INTEGER2uint64(&gbr->guaranteedFlowBitRateUL, gfbr_ul);
+    return 1;
+}
+
+static bool service_info_is_valid(const char *text, const char **detail)
+{
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_mbs_service_info_t *info = OpenAPI_mbs_service_info_parseFromJSON(json);
+    bool valid;
+
+    cJSON_Delete(json);
+    CHECK(info != NULL);
+    if (!info)
+        return false;
+    *detail = NULL;
+    valid = smf_nmbsmf_mbs_service_info_is_valid(info, detail);
+    OpenAPI_mbs_service_info_free(info);
+    return valid;
+}
+
+/* The MB-SMF takes the QoS of an MBS media component from its mbsQoSReq; the other two ways to give it are refused
+ * with INVALID_MBS_SERVICE_INFO, and so is a component with more than one of them.
+ * - TS 29.571 V19.8.0 table 5.9.4.17-1: “Only one of these attributes may be present.”
+ */
+static void test_media_component_takes_its_qos_from_mbs_qos_req(void)
+{
+    static const char *const qos_req = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    static const char *const no_qos = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1}}}";
+    static const char *const qos_ref = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"qosRef\":\"tv\"}}}";
+    static const char *const media_info =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsMediaInfo\":{\"mbsMedType\":\"VIDEO\"}}}}";
+    static const char *const two_ways =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"qosRef\":\"tv\",\"mbsQoSReq\":{\"5qi\":9}}}}";
+    static const char *const second_without =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"qosRef\":\"tv\"}}}";
+    const char *detail = NULL;
+
+    CHECK(service_info_is_valid(qos_req, &detail));
+    CHECK(service_info_is_valid(no_qos, &detail));
+    CHECK(!service_info_is_valid(qos_ref, &detail) && detail && strstr(detail, "[qosRef]") != NULL);
+    CHECK(!service_info_is_valid(media_info, &detail) && detail && strstr(detail, "[mbsMediaInfo]") != NULL);
+    CHECK(!service_info_is_valid(second_without, &detail) && detail && strstr(detail, "[qosRef]") != NULL);
+    CHECK(!service_info_is_valid(two_ways, &detail) && detail && strstr(detail, "more than one") != NULL);
+}
+
+static void test_requested_flow_bit_rates(void)
+{
+    static const char *const gbr_and_non_gbr =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":4,"
+        "\"guarBitRate\":\"2 Mbps\",\"maxBitRate\":\"4.5 Mbps\"}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":9,\"maxBitRate\":\"1 Mbps\"}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(gbr_and_non_gbr, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    uint64_t mfbr = 0, gfbr = 0, mfbr_ul = 1, gfbr_ul = 1;
+    int multicast;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    for (multicast = 0; multicast <= 1; multicast++) {
+        CHECK(gbr_of_flow(mbs_sess, multicast, 1, &mfbr, &gfbr, &mfbr_ul, &gfbr_ul));
+        CHECK(mfbr == 4500000 && gfbr == 2000000 && mfbr_ul == 0 && gfbr_ul == 0);
+        /* a non-GBR flow has no GBR QoS Flow Information, whatever its mbsQoSReq says */
+        CHECK(qos_parameters_of_flow(mbs_sess, multicast, 2) != NULL);
+        CHECK(!gbr_of_flow(mbs_sess, multicast, 2, &mfbr, &gfbr, &mfbr_ul, &gfbr_ul));
+    }
+
+    /* another maxBitRate of the GBR flow is a change of its QoS: other N2 information */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/1/mbsQoSReq/maxBitRate", "\"8 Mbps\"") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.qos_changed && update.n2_info_changed);
+    CHECK(gbr_of_flow(mbs_sess, false, 1, &mfbr, &gfbr, &mfbr_ul, &gfbr_ul));
+    CHECK(mfbr == 8000000 && gfbr == 2000000);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* a GBR 5QI without its flow bit rates cannot give the GBR QoS Flow Information */
+    CHECK(!service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":82,"
+                "\"maxBitRate\":\"4 Mbps\"}}}}", &detail));
+    CHECK(detail && strstr(detail, "guarBitRate") != NULL);
+    /* TS 29.571 clause 5.5.2, BitRate: two of its examples are 0.125 Gbps and 125000 Kbps */
+    CHECK(service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":1,"
+                "\"guarBitRate\":\"0.125 Gbps\",\"maxBitRate\":\"125000 Kbps\"}}}}", &detail));
+    CHECK(!service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":1,"
+                "\"guarBitRate\":\"2 mbps\",\"maxBitRate\":\"4 Mbps\"}}}}", &detail));
+    CHECK(detail && strstr(detail, "BitRate") != NULL);
+    CHECK(!service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9,"
+                "\"maxBitRate\":\"4Mbps\"}}}}", &detail));
+    CHECK(!service_info_is_valid("{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9,"
+                "\"maxBitRate\":\".5 Mbps\"}}}}", &detail));
+}
+
+/* The Maximum and Guaranteed Bitrate in the downlink of the Create QER of the flow qfi in the N4mb Session
+ * Establishment Request of mbs_sess; 0 for one that is not there. */
+static int create_qer_bit_rates(smf_mbs_sess_t *mbs_sess, uint8_t qfi, uint64_t *mbr, uint64_t *gbr)
+{
+    ogs_pfcp_message_t *msg = build_and_parse_establishment(mbs_sess);
+    ogs_pfcp_session_establishment_request_t *req;
+    ogs_pfcp_bitrate_t rate;
+    int i;
+
+    if (!msg)
+        return 0;
+    req = &msg->pfcp_session_establishment_request;
+    for (i = 0; i < OGS_MAX_NUM_OF_QER && req->create_qer[i].presence; i++) {
+        if (req->create_qer[i].qos_flow_identifier.u8 != qfi)
+            continue;
+        *mbr = *gbr = 0;
+        if (req->create_qer[i].maximum_bitrate.presence) {
+            ogs_pfcp_parse_bitrate(&rate, &req->create_qer[i].maximum_bitrate);
+            *mbr = rate.downlink;
+        }
+        if (req->create_qer[i].guaranteed_bitrate.presence) {
+            ogs_pfcp_parse_bitrate(&rate, &req->create_qer[i].guaranteed_bitrate);
+            *gbr = rate.downlink;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* The Maximum Bitrate in the downlink of the Update QER of the QER qer_id in the N4mb Session Modification Request of
+ * the flow change; 0 for none. */
+static int update_qer_mbr(smf_mbs_sess_t *mbs_sess, const smf_mbs_flow_change_t *change, uint32_t qer_id,
+        uint64_t *mbr)
+{
+    ogs_pfcp_message_t *msg = build_and_parse_modification(mbs_sess, change);
+    ogs_pfcp_session_modification_request_t *req;
+    ogs_pfcp_bitrate_t rate;
+    int i;
+
+    if (!msg)
+        return 0;
+    req = &msg->pfcp_session_modification_request;
+    for (i = 0; i < OGS_MAX_NUM_OF_QER && req->update_qer[i].presence; i++) {
+        if (req->update_qer[i].qer_id.u32 != qer_id || !req->update_qer[i].maximum_bitrate.presence)
+            continue;
+        ogs_pfcp_parse_bitrate(&rate, &req->update_qer[i].maximum_bitrate);
+        *mbr = rate.downlink;
+        return 1;
+    }
+    return 0;
+}
+
+/* The MB-UPF enforces the MFBR of a GBR flow and the MBS Session-AMBR on the only non-GBR flow.
+ * - TS 23.247 V19.3.0 clause 6.6: "Session-AMBR if provided is enforced at MB-UPF but not communicated to NG-RAN."
+ */
+static void test_enforced_bit_rates(void)
+{
+    static const char *const gbr_and_non_gbr =
+        "{\"mbsSessionAmbr\":\"1 Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":4,"
+        "\"guarBitRate\":\"2 Mbps\",\"maxBitRate\":\"4.5 Mbps\"}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    static const char *const two_non_gbr =
+        "{\"mbsSessionAmbr\":\"1 Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":8}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(gbr_and_non_gbr, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    uint64_t mbr = 0, gbr = 0;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    CHECK(create_qer_bit_rates(mbs_sess, 1, &mbr, &gbr));
+    CHECK(mbr == 4500000 && gbr == 2000000);
+    CHECK(create_qer_bit_rates(mbs_sess, 2, &mbr, &gbr));
+    CHECK(mbr == 1000000 && gbr == 0);
+    /* the Session-AMBR is not in the N2 information of the non-GBR flow */
+    CHECK(qos_parameters_of_flow(mbs_sess, false, 2) && !qos_parameters_of_flow(mbs_sess, false, 2)->gBR_QosInformation);
+
+    /* another maxBitRate: an Update QER of the GBR flow */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/1/mbsQoSReq/maxBitRate", "\"8 Mbps\"") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_updated == 1 && update.flow_change.updated[0] == flow_of(mbs_sess, "1")->pdr);
+    CHECK(update_qer_mbr(mbs_sess, &update.flow_change, flow_of(mbs_sess, "1")->pdr->qer->id, &mbr));
+    CHECK(mbr == 8000000);
+    /* without QER Indications, which N4mb has not in the Update QER (TS 29.244 table 7.5.4.5-1) */
+    {
+        ogs_pfcp_message_t *msg = build_and_parse_modification(mbs_sess, &update.flow_change);
+
+        CHECK(msg && msg->pfcp_session_modification_request.update_qer[0].presence &&
+                !msg->pfcp_session_modification_request.update_qer[0].qer_indications.presence);
+    }
+
+    /* another Session-AMBR: an Update QER of the non-GBR flow, nothing for NG-RAN */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsSessionAmbr", "\"3 Mbps\"") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_updated == 1 && update.flow_change.updated[0] == flow_of(mbs_sess, "2")->pdr);
+    CHECK(!update.flow_change.qos_changed && !update.n2_info_changed);
+    CHECK(update_qer_mbr(mbs_sess, &update.flow_change, flow_of(mbs_sess, "2")->pdr->qer->id, &mbr));
+    CHECK(mbr == 3000000);
+
+    /* the same again: nothing to update */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsSessionAmbr", "\"3000 Kbps\"") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_updated == 0);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* two non-GBR flows would have to share a QER: none of them takes the Session-AMBR */
+    mbs_sess = make_session(two_non_gbr, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    CHECK(create_qer_bit_rates(mbs_sess, 1, &mbr, &gbr) && mbr == 0);
+    CHECK(create_qer_bit_rates(mbs_sess, 2, &mbr, &gbr) && mbr == 0);
+    smf_mbs_sess_release(mbs_sess);
+
+    CHECK(!service_info_is_valid("{\"mbsSessionAmbr\":\"1Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"
+                "\"mbsQoSReq\":{\"5qi\":9}}}}", &detail));
+    CHECK(detail && strstr(detail, "mbsSessionAmbr") != NULL);
 }
 
 static void test_update(void)
@@ -1986,6 +2436,142 @@ static void test_update(void)
 /* TS 29.532 V18.6.0 cl. 5.3.2.3.1 step 2b: "If the MBS service area received in the request cannot be entirely
  * covered by the MB-SMF service area, the MB-SMF shall reduce the MBS service area to be within the MB-SMF service
  * area and continue the Update service operation using the reduced MBS service area." */
+/* The Flow Description of SDF filter j of a Create PDR, or "" */
+static const char *create_pdr_flow_description(ogs_pfcp_tlv_create_pdr_t *create_pdr, int j)
+{
+    static char text[256];
+    ogs_pfcp_sdf_filter_t sdf;
+
+    text[0] = '\0';
+    if (!create_pdr->pdi.sdf_filter[j].presence)
+        return text;
+    memset(&sdf, 0, sizeof(sdf));
+    if (ogs_pfcp_parse_sdf_filter(&sdf, (ogs_tlv_octet_t *)&create_pdr->pdi.sdf_filter[j]) > 0 && sdf.fd &&
+            sdf.flow_description_len < sizeof(text)) {
+        memcpy(text, sdf.flow_description, sdf.flow_description_len);
+        text[sdf.flow_description_len] = '\0';
+    }
+    return text;
+}
+
+/* The Create PDR of the PDR pdr_id in the parsed request, or NULL */
+static ogs_pfcp_tlv_create_pdr_t *create_pdr_of(ogs_pfcp_tlv_create_pdr_t *create_pdr, int max, uint16_t pdr_id)
+{
+    int i;
+
+    for (i = 0; i < max && create_pdr[i].presence; i++)
+        if (create_pdr[i].pdr_id.presence && create_pdr[i].pdr_id.u16 == pdr_id)
+            return &create_pdr[i];
+    return NULL;
+}
+
+/* TS 29.571 MbsMediaComp, mbsFlowDescs: "Contains the flow description for the MBS Downlink IP flow(s)." The PDR of
+ * each MBS QoS flow carries them as SDF filters (TS 29.244 table 7.5.2.2-2), and a PDR without filters, which matches
+ * every packet, is looked up after those with filters (TS 29.244 clause 5.2.1: "Only the highest precedence PDR
+ * matching the packet shall be selected"). */
+static void test_flow_sdf_filters(void)
+{
+    static const char *const serv_info =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 232.1.1.1 5004\"],"
+        "\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"3\":{\"mbsMedCompNum\":3,\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 232.1.1.1 5006\","
+        "\"permit out 17 from 10.0.0.1 to 232.1.1.1 5008\"],\"mbsQoSReq\":{\"5qi\":9}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_tlv_create_pdr_t *pdr1, *pdr2, *pdr3;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(count_flows(mbs_sess) == 3);
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_establishment_request_t *req = &msg->pfcp_session_establishment_request;
+
+        pdr1 = create_pdr_of(req->create_pdr, OGS_ARRAY_SIZE(req->create_pdr), flow_of(mbs_sess, "1")->pdr->id);
+        pdr2 = create_pdr_of(req->create_pdr, OGS_ARRAY_SIZE(req->create_pdr), flow_of(mbs_sess, "2")->pdr->id);
+        pdr3 = create_pdr_of(req->create_pdr, OGS_ARRAY_SIZE(req->create_pdr), flow_of(mbs_sess, "3")->pdr->id);
+        CHECK(pdr1 && pdr2 && pdr3);
+        if (pdr1 && pdr2 && pdr3) {
+            CHECK(!pdr1->pdi.sdf_filter[0].presence);
+            CHECK(strcmp(create_pdr_flow_description(pdr2, 0), "permit out 17 from 10.0.0.1 to 232.1.1.1 5004") == 0);
+            CHECK(!pdr2->pdi.sdf_filter[1].presence);
+            CHECK(strcmp(create_pdr_flow_description(pdr3, 0), "permit out 17 from 10.0.0.1 to 232.1.1.1 5006") == 0);
+            CHECK(strcmp(create_pdr_flow_description(pdr3, 1), "permit out 17 from 10.0.0.1 to 232.1.1.1 5008") == 0);
+            CHECK(!pdr3->pdi.sdf_filter[2].presence);
+            /* a lower value is a higher precedence */
+            CHECK(pdr2->precedence.u32 < pdr1->precedence.u32 && pdr3->precedence.u32 < pdr1->precedence.u32);
+            CHECK(pdr2->precedence.u32 != pdr3->precedence.u32);
+        }
+    }
+
+    /* a media component with a flow description comes: its Create PDR carries it, before the PDR without filters */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/4",
+            "{\"mbsMedCompNum\":4,\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 232.1.1.1 5010\"],"
+            "\"mbsQoSReq\":{\"5qi\":9}}") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_added == 1);
+    if (update.flow_change.num_added == 1) {
+        ogs_pfcp_tlv_create_pdr_t *pdr4;
+
+        msg = build_and_parse_modification(mbs_sess, &update.flow_change);
+        CHECK(msg != NULL);
+        pdr4 = msg ? &msg->pfcp_session_modification_request.create_pdr[0] : NULL;
+        CHECK(pdr4 && pdr4->presence);
+        if (pdr4 && pdr4->presence)
+            CHECK(strcmp(create_pdr_flow_description(pdr4, 0), "permit out 17 from 10.0.0.1 to 232.1.1.1 5010") == 0);
+        CHECK(flow_of(mbs_sess, "4")->pdr->precedence < flow_of(mbs_sess, "1")->pdr->precedence);
+        CHECK(flow_of(mbs_sess, "4")->pdr->precedence > flow_of(mbs_sess, "3")->pdr->precedence);
+    }
+
+    /* a flow that stays keeps the filters the MB-UPF has, and its PDR still points to them */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "8") == SMF_MBS_UPDATE_OK);
+    {
+        smf_mbs_qos_flow_t *flow = flow_of(mbs_sess, "2");
+
+        CHECK(flow && flow->num_of_flow_desc == 1 && flow->pdr->num_of_flow == 1 &&
+                flow->pdr->flow[0].description == flow->flow_desc[0] &&
+                strcmp(flow->flow_desc[0], "permit out 17 from 10.0.0.1 to 232.1.1.1 5004") == 0);
+    }
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/2/mbsFlowDescs/0", "\"permit out 17 from 10.0.0.1 to 232.1.1.1 6000\"") ==
+            SMF_MBS_UPDATE_OK);
+    {
+        smf_mbs_qos_flow_t *flow = flow_of(mbs_sess, "2");
+
+        CHECK(flow && flow->num_of_flow_desc == 1 && flow->pdr->flow[0].description == flow->flow_desc[0] &&
+                strcmp(flow->flow_desc[0], "permit out 17 from 10.0.0.1 to 232.1.1.1 5004") == 0);
+    }
+
+    smf_mbs_sess_release(mbs_sess);
+
+    /* more flow descriptions in one media component than the SDF filters of one PDR */
+    {
+        char text[2048];
+        size_t len;
+        int i;
+        cJSON *json;
+        OpenAPI_mbs_service_info_t *info;
+
+        len = (size_t)snprintf(text, sizeof(text), "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsFlowDescs\":[");
+        for (i = 0; i <= OGS_MAX_NUM_OF_FLOW_IN_PDR; i++)
+            len += (size_t)snprintf(text + len, sizeof(text) - len, "%s\"permit out 17 from 10.0.0.1 to 232.1.1.1 %d\"",
+                    i ? "," : "", 5000 + i);
+        snprintf(text + len, sizeof(text) - len, "],\"mbsQoSReq\":{\"5qi\":9}}}}");
+        json = cJSON_Parse(text);
+        info = OpenAPI_mbs_service_info_parseFromJSON(json);
+        cJSON_Delete(json);
+        CHECK(info != NULL);
+        if (info) {
+            CHECK(smf_nmbsmf_mbs_flow_descriptions_check(info, &detail) == SMF_NMBSMF_FLOW_DESC_TOO_MANY);
+            OpenAPI_mbs_service_info_free(info);
+        }
+    }
+}
+
 static void test_update_reduced_area(void)
 {
     ogs_mbs_service_area_t *saved = smf_self()->mbs_service_area;
@@ -2066,13 +2652,501 @@ static void test_amf_entries(void)
     smf_mbs_sess_release(mbs_sess);     /* the entries go with the session */
 }
 
+/* TS 23.527 V18.6.0 clause 8.4.1.1: "the MB-SMF stores in its multicast MBS session context the NF Instance ID of each AMF
+ * involved in the establishment of shared delivery to enable subsequent signalling towards these AMFs." and clause 8.4.1.2:
+ * "the MB-SMF stores, for each AMF involved in the establishment of shared delivery, the list of NG-RAN Node IDs having
+ * shared delivery established through the AMF." TS 29.532 V19.3.0 clause 5.3.2.5.1: "If the Leave indication was received
+ * in the request, the MB-SMF shall remove the information of the AMF from the context of the multicast MBS session." The
+ * request is parsed from its JSON as the handler receives it. */
+static OpenAPI_nmbsmf_context_update_req_data_t *context_update_request(
+        const char *amf_instance_id, const char *ran_node_id_json, bool leave)
+{
+    char text[640];
+    cJSON *json;
+    OpenAPI_nmbsmf_context_update_req_data_t *request;
+
+    snprintf(text, sizeof(text),
+            "{\"nfcInstanceId\":\"%s\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\","
+            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}%s%s%s}",
+            amf_instance_id,
+            ran_node_id_json ? ",\"ranNodeId\":" : "", ran_node_id_json ? ran_node_id_json : "",
+            leave ? ",\"leaveInd\":true" : "");
+    json = cJSON_Parse(text);
+    request = json ? OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(json) : NULL;
+    if (json) cJSON_Delete(json);
+    return request;
+}
+
+static void test_shared_delivery_of_a_multicast_session(void)
+{
+    static const char *const ran_1 =
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
+    static const char *const ran_2 =
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
+    static const char *const ran_3 =
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000003\"}}";
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    OpenAPI_nmbsmf_context_update_req_data_t *request;
+    smf_mbs_shared_node_t *node;
+    char *text;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    CHECK(ogs_list_empty(&mbs_sess->shared_node_list));
+
+    /* NG-RAN 1 and 2 establish shared delivery through AMF 1, NG-RAN 3 through AMF 2 */
+    request = context_update_request("amf-1", ran_1, false);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    request = context_update_request("amf-1", ran_2, false);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    request = context_update_request("amf-2", ran_3, false);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 3);
+
+    /* the list of NG-RAN Node IDs of an AMF, and the instance of the AMF, are the ones the requests named */
+    request = context_update_request("amf-1", ran_1, false);
+    text = request ? smf_mbs_ran_id_text(request->ran_node_id) : NULL;
+    node = text ? smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", text) : NULL;
+    CHECK(node != NULL && strcmp(node->amf_instance_id, "amf-1") == 0);
+    /* a repeated request adds nothing */
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 3);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    if (text) ogs_free(text);
+
+    /* a node that establishes through another AMF as well is in the list of that AMF too (each AMF has its list) */
+    request = context_update_request("amf-2", ran_1, false);
+    text = request ? smf_mbs_ran_id_text(request->ran_node_id) : NULL;
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_STORED);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    CHECK(text && smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", text) != NULL);
+    CHECK(text && smf_mbs_sess_shared_node_find(mbs_sess, "amf-2", text) != NULL);
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 4);
+    if (text) ogs_free(text);
+
+    /* a request that names no NG-RAN node and carries no leave indication stores nothing */
+    request = context_update_request("amf-1", NULL, false);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_UNCHANGED);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 4);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+
+    /* the leave indication of AMF 2 removes it and the nodes that are with it, and nothing else */
+    request = context_update_request("amf-2", NULL, true);
+    CHECK(request != NULL && request->is_leave_ind && request->leave_ind);
+    if (request) {
+        CHECK(smf_nmbsmf_take_shared_delivery(mbs_sess, request) == SMF_MBS_SHARED_LEFT);
+        OpenAPI_nmbsmf_context_update_req_data_free(request);
+    }
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 2);
+    ogs_list_for_each(&mbs_sess->shared_node_list, node)
+        CHECK(strcmp(node->amf_instance_id, "amf-1") == 0);
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The answer of the MB-SMF to a ContextUpdate of the AMF "amf-1" for NG-RAN node 000001, of the MBS session of TMGI
+ * C0DE01, with the Area Session ID \p area_session_id (none when negative) and the leave indication if \p leave */
+static void context_update_for_area(int area_session_id, bool leave)
+{
+    char text[512], area[32] = "";
+    cJSON *json;
+    ogs_sbi_message_t message;
+
+    if (area_session_id >= 0)
+        snprintf(area, sizeof(area), ",\"areaSessionId\":%d", area_session_id);
+    snprintf(text, sizeof(text),
+            "{\"nfcInstanceId\":\"amf-1\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"C0DE01\","
+            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},\"ranNodeId\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}%s%s}", area, leave ? ",\"leaveInd\":true" : "");
+    json = cJSON_Parse(text);
+    memset(&message, 0, sizeof(message));
+    message.NmbsmfContextUpdateReqData = json ? OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(json) : NULL;
+    if (json) cJSON_Delete(json);
+    CHECK(message.NmbsmfContextUpdateReqData != NULL);
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    tmgi_answer_body[0] = 0;
+    if (message.NmbsmfContextUpdateReqData) {
+        smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&tmgi_stream, &message);
+        OpenAPI_nmbsmf_context_update_req_data_free(message.NmbsmfContextUpdateReqData);
+    }
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.5.1: "The ContextUpdate service operation shall be used to start or terminate MBS data
+ * reception of a multicast MBS session, or for a location dependent multicast MBS session, for the part of an MBS session
+ * within an MBS service area."; clause 6.2.6.2.5, areaSessionId: "This IE shall be present if this is a location dependent
+ * multicast MBS session."; clause 6.2.3.2.4.2.2: "UNKNOWN_MBS_SERVICE_AREA, if the MBS Area Session ID in the request cannot
+ * be found for a location dependent MBS session." Two parts of one location dependent multicast MBS session, with Area
+ * Session IDs 1 and 2: the request for Area Session ID 2 is answered with the C-TEID of that part and its AMF is stored
+ * there; Area Session ID 3 is answered 404 UNKNOWN_MBS_SERVICE_AREA, no Area Session ID 400 MANDATORY_IE_MISSING. */
+static void test_context_update_takes_the_part_of_its_area_session_id(void)
+{
+    static ogs_tmgi_t tmgi;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    cJSON *json = cJSON_Parse(serv_info_2_text);
+    OpenAPI_mbs_service_info_t *info = OpenAPI_mbs_service_info_parseFromJSON(json);
+    smf_mbs_qos_flow_t *flow;
+    int i;
+
+    cJSON_Delete(json);
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"C0DE01";
+    ogs_plmn_id_build(&tmgi.plmn_id, 1, 1, 2);
+    part[0] = create_session(&tmgi, false, true, "1", NULL, &result);
+    part[1] = create_session(&tmgi, false, true, "2", NULL, &result);
+    CHECK(part[0] && part[1] && part[0]->area_session_id == 1 && part[1]->area_session_id == 2);
+    if (!part[0] || !part[1]) {
+        OpenAPI_mbs_service_info_free(info);
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        ogs_free(part[i]->service_type);
+        part[i]->service_type = ogs_strdup("MULTICAST");
+        smf_mbs_qos_flows_from_service_info(info, &part[i]->mbs_qos_flow_list);
+        ogs_list_for_each(&part[i]->mbs_qos_flow_list, flow)
+            flow->qfi = 1;
+        part[i]->ll_ssm.src_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+        part[i]->ll_ssm.dest_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001 + i);
+        part[i]->c_teid = i ? 0x9a3b0001 : 0x101;
+    }
+    OpenAPI_mbs_service_info_free(info);
+
+    context_update_for_area(2, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(strstr(tmgi_answer_body, "\"cTeid\":2587557889") != NULL);
+    CHECK(ogs_list_count(&part[1]->shared_node_list) == 1 && ogs_list_empty(&part[0]->shared_node_list));
+
+    context_update_for_area(3, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(strstr(tmgi_answer_body, "UNKNOWN_MBS_SERVICE_AREA") != NULL);
+
+    context_update_for_area(-1, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
+    CHECK(ogs_list_count(&part[1]->shared_node_list) == 1 && ogs_list_empty(&part[0]->shared_node_list));
+
+    /* TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the
+     * MB-SMF." A part in release, or a part that is not multicast, is answered so and its AMF is not stored; the leave
+     * of an AMF from a part in release is taken. */
+    part[0]->release_triggered = true;
+    context_update_for_area(1, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(strstr(tmgi_answer_body, "UNKNOWN_MBS_SESSION") != NULL);
+    CHECK(ogs_list_empty(&part[0]->shared_node_list));
+    context_update_for_area(1, true);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    part[0]->release_triggered = false;
+    ogs_free(part[0]->service_type);
+    part[0]->service_type = ogs_strdup("BROADCAST");
+    context_update_for_area(1, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(strstr(tmgi_answer_body, "UNKNOWN_MBS_SESSION") != NULL);
+    CHECK(ogs_list_empty(&part[0]->shared_node_list));
+
+    smf_mbs_sess_release(part[0]);
+    smf_mbs_sess_release(part[1]);
+}
+
+/* TS 29.532 V19.3.0 clause 6.2.6.2.6, cTeid (Uint32): "When present, it shall contain the Common TEID allocated by the
+ * MB-UPF."; TS 29.571 V19.8.0 clause 5.2.2, Uint32: "Integer where the allowed values correspond to the value range of an
+ * unsigned 32-bit integer". The largest C-TEID is written and read as it is. */
+static void test_context_update_answer_keeps_a_c_teid_of_32_bits(void)
+{
+    OpenAPI_nmbsmf_context_update_rsp_data_t *answer, *read = NULL;
+    cJSON *json;
+    char *text = NULL;
+
+    answer = OpenAPI_nmbsmf_context_update_rsp_data_create(NULL, true, 0xffffffffU, NULL);
+    json = answer ? OpenAPI_nmbsmf_context_update_rsp_data_convertToJSON(answer) : NULL;
+    if (json) {
+        text = cJSON_PrintUnformatted(json);
+        read = OpenAPI_nmbsmf_context_update_rsp_data_parseFromJSON(json);
+        cJSON_Delete(json);
+    }
+    CHECK(text && strstr(text, "\"cTeid\":4294967295") != NULL);
+    CHECK(read && read->is_c_teid && (uint32_t)read->c_teid == 0xffffffffU && read->c_teid > 0);
+    if (text) cJSON_free(text);
+    if (read) OpenAPI_nmbsmf_context_update_rsp_data_free(read);
+    if (answer) OpenAPI_nmbsmf_context_update_rsp_data_free(answer);
+}
+
+static const char *const ran_a_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
+static const char *const ran_b_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
+
+/* TS 38.413 V19.4.0 clause 9.3.5.13: the Multicast Session Update Request Transfer holds the MBS Session ID and the MBS
+ * Service Area, in the arm of a location dependent session with its Area Session ID (clause 9.3.1.208). Whether \p transfer
+ * carries the TMGI and the TAIs of \p mbs_sess; the TMGI read goes to \p got. */
+static bool update_transfer_has_area(ogs_pkbuf_t *transfer, smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *got)
+{
+    NGAP_MulticastSessionUpdateRequestTransfer_t t;
+    NGAP_MBS_SessionID_t *session_id = NULL;
+    NGAP_MBS_ServiceArea_t *area = NULL;
+    NGAP_MBS_ServiceAreaInformation_t *info = NULL;
+    bool ok = false;
+    int i;
+
+    memset(&t, 0, sizeof(t));
+    if (ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &t, sizeof(t), transfer) != OGS_OK)
+        return false;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(t.protocolIEs); i++) {
+        NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(t.protocolIEs, i);
+
+        if (ie->value.present == NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_SessionID)
+            session_id = ie->value.choice.MBS_SessionID;
+        else if (ie->value.present == NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_ServiceArea)
+            area = ie->value.choice.MBS_ServiceArea;
+    }
+    if (area && mbs_sess->location_dependent && area->present == NGAP_MBS_ServiceArea_PR_locationdependent &&
+            area->choice.locationdependent->list.count == 1 &&
+            area->choice.locationdependent->list.array[0]->mBS_AreaSessionID == mbs_sess->area_session_id)
+        info = area->choice.locationdependent->list.array[0]->mBS_ServiceAreaInformation;
+    if (area && !mbs_sess->location_dependent && area->present == NGAP_MBS_ServiceArea_PR_locationindependent)
+        info = area->choice.locationindependent;
+    if (session_id && session_id->tMGI.size == 6 && info && info->mBS_ServiceAreaTAIList &&
+            info->mBS_ServiceAreaTAIList->list.count == count_tais(mbs_sess)) {
+        ogs_ngap_ASN_to_5gs_tmgi(&session_id->tMGI, got);
+        ok = ogs_strcasecmp(got->mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &t);
+    return ok;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM
+ * Information (Activation, TMGI)) to the AMF" and clause 7.2.5.3 step 5: "the MB-SMF sends Namf_MBSCommunication_N2MessageTransfer
+ * Request (TMGI, N2 SM information (Deactivation, TMGI)) to the AMFs." TS 29.518 V19.8.0 table 6.6.6.2.2-1: mbsSessionId (M),
+ * areaSessionId (O), n2MbsSmInfo (M); TS 38.413 V19.4.0 clauses 9.3.5.11 and 9.3.5.12: the transfers hold "MBS Session ID | M".
+ * The request is read as the AMF reads it (ogs_sbi_parse_request(): the JSON part and the part n2MbsSmInfo refers to). */
+static void check_n2_transfer_request(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ie_type, bool has_area,
+        int area, const char *amf_id, int num_of_ran, const char *first_gnb_value)
+{
+    smf_namf_n2_transfer_param_t param;
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *data;
+    ogs_pkbuf_t *transfer;
+    ogs_tmgi_t got;
+
+    memset(&param, 0, sizeof(param));
+    param.ngap_ie_type = ie_type;
+    param.amf_instance_id = amf_id;
+    param.area = ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
+    request = smf_namf_mbs_comm_build_n2_message_transfer(mbs_sess, &param);
+    CHECK(request != NULL);
+    if (!request)
+        return;
+
+    /* the path the AMF's server receives it on (the client sets it when it sends) */
+    request->h.uri = ogs_strdup("/namf-mbs-comm/v1/n2-messages/transfer");
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    CHECK(parsed.h.method && strcmp(parsed.h.method, OGS_SBI_HTTP_METHOD_POST) == 0);
+    CHECK(parsed.h.service.name && strcmp(parsed.h.service.name, "namf-mbs-comm") == 0);
+    CHECK(parsed.h.resource.component[0] && strcmp(parsed.h.resource.component[0], "n2-messages") == 0);
+    CHECK(parsed.h.resource.component[1] && strcmp(parsed.h.resource.component[1], "transfer") == 0);
+    data = parsed.MbsN2MessageTransferReqData;
+    CHECK(data != NULL && data->mbs_session_id && data->mbs_session_id->tmgi && data->n2_mbs_sm_info);
+    if (data && data->mbs_session_id && data->mbs_session_id->tmgi && data->n2_mbs_sm_info) {
+        CHECK(strcasecmp(data->mbs_session_id->tmgi->mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0);
+        CHECK(data->mbs_session_id->ssm == NULL);
+        CHECK(data->is_area_session_id == has_area && (!has_area || data->area_session_id == area));
+        /* TS 23.527 V18.6.0 clause 8.4.1.2: the list of the NG-RAN Node IDs of the AMF of the request, a notification URI,
+         * and RAN-ID-LIST indicated in supportedFeatures */
+        CHECK(data->ran_node_id_list != NULL && data->ran_node_id_list->count == num_of_ran);
+        if (data->ran_node_id_list && data->ran_node_id_list->count == num_of_ran && num_of_ran > 0) {
+            OpenAPI_global_ran_node_id_t *first = data->ran_node_id_list->first->data;
+
+            CHECK(first && first->g_nb_id && first->g_nb_id->g_nb_value &&
+                    strcmp(first->g_nb_id->g_nb_value, first_gnb_value) == 0);
+        }
+        CHECK(data->notify_uri != NULL && strstr(data->notify_uri, "/namf-mbs-comm/v1/mbs-comm-notify") != NULL);
+        CHECK(data->supported_features != NULL && strcmp(data->supported_features, "1") == 0);
+        CHECK(data->n2_mbs_sm_info->ngap_ie_type == ie_type);
+        CHECK(data->n2_mbs_sm_info->ngap_data && data->n2_mbs_sm_info->ngap_data->content_id);
+        transfer = data->n2_mbs_sm_info->ngap_data && data->n2_mbs_sm_info->ngap_data->content_id ?
+            ogs_sbi_find_part_by_content_id(&parsed, data->n2_mbs_sm_info->ngap_data->content_id) : NULL;
+        CHECK(transfer != NULL);
+        if (transfer) {
+            ogs_pkbuf_t *copy = ogs_pkbuf_alloc(NULL, transfer->len);
+            bool same = false;
+
+            memset(&got, 0, sizeof(got));
+            ogs_pkbuf_put_data(copy, transfer->data, transfer->len);
+            if (ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ) {
+                NGAP_MulticastSessionActivationRequestTransfer_t t;
+
+                memset(&t, 0, sizeof(t));
+                if (ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &t, sizeof(t), copy) == OGS_OK &&
+                        t.mBS_SessionID && t.mBS_SessionID->tMGI.size == 6) {
+                    ogs_ngap_ASN_to_5gs_tmgi(&t.mBS_SessionID->tMGI, &got);
+                    same = ogs_strcasecmp(got.mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0;
+                }
+                ogs_asn_free(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &t);
+            } else if (ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ) {
+                same = update_transfer_has_area(copy, mbs_sess, &got);
+            } else {
+                NGAP_MulticastSessionDeactivationRequestTransfer_t t;
+
+                memset(&t, 0, sizeof(t));
+                if (ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &t, sizeof(t), copy) == OGS_OK &&
+                        t.mBS_SessionID && t.mBS_SessionID->tMGI.size == 6) {
+                    ogs_ngap_ASN_to_5gs_tmgi(&t.mBS_SessionID->tMGI, &got);
+                    same = ogs_strcasecmp(got.mbs_service_id, mbs_sess->tmgi->mbs_service_id) == 0;
+                }
+                ogs_asn_free(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &t);
+            }
+            CHECK(same);
+            if (got.mbs_service_id)
+                ogs_free(got.mbs_service_id);
+        }
+    }
+    CHECK(parsed.num_of_part == 1);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+}
+
+static void test_multicast_n2_message_transfer(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_namf_n2_transfer_param_t param;
+    const char *ids[4];
+    smf_mbs_shared_node_t *node;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+
+    /* NG-RAN nodes 000001 and 000002 established shared delivery through AMF 1, 000003 through AMF 2 */
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_b_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-2",
+            "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000003\"}}");
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, false, 0, "amf-1", 2, "000001");
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, 0, "amf-2", 1, "000003");
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, false, 0, "amf-1", 2, "000001");
+    /* a location dependent session names its area */
+    mbs_sess->location_dependent = true;
+    mbs_sess->area_session_id = 3;
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, true, 3, "amf-1", 2, "000001");
+    check_n2_transfer_request(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, true, 3, "amf-1", 2, "000001");
+
+    /* a type with no transfer: nothing is sent for it */
+    memset(&param, 0, sizeof(param));
+    param.ngap_ie_type = OpenAPI_mbs_ngap_ie_type_NULL;
+    param.amf_instance_id = "amf-1";
+    CHECK(smf_namf_mbs_comm_build_n2_message_transfer(mbs_sess, &param) == NULL);
+
+    /* the AMFs of the shared delivery, each once, in the order stored */
+    CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 4) == 2);
+    CHECK(strcmp(ids[0], "amf-1") == 0 && strcmp(ids[1], "amf-2") == 0);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", "ran-c");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-3", "ran-a");
+    CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 4) == 3);
+    CHECK(strcmp(ids[0], "amf-1") == 0 && strcmp(ids[1], "amf-2") == 0 && strcmp(ids[2], "amf-3") == 0);
+    /* more AMFs than room: all are counted, the first ones are given */
+    CHECK(smf_mbs_sess_shared_amf_instances(mbs_sess, ids, 2) == 3 && strcmp(ids[1], "amf-2") == 0);
+    node = ogs_list_first(&mbs_sess->shared_node_list);
+    CHECK(node != NULL);
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* TS 23.527 V18.6.0 clause 8.4.1.2: "To enable the MB-SMF to be notified about this failure and to remove the NG RAN node ID from
+ * its MBS session context, the MB-SMF shall include a notification URI in every Namf_MBSCommunication_N2MessageTransfer Request
+ * it sends". The notification is read as the MB-SMF receives it (ogs_sbi_parse_request() of a POST to its callback resource):
+ * TS 29.518 V19.8.0 table 6.6.6.2.5-1, mbsSessionId, areaSessionId, failureList (RanFailure: ranId, ranFailureCause or
+ * ranFailureIndication). */
+static void test_mbs_comm_notification(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+    char *mcc, *mnc, text[1200];
+    const char *ran_c =
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000003\"}}";
+    int removed;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_b_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-2", ran_b_text);
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-2", ran_c);
+
+    mcc = ogs_plmn_id_mcc_string(&mbs_sess->tmgi->plmn_id);
+    mnc = ogs_plmn_id_mnc_string(&mbs_sess->tmgi->plmn_id);
+    snprintf(text, sizeof(text),
+            "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"%s\",\"mnc\":\"%s\"}}},"
+            "\"failureList\":[{\"ranId\":%s,\"ranFailureCause\":{\"group\":0,\"value\":3}}],"
+            "\"notifyCorrelationId\":\"corr-1\"}", mbs_sess->tmgi->mbs_service_id, mcc, mnc, ran_b_text);
+    ogs_free(mcc);
+    ogs_free(mnc);
+
+    request = ogs_sbi_request_new();
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/namf-mbs-comm/v1/mbs-comm-notify");
+    request->http.content = ogs_strdup(text);
+    request->http.content_length = strlen(text);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    CHECK(parsed.MbsCommNotification != NULL);
+    if (parsed.MbsCommNotification) {
+        /* the node is out of the lists of both AMFs; the others stay */
+        removed = smf_namf_take_mbs_comm_notification(parsed.MbsCommNotification);
+        CHECK(removed == 2);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 2);
+        CHECK(smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", ran_a_text) != NULL);
+        CHECK(smf_mbs_sess_shared_node_find(mbs_sess, "amf-2", ran_c) != NULL);
+        /* a second notification of the same node finds nothing to remove */
+        CHECK(smf_namf_take_mbs_comm_notification(parsed.MbsCommNotification) == 0);
+        /* a session that no multicast session has: not found */
+        ogs_free(parsed.MbsCommNotification->mbs_session_id->tmgi->mbs_service_id);
+        parsed.MbsCommNotification->mbs_session_id->tmgi->mbs_service_id = ogs_strdup("ABCDEF");
+        CHECK(smf_namf_take_mbs_comm_notification(parsed.MbsCommNotification) == -1);
+        CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 2);
+    }
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.518 V18.14.0 cl. 5.6.2.3: the ContextUpdate "shall send a POST request targeting the individual Broadcast
  * MBS session context resource", with "N2 MBS Session Management container", "updated MBS service area, for a
  * Local broadcast MBS session; updated list of Area Session ID and related MBS service area, for a Location
  * dependent broadcast MBS session" and "the n2MbsInfoChangeInd IE set to "true" or "false""; the resource is
  * mbs-contexts/{mbsContextRef}/update (table 6.5.3.2.4.1-1, POST). */
-static const char *const ran_a_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
-static const char *const ran_b_text = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
 
 static void test_context_update_request(void)
 {
@@ -2262,6 +3336,60 @@ static smf_mbs_sess_t *session_with_ssm(const char *dest, const char *src)
     return mbs_sess;
 }
 
+/* TS 29.571 table 5.9.4.6-1: "Represents the DNN Write-Only: true", and so the S-NSSAI, the SSM and anyUeInd: the
+ * MBS session of the Create response leaves them out. serviceType, Write-Only too, stays (the encoder needs it). */
+static void test_representation_leaves_out_write_only_attributes(void)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    ogs_ssm_t *ssm = ogs_calloc(1, sizeof(*ssm));
+    smf_mbs_sess_t *mbs_sess;
+    OpenAPI_ext_mbs_session_t *rep;
+    cJSON *json, *id;
+
+    CHECK(tmgi != NULL);
+    if (!tmgi) return;
+    ssm->dest_ip_addr.ipv4 = 1;
+    ssm->dest_ip_addr.len = OGS_IPV4_LEN;
+    ssm->dest_ip_addr.addr = htobe32(0xe8010101);
+    ssm->src_ip_addr.ipv4 = 1;
+    ssm->src_ip_addr.len = OGS_IPV4_LEN;
+    ssm->src_ip_addr.addr = htobe32(0x0a000001);
+    mbs_sess = smf_mbs_sess_create(tmgi, false, ssm, "MULTICAST", NULL, NULL, false, NULL);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_list_init(&mbs_sess->mbs_qos_flow_list);
+    ogs_list_init(&mbs_sess->mbs_fsa_id_list);
+    CHECK(mbs_sess->mbs_session_id.is_ssm);
+    mbs_sess->dnn = ogs_strdup("mbs");
+    mbs_sess->has_s_nssai = true;
+    mbs_sess->s_nssai.sst = 1;
+    mbs_sess->s_nssai.sd = ogs_s_nssai_sd_from_string("000001");
+    mbs_sess->any_ue_ind = true;
+
+    rep = smf_mbs_sess_build_representation(mbs_sess, NULL, NULL);
+    CHECK(rep != NULL);
+    json = rep ? OpenAPI_ext_mbs_session_convertToJSON(rep) : NULL;
+    CHECK(json != NULL);
+    if (json) {
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "dnn"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "snssai"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "ssm"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "anyUeInd"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "tmgiAllocReq"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "ingressTunAddrReq"));
+        CHECK(!cJSON_GetObjectItemCaseSensitive(json, "mbsServiceArea"));
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "serviceType"));
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "tmgi"));
+        /* the SSM that identifies the session is not the ssm attribute */
+        id = cJSON_GetObjectItemCaseSensitive(json, "mbsSessionId");
+        CHECK(id && cJSON_GetObjectItemCaseSensitive(id, "ssm"));
+        cJSON_Delete(json);
+    }
+    if (rep)
+        OpenAPI_ext_mbs_session_free(rep);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.244 V18.10.0 figures 8.2.137-1 (IP Multicast Address) and 8.2.138-1 (Source IP Address): octet 5 holds the
  * flags (IP Multicast Address: V6 bit 1, V4 bit 2; Source IP Address: V6 bit 1, V4 bit 2, MPL bit 3), and the
  * address fields follow it with no gap; an IPv6 address is 16 octets starting at octet 6. */
@@ -2362,6 +3490,90 @@ static void free_event_list(OpenAPI_list_t *list)
 
 /* TS 29.532 V18.6.0 cl. 5.3.2.6.2 / 5.3.2.8.1 and TS 29.571 V18.12.0 5.9.4.7 to 5.9.4.10: a status subscription of
  * an MBS session, the events it can be about, and the StatusNotify that reports one. */
+/* The MBS session that a UE names by its SSM in the Requested MBS container: the source and the destination
+ * address both match. */
+static void test_mbs_session_found_by_its_ssm(void)
+{
+    smf_mbs_sess_t *v4 = session_with_ssm("232.1.2.3", "10.0.0.9");
+    smf_mbs_sess_t *v6 = session_with_ssm("ff3e::1234", "2001:db8::1");
+    ogs_ssm_t ssm;
+
+    CHECK(v4 != NULL && v6 != NULL);
+    if (!v4 || !v6) return;
+
+    memset(&ssm, 0, sizeof(ssm));
+    ssm = *v4->ssm;
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == v4);
+    ssm = *v6->ssm;
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == v6);
+
+    /* another source, another destination, and the source and the destination swapped */
+    ssm = *v4->ssm;
+    ssm.src_ip_addr.addr ^= htobe32(1);
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == NULL);
+    ssm = *v6->ssm;
+    ssm.dest_ip_addr.addr6[15] ^= 1;
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == NULL);
+    ssm.src_ip_addr = v4->ssm->dest_ip_addr;
+    ssm.dest_ip_addr = v4->ssm->src_ip_addr;
+    CHECK(smf_mbs_sess_find_by_ssm(&ssm) == NULL);
+
+    smf_mbs_sess_release(v4);
+    smf_mbs_sess_release(v6);
+}
+
+/* TS 29.571 V19.8.0 table 5.9.4.7-1: “It shall be present for a location dependent MBS session, except for an MBS session subscription request that is sent within an MBS session creation request” */
+
+static int subscribe_to(smf_mbs_sess_t *mbs_sess, bool with_area_session_id, uint16_t area_session_id)
+{
+    OpenAPI_list_t *events = OpenAPI_list_create();
+    OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, NULL);
+    OpenAPI_mbs_session_subscription_t *subscription;
+    ogs_sbi_message_t message;
+    ogs_sockaddr_t *addr = NULL;
+
+    OpenAPI_list_add(events, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY));
+    subscription = OpenAPI_mbs_session_subscription_create(false, id, with_area_session_id, area_session_id, events,
+            ogs_strdup("http://127.0.91.50:9000/notify"), NULL, NULL, NULL, NULL);
+    memset(&message, 0, sizeof(message));
+    message.StatusSubscribeReqData = OpenAPI_status_subscribe_req_data_create(subscription);
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    tmgi_server.scheme = OpenAPI_uri_scheme_http;
+    ogs_assert(ogs_getaddrinfo(&addr, AF_UNSPEC, "127.0.0.4", 7777, 0) == OGS_OK);
+    tmgi_server.node.addr = addr;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+
+    smf_nmbsmf_handle_status_subscribe((ogs_sbi_stream_t *)&tmgi_stream, &message);
+
+    ogs_freeaddrinfo(addr);
+    OpenAPI_status_subscribe_req_data_free(message.StatusSubscribeReqData);
+    return tmgi_answer_status;
+}
+
+static void test_status_subscription_to_a_location_dependent_session_names_its_area(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    int before = ogs_list_count(&smf_self()->smf_mbs_subsc_list);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    mbs_sess->location_dependent = true;
+    mbs_sess->area_session_id = 3;
+
+    CHECK(subscribe_to(mbs_sess, false, 0) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before);
+
+    CHECK(subscribe_to(mbs_sess, true, 3) == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before + 1);
+}
+
 static void test_status_subscription(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
@@ -2377,20 +3589,21 @@ static void test_status_subscription(void)
     CHECK(mbs_sess != NULL && other != NULL);
     if (!mbs_sess || !other) return;
 
-    /* the events: the two this MB-SMF reports; MBS_REL_TMGI_EXPIRY is not reported */
+    /* the events: the three of MbsSessionEventType; an entry without a type is not one of them */
     list = OpenAPI_list_create();
     OpenAPI_list_add(list, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS));
     events = smf_mbs_subsc_events_from_list(list, &unsupported);
     CHECK(events == SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS) && !unsupported);
     OpenAPI_list_add(list, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY));
     events = smf_mbs_subsc_events_from_list(list, &unsupported);
-    CHECK(events == SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS) && unsupported);
+    CHECK(events == (SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS) |
+                SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY)) && !unsupported);
     {
-        OpenAPI_list_t *only_expiry = OpenAPI_list_create();
+        OpenAPI_list_t *no_type = OpenAPI_list_create();
 
-        OpenAPI_list_add(only_expiry, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY));
-        CHECK(smf_mbs_subsc_events_from_list(only_expiry, &unsupported) == 0 && unsupported);
-        free_event_list(only_expiry);
+        OpenAPI_list_add(no_type, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_NULL));
+        CHECK(smf_mbs_subsc_events_from_list(no_type, &unsupported) == 0 && unsupported);
+        free_event_list(no_type);
     }
     CHECK(smf_mbs_subsc_events_from_list(NULL, &unsupported) == 0);
     free_event_list(list);
@@ -3438,6 +4651,89 @@ static void test_drop_until_dl_tunnels(void)
         }
         CHECK(!req->update_far[2].presence);
     }
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.2.4: at the deactivation of a multicast MBS session requested by the AF the MB-SMF asks the
+ * MB-UPF "to change the Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
+ * corresponding to the MBS session, if the deactivation is requested by the AF;", and at the (re)activation "by setting the
+ * Apply Action IE from "BUFF" (with or without NOCP") or "DROP" to "FSSM and/or MBSU" in the FAR of the PFCP session;" */
+static void test_deactivation_stops_forwarding(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_n4mb_modification_t mod;
+    smf_mbs_tunnel_change_t change;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_far_t *far;
+    int n;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(!smf_mbs_sess_forwarding_stopped(mbs_sess));
+
+    /* inactive: every Update FAR drops; the FARs of the MB-SMF keep what they forward with */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(smf_mbs_sess_forwarding_stopped(mbs_sess));
+    memset(&mod, 0, sizeof(mod));
+    mod.update_apply_action = true;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_modification_request_t *req = &msg->pfcp_session_modification_request;
+
+        for (n = 0; n < 2; n++)
+            CHECK(req->update_far[n].presence && req->update_far[n].apply_action.presence &&
+                    req->update_far[n].apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP);
+        CHECK(!req->update_far[2].presence);
+    }
+    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
+        CHECK(far->apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
+
+    /* a DL tunnel given while inactive: the MB-UPF keeps it, and the FARs still drop */
+    memset(&change, 0, sizeof(change));
+    change.has_add = true;
+    change.add_addr.ipv4 = 1;
+    change.add_addr.len = OGS_IPV4_LEN;
+    change.add_addr.addr = htonl(0x0a141e28);
+    change.add_teid = 0x11;
+    change.add_id = 1;
+    mod.tunnel = &change;
+    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
+        far->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_modification_request_t *req = &msg->pfcp_session_modification_request;
+
+        for (n = 0; n < 2; n++)
+            CHECK(req->update_far[n].apply_action.presence &&
+                    req->update_far[n].apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP &&
+                    req->update_far[n].add_mbs_unicast_parameters[0].presence);
+    }
+
+    /* active again: the FARs forward as before, by multicast and unicast transport */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    mod.tunnel = NULL;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_modification_request_t *req = &msg->pfcp_session_modification_request;
+
+        for (n = 0; n < 2; n++)
+            CHECK(req->update_far[n].apply_action.presence &&
+                    req->update_far[n].apply_action.u16 == (OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU) &&
+                    !req->update_far[n].add_mbs_unicast_parameters[0].presence);
+    }
+
+    /* the activity status is of multicast sessions only */
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("BROADCAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(!smf_mbs_sess_forwarding_stopped(mbs_sess));
+
+    smf_mbs_sess_release(mbs_sess);
 }
 
 static void test_unicast_tunnel_modification(void)
@@ -6589,6 +7885,1948 @@ static void test_query_all_urrs(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The MBS subscription data that the SMF fetches from the UDM at the establishment of a PDU session (Nudm_SDM_Get of
+ * "5mbs-data", TS 23.247 V19.3.0 clause 6.4.1: "The MBS subscription data is provided by the UDM to the SMF during or after
+ * the establishment procedure of PDU Session") is cached whenever the answer comes: in any state of the PDU session, and
+ * whether or not the CreateSMContext stream of the AMF is still there. The fetch is independent of that stream, so its
+ * transaction has none. The tests drive the real entry of the SMF's event handler, smf_state_operational(), with the SBI
+ * client event of the answer. */
+#define MBS_DATA_BODY "{\"mbsAllowed\":true,\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"AF0ECE\"," \
+        "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}"
+
+/* Hand the answer to the SMF as the SBI client does: the event carries the response and the id of the transaction */
+static void deliver_mbs_data_answer(ogs_pool_id_t xact_id, int status, const char *body)
+{
+    smf_event_t e;
+    ogs_fsm_t fsm;
+    ogs_sbi_response_t *response = ogs_sbi_response_new();
+
+    ogs_assert(response);
+    response->status = status;
+    response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+    response->h.uri = ogs_strdup("http://127.0.0.12:7777/nudm-sdm/v2/imsi-001011234567892/5mbs-data");
+    if (body) {
+        ogs_sbi_header_set(response->http.headers, "Content-Type", "application/json");
+        response->http.content = ogs_strdup(body);
+    }
+
+    memset(&e, 0, sizeof(e));
+    memset(&fsm, 0, sizeof(fsm));
+    e.h.id = OGS_EVENT_SBI_CLIENT;
+    e.h.sbi.response = response;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(xact_id);
+    smf_state_operational(&fsm, &e);
+}
+
+static smf_sess_t *new_unicast_session(ogs_fsm_handler_t state)
+{
+    smf_ue_t *smf_ue = smf_ue_add_by_supi((char *)"imsi-001011234567892");
+    smf_sess_t *sess;
+
+    ogs_assert(smf_ue);
+    sess = smf_sess_add_by_psi(smf_ue, 1);
+    ogs_assert(sess);
+    sess->sm.state = state;
+    return sess;
+}
+
+static void mbs_data_answer_in_state(ogs_fsm_handler_t state)
+{
+    smf_sess_t *sess = new_unicast_session(state);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+
+    xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        return;
+    }
+    CHECK(xact->assoc_stream_id == OGS_INVALID_POOL_ID); /* the fetch is bound to no stream */
+    CHECK(!smf_ue->mbs_subscription_data_valid);
+
+    deliver_mbs_data_answer(xact->id, OGS_SBI_HTTP_STATUS_OK, MBS_DATA_BODY);
+
+    CHECK(smf_ue->mbs_subscription_data_valid);
+    CHECK(smf_ue->mbs_subscription_data != NULL && smf_ue->mbs_subscription_data->is_mbs_allowed &&
+            smf_ue->mbs_subscription_data->mbs_allowed &&
+            smf_ue->mbs_subscription_data->mbs_session_id_list &&
+            smf_ue->mbs_subscription_data->mbs_session_id_list->count == 1);
+    CHECK(sess->sm.state == state); /* the answer never moves the PDU session on */
+    smf_ue_remove(smf_ue);
+}
+
+static void test_mbs_data_answer_in_every_session_state(void)
+{
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_wait_5gc_sm_policy_association);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_wait_pfcp_establishment);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_operational);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_5gc_n1_n2_reject);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_wait_pfcp_deletion);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_wait_5gc_n1_n2_release);
+    mbs_data_answer_in_state((ogs_fsm_handler_t)smf_gsm_state_5gc_session_will_deregister);
+}
+
+/* A failed answer caches nothing and leaves the PDU session as it is; an answer for a session that is gone is dropped and
+ * ends its transaction */
+static void test_mbs_data_answer_failed_or_late(void)
+{
+    smf_sess_t *sess = new_unicast_session((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+    ogs_pool_id_t xact_id;
+
+    xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        return;
+    }
+    deliver_mbs_data_answer(xact->id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL);
+    CHECK(!smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data == NULL);
+    CHECK(sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+
+    xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        return;
+    }
+    xact_id = xact->id;
+    smf_ue_remove(smf_ue); /* the session is gone, its transaction is not: it ends with its answer */
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == xact);
+    deliver_mbs_data_answer(xact_id, OGS_SBI_HTTP_STATUS_OK, MBS_DATA_BODY);
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+}
+
+/* ------------------------------------------------------------------------------------------------------------------
+ * The subscription for a change of the MBS subscription data (TS 23.247 V18.8.0 clause 7.2.1.2 step 4: "and subscribes to be
+ * notified when this subscription data is modified using Nudm_SDM_Subscribe"), its answer, its removal, and the notification.
+ * The answers and the notification enter as the SBI client and the SBI server hand them to the SMF; the requests the SMF
+ * sends are read from its transactions (a UDM NF instance with a client makes the discovery succeed; nothing is polled, so
+ * nothing reaches a peer).
+ */
+#define MBS_SUPI "imsi-001011234567892"
+#define MBS_SUBS_URI "http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/sdm-subscriptions/7"
+
+/* The requests that were handed to the client of \p nf's nudm-sdm service and are not answered: nothing is polled, so a request
+ * that was sent stays in the connection list of its client. */
+static int udm_requests(ogs_sbi_nf_instance_t *nf)
+{
+    ogs_sbi_client_t *client = ogs_sbi_client_find_by_service(nf, OpenAPI_service_name_nudm_sdm);
+
+    ogs_assert(client);
+    return (int)ogs_list_count(&client->connection_list);
+}
+
+static ogs_sbi_nf_instance_t *add_udm_instance(void)
+{
+    ogs_sbi_nf_instance_t *nf = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_service_t *service;
+    ogs_sbi_client_t *client;
+    ogs_sockaddr_t *addr = NULL;
+
+    ogs_sbi_nf_instance_set_id(nf, (char *)"udm-of-the-subscription-test");
+    ogs_sbi_nf_instance_set_type(nf, OpenAPI_nf_type_UDM);
+    nf->nf_status = OpenAPI_nf_status_REGISTERED;
+    service = ogs_sbi_nf_service_add(nf, (char *)"nudm-sdm", OpenAPI_service_name_nudm_sdm, OpenAPI_uri_scheme_http);
+    ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V2, "2.0.0", NULL);
+    ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, "127.0.0.12", 7777, 0));
+    /* one client for the address, as the SMF finds it by the Location of a subscription */
+    client = ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    if (!client)
+        client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    ogs_assert(client);
+    OGS_SBI_SETUP_CLIENT(service, client);
+    ogs_freeaddrinfo(addr);
+    return nf;
+}
+
+static void remove_udm_instance(ogs_sbi_nf_instance_t *nf)
+{
+    ogs_sbi_nf_instance_remove(nf);
+}
+
+static smf_sess_t *new_session_with_slice(ogs_fsm_handler_t state)
+{
+    smf_sess_t *sess = new_unicast_session(state);
+
+    sess->session.name = ogs_strdup("internet");
+    sess->s_nssai.sst = 1;
+    sess->s_nssai.sd.v = 1;
+    ogs_plmn_id_build(&sess->serving_plmn_id, 1, 1, 2);
+    return sess;
+}
+
+static int count_subscribe_xacts(smf_sess_t *sess)
+{
+    int n = 0;
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_list_for_each(&sess->sbi.xact_list, xact)
+        if (xact->service_name == OpenAPI_service_name_nudm_sdm && xact->state == SMF_SDM_STATE_MBS_SUBSCRIBE)
+            n++;
+    return n;
+}
+
+static ogs_sbi_xact_t *find_subscribe_xact(smf_sess_t *sess)
+{
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_list_for_each(&sess->sbi.xact_list, xact)
+        if (xact->service_name == OpenAPI_service_name_nudm_sdm && xact->state == SMF_SDM_STATE_MBS_SUBSCRIBE)
+            return xact;
+    return NULL;
+}
+
+static int count_get_xacts(smf_sess_t *sess)
+{
+    int n = 0;
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_list_for_each(&sess->sbi.xact_list, xact)
+        if (xact->service_name == OpenAPI_service_name_nudm_sdm && xact->request &&
+                strcmp(xact->request->h.method, OGS_SBI_HTTP_METHOD_GET) == 0)
+            n++;
+    return n;
+}
+
+/* The fetch of the data (a GET of 5mbs-data) is in flight for the session: its transaction */
+static ogs_sbi_xact_t *fetch_xact(smf_sess_t *sess)
+{
+    return ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+}
+
+/* Hand an answer to the SMF as the SBI client does */
+static void deliver_answer(ogs_pool_id_t xact_id, const char *method, const char *uri, int status, const char *location,
+        const char *body)
+{
+    smf_event_t e;
+    ogs_fsm_t fsm;
+    ogs_sbi_response_t *response = ogs_sbi_response_new();
+
+    ogs_assert(response);
+    response->status = status;
+    response->h.method = ogs_strdup(method);
+    response->h.uri = ogs_strdup(uri);
+    if (location)
+        ogs_sbi_header_set(response->http.headers, "Location", location);
+    if (body) {
+        ogs_sbi_header_set(response->http.headers, "Content-Type", "application/json");
+        response->http.content = ogs_strdup(body);
+    }
+
+    memset(&e, 0, sizeof(e));
+    memset(&fsm, 0, sizeof(fsm));
+    e.h.id = OGS_EVENT_SBI_CLIENT;
+    e.h.sbi.response = response;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(xact_id);
+    smf_state_operational(&fsm, &e);
+}
+
+#define SUBSCRIBE_URI "http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/sdm-subscriptions"
+#define SUBSCRIPTION_BODY "{\"nfInstanceId\":\"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11\"," \
+        "\"callbackReference\":\"http://127.0.0.4:7777/nsmf-callback/v1/sdmsubscription-notify/" MBS_SUPI "/5mbs-data\"," \
+        "\"monitoredResourceUris\":[\"/" MBS_SUPI "/5mbs-data\"]}"
+
+static void deliver_subscribe_answer(ogs_pool_id_t xact_id, int status, const char *location)
+{
+    deliver_answer(xact_id, OGS_SBI_HTTP_METHOD_POST, SUBSCRIBE_URI, status, location,
+            status == OGS_SBI_HTTP_STATUS_CREATED ? SUBSCRIPTION_BODY : NULL);
+}
+
+static void deliver_fetch_answer(smf_sess_t *sess, int status)
+{
+    ogs_sbi_xact_t *xact = fetch_xact(sess);
+
+    CHECK(xact != NULL);
+    if (!xact)
+        return;
+    deliver_answer(xact->id, OGS_SBI_HTTP_METHOD_GET, "http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/5mbs-data", status, NULL,
+            status == OGS_SBI_HTTP_STATUS_OK ? MBS_DATA_BODY : NULL);
+}
+
+/* The request: TS 23.247 V18.8.0 clause 7.2.1.2 step 4, "Nudm_SDM_Subscribe (SUPI, MBS subscription data, selected DNN, S-NSSAI
+ * of the HPLMN or SNPN, Serving PLMN ID (or PLMN ID and NID))": the ueId of the URI, monitoredResourceUris, dnn, singleNssai,
+ * plmnId. TS 29.503 V19.7.0 table 6.1.6.2.3-1: the monitored URI is "an absolute URI or an absolute-path reference";
+ * table 6.1.6.2.21-1: "it should use distinct callback URIs for each subscription". */
+static void test_mbs_data_subscription_request(void)
+{
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_request_t *request, *sm_request;
+    cJSON *json, *item;
+    char *sm_callback;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+
+    request = smf_nudm_sdm_build_mbs_data_subscription(sess, NULL);
+    CHECK(request != NULL);
+    if (!request) {
+        smf_ue_remove(smf_ue);
+        return;
+    }
+    CHECK_STR("POST", request->h.method);
+    CHECK_STR("nudm-sdm", request->h.service.name);
+    CHECK_STR("v2", request->h.api.version);
+    CHECK_STR(MBS_SUPI, request->h.resource.component[0]);
+    CHECK_STR("sdm-subscriptions", request->h.resource.component[1]);
+    CHECK(request->h.resource.component[2] == NULL);
+
+    json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    CHECK(json != NULL);
+    if (json) {
+        item = cJSON_GetObjectItemCaseSensitive(json, "monitoredResourceUris");
+        CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1);
+        CHECK(cJSON_IsString(cJSON_GetArrayItem(item, 0)) &&
+                strcmp(cJSON_GetArrayItem(item, 0)->valuestring, "/" MBS_SUPI "/5mbs-data") == 0);
+        item = cJSON_GetObjectItemCaseSensitive(json, "callbackReference");
+        CHECK(cJSON_IsString(item) && strstr(item->valuestring,
+                    "/nsmf-callback/v1/sdmsubscription-notify/" MBS_SUPI "/5mbs-data") != NULL);
+        item = cJSON_GetObjectItemCaseSensitive(json, "nfInstanceId");
+        CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11") == 0);
+        item = cJSON_GetObjectItemCaseSensitive(json, "implicitUnsubscribe");
+        CHECK(cJSON_IsTrue(item));
+        item = cJSON_GetObjectItemCaseSensitive(json, "dnn");
+        CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "internet") == 0);
+        item = cJSON_GetObjectItemCaseSensitive(json, "singleNssai");
+        CHECK(cJSON_IsObject(item) && cJSON_GetObjectItemCaseSensitive(item, "sst") &&
+                cJSON_GetObjectItemCaseSensitive(item, "sst")->valueint == 1);
+        item = cJSON_GetObjectItemCaseSensitive(json, "plmnId");
+        CHECK(cJSON_IsObject(item) && cJSON_GetObjectItemCaseSensitive(item, "mcc") &&
+                strcmp(cJSON_GetObjectItemCaseSensitive(item, "mcc")->valuestring, "001") == 0);
+        /* the IE of the LimitedSubscriptions feature, which the request does not claim */
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "uniqueSubscription") == NULL);
+        CHECK(cJSON_GetObjectItemCaseSensitive(json, "supportedFeatures") == NULL);
+        cJSON_Delete(json);
+    }
+
+    /* the callback of the subscription of the session management data is another one */
+    sm_request = smf_nudm_sdm_build_subscription(sess, (void *)OGS_SBI_RESOURCE_NAME_SM_DATA);
+    CHECK(sm_request != NULL);
+    if (sm_request) {
+        json = cJSON_Parse(sm_request->http.content);
+        sm_callback = json && cJSON_GetObjectItemCaseSensitive(json, "callbackReference") ?
+            cJSON_GetObjectItemCaseSensitive(json, "callbackReference")->valuestring : NULL;
+        CHECK(sm_callback != NULL && strstr(sm_callback, "/5mbs-data") == NULL);
+        if (json)
+            cJSON_Delete(json);
+        ogs_sbi_request_free(sm_request);
+    }
+    ogs_sbi_request_free(request);
+
+    /* TS 29.503 V19.7.0 clause 5.2.2.4.2: "a DELETE request to the resource identified by the URI previously received during
+     * subscription creation" */
+    request = smf_nudm_sdm_build_mbs_data_unsubscription(MBS_SUBS_URI);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("DELETE", request->h.method);
+        CHECK_STR(MBS_SUBS_URI, request->h.uri);
+        CHECK(request->http.content == NULL);
+        ogs_sbi_request_free(request);
+    }
+    smf_ue_remove(smf_ue);
+}
+
+/* The monitored URI of a subscription made at the UDM is an absolute-path reference: TS 29.503 V19.7.0 table 6.1.6.2.3-1 asks for
+ * "either an absolute URI or an absolute-path reference"; a reference that begins with a single slash is an absolute-path
+ * reference, one that does not begin with a slash is a relative-path reference (IETF RFC 3986 clause 4.2). */
+static bool is_absolute_path_reference(const char *uri)
+{
+    return uri && uri[0] == '/' && uri[1] != '/' && uri[1] != '\0';
+}
+
+static void test_sm_data_subscription_monitored_uri(void)
+{
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_request_t *request;
+    cJSON *json, *item;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+
+    /* the subscription of the session management data of the UE, made when the PDU session is established */
+    request = smf_nudm_sdm_build_subscription(sess, (void *)OGS_SBI_RESOURCE_NAME_SM_DATA);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("POST", request->h.method);
+        CHECK_STR(MBS_SUPI, request->h.resource.component[0]);
+        CHECK_STR("sdm-subscriptions", request->h.resource.component[1]);
+
+        json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+        CHECK(json != NULL);
+        if (json) {
+            item = cJSON_GetObjectItemCaseSensitive(json, "monitoredResourceUris");
+            CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1);
+            CHECK(cJSON_IsString(cJSON_GetArrayItem(item, 0)));
+            if (cJSON_IsString(cJSON_GetArrayItem(item, 0))) {
+                CHECK(is_absolute_path_reference(cJSON_GetArrayItem(item, 0)->valuestring));
+                CHECK_STR("/" MBS_SUPI "/sm-data", cJSON_GetArrayItem(item, 0)->valuestring);
+            }
+            /* what else the request says is not touched by the form of the monitored URI */
+            item = cJSON_GetObjectItemCaseSensitive(json, "callbackReference");
+            CHECK(cJSON_IsString(item) && strstr(item->valuestring,
+                        "/nsmf-callback/v1/sdmsubscription-notify/" MBS_SUPI) != NULL);
+            item = cJSON_GetObjectItemCaseSensitive(json, "nfInstanceId");
+            CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11") == 0);
+            item = cJSON_GetObjectItemCaseSensitive(json, "implicitUnsubscribe");
+            CHECK(cJSON_IsTrue(item));
+            item = cJSON_GetObjectItemCaseSensitive(json, "uniqueSubscription");
+            CHECK(cJSON_IsTrue(item));
+            item = cJSON_GetObjectItemCaseSensitive(json, "dnn");
+            CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "internet") == 0);
+            cJSON_Delete(json);
+        }
+        ogs_sbi_request_free(request);
+    }
+
+    /* the subscription of the MBS subscription data has the same form, with its own resource name */
+    request = smf_nudm_sdm_build_mbs_data_subscription(sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+        CHECK(json != NULL);
+        if (json) {
+            item = cJSON_GetObjectItemCaseSensitive(json, "monitoredResourceUris");
+            CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1);
+            CHECK(cJSON_IsString(cJSON_GetArrayItem(item, 0)));
+            if (cJSON_IsString(cJSON_GetArrayItem(item, 0)))
+                CHECK(is_absolute_path_reference(cJSON_GetArrayItem(item, 0)->valuestring));
+            cJSON_Delete(json);
+        }
+        ogs_sbi_request_free(request);
+    }
+
+    smf_ue_remove(smf_ue);
+}
+
+/* The GET of the MBS subscription data has one query parameter, supported-features (TS 29.503 V19.7.0 table 6.1.3.31.3.1-1), and
+ * the SMF claims no feature: the request has none. The GET of the session management data keeps single-nssai, plmn-id and dnn. */
+static void test_mbs_data_get_has_no_undefined_query_parameter(void)
+{
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_request_t *request;
+
+    request = smf_nudm_sdm_build_get(sess, (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("GET", request->h.method);
+        CHECK_STR("nudm-sdm", request->h.service.name);
+        CHECK_STR("v2", request->h.api.version);
+        CHECK_STR(MBS_SUPI, request->h.resource.component[0]);
+        CHECK_STR("5mbs-data", request->h.resource.component[1]);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_SINGLE_NSSAI) == NULL);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PLMN_ID) == NULL);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_DNN) == NULL);
+        CHECK(ogs_hash_count(request->http.params) == 0);
+        ogs_sbi_request_free(request);
+    }
+
+    request = smf_nudm_sdm_build_get(sess, (void *)OGS_SBI_RESOURCE_NAME_SM_DATA);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("GET", request->h.method);
+        CHECK_STR("sm-data", request->h.resource.component[1]);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_SINGLE_NSSAI) != NULL);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PLMN_ID) != NULL);
+        CHECK_STR("internet", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_DNN));
+        CHECK(ogs_hash_count(request->http.params) == 3);
+        ogs_sbi_request_free(request);
+    }
+
+    smf_ue_remove(smf_ue);
+}
+
+/* The subscription follows the fetch: made once the data is cached, one for the UE, bound to no stream; a failed fetch makes
+ * none. */
+static void test_mbs_data_subscribes_after_the_fetch(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_sess_t *other;
+    ogs_sbi_xact_t *xact;
+    ogs_pool_id_t xact_id;
+    int sent;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+
+    /* a fetch that failed: no data, so no subscription */
+    sent = udm_requests(udm);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(count_subscribe_xacts(sess) == 0 && !smf_ue->mbs_data_subscription.pending);
+    CHECK(udm_requests(udm) == sent);                       /* nothing was sent: no data to subscribe for */
+
+    /* a fetch that answered: the request is out (one more at the client), and no stream is waiting for it */
+    sent = udm_requests(udm);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(smf_ue->mbs_subscription_data_valid);
+    CHECK(count_subscribe_xacts(sess) == 1 && smf_ue->mbs_data_subscription.pending);
+    CHECK(udm_requests(udm) == sent + 1);                   /* the subscription went out */
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        remove_udm_instance(udm);
+        return;
+    }
+    xact_id = xact->id;
+    CHECK(xact->assoc_stream_id == OGS_INVALID_POOL_ID);
+    CHECK(xact->request && strcmp(xact->request->h.method, OGS_SBI_HTTP_METHOD_POST) == 0 &&
+            xact->request->http.content && strstr(xact->request->http.content, "/" MBS_SUPI "/5mbs-data") != NULL);
+
+    /* the data is fetched again (a second PDU session, or the same one): no second subscription while one is out */
+    other = smf_sess_add_by_psi(smf_ue, 2);
+    CHECK(other != NULL);
+    other->sm.state = (ogs_fsm_handler_t)smf_gsm_state_operational;
+    other->session.name = ogs_strdup("internet");
+    other->s_nssai.sst = 1;
+    sent = udm_requests(udm);
+    deliver_fetch_answer(other, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(count_subscribe_xacts(other) == 0 && count_subscribe_xacts(sess) == 1);
+    CHECK(udm_requests(udm) == sent);                       /* no second subscription */
+
+    /* the answer: the subscription is the UE's */
+    deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED, MBS_SUBS_URI);
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+    CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id != NULL &&
+            strcmp(smf_ue->mbs_data_subscription.id, "7") == 0);
+    CHECK(smf_ue->mbs_data_subscription.resource_uri != NULL &&
+            strcmp(smf_ue->mbs_data_subscription.resource_uri, MBS_SUBS_URI) == 0);
+    CHECK(smf_ue->mbs_data_subscription.client != NULL);
+    CHECK(sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+
+    /* a later fetch finds the subscription: none again */
+    sent = udm_requests(udm);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(count_subscribe_xacts(sess) == 0 && count_subscribe_xacts(other) == 0 && smf_ue->mbs_data_subscription.id != NULL);
+    CHECK(udm_requests(udm) == sent);
+
+    /* the removal, as the last PDU session of the UE goes: the DELETE is sent, the UE holds nothing, a second removal sends
+     * nothing */
+    sent = udm_requests(udm);
+    CHECK(smf_nudm_sdm_unsubscribe_mbs_data(smf_ue));
+    CHECK(smf_ue->mbs_data_subscription.id == NULL && smf_ue->mbs_data_subscription.resource_uri == NULL);
+    CHECK(udm_requests(udm) == sent + 1);
+    CHECK(!smf_nudm_sdm_unsubscribe_mbs_data(smf_ue));
+    CHECK(udm_requests(udm) == sent + 1);
+
+    smf_ue_remove(smf_ue);
+    remove_udm_instance(udm);
+}
+
+/* A subscription that is not made leaves the PDU session and the cached data as they are, and the UE may ask again. TS 29.503
+ * V19.7.0 clause 5.2.2.3.2: "404 Not Found" (no data of the UE), "501 Not Implemented" (a resource that cannot be monitored). */
+static void test_mbs_data_subscription_not_made(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+    ogs_pool_id_t xact_id;
+    static const int statuses[] = { OGS_SBI_HTTP_STATUS_NOT_FOUND, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
+        OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR };
+    size_t i;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    for (i = 0; i < sizeof(statuses) / sizeof(statuses[0]); i++) {
+        xact = find_subscribe_xact(sess);
+        CHECK(xact != NULL);
+        if (!xact)
+            break;
+        xact_id = xact->id;
+        deliver_subscribe_answer(xact_id, statuses[i], NULL);
+        CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+        CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id == NULL);
+        CHECK(smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data != NULL);
+        CHECK(sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+        /* the next fetch asks again */
+        deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    }
+
+    /* a 201 with no Location, or one that names no subscription, makes none */
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (xact) {
+        xact_id = xact->id;
+        deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED, NULL);
+        CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id == NULL);
+    }
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (xact) {
+        xact_id = xact->id;
+        deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED,
+                "http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/sdm-subscriptions");
+        CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id == NULL);
+    }
+
+    /* nothing answers: the timer of the transaction ends it, the UE may ask again */
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL && smf_ue->mbs_data_subscription.pending);
+    if (xact) {
+        smf_event_t e;
+        ogs_fsm_t fsm;
+
+        xact_id = xact->id;
+        memset(&e, 0, sizeof(e));
+        memset(&fsm, 0, sizeof(fsm));
+        e.h.id = OGS_EVENT_SBI_TIMER;
+        e.h.timer_id = OGS_TIMER_SBI_CLIENT_WAIT;
+        e.h.sbi.data = OGS_UINT_TO_POINTER(xact_id);
+        smf_state_operational(&fsm, &e);
+        CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+        CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id == NULL);
+        CHECK(sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+    }
+
+    /* the request cannot be sent (no UDM to discover): logged, the session and the data stay */
+    remove_udm_instance(udm);
+    udm = NULL;
+    sess->sbi.service_name_array[OpenAPI_service_name_nudm_sdm].nf_instance_id = NULL;
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(count_subscribe_xacts(sess) == 0 && !smf_ue->mbs_data_subscription.pending &&
+            smf_ue->mbs_subscription_data_valid);
+
+    smf_ue_remove(smf_ue);
+}
+
+/* The answer belongs to the UE: it is taken when the PDU session that asked is gone (its transaction is not, as the test of the
+ * fetch shows), and when the UE is gone too the subscription is removed at once. */
+static void test_mbs_data_subscription_answer_after_the_session(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_sess_t *other = smf_sess_add_by_psi(smf_ue, 2);
+    ogs_sbi_xact_t *xact;
+    ogs_pool_id_t xact_id;
+    ogs_sockaddr_t *addr = NULL;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+    CHECK(other != NULL);
+
+    /* the session that asked goes, another one of the UE stays: the answer is the UE's */
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (!xact) {
+        smf_ue_remove(smf_ue);
+        remove_udm_instance(udm);
+        return;
+    }
+    xact_id = xact->id;
+    smf_sess_remove(sess);
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == xact && smf_ue->mbs_data_subscription.pending);
+    deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED, MBS_SUBS_URI);
+    CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+    CHECK(!smf_ue->mbs_data_subscription.pending && smf_ue->mbs_data_subscription.id != NULL &&
+            strcmp(smf_ue->mbs_data_subscription.id, "7") == 0);
+    CHECK(smf_nudm_sdm_unsubscribe_mbs_data(smf_ue));
+    smf_ue_remove(smf_ue);
+
+    /* the UE goes while the request is out: the answer finds no UE and removes the subscription. The Location names an address
+     * no client exists for; the client that the answer makes for it shows that the answer took the path of the removal. */
+    sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (xact) {
+        xact_id = xact->id;
+        smf_ue_remove(smf_ue);
+        CHECK(ogs_sbi_xact_find_by_id(xact_id) == xact);
+        ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, "127.0.0.13", 7781, 0));
+        CHECK(ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7781, addr, NULL) == NULL);
+        deliver_subscribe_answer(xact_id, OGS_SBI_HTTP_STATUS_CREATED,
+                "http://127.0.0.13:7781/nudm-sdm/v2/" MBS_SUPI "/sdm-subscriptions/9");
+        CHECK(ogs_sbi_xact_find_by_id(xact_id) == NULL);
+        {
+            ogs_sbi_client_t *client = ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7781, addr, NULL);
+
+            CHECK(client != NULL);
+            CHECK(client && ogs_list_count(&client->connection_list) == 1);        /* the DELETE */
+        }
+        ogs_freeaddrinfo(addr);
+    } else {
+        smf_ue_remove(smf_ue);
+    }
+    remove_udm_instance(udm);
+}
+
+/* The notification: TS 29.503 V19.7.0 clause 5.2.2.5.2 (ModificationNotification of NotifyItem and ChangeItem, TS 29.571
+ * V19.8.0 clauses 5.2.3.3, 5.2.4.8, 5.2.4.9), read as the SMF reads it from the wire: ogs_sbi_parse_request() of a POST to its
+ * callback resource, then the status the handler answers with. */
+static int deliver_notification(const char *resource_uri_path, const char *json)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_message_t parsed;
+    int status;
+
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup(resource_uri_path);
+    request->http.content = ogs_strdup(json);
+    request->http.content_length = strlen(json);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    status = smf_nsmf_callback_sdm_data_change_notify_status(&parsed);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+    return status;
+}
+
+#define MBS_NOTIFY_PATH "/nsmf-callback/v1/sdmsubscription-notify/" MBS_SUPI "/5mbs-data"
+
+static void make_tmgi_for_test(ogs_tmgi_t *tmgi, const char *service_id)
+{
+    memset(tmgi, 0, sizeof(*tmgi));
+    tmgi->mbs_service_id = (char *)service_id;
+    ogs_plmn_id_build(&tmgi->plmn_id, 1, 1, 2);
+}
+
+static char *change_of(const char *resource_id, const char *changes, const char *subscription_id)
+{
+    char *text = ogs_msprintf("{\"notifyItems\":[{\"resourceId\":\"%s\",\"changes\":%s}]%s%s%s}", resource_id, changes,
+            subscription_id ? ",\"subscriptionId\":\"" : "", subscription_id ? subscription_id : "",
+            subscription_id ? "\"" : "");
+    ogs_assert(text);
+    return text;
+}
+
+static int notify(const char *resource_id, const char *changes, const char *subscription_id)
+{
+    char *text = change_of(resource_id, changes, subscription_id);
+    int status = deliver_notification(MBS_NOTIFY_PATH, text);
+
+    ogs_free(text);
+    return status;
+}
+
+static smf_ue_t *ue_with_subscription(ogs_sbi_nf_instance_t *udm, smf_sess_t **out_sess)
+{
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    xact = find_subscribe_xact(sess);
+    CHECK(xact != NULL);
+    if (xact)
+        deliver_subscribe_answer(xact->id, OGS_SBI_HTTP_STATUS_CREATED, MBS_SUBS_URI);
+    CHECK(smf_ue->mbs_data_subscription.id != NULL);
+    *out_sess = sess;
+    return smf_ue;
+}
+
+static void test_mbs_data_change_notification(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = NULL;
+    smf_ue_t *smf_ue;
+    ogs_tmgi_t af0ece, af0ecf;
+    const char *rid = "/" MBS_SUPI "/5mbs-data";
+    int sent;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+    make_tmgi_for_test(&af0ece, "AF0ECE");
+    make_tmgi_for_test(&af0ecf, "AF0ECF");
+    smf_ue = ue_with_subscription(udm, &sess);
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false));
+
+    /* an item added to a list that the notification replaces: applied once, the later join is decided on it */
+    CHECK(notify(rid, "[{\"op\":\"ADD\",\"path\":\"/mbsSessionIdList/-\",\"newValue\":{\"tmgi\":{\"mbsServiceId\":\"AF0ECF\","
+                "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}}]", "7") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data->mbs_session_id_list->count == 2);
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false) && smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
+
+    /* the item taken out again */
+    CHECK(notify(rid, "[{\"op\":\"REMOVE\",\"path\":\"/mbsSessionIdList/1\"}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data->mbs_session_id_list->count == 1);
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false) && smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
+
+    /* the multicast authorization revoked: the TMGI is in the list, the UE may not use the service */
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"origValue\":true,\"newValue\":false}]", "7") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data->is_mbs_allowed &&
+            !smf_ue->mbs_subscription_data->mbs_allowed);
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
+
+    /* the whole resource replaced (path "": clause 5.2.4.8 of TS 29.571), and deleted */
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"\",\"newValue\":{\"mbsAllowed\":true,\"mbsSessionIdList\":"
+                "[{\"tmgi\":{\"mbsServiceId\":\"AF0ECF\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false) && !smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
+    CHECK(notify(rid, "[{\"op\":\"REMOVE\",\"path\":\"\"}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data != NULL);
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, false));
+    CHECK(notify(rid, "[{\"op\":\"ADD\",\"path\":\"\",\"newValue\":{\"mbsAllowed\":true}}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue_mbs_join_authorized(smf_ue, &af0ecf, NULL, true));       /* the Any UE indication */
+
+    /* several changes of one notification, in order; a move */
+    CHECK(notify(rid, "[{\"op\":\"ADD\",\"path\":\"/mbsSessionIdList\",\"newValue\":[{\"tmgi\":{\"mbsServiceId\":\"AF0ECE\","
+                "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]},{\"op\":\"MOVE\",\"from\":\"/mbsSessionIdList\","
+                "\"path\":\"/ueMbsAssistanceInfo\"}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_ue->mbs_subscription_data->ue_mbs_assistance_info != NULL &&
+            smf_ue->mbs_subscription_data->mbs_session_id_list == NULL);
+
+    /* the forms of the resource id: without the leading slash, and as an absolute URI with the API root */
+    CHECK(notify(MBS_SUPI "/5mbs-data", "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":false}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT && !smf_ue->mbs_subscription_data->mbs_allowed);
+    CHECK(notify("http://127.0.0.12:7777/nudm-sdm/v2/" MBS_SUPI "/5mbs-data",
+                "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":true}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT &&
+            smf_ue->mbs_subscription_data->mbs_allowed);
+
+    /* a change that cannot be applied: the cache is emptied (every join is rejected rather than decided on data known to be
+     * out of date), the data is fetched again, and the notification is answered as received */
+    CHECK(count_get_xacts(sess) == 0);
+    sent = udm_requests(udm);
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"/mbsSessionIdList/3/tmgi\",\"newValue\":{}}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(udm_requests(udm) == sent + 1);                           /* the fetch of the data */
+    CHECK(!smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data == NULL);
+    CHECK(!smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, true));
+    CHECK(count_get_xacts(sess) == 1);
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);             /* the answer of the fetch restores it */
+    CHECK(smf_ue->mbs_subscription_data_valid && smf_ue_mbs_join_authorized(smf_ue, &af0ece, NULL, false));
+    CHECK(count_subscribe_xacts(sess) == 0);                         /* and does not subscribe again */
+    {
+        ogs_sbi_xact_t *get = NULL, *xact;
+
+        ogs_list_for_each(&sess->sbi.xact_list, xact)
+            if (xact->request && strcmp(xact->request->h.method, OGS_SBI_HTTP_METHOD_GET) == 0)
+                get = xact;
+        CHECK(get != NULL && get->assoc_stream_id == OGS_INVALID_POOL_ID);
+    }
+
+    /* a change for data the UE does not hold, and one that is no object: the same */
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"\",\"newValue\":[1]}]", NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!smf_ue->mbs_subscription_data_valid);
+
+    /* the context: TS 29.503 V19.7.0 table 6.1.7.3-1, CONTEXT_NOT_FOUND, 404 "It is used when no corresponding context
+     * exists": another subscription of the UE, a UE that has none, a UE the SMF does not know */
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":false}]", "8") == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(smf_ue->mbs_subscription_data->mbs_allowed);
+    CHECK(notify("/imsi-001019999999999/5mbs-data", "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":false}]",
+                NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    smf_nudm_sdm_unsubscribe_mbs_data(smf_ue);
+    CHECK(notify(rid, "[{\"op\":\"REPLACE\",\"path\":\"/mbsAllowed\",\"newValue\":false}]", NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(smf_ue->mbs_subscription_data->mbs_allowed);
+
+    /* the notification of the session management data and a resource the SMF did not subscribe to are as before */
+    CHECK(notify(MBS_SUPI "/sm-data", "[{\"op\":\"REPLACE\",\"path\":\"/x\",\"newValue\":1}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(notify(MBS_SUPI "/am-data", "[{\"op\":\"REPLACE\",\"path\":\"/x\",\"newValue\":1}]", NULL) ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(notify("5mbs-data", "[{\"op\":\"REPLACE\",\"path\":\"/x\",\"newValue\":1}]", NULL) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    smf_ue_remove(smf_ue);
+    remove_udm_instance(udm);
+}
+
+/* The subscription goes with the last PDU session of the UE (SMF_SESS_CLEAR, which ends every release of a PDU session):
+ * not with a session that is not the last. */
+static void test_mbs_data_subscription_goes_with_the_last_session(void)
+{
+    ogs_sbi_nf_instance_t *udm = add_udm_instance();
+    smf_sess_t *sess = NULL, *other;
+    smf_ue_t *smf_ue;
+    ogs_pool_id_t ue_id;
+    int sent;
+
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+    smf_ue = ue_with_subscription(udm, &sess);
+    ue_id = smf_ue->id;
+    other = smf_sess_add_by_psi(smf_ue, 2);
+    CHECK(other != NULL && smf_ue->mbs_data_subscription.id != NULL);
+
+    sent = udm_requests(udm);
+    SMF_SESS_CLEAR(sess);                                   /* one of two: the subscription stays */
+    CHECK(smf_ue_find_by_id(ue_id) == smf_ue && smf_ue->mbs_data_subscription.id != NULL);
+    CHECK(udm_requests(udm) == sent);
+
+    SMF_SESS_CLEAR(other);                                  /* the last: the DELETE goes, and the UE with it */
+    CHECK(smf_ue_find_by_id(ue_id) == NULL);
+    CHECK(udm_requests(udm) == sent + 1);
+
+    /* a UE that holds no subscription, and one whose request is still out, send nothing */
+    sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ue_id = smf_ue->id;
+    sent = udm_requests(udm);
+    SMF_SESS_CLEAR(sess);
+    CHECK(smf_ue_find_by_id(ue_id) == NULL && udm_requests(udm) == sent);
+
+    sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ue_id = smf_ue->id;
+    deliver_fetch_answer(sess, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(smf_ue->mbs_data_subscription.pending);
+    sent = udm_requests(udm);
+    SMF_SESS_CLEAR(sess);
+    CHECK(smf_ue_find_by_id(ue_id) == NULL && udm_requests(udm) == sent);
+
+    remove_udm_instance(udm);
+}
+
+/* ------------------------------------------------------------------------------------------------------------------
+ * A join of the UE that the SMF refuses leaves the PDU session as it is.
+ *
+ * The UE's PDU SESSION MODIFICATION REQUEST with a Requested MBS container is handled by gsm_handle_pdu_session_modification_
+ * request(), the function that the state of the PDU session calls for the message (gsm-sm.c, SMF_EVT_5GSM_MESSAGE); the state
+ * machine moves the PDU session to its exception state, which clears it, when the function does not return OGS_OK. The stream
+ * of the request belongs to the HTTP backend that received it and cannot be made outside of it, so the tests hand the function a
+ * stream of their own (the header that every backend stream starts with, and a server whose send action keeps the answer): the
+ * answer that the AMF would receive is parsed as the AMF parses it, and its N1 SM container is decoded as the UE decodes it.
+ */
+#define MBS_JOIN_PSI 1
+#define MBS_JOIN_PTI 7
+#define MBS_JOIN_TMGI_A "AF0ECE"
+#define MBS_JOIN_TMGI_B "AF0ECF"
+#define MBS_JOIN_TMGI_UNKNOWN "BADBAD"
+
+/* a TMGI of the request: type TMGI and the operation in the header octet, the length octet of the TMGI, its six octets (TS 24.501
+ * V19.8.0 clause 9.11.4.30) */
+#define MBS_JOIN_ENTRY_LEN 8
+#define MBS_JOIN_OPERATION_JOIN 1
+#define MBS_JOIN_OPERATION_LEAVE 2
+
+static struct {
+    ogs_sbi_stream_common_t common;
+} join_stream;
+static ogs_sbi_server_t join_server;
+static ogs_sbi_server_actions_t join_server_actions;
+
+static struct {
+    int count;              /* answers sent on the stream */
+    int status;             /* HTTP status of the last one */
+    ogs_pkbuf_t *n1;        /* its N1 SM container, kept for the checks */
+    bool has_n2;            /* it carries N2 SM information */
+    ogs_pkbuf_t *n2;        /* which is kept for the checks */
+} join_answer;
+
+static void join_answer_reset(void)
+{
+    if (join_answer.n1)
+        ogs_pkbuf_free(join_answer.n1);
+    if (join_answer.n2)
+        ogs_pkbuf_free(join_answer.n2);
+    memset(&join_answer, 0, sizeof(join_answer));
+}
+
+/* What the server does with an answer: the AMF's view of it */
+static bool join_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    ogs_sbi_message_t message;
+    ogs_pkbuf_t *part;
+
+    join_answer.count++;
+    join_answer.status = response->status;
+    if (join_answer.n1) {
+        ogs_pkbuf_free(join_answer.n1);
+        join_answer.n1 = NULL;
+    }
+    join_answer.has_n2 = false;
+    if (join_answer.n2) {
+        ogs_pkbuf_free(join_answer.n2);
+        join_answer.n2 = NULL;
+    }
+
+    response->h.uri = ogs_strdup("/nsmf-pdusession/v1/sm-contexts/1/modify");
+    if (ogs_sbi_parse_response(&message, response) == OGS_OK) {
+        part = ogs_sbi_find_part_by_content_id(&message, (char *)OGS_SBI_CONTENT_5GNAS_SM_ID);
+        if (part)
+            join_answer.n1 = ogs_pkbuf_copy(part);
+        part = ogs_sbi_find_part_by_content_id(&message, (char *)OGS_SBI_CONTENT_NGAP_SM_ID);
+        join_answer.has_n2 = part != NULL;
+        if (part)
+            join_answer.n2 = ogs_pkbuf_copy(part);
+        ogs_sbi_message_free(&message);
+    } else {
+        CHECK(!"the answer of the SMF cannot be parsed");
+    }
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static void join_stream_init(void)
+{
+    memset(&join_server, 0, sizeof(join_server));
+    memset(&join_server_actions, 0, sizeof(join_server_actions));
+    join_server_actions.send_response = join_send_response;
+    join_server.actions = &join_server_actions;
+    memset(&join_stream, 0, sizeof(join_stream));
+    join_stream.common.server = &join_server;
+    join_answer_reset();
+}
+
+/* One TMGI of the Requested MBS container */
+static int join_entry(uint8_t *out, const char *service_id, uint8_t operation)
+{
+    ogs_tmgi_t tmgi;
+    NGAP_TMGI_t asn_tmgi;
+
+    memset(&asn_tmgi, 0, sizeof(asn_tmgi));
+    make_tmgi_for_test(&tmgi, service_id);
+    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &asn_tmgi);
+    out[0] = (uint8_t)(0x1 | ((operation & 0x03) << 2));
+    out[1] = 6;
+    memcpy(out + 2, asn_tmgi.buf, 6);
+    ogs_free(asn_tmgi.buf);
+    return MBS_JOIN_ENTRY_LEN;
+}
+
+/* The request of the UE, as the state machine hands it to the handler, and the handler's return value */
+static int join_request(smf_sess_t *sess, uint8_t operation, const char *service_id_1, const char *service_id_2)
+{
+    ogs_nas_5gs_pdu_session_modification_request_t request;
+    uint8_t container[2 * MBS_JOIN_ENTRY_LEN];
+    int length = join_entry(container, service_id_1, operation);
+
+    if (service_id_2)
+        length += join_entry(container + length, service_id_2, operation);
+
+    memset(&request, 0, sizeof(request));
+    request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+    request.requested_mbs_container.length = (uint16_t)length;
+    request.requested_mbs_container.buffer = container;
+
+    sess->pti = MBS_JOIN_PTI;
+    join_answer_reset();
+    return gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream, &request);
+}
+
+static smf_mbs_sess_t *join_mbs_session(ogs_tmgi_t *tmgi, const char *service_id)
+{
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *mbs_sess;
+
+    make_tmgi_for_test(tmgi, service_id);
+    mbs_sess = smf_mbs_sess_create(tmgi, false, NULL, "MULTICAST", NULL, NULL, false, &result);
+    CHECK(mbs_sess != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    return mbs_sess;
+}
+
+static void join_mbs_session_release(smf_mbs_sess_t *mbs_sess)
+{
+    if (!mbs_sess)
+        return;
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The MBS subscription data of the UE, cached as the answer of the UDM gives it */
+static void join_cache_subscription(smf_sess_t *sess, const char *body)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_sbi_xact_t *xact;
+
+    xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nudm_sdm, NULL, smf_nudm_sdm_build_get, sess,
+            (void *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+    CHECK(xact != NULL);
+    if (!xact)
+        return;
+    if (smf_ue->mbs_subscription_data) {
+        OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
+        smf_ue->mbs_subscription_data = NULL;
+        smf_ue->mbs_subscription_data_valid = false;
+    }
+    deliver_mbs_data_answer(xact->id, OGS_SBI_HTTP_STATUS_OK, body);
+}
+
+#define JOIN_DATA_A_ONLY "{\"mbsAllowed\":true,\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"" MBS_JOIN_TMGI_A \
+        "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}"
+#define JOIN_DATA_A_AND_B "{\"mbsAllowed\":true,\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"" MBS_JOIN_TMGI_A \
+        "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},{\"tmgi\":{\"mbsServiceId\":\"" MBS_JOIN_TMGI_B \
+        "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}"
+#define JOIN_DATA_REVOKED "{\"mbsAllowed\":false,\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"" MBS_JOIN_TMGI_A \
+        "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}"
+
+/* The answer is a PDU SESSION MODIFICATION REJECT of the PDU session and the PTI of the request, 5GSM cause #29 "user
+ * authentication or authorization failed" (TS 24.501 V19.8.0 clause 6.4.2.4.1), in the HTTP status 403 that the SMF uses for a
+ * refusal by the subscription, with no N2 SM information (TS 23.247 V18.8.0 clause 7.2.1.3 step 5) */
+static void join_check_refusal(int rv)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy = NULL;
+
+    CHECK(rv == OGS_OK);    /* the state machine ends the PDU session on any other value */
+    CHECK(join_answer.count == 1);
+    CHECK(join_answer.status == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(!join_answer.has_n2);
+    CHECK(join_answer.n1 != NULL);
+    if (!join_answer.n1)
+        return;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    CHECK(ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+    CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REJECT);
+    CHECK(nas.gsm.h.pdu_session_identity == MBS_JOIN_PSI);
+    CHECK(nas.gsm.h.procedure_transaction_identity == MBS_JOIN_PTI);
+    CHECK(nas.gsm.pdu_session_modification_reject.gsm_cause == OGS_5GSM_CAUSE_USER_AUTHENTICATION_OR_AUTHORIZATION_FAILED);
+    ogs_pkbuf_free(copy);
+}
+
+typedef struct {
+    smf_sess_t *sess;
+    smf_ue_t *smf_ue;
+    ogs_pool_id_t sess_id, smf_ue_id;
+    ogs_tmgi_t tmgi_a, tmgi_b;
+    smf_mbs_sess_t *mbs_a, *mbs_b;
+    int xacts;      /* SBI transactions of the PDU session when the request is made */
+} join_fixture_t;
+
+/* The PDU session is where it was: the SMF context of the UE holds it, in its state, nothing is pending for it (no QoS flow to
+ * modify, no transaction started) */
+static void join_check_session_kept(join_fixture_t *f)
+{
+    CHECK(smf_ue_find_by_id(f->smf_ue_id) != NULL);
+    CHECK(smf_sess_find_by_id(f->sess_id) == f->sess);
+    CHECK(f->sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+    CHECK(ogs_list_empty(&f->sess->qos_flow_to_modify_list));
+    CHECK((int)ogs_list_count(&f->sess->sbi.xact_list) == f->xacts);
+}
+
+/* What the COMMAND of an accepted request says: the decision and the Rejection cause (octet 4 of the Received MBS information,
+ * TS 24.501 V19.8.0 clause 9.11.4.31) of the TMGI in position \p index */
+static int join_command_decision(int index, uint8_t *octet4)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    int ok = 0;
+
+    if (!join_answer.n1)
+        return 0;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+            (nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT) &&
+            nas.gsm.pdu_session_modification_command.received_mbs_container.length >= (index + 1) * 9) {
+        *octet4 = ((const uint8_t *)nas.gsm.pdu_session_modification_command.received_mbs_container.buffer)[index * 9];
+        ok = 1;
+    }
+    ogs_pkbuf_free(copy);
+    return ok;
+}
+
+#define JOIN_DECISION_ACCEPTED 0x2
+#define JOIN_DECISION_REMOVE 0x4
+#define JOIN_DECISION_REJECTED_NO_CONTEXT ((5 << 5) | 0x3)
+
+static void join_fixture_init(join_fixture_t *f, const char *data, bool with_b)
+{
+    memset(f, 0, sizeof(*f));
+    join_stream_init();
+    f->sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    f->smf_ue = smf_ue_find_by_id(f->sess->smf_ue_id);
+    f->sess_id = f->sess->id;
+    f->smf_ue_id = f->sess->smf_ue_id;
+    f->mbs_a = join_mbs_session(&f->tmgi_a, MBS_JOIN_TMGI_A);
+    if (with_b)
+        f->mbs_b = join_mbs_session(&f->tmgi_b, MBS_JOIN_TMGI_B);
+    if (data)
+        join_cache_subscription(f->sess, data);
+    f->xacts = (int)ogs_list_count(&f->sess->sbi.xact_list);
+}
+
+static void join_fixture_final(join_fixture_t *f)
+{
+    join_answer_reset();
+    join_mbs_session_release(f->mbs_b);
+    join_mbs_session_release(f->mbs_a);
+    smf_ue_remove(f->smf_ue);
+}
+
+/* A join of a TMGI that the data of the UE does not allow: refused, and the PDU session stays */
+static void test_refused_join_keeps_the_pdu_session(void)
+{
+    join_fixture_t f;
+    int rv;
+
+    /* the authorization is revoked (mbsAllowed false) */
+    join_fixture_init(&f, JOIN_DATA_REVOKED, false);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));      /* the UE was not added to the session */
+    join_fixture_final(&f);
+
+    /* the TMGI is not in the list of the UE */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_B, NULL);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_fixture_final(&f);
+
+    /* no subscription data of the UE is cached: refused, not allowed */
+    join_fixture_init(&f, NULL, false);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+}
+
+/* One request with a TMGI the UE may join and one it may not: the form of the answer is a labelled choice of the SMF (the text is
+ * silent, S109), the whole request is refused; none is joined and the PDU session stays. One with a TMGI the SMF holds no MBS
+ * Session for next to a refused one is refused the same way. */
+static void test_refused_join_in_a_request_of_several_tmgis(void)
+{
+    join_fixture_t f;
+    int rv;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));      /* nor the TMGI that alone would be accepted */
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_fixture_final(&f);
+
+    join_fixture_init(&f, JOIN_DATA_REVOKED, false);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_UNKNOWN);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+}
+
+/* The Received MBS container of the COMMAND, as the UE decodes it; 0 when there is none */
+static int join_command_container(uint8_t *out, int size)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    int length = 0;
+
+    if (!join_answer.n1)
+        return 0;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+            (nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT) &&
+            nas.gsm.pdu_session_modification_command.received_mbs_container.length <= size) {
+        length = nas.gsm.pdu_session_modification_command.received_mbs_container.length;
+        memcpy(out, nas.gsm.pdu_session_modification_command.received_mbs_container.buffer, length);
+    }
+    ogs_pkbuf_free(copy);
+    return length;
+}
+
+/* TS 24.501 V19.8.0 clause 6.3.2.2: the SMF "may include in the Received MBS container IE the MBS service area for each
+ * multicast MBS session and include in it the MBS TAI list, the NR CGI list or both, that identify the service area(s) for
+ * the local MBS service;". The accepted join of a session with an area gets it as an MBS TAI list (MSAI 01); a location
+ * dependent session, whose areas are given by the service announcement (NOTE 2), gets none. */
+static void test_join_gives_the_service_area(void)
+{
+    static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x01 };
+    join_fixture_t f;
+    uint8_t container[64];
+    int length;
+    cJSON *json = cJSON_Parse(area_1_text);
+    OpenAPI_mbs_service_area_t *api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+
+    cJSON_Delete(json);
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    CHECK(smf_mbs_service_area_from_openapi(api_area, &f.mbs_a->mbs_service_area));
+    OpenAPI_mbs_service_area_free(api_area);
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(container, sizeof(container));
+    CHECK(length == 9 + (int)sizeof(area_octets));
+    CHECK(length > 0 && container[0] == ((0x1 << 3) | JOIN_DECISION_ACCEPTED));
+    CHECK(length == 9 + (int)sizeof(area_octets) && memcmp(container + 9, area_octets, sizeof(area_octets)) == 0);
+
+    f.mbs_a->location_dependent = true;
+    /* the UE is in the area of the part */
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(container, sizeof(container));
+    CHECK(length == 9 && container[0] == JOIN_DECISION_ACCEPTED);
+    f.mbs_a->location_dependent = false;
+
+    join_fixture_final(&f);
+}
+
+/* TS 24.501 V19.8.0 clause 9.11.4.30: "The purpose of the Requested MBS container information element is for UE to
+ * request to join or leave one or more multicast MBS sessions." A join of a broadcast MBS session, even one that any UE may
+ * join, is rejected as one of no session context (cause 5) and the UE does not join it. */
+static void test_join_of_a_broadcast_session_is_rejected(void)
+{
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *broadcast;
+    ogs_tmgi_t tmgi;
+    uint8_t octet4 = 0;
+    join_fixture_t f;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    make_tmgi_for_test(&tmgi, "B0ADCA");
+    broadcast = smf_mbs_sess_create(&tmgi, false, NULL, "BROADCAST", NULL, NULL, false, &result);
+    CHECK(broadcast != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    if (broadcast)
+        broadcast->any_ue_ind = true;
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, "B0ADCA", NULL) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_CONTEXT);
+    CHECK(broadcast && ogs_list_empty(&broadcast->joined_sess_list));
+    join_check_session_kept(&f);
+
+    join_mbs_session_release(broadcast);
+    join_fixture_final(&f);
+}
+
+/* What the PDU Session Resource Setup Request Transfer of \p sess needs: its type, the N3 address of the UPF and a QoS flow */
+static void setup_transfer_ready(smf_sess_t *sess)
+{
+    smf_bearer_t *qos_flow = NULL;
+
+    if (!sess->session.name)
+        sess->session.name = ogs_strdup("internet");
+    qos_flow = smf_qos_flow_add(sess);
+    ogs_assert(qos_flow);
+    qos_flow->qos.index = 9;
+    qos_flow->qos.arp.priority_level = 8;
+    sess->session.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    ogs_assert(ogs_getaddrinfo(&sess->local_ul_addr, AF_INET, "127.0.0.7", OGS_GTPV1_U_UDP_PORT, 0) == OGS_OK);
+}
+
+/* The MBS Session Setup Request List of a PDU Session Resource Setup Request Transfer: the number of items, -1 when it
+ * cannot be decoded; the MBS Service ID of item i goes to ids[i] (up to max) */
+static int setup_transfer_mbs_items(ogs_pkbuf_t *pkbuf, char ids[][7], int max)
+{
+    NGAP_PDUSessionResourceSetupRequestTransfer_t message;
+    int i, j, count = -1;
+
+    if (!pkbuf)
+        return -1;
+    memset(&message, 0, sizeof(message));
+    if (ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message, sizeof(message), pkbuf) == OGS_OK) {
+        count = 0;
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_PDUSessionResourceSetupRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+            NGAP_MBSSessionSetupRequestList_t *list;
+
+            if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList)
+                continue;
+            list = ie->value.choice.MBSSessionSetupRequestList;
+            count = list->list.count;
+            for (j = 0; j < count && j < max; j++) {
+                ogs_tmgi_t tmgi;
+
+                ogs_ngap_ASN_to_5gs_tmgi(&list->list.array[j]->mBS_SessionID->tMGI, &tmgi);
+                ogs_cpystrn(ids[j], tmgi.mbs_service_id, 7);
+                ogs_free(tmgi.mbs_service_id);
+            }
+        }
+        ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
+    }
+    return count;
+}
+
+/* The same, of the transfer that the SMF builds for \p sess; -1 when it cannot be built */
+static int setup_transfer_mbs_sessions(smf_sess_t *sess, char ids[][7], int max)
+{
+    ogs_pkbuf_t *pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    int count = setup_transfer_mbs_items(pkbuf, ids, max);
+
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+    return count;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.8: "When the service request procedure is executed, the SMF provides the MBS session
+ * information indicating that the UE joined the MBS session to the NG-RAN within N2 SM container for the associated PDU
+ * Session." The PDU Session Resource Setup Request Transfer of a PDU session names, in its MBS Session Setup Request List
+ * (TS 38.413 V19.4.0 clause 9.3.1.211), the MBS sessions the PDU session joined and no other. */
+static void test_setup_transfer_names_the_joined_mbs_sessions(void)
+{
+    join_fixture_t f;
+    smf_ue_t *other_ue;
+    smf_sess_t *other;
+    char ids[2][7];
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    setup_transfer_ready(f.sess);
+    other_ue = smf_ue_add_by_supi((char *)"imsi-001011234567804");
+    other = other_ue ? smf_sess_add_by_psi(other_ue, 1) : NULL;
+    CHECK(other != NULL);
+    if (!other) {
+        join_fixture_final(&f);
+        return;
+    }
+
+    /* joined to none */
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 0);
+
+    /* joined to B by its Requested MBS container; another PDU session joined to A */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_B, NULL) == OGS_OK);
+    smf_mbs_sess_add_joined_ue(f.mbs_a, other->id);
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 1 && strcmp(ids[0], MBS_JOIN_TMGI_B) == 0);
+
+    /* joined to both */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 2);
+
+    /* left both */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B) == OGS_OK);
+    CHECK(setup_transfer_mbs_sessions(f.sess, ids, 2) == 0);
+
+    smf_ue_remove(other_ue);
+    join_fixture_final(&f);
+}
+
+/* The number of items of the MBS Session Setup or Modify Request List and of the MBS Session To Release List in the N2 SM
+ * information of the answer; -1 when it cannot be decoded */
+static void join_n2_mbs_items(int *setup, int *release)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    ogs_pkbuf_t *copy;
+    int i;
+
+    *setup = *release = -1;
+    if (!join_answer.n2)
+        return;
+    copy = ogs_pkbuf_copy(join_answer.n2);
+    memset(&message, 0, sizeof(message));
+    if (ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message), copy) == OGS_OK) {
+        *setup = *release = 0;
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList)
+                *setup = ie->value.choice.MBSSessionSetuporModifyRequestList->list.count;
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList)
+                *release = ie->value.choice.MBSSessionToReleaseList->list.count;
+        }
+        ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    }
+    ogs_pkbuf_free(copy);
+}
+
+#define JOIN_MANY 33
+#define JOIN_DECISION_REJECTED_NO_RESOURCES ((1 << 5) | 0x3)
+
+/* A Requested MBS container of n entries, entry i naming the MBS session of service ID ids[i % JOIN_MANY] with the
+ * operation op[i] */
+static int join_request_many(smf_sess_t *sess, char ids[][7], const uint8_t *op, int n)
+{
+    ogs_nas_5gs_pdu_session_modification_request_t request;
+    uint8_t container[2 * 2 * JOIN_MANY * MBS_JOIN_ENTRY_LEN];
+    int i, length = 0;
+
+    for (i = 0; i < n; i++)
+        length += join_entry(container + length, ids[i % JOIN_MANY], op[i]);
+    memset(&request, 0, sizeof(request));
+    request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+    request.requested_mbs_container.length = (uint16_t)length;
+    request.requested_mbs_container.buffer = container;
+
+    sess->pti = MBS_JOIN_PTI;
+    join_answer_reset();
+    return gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream, &request);
+}
+
+/* The MBS sessions of one PDU session, TS 38.413 V19.4.0 clause 9.3.1.212: "Maximum no. of MBS sessions allowed within one
+ * PDU session. Value is 32." The lists of the N2 SM information have at most 32 items, and the Received MBS container of the
+ * COMMAND answers each MBS session once (TS 24.501 V19.8.0 clause 6.3.2.2). */
+static void test_join_more_mbs_sessions_than_a_pdu_session_takes(void)
+{
+    char ids[JOIN_MANY][7];
+    smf_mbs_sess_t *mbs[JOIN_MANY];
+    ogs_tmgi_t tmgi[JOIN_MANY];
+    uint8_t op[2 * 2 * JOIN_MANY];
+    uint8_t octet4 = 0;
+    join_fixture_t f;
+    int i, setup, release, joined;
+    uint8_t reject_cause;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    for (i = 0; i < JOIN_MANY; i++) {
+        snprintf(ids[i], sizeof(ids[i]), "B000%02X", i);
+        mbs[i] = join_mbs_session(&tmgi[i], ids[i]);
+        if (mbs[i])
+            mbs[i]->any_ue_ind = true;
+    }
+
+    /* 33 joins: 32 taken, the last one rejected with "Insufficient resources" (Rejection cause 1, clause 9.11.4.31) */
+    for (i = 0; i < JOIN_MANY; i++)
+        op[i] = MBS_JOIN_OPERATION_JOIN;
+    CHECK(join_request_many(f.sess, ids, op, JOIN_MANY) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 32 && release == 0);
+    CHECK(join_command_decision(31, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(join_command_decision(32, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_RESOURCES);
+    for (i = 0, joined = 0; i < JOIN_MANY; i++)
+        joined += mbs[i] && smf_mbs_sess_has_joined_ue(mbs[i], f.sess_id);
+    CHECK(joined == 32 && smf_mbs_num_sessions_joined_by(f.sess_id) == 32);
+    CHECK(!smf_mbs_sess_has_joined_ue(mbs[32], f.sess_id));
+
+    /* the joins again: the 32 joined are taken, the last one is rejected again */
+    CHECK(join_request_many(f.sess, ids, op, JOIN_MANY) == OGS_OK);
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 32);
+    CHECK(join_command_decision(32, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_RESOURCES);
+
+    /* the same MBS session named 33 times: answered once */
+    {
+        char same[JOIN_MANY][7];
+
+        for (i = 0; i < JOIN_MANY; i++)
+            memcpy(same[i], ids[0], sizeof(same[i]));
+        CHECK(join_request_many(f.sess, same, op, JOIN_MANY) == OGS_OK);
+    }
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 1 && release == 0);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(!join_command_decision(1, &octet4));
+
+    /* 33 leaves: each answered, the 32 joined released at NG-RAN, not the one the PDU session did not join */
+    for (i = 0; i < JOIN_MANY; i++)
+        op[i] = MBS_JOIN_OPERATION_LEAVE;
+    CHECK(join_request_many(f.sess, ids, op, JOIN_MANY) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 0 && release == 32);
+    CHECK(join_command_decision(32, &octet4) && octet4 == JOIN_DECISION_REMOVE);
+    CHECK(smf_mbs_num_sessions_joined_by(f.sess_id) == 0);
+
+    /* more entries than twice maxnoofMBSSessions: the request is refused with #26 and nothing is applied */
+    for (i = 0; i < 2 * 32 + 1; i++)
+        op[i] = MBS_JOIN_OPERATION_JOIN;
+    CHECK(join_request_many(f.sess, ids, op, 2 * 32 + 1) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && !join_answer.has_n2);
+    reject_cause = 0;
+    if (join_answer.n1) {
+        ogs_nas_5gs_message_t nas;
+        ogs_pkbuf_t *copy = ogs_pkbuf_copy(join_answer.n1);
+
+        memset(&nas, 0, sizeof(nas));
+        if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+                nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REJECT)
+            reject_cause = nas.gsm.pdu_session_modification_reject.gsm_cause;
+        ogs_pkbuf_free(copy);
+    }
+    CHECK(reject_cause == OGS_5GSM_CAUSE_INSUFFICIENT_RESOURCES);
+    CHECK(smf_mbs_num_sessions_joined_by(f.sess_id) == 0);
+    join_check_session_kept(&f);
+
+    for (i = 0; i < JOIN_MANY; i++)
+        join_mbs_session_release(mbs[i]);
+    join_fixture_final(&f);
+}
+
+/* The same PDU session is used after the refusal: a join of a TMGI that is allowed is accepted, the leave of it is answered, a join
+ * of a TMGI the SMF holds no MBS Session for is rejected in the COMMAND (cause 5), and the answers of these are not those of a
+ * refusal */
+static void test_pdu_session_is_used_after_a_refused_join(void)
+{
+    join_fixture_t f;
+    uint8_t octet4 = 0;
+    int rv;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_B, NULL);              /* refused */
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);              /* allowed */
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_answer.has_n2);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(ogs_list_count(&f.mbs_a->joined_sess_list) == 1);
+    join_check_session_kept(&f);
+
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_UNKNOWN, NULL);       /* no MBS Session: cause 5 */
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_CONTEXT);
+    join_check_session_kept(&f);
+
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL);             /* leave */
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REMOVE);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_check_session_kept(&f);
+
+    join_fixture_final(&f);
+}
+
+/* ------------------------------------------------------------------------------------------------------------------
+ * A Requested QoS rules or Requested QoS flow descriptions IE that is syntactically incorrect is treated as not present.
+ *
+ * TS 24.501 V19.8.0 clause 7.7.1: "The UE shall treat all optional IEs that are syntactically incorrect in a message as not present
+ * in the message." and "The network shall take the same approach." The requests enter at gsm_handle_pdu_session_modification_request(),
+ * as above; each carries a join of a TMGI that the UE may join, and the IE bytes below. A request whose IE is syntactically incorrect
+ * is processed without it: the join gets its COMMAND, the PDU session is not ended. A request whose IE the parser rejects for a reason
+ * that the text does not make a syntax error (an implementation limit, a value that the SMF does not support, an IE of length 0, octets
+ * after the last complete rule) is answered as before: PDU SESSION MODIFICATION REJECT with cause #96, HTTP 400, OGS_ERROR.
+ */
+static int qos_request(smf_sess_t *sess, const uint8_t *rules, int rules_length, const uint8_t *descriptions, int descriptions_length,
+        const char *join_service_id)
+{
+    ogs_nas_5gs_message_t message;
+    uint8_t container[MBS_JOIN_ENTRY_LEN];
+    uint8_t wire[256];
+    ogs_pkbuf_t *pkbuf;
+    int n = 0, rv;
+
+    /* the 5GSM message as the UE sends it, decoded as the SMF decodes it (smf-sm.c): the IEs are TLV-E */
+    wire[n++] = OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM;
+    wire[n++] = MBS_JOIN_PSI;
+    wire[n++] = MBS_JOIN_PTI;
+    wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST;
+    if (join_service_id) {
+        join_entry(container, join_service_id, MBS_JOIN_OPERATION_JOIN);
+        wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_TYPE;
+        wire[n++] = 0; wire[n++] = MBS_JOIN_ENTRY_LEN;
+        memcpy(wire + n, container, MBS_JOIN_ENTRY_LEN); n += MBS_JOIN_ENTRY_LEN;
+    }
+    if (rules) {
+        wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_TYPE;
+        wire[n++] = (uint8_t)(rules_length >> 8); wire[n++] = (uint8_t)rules_length;
+        memcpy(wire + n, rules, (size_t)rules_length); n += rules_length;
+    }
+    if (descriptions) {
+        wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_TYPE;
+        wire[n++] = (uint8_t)(descriptions_length >> 8); wire[n++] = (uint8_t)descriptions_length;
+        memcpy(wire + n, descriptions, (size_t)descriptions_length); n += descriptions_length;
+    }
+    ogs_assert(n <= (int)sizeof(wire));
+    pkbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+    ogs_assert(pkbuf);
+    ogs_pkbuf_put(pkbuf, OGS_MAX_SDU_LEN);
+    ogs_pkbuf_trim(pkbuf, n);
+    memcpy(pkbuf->data, wire, (size_t)n);
+    rv = ogs_nas_5gsm_decode(&message, pkbuf);
+    ogs_assert(rv == OGS_OK);
+
+    sess->pti = MBS_JOIN_PTI;
+    join_answer_reset();
+    rv = gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream,
+            &message.gsm.pdu_session_modification_request);
+    ogs_pkbuf_free(pkbuf);
+    return rv;
+}
+
+/* The IE was treated as not present: the join of the request is answered with a COMMAND that accepts it, with N2 SM information,
+ * the UE is joined and the PDU session is as it was */
+static void qos_check_join_answered(join_fixture_t *f, int rv)
+{
+    uint8_t octet4 = 0;
+
+    CHECK(rv == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_answer.has_n2);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(ogs_list_count(&f->mbs_a->joined_sess_list) == 1);
+    join_check_session_kept(f);
+}
+
+/* The answer is a PDU SESSION MODIFICATION REJECT of the PDU session and the PTI of the request with the cause and the HTTP status */
+static void qos_check_rejected(int status, int cause)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+
+    CHECK(join_answer.count == 1);
+    CHECK(join_answer.status == status);
+    CHECK(!join_answer.has_n2);
+    CHECK(join_answer.n1 != NULL);
+    if (!join_answer.n1)
+        return;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    CHECK(ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+    CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REJECT);
+    CHECK(nas.gsm.h.pdu_session_identity == MBS_JOIN_PSI);
+    CHECK(nas.gsm.h.procedure_transaction_identity == MBS_JOIN_PTI);
+    CHECK(nas.gsm.pdu_session_modification_reject.gsm_cause == cause);
+    ogs_pkbuf_free(copy);
+}
+
+#define QOS_NINE_DELETE_RULES \
+    0x30, 0x00, 0x01, 0x40, 0x31, 0x00, 0x01, 0x40, 0x32, 0x00, 0x01, 0x40, 0x33, 0x00, 0x01, 0x40, 0x34, 0x00, 0x01, 0x40, \
+    0x35, 0x00, 0x01, 0x40, 0x36, 0x00, 0x01, 0x40, 0x37, 0x00, 0x01, 0x40, 0x38, 0x00, 0x01, 0x40
+
+static void test_syntactically_incorrect_qos_rules_are_treated_as_not_present(void)
+{
+    /* each: a QoS rules IE (the value part) that violates the rules of TS 24.501 V19.8.0 clause 9.11.4.13 */
+    static const uint8_t rule_beyond_ie[] = { 0x01, 0x00, 0x09 };                    /* the rule announces 9 octets, none follow */
+    static const uint8_t rule_length_0[] = { 0x01, 0x00, 0x00 };                     /* no octet 7 */
+    static const uint8_t reserved_code_0[] = { 0x01, 0x00, 0x01, 0x00 };             /* rule operation code 000 */
+    static const uint8_t reserved_code_7[] = { 0x01, 0x00, 0x01, 0xE0 };             /* rule operation code 111 */
+    static const uint8_t delete_with_filters[] = { 0x01, 0x00, 0x01, 0x41 };         /* delete, number of packet filters 1 */
+    static const uint8_t delete_with_precedence[] = { 0x01, 0x00, 0x02, 0x40, 0x10 };    /* delete, precedence included */
+    static const uint8_t create_without_qfi[] = { 0x01, 0x00, 0x01, 0x20 };          /* create, no precedence, no QFI */
+    static const uint8_t length_beyond_contents[] = { 0x01, 0x00, 0x04, 0x20, 0x10, 0x01, 0xFF };    /* create, one octet too many */
+    static const uint8_t filter_without_component[] = { 0x01, 0x00, 0x05, 0x21, 0x30, 0x00, 0x10, 0x01 };
+    static const uint8_t reserved_component[] = { 0x01, 0x00, 0x06, 0x21, 0x30, 0x01, 0x77, 0x10, 0x01 };    /* type 0x77 */
+    static const uint8_t component_value_short[] = { 0x01, 0x00, 0x09, 0x21, 0x30, 0x04, 0x10, 0x01, 0x02, 0x03, 0x10, 0x01 };
+    static const uint8_t delete_identifiers_short[] = { 0x01, 0x00, 0x02, 0xA3, 0x00 };   /* delete packet filters, 3 identifiers */
+    static const struct { const uint8_t *ie; int length; } syntactic[] = {
+        { rule_beyond_ie, sizeof(rule_beyond_ie) }, { rule_length_0, sizeof(rule_length_0) },
+        { reserved_code_0, sizeof(reserved_code_0) }, { reserved_code_7, sizeof(reserved_code_7) },
+        { delete_with_filters, sizeof(delete_with_filters) }, { delete_with_precedence, sizeof(delete_with_precedence) },
+        { create_without_qfi, sizeof(create_without_qfi) }, { length_beyond_contents, sizeof(length_beyond_contents) },
+        { filter_without_component, sizeof(filter_without_component) }, { reserved_component, sizeof(reserved_component) },
+        { component_value_short, sizeof(component_value_short) }, { delete_identifiers_short, sizeof(delete_identifiers_short) },
+    };
+    /* a QoS rules IE that the parser rejects and that the text does not make a syntax error */
+    static const uint8_t length_0_ie[] = { 0x00 };                                      /* the value part has 0 octets */
+    static const uint8_t trailing_octets[] = { 0x30, 0x00, 0x01, 0x40, 0xAA, 0xBB };    /* a rule, then two octets */
+    static const uint8_t nine_rules[] = { QOS_NINE_DELETE_RULES };                      /* more rules than the SMF holds */
+    static const uint8_t assigned_component[] = { 0x01, 0x00, 0x0A, 0x21, 0x30, 0x05, 0x60, 0x00, 0x00, 0x00, 0x01, 0x10, 0x01 };
+    static const struct { const uint8_t *ie; int length; } undecided[] = {
+        { length_0_ie, 0 }, { trailing_octets, sizeof(trailing_octets) }, { nine_rules, sizeof(nine_rules) },
+        { assigned_component, sizeof(assigned_component) },       /* security parameter index: assigned, not supported by the SMF */
+    };
+    /* a well-formed rule, not touched: a delete of a QoS rule of a QoS flow that the PDU session does not have */
+    static const uint8_t well_formed[] = { 0x3F, 0x00, 0x01, 0x40 };
+    join_fixture_t f;
+    size_t i;
+    int rv;
+
+    for (i = 0; i < sizeof(syntactic) / sizeof(syntactic[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, syntactic[i].ie, syntactic[i].length, NULL, 0, MBS_JOIN_TMGI_A);
+        qos_check_join_answered(&f, rv);
+        join_fixture_final(&f);
+    }
+
+    for (i = 0; i < sizeof(undecided) / sizeof(undecided[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, undecided[i].ie, undecided[i].length, NULL, 0, MBS_JOIN_TMGI_A);
+        CHECK(rv == OGS_OK);                                        /* the REJECT leaves the PDU session */
+        qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION);
+        join_fixture_final(&f);
+    }
+
+    /* a well-formed IE is not treated as absent: the join is not answered with a COMMAND, the request is the one that names no QoS
+     * flow of the PDU session (REJECT #83, as before) */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    rv = qos_request(f.sess, well_formed, sizeof(well_formed), NULL, 0, MBS_JOIN_TMGI_A);
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
+    join_fixture_final(&f);
+
+    /* without a join, a syntactically incorrect IE leaves a request with nothing to modify: the answer of a request that names no
+     * QoS flow (REJECT #83, OGS_OK, the PDU session stays), and no longer REJECT #96 with OGS_ERROR */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    rv = qos_request(f.sess, rule_beyond_ie, sizeof(rule_beyond_ie), NULL, 0, NULL);
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
+    join_check_session_kept(&f);
+    join_fixture_final(&f);
+
+    /* the same PDU session is used after it: the leave of the TMGI is answered with a COMMAND */
+    {
+        uint8_t octet4 = 0;
+
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, rule_beyond_ie, sizeof(rule_beyond_ie), NULL, 0, MBS_JOIN_TMGI_A);
+        qos_check_join_answered(&f, rv);
+        rv = join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL);
+        CHECK(rv == OGS_OK);
+        CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REMOVE);
+        CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+        join_check_session_kept(&f);
+        join_fixture_final(&f);
+    }
+}
+
+static void test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present(void)
+{
+    /* each: a QoS flow descriptions IE (the value part) that violates the rules of TS 24.501 V19.8.0 clause 9.11.4.12 */
+    static const uint8_t qci_length_2[] = { 0x01, 0x20, 0x41, 0x01, 0x02, 0x09, 0x09 };  /* 5QI whose contents are two octets */
+    static const uint8_t parameter_missing[] = { 0x01, 0x20, 0x41, 0x01 };               /* one parameter announced, none follows */
+    static const uint8_t contents_short[] = { 0x01, 0x20, 0x41, 0x02, 0x03, 0x00 };      /* GFBR of three octets, one follows */
+    static const uint8_t gfbr_length_2[] = { 0x01, 0x20, 0x41, 0x02, 0x02, 0x01, 0x05 };
+    static const struct { const uint8_t *ie; int length; } syntactic[] = {
+        { qci_length_2, sizeof(qci_length_2) }, { parameter_missing, sizeof(parameter_missing) },
+        { contents_short, sizeof(contents_short) }, { gfbr_length_2, sizeof(gfbr_length_2) },
+    };
+    /* rejected by the parser, not a syntax error by the text: more descriptions than the SMF holds, octets after the last one */
+    static const uint8_t nine_descriptions[] = {
+        0x01, 0x40, 0x00, 0x02, 0x40, 0x00, 0x03, 0x40, 0x00, 0x04, 0x40, 0x00, 0x05, 0x40, 0x00, 0x06, 0x40, 0x00,
+        0x07, 0x40, 0x00, 0x08, 0x40, 0x00, 0x09, 0x40, 0x00 };
+    static const uint8_t trailing_octets[] = { 0x01, 0x40, 0x00, 0xAA, 0xBB };
+    static const struct { const uint8_t *ie; int length; } undecided[] = {
+        { nine_descriptions, sizeof(nine_descriptions) }, { trailing_octets, sizeof(trailing_octets) },
+    };
+    /* parsed, TS 24.501 V19.8.0 clause 9.11.4.12: a bit rate unit that the table does not assign is interpreted, 0 as multiples of
+     * 1 kbps (NOTE 2), above 25 as multiples of 256 Pbps; a parameter whose identifier the receiver does not support is discarded,
+     * the averaging window (06H) and the EPS bearer identity (07H) among them; the QoS flow of the IE (QFI 63) is not one of the
+     * PDU session */
+    static const uint8_t averaging_window[] = { 0x3F, 0x20, 0x41, 0x06, 0x02, 0x00, 0x64 };
+    static const uint8_t eps_bearer_identity[] = { 0x3F, 0x20, 0x41, 0x07, 0x01, 0x50 };
+    static const uint8_t unknown_parameter[] = { 0x3F, 0x20, 0x41, 0x08, 0x01, 0x05 };
+    static const uint8_t unit_0[] = { 0x3F, 0x20, 0x41, 0x02, 0x03, 0x00, 0x00, 0x0A };
+    static const uint8_t unit_26[] = { 0x3F, 0x20, 0x41, 0x05, 0x03, 0x1A, 0x00, 0x0A };
+    static const struct { const uint8_t *ie; int length; } interpreted[] = {
+        { unit_0, sizeof(unit_0) }, { unknown_parameter, sizeof(unknown_parameter) },
+        { averaging_window, sizeof(averaging_window) }, { eps_bearer_identity, sizeof(eps_bearer_identity) },
+    };
+    static const uint8_t rule_beyond_ie[] = { 0x01, 0x00, 0x09 };
+    join_fixture_t f;
+    size_t i;
+    int rv;
+
+    for (i = 0; i < sizeof(syntactic) / sizeof(syntactic[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, NULL, 0, syntactic[i].ie, syntactic[i].length, MBS_JOIN_TMGI_A);
+        qos_check_join_answered(&f, rv);
+        join_fixture_final(&f);
+    }
+
+    for (i = 0; i < sizeof(undecided) / sizeof(undecided[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, NULL, 0, undecided[i].ie, undecided[i].length, MBS_JOIN_TMGI_A);
+        CHECK(rv == OGS_OK);                                        /* the REJECT leaves the PDU session */
+        qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION);
+        join_fixture_final(&f);
+    }
+
+    for (i = 0; i < sizeof(interpreted) / sizeof(interpreted[0]); i++) {
+        join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+        rv = qos_request(f.sess, NULL, 0, interpreted[i].ie, interpreted[i].length, MBS_JOIN_TMGI_A);
+        CHECK(rv == OGS_OK);
+        qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
+        join_check_session_kept(&f);
+        join_fixture_final(&f);
+    }
+
+    /*
+     * unit 26 is interpreted as multiples of 256 Pbps (see above), a rate above the range of the N2 interface
+     * (TS 38.413 V19.4.0 clause 9.3.1.4): the request is refused with the 5GSM cause #37 before the QoS flow is looked up,
+     * and the PDU session is kept
+     */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    rv = qos_request(f.sess, NULL, 0, unit_26, sizeof(unit_26), MBS_JOIN_TMGI_A);
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_5GS_QOS_NOT_ACCEPTED);
+    join_check_session_kept(&f);
+    join_fixture_final(&f);
+
+    /* both IEs syntactically incorrect, in one request with the join */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    rv = qos_request(f.sess, rule_beyond_ie, sizeof(rule_beyond_ie), qci_length_2, sizeof(qci_length_2), MBS_JOIN_TMGI_A);
+    qos_check_join_answered(&f, rv);
+    join_fixture_final(&f);
+
+    /* the join that the SMF refuses is refused as it is without the IE (REJECT #29, 403, OGS_OK) */
+    join_fixture_init(&f, JOIN_DATA_REVOKED, false);
+    rv = qos_request(f.sess, rule_beyond_ie, sizeof(rule_beyond_ie), NULL, 0, MBS_JOIN_TMGI_A);
+    join_check_refusal(rv);
+    join_check_session_kept(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+}
+
+/* A PDU SESSION MODIFICATION REQUEST with a Requested MBS container (the join of \p join_id, then the leave of \p leave_id;
+ * either NULL) and the Requested QoS rules and QoS flow descriptions given (NULL: absent) */
+static int mixed_request(smf_sess_t *sess, const char *join_id, const char *leave_id, const uint8_t *rules, int rules_length,
+        const uint8_t *descriptions, int descriptions_length)
+{
+    ogs_nas_5gs_pdu_session_modification_request_t request;
+    uint8_t container[2 * MBS_JOIN_ENTRY_LEN];
+    int length = 0;
+
+    if (join_id)
+        length += join_entry(container + length, join_id, MBS_JOIN_OPERATION_JOIN);
+    if (leave_id)
+        length += join_entry(container + length, leave_id, MBS_JOIN_OPERATION_LEAVE);
+
+    memset(&request, 0, sizeof(request));
+    if (length) {
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+        request.requested_mbs_container.length = (uint16_t)length;
+        request.requested_mbs_container.buffer = container;
+    }
+    if (rules) {
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT;
+        request.requested_qos_rules.length = (uint16_t)rules_length;
+        request.requested_qos_rules.buffer = (void *)rules;
+    }
+    if (descriptions) {
+        request.presencemask |= OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT;
+        request.requested_qos_flow_descriptions.length = (uint16_t)descriptions_length;
+        request.requested_qos_flow_descriptions.buffer = (void *)descriptions;
+    }
+
+    sess->pti = MBS_JOIN_PTI;
+    join_answer_reset();
+    return gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)&join_stream, &request);
+}
+
+/* TS 24.501 V19.8.0 clause 6.4.2.4.1: "If the PDU SESSION MODIFICATION REQUEST message was sent with the Requested MBS
+ * container IE included and the MBS operation set to "Join MBS session", and the UE receives a PDU SESSION MODIFICATION REJECT
+ * message, then the UE shall consider the requested MBS join as rejected." and "If the PDU SESSION MODIFICATION REQUEST
+ * message was sent with the Requested MBS container IE included and the MBS operation set to "Leave MBS session", and the UE
+ * receives a PDU SESSION MODIFICATION REJECT message, then the UE shall locally leave the multicast MBS session(s)
+ * corresponding to the TMGI(s) in the Requested MBS container IE of the PDU SESSION MODIFICATION REQUEST message." A request
+ * is decided before its joins and leaves are applied: after a REJECT, for its QoS, for a rate or for a join that the UE may
+ * not make, the PDU session has not joined and has left. */
+static void test_rejected_request_applies_the_leaves_and_no_join(void)
+{
+    /* a delete of a QoS rule of a QoS flow that the PDU session does not have: REJECT #83 */
+    static const uint8_t no_such_flow[] = { 0x3F, 0x00, 0x01, 0x40 };
+    /* a rate above the range of the N2 interface: REJECT #37 */
+    static const uint8_t unit_26[] = { 0x3F, 0x20, 0x41, 0x05, 0x03, 0x1A, 0x00, 0x0A };
+    join_fixture_t f;
+    int rv;
+
+    /* the join of A and the leave of B, with a QoS operation that is rejected */
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    smf_mbs_sess_add_joined_ue(f.mbs_b, f.sess->id);
+    rv = mixed_request(f.sess, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B, no_such_flow, sizeof(no_such_flow), NULL, 0);
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_check_session_kept(&f);
+    join_fixture_final(&f);
+
+    /* the leave of A, with a rate that is rejected */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
+    rv = mixed_request(f.sess, NULL, MBS_JOIN_TMGI_A, NULL, 0, unit_26, sizeof(unit_26));
+    CHECK(rv == OGS_OK);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_5GS_QOS_NOT_ACCEPTED);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    join_fixture_final(&f);
+
+    /* the join of B, which the UE may not make, and the leave of A: REJECT #29 */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
+    rv = mixed_request(f.sess, MBS_JOIN_TMGI_B, MBS_JOIN_TMGI_A, NULL, 0, NULL, 0);
+    join_check_refusal(rv);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_fixture_final(&f);
+}
+
 /* TS 32.279 V19.0.0 clause 5.1.5 (the CHF selection, "in the order of the operator's policy"), TS 32.290 V19.5.0 clause 5.5.1.1
  * (the failure handling "may be locally configured") and the rating group: smf.mbsCharging.chf holds what these leave to the
  * operator, and all of it is required. */
@@ -7189,42 +10427,27 @@ static void test_mbs_chf_charging_id(void)
     chf_test_answer(a, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
 }
 
-/* The stream the notification is received on: the server only records the status of the answer */
-static struct {
-    ogs_sbi_stream_common_t common;
-} chf_stream;
-static ogs_sbi_server_t chf_server;
-static ogs_sbi_server_actions_t chf_server_actions;
-static int chf_answer_status;
-
-static bool chf_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
-{
-    chf_answer_status = response->status;
-    ogs_sbi_response_free(response);
-    return true;
-}
-
 /* The abort notification of the CHF for a session, answered on the test stream: the status of the answer */
 static int chf_test_abort(smf_mbs_sess_t *mbs_sess)
 {
     OpenAPI_charging_notify_request_t notify;
     ogs_sbi_message_t message;
 
-    memset(&chf_server_actions, 0, sizeof(chf_server_actions));
-    chf_server_actions.send_response = chf_send_response;
-    memset(&chf_server, 0, sizeof(chf_server));
-    chf_server.actions = &chf_server_actions;
-    memset(&chf_stream, 0, sizeof(chf_stream));
-    chf_stream.common.server = &chf_server;
-    chf_answer_status = 0;
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
 
     memset(&notify, 0, sizeof(notify));
     notify.notification_type = OpenAPI_charging_notification_type_ABORT_CHARGING;
     memset(&message, 0, sizeof(message));
     message.h.resource.component[1] = mbs_sess->mbs_session_ref;
     message.ChargingNotifyRequest = &notify;
-    smf_mbs_chf_handle_notify((ogs_sbi_stream_t *)&chf_stream, &message);
-    return chf_answer_status;
+    smf_mbs_chf_handle_notify((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    return tmgi_answer_status;
 }
 
 /* TS 32.290 V19.5.0 clause 5.4.4: "On reception of an abort notification, the NF consumer shall terminate the associated
@@ -7446,6 +10669,1214 @@ static void test_mbs_chf_wiring(void)
     smf_mbs_chf_set_continue(NULL);
 }
 
+static struct {
+    int count;
+    OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;
+    bool area;
+    bool flows;
+    int num_added, num_removed, num_modified;
+} n2_transfer_sent;
+
+int __wrap_smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
+        bool area, const smf_mbs_flow_change_t *flows);
+int __wrap_smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
+        bool area, const smf_mbs_flow_change_t *flows)
+{
+    n2_transfer_sent.count++;
+    n2_transfer_sent.ngap_ie_type = ngap_ie_type;
+    n2_transfer_sent.area = area;
+    n2_transfer_sent.flows = flows != NULL;
+    n2_transfer_sent.num_added = flows ? flows->num_added : 0;
+    n2_transfer_sent.num_removed = flows ? flows->num_removed : 0;
+    n2_transfer_sent.num_modified = flows ? flows->num_modified : 0;
+    return 0;
+}
+
+/* The PATCH of the service area of a session, answered on the test stream */
+static bool patch_area(smf_mbs_sess_t *mbs_sess, const char *tac)
+{
+    OpenAPI_list_t *items = OpenAPI_list_create();
+    ogs_sbi_message_t message;
+    char *value = ogs_msprintf("{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"%s\"}", tac);
+    bool applied;
+
+    memset(&message, 0, sizeof(message));
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServiceArea/taiList/0", NULL, value));
+    applied = smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&join_stream, &message, items, true);
+    free_patch_items(items);
+    ogs_free(value);
+    return applied;
+}
+
+/* The status of the answer of the MB-SMF to a PATCH of \p mbs_sess with \p items, which are freed */
+static int patch_answer_status(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *items)
+{
+    ogs_sbi_message_t message;
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    memset(&message, 0, sizeof(message));
+    message.PatchItemList = items;
+    smf_nmbsmf_handle_mbs_session_patch(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, &message);
+    free_patch_items(items);
+    return tmgi_answer_status;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.3: "If the MB-SMF finds out there are shared tunnel established over N3mb interface, the
+ * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the AMFs."
+ * TS 29.532 V19.3.0 clause 5.3.2.3.1: "On failure or redirection, one of the HTTP status code listed in Table
+ * 6.2.3.3.3.1-3 shall be returned." The activity status of a PATCH is taken with the rest of the Update: a refused PATCH
+ * leaves it, so that the same deactivation sent again is done; an Update applied after the PCF takes it too; a value that
+ * is not ACTIVE or INACTIVE is refused with 400. */
+static void test_activity_status_is_taken_with_the_update(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    const char *new_info = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    OpenAPI_list_t *items;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+
+    /* refused for the other item: the session stays active */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/dnn", NULL, "\"internet\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+    CHECK(n2_transfer_sent.count == 0);
+
+    /* the deactivation alone: done, and the AMFs are told */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE);
+    CHECK(n2_transfer_sent.count == 1 && n2_transfer_sent.ngap_ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ);
+
+    /* an Update applied after the answer of the PCF: the deactivation goes with the new service information */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, new_info));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE);
+    CHECK(n2_transfer_sent.ngap_ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ);
+
+    /* no value, a value that is not a string, a removal: 400, nothing changes */
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVATED\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, NULL));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "5"));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation__remove, "/activityStatus", NULL, NULL));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE && n2_transfer_sent.count == 0);
+
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* TS 29.571 V19.8.0 clause 5.9.4.6, activityStatus of MbsSession: “This IE may be provided if the "serviceType" attribute
+ * indicates a multicast MBS session.” It has no default: a multicast MBS session created without it is active for all,
+ * the MB-UPF that is not told to drop, the NG-RAN (MBS Session Status "activated") and the representation. */
+static void test_multicast_session_created_without_activity_status_is_active(void)
+{
+    static const char *const body =
+        "{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"MULTICAST\",\"snssai\":{\"sst\":1},"
+        "\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}}}";
+    cJSON *json = cJSON_Parse(body);
+    OpenAPI_create_req_data_t *req = OpenAPI_create_req_data_parseFromJSON(json);
+    int sessions = ogs_list_count(&smf_self()->smf_mbs_sess_list);
+    ogs_sbi_message_t message;
+    smf_mbs_sess_t *mbs_sess;
+    OpenAPI_ext_mbs_session_t *representation;
+    NGAP_MBS_DistributionSetupResponseTransfer_t transfer;
+    ogs_pkbuf_t *pkbuf;
+
+    cJSON_Delete(json);
+    CHECK(req != NULL);
+    if (!req)
+        return;
+    /* the N4mb Session Establishment Request is made; without a PFCP socket it goes nowhere */
+    ogs_pfcp_xact_init();
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_answer_status = 0;
+    memset(&message, 0, sizeof(message));
+    message.CreateReqData = req;
+
+    smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&tmgi_stream, &message);
+    OpenAPI_create_req_data_free(req);
+    /* the Create waits for the MB-UPF */
+    CHECK(tmgi_answer_status == 0);
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions + 1);
+    mbs_sess = ogs_list_last(&smf_self()->smf_mbs_sess_list);
+    CHECK(mbs_sess && mbs_sess->service_type && !strcmp(mbs_sess->service_type, "MULTICAST"));
+    if (mbs_sess && ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions + 1) {
+        CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+        /* the answer of the MB-UPF sends no DROP */
+        CHECK(!smf_mbs_sess_forwarding_stopped(mbs_sess));
+
+        /* the representation of the 201 Created */
+        representation = smf_mbs_sess_build_representation(mbs_sess, NULL, NULL);
+        CHECK(representation && representation->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+        if (representation)
+            OpenAPI_ext_mbs_session_free(representation);
+
+        /* the LL SSM and the C-TEID that the MB-UPF gives */
+        mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+        mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        mbs_sess->ll_ssm.dest_ip_addr.addr = htonl(0xe8010203);
+        mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+        mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        mbs_sess->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
+        mbs_sess->c_teid = 0x01020304;
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess);
+        CHECK(pkbuf != NULL);
+        if (pkbuf) {
+            memset(&transfer, 0, sizeof(transfer));
+            CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer, sizeof(transfer),
+                        pkbuf) == OGS_OK);
+            CHECK(transfer.mBSSessionStatus == NGAP_MBSSessionStatus_activated);
+            ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
+            ogs_pkbuf_free(pkbuf);
+        }
+
+        ogs_pfcp_xact_delete_all(mbs_sess->pfcp_node);
+        mbs_sess->pfcp_node = NULL;
+        smf_mbs_sess_release(mbs_sess);
+    }
+    ogs_pfcp_xact_final();
+}
+
+/* The Apply Action of the first Update FAR of the N4mb Session Modification Request of xact; 0 without one */
+static uint16_t apply_action_sent(ogs_pfcp_xact_t *xact)
+{
+    ogs_pkbuf_t *pkbuf = ogs_pkbuf_copy(xact->seq[0].pkbuf);
+    ogs_pfcp_message_t *msg = pkbuf ? ogs_pfcp_parse_msg(pkbuf) : NULL;
+    uint16_t apply_action = 0;
+
+    if (msg && msg->pfcp_session_modification_request.update_far[0].apply_action.presence)
+        apply_action = msg->pfcp_session_modification_request.update_far[0].apply_action.u16;
+    if (msg)
+        ogs_pfcp_message_free(msg);
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+    return apply_action;
+}
+
+/* The MB-UPF answers the N4mb Session Modification Request of xact with cause, as the PFCP path hands it on */
+static void answer_modification(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact, uint8_t cause)
+{
+    ogs_pfcp_session_modification_response_t rsp;
+    ogs_pfcp_xact_t *answered = NULL;
+    ogs_pfcp_header_t h;
+
+    memset(&h, 0, sizeof(h));
+    h.type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
+    h.sqn = OGS_PFCP_XID_TO_SQN(xact->xid);
+    CHECK(ogs_pfcp_xact_receive(mbs_sess->pfcp_node, &h, &answered) == OGS_OK && answered == xact);
+    if (answered != xact)
+        return;
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = cause;
+    smf_n4mb_handle_session_modification_response(mbs_sess, answered, &rsp);
+}
+
+/* TS 29.244 V19.6.0 clause 6.3.3.3: an MB-UPF that refuses a PFCP Session Modification continues "as if the PFCP Session
+ * Modification Request had not been received". The Apply Action of an activation or deactivation that the MB-UPF refuses
+ * is sent once more, as the session has it then; a second refusal, "Session context not found" and a refused change of
+ * the QoS flows are only logged. */
+static void test_refused_apply_action_is_sent_once_more(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    const char *new_info = "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    ogs_pfcp_node_t *node = mbs_sess ? mbs_sess->pfcp_node : NULL;
+    ogs_pfcp_xact_t *xact;
+    OpenAPI_list_t *items;
+    uint32_t xid;
+
+    CHECK(mbs_sess != NULL && node != NULL);
+    if (!mbs_sess || !node)
+        return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    mbs_sess->upf_n4mb_seid = 0x1234;
+    /* the requests are made; without a PFCP socket they go nowhere */
+    ogs_pfcp_xact_init();
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+
+    /* the deactivation: the DROP is refused and sent once more */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_list_count(&node->local_list) == 1);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(xact && apply_action_sent(xact) == OGS_PFCP_APPLY_ACTION_DROP);
+    if (!xact)
+        goto out;
+    xid = xact->xid;
+    answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(ogs_list_count(&node->local_list) == 1);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(xact && xact->xid != xid && apply_action_sent(xact) == OGS_PFCP_APPLY_ACTION_DROP);
+    if (!xact)
+        goto out;
+
+    /* refused again: no third one, and the session stays inactive */
+    answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(ogs_list_count(&node->local_list) == 0);
+    CHECK(mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE);
+
+    /* the activation, accepted: nothing more */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(ogs_list_count(&node->local_list) == 1 && xact && apply_action_sent(xact) == OGS_PFCP_APPLY_ACTION_FSSM);
+    if (xact)
+        answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(ogs_list_count(&node->local_list) == 0);
+
+    /* "Session context not found": the MB-UPF has no session to take it */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(ogs_list_count(&node->local_list) == 1 && xact);
+    if (xact)
+        answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND);
+    CHECK(ogs_list_count(&node->local_list) == 0);
+
+    /* a refused change of the QoS flows (one flow less): not sent again */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, new_info));
+    CHECK(smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&tmgi_stream, NULL, items, true));
+    free_patch_items(items);
+    xact = ogs_list_last(&node->local_list);
+    CHECK(ogs_list_count(&node->local_list) == 1 && xact && apply_action_sent(xact) == 0);
+    if (xact)
+        answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(ogs_list_count(&node->local_list) == 0);
+
+out:
+    ogs_pfcp_xact_delete_all(node);
+    ogs_pfcp_xact_final();
+    mbs_sess->upf_n4mb_seid = 0;
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.6, step 3: "The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer service operation (MBS
+ * Session ID, [Area Session ID], N2 SM message container (TMGI, [QoS profile(s) for multicast MBS session], [MBS Service Area],
+ * [Area Session Id])) to the AMF(s)." */
+static void test_multicast_area_update_goes_to_the_amfs(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    join_stream_init();
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+
+    /* another area: the update goes to the AMFs, and the consumer is answered */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(n2_transfer_sent.count == 1 && n2_transfer_sent.ngap_ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ);
+    CHECK(n2_transfer_sent.area && !n2_transfer_sent.flows);
+
+    /* the same area: nothing to tell the NG-RAN */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(join_answer.count == 2 && n2_transfer_sent.count == 1);
+
+    /* a broadcast session is updated by the Namf_MBSBroadcast ContextUpdate instead */
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("BROADCAST");
+    CHECK(patch_area(mbs_sess, "3"));
+    CHECK(join_answer.count == 3 && n2_transfer_sent.count == 1);
+
+    join_answer_reset();
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The last N1N2MessageTransfer of a PDU session: its state, PDU session, N1 SM container and N2 SM information */
+static struct {
+    int count;
+    int state;
+    uint8_t psi;
+    ogs_pkbuf_t *n1, *n2;
+} n1n2_sent;
+
+static void n1n2_sent_reset(void)
+{
+    if (n1n2_sent.n1)
+        ogs_pkbuf_free(n1n2_sent.n1);
+    if (n1n2_sent.n2)
+        ogs_pkbuf_free(n1n2_sent.n2);
+    memset(&n1n2_sent, 0, sizeof(n1n2_sent));
+}
+
+void __wrap_smf_namf_comm_send_n1_n2_message_transfer(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, smf_n1_n2_message_transfer_param_t *param);
+void __wrap_smf_namf_comm_send_n1_n2_message_transfer(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, smf_n1_n2_message_transfer_param_t *param)
+{
+    int count = n1n2_sent.count + 1;
+
+    n1n2_sent_reset();
+    n1n2_sent.count = count;
+    n1n2_sent.state = param->state;
+    n1n2_sent.psi = sess->psi;
+    n1n2_sent.n1 = param->n1smbuf;
+    n1n2_sent.n2 = param->n2smbuf;
+}
+
+/* Whether a PDU Session Resource Modify Request Transfer names an MBS session in its MBS Session Setup or Modify Request
+ * List */
+static bool modify_transfer_names_mbs_session(ogs_pkbuf_t *pkbuf)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    bool found = false;
+    int i;
+
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+                &message, sizeof(message), pkbuf) != OGS_OK)
+        return false;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+        if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList &&
+                ie->value.choice.MBSSessionSetuporModifyRequestList &&
+                ie->value.choice.MBSSessionSetuporModifyRequestList->list.count == 1)
+            found = true;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    return found;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.6, step 12: "For MBS Service Area update, the SMF triggers the PDU Session Modification
+ * procedure as defined in TS 23.502 [6] with the following enhancement:" and "Towards the UE, the SMF provides the MBS
+ * service area in N1 SM container to the UE."; TS 24.501 V19.8.0 clause 6.3.2.2: "If the SMF wants to update the MBS
+ * service area of an multicast MBS session that the UE has joined, the SMF shall include the corresponding multicast MBS
+ * session ID and the updated MBS service area in the Received MBS container IE in the PDU SESSION MODIFICATION COMMAND
+ * message, and shall set the MBS decision to "MBS service area update" in the Received MBS information." Each joined UE
+ * gets a network-requested COMMAND (no PTI) with the new area and N2 SM information that names the session; an update
+ * that leaves the area as it was sends none. */
+static void test_multicast_area_update_goes_to_the_joined_ues(void)
+{
+    static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x02 };
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue1 = smf_ue_add_by_supi((char *)"imsi-001011234567801");
+    smf_ue_t *ue2 = smf_ue_add_by_supi((char *)"imsi-001011234567802");
+    smf_sess_t *sess1 = ue1 ? smf_sess_add_by_psi(ue1, 5) : NULL;
+    smf_sess_t *sess2 = ue2 ? smf_sess_add_by_psi(ue2, 6) : NULL;
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+
+    CHECK(mbs_sess && sess1 && sess2);
+    if (!mbs_sess || !sess1 || !sess2) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess1->id);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess2->id);
+    join_stream_init();
+    n1n2_sent_reset();
+
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(n1n2_sent.count == 2 && n1n2_sent.state == SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION);
+    CHECK(n1n2_sent.psi == 6 && n1n2_sent.n1 && n1n2_sent.n2);
+    if (n1n2_sent.n1) {
+        const uint8_t *container;
+
+        copy = ogs_pkbuf_copy(n1n2_sent.n1);
+        memset(&nas, 0, sizeof(nas));
+        CHECK(ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+        CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND);
+        CHECK(nas.gsm.h.pdu_session_identity == 6);
+        CHECK(nas.gsm.h.procedure_transaction_identity == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED);
+        CHECK(nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT);
+        container = nas.gsm.pdu_session_modification_command.received_mbs_container.buffer;
+        CHECK(nas.gsm.pdu_session_modification_command.received_mbs_container.length == 9 + sizeof(area_octets));
+        /* MSAI "MBS TAI list", MD "MBS service area update" */
+        CHECK(container && container[0] == ((0x1 << 3) | 0x1));
+        CHECK(container && nas.gsm.pdu_session_modification_command.received_mbs_container.length ==
+                9 + sizeof(area_octets) && memcmp(container + 9, area_octets, sizeof(area_octets)) == 0);
+        ogs_pkbuf_free(copy);
+    }
+    CHECK(modify_transfer_names_mbs_session(n1n2_sent.n2));
+
+    /* the same area: the UEs are not told again */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(n1n2_sent.count == 2);
+
+    n1n2_sent_reset();
+    join_answer_reset();
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue1);
+    smf_ue_remove(ue2);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2, step 4b: "For each UE in the UE list included in step 4a, if the QoS profile(s) for
+ * associated PDU Session has not yet been provided, the SMF invokes Namf_Communication_N1N2MessageTransfer (N2 SM
+ * information (PDU Session ID, MBS Session ID, [QoS profile(s) for associated QoS flow(s)], [mapping information between
+ * the unicast QoS flow and multicast QoS flow])) to the AMF for the UE which is identified in step 4a." A UE joined by two
+ * PDU sessions, named twice in the list (once per joined PDU session), gets one transfer per PDU session. */
+static void test_activation_goes_once_to_each_joined_pdu_session(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue = smf_ue_add_by_supi((char *)"imsi-001011234567803");
+    smf_sess_t *sess1 = ue ? smf_sess_add_by_psi(ue, 5) : NULL;
+    smf_sess_t *sess2 = ue ? smf_sess_add_by_psi(ue, 6) : NULL;
+    OpenAPI_list_t *supi_list = OpenAPI_list_create();
+
+    CHECK(mbs_sess && sess1 && sess2 && supi_list);
+    if (!mbs_sess || !sess1 || !sess2 || !supi_list) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess1->id);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess2->id);
+    OpenAPI_list_add(supi_list, (char *)"imsi-001011234567803");
+    OpenAPI_list_add(supi_list, (char *)"imsi-001011234567803");
+    n1n2_sent_reset();
+
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 2 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(modify_transfer_names_mbs_session(n1n2_sent.n2));
+
+    n1n2_sent_reset();
+    OpenAPI_list_free(supi_list);
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue);
+}
+
+/* TS 23.502 V19.10.0 clause 4.2.3.3: "The SMF needs to setup N3 tunnel to deliver downlink packet to the UE for a PDU
+ * Session and the UE is in CM-CONNECTED state: Step 3a contains an N2 message and Step 4a (UP reactivation) is performed."
+ * A PDU Session Resource Modify Request needs the PDU session resources at NG-RAN: for a joined PDU session whose user
+ * plane is deactivated, the activation of the MBS session sends a PDU Session Resource Setup Request Transfer that names
+ * it, as a network triggered Service Request; a PDU session whose user plane is active gets the Modify Request Transfer. */
+static void test_activation_sets_up_a_deactivated_user_plane(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue = smf_ue_add_by_supi((char *)"imsi-001011234567805");
+    smf_sess_t *sess = ue ? smf_sess_add_by_psi(ue, 5) : NULL;
+    OpenAPI_list_t *supi_list = OpenAPI_list_create();
+    char ids[2][7];
+
+    CHECK(mbs_sess && sess && supi_list);
+    if (!mbs_sess || !sess || !supi_list) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    setup_transfer_ready(sess);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+    OpenAPI_list_add(supi_list, (char *)"imsi-001011234567805");
+    n1n2_sent_reset();
+
+    sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.state == SMF_NETWORK_TRIGGERED_SERVICE_REQUEST && n1n2_sent.n1 == NULL);
+    CHECK(setup_transfer_mbs_items(n1n2_sent.n2, ids, 2) == 1 &&
+            ogs_strcasecmp(ids[0], mbs_sess->tmgi->mbs_service_id) == 0);
+
+    sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 2 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(modify_transfer_names_mbs_session(n1n2_sent.n2));
+
+    n1n2_sent_reset();
+    OpenAPI_list_free(supi_list);
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue);
+}
+
+/* A registered AMF that offers Namf_MT at \p address */
+static ogs_sbi_nf_instance_t *add_amf_mt_instance(const char *id, const char *address)
+{
+    ogs_sbi_nf_instance_t *nf = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_service_t *service;
+    ogs_sbi_client_t *client;
+    ogs_sockaddr_t *addr = NULL;
+
+    ogs_sbi_nf_instance_set_id(nf, (char *)id);
+    ogs_sbi_nf_instance_set_type(nf, OpenAPI_nf_type_AMF);
+    nf->nf_status = OpenAPI_nf_status_REGISTERED;
+    service = ogs_sbi_nf_service_add(nf, (char *)"namf-mt", OpenAPI_service_name_namf_mt, OpenAPI_uri_scheme_http);
+    ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V1, "1.0.0", NULL);
+    ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, address, 7777, 0));
+    client = ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    if (!client)
+        client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    ogs_assert(client);
+    OGS_SBI_SETUP_CLIENT(service, client);
+    ogs_freeaddrinfo(addr);
+    return nf;
+}
+
+/* The EnableGroupReachability requests of \p mbs_sess: how many, and whether one of them names \p supi */
+static int reachability_requests(smf_mbs_sess_t *mbs_sess, const char *supi, bool *names)
+{
+    ogs_sbi_xact_t *xact = NULL;
+    int count = 0;
+
+    *names = false;
+    ogs_list_for_each(&mbs_sess->sbi.xact_list, xact) {
+        if (xact->service_name != OpenAPI_service_name_namf_mt || !xact->request)
+            continue;
+        count++;
+        if (xact->request->http.content && strstr(xact->request->http.content, supi))
+            *names = true;
+    }
+    return count;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 2: "If the SMF determines the user plane of the associated PDU session(s) of the
+ * UE(s) with respect to the TMGI are activated already, steps 3-8a will be skipped for those UE(s), i.e. executed from step
+ * 8b." At the activation of a multicast MBS session, a joined PDU session whose user plane is active gets the N2 SM
+ * information at once and is left out of the EnableGroupReachability; one whose user plane is deactivated is in it. With
+ * no deactivated user plane, no EnableGroupReachability is sent. */
+static void test_activation_reaches_only_the_deactivated_user_planes(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue1 = smf_ue_add_by_supi((char *)"imsi-001011234567806");
+    smf_ue_t *ue2 = smf_ue_add_by_supi((char *)"imsi-001011234567807");
+    smf_sess_t *active = ue1 ? smf_sess_add_by_psi(ue1, 5) : NULL;
+    smf_sess_t *idle = ue2 ? smf_sess_add_by_psi(ue2, 6) : NULL;
+    ogs_sbi_nf_instance_t *amf = add_amf_mt_instance("amf-mt-of-the-activation-test", "127.0.0.5");
+    OpenAPI_list_t *items;
+    bool names_active, names_idle;
+
+    CHECK(mbs_sess && active && idle);
+    if (!mbs_sess || !active || !idle) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    smf_mbs_sess_add_joined_ue(mbs_sess, active->id);
+    smf_mbs_sess_add_joined_ue(mbs_sess, idle->id);
+    active->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    idle->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    n1n2_sent_reset();
+
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.psi == 5 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(reachability_requests(mbs_sess, "imsi-001011234567807", &names_idle) == 1 && names_idle);
+    CHECK(reachability_requests(mbs_sess, "imsi-001011234567806", &names_active) == 1 && !names_active);
+    ogs_sbi_xact_remove_all(&mbs_sess->sbi);
+
+    /* every user plane active: no EnableGroupReachability */
+    idle->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(n1n2_sent.count == 3);
+    CHECK(reachability_requests(mbs_sess, "imsi-001011234567807", &names_idle) == 0);
+
+    n1n2_sent_reset();
+    ogs_sbi_xact_remove_all(&mbs_sess->sbi);
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue1);
+    smf_ue_remove(ue2);
+    ogs_sbi_nf_instance_remove(amf);
+}
+
+/* The EnableGroupReachability request of \p mbs_sess addressed to the AMF \p amf_nf_id: whether there is one and it names
+ * \p supi and not \p other_supi */
+static bool reachability_request_to(smf_mbs_sess_t *mbs_sess, const char *amf_nf_id, const char *supi,
+        const char *other_supi)
+{
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_list_for_each(&mbs_sess->sbi.xact_list, xact) {
+        if (xact->service_name != OpenAPI_service_name_namf_mt || !xact->request || !xact->request->http.content ||
+                !xact->discovery_option || !xact->discovery_option->target_nf_instance_id ||
+                strcmp(xact->discovery_option->target_nf_instance_id, amf_nf_id) != 0)
+            continue;
+        return strstr(xact->request->http.content, supi) && !strstr(xact->request->http.content, other_supi);
+    }
+    return false;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2: "The SMF invokes Namf_MT_EnableGroupReachability Request (List of UEs, [PDU Session ID
+ * of the associated PDU Sessions], TMGI, [UE reachability Notification Address], [most demanding ARP, 5QI of all MBS QoS
+ * Flow within MBS session], [MBS service area]) to AMF(s)." and "If there are UEs involved in the multicast MBS Session and
+ * in CM-CONNECTED state, the AMF indicates those UEs to the SMF, using Namf_MT_EnableGroupReachability Response (UE list)."
+ * Two UEs served by two AMFs: each AMF gets one request, addressed to it, with its UE. */
+static void test_reachability_goes_to_the_amf_of_each_ue(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_ue_t *ue1 = smf_ue_add_by_supi((char *)"imsi-001011234567808");
+    smf_ue_t *ue2 = smf_ue_add_by_supi((char *)"imsi-001011234567809");
+    smf_sess_t *sess1 = ue1 ? smf_sess_add_by_psi(ue1, 5) : NULL;
+    smf_sess_t *sess2 = ue2 ? smf_sess_add_by_psi(ue2, 5) : NULL;
+    ogs_sbi_nf_instance_t *amf1 = add_amf_mt_instance("amf-mt-1-of-the-reachability-test", "127.0.0.5");
+    ogs_sbi_nf_instance_t *amf2 = add_amf_mt_instance("amf-mt-2-of-the-reachability-test", "127.0.0.15");
+    OpenAPI_list_t *items;
+
+    CHECK(mbs_sess && sess1 && sess2);
+    if (!mbs_sess || !sess1 || !sess2) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    sess1->amf_nf_id = ogs_strdup("amf-mt-1-of-the-reachability-test");
+    sess2->amf_nf_id = ogs_strdup("amf-mt-2-of-the-reachability-test");
+    sess1->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    sess2->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess1->id);
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess2->id);
+    n1n2_sent_reset();
+
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_list_count(&mbs_sess->sbi.xact_list) == 2);
+    CHECK(reachability_request_to(mbs_sess, "amf-mt-1-of-the-reachability-test",
+                "imsi-001011234567808", "imsi-001011234567809"));
+    CHECK(reachability_request_to(mbs_sess, "amf-mt-2-of-the-reachability-test",
+                "imsi-001011234567809", "imsi-001011234567808"));
+    CHECK(n1n2_sent.count == 0);
+
+    ogs_sbi_xact_remove_all(&mbs_sess->sbi);
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(ue1);
+    smf_ue_remove(ue2);
+    ogs_sbi_nf_instance_remove(amf1);
+    ogs_sbi_nf_instance_remove(amf2);
+}
+
+/* The MBS Area Session ID of the item of the MBS Session Setup or Modify Request List of a PDU Session Resource Modify Request
+ * Transfer: -1 without an item, -2 when the item has none */
+static long modify_transfer_area_session_id(ogs_pkbuf_t *pkbuf)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    long id = -1;
+    int i;
+
+    memset(&message, 0, sizeof(message));
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+                &message, sizeof(message), pkbuf) != OGS_OK)
+        return -1;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+        NGAP_MBSSessionSetuporModifyRequestList_t *list;
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList)
+            continue;
+        list = ie->value.choice.MBSSessionSetuporModifyRequestList;
+        if (list && list->list.count == 1)
+            id = list->list.array[0]->mBS_AreaSessionID ? *list->list.array[0]->mBS_AreaSessionID : -2;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    return id;
+}
+
+/* The same, of the item of the MBS Session Setup Request List of the PDU Session Resource Setup Request Transfer of \p sess */
+static long setup_transfer_area_session_id(smf_sess_t *sess)
+{
+    NGAP_PDUSessionResourceSetupRequestTransfer_t message;
+    ogs_pkbuf_t *pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    long id = -1;
+    int i;
+
+    memset(&message, 0, sizeof(message));
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer,
+                &message, sizeof(message), pkbuf) != OGS_OK) {
+        if (pkbuf)
+            ogs_pkbuf_free(pkbuf);
+        return -1;
+    }
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceSetupRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+        NGAP_MBSSessionSetupRequestList_t *list;
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList)
+            continue;
+        list = ie->value.choice.MBSSessionSetupRequestList;
+        if (list && list->list.count == 1)
+            id = list->list.array[0]->mBS_AreaSessionID ? *list->list.array[0]->mBS_AreaSessionID : -2;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
+    ogs_pkbuf_free(pkbuf);
+    return id;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.1: "The SMF check whether the UE is inside MBS service areas of the location dependent MBS
+ * session by comparing the User Location Information of the UE provided by the AMF with the MBS service areas received from
+ * the NRF." and "The SMF requests the AMF to transfer an N2 message to the RAN node using the Nsmf_PDUSession_UpdateSMContext
+ * response, to provide the NG-RAN with Multicast MBS session information which additionally includes the Area Session ID."
+ * and "If the UE is out of all MBS service area of the location dependent MBS session, the SMF reject the multicast session
+ * join request." A TMGI with parts in TAC 1 and TAC 2: a UE in TAC 2 joins the part of TAC 2, and its N2 SM information
+ * carries the Area Session ID of that part; the UE leaves that part; in TAC 3 its join is rejected with "User is outside of
+ * local MBS service area" (TS 24.501 V19.8.0 clause 9.11.4.31). */
+static void test_location_dependent_join_takes_the_part_of_the_ue(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    uint8_t octet4 = 0;
+    int rv;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    part[0] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result);
+    part[1] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("2", NULL), NULL, true, &result);
+    CHECK(part[0] && part[1]);
+    if (!part[0] || !part[1]) {
+        join_mbs_session_release(part[0]);
+        join_fixture_final(&f);
+        return;
+    }
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 2;
+
+    /* in TAC 2: the part of TAC 2, with its Area Session ID */
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    CHECK(!smf_mbs_sess_has_joined_ue(part[0], f.sess->id));
+    CHECK(modify_transfer_area_session_id(join_answer.n2) == part[1]->area_session_id);
+    /* the Service Request and the activation name the same part */
+    setup_transfer_ready(f.sess);
+    CHECK(setup_transfer_area_session_id(f.sess) == part[1]->area_session_id);
+    n1n2_sent_reset();
+    smf_mbs_activate_joined_ues(part[1]);
+    CHECK(n1n2_sent.count == 1 && modify_transfer_area_session_id(n1n2_sent.n2) == part[1]->area_session_id);
+    n1n2_sent_reset();
+
+    /* it leaves the part it joined, wherever it is now */
+    f.sess->nr_tai.tac.v = 3;
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK);
+    CHECK(ogs_list_empty(&part[1]->joined_sess_list));
+
+    /* in TAC 3, outside of both parts: rejected, cause "User is outside of local MBS service area" */
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == ((SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA << 5) | 0x3));
+    CHECK(ogs_list_empty(&part[0]->joined_sess_list));
+    CHECK(ogs_list_empty(&part[1]->joined_sess_list));
+
+    join_mbs_session_release(part[1]);
+    join_mbs_session_release(part[0]);
+    join_fixture_final(&f);
+}
+
+/* The PFCP modification of the QoS operations of a UE request */
+static struct {
+    int count;
+    uint64_t flags;
+} qos_pfcp_sent;
+
+int __wrap_smf_5gc_pfcp_send_qos_flow_list_modification_request(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, uint64_t flags, ogs_time_t duration);
+int __wrap_smf_5gc_pfcp_send_qos_flow_list_modification_request(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, uint64_t flags, ogs_time_t duration)
+{
+    qos_pfcp_sent.count++;
+    qos_pfcp_sent.flags = flags;
+    return OGS_OK;
+}
+
+/* TS 24.501 V19.8.0 clause 6.3.2.2: "If the network-requested PDU session modification procedure is triggered by a
+ * UE-requested PDU session modification procedure and the UE has included the Requested MBS container IE in the PDU SESSION
+ * MODIFICATION REQUEST message with the MBS operation set to "Join multicast MBS session", the SMF:" includes the TMGIs that
+ * the UE may join and those that it may not, with the reason, in the Received MBS container IE. A request with QoS
+ * operations and a Requested MBS container is answered once the UPF takes the QoS operations: the PDU SESSION MODIFICATION
+ * COMMAND carries the Received MBS container (A accepted, B rejected as not authorized) and the N2 SM information names A.
+ * Until then the PDU session has not joined. */
+static void test_join_with_qos_operations_is_answered_with_them(void)
+{
+    join_fixture_t f;
+    smf_bearer_t *flow;
+    uint8_t descriptions[8];
+    ogs_pkbuf_t *n1, *n2;
+    ogs_nas_5gs_message_t nas;
+    int rv;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    flow = smf_qos_flow_add(f.sess);
+    ogs_assert(flow);
+    flow->qos.index = 9;
+    flow->qos.arp.priority_level = 8;
+    /* modify the QoS flow: MFBR uplink 10 Mbps */
+    descriptions[0] = flow->qfi;
+    descriptions[1] = OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION << 5;
+    descriptions[2] = 0x41;
+    descriptions[3] = 0x04;
+    descriptions[4] = 3;
+    descriptions[5] = 0x06;
+    descriptions[6] = 0x00;
+    descriptions[7] = 0x0A;
+    memset(&qos_pfcp_sent, 0, sizeof(qos_pfcp_sent));
+
+    rv = mixed_request(f.sess, MBS_JOIN_TMGI_A, NULL, NULL, 0, descriptions, sizeof(descriptions));
+    CHECK(rv == OGS_OK);
+    CHECK(qos_pfcp_sent.count == 1 && (qos_pfcp_sent.flags & OGS_PFCP_MODIFY_UE_REQUESTED));
+    CHECK(join_answer.count == 0);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+
+    /* the request again, with the join of B that the UE may not make: it replaces the first one */
+    {
+        uint8_t container[2 * MBS_JOIN_ENTRY_LEN];
+        ogs_nas_5gs_pdu_session_modification_request_t request;
+
+        join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN);
+        join_entry(container + MBS_JOIN_ENTRY_LEN, MBS_JOIN_TMGI_B, MBS_JOIN_OPERATION_JOIN);
+        memset(&request, 0, sizeof(request));
+        request.presencemask = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT |
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT;
+        request.requested_mbs_container.length = sizeof(container);
+        request.requested_mbs_container.buffer = container;
+        request.requested_qos_flow_descriptions.length = sizeof(descriptions);
+        request.requested_qos_flow_descriptions.buffer = descriptions;
+        f.sess->pti = MBS_JOIN_PTI;
+        join_answer_reset();
+        rv = gsm_handle_pdu_session_modification_request(f.sess, (ogs_sbi_stream_t *)&join_stream, &request);
+    }
+    CHECK(rv == OGS_OK && qos_pfcp_sent.count == 2 && join_answer.count == 0);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list) && ogs_list_empty(&f.mbs_b->joined_sess_list));
+
+    /* what the answer of the UPF sends */
+    n1 = gsm_build_pdu_session_modification_command_with_mbs(f.sess, 0, OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION,
+            &f.sess->mbs_request_list);
+    CHECK(n1 != NULL);
+    if (n1) {
+        memset(&nas, 0, sizeof(nas));
+        CHECK(ogs_nas_5gsm_decode(&nas, n1) == OGS_OK);
+        CHECK(nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT);
+        CHECK(nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT);
+        if (nas.gsm.pdu_session_modification_command.received_mbs_container.length >= 18) {
+            const uint8_t *c = nas.gsm.pdu_session_modification_command.received_mbs_container.buffer;
+
+            CHECK(c[0] == JOIN_DECISION_ACCEPTED);
+            CHECK(c[9] == ((SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED << 5) | 0x3));
+        } else {
+            CHECK(!"no two Received MBS information");
+        }
+        ogs_pkbuf_free(n1);
+    }
+    n2 = ngap_build_pdu_session_resource_modify_request_transfer(f.sess, false, &f.sess->mbs_request_list);
+    CHECK(modify_transfer_names_mbs_session(n2));
+    if (n2)
+        ogs_pkbuf_free(n2);
+    n2 = ngap_build_pdu_session_resource_release_request_transfer(f.sess, NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release,
+            &f.sess->mbs_request_list);
+    CHECK(modify_transfer_names_mbs_session(n2));
+    if (n2)
+        ogs_pkbuf_free(n2);
+    gsm_mbs_joins_and_leaves_apply(f.sess, &f.sess->mbs_request_list, true);
+    CHECK(ogs_list_count(&f.mbs_a->joined_sess_list) == 1 && ogs_list_empty(&f.mbs_b->joined_sess_list));
+    CHECK(ogs_list_empty(&f.sess->mbs_request_list));
+
+    ogs_list_init(&f.sess->qos_flow_to_modify_list);
+    join_fixture_final(&f);
+}
+
+/* What a Multicast Session Update Request Transfer carries: the TMGI, whether it has an MBS Service Area, the MBS QoS
+ * flows to set up or modify (QFI and 5QI) and the MBS QoS flows to release (QFI and cause) */
+typedef struct {
+    bool decoded, has_session_id, has_area;
+    int num_setup;
+    long setup_qfi[4], setup_5qi[4];
+    int num_release;
+    long release_qfi[4];
+    bool release_cause_is_normal_release;
+} update_transfer_t;
+
+static void read_update_transfer(ogs_pkbuf_t *pkbuf, update_transfer_t *out)
+{
+    NGAP_MulticastSessionUpdateRequestTransfer_t t;
+    int i, j;
+
+    memset(out, 0, sizeof(*out));
+    memset(&t, 0, sizeof(t));
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return;
+    out->decoded = ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &t, sizeof(t), pkbuf) == OGS_OK;
+    ogs_pkbuf_free(pkbuf);
+    if (!out->decoded)
+        return;
+    out->release_cause_is_normal_release = true;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(t.protocolIEs); i++) {
+        NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(t.protocolIEs, i);
+
+        switch (ie->value.present) {
+        case NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_SessionID:
+            out->has_session_id = true;
+            break;
+        case NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_ServiceArea:
+            out->has_area = true;
+            break;
+        case NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_QoSFlowsToBeSetupList:
+            CHECK(ie->id == NGAP_ProtocolIE_ID_id_MBS_QoSFlowsToBeSetupModList);
+            for (j = 0; j < ie->value.choice.MBS_QoSFlowsToBeSetupList->list.count && j < 4; j++) {
+                NGAP_MBS_QoSFlowsToBeSetupItem_t *item = ie->value.choice.MBS_QoSFlowsToBeSetupList->list.array[j];
+
+                out->setup_qfi[j] = item->mBSqosFlowIdentifier;
+                out->setup_5qi[j] = item->mBSqosFlowLevelQosParameters->qosCharacteristics->choice.nonDynamic5QI->fiveQI;
+                out->num_setup++;
+            }
+            break;
+        case NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_QosFlowListWithCause:
+            CHECK(ie->id == NGAP_ProtocolIE_ID_id_MBS_QoSFlowToReleaseList);
+            for (j = 0; j < ie->value.choice.QosFlowListWithCause->list.count && j < 4; j++) {
+                NGAP_QosFlowWithCauseItem_t *item = ie->value.choice.QosFlowListWithCause->list.array[j];
+
+                out->release_qfi[j] = item->qosFlowIdentifier;
+                if (!item->cause || item->cause->present != NGAP_Cause_PR_nas ||
+                        item->cause->choice.nas != NGAP_CauseNas_normal_release)
+                    out->release_cause_is_normal_release = false;
+                out->num_release++;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    ogs_asn_free(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &t);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.6: "For QoS updates steps 3 to 7 are performed." with, in step 3, "[QoS profile(s) for multicast
+ * MBS session]"; TS 38.413 V19.4.0 clause 9.3.5.13: the MBS QoS Flows To Be Setup or Modified List and the MBS QoS Flow To
+ * Release List of the Multicast Session Update Request Transfer. */
+static void test_multicast_qos_update_transfer(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    update_transfer_t got;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+
+    /* the 5QI of flow 2 changes: that flow is modified, with its new 5QI; no area */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+            "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "7") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_modified == 1 && update.flow_change.modified_qfi[0] == 2);
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change),
+            &got);
+    CHECK(got.decoded && got.has_session_id && !got.has_area);
+    CHECK(got.num_setup == 1 && got.setup_qfi[0] == 2 && got.setup_5qi[0] == 7 && got.num_release == 0);
+
+    /* a media component comes: its flow is set up; the area goes along when asked for */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/3",
+            "{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":8}}") == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_added == 1 && update.flow_change.num_modified == 0);
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, true, &update.flow_change),
+            &got);
+    CHECK(got.decoded && got.has_area);
+    CHECK(got.num_setup == 1 && got.setup_qfi[0] == 3 && got.setup_5qi[0] == 8 && got.num_release == 0);
+
+    /* a media component goes: its flow is released */
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove,
+            "/mbsServInfo/mbsMediaComps/1", NULL) == SMF_MBS_UPDATE_OK);
+    CHECK(update.flow_change.num_removed == 1 && update.flow_change.removed[0].qfi == 1);
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change),
+            &got);
+    CHECK(got.decoded && got.num_setup == 0 && got.num_release == 1 && got.release_qfi[0] == 1 &&
+            got.release_cause_is_normal_release);
+
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The PATCH of one attribute of a session, answered on the test stream */
+static bool patch_session(smf_mbs_sess_t *mbs_sess, OpenAPI_patch_operation_e op, const char *path, const char *value)
+{
+    OpenAPI_list_t *items = OpenAPI_list_create();
+    ogs_sbi_message_t message;
+    bool applied;
+
+    memset(&message, 0, sizeof(message));
+    OpenAPI_list_add(items, patch_item(op, path, NULL, value));
+    applied = smf_nmbsmf_mbs_session_patch_apply(mbs_sess, (ogs_sbi_stream_t *)&join_stream, &message, items, true);
+    free_patch_items(items);
+    return applied;
+}
+
+/* The QoS update of a multicast session goes to the AMFs of the shared delivery (TS 23.247 V19.3.0 clause 7.2.6 step 3);
+ * a change the NG-RAN does not see (the Session-AMBR, enforced at the MB-UPF) does not. */
+static void test_multicast_qos_update_goes_to_the_amfs(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    join_stream_init();
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+
+    CHECK(patch_session(mbs_sess, OpenAPI_patch_operation_replace, "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "7"));
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(n2_transfer_sent.count == 1 && n2_transfer_sent.ngap_ie_type == OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ);
+    CHECK(!n2_transfer_sent.area && n2_transfer_sent.flows && n2_transfer_sent.num_modified == 1);
+
+    CHECK(patch_session(mbs_sess, OpenAPI_patch_operation__remove, "/mbsServInfo/mbsMediaComps/1", NULL));
+    CHECK(n2_transfer_sent.count == 2 && n2_transfer_sent.num_removed == 1 && n2_transfer_sent.num_modified == 0);
+
+    CHECK(patch_session(mbs_sess, OpenAPI_patch_operation_add, "/mbsServInfo/mbsSessionAmbr", "\"3 Mbps\""));
+    CHECK(join_answer.count == 3 && n2_transfer_sent.count == 2);
+
+    join_answer_reset();
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* The StatusNotify requests sent: how many name each event */
+static struct {
+    int tmgi_expiry, terminated;
+} status_notify_sent;
+
+bool __wrap_smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request);
+bool __wrap_smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request)
+{
+    if (request->http.content && strstr(request->http.content, "\"MBS_REL_TMGI_EXPIRY\""))
+        status_notify_sent.tmgi_expiry++;
+    if (request->http.content && strstr(request->http.content, "\"TERMINATED\""))
+        status_notify_sent.terminated++;
+    return true;
+}
+
+/* A TMGI of this MB-SMF that expired at the given time */
+static ogs_tmgi_t *expired_tmgi(const char *expiration_time)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+
+    CHECK(tmgi != NULL);
+    if (!tmgi) return NULL;
+    ogs_free(tmgi->expiration_time);
+    tmgi->expiration_time = ogs_strdup(expiration_time);
+    return tmgi;
+}
+
+/* TS 23.247 V19.3.0 clause 9.1.3.1: "(between MBSF/NEF/AF and MB-SMF) MBS session release due to TMGI expiry;". When a
+ * TMGI expires, its sessions are released, the subscribers of MBS_REL_TMGI_EXPIRY are told, and the TMGI is given up; a
+ * session whose PCF exchange is going on is released later, and the timer stays at the nearest expiration time. */
+static void test_tmgi_expiry_releases_its_sessions(void)
+{
+    smf_mbs_sess_t *own = make_session(NULL, NULL);     /* broadcast, TMGI allocated with the session */
+    smf_mbs_sess_t *live = make_session(NULL, NULL);    /* TMGI not expired */
+    smf_mbs_sess_t *shared = NULL, *waiting = NULL;
+    ogs_tmgi_t *alone = expired_tmgi("2020-01-01T00:00:00Z");
+    ogs_tmgi_t *apart = expired_tmgi("2020-01-01T00:00:00Z");     /* allocated before the session */
+    ogs_tmgi_t own_id, alone_id, apart_id, live_id;
+    ogs_pool_id_t own_sess_id, shared_sess_id, live_sess_id;
+    smf_mbs_sess_create_result_e result;
+
+    CHECK(own && live && alone && apart);
+    if (!own || !live || !alone || !apart) return;
+    shared = smf_mbs_sess_create(apart, false, NULL, "MULTICAST", NULL, NULL, false, &result);
+    CHECK(shared != NULL);
+    if (!shared) return;
+
+    own_id = *own->tmgi;
+    alone_id = *alone;
+    apart_id = *apart;
+    live_id = *live->tmgi;
+    own_id.mbs_service_id = ogs_strdup(own->tmgi->mbs_service_id);
+    alone_id.mbs_service_id = ogs_strdup(alone->mbs_service_id);
+    apart_id.mbs_service_id = ogs_strdup(apart->mbs_service_id);
+    live_id.mbs_service_id = ogs_strdup(live->tmgi->mbs_service_id);
+    ogs_free(own->tmgi->expiration_time);
+    own->tmgi->expiration_time = ogs_strdup("2020-01-01T00:00:00Z");
+    own_sess_id = own->id;
+    shared_sess_id = shared->id;
+    live_sess_id = live->id;
+    own->pfcp_node = shared->pfcp_node = live->pfcp_node = NULL;
+
+    CHECK(smf_mbs_subsc_add(own, SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY) |
+                SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS),
+                "http://127.0.91.50:9000/notify", NULL, NULL, NULL) != NULL);
+    CHECK(smf_mbs_subsc_add(shared, SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY),
+                "http://127.0.91.50:9000/notify", NULL, NULL, NULL) != NULL);
+    CHECK(smf_mbs_subsc_add(live, SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY),
+                "http://127.0.91.50:9000/notify", NULL, NULL, NULL) != NULL);
+    memset(&status_notify_sent, 0, sizeof(status_notify_sent));
+
+    smf_tmgi_expiry_schedule();
+    CHECK(smf_tmgi_expiry_scheduled());
+
+    smf_tmgi_expiry_expired();
+
+    /* the sessions of the expired TMGIs are released, each told to its subscribers, the broadcast one also TERMINATED */
+    CHECK(smf_mbs_sess_find_by_id(own_sess_id) == NULL);
+    CHECK(smf_mbs_sess_find_by_id(shared_sess_id) == NULL);
+    CHECK(status_notify_sent.tmgi_expiry == 2 && status_notify_sent.terminated == 1);
+    /* the expired TMGIs are given up, with or without a session */
+    CHECK(smf_tmgi_find_by_tmgi(&own_id) == NULL);
+    CHECK(smf_tmgi_find_by_tmgi(&alone_id) == NULL);
+    CHECK(smf_tmgi_find_by_tmgi(&apart_id) == NULL);
+    /* the TMGI that has not expired stays, with its session, and the timer waits for it */
+    CHECK(smf_mbs_sess_find_by_id(live_sess_id) == live && smf_tmgi_find_by_tmgi(&live_id) == live->tmgi);
+    CHECK(smf_tmgi_expiry_scheduled());
+
+    /* a session whose PCF exchange is going on is released once it is over */
+    waiting = make_session(NULL, NULL);
+    CHECK(waiting != NULL);
+    if (waiting) {
+        ogs_pool_id_t waiting_id = waiting->id;
+
+        waiting->pfcp_node = NULL;
+        ogs_free(waiting->tmgi->expiration_time);
+        waiting->tmgi->expiration_time = ogs_strdup("2020-01-01T00:00:00Z");
+        waiting->pcf_pending = 1;
+        smf_tmgi_expiry_expired();
+        CHECK(smf_mbs_sess_find_by_id(waiting_id) == waiting && !waiting->release_triggered);
+        CHECK(smf_tmgi_expiry_scheduled());
+        waiting->pcf_pending = 0;
+        smf_tmgi_expiry_expired();
+        CHECK(smf_mbs_sess_find_by_id(waiting_id) == NULL);
+    }
+
+    smf_mbs_sess_release(live);
+    smf_tmgi_expiry_schedule();
+    ogs_free(own_id.mbs_service_id);
+    ogs_free(alone_id.mbs_service_id);
+    ogs_free(apart_id.mbs_service_id);
+    ogs_free(live_id.mbs_service_id);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -7453,6 +11884,8 @@ int main(void)
         fprintf(stderr, "FAIL: cannot set up the SMF context\n");
         return 2;
     }
+    /* the metrics of the SMF: the UE and the PDU session of the tests below count in them */
+    smf_metrics_init();
 
     test_pick_mbs_service_id();
     test_tmgi_pool_default_holds_a_maximal_request();
@@ -7462,6 +11895,7 @@ int main(void)
     test_default_s_nssai();
     test_tmgi_index_after_refresh();
     test_tmgi_kept_after_release();
+    test_tmgi_validity();
     test_create_outcomes();
     test_location_dependent_parts_use_different_ssm();
     test_own_service_area();
@@ -7477,15 +11911,26 @@ int main(void)
     test_fsa_id_pattern();
     test_context_create_optional_ids();
     test_date_time();
+    test_ssm_addresses_are_ip_addresses();
+    test_create_with_an_ssm_prefix_is_refused();
+    test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused();
+    test_status_subscription_to_a_location_dependent_session_names_its_area();
+    test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
     test_flow_description_restrictions();
     test_per_flow_user_plane();
     test_requested_arp();
+    test_requested_flow_bit_rates();
+    test_media_component_takes_its_qos_from_mbs_qos_req();
+    test_enforced_bit_rates();
     test_json_patch();
     test_update();
+    test_flow_sdf_filters();
+    test_representation_leaves_out_write_only_attributes();
     test_update_reduced_area();
     test_amf_entries();
     test_status_subscription();
+    test_tmgi_expiry_releases_its_sessions();
     test_amf_answer();
     test_shared_ngu_tunnel_of_a_broadcast_session();
     test_transport_requests();
@@ -7493,7 +11938,26 @@ int main(void)
     test_release_response_transfer();
     test_unicast_tunnel_modification();
     test_drop_until_dl_tunnels();
+    test_deactivation_stops_forwarding();
     test_context_update_request();
+    test_shared_delivery_of_a_multicast_session();
+    test_context_update_takes_the_part_of_its_area_session_id();
+    test_context_update_answer_keeps_a_c_teid_of_32_bits();
+    test_multicast_n2_message_transfer();
+    test_multicast_qos_update_transfer();
+    test_multicast_area_update_goes_to_the_amfs();
+    test_activity_status_is_taken_with_the_update();
+    test_multicast_session_created_without_activity_status_is_active();
+    test_refused_apply_action_is_sent_once_more();
+    test_multicast_area_update_goes_to_the_joined_ues();
+    test_activation_goes_once_to_each_joined_pdu_session();
+    test_activation_sets_up_a_deactivated_user_plane();
+    test_activation_reaches_only_the_deactivated_user_planes();
+    test_join_with_qos_operations_is_answered_with_them();
+    test_reachability_goes_to_the_amf_of_each_ue();
+    test_location_dependent_join_takes_the_part_of_the_ue();
+    test_multicast_qos_update_goes_to_the_amfs();
+    test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
     test_ip_multicast_addressing_info_layout();
     test_tmgi_octets();
@@ -7533,6 +11997,26 @@ int main(void)
     test_intended_service_area();
     test_mbs_pcf_update();
     test_mbs_pcf_release_continue();
+    test_mbs_data_answer_in_every_session_state();
+    test_mbs_data_answer_failed_or_late();
+    test_mbs_data_subscription_request();
+    test_sm_data_subscription_monitored_uri();
+    test_mbs_data_get_has_no_undefined_query_parameter();
+    test_mbs_data_subscribes_after_the_fetch();
+    test_mbs_data_subscription_not_made();
+    test_mbs_data_subscription_answer_after_the_session();
+    test_mbs_data_change_notification();
+    test_mbs_data_subscription_goes_with_the_last_session();
+    test_refused_join_keeps_the_pdu_session();
+    test_refused_join_in_a_request_of_several_tmgis();
+    test_pdu_session_is_used_after_a_refused_join();
+    test_join_gives_the_service_area();
+    test_join_more_mbs_sessions_than_a_pdu_session_takes();
+    test_join_of_a_broadcast_session_is_rejected();
+    test_setup_transfer_names_the_joined_mbs_sessions();
+    test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
+    test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
+    test_rejected_request_applies_the_leaves_and_no_join();
     test_mbs_chf_config();
     test_mbs_chf_classify();
     test_mbs_chf_create_release();
@@ -7544,6 +12028,8 @@ int main(void)
     test_mbs_chf_abort_and_release();
     test_mbs_chf_wiring();
     test_mbs_chf_off();
+
+    smf_metrics_final();
 
     printf("smf-mbs: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

@@ -64,6 +64,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
 /* Namf_MBSBroadcast Service - MBS Broadcast ContextDelete service operation */
+void amf_namf_handle_mbs_broadcast_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 int amf_namf_handle_mbs_broadcast_context_delete(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
@@ -184,7 +185,83 @@ void amf_namf_send_mbs_broadcast_context_release_response(amf_mbs_context_t *mbs
         amf_gnb_t *gnb, const OCTET_STRING_t *transfer);
 
 /* Namf_MBSCommunication Service - N2MessageTransfer service operation (TS 29.518 cl.5.7.2.2) */
+
 int amf_namf_mbs_comm_handle_n2_message_transfer(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
+/* TS 29.518 V19.8.0 table 6.6.8-1, Namf_MBSCommunication feature number 1: RAN-ID-LIST */
+#define AMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST 1
+
+/* The features of the Namf_MBSCommunication API that both the consumer (the supportedFeatures of its request, NULL for
+ * none) and this AMF support (TS 29.500 V19.7.1 clause 6.6.2) */
+uint64_t amf_namf_mbs_comm_negotiate_features(const char *supported_features);
+
+/* What the distribution of an N2 message of a multicast MBS session did */
+typedef struct amf_mbs_comm_result_s {
+    bool known;             /* the request named NG-RAN nodes, or the AMF stores nodes of the session: the session is known */
+    int sent;               /* NG-RAN nodes the message was handed to */
+    int send_failed;        /* NG-RAN nodes the hand over failed for */
+    int not_connected;      /* NG-RAN nodes of the list or of the registry with no association to the AMF */
+} amf_mbs_comm_result_t;
+
+/* Hands \p pdu (an NGAP message of the multicast session procedures) to an NG-RAN node, replaceable for a test that has no
+ * SCTP association; the default is ngap_send_to_gnb() on the non-UE-associated stream. The sender takes the pkbuf. */
+void amf_namf_mbs_comm_set_ngap_sender(int (*sender)(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf));
+
+/*
+ * TS 29.518 V19.8.0 clause 5.7.2.2: "If the AMF supports the RAN-ID-LIST feature, the AMF shall distribute the MBS related N2
+ * message to the list of NG-RAN nodes indicated by the MB-SMF, if any, otherwise to the list of NG-RAN nodes having
+ * established shared delivery that the AMF stores locally, if any." \p ran_node_id_list is the list the request carries
+ * when the feature is supported by the consumer and by the AMF (NULL or empty: none). Without it, the nodes of the
+ * registry that have established shared delivery of the session (and area) are the targets. A NG-RAN node of a list that
+ * has no association to the AMF is counted in not_connected and is sent nothing. The nodes handed the message are
+ * awaited by \p transfer, if any.
+ */
+void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        OpenAPI_list_t *ran_node_id_list, const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu,
+        amf_mbs_comm_result_t *result, amf_mbs_comm_transfer_t *transfer);
+
+/* Hands a notification to the consumer: POST \p request (built for \p notify_uri), replaceable for a test that has no peer.
+ * The default sends it to the notification URI. The sender takes the request. */
+void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, ogs_sbi_request_t *request));
+
+/*
+ * An NG-RAN node answered an N2 message of a multicast MBS session (a response, or a failure with \p cause when it is
+ * not NULL) of the kind \p ngap_ie_type: the oldest N2MessageTransfer waiting for it counts the answer, and the
+ * record of the request that handed it the message is taken out, and a failure is notified to the
+ * notification URI of that request (TS 23.527 V18.6.0 clause 8.4.1.2: "the AMF shall notify a failure received from an NG
+ * RAN node towards the MB-SMF by sending an Namf_MBSCommunication_Notify request to the notification URI that was
+ * received in the request."). Returns true when a notification was sent.
+ */
+bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
+        OpenAPI_mbs_ngap_ie_type_e ngap_ie_type, const NGAP_Cause_t *cause);
+
+/* The result of the response of the AMF (N2InformationTransferResult) for a distribution that came to \p result */
+OpenAPI_n2_information_transfer_result_e amf_namf_mbs_comm_result_code(const amf_mbs_comm_result_t *result);
+
+/* The distribution for a request as the AMF received it: its list counts when the consumer indicated RAN-ID-LIST. Returns
+ * the features supported by both, for the response. */
+uint64_t amf_namf_mbs_comm_distribute_request(const OpenAPI_mbs_n2_message_transfer_req_data_t *request,
+        const ogs_tmgi_t *tmgi, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result);
+
+/*
+ * An N2MessageTransfer request received on \p stream_id: \p pdu is distributed and the response waits for the first
+ * successful answer of the NG-RAN nodes it was handed to, or for all of them to fail; with no node handed it, the
+ * response is sent at once: 404 when no node of the session is known, else a failure.
+ */
+void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_message_transfer_req_data_t *request,
+        const ogs_tmgi_t *tmgi, ogs_pkbuf_t *pdu);
+
+/* Sends the response of an N2MessageTransfer, replaceable for a test that has no stream; the default answers the
+ * stream, 200 OK with \p result and \p features, or else an error with \p status. */
+void amf_namf_mbs_comm_set_transfer_responder(void (*responder)(ogs_pool_id_t stream_id, int status,
+            OpenAPI_n2_information_transfer_result_e result, uint64_t features));
+
+/* The association of \p gnb is gone: the N2MessageTransfer requests waiting for it count it as failed */
+void amf_namf_mbs_comm_gnb_lost(amf_gnb_t *gnb);
+
+/* Namf_MT Service - EnableGroupReachability service operation (TS 29.518 cl.5.4.2.4.1) */
+int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
 #ifdef __cplusplus

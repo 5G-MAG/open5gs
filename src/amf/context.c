@@ -20,6 +20,7 @@
 
 #include "namf-evts.h"
 #include "ngap-path.h"
+#include "sbi-path.h"
 
 static amf_context_t self;
 
@@ -32,6 +33,7 @@ static OGS_POOL(ran_ue_pool, ran_ue_t);
 static OGS_POOL(amf_sess_pool, amf_sess_t);
 
 static OGS_POOL(amf_mbs_context_pool, amf_mbs_context_t);
+static OGS_POOL(amf_mbs_multicast_gnb_context_pool, amf_mbs_multicast_gnb_context_t);
 
 static OGS_POOL(m_tmsi_pool, amf_m_tmsi_t);
 
@@ -420,6 +422,9 @@ void amf_mbs_n2_info_split(ogs_list_t *n2_info_list, ogs_list_t *rest, int keep)
 }
 
 static void amf_mbs_context_remove_all(void);
+static void amf_mbs_multicast_gnb_context_remove_all(void);
+static void amf_mbs_comm_pending_remove_all(void);
+static void amf_mbs_comm_transfer_remove_all(void);
 
 void amf_context_init(void)
 {
@@ -448,6 +453,13 @@ void amf_context_init(void)
 
     ogs_pool_init(&amf_mbs_context_pool, ogs_global_conf()->max.mbs.mbs_sessions);
     ogs_list_init(&self.amf_mbs_context_list);
+
+    // No clause governs this pool's own size; it follows the sibling amf_mbs_context_pool above: the configured
+    // maximum number of MBS sessions (max.mbs.mbs_sessions).
+    ogs_pool_init(&amf_mbs_multicast_gnb_context_pool, ogs_global_conf()->max.mbs.mbs_sessions);
+    ogs_list_init(&self.amf_mbs_multicast_gnb_context_list);
+    ogs_list_init(&self.amf_mbs_comm_pending_list);
+    ogs_list_init(&self.amf_mbs_comm_transfer_list);
 
 #if 0 /* For debugging : Verify whether there are duplicates of M_TMSI. */
     ogs_pool_assert_if_has_duplicate(&m_tmsi_pool);
@@ -478,6 +490,9 @@ void amf_context_final(void)
     amf_ue_remove_all();
     amf_evts_final();
     amf_mbs_context_remove_all();
+    amf_mbs_multicast_gnb_context_remove_all();
+    amf_mbs_comm_pending_remove_all();
+    amf_mbs_comm_transfer_remove_all();
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -497,6 +512,7 @@ void amf_context_final(void)
     ogs_pool_final(&ran_ue_pool);
     ogs_pool_final(&amf_gnb_pool);
     ogs_pool_final(&amf_mbs_context_pool);
+    ogs_pool_final(&amf_mbs_multicast_gnb_context_pool);
 
     context_initialized = 0;
 }
@@ -2105,6 +2121,7 @@ amf_ue_t *amf_ue_add(ran_ue_t *ran_ue)
     amf_ue->to_release_session_list = OpenAPI_list_create();
 
     ogs_list_init(&amf_ue->sess_list);
+    ogs_list_init(&amf_ue->mbs_reachability_list);
 
     /* Initialization */
     amf_ue->gnb_ostream_id = ran_ue->gnb_ostream_id;
@@ -2150,9 +2167,13 @@ void amf_ue_remove(amf_ue_t *amf_ue)
 
     OpenAPI_list_free(amf_ue->rat_restrictions);
     OpenAPI_list_free(amf_ue->to_release_session_list);
+    if (amf_ue->qmc_config_info)
+        OpenAPI_qmc_config_info_free(amf_ue->qmc_config_info);
 
     /* Remove all session context */
     amf_sess_remove_all(amf_ue);
+
+    amf_ue_remove_all_mbs_reachability(amf_ue);
 
     if (amf_ue->current.m_tmsi) {
         ogs_hash_unset_if_owner(self.guti_ue_hash,
@@ -2812,6 +2833,80 @@ OpenAPI_rat_type_e amf_ue_rat_type(amf_ue_t *amf_ue)
     }
 
     return gnb->rat_type;
+}
+
+void amf_ue_add_mbs_reachability(
+        amf_ue_t *amf_ue, ogs_tmgi_t *tmgi, char *notify_uri)
+{
+    amf_mbs_reachability_t *reachability = NULL;
+
+    bool uri_rc;
+    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+    char *fqdn = NULL;
+    uint16_t fqdn_port = 0;
+    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+
+    ogs_assert(amf_ue);
+    ogs_assert(tmgi);
+    ogs_assert(notify_uri);
+
+    /* Already recorded for this session: a repeated activation must not queue a second notification
+     * for the same UE. Compared on the wire encoding, which is the whole PLMN, plus the service id. */
+    ogs_list_for_each(&amf_ue->mbs_reachability_list, reachability) {
+        if (memcmp(&reachability->tmgi.plmn_id, &tmgi->plmn_id,
+                    OGS_PLMN_ID_LEN) == 0 &&
+            reachability->tmgi.mbs_service_id && tmgi->mbs_service_id &&
+            strcmp(reachability->tmgi.mbs_service_id,
+                    tmgi->mbs_service_id) == 0)
+            return;
+    }
+
+    reachability = ogs_calloc(1, sizeof(*reachability));
+    ogs_assert(reachability);
+
+    reachability->tmgi.plmn_id = tmgi->plmn_id;
+    if (tmgi->mbs_service_id)
+        reachability->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    reachability->notify_uri = ogs_strdup(notify_uri);
+
+    /* The consumer named this URI, so it is not an NF this AMF can reach through NRF discovery; the
+     * client is resolved from the URI itself, as the Namf_MBSBroadcast notifyUri is. */
+    uri_rc = ogs_sbi_getaddr_from_uri(
+            &scheme, &fqdn, &fqdn_port, &addr, &addr6, notify_uri);
+    if (uri_rc == false || scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("EnableGroupReachability: invalid reachabilityNotifyUri [%s]",
+                notify_uri);
+    } else {
+        reachability->client =
+            ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!reachability->client)
+            reachability->client =
+                ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!reachability->client)
+            ogs_error("EnableGroupReachability: ogs_sbi_client_add() failed "
+                    "for reachabilityNotifyUri");
+    }
+    ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+
+    ogs_list_add(&amf_ue->mbs_reachability_list, reachability);
+}
+
+void amf_ue_remove_all_mbs_reachability(amf_ue_t *amf_ue)
+{
+    amf_mbs_reachability_t *reachability = NULL, *next = NULL;
+
+    ogs_assert(amf_ue);
+
+    ogs_list_for_each_safe(&amf_ue->mbs_reachability_list, next, reachability) {
+        ogs_list_remove(&amf_ue->mbs_reachability_list, reachability);
+        if (reachability->tmgi.mbs_service_id)
+            ogs_free(reachability->tmgi.mbs_service_id);
+        if (reachability->notify_uri)
+            ogs_free(reachability->notify_uri);
+        ogs_free(reachability);
+    }
 }
 
 void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
@@ -3801,7 +3896,7 @@ static amf_mbs_context_t *amf_mbs_context_add(void)
     ogs_pool_alloc(&amf_mbs_context_pool, &amf_mbs_context);
     if (!amf_mbs_context) {
         ogs_error("Maximum number of MBS Contexts[%" PRIu64 "] reached",
-                    ogs_global_conf()->max.mbs.mbs_sessions);
+                    (unsigned long)ogs_global_conf()->max.mbs.mbs_sessions);
         return NULL;
     }
     memset(amf_mbs_context, 0, sizeof *amf_mbs_context);
@@ -4087,7 +4182,7 @@ amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index)
 // The MBS Service ID is six hexadecimal digits of either case (TS 29.571 Tmgi.mbsServiceId pattern '^[A-Fa-f0-9]{6}$'),
 // so "00001a" and "00001A" are the same TMGI.
 // A retried or duplicate ContextCreate for the same broadcast session, after a lost response say, would
-// otherwise consume another slot in the fixed-size pool (OGS_MAX_NUM_OF_MBS_SESSIONS) and orphan the
+// otherwise consume another slot in the fixed-size pool (max.mbs.mbs_sessions) and orphan the
 // earlier context: the SMF tracks only the last mbsContextRef it received, so it can never reach the
 // earlier one through ContextDelete. Mirrors amf_mbs_context_find_by_ref() above.
 amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
@@ -4105,4 +4200,348 @@ amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
     }
 
     return NULL;
+}
+
+/*
+ * TS 23.247 V18.8.0 cl.7.2.1.4's own shared-delivery tracking, per (multicast MBS session, NG-RAN node)
+ * pair (context.h's own comment on amf_mbs_multicast_gnb_context_t explains why this is not a reuse of
+ * amf_mbs_context_t above). area_session_id disambiguates location-dependent sessions, which track
+ * shared delivery separately per area (cl.7.2.1.4 note 2 and step 1's own "For location dependent
+ * services..." sentence); has_area_session_id false means a non-location-dependent session, matched only
+ * against other non-location-dependent entries for the same TMGI.
+ */
+static bool __multicast_gnb_context_is_session(
+        const amf_mbs_multicast_gnb_context_t *ctx,
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
+{
+    if (!ctx->tmgi.mbs_service_id) return false;
+    if (strcmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
+    if (memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0) return false;
+    if (ctx->has_area_session_id != has_area_session_id) return false;
+    if (has_area_session_id && ctx->area_session_id != area_session_id) return false;
+    return true;
+}
+
+static bool __multicast_gnb_context_matches(
+        const amf_mbs_multicast_gnb_context_t *ctx,
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+{
+    if (!__multicast_gnb_context_is_session(ctx, tmgi, has_area_session_id, area_session_id)) return false;
+    /* the node by its Global RAN Node ID, as for the records of a Broadcast context (amf_mbs_gnb_has_ran_id()) */
+    if (ctx->ran_gnb_id_bit_length != gnb->gnb_id_bit_length) return false;
+    if (memcmp(&ctx->ran_plmn_id, &gnb->plmn_id, sizeof(ogs_plmn_id_t)) != 0) return false;
+    if (memcmp(ctx->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(gnb->gnb_id_buf)) != 0) return false;
+    return true;
+}
+
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+{
+    amf_mbs_multicast_gnb_context_t *ctx = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+    ogs_assert(gnb);
+
+    ogs_list_for_each(&self.amf_mbs_multicast_gnb_context_list, ctx) {
+        if (__multicast_gnb_context_matches(ctx, tmgi, has_area_session_id, area_session_id, gnb))
+            return ctx;
+    }
+
+    return NULL;
+}
+
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+{
+    amf_mbs_multicast_gnb_context_t *ctx = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+    ogs_assert(gnb);
+
+    // Same dedup reasoning as amf_mbs_context_create()'s own TMGI check above: a retried Distribution
+    // Setup Request for the same (session, gNB, area) must not leak a second pool slot. The node that connects
+    // anew sets the session up again over its new association.
+    ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb);
+    if (ctx && ctx->leaving) {
+        ogs_error("MBS Multicast gNB Context[%s]: the node is still leaving the shared delivery",
+                tmgi->mbs_service_id);
+        return NULL;
+    }
+    if (ctx) {
+        ctx->gnb_id = gnb->id;
+        return ctx;
+    }
+
+    // ogs_pool_id_calloc(), not ogs_pool_alloc()+memset() -- see context.h's own comment on this
+    // struct's `id` field for why (it must survive an async SBI round trip).
+    ogs_pool_id_calloc(&amf_mbs_multicast_gnb_context_pool, &ctx);
+    if (!ctx) {
+        ogs_error("Maximum number of MBS Multicast gNB Contexts[%lu] reached",
+                (unsigned long)ogs_global_conf()->max.mbs.mbs_sessions);
+        return NULL;
+    }
+
+    ctx->sbi.type = OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE;
+    ctx->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    ctx->tmgi.plmn_id = tmgi->plmn_id;
+    ctx->has_area_session_id = has_area_session_id;
+    ctx->area_session_id = area_session_id;
+    ctx->gnb_id = gnb->id;
+    ctx->ran_plmn_id = gnb->plmn_id;
+    memcpy(ctx->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(ctx->ran_gnb_id_buf));
+    ctx->ran_gnb_id_bit_length = gnb->gnb_id_bit_length;
+
+    ogs_list_add(&self.amf_mbs_multicast_gnb_context_list, ctx);
+
+    ogs_info("[Added] Number of MBS Multicast gNB Contexts in AMF is now %d",
+            ogs_list_count(&self.amf_mbs_multicast_gnb_context_list));
+
+    return ctx;
+}
+
+bool amf_mbs_multicast_gnb_context_release(
+        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+{
+    amf_mbs_multicast_gnb_context_t *ctx = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(gnb);
+
+    if (!tmgi->mbs_service_id)
+        return false;
+    ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb);
+    if (!ctx)
+        return false;
+
+    amf_mbs_multicast_gnb_context_remove(ctx);
+    return true;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.4: "If it is the last RAN node controlled by the AMF serving the multicast MBS session
+ * identified by the MBS Session ID or both the MBS Session ID and Area Session ID (if exists), the leave indication is
+ * included." A node still leaving has already told the MB-SMF. */
+bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t *ctx)
+{
+    amf_mbs_multicast_gnb_context_t *other = NULL;
+
+    ogs_assert(ctx);
+    ogs_assert(ctx->tmgi.mbs_service_id);
+
+    ogs_list_for_each(&self.amf_mbs_multicast_gnb_context_list, other) {
+        if (other == ctx || other->leaving)
+            continue;
+        if (__multicast_gnb_context_is_session(
+                    other, &ctx->tmgi, ctx->has_area_session_id, ctx->area_session_id))
+            return false;
+    }
+    return true;
+}
+
+/*
+ * The setup of the shared delivery of a Multicast session cannot go on (no Nmbsmf_MBSSession producer, no answer):
+ * the gNB that asked is told with a DISTRIBUTION SETUP FAILURE, TS 38.413 clause 8.18.1.3 ("the AMF shall respond with
+ * the DISTRIBUTION SETUP FAILURE message to the NG-RAN node with an appropriate cause value."), and the record goes.
+ * A release has no failure message (TS 38.413 V19.4.0 clause 8.18.2.3: "Not applicable."): it is answered all the same.
+ */
+void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *ctx)
+{
+    amf_gnb_t *gnb = NULL;
+
+    ogs_assert(ctx);
+
+    if (ctx->leaving) {
+        amf_mbs_multicast_gnb_context_end_release(ctx);
+        return;
+    }
+
+    gnb = amf_gnb_find_by_id(ctx->gnb_id);
+    if (gnb)
+        ngap_send_distribution_setup_failure(
+                gnb, &ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+    else
+        ogs_warn("MBS Multicast gNB Context: gNB already gone, no Distribution Setup Failure sent");
+
+    amf_mbs_multicast_gnb_context_remove(ctx);
+}
+
+/* The AMF removes the information of the RAN node and answers it (steps 6 and 7 of TS 23.247 V19.3.0 clause 7.2.2.4) */
+void amf_mbs_multicast_gnb_context_end_release(amf_mbs_multicast_gnb_context_t *ctx)
+{
+    amf_gnb_t *gnb = NULL;
+
+    ogs_assert(ctx);
+
+    gnb = amf_gnb_find_by_id(ctx->gnb_id);
+    if (gnb)
+        ngap_send_distribution_release_response(gnb, &ctx->tmgi, ctx->has_area_session_id, ctx->area_session_id);
+    else
+        ogs_warn("MBS Multicast gNB Context[%s]: gNB already gone, no Distribution Release Response sent",
+                ctx->tmgi.mbs_service_id);
+
+    amf_mbs_multicast_gnb_context_remove(ctx);
+}
+
+amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id)
+{
+    return ogs_pool_find_by_id(&amf_mbs_multicast_gnb_context_pool, id);
+}
+
+void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx)
+{
+    ogs_assert(ctx);
+
+    ogs_list_remove(&self.amf_mbs_multicast_gnb_context_list, ctx);
+
+    if (ctx->tmgi.mbs_service_id)
+        ogs_free(ctx->tmgi.mbs_service_id);
+    if (ctx->tmgi.expiration_time)
+        ogs_free(ctx->tmgi.expiration_time);
+
+    // Same pattern as amf_sess_remove()'s own "Free SBI object memory" step.
+    if (ogs_list_count(&ctx->sbi.xact_list))
+        ogs_error("MBS Multicast gNB Context transaction [%d]",
+                ogs_list_count(&ctx->sbi.xact_list));
+    ogs_sbi_object_free(&ctx->sbi);
+
+    ogs_pool_id_free(&amf_mbs_multicast_gnb_context_pool, ctx);
+
+    ogs_info("[Removed] Number of MBS Multicast gNB Contexts in AMF is now %d",
+            ogs_list_count(&self.amf_mbs_multicast_gnb_context_list));
+}
+
+static void amf_mbs_multicast_gnb_context_remove_all(void)
+{
+    amf_mbs_multicast_gnb_context_t *ctx = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&self.amf_mbs_multicast_gnb_context_list, next, ctx)
+        amf_mbs_multicast_gnb_context_remove(ctx);
+}
+
+static bool pending_is_node(const amf_mbs_comm_pending_t *pending, const amf_gnb_t *gnb)
+{
+    return pending->ran_gnb_id_bit_length == gnb->gnb_id_bit_length &&
+        memcmp(&pending->ran_plmn_id, &gnb->plmn_id, sizeof(ogs_plmn_id_t)) == 0 &&
+        memcmp(pending->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(gnb->gnb_id_buf)) == 0;
+}
+
+static bool pending_is_session(const amf_mbs_comm_pending_t *pending, const ogs_tmgi_t *tmgi)
+{
+    return pending->tmgi.mbs_service_id && tmgi->mbs_service_id &&
+        strcmp(pending->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
+        memcmp(&pending->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0;
+}
+
+void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending)
+{
+    ogs_assert(pending);
+
+    ogs_list_remove(&self.amf_mbs_comm_pending_list, pending);
+    if (pending->tmgi.mbs_service_id)
+        ogs_free(pending->tmgi.mbs_service_id);
+    if (pending->tmgi.expiration_time)
+        ogs_free(pending->tmgi.expiration_time);
+    if (pending->notify_uri)
+        ogs_free(pending->notify_uri);
+    if (pending->notify_correlation_id)
+        ogs_free(pending->notify_correlation_id);
+    ogs_free(pending);
+}
+
+static void amf_mbs_comm_pending_remove_all(void)
+{
+    amf_mbs_comm_pending_t *pending = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&self.amf_mbs_comm_pending_list, next, pending)
+        amf_mbs_comm_pending_remove(pending);
+}
+
+void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_gnb_t *gnb, const char *notify_uri, const char *notify_correlation_id)
+{
+    amf_mbs_comm_pending_t *pending = NULL, *next = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+    ogs_assert(gnb);
+    ogs_assert(notify_uri);
+
+    ogs_list_for_each_safe(&self.amf_mbs_comm_pending_list, next, pending)
+        if (pending_is_session(pending, tmgi) && pending_is_node(pending, gnb) &&
+                pending->has_area_session_id == has_area_session_id &&
+                (!has_area_session_id || pending->area_session_id == area_session_id))
+            amf_mbs_comm_pending_remove(pending);
+
+    pending = ogs_calloc(1, sizeof(*pending));
+    ogs_assert(pending);
+    pending->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    pending->tmgi.plmn_id = tmgi->plmn_id;
+    pending->has_area_session_id = has_area_session_id;
+    pending->area_session_id = area_session_id;
+    pending->ran_plmn_id = gnb->plmn_id;
+    memcpy(pending->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(pending->ran_gnb_id_buf));
+    pending->ran_gnb_id_bit_length = gnb->gnb_id_bit_length;
+    pending->notify_uri = ogs_strdup(notify_uri);
+    pending->notify_correlation_id = notify_correlation_id ? ogs_strdup(notify_correlation_id) : NULL;
+    ogs_assert(pending->tmgi.mbs_service_id && pending->notify_uri);
+    ogs_list_add(&self.amf_mbs_comm_pending_list, pending);
+}
+
+amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb)
+{
+    amf_mbs_comm_pending_t *pending = NULL, *found = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(gnb);
+
+    /* the list is in the order of the requests: the last one that matches is the latest */
+    ogs_list_for_each(&self.amf_mbs_comm_pending_list, pending)
+        if (pending_is_session(pending, tmgi) && pending_is_node(pending, gnb))
+            found = pending;
+
+    return found;
+}
+
+amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
+        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+{
+    amf_mbs_comm_transfer_t *transfer = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+
+    transfer = ogs_calloc(1, sizeof(*transfer));
+    ogs_assert(transfer);
+    transfer->stream_id = stream_id;
+    transfer->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    ogs_assert(transfer->tmgi.mbs_service_id);
+    transfer->tmgi.plmn_id = tmgi->plmn_id;
+    transfer->ngap_ie_type = ngap_ie_type;
+    transfer->max_num_of_awaited = ogs_list_count(&self.gnb_list);
+    if (transfer->max_num_of_awaited) {
+        transfer->awaited = ogs_calloc(transfer->max_num_of_awaited, sizeof(*transfer->awaited));
+        ogs_assert(transfer->awaited);
+    }
+    ogs_list_add(&self.amf_mbs_comm_transfer_list, transfer);
+    return transfer;
+}
+
+void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer)
+{
+    ogs_assert(transfer);
+
+    ogs_list_remove(&self.amf_mbs_comm_transfer_list, transfer);
+    ogs_free(transfer->tmgi.mbs_service_id);
+    if (transfer->awaited)
+        ogs_free(transfer->awaited);
+    ogs_free(transfer);
+}
+
+static void amf_mbs_comm_transfer_remove_all(void)
+{
+    amf_mbs_comm_transfer_t *transfer = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&self.amf_mbs_comm_transfer_list, next, transfer)
+        amf_mbs_comm_transfer_remove(transfer);
 }
