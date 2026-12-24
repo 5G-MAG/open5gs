@@ -46,6 +46,12 @@ extern "C" {
  * service area that the session has now (of a session that is not location dependent). The caller owns the buffer. */
 ogs_pkbuf_t *smf_mbs_removal_build_command(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t rejection_cause);
 
+/* The context of a multicast MBS session of another MB-SMF has its MBS service area updated to \p area, as that MB-SMF reported: each PDU session
+ * that joined the context is sent a PDU SESSION MODIFICATION COMMAND of its own that has no N2 SM information, with the decision "MBS service
+ * area update" (gsm_build_pdu_session_modification_command_mbs_area_update()); none is sent when there is no area to give. The UEs that joined
+ * a session of this MB-SMF are told by smf_mbs_send_service_area_update() (namf-handler.h). Returns the number of PDU sessions told. */
+int smf_mbs_removal_tell_context_service_area_updated(smf_mbs_ctx_cons_t *cons, const ogs_mbs_service_area_t *area);
+
 /* The multicast MBS session is released: each PDU session that joined it is sent the command, unless other parts of the MBS session (a
  * location dependent session has one for each Area Session ID) are left. Returns the number of PDU sessions told. */
 int smf_mbs_removal_tell_released(smf_mbs_sess_t *mbs_sess);

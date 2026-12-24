@@ -61,6 +61,10 @@ typedef struct smf_n1_n2_message_transfer_param_s {
  * SESSION MODIFICATION COMMAND that deletes them). No N2 SM information goes with it (the NG-RAN node has not got the flows), and the
  * response handling is the one of the other pushes with nothing waiting on a stream. */
 #define SMF_MBS_QOS_FLOW_RELEASE                        11
+/* TS 24.501 cl.6.3.2.2: the N1 SM container the SMF pushes to a UE that joined a multicast MBS session whose MBS service area was updated (a
+ * PDU SESSION MODIFICATION COMMAND with the decision "MBS service area update"). No N2 SM information goes with it, and the response handling
+ * is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_SERVICE_AREA_UPDATE                     12
     int state;
 
     ogs_pkbuf_t *n1smbuf;

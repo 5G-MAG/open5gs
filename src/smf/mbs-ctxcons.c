@@ -23,6 +23,7 @@
 #include "mbs-nas.h"
 #include "mbs-n19mb.h"
 #include "mbs-security.h"
+#include "mbs-update.h"
 #include "mbs-removal.h"
 #include "namf-build.h"
 #include "nas-path.h"
@@ -659,6 +660,20 @@ static void send_security_updates(smf_mbs_ctx_cons_t *cons)
     }
 }
 
+/* the UEs that joined the session are given its updated MBS service area; none is given when the report gives none */
+static void tell_service_area_updated(smf_mbs_ctx_cons_t *cons, OpenAPI_mbs_service_area_t *api_area)
+{
+    ogs_mbs_service_area_t *area = NULL;
+
+    if (api_area && !smf_mbs_service_area_from_openapi(api_area, &area)) {
+        ogs_warn("MBS context of the TMGI [%s]: the MBS service area of the report is not valid", cons->tmgi.mbs_service_id);
+        return;
+    }
+    smf_mbs_removal_tell_context_service_area_updated(cons, area);
+    if (area)
+        ogs_mbs_service_area_free(area);
+}
+
 void smf_mbs_ctx_cons_apply_report(smf_mbs_ctx_cons_t *cons, const OpenAPI_context_status_event_report_t *report)
 {
     ogs_assert(cons);
@@ -672,11 +687,10 @@ void smf_mbs_ctx_cons_apply_report(smf_mbs_ctx_cons_t *cons, const OpenAPI_conte
         if (report->status_info != OpenAPI_mbs_session_activity_status_NULL)
             cons->activity_status = report->status_info;
         break;
-    case OpenAPI_context_status_event_type_SERVICE_AREA_INFO:
-        if (cons->service_area_json) {
-            ogs_free(cons->service_area_json);
-            cons->service_area_json = NULL;
-        }
+    case OpenAPI_context_status_event_type_SERVICE_AREA_INFO: {
+        char *before = cons->service_area_json;
+
+        cons->service_area_json = NULL;
         if (report->mbs_service_area) {
             cons->service_area_json = json_text(OpenAPI_mbs_service_area_convertToJSON(report->mbs_service_area));
         } else if (report->mbs_service_area_info_list) {
@@ -688,7 +702,16 @@ void smf_mbs_ctx_cons_apply_report(smf_mbs_ctx_cons_t *cons, const OpenAPI_conte
                     cJSON_AddItemToArray(array, OpenAPI_mbs_service_area_info_convertToJSON(node->data));
             cons->service_area_json = json_text(array);
         }
+        /* The UEs that joined the session are given the area when the session has one area and it is another than the one the SMF held (a
+         * session with several areas, location dependent, has them by the service announcement).
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+        if (!report->mbs_service_area_info_list &&
+                !((!before && !cons->service_area_json) || (before && cons->service_area_json && strcmp(before, cons->service_area_json) == 0)))
+            tell_service_area_updated(cons, report->mbs_service_area);
+        if (before)
+            ogs_free(before);
         break;
+    }
     case OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE:
         if (report->multicast_trans_add_info)
             apply_transport(cons, report->multicast_trans_add_info->ll_ssm, true,

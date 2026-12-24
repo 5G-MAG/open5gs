@@ -86,6 +86,39 @@ ogs_pkbuf_t *smf_mbs_removal_build_command(smf_sess_t *sess, const ogs_tmgi_t *t
     return build_network_command(sess, &list);
 }
 
+/* The PDU session \p sess_id is sent the command that gives the UE the updated area. A PDU session that is gone is not told, nor is one
+ * when the area cannot be given (none, or one that does not fit). Nothing of N2 goes with it: the NG-RAN node needs no information of the
+ * MBS service area of a session of another MB-SMF that the UE joined. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+static bool send_service_area(ogs_pool_id_t sess_id, const ogs_tmgi_t *tmgi, const ogs_mbs_service_area_t *area)
+{
+    smf_sess_t *sess = smf_sess_find_by_id(sess_id);
+    smf_n1_n2_message_transfer_param_t param;
+
+    if (!sess)
+        return false;
+
+    memset(&param, 0, sizeof(param));
+    param.state = SMF_MBS_SERVICE_AREA_UPDATE;
+    param.n1smbuf = gsm_build_pdu_session_modification_command_mbs_area_update(sess, tmgi, area);
+    if (!param.n1smbuf)
+        return false;
+    sender(sess, &param);
+    return true;
+}
+
+int smf_mbs_removal_tell_context_service_area_updated(smf_mbs_ctx_cons_t *cons, const ogs_mbs_service_area_t *area)
+{
+    smf_mbs_cons_join_t *join = NULL;
+    int told = 0;
+
+    ogs_assert(cons);
+
+    ogs_list_for_each(&cons->join_list, join)
+        if (send_service_area(join->sess_id, &cons->tmgi, area))
+            told++;
+    return told;
+}
+
 bool smf_mbs_removal_release_flows(smf_sess_t *sess)
 {
     smf_n1_n2_message_transfer_param_t param;

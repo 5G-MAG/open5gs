@@ -16420,6 +16420,100 @@ static void test_0b4b899bfcb2_removal_carries_the_updated_service_area(void)
     indiv_fixture_final(&f);
 }
 
+/* Whether the PDU SESSION MODIFICATION COMMAND of \p pkbuf gives the UE of \p sess the updated MBS service area of the session of \p tmgi: the PTI
+ * not assigned, one Received MBS information with the decision "MBS service area update", no Rejection cause, the TMGI, and after it the
+ * \p area_len octets of \p area (with the MSAI of \p msai in octet 4) */
+static bool service_area_command_is(ogs_pkbuf_t *pkbuf, smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t msai, const uint8_t *area,
+        int area_len)
+{
+    ogs_nas_5gs_message_t message;
+    ogs_nas_received_mbs_container_t *received;
+    const uint8_t *octets;
+    uint8_t id[3];
+
+    if (!pkbuf)
+        return false;
+    memset(&message, 0, sizeof(message));
+    if (ogs_nas_5gsm_decode(&message, pkbuf) != OGS_OK)
+        return false;
+    received = &message.gsm.pdu_session_modification_command.received_mbs_container;
+    octets = received->buffer;
+    ogs_ascii_to_hex(tmgi->mbs_service_id, (int)strlen(tmgi->mbs_service_id), id, sizeof(id));
+    return message.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+        message.gsm.h.procedure_transaction_identity == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED &&
+        message.gsm.h.pdu_session_identity == sess->psi &&
+        (message.gsm.pdu_session_modification_command.presencemask &
+            OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT) &&
+        octets && received->length == 9 + area_len && octets[0] == ((msai << 3) | 0x1) && octets[1] == 0 &&
+        memcmp(octets + 3, id, sizeof(id)) == 0 && (!area_len || memcmp(octets + 9, area, area_len) == 0);
+}
+
+/* TS 24.501 V19.9.0 clause 6.3.2.2: “If the SMF wants to update the MBS service area of an multicast MBS session that the UE has joined, the SMF shall include the corresponding multicast MBS session ID and the updated MBS service area in the Received MBS container IE in the PDU SESSION MODIFICATION COMMAND message, and shall set the MBS decision to "MBS service area update" in the Received MBS information.”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The purpose of the Received MBS container information element is to indicate to the UE the information of the multicast MBS sessions that the network accepts or rejects the UE to join, the information of the multicast MBS sessions that the UE is removed from, or the information of the updated MBS service area.”
+ * The SMF that holds the context of a multicast MBS session of another MB-SMF tells the UE of each PDU session that joined it the new area
+ * when that MB-SMF reports it changed: a PDU SESSION MODIFICATION COMMAND of its own (no UE request gave a PTI, no N2 SM information goes with
+ * it) with the area as an MBS TAI list after the TMGI. The same area again tells nobody, and neither does an area that is gone (the command
+ * of gsm_build_pdu_session_modification_command_mbs_area_update() has none to give). The UEs that joined a session of this MB-SMF are told by
+ * test_multicast_area_update_goes_to_the_joined_ues. */
+static void test_995b56208d4d_service_area_update_of_another_mb_smf_is_given_to_the_joined_ues(void)
+{
+    static const uint8_t area_2_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x02 };
+    static const char *const area_2_text = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}";
+    indiv_fixture_t f;
+    smf_mbs_ctx_cons_t *cons;
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL);
+    if (!f.mbs_sess || !f.mbs_sess->tmgi) {
+        indiv_fixture_final(&f);
+        return;
+    }
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+
+    cons = smf_mbs_ctx_cons_add(f.mbs_sess->tmgi);
+    CHECK(cons != NULL);
+    if (cons) {
+        OpenAPI_context_status_event_report_t *report, *gone;
+        OpenAPI_mbs_service_area_t *api_area;
+        cJSON *json = cJSON_Parse(area_2_text);
+
+        /* the PDU session that joined the context, and one that is gone */
+        CHECK(smf_mbs_ctx_cons_add_joined_ue(cons, f.sess->id) && smf_mbs_ctx_cons_add_joined_ue(cons, 0x7fffe));
+        api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+        cJSON_Delete(json);
+        report = OpenAPI_context_status_event_report_create(OpenAPI_context_status_event_type_SERVICE_AREA_INFO, NULL, NULL,
+                OpenAPI_mbs_session_activity_status_NULL, false, api_area, NULL, NULL, NULL);
+        gone = OpenAPI_context_status_event_report_create(OpenAPI_context_status_event_type_SERVICE_AREA_INFO, NULL, NULL,
+                OpenAPI_mbs_session_activity_status_NULL, false, NULL, NULL, NULL, NULL);
+        CHECK(report != NULL && gone != NULL);
+        if (report && gone) {
+            f.sess->pti = 7;
+            smf_mbs_ctx_cons_apply_report(cons, report);
+            CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_SERVICE_AREA_UPDATE &&
+                    removal_sent.n2 == NULL);
+            CHECK(service_area_command_is(removal_sent.n1, f.sess, &cons->tmgi, 1, area_2_octets, sizeof(area_2_octets)));
+            CHECK(f.sess->pti == 7);
+            removal_reset();
+            /* the same area again tells nobody */
+            smf_mbs_ctx_cons_apply_report(cons, report);
+            CHECK(removal_sent.count == 0);
+            /* the area that is gone has none to give */
+            smf_mbs_ctx_cons_apply_report(cons, gone);
+            CHECK(removal_sent.count == 0 && cons->service_area_json == NULL);
+        }
+        if (report)
+            OpenAPI_context_status_event_report_free(report);
+        if (gone)
+            OpenAPI_context_status_event_report_free(gone);
+        smf_mbs_ctx_cons_remove(cons);
+    }
+
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    indiv_fixture_final(&f);
+}
+
 /* TS 24.501 V19.9.0 clause 5.6.3.3: “If the MA PDU session is associated with one or more MBS sessions, the SMF shall consider the UE as removed from the associated MBS sessions.”
  * TS 24.501 V19.9.0 clause 5.5.1.3.4: “If the REGISTRATION REQUEST message is sent over 3GPP access and the MA PDU session is associated with one or more multicast MBS sessions, the SMF shall consider the UE as removed from the associated multicast MBS sessions; and”
  * TS 29.502 V19.8.0 clause 6.1.6.2.4: “When present, it indicates the access to be released.”
@@ -16809,6 +16903,7 @@ int main(void)
     test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
     test_68f01e07cedf_rejected_qos_flow_is_released();
     test_0b4b899bfcb2_removal_carries_the_updated_service_area();
+    test_995b56208d4d_service_area_update_of_another_mb_smf_is_given_to_the_joined_ues();
     test_92b9a79f250b_release_of_the_3gpp_access_removes_the_ue_from_multicast_sessions();
     test_68f01e07cedf_request_with_mbs_container_and_qos_flow_descriptions_gets_flows();
     test_mbs_security_nas_container();
