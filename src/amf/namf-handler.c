@@ -177,6 +177,9 @@ int amf_namf_comm_handle_n1_n2_message_transfer(
             return OGS_ERROR;
         }
 
+        /* the user plane resources of the PDU session over 3GPP access are being established */
+        sess->ma.up_3gpp = true;
+
         if (n1buf) {
             gmmbuf = gmm_build_dl_nas_transport(sess,
                     OGS_NAS_PAYLOAD_CONTAINER_N1_SM_INFORMATION, n1buf, 0, 0);

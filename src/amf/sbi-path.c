@@ -733,6 +733,9 @@ void amf_sbi_send_deactivate_session(
 
     ogs_assert(sess);
 
+    /* the user plane resources of the PDU session over 3GPP access are released with the deactivation */
+    sess->ma.up_3gpp = false;
+
     memset(&param, 0, sizeof(param));
     param.upCnxState = OpenAPI_up_cnx_state_DEACTIVATED;
     param.ngApCause.group = group;
@@ -744,6 +747,26 @@ void amf_sbi_send_deactivate_session(
             OpenAPI_service_name_nsmf_pdusession, NULL,
             amf_nsmf_pdusession_build_update_sm_context,
             ran_ue, sess, state, &param);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+}
+
+void amf_sbi_send_ma_release_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess)
+{
+    amf_nsmf_pdusession_sm_context_param_t param;
+    int r;
+
+    ogs_assert(sess);
+
+    memset(&param, 0, sizeof(param));
+    param.ma_release_ind = OpenAPI_ma_release_indication_REL_MAPDU_OVER_3GPP;
+    param.ue_location = true;
+    param.ue_timezone = true;
+
+    r = amf_sess_sbi_discover_and_send(
+            OpenAPI_service_name_nsmf_pdusession, NULL,
+            amf_nsmf_pdusession_build_update_sm_context,
+            ran_ue, sess, AMF_UPDATE_SM_CONTEXT_MA_RELEASED, &param);
     ogs_expect(r == OGS_OK);
     ogs_assert(r != OGS_ERROR);
 }

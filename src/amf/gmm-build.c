@@ -714,6 +714,12 @@ static uint16_t get_pdu_session_status(amf_ue_t *amf_ue)
     ogs_assert(amf_ue);
 
     ogs_list_for_each(&amf_ue->sess_list, sess) {
+        /* An MA PDU session is marked when it has user plane resources being established or established on the access
+         * that the message is sent over.
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 5.5.1.3.4. */
+        if (sess->ma.is_ma && !(amf_ue->nas.access_type == OGS_ACCESS_TYPE_3GPP ?
+                    sess->ma.up_3gpp : sess->ma.up_non_3gpp))
+            continue;
         psimask |= (1 << sess->psi);
     }
 

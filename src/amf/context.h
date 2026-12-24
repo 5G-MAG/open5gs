@@ -774,6 +774,17 @@ typedef struct amf_sess_s {
     uint8_t pti;            /* Procedure Trasaction Identity */
     uint8_t request_type;   /* Request type */
 
+    /*
+     * Multi-access PDU session: the AMF holds the state of the user plane resources per access, no traffic is steered.
+     * Assumption: the second access is only simulated (owner decision F01/Q14, MA PDU session: NAS and session state only);
+     * the 3GPP flag follows the N2 resources, the non-3GPP flag is given by the caller that knows the other access.
+     */
+    struct {
+        bool is_ma;             /* the PDU session was requested as an MA PDU session */
+        bool up_3gpp;           /* user plane resources are being established or established over 3GPP access */
+        bool up_non_3gpp;       /* user plane resources are being established or established over non-3GPP access */
+    } ma;
+
 #define SESSION_CONTEXT_IN_SMF(__sESS)  \
     ((__sESS) && (__sESS)->sm_context_ref)
 #define STORE_SESSION_CONTEXT(__sESS, __rESOURCE_URI, __rEF) \

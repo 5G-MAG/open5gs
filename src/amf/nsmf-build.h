@@ -31,6 +31,7 @@ typedef struct amf_nsmf_pdusession_sm_context_param_s {
     ogs_pkbuf_t *n2smbuf;
     OpenAPI_n2_sm_info_type_e n2SmInfoType;
     OpenAPI_up_cnx_state_e upCnxState;
+    OpenAPI_ma_release_indication_e ma_release_ind;
     struct {
         int group;
         int value;

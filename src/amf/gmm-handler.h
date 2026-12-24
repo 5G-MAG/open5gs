@@ -64,9 +64,21 @@ int gmm_handle_notification_response(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue,
         ogs_nas_5gs_notification_response_t *notification_response);
 
+/*
+ * The PDU session status IE of a REGISTRATION REQUEST (over \p access_type) or of a NOTIFICATION RESPONSE against the
+ * MA PDU sessions that the AMF holds: \p psimask has the PDU sessions that the UE marks (bit n = PSI n). Returns the
+ * number of MA PDU sessions released or left with the resources of one access released. \p release_state is the state
+ * of the release request to the SMF for a session with resources on one access only.
+ */
+int gmm_ma_pdu_session_status(
+        ran_ue_t *ran_ue, amf_ue_t *amf_ue, uint8_t access_type, uint16_t psimask, int release_state);
+
 /* The request to the SMF to release a PDU session is amf_sbi_send_release_session(); a test replaces it */
 void amf_gmm_set_release_session(
         void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data));
+
+/* The notice to the SMF that the resources of an MA PDU session over 3GPP access are released is amf_sbi_send_ma_release_3gpp() */
+void amf_gmm_set_ma_release_3gpp(void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess));
 
 #ifdef __cplusplus
 }
