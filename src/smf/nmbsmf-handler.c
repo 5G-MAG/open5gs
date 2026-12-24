@@ -1444,10 +1444,9 @@ bool smf_nmbsmf_handle_mbs_session_create(
      *********************************************************************/
 
     if (!smf_mbs_sess_create_mbs_data_forwarding(mbs_sess)) {
-        /* The request is valid but this MB-SMF provisions at most OGS_MAX_NUM_OF_QER QoS flows per MBS session
-         * over N4mb (one QER each, in a PFCP message that holds that many). TS 29.500 V18.10.0 table 5.2.7.2-1,
-         * row INSUFFICIENT_RESOURCES, "500 Internal Server Error": "The request is rejected due to insufficient
-         * resources." */
+        /* Why: the QERs of the flows, and the one of the Session-AMBR, do not fit the OGS_MAX_NUM_OF_QER of a PFCP session, which is
+         * insufficient resources, a 500 in the table of the status codes of the application errors.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
         ogs_error("MBS Session Create: more MBS QoS flows than can be provisioned over N4mb");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
             message, "Insufficient resources", "MBS Session Create failed, too many MBS QoS flows for this MB-SMF",
@@ -1712,6 +1711,8 @@ static bool patch_update_refused(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
                 "Invalid MBS service information", update_detail, NMBSMF_MBSSESSION_INVALID_MBS_SERVICE_INFO);
         return true;
     default:
+        /* Why: the result left is the flows that do not fit the PFCP session, which is insufficient resources, a 500.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, message,
                 "Insufficient resources", update_detail, NMBSMF_MBSSESSION_INSUFFICIENT_RESOURCES);
         return true;
