@@ -42,7 +42,7 @@ def mbs(service=1):
     return H.tmgi_id(service.to_bytes(3, 'big'))
 
 
-def dl_pdr(n, mbs_id, f_teid='choose', area=None, qfi=None, qer_id=None, far_id=None, precedence=100):
+def dl_pdr(n, mbs_id, f_teid='choose', area=None, qfi=None, qer_id=None, far_id=None, precedence=100, ohr=None):
     """A DL PDR for the data of an MBS session: the PDI has the MBS Session Identifier and the Local F-TEID, which the UPF
     allocates (CHOOSE) or the SMF has from an earlier response."""
     pdi = [ie(H.T_SRC_IF, b'\x01')]
@@ -60,6 +60,8 @@ def dl_pdr(n, mbs_id, f_teid='choose', area=None, qfi=None, qer_id=None, far_id=
              ie(H.T_FAR_ID, struct.pack('>I', far_id or n))]
     if qer_id is not None:
         parts.append(ie(H.T_QER_ID, struct.pack('>I', qer_id)))
+    if ohr is not None:
+        parts.append(ie(T_OUTER_HEADER_REMOVAL, ohr))
     return ie(H.T_CREATE_PDR, parts)
 
 
@@ -275,6 +277,50 @@ def t_N19mb_data_is_replicated_to_all_associated_pfcp_sessions():
                 H.U.delete(s)
     finally:
         for p in (p1, p2, p3):
+            p.close()
+
+
+# Case 2e78c0964714.
+# TS 29.244 V19.6.0 clause 8.2.64: “the GTP-U Extension Header Deletion field (octet 6) shall be present to delete GTP-U extension header(s) from incoming GTP-PDUs.”
+# TS 29.244 V19.6.0 clause 8.2.64: “The PSA UPF shall store GTP-U extension header(s) required to be forwarded and that are not requested to be deleted by the GTP-U Extension Header Deletion field”
+# The PDU Session Container of the MBS data (the QFI and the DL MBS QFI Sequence Number) is deleted when the Outer Header Removal of
+# the PDR asks for it, and it is stored for the packet that goes on when the field is absent or does not ask for it.
+@test
+def t_N19mb_the_pdu_session_container_is_deleted_when_the_outer_header_removal_says_so():
+    m = mbs(8)
+    p1, p2, p3, p4 = peers('127.0.0.41', '127.0.0.42', '127.0.0.43', '127.0.0.44')
+    ohr_delete, ohr_keep, ohr_absent = b'\x06\x01', b'\x06\x00', b'\x06'
+    try:
+        # the first PDR deletes the container, the others keep it (the field says no, or the IE ends with the description)
+        r1 = H.U.establish(smf_request(0xa051, dl_pdr(1, m, ohr=ohr_delete), fwd_far(1, '127.0.0.41', 0x1111), ctrl(m)))
+        s1 = H.accepted(r1, 'delete')
+        r2 = H.U.establish(smf_request(0xa052, dl_pdr(1, m, ohr=ohr_keep), fwd_far(1, '127.0.0.42', 0x2222), ctrl(m)))
+        s2 = H.accepted(r2, 'keep')
+        r3 = H.U.establish(smf_request(0xa053, dl_pdr(1, m, ohr=ohr_absent), fwd_far(1, '127.0.0.43', 0x3333), ctrl(m)))
+        s3 = H.accepted(r3, 'absent')
+        # the container is deleted, and the QFI that the QER names is the one of the packet that goes on
+        r4 = H.U.establish(smf_request(0xa054, dl_pdr(1, m, qer_id=1, ohr=ohr_delete), fwd_far(1, '127.0.0.44', 0x4444),
+                                       H.qer(qer_id=1, qfi=9), ctrl(m)))
+        s4 = H.accepted(r4, 'delete with a QER')
+        try:
+            teid = n4_infos(r1)[0]['tunnel'][0]
+            send_to_tunnel(teid, qfi=5, sn=0x01020304)
+            g1, g2, g3, g4 = drain(p1), drain(p2), drain(p3), drain(p4)
+            assert len(g1) == 1 and len(g2) == 1 and len(g3) == 1 and len(g4) == 1, \
+                'copies %d/%d/%d/%d' % (len(g1), len(g2), len(g3), len(g4))
+            h1 = H.gtpu_parse(g1[0])
+            assert h1['ext'] == [], 'the container was not deleted: %s' % h1['ext']
+            assert b'mbs-data' in h1['tpdu'], 'the T-PDU is not the one that was sent'
+            for g, name in ((g2[0], 'the field says no'), (g3[0], 'the field is absent')):
+                qfi, sn, _ = container_of(g)
+                assert qfi == 5 and sn == 0x01020304, '%s: QFI %s, number %s' % (name, qfi, sn)
+            qfi4, sn4, _ = container_of(g4[0])
+            assert qfi4 == 9 and sn4 is None, 'with the QER: QFI %s, number %s' % (qfi4, sn4)
+        finally:
+            for s in (s1, s2, s3, s4):
+                H.U.delete(s)
+    finally:
+        for p in (p1, p2, p3, p4):
             p.close()
 
 

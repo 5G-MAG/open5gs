@@ -203,6 +203,16 @@ bool ogs_pfcp_up_handle_association_setup_response(
     return true;
 }
 
+/* Whether the Outer Header Removal of the PDR has the GTP-U Extension Header Deletion field (octet 6) and it asks for the PDU Session Container.
+ * Why: the container of an incoming packet is not stored for the packet that goes on when the SMF asks for it to be deleted.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.64. */
+static bool pdr_deletes_pdu_session_container(const ogs_pfcp_pdr_t *pdr)
+{
+    return pdr->outer_header_removal_len >=
+                (int)(offsetof(ogs_pfcp_outer_header_removal_t, gtpu_extheader_deletion) + 1) &&
+           (pdr->outer_header_removal.gtpu_extheader_deletion & OGS_PFCP_PDU_SESSION_CONTAINER_TO_BE_DELETED);
+}
+
 bool ogs_pfcp_up_handle_pdr(
         ogs_pfcp_pdr_t *pdr, uint8_t type, int len,
         ogs_gtp2_header_desc_t *recvhdr, ogs_pkbuf_t *sendbuf,
@@ -311,7 +321,8 @@ bool ogs_pfcp_up_handle_pdr(
             }
         } else if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS &&
                 far->dst_if == OGS_PFCP_INTERFACE_ACCESS &&
-                recvhdr->qos_flow_identifier) {
+                recvhdr->qos_flow_identifier &&
+                !pdr_deletes_pdu_session_container(pdr)) {
 /*
  * HR Indirect Forwarding (source gNB -> V-UPF -> target gNB)
  *
@@ -346,7 +357,7 @@ bool ogs_pfcp_up_handle_pdr(
 
         /* MBS data over N19mb keeps the QFI of its flow, unless a QER names the QFI of the associated flow, and its sequence number.
          * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
-        if (pdr->mbs.presence && recvhdr) {
+        if (pdr->mbs.presence && recvhdr && !pdr_deletes_pdu_session_container(pdr)) {
             if (!sendhdr.qos_flow_identifier && recvhdr->qos_flow_identifier) {
                 sendhdr.pdu_type =
                     OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION;
