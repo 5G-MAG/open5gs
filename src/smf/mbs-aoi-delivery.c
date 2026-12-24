@@ -1,0 +1,42 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "mbs-aoi-delivery.h"
+#include "mbs-nas.h"
+#include "mbs-removal.h"
+
+/* The grace period is over: the UE is told that it is removed from the multicast MBS session, because it is outside of the MBS service
+ * area(s), the reason that TS 24.501 has for it. Whether the UE is removed is up to whether the command could be built.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3; 3GPP TS 24.501 V19.9.0, clause 9.11.4.31. */
+static bool delivery_remove_ue(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    return smf_mbs_removal_tell_ue_removed(sess, mbs_sess->tmgi, SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA);
+}
+
+static const smf_mbs_aoi_ops_t delivery_ops = {
+    .remove_ue = delivery_remove_ue,
+};
+
+void smf_mbs_aoi_delivery_init(void)
+{
+    smf_mbs_aoi_set_ops(&delivery_ops);
+}

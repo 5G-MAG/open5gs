@@ -34,6 +34,7 @@
 #include "mbs-pcf.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
+#include "mbs-aoi-delivery.h"
 #include "mbs-activity.h"
 #include "mbs-timer.h"
 #include "mbs-indiv.h"
@@ -171,6 +172,7 @@ void smf_context_init(void)
     ogs_list_init(&self.smf_mbs_sess_list);
     ogs_list_init(&self.mbs_fsa_id_list);
     smf_mbs_ctx_cons_init();
+    smf_mbs_aoi_delivery_init();
 
     self.supi_hash = ogs_hash_make();
     ogs_assert(self.supi_hash);

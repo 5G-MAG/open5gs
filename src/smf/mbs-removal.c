@@ -327,6 +327,23 @@ static bool tell_released(ogs_pool_id_t sess_id, const ogs_tmgi_t *tmgi)
     return send_command(sess, tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED);
 }
 
+bool smf_mbs_removal_tell_ue_removed(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t rejection_cause)
+{
+    ogs_assert(sess);
+
+    if (!tmgi || !tmgi->mbs_service_id)
+        return false;
+
+    /* A UE whose user plane is not activated is not sent a message to the AMF: it is told at the next activation.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3. */
+    if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED) {
+        pending_add(sess->id, tmgi, rejection_cause);
+        return true;
+    }
+
+    return send_command(sess, tmgi, rejection_cause);
+}
+
 int smf_mbs_removal_tell_released(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_join_t *join = NULL;

@@ -25,6 +25,7 @@
 #include "n4-build.h"
 #include "n4-handler.h"
 #include "mbs-aoi.h"
+#include "mbs-aoi-delivery.h"
 #include "metrics.h"
 #include "smf-sm.h"
 #include "sbi-path.h"
@@ -18081,6 +18082,135 @@ static void test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_remo
     join_fixture_final(&f);
 }
 
+/* Whether the PDU SESSION MODIFICATION COMMAND of \p pkbuf removes the UE of \p sess from a multicast MBS session for the reason \p cause,
+ * with the MBS service area if \p with_area (octet 4 of the Received MBS information: the cause, the MSAI bit, the decision 4) */
+static bool removal_command_has_cause(ogs_pkbuf_t *pkbuf, smf_sess_t *sess, uint8_t cause, bool with_area)
+{
+    ogs_nas_5gs_message_t message;
+    ogs_nas_received_mbs_container_t *received;
+    const uint8_t *octets;
+
+    if (!pkbuf)
+        return false;
+    memset(&message, 0, sizeof(message));
+    if (ogs_nas_5gsm_decode(&message, pkbuf) != OGS_OK)
+        return false;
+    received = &message.gsm.pdu_session_modification_command.received_mbs_container;
+    octets = received->buffer;
+    return message.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+        message.gsm.h.pdu_session_identity == sess->psi && octets && received->length >= 9 &&
+        (octets[0] & 0x07) == 0x04 && (octets[0] >> 5) == cause && (((octets[0] >> 3) & 0x01) == (with_area ? 1 : 0));
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.6: "Per operator's policy (e.g. when a local configured timer expires since the UE left the whole
+ * MBS service area of the MBS session) the SMF may remove the UE from the multicast MBS session as defined in clause 7.2.2.3."
+ *
+ * TS 23.247 V19.3.0 clause 7.2.2.3: "3. For the joined UEs with UP activated, the SMF invokes Namf_Communication_N1N2MessageTransfer to the
+ * AMF. The N1 SM container indicates UE removed from MBS session with appropriate cause (e.g. MBS session release, out of MBS service area,
+ * etc.)."
+ *
+ * Cases 935f09030f9e, 553684edf290, 9667a8e870c4, 53d6ccf59810, 796bb3472840, 07db5b309610 and 839e599f4fa3 (the removal). When the grace period
+ * of a UE outside all areas of a location dependent session is over, the UE is sent the PDU SESSION MODIFICATION COMMAND that removes it with the
+ * cause "User is outside of local MBS service area" (no MBS service area: the areas of the session are those of the service announcement), and
+ * its join is gone; a UE whose user plane is not activated is told when it is; the UE of a local session gets the area with the command. */
+static void test_935f09030f9e_the_ue_that_stayed_outside_is_sent_the_removal_command(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    part[0] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result);
+    part[1] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("2", NULL), NULL, true, &result);
+    CHECK(part[0] && part[1]);
+    if (!part[0] || !part[1]) {
+        join_mbs_session_release(part[0]);
+        ogs_sbi_nf_instance_remove(amf);
+        join_fixture_final(&f);
+        return;
+    }
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    smf_mbs_aoi_delivery_init();
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 2;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    if (!aoi) {
+        smf_mbs_removal_set_sender(NULL);
+        ogs_sbi_nf_instance_remove(amf);
+        join_mbs_session_release(part[1]);
+        join_mbs_session_release(part[0]);
+        join_fixture_final(&f);
+        return;
+    }
+
+    /* the UE is outside both areas: nothing is sent while the grace period runs */
+    f.sess->nr_tai.tac.v = 3;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(aoi->outside && removal_sent.count == 0 && smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+
+    /* the grace period is over: the UE is removed, told with the cause, and has no join any more */
+    smf_mbs_aoi_grace_expired(f.sess->id, aoi->serial);
+    CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_UE_REMOVAL);
+    CHECK(removal_command_is(removal_sent.n1, f.sess, part[1]->tmgi, SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA));
+    CHECK(!smf_mbs_sess_has_joined_ue(part[1], f.sess->id) && !smf_mbs_sess_has_joined_ue(part[0], f.sess->id));
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL);
+    removal_reset();
+
+    /* a UE whose user plane is not activated is told when it is */
+    f.sess->nr_tai.tac.v = 2;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL);
+    if (aoi) {
+        f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+        f.sess->nr_tai.tac.v = 3;
+        smf_mbs_aoi_location_changed(f.sess);
+        CHECK(aoi->outside);
+        smf_mbs_aoi_grace_expired(f.sess->id, aoi->serial);
+        CHECK(removal_sent.count == 0 && !smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+        f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+        CHECK(smf_mbs_removal_up_activated(f.sess) == 1);
+        CHECK(removal_sent.count == 1 && removal_command_is(removal_sent.n1, f.sess, part[1]->tmgi, SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA));
+    }
+    removal_reset();
+    smf_mbs_removal_set_sender(NULL);
+    join_mbs_session_release(part[1]);
+    join_mbs_session_release(part[0]);
+
+    /* a local session: the area goes with the command */
+    f.mbs_a = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, false, &result);
+    CHECK(f.mbs_a != NULL);
+    if (f.mbs_a) {
+        smf_mbs_removal_set_sender(removal_capture);
+        f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+        f.sess->nr_tai.tac.v = 1;
+        CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+        aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+        CHECK(aoi != NULL);
+        if (aoi) {
+            f.sess->nr_tai.tac.v = 3;
+            smf_mbs_aoi_location_changed(f.sess);
+            smf_mbs_aoi_grace_expired(f.sess->id, aoi->serial);
+            CHECK(removal_sent.count == 1 && removal_command_has_cause(removal_sent.n1, f.sess, SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA, true));
+            CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+        }
+        removal_reset();
+        smf_mbs_removal_set_sender(NULL);
+    }
+
+    smf_mbs_aoi_set_ops(NULL);
+    ogs_sbi_nf_instance_remove(amf);
+    join_fixture_final(&f);
+}
+
 /* The PFCP modification of the QoS operations of a UE request */
 static struct {
     int count;
@@ -19723,6 +19853,7 @@ int main(void)
     test_6179cbcf8a36_the_join_of_a_local_session_subscribes_its_area();
     test_935f09030f9e_a_ue_that_left_all_areas_is_removed_after_the_grace_period();
     test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_removed_after_the_grace_period();
+    test_935f09030f9e_the_ue_that_stayed_outside_is_sent_the_removal_command();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();

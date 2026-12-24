@@ -46,6 +46,11 @@ extern "C" {
  * service area that the session has now (of a session that is not location dependent). The caller owns the buffer. */
 ogs_pkbuf_t *smf_mbs_removal_build_command(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t rejection_cause);
 
+/* The UE of \p sess is removed from the multicast MBS session \p tmgi for the reason \p rejection_cause (not the release of the session, which
+ * smf_mbs_removal_tell_released() tells): it is sent the command, or, when the user plane of its PDU session is not activated, marked and told at
+ * the next activation. Returns false when there is no TMGI or the command could not be given; the UE is then not removed. */
+bool smf_mbs_removal_tell_ue_removed(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t rejection_cause);
+
 /* The context of a multicast MBS session of another MB-SMF has its MBS service area updated to \p area, as that MB-SMF reported: each PDU session
  * that joined the context is sent a PDU SESSION MODIFICATION COMMAND of its own that has no N2 SM information, with the decision "MBS service
  * area update" (gsm_build_pdu_session_modification_command_mbs_area_update()); none is sent when there is no area to give. The UEs that joined
