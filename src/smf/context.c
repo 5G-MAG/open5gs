@@ -2833,8 +2833,9 @@ void smf_sess_set_paging_n1n2message_location(
             sess);
 }
 
-/* The PDU session goes, so the UE is removed from the multicast MBS sessions it joined with it.
- * Basis: 3GPP TS 24.501 V19.8.0, clause 5.6.1.4.1. */
+/* The UE is removed from the multicast MBS sessions it joined with the PDU session: the PDU session goes (TS 24.501), or the UE moved to EPS
+ * (TS 23.247).
+ * Basis: 3GPP TS 24.501 V19.8.0, clause 5.6.1.4.1; 3GPP TS 23.247 V19.3.0, clause 7.4.1. */
 void smf_sess_leave_mbs_sessions(smf_sess_t *sess)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
@@ -2847,6 +2848,8 @@ void smf_sess_leave_mbs_sessions(smf_sess_t *sess)
     smf_mbs_ctx_cons_remove_joined_ue_everywhere(sess->id);
     /* and it is not to be told of a release when its user plane is activated */
     smf_mbs_removal_forget(sess->id);
+    /* and it has no Area Of Interest of a session it is no longer in */
+    smf_mbs_aoi_sess_removed(sess);
 }
 
 void smf_sess_remove(smf_sess_t *sess)

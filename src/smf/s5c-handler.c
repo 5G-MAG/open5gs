@@ -631,6 +631,11 @@ void smf_s5c_handle_modify_bearer_request(
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
     ogs_assert(smf_ue);
 
+    /* The SGW tells the PGW-C of a PDU session that the UE has moved to EPS: the SMF+PGW-C removes the UE from the multicast MBS session
+     * contexts it is in. Nothing is told to the UE, which is in EPS.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.4.1. */
+    smf_sess_leave_mbs_sessions(sess);
+
     /* Control Plane(DL) : SGW-S5C */
     if (req->sender_f_teid_for_control_plane.presence == 1) {
         ogs_gtp2_f_teid_t *sgw_s5c_teid =

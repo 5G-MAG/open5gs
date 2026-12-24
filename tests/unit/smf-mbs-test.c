@@ -45,6 +45,7 @@
 #include "mbs-update.h"
 #include "mbs-security.h"
 #include "mbs-removal.h"
+#include "s5c-handler.h"
 #include "mbs-qosflow.h"
 #include "mbs-timer.h"
 #include "mbs-nas.h"
@@ -19587,6 +19588,154 @@ static void test_839e599f4fa3_the_flows_of_a_session_of_another_mb_smf_go_and_co
     ci_final(&f);
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.4.3.5: “When the UE is removed from the local MBS session, the SMF also unsubscribes to the AMF from the notifications about the "UE moving in or out of a subscribed "Area Of Interest"" event.”
+ *
+ * The UE is removed from a multicast MBS session that is released (clause 7.2.2.3), so the subscription for it ends too: for a session of this
+ * SMF, and for the context of a session of another MB-SMF that its MB-SMF released. The clause does not name the release; the SMF
+ * unsubscribes whenever the UE is removed. */
+static void test_aoi_ends_with_the_release_of_the_session(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_xact_t *xact;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+    const char *pra[1] = { "0" };
+    OpenAPI_presence_state_e presence[1] = { OpenAPI_presence_state_IN_AREA };
+    ci_fixture_t c;
+
+    /* a session of this SMF */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, false, &result);
+    CHECK(f.mbs_a != NULL);
+    if (f.mbs_a) {
+        memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+        removal_reset();
+        smf_mbs_removal_set_sender(removal_capture);
+        ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+        f.sess->nr_tai.tac.v = 1;
+        CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+        xact = aoi_subscribe_xact(f.sess);
+        aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+        CHECK(xact != NULL && aoi != NULL);
+        if (xact && aoi) {
+            aoi_amf_created(f.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-r1", 1, pra, presence);
+            CHECK(smf_mbs_removal_tell_released(f.mbs_a) == 1);
+            CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL);
+            CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-r1") == 0);
+        }
+        smf_mbs_removal_set_sender(NULL);
+        removal_reset();
+    }
+    join_fixture_final(&f);
+
+    /* the context of a session of another MB-SMF that its MB-SMF released */
+    ci_init(&c);
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    ogs_plmn_id_build(&c.sess->nr_tai.plmn_id, 1, 1, 2);
+    c.sess->nr_tai.tac.v = 2;
+    c.cons->service_area_json = ogs_strdup("{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}");
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(c.cons, c.sess->id));
+    aoi_cons_join_or_leave(&c, SMF_MBS_NAS_OPERATION_JOIN);
+    xact = aoi_subscribe_xact(c.sess);
+    CHECK(xact != NULL && smf_mbs_aoi_find(c.sess, &c.tmgi) != NULL);
+    if (xact) {
+        aoi_amf_created(c.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-r2", 1, pra, presence);
+        CHECK(smf_mbs_removal_tell_context_released(c.cons) == 1);
+        CHECK(smf_mbs_aoi_find(c.sess, &c.tmgi) == NULL);
+        CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-r2") == 0);
+    }
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    ogs_sbi_nf_instance_remove(amf);
+    ci_final(&c);
+}
+
+/* The Modify Bearer Request that the SGW sends to the PGW-C, which the SMF answers (the test counts the answers) */
+static int modify_bearer_answers;
+
+int __wrap_smf_gtp2_send_modify_bearer_response(smf_sess_t *sess, ogs_gtp_xact_t *xact, ogs_gtp2_modify_bearer_request_t *req, bool sgw_relocation);
+int __wrap_smf_gtp2_send_modify_bearer_response(smf_sess_t *sess, ogs_gtp_xact_t *xact, ogs_gtp2_modify_bearer_request_t *req, bool sgw_relocation)
+{
+    (void)sess;
+    (void)xact;
+    (void)req;
+    (void)sgw_relocation;
+    modify_bearer_answers++;
+    return OGS_OK;
+}
+
+static void modify_bearer_request_from_sgw(smf_sess_t *sess)
+{
+    ogs_gtp2_modify_bearer_request_t req;
+    ogs_gtp2_sender_f_teid_t sender_f_teid;
+    char xact_storage[1];
+
+    memset(&req, 0, sizeof(req));
+    memset(&sender_f_teid, 0, sizeof(sender_f_teid));
+    smf_s5c_handle_modify_bearer_request(sess, (ogs_gtp_xact_t *)xact_storage, NULL, &req, &sender_f_teid);
+}
+
+/* Cases f4d8ba2a6783, from these clauses:
+ * TS 23.247 V19.3.0 clause 7.4.1: "For the PDU Session used also for MBS, the SMF+PGW-C removes the UE from the Multicast MBS session context(s), if it exists, upon receiving a Modify Bearer Request of the PDU Session from the SGW (i.e. step 14a of clause 4.11.1.2.1 of TS 23.502 [6])."
+ * TS 23.247 V19.3.0 clause 7.4.1: "When 5GS to EPS mobility is complete, if there is pending request of removing a UE from a released MBS Session (see step 2 of clause 7.2.2.3), the pending request is also removed locally."
+ * The PDU session of a UE that joined a multicast MBS session of this SMF and one of another MB-SMF gets the Modify Bearer Request of the SGW over
+ * S5/S8: the UE is out of both (and of the Area Of Interest of the session of another MB-SMF), and a removal that was waiting for the
+ * activation of its user plane is forgotten. A Modify Bearer Request of a PDU session that has joined nothing changes nothing. */
+static void test_f4d8ba2a6783_the_modify_bearer_request_of_the_sgw_removes_the_ue_from_the_multicast_sessions(void)
+{
+    join_fixture_t f;
+    ci_fixture_t c;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+    const char *pra[1] = { "0" };
+    OpenAPI_presence_state_e presence[1] = { OpenAPI_presence_state_IN_AREA };
+    ogs_sbi_xact_t *xact;
+
+    /* a session of this SMF, and a removal that waits for the user plane */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    CHECK(smf_mbs_removal_tell_ue_removed(f.sess, &f.tmgi_a, SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA));
+    modify_bearer_answers = 0;
+    modify_bearer_request_from_sgw(f.sess);
+    CHECK(modify_bearer_answers == 1);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    CHECK(smf_mbs_removal_up_activated(f.sess) == 0 && removal_sent.count == 0);
+    /* a PDU session that has joined nothing: nothing changes */
+    modify_bearer_request_from_sgw(f.sess);
+    CHECK(modify_bearer_answers == 2 && !smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    join_fixture_final(&f);
+
+    /* a session of another MB-SMF, with its Area Of Interest: the context goes with its last UE */
+    ci_init(&c);
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    ogs_plmn_id_build(&c.sess->nr_tai.plmn_id, 1, 1, 2);
+    c.sess->nr_tai.tac.v = 2;
+    c.cons->service_area_json = ogs_strdup("{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}");
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(c.cons, c.sess->id));
+    aoi_cons_join_or_leave(&c, SMF_MBS_NAS_OPERATION_JOIN);
+    xact = aoi_subscribe_xact(c.sess);
+    CHECK(xact != NULL);
+    if (xact)
+        aoi_amf_created(c.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-s5", 1, pra, presence);
+    modify_bearer_request_from_sgw(c.sess);
+    CHECK(smf_mbs_ctx_cons_find_by_tmgi(&c.tmgi) == NULL);
+    c.cons = NULL;
+    CHECK(smf_mbs_aoi_find(c.sess, &c.tmgi) == NULL);
+    CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-s5") == 0);
+    ogs_sbi_nf_instance_remove(amf);
+    ci_final(&c);
+}
+
 /* Case 839e599f4fa3 (the QoS flow of the UE that moved out of the areas and came back), from these clauses:
  * TS 23.247 V19.3.0 clause 7.2.4.2.6: "If RAN node does not support MBS, the SMF delete the associated QoS flow from the RAN node and the UPF."
  * TS 23.247 V19.3.0 clause 7.2.4.2.5: "If the UE is still in the multicast MBS session, the SMF adds the associated QoS flow at NG-RAN and UPF."
@@ -21538,6 +21687,8 @@ int main(void)
     test_b7a992f8c53b_the_context_update_of_a_location_dependent_session_names_the_area();
     test_b7a992f8c53b_a_ue_that_moves_to_another_area_moves_to_the_context_of_it();
     test_839e599f4fa3_the_flows_of_a_session_of_another_mb_smf_go_and_come_back_with_the_ue();
+    test_aoi_ends_with_the_release_of_the_session();
+    test_f4d8ba2a6783_the_modify_bearer_request_of_the_sgw_removes_the_ue_from_the_multicast_sessions();
     test_68fb0ceafe23_individual_delivery_follows_the_ue_to_the_new_area();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();

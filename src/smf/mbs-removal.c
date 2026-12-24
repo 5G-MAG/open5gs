@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "gsm-build.h"
+#include "mbs-aoi.h"
 #include "mbs-ctxcons.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-indiv.h"
@@ -325,6 +326,11 @@ static bool tell_released(ogs_pool_id_t sess_id, const ogs_tmgi_t *tmgi)
 
     if (!sess)
         return false;
+
+    /* The UE is removed from the session that is released, so the subscription at the AMF to its movement in or out of the MBS service
+     * area(s) of the session ends, as when the UE is removed per the policy of the operator.
+     * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.6 and 7.2.4.3.5. */
+    smf_mbs_aoi_left(sess, tmgi);
 
     if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED) {
         pending_add(sess_id, tmgi, SMF_MBS_NAS_CAUSE_SESSION_RELEASED);
