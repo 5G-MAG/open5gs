@@ -67,6 +67,15 @@ smf_bearer_t *smf_qos_flow_find_by_qfi(smf_sess_t *sess, uint8_t qfi)
 {
     return NULL;
 }
+/* Used by the builder of the MBS Service Area of the Distribution Setup Response, which no test here calls */
+bool smf_mbs_service_area_is_empty(const ogs_mbs_service_area_t *area)
+{
+    return true;
+}
+bool smf_mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi)
+{
+    return false;
+}
 
 /* Decode `pkbuf` and hand back the one IE matching `id`, or NULL if absent.
  * Asserts at most one IE of a given id is present, since the ASN.1 module

@@ -2908,6 +2908,90 @@ static void test_context_update_takes_the_part_of_its_area_session_id(void)
     smf_mbs_sess_release(part[1]);
 }
 
+/* Cases a0bc91b02cfd (the join) and b72074599e8d (the handover); the shared delivery establishment is the same answer.
+ * TS 23.247 V19.3.0 clause 7.2.4.2.1: "The MB-SMF provides MBS service area information (Area Session ID(s), MBS service
+ * area(s)) associated with the same MBS session to NG-RAN in the shared delivery establishment response."; TS 23.247
+ * V19.3.0 clause 7.2.4.2.3: "The MB-SMF provides MBS session area information (Area Session ID(s), MBS service area(s))
+ * associated with the MBS session to the NG-RAN in the shared delivery establishment reply."; TS 23.247 V19.3.0 clause
+ * 7.2.4.2.1: "MB-SMF may either provide only the service areas concerning the target RAN node or all service areas
+ * associated with the MBS session." TS 38.413 V19.4.0 clause 9.3.5.8 gives the MBS Distribution Setup Response Transfer
+ * the MBS Service Area. Two parts of one location dependent session, TAC 1 with Area Session ID 1 and TAC 2 with Area
+ * Session ID 2: the transfer of either part gives both areas, each with its Area Session ID and its TAI. */
+static void test_a0bc91b02cfd_the_distribution_setup_response_gives_the_areas_of_the_session(void)
+{
+    static ogs_tmgi_t tmgi;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    cJSON *json = cJSON_Parse(serv_info_2_text);
+    OpenAPI_mbs_service_info_t *info = OpenAPI_mbs_service_info_parseFromJSON(json);
+    smf_mbs_qos_flow_t *flow;
+    int i, n;
+
+    cJSON_Delete(json);
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"C0DE02";
+    ogs_plmn_id_build(&tmgi.plmn_id, 1, 1, 2);
+    part[0] = create_session(&tmgi, false, true, "1", NULL, &result);
+    part[1] = create_session(&tmgi, false, true, "2", NULL, &result);
+    CHECK(part[0] && part[1]);
+    if (!part[0] || !part[1]) {
+        OpenAPI_mbs_service_info_free(info);
+        return;
+    }
+    for (i = 0; i < 2; i++) {
+        smf_mbs_qos_flows_from_service_info(info, &part[i]->mbs_qos_flow_list);
+        ogs_list_for_each(&part[i]->mbs_qos_flow_list, flow)
+            flow->qfi = 1;
+        part[i]->ll_ssm.src_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+        part[i]->ll_ssm.dest_ip_addr.ipv4 = 1;
+        part[i]->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+        part[i]->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001 + i);
+    }
+    OpenAPI_mbs_service_info_free(info);
+
+    for (n = 0; n < 2; n++) {
+        NGAP_MBS_DistributionSetupResponseTransfer_t transfer;
+        ogs_pkbuf_t *pkbuf = ngap_build_distribution_setup_response_transfer(part[n], false);
+        bool found[2] = { false, false };
+
+        CHECK(pkbuf != NULL);
+        if (!pkbuf)
+            continue;
+        memset(&transfer, 0, sizeof(transfer));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer, sizeof(transfer), pkbuf) ==
+                OGS_OK);
+        CHECK(transfer.mBS_AreaSessionID && *transfer.mBS_AreaSessionID == part[n]->area_session_id);
+        CHECK(transfer.mBS_ServiceArea && transfer.mBS_ServiceArea->present == NGAP_MBS_ServiceArea_PR_locationdependent);
+        if (transfer.mBS_ServiceArea && transfer.mBS_ServiceArea->present == NGAP_MBS_ServiceArea_PR_locationdependent) {
+            NGAP_MBS_ServiceAreaInformationList_t *list = transfer.mBS_ServiceArea->choice.locationdependent;
+
+            CHECK(list->list.count == 2);
+            for (i = 0; i < list->list.count; i++) {
+                NGAP_MBS_ServiceAreaInformationItem_t *item = list->list.array[i];
+                NGAP_MBS_ServiceAreaTAIList_t *tais = item->mBS_ServiceAreaInformation->mBS_ServiceAreaTAIList;
+                ogs_5gs_tai_t tai;
+                int k;
+
+                CHECK(tais && tais->list.count == 1);
+                if (!tais || tais->list.count != 1)
+                    continue;
+                ogs_ngap_ASN_to_5gs_tai(tais->list.array[0], &tai);
+                for (k = 0; k < 2; k++)
+                    if (item->mBS_AreaSessionID == part[k]->area_session_id && tai.tac.v == (uint32_t)(k + 1))
+                        found[k] = true;
+            }
+        }
+        CHECK(found[0] && found[1]);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
+        ogs_pkbuf_free(pkbuf);
+    }
+
+    smf_mbs_sess_release(part[0]);
+    smf_mbs_sess_release(part[1]);
+}
+
 /* TS 29.532 V19.3.0 clause 6.2.6.2.6, cTeid (Uint32): "When present, it shall contain the Common TEID allocated by the
  * MB-UPF."; TS 29.571 V19.8.0 clause 5.2.2, Uint32: "Integer where the allowed values correspond to the value range of an
  * unsigned 32-bit integer". The largest C-TEID is written and read as it is. */
@@ -20152,6 +20236,7 @@ int main(void)
     test_context_update_request();
     test_shared_delivery_of_a_multicast_session();
     test_context_update_takes_the_part_of_its_area_session_id();
+    test_a0bc91b02cfd_the_distribution_setup_response_gives_the_areas_of_the_session();
     test_context_update_answer_keeps_a_c_teid_of_32_bits();
     test_multicast_n2_message_transfer();
     test_multicast_qos_update_transfer();
