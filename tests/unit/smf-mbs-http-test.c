@@ -261,6 +261,12 @@ static bool rejected(ogs_sbi_request_t *request)
 #define SVC_TMGI "nmbsmf-tmgi"
 #define SVC_SESSION "nmbsmf-mbssession"
 #define SM_CONTEXTS "/nsmf-pdusession/v1/sm-contexts"
+#define BODY_REPEATED_NAME "{\"serviceType\":\"MULTICAST\",\"serviceType\":\"BROADCAST\"}"
+#define BODY_REPEATED_NAME_NESTED "{\"mbsSession\":{\"mbsServiceArea\":{\"taiList\":[]},\"mbsServiceArea\":{}}}"
+#define BODY_REPEATED_NAME_IN_ARRAY "{\"list\":[{\"a\":1},{\"b\":1,\"b\":2}]}"
+#define BODY_SAME_NAME_IN_OBJECTS "{\"a\":{\"x\":1},\"b\":{\"x\":2},\"c\":[{\"x\":1},{\"x\":2}]}"
+#define BODY_PATCH_REPEATED_NAME "[{\"op\":\"replace\",\"path\":\"/a\",\"path\":\"/b\",\"value\":1}]"
+#define BODY_PATCH_OK "[{\"op\":\"replace\",\"path\":\"/a\",\"value\":1},{\"op\":\"replace\",\"path\":\"/b\",\"value\":2}]"
 #define MULTIPART_BOUNDARY "----boundary"
 
 /* Case c589b1b78d9e: what the MB-SMF accepts passes the check and is left to the handlers. */
@@ -675,6 +681,29 @@ static void test_c589b1b78d9e_an_error_of_an_ie_names_it(void)
     answer_clear();
 }
 
+/* Case c589b1b78d9e: a name that occurs twice in an object of a JSON body.
+ * TS 29.501 V19.5.0 clause 6.2: “The occurrence of the same name (or key) twice within such a structure shall be an error and the message shall be rejected.”
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The HTTP request has an invalid format.” */
+static void test_c589b1b78d9e_a_name_that_occurs_twice_is_an_invalid_format(void)
+{
+    /* the name twice in an object: at the top, nested, in an object of an array, in a JSON Patch */
+    CHECK(rejected(request_new("POST", SESSIONS, JSON, BODY_REPEATED_NAME, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR(CAUSE_INVALID_MSG_FORMAT, answer.cause);
+    CHECK(rejected(request_new("POST", SESSIONS, JSON, BODY_REPEATED_NAME_NESTED, NULL)));
+    CHECK_STR(CAUSE_INVALID_MSG_FORMAT, answer.cause);
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY_REPEATED_NAME_IN_ARRAY, NULL)));
+    CHECK_STR(CAUSE_INVALID_MSG_FORMAT, answer.cause);
+    CHECK(rejected(request_new("PATCH", SESSIONS "/ref-1", MEDIA_JSON_PATCH, BODY_PATCH_REPEATED_NAME, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR(CAUSE_INVALID_MSG_FORMAT, answer.cause);
+
+    /* the same name in different objects is in order, and so is what is not JSON (the parser answers that) */
+    CHECK(!rejected(request_new("POST", SESSIONS, JSON, BODY_SAME_NAME_IN_OBJECTS, NULL)));
+    CHECK(!rejected(request_new("PATCH", SESSIONS "/ref-1", MEDIA_JSON_PATCH, BODY_PATCH_OK, NULL)));
+    CHECK(!rejected(request_new("POST", SESSIONS, JSON, NOT_JSON, NULL)));
+}
+
 /* Case c589b1b78d9e: the 400 of a body that cannot be parsed.
  * TS 29.500 V19.7.1 table 5.2.7.2-1: “The HTTP request has an invalid format.” */
 static void test_c589b1b78d9e_a_body_that_cannot_be_parsed_has_an_invalid_format(void)
@@ -721,6 +750,7 @@ int main(void)
     test_49820d437860_a_json_body_of_more_than_16_million_octets_is_a_413();
     test_49820d437860_overload_is_a_503();
     test_c589b1b78d9e_a_resource_that_does_not_exist_is_a_404();
+    test_c589b1b78d9e_a_name_that_occurs_twice_is_an_invalid_format();
     test_c589b1b78d9e_a_body_that_cannot_be_parsed_has_an_invalid_format();
     test_c589b1b78d9e_an_error_of_an_ie_names_it();
 

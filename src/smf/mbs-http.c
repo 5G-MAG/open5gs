@@ -193,6 +193,28 @@ static size_t multipart_json_size(const char *content, size_t length)
     return largest;
 }
 
+/* Whether an object of the JSON \p item, or of an object or array inside it, has a name twice */
+static bool json_has_repeated_name(const cJSON *item)
+{
+    const cJSON *child;
+    ogs_hash_t *names = cJSON_IsObject(item) ? ogs_hash_make() : NULL;
+    bool repeated = false;
+
+    for (child = item->child; child && !repeated; child = child->next) {
+        if (names && child->string) {
+            if (ogs_hash_get(names, child->string, OGS_HASH_KEY_STRING))
+                repeated = true;
+            else
+                ogs_hash_set(names, child->string, OGS_HASH_KEY_STRING, child);
+        }
+        if (!repeated && (cJSON_IsObject(child) || cJSON_IsArray(child)))
+            repeated = json_has_repeated_name(child);
+    }
+    if (names)
+        ogs_hash_destroy(names);
+    return repeated;
+}
+
 /* The ProblemDetails of a protocol error with one more header field (Retry-After or Accept-Patch) */
 static void send_problem_with_header(ogs_sbi_stream_t *stream, int status, const char *title, const char *detail,
         const char *cause, const char *header, const char *value)
@@ -351,6 +373,26 @@ bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *r
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE, NULL, "Content Too Large",
                     "the JSON body is larger than 16 million octets", "MAX_JSON_SIZE_EXCEEDED");
             return true;
+        }
+    }
+
+    /* Why: a name that occurs twice in an object of a JSON body is an error and the message is rejected as one of invalid format
+     * (the body that is not JSON at all is left to the parser).
+     * Basis: 3GPP TS 29.501 V19.5.0, clause 6.2. */
+    if (has_body) {
+        const char *content_type = ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CONTENT_TYPE);
+
+        if (!media_type_is(content_type, MEDIA_TYPE_MULTIPART)) {
+            cJSON *json = cJSON_Parse(request->http.content);
+            bool repeated = json && json_has_repeated_name(json);
+
+            cJSON_Delete(json);
+            if (repeated) {
+                ogs_error("A name occurs twice in an object of the JSON body");
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Invalid message format",
+                        "a name occurs twice in an object of the JSON body", "INVALID_MSG_FORMAT");
+                return true;
+            }
         }
     }
 
