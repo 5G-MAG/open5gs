@@ -668,11 +668,11 @@ static void most_demanding_qos(smf_mbs_sess_t *mbs_sess, OpenAPI_arp_t **arp, bo
  * Address], [most demanding ARP, 5QI of all MBS QoS Flow within MBS session], [MBS service area]) to
  * AMF(s)."
  *
- * Five of the attributes are sent: the two required ones, ueInfoList and tmgi (TS29518_Namf_MT.yaml,
- * EnableGroupReachabilityReqData), reachabilityNotifyUri, the clause's "UE reachability
- * Notification Address", and the most demanding ARP and 5QI of the QoS flows of the session (arp and 5qi,
- * see most_demanding_qos()). The MBS service area is deliberately omitted rather than fabricated: this
- * SMF has no source for it here.
+ * Six of the attributes are sent: the two required ones, ueInfoList and tmgi (TS29518_Namf_MT.yaml,
+ * EnableGroupReachabilityReqData), reachabilityNotifyUri, the clause's "UE reachability Notification
+ * Address", the most demanding ARP and 5QI of the QoS flows of the session (arp and 5qi, see
+ * most_demanding_qos()), and the clause's "MBS service area" (mbsServiceArea for a local MBS session,
+ * mbsServiceAreaInfoList for a location dependent one; none for a session that has no area).
  *
  * The notification URI's second path component is this MBS session's own id, because
  * ReachabilityNotificationData carries no session identifier of its own (TS 29.518 table 6.3.6.2.10-1
@@ -688,6 +688,37 @@ bool smf_namf_mt_same_amf(const char *a, const char *b)
     return a == b || (a && b && strcmp(a, b) == 0);
 }
 
+/* The MBS service area of the EnableGroupReachability request of \p mbs_sess into \p *area (a local MBS session) or
+ * \p *info_list (a location dependent one: the area and the Area Session ID of every part of the session with its TMGI, a
+ * part that is being released left out); both stay NULL for a session that has no area. */
+static void enable_group_reachability_service_area(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_service_area_t **area,
+        OpenAPI_list_t **info_list)
+{
+    smf_mbs_sess_t *part = NULL;
+
+    *area = NULL;
+    *info_list = NULL;
+
+    /* the AMF pages the UEs inside the MBS service area of the session, so the request names it
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2. */
+    if (smf_mbs_sess_is_local(mbs_sess)) {
+        *area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
+        return;
+    }
+    if (!mbs_sess->location_dependent)
+        return;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, part) {
+        if (!part->location_dependent || part->release_triggered || !part->mbs_service_area ||
+                smf_mbs_service_area_is_empty(part->mbs_service_area) || !smf_mbs_sess_has_tmgi(part, mbs_sess->tmgi))
+            continue;
+        if (!*info_list)
+            *info_list = OpenAPI_list_create();
+        OpenAPI_list_add(*info_list, OpenAPI_mbs_service_area_info_create(part->area_session_id,
+                ogs_sbi_build_mbs_service_area(part->mbs_service_area)));
+    }
+}
+
 ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
         smf_mbs_sess_t *mbs_sess, void *data)
 {
@@ -701,6 +732,8 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
     OpenAPI_arp_t *arp = NULL;
     bool has_five_qi = false;
     int five_qi = 0;
+    OpenAPI_mbs_service_area_t *mbs_service_area = NULL;
+    OpenAPI_list_t *mbs_service_area_info_list = NULL;
     char *mcc = NULL, *mnc = NULL;
 
     ogs_sbi_server_t *server = NULL;
@@ -780,9 +813,11 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
     ogs_assert(notify_uri);
 
     most_demanding_qos(mbs_sess, &arp, &has_five_qi, &five_qi);
+    enable_group_reachability_service_area(mbs_sess, &mbs_service_area, &mbs_service_area_info_list);
+
     EnableGroupReachabilityReqData = OpenAPI_enable_group_reachability_req_data_create(
             ue_info_list, tmgi, notify_uri /* reachability_notify_uri */,
-            false /* is_mbs_service_area_null */, NULL /* mbs_service_area */, NULL /* mbs_service_area_info_list */,
+            false /* is_mbs_service_area_null */, mbs_service_area, mbs_service_area_info_list,
             arp, has_five_qi /* is__5qi */, five_qi /* _5qi */, NULL /* supported_features */);
     ogs_assert(EnableGroupReachabilityReqData);
 
