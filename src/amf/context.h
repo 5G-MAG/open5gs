@@ -410,7 +410,7 @@ struct amf_ue_s {
      * whether the UE has indicated itself as a mobile IAB node on its NG connection (node) */
     struct {
         bool allowed;
-        bool restricted;    /* with location or time information, which the AMF does not evaluate */
+        bool restricted;    /* with location or time information, evaluated by amf_ue_mbsr_authorization() */
         bool node;
         int indicated;      /* the MBSRAI that the UE has last been told (AMF_MBSR_*) */
         bool tell_ran;      /* the DOWNLINK NAS TRANSPORT that is built carries the status to the NG-RAN node too */

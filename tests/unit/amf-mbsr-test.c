@@ -6,8 +6,9 @@
  * Cases of board 84 (card 375): 259601cd2530 and cadb3c2b08f1 (initial registration, authorized and not authorized),
  * d3852e8d67f8 and 62322189676f (mobility and periodic registration update, authorized and not authorized); all shall.
  * Cases of card 526: 499aa72e5b8f and e740ffd56e5e (the CONFIGURATION UPDATE COMMAND when the authorization changes), shall.
- * The location and time information of mbsrOperationAllowed is not evaluated: how an Area Code is interpreted into
- * TAIs is open, so the operation stays "not authorized" while such a restriction is present.
+ * Case 62a84df6b3d5 (card 468, may): the location information (a list of TAIs) and the time information (time windows) of
+ * mbsrOperationAllowed restrict the operation. What the AMF cannot interpret stays "not authorized": how an Area Code is
+ * interpreted into TAIs is open, and so is how a recurring time period repeats.
  *
  * Self-contained (its own main): `meson test amf-mbsr`.
  */
@@ -62,7 +63,7 @@ static const char *test_config =
     "    - plmn_id:\n"
     "        mcc: 999\n"
     "        mnc: 70\n"
-    "      tac: 1\n"
+    "      tac: [ 1, 2 ]\n"
     "  plmn_support:\n"
     "    - plmn_id:\n"
     "        mcc: 999\n"
@@ -513,6 +514,173 @@ static void test_e740ffd56e5e_authorization_granted_is_sent_in_a_configuration_u
     }
 }
 
+/* mbsrOperationAllowed as the UDM gives it (TS 29.503 clause 6.1.6.2.103), from the JSON text */
+static OpenAPI_mbsr_operation_allowed_t *allowed_json(const char *json_text)
+{
+    cJSON *json = cJSON_Parse(json_text);
+    OpenAPI_mbsr_operation_allowed_t *a;
+
+    ogs_assert(json);
+    a = OpenAPI_mbsr_operation_allowed_parseFromJSON(json);
+    cJSON_Delete(json);
+    ogs_assert(a);
+    return a;
+}
+
+#define TAI_1 "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}"
+#define TAI_2 "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000002\"}"
+#define TAI_3 "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000003\"}"
+
+/* a registered MBSR with the given mbsrOperationAllowed (the JSON text), and what its REGISTRATION ACCEPT says */
+static int mbsrai_of(uint64_t ran_ue_ngap_id, const char *json_text)
+{
+    amf_gnb_t *gnb = add_gnb(0x100, 4100 + (uint16_t)ran_ue_ngap_id);
+    OpenAPI_mbsr_operation_allowed_t *a = allowed_json(json_text);
+    amf_ue_t *amf_ue = register_ue(gnb, ran_ue_ngap_id, true, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, a);
+    int mbsrai = -2;
+
+    CHECK(amf_ue != NULL);
+    if (amf_ue)
+        mbsrai = registration_accept_mbsrai(amf_ue);
+    OpenAPI_mbsr_operation_allowed_free(a);
+    return mbsrai;
+}
+
+/* a time that is \p seconds from now, as the DateTime of the JSON */
+static void date_time(char *buf, size_t size, int seconds)
+{
+    char *s = ogs_sbi_gmtime_string(ogs_time_now() + ogs_time_from_sec(seconds));
+
+    snprintf(buf, size, "%s", s);
+    ogs_free(s);
+}
+
+/* TS 23.502 V19.10.0 clause 5.2.3.3.1: “If present, additional location information (i.e. a list of TAIs or Area Codes that
+ * can be interpreted by AMF into TAIs ) and/or time information (including one or more time windows, and/or one or more
+ * recurring time periods) may also be present to restrict the MBSR operation to be within the location and time provided.”
+ * TS 23.501 V19.9.0 clause 5.35A.4: “When the AMF formulates the registration area for an authorized MBSR, the TAs included
+ * in the registration area are authorized for MBSR operation homogenously, taking any MBSR Operation allowed information in
+ * subscription data and operator local policy into account.” The registration area is not narrowed: the operation is
+ * authorized only when every TA of it (the TACs 1 and 2 of the test) is in the list. Area Codes are not interpreted. */
+static void test_62a84df6b3d5_the_tai_list_restricts_the_mbsr_operation(void)
+{
+    /* both TAs of the registration area are listed */
+    CHECK(mbsrai_of(61, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_1 "," TAI_2 "]}}") ==
+            AMF_MBSR_AUTHORIZED);
+    CHECK(mbsrai_of(62, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_2 "," TAI_3 "," TAI_1 "]}}") ==
+            AMF_MBSR_AUTHORIZED);
+    /* the TA of the UE is listed but another TA of its registration area is not */
+    CHECK(mbsrai_of(63, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_1 "]}}") ==
+            AMF_MBSR_NOT_AUTHORIZED);
+    /* the TA of the UE is not listed */
+    CHECK(mbsrai_of(64, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_2 "," TAI_3 "]}}") ==
+            AMF_MBSR_NOT_AUTHORIZED);
+    /* another PLMN with the same TACs */
+    CHECK(mbsrai_of(65, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":["
+            "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"},"
+            "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000002\"}]}}") == AMF_MBSR_NOT_AUTHORIZED);
+    /* Area Codes: not interpreted */
+    CHECK(mbsrai_of(66, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocationAreas\":[\"area-1\"]}}") ==
+            AMF_MBSR_NOT_AUTHORIZED);
+    /* the location does not allow a UE that is not allowed */
+    CHECK(mbsrai_of(67, "{\"mbsrOperationAllowedInd\":false,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_1 "," TAI_2 "]}}") ==
+            AMF_MBSR_NOT_AUTHORIZED);
+}
+
+/* The same clause: the time windows. The operation is authorized within a window; a window may lack its end or its start.
+ * A recurring time period is not interpreted. Location and time together: both shall hold. */
+static void test_62a84df6b3d5_the_time_windows_restrict_the_mbsr_operation(void)
+{
+    char past[64], future[64], later[64], json[1024];
+
+    date_time(past, sizeof(past), -3600);
+    date_time(future, sizeof(future), 3600);
+    date_time(later, sizeof(later), 7200);
+
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
+            "[{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}", past, future);
+    CHECK(mbsrai_of(71, json) == AMF_MBSR_AUTHORIZED);
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
+            "[{\"startTime\":\"%s\"}]}}", past);
+    CHECK(mbsrai_of(72, json) == AMF_MBSR_AUTHORIZED);
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
+            "[{\"endTime\":\"%s\"}]}}", future);
+    CHECK(mbsrai_of(73, json) == AMF_MBSR_AUTHORIZED);
+    /* one of several windows */
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
+            "[{\"startTime\":\"%s\",\"endTime\":\"%s\"},{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}",
+            future, later, past, future);
+    CHECK(mbsrai_of(74, json) == AMF_MBSR_AUTHORIZED);
+
+    /* before the window, after the window */
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
+            "[{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}", future, later);
+    CHECK(mbsrai_of(75, json) == AMF_MBSR_NOT_AUTHORIZED);
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
+            "[{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}", past, past);
+    CHECK(mbsrai_of(76, json) == AMF_MBSR_NOT_AUTHORIZED);
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
+            "[{\"startTime\":\"%s\"}]}}", future);
+    CHECK(mbsrai_of(77, json) == AMF_MBSR_NOT_AUTHORIZED);
+
+    /* a recurring time period alone is not interpreted */
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrRecurTime\":"
+            "[{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},\"recurType\":\"DAILY\"}]}}", past, future);
+    CHECK(mbsrai_of(78, json) == AMF_MBSR_NOT_AUTHORIZED);
+    /* a window that holds is enough, next to a recurring time period */
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
+            "[{\"startTime\":\"%s\",\"endTime\":\"%s\"}],\"mbsrRecurTime\":"
+            "[{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},\"recurType\":\"DAILY\"}]}}",
+            past, future, future, later);
+    CHECK(mbsrai_of(79, json) == AMF_MBSR_AUTHORIZED);
+
+    /* the location and the time: both shall hold */
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_1 "," TAI_2
+            "]},\"mbsrTimeInfo\":{\"mbsrTimeWindow\":[{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}", past, future);
+    CHECK(mbsrai_of(80, json) == AMF_MBSR_AUTHORIZED);
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_1 "," TAI_2
+            "]},\"mbsrTimeInfo\":{\"mbsrTimeWindow\":[{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}", future, later);
+    CHECK(mbsrai_of(81, json) == AMF_MBSR_NOT_AUTHORIZED);
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_1
+            "]},\"mbsrTimeInfo\":{\"mbsrTimeWindow\":[{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}", past, future);
+    CHECK(mbsrai_of(82, json) == AMF_MBSR_NOT_AUTHORIZED);
+}
+
+/* TS 23.501 V19.9.0 clause 5.35A.4: “When the MBSR authorization state changes for a registered MBSR node (either
+ * authorized, or not authorized), the AMF of the MBSR (IAB-UE) updates the MBSR (IAB-UE) and the NG-RAN accordingly.” The
+ * end of a time window is such a change: the next evaluation finds the operation no longer authorized and the UE is told. */
+static void test_62a84df6b3d5_the_end_of_a_time_window_withdraws_the_authorization(void)
+{
+    amf_gnb_t *gnb = add_gnb(0x100, 4090);
+    char start[64], end[64], json[512];
+    OpenAPI_mbsr_operation_allowed_t *a;
+    amf_ue_t *amf_ue;
+
+    date_time(start, sizeof(start), -60);
+    date_time(end, sizeof(end), 2);
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
+            "[{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}", start, end);
+    a = allowed_json(json);
+    amf_ue = register_ue(gnb, 91, true, OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL, a);
+    CHECK(amf_ue != NULL);
+    if (amf_ue) {
+        CHECK(registration_accept_mbsrai(amf_ue) == AMF_MBSR_AUTHORIZED);
+
+        num_commands = 0;
+        command_result = OGS_OK;
+        gmm_update_mbsr_authorization(amf_ue);
+        CHECK(num_commands == 0);
+
+        sleep(3);
+        gmm_update_mbsr_authorization(amf_ue);
+        CHECK(num_commands == 1);
+        CHECK(command_has_ie && command_mbsrai == AMF_MBSR_NOT_AUTHORIZED);
+        gmm_update_mbsr_authorization(amf_ue);
+        CHECK(num_commands == 1);
+    }
+    OpenAPI_mbsr_operation_allowed_free(a);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -526,6 +694,9 @@ int main(void)
     test_62322189676f_mobility_and_periodic_registration_not_authorized_as_mbsr();
     test_499aa72e5b8f_authorization_withdrawn_is_sent_in_a_configuration_update_command();
     test_e740ffd56e5e_authorization_granted_is_sent_in_a_configuration_update_command();
+    test_62a84df6b3d5_the_tai_list_restricts_the_mbsr_operation();
+    test_62a84df6b3d5_the_time_windows_restrict_the_mbsr_operation();
+    test_62a84df6b3d5_the_end_of_a_time_window_withdraws_the_authorization();
 
     amf_context_final();
     ogs_sbi_context_final();

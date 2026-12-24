@@ -2937,15 +2937,103 @@ void amf_ue_set_mbsr_operation_allowed(
     /* the data are kept as they came, for the UE context transfer to give them to the new AMF */
     amf_ue->mbsr.operation_allowed = OpenAPI_mbsr_operation_allowed_copy(NULL, mbsr_operation_allowed);
 
-    /* The subscriber is allowed when mbsrOperationAllowedInd is true, with the location or time information that
-     * restricts it as the AMF cannot interpret it (the Area Codes are interpreted into TAIs by the AMF, how is open).
-     * Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.103. */
+    /* The subscriber is allowed when mbsrOperationAllowedInd is true, restricted by the location or time information when
+     * there is one. Basis: 3GPP TS 29.503 V19.7.0, clause 6.1.6.2.103. */
     if (mbsr_operation_allowed->is_mbsr_operation_allowed_ind &&
             mbsr_operation_allowed->mbsr_operation_allowed_ind) {
         amf_ue->mbsr.allowed = true;
         amf_ue->mbsr.restricted = mbsr_operation_allowed->mbsr_location_info ||
                 mbsr_operation_allowed->mbsr_time_info;
     }
+}
+
+/* Whether the TA (plmn_id, tac) is one of the TAIs of mbsrLocation */
+static bool mbsr_tai_listed(OpenAPI_list_t *list, const ogs_plmn_id_t *plmn_id, uint32_t tac)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(list, node) {
+        OpenAPI_tai_t *tai = node->data;
+        ogs_plmn_id_t listed;
+
+        /* a TAI of an SNPN (with a NID) is another TA */
+        if (!tai || !tai->tac || tai->nid || !tai->plmn_id || !ogs_sbi_parse_plmn_id(&listed, tai->plmn_id))
+            continue;
+        if (memcmp(&listed, plmn_id, OGS_PLMN_ID_LEN) == 0 && ogs_uint24_from_string_hexadecimal(tai->tac).v == tac)
+            return true;
+    }
+    return false;
+}
+
+/* Whether every TA of the registration area that the UE is given at its current TA is one of the TAIs of mbsrLocation */
+static bool mbsr_registration_area_listed(amf_ue_t *amf_ue, OpenAPI_list_t *list)
+{
+    int i, j, k;
+    ogs_5gs_tai0_list_t *list0;
+    ogs_5gs_tai1_list_t *list1;
+    ogs_5gs_tai2_list_t *list2;
+
+    i = amf_find_served_tai(&amf_ue->nr_tai);
+    if (i < 0)
+        return false;
+    list0 = &self.served_tai[i].list0;
+    list1 = &self.served_tai[i].list1;
+    list2 = &self.served_tai[i].list2;
+
+    for (j = 0; j < OGS_MAX_NUM_OF_TAI && list0->tai[j].num; j++)
+        for (k = 0; k < list0->tai[j].num && k < OGS_MAX_NUM_OF_TAI; k++)
+            if (!mbsr_tai_listed(list, &list0->tai[j].plmn_id, list0->tai[j].tac[k].v))
+                return false;
+    for (j = 0; j < OGS_MAX_NUM_OF_TAI && list1->tai[j].num; j++)
+        for (k = 0; k < list1->tai[j].num; k++)
+            if (!mbsr_tai_listed(list, &list1->tai[j].plmn_id, list1->tai[j].tac.v + k))
+                return false;
+    for (j = 0; j < list2->num && j < OGS_MAX_NUM_OF_TAI; j++)
+        if (!mbsr_tai_listed(list, &list2->tai[j].plmn_id, list2->tai[j].tac.v))
+            return false;
+    return true;
+}
+
+/* Whether now is within the time window; a window without its start or its end is open at that end */
+static bool mbsr_time_window_holds(OpenAPI_valid_time_period_t *period, ogs_time_t now)
+{
+    ogs_time_t time;
+
+    if (!period || (!period->start_time && !period->end_time))
+        return false;
+    if (period->start_time && (!ogs_sbi_time_from_string(&time, period->start_time) || now < time))
+        return false;
+    if (period->end_time && (!ogs_sbi_time_from_string(&time, period->end_time) || now > time))
+        return false;
+    return true;
+}
+
+/* Whether the location and the time information of mbsrOperationAllowed hold now: the TAIs shall list the registration area
+ * and a time window shall contain now. Area Codes and recurring time periods are not interpreted: they never hold. */
+static bool mbsr_restriction_holds(amf_ue_t *amf_ue)
+{
+    OpenAPI_mbsr_operation_allowed_t *allowed = amf_ue->mbsr.operation_allowed;
+    OpenAPI_lnode_t *node = NULL;
+    bool in_window = false;
+    ogs_time_t now;
+
+    if (!allowed)
+        return false;
+    if (allowed->mbsr_location_info) {
+        if (!allowed->mbsr_location_info->mbsr_location ||
+                !mbsr_registration_area_listed(amf_ue, allowed->mbsr_location_info->mbsr_location))
+            return false;
+    }
+    if (allowed->mbsr_time_info) {
+        now = ogs_time_now();
+        OpenAPI_list_for_each(allowed->mbsr_time_info->mbsr_time_window, node) {
+            if (mbsr_time_window_holds(node->data, now))
+                in_window = true;
+        }
+        if (!in_window)
+            return false;
+    }
+    return true;
 }
 
 int amf_ue_mbsr_authorization(amf_ue_t *amf_ue)
@@ -2955,9 +3043,9 @@ int amf_ue_mbsr_authorization(amf_ue_t *amf_ue)
     if (!amf_ue->mbsr.node)
         return AMF_MBSR_NO_INFORMATION;
 
-    /* A restricted operation stays "not authorized" as the restriction is not evaluated: it cannot be shown to hold.
-     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
-    if (amf_ue->mbsr.allowed && !amf_ue->mbsr.restricted)
+    /* The operation is restricted to the location and the time provided, so it is authorized only where and when they hold.
+     * Basis: 3GPP TS 23.502 V19.10.0, clause 5.2.3.3.1. */
+    if (amf_ue->mbsr.allowed && (!amf_ue->mbsr.restricted || mbsr_restriction_holds(amf_ue)))
         return AMF_MBSR_AUTHORIZED;
     return AMF_MBSR_NOT_AUTHORIZED;
 }
