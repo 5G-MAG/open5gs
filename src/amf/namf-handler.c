@@ -5307,6 +5307,9 @@ struct amf_mt_paging_s {
     ogs_list_t area_items;
     bool location_dependent;
 
+    /* The paging strategy of the session (amf.mbs.paging_strategy) for the 5QI and the ARP of the request, NULL for none */
+    const amf_mbs_paging_strategy_t *strategy;
+
     /* The CM-IDLE UEs that were added, as the UE Paging List and the per-UE Paging need them */
     struct amf_mt_paging_ue_s {
         ogs_pool_id_t amf_ue_id;
@@ -5351,6 +5354,8 @@ amf_mt_paging_t *amf_namf_mt_paging_create(const OpenAPI_enable_group_reachabili
 
     paging->tai = ogs_calloc(max, sizeof(*paging->tai));
     ogs_assert(paging->tai);
+    paging->strategy = amf_mbs_paging_strategy_find(request->is__5qi, request->_5qi, request->arp != NULL,
+            request->arp ? request->arp->priority_level : 0);
     paging->max = max;
     ogs_list_init(&paging->areas);
     ogs_list_init(&paging->area_items);
@@ -5552,7 +5557,7 @@ static bool page_ue_of_node_without_mbs(amf_gnb_t *gnb, const amf_mt_paging_t *p
     if (!gnb_serves_one_of(gnb, tais, num_of_tai))
         return false;
 
-    pkbuf = ngap_build_paging_to_tais(amf_ue, tais, num_of_tai);
+    pkbuf = ngap_build_paging_to_tais(amf_ue, tais, num_of_tai, paging->strategy ? paging->strategy->paging_priority : 0);
     if (!pkbuf) {
         ogs_error("ngap_build_paging_to_tais() failed");
         return false;
@@ -5620,6 +5625,114 @@ int amf_namf_mt_page(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging)
         return OGS_NOTFOUND;
     }
     return OGS_OK;
+}
+
+/*
+ * A paging that its strategy repeats: the paging with the TMGI, the pagings still to be sent and the timer of the next one.
+ * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.3.3.
+ */
+typedef struct amf_mt_paging_retry_s {
+    ogs_lnode_t lnode;
+    uint32_t id;
+    ogs_tmgi_t tmgi;
+    amf_mt_paging_t *paging;
+    uint32_t remaining;
+    ogs_timer_t *timer;
+} amf_mt_paging_retry_t;
+
+static OGS_LIST(amf_mt_paging_retry_list);
+static uint32_t amf_mt_paging_retry_id;
+
+static void amf_mt_paging_retry_remove(amf_mt_paging_retry_t *retry)
+{
+    ogs_list_remove(&amf_mt_paging_retry_list, retry);
+    if (retry->timer)
+        ogs_timer_delete(retry->timer);
+    amf_namf_mt_paging_free(retry->paging);
+    ogs_free(retry->tmgi.mbs_service_id);
+    ogs_free(retry);
+}
+
+void amf_namf_mt_paging_retry_remove_all(void)
+{
+    amf_mt_paging_retry_t *retry = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&amf_mt_paging_retry_list, next, retry)
+        amf_mt_paging_retry_remove(retry);
+}
+
+uint32_t amf_namf_mt_paging_retry_start(const ogs_tmgi_t *tmgi, amf_mt_paging_t *paging)
+{
+    amf_mt_paging_retry_t *retry = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(paging);
+
+    if (!paging->strategy || !paging->strategy->retransmissions || !paging->num_of_ue)
+        return 0;
+
+    retry = ogs_calloc(1, sizeof(*retry));
+    ogs_assert(retry);
+    if (++amf_mt_paging_retry_id == 0)
+        amf_mt_paging_retry_id = 1;
+    retry->id = amf_mt_paging_retry_id;
+    retry->tmgi = *tmgi;
+    retry->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    retry->tmgi.expiration_time = NULL;
+    retry->paging = paging;
+    retry->remaining = paging->strategy->retransmissions;
+    retry->timer = ogs_timer_add(ogs_app()->timer_mgr, amf_timer_mbs_paging_expire, OGS_UINT_TO_POINTER(retry->id));
+    ogs_assert(retry->timer);
+    ogs_list_add(&amf_mt_paging_retry_list, retry);
+    ogs_timer_start(retry->timer, ogs_time_from_sec(paging->strategy->interval));
+    return retry->id;
+}
+
+/* The UEs of \p paging that are no longer CM-IDLE (or are gone) are not paged again */
+static void amf_namf_mt_paging_drop_reached(amf_mt_paging_t *paging)
+{
+    int i = 0;
+
+    while (i < paging->num_of_ue) {
+        struct amf_mt_paging_ue_s *record = &paging->ues[i];
+        amf_ue_t *amf_ue = record->amf_ue_id ? amf_ue_find_by_id(record->amf_ue_id) : NULL;
+
+        if (record->amf_ue_id && (!amf_ue || !CM_IDLE(amf_ue))) {
+            ogs_free(record->tai_index);
+            memmove(record, record + 1, (paging->num_of_ue - i - 1) * sizeof(*record));
+            paging->num_of_ue--;
+            continue;
+        }
+        /* the UE pointer of the list that the message is built from points at the record that moved */
+        record->ue.tai_index = record->tai_index;
+        i++;
+    }
+}
+
+void amf_namf_mt_paging_retry_expire(uint32_t id)
+{
+    amf_mt_paging_retry_t *retry = NULL;
+
+    ogs_list_for_each(&amf_mt_paging_retry_list, retry)
+        if (retry->id == id)
+            break;
+    if (!retry) {
+        ogs_debug("Multicast Group Paging: the repeated paging [%u] is gone", id);
+        return;
+    }
+
+    amf_namf_mt_paging_drop_reached(retry->paging);
+    if (!retry->paging->num_of_ue || !retry->remaining) {
+        amf_mt_paging_retry_remove(retry);
+        return;
+    }
+
+    if (amf_namf_mt_page(&retry->tmgi, retry->paging) == OGS_ERROR)
+        ogs_error("the Multicast Group Paging failed");
+    if (--retry->remaining)
+        ogs_timer_start(retry->timer, ogs_time_from_sec(retry->paging->strategy->interval));
+    else
+        amf_mt_paging_retry_remove(retry);
 }
 
 void amf_namf_mt_paging_free(amf_mt_paging_t *paging)
@@ -5764,6 +5877,10 @@ int amf_namf_mt_handle_enable_group_reachability(
          * warned. Either way the response above has been sent and stands. */
         if (amf_namf_mt_page(&tmgi, paging) == OGS_ERROR)
             ogs_error("the Multicast Group Paging failed");
+
+        /* a strategy that repeats the paging keeps it, and frees it with the last one */
+        if (amf_namf_mt_paging_retry_start(&tmgi, paging))
+            paging = NULL;
     }
 
     amf_namf_mt_paging_free(paging);

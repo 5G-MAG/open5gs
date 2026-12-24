@@ -41,6 +41,15 @@ static const char *test_config =
     "amf:\n"
     "  mbs:\n"
     "    gnb_ids_without_mbs: [ 7, 0x10 ]\n"
+    "    paging_strategy:\n"
+    "      - five_qi: [ 1, 2 ]\n"
+    "        retransmissions: 2\n"
+    "        interval: 5\n"
+    "        paging_priority: 2\n"
+    "      - arp_priority_level: [ 1, 2 ]\n"
+    "        retransmissions: 1\n"
+    "        interval: 3\n"
+    "        paging_priority: 1\n"
     "  sbi:\n"
     "    server:\n"
     "      - address: 127.0.0.5\n"
@@ -566,8 +575,9 @@ static void remove_ue(amf_ue_t *amf_ue)
         ran_ue_remove(ran_ue);
 }
 
-/* The procedure code of the NGAP message \p pkbuf, -1 if it is not an initiating message; the TACs of the TAI list of a Paging */
-static int paging_procedure(ogs_pkbuf_t *pkbuf, int *num_of_tai, uint32_t *m_tmsi)
+/* The procedure code of the NGAP message \p pkbuf, -1 if it is not an initiating message; of a Paging the number of the TAIs of its
+ * TAI list, the 5G-TMSI and the Paging Priority level (left as it is when there is none) */
+static int paging_procedure(ogs_pkbuf_t *pkbuf, int *num_of_tai, uint32_t *m_tmsi, int *priority)
 {
     NGAP_NGAP_PDU_t pdu;
     int procedure = -1, i;
@@ -585,6 +595,8 @@ static int paging_procedure(ogs_pkbuf_t *pkbuf, int *num_of_tai, uint32_t *m_tms
 
                 if (ie->id == NGAP_ProtocolIE_ID_id_TAIListForPaging)
                     *num_of_tai = ie->value.choice.TAIListForPaging->list.count;
+                else if (ie->id == NGAP_ProtocolIE_ID_id_PagingPriority)
+                    *priority = *ie->value.choice.PagingPriority + 1;
                 else if (ie->id == NGAP_ProtocolIE_ID_id_UEPagingIdentity)
                     ogs_asn_OCTET_STRING_to_uint32(
                             &ie->value.choice.UEPagingIdentity->choice.fiveG_S_TMSI->fiveG_TMSI, m_tmsi);
@@ -644,7 +656,8 @@ static void test_39471c6a373a_a_node_without_mbs_is_paged_for_each_ue(void)
     for (i = 0; i < num_sent; i++) {
         int n = 0;
         uint32_t t = 0;
-        int procedure = paging_procedure(sent[i].pkbuf, &n, &t);
+        int priority = 0;
+        int procedure = paging_procedure(sent[i].pkbuf, &n, &t, &priority);
 
         if (procedure == NGAP_ProcedureCode_id_MulticastGroupPaging) {
             if (sent[i].gnb == with_mbs)
@@ -684,6 +697,192 @@ static void test_39471c6a373a_a_node_without_mbs_is_paged_for_each_ue(void)
     remove_gnb(without_hex);
 }
 
+/* the ARP of a request as the JSON of the attribute gives it */
+#define ARP_JSON(level) "\"arp\":{\"priorityLevel\":" #level ",\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}"
+
+/*
+ * TS 29.518 V19.8.0 clause 6.3.6.2.7: "This IE when present shall indicate the most demanding 5QI of all MBS QoS Flow within the MBS
+ * session."
+ *
+ * TS 23.502 V19.10.0 clause 4.2.3.3: "Different paging strategies may be configured in the AMF for different combinations of DNN,
+ * Paging Policy Indicator (if supported), ARP and 5QI."
+ */
+static void test_11238b31bd4a_the_5qi_of_the_request_selects_the_paging_strategy(void)
+{
+    const amf_mbs_paging_strategy_t *strategy;
+
+    /* the first entry that matches: 5QI 1 and 2 are the first entry, a priority level 1 and 2 the second */
+    strategy = amf_mbs_paging_strategy_find(true, 1, false, 0);
+    CHECK(strategy && strategy->retransmissions == 2 && strategy->interval == 5 && strategy->paging_priority == 2);
+    strategy = amf_mbs_paging_strategy_find(true, 2, true, 1);
+    CHECK(strategy && strategy->retransmissions == 2);
+    strategy = amf_mbs_paging_strategy_find(true, 9, true, 2);
+    CHECK(strategy && strategy->retransmissions == 1 && strategy->interval == 3 && strategy->paging_priority == 1);
+    /* a 5QI that no entry names, and a request without any of the two */
+    CHECK(amf_mbs_paging_strategy_find(true, 9, false, 0) == NULL);
+    CHECK(amf_mbs_paging_strategy_find(false, 0, false, 0) == NULL);
+    CHECK(amf_mbs_paging_strategy_find(true, 9, true, 5) == NULL);
+
+    {   /* the 5QI of a request */
+        OpenAPI_enable_group_reachability_req_data_t *request = request_from("\"5qi\":1");
+        amf_mt_paging_t *paging = amf_namf_mt_paging_create(request, 8);
+        ogs_5gs_tai_t ue = make_tai(1);
+        ogs_tmgi_t tmgi;
+
+        memset(&tmgi, 0, sizeof(tmgi));
+        tmgi.mbs_service_id = (char *)"000001";
+        CHECK(request && request->is__5qi && request->_5qi == 1);
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
+        /* the strategy of the 5QI repeats the paging twice: kept; one that has no strategy is not */
+        CHECK(amf_namf_mt_paging_retry_start(&tmgi, paging) != 0);
+        amf_namf_mt_paging_retry_remove_all();
+        OpenAPI_enable_group_reachability_req_data_free(request);
+    }
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 6.3.6.2.7: "This IE when present shall indicate the most demanding Allocation and Retention Priority of
+ * all MBS QoS Flow within the MBS session."
+ *
+ * TS 23.247 V19.3.0 clause 6.12: "The AMF may take the received ARP and 5QI into consideration in paging differentiation."
+ */
+static void test_272b4e434a22_the_arp_of_the_request_selects_the_paging_strategy(void)
+{
+    ogs_tmgi_t tmgi;
+    ogs_5gs_tai_t ue = make_tai(1);
+    OpenAPI_enable_group_reachability_req_data_t *request = request_from(ARP_JSON(2));
+    amf_mt_paging_t *paging = amf_namf_mt_paging_create(request, 8);
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"000001";
+    CHECK(request && request->arp && request->arp->priority_level == 2);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
+    CHECK(amf_namf_mt_paging_retry_start(&tmgi, paging) != 0);
+    amf_namf_mt_paging_retry_remove_all();
+    OpenAPI_enable_group_reachability_req_data_free(request);
+
+    /* a priority level that no entry names: no strategy, the paging is not repeated and stays with the caller */
+    request = request_from(ARP_JSON(5));
+    paging = amf_namf_mt_paging_create(request, 8);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
+    CHECK(amf_namf_mt_paging_retry_start(&tmgi, paging) == 0);
+    amf_namf_mt_paging_free(paging);
+    OpenAPI_enable_group_reachability_req_data_free(request);
+}
+
+/*
+ * TS 23.502 V19.10.0 clause 4.2.3.3: "paging retransmission scheme (e.g. how frequently the paging is repeated or with what time
+ * interval)"
+ *
+ * TS 23.502 V19.10.0 clause 4.2.3.3: "One Paging Priority level can be used for multiple ARP values."
+ */
+static void test_825366fe77d9_the_strategy_gives_the_priority_and_repeats_the_paging(void)
+{
+    static const uint32_t tacs_mbs[] = { 1, 2, 3, 10 }, tacs_plain[] = { 3, 10 };
+    ogs_tmgi_t tmgi;
+    ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
+    amf_gnb_t *with_mbs = add_gnb(1, 4, tacs_mbs), *without = add_gnb(7, 2, tacs_plain), *ue_gnb;
+    amf_ue_t *a, *b;
+    ran_ue_t *ran_ue_a;
+    ogs_5gs_tai_t tai;
+    uint32_t id;
+    int i, n, priority, group = 0, per_ue = 0, priority_of_ue = 0;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"000001";
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+    addr->ogs_sa_family = AF_INET;
+    addr->ogs_sin_port = htobe16(1001);
+    ue_gnb = amf_gnb_add(ogs_sock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), addr);
+    ogs_assert(ue_gnb);
+    ue_gnb->max_num_of_ostreams = 2;
+    a = add_ue(ue_gnb, 1, 0x1111, 2);
+    b = add_ue(ue_gnb, 2, 0x2222, 10);
+    ran_ue_a = ran_ue_find_by_ran_ue_ngap_id(ue_gnb, 1);
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+
+    {   /* the strategy of 5QI 1: Paging Priority 2 for the Paging of a UE, and the paging twice more, 5 seconds apart */
+        OpenAPI_enable_group_reachability_req_data_t *request = request_from("\"5qi\":1");
+        amf_mt_paging_t *paging = amf_namf_mt_paging_create(request, 1024);
+
+        tai = make_tai(2);
+        CHECK(amf_namf_mt_paging_add_ue(paging, &tai, 0x1111, a->id));
+        tai = make_tai(10);
+        CHECK(amf_namf_mt_paging_add_ue(paging, &tai, 0x2222, b->id));
+        CHECK(amf_namf_mt_page(&tmgi, paging) == OGS_OK);
+        for (i = 0; i < num_sent; i++) {
+            int t = 0;
+            uint32_t m = 0;
+
+            priority = 0;
+            if (paging_procedure(sent[i].pkbuf, &t, &m, &priority) == NGAP_ProcedureCode_id_Paging)
+                priority_of_ue = priority;
+        }
+        CHECK(num_sent == 3 && priority_of_ue == 2);
+        forget_sent();
+
+        id = amf_namf_mt_paging_retry_start(&tmgi, paging);
+        CHECK(id != 0);
+        amf_namf_mt_paging_retry_expire(id);
+        CHECK(num_sent == 3);
+        forget_sent();
+
+        /* the UE that has come out of CM-IDLE is not paged again: the Multicast Group Paging lists one UE and the node without MBS
+         * gets one Paging */
+        amf_ue_associate_ran_ue(a, ran_ue_a);
+        amf_namf_mt_paging_retry_expire(id);
+        for (i = 0; i < num_sent; i++) {
+            NGAP_NGAP_PDU_t pdu;
+            NGAP_MulticastGroupPaging_t *message = decode_group_paging(sent[i].pkbuf, &pdu);
+            int ue_ids[4];
+
+            if (message) {
+                n = paging_list_ue_ids(message, 0, ue_ids, 4);
+                group += (n == 1 && ue_ids[0] == 0x2222 % 1024);
+                ogs_ngap_free(&pdu);
+            } else
+                per_ue++;
+        }
+        CHECK(num_sent == 2 && group == 1 && per_ue == 1);
+        forget_sent();
+
+        /* the repetitions are used up: the paging is gone */
+        amf_namf_mt_paging_retry_expire(id);
+        CHECK(num_sent == 0);
+        OpenAPI_enable_group_reachability_req_data_free(request);
+    }
+
+    {   /* a request that no strategy matches: no Paging Priority */
+        OpenAPI_enable_group_reachability_req_data_t *request = request_from(NULL);
+        amf_mt_paging_t *paging = amf_namf_mt_paging_create(request, 1024);
+
+        priority_of_ue = 0;
+        tai = make_tai(10);
+        CHECK(amf_namf_mt_paging_add_ue(paging, &tai, 0x2222, b->id));
+        CHECK(amf_namf_mt_page(&tmgi, paging) == OGS_OK);
+        for (i = 0; i < num_sent; i++) {
+            int t = 0;
+            uint32_t m = 0;
+
+            priority = 0;
+            if (paging_procedure(sent[i].pkbuf, &t, &m, &priority) == NGAP_ProcedureCode_id_Paging)
+                priority_of_ue = priority;
+        }
+        CHECK(num_sent == 2 && priority_of_ue == 0);
+        forget_sent();
+        amf_namf_mt_paging_free(paging);
+        OpenAPI_enable_group_reachability_req_data_free(request);
+    }
+
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    amf_namf_mt_paging_retry_remove_all();
+    remove_ue(a);
+    remove_ue(b);
+    amf_gnb_remove(ue_gnb);
+    remove_gnb(with_mbs);
+    remove_gnb(without);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -697,6 +896,9 @@ int main(void)
     test_39471c6a373a_the_group_paging_lists_the_ues_of_each_paging_area();
     test_39471c6a373a_the_group_paging_gives_the_mbs_service_area();
     test_39471c6a373a_a_node_without_mbs_is_paged_for_each_ue();
+    test_11238b31bd4a_the_5qi_of_the_request_selects_the_paging_strategy();
+    test_272b4e434a22_the_arp_of_the_request_selects_the_paging_strategy();
+    test_825366fe77d9_the_strategy_gives_the_priority_and_repeats_the_paging();
 
     amf_context_final();
     ogs_sbi_context_final();

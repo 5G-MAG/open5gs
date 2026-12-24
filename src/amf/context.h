@@ -146,6 +146,22 @@ typedef struct amf_context_s {
     uint32_t        mbs_gnb_id_without_mbs[AMF_MAX_NUM_OF_GNB_WITHOUT_MBS];
     int             mbs_num_of_gnb_without_mbs;
 
+    /* amf.mbs.paging_strategy: the paging strategies for the multicast MBS sessions, by the most demanding 5QI and ARP of the
+     * session that the request of the EnableGroupReachability gives; the first entry that matches the request is the strategy.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.12. */
+#define AMF_MAX_NUM_OF_MBS_PAGING_STRATEGY 16
+#define AMF_MAX_NUM_OF_MBS_PAGING_MATCH 16
+    struct amf_mbs_paging_strategy_s {
+        int         num_of_five_qi;                 /* 0: any 5QI */
+        uint16_t    five_qi[AMF_MAX_NUM_OF_MBS_PAGING_MATCH];
+        int         num_of_arp_priority_level;      /* 0: any priority level of the ARP */
+        uint8_t     arp_priority_level[AMF_MAX_NUM_OF_MBS_PAGING_MATCH];
+        uint32_t    retransmissions;                /* further pagings after the first, each after \p interval */
+        uint32_t    interval;                       /* seconds */
+        uint8_t     paging_priority;                /* 1 to 8: the Paging Priority of the Paging of a UE; 0: none */
+    } mbs_paging_strategy[AMF_MAX_NUM_OF_MBS_PAGING_STRATEGY];
+    int             mbs_num_of_paging_strategy;
+
     /* Generator for unique identification */
     uint64_t        amf_ue_ngap_id; /* amf_ue_ngap_id generator */
 
@@ -1535,6 +1551,12 @@ int amf_find_served_tai(ogs_5gs_tai_t *nr_tai);
 int amf_registration_area_tais(const ogs_5gs_tai_t *nr_tai, ogs_5gs_tai_t *out, int max);
 /* Whether \p gnb is one of the NG-RAN nodes that the configuration says do not support MBS (amf.mbs.gnb_ids_without_mbs) */
 bool amf_gnb_without_mbs(const amf_gnb_t *gnb);
+/* The paging strategy (amf.mbs.paging_strategy) of a multicast MBS session whose most demanding 5QI is \p five_qi and whose most
+ * demanding ARP has the priority level \p arp_priority_level, when the request gave them; NULL when no entry matches. An entry that
+ * names 5QIs does not match a request without a 5QI, one that names priority levels does not match a request without an ARP. */
+typedef struct amf_mbs_paging_strategy_s amf_mbs_paging_strategy_t;
+const amf_mbs_paging_strategy_t *amf_mbs_paging_strategy_find(bool has_five_qi, int five_qi, bool has_arp,
+        int arp_priority_level);
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai);
 

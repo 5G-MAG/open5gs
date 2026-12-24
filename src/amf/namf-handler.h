@@ -279,6 +279,12 @@ ogs_5gs_tai_t *amf_namf_mt_paging_tais(const amf_mt_paging_t *paging, int *num);
 ogs_pkbuf_t *amf_namf_mt_paging_group_message(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging);
 /* Sends the paging to the NG-RAN nodes of its area. OGS_NOTFOUND when no gNB declared a TA in it. */
 int amf_namf_mt_page(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging);
+/* A paging whose strategy repeats it is kept (the timer of the next paging starts, and \p paging is freed after the last one);
+ * returns the number of the repeated paging, or 0 when the paging is not repeated and stays the caller's. */
+uint32_t amf_namf_mt_paging_retry_start(const ogs_tmgi_t *tmgi, amf_mt_paging_t *paging);
+/* The time of the next paging of the repeated paging \p id has come: the UEs that have come out of CM-IDLE are left out */
+void amf_namf_mt_paging_retry_expire(uint32_t id);
+void amf_namf_mt_paging_retry_remove_all(void);
 void amf_namf_mt_paging_free(amf_mt_paging_t *paging);
 
 #ifdef __cplusplus

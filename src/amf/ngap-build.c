@@ -2507,10 +2507,10 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_release_command(
 ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue)
 {
     ogs_assert(amf_ue);
-    return ngap_build_paging_to_tais(amf_ue, &amf_ue->nr_tai, 1);
+    return ngap_build_paging_to_tais(amf_ue, &amf_ue->nr_tai, 1, 0);
 }
 
-ogs_pkbuf_t *ngap_build_paging_to_tais(amf_ue_t *amf_ue, ogs_5gs_tai_t *tais, int num_of_tai)
+ogs_pkbuf_t *ngap_build_paging_to_tais(amf_ue_t *amf_ue, ogs_5gs_tai_t *tais, int num_of_tai, int paging_priority)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
@@ -2599,6 +2599,20 @@ ogs_pkbuf_t *ngap_build_paging_to_tais(amf_ue_t *amf_ue, ogs_5gs_tai_t *tais, in
         ogs_assert(tAI);
         TAIItem->tAI = tAI;
         ogs_ngap_5gs_tai_to_ASN(&tais[i], tAI);
+    }
+
+    /* the Paging Priority IE, level 1 to 8 (TS 38.413 V19.4.0 cl. 9.3.1.78), when the AMF gives one */
+    if (paging_priority >= 1 && paging_priority <= 8) {
+        ie = CALLOC(1, sizeof(NGAP_PagingIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(Paging->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_PagingPriority;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_PagingIEs__value_PR_PagingPriority;
+        ie->value.choice.PagingPriority = CALLOC(1, sizeof(*ie->value.choice.PagingPriority));
+        ogs_assert(ie->value.choice.PagingPriority);
+        *ie->value.choice.PagingPriority = NGAP_PagingPriority_priolevel1 + (paging_priority - 1);
     }
 
     return ogs_ngap_encode(&pdu);

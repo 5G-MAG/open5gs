@@ -82,6 +82,8 @@ const char *amf_timer_get_name(int timer_id)
         return "AMF_TIMER_MBS_RESPONSE";
     case AMF_TIMER_MBS_REESTABLISH:
         return "AMF_TIMER_MBS_REESTABLISH";
+    case AMF_TIMER_MBS_PAGING:
+        return "AMF_TIMER_MBS_PAGING";
     case AMF_TIMER_T3513:
         return "AMF_TIMER_T3513";
     case AMF_TIMER_T3522:
@@ -236,6 +238,28 @@ void amf_timer_mbs_reestablish_expire(void *data)
     ogs_assert(e);
 
     e->h.timer_id = AMF_TIMER_MBS_REESTABLISH;
+    e->mbs_context_index = OGS_POINTER_TO_UINT(data);
+
+    rv = ogs_queue_push(ogs_app()->queue, e);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_queue_push() failed:%d", (int)rv);
+        ogs_event_free(e);
+    }
+}
+
+/*
+ * The time of the next paging of a multicast MBS session that its paging strategy repeats has come
+ * (amf.mbs.paging_strategy). \p data is the number of the repeated paging; it may be gone by the time the event is handled.
+ */
+void amf_timer_mbs_paging_expire(void *data)
+{
+    int rv;
+    amf_event_t *e = NULL;
+
+    e = amf_event_new(AMF_EVENT_MBS_TIMER);
+    ogs_assert(e);
+
+    e->h.timer_id = AMF_TIMER_MBS_PAGING;
     e->mbs_context_index = OGS_POINTER_TO_UINT(data);
 
     rv = ogs_queue_push(ogs_app()->queue, e);

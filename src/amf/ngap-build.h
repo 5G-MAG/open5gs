@@ -67,8 +67,9 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_release_command(
     amf_sess_t *sess, ogs_pkbuf_t *gmmbuf, ogs_pkbuf_t *n2smbuf);
 
 ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue);
-/* A Paging of \p amf_ue with the TAIs \p tais (at most 16) as the TAI List for Paging instead of the TAI it was last seen in */
-ogs_pkbuf_t *ngap_build_paging_to_tais(amf_ue_t *amf_ue, ogs_5gs_tai_t *tais, int num_of_tai);
+/* A Paging of \p amf_ue with the TAIs \p tais (at most 16) as the TAI List for Paging instead of the TAI it was last seen in, and
+ * the Paging Priority \p paging_priority (1 to 8) when it is not 0 */
+ogs_pkbuf_t *ngap_build_paging_to_tais(amf_ue_t *amf_ue, ogs_5gs_tai_t *tais, int num_of_tai, int paging_priority);
 
 ogs_pkbuf_t *ngap_build_downlink_ran_configuration_transfer(
     NGAP_SONConfigurationTransfer_t *transfer);

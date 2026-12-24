@@ -18,6 +18,7 @@
  */
 #include <inttypes.h>
 
+#include "namf-handler.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
 
@@ -491,6 +492,7 @@ void amf_context_final(void)
     amf_mbs_multicast_gnb_context_remove_all();
     amf_mbs_comm_pending_remove_all();
     amf_mbs_comm_transfer_remove_all();
+    amf_namf_mt_paging_retry_remove_all();
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -601,6 +603,39 @@ static int amf_context_validation(void)
     return OGS_OK;
 }
 
+/* The numbers of the list (or the one number) that the key of \p parent holds, each at most \p limit; OGS_ERROR for another value */
+static int amf_parse_mbs_numbers(ogs_yaml_iter_t *parent, const char *key, unsigned long min, unsigned long limit,
+        uint32_t *values, int max, int *num)
+{
+    ogs_yaml_iter_t array;
+
+    ogs_yaml_iter_recurse(parent, &array);
+    do {
+        const char *v = NULL;
+        char *end = NULL;
+        unsigned long n = 0;
+
+        if (ogs_yaml_iter_type(&array) == YAML_SEQUENCE_NODE) {
+            if (!ogs_yaml_iter_next(&array))
+                break;
+        }
+        v = ogs_yaml_iter_value(&array);
+        if (v && *v && *v != '-')
+            n = strtoul(v, &end, 0);
+        if (!v || !*v || *v == '-' || *end || n < min || n > limit) {
+            ogs_error("Invalid amf.mbs.paging_strategy %s `%s` in '%s': %lu to %lu", key, v ? v : "", ogs_app()->file, min, limit);
+            return OGS_ERROR;
+        }
+        if (*num >= max) {
+            ogs_error("amf.mbs.paging_strategy %s in '%s' has more than %d entries", key, ogs_app()->file, max);
+            return OGS_ERROR;
+        }
+        values[(*num)++] = (uint32_t)n;
+    } while (ogs_yaml_iter_type(&array) == YAML_SEQUENCE_NODE);
+
+    return OGS_OK;
+}
+
 int amf_context_parse_config(void)
 {
     int rv;
@@ -667,6 +702,74 @@ int amf_context_parse_config(void)
                                 }
                                 self.mbs_gnb_id_without_mbs[self.mbs_num_of_gnb_without_mbs++] = (uint32_t)id;
                             } while (ogs_yaml_iter_type(&id_array) == YAML_SEQUENCE_NODE);
+                        } else if (!strcmp(mbs_key, "paging_strategy")) {
+                            ogs_yaml_iter_t strategy_array;
+
+                            ogs_yaml_iter_recurse(&mbs_iter, &strategy_array);
+                            do {
+                                ogs_yaml_iter_t strategy_iter;
+                                struct amf_mbs_paging_strategy_s *strategy = NULL;
+                                uint32_t numbers[AMF_MAX_NUM_OF_MBS_PAGING_MATCH];
+                                int num, i;
+
+                                OGS_YAML_ARRAY_NEXT(&strategy_array, &strategy_iter);
+                                if (self.mbs_num_of_paging_strategy >= AMF_MAX_NUM_OF_MBS_PAGING_STRATEGY) {
+                                    ogs_error("amf.mbs.paging_strategy in '%s' has more than %d entries",
+                                            ogs_app()->file, AMF_MAX_NUM_OF_MBS_PAGING_STRATEGY);
+                                    return OGS_ERROR;
+                                }
+                                strategy = &self.mbs_paging_strategy[self.mbs_num_of_paging_strategy++];
+                                memset(strategy, 0, sizeof(*strategy));
+
+                                while (ogs_yaml_iter_next(&strategy_iter)) {
+                                    const char *strategy_key = ogs_yaml_iter_key(&strategy_iter);
+                                    const char *v = NULL;
+                                    char *end = NULL;
+                                    unsigned long n;
+
+                                    ogs_assert(strategy_key);
+                                    num = 0;
+                                    if (!strcmp(strategy_key, "five_qi")) {
+                                        if (amf_parse_mbs_numbers(&strategy_iter, strategy_key, 0, 255, numbers,
+                                                    AMF_MAX_NUM_OF_MBS_PAGING_MATCH, &num) != OGS_OK)
+                                            return OGS_ERROR;
+                                        for (i = 0; i < num; i++)
+                                            strategy->five_qi[i] = numbers[i];
+                                        strategy->num_of_five_qi = num;
+                                    } else if (!strcmp(strategy_key, "arp_priority_level")) {
+                                        if (amf_parse_mbs_numbers(&strategy_iter, strategy_key, 1, 15, numbers,
+                                                    AMF_MAX_NUM_OF_MBS_PAGING_MATCH, &num) != OGS_OK)
+                                            return OGS_ERROR;
+                                        for (i = 0; i < num; i++)
+                                            strategy->arp_priority_level[i] = numbers[i];
+                                        strategy->num_of_arp_priority_level = num;
+                                    } else if (!strcmp(strategy_key, "retransmissions") ||
+                                            !strcmp(strategy_key, "interval") || !strcmp(strategy_key, "paging_priority")) {
+                                        unsigned long min = !strcmp(strategy_key, "paging_priority") ? 1 : 0;
+                                        unsigned long limit = !strcmp(strategy_key, "paging_priority") ? 8 :
+                                                !strcmp(strategy_key, "interval") ? 3600 : 16;
+
+                                        v = ogs_yaml_iter_value(&strategy_iter);
+                                        n = (v && *v && *v != '-') ? strtoul(v, &end, 0) : 0;
+                                        if (!v || !*v || *v == '-' || *end || n < min || n > limit) {
+                                            ogs_error("Invalid amf.mbs.paging_strategy %s `%s` in '%s': %lu to %lu",
+                                                    strategy_key, v ? v : "", ogs_app()->file, min, limit);
+                                            return OGS_ERROR;
+                                        }
+                                        if (!strcmp(strategy_key, "retransmissions"))
+                                            strategy->retransmissions = (uint32_t)n;
+                                        else if (!strcmp(strategy_key, "interval"))
+                                            strategy->interval = (uint32_t)n;
+                                        else
+                                            strategy->paging_priority = (uint8_t)n;
+                                    } else
+                                        ogs_warn("unknown key `%s`", strategy_key);
+                                }
+                                if (strategy->retransmissions && !strategy->interval) {
+                                    ogs_error("amf.mbs.paging_strategy in '%s': retransmissions need an interval", ogs_app()->file);
+                                    return OGS_ERROR;
+                                }
+                            } while (ogs_yaml_iter_type(&strategy_array) == YAML_SEQUENCE_NODE);
                         } else if (!strcmp(mbs_key, "restoration")) {
                             const char *v = ogs_yaml_iter_value(&mbs_iter);
 
@@ -3253,6 +3356,26 @@ int amf_find_served_tai(ogs_5gs_tai_t *nr_tai)
     }
 
     return -1;
+}
+
+const amf_mbs_paging_strategy_t *amf_mbs_paging_strategy_find(bool has_five_qi, int five_qi, bool has_arp,
+        int arp_priority_level)
+{
+    int i, j;
+
+    for (i = 0; i < self.mbs_num_of_paging_strategy; i++) {
+        const amf_mbs_paging_strategy_t *strategy = &self.mbs_paging_strategy[i];
+        bool five_qi_matches = strategy->num_of_five_qi == 0;
+        bool arp_matches = strategy->num_of_arp_priority_level == 0;
+
+        for (j = 0; j < strategy->num_of_five_qi && has_five_qi && !five_qi_matches; j++)
+            five_qi_matches = strategy->five_qi[j] == five_qi;
+        for (j = 0; j < strategy->num_of_arp_priority_level && has_arp && !arp_matches; j++)
+            arp_matches = strategy->arp_priority_level[j] == arp_priority_level;
+        if (five_qi_matches && arp_matches)
+            return strategy;
+    }
+    return NULL;
 }
 
 bool amf_gnb_without_mbs(const amf_gnb_t *gnb)

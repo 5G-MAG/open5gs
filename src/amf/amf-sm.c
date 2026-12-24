@@ -1212,6 +1212,8 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
     case AMF_EVENT_MBS_TIMER:
         if (e->h.timer_id == AMF_TIMER_MBS_REESTABLISH)
             amf_namf_handle_mbs_broadcast_reestablish_timeout(e->mbs_context_index);
+        else if (e->h.timer_id == AMF_TIMER_MBS_PAGING)
+            amf_namf_mt_paging_retry_expire(e->mbs_context_index);
         else
             amf_namf_handle_mbs_broadcast_response_timeout(e->mbs_context_index);
         break;
