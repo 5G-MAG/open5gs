@@ -8,6 +8,8 @@
  * 5f692a5fe2ca (the NOTIFICATION RESPONSE, card 508): the AMF holds the state of the user plane resources of an MA PDU
  * session per access, and the second access is only simulated by the test (owner decision F01/Q14).
  *
+ * The same rule of the SERVICE REQUEST (clause 5.6.1.4.1) is covered by the cases bcdba931542b and 1030b45613b5 (card 737).
+ *
  * Self-contained (its own main): `meson test amf-notification-response`.
  */
 
@@ -28,6 +30,8 @@ static int checks, failures;
 #define SUPI_REGISTRATION       "imsi-999700000000002"
 #define SUPI_REGISTRATION_NON_3GPP "imsi-999700000000003"
 #define SUPI_NOTIFICATION       "imsi-999700000000004"
+#define SUPI_SERVICE_REQUEST    "imsi-999700000000005"
+#define SUPI_SERVICE_REQUEST_NON_3GPP "imsi-999700000000006"
 
 #define CHECK(cond) do { \
     checks++; \
@@ -444,6 +448,129 @@ static void test_f3da1d7bb6b2_5f692a5fe2ca_notification_response_releases_the_ma
     teardown(gnb, ran_ue, amf_ue);
 }
 
+/* The SERVICE ACCEPT that the AMF sends (the test does not send it) */
+static int service_accepts;
+
+int __wrap_nas_5gs_send_service_accept(amf_ue_t *amf_ue);
+int __wrap_nas_5gs_send_service_accept(amf_ue_t *amf_ue)
+{
+    (void)amf_ue;
+    service_accepts++;
+    return OGS_OK;
+}
+
+/* The notice to the SMF as the real one makes it: a transaction of the PDU session with the state of the notice, which the SERVICE ACCEPT
+ * does not wait for */
+static void record_ma_release_3gpp_with_xact(ran_ue_t *ran_ue, amf_sess_t *sess)
+{
+    ogs_sbi_xact_t *xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nsmf_pdusession, NULL, NULL, sess, NULL);
+
+    ogs_assert(xact);
+    xact->state = AMF_UPDATE_SM_CONTEXT_MA_RELEASED;
+    record_ma_release_3gpp(ran_ue, sess);
+}
+
+/* The UE sends a SERVICE REQUEST with the PDU session status IE (the PDU sessions in \p marked, bit n = PSI n), over the access of the UE */
+static void service_request_with_status(ran_ue_t *ran_ue, amf_ue_t *amf_ue, uint16_t marked)
+{
+    ogs_nas_5gs_service_request_t request;
+
+    memset(&request, 0, sizeof(request));
+    request.presencemask = OGS_NAS_5GS_SERVICE_REQUEST_PDU_SESSION_STATUS_PRESENT;
+    request.pdu_session_status.length = 2;
+    request.pdu_session_status.psi = (marked << 8) | (marked >> 8);
+    CHECK(gmm_handle_service_update(ran_ue, amf_ue, &request) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+}
+
+/* Cases bcdba931542b and 1030b45613b5, from these clauses:
+ * TS 24.501 V19.9.0 clause 5.6.1.4.1: "i) for all those MA PDU sessions without a PDN connection established as a user-plane resource, perform a local release of all those MA PDU sessions and request the SMF to perform a local release of all those MA PDU sessions. If the MA PDU session is associated with one or more multicast MBS sessions, the SMF shall consider the UE as removed from the associated multicast MBS sessions; and"
+ * TS 24.501 V19.9.0 clause 5.6.1.4.1: "ii) request the SMF to perform a local release of user plane resources of all those PDU sessions on the access type the SERVICE REQUEST message is sent over. If the SERVICE REQUEST message is sent over 3GPP access and the MA PDU session is associated with one or more multicast MBS sessions, the SMF shall consider the UE as removed from the associated multicast MBS sessions."
+ * An MA PDU session that the UE does not mark in the PDU session status IE of the SERVICE REQUEST has no user plane resources on the access of the
+ * message: with resources on that access only the AMF releases the PDU session and asks the SMF to release it, with resources on both
+ * accesses the AMF releases those of that access and, over 3GPP access, tells the SMF. A single access PDU session is judged as before,
+ * and the SERVICE ACCEPT is sent when only the notice to the SMF about the resources is out. */
+static void test_bcdba931542b_1030b45613b5_service_request_releases_the_ma_pdu_sessions_the_ue_has_no_resources_for(void)
+{
+    amf_gnb_t *gnb;
+    ran_ue_t *ran_ue;
+    amf_ue_t *amf_ue = add_ue(&gnb, &ran_ue, SUPI_SERVICE_REQUEST, 2005);
+    amf_sess_t *s[4], *single;
+
+    add_ma_sessions(amf_ue, s);
+    single = add_session(amf_ue, 9, true);
+    amf_gmm_set_release_session(record_release);
+    amf_gmm_set_ma_release_3gpp(record_ma_release_3gpp_with_xact);
+
+    /* over 3GPP access the UE marks the MA PDU session 8 and the single access PDU session 9 */
+    num_released = 0;
+    num_ma_released = 0;
+    service_accepts = 0;
+    service_request_with_status(ran_ue, amf_ue, (1 << 8) | (1 << 9));
+
+    /* b) 1) i): resources over this access only: the PDU session is released and the SMF is asked to release it */
+    CHECK(was_released(5));
+    CHECK(released_state == AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT);
+    CHECK(!s[0]->ma.up_3gpp && !s[0]->ma.up_non_3gpp);
+    /* b) 2): resources over both accesses: those over 3GPP access are released and the SMF is told, the PDU session stays */
+    CHECK(!was_released(6));
+    CHECK(was_ma_released(6));
+    CHECK(!s[1]->ma.up_3gpp && s[1]->ma.up_non_3gpp);
+    /* no resources over 3GPP access, marked, and the single access PDU session that the UE marks: left as they are */
+    CHECK(!was_released(7) && !was_ma_released(7));
+    CHECK(!was_released(8) && !was_ma_released(8));
+    CHECK(s[3]->ma.up_3gpp && s[3]->ma.up_non_3gpp);
+    CHECK(!was_released(9));
+    CHECK(num_released == 1 && num_ma_released == 1);
+    /* the SERVICE ACCEPT does not wait for the notice about the resources, which has no answer that sends it */
+    CHECK(service_accepts == 1);
+
+    /* a single access PDU session that the UE reports INACTIVE is still released, an MA one is judged by its resources */
+    num_released = 0;
+    num_ma_released = 0;
+    service_accepts = 0;
+    service_request_with_status(ran_ue, amf_ue, 0);
+    CHECK(was_released(9));
+    CHECK(!was_released(8) && was_ma_released(8));
+    CHECK(!was_released(7) && !was_ma_released(7));
+    CHECK(num_released == 1 && num_ma_released == 1);
+    (void)single;
+
+    teardown(gnb, ran_ue, amf_ue);
+}
+
+/* The same clause for a SERVICE REQUEST over non-3GPP access (the second access is simulated by the test): the resources over non-3GPP
+ * access go, and the SMF is not told for the MA PDU session that has resources on both accesses, since the SMF considers the UE removed
+ * only for 3GPP access. */
+static void test_1030b45613b5_service_request_over_non_3gpp_access_releases_the_resources_of_that_access(void)
+{
+    amf_gnb_t *gnb;
+    ran_ue_t *ran_ue;
+    amf_ue_t *amf_ue = add_ue(&gnb, &ran_ue, SUPI_SERVICE_REQUEST_NON_3GPP, 2006);
+    amf_sess_t *s[4];
+
+    add_ma_sessions(amf_ue, s);
+    amf_ue->nas.access_type = OGS_ACCESS_TYPE_NON_3GPP;
+    amf_gmm_set_release_session(record_release);
+    amf_gmm_set_ma_release_3gpp(record_ma_release_3gpp_with_xact);
+    num_released = 0;
+    num_ma_released = 0;
+    service_accepts = 0;
+
+    /* the UE marks the MA PDU session 5 over non-3GPP access (the AMF has none there) and no other */
+    service_request_with_status(ran_ue, amf_ue, 1 << 5);
+
+    CHECK(was_released(7));
+    CHECK(released_state == AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT);
+    CHECK(!s[2]->ma.up_non_3gpp);
+    CHECK(!was_released(6) && !was_released(8) && !was_released(5));
+    CHECK(s[1]->ma.up_3gpp && !s[1]->ma.up_non_3gpp);
+    CHECK(s[3]->ma.up_3gpp && !s[3]->ma.up_non_3gpp);
+    CHECK(num_released == 1 && num_ma_released == 0);
+    CHECK(service_accepts == 1);
+
+    teardown(gnb, ran_ue, amf_ue);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -455,6 +582,8 @@ int main(void)
     test_92b9a79f250b_e11bb7612587_registration_releases_the_ma_pdu_sessions_the_ue_has_no_resources_for();
     test_e11bb7612587_registration_over_non_3gpp_access_releases_the_resources_of_that_access();
     test_f3da1d7bb6b2_5f692a5fe2ca_notification_response_releases_the_ma_pdu_sessions_over_3gpp_access();
+    test_bcdba931542b_1030b45613b5_service_request_releases_the_ma_pdu_sessions_the_ue_has_no_resources_for();
+    test_1030b45613b5_service_request_over_non_3gpp_access_releases_the_resources_of_that_access();
 
     amf_context_final();
     ogs_sbi_context_final();

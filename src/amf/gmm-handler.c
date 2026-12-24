@@ -772,6 +772,10 @@ ogs_nas_5gmm_cause_t gmm_handle_service_request(amf_ue_t *amf_ue,
     return OGS_5GMM_CAUSE_REQUEST_ACCEPTED;
 }
 
+/* the request to the SMF to release a PDU session (below, a test replaces it) */
+static void (*release_session)(
+        ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data);
+
 ogs_nas_5gmm_cause_t gmm_handle_service_update(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue,
         ogs_nas_5gs_service_request_t *service_request)
@@ -803,7 +807,9 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
                 &service_request->nas_message_container);
     }
 
-    xact_count = amf_sess_xact_count(amf_ue);
+    /* The notice to the SMF about the resources of an MA PDU session over 3GPP access has no answer that the SERVICE ACCEPT waits for. */
+    xact_count = amf_sess_xact_count(amf_ue) -
+        amf_sess_xact_state_count(amf_ue, AMF_UPDATE_SM_CONTEXT_MA_RELEASED);
 
     /*
      * TS24.501
@@ -831,6 +837,8 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
         psimask |= pdu_session_status->psi >> 8;
 
         ogs_list_for_each(&amf_ue->sess_list, sess) {
+            if (sess->ma.is_ma)
+                continue;
             if ((psimask & (1 << sess->psi)) == 0) {
                 if (SESSION_CONTEXT_IN_SMF(sess)) {
                     amf_nsmf_pdusession_sm_context_param_t param;
@@ -839,12 +847,18 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
                     param.ue_location = true;
                     param.ue_timezone = true;
 
-                    amf_sbi_send_release_session(
+                    release_session(
                         ran_ue, sess,
                         AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT, &param);
                 }
             }
         }
+
+        /* An MA PDU session that the UE does not mark has no user plane resources there: the AMF releases the PDU session, or the
+         * resources on the access of the message, and the SMF considers the UE as removed from the multicast MBS sessions.
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 5.6.1.4.1. */
+        gmm_ma_pdu_session_status(ran_ue, amf_ue, amf_ue->nas.access_type,
+                psimask, AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT);
     }
 
     if ((service_request->presencemask &
@@ -875,7 +889,7 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
         }
     }
 
-    if (amf_sess_xact_count(amf_ue) == xact_count) {
+    if (amf_sess_xact_count(amf_ue) - amf_sess_xact_state_count(amf_ue, AMF_UPDATE_SM_CONTEXT_MA_RELEASED) == xact_count) {
         r = nas_5gs_send_service_accept(amf_ue);
         ogs_expect(r == OGS_OK);
         ogs_assert(r != OGS_ERROR);
