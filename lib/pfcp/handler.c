@@ -794,6 +794,9 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
 
     if (check_ip_multicast_addressing_info(
             message->pdi.ip_multicast_addressing_info,
+            cause_value, offending_ie_value) != OGS_OK ||
+        check_ip_multicast_addressing_info(
+            message->ip_multicast_addressing_info,
             cause_value, offending_ie_value) != OGS_OK) {
         ogs_error("The IP Multicast Addressing Info of the PDR is not valid");
         return NULL;
@@ -1198,9 +1201,15 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
             ogs_pfcp_pdr_associate_more_qer(pdr, qer);
     }
 
-    // IP Multicast Addressing Info in PDI IE
+    /*
+     * IP Multicast Addressing Info: the IEs of the PDI are for a DL PDR, those of the Create PDR IE for an UL PDR that controls the IGMP
+     * and MLD traffic.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2.
+     */
     store_ip_multicast_addressing_info(
             pdr, message->pdi.ip_multicast_addressing_info);
+    store_ip_multicast_addressing_info(
+            pdr, message->ip_multicast_addressing_info);
 
     return pdr;
 }

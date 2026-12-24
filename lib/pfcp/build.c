@@ -541,13 +541,18 @@ void ogs_pfcp_build_create_pdr(
         message->activate_predefined_rules[j].len = strlen(pdr->predefined_rules_name[j]);
     }
 
-    // IP Multicast Addressing Info in PDI IE, one for each flow of the PDR. The IEs are encoded as TS 29.244 V18.10.0 figures
-    // 8.2.137-1 and 8.2.138-1 draw them, not copied from the structure, which holds an IPv6 address after the IPv4 one.
+    /*
+     * IP Multicast Addressing Info IEs, one for each flow of the PDR: of the Create PDR IE for an UL PDR that controls the IGMP and MLD
+     * traffic, of its PDI for a DL PDR that controls the DL IP multicast traffic. The IEs are encoded as TS 29.244 V18.10.0 figures
+     * 8.2.137-1 and 8.2.138-1 draw them, not copied from the structure, which holds an IPv6 address after the IPv4 one.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2.
+     */
     for (j = 0; j < pdr->num_of_ip_multicast_addressing_info; j++) {
         const ogs_pfcp_ip_multicast_addressing_info_t *flow =
             &pdr->ip_multicast_addressing_info[j];
         ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *ie =
-            &message->pdi.ip_multicast_addressing_info[j];
+            pdr->src_if == OGS_PFCP_INTERFACE_ACCESS ?
+                &message->ip_multicast_addressing_info[j] : &message->pdi.ip_multicast_addressing_info[j];
         int16_t flen;
         int k, n = 0;
 

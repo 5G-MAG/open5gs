@@ -89,14 +89,14 @@ def sdf(description):
 
 def ul_pdr(n, far_id, infos=(), proto=2, precedence=10, urr=None, predefined=()):
     """An uplink PDR that identifies the IGMP (protocol 2) or the MLD (protocol 58) messages of the UE, with the IP Multicast Addressing
-    Info IEs of the groups it is for (none: any group), and the URR that reports the joins and the leaves. With predefined, the PDR
+    Info IEs of the groups it is for (none: any group; IEs of the Create PDR IE), and the URR that reports the joins and the leaves. With predefined, the PDR
     activates these pre-defined PDRs (Activate Predefined Rules IEs) instead of having an SDF filter."""
     pdi = [ie(H.T_SRC_IF, bytes([SRC_ACCESS])), ie(T_FTEID, b'\x05')]
     if not predefined:
         pdi.append(sdf('permit out %d from any to any' % proto))
-    pdi += list(infos)
+    # the IP Multicast Addressing Info IEs of an UL PDR are IEs of the Create PDR IE, not of its PDI (Table 7.5.2.2-1)
     parts = [ie(H.T_PDR_ID, struct.pack('>H', n)), ie(H.T_PRECEDENCE, struct.pack('>I', precedence)),
-             ie(H.T_PDI, pdi), ie(H.T_FAR_ID, struct.pack('>I', far_id))]
+             ie(H.T_PDI, pdi), ie(H.T_FAR_ID, struct.pack('>I', far_id))] + list(infos)
     parts += [ie(T_ACTIVATE_PREDEFINED, name.encode()) for name in predefined]
     if urr is not None:
         parts.append(ie(T_URR_ID, struct.pack('>I', urr)))
@@ -327,6 +327,7 @@ def t_ipmc_a_join_that_ipmd_denies_is_not_added():
         a.close()
 
 
+# TS 29.244 V19.6.0 clause 7.5.2.2: “This IE may be present in an UL PDR controlling UL IGMP/MLD traffic (see 5.25).”
 # TS 29.244 V19.6.0 clause 5.25: “this PDR may also contain IP Multicast Addressing Info IE(s) identifying (ranges of) IP multicast group(s); if no IP Multicast Addressing Info IE is included, the PDR is meant to match any IP multicast group.”
 @test
 def t_ipmc_the_uplink_pdr_is_for_the_groups_of_its_ip_multicast_addressing_info():
