@@ -319,6 +319,12 @@ bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *res
 /* A StatusNotify request to the notification URI of a status subscription */
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request);
 
+/* The Create of the Namf_EventExposure subscription of the Area Of Interest \p aoi of \p sess (a smf_mbs_aoi_t, mbs-aoi.h), at the AMF
+ * that serves the UE; the answer comes as the SBI response event of the transaction. */
+bool smf_sbi_send_amf_event_subscribe(smf_sess_t *sess, smf_mbs_aoi_t *aoi);
+/* The Namf_EventExposure_Unsubscribe of the subscription at \p resource_uri, sent to the AMF through \p client */
+bool smf_sbi_send_amf_event_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri);
+
 /* Namf_MBSBroadcast ContextUpdate towards every AMF that has a context of the MBS session: with the updated MBS
  * service area if service_area, and telling whether the N2 information changed. Returns the number of requests that
  * could not be sent. */

@@ -123,6 +123,8 @@ typedef struct smf_nsmf_pdusession_param_s {
 
 } smf_nsmf_pdusession_param_t;
 typedef struct smf_mbs_sess_s smf_mbs_sess_t;
+/* The Area Of Interest subscription of a PDU session for an MBS session (mbs-aoi.h) */
+typedef struct smf_mbs_aoi_s smf_mbs_aoi_t;
 
 typedef struct smf_mbs_sess_lnode_s {
     ogs_lnode_t     node;
@@ -870,6 +872,10 @@ typedef struct smf_sess_s {
     ogs_list_t      qos_flow_to_modify_list;
     /* the Requested MBS container (mbs-nas.h) of a request with QoS operations, until the UPF takes them */
     ogs_list_t      mbs_request_list;
+    /* the Area Of Interest subscriptions at the AMF for the multicast MBS sessions the PDU session joined (list of smf_mbs_aoi_t,
+     * src/smf/mbs-aoi.c), and the serial of the next one */
+    ogs_list_t      mbs_aoi_list;
+    uint32_t        mbs_aoi_serial;
     bool            binding_install_deferred; /* a decision that removed and created flows: the creations follow the removal */
 
     ogs_gtp_node_t  *gnode;

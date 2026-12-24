@@ -22,6 +22,7 @@
 #include "sbi-path.h"
 #include "namf-build.h"
 #include "mbs-join.h"
+#include "mbs-aoi.h"
 #include "mbs-subsc.h"
 #include "mbs-redirect.h"
 #include "mbs-features.h"
@@ -1280,6 +1281,67 @@ bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *res
     }
 
     rc = ogs_sbi_send_request_to_client(client, mbs_data_unsubscribe_cb, request, NULL);
+    ogs_expect(rc == true);
+
+    ogs_sbi_request_free(request);
+
+    return rc;
+}
+
+bool smf_sbi_send_amf_event_subscribe(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
+{
+    ogs_sbi_discovery_option_t *discovery_option = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(aoi);
+
+    /* the AMF that serves the UE holds the subscription */
+    if (sess->amf_nf_id) {
+        discovery_option = ogs_sbi_discovery_option_new();
+        ogs_assert(discovery_option);
+        ogs_sbi_discovery_option_set_target_nf_instance_id(discovery_option, sess->amf_nf_id);
+    }
+
+    return smf_sbi_discover_and_send(OpenAPI_service_name_namf_evts, discovery_option,
+            smf_namf_evts_build_subscribe, sess, NULL, SMF_MBS_AOI_STATE_SUBSCRIBE(aoi), aoi) == OGS_OK;
+}
+
+static int amf_event_unsubscribe_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "amf_event_unsubscribe_cb() failed [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+
+    /* a successful unsubscribe is answered with 204.
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 5.3.2.3.1. */
+    if (response->status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+        ogs_warn("Namf_EventExposure_Unsubscribe [%s] failed [%d]", response->h.uri ? response->h.uri : "", response->status);
+    else
+        ogs_debug("Area Of Interest subscription removed at the AMF [%s]", response->h.uri ? response->h.uri : "");
+
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+bool smf_sbi_send_amf_event_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri)
+{
+    bool rc;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(client);
+    ogs_assert(resource_uri);
+
+    request = smf_namf_evts_build_unsubscribe(resource_uri);
+    if (!request) {
+        ogs_error("smf_namf_evts_build_unsubscribe() failed");
+        return false;
+    }
+
+    rc = ogs_sbi_send_request_to_client(client, amf_event_unsubscribe_cb, request, NULL);
     ogs_expect(rc == true);
 
     ogs_sbi_request_free(request);

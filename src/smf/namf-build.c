@@ -22,6 +22,7 @@
 #include "ngap-build.h"
 #include "sbi-path.h"
 #include "mbs-join.h"
+#include "mbs-aoi.h"
 
 ogs_sbi_request_t *smf_namf_comm_build_n1_n2_message_transfer(
         smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param)
@@ -844,6 +845,113 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
     OpenAPI_mbs_n2_message_transfer_req_data_free(ReqData);
     /* the request holds a copy of the part */
     ogs_pkbuf_free(n2_pkbuf);
+
+    return request;
+}
+
+ogs_sbi_request_t *smf_namf_evts_build_subscribe(smf_sess_t *sess, void *data)
+{
+    smf_mbs_aoi_t *aoi = data;
+    smf_ue_t *smf_ue = NULL;
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    ogs_sbi_server_t *server = NULL;
+    ogs_sbi_header_t header;
+    OpenAPI_amf_create_event_subscription_t CreateEventSubscription;
+    OpenAPI_amf_event_subscription_t EventSubscription;
+    OpenAPI_amf_event_mode_t Options;
+    OpenAPI_amf_event_t Event;
+    OpenAPI_list_t *event_list = NULL;
+    OpenAPI_list_t *area_list = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    char sess_id_str[16], serial_str[16];
+    char *notify_uri = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(aoi);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+    if (!smf_ue->supi) {
+        ogs_error("Namf_EventExposure_Subscribe: the UE has no SUPI");
+        return NULL;
+    }
+
+    area_list = smf_mbs_aoi_event_area_list(aoi);
+    if (!area_list) {
+        ogs_error("Namf_EventExposure_Subscribe: no MBS service area to subscribe for the MBS session");
+        return NULL;
+    }
+
+    server = ogs_sbi_server_first();
+    ogs_assert(server);
+    ogs_snprintf(sess_id_str, sizeof(sess_id_str), "%d", (int)sess->id);
+    ogs_snprintf(serial_str, sizeof(serial_str), "%u", (unsigned)aoi->serial);
+
+    memset(&header, 0, sizeof(header));
+    header.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_namf_evts);
+    header.api.version = (char *)OGS_SBI_API_V1;
+    header.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_AOI_NOTIFY;
+    header.resource.component[1] = sess_id_str;
+    notify_uri = ogs_sbi_server_uri(server, &header);
+    ogs_assert(notify_uri);
+
+    memset(&Event, 0, sizeof(Event));
+    Event.type = OpenAPI_amf_event_type_PRESENCE_IN_AOI_REPORT;
+    Event.is_immediate_flag = true;
+    Event.immediate_flag = true;
+    Event.area_list = area_list;
+    event_list = OpenAPI_list_create();
+    ogs_assert(event_list);
+    OpenAPI_list_add(event_list, &Event);
+
+    /* no options is a ONE_TIME subscription: the SMF wants every change of the presence */
+    memset(&Options, 0, sizeof(Options));
+    Options.trigger = OpenAPI_amf_event_trigger_CONTINUOUS;
+
+    memset(&EventSubscription, 0, sizeof(EventSubscription));
+    EventSubscription.event_list = event_list;
+    EventSubscription.event_notify_uri = notify_uri;
+    EventSubscription.notify_correlation_id = serial_str;
+    EventSubscription.nf_id = NF_INSTANCE_ID(ogs_sbi_self()->nf_instance);
+    EventSubscription.supi = smf_ue->supi;
+    EventSubscription.options = &Options;
+
+    memset(&CreateEventSubscription, 0, sizeof(CreateEventSubscription));
+    CreateEventSubscription.subscription = &EventSubscription;
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_namf_evts);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS;
+    message.AmfCreateEventSubscription = &CreateEventSubscription;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    /* the lists and their items are the caller's own structures, the areas are the only heap */
+    OpenAPI_list_free(event_list);
+    OpenAPI_list_for_each(area_list, node)
+        OpenAPI_amf_event_area_free(node->data);
+    OpenAPI_list_free(area_list);
+    ogs_free(notify_uri);
+
+    return request;
+}
+
+ogs_sbi_request_t *smf_namf_evts_build_unsubscribe(const char *resource_uri)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(resource_uri);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_DELETE;
+    message.h.uri = (char *)resource_uri;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
 
     return request;
 }

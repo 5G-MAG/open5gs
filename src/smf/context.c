@@ -37,6 +37,7 @@
 #include "mbs-update.h"
 #include "mbs-session-id.h"
 #include "mbs-join.h"
+#include "mbs-aoi.h"
 #include "mbs-nas.h"
 
 static smf_context_t self;
@@ -2838,6 +2839,7 @@ void smf_sess_remove(smf_sess_t *sess)
     OGS_NAS_CLEAR_DATA(&sess->nas.ue_epco);
 
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
+    smf_mbs_aoi_sess_removed(sess);
 
     smf_iptv_sess_final(sess);
 
