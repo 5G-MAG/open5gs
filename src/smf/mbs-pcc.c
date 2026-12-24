@@ -270,7 +270,8 @@ void smf_mbs_pcc_result_clear(smf_mbs_pcc_result_t *result)
 
 /* Why: the decision adds, modifies or removes rules and decisions; a map entry of null removes it.
  * Basis: 3GPP TS 29.537 V19.4.0, clauses 5.2.2.3.2 and 5.2.3.2.2. */
-static void apply_decision(smf_mbs_pcc_t *pcc, OpenAPI_mbs_policy_decision_t *decision, smf_mbs_pcc_result_t *result)
+static void apply_decision(smf_mbs_pcc_t *pcc, OpenAPI_mbs_policy_decision_t *decision, smf_mbs_pcc_result_t *result,
+        bool removals_only)
 {
     OpenAPI_lnode_t *node;
 
@@ -281,6 +282,21 @@ static void apply_decision(smf_mbs_pcc_t *pcc, OpenAPI_mbs_policy_decision_t *de
             ogs_list_remove(&pcc->rules, rule);
             rule_free(rule);
         }
+    }
+    if (removals_only) {
+        /* only the removal of rules: nothing else of the decision is applied */
+        if (decision->mbs_pcc_rules) {
+            OpenAPI_list_for_each(decision->mbs_pcc_rules, node) {
+                OpenAPI_map_t *pair = node->data;
+                pcc_rule_t *rule;
+
+                if (!pair || !pair->key || pair->value || !(rule = rule_find(pcc, pair->key)))
+                    continue;
+                ogs_list_remove(&pcc->rules, rule);
+                rule_free(rule);
+            }
+        }
+        return;
     }
     if (decision->mbs_qos_decs) {
         OpenAPI_list_for_each(decision->mbs_qos_decs, node) {
@@ -854,8 +870,9 @@ static bool flows_fit(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, bool anno
     return smf_mbs_sess_flows_fit(mbs_sess, new_flows, announced);
 }
 
-bool smf_mbs_pcc_install(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t *decision,
-        smf_mbs_pcc_result_t *result, bool replace_flows)
+/* Installs the decision, or with \p removals_only only the removal of the rules that it asks for */
+static bool install_attempt(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t *decision,
+        smf_mbs_pcc_result_t *result, bool replace_flows, bool removals_only)
 {
     smf_mbs_pcc_t *work;
     ogs_list_t bound, flows;
@@ -869,7 +886,7 @@ bool smf_mbs_pcc_install(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t
         return true;
 
     work = pcc_copy(mbs_sess->pcc);
-    apply_decision(work, decision, result);
+    apply_decision(work, decision, result, removals_only);
     ogs_list_init(&bound);
     ogs_list_init(&flows);
     bind_rules(work, mbs_sess->pcc, &bound, result);
@@ -952,6 +969,53 @@ bool smf_mbs_pcc_install(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t
     pcc_destroy(mbs_sess->pcc);
     mbs_sess->pcc = work;
     result->decision_applied = true;
+    return true;
+}
+
+/* Whether the decision removes a rule that the session has */
+static bool decision_removes_a_rule(const smf_mbs_pcc_t *pcc, const OpenAPI_mbs_policy_decision_t *decision)
+{
+    OpenAPI_lnode_t *node;
+
+    if (!pcc)
+        return false;
+    if (decision->is_mbs_pcc_rules_null && ogs_list_first(&pcc->rules))
+        return true;
+    if (decision->mbs_pcc_rules)
+        OpenAPI_list_for_each(decision->mbs_pcc_rules, node) {
+            OpenAPI_map_t *pair = node->data;
+
+            if (pair && pair->key && !pair->value && rule_find((smf_mbs_pcc_t *)pcc, pair->key))
+                return true;
+        }
+    return false;
+}
+
+bool smf_mbs_pcc_install(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t *decision,
+        smf_mbs_pcc_result_t *result, bool replace_flows)
+{
+    smf_mbs_pcc_result_t kept;
+    smf_mbs_pcc_failure_t *failure, *next;
+
+    if (install_attempt(mbs_sess, decision, result, replace_flows, false))
+        return true;
+    if (!decision || !decision_removes_a_rule(mbs_sess->pcc, decision))
+        return false;
+
+    /* Why: the removal of a rule does not fail because the other rules of the decision do not fit, it is retained and done
+     * with the rules that stay; the rules that do not fit are reported as failed (a removal that needs flows of the service
+     * information that do not fit with the flows that go is not done, it is left as the decision as a whole).
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+    if (!install_attempt(mbs_sess, decision, &kept, replace_flows, true)) {
+        smf_mbs_pcc_result_clear(&kept);
+        return false;
+    }
+    result->flow_change = kept.flow_change;
+    result->flows_changed = kept.flows_changed;
+    result->decision_applied = true;
+    ogs_list_for_each_safe(&kept.failures, next, failure)
+        failure_add(result, failure->rule_id, failure->status, failure->code);
+    smf_mbs_pcc_result_clear(&kept);
     return true;
 }
 
