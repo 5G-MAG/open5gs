@@ -807,6 +807,8 @@ bool pcf_npcf_smpolicycontrol_handle_create(pcf_sess_t *sess,
             sess->home.presence == true ? &sess->home.plmn_id : NULL,
             &sess->s_nssai, PCF_METR_CTR_PA_POLICYSMASSOREQ, 1);
 
+    pcf_iptv_sess_set_groups(sess, SmPolicyContextData->inter_grp_ids);
+
     if (SmPolicyContextData->subs_sess_ambr)
         sess->subscribed_sess_ambr = OpenAPI_ambr_copy(
             sess->subscribed_sess_ambr, SmPolicyContextData->subs_sess_ambr);

@@ -72,6 +72,41 @@ void pcf_iptv_rules_to_decision(const pcf_iptv_rules_t *rules, const pcf_iptv_ru
 
 void pcf_iptv_rules_clear(pcf_iptv_rules_t *rules);
 
+/* ---- the SM policy association of a PDU session ---------------------------------------------------------------------------- */
+
+struct pcf_sess_s;
+
+/* The IPTV service applies to the SM policy association: the WWC feature is negotiated with the SMF */
+bool pcf_iptv_is_wanted(const struct pcf_sess_s *sess);
+
+/* The queries of the IPTV Configurations of the UDR while the association is established: the ones of the SUPI, then those of the
+ * Internal Group Ids when the SMF named any; pcf_iptv_sess_next_query() says which is next and marks it as made */
+typedef enum {
+    PCF_IPTV_QUERY_NONE = 0,
+    PCF_IPTV_QUERY_SUPI,
+    PCF_IPTV_QUERY_GROUPS,
+} pcf_iptv_query_e;
+
+pcf_iptv_query_e pcf_iptv_sess_next_query(struct pcf_sess_s *sess);
+
+/* The Internal Group Ids that the SMF gave (a list of text); they are what the query of the groups asks for */
+void pcf_iptv_sess_set_groups(struct pcf_sess_s *sess, const OpenAPI_list_t *inter_grp_ids);
+
+/* The IptvConfigData that a query returned: the items move into the session and \p configs is emptied */
+void pcf_iptv_sess_add_configs(struct pcf_sess_s *sess, OpenAPI_list_t *configs);
+
+/* The rules of the configurations that apply to the session (they name its DNN and S-NSSAI, or neither); the configurations are freed */
+void pcf_iptv_sess_make_rules(struct pcf_sess_s *sess);
+
+/*
+ * What the response to the creation of the association has for the IPTV service: the rules in the decision, and the policy control
+ * request triggers 5G_RG_JOIN and 5G_RG_LEAVE (to \p triggers, a list of the trigger values) when there are rules.
+ */
+void pcf_iptv_sess_to_decision(struct pcf_sess_s *sess, OpenAPI_list_t *pcc_rules, OpenAPI_sm_policy_decision_t *decision,
+        OpenAPI_list_t *triggers);
+
+void pcf_iptv_sess_clear(struct pcf_sess_s *sess);
+
 #ifdef __cplusplus
 }
 #endif

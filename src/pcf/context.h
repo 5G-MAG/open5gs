@@ -25,6 +25,7 @@
 #include "ogs-sbi.h"
 #include "mbs-policy.h"
 #include "mbs-sbi.h"
+#include "iptv.h"
 #include "ogs-dbi.h"
 
 #include "pcf-sm.h"
@@ -208,6 +209,18 @@ struct pcf_sess_s {
 
     OpenAPI_ambr_t *subscribed_sess_ambr;
     OpenAPI_subscribed_default_qos_t *subscribed_default_qos;
+
+    /*
+     * The IPTV service (TS 29.512 V19.7.0 annex C): the Multicast Access Control rules that the SMF has, the IptvConfigData fetched from the
+     * UDR while the SM policy association is established, and the Internal Group Ids of the UE (the comma separated text of the query).
+     */
+    struct {
+        pcf_iptv_rules_t rules;
+        OpenAPI_list_t *configs;
+        char *inter_grp_ids;
+        bool supi_fetched;
+        bool group_fetched;
+    } iptv;
 
     ogs_list_t app_list;
 

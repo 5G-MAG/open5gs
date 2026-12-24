@@ -33,6 +33,10 @@ bool pcf_nudr_dr_handle_query_am_data(
 bool pcf_nudr_dr_handle_query_sm_data(
     pcf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
+/* The answer of the UDR to a query of the IPTV Configurations while the SM policy association is established */
+bool pcf_nudr_dr_handle_query_iptv_config(
+    pcf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
 #ifdef __cplusplus
 }
 #endif

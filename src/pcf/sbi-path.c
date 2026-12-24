@@ -584,6 +584,9 @@ bool pcf_sbi_send_smpolicycontrol_create_response(
         ogs_sbi_decision_add_qos_data(QosDecisionList, pcc_rule);
     }
 
+    /* the Multicast Access Control rules of the IPTV service, and the triggers to report the joins and the leaves */
+    pcf_iptv_sess_to_decision(sess, PccRuleList, &SmPolicyDecision, PolicyCtrlReqTriggers);
+
     if (PccRuleList->count)
         SmPolicyDecision.pcc_rules = PccRuleList;
 
@@ -662,6 +665,7 @@ bool pcf_sbi_send_smpolicycontrol_create_response(
         }
     }
     OpenAPI_list_free(QosDecisionList);
+    ogs_sbi_decision_free_traffic_control(&SmPolicyDecision);
 
     OpenAPI_list_free(PolicyCtrlReqTriggers);
 

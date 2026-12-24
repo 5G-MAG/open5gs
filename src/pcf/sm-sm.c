@@ -332,6 +332,10 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                 END
                 break;
 
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA)
+                pcf_nudr_dr_handle_query_iptv_config(sess, stream, message);
+                break;
+
             DEFAULT
                 ogs_error("[%s:%d] Invalid resource name [%s]",
                         pcf_ue_sm->supi, sess->psi,

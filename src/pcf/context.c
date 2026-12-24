@@ -795,6 +795,9 @@ pcf_sess_t *pcf_sess_add(pcf_ue_sm_t *pcf_ue_sm, uint8_t psi)
             OGS_SBI_NPCF_SMPOLICYCONTROL_MPX_MEDIA);
     OGS_SBI_FEATURES_HI_SET(sess->smpolicycontrol_features_hi,
             OGS_SBI_NPCF_SMPOLICYCONTROL_TRAFFIC_CHAR_CHANGE);
+    /* the Multicast Access Control information of the IPTV service (TS 29.512 V19.7.0 clause C.3.6.1) */
+    OGS_SBI_FEATURES_SET(sess->smpolicycontrol_features,
+            OGS_SBI_NPCF_SMPOLICYCONTROL_WWC);
 
     OGS_SBI_FEATURES_SET(sess->management_features,
             OGS_SBI_NBSF_MANAGEMENT_BINDING_UPDATE);
@@ -886,6 +889,8 @@ void pcf_sess_remove(pcf_sess_t *sess)
         OpenAPI_ambr_free(sess->subscribed_sess_ambr);
     if (sess->subscribed_default_qos)
         OpenAPI_subscribed_default_qos_free(sess->subscribed_default_qos);
+
+    pcf_iptv_sess_clear(sess);
 
     ogs_pool_id_free(&pcf_sess_pool, sess);
 }

@@ -32,6 +32,10 @@ ogs_sbi_request_t *pcf_nudr_dr_build_query_am_data(
 ogs_sbi_request_t *pcf_nudr_dr_build_query_sm_data(
         pcf_sess_t *sess, void *data);
 
+/* The query of the IPTV Configurations of the SUPI of the session, or of its Internal Group Ids (\p data is the pcf_iptv_query_e) */
+ogs_sbi_request_t *pcf_nudr_dr_build_query_iptv_config(
+        pcf_sess_t *sess, void *data);
+
 #ifdef __cplusplus
 }
 #endif

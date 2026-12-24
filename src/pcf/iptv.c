@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "context.h"
 #include "iptv.h"
 
 /* A multicast channel of the Multicast Access Control information: the group, its source when it has one, and the status */
@@ -265,4 +266,154 @@ void pcf_iptv_rules_clear(pcf_iptv_rules_t *rules)
     if (rules->rule)
         ogs_free(rules->rule);
     memset(rules, 0, sizeof(*rules));
+}
+
+/* ---- the SM policy association of a PDU session ---------------------------------------------------------------------------- */
+
+bool pcf_iptv_is_wanted(const pcf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    return OGS_SBI_FEATURES_IS_SET(sess->smpolicycontrol_features, OGS_SBI_NPCF_SMPOLICYCONTROL_WWC);
+}
+
+pcf_iptv_query_e pcf_iptv_sess_next_query(pcf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    if (!pcf_iptv_is_wanted(sess))
+        return PCF_IPTV_QUERY_NONE;
+    if (!sess->iptv.supi_fetched) {
+        sess->iptv.supi_fetched = true;
+        return PCF_IPTV_QUERY_SUPI;
+    }
+    if (!sess->iptv.group_fetched && sess->iptv.inter_grp_ids) {
+        sess->iptv.group_fetched = true;
+        return PCF_IPTV_QUERY_GROUPS;
+    }
+    return PCF_IPTV_QUERY_NONE;
+}
+
+void pcf_iptv_sess_set_groups(pcf_sess_t *sess, const OpenAPI_list_t *inter_grp_ids)
+{
+    OpenAPI_lnode_t *node = NULL;
+    char *text = NULL;
+
+    ogs_assert(sess);
+
+    if (sess->iptv.inter_grp_ids)
+        ogs_free(sess->iptv.inter_grp_ids);
+    sess->iptv.inter_grp_ids = NULL;
+
+    OpenAPI_list_for_each((OpenAPI_list_t *)inter_grp_ids, node) {
+        char *joined = NULL;
+
+        if (!node->data)
+            continue;
+        joined = text ? ogs_msprintf("%s,%s", text, (char *)node->data) : ogs_strdup(node->data);
+        ogs_assert(joined);
+        if (text)
+            ogs_free(text);
+        text = joined;
+    }
+    sess->iptv.inter_grp_ids = text;
+}
+
+void pcf_iptv_sess_add_configs(pcf_sess_t *sess, OpenAPI_list_t *configs)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(sess);
+
+    if (!sess->iptv.configs) {
+        sess->iptv.configs = OpenAPI_list_create();
+        ogs_assert(sess->iptv.configs);
+    }
+    OpenAPI_list_for_each(configs, node) {
+        if (node->data) {
+            OpenAPI_list_add(sess->iptv.configs, node->data);
+            node->data = NULL;
+        }
+    }
+}
+
+/* A configuration applies to the PDU session when the DNN and the S-NSSAI that it names, if it names them, are those of the session */
+static bool config_applies(const pcf_sess_t *sess, const OpenAPI_iptv_config_data_t *config)
+{
+    if (config->dnn && sess->dnn && ogs_strcasecmp(config->dnn, sess->dnn) != 0 &&
+            !(sess->full_dnn && ogs_strcasecmp(config->dnn, sess->full_dnn) == 0))
+        return false;
+    if (config->snssai) {
+        ogs_s_nssai_t s_nssai;
+
+        s_nssai.sst = config->snssai->sst;
+        s_nssai.sd = ogs_s_nssai_sd_from_string(config->snssai->sd);
+        if (s_nssai.sst != sess->s_nssai.sst || s_nssai.sd.v != sess->s_nssai.sd.v)
+            return false;
+    }
+    return true;
+}
+
+/*
+ * The Multicast Access Control information of the configurations for the SUPI and the Internal Group Ids of the PDU session is
+ * authorized when the session is established; a configuration that names a DNN or an S-NSSAI is for the sessions of that one only.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
+ */
+void pcf_iptv_sess_make_rules(pcf_sess_t *sess)
+{
+    OpenAPI_list_t *applicable = OpenAPI_list_create();
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(applicable);
+
+    OpenAPI_list_for_each(sess->iptv.configs, node) {
+        OpenAPI_iptv_config_data_t *config = node->data;
+
+        if (config && config_applies(sess, config))
+            OpenAPI_list_add(applicable, config);
+    }
+    pcf_iptv_rules_from_config(&sess->iptv.rules, applicable);
+    OpenAPI_list_free(applicable);
+
+    OpenAPI_list_for_each(sess->iptv.configs, node)
+        OpenAPI_iptv_config_data_free(node->data);
+    if (sess->iptv.configs)
+        OpenAPI_list_free(sess->iptv.configs);
+    sess->iptv.configs = NULL;
+}
+
+/*
+ * With Multicast Access Control rules the PCF subscribes to the reports of the joins and the leaves of the 5G-RG, as it has to know
+ * them to give the rights of a preview.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.4.2.
+ */
+void pcf_iptv_sess_to_decision(pcf_sess_t *sess, OpenAPI_list_t *pcc_rules, OpenAPI_sm_policy_decision_t *decision,
+        OpenAPI_list_t *triggers)
+{
+    ogs_assert(sess);
+    ogs_assert(triggers);
+
+    if (!sess->iptv.rules.num_of_rule)
+        return;
+
+    pcf_iptv_rules_to_decision(&sess->iptv.rules, NULL, pcc_rules, decision);
+    OpenAPI_list_add(triggers, (void *)OpenAPI_policy_control_request_trigger__5G_RG_JOIN);
+    OpenAPI_list_add(triggers, (void *)OpenAPI_policy_control_request_trigger__5G_RG_LEAVE);
+}
+
+void pcf_iptv_sess_clear(pcf_sess_t *sess)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(sess);
+
+    pcf_iptv_rules_clear(&sess->iptv.rules);
+    OpenAPI_list_for_each(sess->iptv.configs, node)
+        OpenAPI_iptv_config_data_free(node->data);
+    if (sess->iptv.configs)
+        OpenAPI_list_free(sess->iptv.configs);
+    if (sess->iptv.inter_grp_ids)
+        ogs_free(sess->iptv.inter_grp_ids);
+    memset(&sess->iptv, 0, sizeof(sess->iptv));
 }

@@ -1,7 +1,7 @@
 /*
  * Unit test of the IPTV service of the PCF (src/pcf/iptv.c): the PCC rules that the Multicast Access Control information of the UDR
  * becomes (TS 29.512 V19.7.0 clause C.3.6.1). The functions need no peer.
- * Cases of board 84: 619770dd815c, de53adca5fd8, e2f2aed58394 and f5f5372ff6e1. Runs on its own with `meson test pcf-iptv`.
+ * Cases of board 84: 619770dd815c, de53adca5fd8, e2f2aed58394, f5f5372ff6e1 and 09df40b7b66a. Runs on its own with `meson test pcf-iptv`.
  */
 
 #include <unistd.h>
@@ -9,7 +9,9 @@
 #include "ogs-core.h"
 #include "ogs-app.h"
 #include "ogs-sbi.h"
+#include "context.h"
 #include "iptv.h"
+#include "nudr-build.h"
 
 static int checks, failures;
 
@@ -345,6 +347,153 @@ static void test_removed_rules(void)
     configs_free(after);
 }
 
+/* A PDU session of the PCF for the SUPI, with the features that the SMF offered */
+static pcf_sess_t *make_session(const char *supi, bool wwc_offered)
+{
+    pcf_ue_sm_t *ue = pcf_ue_sm_find_by_supi((char *)supi);
+    pcf_sess_t *sess = NULL;
+
+    if (!ue)
+        ue = pcf_ue_sm_add((char *)supi);
+    ogs_assert(ue);
+    sess = pcf_sess_add(ue, 5);
+    ogs_assert(sess);
+    sess->dnn = ogs_strdup("iptv");
+    sess->s_nssai.sst = 1;
+    sess->s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    if (!wwc_offered)
+        sess->smpolicycontrol_features &= ~(1ULL << (OGS_SBI_NPCF_SMPOLICYCONTROL_WWC - 1));
+    return sess;
+}
+
+/*
+ * TS 29.512 V19.7.0 clause C.3.2.2: “If the PCF fetches the Multicast Access Control information from the UDR as defined in 3GPP TS 29.519 [15], the PCF shall authorize a PCC rule as defined in Annex C.3.6.1 and provision it to the SMF in the HTTP response message.”
+ * TS 29.512 V19.7.0 clause C.3.6.1: “If the "WWC" feature is supported by the SMF and PCF as defined in clause 5.8, when the PCF fetches the Multicast Access Control information from the UDR as defined in 3GPP TS 29.519 [15] applicable for a SUPI or Internal Group Id during the PDU session establishment or receives the notification of the Multicast Access Control information from the UDR as defined in 3GPP TS 29.519 [15] applicable for a SUPI(s) and/or Internal Group Id(s) and/or DNN/S-NSSAI combination(s) during the PDU session modification, the PCF authorizes the Multicast Access Control information.”
+ * TS 29.519 V19.9.0 clause 6.2.11.3.1: “Each element identifies a SUPI. The UDR shall return only Individual IPTV Configuration resource(s) that match one of the provided SUPI(s).”
+ * TS 29.519 V19.9.0 clause 6.2.11.3.1: “Each element identifies a group of users. The UDR shall return only Individual IPTV Configuration resource(s) that match one of the provided internal group ID(s).”
+ * The PCF fetches the IPTV Configurations of the SUPI, and those of the Internal Group Ids that the SMF named, when the WWC feature is
+ * negotiated, and not otherwise.
+ */
+static void test_fetch_09df40b7b66a(void)
+{
+    pcf_sess_t *sess = make_session("imsi-001010000000001", true);
+    OpenAPI_list_t *groups = OpenAPI_list_create();
+    ogs_sbi_request_t *request = NULL;
+    ogs_sbi_message_t message;
+
+    CHECK(pcf_iptv_is_wanted(sess));
+    CHECK_INT(PCF_IPTV_QUERY_SUPI, pcf_iptv_sess_next_query(sess));
+    CHECK_INT(PCF_IPTV_QUERY_NONE, pcf_iptv_sess_next_query(sess));
+
+    request = pcf_nudr_dr_build_query_iptv_config(sess, (void *)(intptr_t)PCF_IPTV_QUERY_SUPI);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("GET", request->h.method);
+        CHECK_STR("nudr-dr", request->h.service.name);
+        CHECK_STR("application-data", request->h.resource.component[0]);
+        CHECK_STR("iptvConfigData", request->h.resource.component[1]);
+        CHECK(request->h.resource.component[2] == NULL);
+        CHECK_STR("imsi-001010000000001", ogs_sbi_header_get(request->http.params, "supis"));
+        CHECK(ogs_sbi_header_get(request->http.params, "inter-group-ids") == NULL);
+        ogs_sbi_request_free(request);
+    }
+
+    /* the Internal Group Ids of the SMF: a query of their own after the one of the SUPI */
+    OpenAPI_list_add(groups, ogs_strdup("group-1"));
+    OpenAPI_list_add(groups, ogs_strdup("group-2"));
+    pcf_iptv_sess_set_groups(sess, groups);
+    CHECK_STR("group-1,group-2", sess->iptv.inter_grp_ids);
+    CHECK_INT(PCF_IPTV_QUERY_GROUPS, pcf_iptv_sess_next_query(sess));
+    CHECK_INT(PCF_IPTV_QUERY_NONE, pcf_iptv_sess_next_query(sess));
+    request = pcf_nudr_dr_build_query_iptv_config(sess, (void *)(intptr_t)PCF_IPTV_QUERY_GROUPS);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("group-1,group-2", ogs_sbi_header_get(request->http.params, "inter-group-ids"));
+        CHECK(ogs_sbi_header_get(request->http.params, "supis") == NULL);
+        ogs_sbi_request_free(request);
+    }
+    OpenAPI_clear_and_free_string_list(groups);
+    memset(&message, 0, sizeof(message));
+    pcf_sess_remove(sess);
+
+    /* without the WWC feature of the SMF there is no query */
+    sess = make_session("imsi-001010000000002", false);
+    CHECK(!pcf_iptv_is_wanted(sess));
+    CHECK_INT(PCF_IPTV_QUERY_NONE, pcf_iptv_sess_next_query(sess));
+    pcf_sess_remove(sess);
+}
+
+/*
+ * TS 29.512 V19.7.0 clause C.3.6.1: “For each impacted PDU Session that corresponds to the Multicast Access Control information, the PCF shall determine the PCC rule(s) that are generated based on the Multicast Access Control information as follows:”
+ * A configuration that names a DNN or an S-NSSAI is for the PDU sessions of that DNN or S-NSSAI; one that names neither is for all.
+ */
+static void test_rules_of_the_session_619770dd815c(void)
+{
+    pcf_sess_t *sess = make_session("imsi-001010000000003", true);
+    OpenAPI_list_t *configs = configs_from(
+        "[{\"supi\":\"imsi-001010000000003\",\"afAppId\":\"iptv\",\"suppFeat\":\"0\",\"multiAccCtrls\":{"
+            "\"a\":{\"multicastV4Addr\":\"232.1.1.1\",\"accStatus\":\"FULLY_ALLOWED\"}}},"
+         "{\"supi\":\"imsi-001010000000003\",\"dnn\":\"other\",\"afAppId\":\"iptv\",\"suppFeat\":\"0\",\"multiAccCtrls\":{"
+            "\"a\":{\"multicastV4Addr\":\"232.1.1.2\",\"accStatus\":\"FULLY_ALLOWED\"}}},"
+         "{\"supi\":\"imsi-001010000000003\",\"dnn\":\"iptv\",\"snssai\":{\"sst\":1},\"afAppId\":\"iptv\",\"suppFeat\":\"0\",\"multiAccCtrls\":{"
+            "\"a\":{\"multicastV4Addr\":\"232.1.1.3\",\"accStatus\":\"NO_ALLOWED\"}}},"
+         "{\"supi\":\"imsi-001010000000003\",\"snssai\":{\"sst\":2},\"afAppId\":\"iptv\",\"suppFeat\":\"0\",\"multiAccCtrls\":{"
+            "\"a\":{\"multicastV4Addr\":\"232.1.1.4\",\"accStatus\":\"FULLY_ALLOWED\"}}}]");
+    OpenAPI_list_t *triggers = OpenAPI_list_create();
+    OpenAPI_sm_policy_decision_t decision;
+    OpenAPI_list_t *pcc_rules = OpenAPI_list_create();
+    OpenAPI_lnode_t *node = NULL;
+    bool allowed = false;
+    int joins = 0, leaves = 0;
+
+    pcf_iptv_sess_add_configs(sess, configs);
+    configs_free(configs);
+    pcf_iptv_sess_make_rules(sess);
+    CHECK(pcf_iptv_rules_find(&sess->iptv.rules, NULL, "232.1.1.1", &allowed) && allowed);
+    CHECK(pcf_iptv_rules_find(&sess->iptv.rules, NULL, "232.1.1.3", &allowed) && !allowed);
+    CHECK(!pcf_iptv_rules_find(&sess->iptv.rules, NULL, "232.1.1.2", &allowed));
+    CHECK(!pcf_iptv_rules_find(&sess->iptv.rules, NULL, "232.1.1.4", &allowed));
+    CHECK(sess->iptv.configs == NULL);
+
+    /* the response to the creation has the rules, and arms the reports of the joins and the leaves */
+    memset(&decision, 0, sizeof(decision));
+    pcf_iptv_sess_to_decision(sess, pcc_rules, &decision, triggers);
+    CHECK_INT(2, pcc_rules->count);
+    CHECK(decision.traff_cont_decs && decision.traff_cont_decs->count == 2);
+    OpenAPI_list_for_each(triggers, node) {
+        if ((OpenAPI_policy_control_request_trigger_e)(intptr_t)node->data == OpenAPI_policy_control_request_trigger__5G_RG_JOIN)
+            joins++;
+        if ((OpenAPI_policy_control_request_trigger_e)(intptr_t)node->data == OpenAPI_policy_control_request_trigger__5G_RG_LEAVE)
+            leaves++;
+    }
+    CHECK_INT(1, joins);
+    CHECK_INT(1, leaves);
+    OpenAPI_list_for_each(pcc_rules, node) {
+        OpenAPI_map_t *map = node->data;
+
+        ogs_sbi_free_pcc_rule(map->value);
+        ogs_free(map);
+    }
+    OpenAPI_list_free(pcc_rules);
+    ogs_sbi_decision_free_traffic_control(&decision);
+    OpenAPI_list_free(triggers);
+    pcf_sess_remove(sess);
+
+    /* a session with no rule has no PCC rule and no trigger of the service */
+    sess = make_session("imsi-001010000000004", true);
+    triggers = OpenAPI_list_create();
+    pcc_rules = OpenAPI_list_create();
+    memset(&decision, 0, sizeof(decision));
+    pcf_iptv_sess_make_rules(sess);
+    pcf_iptv_sess_to_decision(sess, pcc_rules, &decision, triggers);
+    CHECK_INT(0, pcc_rules->count);
+    CHECK_INT(0, triggers->count);
+    CHECK(decision.traff_cont_decs == NULL);
+    OpenAPI_list_free(pcc_rules);
+    OpenAPI_list_free(triggers);
+    pcf_sess_remove(sess);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-iptv-test-XXXXXX";
@@ -366,7 +515,9 @@ int main(void)
     rmdir(dir);
 
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_ERROR);
+    ogs_local_conf()->time.message.duration = ogs_time_from_msec(10000);
     ogs_sbi_message_init(32, 32);
+    pcf_context_init();
 
     test_rules_619770dd815c_de53adca5fd8();
     test_traffic_control_e2f2aed58394_f5f5372ff6e1();
@@ -374,7 +525,10 @@ int main(void)
     test_entries();
     test_many_channels();
     test_removed_rules();
+    test_fetch_09df40b7b66a();
+    test_rules_of_the_session_619770dd815c();
 
+    pcf_context_final();
     ogs_sbi_message_final();
     printf("pcf-iptv: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

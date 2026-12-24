@@ -186,6 +186,53 @@ cleanup:
     return false;
 }
 
+/*
+ * The SM policy association is established with what the UDR holds for the PDU session: the Multicast Access Control information of the
+ * IPTV service, when the WWC feature is negotiated, comes before the registration at the BSF.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.2.2.
+ */
+static int next_step_of_the_establishment(pcf_sess_t *sess, ogs_sbi_stream_t *stream)
+{
+    pcf_iptv_query_e query = pcf_iptv_sess_next_query(sess);
+
+    if (query != PCF_IPTV_QUERY_NONE)
+        return pcf_sess_sbi_discover_and_send(
+                OpenAPI_service_name_nudr_dr, NULL,
+                pcf_nudr_dr_build_query_iptv_config,
+                sess, stream, (void *)(intptr_t)query);
+
+    pcf_iptv_sess_make_rules(sess);
+    return pcf_sess_sbi_discover_and_send(
+            OpenAPI_service_name_nbsf_management, NULL,
+            pcf_nbsf_management_build_register,
+            sess, stream, NULL);
+}
+
+bool pcf_nudr_dr_handle_query_iptv_config(
+    pcf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    pcf_ue_sm_t *pcf_ue_sm = NULL;
+    int r;
+
+    ogs_assert(sess);
+    pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
+    ogs_assert(pcf_ue_sm);
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_OK && recvmsg->IptvConfigDataList)
+        pcf_iptv_sess_add_configs(sess, recvmsg->IptvConfigDataList);
+    else
+        /* the policy goes on without the information: the channels are not allowed, as the default of mulAccCtrl is */
+        ogs_warn("[%s:%d] No IPTV configuration from the UDR [%d]", pcf_ue_sm->supi, sess->psi, recvmsg->res_status);
+
+    r = next_step_of_the_establishment(sess, stream);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+
+    return r == OGS_OK;
+}
+
 bool pcf_nudr_dr_handle_query_sm_data(
     pcf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -213,10 +260,7 @@ bool pcf_nudr_dr_handle_query_sm_data(
             goto cleanup;
         }
 
-        r = pcf_sess_sbi_discover_and_send(
-                    OpenAPI_service_name_nbsf_management, NULL,
-                    pcf_nbsf_management_build_register,
-                    sess, stream, NULL);
+        r = next_step_of_the_establishment(sess, stream);
         ogs_expect(r == OGS_OK);
         ogs_assert(r != OGS_ERROR);
 
