@@ -336,6 +336,22 @@ void smf_5gc_n4_handle_session_modification_response(
         }
     }
 
+    /* The rules of the IPTV service were replaced: the old ones leave the session when the UPF accepted the request, the new ones when it did not */
+    if (flags & OGS_PFCP_MODIFY_IPTV) {
+        ogs_pfcp_xact_commit(xact);
+        if (!sess) {
+            ogs_error("No Context");
+            return;
+        }
+        if (rsp->cause.presence && rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+            ogs_warn("PFCP Cause [%d] : IPTV rules not accepted", rsp->cause.u8);
+            smf_iptv_rollback(sess);
+        } else {
+            smf_iptv_commit(sess);
+        }
+        return;
+    }
+
     /* The ECN marking for L4S of a QER: nothing to read in the answer */
     if (flags & OGS_PFCP_MODIFY_L4S) {
         ogs_pfcp_xact_commit(xact);

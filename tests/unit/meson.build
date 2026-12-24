@@ -371,6 +371,14 @@ smf_n4_unit_exe = executable('smf-n4',
 
 test('smf-n4', smf_n4_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_iptv_unit_exe = executable('smf-iptv',
+    sources : files('smf-iptv-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-iptv', smf_iptv_unit_exe, is_parallel : false, suite: 'unit')
+
 upf_mbs_tunnel_unit_exe = executable('upf-mbs-tunnel',
     sources : files('upf-mbs-tunnel-test.c'),
     include_directories : include_directories('../../src/upf'),

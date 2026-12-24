@@ -196,6 +196,7 @@ void smf_context_final(void)
     smf_mbs_ngran_restoration_remove_all();
     smf_mbs_sess_remove_all();
     smf_tmgi_remove_all();
+    smf_iptv_config_final();
 
     if (self.nid) {
         ogs_free(self.nid);
@@ -1453,6 +1454,10 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
+                } else if (!strcmp(smf_key, "iptv")) {
+                    /* the IPTV service of the PDU sessions of a 5G-RG (src/smf/iptv.c) */
+                    if (smf_iptv_parse_config(&smf_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(smf_key, "mbsUpfDiscovery")) {
                     /* Off unless `enabled: true`; the period of the discovery (seconds) is the operator's and required with it.
                      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.3. */
@@ -2833,6 +2838,8 @@ void smf_sess_remove(smf_sess_t *sess)
     OGS_NAS_CLEAR_DATA(&sess->nas.ue_epco);
 
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
+
+    smf_iptv_sess_final(sess);
 
     for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
         OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);

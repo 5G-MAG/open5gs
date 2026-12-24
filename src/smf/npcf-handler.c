@@ -82,6 +82,22 @@ static void mpx_text(char *to, OpenAPI_list_t *list)
     copy_json_text(to, OGS_MPX_INFO_LEN, array);
 }
 
+/* The Multicast Access Control rules of the PCF changed for a PDU session that is up: the UPF gets the rules of the new access */
+static void iptv_apply_access_rules(smf_sess_t *sess)
+{
+    smf_bearer_t *qos_flow = NULL;
+
+    if (!sess->iptv.rules_changed || !sess->upf_n4_seid || !smf_iptv_is_used_for(sess))
+        return;
+
+    qos_flow = smf_default_bearer_in_sess(sess);
+    if (!qos_flow)
+        return;
+
+    if (smf_iptv_provision(sess, qos_flow))
+        ogs_expect(OGS_OK == smf_5gc_pfcp_send_iptv_request(sess));
+}
+
 static void update_authorized_pcc_rule_and_qos(
         smf_sess_t *sess, OpenAPI_sm_policy_decision_t *SmPolicyDecision)
 {
@@ -283,6 +299,7 @@ static void update_authorized_pcc_rule_and_qos(
 
             PccRule = PccRuleMap->value;
             if (!PccRule) {
+                smf_iptv_access_rule_remove(sess, PccRuleMap->key);
                 pcc_rule->type = OGS_PCC_RULE_TYPE_REMOVE;
                 pcc_rule->id = ogs_strdup(PccRuleMap->key);
                 ogs_assert(pcc_rule->id);
@@ -290,6 +307,9 @@ static void update_authorized_pcc_rule_and_qos(
                 sess->policy.num_of_pcc_rule++;
                 continue;
             }
+
+            if (smf_iptv_pcc_rule(sess, SmPolicyDecision, PccRule))
+                continue;
 
             if (!PccRule->ref_qos_data) {
                 ogs_error("No RefQosData");
@@ -846,6 +866,7 @@ bool smf_npcf_smpolicycontrol_handle_create(
     }
 
     /* Remove all previous QoS flow */
+    smf_iptv_remove(sess);
     smf_bearer_remove_all(sess);
 
     /* Setup Default QoS flow */
@@ -1046,6 +1067,9 @@ bool smf_npcf_smpolicycontrol_handle_create(
     cp2up_pdr->precedence = OGS_PFCP_CP2UP_PDR_PRECEDENCE;
     up2cp_pdr->precedence = OGS_PFCP_UP2CP_PDR_PRECEDENCE;
 
+    /* A PDU session used for IPTV: the UL IGMP and MLD traffic and the DL IP multicast traffic are controlled by rules of the UPF */
+    smf_iptv_provision(sess, qos_flow);
+
     ogs_assert(OGS_OK ==
             smf_5gc_pfcp_send_session_establishment_request(sess, stream, 0));
 
@@ -1084,6 +1108,7 @@ bool smf_npcf_smpolicycontrol_handle_update_notify(
 
     /* Update authorized PCC rule & QoS */
     update_authorized_pcc_rule_and_qos(sess, SmPolicyDecision);
+    iptv_apply_access_rules(sess);
 
     ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
 

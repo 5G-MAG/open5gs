@@ -526,9 +526,9 @@ void ogs_pfcp_build_create_pdr(
     }
 
     ogs_assert(pdr->num_of_urr <= OGS_ARRAY_SIZE(message->urr_id));
-    for (i = 0; i < pdr->num_of_urr; i++) {
-        message->urr_id[i].presence = 1;
-        message->urr_id[i].u32 = pdr->urr[i]->id;
+    for (j = 0; j < pdr->num_of_urr; j++) {
+        message->urr_id[j].presence = 1;
+        message->urr_id[j].u32 = pdr->urr[j]->id;
     }
 
     ogs_pfcp_build_pdr_qer_ids(message->qer_id, OGS_ARRAY_SIZE(message->qer_id), pdr);

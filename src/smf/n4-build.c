@@ -855,6 +855,65 @@ ogs_pkbuf_t *smf_n4_build_l4s_request(
     return pkbuf;
 }
 
+/*
+ * The PDRs, FARs and the URR of the IPTV service that the UPF has are removed and the new ones are created, as the Multicast Access
+ * Control rules of the PCF changed. The IDs of the new rules are not those of the old ones.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25.
+ */
+ogs_pkbuf_t *smf_n4_build_iptv_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    smf_iptv_sess_t *iptv = NULL;
+    int i;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+    iptv = &sess->iptv;
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    ogs_pfcp_pdrbuf_init();
+
+    for (i = 0; i < iptv->num_of_old_pdr; i++) {
+        req->remove_pdr[i].presence = 1;
+        req->remove_pdr[i].pdr_id.presence = 1;
+        req->remove_pdr[i].pdr_id.u16 = iptv->old_pdr[i]->id;
+    }
+    for (i = 0; i < iptv->num_of_old_far; i++) {
+        req->remove_far[i].presence = 1;
+        req->remove_far[i].far_id.presence = 1;
+        req->remove_far[i].far_id.u32 = iptv->old_far[i]->id;
+    }
+    if (iptv->old_urr) {
+        req->remove_urr[0].presence = 1;
+        req->remove_urr[0].urr_id.presence = 1;
+        req->remove_urr[0].urr_id.u32 = iptv->old_urr->id;
+    }
+
+    for (i = 0; i < iptv->num_of_pdr; i++)
+        ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, iptv->pdr[i]);
+    for (i = 0; i < iptv->num_of_far; i++)
+        ogs_pfcp_build_create_far(&req->create_far[i], i, iptv->far[i]);
+    if (iptv->urr)
+        ogs_pfcp_build_create_urr(&req->create_urr[0], 0, iptv->urr);
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    ogs_pfcp_pdrbuf_clear();
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
 ogs_pkbuf_t *smf_n4_build_session_deletion_request(
         uint8_t type, smf_sess_t *sess)
 {

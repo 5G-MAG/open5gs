@@ -336,6 +336,8 @@ bool smf_nudm_sdm_unsubscribe_mbs_data(smf_ue_t *smf_ue);
 typedef struct smf_bearer_s smf_bearer_t;
 typedef struct smf_sess_s smf_sess_t;
 
+#include "iptv.h"
+
 typedef struct smf_pf_s {
     ogs_lnode_t     lnode;
     ogs_lnode_t     to_add_node;
@@ -806,6 +808,8 @@ typedef struct smf_sess_s {
         bool            l4s_trigger;        /* L4S_SUPP armed by the PCF: the availability of ECN marking is reported to it (clause 4.2.6.2.21) */
         bool            qos_mon_trigger;    /* QOS_MONITORING armed by the PCF: the reports go to it (clause 4.2.4.24) */
     } policy; /* Saved from N7 or Gx */
+
+    smf_iptv_sess_t iptv;       /* the IPTV service of the PDU session (src/smf/iptv.c) */
 
     /* Paging */
     struct {
