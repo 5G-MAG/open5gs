@@ -609,19 +609,11 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
      * (TS 29.244 V19.6.0 table 7.5.4.2-1, QER ID). */
     for (i = 0; flows && i < flows->num_requalified; i++) {
         const ogs_pfcp_pdr_t *pdr = flows->requalified[i];
-        int n = 0;
 
         req->update_pdr[i].presence = 1;
         req->update_pdr[i].pdr_id.presence = 1;
         req->update_pdr[i].pdr_id.u16 = pdr->id;
-        if (pdr->qer) {
-            req->update_pdr[i].qer_id[n].presence = 1;
-            req->update_pdr[i].qer_id[n++].u32 = pdr->qer->id;
-        }
-        if (pdr->qer_shared) {
-            req->update_pdr[i].qer_id[n].presence = 1;
-            req->update_pdr[i].qer_id[n++].u32 = pdr->qer_shared->id;
-        }
+        ogs_pfcp_build_pdr_qer_ids(req->update_pdr[i].qer_id, OGS_ARRAY_SIZE(req->update_pdr[i].qer_id), pdr);
     }
 
     /* A flow that stays with other bit rates (TS 29.244 table 7.5.4.1-1, Update QER). */

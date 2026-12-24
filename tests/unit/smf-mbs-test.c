@@ -2202,8 +2202,8 @@ static void test_enforced_bit_rates(void)
 
         /* the QER has no QFI: it is the one Create QER that has none */
         CHECK(mbs_sess->shared_qer->qfi == 0 && create_qer_bit_rates(mbs_sess, 0, &mbr, &gbr) && mbr == 1000000);
-        CHECK(flow_of(mbs_sess, "1")->pdr->qer_shared == mbs_sess->shared_qer &&
-                flow_of(mbs_sess, "2")->pdr->qer_shared == mbs_sess->shared_qer);
+        CHECK(flow_of(mbs_sess, "1")->pdr->qer_more[0] == mbs_sess->shared_qer &&
+                flow_of(mbs_sess, "2")->pdr->qer_more[0] == mbs_sess->shared_qer);
 
         /* another Session-AMBR: an Update QER of the shared QER and nothing else */
         CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
@@ -2216,8 +2216,8 @@ static void test_enforced_bit_rates(void)
         CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove,
                 "/mbsServInfo/mbsSessionAmbr", NULL) == SMF_MBS_UPDATE_OK);
         CHECK(update.flow_change.shared_qer_removed_id == shared && update.flow_change.num_requalified == 2);
-        CHECK(mbs_sess->shared_qer == NULL && flow_of(mbs_sess, "1")->pdr->qer_shared == NULL &&
-                flow_of(mbs_sess, "2")->pdr->qer_shared == NULL);
+        CHECK(mbs_sess->shared_qer == NULL && flow_of(mbs_sess, "1")->pdr->qer_more[0] == NULL &&
+                flow_of(mbs_sess, "2")->pdr->qer_more[0] == NULL);
     }
     smf_mbs_sess_release(mbs_sess);
 

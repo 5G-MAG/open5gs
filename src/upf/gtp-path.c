@@ -193,18 +193,21 @@ static bool far_buffers_pdr(const ogs_pfcp_pdr_t *pdr)
     return false;
 }
 
-/* Whether the QER that the PDR shares with other PDRs keeps the downlink packet from passing: its gate is closed, or the packet is above
- * its Maximum Bitrate, which is the Session-AMBR for the QER that all the PDRs of the non-GBR QoS flows refer to.
+/* Whether a QER of the list of the PDR after its first one keeps the downlink packet from passing: its gate is closed, or the packet is
+ * above its Maximum Bitrate (the Session-AMBR for the QER that all the PDRs of the non-GBR QoS flows refer to). The gates of all of them
+ * are looked at before the bit rates, so that a packet that a gate drops takes nothing from the bucket of another QER.
  * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.5. */
-static bool shared_qer_blocks(const ogs_pfcp_pdr_t *pdr, uint32_t octets)
+static bool listed_qers_block(const ogs_pfcp_pdr_t *pdr, uint32_t octets)
 {
-    ogs_pfcp_qer_t *qer = pdr->qer_shared;
+    int i;
 
-    if (!qer)
-        return false;
-    if (qer->gate_status.downlink == OGS_PFCP_GATE_CLOSE)
-        return true;
-    return !ogs_pfcp_qer_rate_allow(qer, true, octets, ogs_get_monotonic_time(), upf_self()->qer_averaging_window);
+    for (i = 0; i < pdr->num_of_qer_more; i++)
+        if (pdr->qer_more[i]->gate_status.downlink == OGS_PFCP_GATE_CLOSE)
+            return true;
+    for (i = 0; i < pdr->num_of_qer_more; i++)
+        if (!ogs_pfcp_qer_rate_allow(pdr->qer_more[i], true, octets, ogs_get_monotonic_time(), upf_self()->qer_averaging_window))
+            return true;
+    return false;
 }
 
 void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t *mbs_sess)
@@ -321,8 +324,9 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
         return;
     }
 
-    /* The QER that the PDR shares with the PDRs of the other non-GBR flows (the Session-AMBR) bounds the packet as its own QER does */
-    if (!sess && shared_qer_blocks(pdr, recvbuf->len)) {
+    /* The other QERs of the list of the PDR (the one that the PDRs of the non-GBR flows share, the Session-AMBR) bound the packet as the
+     * first QER does */
+    if (!sess && listed_qers_block(pdr, recvbuf->len)) {
         ogs_debug("MBS data discarded: the QER of the Session-AMBR gates or limits it");
         ogs_pkbuf_free(recvbuf);
         return;
@@ -342,8 +346,8 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
         return;
     }
 
-    if (sess && shared_qer_blocks(pdr, recvbuf->len)) {
-        ogs_debug("DL packet dropped, the shared QER[%d] gates or limits it", pdr->qer_shared->id);
+    if (sess && listed_qers_block(pdr, recvbuf->len)) {
+        ogs_debug("DL packet dropped, a QER of the list of PDR[%d] gates or limits it", pdr->id);
         ogs_pkbuf_free(recvbuf);
         return;
     }
@@ -479,8 +483,8 @@ static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pk
         return;
     }
 
-    if (shared_qer_blocks(pdr, pkbuf->len)) {
-        ogs_debug("MBS data dropped, the shared QER[%d] gates or limits it", pdr->qer_shared->id);
+    if (listed_qers_block(pdr, pkbuf->len)) {
+        ogs_debug("MBS data dropped, a QER of the list of PDR[%d] gates or limits it", pdr->id);
         ogs_pkbuf_free(pkbuf);
         return;
     }

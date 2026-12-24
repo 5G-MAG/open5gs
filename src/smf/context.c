@@ -6373,9 +6373,14 @@ static void smf_mbs_sess_sync_shared_qer(smf_mbs_sess_t *mbs_sess, ogs_list_t *f
     ogs_list_for_each(flows, flow) {
         ogs_pfcp_qer_t *wanted = num_shared && flow->ambr_shared ? mbs_sess->shared_qer : NULL;
 
-        if (!flow->pdr || flow->pdr->qer_shared == wanted)
+        /* the list of the PDR is the QER of its flow and, when the flows share the Session-AMBR, that QER */
+        if (!flow->pdr)
             continue;
-        ogs_pfcp_pdr_associate_shared_qer(flow->pdr, wanted);
+        if (wanted ? (flow->pdr->num_of_qer_more == 1 && flow->pdr->qer_more[0] == wanted) : flow->pdr->num_of_qer_more == 0)
+            continue;
+        ogs_pfcp_pdr_clear_more_qers(flow->pdr);
+        if (wanted)
+            ogs_pfcp_pdr_associate_more_qer(flow->pdr, wanted);
         if (change && !smf_mbs_flow_change_adds(change, flow->pdr))
             change->requalified[change->num_requalified++] = flow->pdr;
     }

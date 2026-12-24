@@ -242,9 +242,11 @@ typedef struct ogs_pfcp_pdr_s {
     ogs_pfcp_urr_t          *urr[OGS_MAX_NUM_OF_URR];
 
     ogs_pfcp_qer_t          *qer;
-    /* The second QER of the PDR, one that other PDRs refer to as well (the QER of the Session-AMBR, which all the PDRs of the non-GBR QoS
-     * flows of a PDU session or an MBS session share). TS 29.244 V19.6.0, clause 7.5.2.2: a PDR may be associated with a list of QERs. */
-    ogs_pfcp_qer_t          *qer_shared;
+    /* The QERs of the PDR after the first: the PDR is associated with a list of QERs, qer and then qer_more in the order of the QER ID IEs
+     * (the QER of the Session-AMBR, which all the PDRs of the non-GBR QoS flows share, is one of them). The clause sets no number; a PDR
+     * names the QERs of its session at most, so the list is as long as the QERs that the session holds. TS 29.244 V19.6.0, clause 7.5.2.2. */
+    int                     num_of_qer_more;
+    ogs_pfcp_qer_t          *qer_more[OGS_MAX_NUM_OF_QER];
 
     int                     num_of_flow;
     struct {
@@ -633,8 +635,13 @@ void ogs_pfcp_pdr_reorder_by_precedence(
 void ogs_pfcp_pdr_associate_far(ogs_pfcp_pdr_t *pdr, ogs_pfcp_far_t *far);
 void ogs_pfcp_pdr_associate_urr(ogs_pfcp_pdr_t *pdr, ogs_pfcp_urr_t *urr);
 void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
-/* The QER that the PDR shares with others, in addition to its own; NULL ends the association */
-void ogs_pfcp_pdr_associate_shared_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
+/* Another QER of the list of the PDR, after the one that ogs_pfcp_pdr_associate_qer() gave it; a QER that the list has already is not
+ * listed twice */
+void ogs_pfcp_pdr_associate_more_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
+/* The list of the PDR holds its first QER only */
+void ogs_pfcp_pdr_clear_more_qers(ogs_pfcp_pdr_t *pdr);
+/* Whether the QER is in the list of the PDR, as its first or as another one */
+bool ogs_pfcp_pdr_lists_qer(const ogs_pfcp_pdr_t *pdr, const ogs_pfcp_qer_t *qer);
 void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr);
 
 /* The next free IP Multicast Addressing Info of the PDR (zeroed), or NULL when the PDR has all of them */

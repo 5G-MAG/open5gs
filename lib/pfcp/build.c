@@ -367,6 +367,28 @@ static void build_protocol_description(
     }
 }
 
+/* One QER ID IE for each QER of the list of the PDR.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
+int ogs_pfcp_build_pdr_qer_ids(
+    ogs_pfcp_tlv_qer_id_t *ids, size_t size, const ogs_pfcp_pdr_t *pdr)
+{
+    int i, n = 0;
+
+    ogs_assert(ids);
+    ogs_assert(pdr);
+    ogs_assert(size >= 1 + OGS_ARRAY_SIZE(pdr->qer_more));
+
+    if (pdr->qer) {
+        ids[n].presence = 1;
+        ids[n++].u32 = pdr->qer->id;
+    }
+    for (i = 0; i < pdr->num_of_qer_more; i++) {
+        ids[n].presence = 1;
+        ids[n++].u32 = pdr->qer_more[i]->id;
+    }
+    return n;
+}
+
 void ogs_pfcp_build_create_pdr(
     ogs_pfcp_tlv_create_pdr_t *message, int i, ogs_pfcp_pdr_t *pdr)
 {
@@ -509,18 +531,7 @@ void ogs_pfcp_build_create_pdr(
         message->urr_id[i].u32 = pdr->urr[i]->id;
     }
 
-    /* the list of the QERs of the PDR: its own, then the one that it shares.
-     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
-    if (pdr->qer) {
-        message->qer_id[0].presence = 1;
-        message->qer_id[0].u32 = pdr->qer->id;
-    }
-    if (pdr->qer_shared) {
-        int n = pdr->qer ? 1 : 0;
-
-        message->qer_id[n].presence = 1;
-        message->qer_id[n].u32 = pdr->qer_shared->id;
-    }
+    ogs_pfcp_build_pdr_qer_ids(message->qer_id, OGS_ARRAY_SIZE(message->qer_id), pdr);
 
     // IP Multicast Addressing Info in PDI IE, one for each flow of the PDR. The IEs are encoded as TS 29.244 V18.10.0 figures
     // 8.2.137-1 and 8.2.138-1 draw them, not copied from the structure, which holds an IPv6 address after the IPv4 one.

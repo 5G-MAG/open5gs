@@ -880,7 +880,7 @@ static void test_e2f40498578b_the_session_ambr_of_several_flows_is_one_qer_that_
     flow2 = flow_of_rule(mbs_sess, "rule-2");
     CHECK(count_flows(mbs_sess) == 2 && flow1 && flow2 && flow1->pdr && flow2->pdr);
     CHECK(mbs_sess->shared_qer != NULL && mbs_sess->shared_qer->qfi == 0 && mbs_sess->shared_qer->mbr.downlink == 5000000);
-    CHECK(flow1 && flow1->pdr->qer_shared == mbs_sess->shared_qer && flow2 && flow2->pdr->qer_shared == mbs_sess->shared_qer);
+    CHECK(flow1 && flow1->pdr->qer_more[0] == mbs_sess->shared_qer && flow2 && flow2->pdr->qer_more[0] == mbs_sess->shared_qer);
     CHECK(flow1 && flow1->pdr->qer->mbr.downlink == 0 && flow2 && flow2->pdr->qer->mbr.downlink == 0);
     smf_mbs_pcc_result_clear(&result);
     if (!flow1 || !flow2 || !mbs_sess->shared_qer) { smf_mbs_sess_release(mbs_sess); return; }
@@ -922,7 +922,7 @@ static void test_e2f40498578b_the_session_ambr_of_several_flows_is_one_qer_that_
     smf_mbs_pcc_result_clear(&result);
     flow1 = flow_of_rule(mbs_sess, "rule-1");
     CHECK(flow1 && flow1->pdr && flow1->pdr->qer->mbr.downlink == 5000000);
-    CHECK(mbs_sess->shared_qer == NULL && flow1 && flow1->pdr->qer_shared == NULL);
+    CHECK(mbs_sess->shared_qer == NULL && flow1 && flow1->pdr->qer_more[0] == NULL);
     if (!flow1) { smf_mbs_sess_release(mbs_sess); return; }
     pdr1_id = flow1->pdr->id;
     own1_id = flow1->pdr->qer->id;
@@ -984,7 +984,7 @@ static void test_e2f40498578b_the_session_ambr_of_several_flows_is_one_qer_that_
     CHECK(install(mbs_sess, "{\"mbsPccRules\":{\"rule-2\":null}}", &result));
     CHECK(count_flows(mbs_sess) == 1 && mbs_sess->shared_qer == NULL);
     flow1 = flow_of_rule(mbs_sess, "rule-1");
-    CHECK(flow1 && flow1->pdr->qer_shared == NULL && flow1->pdr->qer->mbr.downlink == 8000000);
+    CHECK(flow1 && flow1->pdr->qer_more[0] == NULL && flow1->pdr->qer->mbr.downlink == 8000000);
     CHECK(result.flow_change.shared_qer_removed_id == old_shared_id && !result.flow_change.shared_qer_created);
     CHECK(result.flow_change.num_requalified == 1 && result.flow_change.requalified[0] == flow1->pdr);
     CHECK(result.flow_change.num_removed == 1 && result.flow_change.num_updated == 1);

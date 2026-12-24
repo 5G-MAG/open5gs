@@ -40,6 +40,10 @@ void ogs_pfcp_pdrbuf_clear(void);
 
 void ogs_pfcp_build_create_pdr(
     ogs_pfcp_tlv_create_pdr_t *message, int i, ogs_pfcp_pdr_t *pdr);
+/* The QER ID IEs of a Create PDR or an Update PDR: one for each QER of the list of the PDR, in the order of the list. Returns the number of
+ * the IEs; size is the number of the QER ID IEs that the message holds. */
+int ogs_pfcp_build_pdr_qer_ids(
+    ogs_pfcp_tlv_qer_id_t *ids, size_t size, const ogs_pfcp_pdr_t *pdr);
 bool ogs_pfcp_build_created_pdr(
     ogs_pfcp_tlv_created_pdr_t *message, int i, ogs_pfcp_pdr_t *pdr);
 void ogs_pfcp_build_update_pdr(

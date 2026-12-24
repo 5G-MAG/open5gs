@@ -2249,7 +2249,8 @@ def t_shared_qer_is_one_maximum_bitrate_for_the_pdrs_that_name_it():
     be associated to the PDR."; cl. 7.5.4.2: "this IE shall contain the list of all the QER IDs to be associated to the PDR."; cl.
     7.5.2.5, Maximum Bitrate: "the Session-AMBR, for a QER that is referenced by all the PDRs of the non-GBR QoS flows of a PDU
     session". Two flows with their own QER and one that they share, of 1 kbps (a burst of two packets of 1028 octets in the
-    averaging window): the packets of both flows together are limited, not each flow."""
+    averaging window): the packets of both flows together are limited, not each flow. The clauses give the list no upper number:
+    a PDR can name every QER that the session holds, and a QER in the third place of the list applies like the others."""
     payload = b'mbs-data' + bytes(992)
     r = U.establish([node_id(), fseid(0xf1a1), sdf_flow_pdr(1, 100, 5000), far(), qer(),
                      ie(T_CREATE_TE, [ie(T_TE_ID, b'\x01'), lit_choose()]), n4mb_ctrl(flags=0x01)])
@@ -2262,20 +2263,27 @@ def t_shared_qer_is_one_maximum_bitrate_for_the_pdrs_that_name_it():
         passed = tunnel_packets_passed(r, [5000] * 3 + [6000] * 3, payload)
         assert passed == 2, '%d of 6 packets passed the QER that both flows share (2 expected, not 2 for each flow)' % passed
 
-        # a QER that nobody creates, and more QERs than a PDR holds, are refused
+        # a QER that nobody creates is refused
         m = modify(s, update_pdr(1, qer_id=1, extra=(ie(T_QER_ID, struct.pack('>I', 9)),)))
         assert m and cause(m) == CAUSE_MANDATORY_INCORRECT and offending(m) == T_QER_ID, \
             'unknown shared QER: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
-        m = modify(s, update_pdr(1, qer_id=1, extra=(ie(T_QER_ID, struct.pack('>I', 2)), ie(T_QER_ID, struct.pack('>I', 3)))))
-        assert m and cause(m) == CAUSE_RULE_FAILURE and offending(m) == T_QER_ID, \
-            'three QERs: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
-        # the QER that the PDRs share is not removed while they name it
-        m = modify(s, ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', 3))]))
-        assert m and cause(m) == CAUSE_RULE_FAILURE and offending(m) == T_QER_ID, \
-            'removal of a shared QER in use: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        m = modify(s, qer(qer_id=4, gate=0x01, drop=(T_QFI,)),
+                   update_pdr(1, qer_id=1, extra=(ie(T_QER_ID, struct.pack('>I', 3)), ie(T_QER_ID, struct.pack('>I', 4)))))
+        assert m and cause(m) == CAUSE_ACCEPTED, 'a list of three QERs: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        passed = tunnel_packets_passed(r, [5000] * 3, payload)
+        assert passed == 0, '%d of 3 packets passed the third QER of the list, whose downlink gate is closed' % passed
+        # all the four QERs that a session holds can be the list of one PDR, and the list that is given replaces the one that it had
+        m = modify(s, update_pdr(1, qer_id=1, extra=tuple(ie(T_QER_ID, struct.pack('>I', q)) for q in (2, 3, 4))))
+        assert m and cause(m) == CAUSE_ACCEPTED, 'a list of four QERs: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        # the QER that the PDRs share, and the QER that only a list of three names, are not removed while they name them
+        for q in (3, 4):
+            m = modify(s, ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', q))]))
+            assert m and cause(m) == CAUSE_RULE_FAILURE and offending(m) == T_QER_ID, \
+                'removal of QER %d in use: %s/%s' % (q, cause(m) if m else None, offending(m) if m else None)
 
-        # with the lists of the QERs of both PDRs back to their own QER, the shared QER can go and the flows are not limited
-        m = modify(s, update_pdr(1, qer_id=1), update_pdr(2, qer_id=2), ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', 3))]))
+        # with the lists of the QERs of both PDRs back to their own QER, the QERs can go and the flows are not limited
+        m = modify(s, update_pdr(1, qer_id=1), update_pdr(2, qer_id=2), ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', 3))]),
+                   ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', 4))]))
         assert m and cause(m) == CAUSE_ACCEPTED, '%s/%s' % (cause(m) if m else None, offending(m) if m else None)
         passed = tunnel_packets_passed(r, [5000] * 3 + [6000] * 3, payload)
         assert passed == 6, '%d of 6 packets passed without the shared QER' % passed

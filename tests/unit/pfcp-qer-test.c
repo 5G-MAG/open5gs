@@ -632,8 +632,8 @@ static ogs_pfcp_message_t *qer_list_wire(ogs_pfcp_message_t *out, ogs_pkbuf_t **
 }
 
 /*
- * A PDR is associated with a list of QERs, the QER of its own and the one that it shares with the PDRs of the other non-GBR QoS flows
- * for the Session-AMBR.
+ * A PDR is associated with a list of QERs: the QER of its own, the one that it shares with the PDRs of the other non-GBR QoS flows for the
+ * Session-AMBR, and any others. The clauses set no number to the list; the session holds the QERs that the PDR can name.
  * TS 29.244 V19.6.0 clause 7.5.2.2: “When present, this IE shall contain the QER IDs to be associated to the PDR. Several IEs within the same IE type may be present to represent a list of QERs to be associated to the PDR.”
  * TS 29.244 V19.6.0 clause 7.5.4.2: “When present, this IE shall contain the list of all the QER IDs to be associated to the PDR.”
  */
@@ -641,12 +641,13 @@ static void pfcp_pdr_several_qer_ids(abts_case *tc, void *data)
 {
     ogs_pfcp_tlv_create_pdr_t create;
     ogs_pfcp_pdr_t *pdr = NULL, *out = NULL;
-    ogs_pfcp_qer_t *own = NULL, *shared = NULL;
+    ogs_pfcp_qer_t *own = NULL, *shared = NULL, *third = NULL, *fourth = NULL;
     ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_message_t *message = NULL, *got = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
     uint8_t cause = 0;
     uint16_t offending = 0;
+    int i;
 
     qer_indications_setup();
     ogs_pfcp_pdrbuf_init();
@@ -654,32 +655,44 @@ static void pfcp_pdr_several_qer_ids(abts_case *tc, void *data)
     far = ogs_pfcp_far_add(&sess);
     own = ogs_pfcp_qer_add(&sess);
     shared = ogs_pfcp_qer_add(&sess);
+    third = ogs_pfcp_qer_add(&sess);
+    fourth = ogs_pfcp_qer_add(&sess);
     ABTS_PTR_NOTNULL(tc, pdr);
     ABTS_PTR_NOTNULL(tc, own);
     ABTS_PTR_NOTNULL(tc, shared);
-    if (!pdr || !far || !own || !shared)
+    ABTS_PTR_NOTNULL(tc, third);
+    ABTS_PTR_NOTNULL(tc, fourth);
+    if (!pdr || !far || !own || !shared || !third || !fourth)
         return;
     pdr->src_if = OGS_PFCP_INTERFACE_CORE;
     pdr->precedence = 1;
     ogs_pfcp_pdr_associate_far(pdr, far);
     ogs_pfcp_pdr_associate_qer(pdr, own);
 
-    /* a PDR with its own QER has the one ID, and with a shared one the two, the own QER first */
+    /* a PDR with its own QER has the one ID, and with more QERs one ID for each, in the order of its list */
     memset(&create, 0, sizeof(create));
     ogs_pfcp_build_create_pdr(&create, 0, pdr);
     ABTS_INT_EQUAL(tc, 1, create.qer_id[0].presence);
     ABTS_INT_EQUAL(tc, own->id, create.qer_id[0].u32);
     ABTS_INT_EQUAL(tc, 0, create.qer_id[1].presence);
-    ogs_pfcp_pdr_associate_shared_qer(pdr, shared);
+    ogs_pfcp_pdr_associate_more_qer(pdr, shared);
+    ogs_pfcp_pdr_associate_more_qer(pdr, third);
+    ogs_pfcp_pdr_associate_more_qer(pdr, fourth);
+    ogs_pfcp_pdr_associate_more_qer(pdr, third);    /* a QER that the list has is not listed twice */
+    ABTS_INT_EQUAL(tc, 3, pdr->num_of_qer_more);
+    ABTS_TRUE(tc, ogs_pfcp_pdr_lists_qer(pdr, own));
+    ABTS_TRUE(tc, ogs_pfcp_pdr_lists_qer(pdr, fourth));
     memset(&create, 0, sizeof(create));
     ogs_pfcp_build_create_pdr(&create, 0, pdr);
-    ABTS_INT_EQUAL(tc, 1, create.qer_id[0].presence);
     ABTS_INT_EQUAL(tc, own->id, create.qer_id[0].u32);
-    ABTS_INT_EQUAL(tc, 1, create.qer_id[1].presence);
     ABTS_INT_EQUAL(tc, shared->id, create.qer_id[1].u32);
-    ABTS_INT_EQUAL(tc, 0, create.qer_id[2].presence);
+    ABTS_INT_EQUAL(tc, third->id, create.qer_id[2].u32);
+    ABTS_INT_EQUAL(tc, fourth->id, create.qer_id[3].u32);
+    for (i = 0; i < 4; i++)
+        ABTS_INT_EQUAL(tc, 1, create.qer_id[i].presence);
+    ABTS_INT_EQUAL(tc, 0, create.qer_id[4].presence);
 
-    /* on the wire both IDs reach the receiver, in a Create PDR and in an Update PDR */
+    /* on the wire all the IDs reach the receiver, in a Create PDR and in an Update PDR */
     message = ogs_calloc(1, sizeof(*message));
     ogs_assert(message);
     ogs_pfcp_build_create_pdr(&message->pfcp_session_establishment_request.create_pdr[0], 0, pdr);
@@ -689,10 +702,13 @@ static void pfcp_pdr_several_qer_ids(abts_case *tc, void *data)
     if (got) {
         ogs_pfcp_tlv_create_pdr_t *wire = &got->pfcp_session_establishment_request.create_pdr[0];
 
-        ABTS_INT_EQUAL(tc, 1, wire->qer_id[0].presence);
         ABTS_INT_EQUAL(tc, own->id, wire->qer_id[0].u32);
-        ABTS_INT_EQUAL(tc, 1, wire->qer_id[1].presence);
         ABTS_INT_EQUAL(tc, shared->id, wire->qer_id[1].u32);
+        ABTS_INT_EQUAL(tc, third->id, wire->qer_id[2].u32);
+        ABTS_INT_EQUAL(tc, fourth->id, wire->qer_id[3].u32);
+        for (i = 0; i < 4; i++)
+            ABTS_INT_EQUAL(tc, 1, wire->qer_id[i].presence);
+        ABTS_INT_EQUAL(tc, 0, wire->qer_id[4].presence);
         ogs_pfcp_message_free(got);
     }
     ogs_pkbuf_free(pkbuf);
@@ -700,53 +716,71 @@ static void pfcp_pdr_several_qer_ids(abts_case *tc, void *data)
     message->pfcp_session_modification_request.update_pdr[0].presence = 1;
     message->pfcp_session_modification_request.update_pdr[0].pdr_id.presence = 1;
     message->pfcp_session_modification_request.update_pdr[0].pdr_id.u16 = pdr->id;
-    message->pfcp_session_modification_request.update_pdr[0].qer_id[0].presence = 1;
-    message->pfcp_session_modification_request.update_pdr[0].qer_id[0].u32 = own->id;
-    message->pfcp_session_modification_request.update_pdr[0].qer_id[1].presence = 1;
-    message->pfcp_session_modification_request.update_pdr[0].qer_id[1].u32 = shared->id;
+    ABTS_INT_EQUAL(tc, 4, ogs_pfcp_build_pdr_qer_ids(message->pfcp_session_modification_request.update_pdr[0].qer_id,
+            OGS_ARRAY_SIZE(message->pfcp_session_modification_request.update_pdr[0].qer_id), pdr));
     message->h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
     got = qer_list_wire(message, &pkbuf);
     ABTS_PTR_NOTNULL(tc, got);
     if (got) {
         ogs_pfcp_tlv_update_pdr_t *wire = &got->pfcp_session_modification_request.update_pdr[0];
 
-        ABTS_INT_EQUAL(tc, 1, wire->qer_id[0].presence);
         ABTS_INT_EQUAL(tc, own->id, wire->qer_id[0].u32);
-        ABTS_INT_EQUAL(tc, 1, wire->qer_id[1].presence);
         ABTS_INT_EQUAL(tc, shared->id, wire->qer_id[1].u32);
+        ABTS_INT_EQUAL(tc, third->id, wire->qer_id[2].u32);
+        ABTS_INT_EQUAL(tc, fourth->id, wire->qer_id[3].u32);
+        for (i = 0; i < 4; i++)
+            ABTS_INT_EQUAL(tc, 1, wire->qer_id[i].presence);
         ogs_pfcp_message_free(got);
     }
     ogs_pkbuf_free(pkbuf);
     ogs_free(message);
 
-    /* the receiver associates the first ID as the QER of the PDR and the second as the QER that it shares */
+    /* the receiver associates the first ID as the QER of the PDR and keeps the others in order in its list */
     memset(&create, 0, sizeof(create));
     ogs_pfcp_build_create_pdr(&create, 0, pdr);
     pdr->qer = NULL;
-    pdr->qer_shared = NULL;
+    ogs_pfcp_pdr_clear_more_qers(pdr);
     out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
     ABTS_PTR_EQUAL(tc, pdr, out);
     ABTS_PTR_EQUAL(tc, own, pdr->qer);
-    ABTS_PTR_EQUAL(tc, shared, pdr->qer_shared);
+    ABTS_INT_EQUAL(tc, 3, pdr->num_of_qer_more);
+    ABTS_PTR_EQUAL(tc, shared, pdr->qer_more[0]);
+    ABTS_PTR_EQUAL(tc, third, pdr->qer_more[1]);
+    ABTS_PTR_EQUAL(tc, fourth, pdr->qer_more[2]);
 
-    /* a Create PDR of one ID leaves the PDR with its own QER only, and one of three IDs is refused */
+    /* a Create PDR of one ID leaves the PDR with its own QER only, an ID that is given twice is listed once */
     create.qer_id[1].presence = 0;
+    create.qer_id[2].presence = 0;
+    create.qer_id[3].presence = 0;
     out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
     ABTS_PTR_EQUAL(tc, pdr, out);
     ABTS_PTR_EQUAL(tc, own, pdr->qer);
-    ABTS_PTR_EQUAL(tc, NULL, pdr->qer_shared);
+    ABTS_INT_EQUAL(tc, 0, pdr->num_of_qer_more);
     create.qer_id[1].presence = 1;
+    create.qer_id[1].u32 = shared->id;
     create.qer_id[2].presence = 1;
-    create.qer_id[2].u32 = shared->id + 1;
+    create.qer_id[2].u32 = shared->id;
+    out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
+    ABTS_PTR_EQUAL(tc, pdr, out);
+    ABTS_INT_EQUAL(tc, 1, pdr->num_of_qer_more);
+
+    /* a QER that the session has no room for is refused for want of resources: that is the capacity of the session, the list has no limit */
+    create.qer_id[2].u32 = fourth->id + 1;
     out = ogs_pfcp_handle_create_pdr(&sess, &create, NULL, &cause, &offending);
     ABTS_PTR_EQUAL(tc, NULL, out);
-    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE, cause);
     ABTS_INT_EQUAL(tc, OGS_PFCP_QER_ID_TYPE, offending);
 
-    /* a QER that is removed is no longer the shared QER of a PDR */
-    ogs_pfcp_pdr_associate_shared_qer(pdr, shared);
+    /* a QER that is removed is no longer in the list of a PDR, and the others keep their order */
+    ogs_pfcp_pdr_clear_more_qers(pdr);
+    ogs_pfcp_pdr_associate_more_qer(pdr, shared);
+    ogs_pfcp_pdr_associate_more_qer(pdr, third);
+    ogs_pfcp_pdr_associate_more_qer(pdr, fourth);
     ogs_pfcp_qer_remove(shared);
-    ABTS_PTR_EQUAL(tc, NULL, pdr->qer_shared);
+    ABTS_INT_EQUAL(tc, 2, pdr->num_of_qer_more);
+    ABTS_PTR_EQUAL(tc, third, pdr->qer_more[0]);
+    ABTS_PTR_EQUAL(tc, fourth, pdr->qer_more[1]);
+    ABTS_PTR_EQUAL(tc, NULL, pdr->qer_more[2]);
     ABTS_PTR_EQUAL(tc, own, pdr->qer);
 
     ogs_pfcp_pdrbuf_clear();

@@ -1100,9 +1100,9 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
     }
 
     pdr->qer = NULL;
-    pdr->qer_shared = NULL;
+    ogs_pfcp_pdr_clear_more_qers(pdr);
 
-    /* The QER IDs are the list of the QERs of the PDR: the first is its own QER and the second the one that it shares.
+    /* The QER IDs are the list of the QERs of the PDR, as many as the IEs: no number is set, the session holds the QERs that they name.
      * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
     for (i = 0; i < OGS_ARRAY_SIZE(message->qer_id); i++) {
         if (!message->qer_id[i].presence)
@@ -1114,16 +1114,10 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
             *offending_ie_value = OGS_PFCP_QER_ID_TYPE;
             return NULL;
         }
-        if (!pdr->qer) {
+        if (!pdr->qer)
             ogs_pfcp_pdr_associate_qer(pdr, qer);
-        } else if (!pdr->qer_shared) {
-            ogs_pfcp_pdr_associate_shared_qer(pdr, qer);
-        } else {
-            ogs_error("PDR[%d] has more QERs than the two that it can hold", pdr->id);
-            *cause_value = OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE;
-            *offending_ie_value = OGS_PFCP_QER_ID_TYPE;
-            return NULL;
-        }
+        else
+            ogs_pfcp_pdr_associate_more_qer(pdr, qer);
     }
 
     // IP Multicast Addressing Info in PDI IE

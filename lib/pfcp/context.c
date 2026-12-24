@@ -1733,11 +1733,39 @@ void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
     pdr->qer = qer;
 }
 
-void ogs_pfcp_pdr_associate_shared_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
+void ogs_pfcp_pdr_associate_more_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
+{
+    ogs_assert(pdr);
+    ogs_assert(qer);
+
+    if (ogs_pfcp_pdr_lists_qer(pdr, qer))
+        return;
+    ogs_assert(pdr->num_of_qer_more < OGS_ARRAY_SIZE(pdr->qer_more));
+    pdr->qer_more[pdr->num_of_qer_more++] = qer;
+}
+
+void ogs_pfcp_pdr_clear_more_qers(ogs_pfcp_pdr_t *pdr)
 {
     ogs_assert(pdr);
 
-    pdr->qer_shared = qer;
+    memset(pdr->qer_more, 0, sizeof(pdr->qer_more));
+    pdr->num_of_qer_more = 0;
+}
+
+bool ogs_pfcp_pdr_lists_qer(const ogs_pfcp_pdr_t *pdr, const ogs_pfcp_qer_t *qer)
+{
+    int i;
+
+    ogs_assert(pdr);
+
+    if (!qer)
+        return false;
+    if (pdr->qer == qer)
+        return true;
+    for (i = 0; i < pdr->num_of_qer_more; i++)
+        if (pdr->qer_more[i] == qer)
+            return true;
+    return false;
 }
 
 ogs_pfcp_ip_multicast_addressing_info_t *ogs_pfcp_pdr_add_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr)
@@ -2390,10 +2418,18 @@ void ogs_pfcp_qer_remove(ogs_pfcp_qer_t *qer)
 
     ogs_list_remove(&sess->qer_list, qer);
 
-    /* a PDR that shared the QER is no longer associated with it */
-    ogs_list_for_each(&sess->pdr_list, pdr)
-        if (pdr->qer_shared == qer)
-            pdr->qer_shared = NULL;
+    /* a PDR that listed the QER after its first one is no longer associated with it */
+    ogs_list_for_each(&sess->pdr_list, pdr) {
+        int i;
+
+        for (i = 0; i < pdr->num_of_qer_more; i++) {
+            if (pdr->qer_more[i] != qer)
+                continue;
+            memmove(&pdr->qer_more[i], &pdr->qer_more[i + 1], (pdr->num_of_qer_more - i - 1) * sizeof(pdr->qer_more[0]));
+            pdr->qer_more[--pdr->num_of_qer_more] = NULL;
+            break;
+        }
+    }
 
     if (qer->id_node)
         ogs_pool_free(&qer->sess->qer_id_pool, qer->id_node);

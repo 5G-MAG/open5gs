@@ -1319,20 +1319,6 @@ static bool _creates_qer(const ogs_pfcp_session_modification_request_t *req, uin
     return false;
 }
 
-/* The QER IDs of a Create PDR or an Update PDR are the list of the QERs of the PDR: the QER of the PDR and the QER that it shares.
- * Returns the number of the IDs, or -1 when there are more than the two that a PDR holds.
- * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
-static int _qer_ids_count(const ogs_pfcp_tlv_qer_id_t *ids, size_t size)
-{
-    size_t i;
-    int count = 0;
-
-    for (i = 0; i < size; i++)
-        if (ids[i].presence)
-            count++;
-    return count > 2 ? -1 : count;
-}
-
 /* The QER that a request gives a PDR is one of the session that stays, or one that the request creates */
 static bool _qer_known(const ogs_pfcp_session_modification_request_t *req, upf_mbs_sess_t *mbs_sess, uint32_t id)
 {
@@ -1452,8 +1438,6 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
                 !(ogs_pfcp_far_find(&mbs_sess->pfcp, u->far_id.u32) && !_removes_far(req, u->far_id.u32)) &&
                 !_creates_far(req, u->far_id.u32))
             FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_FAR_ID_TYPE);
-        if (_qer_ids_count(u->qer_id, OGS_ARRAY_SIZE(u->qer_id)) < 0)
-            FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_QER_ID_TYPE);
         for (k = 0; k < OGS_ARRAY_SIZE(u->qer_id); k++)
             if (u->qer_id[k].presence && !_qer_known(req, mbs_sess, u->qer_id[k].u32))
                 FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
@@ -1499,9 +1483,15 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         u = _updates_pdr(req, pdr->id);
         if (!(u && u->far_id.presence) && pdr->far && _removes_far(req, pdr->far->id))
             FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_FAR_ID_TYPE);
-        if (!(u && u->qer_id[0].presence) &&
-                ((pdr->qer && _removes_qer(req, pdr->qer->id)) || (pdr->qer_shared && _removes_qer(req, pdr->qer_shared->id))))
-            FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_QER_ID_TYPE);
+        if (!(u && u->qer_id[0].presence)) {
+            /* Why: a QER that the list of the PDR names stays while the PDR names it.
+             * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.2. */
+            if (pdr->qer && _removes_qer(req, pdr->qer->id))
+                FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_QER_ID_TYPE);
+            for (k = 0; k < (size_t)pdr->num_of_qer_more; k++)
+                if (_removes_qer(req, pdr->qer_more[k]->id))
+                    FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_QER_ID_TYPE);
+        }
     }
 
     for (i = 0; i < OGS_ARRAY_SIZE(req->create_pdr) && req->create_pdr[i].presence; i++) {
@@ -1527,8 +1517,6 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         if (!(ogs_pfcp_far_find(&mbs_sess->pfcp, c->far_id.u32) && !_removes_far(req, c->far_id.u32)) &&
                 !_creates_far(req, c->far_id.u32))
             FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_FAR_ID_TYPE);
-        if (_qer_ids_count(c->qer_id, OGS_ARRAY_SIZE(c->qer_id)) < 0)
-            FAIL(OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE, OGS_PFCP_QER_ID_TYPE);
         for (k = 0; k < OGS_ARRAY_SIZE(c->qer_id); k++)
             if (c->qer_id[k].presence && !_qer_known(req, mbs_sess, c->qer_id[k].u32))
                 FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
@@ -1680,11 +1668,15 @@ static void _update_pdrs(upf_mbs_sess_t *mbs_sess, ogs_pfcp_session_modification
         if (u->far_id.presence)
             ogs_pfcp_pdr_associate_far(pdr, ogs_pfcp_far_find(&mbs_sess->pfcp, u->far_id.u32));
         if (u->qer_id[0].presence) {
+            size_t k;
+
             /* the list of all the QER IDs of the PDR replaces the one that it had.
              * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.2. */
             ogs_pfcp_pdr_associate_qer(pdr, ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id[0].u32));
-            ogs_pfcp_pdr_associate_shared_qer(pdr,
-                    u->qer_id[1].presence ? ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id[1].u32) : NULL);
+            ogs_pfcp_pdr_clear_more_qers(pdr);
+            for (k = 1; k < OGS_ARRAY_SIZE(u->qer_id); k++)
+                if (u->qer_id[k].presence)
+                    ogs_pfcp_pdr_associate_more_qer(pdr, ogs_pfcp_qer_find(&mbs_sess->pfcp, u->qer_id[k].u32));
         }
         if (u->outer_header_removal.presence) {
             memset(&pdr->outer_header_removal, 0, sizeof(pdr->outer_header_removal));
