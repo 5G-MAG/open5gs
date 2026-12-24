@@ -250,8 +250,13 @@ bool smf_mbs_redirect_configure(const char *uri, const char *nf_instance_id, con
         else if (strcmp(when, "unknownResource"))
             return false;
     }
-    if (nf_instance_id && !*nf_instance_id)
-        return false;
+    /* nfinst = 8HEXDIG "-" 4HEXDIG "-" 4HEXDIG "-" 4HEXDIG "-" 12HEXDIG (TS 29.500 clause 5.2.3.2.8) */
+    if (nf_instance_id) {
+        ogs_uuid_t uuid;
+
+        if (ogs_uuid_parse(&uuid, nf_instance_id) != OGS_OK)
+            return false;
+    }
 
     smf_mbs_redirect_reset();
     redirect.uri = ogs_strndup(uri, len);
@@ -271,6 +276,7 @@ bool smf_mbs_redirect_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
 {
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
+    char *target_nf_id = NULL;
 
     ogs_assert(stream);
     ogs_assert(message);
@@ -283,11 +289,19 @@ bool smf_mbs_redirect_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
     memset(&sendmsg, 0, sizeof(sendmsg));
     sendmsg.http.location = ogs_msprintf("%s%s", redirect.uri, request_tail ? request_tail : message->h.uri);
     ogs_assert(sendmsg.http.location);
-    sendmsg.http.custom.target_nf_id = redirect.nf_instance_id;
+    /* Why: the header names the NF instance ID as the parameter nfinst, not as the bare ID.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.13. */
+    if (redirect.nf_instance_id) {
+        target_nf_id = ogs_msprintf("nfinst=%s", redirect.nf_instance_id);
+        ogs_assert(target_nf_id);
+        sendmsg.http.custom.target_nf_id = target_nf_id;
+    }
     response = ogs_sbi_build_response(&sendmsg, redirect.status);
     ogs_assert(response);
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
     ogs_free(sendmsg.http.location);
+    if (target_nf_id)
+        ogs_free(target_nf_id);
 
     return true;
 }

@@ -171,7 +171,7 @@ static void test_a9276082be9f_the_307_has_the_location_of_the_alternative_nef(vo
 
         CHECK(response->status == OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT);
         CHECK_STR(REDIRECT_URI SESSION_URI "?af=af-1", location);
-        CHECK_STR(REDIRECT_NF_ID, target);
+        CHECK_STR("nfinst=" REDIRECT_NF_ID, target);
         ogs_sbi_response_free(response);
     }
 
@@ -247,6 +247,38 @@ static void test_7050c958047d_the_308_and_the_request_for_every_resource(void)
     ogs_sbi_request_free(request);
 }
 
+#define NEF_REDIRECT_NF_ID_UPPER "3F1B2C3E-0000-4000-8000-00000000001A"
+
+/* Cases a9276082be9f and 7050c958047d: the 3gpp-Sbi-Target-Nf-Id header of the redirection has the parameter nfinst, and the NF
+ * instance ID that nef.redirect gives has the form that nfinst has.
+ * TS 29.500 V19.7.1 clause 5.2.3.2.13: “Sbi-Target-Nf-Id-Header = "3gpp-Sbi-Target-Nf-Id:" OWS "nfinst=" nfinst [ ";" OWS "nfservinst=" nfservinst ] OWS”
+ * TS 29.500 V19.7.1 clause 5.2.3.2.8: “nfinst = 8HEXDIG "-" 4HEXDIG "-" 4HEXDIG "-" 4HEXDIG "-" 12HEXDIG” */
+static void test_a9276082be9f_the_target_nf_id_header_has_the_nfinst_parameter(void)
+{
+    ogs_sbi_request_t *request = request_of(SESSION_URI, NULL, NULL);
+    ogs_sbi_response_t *response;
+
+    /* a value that is not an NF instance ID is not acceptable, and leaves the redirection as it was */
+    CHECK(!nef_redirect_configure(REDIRECT_URI, "nef-2", NULL, NULL));
+    CHECK(!nef_redirect_configure(REDIRECT_URI, "nfinst=" REDIRECT_NF_ID, NULL, NULL));
+    CHECK(!nef_redirect_configure(REDIRECT_URI, "3f1b2c3e-0000-4000-8000-00000000001", NULL, NULL));
+    CHECK(!nef_redirect_configure(REDIRECT_URI, "3f1b2c3e-0000-4000-8000-0000000000174", NULL, NULL));
+    CHECK(!nef_redirect_configure(REDIRECT_URI, "3f1b2c3g-0000-4000-8000-000000000017", NULL, NULL));
+
+    /* the hexadecimal digits of either case */
+    CHECK(nef_redirect_configure(REDIRECT_URI, NEF_REDIRECT_NF_ID_UPPER, NULL, NULL));
+    nef_redirect_begin(request);
+    response = nef_redirect_response(false);
+    CHECK(response != NULL);
+    if (response) {
+        CHECK_STR("nfinst=" NEF_REDIRECT_NF_ID_UPPER,
+                ogs_hash_get(response->http.headers, OGS_SBI_CUSTOM_TARGET_NF_ID, OGS_HASH_KEY_STRING));
+        ogs_sbi_response_free(response);
+    }
+    nef_redirect_end();
+    ogs_sbi_request_free(request);
+}
+
 int main(void)
 {
     if (nef_setup() != OGS_OK) {
@@ -256,6 +288,7 @@ int main(void)
 
     test_a9276082be9f_the_307_has_the_location_of_the_alternative_nef();
     test_7050c958047d_the_308_and_the_request_for_every_resource();
+    test_a9276082be9f_the_target_nf_id_header_has_the_nfinst_parameter();
 
     nef_redirect_reset();
     nef_context_final();

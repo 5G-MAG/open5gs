@@ -56,7 +56,7 @@ char *smf_mbs_redirect_target_uri(const char *request_uri, int status, const cha
  */
 
 /* smf.mbsRedirect: \p uri is the apiRoot of the other MB-SMF (an http or https URI without a path); \p nf_instance_id (NULL for
- * none) is its NF instance ID, given in 3gpp-Sbi-Target-Nf-Id; \p status is "307" (the default for NULL) or "308"; \p when is
+ * none) is its NF instance ID (the 8-4-4-4-12 hexadecimal form), given in 3gpp-Sbi-Target-Nf-Id as nfinst=<ID>; \p status is "307" (the default for NULL) or "308"; \p when is
  * "unknownResource" (the default for NULL: a request for a resource this MB-SMF does not hold) or "always" (every request, for an
  * MB-SMF that hands its sessions over). Returns false when the values are not acceptable. */
 bool smf_mbs_redirect_configure(const char *uri, const char *nf_instance_id, const char *status, const char *when);

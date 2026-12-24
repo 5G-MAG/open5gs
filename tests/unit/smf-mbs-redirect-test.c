@@ -521,7 +521,7 @@ static void test_31f79d72343c_server_redirects(void)
     CHECK(smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, false));
     CHECK(answer.answered && answer.status == 307);
     CHECK_STR("http://127.0.0.14:7777/nmbsmf-mbs-session/v1/mbs-sessions/ref-1?a=b", answer.location);
-    CHECK_STR("3f1b2c3e-0000-4000-8000-000000000014", answer.target_nf_id);
+    CHECK_STR("nfinst=3f1b2c3e-0000-4000-8000-000000000014", answer.target_nf_id);
 
     /* 308, and every request */
     CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, "308", "always"));
@@ -533,6 +533,56 @@ static void test_31f79d72343c_server_redirects(void)
 
     ogs_sbi_request_free(request);
     smf_mbs_redirect_reset();
+}
+
+#define MB_SMF_NF_ID "3f1b2c3e-0000-4000-8000-000000000014"
+#define MB_SMF_NF_ID_UPPER "3F1B2C3E-0000-4000-8000-00000000001A"
+#define TARGET_NF_ID "nfinst=" MB_SMF_NF_ID
+#define MB_SMF_API_ROOT "http://127.0.0.14:7777"
+
+/* Case 31f79d72343c: the 3gpp-Sbi-Target-Nf-Id header of the redirection has the parameter nfinst, and the NF instance ID that
+ * smf.mbsRedirect gives has the form that nfinst has.
+ * TS 29.500 V19.7.1 clause 5.2.3.2.13: “Sbi-Target-Nf-Id-Header = "3gpp-Sbi-Target-Nf-Id:" OWS "nfinst=" nfinst [ ";" OWS "nfservinst=" nfservinst ] OWS”
+ * TS 29.500 V19.7.1 clause 5.2.3.2.13: “EXAMPLE: 3gpp-Sbi-Target-Nf-Id: nfinst=54804518-4191-46b3-955c-ac631f953ed8; nfservinst=xyz”
+ * TS 29.500 V19.7.1 clause 5.2.3.2.8: “nfinst = 8HEXDIG "-" 4HEXDIG "-" 4HEXDIG "-" 4HEXDIG "-" 12HEXDIG” */
+static void test_31f79d72343c_the_target_nf_id_header_has_the_nfinst_parameter(void)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = request_new(SESSION_PATH, NULL, NULL);
+
+    memset(&message, 0, sizeof(message));
+    message.h.uri = request->h.uri;
+
+    CHECK(smf_mbs_redirect_configure(MB_SMF_API_ROOT, MB_SMF_NF_ID, NULL, NULL));
+    smf_mbs_redirect_begin(request);
+    answer_clear();
+    CHECK(smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, false));
+    CHECK_STR(TARGET_NF_ID, answer.target_nf_id);
+
+    /* the hexadecimal digits of either case */
+    CHECK(smf_mbs_redirect_configure(MB_SMF_API_ROOT, MB_SMF_NF_ID_UPPER, "308", NULL));
+    smf_mbs_redirect_begin(request);
+    answer_clear();
+    CHECK(smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, false));
+    CHECK_STR("nfinst=" MB_SMF_NF_ID_UPPER, answer.target_nf_id);
+
+    /* a value that is not an NF instance ID is not acceptable, and leaves the redirection as it was */
+    CHECK(!smf_mbs_redirect_configure(MB_SMF_API_ROOT, "mb-smf-2", NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure(MB_SMF_API_ROOT, "", NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure(MB_SMF_API_ROOT, TARGET_NF_ID, NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure(MB_SMF_API_ROOT, "3f1b2c3e-0000-4000-8000-00000000001", NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure(MB_SMF_API_ROOT, "3f1b2c3e-0000-4000-8000-0000000000144", NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure(MB_SMF_API_ROOT, "3f1b2c3e00004000800000000000001400", NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure(MB_SMF_API_ROOT, "3f1b2c3g-0000-4000-8000-000000000014", NULL, NULL));
+    smf_mbs_redirect_begin(request);
+    answer_clear();
+    CHECK(smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, false));
+    CHECK(answer.status == 308);
+    CHECK_STR("nfinst=" MB_SMF_NF_ID_UPPER, answer.target_nf_id);
+
+    ogs_sbi_request_free(request);
+    smf_mbs_redirect_reset();
+    answer_clear();
 }
 
 /* Case c02fc6b74a1c and 7b89aa2d53a5: the handlers that answer 404 for a session or a TMGI that they do not hold answer the
@@ -671,6 +721,7 @@ int main(void)
     test_91d55b15a817_permanent_redirect();
     test_d7dec177b1df_redirection_not_followed();
     test_31f79d72343c_server_redirects();
+    test_31f79d72343c_the_target_nf_id_header_has_the_nfinst_parameter();
     test_c02fc6b74a1c_handlers_redirect_what_is_not_held();
     test_e750e651a109_the_request_to_the_pcf_is_repeated_towards_the_other_pcf();
 

@@ -47,7 +47,8 @@ nef:
   #mbs_pcf_binding_lookup: true
 
   # The alternative NEF of this NEF set that a request is redirected to (307 or 308, TS 29.500 clause 6.10.9.1). uri is its apiRoot
-  # (an http or https URI without a path); nf_instance_id, if given, goes in 3gpp-Sbi-Target-Nf-Id. status is 307 (the default) or
+  # (an http or https URI without a path); nf_instance_id, if given (8-4-4-4-12 hexadecimal digits), goes in
+  # 3gpp-Sbi-Target-Nf-Id as nfinst=<nf_instance_id>. status is 307 (the default) or
   # 308. when is unknownResource (the default: a request for an MBS session, subscription, TMGI or delivery this NEF does not hold)
   # or always (every request of a northbound API: a NEF that hands its resources over). Off when absent: the NEF then answers 404 for
   # what it does not hold.

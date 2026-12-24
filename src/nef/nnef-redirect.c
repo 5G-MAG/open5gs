@@ -111,8 +111,13 @@ bool nef_redirect_configure(const char *uri, const char *nf_instance_id, const c
         else if (strcmp(when, "unknownResource"))
             return false;
     }
-    if (nf_instance_id && !*nf_instance_id)
-        return false;
+    /* nfinst = 8HEXDIG "-" 4HEXDIG "-" 4HEXDIG "-" 4HEXDIG "-" 12HEXDIG (TS 29.500 clause 5.2.3.2.8) */
+    if (nf_instance_id) {
+        ogs_uuid_t uuid;
+
+        if (ogs_uuid_parse(&uuid, nf_instance_id) != OGS_OK)
+            return false;
+    }
 
     nef_redirect_reset();
     redirect.uri = ogs_strndup(uri, len);
@@ -132,6 +137,7 @@ ogs_sbi_response_t *nef_redirect_response(bool resource_known)
 {
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
+    char *target_nf_id = NULL;
 
     if (!redirect.enabled || !request_tail || (resource_known && !redirect.always))
         return NULL;
@@ -141,10 +147,18 @@ ogs_sbi_response_t *nef_redirect_response(bool resource_known)
     memset(&sendmsg, 0, sizeof(sendmsg));
     sendmsg.http.location = ogs_msprintf("%s%s", redirect.uri, request_tail);
     ogs_assert(sendmsg.http.location);
-    sendmsg.http.custom.target_nf_id = redirect.nf_instance_id;
+    /* Why: the header names the NF instance ID as the parameter nfinst, not as the bare ID.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.13. */
+    if (redirect.nf_instance_id) {
+        target_nf_id = ogs_msprintf("nfinst=%s", redirect.nf_instance_id);
+        ogs_assert(target_nf_id);
+        sendmsg.http.custom.target_nf_id = target_nf_id;
+    }
     response = ogs_sbi_build_response(&sendmsg, redirect.status);
     ogs_assert(response);
     ogs_free(sendmsg.http.location);
+    if (target_nf_id)
+        ogs_free(target_nf_id);
 
     return response;
 }
