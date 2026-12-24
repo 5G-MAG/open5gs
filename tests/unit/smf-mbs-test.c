@@ -9949,6 +9949,54 @@ static void test_join_gives_the_service_area(void)
     join_fixture_final(&f);
 }
 
+/* The NR CGI list of the MBS service area in the Received MBS container. TS 24.501 V19.9.0 clause 9.11.4.31 codes the NR CGI of
+ * the list in 8 octets. The three sentences of the row of the NR CGI and its PLMN (cases a569c3e5fe0e, 8b85414d58e6 and
+ * 65c3b9109c10):
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “Bits 1 to 4 of octet k+6 are spare and shall be coded as zero.”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The coding of this field is the responsibility of each administration but BCD coding shall be used.”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “If a network operator decides to use only two digits in the MNC, bits 5 to 8 of octet k+8 shall be coded as "1111".”
+ * The container of an accepted join of a session whose area has two cells, one of PLMN 001 01 (two digits MNC) and one of PLMN
+ * 310 410 (three digits MNC), has the MSAI "NR CGI list" and for each cell the 36 bits of the NR Cell ID, four zero bits and the
+ * PLMN in BCD, the MNC digit 3 of the two digit MNC being 1111. */
+static void test_a569c3e5fe0e_8b85414d58e6_65c3b9109c10_nr_cgi_list_of_the_service_area_is_coded(void)
+{
+    static const uint8_t area_octets[] = {
+        16,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0xf1, 0x10,     /* cell 000000010, PLMN 001 01 */
+        0x00, 0x00, 0x00, 0x02, 0xa0, 0x13, 0x00, 0x14      /* cell 00000002a, PLMN 310 410 */
+    };
+    join_fixture_t f;
+    uint8_t container[64];
+    int length;
+    ogs_mbs_service_area_t *area = ogs_calloc(1, sizeof(*area));
+    ogs_ncgi_tai_t *nt = ogs_calloc(1, sizeof(*nt));
+    ogs_ncgi_t *cell;
+
+    area->ncgi_tai_list = ogs_calloc(1, sizeof(*area->ncgi_tai_list));
+    ogs_plmn_id_build(&nt->tai.plmn_id, 1, 1, 2);
+    nt->tai.tac = ogs_strdup("1");
+    cell = ogs_calloc(1, sizeof(*cell));
+    ogs_plmn_id_build(&cell->plmn_id, 1, 1, 2);
+    cell->nr_cell_id = ogs_strdup("000000010");
+    ogs_list_add(&nt->cell_list, cell);
+    cell = ogs_calloc(1, sizeof(*cell));
+    ogs_plmn_id_build(&cell->plmn_id, 310, 410, 3);
+    cell->nr_cell_id = ogs_strdup("00000002a");
+    ogs_list_add(&nt->cell_list, cell);
+    ogs_list_add(area->ncgi_tai_list, nt);
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    f.mbs_a->mbs_service_area = area;
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(container, sizeof(container));
+    CHECK(length == 9 + (int)sizeof(area_octets));
+    CHECK(length > 0 && container[0] == ((0x2 << 3) | JOIN_DECISION_ACCEPTED));
+    CHECK(length == 9 + (int)sizeof(area_octets) && memcmp(container + 9, area_octets, sizeof(area_octets)) == 0);
+
+    join_fixture_final(&f);
+}
+
 /* The join of a session that starts later than the limit of the operator is refused: the numbers and octets of the tests of
  * test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer() */
 #define EARLY_START_FAR "2099-01-02T03:04:05Z"
@@ -19064,6 +19112,7 @@ int main(void)
     test_context_status_consumer_renewal();
     test_context_update_consumer_9227ba0db24f();
     test_join_gives_the_service_area();
+    test_a569c3e5fe0e_8b85414d58e6_65c3b9109c10_nr_cgi_list_of_the_service_area_is_coded();
     test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer();
     test_67d57131fd52_join_before_start_at_the_establishment();
     test_join_more_mbs_sessions_than_a_pdu_session_takes();
