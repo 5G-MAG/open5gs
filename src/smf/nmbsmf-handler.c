@@ -1772,6 +1772,10 @@ static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patc
     /* A session that the MB-UPF deactivated and the AF now deactivates (clause 5.34.2.4: "if the deactivation is requested by the AF"):
      * its FARs buffer with NOCP, and the AF's deactivation has them drop. The AF writing the status ends the MB-UPF's deactivation. */
     af_overrides_mb_upf = smf_mbs_sess_af_wrote_activity_status(mbs_sess);
+    /* Why: a change of the activity status is a chargeable event of the MBS session.
+     * Basis: 3GPP TS 32.279 V19.0.0, clause 5.2.1.2. */
+    if (status != was)
+        smf_mbs_chf_activity_changed(mbs_sess);
 
     memset(&change, 0, sizeof(change));
     /* Only the transition into ACTIVE starts the activation procedure, not every PATCH

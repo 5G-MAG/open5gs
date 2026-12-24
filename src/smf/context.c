@@ -1299,6 +1299,7 @@ int smf_context_parse_config(void)
                      * selection; TS 32.290 V19.5.0 clause 5.5.1.1, the failure handling "may be locally configured"; the
                      * rating group) */
                     const char *chf_selection = NULL, *chf_uri = NULL, *chf_rating_group = NULL, *chf_failure = NULL;
+                    const char *mb_upf_id = NULL;
                     bool has_chf = false;
 
                     ogs_yaml_iter_recurse(&smf_iter, &charging_iter);
@@ -1311,6 +1312,10 @@ int smf_context_parse_config(void)
                             volume = ogs_yaml_iter_value(&charging_iter);
                         } else if (!strcmp(charging_key, "period")) {
                             period = ogs_yaml_iter_value(&charging_iter);
+                        } else if (!strcmp(charging_key, "mbUpfId")) {
+                            /* Why: a PFCP peer has no NF instance ID, which the charging data names the MB-UPF by.
+                             * Basis: 3GPP TS 32.291 V19.7.0, clause 6.1.6.2.14.3. */
+                            mb_upf_id = ogs_yaml_iter_value(&charging_iter);
                         } else if (!strcmp(charging_key, "chf")) {
                             ogs_yaml_iter_t chf_iter;
 
@@ -1342,6 +1347,11 @@ int smf_context_parse_config(void)
                                 "enabled is true or false; with true, volumeThreshold (octets) and period (seconds) "
                                 "are positive numbers", enabled ? enabled : "", volume ? volume : "",
                                 period ? period : "");
+                        return OGS_ERROR;
+                    }
+                    if (!smf_mbs_chf_set_mb_upf_id(mb_upf_id)) {
+                        ogs_error("`smf.mbsCharging.mbUpfId` [%s] is not acceptable: it is the NF instance ID (a UUID) "
+                                "of the MB-UPF", mb_upf_id);
                         return OGS_ERROR;
                     }
                     if (has_chf && (!enabled || strcmp(enabled, "true") ||

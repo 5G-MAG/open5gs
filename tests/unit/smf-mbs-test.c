@@ -16351,6 +16351,263 @@ static smf_mbs_sess_t *chf_test_open(const char *answer_features, const char *an
     return mbs_sess;
 }
 
+/* --- the optional attributes of the MBS Session Charging Information and of the usage that the CHF can use --- */
+
+#define CHF_RAN1 "{\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"000001\"},\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}"
+#define CHF_RAN2 "{\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"000002\"},\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}"
+#define CHF_AMF_ID "0b9d3a4e-5f6c-4a7b-8c9d-0e1f2a3b4c5d"
+#define CHF_UPF_ID "7c1e2f30-4a5b-4c6d-9e7f-8091a2b3c4d5"
+
+static cJSON *jobj(cJSON *object, const char *key)
+{
+    return object ? cJSON_GetObjectItemCaseSensitive(object, key) : NULL;
+}
+
+/* The charging session of the MBS session is open, and the CHF supports 5MBS_CH: the later requests carry the MBS Session
+ * Charging Information */
+static void chf_ie_open(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_sbi_message_t msg;
+    cJSON *json;
+    bool go_on = false;
+
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+    memset(&msg, 0, sizeof(msg));
+    msg.res_status = 201;
+    msg.http.location = (char *)"http://chf.example:7790/nchf-convergedcharging/v3/chargingdata/42";
+    json = cJSON_Parse("{\"invocationTimeStamp\":\"2026-12-01T10:00:00Z\",\"invocationSequenceNumber\":1,"
+            "\"supportedFeatures\":\"400000\"}");
+    msg.ChargingDataResponse = OpenAPI_charging_data_response_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(msg.ChargingDataResponse != NULL);
+    smf_mbs_chf_handle_response(mbs_sess, (int)SMF_MBS_CHF_OP_CREATE, &msg);
+    if (msg.ChargingDataResponse)
+        OpenAPI_charging_data_response_free(msg.ChargingDataResponse);
+}
+
+static smf_mbs_sess_t *chf_ie_session(bool multicast)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+
+    CHECK(mbs_sess != NULL);
+    if (mbs_sess && multicast) {
+        ogs_free(mbs_sess->service_type);
+        mbs_sess->service_type = ogs_strdup("MULTICAST");
+        mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    }
+    return mbs_sess;
+}
+
+/* The Termination, after some usage, as the CHF receives it */
+static cJSON *chf_ie_terminate(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_chf_take_volume(mbs_sess, 5);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    return chf_test.body;
+}
+
+/* Case 47eaa1086ac3: the MBS Session Charging Information names the AMF that serves the MBS session.
+ * TS 32.291 V19.7.0 Table 6.1.6.2.14.6-1: “servingNetworkFunctionID | ServingNetworkFunctionID | OC | 0..1 | the serving Network Function identifier. |”
+ * TS 32.279 V19.0.0 Table 6.2.1.2-1: "Serving Network Function Information | M | This field holds the Information of the serving network function: - AMF for the MBS sessions being served by MB-SMF in non-roaming" */
+static void test_47eaa1086ac3_the_charging_information_names_the_serving_amf(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_amf_t *amf;
+    cJSON *serving, *nf;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    /* a broadcast session: the AMF that holds its context */
+    mbs_sess = chf_ie_session(false);
+    if (!mbs_sess) return;
+    amf = smf_mbs_sess_amf_add(mbs_sess);
+    amf->nf_instance_id = ogs_strdup(CHF_AMF_ID);
+    chf_test.sends = 0;
+    chf_ie_open(mbs_sess);
+    serving = jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "servingNetworkFunctionID");
+    nf = jobj(serving, "servingNetworkFunctionInformation");
+    CHECK(nf != NULL);
+    CHECK_STR("AMF", jobj(nf, "nodeFunctionality") ? jobj(nf, "nodeFunctionality")->valuestring : NULL);
+    CHECK_STR(CHF_AMF_ID, jobj(nf, "nFName") ? jobj(nf, "nFName")->valuestring : NULL);
+    /* the AMF Identifier is not known whole (its pointer is not): it is not made up */
+    CHECK(jobj(serving, "aMFId") == NULL);
+    /* "IUT-": the Termination has it too */
+    serving = jobj(jobj(chf_ie_terminate(mbs_sess), "mBSSessionChargingInformation"), "servingNetworkFunctionID");
+    CHECK(jobj(serving, "servingNetworkFunctionInformation") != NULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* a multicast session: the AMF of its shared delivery */
+    mbs_sess = chf_ie_session(true);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_sess_shared_node_set(mbs_sess, CHF_AMF_ID, CHF_RAN1));
+    chf_ie_open(mbs_sess);
+    nf = jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "servingNetworkFunctionID"),
+            "servingNetworkFunctionInformation");
+    CHECK_STR(CHF_AMF_ID, jobj(nf, "nFName") ? jobj(nf, "nFName")->valuestring : NULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* no AMF known: nothing is made up */
+    mbs_sess = chf_ie_session(false);
+    if (!mbs_sess) return;
+    chf_ie_open(mbs_sess);
+    CHECK(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "servingNetworkFunctionID") == NULL);
+    smf_mbs_sess_release(mbs_sess);
+    smf_mbs_chf_set_sender(NULL);
+}
+
+/* Case 880558c85a07: the activity status of a multicast MBS session is in the Update and the Termination; the Initial, a
+ * broadcast session and a session whose status was never set have none. The name on the wire is that of the OpenAPI file
+ * of the Annex, which "takes precedence when being discrepant to other parts of the specification with respect to the
+ * encoding of information elements" (TS 32.291 V19.7.0 clause A.1).
+ * TS 32.291 V19.7.0 Table 6.1.6.2.14.6-1: “mBSSessionActivityStatus | MbsSessionActivityStatus | OC | 0..1 | the session activity status (active or inactive) of multicast MBS session. |”
+ * TS 32.279 V19.0.0 Table 6.2.1.2-1: “MBS Session Activity Status | OC | This field holds the session activity status (active or inactive). May be provided if the "serviceType" attribute indicates a multicast MBS session.” */
+static void test_880558c85a07_the_activity_status_of_a_multicast_session_is_reported(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    cJSON *info, *trigger;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    mbs_sess = chf_ie_session(true);
+    if (!mbs_sess) return;
+    chf_test.sends = 0;
+    chf_ie_open(mbs_sess);
+    info = jobj(chf_test.body, "mBSSessionChargingInformation");
+    CHECK(info != NULL && jobj(info, "mBSServiceActivityStatus") == NULL);      /* "-UT-" */
+
+    /* the status goes inactive: an Update with the trigger and the new status */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    smf_mbs_chf_activity_changed(mbs_sess);
+    CHECK(chf_test.sends == 2);
+    info = jobj(chf_test.body, "mBSSessionChargingInformation");
+    CHECK_STR("INACTIVE", jobj(info, "mBSServiceActivityStatus") ? jobj(info, "mBSServiceActivityStatus")->valuestring : NULL);
+    trigger = cJSON_GetArrayItem(jobj(chf_test.body, "triggers"), 0);
+    CHECK_STR("MBS_SESSION_ACTIVITY_STATUS_CHANGE_TO_INACTIVE",
+            jobj(trigger, "triggerType") ? jobj(trigger, "triggerType")->valuestring : NULL);
+    /* answered, the Termination carries the status it has then */
+    {
+        ogs_sbi_message_t msg;
+        cJSON *json = cJSON_Parse("{\"invocationTimeStamp\":\"2026-12-01T10:00:01Z\",\"invocationSequenceNumber\":2}");
+
+        memset(&msg, 0, sizeof(msg));
+        msg.res_status = 200;
+        msg.ChargingDataResponse = OpenAPI_charging_data_response_parseFromJSON(json);
+        cJSON_Delete(json);
+        smf_mbs_chf_handle_response(mbs_sess, (int)SMF_MBS_CHF_OP_UPDATE, &msg);
+        if (msg.ChargingDataResponse)
+            OpenAPI_charging_data_response_free(msg.ChargingDataResponse);
+    }
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    info = jobj(chf_ie_terminate(mbs_sess), "mBSSessionChargingInformation");
+    CHECK_STR("ACTIVE", jobj(info, "mBSServiceActivityStatus") ? jobj(info, "mBSServiceActivityStatus")->valuestring : NULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* a broadcast session has no activity status to report, nor does it have the trigger */
+    mbs_sess = chf_ie_session(false);
+    if (!mbs_sess) return;
+    chf_ie_open(mbs_sess);
+    chf_test.sends = 0;
+    smf_mbs_chf_activity_changed(mbs_sess);
+    CHECK(chf_test.sends == 0);
+    info = jobj(chf_ie_terminate(mbs_sess), "mBSSessionChargingInformation");
+    CHECK(info != NULL && jobj(info, "mBSServiceActivityStatus") == NULL);
+    smf_mbs_sess_release(mbs_sess);
+    smf_mbs_chf_set_sender(NULL);
+}
+
+/* Cases 65e038dc6079 and 1b0d4511ab50: the MB-UPF is named in the usage and in the service area, when the MB-SMF knows its
+ * NF instance ID (smf.mbsCharging.mbUpfId); a value that is no NF instance ID is refused.
+ * TS 32.291 V19.7.0 Table 6.1.6.2.14.3-1: “mBUPFID | NfInstanceId | OC | 0..1 | identifier of MB-UPF |”
+ * TS 32.291 V19.7.0 Table 6.1.6.2.14.7-1: “uPFIDs | array(NfInstanceId) | OC | 0..N | list of UPF identifiers. |”
+ * TS 32.279 V19.0.0 Table 6.1.1.2-1: “MB-UPF ID | OC | This field holds the MB-UPF identifier used to identify the MB-UPF. This field shall only be included when used units are reported per MB-UPF.” */
+static void test_65e038dc6079_1b0d4511ab50_the_mb_upf_is_named(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    cJSON *usage, *ids;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    CHECK(!smf_mbs_chf_set_mb_upf_id("mb-upf"));
+    CHECK(!smf_mbs_chf_set_mb_upf_id("7c1e2f30-4a5b-4c6d-9e7f-8091a2b3c4dZ"));
+    CHECK(!smf_mbs_chf_set_mb_upf_id("7c1e2f3-04a5b-4c6d-9e7f-8091a2b3c4d5"));
+
+    /* not configured: no identifier is made up */
+    mbs_sess = chf_ie_session(false);
+    if (!mbs_sess) return;
+    chf_ie_open(mbs_sess);
+    CHECK(jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "uPFIDs") == NULL);
+    chf_ie_terminate(mbs_sess);
+    usage = cJSON_GetArrayItem(jobj(chf_test.body, "multipleUnitUsage"), 0);
+    CHECK(usage != NULL && jobj(usage, "mBUPFID") == NULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    CHECK(smf_mbs_chf_set_mb_upf_id(CHF_UPF_ID));
+    mbs_sess = chf_ie_session(false);
+    if (!mbs_sess) return;
+    chf_ie_open(mbs_sess);
+    ids = jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "uPFIDs");
+    CHECK(cJSON_GetArraySize(ids) == 1);
+    CHECK_STR(CHF_UPF_ID, cJSON_GetArrayItem(ids, 0) ? cJSON_GetArrayItem(ids, 0)->valuestring : NULL);
+    chf_ie_terminate(mbs_sess);
+    usage = cJSON_GetArrayItem(jobj(chf_test.body, "multipleUnitUsage"), 0);
+    CHECK_STR(CHF_UPF_ID, jobj(usage, "mBUPFID") ? jobj(usage, "mBUPFID")->valuestring : NULL);
+    smf_mbs_sess_release(mbs_sess);
+    CHECK(smf_mbs_chf_set_mb_upf_id(NULL));
+    smf_mbs_chf_set_sender(NULL);
+}
+
+/* Case b29913f2e49c: the NG-RAN nodes that have a connection with the MBS session, once each, are the gNBs of the service area.
+ * TS 32.291 V19.7.0 Table 6.1.6.2.14.7-1: “ranNodeIDs | array(GlobalRanNodeId) | OC | 0..N | list of RAN Node IDs. |” */
+static void test_b29913f2e49c_the_ran_nodes_of_the_session_are_in_the_service_area(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    ogs_ip_t addr;
+    bool changed = false;
+    cJSON *ids;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    mbs_sess = chf_ie_session(false);
+    if (!mbs_sess) return;
+    chf_ie_open(mbs_sess);
+    CHECK(jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "ranNodeIDs") == NULL);
+
+    memset(&addr, 0, sizeof(addr));
+    addr.ipv4 = 1;
+    addr.addr = 0x0a000001;
+    CHECK(smf_mbs_sess_dl_tunnel_set(mbs_sess, CHF_RAN1, &addr, 1, &changed) != NULL);
+    smf_mbs_chf_take_volume(mbs_sess, 5);
+    CHECK(smf_mbs_chf_release_send(mbs_sess));
+    ids = jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "ranNodeIDs");
+    CHECK(cJSON_GetArraySize(ids) == 1);
+    CHECK(jobj(jobj(cJSON_GetArrayItem(ids, 0), "gNbId"), "gNBValue") != NULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* a node with the tunnel and the shared delivery counts once; one more node makes two */
+    mbs_sess = chf_ie_session(true);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_sess_dl_tunnel_set(mbs_sess, CHF_RAN1, &addr, 1, &changed) != NULL);
+    CHECK(smf_mbs_sess_shared_node_set(mbs_sess, CHF_AMF_ID, CHF_RAN1));
+    CHECK(smf_mbs_sess_shared_node_set(mbs_sess, CHF_AMF_ID, CHF_RAN2));
+    chf_ie_open(mbs_sess);
+    ids = jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "ranNodeIDs");
+    CHECK(cJSON_GetArraySize(ids) == 2);
+    /* the MBS service area of the AF stays beside them */
+    CHECK(jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "mBSServiceArea") != NULL);
+    smf_mbs_sess_release(mbs_sess);
+    smf_mbs_chf_set_sender(NULL);
+}
+
+/* --- end of the optional attributes of the MBS Session Charging Information --- */
+
 /* TS 32.279 V19.0.0 clauses 5.2.2.2.2 (the Initial at the start of the MBS session) and 5.2.2.2.3 (the Termination at its end)
  * and tables 6.1.1.2-1 and 6.2.2-1 (what they carry) */
 static void test_mbs_chf_create_release(void)
@@ -21091,6 +21348,10 @@ int main(void)
     test_mbs_chf_feature_negotiation();
     test_mbs_chf_create_failures();
     test_mbs_chf_charging_id();
+    test_47eaa1086ac3_the_charging_information_names_the_serving_amf();
+    test_880558c85a07_the_activity_status_of_a_multicast_session_is_reported();
+    test_65e038dc6079_1b0d4511ab50_the_mb_upf_is_named();
+    test_b29913f2e49c_the_ran_nodes_of_the_session_are_in_the_service_area();
     test_mbs_chf_abort_and_release();
     test_mbs_chf_wiring();
     test_mbs_chf_off();
