@@ -22,6 +22,7 @@
 #include "mbs-n3mb.h"
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
+#include "mbs-aoi.h"
 #include "mbs-qosflow.h"
 #include "mbs-charging.h"
 #include "mbs-ctxcons.h"
@@ -168,6 +169,13 @@ bool smf_mbs_indiv_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     /* The data of an MBS session that is deactivated, or is being released, is not delivered. */
     if (smf_mbs_sess_forwarding_stopped(mbs_sess) || mbs_sess->release_triggered)
         return false;
+    /* Nor to a UE that is outside all the MBS service areas of the session. Basis: 3GPP TS 23.247 V19.3.0, clause 6.2.3. */
+    if (mbs_sess->tmgi) {
+        smf_mbs_aoi_t *aoi = smf_mbs_aoi_find(sess, mbs_sess->tmgi);
+
+        if (aoi && aoi->outside)
+            return false;
+    }
     return delivery_possible(sess, mbs_sess);
 }
 

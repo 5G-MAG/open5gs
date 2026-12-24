@@ -18,6 +18,7 @@
  */
 
 #include "mbs-aoi-delivery.h"
+#include "mbs-indiv.h"
 #include "mbs-nas.h"
 #include "mbs-removal.h"
 
@@ -32,7 +33,27 @@ static bool delivery_remove_ue(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     return smf_mbs_removal_tell_ue_removed(sess, mbs_sess->tmgi, SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA);
 }
 
+/* The UE left all MBS service areas, or is back in one: the 5GC Individual MBS traffic delivery of its data stops, or is given again.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 6.2.3. */
+static void delivery_outside_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool outside)
+{
+    ogs_assert(sess);
+
+    smf_mbs_indiv_sync(sess);
+}
+
+/* The join of the UE has moved to the part of the new area: the DL PDRs of the old part's data go, those of the new part's data are given.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 6.2.3. */
+static void delivery_area_changed(smf_sess_t *sess, smf_mbs_sess_t *from, smf_mbs_sess_t *to)
+{
+    ogs_assert(sess);
+
+    smf_mbs_indiv_sync(sess);
+}
+
 static const smf_mbs_aoi_ops_t delivery_ops = {
+    .outside_changed = delivery_outside_changed,
+    .area_changed = delivery_area_changed,
     .remove_ue = delivery_remove_ue,
 };
 

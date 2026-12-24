@@ -18211,6 +18211,173 @@ static void test_935f09030f9e_the_ue_that_stayed_outside_is_sent_the_removal_com
     join_fixture_final(&f);
 }
 
+/* A PDU session in TAC 2 that joined the part of the TAC 2 of a location dependent multicast MBS session of two parts (TAC 1 and TAC 2), whose
+ * NG-RAN node does not support MBS: its UPF is a fake PFCP node that collects the requests (5GC Individual MBS traffic delivery) */
+typedef struct aoi_indiv_fixture_s {
+    join_fixture_t j;
+    smf_mbs_sess_t *part[2];
+    smf_mbs_qos_flow_t flow[2];
+    ogs_pfcp_node_t node;
+    ogs_sockaddr_t addr;
+    ogs_sbi_nf_instance_t *amf;
+} aoi_indiv_fixture_t;
+
+static bool aoi_indiv_fixture_init(aoi_indiv_fixture_t *f)
+{
+    smf_mbs_sess_create_result_e result;
+    int i;
+
+    memset(f, 0, sizeof(*f));
+    join_fixture_init(&f->j, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f->j.mbs_a);
+    f->j.mbs_a = NULL;
+    f->part[0] = smf_mbs_sess_create(&f->j.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result);
+    f->part[1] = smf_mbs_sess_create(&f->j.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("2", NULL), NULL, true, &result);
+    CHECK(f->part[0] && f->part[1]);
+    if (!f->part[0] || !f->part[1])
+        return false;
+    for (i = 0; i < 2; i++) {
+        ogs_list_init(&f->part[i]->mbs_qos_flow_list);
+        f->flow[i].qfi = 1;
+        f->flow[i].five_qi = 9;
+        ogs_list_add(&f->part[i]->mbs_qos_flow_list, &f->flow[i]);
+        f->part[i]->ll_ssm.dest_ip_addr = ip4_of("232.1.2.3");
+        f->part[i]->ll_ssm.src_ip_addr = ip4_of("10.0.0.1");
+        f->part[i]->c_teid = 0x77 + i;
+    }
+    smf_qos_flow_add(f->j.sess);
+    f->addr.ogs_sa_family = AF_INET;
+    f->addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    f->addr.sin.sin_port = htobe16(8805);
+    f->node.addr_list = &f->addr;
+    f->node.up_function_features.mbsn4 = 1;
+    f->j.sess->pfcp_node = &f->node;
+    f->j.sess->upf_n4_seid = 1;
+    f->j.sess->smf_n4_seid = 1;
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    f->amf = add_events_amf_instance();
+    smf_mbs_aoi_delivery_init();
+    ogs_plmn_id_build(&f->j.sess->nr_tai.plmn_id, 1, 1, 2);
+    f->j.sess->nr_tai.tac.v = 2;
+    return true;
+}
+
+static void aoi_indiv_fixture_final(aoi_indiv_fixture_t *f)
+{
+    ogs_pfcp_xact_t *xact = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&f->node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    smf_mbs_aoi_set_ops(NULL);
+    if (f->amf)
+        ogs_sbi_nf_instance_remove(f->amf);
+    f->j.sess->pfcp_node = NULL;
+    f->node.addr_list = NULL;
+    ogs_pfcp_xact_final();
+    ogs_list_init(&f->part[1]->mbs_qos_flow_list);
+    ogs_list_init(&f->part[0]->mbs_qos_flow_list);
+    join_mbs_session_release(f->part[1]);
+    join_mbs_session_release(f->part[0]);
+    join_fixture_final(&f->j);
+}
+
+/* The Session Modification Requests that are at the fake UPF, with the MBS session each is for */
+static int aoi_indiv_requests(aoi_indiv_fixture_t *f, uint64_t flag, smf_mbs_sess_t *mbs_sess)
+{
+    ogs_pfcp_xact_t *xact = NULL;
+    int n = 0;
+
+    ogs_list_for_each(&f->node.local_list, xact)
+        if ((xact->modify_flags & flag) && (!mbs_sess || xact->data == OGS_UINT_TO_POINTER(mbs_sess->id)))
+            n++;
+    return n;
+}
+
+/* TS 23.247 V19.3.0 clause 6.2.3: "When UE moves out of an MBS service area and there is no other MBS service area for the MBS session, the
+ * network ceases to deliver the content data to the UE."
+ *
+ * TS 23.247 V19.3.0 clause 6.2.2: "For multicast MBS service, UEs outside the MBS service area are not allowed to join the MBS service, and
+ * the network shall not deliver location specific content anymore to the UEs moved out of the MBS service area."
+ *
+ * Cases bcef8dcd9ec0 and 839e599f4fa3 (the delivery). A UE that gets its multicast MBS session by 5GC Individual MBS traffic delivery and moves
+ * outside all MBS service areas of the session (it stays joined for the grace period) has its DL PDRs of the session's data taken out of its PFCP
+ * session; when it is back in an area they are given again. */
+static void test_bcef8dcd9ec0_individual_delivery_stops_for_a_ue_outside_all_areas(void)
+{
+    aoi_indiv_fixture_t f;
+    smf_mbs_join_t *join;
+
+    if (!aoi_indiv_fixture_init(&f)) {
+        aoi_indiv_fixture_final(&f);
+        return;
+    }
+    CHECK(join_request(f.j.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(smf_mbs_sess_has_joined_ue(f.part[1], f.j.sess->id));
+    smf_mbs_indiv_ngran_support(f.j.sess, false);
+    join = smf_mbs_sess_find_join(f.part[1], f.j.sess->id);
+    CHECK(join != NULL && join->n4_associated && aoi_indiv_requests(&f, OGS_PFCP_MODIFY_MBS_ASSOCIATE, f.part[1]) == 1);
+    if (!join) {
+        aoi_indiv_fixture_final(&f);
+        return;
+    }
+    smf_mbs_indiv_handle_response(f.j.sess, f.part[1]->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(!join->n4_pending && join->n4_associated);
+
+    /* a new location in the area: nothing changes */
+    smf_mbs_aoi_location_changed(f.j.sess);
+    CHECK(join->n4_associated && aoi_indiv_requests(&f, OGS_PFCP_MODIFY_MBS_DISSOCIATE, NULL) == 0);
+
+    /* outside both areas: the UE stays joined, the PDRs go */
+    f.j.sess->nr_tai.tac.v = 3;
+    smf_mbs_aoi_location_changed(f.j.sess);
+    CHECK(smf_mbs_sess_has_joined_ue(f.part[1], f.j.sess->id));
+    CHECK(!join->n4_associated && aoi_indiv_requests(&f, OGS_PFCP_MODIFY_MBS_DISSOCIATE, f.part[1]) == 1);
+    smf_mbs_indiv_handle_response(f.j.sess, f.part[1]->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    /* back in an area: they are given again */
+    f.j.sess->nr_tai.tac.v = 2;
+    smf_mbs_aoi_location_changed(f.j.sess);
+    CHECK(join->n4_associated && aoi_indiv_requests(&f, OGS_PFCP_MODIFY_MBS_ASSOCIATE, f.part[1]) == 2);
+
+    aoi_indiv_fixture_final(&f);
+}
+
+/* TS 23.247 V19.3.0 clause 6.2.3: "When UE moves to a new MBS service area, content data from the new MBS service area shall be delivered to
+ * the UE, and the network ceases to deliver the content data from the old MBS service areas to the UE."
+ *
+ * Cases 68fb0ceafe23 and 839e599f4fa3 (the delivery). A UE that gets its multicast MBS session by 5GC Individual MBS traffic delivery and moves
+ * from the area of one part of the location dependent session to the area of another has the DL PDRs of the old part's data taken out of its
+ * PFCP session, and those of the new part's data given. */
+static void test_68fb0ceafe23_individual_delivery_follows_the_ue_to_the_new_area(void)
+{
+    aoi_indiv_fixture_t f;
+    smf_mbs_join_t *old_join, *new_join;
+
+    if (!aoi_indiv_fixture_init(&f)) {
+        aoi_indiv_fixture_final(&f);
+        return;
+    }
+    CHECK(join_request(f.j.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    smf_mbs_indiv_ngran_support(f.j.sess, false);
+    old_join = smf_mbs_sess_find_join(f.part[1], f.j.sess->id);
+    CHECK(old_join != NULL && old_join->n4_associated);
+    if (!old_join) {
+        aoi_indiv_fixture_final(&f);
+        return;
+    }
+    smf_mbs_indiv_handle_response(f.j.sess, f.part[1]->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    /* the new location is in the area of the other part */
+    f.j.sess->nr_tai.tac.v = 1;
+    smf_mbs_aoi_location_changed(f.j.sess);
+    CHECK(smf_mbs_sess_has_joined_ue(f.part[0], f.j.sess->id) && !smf_mbs_sess_has_joined_ue(f.part[1], f.j.sess->id));
+    CHECK(aoi_indiv_requests(&f, OGS_PFCP_MODIFY_MBS_DISSOCIATE, f.part[1]) == 1);
+    new_join = smf_mbs_sess_find_join(f.part[0], f.j.sess->id);
+    CHECK(new_join != NULL && new_join->n4_associated && aoi_indiv_requests(&f, OGS_PFCP_MODIFY_MBS_ASSOCIATE, f.part[0]) == 1);
+
+    aoi_indiv_fixture_final(&f);
+}
+
 /* The PFCP modification of the QoS operations of a UE request */
 static struct {
     int count;
@@ -19854,6 +20021,8 @@ int main(void)
     test_935f09030f9e_a_ue_that_left_all_areas_is_removed_after_the_grace_period();
     test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_removed_after_the_grace_period();
     test_935f09030f9e_the_ue_that_stayed_outside_is_sent_the_removal_command();
+    test_bcef8dcd9ec0_individual_delivery_stops_for_a_ue_outside_all_areas();
+    test_68fb0ceafe23_individual_delivery_follows_the_ue_to_the_new_area();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
