@@ -628,6 +628,16 @@ void smf_pdu_chf_delivery_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, sm
     send_next(sess, chf);
 }
 
+/*
+ * Why: the SMF tells the part that charges the PDU session when the delivery method of a joined multicast MBS session changes (the move
+ * between an NG-RAN node with and without MBS), so that the time of each method is counted apart.
+ * Basis: 3GPP TS 32.255 V19.7.0, clause 5.2.2.24.3.
+ */
+void smf_pdu_chf_delivery_observer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool individual)
+{
+    smf_pdu_chf_delivery_changed(sess, mbs_sess, individual ? SMF_PDU_CHF_DELIVERY_INDIVIDUAL : SMF_PDU_CHF_DELIVERY_SHARED);
+}
+
 void smf_pdu_chf_sess_release(smf_sess_t *sess)
 {
     pdu_chf_t *chf = chf_find(sess->id);

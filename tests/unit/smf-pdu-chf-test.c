@@ -24,6 +24,7 @@
 #define SUPI_94 "imsi-001011234567894"
 #define SUPI_95 "imsi-001011234567895"
 #define SUPI_96 "imsi-001011234567896"
+#define SUPI_97 "imsi-001011234567897"
 
 static int checks, failures;
 
@@ -417,6 +418,60 @@ static void test_9e748a71ea24_the_time_of_each_delivery_method_is_counted(void)
     smf_pdu_chf_set_sender(NULL);
 }
 
+/* Case 1d23616b361e: the part of the SMF that tells a joined session's delivery method (smf_mbs_indiv_set_delivery_observer() on the multicast
+ * branch) calls smf_pdu_chf_delivery_observer(sess, mbs_sess, individual): the method of the join changes to individual or to shared, and a
+ * session that is not joined (the charging ignores a join it does not know) or a method that is the one already is nothing.
+ * TS 32.255 V19.7.0 clause 5.2.2.24.3: "After joining the multicast session, the UE may move from an NG-RAN supporting MBS to an NG-RAN not supporting MBS and vice versa, which requires the handover procedure to provide the appropriate delivery method and collect the corresponding charging information." */
+static void test_1d23616b361e_the_delivery_observer_changes_the_method_of_the_join(void)
+{
+    smf_sess_t *sess = make_sess(SUPI_97, 11);
+    smf_mbs_sess_t *mbs1 = make_mbs_sess(), *mbs2 = make_mbs_sess();
+    cJSON *container;
+
+    if (!sess || !mbs1 || !mbs2) return;
+    smf_pdu_chf_set_sender(chf_test_sender);
+    smf_pdu_chf_set_clock(test_clock);
+    CHECK(smf_pdu_chf_configure("nrf", NULL, "7"));
+
+    clock_now = 5000 * OGS_USEC_PER_SEC;
+    chf_test.sends = 0;
+    /* a method told before the join is nothing: the charging does not know the join */
+    smf_pdu_chf_delivery_observer(sess, mbs1, true);
+    CHECK(chf_test.sends == 0);
+    smf_pdu_chf_joined(sess, mbs1);
+    answer(sess, SMF_PDU_CHF_OP_CREATE, 201, LOC, RSP);
+    CHECK(chf_test.sends == 1);
+
+    /* shared again is no change; individual closes the time of the shared method */
+    smf_pdu_chf_delivery_observer(sess, mbs1, false);
+    CHECK(chf_test.sends == 1);
+    clock_now = 5060 * OGS_USEC_PER_SEC;
+    smf_pdu_chf_delivery_observer(sess, mbs1, true);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_PDU_CHF_OP_UPDATE);
+    CHECK_STR("MBS_DELIVERY_METHOD_CHANGE", trigger_of(chf_test.body));
+    container = first_container();
+    CHECK(container && jobj(container, "time") && jobj(container, "time")->valueint == 60);
+    CHECK_STR("SHARED", jstr(jobj(container, "pDUContainerInformation"), "mBSDeliveryMethod"));
+    answer(sess, SMF_PDU_CHF_OP_UPDATE, 200, NULL, "{\"invocationTimeStamp\":\"2026-12-01T10:00:01Z\",\"invocationSequenceNumber\":2}");
+
+    /* the way back closes the time of the individual method */
+    clock_now = 5100 * OGS_USEC_PER_SEC;
+    smf_pdu_chf_delivery_observer(sess, mbs1, false);
+    CHECK(chf_test.sends == 3);
+    container = first_container();
+    CHECK(container && jobj(container, "time") && jobj(container, "time")->valueint == 40);
+    CHECK_STR("INDIVIDUAL", jstr(jobj(container, "pDUContainerInformation"), "mBSDeliveryMethod"));
+
+    /* another session of the PDU session that did not join is nothing */
+    smf_pdu_chf_delivery_observer(sess, mbs2, true);
+    CHECK(chf_test.sends == 3);
+
+    smf_pdu_chf_sess_release(sess);
+    smf_mbs_sess_release(mbs1);
+    smf_mbs_sess_release(mbs2);
+    smf_pdu_chf_set_sender(NULL);
+}
+
 /* The charging session ends with the PDU session: the sessions that are still joined count up to then, and the Termination
  * goes to the charging data of the Initial.
  * TS 32.255 V19.7.0 clause 6.2.1.2: "5G Multicast Service | OC | This field holds the 5G MBS service information, if present, the UE has joined the multicast service. It may have multiple occurrences." */
@@ -525,6 +580,7 @@ int main(void)
     test_ba53b877ac93_4c1e3b99d8ba_b3831b684e47_the_pdu_session_of_a_multicast_service_is_charged();
     test_88340ba68a83_7ee794cdb9f0_557bace4e8ee_the_join_and_the_leave_are_reported();
     test_9e748a71ea24_the_time_of_each_delivery_method_is_counted();
+    test_1d23616b361e_the_delivery_observer_changes_the_method_of_the_join();
     test_the_release_of_the_pdu_session_terminates_the_charging_session();
     test_the_charging_of_a_join_does_not_depend_on_the_answer_of_the_chf();
 
