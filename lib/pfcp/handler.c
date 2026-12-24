@@ -671,21 +671,18 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
 
             rv = ogs_ipfw_compile_rule(&rule->ipfw, flow_description);
 
+            /* A semantically invalid value refuses the request (TS 29.244 V19.6.0 clause 7.6.8) */
             if (rv != OGS_OK) {
-                ogs_error("ogs_ipfw_compile_rule() failed [%s]",
+                ogs_error("Invalid Flow Description in the SDF Filter [%s]",
                         flow_description);
                 ogs_free(flow_description);
                 ogs_pfcp_rule_remove(rule);
-                continue;
-            }
-
-            ogs_free(flow_description);
-            if (rv != OGS_OK) {
-                ogs_error("Invalid Flow Description in the SDF Filter");
                 *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
                 *offending_ie_value = OGS_PFCP_SDF_FILTER_TYPE;
                 return NULL;
             }
+
+            ogs_free(flow_description);
 /*
  *
  * TS29.244 Ch 5.2.1A.2A
@@ -1133,21 +1130,19 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
                         sdf_filter.flow_description_len+1);
 
                 rv = ogs_ipfw_compile_rule(&rule->ipfw, flow_description);
+
+                /* A semantically invalid value refuses the request (TS 29.244 V19.6.0 clause 7.6.8) */
                 if (rv != OGS_OK) {
-                    ogs_error("ogs_ipfw_compile_rule() failed [%s]",
+                    ogs_error("Invalid Flow Description in the SDF Filter [%s]",
                             flow_description);
                     ogs_free(flow_description);
                     ogs_pfcp_rule_remove(rule);
-                    continue;
-                }
-
-                ogs_free(flow_description);
-                if (rv != OGS_OK) {
-                    ogs_error("Invalid Flow Description in the SDF Filter");
                     *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
                     *offending_ie_value = OGS_PFCP_SDF_FILTER_TYPE;
                     return NULL;
                 }
+
+                ogs_free(flow_description);
     /*
      *
      * TS29.244 Ch 5.2.1A.2A
@@ -1898,10 +1893,17 @@ ogs_pfcp_qer_t *ogs_pfcp_handle_update_qer(ogs_pfcp_sess_t *sess,
         qer->gate_status.value = message->gate_status.u8;
         ogs_pfcp_gate_status_interpret(&qer->gate_status);
 
+    /* QoS flow identifier, TS 29.244 V19.6.0 table 7.5.4.5-1: "This IE shall be present if it needs to be modified." */
+    if (message->qos_flow_identifier.presence)
+        qer->qfi = message->qos_flow_identifier.u8;
+
     if (message->averaging_window.presence)
         qer->averaging_window = message->averaging_window.u32;
 
-    if (message->maximum_bitrate.presence) {
+    /* an MBR or GBR of null length removes it (TS 29.244 clause 5.6.3) */
+    if (message->maximum_bitrate.presence && message->maximum_bitrate.len == 0) {
+        memset(&qer->mbr, 0, sizeof(qer->mbr));
+    } else if (message->maximum_bitrate.presence) {
         rv = ogs_pfcp_parse_bitrate(&qer->mbr, &message->maximum_bitrate);
         if (rv != OGS_PFCP_BITRATE_LEN) {
             ogs_error("MBR: ogs_pfcp_parse_bitrate() failed");
@@ -1910,7 +1912,9 @@ ogs_pfcp_qer_t *ogs_pfcp_handle_update_qer(ogs_pfcp_sess_t *sess,
             return NULL;
         }
     }
-    if (message->guaranteed_bitrate.presence) {
+    if (message->guaranteed_bitrate.presence && message->guaranteed_bitrate.len == 0) {
+        memset(&qer->gbr, 0, sizeof(qer->gbr));
+    } else if (message->guaranteed_bitrate.presence) {
         rv = ogs_pfcp_parse_bitrate(&qer->gbr, &message->guaranteed_bitrate);
         if (rv != OGS_PFCP_BITRATE_LEN) {
             ogs_error("GBR: ogs_pfcp_parse_bitrate() failed");
@@ -1932,10 +1936,7 @@ ogs_pfcp_qer_t *ogs_pfcp_handle_update_qer(ogs_pfcp_sess_t *sess,
         qer->time_to_next_burst_marking = (((uint8_t *)message->qer_indications.data)[0] & 0x20) ? true : false;
     }
 
-    /* QER Indications, octet 5 bit 1: IQFISN (TS 29.244 cl. 8.2.216) */
-    qer->insert_mbs_qfi_sn = false;
-    if (message->qer_indications.presence && message->qer_indications.len >= 1)
-        qer->insert_mbs_qfi_sn = *(const uint8_t *)message->qer_indications.data & 0x01;
+    /* IQFISN is set by the Create QER only: TS 29.244 table 7.5.4.5-1 has no such indication in the Update QER */
 
     return qer;
 }

@@ -36,7 +36,8 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
                                                 * if this transfer carries no
                                                 * MBS join/leave content */);
 ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
-        smf_sess_t *sess, NGAP_Cause_PR group, long cause);
+        smf_sess_t *sess, NGAP_Cause_PR group, long cause,
+        ogs_list_t *mbs_nas_session_info_list /* or NULL */);
 
 ogs_pkbuf_t *ngap_build_pdu_session_resource_release_command_transfer(
         smf_sess_t *sess, int state, NGAP_Cause_PR group, long cause);
@@ -65,6 +66,11 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
  * clauses 9.3.5.11 and 9.3.5.12: "MBS Session ID | M" and nothing else */
 ogs_pkbuf_t *ngap_build_multicast_session_activation_request_transfer(const ogs_tmgi_t *tmgi);
 ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const ogs_tmgi_t *tmgi);
+
+/* Multicast Session Update Request Transfer (TS 38.413 clause 9.3.5.13): the MBS service area of \p mbs_sess when
+ * \p area, and the MBS QoS flows that \p flows (NULL for none) adds, modifies and releases */
+ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
+        smf_mbs_sess_t *mbs_sess, bool area, const smf_mbs_flow_change_t *flows);
 
 #ifdef __cplusplus
 }

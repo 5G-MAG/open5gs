@@ -423,6 +423,7 @@ void amf_mbs_n2_info_split(ogs_list_t *n2_info_list, ogs_list_t *rest, int keep)
 static void amf_mbs_context_remove_all(void);
 static void amf_mbs_multicast_gnb_context_remove_all(void);
 static void amf_mbs_comm_pending_remove_all(void);
+static void amf_mbs_comm_transfer_remove_all(void);
 
 void amf_context_init(void)
 {
@@ -457,6 +458,7 @@ void amf_context_init(void)
     ogs_pool_init(&amf_mbs_multicast_gnb_context_pool, ogs_global_conf()->max.mbs.mbs_sessions);
     ogs_list_init(&self.amf_mbs_multicast_gnb_context_list);
     ogs_list_init(&self.amf_mbs_comm_pending_list);
+    ogs_list_init(&self.amf_mbs_comm_transfer_list);
 
 #if 0 /* For debugging : Verify whether there are duplicates of M_TMSI. */
     ogs_pool_assert_if_has_duplicate(&m_tmsi_pool);
@@ -488,6 +490,7 @@ void amf_context_final(void)
     amf_mbs_context_remove_all();
     amf_mbs_multicast_gnb_context_remove_all();
     amf_mbs_comm_pending_remove_all();
+    amf_mbs_comm_transfer_remove_all();
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -2901,13 +2904,6 @@ void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
     ogs_assert(amf_ue);
     ogs_assert(ran_ue);
 
-    /* TS 23.247 cl.7.2.5.2 step 6: a UE that was paged for a multicast MBS session answers with a
-     * Service Request, and this association is where that becomes CM-CONNECTED. Tested before the
-     * assignment, so a handover, which associates a UE that was already connected, reports nothing. */
-    if (CM_IDLE(amf_ue) &&
-        ogs_list_first(&amf_ue->mbs_reachability_list))
-        amf_sbi_send_ue_reachability_info_notify(amf_ue);
-
     amf_ue->ran_ue_id = ran_ue->id;
     ran_ue->amf_ue_id = amf_ue->id;
 }
@@ -4471,4 +4467,47 @@ amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const 
             found = pending;
 
     return found;
+}
+
+amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
+        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+{
+    amf_mbs_comm_transfer_t *transfer = NULL;
+
+    ogs_assert(tmgi);
+    ogs_assert(tmgi->mbs_service_id);
+
+    transfer = ogs_calloc(1, sizeof(*transfer));
+    ogs_assert(transfer);
+    transfer->stream_id = stream_id;
+    transfer->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    ogs_assert(transfer->tmgi.mbs_service_id);
+    transfer->tmgi.plmn_id = tmgi->plmn_id;
+    transfer->ngap_ie_type = ngap_ie_type;
+    transfer->max_num_of_awaited = ogs_list_count(&self.gnb_list);
+    if (transfer->max_num_of_awaited) {
+        transfer->awaited = ogs_calloc(transfer->max_num_of_awaited, sizeof(*transfer->awaited));
+        ogs_assert(transfer->awaited);
+    }
+    ogs_list_add(&self.amf_mbs_comm_transfer_list, transfer);
+    return transfer;
+}
+
+void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer)
+{
+    ogs_assert(transfer);
+
+    ogs_list_remove(&self.amf_mbs_comm_transfer_list, transfer);
+    ogs_free(transfer->tmgi.mbs_service_id);
+    if (transfer->awaited)
+        ogs_free(transfer->awaited);
+    ogs_free(transfer);
+}
+
+static void amf_mbs_comm_transfer_remove_all(void)
+{
+    amf_mbs_comm_transfer_t *transfer = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&self.amf_mbs_comm_transfer_list, next, transfer)
+        amf_mbs_comm_transfer_remove(transfer);
 }

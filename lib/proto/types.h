@@ -1336,6 +1336,8 @@ typedef struct ogs_ssm_s {
     ogs_ip_t dest_ip_addr;
 } ogs_ssm_t;
 
+bool ogs_ssm_equal(const ogs_ssm_t *a, const ogs_ssm_t *b);
+
 /***************************************************
  * Network Identifier
  * 3GPP TS 23.003 Ch. 12.7.1 - Network Identifier (NID)

@@ -74,6 +74,8 @@ smf_mbs_join_t *smf_mbs_sess_find_join(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t s
 typedef void (*smf_mbs_join_leave_f)(smf_mbs_sess_t *mbs_sess, smf_mbs_join_t *join);
 void smf_mbs_join_set_leave_callback(smf_mbs_join_leave_f callback);
 unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
+/* The number of MBS sessions that the PDU session sess_id has joined */
+unsigned int smf_mbs_num_sessions_joined_by(ogs_pool_id_t sess_id);
 
 /* TS 23.247 V18.8.0 cl.7.2.1.3 step 4: "The SMF ... considers the UE as
  * authorized to the Multicast MBS session if the UE is authorized to use
@@ -81,7 +83,8 @@ unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
  * Modification Request is included in the MBS subscription data or Any UE
  * indication is received." Checks smf_ue's own cached UDM subscription
  * data (smf_ue->mbs_subscription_data, fetched at PDU Session Establishment
- * time -- see context.h's own comment on that field) against `tmgi`, or
+ * time -- see context.h's own comment on that field) against `tmgi` and,
+ * for a session with one, its `ssm` (NULL otherwise), or
  * authorizes unconditionally if `any_ue_ind` is true (the MBS session's own
  * smf_mbs_sess_t.any_ue_ind, TS 29.532 ExtMbsSession.anyUeInd).
  *
@@ -100,7 +103,8 @@ unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
  * mbsAllowed=false, rather than this function silently allowing a join it
  * cannot actually check. */
 bool smf_ue_mbs_join_authorized(
-        smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, bool any_ue_ind);
+        smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm,
+        bool any_ue_ind);
 
 #ifdef __cplusplus
 }

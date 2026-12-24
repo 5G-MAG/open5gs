@@ -2037,6 +2037,9 @@ static void common_register_state(ogs_fsm_t *s, amf_event_t *e,
              */
             if (amf_ue->next.m_tmsi) {
                 amf_ue_confirm_guti(amf_ue);
+                r = ngap_send_ue_context_modification_cn_assist(amf_ue);
+                ogs_expect(r == OGS_OK);
+                ogs_assert(r != OGS_ERROR);
             } else {
                 ogs_info("[%s] No GUTI allocated", amf_ue->supi);
             }
@@ -3202,6 +3205,9 @@ void gmm_state_initial_context_setup(ogs_fsm_t *s, amf_event_t *e)
              */
             if (amf_ue->next.m_tmsi) {
                 amf_ue_confirm_guti(amf_ue);
+                r = ngap_send_ue_context_modification_cn_assist(amf_ue);
+                ogs_expect(r == OGS_OK);
+                ogs_assert(r != OGS_ERROR);
             } else {
                 ogs_error("[%s] No GUTI allocated", amf_ue->supi);
             }

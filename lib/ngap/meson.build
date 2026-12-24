@@ -28,11 +28,11 @@ libngap = library('ogsngap',
     version : libogslib_version,
     c_args : '-DOGS_NGAP_COMPILATION',
     include_directories : [libngap_inc, libinc],
-    dependencies : libasn1c_ngap_dep,
+    dependencies : [libasn1c_ngap_dep, libcrypt_dep],
     install_rpath : libdir,
     install : true)
 
 libngap_dep = declare_dependency(
     link_with : libngap,
     include_directories : [libngap_inc, libinc],
-    dependencies : libasn1c_ngap_dep)
+    dependencies : [libasn1c_ngap_dep, libcrypt_dep])

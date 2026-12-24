@@ -2647,7 +2647,8 @@ bool smf_nsmf_handle_update_data_in_vsmf(
         if (sess->h_smf_qos_flows_rel_request_list) {
             param.n2smbuf =
                 ngap_build_pdu_session_resource_release_request_transfer(
-                        sess, NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release);
+                        sess, NGAP_Cause_PR_nas, NGAP_CauseNas_normal_release,
+                        NULL);
             ogs_assert(param.n2smbuf);
         } else if (sess->h_smf_qos_flows_add_mod_request_list) {
             param.n2smbuf =

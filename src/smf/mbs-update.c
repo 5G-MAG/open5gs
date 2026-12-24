@@ -494,8 +494,22 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
                 flow->arp_may_preempt = arp->preempt_cap == OpenAPI_preemption_capability_MAY_PREEMPT;
                 flow->arp_preemptable = arp->preempt_vuln == OpenAPI_preemption_vulnerability_PREEMPTABLE;
             }
+            /* TS 23.501 clause 5.7.2.5: GFBR and MFBR exist for GBR QoS flows only; the service information is
+             * valid, so a GBR flow has both. */
+            if (smf_mbs_5qi_is_gbr(flow->five_qi)) {
+                flow->gbr = true;
+                ogs_assert(smf_mbs_bitrate_parse(media_comp->mbs_qo_s_req->max_bit_rate, &flow->mfbr));
+                ogs_assert(smf_mbs_bitrate_parse(media_comp->mbs_qo_s_req->guar_bit_rate, &flow->gfbr));
+            }
             if (pair->key)
                 flow->med_comp_num = ogs_strdup(pair->key);
+            /* checked: no more than the SDF filters of one PDR */
+            if (media_comp->mbs_flow_descs) {
+                OpenAPI_lnode_t *desc_node;
+
+                OpenAPI_list_for_each(media_comp->mbs_flow_descs, desc_node)
+                    flow->flow_desc[flow->num_of_flow_desc++] = ogs_strdup(desc_node->data);
+            }
             ogs_list_add(flows, flow);
         }
     }
@@ -510,6 +524,75 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
         flow->five_qi = 9;
         ogs_list_add(flows, flow);
     }
+
+    /* TS 29.244 clause 7.5.2.5: the MBR of a QER may be the Session-AMBR, "for a QER that is referenced by all the
+     * PDRs of the non-GBR QoS flows"; a PDR has a single QER here, so that is the QER of the only non-GBR flow. */
+    if (mbs_serv_info && mbs_serv_info->mbs_session_ambr) {
+        smf_mbs_qos_flow_t *flow, *non_gbr = NULL;
+        uint64_t ambr = 0;
+        int num_non_gbr = 0;
+
+        ogs_assert(smf_mbs_bitrate_parse(mbs_serv_info->mbs_session_ambr, &ambr));
+        ogs_list_for_each(flows, flow) {
+            if (!flow->gbr) {
+                non_gbr = flow;
+                num_non_gbr++;
+            }
+        }
+        if (num_non_gbr == 1)
+            non_gbr->session_ambr = ambr;
+        else if (num_non_gbr > 1)
+            ogs_warn("The MBS Session-AMBR [%s] is not enforced: %d non-GBR QoS flows would share one QER",
+                    mbs_serv_info->mbs_session_ambr, num_non_gbr);
+    }
+}
+
+bool smf_mbs_5qi_is_gbr(int five_qi)
+{
+    switch (five_qi) {
+    case 1: case 2: case 3: case 4: case 65: case 66: case 67: case 71: case 72: case 73: case 74: case 75: case 76:
+    case 82: case 83: case 84: case 85: case 86: case 87: case 88: case 89: case 90:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* TS 29.571 clause 5.5.2, BitRate: pattern '^\d+(\.\d+)? (bps|Kbps|Mbps|Gbps|Tbps)$' */
+bool smf_mbs_bitrate_parse(const char *str, uint64_t *bps)
+{
+    static const struct {
+        const char *unit;
+        double factor;
+    } units[] = { { "bps", 1 }, { "Kbps", 1e3 }, { "Mbps", 1e6 }, { "Gbps", 1e9 }, { "Tbps", 1e12 } };
+    const char *p = str;
+    double value;
+    size_t i;
+
+    if (!str || !isdigit((unsigned char)*p))
+        return false;
+    while (isdigit((unsigned char)*p))
+        p++;
+    if (*p == '.') {
+        p++;
+        if (!isdigit((unsigned char)*p))
+            return false;
+        while (isdigit((unsigned char)*p))
+            p++;
+    }
+    if (*p++ != ' ')
+        return false;
+    for (i = 0; i < OGS_ARRAY_SIZE(units); i++) {
+        if (strcmp(p, units[i].unit) != 0)
+            continue;
+        value = strtod(str, NULL) * units[i].factor;
+        if (value >= (double)UINT64_MAX)
+            return false;
+        if (bps)
+            *bps = (uint64_t)value;
+        return true;
+    }
+    return false;
 }
 
 static void qos_flows_free(ogs_list_t *flows)
@@ -518,9 +601,7 @@ static void qos_flows_free(ogs_list_t *flows)
 
     ogs_list_for_each_safe(flows, next, flow) {
         ogs_list_remove(flows, flow);
-        if (flow->med_comp_num)
-            ogs_free(flow->med_comp_num);
-        ogs_free(flow);
+        smf_mbs_qos_flow_free(flow);
     }
 }
 

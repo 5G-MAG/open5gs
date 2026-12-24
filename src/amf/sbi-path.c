@@ -1220,8 +1220,7 @@ bool amf_sess_have_session_release_pending(amf_sess_t *sess)
  * step 3, the AMF identifies and notifies the related SMF of the UE(s), which are reachable now and
  * the Location Information, by using the Namf_MT_UEReachabilityInfoNotify message."
  *
- * Called from amf_ue_associate_ran_ue() (context.c) at the moment the UE stops being CM-IDLE, which is
- * the only place that transition happens.
+ * Called when the Service Request or the registration of the UE is accepted (nas-path.c).
  */
 void amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue)
 {

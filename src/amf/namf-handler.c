@@ -333,10 +333,7 @@ int amf_namf_comm_handle_n1_n2_message_transfer(
         break;
 
     case OpenAPI_ngap_ie_type_PDU_RES_MOD_REQ:
-        if (!n1buf) {
-            ogs_error("[%s] No N1 SM Content", amf_ue->supi);
-            return OGS_ERROR;
-        }
+        /* N1 SM information is optional: TS 23.247 V19.3.0 clause 7.2.5.2 step 4b sends N2 SM information only */
         if (!n2buf) {
             ogs_error("[%s] No N2 SM Content", amf_ue->supi);
             return OGS_ERROR;
@@ -4425,6 +4422,51 @@ bool amf_namf_handle_mbs_broadcast_required_release_response(amf_mbs_context_t *
  * NGAP BroadcastSessionRelease was ever sent, leaving the gNB's MCCH content and MAC/scheduler resources
  * permanently allocated for a session the SMF believes has been released.
  */
+/* A request on /mbs-contexts of Namf_MBSBroadcast, routed by its target resource and method. TS 29.518 V19.8.0
+ * table 6.5.3.1-1: POST on /mbs-contexts (ContextCreate), POST on /mbs-contexts/{mbsContextRef}/update
+ * (ContextUpdate), DELETE on /mbs-contexts/{mbsContextRef} (ContextRelease). Another method is answered as
+ * TS 29.500 V19.7.1 clause 5.2.7.2 sets: 501 if no resource of the API takes it, otherwise 405 with an Allow
+ * header field. */
+void amf_namf_handle_mbs_broadcast_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
+{
+    char **component;
+    const char *method;
+    const char *allow;
+
+    ogs_assert(stream);
+    ogs_assert(message);
+    component = message->h.resource.component;
+    method = message->h.method ? message->h.method : "";
+
+    if (component[1] && component[2] &&
+            (strcmp(component[2], OGS_SBI_RESOURCE_NAME_UPDATE) != 0 || component[3])) {
+        ogs_error("MBS Broadcast: no resource /mbs-contexts/%s/%s", component[1], component[2]);
+        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message, "Not Found",
+                    component[2], NULL));
+        return;
+    }
+
+    allow = component[1] && !component[2] ? OGS_SBI_HTTP_METHOD_DELETE : OGS_SBI_HTTP_METHOD_POST;
+    if (strcmp(method, allow) == 0) {
+        if (!component[1])
+            amf_namf_handle_mbs_broadcast_context_create(stream, message);
+        else if (component[2])
+            amf_namf_handle_mbs_broadcast_context_update(stream, message);
+        else
+            amf_namf_handle_mbs_broadcast_context_delete(stream, message);
+        return;
+    }
+
+    if (strcmp(method, OGS_SBI_HTTP_METHOD_POST) != 0 && strcmp(method, OGS_SBI_HTTP_METHOD_DELETE) != 0) {
+        ogs_error("MBS Broadcast: HTTP method [%s] is not implemented by the API", method);
+        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, message,
+                    "Not Implemented", method, NULL));
+        return;
+    }
+    ogs_error("MBS Broadcast: HTTP method [%s] is not allowed on the resource, which takes %s", method, allow);
+    ogs_assert(true == ogs_sbi_server_send_method_not_allowed(stream, message, allow));
+}
+
 int amf_namf_handle_mbs_broadcast_context_delete(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -4543,8 +4585,21 @@ static amf_gnb_t *connected_gnb_with_ran_id(const ogs_plmn_id_t *ran_plmn_id, co
     return NULL;
 }
 
+/* \p gnb is one of the nodes \p transfer waits for */
+static void transfer_await(amf_mbs_comm_transfer_t *transfer, const amf_gnb_t *gnb)
+{
+    int i;
+
+    for (i = 0; i < transfer->num_of_awaited; i++)
+        if (transfer->awaited[i] == gnb->id)
+            return;
+    ogs_assert(transfer->num_of_awaited < transfer->max_num_of_awaited);
+    transfer->awaited[transfer->num_of_awaited++] = gnb->id;
+}
+
 static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
-        const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result)
+        const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result,
+        amf_mbs_comm_transfer_t *transfer)
 {
     ogs_pkbuf_t *copy = ogs_pkbuf_copy(pdu);
 
@@ -4563,11 +4618,13 @@ static void distribute_to(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, bool has_area_
     result->sent++;
     if (notify_uri)
         amf_mbs_comm_pending_set(tmgi, has_area_session_id, area_session_id, gnb, notify_uri, notify_correlation_id);
+    if (transfer)
+        transfer_await(transfer, gnb);
 }
 
 void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
         OpenAPI_list_t *ran_node_id_list, const char *notify_uri, const char *notify_correlation_id, ogs_pkbuf_t *pdu,
-        amf_mbs_comm_result_t *result)
+        amf_mbs_comm_result_t *result, amf_mbs_comm_transfer_t *transfer)
 {
     amf_mbs_multicast_gnb_context_t *ctx = NULL;
     amf_gnb_t *gnb = NULL;
@@ -4595,7 +4652,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
                 note_unreachable(result, notify_uri, OpenAPI_global_ran_node_id_copy(NULL, ran_id));
             } else
                 distribute_to(gnb, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id,
-                        pdu, result);
+                        pdu, result, transfer);
         }
         notify_unreachable(result, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id);
         return;
@@ -4614,7 +4671,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
             result->not_connected++;
         else
             distribute_to(gnb, tmgi, has_area_session_id, area_session_id, notify_uri, notify_correlation_id, pdu,
-                    result);
+                    result, transfer);
     }
 }
 
@@ -4675,14 +4732,24 @@ void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, o
     mbs_comm_notify_sender = sender ? sender : send_notify_to_uri;
 }
 
-bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const NGAP_Cause_t *cause)
+static amf_mbs_comm_transfer_t *transfer_awaiting(
+        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t gnb_id, bool success);
+
+bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
+        OpenAPI_mbs_ngap_ie_type_e ngap_ie_type, const NGAP_Cause_t *cause)
 {
     amf_mbs_comm_pending_t *pending = NULL;
+    amf_mbs_comm_transfer_t *transfer = NULL;
     ogs_sbi_request_t *request = NULL;
     bool sent = false;
 
     ogs_assert(gnb);
     ogs_assert(tmgi);
+
+    transfer = transfer_awaiting(gnb, tmgi, ngap_ie_type);
+    if (transfer)
+        transfer_answered(transfer, gnb->id, cause == NULL);
 
     pending = amf_mbs_comm_pending_find(tmgi, gnb);
     if (!pending)
@@ -4714,8 +4781,8 @@ OpenAPI_n2_information_transfer_result_e amf_namf_mbs_comm_result_code(const amf
     return OpenAPI_n2_information_transfer_result_N2_INFO_TRANSFER_INITIATED;
 }
 
-uint64_t amf_namf_mbs_comm_distribute_request(const OpenAPI_mbs_n2_message_transfer_req_data_t *request,
-        const ogs_tmgi_t *tmgi, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result)
+static uint64_t distribute_request(const OpenAPI_mbs_n2_message_transfer_req_data_t *request,
+        const ogs_tmgi_t *tmgi, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result, amf_mbs_comm_transfer_t *transfer)
 {
     uint64_t features;
 
@@ -4728,8 +4795,174 @@ uint64_t amf_namf_mbs_comm_distribute_request(const OpenAPI_mbs_n2_message_trans
     amf_namf_mbs_comm_distribute(tmgi, request->is_area_session_id, (uint16_t)request->area_session_id,
             OGS_SBI_FEATURES_IS_SET(features, AMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST) ? request->ran_node_id_list : NULL,
             OGS_SBI_FEATURES_IS_SET(features, AMF_NAMF_MBS_COMM_FEATURE_RAN_ID_LIST) ? request->notify_uri : NULL,
-            request->notify_correlation_id, pdu, result);
+            request->notify_correlation_id, pdu, result, transfer);
     return features;
+}
+
+uint64_t amf_namf_mbs_comm_distribute_request(const OpenAPI_mbs_n2_message_transfer_req_data_t *request,
+        const ogs_tmgi_t *tmgi, ogs_pkbuf_t *pdu, amf_mbs_comm_result_t *result)
+{
+    return distribute_request(request, tmgi, pdu, result, NULL);
+}
+
+static void send_transfer_response(ogs_pool_id_t stream_id, int status,
+        OpenAPI_n2_information_transfer_result_e result, uint64_t features)
+{
+    ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(stream_id);
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+    OpenAPI_mbs_n2_message_transfer_rsp_data_t MbsN2MessageTransferRspData;
+
+    if (!stream) {
+        ogs_warn("N2MessageTransfer: the stream of the request is gone, no response sent");
+        return;
+    }
+
+    if (status == OGS_SBI_HTTP_STATUS_NOT_FOUND) {
+        ogs_sbi_server_send_error(stream, status, NULL, "Requested N2MessageTransfer failed",
+                "No NG-RAN node of the MBS session is known", "MBS_SESSION_NOT_FOUND");
+        return;
+    }
+    if (status != OGS_SBI_HTTP_STATUS_OK) {
+        ogs_sbi_server_send_error(stream, status, NULL, "Requested N2MessageTransfer failed",
+                "No NG-RAN node the N2 message was handed to took it", NULL);
+        return;
+    }
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    memset(&MbsN2MessageTransferRspData, 0, sizeof(MbsN2MessageTransferRspData));
+
+    // TS 29.518 V19.8.0 clause 5.7.2.2 step 2a: "On success, the AMF shall respond with a "200 OK" status code with
+    // MbsN2MessageTransferRspData data structure." and TS 29.500 V19.7.1 clause 6.6.2: "The server shall include the
+    // attribute of the SupportedFeatures data type defined in TS 29.571 [13] indicating those features in the
+    // successful response to the custom operation or notification." No failureList: the failures of the NG-RAN nodes
+    // and the nodes of the list that cannot be reached are not reported in this response.
+    MbsN2MessageTransferRspData.result = result;
+    if (features)
+        MbsN2MessageTransferRspData.supported_features = ogs_uint64_to_string(features);
+
+    sendmsg.MbsN2MessageTransferRspData = &MbsN2MessageTransferRspData;
+
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+    ogs_assert(response);
+
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+    if (MbsN2MessageTransferRspData.supported_features)
+        ogs_free(MbsN2MessageTransferRspData.supported_features);
+}
+
+static void (*mbs_comm_transfer_responder)(ogs_pool_id_t, int, OpenAPI_n2_information_transfer_result_e, uint64_t) =
+    send_transfer_response;
+
+void amf_namf_mbs_comm_set_transfer_responder(void (*responder)(ogs_pool_id_t stream_id, int status,
+            OpenAPI_n2_information_transfer_result_e result, uint64_t features))
+{
+    mbs_comm_transfer_responder = responder ? responder : send_transfer_response;
+}
+
+void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_message_transfer_req_data_t *request,
+        const ogs_tmgi_t *tmgi, ogs_pkbuf_t *pdu)
+{
+    amf_mbs_comm_transfer_t *transfer = NULL;
+    amf_mbs_comm_result_t result;
+
+    ogs_assert(request);
+    ogs_assert(request->n2_mbs_sm_info);
+    ogs_assert(tmgi);
+
+    transfer = amf_mbs_comm_transfer_add(stream_id, tmgi, request->n2_mbs_sm_info->ngap_ie_type);
+    transfer->features = distribute_request(request, tmgi, pdu, &result, transfer);
+    transfer->result = amf_namf_mbs_comm_result_code(&result);
+
+    if (!result.known) {
+        // TS 29.518 V19.8.0 table 6.6.7.3-1: MBS_SESSION_NOT_FOUND, 404
+        ogs_warn("N2MessageTransfer: no NG-RAN node of the MBS session TMGI[%s] is named or stored, nothing was sent",
+                tmgi->mbs_service_id);
+        mbs_comm_transfer_responder(stream_id, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                OpenAPI_n2_information_transfer_result_NULL, transfer->features);
+        amf_mbs_comm_transfer_remove(transfer);
+        return;
+    }
+    ogs_info("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: handed to %d NG-RAN node(s), %d with no "
+            "association, %d failed", tmgi->mbs_service_id, OpenAPI_mbs_ngap_ie_type_ToString(transfer->ngap_ie_type),
+            result.sent, result.not_connected, result.send_failed);
+
+    // TS 23.247 V19.3.0 clauses 7.2.5.2, 7.2.5.3 and 7.2.6 put the response after the NG-RAN responses. Handed to no
+    // node, the transfer was not initiated: a failure, as when every node fails.
+    if (transfer->num_of_awaited == 0) {
+        mbs_comm_transfer_responder(stream_id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                OpenAPI_n2_information_transfer_result_NULL, transfer->features);
+        amf_mbs_comm_transfer_remove(transfer);
+    }
+}
+
+/* The oldest transfer of the session for \p ngap_ie_type that waits for \p gnb, NULL for none */
+static amf_mbs_comm_transfer_t *transfer_awaiting(
+        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+{
+    amf_mbs_comm_transfer_t *transfer = NULL;
+    int i;
+
+    ogs_list_for_each(&amf_self()->amf_mbs_comm_transfer_list, transfer) {
+        if (transfer->ngap_ie_type != ngap_ie_type || !tmgi->mbs_service_id ||
+                strcmp(transfer->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
+                memcmp(&transfer->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0)
+            continue;
+        for (i = 0; i < transfer->num_of_awaited; i++)
+            if (transfer->awaited[i] == gnb->id)
+                return transfer;
+    }
+    return NULL;
+}
+
+/*
+ * The node \p gnb_id has answered \p transfer, or will not. The first success is answered with 200 OK (TS 29.518
+ * V19.8.0 clause 5.7.2.2: "The AMF should respond success when it receives the first successful response from the
+ * NG-RAN(s).").
+ * [Implementation-defined] Jaime (UPV): When every node has failed, no clause names the status for a multicast MBS
+ * session; it is a failure, as for a broadcast one (TS 23.247 V19.3.0 clause 7.3.1: "And if all NG-RAN(s) report
+ * failure, the AMF should respond failure.").
+ */
+static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t gnb_id, bool success)
+{
+    int i;
+
+    for (i = 0; i < transfer->num_of_awaited; i++)
+        if (transfer->awaited[i] == gnb_id)
+            break;
+    ogs_assert(i < transfer->num_of_awaited);
+    transfer->awaited[i] = transfer->awaited[--transfer->num_of_awaited];
+
+    if (success && !transfer->responded) {
+        mbs_comm_transfer_responder(transfer->stream_id, OGS_SBI_HTTP_STATUS_OK, transfer->result, transfer->features);
+        transfer->responded = true;
+    }
+    if (transfer->num_of_awaited > 0)
+        return;
+
+    if (!transfer->responded) {
+        ogs_warn("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: every NG-RAN node failed the N2 message",
+                transfer->tmgi.mbs_service_id, OpenAPI_mbs_ngap_ie_type_ToString(transfer->ngap_ie_type));
+        mbs_comm_transfer_responder(transfer->stream_id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                OpenAPI_n2_information_transfer_result_NULL, transfer->features);
+    }
+    amf_mbs_comm_transfer_remove(transfer);
+}
+
+void amf_namf_mbs_comm_gnb_lost(amf_gnb_t *gnb)
+{
+    amf_mbs_comm_transfer_t *transfer = NULL, *next = NULL;
+    int i;
+
+    ogs_assert(gnb);
+
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_comm_transfer_list, next, transfer)
+        for (i = 0; i < transfer->num_of_awaited; i++)
+            if (transfer->awaited[i] == gnb->id) {
+                transfer_answered(transfer, gnb->id, false);
+                break;
+            }
 }
 
 /*
@@ -4749,14 +4982,9 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
     OpenAPI_ref_to_binary_data_t *n2_mbs_sm_info = NULL;
     ogs_pkbuf_t *n2mbssmbuf = NULL;
     ogs_pkbuf_t *n2msgreq = NULL;
-    uint64_t features = 0;
-    amf_mbs_comm_result_t result;
 
     ogs_tmgi_t tmgi;
 
-    ogs_sbi_message_t sendmsg;
-    ogs_sbi_response_t *response = NULL;
-    OpenAPI_mbs_n2_message_transfer_rsp_data_t MbsN2MessageTransferRspData;
 
     ogs_assert(stream);
     ogs_assert(recvmsg);
@@ -4840,50 +5068,8 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
         return OGS_ERROR;
     }
 
-    features = amf_namf_mbs_comm_distribute_request(MbsN2MessageTransferReqData, &tmgi, n2msgreq, &result);
+    amf_namf_mbs_comm_transfer(ogs_sbi_id_from_stream(stream), MbsN2MessageTransferReqData, &tmgi, n2msgreq);
     ogs_pkbuf_free(n2msgreq);
-
-    if (!result.known) {
-        ogs_warn("N2MessageTransfer: no NG-RAN node of the MBS session TMGI[%s] is named or stored, the session is "
-                "unknown, nothing was sent", tmgi.mbs_service_id);
-        // The MBS session is unknown to this AMF: it names no NG-RAN node and stores none that has established shared delivery.
-        // Basis: 3GPP TS 29.518 V19.8.0, clause 6.6.3.1.4.2.2.
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
-            recvmsg, "Not Found", "Requested N2MessageTransfer failed, the MBS session is not known to the AMF",
-            "MBS_SESSION_NOT_FOUND");
-        return OGS_ERROR;
-    }
-
-    ogs_info("N2MessageTransfer: MBS session TMGI[%s] ngapIeType[%s]: handed to %d NG-RAN node(s), %d with no "
-            "association, %d failed", tmgi.mbs_service_id,
-            OpenAPI_mbs_ngap_ie_type_ToString(MbsN2MessageTransferReqData->n2_mbs_sm_info->ngap_ie_type),
-            result.sent, result.not_connected, result.send_failed);
-
-    /*********************************************************************
-     * Send 200 OK (MbsN2MessageTransferRspData) to the consumer NF
-     *********************************************************************/
-
-    memset(&sendmsg, 0, sizeof(sendmsg));
-    memset(&MbsN2MessageTransferRspData, 0, sizeof(MbsN2MessageTransferRspData));
-
-    // TS 29.518 V19.8.0 clause 5.7.2.2 step 2a: "On success, the AMF shall respond with a "200 OK" status code with
-    // MbsN2MessageTransferRspData data structure." and TS 29.500 V19.7.1 clause 6.6.2: "The server shall include the
-    // attribute of the SupportedFeatures data type defined in TS 29.571 [13] indicating those features in the
-    // successful response to the custom operation or notification." No failureList: the failures of the NG-RAN nodes
-    // and the nodes of the list that cannot be reached are not reported in this response.
-    MbsN2MessageTransferRspData.result = amf_namf_mbs_comm_result_code(&result);
-    if (features)
-        MbsN2MessageTransferRspData.supported_features = ogs_uint64_to_string(features);
-
-    sendmsg.MbsN2MessageTransferRspData = &MbsN2MessageTransferRspData;
-
-    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
-    ogs_assert(response);
-
-    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
-
-    if (MbsN2MessageTransferRspData.supported_features)
-        ogs_free(MbsN2MessageTransferRspData.supported_features);
 
     return OGS_OK;
 }

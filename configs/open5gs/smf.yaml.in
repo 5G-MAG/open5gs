@@ -12,6 +12,9 @@ global:
 #      mbs_sessions: 20
 
 smf:
+#  # Validity of the TMGIs that the MB-SMF allocates or refreshes, in seconds (TS 29.532 clause 5.2.2.2.1, the
+#  # expiration time of the TMGIs); 7200 when absent.
+#  mbsTmgiValidity: 7200
 #  # MBS policy control (TS 23.247 clause 7.1.1.3, "Deployment of dynamic PCC is optional."): with enabled, the MB-SMF
 #  # creates, updates and deletes an MBS Policy Association at a PCF discovered through the NRF
 #  # (Npcf_MBSPolicyControl, TS 29.537). Off when absent. failureAction is what the MB-SMF does with an MBS session
@@ -27,6 +30,17 @@ smf:
 #    enabled: true
 #    volumeThreshold: 1000000000
 #    period: 3600
+#    # Converged charging of the MBS sessions at a CHF (TS 32.279 clause 5.2.1.1, the service Nchf_ConvergedCharging of
+#    # TS 32.291): off when `chf` is absent, and needs `enabled: true`. All four keys are required, no clause names a value.
+#    # selection: how the CHF is selected (TS 32.279 clause 5.1.5), nrf (discovery at the NRF), local (the apiRoot in uri) or
+#    # both in the order of priority (nrf,local or local,nrf). ratingGroup: that of the used units. failureHandling: what a
+#    # CHF that gives no answer to the start of an MBS session means (TS 32.290 clause 5.5.1.1): TERMINATE and
+#    # RETRY_AND_TERMINATE do not start the session, CONTINUE starts it without charging.
+#    chf:
+#      selection: nrf
+#      uri: http://127.0.0.20:7790
+#      ratingGroup: 1
+#      failureHandling: CONTINUE
   sbi:
     server:
       - address: 127.0.0.4

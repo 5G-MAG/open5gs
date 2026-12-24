@@ -500,9 +500,10 @@ int16_t ogs_pfcp_parse_bitrate(
 
     ogs_assert(bitrate);
     ogs_assert(octet);
-    if (octet->len != OGS_PFCP_BITRATE_LEN) {
-        ogs_error("Mismatch IE Length[%d] != Decoded[%d]",
-                OGS_PFCP_BITRATE_LEN, octet->len);
+    /* MBR and GBR are Extendable (TS 29.244 table 8.1.2-1): octets after the 10 fixed ones are ignored */
+    if (octet->len < OGS_PFCP_BITRATE_LEN) {
+        ogs_error("Mismatch IE Length[%d] < Decoded[%d]",
+                octet->len, OGS_PFCP_BITRATE_LEN);
         return 0;
     }
 
@@ -521,7 +522,7 @@ int16_t ogs_pfcp_parse_bitrate(
             (unsigned char *)octet->data + size, 5) * 1000;
     size += 5;
 
-    ogs_assert(size == octet->len);
+    ogs_assert(size == OGS_PFCP_BITRATE_LEN);
 
     return size;
 }

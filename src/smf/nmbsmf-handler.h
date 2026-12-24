@@ -100,6 +100,7 @@ typedef enum smf_nmbsmf_flow_desc_result_e {
     SMF_NMBSMF_FLOW_DESC_OK = 0,
     SMF_NMBSMF_FLOW_DESC_RESTRICTION,
     SMF_NMBSMF_FLOW_DESC_MALFORMED,
+    SMF_NMBSMF_FLOW_DESC_TOO_MANY,      /* more in one media component than the SDF filters of one PDR */
 } smf_nmbsmf_flow_desc_result_e;
 
 smf_nmbsmf_flow_desc_result_e smf_nmbsmf_flow_description_check(const char *flow_desc, const char **detail);
@@ -132,6 +133,11 @@ bool smf_nmbsmf_handle_mbs_session_release(
 /* The rest of an MBS Session Create once the MBS Policy Association is made (or none is needed): the N4mb Session
  * Establishment, whose answer is the answer to the consumer on \p stream. */
 void smf_nmbsmf_mbs_session_create_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
+void smf_nmbsmf_mbs_session_charged_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
+
+/* The release of an MBS session that is not being released and has no exchange with the PCF going on: the MBS Policy
+ * Association, then the AMFs and the MB-UPF; the consumer is answered on \p stream (NULL: none). */
+void smf_nmbsmf_mbs_session_release_start(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
 
 /* The release of an MBS session once the MBS Policy Association is deleted (or none was made): the AMFs, the MB-UPF, and
  * the answer to the consumer on \p stream, which is NULL when the consumer is gone. */
@@ -169,7 +175,7 @@ smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
 bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 
-/* The multicast MBS session a ContextUpdate names (TMGI or SSM, and the Area Session ID of a location dependent session);
+/* The MBS session a ContextUpdate names (TMGI or SSM, and the Area Session ID of a location dependent session);
  * NULL with the HTTP status, the cause and the detail of the error answer when there is none */
 smf_mbs_sess_t *smf_nmbsmf_find_context_session(OpenAPI_mbs_session_id_t *id, bool has_area_session_id,
         int area_session_id, int *status, const char **cause, const char **detail);

@@ -990,6 +990,18 @@ void smf_mbs_ctx_cons_remove_joined_ue_everywhere(ogs_pool_id_t sess_id)
             smf_mbs_ctx_cons_remove_joined_ue(cons, sess_id);
 }
 
+unsigned int smf_mbs_ctx_cons_num_joined_by(ogs_pool_id_t sess_id)
+{
+    smf_mbs_ctx_cons_t *cons = NULL;
+    unsigned int n = 0;
+
+    ogs_list_for_each(&cons_list, cons)
+        if (smf_mbs_ctx_cons_has_joined_ue(cons, sess_id))
+            n++;
+
+    return n;
+}
+
 /* The PDU sessions that wait for a context */
 
 /* a join of a TMGI that the SMF holds no session of: the one of another MB-SMF, if it has one */

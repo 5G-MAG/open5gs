@@ -64,6 +64,10 @@ int gsm_handle_pdu_session_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_nas_5gs_pdu_session_modification_request_t *
             pdu_session_modification_request);
+/* The joins and the leaves that the SMF accepted in a Requested MBS container
+ * (mbs-nas.h), or only the leaves (joins false); the container is freed */
+void gsm_mbs_joins_and_leaves_apply(
+        smf_sess_t *sess, ogs_list_t *mbs_list, bool joins);
 
 #ifdef __cplusplus
 }

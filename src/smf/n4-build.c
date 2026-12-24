@@ -39,6 +39,7 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     ogs_pfcp_node_id_t node_id;
     ogs_pfcp_f_seid_t f_seid;
     char apn_dnn[OGS_MAX_DNN_LEN+1];
+    ogs_s_nssai_t s_nssai;
     int len;
 
     smf_ue_t *smf_ue = NULL;
@@ -159,11 +160,13 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     req->apn_dnn.len = len;
     req->apn_dnn.data = apn_dnn;
 
-    /* S-NSSAI */
+    /* S-NSSAI, with the SD most significant octet first (TS 29.244 clauses 7.1 and 8.2.176) */
     if (!sess->epc) {
+        s_nssai.sst = sess->s_nssai.sst;
+        s_nssai.sd = ogs_htobe24(sess->s_nssai.sd);
         req->s_nssai.presence = 1;
         req->s_nssai.len = 4;
-        req->s_nssai.data = &sess->s_nssai;
+        req->s_nssai.data = &s_nssai;
     }
 
     /* Restoration Indication */

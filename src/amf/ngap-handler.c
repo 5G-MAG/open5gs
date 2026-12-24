@@ -6211,10 +6211,8 @@ void ngap_handle_distribution_release_request(
  * V18.10.0 cl.8.18.3-5 (Multicast Session Activation/Deactivation/Update): AMF-initiated, so these are
  * responses/failures, not new requests.
  *
- * Correlating a response back to the SBI caller that asked for it (an AMF-initiated Namf_MBSCommunication
- * Notify towards MB-SMF, TS 29.518's own "Notify operation") needs a per-transaction record this AMF does
- * not keep yet -- not built here, its own later item. This increment parses each message correctly and
- * logs it, rather than leaving it to ngap-sm.c's own "Not implemented" default case, which does neither.
+ * Each answer goes to amf_namf_mbs_comm_ran_answered(): the N2MessageTransfer waiting for it is answered,
+ * and a failure is notified to the MB-SMF when the request gave a notification URI.
  */
 void ngap_handle_multicast_session_activation_response(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
@@ -6251,7 +6249,7 @@ void ngap_handle_multicast_session_activation_response(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6303,7 +6301,7 @@ void ngap_handle_multicast_session_activation_failure(
     else
         ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
     /* the Cause is mandatory in the failure (TS 38.413 V19.4.0 clause 9.2.17.8); without it nothing is notified */
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, Cause);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, Cause);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6342,7 +6340,7 @@ void ngap_handle_multicast_session_deactivation_response(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
     ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, NULL);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6393,7 +6391,7 @@ void ngap_handle_multicast_session_update_response(
                 tmgi.mbs_service_id, (int)*MBS_AreaSessionID);
     else
         ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, NULL);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, NULL);
     ogs_free(tmgi.mbs_service_id);
 }
 
@@ -6445,6 +6443,6 @@ void ngap_handle_multicast_session_update_failure(
     else
         ogs_warn("    TMGI[MBS_ServiceID:%s] No Cause IE", tmgi.mbs_service_id);
     /* the Cause is mandatory in the failure (TS 38.413 V19.4.0 clause 9.2.17.13); without it nothing is notified */
-    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, Cause);
+    amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, Cause);
     ogs_free(tmgi.mbs_service_id);
 }

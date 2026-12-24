@@ -22,6 +22,9 @@
 #include "mbs-nas.h"
 #include "mbs-qosflow.h"
 
+static ogs_pkbuf_t *build_modification_command_mbs(
+        smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length, bool with_assoc_flows);
+
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __gsm_log_domain
 
@@ -422,9 +425,20 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
         smf_sess_t *sess,
         uint8_t qos_rule_code, uint8_t qos_flow_description_code)
 {
+    return gsm_build_pdu_session_modification_command_with_mbs(
+            sess, qos_rule_code, qos_flow_description_code, NULL);
+}
+
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
+        smf_sess_t *sess,
+        uint8_t qos_rule_code, uint8_t qos_flow_description_code,
+        ogs_list_t *mbs_nas_session_info_list)
+{
     ogs_pkbuf_t *pkbuf = NULL;
     smf_bearer_t *qos_flow = NULL;
     int rv, i, len;
+    uint8_t *mbs_buffer = NULL;
+    uint16_t mbs_length = 0;
 
     ogs_nas_5gs_message_t message;
     ogs_nas_5gs_pdu_session_modification_command_t
@@ -655,6 +669,35 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
     }
 
+    /* the answer to the Requested MBS container of the request, TS 24.501
+     * V19.8.0 clause 6.3.2.2 */
+    /* [Not implemented] Jaime (UPV): an accepted join creates no QoS flows
+     * dedicated for multicast (Authorized QoS flow descriptions and QoS rules),
+     * though TS 24.501 V19.8.0 clauses 6.3.2.2 and 6.4.1.3: “shall use separate
+     * QoS flows dedicated for multicast”. They serve the 5GC Individual MBS
+     * traffic delivery and its fall-back, which is not implemented (the UE
+     * receives over the shared delivery):
+     * TS 23.247 V19.3.0 clause 3.1: “A unicast QoS Flow that belongs to the
+     * associated PDU Session and is used for 5GC Individual MBS traffic delivery
+     * method.”
+     * TS 23.247 V19.3.0 clause 6.6: “If 5GC Individual MBS traffic delivery
+     * method is used to deliver multicast data packets, the network may use
+     * dedicated QoS Flows for multicast data packets in a PDU session.”
+     * TS 23.247 V19.3.0 clause 7.2.1.3: “Based on operator policy, the SMF may
+     * prepare for 5GC Individual MBS traffic delivery fall-back.” */
+    if (mbs_nas_session_info_list) {
+        smf_mbs_nas_build_received_mbs_container(
+                mbs_nas_session_info_list, &mbs_buffer, &mbs_length);
+        if (mbs_length) {
+            pdu_session_modification_command->received_mbs_container.length =
+                mbs_length;
+            pdu_session_modification_command->received_mbs_container.buffer =
+                mbs_buffer;
+            pdu_session_modification_command->presencemask |=
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT;
+        }
+    }
+
     pkbuf = ogs_nas_5gs_plain_encode(&message);
     ogs_assert(pkbuf);
 
@@ -663,6 +706,8 @@ cleanup:
         ogs_free(authorized_qos_rules->buffer);
     if (authorized_qos_flow_descriptions->buffer)
         ogs_free(authorized_qos_flow_descriptions->buffer);
+    if (mbs_buffer)
+        ogs_free(mbs_buffer);
 
     return pkbuf;
 }
@@ -670,31 +715,69 @@ cleanup:
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
         smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list)
 {
+    ogs_pkbuf_t *pkbuf = NULL;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_nas_session_info_list);
+
+    smf_mbs_nas_build_received_mbs_container(
+            mbs_nas_session_info_list, &buffer, &length);
+    /* TS 24.501 V19.8.0 clause 6.3.2.2: "the SMF shall set the PTI IE of the
+     * PDU SESSION MODIFICATION COMMAND message to the PTI of the PDU SESSION
+     * MODIFICATION REQUEST message received" */
+    pkbuf = build_modification_command_mbs(sess, sess->pti, buffer, length, true);
+
+    if (buffer)
+        ogs_free(buffer);
+
+    return pkbuf;
+}
+
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_area_update(
+        smf_sess_t *sess, const ogs_tmgi_t *tmgi,
+        const ogs_mbs_service_area_t *area)
+{
+    ogs_pkbuf_t *pkbuf = NULL;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    ogs_assert(sess);
+    ogs_assert(tmgi);
+
+    if (!smf_mbs_nas_build_service_area_update(tmgi, area, &buffer, &length))
+        return NULL;
+    /* not triggered by the UE: no procedure transaction identity assigned
+     * (TS 24.501 V19.8.0 clause 6.3.2.2) */
+    pkbuf = build_modification_command_mbs(sess,
+            OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED, buffer, length, false);
+    ogs_free(buffer);
+
+    return pkbuf;
+}
+
+/* A PDU SESSION MODIFICATION COMMAND whose only content is the Received MBS
+ * container (none when length is 0) */
+static ogs_pkbuf_t *build_modification_command_mbs(
+        smf_sess_t *sess, uint8_t pti, uint8_t *buffer, uint16_t length, bool with_assoc_flows)
+{
     ogs_nas_5gs_message_t message;
     ogs_nas_5gs_pdu_session_modification_command_t
         *pdu_session_modification_command =
             &message.gsm.pdu_session_modification_command;
     ogs_pkbuf_t *pkbuf = NULL;
-    uint8_t *buffer = NULL;
-    uint16_t length = 0;
     ogs_nas_qos_flow_description_t qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
     int num_of_description;
-
-    ogs_assert(sess);
-    ogs_assert(mbs_nas_session_info_list);
 
     memset(&message, 0, sizeof(message));
     message.gsm.h.extended_protocol_discriminator =
             OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM;
     message.gsm.h.pdu_session_identity = sess->psi;
-    /* TS 24.501 V19.8.0 clause 6.3.2.2: "the SMF shall set the PTI IE of the
-     * PDU SESSION MODIFICATION COMMAND message to the PTI of the PDU SESSION
-     * MODIFICATION REQUEST message received" */
-    message.gsm.h.procedure_transaction_identity = sess->pti;
+    message.gsm.h.procedure_transaction_identity = pti;
     message.gsm.h.message_type = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND;
 
-    if (smf_mbs_nas_build_received_mbs_container(
-                mbs_nas_session_info_list, &buffer, &length) > 0) {
+    if (length) {
         pdu_session_modification_command->received_mbs_container.length =
             length;
         pdu_session_modification_command->received_mbs_container.buffer =
@@ -704,26 +787,26 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
     }
 
     /* The QoS flows dedicated for multicast that the UE is to have, or to lose. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
-    num_of_description = gsm_encode_mbs_assoc_qos_flow_descriptions(
-            sess, qos_flow_description, OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION, false);
-    if (num_of_description) {
-        ogs_nas_qos_flow_descriptions_t *authorized_qos_flow_descriptions =
-            &pdu_session_modification_command->authorized_qos_flow_descriptions;
+    if (with_assoc_flows) {
+        num_of_description = gsm_encode_mbs_assoc_qos_flow_descriptions(
+                sess, qos_flow_description, OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION, false);
+        if (num_of_description) {
+            ogs_nas_qos_flow_descriptions_t *authorized_qos_flow_descriptions =
+                &pdu_session_modification_command->authorized_qos_flow_descriptions;
 
-        if (ogs_nas_build_qos_flow_descriptions(
-                    authorized_qos_flow_descriptions, qos_flow_description, num_of_description) == OGS_OK &&
-                authorized_qos_flow_descriptions->length)
-            pdu_session_modification_command->presencemask |=
-                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
-        else
-            ogs_error("ogs_nas_build_qos_flow_descriptions() failed");
+            if (ogs_nas_build_qos_flow_descriptions(
+                        authorized_qos_flow_descriptions, qos_flow_description, num_of_description) == OGS_OK &&
+                    authorized_qos_flow_descriptions->length)
+                pdu_session_modification_command->presencemask |=
+                    OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
+            else
+                ogs_error("ogs_nas_build_qos_flow_descriptions() failed");
+        }
     }
 
     pkbuf = ogs_nas_5gs_plain_encode(&message);
     ogs_assert(pkbuf);
 
-    if (buffer)
-        ogs_free(buffer);
     if (pdu_session_modification_command->authorized_qos_flow_descriptions.buffer)
         ogs_free(pdu_session_modification_command->authorized_qos_flow_descriptions.buffer);
 

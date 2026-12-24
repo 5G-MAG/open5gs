@@ -967,3 +967,66 @@ out:
 
     return rv;
 }
+
+void ogs_dbi_read_mbs_allowed_session_id(bson_iter_t *iter,
+        ogs_subscription_data_t *subscription_data)
+{
+    bson_iter_t child1_iter, child2_iter;
+    const char *utf8 = NULL;
+    uint32_t length = 0;
+
+    ogs_assert(iter);
+    ogs_assert(subscription_data);
+
+    bson_iter_recurse(iter, &child1_iter);
+    while (bson_iter_next(&child1_iter)) {
+        ogs_mbs_allowed_session_id_t *session_id = NULL;
+
+        /* [Implementation-defined] Jaime (UPV): the entries beyond the room of
+         * the subscription data are left out */
+        if (subscription_data->num_of_mbs_allowed_session_id >=
+                OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID) {
+            ogs_error("More than %d %s, the rest is ignored",
+                    OGS_MAX_NUM_OF_MBS_ALLOWED_SESSION_ID,
+                    OGS_MBS_ALLOWED_SESSION_ID_STRING);
+            break;
+        }
+
+        session_id = &subscription_data->mbs_allowed_session_id[
+            subscription_data->num_of_mbs_allowed_session_id];
+
+        /* an entry that is not a document has no member to read: it is
+         * left out */
+        if (!BSON_ITER_HOLDS_DOCUMENT(&child1_iter) ||
+                !bson_iter_recurse(&child1_iter, &child2_iter)) {
+            ogs_error("An entry of %s is not a document, it is ignored",
+                    OGS_MBS_ALLOWED_SESSION_ID_STRING);
+            continue;
+        }
+        while (bson_iter_next(&child2_iter)) {
+            const char *child2_key = bson_iter_key(&child2_iter);
+
+            if (!strcmp(child2_key, OGS_MBS_SERVICE_ID_STRING) &&
+                BSON_ITER_HOLDS_UTF8(&child2_iter)) {
+                utf8 = bson_iter_utf8(&child2_iter, &length);
+                ogs_cpystrn(session_id->mbs_service_id, utf8,
+                    ogs_min(length,
+                        (int)sizeof(session_id->mbs_service_id)-1)+1);
+            } else if (!strcmp(child2_key, OGS_MCC_STRING) &&
+                BSON_ITER_HOLDS_UTF8(&child2_iter)) {
+                utf8 = bson_iter_utf8(&child2_iter, &length);
+                ogs_cpystrn(session_id->mcc, utf8,
+                    ogs_min(length,
+                        (int)sizeof(session_id->mcc)-1)+1);
+            } else if (!strcmp(child2_key, OGS_MNC_STRING) &&
+                BSON_ITER_HOLDS_UTF8(&child2_iter)) {
+                utf8 = bson_iter_utf8(&child2_iter, &length);
+                ogs_cpystrn(session_id->mnc, utf8,
+                    ogs_min(length,
+                        (int)sizeof(session_id->mnc)-1)+1);
+            }
+        }
+
+        subscription_data->num_of_mbs_allowed_session_id++;
+    }
+}

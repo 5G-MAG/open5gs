@@ -1248,7 +1248,213 @@ static void test_notify_of_a_failure_of_the_ran_node(void)
     ogs_free(b);
 }
 
+/* The responses of the N2MessageTransfer, recorded instead of sent on a stream */
+static int num_responses;
+static ogs_pool_id_t response_stream[8];
+static int response_status[8];
+static OpenAPI_n2_information_transfer_result_e response_result[8];
+
+static void record_responder(ogs_pool_id_t stream_id, int status, OpenAPI_n2_information_transfer_result_e result,
+        uint64_t features)
+{
+    (void)features;
+    if (num_responses < (int)OGS_ARRAY_SIZE(response_stream)) {
+        response_stream[num_responses] = stream_id;
+        response_status[num_responses] = status;
+        response_result[num_responses] = result;
+    }
+    num_responses++;
+}
+
+/* TS 29.518 V19.8.0 clause 5.7.2.2: "The AMF should respond success when it receives the first successful response from
+ * the NG-RAN(s)." and TS 23.247 V19.3.0 clause 7.2.5.2: "14. AMF to MB-SMF: Namf_MBSCommunication_N2MessageTransfer
+ * Response ()." after the NG-RAN responses of step 13. */
+static void test_n2_message_transfer_response_waits_for_the_ran(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001"), t9 = make_tmgi("000009");
+    amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+    ogs_pkbuf_t *pdu = ogs_pkbuf_alloc(NULL, 8);
+    const char *list_ab = "[" RAN_ID_JSON("000100") "," RAN_ID_JSON("000200") "]";
+
+    ogs_pkbuf_put_data(pdu, "\x01\x02\x03\x04", 4);
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+    amf_namf_mbs_comm_set_transfer_responder(record_responder);
+    ogs_list_add(&amf_self()->gnb_list, a);
+    ogs_list_add(&amf_self()->gnb_list, b);
+    a->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    a->sctp.sock->fd = INVALID_SOCKET;
+    b->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    b->sctp.sock->fd = INVALID_SOCKET;
+    request = n2_message_transfer_request("1", list_ab);
+    CHECK(request != NULL);
+    num_sent_to = 0;
+
+    /* handed to A and B: no response until one of them succeeds; a failure of A, or an answer of B to another
+     * procedure of the session, is not that */
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(11, request, &t1, pdu);
+    CHECK(was_sent_to(a) && was_sent_to(b));
+    CHECK(num_responses == 0);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    receive_answer(b, &t1, ANSWER_UPDATE_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_responses == 0);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_stream[0] == 11 && response_status[0] == OGS_SBI_HTTP_STATUS_OK &&
+            response_result[0] == OpenAPI_n2_information_transfer_result_N2_INFO_TRANSFER_INITIATED);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+
+    /* the first success answers; the answer of the other node does not answer again */
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(12, request, &t1, pdu);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_stream[0] == 12 && response_status[0] == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(!ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    receive_answer(b, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_responses == 1);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+
+    /* two requests in flight: each answer of a node goes to the oldest request waiting for it */
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(13, request, &t1, pdu);
+    amf_namf_mbs_comm_transfer(14, request, &t1, pdu);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_stream[0] == 13);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 2 && response_stream[1] == 14);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 2 && ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+
+    /* every node failed: one failure response */
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(15, request, &t1, pdu);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_responses == 1 && response_stream[0] == 15 &&
+            response_status[0] == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+
+    /* a node whose association is lost will not answer: it counts as failed */
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(16, request, &t1, pdu);
+    amf_namf_mbs_comm_gnb_lost(a);
+    CHECK(num_responses == 0);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_status[0] == OGS_SBI_HTTP_STATUS_OK);
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(17, request, &t1, pdu);
+    amf_namf_mbs_comm_gnb_lost(a);
+    amf_namf_mbs_comm_gnb_lost(b);
+    CHECK(num_responses == 1 && response_status[0] == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+
+    /* B of the list has no association: the success of A is answered, and the result says the transfer failed for a
+     * node (TS 29.518 V19.8.0 table 6.1.6.3.8-1) */
+    ogs_list_remove(&amf_self()->gnb_list, b);
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(18, request, &t1, pdu);
+    CHECK(was_sent_to(a));
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_stream[0] == 18 && response_status[0] == OGS_SBI_HTTP_STATUS_OK &&
+            response_result[0] == OpenAPI_n2_information_transfer_result_PARTIAL_N2_INFO_TRANSFER);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* nothing handed to any node (B of the list has no association): the transfer was not initiated, a failure at once */
+    ogs_list_remove(&amf_self()->gnb_list, a);
+    num_responses = 0;
+    request = n2_message_transfer_request("1", "[" RAN_ID_JSON("000200") "]");
+    amf_namf_mbs_comm_transfer(19, request, &t1, pdu);
+    CHECK(num_responses == 1 && response_stream[0] == 19 &&
+            response_status[0] == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    /* no node named and none stored for the session: 404 (TS 29.518 V19.8.0 table 6.6.7.3-1, MBS_SESSION_NOT_FOUND) */
+    num_responses = 0;
+    request = n2_message_transfer_request("1", NULL);
+    amf_namf_mbs_comm_transfer(20, request, &t9, pdu);
+    CHECK(num_responses == 1 && response_stream[0] == 20 && response_status[0] == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    amf_namf_mbs_comm_set_transfer_responder(NULL);
+    ogs_pkbuf_free(pdu);
+    ogs_free(a->sctp.sock);
+    ogs_free(b->sctp.sock);
+    ogs_free(a);
+    ogs_free(b);
+}
+
 /* The shutdown of the AMF removes every context, with what each holds. */
+/* A request on /mbs-contexts, answered on a recorded stream */
+static struct {
+    ogs_sbi_stream_common_t common;
+} bc_stream;
+static ogs_sbi_server_t bc_server;
+static ogs_sbi_server_actions_t bc_server_actions;
+static int bc_status;
+static char bc_allow[32];
+
+static bool bc_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    const char *allow = ogs_sbi_header_get(response->http.headers, "Allow");
+
+    bc_status = response->status;
+    ogs_cpystrn(bc_allow, allow ? allow : "", sizeof(bc_allow));
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static int broadcast_request(const char *method, const char *ref, const char *operation)
+{
+    ogs_sbi_message_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = (char *)OGS_SBI_SERVICE_NAME_NAMF_MBS_BC;
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.method = (char *)method;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_CONTEXTS;
+    message.h.resource.component[1] = (char *)ref;
+    message.h.resource.component[2] = ref ? (char *)operation : NULL;
+
+    memset(&bc_server_actions, 0, sizeof(bc_server_actions));
+    bc_server_actions.send_response = bc_send_response;
+    memset(&bc_server, 0, sizeof(bc_server));
+    bc_server.actions = &bc_server_actions;
+    memset(&bc_stream, 0, sizeof(bc_stream));
+    bc_stream.common.server = &bc_server;
+    bc_status = 0;
+    bc_allow[0] = 0;
+
+    amf_namf_handle_mbs_broadcast_request((ogs_sbi_stream_t *)&bc_stream, &message);
+    return bc_status;
+}
+
+/* TS 29.500 V19.7.1 clause 5.2.7.2:
+ * - “A request using an HTTP method which is not supported by any resource of a given 5GC SBI API shall be rejected with the HTTP status code "501 Not Implemented".”
+ * - “If the NF supports the HTTP method for several resources in the API, but not for the target resource of a given HTTP request, the NF shall reject the request with the HTTP status code "405 Method Not Allowed" and shall include in the response an Allow header field containing the supported method(s) for that resource.”
+ */
+
+static void test_method_not_taken_by_an_mbs_broadcast_resource(void)
+{
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_GET, NULL, NULL) == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED);
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_PATCH, "ref-1", NULL) == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED);
+
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_DELETE, NULL, NULL) == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
+    CHECK(strcmp(bc_allow, "POST") == 0);
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_POST, "ref-1", NULL) == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
+    CHECK(strcmp(bc_allow, "DELETE") == 0);
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_DELETE, "ref-1", "update") == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
+    CHECK(strcmp(bc_allow, "POST") == 0);
+
+    /* a path that names no resource, and a method a resource takes */
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_POST, "ref-1", "other") == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(broadcast_request(OGS_SBI_HTTP_METHOD_DELETE, "no-such-ref", NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(bc_allow[0] == 0);
+}
+
 static void test_final_frees_contexts(void)
 {
     ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
@@ -1284,6 +1490,8 @@ int main(void)
     test_distribution_release_response_carries_the_area();
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();
+    test_n2_message_transfer_response_waits_for_the_ran();
+    test_method_not_taken_by_an_mbs_broadcast_resource();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();

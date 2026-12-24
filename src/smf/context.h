@@ -228,6 +228,9 @@ typedef struct smf_context_s {
      * session, a TMGI that another MB-SMF allocated. Off unless configured. */
     bool mbs_accept_foreign_tmgi;
 
+    /* Seconds a TMGI stays allocated from its allocation or refresh (smf.yaml `mbsTmgiValidity`) */
+    int mbs_tmgi_validity;
+
     /* Whether the MB-SMF requests MBS policies of a PCF (smf.yaml `mbsPolicyControl`), and what it does with an
      * MBS session the PCF denies (`failureAction`). Off unless configured. */
     bool mbs_pcf_enabled;
@@ -867,6 +870,8 @@ typedef struct smf_sess_s {
 
     ogs_list_t      pdr_to_modify_list;
     ogs_list_t      qos_flow_to_modify_list;
+    /* the Requested MBS container (mbs-nas.h) of a request with QoS operations, until the UPF takes them */
+    ogs_list_t      mbs_request_list;
     bool            binding_install_deferred; /* a decision that removed and created flows: the creations follow the removal */
 
     ogs_gtp_node_t  *gnode;
@@ -965,13 +970,25 @@ typedef struct smf_mbs_qos_flow_s {
     uint8_t arp_priority_level;
     bool arp_may_preempt;
     bool arp_preemptable;
+    /* A GBR flow, and its MFBR and GFBR in the downlink in bit/s (guarBitRate and maxBitRate of the mbsQoSReq) */
+    bool gbr;
+    uint64_t mfbr;
+    uint64_t gfbr;
+    /* The MBS Session-AMBR in bit/s when this is the only non-GBR flow of the session, else 0 */
+    uint64_t session_ambr;
     /* The key of the media component in mbsMediaComps (the mbsMedCompNum attribute) that gave the flow, NULL
      * for the default flow of a session without MBS service information. An update keeps the QFI and the user
      * plane rules of the flow with the same key. */
     char *med_comp_num;
+    /* The mbsFlowDescs of the media component: the SDF filters of the PDR of the flow. A flow without them matches
+     * every packet of the session. */
+    int num_of_flow_desc;
+    char *flow_desc[OGS_MAX_NUM_OF_FLOW_IN_PDR];
     /* The downlink PDR of the flow in the PFCP session (its FAR and QER are the PDR's own) */
     ogs_pfcp_pdr_t *pdr;
 } smf_mbs_qos_flow_t;
+
+void smf_mbs_qos_flow_free(smf_mbs_qos_flow_t *flow);
 
 /* TS 29.571 MbsFsaId (a 24-bit value, hex-encoded on the wire), as carried in TS 29.532's
  * MbsSession.mbsFsaIdList (MBS Session Create/Update request). */
@@ -1232,6 +1249,9 @@ typedef struct smf_mbs_sess_s {
     int pcf_serial;
     char *pcf_patch_json;       /* the Update waiting for the answer of the PCF: its patch items, as a JSON array */
 
+    /* The charging session of the MBS session at the CHF (src/smf/mbs-chf.c), NULL when MBS charging does not use a CHF */
+    struct smf_mbs_chf_s *chf;
+
     /* contactPcfInd of the last Update (TS 29.532 V18.6.0 cl. 5.3.2.3.1) */
     bool has_contact_pcf_ind;
     bool contact_pcf_ind;
@@ -1438,6 +1458,8 @@ bool smf_is_date_time(const char *date_time);
 OpenAPI_snssai_t *smf_mbs_sess_build_snssai(const smf_mbs_sess_t *mbs_sess);
 const ogs_s_nssai_t *smf_mbs_default_s_nssai(void);
 OpenAPI_list_t *smf_mbs_sess_build_fsa_id_list(const smf_mbs_sess_t *mbs_sess);
+OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_t *mbs_sess,
+        OpenAPI_mbs_service_area_t *red_mbs_serv_area, OpenAPI_mbs_session_subscription_t *mbs_session_subsc);
 smf_mbs_nr_red_cap_e smf_mbs_nr_red_cap_from_string(const char *value);
 const char *smf_own_nid(void);
 bool smf_mbs_max_response_time(int *seconds);
@@ -1453,6 +1475,8 @@ bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_a
  * text. */
 bool smf_mbs_foreign_tmgi_configure(const char *value);
 bool smf_mbs_accepts_foreign_tmgi(void);
+bool smf_mbs_tmgi_validity_configure(const char *value);
+int smf_mbs_tmgi_validity(void);
 /* Adds a TMGI that another MB-SMF allocated, as received in a Create request, to the TMGIs of this MB-SMF (it has no
  * expiration time here). Returns NULL, with nothing added, when the MBS Service ID is not six hexadecimal digits or
  * the pool of TMGIs is full; \p invalid says which. */
@@ -1515,6 +1539,12 @@ int smf_mbs_sess_shared_amf_remove(smf_mbs_sess_t *mbs_sess, const char *amf_ins
 /* The AMF reported its broadcast MBS session context released: the entry goes. */
 void smf_mbs_sess_context_released(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(ogs_tmgi_t *tmgi_to_find, bool has_area_session_id, uint16_t area_session_id);
+/* The part of a location dependent MBS session of \p tmgi whose MBS service area covers the TAI \p tai or the NR cell
+ * \p cgi (TS 23.247 V19.3.0 clause 7.2.4.2.1); NULL when none does */
+smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
+        const ogs_nr_cgi_t *cgi);
+/* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
+smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
 
 smf_mbs_subsc_t *smf_mbs_subsc_add(smf_mbs_sess_t *mbs_sess, uint32_t events, const char *notify_uri,
@@ -1554,8 +1584,13 @@ typedef struct smf_mbs_flow_change_s {
         uint16_t pdr_id;
         uint32_t far_id;
         uint32_t qer_id;
+        uint8_t qfi;
     } removed[OGS_MAX_NUM_OF_PDR];
-    bool qos_changed;       /* a flow that stays has another 5QI */
+    int num_updated;        /* flows that stay and whose QER has other bit rates */
+    ogs_pfcp_pdr_t *updated[OGS_MAX_NUM_OF_PDR];
+    bool qos_changed;       /* a flow that stays has another 5QI, ARP or flow bit rate */
+    int num_modified;       /* those flows */
+    uint8_t modified_qfi[OGS_MAX_NUM_OF_PDR];
 } smf_mbs_flow_change_t;
 
 bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *change);

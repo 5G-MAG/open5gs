@@ -198,7 +198,7 @@ static ogs_tmgi_t make_tmgi(const char *mbs_service_id)
 
 /* One TMGI-form entry added to a subscription data's own mbsSessionIdList,
  * matching the same PLMN make_tmgi() builds (a real MCC/MNC round-trip,
- * not a string this function invents to match -- session_id_list_has_tmgi()
+ * not a string this function invents to match -- session_id_list_has_session()
  * (mbs-join.c) reconverts the native ogs_tmgi_t's binary plmn_id back to
  * strings via ogs_plmn_id_mcc_string()/mnc_string() and compares against
  * these already-string OpenAPI fields). */
@@ -237,7 +237,7 @@ static void mbs_join_test7_authorized_tmgi_in_list(abts_case *tc, void *data)
     smf_ue->mbs_subscription_data = make_subscription_data(true, "000001");
     smf_ue->mbs_subscription_data_valid = true;
 
-    ABTS_TRUE(tc, smf_ue_mbs_join_authorized(smf_ue, &tmgi, false));
+    ABTS_TRUE(tc, smf_ue_mbs_join_authorized(smf_ue, &tmgi, NULL, false));
 
     free_smf_ue(smf_ue);
 }
@@ -253,7 +253,7 @@ static void mbs_join_test8_not_authorized_tmgi_not_in_list(
     smf_ue->mbs_subscription_data = make_subscription_data(true, "000001");
     smf_ue->mbs_subscription_data_valid = true;
 
-    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, false));
+    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, NULL, false));
 
     free_smf_ue(smf_ue);
 }
@@ -270,7 +270,7 @@ static void mbs_join_test9_authorized_any_ue_indication(
     smf_ue->mbs_subscription_data = make_subscription_data(true, "000001");
     smf_ue->mbs_subscription_data_valid = true;
 
-    ABTS_TRUE(tc, smf_ue_mbs_join_authorized(smf_ue, &tmgi, true));
+    ABTS_TRUE(tc, smf_ue_mbs_join_authorized(smf_ue, &tmgi, NULL, true));
 
     free_smf_ue(smf_ue);
 }
@@ -286,7 +286,7 @@ static void mbs_join_test10_not_authorized_mbs_not_allowed(
     smf_ue->mbs_subscription_data = make_subscription_data(false, "000001");
     smf_ue->mbs_subscription_data_valid = true;
 
-    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, true));
+    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, NULL, true));
 
     free_smf_ue(smf_ue);
 }
@@ -304,7 +304,47 @@ static void mbs_join_test11_not_authorized_no_cached_data(
     ABTS_TRUE(tc, !smf_ue->mbs_subscription_data_valid);
     ABTS_TRUE(tc, !smf_ue->mbs_subscription_data);
 
-    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, true));
+    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, NULL, true));
+
+    free_smf_ue(smf_ue);
+}
+
+/* TS 23.247 V19.3.0 clause 6.5.1: “For multicast MBS sessions, a source specific IP multicast address can be assigned by external AFs.” */
+
+static ogs_ssm_t make_ssm(uint32_t source, uint32_t destination)
+{
+    ogs_ssm_t ssm;
+
+    memset(&ssm, 0, sizeof(ssm));
+    ssm.src_ip_addr.ipv4 = 1;
+    ssm.src_ip_addr.len = OGS_IPV4_LEN;
+    ssm.src_ip_addr.addr = htobe32(source);
+    ssm.dest_ip_addr.ipv4 = 1;
+    ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+    ssm.dest_ip_addr.addr = htobe32(destination);
+    return ssm;
+}
+
+/* (f) a subscription that names the session by its SSM authorizes a join of
+ * that session, whatever its TMGI; another SSM, or a session without one,
+ * is not authorized by it. */
+static void mbs_join_test12_authorized_ssm_in_list(abts_case *tc, void *data)
+{
+    smf_ue_t *smf_ue = make_smf_ue();
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    ogs_ssm_t ssm = make_ssm(0x0a000009, 0xe8010203);
+    ogs_ssm_t other = make_ssm(0x0a00000a, 0xe8010203);
+    OpenAPI_list_t *list = OpenAPI_list_create();
+
+    OpenAPI_list_add(list, OpenAPI_mbs_session_id_create(NULL,
+                ogs_sbi_build_ssm(&ssm), NULL));
+    smf_ue->mbs_subscription_data = OpenAPI_mbs_subscription_data_create(
+            true, 1, list, NULL);
+    smf_ue->mbs_subscription_data_valid = true;
+
+    ABTS_TRUE(tc, smf_ue_mbs_join_authorized(smf_ue, &tmgi, &ssm, false));
+    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, &other, false));
+    ABTS_TRUE(tc, !smf_ue_mbs_join_authorized(smf_ue, &tmgi, NULL, false));
 
     free_smf_ue(smf_ue);
 }
@@ -324,6 +364,7 @@ abts_suite *test_mbs_join(abts_suite *suite)
     abts_run_test(suite, mbs_join_test9_authorized_any_ue_indication, NULL);
     abts_run_test(suite, mbs_join_test10_not_authorized_mbs_not_allowed, NULL);
     abts_run_test(suite, mbs_join_test11_not_authorized_no_cached_data, NULL);
+    abts_run_test(suite, mbs_join_test12_authorized_ssm_in_list, NULL);
 
     return suite;
 }

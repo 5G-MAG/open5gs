@@ -562,6 +562,20 @@ int ngap_send_paging(amf_ue_t *amf_ue)
     return OGS_OK;
 }
 
+/* After a new 5G-GUTI: the update of the Core Network Assistance Information
+ * for RRC INACTIVE, if the NG-RAN node has one for another 5G-TMSI */
+int ngap_send_ue_context_modification_cn_assist(amf_ue_t *amf_ue)
+{
+    ogs_pkbuf_t *ngapbuf = NULL;
+
+    ogs_assert(amf_ue);
+    ngapbuf = ngap_build_ue_context_modification_request_cn_assist(amf_ue);
+    if (!ngapbuf)
+        return OGS_OK;
+
+    return ngap_send_to_ran_ue(ran_ue_find_by_id(amf_ue->ran_ue_id), ngapbuf);
+}
+
 int ngap_send_downlink_ran_configuration_transfer(
         amf_gnb_t *target_gnb, NGAP_SONConfigurationTransfer_t *transfer)
 {

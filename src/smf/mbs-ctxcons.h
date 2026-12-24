@@ -159,6 +159,8 @@ bool smf_mbs_ctx_cons_has_joined_ue(const smf_mbs_ctx_cons_t *cons, ogs_pool_id_
 bool smf_mbs_ctx_cons_remove_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id);
 /* The PDU session goes: it leaves every session it joined */
 void smf_mbs_ctx_cons_remove_joined_ue_everywhere(ogs_pool_id_t sess_id);
+/* The number of sessions of other MB-SMFs that the PDU session joined */
+unsigned int smf_mbs_ctx_cons_num_joined_by(ogs_pool_id_t sess_id);
 
 /* The PDU session that is being established asks to join the sessions of its join requests: their contexts are got, and the
  * session waits for them (its ACCEPT is not sent before). */

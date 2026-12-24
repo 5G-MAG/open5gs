@@ -1449,6 +1449,12 @@ static int _check_flow_changes(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_session_
         for (j = 0; j < i; j++)
             if (req->update_qer[j].qer_id.u32 == u->qer_id.u32)
                 FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_QER_ID_TYPE);
+        /* fewer than the 10 fixed octets of TS 29.244 table 8.1.2-1; a null length removes the bit rate */
+        if (u->maximum_bitrate.presence && u->maximum_bitrate.len && u->maximum_bitrate.len < OGS_PFCP_BITRATE_LEN)
+            FAIL(OGS_PFCP_CAUSE_INVALID_LENGTH, OGS_PFCP_MBR_TYPE);
+        if (u->guaranteed_bitrate.presence && u->guaranteed_bitrate.len &&
+                u->guaranteed_bitrate.len < OGS_PFCP_BITRATE_LEN)
+            FAIL(OGS_PFCP_CAUSE_INVALID_LENGTH, OGS_PFCP_GBR_TYPE);
     }
 
     /* A FAR or a QER that is removed is not used by a PDR that stays (after its Update PDR) */
@@ -1664,8 +1670,15 @@ static void _release_buffered_packets(upf_mbs_sess_t *mbs_sess, ogs_pfcp_far_t *
         ogs_pfcp_pdr_t *pdr = ogs_pfcp_pdr_find(&mbs_sess->pfcp, far->buffered_gtpu_pdr_id[i]);
 
         if (pdr && pdr->far == far && (far->apply_action & (OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU))) {
-            uint32_t octets = buf->len;
+            /* the buffer holds the G-PDU: the MBS data is what follows the GTP-U header (TS 29.244 V19.6.0 clause
+             * 5.34.2.5, NOTE: "The measured volume corresponds to the volume of MBS data received from the AF or MBSTF
+             * that is transmitted downstreams towards at least one NG-RAN or UPF.") */
+            int header_len = ogs_gtpu_parse_header(NULL, buf);
+            uint32_t octets;
             bool counted = upf_mbs_far_has_destination(far);
+
+            ogs_assert(header_len > 0 && (uint32_t)header_len <= buf->len);     /* the G-PDU this UPF built */
+            octets = buf->len - header_len;
 
             ogs_pfcp_send_g_pdu_mbs(pdr, buf);
             if (counted)
@@ -2055,6 +2068,15 @@ ssize_t upf_mbs_tunnel_recv(ogs_socket_t fd, void *buf, unsigned int mtu, unsign
 bool upf_mbs_far_drops_packets(const ogs_pfcp_far_t *far)
 {
     return far && (far->apply_action & OGS_PFCP_APPLY_ACTION_DROP);
+}
+
+bool upf_mbs_qer_admits(ogs_pfcp_qer_t *qer, uint32_t octets, ogs_time_t now)
+{
+    /* No averaging window comes over N4mb. TS 29.244 V19.6.0 clause 7.5.2.5: "For a GBR QoS flow, as 5QI is not signalled
+     * over N4, one default averaging window shall be pre-configured in the UPF." [Implementation-defined] Jaime (UPV):
+     * For the Session-AMBR of a non-GBR flow the same configured window (upf.qer_averaging_window), as for the unicast
+     * flows. */
+    return ogs_pfcp_qer_rate_allow(qer, true, octets, now, upf_self()->qer_averaging_window);
 }
 
 static void _mbs_tunnel_poll_handler(short when, ogs_socket_t fd, void *data)

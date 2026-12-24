@@ -623,6 +623,48 @@ static void test_ue_request_entry(void)
 }
 
 /*
+ * A request that the handler cannot apply (here 9 QoS flow descriptions, more than the SMF keeps: not a syntax error,
+ * so the IE is not ignored) is answered with the PDU SESSION MODIFICATION REJECT with the 5GSM cause #96, nothing is
+ * sent to the UPF, and the function returns OGS_OK: the PDU session stays, as it does at the UE (TS 24.501 V19.8.0
+ * clause 6.4.2.4.1); an error return would clear it without a PDU SESSION RELEASE COMMAND.
+ */
+static void test_ue_request_not_applied(void)
+{
+    smf_bearer_t *flow[1];
+    smf_sess_t *sess = make_session(1, flow);
+    ogs_nas_5gs_message_t message, reject;
+    ogs_pkbuf_t *pkbuf;
+    uint8_t ie[(OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION + 1) * (3 + 4 * 5)];
+    unsigned n = 0;
+    int i;
+
+    CHECK(sess != NULL);
+    if (!sess) return;
+
+    for (i = 0; i < OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION + 1; i++)
+        n = put_description(ie, n, flow[0]->qfi, 0, OTHER_UNIT, OTHER_VALUE);
+    pkbuf = decode_request(ie, n, &message);
+    CHECK(pkbuf != NULL);
+    if (!pkbuf) return;
+
+    forget_sent();
+    CHECK_U64(OGS_OK, gsm_handle_pdu_session_modification_request(sess, (ogs_sbi_stream_t *)pkbuf,
+            &message.gsm.pdu_session_modification_request));
+    CHECK_U64(1, sent.errors);
+    CHECK_U64(OGS_SBI_HTTP_STATUS_BAD_REQUEST, sent.status);
+    CHECK_U64(0, sent.pfcp_requests);
+    CHECK(sent.n1smbuf != NULL);
+    if (sent.n1smbuf) {
+        CHECK_U64(OGS_OK, ogs_nas_5gsm_decode(&reject, sent.n1smbuf));
+        CHECK_U64(OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REJECT, reject.gsm.h.message_type);
+        CHECK_U64(OGS_5GSM_CAUSE_INVALID_MANDATORY_INFORMATION, reject.gsm.pdu_session_modification_reject.gsm_cause);
+    }
+    CHECK_U64(0, flow[0]->qos.mbr.uplink);
+    forget_sent();
+    ogs_pkbuf_free(pkbuf);
+}
+
+/*
  * The UE request relayed to the H-SMF (Nsmf_PDUSession update, N1 SM information from the UE): the same rates, the
  * answer to the V-SMF is the error with the 5GSM cause #37 and the function returns false; an accepted request is
  * applied and the function returns true.
@@ -736,6 +778,7 @@ int main(void)
     test_other_parameters_and_unparsable_ie();
     test_reject_message();
     test_ue_request_entry();
+    test_ue_request_not_applied();
     test_hsmf_entry();
 
     printf("smf-qos-modify: %d checks, %d failed\n", checks, failures);
