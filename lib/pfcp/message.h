@@ -1767,8 +1767,8 @@ typedef struct ogs_pfcp_tlv_usage_report_session_report_request_s {
     ogs_pfcp_tlv_query_urr_reference_t query_urr_reference;
     ogs_pfcp_tlv_time_stamp_t event_time_stamp;
     ogs_pfcp_tlv_ethernet_traffic_information_t ethernet_traffic_information;
-    ogs_pfcp_tlv_join_ip_multicast_information_ie_within_usage_report_t join_ip_muticast_information;
-    ogs_pfcp_tlv_leave_ip_multicast_information_ie_within_usage_report_t leave_ip_muticast_information;
+    ogs_pfcp_tlv_join_ip_multicast_information_ie_within_usage_report_t join_ip_muticast_information[8];
+    ogs_pfcp_tlv_leave_ip_multicast_information_ie_within_usage_report_t leave_ip_muticast_information[8];
     ogs_pfcp_tlv_predefined_rules_name_t predefined_rules_name;
 } ogs_pfcp_tlv_usage_report_session_report_request_t;
 

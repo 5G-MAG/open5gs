@@ -382,6 +382,10 @@ def get_cells(cells):
     # TS 29.244 tables 7.5.2.2-1, 7.5.2.2-2, 7.5.2.7-1 and 7.5.4.2-1: "Several IEs with the same IE type may be present to represent multiple IP multicast flows"
     if ie_type == 'IP Multicast Addressing Info within PFCP Session Establishment Request':
         tlv_more = "7"
+    # TS 29.244 tables 7.5.8.3-1: "Several IEs with the same IE type may be present to report multiple IP multicast flows added to the PDU session"
+    if (ie_type == 'Join IP Multicast Information IE within Usage Report' or
+        ie_type == 'Leave IP Multicast Information IE within Usage Report'):
+        tlv_more = "7"
     # TS 29.244 tables 7.5.2.2-4, 7.5.8.3-4 and 7.5.8.3-5: "Several IEs with the same IE type may be present to represent multiple source specific addresses"
     # (the Source IP Address of the N4mb row of table 7.5.2.2-4 repeats the type of the N4 row, it is not a second member)
     if ie_type == 'Source IP Address' and comment.find('represent multiple source specific addresses') != -1:

@@ -1630,6 +1630,13 @@ typedef struct ogs_pfcp_user_plane_report_s {
         bool dur_measurement_not_applicable;
         ogs_pfcp_time_of_first_packet_t time_of_first_packet;
         ogs_pfcp_time_of_last_packet_t time_of_last_packet;
+        /* The IP multicast flows the UP function added to the PDU session (join) or removed from it (leave), which the report
+         * carries with the Usage Report Trigger IPMJL (TS 29.244 V19.6.0 table 7.5.8.3-1): arrays of ogs_pfcp_ip_multicast_addressing_info_t
+         * of the caller, which stay valid until the message is built (at most OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW of each) */
+        const struct ogs_pfcp_ip_multicast_addressing_info_s *join;
+        int num_of_join;
+        const struct ogs_pfcp_ip_multicast_addressing_info_s *leave;
+        int num_of_leave;
     } usage_report [OGS_MAX_NUM_OF_URR];
     unsigned int num_of_usage_report;
     struct {

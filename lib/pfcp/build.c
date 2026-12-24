@@ -1134,9 +1134,59 @@ void ogs_pfcp_build_create_bar(
 }
 
 /* One buffer for each Usage Report of a message: the octet strings are read when the message is rendered */
+typedef struct {
+    uint8_t ip_multicast_address[OGS_PFCP_IP_MULTICAST_ADDRESS_MAX_LEN];
+    uint8_t source_ip_address[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE][OGS_PFCP_SOURCE_IP_ADDRESS_MAX_LEN];
+} ip_multicast_flow_buf_t;
+
 static struct {
     ogs_pfcp_volume_measurement_t vol_meas;
+    ip_multicast_flow_buf_t join[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW];
+    ip_multicast_flow_buf_t leave[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW];
 } usage_report_buf[OGS_MAX_NUM_OF_URR];
+
+/* The Join IP Multicast Information and Leave IP Multicast Information IEs of a Usage Report are the same grouped IE (the IP Multicast
+ * Address and the Source IP Addresses of a flow), of two types; one builder for each of them. */
+#define BUILD_USAGE_REPORT_IP_MULTICAST_FLOWS(name, tlv_type) \
+static void name(tlv_type *ies, const ogs_pfcp_ip_multicast_addressing_info_t *flows, int num_of_flows, \
+        ip_multicast_flow_buf_t *buf) \
+{ \
+    int j, k, n; \
+    int16_t flen; \
+    \
+    if (num_of_flows > OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW) { \
+        ogs_error("%d IP multicast flows in a Usage Report, only %d are built", \
+                num_of_flows, OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW); \
+        num_of_flows = OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW; \
+    } \
+    for (j = 0; j < num_of_flows; j++) { \
+        ies[j].presence = 1; \
+        flen = ogs_pfcp_build_ip_multicast_address(buf[j].ip_multicast_address, &flows[j].ip_multicast_address); \
+        if (flen > 0) { \
+            ies[j].ip_multicast_address.presence = 1; \
+            ies[j].ip_multicast_address.data = buf[j].ip_multicast_address; \
+            ies[j].ip_multicast_address.len = flen; \
+        } else { \
+            ogs_error("The IP Multicast Address of a Usage Report cannot be encoded"); \
+        } \
+        for (k = 0, n = 0; k < flows[j].num_of_source_ip_address; k++) { \
+            flen = ogs_pfcp_build_source_ip_address(buf[j].source_ip_address[k], &flows[j].source_ip_address[k].addr); \
+            if (flen > 0) { \
+                ies[j].source_ip_address[n].presence = 1; \
+                ies[j].source_ip_address[n].data = buf[j].source_ip_address[k]; \
+                ies[j].source_ip_address[n].len = flen; \
+                n++; \
+            } else { \
+                ogs_error("The Source IP Address of a Usage Report cannot be encoded"); \
+            } \
+        } \
+    } \
+}
+
+BUILD_USAGE_REPORT_IP_MULTICAST_FLOWS(build_usage_report_join,
+        ogs_pfcp_tlv_join_ip_multicast_information_ie_within_usage_report_t)
+BUILD_USAGE_REPORT_IP_MULTICAST_FLOWS(build_usage_report_leave,
+        ogs_pfcp_tlv_leave_ip_multicast_information_ie_within_usage_report_t)
 
 /* Create SRR and Update SRR carry the QoS monitoring control of the rule (TS 29.244 V19.6.0 tables 7.5.2.9-1 and 7.5.4.9-1); buf outlives the building of the message */
 void ogs_pfcp_build_create_srr(
@@ -1303,6 +1353,20 @@ ogs_pkbuf_t *ogs_pfcp_build_session_report_request(
                 req->usage_report[i].time_of_last_packet.presence = 1;
                 req->usage_report[i].time_of_last_packet.u32 =
                     report->usage_report[i].time_of_last_packet;
+            }
+
+            /* the IP multicast flows added to the PDU session, and those removed from it (TS 29.244 V19.6.0 table 7.5.8.3-1) */
+            if (report->usage_report[i].num_of_join) {
+                ogs_assert(report->usage_report[i].join);
+                build_usage_report_join(req->usage_report[i].join_ip_muticast_information,
+                        report->usage_report[i].join, report->usage_report[i].num_of_join,
+                        usage_report_buf[i].join);
+            }
+            if (report->usage_report[i].num_of_leave) {
+                ogs_assert(report->usage_report[i].leave);
+                build_usage_report_leave(req->usage_report[i].leave_ip_muticast_information,
+                        report->usage_report[i].leave, report->usage_report[i].num_of_leave,
+                        usage_report_buf[i].leave);
             }
         }
     }

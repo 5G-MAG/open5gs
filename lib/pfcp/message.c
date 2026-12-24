@@ -4287,7 +4287,9 @@ ogs_tlv_desc_t ogs_pfcp_tlv_desc_usage_report_session_report_request =
         &ogs_pfcp_tlv_desc_time_stamp,
         &ogs_pfcp_tlv_desc_ethernet_traffic_information,
         &ogs_pfcp_tlv_desc_join_ip_multicast_information_ie_within_usage_report,
+        &ogs_tlv_desc_more8,
         &ogs_pfcp_tlv_desc_leave_ip_multicast_information_ie_within_usage_report,
+        &ogs_tlv_desc_more8,
         &ogs_pfcp_tlv_desc_predefined_rules_name,
         NULL,
     }

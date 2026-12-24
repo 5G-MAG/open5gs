@@ -425,6 +425,13 @@ pfcp_update_pdr_unit_exe = executable('pfcp-update-pdr',
 
 test('pfcp-update-pdr', pfcp_update_pdr_unit_exe, is_parallel : false, suite: 'unit')
 
+pfcp_ip_multicast_report_unit_exe = executable('pfcp-ip-multicast-report',
+    sources : files('pfcp-ip-multicast-report-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libpfcp_dep)
+
+test('pfcp-ip-multicast-report', pfcp_ip_multicast_report_unit_exe, is_parallel : false, suite: 'unit')
+
 pfcp_smf_set_unit_exe = executable('pfcp-smf-set',
     sources : files('pfcp-smf-set-test.c'),
     c_args : testunit_core_cc_flags,
