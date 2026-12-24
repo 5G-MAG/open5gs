@@ -79,6 +79,9 @@ void upf_context_init(void)
     /* The UPF supports IPTV: it ends the IGMP and MLD messages of the UE and replicates the IP multicast traffic of N6.
      * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25. */
     ogs_pfcp_self()->up_function_features.iptv = 1;
+    /* The UPF forwards the traffic of a 5G VN group by its internal interface, locally between the PDU sessions of the group.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.23.1. */
+    ogs_pfcp_self()->up_function_features.gcom = 1;
     /* The UPF activates and deactivates pre-defined PDRs on request of the SMF (octet 7).
      * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19. */
     ogs_pfcp_self()->up_function_features.adpdp = 1;

@@ -531,6 +531,87 @@ static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pk
     }
 }
 
+/* The destination address of the IP packet is a multicast or a broadcast address (the limited broadcast, and the multicast groups) */
+static bool packet_is_broadcast_or_multicast(const ogs_pkbuf_t *pkbuf)
+{
+    const struct ip *ip_h = (const struct ip *)pkbuf->data;
+
+    if (pkbuf->len < sizeof(struct ip))
+        return false;
+    if (ip_h->ip_v == 4)
+        return ip_h->ip_dst.s_addr == INADDR_BROADCAST || IN_MULTICAST(be32toh(ip_h->ip_dst.s_addr));
+    if (ip_h->ip_v == 6 && pkbuf->len >= sizeof(struct ip6_hdr))
+        return ((const struct ip6_hdr *)pkbuf->data)->ip6_dst.s6_addr[0] == 0xff;
+    return false;
+}
+
+/* The source address of the IP packet is an address of the PFCP session (its UE address, or a framed route) */
+static bool packet_source_is_known(upf_sess_t *sess, const ogs_pkbuf_t *pkbuf)
+{
+    const struct ip *ip_h = (const struct ip *)pkbuf->data;
+
+    if (pkbuf->len < sizeof(struct ip))
+        return false;
+    if (ip_h->ip_v == 4 && sess->ipv4) {
+        uint32_t src = ip_h->ip_src.s_addr;
+
+        return src == sess->ipv4->addr[0] || check_framed_routes(sess, AF_INET, &src);
+    }
+    if (ip_h->ip_v == 6 && sess->ipv6 && pkbuf->len >= sizeof(struct ip6_hdr)) {
+        uint32_t src[4];
+
+        memcpy(src, ((const struct ip6_hdr *)pkbuf->data)->ip6_src.s6_addr, sizeof(src));
+        return (src[0] == sess->ipv6->addr[0] && src[1] == sess->ipv6->addr[1]) || check_framed_routes(sess, AF_INET6, src);
+    }
+    return false;
+}
+
+/*
+ * The PDRs of all PFCP sessions at the internal interface, with the Network Instance of the group, detect the packet the first step sent here.
+ * Basis: 3GPP TS 29.244 V19.6.0, clauses 5.23.1 and 8.2.130; 3GPP TS 23.501 V19.9.0, clause 5.8.2.13.3.2.
+ */
+static void vn_internal_forward(upf_sess_t *src, ogs_pfcp_far_t *far, ogs_pkbuf_t *pkbuf)
+{
+    upf_sess_t *dst = NULL;
+    ogs_pfcp_pdr_t *pdr = NULL;
+    bool done = false;
+
+    /* a broadcast or multicast packet whose source address the UPF does not know is not forwarded */
+    if (packet_is_broadcast_or_multicast(pkbuf) && !packet_source_is_known(src, pkbuf)) {
+        ogs_error("[DROP] 5G VN group: the source address of a broadcast or multicast packet is not known [NI:%s]", far->dnn ? far->dnn : "");
+        ogs_pkbuf_free(pkbuf);
+        return;
+    }
+
+    ogs_list_for_each(&upf_self()->sess_list, dst) {
+        ogs_list_for_each(&dst->pfcp.pdr_list, pdr) {
+            ogs_pkbuf_t *copy = NULL;
+
+            if (pdr->src_if != OGS_PFCP_SRC_INTERFACE_5G_VN_INTERNAL)
+                continue;
+            if (!pdr->dnn || !far->dnn || ogs_strcasecmp(pdr->dnn, far->dnn) != 0)
+                continue;
+            if (!ogs_pfcp_pdr_packet_matches(pdr, pkbuf))
+                continue;
+
+            /* the first PDR of a PFCP session that matches detects the packet there; PRIUEAI: not for the PDU session it came from */
+            if (!(pdr->carry_on.presence && pdr->carry_on.priueai && dst == src)) {
+                copy = n19mb_clone(pkbuf);
+                if (copy)
+                    n19mb_forward(dst, pdr, copy, NULL);
+            }
+            /* DCARONI: the detection goes on with the PDRs of the other PFCP sessions; a unicast packet has one member to go to */
+            if (!(pdr->carry_on.presence && pdr->carry_on.dcaroni))
+                done = true;
+            break;
+        }
+        if (done)
+            break;
+    }
+
+    ogs_pkbuf_free(pkbuf);
+}
+
 /*
  * The MBS data that the UPF receives for an MBS session, from the N19mb DL tunnel or the multicast group, is replicated to all the PFCP
  * sessions that are associated with the MBS session, each of which forwards it by its DL PDR for the flow.
@@ -1123,6 +1204,18 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
             (far->apply_action & (OGS_PFCP_APPLY_ACTION_IPMA | OGS_PFCP_APPLY_ACTION_IPMD))) {
             upf_ipmc_process_uplink(sess, pdr, pkbuf);
             goto cleanup;
+        }
+
+        /*
+         * 5G VN group communication: the first step of the forwarding sends the packet to the internal interface, where the PDRs of the
+         * members detect it.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.23.1.
+         */
+        if (far->dst_if == OGS_PFCP_DST_INTERFACE_5G_VN_INTERNAL) {
+            for (i = 0; i < pdr->num_of_urr; i++)
+                upf_sess_urr_acc_add(sess, pdr->urr[i], pkbuf->len, true);
+            vn_internal_forward(sess, far, pkbuf);
+            return;
         }
 
         if (far->dst_if == OGS_PFCP_INTERFACE_CORE &&

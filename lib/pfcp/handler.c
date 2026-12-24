@@ -873,6 +873,19 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         pdr->src_if_type = message->pdi.source_interface_type.u8;
     }
 
+    /* PRIUEAI bit 1, PRIN19I bit 2, PRIN6I bit 3, DCARONI bit 4 of the Packet Replication and Detection Carry-On Information */
+    memset(&pdr->carry_on, 0, sizeof(pdr->carry_on));
+    if (message->packet_replication_and_detection_carry_on_information.presence &&
+        message->packet_replication_and_detection_carry_on_information.len >= 1) {
+        uint8_t flags = *((uint8_t *)message->packet_replication_and_detection_carry_on_information.data);
+
+        pdr->carry_on.presence = true;
+        pdr->carry_on.priueai = flags & 0x01;
+        pdr->carry_on.prin19i = flags & 0x02;
+        pdr->carry_on.prin6i = flags & 0x04;
+        pdr->carry_on.dcaroni = flags & 0x08;
+    }
+
     ogs_pfcp_rule_remove_all(pdr);
 
     for (i = 0; i < ogs_min(OGS_ARRAY_SIZE(message->pdi.sdf_filter),

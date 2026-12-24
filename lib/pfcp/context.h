@@ -253,6 +253,19 @@ typedef struct ogs_pfcp_pdr_s {
     ogs_pfcp_outer_header_removal_t outer_header_removal;
     int                     outer_header_removal_len;
 
+    /*
+     * Packet Replication and Detection Carry-On Information (clause 8.2.130, 5G VN group communication): a PDR that has it may overlap
+     * the PDRs of other PFCP sessions. priueai: a packet from the PDU session of this PFCP session is not copied for the PDR; prin19i and
+     * prin6i: the same for a packet from N19 and from N6; dcaroni: the packet detection goes on with the PDRs of other PFCP sessions.
+     */
+    struct {
+        bool                presence;
+        bool                priueai;
+        bool                prin19i;
+        bool                prin6i;
+        bool                dcaroni;
+    } carry_on;
+
     uint8_t                 qfi;
 
     ogs_pfcp_far_t          *far;

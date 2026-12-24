@@ -303,6 +303,7 @@ static struct {
                                  [OGS_PFCP_SOURCE_IP_ADDRESS_MAX_LEN];
     } ip_multicast[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW];
     uint16_t area_session_id;
+    uint8_t carry_on;
 } pdrbuf[OGS_MAX_NUM_OF_PDR];
 
 void ogs_pfcp_pdrbuf_init(void)
@@ -518,6 +519,15 @@ void ogs_pfcp_build_create_pdr(
         message->outer_header_removal.presence = 1;
         message->outer_header_removal.data = &pdr->outer_header_removal;
         message->outer_header_removal.len = pdr->outer_header_removal_len;
+    }
+
+    /* Packet Replication and Detection Carry-On Information: PRIUEAI bit 1, PRIN19I bit 2, PRIN6I bit 3, DCARONI bit 4. */
+    if (pdr->carry_on.presence) {
+        pdrbuf[i].carry_on = (pdr->carry_on.priueai ? 0x01 : 0) | (pdr->carry_on.prin19i ? 0x02 : 0) |
+            (pdr->carry_on.prin6i ? 0x04 : 0) | (pdr->carry_on.dcaroni ? 0x08 : 0);
+        message->packet_replication_and_detection_carry_on_information.presence = 1;
+        message->packet_replication_and_detection_carry_on_information.data = &pdrbuf[i].carry_on;
+        message->packet_replication_and_detection_carry_on_information.len = 1;
     }
 
     if (pdr->far) {

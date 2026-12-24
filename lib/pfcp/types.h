@@ -97,6 +97,12 @@ typedef uint32_t ogs_pfcp_precedence_t;
 #define OGS_PFCP_INTERFACE_SGI_N6_LAN                       2
 #define OGS_PFCP_INTERFACE_CP_FUNCTION                      3
 #define OGS_PFCP_INTERFACE_LI_FUNCTION                      4
+/*
+ * The UPF internal interface of the 5G VN group communication ("5G VN Internal"), whose value is not the same as a Source Interface
+ * (clause 8.2.2) and as a Destination Interface (clause 8.2.24).
+ */
+#define OGS_PFCP_SRC_INTERFACE_5G_VN_INTERNAL               4
+#define OGS_PFCP_DST_INTERFACE_5G_VN_INTERNAL               5
 #define OGS_PFCP_INTERFACE_UNKNOWN                          0xff
 typedef uint8_t  ogs_pfcp_interface_t;
 
