@@ -45,6 +45,7 @@ typedef struct udr_iptv_answer_s {
     bool created;                               /* 201 of a PUT: the resource did not exist */
     OpenAPI_iptv_config_data_t *data;           /* IptvConfigData of the 200 and 201 of a PUT and the 200 of a PATCH */
     OpenAPI_list_t *list;                       /* IptvConfigData of the 200 of a query; the caller frees it with the answer */
+    OpenAPI_iptv_config_data_t *before;         /* what the 200 of a PUT replaced and what a DELETE removed, for the subscriptions to match */
 } udr_iptv_answer_t;
 
 /* The query of the IPTV Configurations: the text of the query parameters of table 6.2.11.3.1-1 (the lists comma separated,

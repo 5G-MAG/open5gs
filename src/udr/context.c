@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "mbs-session-policy.h"
 #include "iptv-config.h"
+#include "app-subs.h"
 #include "iptv-yaml.h"
 
 static udr_context_t self;
@@ -40,6 +41,7 @@ void udr_context_init(void)
 
     udr_mbs_sess_pol_init();
     udr_iptv_config_init();
+    udr_app_subs_init();
 
     context_initialized = 1;
 }
@@ -49,6 +51,7 @@ void udr_context_final(void)
     ogs_assert(context_initialized == 1);
 
     udr_mbs_sess_pol_final();
+    udr_app_subs_final();
     udr_iptv_config_final();
 
     context_initialized = 0;

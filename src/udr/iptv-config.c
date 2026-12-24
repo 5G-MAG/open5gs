@@ -179,7 +179,7 @@ void udr_iptv_config_put(const char *id, const OpenAPI_iptv_config_data_t *data,
 
     entry = entry_find(id);
     if (entry) {
-        OpenAPI_iptv_config_data_free(entry->data);
+        answer->before = entry->data;
     } else {
         entry = ogs_calloc(1, sizeof(*entry));
         ogs_assert(entry);
@@ -281,6 +281,8 @@ void udr_iptv_config_delete(const char *id, udr_iptv_answer_t *answer)
         return;
     }
     ogs_list_remove(&entry_list, entry);
+    answer->before = entry->data;
+    entry->data = NULL;
     entry_free(entry);
     answer->status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
 }
@@ -436,6 +438,7 @@ done:
 void udr_iptv_answer_clear(udr_iptv_answer_t *answer)
 {
     if (answer->data) OpenAPI_iptv_config_data_free(answer->data);
+    if (answer->before) OpenAPI_iptv_config_data_free(answer->before);
     if (answer->list) {
         OpenAPI_lnode_t *node;
 

@@ -330,6 +330,20 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
             OpenAPI_iptv_config_data_free(node->data);
         OpenAPI_list_free(message->IptvConfigDataList);
     }
+    if (message->ApplicationDataSubs)
+        OpenAPI_application_data_subs_free(message->ApplicationDataSubs);
+    if (message->ApplicationDataSubsList) {
+        OpenAPI_lnode_t *node = NULL;
+        OpenAPI_list_for_each(message->ApplicationDataSubsList, node)
+            OpenAPI_application_data_subs_free(node->data);
+        OpenAPI_list_free(message->ApplicationDataSubsList);
+    }
+    if (message->ApplicationDataChangeNotifList) {
+        OpenAPI_lnode_t *node = NULL;
+        OpenAPI_list_for_each(message->ApplicationDataChangeNotifList, node)
+            OpenAPI_application_data_change_notif_free(node->data);
+        OpenAPI_list_free(message->ApplicationDataChangeNotifList);
+    }
     if (message->MbsAppSessionCtxt)
         OpenAPI_mbs_app_session_ctxt_free(message->MbsAppSessionCtxt);
     if (message->MbsAppSessionCtxtPatch)
@@ -1327,6 +1341,10 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_INTER_GROUP_IDS, message->param.inter_group_ids);
     }
+    if (message->param.data_filter) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_DATA_FILTER, message->param.data_filter);
+    }
     if (message->param.bsf_supi) {
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_BSF_SUPI, message->param.bsf_supi);
@@ -1901,6 +1919,8 @@ int ogs_sbi_parse_request(
             message->param.supis = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_INTER_GROUP_IDS)) {
             message->param.inter_group_ids = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_DATA_FILTER)) {
+            message->param.data_filter = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_BSF_SUPI)) {
             message->param.bsf_supi = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_BSF_GPSI)) {
@@ -2602,6 +2622,32 @@ static char *build_json(ogs_sbi_message_t *message)
 
             ogs_assert(iptvItem);
             cJSON_AddItemToArray(item, iptvItem);
+        }
+    } else if (message->ApplicationDataSubs) {
+        item = OpenAPI_application_data_subs_convertToJSON(
+                message->ApplicationDataSubs);
+        ogs_assert(item);
+    } else if (message->ApplicationDataSubsList) {
+        OpenAPI_lnode_t *node = NULL;
+
+        item = cJSON_CreateArray();
+        ogs_assert(item);
+        OpenAPI_list_for_each(message->ApplicationDataSubsList, node) {
+            cJSON *subsItem = OpenAPI_application_data_subs_convertToJSON(node->data);
+
+            ogs_assert(subsItem);
+            cJSON_AddItemToArray(item, subsItem);
+        }
+    } else if (message->ApplicationDataChangeNotifList) {
+        OpenAPI_lnode_t *node = NULL;
+
+        item = cJSON_CreateArray();
+        ogs_assert(item);
+        OpenAPI_list_for_each(message->ApplicationDataChangeNotifList, node) {
+            cJSON *notifItem = OpenAPI_application_data_change_notif_convertToJSON(node->data);
+
+            ogs_assert(notifItem);
+            cJSON_AddItemToArray(item, notifItem);
         }
     } else if (message->MbsAppSessionCtxt) {
         item = OpenAPI_mbs_app_session_ctxt_convertToJSON(
@@ -3336,6 +3382,38 @@ static int parse_json(ogs_sbi_message_t *message,
                         message->IptvConfigData =
                             OpenAPI_iptv_config_data_parseFromJSON(item);
                         if (!message->IptvConfigData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY)
+                    /* The subscriptions to notification of application data modification (TS 29.519 V19.9.0 clauses 6.2.13
+                     * and 6.2.14): the ApplicationDataSubs of a POST or a PUT and of the answers, and the array that a
+                     * query answers. */
+                    if (!message->h.resource.component[2] && message->res_status == OGS_SBI_HTTP_STATUS_OK && item) {
+                        OpenAPI_application_data_subs_t *subs_item = NULL;
+                        cJSON *subsJSON = NULL;
+
+                        if (!cJSON_IsArray(item)) {
+                            rv = OGS_ERROR;
+                            ogs_error("Unknown JSON");
+                            goto cleanup;
+                        }
+                        message->ApplicationDataSubsList = OpenAPI_list_create();
+                        cJSON_ArrayForEach(subsJSON, item) {
+                            subs_item = OpenAPI_application_data_subs_parseFromJSON(subsJSON);
+                            if (!subs_item) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                                goto cleanup;
+                            }
+                            OpenAPI_list_add(message->ApplicationDataSubsList, subs_item);
+                        }
+                    } else if (message->res_status < 300 && item) {
+                        message->ApplicationDataSubs = OpenAPI_application_data_subs_parseFromJSON(item);
+                        if (!message->ApplicationDataSubs) {
                             rv = OGS_ERROR;
                             ogs_error("JSON parse error");
                         }

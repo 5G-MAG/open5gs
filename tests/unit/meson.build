@@ -222,6 +222,14 @@ udr_iptv_config_unit_exe = executable('udr-iptv-config',
 
 test('udr-iptv-config', udr_iptv_config_unit_exe, is_parallel : false, suite: 'unit')
 
+udr_app_subs_unit_exe = executable('udr-app-subs',
+    sources : files('udr-app-subs-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-app-subs', udr_app_subs_unit_exe, is_parallel : false, suite: 'unit')
+
 udr_iptv_yaml_unit_exe = executable('udr-iptv-yaml',
     sources : files('udr-iptv-yaml-test.c'),
     include_directories : include_directories('../../src/udr'),

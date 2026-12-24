@@ -122,6 +122,7 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_POLICY_DATA           "policy-data"
 #define OGS_SBI_RESOURCE_NAME_APPLICATION_DATA      "application-data"
 #define OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA      "iptvConfigData"
+#define OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY        "subs-to-notify"
 #define OGS_SBI_RESOURCE_NAME_UES                   "ues"
 #define OGS_SBI_RESOURCE_NAME_AM_DATA               "am-data"
 
@@ -475,6 +476,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_SNSSAIS                       "snssais"
 #define OGS_SBI_PARAM_SUPIS                         "supis"
 #define OGS_SBI_PARAM_INTER_GROUP_IDS               "inter-group-ids"
+#define OGS_SBI_PARAM_DATA_FILTER                   "data-filter"
 #define OGS_SBI_PARAM_BSF_SUPI                      "supi"
 #define OGS_SBI_PARAM_BSF_GPSI                      "gpsi"
 #define OGS_SBI_PARAM_HOME_PLMN_ID                  "home-plmn-id"
@@ -732,6 +734,8 @@ typedef struct ogs_sbi_message_s {
         char *snssais;
         char *supis;
         char *inter_group_ids;
+        /* Nudr_DataRepository query of the application data subscriptions (TS 29.519 V19.9.0 table 6.2.13.3.2-1): the DataFilter as JSON */
+        char *data_filter;
 
         bool home_plmn_id_presence;
         ogs_plmn_id_t home_plmn_id;
@@ -859,6 +863,10 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_iptv_config_data_t *IptvConfigData;
     OpenAPI_iptv_config_data_patch_t *IptvConfigDataPatch;
     OpenAPI_list_t *IptvConfigDataList;     /* IptvConfigData, the answer to the query of the IPTV Configurations */
+    /* The subscriptions to notification of application data modification (TS 29.519 V19.9.0 clauses 6.2.13, 6.2.14 and 6.3.4) */
+    OpenAPI_application_data_subs_t *ApplicationDataSubs;
+    OpenAPI_list_t *ApplicationDataSubsList;            /* ApplicationDataSubs, the answer to the query of the subscriptions */
+    OpenAPI_list_t *ApplicationDataChangeNotifList;     /* ApplicationDataChangeNotif, the body of the notification */
     OpenAPI_mbs_app_session_ctxt_t *MbsAppSessionCtxt;
     OpenAPI_mbs_app_session_ctxt_patch_t *MbsAppSessionCtxtPatch;
     OpenAPI_charging_data_request_t *ChargingDataRequest;
