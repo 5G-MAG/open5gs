@@ -496,6 +496,14 @@ amf_mbsr_handover_unit_exe = executable('amf-mbsr-handover',
 
 test('amf-mbsr-handover', amf_mbsr_handover_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_additional_uli_unit_exe = executable('amf-additional-uli',
+    sources : files('amf-additional-uli-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-additional-uli', amf_additional_uli_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_mbsr_dereg_unit_exe = executable('amf-mbsr-deregistration',
     sources : files('amf-mbsr-deregistration-test.c'),
     include_directories : include_directories('../../src/amf'),

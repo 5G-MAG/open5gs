@@ -209,6 +209,9 @@ typedef struct evts_ue_view_s {
     ogs_nr_cgi_t cgi;
     uint8_t gnb_id_length;
     int served_tai_index;               /* the Registration Area of the UE, or -1 */
+    bool additional;                    /* the UE is served by an MBSR and its Additional ULI is considered */
+    ogs_5gs_tai_t additional_tai;
+    ogs_nr_cgi_t additional_cgi;
 } evts_ue_view_t;
 
 static void evts_ue_view(amf_ue_t *amf_ue, evts_ue_view_t *view)
@@ -219,6 +222,13 @@ static void evts_ue_view(amf_ue_t *amf_ue, evts_ue_view_t *view)
     view->cgi = amf_ue->nr_cgi;
     view->gnb_id_length = amf_ue->nr_cgi_gnb_id_length;
     view->served_tai_index = amf_find_served_tai(&amf_ue->nr_tai);
+    /* The AMF may consider the Additional ULI of an UE served by an MBSR (amf.mbsr.additional_uli, true by default).
+     * Basis: 3GPP TS 23.502 V19.10.0, clause D.1. */
+    if (amf_self()->mbsr.additional_uli && amf_ue->additional_uli.present) {
+        view->additional = true;
+        view->additional_tai = amf_ue->additional_uli.tai;
+        view->additional_cgi = amf_ue->additional_uli.cgi;
+    }
 }
 
 static bool evts_tai_equal(const ogs_5gs_tai_t *a, const ogs_5gs_tai_t *b)
@@ -236,13 +246,23 @@ static bool evts_aoi_has_tai(const evts_aoi_t *aoi, const ogs_5gs_tai_t *tai)
     return false;
 }
 
-/* The UE is inside the service area of the Area Of Interest: its TAI, its cell or its NG-RAN node is one of the area */
+/* The UE is inside the service area of the Area Of Interest: its TAI, its cell or its NG-RAN node is one of the area; for
+ * an UE served by an MBSR, the TAI or the cell of its Additional ULI is one of the area as well (the NG-RAN node of the
+ * Additional ULI is not known) */
 static bool evts_in_service_area(const evts_aoi_t *aoi, const evts_ue_view_t *view)
 {
     int i;
 
     if (evts_aoi_has_tai(aoi, &view->tai))
         return true;
+    if (view->additional) {
+        if (evts_aoi_has_tai(aoi, &view->additional_tai))
+            return true;
+        for (i = 0; i < aoi->num_cgi; i++)
+            if (memcmp(&aoi->cgi[i].plmn_id, &view->additional_cgi.plmn_id, OGS_PLMN_ID_LEN) == 0 &&
+                    aoi->cgi[i].cell_id == view->additional_cgi.cell_id)
+                return true;
+    }
     for (i = 0; i < aoi->num_cgi; i++)
         if (memcmp(&aoi->cgi[i].plmn_id, &view->cgi.plmn_id, OGS_PLMN_ID_LEN) == 0 &&
                 aoi->cgi[i].cell_id == view->cgi.cell_id)

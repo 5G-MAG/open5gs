@@ -40,6 +40,16 @@ extern int __gmm_log_domain;
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __amf_log_domain
 
+/*
+ * The Additional ULI of a UE that is served by an MBSR: the NR CGI and the TAI that the IAB-donor-CU gives in the User
+ * Location Information of the N2 message (TS 23.501 V19.9.0 clause 5.35A.6). Not present when the message does not give it.
+ */
+typedef struct amf_additional_uli_s {
+    bool            present;
+    ogs_5gs_tai_t   tai;
+    ogs_nr_cgi_t    cgi;
+} amf_additional_uli_t;
+
 typedef struct ran_ue_s ran_ue_t;
 typedef struct amf_ue_s amf_ue_t;
 
@@ -150,6 +160,10 @@ typedef struct amf_context_s {
         /* seconds that the AMF waits for the NG-RAN node to complete the operation for a non-authorized MBSR before it
          * deregisters the MBSR */
         int         deregistration_delay;
+        /* whether the AMF considers the Additional ULI of a UE served by an MBSR when it determines the presence of the
+         * UE in an Area Of Interest; the clause makes it optional, so true unless configured.
+         * Basis: 3GPP TS 23.502 V19.10.0, clause D.1. */
+        bool        additional_uli;
     } mbsr;
 
     /* Generator for unique identification */
@@ -281,6 +295,7 @@ struct ran_ue_s {
         ogs_5gs_tai_t   nr_tai;
         ogs_nr_cgi_t    nr_cgi;
         uint8_t         nr_cgi_gnb_id_length;
+        amf_additional_uli_t additional_uli;
     } saved;
 
     /* NG Holding timer for removing this context */
@@ -452,6 +467,7 @@ struct amf_ue_s {
     ogs_5gs_tai_t   nr_tai;
     ogs_nr_cgi_t    nr_cgi;
     uint8_t         nr_cgi_gnb_id_length;
+    amf_additional_uli_t additional_uli;    /* of the last N2 message that gave the User Location Information */
     ogs_time_t      ue_location_timestamp;
     ogs_plmn_id_t   last_visited_plmn_id;
     ogs_nas_ue_usage_setting_t ue_usage_setting;

@@ -11,7 +11,7 @@
  *
  * The AMF serves two Registration Areas: the TACs 1 and 2 (the first), and the TAC 3 (the second).
  *
- * Cases of board 84: df7fdd4acc3f (the AMF producer of the subscription and notification for the UE moving in or out of an
+ * Cases of board 84: f2b787b28880 (the Additional ULI of a UE served by an MBSR), df7fdd4acc3f (the AMF producer of the subscription and notification for the UE moving in or out of an
  * Area Of Interest), 6179cbcf8a36 (all the MBS service areas of a session as Areas Of Interest), 53d6ccf59810,
  * 553684edf290, 9667a8e870c4 (the UE that moves out of the areas, as the AMF reports it), 796bb3472840 (the unsubscription
  * after the handover out of a service area), 839e599f4fa3 (the move inside the NG-RAN node), 935f09030f9e (the
@@ -370,6 +370,18 @@ static void ue_location(amf_ue_t *amf_ue, uint32_t tac, uint64_t cell)
     amf_ue->nr_cgi.cell_id = cell;
     amf_ue->nr_cgi_gnb_id_length = 22;
     amf_ue->ue_location_timestamp = ogs_time_now();
+}
+
+/* The Additional ULI that the NG-RAN node gave with the User Location Information of the UE (the TAI and the cell of the
+ * IAB-MT, TS 23.501 V19.9.0 clause 5.35A.6) */
+static void ue_additional_uli(amf_ue_t *amf_ue, bool present, uint32_t tac, uint64_t cell)
+{
+    memset(&amf_ue->additional_uli, 0, sizeof(amf_ue->additional_uli));
+    amf_ue->additional_uli.present = present;
+    ogs_plmn_id_build(&amf_ue->additional_uli.tai.plmn_id, 999, 70, 2);
+    amf_ue->additional_uli.tai.tac.v = tac;
+    ogs_plmn_id_build(&amf_ue->additional_uli.cgi.plmn_id, 999, 70, 2);
+    amf_ue->additional_uli.cgi.cell_id = cell;
 }
 
 static amf_ue_t *add_ue(const char *supi, uint32_t tac, uint64_t cell, const char *pei)
@@ -798,6 +810,89 @@ static void test_df7fdd4acc3f_the_presence_of_an_ue_follows_the_registration_are
     presence_of(tai1, "\"adjustAoIOnRa\":true", 2, true, "IN_AREA", __LINE__);
     presence_of(tai1, "\"adjustAoIOnRa\":true", 2, false, "IN_AREA", __LINE__);
     presence_of(tai1, "\"adjustAoIOnRa\":true", 3, false, "OUT_OF_AREA", __LINE__);
+}
+
+/*
+ * TS 23.502 V19.10.0 clause D.1: “In the case the UE is served by a MBSR, the AMF may consider the additional ULI provided by
+ * the NG-RAN node (as defined in clause 5.35A.6 of TS 23.501 [2]) when determining the UE presence in Area of Interest.”
+ *
+ * TS 23.501 V19.9.0 clause 5.35A.6: “The 'Additional ULI' is the ULI of the IAB-UE.”
+ *
+ * TS 23.502 V19.10.0 clause D.1: “if the UE is inside the Area Of Interest service area and if the UE is in CM-CONNECTED
+ * state; or”
+ *
+ * The UE is served by a cell of an MBSR, which is the TAC 3 and a cell that no area has; the IAB-MT of the MBSR is in the
+ * TAC 1 and the cell 5, as the Additional ULI tells.
+ */
+static void presence_with_additional_uli(const char *areas, bool additional, uint32_t additional_tac, uint64_t additional_cell,
+        uint64_t cell, const char *expected, int line)
+{
+    amf_ue_t *ue;
+    fake_stream_t *stream;
+    cJSON *body;
+    const char *state;
+
+    reset();
+    ue = add_ue(SUPI1, 3, cell, NULL);
+    ue_additional_uli(ue, additional, additional_tac, additional_cell);
+    stream = subscribe(request_json(presence_event(true, areas, NULL), SUBSCRIBED, CONTINUOUS, NULL));
+    CHECK(stream->status == 201);
+    body = body_of(stream);
+    state = body ? jstr(body, "reportList[0].areaList[0].presenceInfo.presenceState") : NULL;
+    checks++;
+    if (!(state && !strcmp(state, expected))) {
+        failures++;
+        fprintf(stderr, "FAIL %s:%d: expected %s got %s\n", __FILE__, line, expected, state ? state : "no report");
+    }
+    cJSON_Delete(body);
+}
+
+static void test_f2b787b28880_the_additional_uli_is_considered_for_the_presence_in_the_area_of_interest(void)
+{
+    char *tai1 = area_json("a", 1, 0);
+    char *cells = fmt("{\"presenceInfo\":{\"praId\":\"cells\",\"ncgiList\":[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},"
+            "\"nrCellId\":\"%09llx\"}]}}", (unsigned long long)CELL(5));
+    amf_ue_t *ue;
+    fake_stream_t *stream;
+    cJSON *body, *root;
+
+    /* the AMF considers it unless it is configured not to */
+    CHECK(amf_self()->mbsr.additional_uli);
+
+    /* the TAI of the area: only the Additional ULI is inside */
+    presence_with_additional_uli(tai1, false, 0, 0, CELL(9), "OUT_OF_AREA", __LINE__);
+    presence_with_additional_uli(tai1, true, 1, CELL(7), CELL(9), "IN_AREA", __LINE__);
+    presence_with_additional_uli(tai1, true, 2, CELL(7), CELL(9), "OUT_OF_AREA", __LINE__);
+    /* the cell of the area: only the cell of the Additional ULI is it */
+    presence_with_additional_uli(cells, true, 2, CELL(5), CELL(9), "IN_AREA", __LINE__);
+    presence_with_additional_uli(cells, true, 2, CELL(6), CELL(9), "OUT_OF_AREA", __LINE__);
+    presence_with_additional_uli(cells, false, 2, CELL(5), CELL(9), "OUT_OF_AREA", __LINE__);
+
+    /* the AMF is configured not to consider it */
+    amf_self()->mbsr.additional_uli = false;
+    presence_with_additional_uli(tai1, true, 1, CELL(7), CELL(9), "OUT_OF_AREA", __LINE__);
+    presence_with_additional_uli(cells, true, 2, CELL(5), CELL(9), "OUT_OF_AREA", __LINE__);
+    amf_self()->mbsr.additional_uli = true;
+
+    /* the MBSR moves: the Additional ULI of the N2 message makes the UE move in, and its absence out of the area */
+    reset();
+    ue = add_ue(SUPI1, 3, CELL(9), NULL);
+    stream = subscribe(request_json(presence_event(true, tai1, NULL), SUBSCRIBED, CONTINUOUS, NULL));
+    body = body_of(stream);
+    CHECK(jis(body, "reportList[0].areaList[0].presenceInfo.presenceState", "OUT_OF_AREA"));
+    cJSON_Delete(body);
+    ue_additional_uli(ue, true, 1, CELL(7));
+    amf_evts_ue_location_changed(ue);
+    CHECK(num_notified == 1);
+    root = notification(0);
+    CHECK(jis(root, "reportList[0].areaList[0].presenceInfo.presenceState", "IN_AREA"));
+    cJSON_Delete(root);
+    ue_additional_uli(ue, false, 0, 0);
+    amf_evts_ue_location_changed(ue);
+    CHECK(num_notified == 2);
+    root = notification(1);
+    CHECK(jis(root, "reportList[0].areaList[0].presenceInfo.presenceState", "OUT_OF_AREA"));
+    cJSON_Delete(root);
 }
 
 /*
@@ -1442,6 +1537,7 @@ int main(void)
     test_df7fdd4acc3f_the_ue_moving_out_and_in_of_the_area_of_interest_is_notified();
     test_df7fdd4acc3f_without_the_immediate_flag_the_first_report_is_a_notification();
     test_df7fdd4acc3f_the_presence_of_an_ue_follows_the_registration_area();
+    test_f2b787b28880_the_additional_uli_is_considered_for_the_presence_in_the_area_of_interest();
     test_df7fdd4acc3f_a_subscription_that_the_amf_cannot_serve_is_refused();
     test_df7fdd4acc3f_any_ue_reports_the_ues_in_the_area_or_the_anyue_indication();
     test_6179cbcf8a36_all_the_service_areas_are_areas_of_interest();

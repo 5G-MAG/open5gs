@@ -336,8 +336,13 @@ amf:
 #      deregistration_delay: the seconds that the AMF waits for the NG-RAN node to complete the operation for a
 #        non-authorized MBSR (the UE CONTEXT RELEASE REQUEST of the NG-RAN node ends the wait) before it deregisters the
 #        MBSR.
+#      additional_uli: whether the AMF considers the Additional ULI that the NG-RAN node gives for a UE that an MBSR
+#        serves (a may of TS 23.501 clause 5.35A.6 and TS 23.502 clause D.1) when it determines the presence of the UE in
+#        an Area Of Interest: the UE is in the service area when its TAI or cell, or the TAI or cell of its Additional
+#        ULI, is one of the area. The AMF keeps the Additional ULI in either case.
 #  mbsr:
 #    update: configuration_update
 #    register_not_authorized: true
 #    reject_cause: 11
 #    deregistration_delay: 30
+#    additional_uli: true

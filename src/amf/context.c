@@ -451,6 +451,7 @@ void amf_context_init(void)
     self.mbsr.register_not_authorized = true;
     self.mbsr.reject_cause = OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED;
     self.mbsr.deregistration_delay = 30;
+    self.mbsr.additional_uli = true;
 
     /* Allocate TWICE the pool to check if maximum number of gNBs is reached */
     ogs_pool_init(&amf_gnb_pool, ogs_global_conf()->max.peer*2);
@@ -709,6 +710,8 @@ int amf_context_parse_config(void)
                                 return OGS_ERROR;
                             }
                             self.mbsr.deregistration_delay = (int)seconds;
+                        } else if (!strcmp(mbsr_key, "additional_uli")) {
+                            self.mbsr.additional_uli = ogs_yaml_iter_bool(&mbsr_iter);
                         } else
                             ogs_warn("unknown key `%s`", mbsr_key);
                     }
@@ -2182,6 +2185,7 @@ amf_ue_t *amf_ue_add(ran_ue_t *ran_ue)
     memcpy(&amf_ue->nr_tai, &ran_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->additional_uli = ran_ue->saved.additional_uli;
 
     amf_ue->guami = &amf_self()->served_guami[0];
     amf_ue->nas.access_type = OGS_ACCESS_TYPE_3GPP;

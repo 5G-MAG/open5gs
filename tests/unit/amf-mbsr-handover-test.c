@@ -2,7 +2,8 @@
  * Unit tests of the handover of an MBSR (mobile base station relay, a mobile IAB-MT) that operates without PDU sessions:
  * the NG-RAN node hands over a dummy PDU session (PDU session identity 0), which the AMF does not forward to any SMF.
  *
- * Cases of board 84 (card 526): dc7c423a6f06 (N2 handover) and a731d44f5b9f (Xn handover); both shall.
+ * Cases of board 84 (card 526): dc7c423a6f06 (N2 handover) and a731d44f5b9f (Xn handover); both shall; and 7094e3769d8e (the
+ * Additional ULI of the Path Switch Request, which the Xn handover test gives), which is a "may".
  * The messages are decoded from what the AMF queues for the NG-RAN nodes.
  *
  * Self-contained (its own main): `meson test amf-mbsr-handover`.
@@ -629,6 +630,25 @@ static void receive_path_switch_request(amf_gnb_t *gnb, ran_ue_t *ran_ue, uint8_
     ogs_plmn_id_build(&tai.plmn_id, 999, 70, 2);
     tai.tac.v = 1;
     ogs_ngap_5gs_tai_to_ASN(&tai, nr->tAI);
+    /* the IAB-donor-CU that serves the MBSR gives the Additional ULI: the TAI 9 and the cell 0x999 of the IAB-MT */
+    {
+        NGAP_ProtocolExtensionContainer_14713P459_t *ext = ogs_calloc(1, sizeof(*ext));
+        NGAP_UserLocationInformationNR_ExtIEs_t *ext_ie = ogs_calloc(1, sizeof(*ext_ie));
+        NGAP_AdditionalULI_t *additional = ogs_calloc(1, sizeof(*additional));
+
+        additional->nRCGI = ogs_calloc(1, sizeof(NGAP_NR_CGI_t));
+        additional->tAI = ogs_calloc(1, sizeof(NGAP_TAI_t));
+        cgi.cell_id = 0x999;
+        ogs_ngap_nr_cgi_to_ASN(&cgi, additional->nRCGI);
+        tai.tac.v = 9;
+        ogs_ngap_5gs_tai_to_ASN(&tai, additional->tAI);
+        ext_ie->id = NGAP_ProtocolIE_ID_id_AdditionalULI;
+        ext_ie->criticality = NGAP_Criticality_ignore;
+        ext_ie->extensionValue.present = NGAP_UserLocationInformationNR_ExtIEs__extensionValue_PR_AdditionalULI;
+        ext_ie->extensionValue.choice.AdditionalULI = additional;
+        ASN_SEQUENCE_ADD(&ext->list, ext_ie);
+        nr->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)ext;
+    }
 
     ie = ogs_calloc(1, sizeof(*ie));
     ASN_SEQUENCE_ADD(message->protocolIEs, ie);
@@ -695,6 +715,13 @@ static void test_a731d44f5b9f_xn_handover_of_an_mbsr_without_pdu_sessions(void)
         return;
 
     receive_path_switch_request(new_gnb, ran_ue, OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED);
+
+    /* the UE context has the location and the Additional ULI of the Path Switch Request (TS 23.501 V19.9.0 clause 5.35A.6:
+     * “The AMF may consider the 'Additional ULI' when it determines UE location”) */
+    CHECK(amf_ue->nr_cgi.cell_id == 0x2345);
+    CHECK(amf_ue->additional_uli.present);
+    CHECK(amf_ue->additional_uli.tai.tac.v == 9);
+    CHECK(amf_ue->additional_uli.cgi.cell_id == 0x999);
 
     /* the new NG-RAN node is acknowledged, not answered with an error indication or a path switch failure */
     CHECK(take_sent(new_gnb, &sent));

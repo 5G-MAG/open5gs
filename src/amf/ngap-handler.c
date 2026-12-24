@@ -658,6 +658,41 @@ void ngap_handle_ng_setup_request(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     amf_namf_handle_mbs_broadcast_ng_setup(gnb);
 }
 
+/* The Additional ULI of an UE served by an MBSR is an extension of the NR user location information; none is none.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.6. */
+void ngap_additional_uli_from_asn(
+        const NGAP_UserLocationInformationNR_t *nr, amf_additional_uli_t *uli)
+{
+    const NGAP_ProtocolExtensionContainer_14713P459_t *extensions;
+    int i;
+
+    ogs_assert(nr);
+    ogs_assert(uli);
+
+    memset(uli, 0, sizeof(*uli));
+    extensions = (const NGAP_ProtocolExtensionContainer_14713P459_t *)nr->iE_Extensions;
+    if (!extensions)
+        return;
+
+    for (i = 0; i < extensions->list.count; i++) {
+        const NGAP_UserLocationInformationNR_ExtIEs_t *ie = extensions->list.array[i];
+        const NGAP_AdditionalULI_t *additional;
+
+        if (!ie || ie->id != NGAP_ProtocolIE_ID_id_AdditionalULI ||
+                ie->extensionValue.present !=
+                    NGAP_UserLocationInformationNR_ExtIEs__extensionValue_PR_AdditionalULI)
+            continue;
+        additional = ie->extensionValue.choice.AdditionalULI;
+        if (!additional || !additional->nRCGI || !additional->tAI)
+            continue;
+
+        ogs_ngap_ASN_to_nr_cgi(additional->nRCGI, &uli->cgi);
+        ogs_ngap_ASN_to_5gs_tai(additional->tAI, &uli->tai);
+        uli->present = true;
+        return;
+    }
+}
+
 void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
 {
     int i, r;
@@ -903,6 +938,8 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
+    ngap_additional_uli_from_asn(
+            UserLocationInformationNR, &ran_ue->saved.additional_uli);
 
     ogs_info("    RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] "
             "TAC[%d] CellID[0x%llx]",
@@ -1075,6 +1112,8 @@ void ngap_handle_uplink_nas_transport(
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
+    ngap_additional_uli_from_asn(
+            UserLocationInformationNR, &ran_ue->saved.additional_uli);
 
     ogs_debug("    RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] "
             "TAC[%d] CellID[0x%llx]",
@@ -1085,6 +1124,7 @@ void ngap_handle_uplink_nas_transport(
     memcpy(&amf_ue->nr_tai, &ran_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->additional_uli = ran_ue->saved.additional_uli;
     amf_evts_ue_location_changed(amf_ue);
 
     ogs_expect(OGS_OK == ngap_send_to_nas(
@@ -3368,12 +3408,15 @@ void ngap_handle_path_switch_request(
     ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &ran_ue->saved.nr_tai);
+    ngap_additional_uli_from_asn(
+            UserLocationInformationNR, &ran_ue->saved.additional_uli);
 
     /* Copy Stream-No/TAI/ECGI from ran_ue */
     amf_ue->gnb_ostream_id = ran_ue->gnb_ostream_id;
     memcpy(&amf_ue->nr_tai, &ran_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->additional_uli = ran_ue->saved.additional_uli;
     amf_evts_ue_location_changed(amf_ue);
 
     ogs_info("    [NEW] TAC[%d] CellID[0x%llx]",
@@ -4788,6 +4831,8 @@ void ngap_handle_handover_notification(
     target_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
     ogs_ngap_ASN_to_5gs_tai(
             UserLocationInformationNR->tAI, &target_ue->saved.nr_tai);
+    ngap_additional_uli_from_asn(
+            UserLocationInformationNR, &target_ue->saved.additional_uli);
 
     ogs_debug("    Source : RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] ",
         (long long)source_ue->ran_ue_ngap_id,
@@ -4807,6 +4852,7 @@ void ngap_handle_handover_notification(
     memcpy(&amf_ue->nr_tai, &target_ue->saved.nr_tai, sizeof(ogs_5gs_tai_t));
     memcpy(&amf_ue->nr_cgi, &target_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = target_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->additional_uli = target_ue->saved.additional_uli;
     amf_evts_ue_location_changed(amf_ue);
 
     r = ngap_send_ran_ue_context_release_command(source_ue,
