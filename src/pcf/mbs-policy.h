@@ -103,6 +103,8 @@ typedef struct pcf_mbs_config_s {
     bool     charging;                  /* the PCF provisions an MBS Charging Data when 5MBS2 is negotiated (pcf.mbsPolicy.charging) */
     int      charging_rating_group;     /* mbsRatingGrp of it */
     OpenAPI_metering_method_e charging_metering;  /* meteringMethod of it; NULL = left to the MB-SMF */
+    uint32_t pcrts;                     /* the MBS Policy Control Request Triggers that the PCF subscribes explicitly (pcf.mbsPolicy.triggers):
+                                         * bit n is the MbsPcrt of value n; 0 = none, the consumer's pre-configured ones apply */
     int      num_qos_char;              /* the sets of MBS QoS characteristics of the dynamically assigned 5QIs (pcf.mbsPolicy.qosChar) */
     pcf_mbs_qos_char_t qos_char[PCF_MBS_MAX_QOS_CHAR];
     int      num_qos_override;          /* the values for standardized 5QIs that differ from the table (pcf.mbsPolicy.qosOverride) */
@@ -130,6 +132,7 @@ typedef struct pcf_mbs_policy_s {
     OpenAPI_mbs_policy_ctxt_data_t *ctxt;       /* the complete list of input parameters, as stored */
     OpenAPI_mbs_policy_decision_t *decision;    /* the MBS policies provisioned to the consumer so far */
     uint64_t features;                          /* the negotiated features */
+    uint32_t pcrts;                             /* the MBS Policy Control Request Triggers provisioned to the consumer, as in the config */
 } pcf_mbs_policy_t;
 
 /* An Individual MBS Application Session Context (TS 29.537 clause 5.3) */

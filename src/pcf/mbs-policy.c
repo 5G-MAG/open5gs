@@ -994,6 +994,40 @@ static void decision_charge(OpenAPI_mbs_policy_decision_t *decision, uint64_t fe
     OpenAPI_list_add(decision->mbs_charging_data, OpenAPI_map_create(ogs_strdup("chg-1"), chg));
 }
 
+/* The MBS Policy Control Request Triggers that the decision subscribes: the complete list of the wanted set, or "NULL" when the
+ * set that the consumer holds is to go. The decision is made when the answer has no other policies to carry them.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.3.2.5. */
+static OpenAPI_mbs_policy_decision_t *decision_triggers(OpenAPI_mbs_policy_decision_t *decision, uint32_t wanted, bool remove)
+{
+    OpenAPI_mbs_pcrt_e trigger;
+
+    if (!decision) {
+        decision = ogs_calloc(1, sizeof(*decision));
+        ogs_assert(decision);
+    }
+    if (remove) {
+        decision->is_mbs_pcrts_null = true;
+        return decision;
+    }
+    decision->mbs_pcrts = OpenAPI_list_create();
+    ogs_assert(decision->mbs_pcrts);
+    for (trigger = OpenAPI_mbs_pcrt_NULL + 1; trigger <= OpenAPI_mbs_pcrt_MBS_SESSION_UPDATE; trigger++)
+        if (wanted & (1u << trigger))
+            OpenAPI_list_add(decision->mbs_pcrts, (void *)(intptr_t)trigger);
+    return decision;
+}
+
+/* What the PCF subscribes from the consumer is the set of the operator; the consumer is told when its set differs from it */
+static OpenAPI_mbs_policy_decision_t *decision_sync_triggers(pcf_mbs_policy_t *policy, OpenAPI_mbs_policy_decision_t *decision)
+{
+    uint32_t wanted = pcf_mbs_config()->pcrts;
+
+    if (wanted == policy->pcrts) return decision;
+    decision = decision_triggers(decision, wanted, wanted == 0);
+    policy->pcrts = wanted;
+    return decision;
+}
+
 static OpenAPI_mbs_policy_data_t *policy_data(const pcf_mbs_policy_t *policy, OpenAPI_mbs_policy_decision_t *decisions)
 {
     OpenAPI_mbs_policy_data_t *data = ogs_calloc(1, sizeof(*data));
@@ -1066,7 +1100,7 @@ void pcf_mbs_policy_create_with(const OpenAPI_mbs_policy_ctxt_data_t *request, c
 
     answer->status = OGS_SBI_HTTP_STATUS_CREATED;
     answer->policy = policy;
-    answer->data = policy_data(policy, DUP(mbs_policy_decision, decision));
+    answer->data = policy_data(policy, decision_sync_triggers(policy, DUP(mbs_policy_decision, decision)));
 }
 
 void pcf_mbs_policy_update(const char *id, const OpenAPI_mbs_policy_ctxt_data_update_t *request,
@@ -1117,7 +1151,7 @@ void pcf_mbs_policy_update_with(const char *id, const OpenAPI_mbs_policy_ctxt_da
 
     answer->status = OGS_SBI_HTTP_STATUS_OK;
     answer->policy = policy;
-    answer->data = policy_data(policy, delta);
+    answer->data = policy_data(policy, decision_sync_triggers(policy, delta));
 }
 
 void pcf_mbs_policy_delete(const char *id, pcf_mbs_answer_t *answer)
@@ -1147,7 +1181,9 @@ void pcf_mbs_policy_get(const char *id, pcf_mbs_answer_t *answer)
     }
     answer->status = OGS_SBI_HTTP_STATUS_OK;
     answer->policy = policy;
-    answer->data = policy_data(policy, DUP(mbs_policy_decision, policy->decision));
+    answer->data = policy_data(policy, policy->pcrts ?
+            decision_triggers(DUP(mbs_policy_decision, policy->decision), policy->pcrts, false) :
+            DUP(mbs_policy_decision, policy->decision));
 }
 
 /* pcf.mbsPolicy: what "as set by the operator" means in TS 29.513 V19.7.0 clause 7.5.2 (see configs/open5gs/pcf.yaml.in) */
@@ -1169,6 +1205,35 @@ static bool parse_whole(const char *value, long min, long max, int *out)
     if (*end || number < min || number > max) return false;
     *out = (int)number;
     return true;
+}
+
+/* pcf.mbsPolicy.triggers: the MBS Policy Control Request Triggers that the PCF subscribes explicitly, as a comma separated list of
+ * values of the MbsPcrt enumeration; an empty text subscribes none and leaves the consumer to its pre-configured ones (the default).
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.6.3.3. */
+static int parse_triggers(const char *value, uint32_t *mask)
+{
+    char *text, *token, *save = NULL;
+    uint32_t parsed = 0;
+
+    if (!value) {
+        ogs_error("`pcf.mbsPolicy.triggers` has no value");
+        return OGS_ERROR;
+    }
+    text = ogs_strdup(value);
+    ogs_assert(text);
+    for (token = strtok_r(text, ", ", &save); token; token = strtok_r(NULL, ", ", &save)) {
+        OpenAPI_mbs_pcrt_e trigger = OpenAPI_mbs_pcrt_FromString(token);
+
+        if (trigger == OpenAPI_mbs_pcrt_NULL || !strcmp(token, "NULL")) {
+            ogs_error("`pcf.mbsPolicy.triggers` [%s] is not an MBS Policy Control Request Trigger (MBS_SESSION_UPDATE)", token);
+            ogs_free(text);
+            return OGS_ERROR;
+        }
+        parsed |= 1u << trigger;
+    }
+    ogs_free(text);
+    *mask = parsed;
+    return OGS_OK;
 }
 
 /* One set of MBS QoS characteristics of pcf.mbsPolicy.qosChar. The attributes and their value ranges are those of the MbsQosChar.
@@ -1483,6 +1548,8 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
             config->bsf_binding = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "udrPolicyData")) {
             config->udr_policy_data = ogs_yaml_iter_bool(&iter);
+        } else if (!strcmp(key, "triggers")) {
+            if (parse_triggers(ogs_yaml_iter_value(&iter), &config->pcrts) != OGS_OK) return OGS_ERROR;
         } else if (!strcmp(key, "qi")) {
             ogs_yaml_iter_t qi_iter;
 

@@ -138,6 +138,11 @@ pcf:
 #   udrPolicyData      true: the PCF retrieves the MBS Session policy control data from the UDR (TS 29.519 clause 5.2.16) and authorizes within
 #                      it (the allowed 5QIs, the maximum aggregated GBR, the maximum MBS Session-AMBR). Not needed where the data is local
 #                      to the PCF (default false). Needs an NRF or an SCP to find the UDR.
+#   triggers           The MBS Policy Control Request Triggers that the PCF subscribes from the MB-SMF explicitly, a comma separated list of
+#                      values of the MbsPcrt enumeration of TS 29.537 (MBS_SESSION_UPDATE is the only one). The MB-SMF has its pre-configured
+#                      triggers anyway, so the default is none: the PCF is implicitly subscribed and sends no "mbsPcrts". A set that differs
+#                      from the one an MBS Policy Association has is sent complete with the next answer to the MB-SMF; an empty set after a
+#                      non-empty one is sent as null.
 #
 #  mbsPolicy:
 #    defaultMaxBitRate: 10 Mbps
@@ -147,6 +152,7 @@ pcf:
 #    deny: false
 #    bsfBinding: false
 #    udrPolicyData: false
+#    triggers: MBS_SESSION_UPDATE
 #    charging:
 #      ratingGroup: 5000
 #      meteringMethod: VOLUME
