@@ -66,6 +66,10 @@ typedef struct smf_n1_n2_message_transfer_param_s {
  * PDU SESSION MODIFICATION COMMAND with the decision "MBS service area update"). No N2 SM information goes with it, and the response handling
  * is the one of the other pushes with nothing waiting on a stream. */
 #define SMF_MBS_SERVICE_AREA_UPDATE                     12
+/* TS 23.247 cl.7.2.6 step 12: the PDU SESSION MODIFICATION COMMAND the SMF pushes to a UE that joined a multicast MBS session whose QoS was
+ * updated, with the QoS flows dedicated for multicast that are added, modified or deleted, and the N2 SM information of them when the user plane
+ * of the PDU session is activated. The response handling is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_QOS_FLOW_UPDATE                         13
     int state;
 
     ogs_pkbuf_t *n1smbuf;

@@ -1212,7 +1212,8 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
      * The QoS flows dedicated for multicast: those that are new are added to the PDU session resource, those that go are released.
      * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.1.3 and 7.2.2.2.
      */
-    if (!HOME_ROUTED_ROAMING_IN_VSMF(sess) && smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_CREATE)) {
+    if (!HOME_ROUTED_ROAMING_IN_VSMF(sess) &&
+            (smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) || smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_MODIFY))) {
         smf_mbs_assoc_flow_t *assoc_flow = NULL;
 
         if (!QosFlowAddOrModifyRequestList) {
@@ -1230,7 +1231,7 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         }
 
         ogs_list_for_each(&sess->mbs_assoc_flow_list, assoc_flow) {
-            if (assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_CREATE)
+            if (assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_CREATE && assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_MODIFY)
                 continue;
 
             QosFlowAddOrModifyRequestItem = CALLOC(1, sizeof(*QosFlowAddOrModifyRequestItem));

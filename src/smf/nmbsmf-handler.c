@@ -1869,6 +1869,10 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
         if (area || flows)
             smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ,
                     area, flows ? &update.flow_change : NULL);
+        /* The UEs that joined get the QoS flows dedicated for multicast the update adds, modifies and takes away.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+        if (flows)
+            smf_mbs_removal_tell_qos_updated(mbs_sess);
         if (area)
             smf_mbs_send_service_area_update(mbs_sess);
     }

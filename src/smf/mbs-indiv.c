@@ -581,7 +581,8 @@ static void sync_join(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
             join->n4_pending = true;
             join->n4_associated = true;
         }
-    } else if (join->n4_associated && (stale_qers(sess, mbs_sess) || (!wanted && !keep))) {
+    } else if (join->n4_associated && (join->qos_changed || stale_qers(sess, mbs_sess) || (!wanted && !keep))) {
+        join->qos_changed = false;
         if (sess->pfcp_node && sess->upf_n4_seid &&
                 smf_5gc_pfcp_send_mbs_association_request(sess, mbs_sess, false) == OGS_OK)
             join->n4_pending = true;
@@ -646,6 +647,20 @@ void smf_mbs_indiv_session_changed(smf_mbs_sess_t *mbs_sess)
         if (sess)
             sync_join(sess, mbs_sess);
     }
+}
+
+void smf_mbs_indiv_qos_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    if (!join || !join->n4_associated)
+        return;
+    join->qos_changed = true;
+    sync_join(sess, mbs_sess);
 }
 
 void smf_mbs_indiv_transport_changed(smf_mbs_sess_t *mbs_sess)

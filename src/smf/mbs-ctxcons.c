@@ -881,6 +881,9 @@ void smf_mbs_ctx_cons_apply_report(smf_mbs_ctx_cons_t *cons, const OpenAPI_conte
     switch (report->event_type) {
     case OpenAPI_context_status_event_type_QOS_INFO:
         apply_qos_info(cons, report->qos_info);
+        /* the UEs that joined the context follow the QoS flows that the MB-SMF reported.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+        smf_mbs_removal_tell_context_qos_updated(cons);
         break;
     case OpenAPI_context_status_event_type_STATUS_INFO:
         if (report->status_info != OpenAPI_mbs_session_activity_status_NULL)

@@ -17582,6 +17582,109 @@ static void test_multicast_qos_update_goes_to_the_amfs(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* What the N2 SM information of the PDU session modification of a QoS update says: the number of QoS flows to add or modify, and their QFIs,
+ * and the number of QoS flows to release */
+typedef struct {
+    int add_count;
+    uint8_t add_qfi[QOSFLOW_MAX];
+    int release_count;
+} qos_update_n2_t;
+
+static bool qos_update_n2_of(ogs_pkbuf_t *n2, qos_update_n2_t *out)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    ogs_pkbuf_t *copy;
+    bool ok = false;
+    int i, j;
+
+    memset(out, 0, sizeof(*out));
+    if (!n2)
+        return false;
+    copy = ogs_pkbuf_copy(n2);
+    memset(&message, 0, sizeof(message));
+    if (ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message), copy) == OGS_OK) {
+        ok = true;
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+            if (ie->id == NGAP_ProtocolIE_ID_id_QosFlowAddOrModifyRequestList) {
+                NGAP_QosFlowAddOrModifyRequestList_t *list = ie->value.choice.QosFlowAddOrModifyRequestList;
+
+                for (j = 0; j < list->list.count && out->add_count < QOSFLOW_MAX; j++)
+                    out->add_qfi[out->add_count++] = list->list.array[j]->qosFlowIdentifier;
+            } else if (ie->id == NGAP_ProtocolIE_ID_id_QosFlowToReleaseList) {
+                out->release_count = ie->value.choice.QosFlowListWithCause->list.count;
+            }
+        }
+        ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    }
+    ogs_pkbuf_free(copy);
+    return ok;
+}
+
+/* The update of the QoS of a multicast session (the PATCH of its service information) goes to the PDU sessions that joined it: the flow
+ * dedicated for the multicast QoS flow whose 5QI changed is modified, in a COMMAND to the UE and in N2 SM information to the NG-RAN node.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.6: “For QoS Updates, if the 5GC Individual MBS traffic delivery is used, or if the associated QoS flows is to be added/removed, the SMF triggers PDU Session Modification procedure as defined in TS 23.502 [6].” */
+static void test_519b09994dbd_patch_of_the_qos_tells_the_joined_pdu_sessions(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_sess_t *sess;
+    smf_ue_t *smf_ue;
+    smf_mbs_qos_flow_t *flow;
+    smf_mbs_assoc_flow_t *assoc;
+    qos_update_n2_t n2;
+    uint8_t qfi[QOSFLOW_MAX], code[QOSFLOW_MAX], five_qi[QOSFLOW_MAX];
+    int n;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_qos_flow_add(sess);
+    sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    qosflow_session_arp(sess);
+    CHECK(smf_mbs_sess_add_joined_ue(mbs_sess, sess->id));
+    CHECK(smf_mbs_assoc_flows_join(sess, mbs_sess->tmgi, &mbs_sess->mbs_qos_flow_list) == (int)ogs_list_count(&mbs_sess->mbs_qos_flow_list));
+    smf_mbs_assoc_flows_confirm(sess);
+    join_stream_init();
+    memset(&n2_transfer_sent, 0, sizeof(n2_transfer_sent));
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+
+    CHECK(patch_session(mbs_sess, OpenAPI_patch_operation_replace, "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "7"));
+    CHECK(removal_sent.count == 1 && removal_sent.sess == sess && removal_sent.state == SMF_MBS_QOS_FLOW_UPDATE);
+    n = qosflow_descriptions_raw(removal_sent.n1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND, qfi, code, five_qi, QOSFLOW_MAX);
+    CHECK(n == 1 && code[0] == OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION && five_qi[0] == 7);
+    CHECK(qos_update_n2_of(removal_sent.n2, &n2) && n2.add_count == 1 && n2.release_count == 0 && n2.add_qfi[0] == qfi[0]);
+    removal_reset();
+
+    /* a media component that goes takes its flow with it */
+    flow = ogs_list_first(&mbs_sess->mbs_qos_flow_list);
+    CHECK(flow != NULL);
+    assoc = flow ? smf_mbs_assoc_flow_find(sess, mbs_sess->tmgi, flow->qfi) : NULL;
+    CHECK(assoc != NULL);
+    CHECK(patch_session(mbs_sess, OpenAPI_patch_operation__remove, "/mbsServInfo/mbsMediaComps/1", NULL));
+    CHECK(removal_sent.count == 1 && removal_sent.state == SMF_MBS_QOS_FLOW_UPDATE);
+    n = qosflow_descriptions_raw(removal_sent.n1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND, qfi, code, five_qi, QOSFLOW_MAX);
+    CHECK(n == 1 && code[0] == OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION);
+    CHECK(qos_update_n2_of(removal_sent.n2, &n2) && n2.add_count == 0 && n2.release_count == 1);
+    removal_reset();
+
+    /* a change the flows do not carry (the Session-AMBR) tells nobody */
+    CHECK(patch_session(mbs_sess, OpenAPI_patch_operation_add, "/mbsServInfo/mbsSessionAmbr", "\"3 Mbps\""));
+    CHECK(removal_sent.count == 0);
+
+    smf_mbs_removal_final();
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    join_answer_reset();
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(smf_ue);
+}
+
 /* The StatusNotify requests sent: how many name each event */
 static struct {
     int tmgi_expiry, terminated;
@@ -17694,6 +17797,183 @@ static void test_tmgi_expiry_releases_its_sessions(void)
     ogs_free(alone_id.mbs_service_id);
     ogs_free(apart_id.mbs_service_id);
     ogs_free(live_id.mbs_service_id);
+}
+
+/* The update of the QoS of a multicast MBS session that a PDU session joined: the flow dedicated for the first multicast QoS flow, which has
+ * another 5QI now, is modified; the one of the second, which is gone, is deleted; and a multicast QoS flow that the update adds gets a flow.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.6: “For QoS Updates, if the 5GC Individual MBS traffic delivery is used, or if the associated QoS flows is to be added/removed, the SMF triggers PDU Session Modification procedure as defined in TS 23.502 [6].”
+ * TS 23.247 V19.3.0 clause 7.2.6: “The subsequent steps 10 to 12 are executed for each affected UE.” */
+static void test_519b09994dbd_qos_update_modifies_adds_and_deletes_the_flows_dedicated_for_multicast(void)
+{
+    indiv_fixture_t f;
+    smf_mbs_qos_flow_t *first, added;
+    smf_mbs_assoc_flow_t *assoc;
+    qos_update_n2_t n2;
+    uint8_t qfi[QOSFLOW_MAX], code[QOSFLOW_MAX], five_qi[QOSFLOW_MAX];
+    uint8_t first_qfi, second_qfi;
+    int n;
+
+    indiv_fixture_init(&f);
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    qosflow_session_arp(f.sess);
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    first = ogs_list_first(&f.mbs_sess->mbs_qos_flow_list);
+    CHECK(first != NULL && f.has_extra && ogs_list_next(first) == &f.extra);
+    assoc = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, first->qfi);
+    CHECK(assoc != NULL);
+    first_qfi = assoc ? assoc->qfi : 0;
+    assoc = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.extra.qfi);
+    CHECK(assoc != NULL);
+    second_qfi = assoc ? assoc->qfi : 0;
+
+    /* an update that changes no QoS tells nobody */
+    CHECK(smf_mbs_removal_tell_qos_updated(f.mbs_sess) == 0 && removal_sent.count == 0);
+
+    /* the first multicast QoS flow has another 5QI, the second is gone, and a third is added */
+    first->five_qi = 7;
+    ogs_list_remove(&f.mbs_sess->mbs_qos_flow_list, &f.extra);
+    f.has_extra = false;
+    memset(&added, 0, sizeof(added));
+    added.qfi = 40;
+    added.five_qi = 8;
+    ogs_list_add(&f.mbs_sess->mbs_qos_flow_list, &added);
+
+    CHECK(smf_mbs_removal_tell_qos_updated(f.mbs_sess) == 1);
+    CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_QOS_FLOW_UPDATE);
+    /* the UE: a COMMAND of the network with the three descriptions, and nothing of MBS */
+    n = qosflow_descriptions_raw(removal_sent.n1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND, qfi, code, five_qi, QOSFLOW_MAX);
+    CHECK(n == 3);
+    if (n == 3) {
+        int i, modified = 0, deleted = 0, created = 0;
+
+        for (i = 0; i < n; i++) {
+            if (code[i] == OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION && qfi[i] == first_qfi && five_qi[i] == 7)
+                modified++;
+            if (code[i] == OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION && qfi[i] == second_qfi)
+                deleted++;
+            if (code[i] == OGS_NAS_CREATE_NEW_QOS_FLOW_DESCRIPTION && five_qi[i] == 8 && qfi[i] != first_qfi && qfi[i] != second_qfi)
+                created++;
+        }
+        CHECK(modified == 1 && deleted == 1 && created == 1);
+    }
+    /* the NG-RAN node: the modified and the added flow to add or modify, the deleted one to release */
+    CHECK(qos_update_n2_of(removal_sent.n2, &n2) && n2.add_count == 2 && n2.release_count == 1);
+    CHECK(n2.add_qfi[0] == first_qfi || n2.add_qfi[1] == first_qfi);
+    /* the flows are as the update says, and none is left to tell */
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 2 && smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) == 0 &&
+            smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_MODIFY) == 0 && smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_DELETE) == 0);
+    assoc = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, first->qfi);
+    CHECK(assoc != NULL && assoc->qfi == first_qfi && assoc->qos.index == 7);
+    CHECK(smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.extra.qfi) == NULL);
+    removal_reset();
+
+    /* the update is told again to nobody: the flows are as the session has them */
+    CHECK(smf_mbs_removal_tell_qos_updated(f.mbs_sess) == 0 && removal_sent.count == 0);
+
+    /* a PDU session whose user plane is deactivated: the UE is told, the NG-RAN node has nothing of the PDU session to be told */
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    first->five_qi = 9;
+    CHECK(smf_mbs_removal_tell_qos_updated(f.mbs_sess) == 1);
+    CHECK(removal_sent.count == 1 && removal_sent.state == SMF_MBS_QOS_FLOW_UPDATE && removal_sent.n1 != NULL && removal_sent.n2 == NULL);
+    n = qosflow_descriptions_raw(removal_sent.n1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND, qfi, code, five_qi, QOSFLOW_MAX);
+    CHECK(n == 1 && code[0] == OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION && qfi[0] == first_qfi && five_qi[0] == 9);
+    removal_reset();
+
+    /* a GBR multicast QoS flow whose rates change has its flow modified with the rates; one that has no rates any more loses its flow */
+    first->five_qi = 2;
+    first->gbr = true;
+    first->gfbr = 1000000;
+    first->mfbr = 2000000;
+    CHECK(smf_mbs_removal_tell_qos_updated(f.mbs_sess) == 1);
+    assoc = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, first->qfi);
+    CHECK(assoc != NULL && smf_mbs_assoc_flow_is_gbr(assoc) && assoc->qos.gbr.downlink == 1000000 && assoc->qos.mbr.downlink == 2000000);
+    removal_reset();
+    first->gfbr = 0;
+    CHECK(smf_mbs_removal_tell_qos_updated(f.mbs_sess) == 1);
+    CHECK(smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, first->qfi) == NULL);
+    removal_reset();
+
+    ogs_list_remove(&f.mbs_sess->mbs_qos_flow_list, &added);
+    smf_mbs_removal_final();
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    indiv_fixture_final(&f);
+}
+
+/* The same for the context of a session of another MB-SMF: the MB-SMF reports the QoS flows of the update, the flow of the PDU session that
+ * joined the context follows, and the DL PDRs of its individual delivery, which are in the UPF, are taken away to be given again.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.6: “If the 5GC Individual MBS traffic delivery is used, the SMF may also configure the UPF with the updated QoS and/or updated or removed QoS flows.” */
+static void test_519b09994dbd_qos_update_of_a_context_of_another_mb_smf_reaches_the_joined_pdu_sessions(void)
+{
+    ci_fixture_t f;
+    smf_mbs_sess_t *source, *stand_in;
+    smf_mbs_join_t *join;
+    smf_mbs_qos_flow_t *flow;
+    smf_mbs_assoc_flow_t *assoc;
+    OpenAPI_context_status_event_report_t *report;
+    ogs_pfcp_xact_t *xact, *nx;
+    uint8_t qfi[QOSFLOW_MAX], code[QOSFLOW_MAX], five_qi[QOSFLOW_MAX];
+    int i, n;
+
+    ci_init(&f);
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    CHECK(smf_mbs_n19mb_transport_configure("multicast"));
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    qosflow_session_arp(f.sess);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    CHECK(smf_mbs_assoc_flows_join_cons(f.sess, &f.cons->tmgi, &f.cons->flow_list) == 2);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+    stand_in = smf_mbs_ctx_cons_stand_in(f.cons);
+    ci_answer_with_transport(&f);
+    join = stand_in ? smf_mbs_sess_find_join(stand_in, f.sess->id) : NULL;
+    CHECK(join != NULL && join->n4_associated && join->n4_pending);
+    if (join) {
+        smf_mbs_indiv_handle_response(f.sess, stand_in->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+        ogs_list_for_each_safe(&f.node.local_list, nx, xact)
+            ogs_pfcp_xact_delete(xact);
+        CHECK(!join->n4_pending && join->n4_associated);
+
+        /* the MB-SMF reports the flows: the first has another 5QI now, the second is as it was */
+        source = new_broadcast_session();
+        CHECK(source != NULL);
+        for (i = 1; source && i <= 2; i++) {
+            flow = ogs_calloc(1, sizeof(*flow));
+            flow->qfi = i;
+            flow->five_qi = i == 1 ? 7 : 9;
+            ogs_list_add(&source->mbs_qos_flow_list, flow);
+        }
+        report = source ? smf_mbs_ctx_event_report_build(source, OpenAPI_context_status_event_type_QOS_INFO, NULL) : NULL;
+        CHECK(report != NULL);
+        if (report) {
+            smf_mbs_ctx_cons_apply_report(f.cons, report);
+            OpenAPI_context_status_event_report_free(report);
+        }
+        if (source)
+            smf_mbs_sess_release(source);
+
+        CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_QOS_FLOW_UPDATE);
+        n = qosflow_descriptions_raw(removal_sent.n1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND, qfi, code, five_qi, QOSFLOW_MAX);
+        CHECK(n == 1 && code[0] == OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION && five_qi[0] == 7);
+        assoc = smf_mbs_assoc_flow_find(f.sess, &f.cons->tmgi, 1);
+        CHECK(assoc != NULL && assoc->qos.index == 7 && assoc->state == SMF_MBS_ASSOC_FLOW_ACTIVE);
+        assoc = smf_mbs_assoc_flow_find(f.sess, &f.cons->tmgi, 2);
+        CHECK(assoc != NULL && assoc->qos.index == 9);
+        /* the DL PDRs are taken away, to be given again with the answer of the UPF */
+        CHECK(!join->n4_associated && join->n4_pending && !join->qos_changed);
+        CHECK(ogs_list_count(&f.node.local_list) == 1);
+    }
+    smf_mbs_removal_final();
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    ci_final(&f);
+    ogs_pfcp_xact_final();
 }
 
 /* TS 23.502 V19.10.0 clause 4.3.2.2.1: “If the list of rejected QFI(s) is included in N2 SM information, the SMF shall release the rejected QFI(s) associated QoS profiles.”
@@ -18766,6 +19046,9 @@ int main(void)
     test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows();
     test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
     test_68f01e07cedf_rejected_qos_flow_is_released();
+    test_519b09994dbd_qos_update_modifies_adds_and_deletes_the_flows_dedicated_for_multicast();
+    test_519b09994dbd_qos_update_of_a_context_of_another_mb_smf_reaches_the_joined_pdu_sessions();
+    test_519b09994dbd_patch_of_the_qos_tells_the_joined_pdu_sessions();
     test_68f01e07cedf_qer_of_a_gbr_associated_flow();
     test_0b4b899bfcb2_removal_carries_the_updated_service_area();
     test_995b56208d4d_service_area_update_of_another_mb_smf_is_given_to_the_joined_ues();

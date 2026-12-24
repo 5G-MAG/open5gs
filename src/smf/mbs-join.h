@@ -54,6 +54,8 @@ typedef struct smf_mbs_join_s {
      * PDU session, and a PFCP request that puts them there or takes them away is on its way */
     bool n4_associated;
     bool n4_pending;
+    /* The QoS flows of the MBS session were updated while the DL PDRs are in the UPF: they are taken away and given again as the flows are now */
+    bool qos_changed;
     /* The DL PDRs are kept with a FAR that drops (the multicast MBS session is inactive, and the SMF keeps the UPF receiving its data over
      * N19mb): the FAR is drop_far_id in the PFCP session, 0 when there is none. TS 29.244 V19.6.0 clause 5.34.3.2. */
     bool n4_suspended;

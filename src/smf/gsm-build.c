@@ -72,7 +72,8 @@ static uint8_t *gsm_decode_base64(const char *src, int *out_len)
 }
 
 /* The Authorized QoS flow descriptions of the QoS flows dedicated for multicast: the operation "Create new QoS flow description" with the 5QI
- * for each flow that the UE is to have, and "Delete existing QoS flow description" for each flow that is to go. In the answer to the
+ * for each flow that the UE is to have, "Modify existing QoS flow description" for each that it has with another QoS, and "Delete existing QoS
+ * flow description" for each flow that is to go. In the answer to the
  * establishment of the PDU session (\p establishment) the UE is given all its flows and none goes. No QoS rule goes with a description: the
  * data of the multicast MBS session is received, not sent. Returns the number of descriptions put at \p description.
  * Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
@@ -97,7 +98,10 @@ static int gsm_encode_mbs_assoc_qos_flow_descriptions(
             d->code = OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION;
             continue;
         }
-        d->code = OGS_NAS_CREATE_NEW_QOS_FLOW_DESCRIPTION;
+        /* the UE has the flow already: it is given the QoS that replaces the one it has, all of its parameters. The ACCEPT of the establishment
+         * gives all flows as new ones. Basis: 3GPP TS 24.501 V19.9.0, clause 9.11.4.12. */
+        d->code = !establishment && flow->state == SMF_MBS_ASSOC_FLOW_TO_MODIFY ? OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION :
+            OGS_NAS_CREATE_NEW_QOS_FLOW_DESCRIPTION;
         d->E_bit = 1;
         d->param[0].identifier = OGS_NAX_QOS_FLOW_PARAMETER_ID_5QI;
         d->param[0].len = sizeof(d->param[0].qos_index);

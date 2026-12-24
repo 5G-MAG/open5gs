@@ -40,6 +40,7 @@ typedef enum smf_mbs_assoc_flow_state_e {
     SMF_MBS_ASSOC_FLOW_TO_CREATE = 1,   /* the flow is new, no message has given it yet */
     SMF_MBS_ASSOC_FLOW_ACTIVE,          /* the UE and the NG-RAN node have it */
     SMF_MBS_ASSOC_FLOW_TO_DELETE,       /* it goes, no message has told that yet */
+    SMF_MBS_ASSOC_FLOW_TO_MODIFY,       /* the UE and the NG-RAN node have it, with a QoS that is not the one of the multicast QoS flow any more */
 } smf_mbs_assoc_flow_state_e;
 
 typedef struct smf_mbs_assoc_flow_s {
@@ -83,6 +84,14 @@ bool smf_mbs_assoc_flow_is_gbr(const smf_mbs_assoc_flow_t *flow);
 int smf_mbs_assoc_flows_join(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows);
 int smf_mbs_assoc_flows_join_cons(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows);
 
+/* The QoS flows of the multicast MBS session changed (an update of its QoS): the flows of the PDU session follow them. A multicast QoS flow
+ * that is new gets a flow to create, one whose QoS changed has its flow to modify (a flow that no message has given keeps being created, with the
+ * new QoS), and a flow whose multicast QoS flow is gone is to be deleted (one that no message has given goes at once). \p flows is as for
+ * smf_mbs_assoc_flows_join(). Returns the number of flows that changed.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+int smf_mbs_assoc_flows_update(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows);
+int smf_mbs_assoc_flows_update_cons(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows);
+
 /* The PDU session leaves the multicast MBS session (or is removed from it): its flows go. A flow that no message has given goes at once, the
  * others are to be deleted. Returns the number of flows that are to be deleted. */
 int smf_mbs_assoc_flows_leave(smf_sess_t *sess, const ogs_tmgi_t *tmgi);
@@ -101,7 +110,8 @@ smf_mbs_assoc_flow_t *smf_mbs_assoc_flow_find(smf_sess_t *sess, const ogs_tmgi_t
 smf_mbs_assoc_flow_t *smf_mbs_assoc_flow_find_by_qfi(smf_sess_t *sess, uint8_t qfi);
 int smf_mbs_assoc_flows_count(smf_sess_t *sess, smf_mbs_assoc_flow_state_e state);
 
-/* The messages that carry what is to be created and deleted have been built: the flows to create are active, those to delete are gone. */
+/* The messages that carry what is to be created, modified and deleted have been built: the flows to create and to modify are active, those to
+ * delete are gone. */
 void smf_mbs_assoc_flows_confirm(smf_sess_t *sess);
 
 /* The PDU session goes (before its QFI pool does) */

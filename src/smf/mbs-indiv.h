@@ -95,6 +95,11 @@ void smf_mbs_indiv_sync(smf_sess_t *sess);
 /* The MBS session was activated or deactivated, or is released: the PDU sessions that joined it follow */
 void smf_mbs_indiv_session_changed(smf_mbs_sess_t *mbs_sess);
 
+/* The QoS flows of the MBS session, and with them the QoS flows dedicated for multicast of \p sess, were updated: when the DL PDRs of the
+ * session's data are in the UPF they are taken away, and given again with the QoS flows as they are now.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+void smf_mbs_indiv_qos_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
 /* The PDU session leaves the MBS session (smf_mbs_sess_remove_joined_ue() tells it, before the join is removed): the DL PDRs of the
  * session's data go, unless the PDU session itself is removed */
 void smf_mbs_indiv_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);

@@ -70,6 +70,15 @@ void smf_mbs_removal_final(void);
  * delete them in a PDU SESSION MODIFICATION COMMAND of the SMF's own. Returns false when there is no flow to delete. */
 bool smf_mbs_removal_release_flows(smf_sess_t *sess);
 
+/* The QoS of the multicast MBS session \p mbs_sess (its QoS flows) was updated: the QoS flows dedicated for multicast of each PDU session that
+ * joined it follow the update, and the PDU session that has a flow added, modified or deleted is sent a PDU SESSION MODIFICATION COMMAND with the
+ * Authorized QoS flow descriptions of them (create, modify, delete), with the N2 SM information of the flows when its user plane is activated;
+ * the DL PDRs of the individual delivery are given again. The same for the context of a session of another MB-SMF (\p cons, as that MB-SMF
+ * reported the QoS flows). Returns the number of PDU sessions told.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+int smf_mbs_removal_tell_qos_updated(smf_mbs_sess_t *mbs_sess);
+int smf_mbs_removal_tell_context_qos_updated(smf_mbs_ctx_cons_t *cons);
+
 /* The same for flows that the NG-RAN node has (smf_mbs_assoc_flows_release_inactive() marked them): the N2 SM information that releases them goes
  * with the command, in the same message to the AMF. Returns false when there is no flow to delete. */
 bool smf_mbs_removal_release_flows_at_ngran(smf_sess_t *sess);

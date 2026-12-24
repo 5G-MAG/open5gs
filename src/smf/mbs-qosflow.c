@@ -133,6 +133,46 @@ bool smf_mbs_assoc_flow_is_gbr(const smf_mbs_assoc_flow_t *flow)
     return flow && flow->qos.gbr.downlink > 0;
 }
 
+/* The QoS that the flow dedicated for a multicast QoS flow has, and whether it is GBR; false when the PDU session cannot be given one. */
+static bool flow_qos(smf_sess_t *sess, uint8_t mbs_qfi, uint8_t five_qi, bool *gbr, uint64_t gfbr, uint64_t mfbr, bool has_arp,
+        int arp_priority_level, bool arp_may_preempt, bool arp_preemptable, ogs_qos_t *qos)
+{
+    /* The Authorized QoS flow description of a GBR QoS flow needs the GFBR and the MFBR: a GBR multicast QoS flow for which the SMF holds
+     * none is not given a flow. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+    *gbr = *gbr || smf_mbs_five_qi_is_gbr(five_qi);
+    if (*gbr && (gfbr == 0 || mfbr == 0)) {
+        ogs_warn("[%d] The multicast QoS flow [QFI:%d] is a GBR flow [5QI:%d] and the SMF holds no GFBR or MFBR for it: no QoS flow "
+                "dedicated for multicast", sess->psi, mbs_qfi, five_qi);
+        return false;
+    }
+
+    /* the same QoS as the multicast QoS flow; the ARP that the AF did not give is the one of the default QoS of the PDU session.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+    memset(qos, 0, sizeof(*qos));
+    qos->index = five_qi;
+    /* The rates of a GBR flow are those of the multicast QoS flow in the downlink; the flow has no uplink, as every flow dedicated for multicast
+     * is "without UL", so its GFBR and MFBR in the uplink are 0 (the uplink of the 5QI is not taken from anywhere else).
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.6. */
+    if (*gbr) {
+        qos->gbr.downlink = gfbr;
+        qos->mbr.downlink = mfbr < gfbr ? gfbr : mfbr;
+    }
+    if (has_arp) {
+        qos->arp.priority_level = arp_priority_level;
+        qos->arp.pre_emption_capability = arp_may_preempt ? OGS_5GC_PRE_EMPTION_ENABLED : OGS_5GC_PRE_EMPTION_DISABLED;
+        qos->arp.pre_emption_vulnerability = arp_preemptable ? OGS_5GC_PRE_EMPTION_ENABLED : OGS_5GC_PRE_EMPTION_DISABLED;
+    } else {
+        qos->arp = sess->session.qos.arp;
+    }
+    /* a priority level of the ARP is 1 to 15: a QoS flow without one cannot be told to the NG-RAN node. Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.19. */
+    if (qos->arp.priority_level < 1 || qos->arp.priority_level > 15) {
+        ogs_warn("[%d] The multicast QoS flow [QFI:%d] has no valid ARP (priority level %d) and the PDU session has none to give: no QoS flow "
+                "dedicated for multicast", sess->psi, mbs_qfi, qos->arp.priority_level);
+        return false;
+    }
+    return true;
+}
+
 static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, uint8_t five_qi, bool gbr, uint64_t gfbr, uint64_t mfbr,
         bool has_plr, uint16_t plr, bool has_arp, int arp_priority_level, bool arp_may_preempt, bool arp_preemptable)
 {
@@ -143,42 +183,11 @@ static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, 
     if (smf_mbs_assoc_flow_find(sess, tmgi, mbs_qfi))
         return false;
 
-    /* The Authorized QoS flow description of a GBR QoS flow needs the GFBR and the MFBR: a GBR multicast QoS flow for which the SMF holds
-     * none is not given a flow. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
-    gbr = gbr || smf_mbs_five_qi_is_gbr(five_qi);
-    if (gbr && (gfbr == 0 || mfbr == 0)) {
-        ogs_warn("[%d] The multicast QoS flow [QFI:%d] is a GBR flow [5QI:%d] and the SMF holds no GFBR or MFBR for it: no QoS flow "
-                "dedicated for multicast", sess->psi, mbs_qfi, five_qi);
+    if (!flow_qos(sess, mbs_qfi, five_qi, &gbr, gfbr, mfbr, has_arp, arp_priority_level, arp_may_preempt, arp_preemptable, &qos))
         return false;
-    }
     if (ogs_list_count(&sess->mbs_assoc_flow_list) >= SMF_MBS_ASSOC_FLOW_MAX) {
         ogs_warn("[%d] The PDU session has the most QoS flows dedicated for multicast [%d]: none for the multicast QoS flow [QFI:%d]",
                 sess->psi, SMF_MBS_ASSOC_FLOW_MAX, mbs_qfi);
-        return false;
-    }
-
-    /* the same QoS as the multicast QoS flow; the ARP that the AF did not give is the one of the default QoS of the PDU session.
-     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
-    memset(&qos, 0, sizeof(qos));
-    qos.index = five_qi;
-    /* The rates of a GBR flow are those of the multicast QoS flow in the downlink; the flow has no uplink, as every flow dedicated for multicast
-     * is "without UL", so its GFBR and MFBR in the uplink are 0 (the uplink of the 5QI is not taken from anywhere else).
-     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.6. */
-    if (gbr) {
-        qos.gbr.downlink = gfbr;
-        qos.mbr.downlink = mfbr < gfbr ? gfbr : mfbr;
-    }
-    if (has_arp) {
-        qos.arp.priority_level = arp_priority_level;
-        qos.arp.pre_emption_capability = arp_may_preempt ? OGS_5GC_PRE_EMPTION_ENABLED : OGS_5GC_PRE_EMPTION_DISABLED;
-        qos.arp.pre_emption_vulnerability = arp_preemptable ? OGS_5GC_PRE_EMPTION_ENABLED : OGS_5GC_PRE_EMPTION_DISABLED;
-    } else {
-        qos.arp = sess->session.qos.arp;
-    }
-    /* a priority level of the ARP is 1 to 15: a QoS flow without one cannot be told to the NG-RAN node. Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.19. */
-    if (qos.arp.priority_level < 1 || qos.arp.priority_level > 15) {
-        ogs_warn("[%d] The multicast QoS flow [QFI:%d] has no valid ARP (priority level %d) and the PDU session has none to give: no QoS flow "
-                "dedicated for multicast", sess->psi, mbs_qfi, qos.arp.priority_level);
         return false;
     }
 
@@ -207,6 +216,73 @@ static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, 
     ogs_info("[%d] QoS flow dedicated for multicast: QFI [%d] for the multicast QoS flow [QFI:%d, 5QI:%d%s]", sess->psi, flow->qfi,
             mbs_qfi, five_qi, gbr ? ", GBR" : "");
     return true;
+}
+
+static bool flow_qos_equal(const ogs_qos_t *a, const ogs_qos_t *b)
+{
+    return a->index == b->index && a->arp.priority_level == b->arp.priority_level &&
+        a->arp.pre_emption_capability == b->arp.pre_emption_capability &&
+        a->arp.pre_emption_vulnerability == b->arp.pre_emption_vulnerability && a->gbr.downlink == b->gbr.downlink &&
+        a->mbr.downlink == b->mbr.downlink;
+}
+
+/* A flow that goes: one that no message has given goes at once, the others are to be deleted */
+static void flow_delete(smf_sess_t *sess, smf_mbs_assoc_flow_t *flow)
+{
+    if (flow->state == SMF_MBS_ASSOC_FLOW_TO_CREATE)
+        flow_free(sess, flow);
+    else
+        flow->state = SMF_MBS_ASSOC_FLOW_TO_DELETE;
+}
+
+/* What the update of the multicast QoS flow \p mbs_qfi does to the flow of the PDU session that is dedicated for it: 1 when the flow is created,
+ * modified or deleted, else 0 */
+static int flow_update(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, uint8_t five_qi, bool gbr, uint64_t gfbr, uint64_t mfbr,
+        bool has_plr, uint16_t plr, bool has_arp, int arp_priority_level, bool arp_may_preempt, bool arp_preemptable)
+{
+    smf_mbs_assoc_flow_t *flow = smf_mbs_assoc_flow_find(sess, tmgi, mbs_qfi);
+    ogs_qos_t qos;
+
+    if (!flow)
+        return flow_add(sess, tmgi, mbs_qfi, five_qi, gbr, gfbr, mfbr, has_plr, plr, has_arp, arp_priority_level, arp_may_preempt,
+                arp_preemptable) ? 1 : 0;
+    if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE)
+        return 0;
+
+    /* the update left the PDU session no QoS to give: the flow goes */
+    if (!flow_qos(sess, mbs_qfi, five_qi, &gbr, gfbr, mfbr, has_arp, arp_priority_level, arp_may_preempt, arp_preemptable, &qos)) {
+        flow_delete(sess, flow);
+        return 1;
+    }
+    has_plr = gbr && has_plr;
+    if (flow_qos_equal(&flow->qos, &qos) && flow->has_max_packet_loss_rate_dl == has_plr &&
+            (!has_plr || flow->max_packet_loss_rate_dl == plr))
+        return 0;
+
+    flow->qos = qos;
+    flow->has_max_packet_loss_rate_dl = has_plr;
+    flow->max_packet_loss_rate_dl = plr;
+    if (flow->state == SMF_MBS_ASSOC_FLOW_ACTIVE)
+        flow->state = SMF_MBS_ASSOC_FLOW_TO_MODIFY;
+    return 1;
+}
+
+/* The flows of the PDU session for the multicast QoS flows that the update took away: the QFIs of the multicast QoS flows that remain are the
+ * bits of \p present */
+static int flows_delete_missing(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint64_t present)
+{
+    smf_mbs_assoc_flow_t *flow = NULL, *next = NULL;
+    int changed = 0;
+
+    ogs_list_for_each_safe(&sess->mbs_assoc_flow_list, next, flow) {
+        if (!smf_mbs_tmgi_equal(&flow->tmgi, tmgi) || flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE)
+            continue;
+        if (flow->mbs_qfi < 64 && (present & ((uint64_t)1 << flow->mbs_qfi)))
+            continue;
+        flow_delete(sess, flow);
+        changed++;
+    }
+    return changed;
 }
 
 int smf_mbs_assoc_flows_join(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows)
@@ -245,6 +321,49 @@ int smf_mbs_assoc_flows_join_cons(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_
                     flow->arp_preemptable))
             added++;
     return added;
+}
+
+int smf_mbs_assoc_flows_update(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows)
+{
+    smf_mbs_qos_flow_t *flow = NULL;
+    uint64_t present = 0;
+    int changed = 0;
+
+    ogs_assert(sess);
+    ogs_assert(tmgi);
+    ogs_assert(flows);
+
+    ogs_list_for_each(flows, flow)
+    {
+        uint16_t plr = 0;
+        bool has_plr = flow->gbr && smf_mbs_packet_loss_rate_of(flow->five_qi, &plr);
+
+        if (flow->qfi < 64)
+            present |= (uint64_t)1 << flow->qfi;
+        changed += flow_update(sess, tmgi, flow->qfi, flow->five_qi, flow->gbr, flow->gfbr, flow->mfbr, has_plr, plr, flow->arp_present,
+                flow->arp_priority_level, flow->arp_may_preempt, flow->arp_preemptable);
+    }
+    return changed + flows_delete_missing(sess, tmgi, present);
+}
+
+int smf_mbs_assoc_flows_update_cons(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_t *flows)
+{
+    smf_mbs_cons_flow_t *flow = NULL;
+    uint64_t present = 0;
+    int changed = 0;
+
+    ogs_assert(sess);
+    ogs_assert(tmgi);
+    ogs_assert(flows);
+
+    ogs_list_for_each(flows, flow)
+    {
+        if (flow->qfi < 64)
+            present |= (uint64_t)1 << flow->qfi;
+        changed += flow_update(sess, tmgi, flow->qfi, flow->five_qi, flow->gbr, flow->gfbr, flow->mfbr, flow->has_max_packet_loss_rate_dl,
+                flow->max_packet_loss_rate_dl, flow->has_arp, flow->arp_priority_level, flow->arp_may_preempt, flow->arp_preemptable);
+    }
+    return changed + flows_delete_missing(sess, tmgi, present);
 }
 
 int smf_mbs_assoc_flows_leave(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
@@ -312,7 +431,7 @@ void smf_mbs_assoc_flows_confirm(smf_sess_t *sess)
     ogs_assert(sess);
 
     ogs_list_for_each_safe(&sess->mbs_assoc_flow_list, next, flow) {
-        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_CREATE)
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_CREATE || flow->state == SMF_MBS_ASSOC_FLOW_TO_MODIFY)
             flow->state = SMF_MBS_ASSOC_FLOW_ACTIVE;
         else if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE)
             flow_free(sess, flow);

@@ -21,6 +21,7 @@
 #include "gsm-build.h"
 #include "mbs-ctxcons.h"
 #include "mbs-ctxsubsc.h"
+#include "mbs-indiv.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "mbs-qosflow.h"
@@ -142,6 +143,78 @@ static bool release_flows(smf_sess_t *sess, bool ngran)
         sender(sess, &param);
     smf_mbs_assoc_flows_confirm(sess);
     return param.n1smbuf != NULL;
+}
+
+/* The QoS flows dedicated for multicast of the PDU session that are to be created, modified or deleted are told to the UE in a command of its own,
+ * and to the NG-RAN node when the user plane of the PDU session is activated (a PDU session without one is given the flows as they are when it
+ * is). Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+static bool tell_flows_updated(smf_sess_t *sess)
+{
+    smf_n1_n2_message_transfer_param_t param;
+    ogs_list_t list;
+
+    ogs_assert(sess);
+
+    if (!smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) && !smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_MODIFY) &&
+            !smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_DELETE))
+        return false;
+
+    ogs_list_init(&list);
+    memset(&param, 0, sizeof(param));
+    param.state = SMF_MBS_QOS_FLOW_UPDATE;
+    param.n1smbuf = build_network_command(sess, &list);
+    if (!param.n1smbuf) {
+        smf_mbs_assoc_flows_confirm(sess);
+        return false;
+    }
+    if (sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATED)
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &list);
+    sender(sess, &param);
+    smf_mbs_assoc_flows_confirm(sess);
+    return true;
+}
+
+int smf_mbs_removal_tell_qos_updated(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    int told = 0;
+
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->tmgi)
+        return 0;
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+        if (!sess || !smf_mbs_assoc_flows_update(sess, mbs_sess->tmgi, &mbs_sess->mbs_qos_flow_list))
+            continue;
+        if (tell_flows_updated(sess))
+            told++;
+        smf_mbs_indiv_qos_changed(sess, mbs_sess);
+    }
+    return told;
+}
+
+int smf_mbs_removal_tell_context_qos_updated(smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_cons_join_t *join = NULL;
+    smf_mbs_sess_t *stand_in = NULL;
+    int told = 0;
+
+    ogs_assert(cons);
+
+    stand_in = smf_mbs_ctx_cons_stand_in(cons);
+    ogs_list_for_each(&cons->join_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+        if (!sess || !smf_mbs_assoc_flows_update_cons(sess, &cons->tmgi, &cons->flow_list))
+            continue;
+        if (tell_flows_updated(sess))
+            told++;
+        if (stand_in)
+            smf_mbs_indiv_qos_changed(sess, stand_in);
+    }
+    return told;
 }
 
 bool smf_mbs_removal_release_flows(smf_sess_t *sess)
