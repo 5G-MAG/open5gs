@@ -22,6 +22,7 @@
 #include "path-management.h"
 #include "mbs-charging.h"
 #include "mbs-n19mb.h"
+#include "ip-multicast.h"
 #include "pfcp-path.h"
 #include "qos-monitoring.h"
 #include "multicastrouter/multicastrouter.h"
@@ -75,6 +76,9 @@ void upf_context_init(void)
     /* The UPF sends the MBS data it receives over N19mb to the PDU sessions that are associated with the MBS session.
      * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.25. */
     ogs_pfcp_self()->up_function_features.mbsn4 = 1;
+    /* The UPF supports IPTV: it ends the IGMP and MLD messages of the UE and replicates the IP multicast traffic of N6.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25. */
+    ogs_pfcp_self()->up_function_features.iptv = 1;
     ogs_pfcp_self()->up_function_features_len = 10;
 
     ogs_list_init(&self.sess_list);
@@ -104,6 +108,8 @@ void upf_context_init(void)
     memset(self.mbs_multicastrouter_output_interface, 0, sizeof self.mbs_multicastrouter_output_interface);
     self.mbs_multicastrouter_activate = false;
 
+    upf_ipmc_init();
+
     context_initialized = 1;
 }
 
@@ -122,6 +128,7 @@ void upf_context_final(void)
 
     upf_gtpu_path_final();
     upf_sess_remove_all();
+    upf_ipmc_final();
     upf_n19mb_final();
     upf_mbs_sess_remove_all();
 
@@ -821,6 +828,9 @@ int upf_sess_remove(upf_sess_t *sess)
     ogs_assert(sess);
 
     upf_n19mb_sess_remove(sess);
+    /* The PDU session that is removed leaves the IP multicast groups it has joined.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25.2. */
+    upf_ipmc_sess_remove(sess);
     upf_sess_urr_acc_remove_all(sess);
     upf_qos_monitoring_remove_all(sess);
 

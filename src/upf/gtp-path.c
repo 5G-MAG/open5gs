@@ -60,6 +60,7 @@
 #include "pfcp-path.h"
 #include "rule-match.h"
 #include "mbs-n19mb.h"
+#include "ip-multicast.h"
 
 #define UPF_GTP_HANDLED     1
 
@@ -68,6 +69,8 @@ const uint8_t proxy_mac_addr[] = { 0x0e, 0x00, 0x00, 0x00, 0x00, 0x01 };
 static ogs_pkbuf_pool_t *packet_pool = NULL;
 
 static void upf_gtp_handle_multicast(ogs_pkbuf_t *recvbuf);
+static ogs_pkbuf_t *n19mb_clone(const ogs_pkbuf_t *pkbuf);
+static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pkbuf, ogs_gtp2_header_desc_t *header_desc);
 
 static int check_framed_routes(upf_sess_t *sess, int family, uint32_t *addr)
 {
@@ -210,6 +213,15 @@ static bool listed_qers_block(const ogs_pfcp_pdr_t *pdr, uint32_t octets)
     return false;
 }
 
+/* A copy of the IP multicast packet of N6 is the downlink packet of the PFCP session for the DL PDR of the flow */
+static void ipmc_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, void *data)
+{
+    ogs_pkbuf_t *copy = n19mb_clone(data);
+
+    if (copy)
+        n19mb_forward(sess, pdr, copy, NULL);
+}
+
 void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t *mbs_sess)
 {
     upf_sess_t *sess = NULL;
@@ -224,6 +236,12 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
     if (mbs_sess) {
         ogs_debug("MBS type sess");
         upf_mbs_note_activity(mbs_sess);    /* user plane activity of the session (TS 29.244 cl. 5.11.2) */
+    } else if (upf_ipmc_is_routed_multicast(recvbuf)) {
+        /* IPTV: the traffic of an IP multicast flow goes to each PFCP session that has joined it, by its DL PDR for the flow.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25. */
+        upf_ipmc_foreach_target(recvbuf, ipmc_forward, recvbuf);
+        ogs_pkbuf_free(recvbuf);
+        return;
     } else {
         sess = upf_sess_find_by_ue_ip_address(recvbuf);
         if (sess == NULL) {
@@ -461,7 +479,8 @@ static ogs_pkbuf_t *n19mb_clone(const ogs_pkbuf_t *pkbuf)
     return copy;
 }
 
-/* The downlink packet of the PDR of a PFCP session, as it is for the packets that come from the TUN device */
+/* The downlink packet of the PDR of a PFCP session, as it is for the packets that come from the TUN device (the header description is
+ * the one of the N19mb packet, none for the IP multicast traffic of N6) */
 static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pkbuf, ogs_gtp2_header_desc_t *header_desc)
 {
     ogs_pfcp_user_plane_report_t report;
@@ -506,7 +525,7 @@ static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pk
         if (pdr->qer && pdr->qer->qfi)
             report.downlink_data.qfi = pdr->qer->qfi;
         else
-            report.downlink_data.qfi = header_desc->qos_flow_identifier;
+            report.downlink_data.qfi = header_desc ? header_desc->qos_flow_identifier : 0;
 
         ogs_assert(OGS_OK == upf_pfcp_send_session_report_request(sess, &report));
     }
@@ -1094,6 +1113,17 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
                 goto cleanup;
             }
 
+        }
+
+        /*
+         * IPTV: a PDR of the IGMP or MLD messages of the UE, whose FAR says IPMA or IPMD, is for the UPF to terminate the message and
+         * to accept or deny the request to join or leave the IP multicast group.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25.
+         */
+        if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS &&
+            (far->apply_action & (OGS_PFCP_APPLY_ACTION_IPMA | OGS_PFCP_APPLY_ACTION_IPMD))) {
+            upf_ipmc_process_uplink(sess, pdr, pkbuf);
+            goto cleanup;
         }
 
         if (far->dst_if == OGS_PFCP_INTERFACE_CORE &&
