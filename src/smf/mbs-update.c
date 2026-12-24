@@ -468,6 +468,48 @@ bool smf_mbs_service_area_from_openapi(OpenAPI_mbs_service_area_t *api_area, ogs
     return true;
 }
 
+#define SMF_MBS_MAX_RES_PRIO 16
+
+/* smf.mbsSdfResPrio: the ARP of each reservation priority, PRIO_1 to PRIO_16 */
+static struct {
+    bool set;
+    uint8_t priority_level;
+    bool may_preempt;
+    bool preemptable;
+} sdf_res_prio[SMF_MBS_MAX_RES_PRIO + 1];
+
+bool smf_mbs_sdf_res_prio_configure(int res_prio, int priority_level, const char *preempt_cap, const char *preempt_vuln)
+{
+    bool may_preempt, preemptable;
+
+    if (res_prio < 1 || res_prio > SMF_MBS_MAX_RES_PRIO || priority_level < 1 || priority_level > 15 || !preempt_cap || !preempt_vuln)
+        return false;
+    if (!strcmp(preempt_cap, "MAY_PREEMPT"))
+        may_preempt = true;
+    else if (!strcmp(preempt_cap, "NOT_PREEMPT"))
+        may_preempt = false;
+    else
+        return false;
+    if (!strcmp(preempt_vuln, "PREEMPTABLE"))
+        preemptable = true;
+    else if (!strcmp(preempt_vuln, "NOT_PREEMPTABLE"))
+        preemptable = false;
+    else
+        return false;
+    if (sdf_res_prio[res_prio].set)
+        return false;
+    sdf_res_prio[res_prio].set = true;
+    sdf_res_prio[res_prio].priority_level = (uint8_t)priority_level;
+    sdf_res_prio[res_prio].may_preempt = may_preempt;
+    sdf_res_prio[res_prio].preemptable = preemptable;
+    return true;
+}
+
+void smf_mbs_sdf_res_prio_reset(void)
+{
+    memset(sdf_res_prio, 0, sizeof(sdf_res_prio));
+}
+
 void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_info, ogs_list_t *flows)
 {
     OpenAPI_lnode_t *node;
@@ -493,6 +535,18 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
                 flow->arp_priority_level = (uint8_t)arp->priority_level;
                 flow->arp_may_preempt = arp->preempt_cap == OpenAPI_preemption_capability_MAY_PREEMPT;
                 flow->arp_preemptable = arp->preempt_vuln == OpenAPI_preemption_vulnerability_PREEMPTABLE;
+            } else {
+                /* Why: the reservation priority of the media component takes precedence over that of the MBS service information.
+                 * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.17. */
+                int res_prio = media_comp->mbs_sdf_res_prio != OpenAPI_reserv_priority_NULL ? (int)media_comp->mbs_sdf_res_prio :
+                    mbs_serv_info->mbs_sdf_res_prio != OpenAPI_reserv_priority_NULL ? (int)mbs_serv_info->mbs_sdf_res_prio : 0;
+
+                if (res_prio >= 1 && res_prio <= SMF_MBS_MAX_RES_PRIO && sdf_res_prio[res_prio].set) {
+                    flow->arp_present = true;
+                    flow->arp_priority_level = sdf_res_prio[res_prio].priority_level;
+                    flow->arp_may_preempt = sdf_res_prio[res_prio].may_preempt;
+                    flow->arp_preemptable = sdf_res_prio[res_prio].preemptable;
+                }
             }
             /* TS 23.501 clause 5.7.2.5: GFBR and MFBR exist for GBR QoS flows only; the service information is
              * valid, so a GBR flow has both. */

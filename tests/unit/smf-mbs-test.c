@@ -1971,6 +1971,77 @@ static void test_requested_arp(void)
         OpenAPI_mbs_service_info_free(info);
 }
 
+/* Case 966d79a8a4ae: the reservation priority of a media component, else that of the MBS service information, gives the ARP of the MBS
+ * QoS flow that the NG-RAN is given, from the table of smf.mbsSdfResPrio, when the mbsQoSReq has no reqMbsArp.
+ * TS 29.571 V19.8.0 table 5.9.4.17-1: “NOTE 2: When present, the value of this attribute shall apply for the MBS service data flow(s) identified by this MBS Media Component. It shall take precedence over the value of the same attribute within the parent MbsServiceInfo data structure.”
+ * The operator says which ARP a reservation priority gets; a priority with no entry, and no priority, keep the ARP that the flow had. */
+static void test_966d79a8a4ae_the_reservation_priority_of_the_media_component_gives_the_arp(void)
+{
+    static const char *const service_info =
+        "{\"mbsSdfResPrio\":\"PRIO_5\",\"mbsMediaComps\":{"
+        "\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":9,\"reqMbsArp\":"
+        "{\"priorityLevel\":3,\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}}},"
+        "\"3\":{\"mbsMedCompNum\":3,\"mbsSdfResPrio\":\"PRIO_7\",\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"4\":{\"mbsMedCompNum\":4,\"mbsSdfResPrio\":\"PRIO_9\",\"mbsQoSReq\":{\"5qi\":9}}}}";
+    smf_mbs_sess_t *mbs_sess;
+    long level = 0, cap = -1, vuln = -1;
+
+    smf_mbs_sdf_res_prio_reset();
+
+    /* no table: every flow without reqMbsArp has priority 8 and no pre-emption */
+    mbs_sess = make_session(service_info, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    CHECK(arp_of_flow(mbs_sess, false, 1, &level, &cap, &vuln));
+    CHECK(level == 8 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* what the table does not accept */
+    CHECK(!smf_mbs_sdf_res_prio_configure(0, 4, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(17, 4, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 0, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 16, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 4, "MAY", "PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 4, "MAY_PREEMPT", "VULNERABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 4, NULL, "PREEMPTABLE"));
+
+    CHECK(smf_mbs_sdf_res_prio_configure(5, 4, "MAY_PREEMPT", "PREEMPTABLE"));
+    CHECK(smf_mbs_sdf_res_prio_configure(7, 6, "NOT_PREEMPT", "NOT_PREEMPTABLE"));
+    CHECK(!smf_mbs_sdf_res_prio_configure(5, 2, "NOT_PREEMPT", "NOT_PREEMPTABLE"));
+
+    mbs_sess = make_session(service_info, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    /* the component without a priority takes that of the service information */
+    CHECK(arp_of_flow(mbs_sess, false, 1, &level, &cap, &vuln));
+    CHECK(level == 4 && cap == NGAP_Pre_emptionCapability_may_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_pre_emptable);
+    /* a reqMbsArp is first */
+    CHECK(arp_of_flow(mbs_sess, false, 2, &level, &cap, &vuln));
+    CHECK(level == 3 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    /* the priority of the component takes precedence over that of the service information */
+    CHECK(arp_of_flow(mbs_sess, false, 3, &level, &cap, &vuln));
+    CHECK(level == 6 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    /* and it does so when the table has no entry for it: the flow keeps its ARP, it does not get that of the service information */
+    CHECK(arp_of_flow(mbs_sess, false, 4, &level, &cap, &vuln));
+    CHECK(level == 8 && cap == NGAP_Pre_emptionCapability_shall_not_trigger_pre_emption &&
+            vuln == NGAP_Pre_emptionVulnerability_not_pre_emptable);
+    /* the same in the MBS Distribution Setup Response Transfer of a multicast session */
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    CHECK(arp_of_flow(mbs_sess, true, 3, &level, &cap, &vuln));
+    CHECK(level == 6);
+    smf_mbs_sess_release(mbs_sess);
+
+    smf_mbs_sdf_res_prio_reset();
+}
+
 /* The GBR QoS Flow Information of a GBR flow: its Maximum and Guaranteed Flow Bit Rates (TS 38.413 clause 9.3.1.10)
  * are the maxBitRate and guarBitRate of the mbsQoSReq of the flow, in the downlink.
  * - TS 38.413 V19.4.0 clause 9.3.1.12: "This IE shall be present for GBR QoS flows and is ignored otherwise."
@@ -13410,6 +13481,7 @@ int main(void)
     test_flow_description_restrictions();
     test_per_flow_user_plane();
     test_requested_arp();
+    test_966d79a8a4ae_the_reservation_priority_of_the_media_component_gives_the_arp();
     test_requested_flow_bit_rates();
     test_media_component_takes_its_qos_from_mbs_qos_req();
     test_enforced_bit_rates();

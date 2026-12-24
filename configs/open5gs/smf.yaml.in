@@ -130,6 +130,16 @@ smf:
   # cause NF_FAILOVER (`nf`) or NF_SERVICE_FAILOVER (a service), so that the consumer selects another MB-SMF (TS 29.500 table 5.2.7.2-1).
   # No clause says when an NF that still answers is unavailable, so it is yours to say. Nothing is out of service when absent.
 #  mbsUnavailable: nmbsmf-tmgi
+  # The ARP that an MBS QoS flow gets from the reservation priority of its media component (mbsSdfResPrio, PRIO_1 to PRIO_16), or from that of
+  # the MBS service information when the component has none, when its mbsQoSReq has no reqMbsArp (a reqMbsArp comes first). resPrio is 1 to 16,
+  # priorityLevel 1 to 15, preemptCap NOT_PREEMPT or MAY_PREEMPT, preemptVuln NOT_PREEMPTABLE or PREEMPTABLE. TS 29.513 clause 7.5.2 leaves
+  # the algorithm to the operator. A reservation priority with no entry keeps the ARP that the flow had, and an ARP in an MBS Policy Decision of
+  # the PCF (smf.mbsPolicyControl) comes before this. Up to 16 entries, none by default.
+#  mbsSdfResPrio:
+#    - resPrio: 12
+#      priorityLevel: 3
+#      preemptCap: MAY_PREEMPT
+#      preemptVuln: NOT_PREEMPTABLE
   gtpc:
     server:
       - address: 127.0.0.4

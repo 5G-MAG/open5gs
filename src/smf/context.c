@@ -1579,6 +1579,54 @@ int smf_context_parse_config(void)
                                 "and seconds, 1 if absent, is a positive number", requests ? requests : "", seconds ? seconds : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsSdfResPrio")) {
+                    /* None unless given: the ARP of each reservation priority (PRIO_1 to PRIO_16) that an MBS QoS flow without
+                     * reqMbsArp gets from mbsSdfResPrio. No clause says which ARP a reservation priority gets: the ARP "as defined
+                     * by application specific algorithm", so it is the operator's.
+                     * Basis: 3GPP TS 29.513 V19.7.0, clause 7.5.2. */
+                    ogs_yaml_iter_t prio_array, prio_iter;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &prio_array);
+                    do {
+                        const char *res_prio = NULL, *priority_level = NULL, *preempt_cap = NULL, *preempt_vuln = NULL;
+
+                        if (ogs_yaml_iter_type(&prio_array) == YAML_MAPPING_NODE) {
+                            memcpy(&prio_iter, &prio_array, sizeof(ogs_yaml_iter_t));
+                        } else if (ogs_yaml_iter_type(&prio_array) == YAML_SEQUENCE_NODE) {
+                            if (!ogs_yaml_iter_next(&prio_array))
+                                break;
+                            ogs_yaml_iter_recurse(&prio_array, &prio_iter);
+                        } else if (ogs_yaml_iter_type(&prio_array) == YAML_SCALAR_NODE) {
+                            break;
+                        } else
+                            ogs_assert_if_reached();
+
+                        while (ogs_yaml_iter_next(&prio_iter)) {
+                            const char *prio_key = ogs_yaml_iter_key(&prio_iter);
+                            ogs_assert(prio_key);
+                            if (!strcmp(prio_key, "resPrio")) {
+                                res_prio = ogs_yaml_iter_value(&prio_iter);
+                            } else if (!strcmp(prio_key, "priorityLevel")) {
+                                priority_level = ogs_yaml_iter_value(&prio_iter);
+                            } else if (!strcmp(prio_key, "preemptCap")) {
+                                preempt_cap = ogs_yaml_iter_value(&prio_iter);
+                            } else if (!strcmp(prio_key, "preemptVuln")) {
+                                preempt_vuln = ogs_yaml_iter_value(&prio_iter);
+                            } else {
+                                ogs_error("unknown key `smf.mbsSdfResPrio[].%s`", prio_key);
+                                return OGS_ERROR;
+                            }
+                        }
+                        if (!res_prio || !priority_level ||
+                                !smf_mbs_sdf_res_prio_configure(atoi(res_prio), atoi(priority_level), preempt_cap, preempt_vuln)) {
+                            ogs_error("`smf.mbsSdfResPrio[]` [resPrio: %s, priorityLevel: %s, preemptCap: %s, preemptVuln: %s] is not "
+                                    "acceptable: resPrio is 1 to 16 and given once, priorityLevel is 1 to 15, preemptCap is NOT_PREEMPT "
+                                    "or MAY_PREEMPT and preemptVuln is NOT_PREEMPTABLE or PREEMPTABLE", res_prio ? res_prio : "",
+                                    priority_level ? priority_level : "", preempt_cap ? preempt_cap : "",
+                                    preempt_vuln ? preempt_vuln : "");
+                            return OGS_ERROR;
+                        }
+                    } while (ogs_yaml_iter_type(&prio_array) == YAML_SEQUENCE_NODE);
                 } else if (!strcmp(smf_key, "mbsUnavailable")) {
                     /* Nothing is out of service unless given: "nf", or the services nmbsmf-mbssession and nmbsmf-tmgi, separated by
                      * commas or blanks. No clause says when an NF that still answers is unavailable, so it is the operator's call.

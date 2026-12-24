@@ -96,6 +96,15 @@ bool smf_mbs_service_area_take_intended(ogs_mbs_service_area_t **area, OpenAPI_l
  * by the media component number, QFI and PDR not set; with no such component the default flow of 5QI 9. */
 void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_info, ogs_list_t *flows);
 
+/* The configuration smf.mbsSdfResPrio, one entry: the ARP that an MBS QoS flow gets when its media component, or the MBS service
+ * information when the component has none, names the reservation priority \p res_prio (1 to 16, PRIO_n) and its mbsQoSReq has no
+ * reqMbsArp. \p priority_level is 1 to 15, \p preempt_cap NOT_PREEMPT or MAY_PREEMPT, \p preempt_vuln NOT_PREEMPTABLE or PREEMPTABLE.
+ * Returns false, with nothing set, for a value that is not one of these or for a reservation priority that has an entry already. */
+bool smf_mbs_sdf_res_prio_configure(int res_prio, int priority_level, const char *preempt_cap, const char *preempt_vuln);
+
+/* The entries of smf.mbsSdfResPrio are dropped (for the tests) */
+void smf_mbs_sdf_res_prio_reset(void);
+
 /* Whether a standardised 5QI is of resource type GBR or Delay-critical GBR (TS 23.501 table 5.7.4-1) */
 bool smf_mbs_5qi_is_gbr(int five_qi);
 
