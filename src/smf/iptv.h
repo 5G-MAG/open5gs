@@ -66,6 +66,9 @@ int smf_iptv_parse_config(ogs_yaml_iter_t *iter);
 void smf_iptv_config_final(void);
 smf_iptv_config_t *smf_iptv_config(void);
 
+/* The features of Npcf_SMPolicyControl that the SMF offers for the PDU session: the WWC feature when its DNN is one of the IPTV DNNs */
+void smf_iptv_offer_policy_features(struct smf_sess_s *sess);
+
 /* The PDU session is used for IPTV: its DNN is one of the IPTV DNNs and the UPF has the IPTV feature. */
 bool smf_iptv_is_used_for(struct smf_sess_s *sess);
 

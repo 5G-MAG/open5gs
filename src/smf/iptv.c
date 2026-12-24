@@ -103,23 +103,39 @@ int smf_iptv_parse_config(ogs_yaml_iter_t *iter)
     return OGS_OK;
 }
 
-bool smf_iptv_is_used_for(smf_sess_t *sess)
+static bool dnn_is_for_iptv(const char *dnn)
 {
     int i;
-    bool dnn_matches = false;
 
+    if (!dnn)
+        return false;
+    for (i = 0; i < config.num_of_dnn; i++)
+        if (ogs_strcasecmp(config.dnn[i], dnn) == 0)
+            return true;
+    return false;
+}
+
+/*
+ * The SM policy association of a PDU session of the IPTV service offers the WWC feature, so that the PCF gives the Multicast Access
+ * Control rules and asks for the reports of the joins and the leaves.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.4.2.
+ */
+void smf_iptv_offer_policy_features(smf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    if (!sess->epc && dnn_is_for_iptv(sess->session.name))
+        OGS_SBI_FEATURES_SET(sess->smpolicycontrol_features, OGS_SBI_NPCF_SMPOLICYCONTROL_WWC);
+}
+
+bool smf_iptv_is_used_for(smf_sess_t *sess)
+{
     ogs_assert(sess);
 
     if (config.num_of_dnn == 0 || sess->epc || !sess->session.name)
         return false;
 
-    for (i = 0; i < config.num_of_dnn; i++) {
-        if (ogs_strcasecmp(config.dnn[i], sess->session.name) == 0) {
-            dnn_matches = true;
-            break;
-        }
-    }
-    if (!dnn_matches)
+    if (!dnn_is_for_iptv(sess->session.name))
         return false;
 
     /* the IPTV service is for a PDU session of the 5G-RG at the PSA, not for a home routed one */

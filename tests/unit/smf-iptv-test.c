@@ -870,6 +870,51 @@ static void test_join_and_leave_reports_to_the_pcf(void)
     smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
 }
 
+/* The supported features that the request of the SMF to create an SM policy association offers */
+static bool request_offers_wwc(smf_sess_t *sess)
+{
+    ogs_sbi_request_t *request = NULL;
+    cJSON *json = NULL, *feat = NULL;
+    uint64_t low = 0, high = 0;
+
+    sess->sm_context_ref = ogs_strdup("1");
+    sess->session.qos.arp.pre_emption_capability = OGS_5GC_PRE_EMPTION_DISABLED;
+    sess->session.qos.arp.pre_emption_vulnerability = OGS_5GC_PRE_EMPTION_DISABLED;
+    sess->session.qos.arp.priority_level = 8;
+    sess->session.qos.index = 9;
+    request = smf_npcf_smpolicycontrol_build_create(sess, NULL);
+    CHECK(request != NULL);
+    if (!request)
+        return false;
+    json = cJSON_Parse(request->http.content);
+    CHECK(json != NULL);
+    feat = json ? cJSON_GetObjectItem(json, "suppFeat") : NULL;
+    CHECK(feat && feat->valuestring);
+    if (feat && feat->valuestring)
+        ogs_sbi_features_from_string(feat->valuestring, &low, &high);
+    cJSON_Delete(json);
+    ogs_sbi_request_free(request);
+    return OGS_SBI_FEATURES_IS_SET(low, OGS_SBI_NPCF_SMPOLICYCONTROL_WWC);
+}
+
+/*
+ * The SMF offers the WWC feature in the request to create an SM policy association of a PDU session of the IPTV service, so that the PCF
+ * can use the Multicast Access Control information and the SMF reports the joins and the leaves; a session of another DNN does not offer it.
+ * TS 29.512 V19.7.0 clause 5.8: “Indicates support of wireless and wireline convergence access as defined in annex C.”
+ * TS 29.512 V19.7.0 clause C.3.4.2: “If the "WWC" feature is supported and "5G_RG_JOIN" and/or "5G_RG_LEAVE" are provisioned and when the SMF detects a 5G-RG has joined or left to an IP Multicast Group, the SMF shall send an HTTP POST message as defined in clause 4.2.4.2 and include the "5G_RG_JOIN" or "5G_RG_LEAVE" within the "repPolicyCtrlReqTriggers" attribute respectively and the received one or more IP multicast addressing information within the "mulAddrInfos" attribute.”
+ */
+static void test_wwc_is_offered_for_iptv_sessions(void)
+{
+    smf_sess_t *sess = make_session("iptv", true, true);
+
+    CHECK(request_offers_wwc(sess) == true);
+    smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
+
+    sess = make_session("internet", true, true);
+    CHECK(request_offers_wwc(sess) == false);
+    smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -885,6 +930,7 @@ int main(void)
     test_replacement_of_the_rules();
     test_modification_request();
     test_join_and_leave_reports_to_the_pcf();
+    test_wwc_is_offered_for_iptv_sessions();
 
     printf("smf-iptv: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

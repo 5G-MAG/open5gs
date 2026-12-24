@@ -267,6 +267,7 @@ ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_create(
 
     SmPolicyContextData.subs_def_qos = &SubsDefQos;
 
+    smf_iptv_offer_policy_features(sess);
     if (sess->smpolicycontrol_features || sess->smpolicycontrol_features_hi) {
         SmPolicyContextData.supp_feat =
             ogs_sbi_features_to_string(sess->smpolicycontrol_features, sess->smpolicycontrol_features_hi);
