@@ -638,6 +638,8 @@ int amf_context_parse_config(void)
                             self.mbs_report_required_release = ogs_yaml_iter_bool(&mbs_iter);
                         else if (!strcmp(mbs_key, "report_ng_ran_failure"))
                             self.mbs_report_ng_ran_failure = ogs_yaml_iter_bool(&mbs_iter);
+                        else if (!strcmp(mbs_key, "n2_failure_list_in_response"))
+                            self.mbs_n2_failure_list_in_response = ogs_yaml_iter_bool(&mbs_iter);
                         else if (!strcmp(mbs_key, "restoration")) {
                             const char *v = ogs_yaml_iter_value(&mbs_iter);
 
@@ -4501,6 +4503,13 @@ void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer)
     ogs_free(transfer->tmgi.mbs_service_id);
     if (transfer->awaited)
         ogs_free(transfer->awaited);
+    if (transfer->failures) {
+        OpenAPI_lnode_t *node = NULL;
+
+        OpenAPI_list_for_each(transfer->failures, node)
+            OpenAPI_ran_failure_free(node->data);
+        OpenAPI_list_free(transfer->failures);
+    }
     ogs_free(transfer);
 }
 

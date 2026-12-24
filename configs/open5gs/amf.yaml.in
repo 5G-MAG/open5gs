@@ -318,8 +318,14 @@ amf:
 #    NG-RAN after this many seconds (TS 29.518 clause 5.6.2.5: "after some operator configurable time", by the
 #    procedure of TS 23.527 clause 8.3.2.2). No document gives a value: without it the AMF does not set the session up
 #    again.
+#
+#  o Multicast MBS sessions: the failures that the AMF knows when it answers an N2MessageTransfer with 200 OK (an NG-RAN node
+#    of the list of the MB-SMF that it cannot reach, an NG-RAN node that answered with a failure before the first success)
+#    are the failureList of that answer instead of a Notify request (TS 29.518 clause 5.7.2.2 allows either). A failure
+#    that comes after the answer is always notified. Default: false (the failures are notified).
 #  mbs:
 #    report_required_release: true
 #    restoration: amf
 #    reestablish_after: 60    # an example, not a default
 #    report_ng_ran_failure: true
+#    n2_failure_list_in_response: true

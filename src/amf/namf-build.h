@@ -52,6 +52,11 @@ bool amf_namf_ran_id_is_gnb(const amf_gnb_t *gnb, OpenAPI_global_ran_node_id_t *
  * (TS 29.518 V19.8.0 clause 5.7.2.3 and table 6.6.6.2.5-1, Notification: mbsSessionId, areaSessionId, failureList with the
  * ranId and the ranFailureCause of the failure, notifyCorrelationId). NULL when the node has no valid gNB ID.
  */
+/* The RanFailure of the NG-RAN node \p gnb that failed an N2 message of a multicast MBS session with the NGAP \p cause: its ranId
+ * and ranFailureCause (TS 29.518 V19.8.0 clause 6.6.6.2.6). NULL when the node ID is not known or the cause is not one of the
+ * five groups. The caller owns it. */
+OpenAPI_ran_failure_t *amf_namf_build_ran_failure(const amf_gnb_t *gnb, const NGAP_Cause_t *cause);
+
 ogs_sbi_request_t *amf_namf_build_mbs_comm_notify(
         const amf_mbs_comm_pending_t *pending, const amf_gnb_t *gnb, const NGAP_Cause_t *cause);
 

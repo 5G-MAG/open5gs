@@ -1254,8 +1254,11 @@ static ogs_pool_id_t response_stream[8];
 static int response_status[8];
 static OpenAPI_n2_information_transfer_result_e response_result[8];
 
+/* The failureList of the last response, as the JSON of its RanFailure items; NULL when the response had none */
+static char *response_failure_list;
+
 static void record_responder(ogs_pool_id_t stream_id, int status, OpenAPI_n2_information_transfer_result_e result,
-        uint64_t features)
+        uint64_t features, OpenAPI_list_t *failures)
 {
     (void)features;
     if (num_responses < (int)OGS_ARRAY_SIZE(response_stream)) {
@@ -1264,6 +1267,27 @@ static void record_responder(ogs_pool_id_t stream_id, int status, OpenAPI_n2_inf
         response_result[num_responses] = result;
     }
     num_responses++;
+    if (response_failure_list) {
+        ogs_free(response_failure_list);
+        response_failure_list = NULL;
+    }
+    if (failures && failures->count > 0) {
+        OpenAPI_mbs_n2_message_transfer_rsp_data_t data;
+        cJSON *json;
+        char *printed;
+
+        memset(&data, 0, sizeof(data));
+        data.result = result;
+        data.failure_list = failures;
+        json = OpenAPI_mbs_n2_message_transfer_rsp_data_convertToJSON(&data);
+        printed = json ? cJSON_PrintUnformatted(json) : NULL;
+        if (printed) {
+            response_failure_list = ogs_strdup(printed);
+            cJSON_free(printed);
+        }
+        if (json)
+            cJSON_Delete(json);
+    }
 }
 
 /* TS 29.518 V19.8.0 clause 5.7.2.2: "The AMF should respond success when it receives the first successful response from
@@ -1387,6 +1411,94 @@ static void test_n2_message_transfer_response_waits_for_the_ran(void)
     ogs_free(b);
 }
 
+/* TS 29.518 V19.8.0 clause 5.7.2.2: "the AMF shall report failure(s) of the N2 MBS related N2 procedure with an NG RAN node in this list by including the failureList IE in the"
+ *
+ * TS 29.518 V19.8.0 clause 6.6.6.2.6: "This IE shall be present if the AMF cannot deliver the MBS related N2 message to the NG-RAN node. (NOTE)"
+ *
+ * Case f3ea636e5fd2. With amf.mbs.n2_failure_list_in_response the failures that the AMF knows when it answers the N2MessageTransfer with
+ * the 200 OK (a node of the list that it cannot reach, a node that answered with a failure before the first success) are the failureList
+ * of that response, and are not notified besides; a failure that comes after the response is notified, as without the option. Without
+ * the option the 200 OK has no failureList and the failures are notified. */
+static void test_f3ea636e5fd2_the_200_ok_of_the_n2_message_transfer_carries_the_failure_list(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = make_gnb(0x100), *b = make_gnb(0x200);
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request;
+    ogs_pkbuf_t *pdu = ogs_pkbuf_alloc(NULL, 8);
+    const char *uri = "http://127.0.0.30:9999/namf-mbs-comm/v1/mbs-comm-notify";
+    const char *list = "[" RAN_ID_JSON("000100") "," RAN_ID_JSON("000500") "," RAN_ID_JSON("000200") "]";
+
+    ogs_pkbuf_put_data(pdu, "\x01\x02\x03\x04", 4);
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+    amf_namf_mbs_comm_set_transfer_responder(record_responder);
+    amf_namf_mbs_comm_set_notify_sender(record_notify_sender);
+    ogs_list_add(&amf_self()->gnb_list, a);
+    ogs_list_add(&amf_self()->gnb_list, b);
+    a->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    a->sctp.sock->fd = INVALID_SOCKET;
+    b->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    b->sctp.sock->fd = INVALID_SOCKET;
+    request = n2_message_transfer_request_ex("1", list, uri, NULL);
+    CHECK(request != NULL);
+
+    /* without the option: no failureList in the 200 OK, the node the AMF cannot reach is notified */
+    CHECK(!amf_self()->mbs_n2_failure_list_in_response);
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(31, request, &t1, pdu);
+    CHECK(num_notification == 1 && strstr(notification[0]->http.content, "000500") != NULL);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_status[0] == OGS_SBI_HTTP_STATUS_OK && response_failure_list == NULL);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    forget_notifications();
+
+    /* with it: the node it cannot reach, and the node that failed before the first success, are in the 200 OK; nothing is notified */
+    amf_self()->mbs_n2_failure_list_in_response = true;
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(32, request, &t1, pdu);
+    CHECK(num_notification == 0);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unknown_MBS_Session_ID);
+    CHECK(num_responses == 0 && num_notification == 0);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_stream[0] == 32 && response_status[0] == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(response_failure_list != NULL);
+    if (response_failure_list) {
+        CHECK(strstr(response_failure_list, "\"failureList\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"gNBValue\":\"000500\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"ranFailureIndication\":\"NG_RAN_NOT_REACHABLE\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"gNBValue\":\"000100\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"ranFailureCause\"") != NULL);
+        CHECK(strstr(response_failure_list, "\"gNBValue\":\"000200\"") == NULL);
+    }
+    CHECK(num_notification == 0);
+
+    /* a failure after the response is notified as before */
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(33, request, &t1, pdu);
+    CHECK(num_notification == 0);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_failure_list != NULL && strstr(response_failure_list, "000100") == NULL);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(num_notification == 1 && strstr(notification[0]->http.content, "000100") != NULL);
+    forget_notifications();
+    amf_self()->mbs_n2_failure_list_in_response = false;
+
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    if (response_failure_list) {
+        ogs_free(response_failure_list);
+        response_failure_list = NULL;
+    }
+    ogs_list_remove(&amf_self()->gnb_list, a);
+    ogs_list_remove(&amf_self()->gnb_list, b);
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    amf_namf_mbs_comm_set_transfer_responder(NULL);
+    amf_namf_mbs_comm_set_notify_sender(NULL);
+    ogs_pkbuf_free(pdu);
+    ogs_free(a->sctp.sock);
+    ogs_free(b->sctp.sock);
+    ogs_free(a);
+    ogs_free(b);
+}
+
 /* The shutdown of the AMF removes every context, with what each holds. */
 /* A request on /mbs-contexts, answered on a recorded stream */
 static struct {
@@ -1491,6 +1603,7 @@ int main(void)
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();
     test_n2_message_transfer_response_waits_for_the_ran();
+    test_f3ea636e5fd2_the_200_ok_of_the_n2_message_transfer_carries_the_failure_list();
     test_method_not_taken_by_an_mbs_broadcast_resource();
     test_final_frees_contexts();
 

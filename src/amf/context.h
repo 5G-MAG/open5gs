@@ -134,6 +134,11 @@ typedef struct amf_context_s {
      * session it served (TS 23.527 V18.6.0 cl. 8.3.3, optional to support); false unless configured. */
     bool            mbs_report_ng_ran_failure;
 
+    /* amf.mbs.n2_failure_list_in_response: the failures of the NG-RAN nodes of an N2MessageTransfer request that the AMF knows when it
+     * answers 200 OK are the failureList of the answer, not notified besides (TS 29.518 V19.8.0 cl. 5.7.2.2 allows either); false
+     * unless configured: the failures are notified. */
+    bool            mbs_n2_failure_list_in_response;
+
     /* Generator for unique identification */
     uint64_t        amf_ue_ngap_id; /* amf_ue_ngap_id generator */
 
@@ -1353,6 +1358,9 @@ typedef struct amf_mbs_comm_transfer_s {
     ogs_pool_id_t *awaited;
     int num_of_awaited;
     int max_num_of_awaited;
+
+    /* the failures (OpenAPI_ran_failure_t) that the 200 OK is to carry as its failureList, while it is not sent; NULL for none */
+    OpenAPI_list_t *failures;
 } amf_mbs_comm_transfer_t;
 
 void amf_context_init(void);
