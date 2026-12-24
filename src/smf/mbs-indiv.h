@@ -86,9 +86,15 @@ void smf_mbs_indiv_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
 bool smf_mbs_indiv_multicast_transport(smf_mbs_sess_t *mbs_sess);
 
 /* The DL PDRs for the data of the MBS session in the PFCP session of the PDU session: created (one per multicast QoS flow, each with the
- * QFI of the flow, the N3 FAR and the QER of the default QoS flow), and found. The number of PDRs is returned. */
+ * QFI of the flow, the N3 FAR and the QER of the associated QoS flow, or of the default QoS flow when the PDU session has none), and
+ * found. The number of PDRs is returned. */
 int smf_mbs_indiv_create_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_pdr_t **pdrs, int max);
 int smf_mbs_indiv_find_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_pdr_t **pdrs, int max);
+
+/* The QER of an associated QoS flow that a DL PDR of the MBS session's data has (the PDR of a QoS flow with none has the QER of the default QoS
+ * flow, and NULL is returned for it), and the removal of the PDR together with that QER */
+ogs_pfcp_qer_t *smf_mbs_indiv_own_qer(smf_sess_t *sess, const ogs_pfcp_pdr_t *pdr);
+void smf_mbs_indiv_pdr_remove(smf_sess_t *sess, ogs_pfcp_pdr_t *pdr);
 
 /* The N19mb DL tunnel of the UPF that the SMF gave to the MB-SMF for the MBS session; NULL when there is none */
 smf_mbs_n19mb_upf_t *smf_mbs_indiv_find_upf(smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node);

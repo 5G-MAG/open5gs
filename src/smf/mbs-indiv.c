@@ -22,6 +22,7 @@
 #include "mbs-n3mb.h"
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
+#include "mbs-qosflow.h"
 #include "mbs-charging.h"
 #include "n4mb-build.h"
 #include "n4mb-ids.h"
@@ -264,6 +265,47 @@ static void charging_urr_create(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_
     join->urr_id = urr->id;
 }
 
+/* The QER that carries the QFI of the associated QoS flow of the multicast QoS flow: the PDU session has one when it was given that flow
+ * (mbs-qosflow.h), and the data of the flow goes over it. A QoS flow the PDU session has no associated flow for (no QFI was free, or the
+ * flow is a GBR flow) goes over the QoS flow of the default QER.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+static ogs_pfcp_qer_t *associated_qer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, uint8_t mbs_qfi)
+{
+    smf_mbs_assoc_flow_t *assoc = smf_mbs_assoc_flow_find(sess, mbs_sess->tmgi, mbs_qfi);
+    ogs_pfcp_qer_t *qer = NULL;
+
+    if (!assoc || assoc->state == SMF_MBS_ASSOC_FLOW_TO_DELETE)
+        return NULL;
+
+    qer = ogs_pfcp_qer_add(&sess->pfcp);
+    if (!qer) {
+        ogs_warn("[%s:%d] MBS Session[%d]: no QER for the associated QoS flow[%d]", supi_of(sess), sess->psi, mbs_sess->index, assoc->qfi);
+        return NULL;
+    }
+    qer->qfi = assoc->qfi;
+    return qer;
+}
+
+/* The QER of a DL PDR that is the one of an associated QoS flow, and not the one of the default QoS flow; NULL for the latter */
+ogs_pfcp_qer_t *smf_mbs_indiv_own_qer(smf_sess_t *sess, const ogs_pfcp_pdr_t *pdr)
+{
+    smf_bearer_t *bearer = smf_default_bearer_in_sess(sess);
+
+    if (!pdr->qer || (bearer && pdr->qer == bearer->qer))
+        return NULL;
+    return pdr->qer;
+}
+
+/* The DL PDR goes, with the QER of its associated QoS flow (the Remove QER IE of the request is built before this) */
+void smf_mbs_indiv_pdr_remove(smf_sess_t *sess, ogs_pfcp_pdr_t *pdr)
+{
+    ogs_pfcp_qer_t *qer = smf_mbs_indiv_own_qer(sess, pdr);
+
+    ogs_pfcp_pdr_remove(pdr);
+    if (qer)
+        ogs_pfcp_qer_remove(qer);
+}
+
 int smf_mbs_indiv_create_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_pdr_t **pdrs, int max)
 {
     uint8_t id[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
@@ -297,7 +339,7 @@ int smf_mbs_indiv_create_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pf
         if (!pdr) {
             ogs_error("ogs_pfcp_pdr_add() failed");
             while (count-- > 0)
-                ogs_pfcp_pdr_remove(pdrs[count]);
+                smf_mbs_indiv_pdr_remove(sess, pdrs[count]);
             return 0;
         }
         pdrs[count] = pdr;
@@ -319,7 +361,11 @@ int smf_mbs_indiv_create_pdrs(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pf
         }
 
         if (flow) {
+            ogs_pfcp_qer_t *qer = associated_qer(sess, mbs_sess, flow->qfi);
+
             pdr->qfi = flow->qfi;
+            if (qer)
+                ogs_pfcp_pdr_associate_qer(pdr, qer);
             flow = ogs_list_next(flow);
         }
 
@@ -570,7 +616,7 @@ void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, 
             int i, n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
 
             for (i = 0; i < n; i++)
-                ogs_pfcp_pdr_remove(pdrs[i]);
+                smf_mbs_indiv_pdr_remove(sess, pdrs[i]);
             smf_mbs_indiv_charging_urr_drop(sess, mbs_sess);
             if (join)
                 join->n4_associated = false;

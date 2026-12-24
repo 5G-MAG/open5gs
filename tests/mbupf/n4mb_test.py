@@ -36,6 +36,9 @@ CAUSE_RULE_FAILURE, CAUSE_NO_RESOURCES, CAUSE_SERVICE_NOT_SUPPORTED, CAUSE_SYSTE
 CAUSE_RESTORATION_FAILURE = 86
 CAUSE_NO_RESOURCES = 75
 
+# QERs that a PFCP session holds (OGS_MAX_NUM_OF_QER, lib/pfcp/ogs-pfcp.h)
+MAX_QER = 16
+
 
 
 def ie(t, v):
@@ -2484,26 +2487,31 @@ def t_update_qer_that_is_not_valid_changes_nothing():
 @test
 def t_session_without_room_for_another_rule_answers_cause_75():
     """TS 29.244 cl. 8.2.1 (Cause), "No resources available": "This cause shall be returned to indicate a temporary
-    unavailability of resources to process the received request." A session holds a fixed number of QERs (4) and PDRs
-    (16): one more is refused, the daemon does not stop."""
-    # modification: flows 2 to 4 fit (QER 1 exists), the fifth QER does not
+    unavailability of resources to process the received request." A session holds a fixed number of QERs and PDRs
+    (MAX_QER and 16, OGS_MAX_NUM_OF_QER and OGS_MAX_NUM_OF_PDR in lib/pfcp/ogs-pfcp.h): one more is refused, the
+    daemon does not stop."""
+    # modification: flows 2 to MAX_QER fit (QER 1 exists), the next flow does not (it has a PDR, a FAR and a QER, the
+    # limit of each is 16)
     r = U.establish(smf_session(0xf4a1))
     s = accepted(r, 'session of the MB-SMF')
     try:
-        for n in (2, 3, 4):
+        for n in range(2, MAX_QER + 1):
             m = modify(s, *flow_rules(n, n, precedence=100 + n))
             assert m and cause(m) == CAUSE_ACCEPTED, 'flow %d: %s/%s' % (n, cause(m) if m else None, offending(m) if m else None)
-        m = modify(s, *flow_rules(5, 5, precedence=105))
-        assert U.alive(), 'the daemon stopped for the fifth QER'
-        assert m is not None and cause(m) == CAUSE_NO_RESOURCES, 'fifth QER: cause %s offending %s' % (cause(m) if m else None, offending(m) if m else None)
+        over = MAX_QER + 1
+        m = modify(s, *flow_rules(over, over, precedence=100 + over))
+        assert U.alive(), 'the daemon stopped for the QER number %d' % over
+        assert m is not None and cause(m) == CAUSE_NO_RESOURCES, 'QER %d: cause %s offending %s' % (over, cause(m) if m else None, offending(m) if m else None)
         assert tunnel_packet_qfi(r, 5000) == 1, 'a refused request changed the session'
         # the room is given back with the flow
-        m = modify(s, *removal(4))
+        m = modify(s, *removal(MAX_QER))
         assert m and cause(m) == CAUSE_ACCEPTED
-        m = modify(s, *flow_rules(5, 5, precedence=105))
+        m = modify(s, *flow_rules(over, over, precedence=100 + over))
         assert m and cause(m) == CAUSE_ACCEPTED, '%s/%s' % (cause(m) if m else None, offending(m) if m else None)
-        m = modify(s, *removal(5))
-        assert m and cause(m) == CAUSE_ACCEPTED
+        # flows 1 to 3 stay
+        for n in [over] + list(range(4, MAX_QER)):
+            m = modify(s, *removal(n))
+            assert m and cause(m) == CAUSE_ACCEPTED, 'removal of flow %d' % n
         # PDRs that share one FAR and QER: 16 fit, the 17th does not
         for n in range(10, 25):
             m = modify(s, pdr(pdr_id=n, precedence=1000 + n, pdi_extra=(ie(T_TE_ID, b'\x01'),)))
@@ -2515,12 +2523,13 @@ def t_session_without_room_for_another_rule_answers_cause_75():
         assert m is not None and cause(m) == CAUSE_NO_RESOURCES, 'PDR %d: cause %s' % (n, cause(m) if m else None)
     finally:
         U.delete(s)
-    # establishment: five PDRs with five QERs (the fifth Create QER does not fit in the message either)
-    pdrs = [pdr(pdr_id=n, precedence=10 * n, far_id=1, qer_id=n) for n in range(1, 6)]
-    r = U.establish([node_id(), fseid(0xf4a2)] + pdrs + [far()] + [qer(qer_id=n, qfi=n) for n in range(1, 6)] +
+    # establishment: MAX_QER PDRs, the last of them with the QER that is one too many (the Create QER that is one too many does not
+    # fit in the message either, and the PDR that names it has no QER)
+    pdrs = [pdr(pdr_id=n, precedence=10 * n, far_id=1, qer_id=n if n < MAX_QER else MAX_QER + 1) for n in range(1, MAX_QER + 1)]
+    r = U.establish([node_id(), fseid(0xf4a2)] + pdrs + [far()] + [qer(qer_id=n, qfi=n) for n in range(1, MAX_QER + 2)] +
                     [ie(T_CREATE_TE, [ie(T_TE_ID, b'\x01'), lit_choose()]), n4mb_ctrl()])
-    assert U.alive(), 'the daemon stopped for five QERs in an establishment'
-    assert r is not None and cause(r) != CAUSE_ACCEPTED, 'five QERs: cause %s' % (cause(r) if r else None)
+    assert U.alive(), 'the daemon stopped for %d QERs in an establishment' % (MAX_QER + 1)
+    assert r is not None and cause(r) != CAUSE_ACCEPTED, '%d QERs: cause %s' % (MAX_QER + 1, cause(r) if r else None)
 
 
 @test

@@ -878,7 +878,7 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
     ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_mbs_session_n4_ctrl_t ctrl;
     bool associate;
-    int i, n;
+    int i, k, n;
 
     ogs_assert(sess);
     ogs_assert(xact);
@@ -923,6 +923,16 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
         ogs_pfcp_pdrbuf_init();
         for (i = 0; i < n; i++)
             ogs_pfcp_build_create_pdr(&req->create_pdr[i], i, pdrs[i]);
+        /* The QER of each associated QoS flow, the one with its QFI that the DL PDR of the multicast QoS flow has.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        for (i = 0, k = 0; i < n; i++) {
+            ogs_pfcp_qer_t *qer = smf_mbs_indiv_own_qer(sess, pdrs[i]);
+
+            if (qer && k < OGS_ARRAY_SIZE(req->create_qer)) {
+                ogs_pfcp_build_create_qer(&req->create_qer[k], k, qer);
+                k++;
+            }
+        }
         ogs_pfcp_build_mbs_session_n4_control_information(&req->mbs_session_n4_control_information[0], &ctrl);
 
         /* The URR of the MBS charging, when the DL PDRs have one. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.4. */
@@ -945,8 +955,19 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
             req->remove_urr[0].urr_id.presence = 1;
             req->remove_urr[0].urr_id.u32 = urr->id;
         }
+        /* and the QER of each associated QoS flow */
+        for (i = 0, k = 0; i < n; i++) {
+            ogs_pfcp_qer_t *qer = smf_mbs_indiv_own_qer(sess, pdrs[i]);
+
+            if (qer && k < OGS_ARRAY_SIZE(req->remove_qer)) {
+                req->remove_qer[k].presence = 1;
+                req->remove_qer[k].qer_id.presence = 1;
+                req->remove_qer[k].qer_id.u32 = qer->id;
+                k++;
+            }
+        }
         for (i = 0; i < n; i++)
-            ogs_pfcp_pdr_remove(pdrs[i]);
+            smf_mbs_indiv_pdr_remove(sess, pdrs[i]);
         if (urr)
             smf_mbs_indiv_charging_urr_drop(sess, mbs_sess);
     }

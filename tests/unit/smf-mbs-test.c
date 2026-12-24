@@ -2227,20 +2227,30 @@ static void test_update(void)
         CHECK(flow->pdr && flow->pdr->far && flow->pdr->qer && flow->pdr->qer->qfi == flow->qfi);
     }
 
-    /* an update that does not fit leaves everything as it was: five flows are more than the QERs of a session */
+    /* an update that does not fit leaves everything as it was: more flows than the QERs of a session */
     {
-        int before = count_flows(mbs_sess);
-        int rules = ogs_list_count(&mbs_sess->pfcp.qer_list);
-        char *info_before = ogs_strdup(mbs_sess->mbs_serv_info_json);
+        int before, rules, num = 5;
+        char path[64], value[96];
+        char *info_before = NULL;
 
-        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/5",
-                "{\"mbsMedCompNum\":5,\"mbsQoSReq\":{\"5qi\":9}}") == SMF_MBS_UPDATE_OK);
-        CHECK(count_flows(mbs_sess) == before + 1);
-        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/6",
-                "{\"mbsMedCompNum\":6,\"mbsQoSReq\":{\"5qi\":9}}") == SMF_MBS_UPDATE_INSUFFICIENT_RESOURCES);
-        CHECK(count_flows(mbs_sess) == before + 1);
-        CHECK(ogs_list_count(&mbs_sess->pfcp.qer_list) == rules + 1);
-        CHECK(mbs_sess->mbs_serv_info_json && strstr(mbs_sess->mbs_serv_info_json, "\"6\"") == NULL);
+        while (count_flows(mbs_sess) < OGS_MAX_NUM_OF_QER) {
+            snprintf(path, sizeof(path), "/mbsServInfo/mbsMediaComps/%d", num);
+            snprintf(value, sizeof(value), "{\"mbsMedCompNum\":%d,\"mbsQoSReq\":{\"5qi\":9}}", num);
+            CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, path, value) == SMF_MBS_UPDATE_OK);
+            num++;
+        }
+        before = count_flows(mbs_sess);
+        rules = ogs_list_count(&mbs_sess->pfcp.qer_list);
+        info_before = ogs_strdup(mbs_sess->mbs_serv_info_json);
+
+        snprintf(path, sizeof(path), "/mbsServInfo/mbsMediaComps/%d", num);
+        snprintf(value, sizeof(value), "{\"mbsMedCompNum\":%d,\"mbsQoSReq\":{\"5qi\":9}}", num);
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, path, value) == SMF_MBS_UPDATE_INSUFFICIENT_RESOURCES);
+        CHECK(count_flows(mbs_sess) == before);
+        CHECK(ogs_list_count(&mbs_sess->pfcp.qer_list) == rules);
+        snprintf(value, sizeof(value), "\"%d\"", num);
+        CHECK(mbs_sess->mbs_serv_info_json && strstr(mbs_sess->mbs_serv_info_json, value) == NULL);
+        CHECK(mbs_sess->mbs_serv_info_json && info_before && strcmp(mbs_sess->mbs_serv_info_json, info_before) == 0);
         ogs_free(info_before);
     }
 
@@ -12930,6 +12940,85 @@ static void test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flow
     join_fixture_final(&f);
 }
 
+/* TS 29.244 V19.6.0 clause 5.34.3.2: “For each multicast QoS flow, the SMF may instruct the UPF to modify the QFI of downlink packets of the multicast QoS flow (received from the MB-UPF) to the QFI assigned by the SMF for the Associated (unicast) QoS flow, by associating a DL PDR including the QFI of the multicast QoS flow with a QER including the QFI IE set to the QFI of the Associated QoS flow.”
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “The NG-RAN forwards the multicast MBS session data to the UE via unicast (i.e. over the radio bearer(s) corresponding to the associated QoS flow(s) of the associated PDU Session).”
+ * A PDU session that has the associated QoS flows of the two multicast QoS flows is associated with the MBS session by two DL PDRs that carry the
+ * QFI of their multicast flow, each with a QER that is new in the request and has the QFI of the associated flow, and not the QER of the default
+ * QoS flow; the dissociation removes the QERs with the PDRs, and no QER is left. A multicast flow that has no associated flow of the PDU session
+ * (one that is to be deleted) keeps the QER of the default QoS flow. */
+static void test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows(void)
+{
+    indiv_fixture_t f;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_session_modification_request_t *req;
+    smf_mbs_assoc_flow_t *assoc[2];
+    int n_qers_before, i;
+
+    indiv_fixture_init(&f);
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    qosflow_session_arp(f.sess);
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    for (i = 0; i < 2; i++) {
+        assoc[i] = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.qfi[i]);
+        CHECK(assoc[i] != NULL);
+    }
+    if (!assoc[0] || !assoc[1]) {
+        indiv_fixture_final(&f);
+        return;
+    }
+    n_qers_before = ogs_list_count(&f.sess->pfcp.qer_list);
+
+    msg = indiv_request(f.sess, f.mbs_sess, true);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->create_pdr[0].presence && req->create_pdr[1].presence && !req->create_pdr[2].presence);
+        CHECK(req->create_qer[0].presence && req->create_qer[1].presence && !req->create_qer[2].presence);
+        for (i = 0; i < 2; i++) {
+            CHECK(req->create_pdr[i].pdi.qfi.presence && req->create_pdr[i].pdi.qfi.u8 == f.qfi[i]);
+            CHECK(req->create_qer[i].qos_flow_identifier.presence && req->create_qer[i].qos_flow_identifier.u8 == assoc[i]->qfi);
+            CHECK(assoc[i]->qfi != f.qfi[i] && assoc[i]->qfi != f.qos_flow->qfi);
+            CHECK(req->create_pdr[i].qer_id.presence && req->create_pdr[i].qer_id.u32 == req->create_qer[i].qer_id.u32);
+            CHECK(req->create_qer[i].qer_id.u32 != f.qos_flow->qer->id);
+        }
+        CHECK(req->create_qer[0].qer_id.u32 != req->create_qer[1].qer_id.u32);
+    }
+    CHECK((int)ogs_list_count(&f.sess->pfcp.qer_list) == n_qers_before + 2);
+
+    /* the PDRs go with their QERs, and the QER of the default QoS flow is not removed */
+    msg = indiv_request(f.sess, f.mbs_sess, false);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->remove_pdr[0].presence && req->remove_pdr[1].presence && !req->remove_pdr[2].presence);
+        CHECK(req->remove_qer[0].presence && req->remove_qer[1].presence && !req->remove_qer[2].presence);
+        CHECK(req->remove_qer[0].qer_id.u32 != f.qos_flow->qer->id && req->remove_qer[1].qer_id.u32 != f.qos_flow->qer->id);
+        CHECK(!req->create_qer[0].presence);
+    }
+    CHECK((int)ogs_list_count(&f.sess->pfcp.qer_list) == n_qers_before);
+
+    /* the associated flow of the second multicast flow is on its way out: that flow goes over the default QoS flow */
+    assoc[1]->state = SMF_MBS_ASSOC_FLOW_TO_DELETE;
+    msg = indiv_request(f.sess, f.mbs_sess, true);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->create_qer[0].presence && !req->create_qer[1].presence);
+        CHECK(req->create_qer[0].qos_flow_identifier.u8 == assoc[0]->qfi);
+        CHECK(req->create_pdr[0].qer_id.u32 == req->create_qer[0].qer_id.u32);
+        CHECK(req->create_pdr[1].qer_id.presence && req->create_pdr[1].qer_id.u32 == f.qos_flow->qer->id);
+    }
+    msg = indiv_request(f.sess, f.mbs_sess, false);
+    CHECK(msg != NULL);
+    if (msg)
+        CHECK(msg->pfcp_session_modification_request.remove_qer[0].presence && !msg->pfcp_session_modification_request.remove_qer[1].presence);
+    CHECK((int)ogs_list_count(&f.sess->pfcp.qer_list) == n_qers_before);
+
+    smf_mbs_assoc_flows_leave(f.sess, f.mbs_sess->tmgi);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    indiv_fixture_final(&f);
+}
+
 /*
  * The SMF as the consumer of the context of a multicast MBS session of another MB-SMF (mbs-ctxcons.h).
  *
@@ -16266,6 +16355,7 @@ int main(void)
     test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_multicast();
     test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multicast();
     test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows();
+    test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
     test_mbs_security_nas_container();
     test_mbs_start_time();
     test_context_status_consumer_request();
