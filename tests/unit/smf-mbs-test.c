@@ -3408,8 +3408,8 @@ static void test_ip_multicast_addressing_info_layout(void)
     msg = build_and_parse_establishment(mbs_sess);
     CHECK(msg != NULL);
     if (msg) {
-        group = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info.ip_multicast_address;
-        source = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info.source_ip_address;
+        group = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info[0].ip_multicast_address;
+        source = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info[0].source_ip_address[0];
         CHECK(group->presence && group->len == 17);
         CHECK(group->len == 17 && ((uint8_t *)group->data)[0] == 0x01 && memcmp((uint8_t *)group->data + 1, v6_group, 16) == 0);
         CHECK(source->presence && source->len == 17);
@@ -3426,8 +3426,8 @@ static void test_ip_multicast_addressing_info_layout(void)
     if (msg) {
         static const uint8_t g4[4] = { 232, 1, 2, 3 }, s4[4] = { 10, 0, 0, 9 };
 
-        group = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info.ip_multicast_address;
-        source = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info.source_ip_address;
+        group = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info[0].ip_multicast_address;
+        source = &msg->pfcp_session_establishment_request.create_pdr[0].pdi.ip_multicast_addressing_info[0].source_ip_address[0];
         CHECK(group->len == 5 && ((uint8_t *)group->data)[0] == 0x02 && memcmp((uint8_t *)group->data + 1, g4, 4) == 0);
         CHECK(source->len == 5 && ((uint8_t *)source->data)[0] == 0x02 && memcmp((uint8_t *)source->data + 1, s4, 4) == 0);
     }

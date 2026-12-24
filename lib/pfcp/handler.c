@@ -539,44 +539,133 @@ int ogs_pfcp_check_sdf_filters(const ogs_pfcp_tlv_pdi_t *pdi)
 }
 
 /*
- * The IP multicast address(es) of a request replace the ones the PDR had, no part of the earlier ones stays.
+ * The IP Multicast Addressing Info IEs of a request are valid when each address and each source specific address of them decodes
+ * (the flags of the IE and its length agree).
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.137.
+ */
+static int check_ip_multicast_addressing_info(
+        const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info,
+        uint8_t *cause_value, uint16_t *offending_ie_value)
+{
+    int i, j;
+    ogs_pfcp_decoded_ip_multicast_address_t group;
+    ogs_pfcp_decoded_source_ip_address_t source;
+
+    for (i = 0; i < OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW; i++) {
+        if (!info[i].presence)
+            continue;
+
+        if (info[i].ip_multicast_address.presence &&
+            ogs_pfcp_parse_ip_multicast_address(
+                &group, &info[i].ip_multicast_address) < 0) {
+            *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+            *offending_ie_value = OGS_PFCP_IP_MULTICAST_ADDRESS_TYPE;
+            return OGS_ERROR;
+        }
+
+        for (j = 0; j < OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE; j++) {
+            if (info[i].source_ip_address[j].presence &&
+                ogs_pfcp_parse_source_ip_address(
+                    &source, &info[i].source_ip_address[j]) < 0) {
+                *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+                *offending_ie_value = OGS_PFCP_SOURCE_IP_ADDRESS_TYPE;
+                return OGS_ERROR;
+            }
+        }
+    }
+
+    return OGS_OK;
+}
+
+/*
+ * The IP multicast address(es) of a request replace the ones the PDR had, no part of the earlier ones stays; each IE of the request
+ * is one flow of the PDR, with its source specific addresses. The addresses are kept in the slots of the structures of
+ * the types (an IPv6 address apart from an IPv4 address), as the encoders read them. The IEs are valid (check_ip_multicast_addressing_info()).
  * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.2.
  */
 static void store_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr,
         const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info)
 {
+    int i, j;
+    bool replaced = false;
+
     ogs_assert(pdr);
     ogs_assert(info);
 
-    if (!info->presence)
-        return;
+    for (i = 0; i < OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW; i++) {
+        ogs_pfcp_ip_multicast_addressing_info_t *flow = NULL;
 
-    memset(&pdr->ip_multicast_addressing_info, 0,
-            sizeof(pdr->ip_multicast_addressing_info));
+        if (!info[i].presence)
+            continue;
 
-    if (info->ip_multicast_address.presence) {
-        pdr->ip_multicast_addressing_info.ip_multicast_address_len =
-            ogs_min(info->ip_multicast_address.len,
-                    sizeof(pdr->ip_multicast_addressing_info.ip_multicast_address));
+        if (!replaced) {
+            ogs_pfcp_pdr_clear_ip_multicast_addressing_info(pdr);
+            replaced = true;
+        }
 
-        memcpy(&pdr->ip_multicast_addressing_info.ip_multicast_address,
-            info->ip_multicast_address.data,
-            pdr->ip_multicast_addressing_info.ip_multicast_address_len);
+        flow = ogs_pfcp_pdr_add_ip_multicast_addressing_info(pdr);
+        if (!flow)
+            return;
+
+        if (info[i].ip_multicast_address.presence) {
+            ogs_pfcp_decoded_ip_multicast_address_t group;
+            ogs_pfcp_ip_multicast_address_t *address =
+                &flow->ip_multicast_address;
+
+            if (ogs_pfcp_parse_ip_multicast_address(
+                    &group, &info[i].ip_multicast_address) < 0)
+                continue;
+
+            address->a = group.any;
+            address->r = group.range;
+            if (group.start.ipv4) {
+                address->v4 = 1;
+                address->s_ipv4_addr = group.start.addr;
+            }
+            if (group.start.ipv6) {
+                address->v6 = 1;
+                memcpy(address->s_ipv6_addr, group.start.addr6, OGS_IPV6_LEN);
+            }
+            if (group.range && group.end.ipv4)
+                address->e_ipv4_addr = group.end.addr;
+            if (group.range && group.end.ipv6)
+                memcpy(address->e_ipv6_addr, group.end.addr6, OGS_IPV6_LEN);
+
+            flow->ip_multicast_address_len = info[i].ip_multicast_address.len;
+        }
+
+        for (j = 0; j < OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE; j++) {
+            ogs_pfcp_decoded_source_ip_address_t source;
+            ogs_pfcp_source_ip_address_t *address = NULL;
+
+            if (!info[i].source_ip_address[j].presence)
+                continue;
+
+            if (ogs_pfcp_parse_source_ip_address(
+                    &source, &info[i].source_ip_address[j]) < 0)
+                continue;
+
+            address = &flow->source_ip_address[
+                        flow->num_of_source_ip_address].addr;
+            if (source.addr.ipv4) {
+                address->v4 = 1;
+                address->ipv4_addr = source.addr.addr;
+            }
+            if (source.addr.ipv6) {
+                address->v6 = 1;
+                memcpy(address->ipv6_addr, source.addr.addr6, OGS_IPV6_LEN);
+            }
+            if (source.has_mask_prefix_len) {
+                address->mpl = 1;
+                address->mask_prefix_len = source.mask_prefix_len;
+            }
+
+            flow->source_ip_address[
+                flow->num_of_source_ip_address].len =
+                    info[i].source_ip_address[j].len;
+            flow->num_of_source_ip_address++;
+        }
     }
-
-    if (info->source_ip_address.presence) {
-        pdr->ip_multicast_addressing_info.source_ip_address_len =
-            ogs_min(info->source_ip_address.len,
-                sizeof(pdr->ip_multicast_addressing_info.source_ip_address));
-
-        memcpy(&pdr->ip_multicast_addressing_info.source_ip_address,
-            info->source_ip_address.data,
-            pdr->ip_multicast_addressing_info.source_ip_address_len);
-    }
-
-    pdr->ip_multicast_addressing_info_len =
-        pdr->ip_multicast_addressing_info.ip_multicast_address_len +
-        pdr->ip_multicast_addressing_info.source_ip_address_len;
 }
 
 ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
@@ -622,6 +711,13 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         ogs_error("No Source Interface in PDI");
         *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
         *offending_ie_value = OGS_PFCP_SOURCE_INTERFACE_TYPE;
+        return NULL;
+    }
+
+    if (check_ip_multicast_addressing_info(
+            message->pdi.ip_multicast_addressing_info,
+            cause_value, offending_ie_value) != OGS_OK) {
+        ogs_error("The IP Multicast Addressing Info of the PDR is not valid");
         return NULL;
     }
 
@@ -1007,7 +1103,7 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
 
     // IP Multicast Addressing Info in PDI IE
     store_ip_multicast_addressing_info(
-            pdr, &message->pdi.ip_multicast_addressing_info);
+            pdr, message->pdi.ip_multicast_addressing_info);
 
     return pdr;
 }
@@ -1089,6 +1185,13 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         ogs_error("Cannot find PDR-ID[%d] in PDR", message->pdr_id.u16);
         *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
         *offending_ie_value = OGS_PFCP_PDR_ID_TYPE;
+        return NULL;
+    }
+
+    if (check_ip_multicast_addressing_info(
+            message->ip_multicast_addressing_info,
+            cause_value, offending_ie_value) != OGS_OK) {
+        ogs_error("The IP Multicast Addressing Info of the PDR is not valid");
         return NULL;
     }
 
@@ -1283,7 +1386,7 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
     }
 
     store_ip_multicast_addressing_info(
-            pdr, &message->ip_multicast_addressing_info);
+            pdr, message->ip_multicast_addressing_info);
 
     /* TS 29.244 table 7.5.4.2-1: URR IDs in the Update PDR replace the URRs of the PDR */
     if (message->urr_id[0].presence) {

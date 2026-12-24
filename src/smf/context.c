@@ -6057,45 +6057,52 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
 
     // For the PDR in MBS
     if (mbs_sess->ssm) {
+        ogs_pfcp_ip_multicast_addressing_info_t *flow =
+            ogs_pfcp_pdr_add_ip_multicast_addressing_info(dl_pdr);
+        ogs_assert(flow);
+
         // TODO (borieher): Add support for IP ranges
         // SSM from the AF
         if (mbs_sess->ssm->dest_ip_addr.ipv4) {
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.octet5 = 0;
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.v4 = 1;
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.s_ipv4_addr = mbs_sess->ssm->dest_ip_addr.addr;
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address_len =
-                sizeof(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.octet5) +
-                sizeof(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.s_ipv4_addr);
+            flow->ip_multicast_address.octet5 = 0;
+            flow->ip_multicast_address.v4 = 1;
+            flow->ip_multicast_address.s_ipv4_addr = mbs_sess->ssm->dest_ip_addr.addr;
+            flow->ip_multicast_address_len =
+                sizeof(flow->ip_multicast_address.octet5) +
+                sizeof(flow->ip_multicast_address.s_ipv4_addr);
         } else if (mbs_sess->ssm->dest_ip_addr.ipv6) {
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.octet5 = 0;
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address.v6 = 1;
-            memcpy(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.s_ipv6_addr,
+            flow->ip_multicast_address.octet5 = 0;
+            flow->ip_multicast_address.v6 = 1;
+            memcpy(flow->ip_multicast_address.s_ipv6_addr,
                 mbs_sess->ssm->dest_ip_addr.addr6, OGS_IPV6_LEN);
-            dl_pdr->ip_multicast_addressing_info.ip_multicast_address_len =
-                sizeof(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.octet5) +
-                sizeof(dl_pdr->ip_multicast_addressing_info.ip_multicast_address.s_ipv6_addr);
+            flow->ip_multicast_address_len =
+                sizeof(flow->ip_multicast_address.octet5) +
+                sizeof(flow->ip_multicast_address.s_ipv6_addr);
         }
 
         // AF source IP address
         if (mbs_sess->ssm->src_ip_addr.ipv4) {
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.octet5 = 0;
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.v4 = 1;
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.ipv4_addr = mbs_sess->ssm->src_ip_addr.addr;
-            dl_pdr->ip_multicast_addressing_info.source_ip_address_len =
-                sizeof(dl_pdr->ip_multicast_addressing_info.source_ip_address.octet5) +
-                sizeof(dl_pdr->ip_multicast_addressing_info.source_ip_address.ipv4_addr);
+            flow->source_ip_address[0].addr.octet5 = 0;
+            flow->source_ip_address[0].addr.v4 = 1;
+            flow->source_ip_address[0].addr.ipv4_addr = mbs_sess->ssm->src_ip_addr.addr;
+            flow->source_ip_address[0].len =
+                sizeof(flow->source_ip_address[0].addr.octet5) +
+                sizeof(flow->source_ip_address[0].addr.ipv4_addr);
+            flow->num_of_source_ip_address = 1;
         } else if(mbs_sess->ssm->src_ip_addr.ipv6) {
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.octet5 = 0;
-            dl_pdr->ip_multicast_addressing_info.source_ip_address.v6 = 1;
-            memcpy(dl_pdr->ip_multicast_addressing_info.source_ip_address.ipv6_addr,
+            flow->source_ip_address[0].addr.octet5 = 0;
+            flow->source_ip_address[0].addr.v6 = 1;
+            memcpy(flow->source_ip_address[0].addr.ipv6_addr,
                 mbs_sess->ssm->src_ip_addr.addr6, OGS_IPV6_LEN);
-            dl_pdr->ip_multicast_addressing_info.source_ip_address_len =
-                sizeof(dl_pdr->ip_multicast_addressing_info.source_ip_address.octet5) +
-                sizeof(dl_pdr->ip_multicast_addressing_info.source_ip_address.ipv6_addr);
+            flow->source_ip_address[0].len =
+                sizeof(flow->source_ip_address[0].addr.octet5) +
+                sizeof(flow->source_ip_address[0].addr.ipv6_addr);
+            flow->num_of_source_ip_address = 1;
         }
 
-        dl_pdr->ip_multicast_addressing_info_len = dl_pdr->ip_multicast_addressing_info.ip_multicast_address_len +
-            dl_pdr->ip_multicast_addressing_info.source_ip_address_len;
+        /* a session of no SSM address has no IP Multicast Addressing Info */
+        if (!flow->ip_multicast_address_len && !flow->num_of_source_ip_address)
+            ogs_pfcp_pdr_clear_ip_multicast_addressing_info(dl_pdr);
     }
 
     /* FAR */

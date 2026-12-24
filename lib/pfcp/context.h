@@ -153,6 +153,24 @@ typedef struct ogs_pfcp_object_s {
 typedef struct ogs_pfcp_sess_s ogs_pfcp_sess_t;
 #define OGS_PFCP_MAX_RTP_PAYLOAD_TYPE   16
 
+/*
+ * The IP Multicast Addressing Info IEs of a PDR, one for each IP multicast flow (or set of flows), each with the source specific
+ * addresses of the flow. The 8 and 8 are the room of the repeated IEs in the message (ogs_tlv_desc_more8).
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2.
+ */
+#define OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW       8
+#define OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE     8
+
+typedef struct ogs_pfcp_ip_multicast_addressing_info_s {
+    ogs_pfcp_ip_multicast_address_t ip_multicast_address;
+    int                             ip_multicast_address_len;
+    struct {
+        ogs_pfcp_source_ip_address_t    addr;
+        int                             len;
+    } source_ip_address[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE];
+    int                             num_of_source_ip_address;
+} ogs_pfcp_ip_multicast_addressing_info_t;
+
 typedef struct ogs_pfcp_pdr_s ogs_pfcp_pdr_t;
 typedef struct ogs_pfcp_far_s ogs_pfcp_far_t;
 typedef struct ogs_pfcp_urr_s ogs_pfcp_urr_t;
@@ -262,14 +280,9 @@ typedef struct ogs_pfcp_pdr_s {
 
     ogs_list_t              rule_list;      /* Rule List */
 
-    /* PDI IP Multicast Addressing Info grouped IE */
-    struct {
-        ogs_pfcp_ip_multicast_address_t ip_multicast_address;
-        int                             ip_multicast_address_len;
-        ogs_pfcp_source_ip_address_t    source_ip_address;
-        int                             source_ip_address_len;
-    } ip_multicast_addressing_info;
-    int                     ip_multicast_addressing_info_len;
+    /* PDI IP Multicast Addressing Info grouped IEs, one for each IP multicast flow; the room is allocated with the first one */
+    ogs_pfcp_ip_multicast_addressing_info_t *ip_multicast_addressing_info;
+    int                     num_of_ip_multicast_addressing_info;
 
     /* Related Context */
     ogs_pfcp_sess_t         *sess;
@@ -618,6 +631,11 @@ void ogs_pfcp_pdr_associate_far(ogs_pfcp_pdr_t *pdr, ogs_pfcp_far_t *far);
 void ogs_pfcp_pdr_associate_urr(ogs_pfcp_pdr_t *pdr, ogs_pfcp_urr_t *urr);
 void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
 void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr);
+
+/* The next free IP Multicast Addressing Info of the PDR (zeroed), or NULL when the PDR has all of them */
+ogs_pfcp_ip_multicast_addressing_info_t *ogs_pfcp_pdr_add_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr);
+/* The PDR has none of them any more */
+void ogs_pfcp_pdr_clear_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr);
 void ogs_pfcp_pdr_remove_all(ogs_pfcp_sess_t *sess);
 
 ogs_pfcp_far_t *ogs_pfcp_far_add(ogs_pfcp_sess_t *sess);

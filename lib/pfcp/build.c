@@ -297,8 +297,11 @@ static struct {
         uint8_t payload_type[OGS_PFCP_MAX_RTP_PAYLOAD_TYPE];
         uint8_t payload_format;
     } protocol_description;
-    uint8_t ip_multicast_address[OGS_PFCP_IP_MULTICAST_ADDRESS_MAX_LEN];
-    uint8_t source_ip_address[OGS_PFCP_SOURCE_IP_ADDRESS_MAX_LEN];
+    struct {
+        uint8_t ip_multicast_address[OGS_PFCP_IP_MULTICAST_ADDRESS_MAX_LEN];
+        uint8_t source_ip_address[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_SOURCE]
+                                 [OGS_PFCP_SOURCE_IP_ADDRESS_MAX_LEN];
+    } ip_multicast[OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW];
     uint16_t area_session_id;
 } pdrbuf[OGS_MAX_NUM_OF_PDR];
 
@@ -511,34 +514,38 @@ void ogs_pfcp_build_create_pdr(
         message->qer_id.u32 = pdr->qer->id;
     }
 
-    // IP Multicast Addressing Info in PDI IE. The IEs are encoded as TS 29.244 V18.10.0 figures 8.2.137-1 and
-    // 8.2.138-1 draw them, not copied from the structure, which holds an IPv6 address after the IPv4 one.
-    if (pdr->ip_multicast_addressing_info_len) {
-        int16_t len;
+    // IP Multicast Addressing Info in PDI IE, one for each flow of the PDR. The IEs are encoded as TS 29.244 V18.10.0 figures
+    // 8.2.137-1 and 8.2.138-1 draw them, not copied from the structure, which holds an IPv6 address after the IPv4 one.
+    for (j = 0; j < pdr->num_of_ip_multicast_addressing_info; j++) {
+        const ogs_pfcp_ip_multicast_addressing_info_t *flow =
+            &pdr->ip_multicast_addressing_info[j];
+        ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *ie =
+            &message->pdi.ip_multicast_addressing_info[j];
+        int16_t flen;
+        int k, n = 0;
 
-        message->pdi.ip_multicast_addressing_info.presence = 1;
+        ie->presence = 1;
 
-        if (pdr->ip_multicast_addressing_info.ip_multicast_address_len) {
-            len = ogs_pfcp_build_ip_multicast_address(
-                    pdrbuf[i].ip_multicast_address, &pdr->ip_multicast_addressing_info.ip_multicast_address);
-            if (len > 0) {
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.presence = 1;
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.data =
-                        pdrbuf[i].ip_multicast_address;
-                message->pdi.ip_multicast_addressing_info.ip_multicast_address.len = len;
+        if (flow->ip_multicast_address_len) {
+            flen = ogs_pfcp_build_ip_multicast_address(
+                    pdrbuf[i].ip_multicast[j].ip_multicast_address, &flow->ip_multicast_address);
+            if (flen > 0) {
+                ie->ip_multicast_address.presence = 1;
+                ie->ip_multicast_address.data = pdrbuf[i].ip_multicast[j].ip_multicast_address;
+                ie->ip_multicast_address.len = flen;
             } else {
                 ogs_error("The IP Multicast Address of PDR [%d] cannot be encoded", pdr->id);
             }
         }
 
-        if (pdr->ip_multicast_addressing_info.source_ip_address_len) {
-            len = ogs_pfcp_build_source_ip_address(
-                    pdrbuf[i].source_ip_address, &pdr->ip_multicast_addressing_info.source_ip_address);
-            if (len > 0) {
-                message->pdi.ip_multicast_addressing_info.source_ip_address.presence = 1;
-                message->pdi.ip_multicast_addressing_info.source_ip_address.data =
-                        pdrbuf[i].source_ip_address;
-                message->pdi.ip_multicast_addressing_info.source_ip_address.len = len;
+        for (k = 0; k < flow->num_of_source_ip_address; k++) {
+            flen = ogs_pfcp_build_source_ip_address(
+                    pdrbuf[i].ip_multicast[j].source_ip_address[k], &flow->source_ip_address[k].addr);
+            if (flen > 0) {
+                ie->source_ip_address[n].presence = 1;
+                ie->source_ip_address[n].data = pdrbuf[i].ip_multicast[j].source_ip_address[k];
+                ie->source_ip_address[n].len = flen;
+                n++;
             } else {
                 ogs_error("The Source IP Address of PDR [%d] cannot be encoded", pdr->id);
             }

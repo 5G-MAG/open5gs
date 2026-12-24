@@ -1733,6 +1733,46 @@ void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
     pdr->qer = qer;
 }
 
+ogs_pfcp_ip_multicast_addressing_info_t *ogs_pfcp_pdr_add_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr)
+{
+    ogs_pfcp_ip_multicast_addressing_info_t *info = NULL;
+
+    ogs_assert(pdr);
+
+    if (!pdr->ip_multicast_addressing_info) {
+        pdr->ip_multicast_addressing_info = ogs_calloc(
+                OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW, sizeof(*info));
+        if (!pdr->ip_multicast_addressing_info) {
+            ogs_error("ogs_calloc() failed");
+            return NULL;
+        }
+    }
+
+    if (pdr->num_of_ip_multicast_addressing_info >=
+            OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW) {
+        ogs_error("PDR[%d] has all the IP Multicast Addressing Info it can hold",
+                pdr->id);
+        return NULL;
+    }
+
+    info = &pdr->ip_multicast_addressing_info[
+        pdr->num_of_ip_multicast_addressing_info++];
+    memset(info, 0, sizeof(*info));
+
+    return info;
+}
+
+void ogs_pfcp_pdr_clear_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr)
+{
+    ogs_assert(pdr);
+
+    if (pdr->ip_multicast_addressing_info)
+        memset(pdr->ip_multicast_addressing_info, 0,
+                OGS_PFCP_MAX_NUM_OF_IP_MULTICAST_FLOW *
+                sizeof(*pdr->ip_multicast_addressing_info));
+    pdr->num_of_ip_multicast_addressing_info = 0;
+}
+
 void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr)
 {
     int i;
@@ -1762,6 +1802,9 @@ void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr)
 
     if (pdr->dnn)
         ogs_free(pdr->dnn);
+
+    if (pdr->ip_multicast_addressing_info)
+        ogs_free(pdr->ip_multicast_addressing_info);
 
     if (pdr->id_node)
         ogs_pool_free(&pdr->sess->pdr_id_pool, pdr->id_node);

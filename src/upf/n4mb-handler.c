@@ -129,15 +129,28 @@ static int _open_udp_tunnel(upf_mbs_sess_t *mbs_sess, ogs_sockaddr_t *bind_addre
  * Returns OGS_ERROR with the Offending IE set if an IE is not valid or the Traffic Endpoint ID is unknown.
  */
 static int _decode_addressing_info(
-        const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info,
+        const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *infos,
         bool *has_dest, ogs_pfcp_decoded_ip_multicast_address_t *dest,
         bool *has_src, ogs_pfcp_decoded_source_ip_address_t *src, uint16_t *offending_ie_value)
 {
+    const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info = &infos[0];
+
     *has_dest = false;
     *has_src = false;
 
     if (!info->presence)
         return OGS_OK;
+
+    /* Over N4mb the IE is the SSM of the MBS session, a single multicast address and a single source: the several IEs of
+     * the N4 flows have no meaning there. Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
+    if (infos[1].presence) {
+        *offending_ie_value = OGS_PFCP_IP_MULTICAST_ADDRESSING_INFO_WITHIN_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE;
+        return OGS_ERROR;
+    }
+    if (info->source_ip_address[1].presence) {
+        *offending_ie_value = OGS_PFCP_SOURCE_IP_ADDRESS_TYPE;
+        return OGS_ERROR;
+    }
 
     if (info->ip_multicast_address.presence) {
         if (ogs_pfcp_parse_ip_multicast_address(dest, &info->ip_multicast_address) < 0) {
@@ -146,8 +159,8 @@ static int _decode_addressing_info(
         }
         *has_dest = true;
     }
-    if (info->source_ip_address.presence) {
-        if (ogs_pfcp_parse_source_ip_address(src, &info->source_ip_address) < 0) {
+    if (info->source_ip_address[0].presence) {
+        if (ogs_pfcp_parse_source_ip_address(src, &info->source_ip_address[0]) < 0) {
             *offending_ie_value = OGS_PFCP_SOURCE_IP_ADDRESS_TYPE;
             return OGS_ERROR;
         }
@@ -185,7 +198,7 @@ static int _decode_pdr_addressing(const ogs_pfcp_session_establishment_request_t
     const ogs_pfcp_tlv_create_pdr_t *cpdr = &req->create_pdr[pdr_index];
     const ogs_pfcp_tlv_create_traffic_endpoint_t *te = &req->create_traffic_endpoint;
     const ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t *info =
-        &cpdr->pdi.ip_multicast_addressing_info;
+        cpdr->pdi.ip_multicast_addressing_info;
 
     *has_dest = false;
     *has_src = false;
@@ -198,7 +211,7 @@ static int _decode_pdr_addressing(const ogs_pfcp_session_establishment_request_t
             *offending_ie_value = OGS_PFCP_TRAFFIC_ENDPOINT_ID_TYPE;
             return OGS_ERROR;
         }
-        info = &te->ip_multicast_addressing_info;
+        info = te->ip_multicast_addressing_info;
     }
 
     return _decode_addressing_info(info, has_dest, dest, has_src, src, offending_ie_value);
@@ -1345,7 +1358,7 @@ static int _check_flow_pdi(upf_mbs_sess_t *mbs_sess, const ogs_pfcp_tlv_pdi_t *p
             (pdi->traffic_endpoint_id.len < 1 || !mbs_sess->traffic_endpoint_id_presence ||
              *(const uint8_t *)pdi->traffic_endpoint_id.data != mbs_sess->traffic_endpoint_id))
         FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, OGS_PFCP_TRAFFIC_ENDPOINT_ID_TYPE);
-    if (_decode_addressing_info(&pdi->ip_multicast_addressing_info, &has_dest, &dest, &has_src, &src,
+    if (_decode_addressing_info(pdi->ip_multicast_addressing_info, &has_dest, &dest, &has_src, &src,
                 offending_ie_value) != OGS_OK)
         FAIL(OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT, *offending_ie_value);
     if (_check_addressing_members(has_dest, has_src, cause_value, offending_ie_value) != OGS_OK)
