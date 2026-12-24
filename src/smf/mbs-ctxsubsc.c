@@ -23,6 +23,7 @@
 #include "mbs-update.h"
 #include "mbs-security.h"
 #include "nmbsmf-handler.h"
+#include "mbs-redirect.h"
 #include "sbi-path.h"
 
 uint32_t smf_mbs_ctx_subsc_events_from_list(OpenAPI_list_t *event_list, uint32_t *one_time, uint32_t *immediate,
@@ -617,6 +618,10 @@ bool smf_nmbsmf_handle_context_status_subscribe(ogs_sbi_stream_t *stream, ogs_sb
 
     mbs_sess = find_session(request->mbs_session_id);
     if (!mbs_sess) {
+        /* Why: the MB-SMF that is told of another one of its NF set that holds the session redirects the request there.
+         * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.3.6.3.1. */
+        if (smf_mbs_redirect_answer(stream, message, false))
+            return false;
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message, "Not Found",
                 "Requested MBS Session ContextStatusSubscribe failed, the multicast MBS session is not known",
                 NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION);

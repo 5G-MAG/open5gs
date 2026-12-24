@@ -962,6 +962,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     mbs_ctx_subsc = smf_mbs_ctx_subsc_find_by_id(sbi_message.h.resource.component[3]);
                     if (!mbs_ctx_subsc) {
                         ogs_warn("Not found [%s]", sbi_message.h.uri);
+                        if (smf_mbs_redirect_answer(stream, &sbi_message, false))
+                            break;
                         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
                                 &sbi_message, "Not Found", "Unknown MBS context subscription", NULL);
                         break;
