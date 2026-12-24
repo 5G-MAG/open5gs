@@ -44,6 +44,10 @@ typedef struct smf_mbs_pcc_failure_s {
 typedef struct smf_mbs_pcc_result_s {
     ogs_list_t failures;                /* smf_mbs_pcc_failure_t */
     smf_mbs_flow_change_t flow_change;  /* what the new binding changed in the MBS QoS flows */
+    /* A change whose flows that go and flows that come do not fit one N4mb Session Modification Request is made in two: this one,
+     * the flows that go (and those that stay with other parameters), is sent first, and flow_change, the flows that come, after it */
+    bool has_flow_change_first;
+    smf_mbs_flow_change_t flow_change_first;
     bool flows_changed;                 /* the MBS QoS flows of the session are other than before */
     bool decision_applied;              /* the rules of the decision are those of the session now */
 } smf_mbs_pcc_result_t;

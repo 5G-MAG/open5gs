@@ -918,6 +918,32 @@ static bool install_attempt(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decisio
     }
     flows_free(&bound);
 
+    /* Why: the removal of rules does not fail because the flows that the session returns to do not fit: the flows of the MBS service
+     * information that the PFCP session can hold are made, those that it cannot are not, and the decision is reported as failed
+     * for them.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+    if (removals_only) {
+        bool dropped = false;
+
+        while (smf_mbs_qos_flows_num_qers(&flows) > OGS_MAX_NUM_OF_QER) {
+            smf_mbs_qos_flow_t *last = ogs_list_last(&flows);
+
+            ogs_list_remove(&flows, last);
+            smf_mbs_qos_flow_free(last);
+            dropped = true;
+        }
+        if (dropped)
+            failure_add(result, NULL, OpenAPI_mbs_pcc_rule_status_NULL, OpenAPI_mbs_failure_code_NF_RESOURCES_UNAVAILABLE);
+    }
+
+    /* Why: the flows that go and those that come are in the PFCP session together for one N4mb message, so when they do not fit one
+     * message but the flows that come fit alone, the change is made in two messages, in turn: the flows that go leave in the first
+     * and those that come are made in the second.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+    if (replace_flows && announced && !flows_fit(mbs_sess, &flows, true) && flows_fit(mbs_sess, &flows, false) &&
+            smf_mbs_sess_split_flows(mbs_sess, &flows, &result->flow_change_first))
+        result->has_flow_change_first = true;
+
     /* Why: the MB-UPF has not been told of the flows of the service information yet, so they leave before those of the
      * rules come, and the session holds no more flows than its user plane rules.
      * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.3.2.3. */
@@ -963,7 +989,9 @@ static bool install_attempt(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decisio
         qos_flows_free(&flows);
 
     result->flows_changed = result->flow_change.num_added || result->flow_change.num_removed ||
-        result->flow_change.qos_changed;
+        result->flow_change.qos_changed ||
+        (result->has_flow_change_first && (result->flow_change_first.num_added || result->flow_change_first.num_removed ||
+            result->flow_change_first.qos_changed));
     ogs_list_for_each(&work->rules, rule)
         rule->touched = false;
     pcc_destroy(mbs_sess->pcc);
@@ -1011,6 +1039,8 @@ bool smf_mbs_pcc_install(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t
         return false;
     }
     result->flow_change = kept.flow_change;
+    result->has_flow_change_first = kept.has_flow_change_first;
+    result->flow_change_first = kept.flow_change_first;
     result->flows_changed = kept.flows_changed;
     result->decision_applied = true;
     ogs_list_for_each_safe(&kept.failures, next, failure)

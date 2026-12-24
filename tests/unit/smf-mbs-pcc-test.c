@@ -1208,36 +1208,33 @@ static void test_bc62c162de69_the_rules_of_flows_that_cannot_be_kept_are_reporte
     smf_mbs_pcc_result_clear(&result);
     smf_mbs_sess_release(mbs_sess);
 
-    /* a session that the MB-UPF holds, with two flows: three flows more would need the rules of five at once, and the rules
-     * of the decision are not installed; the flows that are there stay */
+    /* a session that the MB-UPF holds, with two flows: three rules of three flows would need the QERs of five at once, which one
+     * message does not hold, so the decision is made in two: the two flows go and the three come */
     mbs_sess = make_session(serv_info_2_text, area_1_text);
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
-    CHECK(!install(mbs_sess,
+    CHECK(install(mbs_sess,
                 "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"precedence\":1,\"refMbsQosDec\":[\"qos-1\"]},"
                 "\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":2,\"refMbsQosDec\":[\"qos-2\"]},"
                 "\"rule-3\":{\"mbsPccRuleId\":\"rule-3\",\"precedence\":3,\"refMbsQosDec\":[\"qos-3\"]}},"
                 "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":6},\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":7},"
                 "\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":8}}}", &result));
-    CHECK(count_flows(mbs_sess) == 2 && flow_of(mbs_sess, "1") && flow_of(mbs_sess, "2"));
+    CHECK(result.has_flow_change_first && result.flow_change_first.num_removed == 2 && result.flow_change_first.num_added == 0);
+    CHECK(result.flow_change.num_added == 3 && result.flow_change.num_removed == 0);
+    CHECK(count_flows(mbs_sess) == 3 && flow_of_rule(mbs_sess, "rule-1") && flow_of_rule(mbs_sess, "rule-2") &&
+            flow_of_rule(mbs_sess, "rule-3"));
     report = report_of(&result);
-    CHECK(report != NULL);
-    if (report) {
-        cJSON *entry = mbs_report(report, 0);
-
-        CHECK(entry && report_has_rule(entry, "rule-1") && report_has_rule(entry, "rule-3"));
-        CHECK(entry && json_text(entry, "failureCode") &&
-                strcmp(json_text(entry, "failureCode"), "NF_RESOURCES_UNAVAILABLE") == 0);
+    CHECK(report == NULL);
+    if (report)
         cJSON_Delete(report);
-    }
     smf_mbs_pcc_result_clear(&result);
     smf_mbs_sess_release(mbs_sess);
 }
 
-/* Case df607e5111ab: the removal of a rule does not fail when the other rules of the decision do not fit the session: the
- * rule is removed and the flows that remain stay, and the rules that do not fit are reported.
+/* Case df607e5111ab: the removal of a rule is done with the other rules of its decision, of which those that the PFCP session cannot hold
+ * (four QERs, those of the rules with the lowest precedence are left out) are reported; the flows that stay keep their QFIs.
  * TS 29.537 V19.4.0 clause 5.2.4.1: “the removal of MBS PCC rule(s) shall not fail. The NF service consumer (MB-SMF) shall retain the MBS PCC rule(s) removal request and perform the related necessary actions/procedures in the network when it is possible.” */
-static void test_df607e5111ab_the_removal_of_a_rule_does_not_fail_with_the_rules_that_do_not_fit(void)
+static void test_df607e5111ab_the_removal_of_a_rule_is_done_with_the_rules_that_the_session_cannot_hold(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
     smf_mbs_pcc_result_t result;
@@ -1247,18 +1244,6 @@ static void test_df607e5111ab_the_removal_of_a_rule_does_not_fail_with_the_rules
 
     CHECK(mbs_sess != NULL);
     if (!mbs_sess) return;
-    /* the removal of a rule that is not there has nothing to retain: the decision whose rules do not fit is refused as
-     * before, and the flows of the service information that are there stay */
-    CHECK(!install(mbs_sess,
-                "{\"mbsPccRules\":{\"rule-9\":null,"
-                "\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"precedence\":1,\"refMbsQosDec\":[\"qos-1\"]},"
-                "\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":2,\"refMbsQosDec\":[\"qos-2\"]},"
-                "\"rule-3\":{\"mbsPccRuleId\":\"rule-3\",\"precedence\":3,\"refMbsQosDec\":[\"qos-3\"]}},"
-                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":6},\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":7},"
-                "\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":8}}}", &result));
-    CHECK(count_flows(mbs_sess) == 2 && flow_of(mbs_sess, "1") && flow_of(mbs_sess, "2"));
-    smf_mbs_pcc_result_clear(&result);
-
     /* three flows, installed before the MB-UPF holds the session */
     mbs_sess->upf_n4mb_seid = 0;
     CHECK(install(mbs_sess,
@@ -1278,7 +1263,73 @@ static void test_df607e5111ab_the_removal_of_a_rule_does_not_fail_with_the_rules
     CHECK(flow_of_rule(mbs_sess, "rule-1") != NULL && qfi_2 != qfi_3);
     mbs_sess->upf_n4mb_seid = 1;
 
-    /* the removal of rule-1 with two rules of two flows more: the flow that goes and those that come are five QERs in one message */
+    /* the removal of rule-1 with three rules of three flows more: the four QERs of the PFCP session hold the flows of rule-2, rule-3, rule-4
+     * and rule-5, and rule-6 is the one that does not fit */
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":null,"
+                "\"rule-4\":{\"mbsPccRuleId\":\"rule-4\",\"precedence\":4,\"refMbsQosDec\":[\"qos-4\"]},"
+                "\"rule-5\":{\"mbsPccRuleId\":\"rule-5\",\"precedence\":5,\"refMbsQosDec\":[\"qos-5\"]},"
+                "\"rule-6\":{\"mbsPccRuleId\":\"rule-6\",\"precedence\":6,\"refMbsQosDec\":[\"qos-6\"]}},"
+                "\"mbsQosDecs\":{\"qos-4\":{\"mbsQosId\":\"qos-4\",\"5qi\":9},\"qos-5\":{\"mbsQosId\":\"qos-5\",\"5qi\":5},"
+                "\"qos-6\":{\"mbsQosId\":\"qos-6\",\"5qi\":6}}}",
+                &result));
+    CHECK(result.decision_applied);
+    CHECK(count_flows(mbs_sess) == 4);
+    CHECK(flow_of_rule(mbs_sess, "rule-1") == NULL);
+    /* the flows of the two other rules are those that were there */
+    flow = flow_of_rule(mbs_sess, "rule-2");
+    CHECK(flow && flow->qfi == qfi_2);
+    flow = flow_of_rule(mbs_sess, "rule-3");
+    CHECK(flow && flow->qfi == qfi_3);
+    CHECK(flow_of_rule(mbs_sess, "rule-4") != NULL && flow_of_rule(mbs_sess, "rule-5") != NULL &&
+            flow_of_rule(mbs_sess, "rule-6") == NULL);
+    CHECK(result.has_flow_change_first && result.flow_change_first.num_removed == 1 && result.flow_change_first.num_added == 0);
+    CHECK(result.flow_change.num_removed == 0 && result.flow_change.num_added == 2);
+    report = report_of(&result);
+    CHECK(report != NULL);
+    if (report) {
+        cJSON *entry = mbs_report(report, 0);
+
+        CHECK(entry && report_has_rule(entry, "rule-6") && !report_has_rule(entry, "rule-4") && !report_has_rule(entry, "rule-1"));
+        CHECK(entry && json_text(entry, "failureCode") &&
+                strcmp(json_text(entry, "failureCode"), "NF_RESOURCES_UNAVAILABLE") == 0);
+        cJSON_Delete(report);
+    }
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Case df607e5111ab: a change of the rules whose flows that go and flows that come do not fit one N4mb Session Modification Request
+ * is made in two, in turn: the flows that go leave in the first, those that come are created in the second. Nothing fails and
+ * nothing is reported.
+ * TS 29.537 V19.4.0 clause 5.2.4.1: “the removal of MBS PCC rule(s) shall not fail. The NF service consumer (MB-SMF) shall retain the MBS PCC rule(s) removal request and perform the related necessary actions/procedures in the network when it is possible.” */
+static void test_df607e5111ab_a_change_that_does_not_fit_one_message_is_made_in_two(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow;
+    uint8_t qfi_2 = 0, qfi_3 = 0;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    /* three flows, installed before the MB-UPF holds the session */
+    mbs_sess->upf_n4mb_seid = 0;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"precedence\":1,\"refMbsQosDec\":[\"qos-1\"]},"
+                "\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":2,\"refMbsQosDec\":[\"qos-2\"]},"
+                "\"rule-3\":{\"mbsPccRuleId\":\"rule-3\",\"precedence\":3,\"refMbsQosDec\":[\"qos-3\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":6},\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":7},"
+                "\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":8}}}", &result));
+    smf_mbs_pcc_result_clear(&result);
+    flow = flow_of_rule(mbs_sess, "rule-2");
+    qfi_2 = flow ? flow->qfi : 0;
+    flow = flow_of_rule(mbs_sess, "rule-3");
+    qfi_3 = flow ? flow->qfi : 0;
+    CHECK(count_flows(mbs_sess) == 3 && qfi_2 && qfi_3);
+    mbs_sess->upf_n4mb_seid = 1;
+
+    /* the removal of rule-1 with two rules more: three flows stay and come together with the one that goes in five QERs, and
+     * four QERs alone */
     CHECK(install(mbs_sess,
                 "{\"mbsPccRules\":{\"rule-1\":null,"
                 "\"rule-4\":{\"mbsPccRuleId\":\"rule-4\",\"precedence\":4,\"refMbsQosDec\":[\"qos-4\"]},"
@@ -1286,22 +1337,64 @@ static void test_df607e5111ab_the_removal_of_a_rule_does_not_fail_with_the_rules
                 "\"mbsQosDecs\":{\"qos-4\":{\"mbsQosId\":\"qos-4\",\"5qi\":9},\"qos-5\":{\"mbsQosId\":\"qos-5\",\"5qi\":5}}}",
                 &result));
     CHECK(result.decision_applied);
-    CHECK(count_flows(mbs_sess) == 2);
+    CHECK(result.has_flow_change_first);
+    CHECK(result.flow_change_first.num_removed == 1 && result.flow_change_first.num_added == 0);
+    CHECK(result.flow_change.num_removed == 0 && result.flow_change.num_added == 2);
+    CHECK(ogs_list_first(&result.failures) == NULL);
+    CHECK(count_flows(mbs_sess) == 4);
     CHECK(flow_of_rule(mbs_sess, "rule-1") == NULL);
-    /* the flows of the two other rules are those that were there */
     flow = flow_of_rule(mbs_sess, "rule-2");
     CHECK(flow && flow->qfi == qfi_2);
     flow = flow_of_rule(mbs_sess, "rule-3");
     CHECK(flow && flow->qfi == qfi_3);
-    CHECK(flow_of_rule(mbs_sess, "rule-4") == NULL && flow_of_rule(mbs_sess, "rule-5") == NULL);
-    CHECK(result.flow_change.num_removed == 1 && result.flow_change.num_added == 0);
+    CHECK(flow_of_rule(mbs_sess, "rule-4") != NULL && flow_of_rule(mbs_sess, "rule-5") != NULL);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* Case df607e5111ab: the removal of all the rules returns the session to the flows of its MBS service information. When those flows
+ * do not fit the PFCP session even alone, the removal is retained: the rules and their flows go, the flows of the service information
+ * that fit are made after them in a second message, and the flows that do not are reported.
+ * TS 29.537 V19.4.0 clause 5.2.4.1: “the removal of MBS PCC rule(s) shall not fail. The NF service consumer (MB-SMF) shall retain the MBS PCC rule(s) removal request and perform the related necessary actions/procedures in the network when it is possible.” */
+static void test_df607e5111ab_the_removal_of_all_the_rules_is_retained_when_the_service_information_does_not_fit(void)
+{
+    static const char five_comps[] =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":5}},"
+        "\"3\":{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":6}},\"4\":{\"mbsMedCompNum\":4,\"mbsQoSReq\":{\"5qi\":7}},"
+        "\"5\":{\"mbsMedCompNum\":5,\"mbsQoSReq\":{\"5qi\":8}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    cJSON *report;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    mbs_sess->upf_n4mb_seid = 0;
+    CHECK(install(mbs_sess,
+                "{\"mbsPccRules\":{\"rule-1\":{\"mbsPccRuleId\":\"rule-1\",\"precedence\":1,\"refMbsQosDec\":[\"qos-1\"]},"
+                "\"rule-2\":{\"mbsPccRuleId\":\"rule-2\",\"precedence\":2,\"refMbsQosDec\":[\"qos-2\"]},"
+                "\"rule-3\":{\"mbsPccRuleId\":\"rule-3\",\"precedence\":3,\"refMbsQosDec\":[\"qos-3\"]}},"
+                "\"mbsQosDecs\":{\"qos-1\":{\"mbsQosId\":\"qos-1\",\"5qi\":6},\"qos-2\":{\"mbsQosId\":\"qos-2\",\"5qi\":7},"
+                "\"qos-3\":{\"mbsQosId\":\"qos-3\",\"5qi\":8}}}", &result));
+    smf_mbs_pcc_result_clear(&result);
+    CHECK(count_flows(mbs_sess) == 3);
+    mbs_sess->upf_n4mb_seid = 1;
+    /* the service information that an AF gave meanwhile has five flows */
+    ogs_free(mbs_sess->mbs_serv_info_json);
+    mbs_sess->mbs_serv_info_json = ogs_strdup(five_comps);
+
+    CHECK(install(mbs_sess, "{\"mbsPccRules\":null}", &result));
+    CHECK(result.decision_applied);
+    CHECK(!smf_mbs_pcc_active(mbs_sess));
+    CHECK(result.has_flow_change_first && result.flow_change_first.num_removed == 3 && result.flow_change_first.num_added == 0);
+    CHECK(result.flow_change.num_added == 4 && result.flow_change.num_removed == 0);
+    CHECK(count_flows(mbs_sess) == 4);
+    CHECK(flow_of(mbs_sess, "1") && flow_of(mbs_sess, "2") && flow_of(mbs_sess, "3") && flow_of(mbs_sess, "4") &&
+            !flow_of(mbs_sess, "5"));
     report = report_of(&result);
     CHECK(report != NULL);
     if (report) {
         cJSON *entry = mbs_report(report, 0);
 
-        CHECK(entry && report_has_rule(entry, "rule-4") && report_has_rule(entry, "rule-5") &&
-                !report_has_rule(entry, "rule-1"));
         CHECK(entry && json_text(entry, "failureCode") &&
                 strcmp(json_text(entry, "failureCode"), "NF_RESOURCES_UNAVAILABLE") == 0);
         cJSON_Delete(report);
@@ -2071,7 +2164,9 @@ int main(void)
     test_0c7a829bf046_623d7b70f149_a_rule_that_cannot_be_installed_is_reported_inactive();
     test_2badcff2370c_c275c359bd43_the_failed_modification_of_an_active_rule_keeps_it();
     test_bc62c162de69_the_rules_of_flows_that_cannot_be_kept_are_reported();
-    test_df607e5111ab_the_removal_of_a_rule_does_not_fail_with_the_rules_that_do_not_fit();
+    test_df607e5111ab_the_removal_of_a_rule_is_done_with_the_rules_that_the_session_cannot_hold();
+    test_df607e5111ab_a_change_that_does_not_fit_one_message_is_made_in_two();
+    test_df607e5111ab_the_removal_of_all_the_rules_is_retained_when_the_service_information_does_not_fit();
     test_0c7a829bf046_9363bf24a758_a_failure_of_the_decision_has_a_report_without_rules();
     test_9d2b69e5b349_the_triggers_of_the_pcf_are_kept();
     test_749facc3dbd3_5f87373b3f91_a_removed_rate_is_removed_with_a_null_length();

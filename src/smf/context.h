@@ -1651,6 +1651,12 @@ typedef struct smf_mbs_flow_change_s {
 
 bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *change);
 
+/* The first of two replacements of the flows that one change takes when the flows that go and those that come do not fit one N4mb
+ * message (smf_mbs_sess_flows_fit()) but \p new_flows fit alone: the flows of \p new_flows that the session has stay (with their
+ * new parameters) and the others go, as the change \p first says; \p new_flows is not touched, and replacing the flows by it then
+ * adds those that come. Returns false, changing nothing, when the first part cannot be made. */
+bool smf_mbs_sess_split_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *first);
+
 bool smf_context_have_matching_mbs_session_id(smf_mbs_sess_t *mbs_session);
 
 /* Whether \p area names no TAI and no cell */

@@ -6885,6 +6885,50 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     return true;
 }
 
+/* A copy of a flow that is not in a session yet (the key, the 5QI and the other parameters; no QFI and no PDR) */
+static smf_mbs_qos_flow_t *smf_mbs_qos_flow_dup(const smf_mbs_qos_flow_t *flow)
+{
+    smf_mbs_qos_flow_t *copy = ogs_calloc(1, sizeof(*copy));
+    int i;
+
+    ogs_assert(copy);
+    memcpy(copy, flow, sizeof(*copy));
+    memset(&copy->lnode, 0, sizeof(copy->lnode));
+    copy->qfi = 0;
+    copy->pdr = NULL;
+    copy->med_comp_num = flow->med_comp_num ? ogs_strdup(flow->med_comp_num) : NULL;
+    for (i = 0; i < flow->num_of_flow_desc; i++)
+        copy->flow_desc[i] = ogs_strdup(flow->flow_desc[i]);
+    return copy;
+}
+
+bool smf_mbs_sess_split_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *first)
+{
+    smf_mbs_qos_flow_t *flow, *old, *next;
+    ogs_list_t kept;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(new_flows);
+    ogs_assert(first);
+
+    ogs_list_init(&kept);
+    ogs_list_for_each(new_flows, flow) {
+        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old) {
+            if (smf_mbs_qos_flow_same_media_component(flow, old)) {
+                ogs_list_add(&kept, smf_mbs_qos_flow_dup(flow));
+                break;
+            }
+        }
+    }
+    if (smf_mbs_sess_flows_fit(mbs_sess, &kept, true) && smf_mbs_sess_replace_flows(mbs_sess, &kept, first))
+        return true;
+    ogs_list_for_each_safe(&kept, next, flow) {
+        ogs_list_remove(&kept, flow);
+        smf_mbs_qos_flow_free(flow);
+    }
+    return false;
+}
+
 static int smf_mbs_sess_list_delete_hash_entry(void *rec, const void *key, int klen, const void *value)
 {
     ogs_hash_t *mbs_sess_list_hash = (ogs_hash_t*)rec;

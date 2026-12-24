@@ -688,17 +688,26 @@ void smf_mbs_pcf_report_flush(smf_mbs_sess_t *mbs_sess)
 }
 
 /* The change of the flows that the decision brought, told to the MB-UPF and the NG-RAN as an Update does it. */
-static void decision_flows_applied(smf_mbs_sess_t *mbs_sess, const smf_mbs_pcc_result_t *result)
+static void flow_change_send(smf_mbs_sess_t *mbs_sess, const smf_mbs_flow_change_t *change)
 {
-    if (result->flow_change.num_added || result->flow_change.num_removed || result->flow_change.num_updated) {
+    if (change->num_added || change->num_removed || change->num_updated) {
         smf_n4mb_modification_t mod;
 
         memset(&mod, 0, sizeof(mod));
-        mod.flows = &result->flow_change;
+        mod.flows = change;
         if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
             ogs_error("MBS session mbsSessionRef[%s]: the MB-UPF could not be told of the change of the QoS flows of the "
                     "MBS policy", mbs_sess->mbs_session_ref);
     }
+}
+
+static void decision_flows_applied(smf_mbs_sess_t *mbs_sess, const smf_mbs_pcc_result_t *result)
+{
+    /* a change that did not fit one message goes in two, the flows that go first; the second is sent without waiting for the answer to
+     * the first (assumption: the two messages reach the MB-UPF in the order they were sent) */
+    if (result->has_flow_change_first)
+        flow_change_send(mbs_sess, &result->flow_change_first);
+    flow_change_send(mbs_sess, &result->flow_change);
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0 && result->flows_changed)
         smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
 }
