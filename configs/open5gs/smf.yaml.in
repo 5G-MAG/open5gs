@@ -125,6 +125,11 @@ smf:
 #  mbsOverload:
 #    requests: 2000
 #    seconds: 1
+  # The NF, or the services of the Nmbsmf APIs, that this MB-SMF has out of service, for instance for maintenance or while it is drained:
+  # `nf`, or nmbsmf-mbssession and nmbsmf-tmgi, separated by commas or blanks. A request of the two APIs is then answered with 500 and the
+  # cause NF_FAILOVER (`nf`) or NF_SERVICE_FAILOVER (a service), so that the consumer selects another MB-SMF (TS 29.500 table 5.2.7.2-1).
+  # No clause says when an NF that still answers is unavailable, so it is yours to say. Nothing is out of service when absent.
+#  mbsUnavailable: nmbsmf-tmgi
   gtpc:
     server:
       - address: 127.0.0.4

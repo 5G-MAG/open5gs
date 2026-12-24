@@ -1579,6 +1579,17 @@ int smf_context_parse_config(void)
                                 "and seconds, 1 if absent, is a positive number", requests ? requests : "", seconds ? seconds : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsUnavailable")) {
+                    /* Nothing is out of service unless given: "nf", or the services nmbsmf-mbssession and nmbsmf-tmgi, separated by
+                     * commas or blanks. No clause says when an NF that still answers is unavailable, so it is the operator's call.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_http_configure_unavailable(value)) {
+                        ogs_error("`smf.mbsUnavailable` [%s] is not acceptable: it names nf, or nmbsmf-mbssession and nmbsmf-tmgi, "
+                                "separated by commas or blanks", value ? value : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
                     /* TS 29.532 V18.6.0 cl.5.3.2.2.1/5.3.2.3.1 step 2b: this MB-SMF instance's own
                      * configured coverage, used by smf_mbs_service_area_reduce(). No clause,

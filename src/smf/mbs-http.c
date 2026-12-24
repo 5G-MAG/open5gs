@@ -48,6 +48,43 @@ static struct {
     int count;
 } overload = { 0, 1, 0, 0 };
 
+/* What smf.mbsUnavailable puts out of service: the whole NF, or the services of the two APIs */
+static struct {
+    bool nf;
+    bool mbs_session;
+    bool tmgi;
+} unavailable;
+
+bool smf_mbs_http_configure_unavailable(const char *value)
+{
+    typeof(unavailable) parsed = { false, false, false };
+    const char *p = value;
+
+    if (!value)
+        return false;
+    while (*p) {
+        size_t len;
+
+        while (*p == ',' || isspace((unsigned char)*p))
+            p++;
+        if (!*p)
+            break;
+        len = strcspn(p, ", \t\n\r\v\f");
+        if (len == 2 && !strncmp(p, "nf", len))
+            parsed.nf = true;
+        else if (len == strlen(OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION) &&
+                !strncmp(p, OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION, len))
+            parsed.mbs_session = true;
+        else if (len == strlen(OGS_SBI_SERVICE_NAME_NMBSMF_TMGI) && !strncmp(p, OGS_SBI_SERVICE_NAME_NMBSMF_TMGI, len))
+            parsed.tmgi = true;
+        else
+            return false;
+        p += len;
+    }
+    unavailable = parsed;
+    return true;
+}
+
 bool smf_mbs_http_configure_overload(int requests, int seconds)
 {
     if (requests < 1 || seconds < 1)
@@ -80,6 +117,7 @@ void smf_mbs_http_reset(void)
     overload.seconds = 1;
     overload.window_start = 0;
     overload.count = 0;
+    memset(&unavailable, 0, sizeof(unavailable));
 }
 
 /* The API of a request URI "/{apiName}/{apiVersion}/..."; *version is the second segment (not terminated) of the length *version_len */
@@ -257,6 +295,17 @@ bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *r
     if (api == API_NONE)
         return false;
     method = request->h.method ? request->h.method : "";
+
+    /* Why: an MB-SMF, or one of its services, that the operator has put out of service rejects the request and tells its consumer to
+     * select another, before anything else of the request is looked at.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    if (unavailable.nf || (api == API_MBS_SESSION ? unavailable.mbs_session : unavailable.tmgi)) {
+        ogs_warn("The %s is not available", unavailable.nf ? "Nmbsmf NF" : "Nmbsmf service");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL, "Internal Server Error",
+                unavailable.nf ? "The NF is not available" : "The NF service is not available",
+                unavailable.nf ? "NF_FAILOVER" : "NF_SERVICE_FAILOVER");
+        return true;
+    }
 
     /* Why: an MB-SMF that an operator has it consider overloaded rejects the requests of the APIs while the overload lasts, and
      * tells the consumer when to come back.

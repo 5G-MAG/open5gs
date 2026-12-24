@@ -595,6 +595,80 @@ static void test_49820d437860_overload_is_a_503(void)
     smf_mbs_http_reset();
 }
 
+#define CAUSE_NF_FAILOVER "NF_FAILOVER"
+#define CAUSE_NF_SERVICE_FAILOVER "NF_SERVICE_FAILOVER"
+
+/* Case c589b1b78d9e: 500 NF_FAILOVER and NF_SERVICE_FAILOVER, when smf.mbsUnavailable puts the MB-SMF or one of its services out of service.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to the unavailability of the NF, and the requester may trigger an immediate re-selection of an alternative NF based on this information.”
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to the unavailability of the NF service, and the requester may trigger an immediate re-selection of an alternative NF service based on this information.”
+ * No clause says when an NF that still answers is unavailable: the operator says it, with smf.mbsUnavailable (nothing when absent). */
+static void test_c589b1b78d9e_an_nf_or_a_service_that_is_out_of_service_answers_a_500_with_its_failover_cause(void)
+{
+    /* without the setting nothing is refused for the availability */
+    CHECK(!rejected(request_new("POST", SESSIONS, JSON, BODY, NULL)));
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+
+    /* the NF is out of service: every request of the two APIs, whatever the method, the version and the state of the body */
+    CHECK(smf_mbs_http_configure_unavailable("nf"));
+    CHECK(rejected(request_new("POST", SESSIONS, JSON, BODY, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK_STR(CAUSE_NF_FAILOVER, answer.cause);
+    CHECK(rejected(request_new("DELETE", TMGI, NULL, NULL, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK_STR(CAUSE_NF_FAILOVER, answer.cause);
+    CHECK(rejected(request_new("PATCH", SESSIONS "/ref-1", "text/plain", "x", "99")));
+    CHECK_STR(CAUSE_NF_FAILOVER, answer.cause);
+    CHECK(rejected(request_new("POST", SESSIONS_V2, JSON, BODY, NULL)));
+    CHECK_STR(CAUSE_NF_FAILOVER, answer.cause);
+    /* a request of no API of the MB-SMF is not for this check */
+    CHECK(!rejected(request_new("POST", SM_CONTEXTS, JSON, BODY, NULL)));
+
+    /* one service is out of service: its requests are answered with NF_SERVICE_FAILOVER and those of the other are served */
+    CHECK(smf_mbs_http_configure_unavailable(SVC_TMGI));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK_STR(CAUSE_NF_SERVICE_FAILOVER, answer.cause);
+    CHECK(!rejected(request_new("POST", SESSIONS, JSON, BODY, NULL)));
+    CHECK(smf_mbs_http_configure_unavailable(SVC_SESSION));
+    CHECK(rejected(request_new("POST", SESSIONS, JSON, BODY, NULL)));
+    CHECK_STR(CAUSE_NF_SERVICE_FAILOVER, answer.cause);
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+
+    /* both services, separated by a comma or by blanks, and the NF: the NF is the cause that comes first */
+    CHECK(smf_mbs_http_configure_unavailable(SVC_SESSION "," SVC_TMGI));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK_STR(CAUSE_NF_SERVICE_FAILOVER, answer.cause);
+    CHECK(rejected(request_new("POST", SESSIONS, JSON, BODY, NULL)));
+    CHECK_STR(CAUSE_NF_SERVICE_FAILOVER, answer.cause);
+    CHECK(smf_mbs_http_configure_unavailable("  " SVC_TMGI " nf "));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK_STR(CAUSE_NF_FAILOVER, answer.cause);
+
+    /* the answer comes before the other checks of a request: the rate limit and the overload do not count what it refuses */
+    smf_mbs_http_reset();
+    CHECK(smf_mbs_http_configure_overload(1, 10));
+    CHECK(smf_mbs_http_configure_unavailable("nf"));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK_STR(CAUSE_NF_FAILOVER, answer.cause);
+    CHECK(smf_mbs_http_configure_unavailable(""));
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+
+    /* a name that is neither nf nor a service of the MB-SMF is refused and leaves what was set */
+    smf_mbs_http_reset();
+    CHECK(smf_mbs_http_configure_unavailable(SVC_TMGI));
+    CHECK(!smf_mbs_http_configure_unavailable("nmbsf-mbs-us"));
+    CHECK(!smf_mbs_http_configure_unavailable(SVC_SESSION " bogus"));
+    CHECK(!smf_mbs_http_configure_unavailable(NULL));
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK_STR(CAUSE_NF_SERVICE_FAILOVER, answer.cause);
+    CHECK(!rejected(request_new("POST", SESSIONS, JSON, BODY, NULL)));
+
+    /* the reset of the tests drops it */
+    smf_mbs_http_reset();
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+}
+
 /* Case c589b1b78d9e: the 404 of a resource that does not exist, and of a subscription that is not found.
  * TS 29.500 V19.7.1 clause 5.2.7.2: “If the specified target resource does not exist, the NF shall reject the HTTP method with the HTTP status code "404 Not Found".”
  * TS 29.500 V19.7.1 table 5.2.7.2-1: “neither matches the format of an expected known variable part nor matches the name of an expected fixed part, and therefore is not found in the NF.”
@@ -749,6 +823,7 @@ int main(void)
     test_49820d437860_an_inbound_server_error_is_a_502();
     test_49820d437860_a_json_body_of_more_than_16_million_octets_is_a_413();
     test_49820d437860_overload_is_a_503();
+    test_c589b1b78d9e_an_nf_or_a_service_that_is_out_of_service_answers_a_500_with_its_failover_cause();
     test_c589b1b78d9e_a_resource_that_does_not_exist_is_a_404();
     test_c589b1b78d9e_a_name_that_occurs_twice_is_an_invalid_format();
     test_c589b1b78d9e_a_body_that_cannot_be_parsed_has_an_invalid_format();
