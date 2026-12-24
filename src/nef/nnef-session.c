@@ -494,6 +494,41 @@ char *nef_session_bsf_pcf_id(const char *answer)
     return pcf_id;
 }
 
+/* Whether \p s is a token of RFC 9110 (clause 5.6.2), which is what a value of the Routing Binding header is */
+static bool is_token(const char *s)
+{
+    if (!s || !*s)
+        return false;
+    for (; *s; s++) {
+        if (!isalnum((unsigned char)*s) && !strchr("!#$%&'*+-.^_`|~", *s))
+            return false;
+    }
+
+    return true;
+}
+
+/*
+ * The binding of the BSF answer, as the header of the requests to the PCF: the level it names and the identifiers that level needs.
+ * Basis: 3GPP TS 29.513 V19.7.0, clause 8.6.2.2.
+ */
+char *nef_session_bsf_routing_binding(const char *answer)
+{
+    cJSON *doc = answer ? cJSON_Parse(answer) : NULL, *binding = cJSON_IsArray(doc) ? cJSON_GetArrayItem(doc, 0) : NULL;
+    cJSON *id = cJSON_GetObjectItemCaseSensitive(binding, "pcfId"), *set = cJSON_GetObjectItemCaseSensitive(binding, "pcfSetId"),
+          *level = cJSON_GetObjectItemCaseSensitive(binding, "bindLevel");
+    const char *inst = cJSON_IsString(id) && is_token(id->valuestring) ? id->valuestring : NULL,
+               *set_id = cJSON_IsString(set) && is_token(set->valuestring) ? set->valuestring : NULL;
+    char *header = NULL;
+
+    if (cJSON_IsString(level) && !strcmp(level->valuestring, "NF_INSTANCE") && inst)
+        header = set_id ? ogs_msprintf("bl=nf-instance; nfinst=%s; nfset=%s", inst, set_id) : ogs_msprintf("bl=nf-instance; nfinst=%s", inst);
+    else if (cJSON_IsString(level) && !strcmp(level->valuestring, "NF_SET") && set_id)
+        header = ogs_msprintf("bl=nf-set; nfset=%s", set_id);
+    cJSON_Delete(doc);
+
+    return header;
+}
+
 /* A token of a JSON Pointer (RFC 6901) as a new string, with ~1 and ~0 undone */
 static char *pointer_token(const char *begin, size_t len)
 {
@@ -1080,6 +1115,7 @@ static int send_pcf(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method
     relay.res_id = context_id;
     relay.content_type = content_type;
     relay.body = body;
+    relay.routing_binding = res->pcf_binding;
 
     /* the PCF the BSF named serves the context of the session, so it is the one every request for the context goes to */
     if (res->pcf_nf_id) {
@@ -1142,6 +1178,7 @@ static void rollback_creation(nef_res_t *res)
         relay.service_name = PCF_SERVICE;
         relay.resource = PCF_RESOURCE;
         relay.res_id = context_id;
+        relay.routing_binding = res->pcf_binding;
         background(OpenAPI_service_name_npcf_mbspolicyauth, nef_relay_build_request, &relay);
         if (context_id)
             ogs_free(context_id);
@@ -1334,8 +1371,10 @@ static void create_pcf(nef_res_t *res, ogs_sbi_stream_t *stream)
 static void bsf_binding_answered(nef_res_t *res, ogs_sbi_stream_t *stream, const char *answer)
 {
     res->pcf_nf_id = answer ? nef_session_bsf_pcf_id(answer) : NULL;
+    res->pcf_binding = answer ? nef_session_bsf_routing_binding(answer) : NULL;
     if (res->pcf_nf_id)
-        ogs_info("The BSF names the PCF [%s] that serves the sessions of the location dependent MBS", res->pcf_nf_id);
+        ogs_info("The BSF names the PCF [%s] that serves the sessions of the location dependent MBS%s%s", res->pcf_nf_id,
+                res->pcf_binding ? ", with the binding " : "", res->pcf_binding ? res->pcf_binding : "");
     else
         ogs_info("The BSF names no PCF for the session, the PCF is discovered at the NRF");
     create_pcf_context(res, stream);

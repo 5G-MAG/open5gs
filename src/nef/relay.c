@@ -38,6 +38,13 @@ ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data)
     request = ogs_sbi_build_request(&message);
     ogs_assert(request);
 
+    /*
+     * The binding of a PCF that the BSF named is the Routing Binding Indication of the requests that go to it.
+     * Basis: 3GPP TS 29.513 V19.7.0, clause 8.6.2.2.
+     */
+    if (relay->routing_binding)
+        ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_ROUTING_BINDING, relay->routing_binding);
+
     if (relay->query_name && relay->query_value)
         ogs_sbi_header_set(request->http.params, relay->query_name, relay->query_value);
 

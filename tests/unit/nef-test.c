@@ -2473,6 +2473,102 @@ static void test_session_pcf_binding(void)
 }
 
 /*
+ * Case d957f8104333: the PCF set identifier or the PCF instance identifier that the BSF names, with the level of the binding, is the
+ * Routing Binding Indication of the requests to the PCF: the header 3gpp-Sbi-Routing-Binding with the binding level and the identifier
+ * of its entity (the instance identifier, the set identifier for the set level; the instance level may name the set as well).
+ * TS 29.513 V19.7.0 clause 8.6.2.2: “If the NF received a PCF set ID or a PCF instance ID with a level of SBA binding as result of the Nbsf management service registration or discovery service operations, it should use that information as NF set level or NF instance level SBA Binding Indication to route requests to the PCF.”
+ * TS 29.500 V19.7.1 clause 5.2.3.2.5: “nfinst (NF instance): indicates an NF Instance ID, as defined in clause 5.2.2.2.2 in TS 29.510 [8]. This parameter shall be present if the binding level is set to "nf-instance", or if the binding level is set to "nfservice-instance" and the nfserviceset parameter is not included.”
+ * TS 29.500 V19.7.1 clause 5.2.3.2.5: “nfset (NF set): indicates an NF Set ID, as defined in clause 28.12 in TS 23.003 [15]. This parameter shall be present if the binding level is set to "nf-set". It may be present otherwise (see clause 6.12.1).”
+ * TS 29.500 V19.7.1 clause 5.2.3.2.5: “A token's value is a string, which contains a binding entity ID or a service name.”
+ */
+static void test_session_pcf_routing_binding_d957f8104333(void)
+{
+    static const char id[] = "5f1d0e6c-7a52-41e1-8c3a-0b1f6d2a9e11", set[] = "set1.pcfset.5gc.mnc070.mcc999";
+    nef_relay_t relay;
+    ogs_sbi_request_t *request;
+    char *text = NULL, *answer = NULL;
+
+    /* the instance level: the instance, and the set the instance belongs to when the BSF gives it */
+    answer = ogs_msprintf("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":\"%s\",\"pcfSetId\":\"%s\",\"bindLevel\":\"NF_INSTANCE\"}]", id, set);
+    text = nef_session_bsf_routing_binding(answer);
+    CHECK(text != NULL);
+    if (text) {
+        char *expected = ogs_msprintf("bl=nf-instance; nfinst=%s; nfset=%s", id, set);
+
+        CHECK_STR(expected, text);
+        ogs_free(expected);
+        ogs_free(text);
+    }
+    ogs_free(answer);
+    answer = ogs_msprintf("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":\"%s\",\"bindLevel\":\"NF_INSTANCE\"}]", id);
+    text = nef_session_bsf_routing_binding(answer);
+    CHECK(text != NULL);
+    if (text) {
+        char *expected = ogs_msprintf("bl=nf-instance; nfinst=%s", id);
+
+        CHECK_STR(expected, text);
+        ogs_free(expected);
+        ogs_free(text);
+    }
+    ogs_free(answer);
+
+    /* the set level: the set, whatever instance the BSF names */
+    answer = ogs_msprintf("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":\"%s\",\"pcfSetId\":\"%s\",\"bindLevel\":\"NF_SET\"}]", id, set);
+    text = nef_session_bsf_routing_binding(answer);
+    CHECK(text != NULL);
+    if (text) {
+        char *expected = ogs_msprintf("bl=nf-set; nfset=%s", set);
+
+        CHECK_STR(expected, text);
+        ogs_free(expected);
+        ogs_free(text);
+    }
+    ogs_free(answer);
+    text = nef_session_bsf_routing_binding("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfSetId\":\"set1.pcfset.5gc.mnc070.mcc999\",\"bindLevel\":\"NF_SET\"}]");
+    CHECK(text != NULL);
+    if (text) {
+        CHECK_STR("bl=nf-set; nfset=set1.pcfset.5gc.mnc070.mcc999", text);
+        ogs_free(text);
+    }
+
+    /* no level, or no identifier that the level needs, or one that is no token of the header: no Routing Binding Indication */
+    CHECK(nef_session_bsf_routing_binding("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":\"x1\",\"pcfSetId\":\"s1\"}]") == NULL);
+    CHECK(nef_session_bsf_routing_binding("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfSetId\":\"s1\",\"bindLevel\":\"NF_INSTANCE\"}]") == NULL);
+    CHECK(nef_session_bsf_routing_binding("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":\"x1\",\"bindLevel\":\"NF_SET\"}]") == NULL);
+    CHECK(nef_session_bsf_routing_binding("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":\"x1\",\"bindLevel\":\"NF_SERVICE_SET\"}]") == NULL);
+    CHECK(nef_session_bsf_routing_binding("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":\"x;bl=nf-set\",\"bindLevel\":\"NF_INSTANCE\"}]") == NULL);
+    CHECK(nef_session_bsf_routing_binding("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfSetId\":\"a b\",\"bindLevel\":\"NF_SET\"}]") == NULL);
+    CHECK(nef_session_bsf_routing_binding("[{\"mbsSessionId\":{},\"pcfFqdn\":\"pcf.example.org\",\"pcfId\":7,\"bindLevel\":\"NF_INSTANCE\"}]") == NULL);
+    CHECK(nef_session_bsf_routing_binding("[]") == NULL);
+    CHECK(nef_session_bsf_routing_binding("{\"pcfId\":\"x1\",\"bindLevel\":\"NF_INSTANCE\"}") == NULL);
+    CHECK(nef_session_bsf_routing_binding("not json") == NULL);
+    CHECK(nef_session_bsf_routing_binding(NULL) == NULL);
+
+    /* the request to the PCF has the field when the binding gave the indication, and not otherwise */
+    memset(&relay, 0, sizeof(relay));
+    relay.method = OGS_SBI_HTTP_METHOD_PATCH;
+    relay.service_name = "npcf-mbspolicyauth";
+    relay.resource = "mbs-app-session-contexts";
+    relay.res_id = "ctx-1";
+    relay.content_type = OGS_SBI_CONTENT_MERGE_PATCH_TYPE;
+    relay.body = "{}";
+    relay.routing_binding = "bl=nf-set; nfset=set1.pcfset.5gc.mnc070.mcc999";
+    request = nef_relay_build_request(NULL, &relay);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("bl=nf-set; nfset=set1.pcfset.5gc.mnc070.mcc999", ogs_sbi_header_get(request->http.headers, OGS_SBI_CUSTOM_ROUTING_BINDING));
+        ogs_sbi_request_free(request);
+    }
+    relay.routing_binding = NULL;
+    request = nef_relay_build_request(NULL, &relay);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(ogs_sbi_header_get(request->http.headers, OGS_SBI_CUSTOM_ROUTING_BINDING) == NULL);
+        ogs_sbi_request_free(request);
+    }
+}
+
+/*
  * Case 362a9952a498 (POST), 64ed13941712 (PATCH) and df2ec8f35ffd (DELETE) of an MBS session: the failure cases of clause 5.20.7. The
  * PCF and the MB-SMF name some errors as their own APIs do, the AF is told the error of the API of the NEF that has the same meaning;
  * an error the table of the NEF has nothing similar for goes on as it is.
@@ -3090,6 +3186,7 @@ int main(void)
     test_session_translation();
     test_session_policy_authorization();
     test_session_pcf_binding();
+    test_session_pcf_routing_binding_d957f8104333();
     test_session_error_causes_362a9952a498();
     test_session_subsc_of_creation_4e18911085f7();
     test_session_pcf_patch_inside_a07bc3fb1cd3();

@@ -39,6 +39,7 @@ typedef struct nef_relay_s {
     const char *body;
     const char *query_name;     /* a query parameter of the request, or NULL */
     const char *query_value;
+    const char *routing_binding;    /* the value of the 3gpp-Sbi-Routing-Binding field of the request, or NULL */
 } nef_relay_t;
 
 ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data);

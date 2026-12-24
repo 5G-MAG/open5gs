@@ -98,6 +98,12 @@ char *nef_session_bsf_session_id(cJSON *af, const char *tmgi_text);
  */
 char *nef_session_bsf_pcf_id(const char *answer);
 /*
+ * The Routing Binding Indication (the value of the 3gpp-Sbi-Routing-Binding field) that the binding of the answer of the BSF gives for
+ * the requests to the PCF, as a new string for ogs_free(): "bl=nf-instance; nfinst=<instance id>[; nfset=<set id>]" for the binding
+ * level NF_INSTANCE, "bl=nf-set; nfset=<set id>" for NF_SET; NULL if the binding names no level, or not the identifier its level needs.
+ */
+char *nef_session_bsf_routing_binding(const char *answer);
+/*
  * A request of the NEF for the session of \p res timed out (no producer answered it). The creation of a session is dropped; but when the
  * BSF was the one that did not answer, the creation goes on with the PCF the NRF discovers and true is returned. False: the AF is to be
  * told that no answer came.

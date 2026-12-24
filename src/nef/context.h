@@ -138,6 +138,7 @@ typedef struct nef_res_s {
     unsigned phase;             /* the step of an MBSSession operation that involves the PCF */
     char *pcf_uri;              /* the MBS Application Session Context at the PCF of an MBS session */
     char *pcf_nf_id;            /* the instance of the PCF the BSF named for the session, which the requests for its context go to */
+    char *pcf_binding;          /* the Routing Binding Indication to the PCF the BSF binding gives (3gpp-Sbi-Routing-Binding), or NULL */
     char *alloc_text;           /* the TMGI the NEF allocated for the AF and its expiry, as JSON text */
     char *pcf_text;             /* what the PCF answered to the creation of the context, as JSON text */
     char *serv_info;            /* the MBS service information of the session as the PCF holds it, as JSON text */
