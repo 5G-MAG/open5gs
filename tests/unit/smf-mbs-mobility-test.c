@@ -554,6 +554,38 @@ static int assistance_in_setup_request(ogs_pkbuf_t *pkbuf, const ogs_tmgi_t *tmg
     return result;
 }
 
+/* How many items of the MBS Session Setup Request List name the session of this TMGI */
+static int items_in_setup_request(ogs_pkbuf_t *pkbuf, const ogs_tmgi_t *tmgi)
+{
+    NGAP_PDUSessionResourceSetupRequestTransfer_t message;
+    int count = 0, i, j;
+
+    memset(&message, 0, sizeof(message));
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message, sizeof(message), pkbuf) != OGS_OK)
+        return -1;
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceSetupRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+        NGAP_MBSSessionSetupRequestList_t *list = NULL;
+
+        if (ie->id != NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList)
+            continue;
+        list = ie->value.choice.MBSSessionSetupRequestList;
+        for (j = 0; j < list->list.count; j++) {
+            NGAP_MBSSessionSetupRequestItem_t *item = list->list.array[j];
+            ogs_tmgi_t named;
+
+            memset(&named, 0, sizeof(named));
+            ogs_ngap_ASN_to_5gs_tmgi(&item->mBS_SessionID->tMGI, &named);
+            if (named.mbs_service_id && strcasecmp(named.mbs_service_id, tmgi->mbs_service_id) == 0)
+                count++;
+            ogs_free(named.mbs_service_id);
+        }
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceSetupRequestTransfer, &message);
+    return count;
+}
+
 /* The N2 SM information of the join of the UE to the multicast MBS session (the entry that the SMF builds from the PDU SESSION
  * MODIFICATION REQUEST of the UE) */
 static ogs_pkbuf_t *join_transfer(fixture_t *f)
@@ -1019,6 +1051,29 @@ static void test_setup_request_17f7ab63e387_names_a_session_of_another_mb_smf_th
     pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
     CHECK(assistance_in_setup_request(pkbuf, &other) == -1);
     ogs_pkbuf_free(pkbuf);
+
+    /* the context has the QoS flow for the PDU session: the session is named once, with the flow, not again without one */
+    {
+        smf_mbs_cons_flow_t flow;
+        ogs_list_t flows;
+
+        cons->state = SMF_MBS_CONS_READY;
+        pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
+        CHECK(items_in_setup_request(pkbuf, &other) == 1);
+        ogs_pkbuf_free(pkbuf);
+
+        memset(&flow, 0, sizeof(flow));
+        flow.qfi = 5;
+        flow.five_qi = 9;
+        flow.has_arp = true;
+        flow.arp_priority_level = 5;
+        ogs_list_init(&flows);
+        ogs_list_add(&flows, &flow.lnode);
+        CHECK(smf_mbs_assoc_flows_join_cons(f.sess, &other, &flows) == 1);
+        pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
+        CHECK(items_in_setup_request(pkbuf, &other) == 1);
+        ogs_pkbuf_free(pkbuf);
+    }
 
     remote_session_gone(cons);
     fixture_final(&f);
