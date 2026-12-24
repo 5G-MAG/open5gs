@@ -177,7 +177,7 @@ OpenAPI_mbs_context_info_t *smf_mbs_ctx_info_build(smf_mbs_sess_t *mbs_sess)
             mbs_sess->start_time ? ogs_strdup(mbs_sess->start_time) : NULL,
             true, mbs_sess->any_ue_ind,
             has_ll_ssm ? ogs_sbi_build_ssm(&mbs_sess->ll_ssm) : NULL,
-            has_ll_ssm, (int)mbs_sess->c_teid,
+            has_ll_ssm, mbs_sess->c_teid,
             false,
             mbs_sess->location_dependent ? NULL : build_service_area(mbs_sess),
             mbs_sess->location_dependent ? build_service_area_info_list(mbs_sess) : NULL);
@@ -316,7 +316,7 @@ OpenAPI_context_status_event_report_t *smf_mbs_ctx_event_report_build(smf_mbs_se
         if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6)
             return NULL;
         transport = OpenAPI_multicast_transport_address_change_info_create(ogs_sbi_build_ssm(&mbs_sess->ll_ssm),
-                (int)mbs_sess->c_teid, mbs_sess->location_dependent, mbs_sess->area_session_id);
+                mbs_sess->c_teid, mbs_sess->location_dependent, mbs_sess->area_session_id);
         break;
     case OpenAPI_context_status_event_type_SESSION_RELEASE:
         break;

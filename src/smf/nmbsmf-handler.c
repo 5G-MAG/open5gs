@@ -2470,7 +2470,7 @@ static bool context_update_of_smf(ogs_sbi_stream_t *stream, ogs_sbi_message_t *m
 
     ll_ssm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
     ogs_assert(ll_ssm);
-    rsp_data = OpenAPI_nmbsmf_context_update_rsp_data_create(ll_ssm, true, (int)mbs_sess->c_teid, NULL);
+    rsp_data = OpenAPI_nmbsmf_context_update_rsp_data_create(ll_ssm, true, mbs_sess->c_teid, NULL);
     ogs_assert(rsp_data);
     memset(&sendmsg, 0, sizeof(sendmsg));
     sendmsg.NmbsmfContextUpdateRspData = rsp_data;
@@ -2642,7 +2642,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_assert(n2_mbs_sm_info);
 
     ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
-            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : (int)mbs_sess->c_teid, n2_mbs_sm_info);
+            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : mbs_sess->c_teid, n2_mbs_sm_info);
     ogs_assert(ContextUpdateRspData);
 
     sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;

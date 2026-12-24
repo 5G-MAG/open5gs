@@ -605,7 +605,7 @@ static void apply_qos_info(smf_mbs_ctx_cons_t *cons, const OpenAPI_qos_info_t *q
     }
 }
 
-static void apply_transport(smf_mbs_ctx_cons_t *cons, OpenAPI_ssm_t *ll_ssm, bool has_c_teid, int c_teid)
+static void apply_transport(smf_mbs_ctx_cons_t *cons, OpenAPI_ssm_t *ll_ssm, bool has_c_teid, long c_teid)
 {
     if (ll_ssm && ll_ssm->source_ip_addr && ll_ssm->dest_ip_addr) {
         memset(&cons->ll_ssm, 0, sizeof(cons->ll_ssm));
