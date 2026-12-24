@@ -1503,9 +1503,25 @@ static void direct_cancel_func(abts_case *tc, void *data)
 
     ogs_msleep(300);
 
-    /* The source still serves the UE: the user plane is active in it */
+    /* The UE returns to the source: Send HandoverCancel */
     test_ue->amf_ue_ngap_id = source_amf_ue_ngap_id;
     test_ue->ran_ue_ngap_id = source_ran_ue_ngap_id;
+    sendbuf = testngap_build_handover_cancel(test_ue,
+            NGAP_Cause_PR_radioNetwork,
+            NGAP_CauseRadioNetwork_handover_cancelled);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap1, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Recv HandoverCancelAcknowledge */
+    recvbuf = testgnb_ngap_read(ngap1);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+    ABTS_INT_EQUAL(tc,
+            NGAP_ProcedureCode_id_HandoverCancel,
+            test_ue->ngap_procedure_code);
+
+    /* The source still serves the UE: the user plane is active in it */
     sess = test_sess_find_by_psi(test_ue, 5);
     ogs_assert(sess);
     sess->gnb_n3_addr = test_self()->gnb1_addr;
