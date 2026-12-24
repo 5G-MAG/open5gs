@@ -21,6 +21,7 @@
 #include "sbi-path.h"
 #include "mbs-sbi.h"
 #include "nmbspolicycontrol-handler.h"
+#include "model/redirect_response.h"
 
 /* A copy of a model object through its JSON form, which every generated model supports */
 #define DUP(name, src) ({ \
@@ -69,6 +70,8 @@ typedef struct pcf_mbs_ex_s {
     OpenAPI_mbs_sess_pol_ctrl_data_t *udr;
 
     char *binding_uri;                                      /* the binding to remove, of EX_BSF_DEREGISTER */
+    int redirects, retries;                                 /* the redirections that the DELETE followed, the times it was sent again */
+    ogs_timer_t *retry_timer;                               /* the wait before it is sent again */
 } pcf_mbs_ex_t;
 
 /* The PCF for an MBS Session binding that this PCF registered at the BSF for an MBS session */
@@ -249,6 +252,7 @@ static void ex_free(pcf_mbs_ex_t *ex)
     if (ex->base_key) ogs_free(ex->base_key);
     if (ex->udr) OpenAPI_mbs_sess_pol_ctrl_data_free(ex->udr);
     if (ex->binding_uri) ogs_free(ex->binding_uri);
+    if (ex->retry_timer) ogs_timer_delete(ex->retry_timer);
     ogs_pool_id_free(&ex_pool, ex);
 }
 
@@ -487,37 +491,212 @@ static void ex_deregister(const char *base_key)
 
 /* The answers */
 
-/* The binding that the BSF created: its Location is the resource to remove later, and the client of the BSF is kept for it */
-static void binding_created(pcf_mbs_ex_t *ex, ogs_sbi_message_t *recvmsg)
+/* \p uri is an absolute http or https URI with a host */
+static bool is_absolute_http_uri(const char *uri)
+{
+    return (!strncmp(uri, "http://", 7) && uri[7] && uri[7] != '/') ||
+           (!strncmp(uri, "https://", 8) && uri[8] && uri[8] != '/');
+}
+
+/* The URI that a 307 or 308 answer sends the request to: the apiRoot of the SCP or the SEPP that a RedirectResponse names, with the
+ * path of the request, else the Location (a path on the origin of the request URI is taken too). NULL when none can be used. */
+static char *redirect_target(const char *request_uri, const char *location, const char *body, size_t body_len)
+{
+    OpenAPI_redirect_response_t *redirect = NULL;
+    const char *other_proxy = NULL;
+    const char *path;
+    char *target = NULL;
+
+    if (body && body_len) {
+        cJSON *json = cJSON_ParseWithLength(body, body_len);
+
+        if (json) {
+            redirect = OpenAPI_redirect_response_parseFromJSON(json);
+            cJSON_Delete(json);
+        }
+        if (redirect && redirect->cause) {
+            if (!strcmp(redirect->cause, "SCP_REDIRECTION")) other_proxy = redirect->target_scp;
+            else if (!strcmp(redirect->cause, "SEPP_REDIRECTION")) other_proxy = redirect->target_sepp;
+        }
+    }
+
+    if (other_proxy) {
+        size_t len = strlen(other_proxy);
+
+        while (len && other_proxy[len - 1] == '/') len--;
+        path = strstr(request_uri, "://");
+        path = path ? strchr(path + 3, '/') : NULL;
+        if (len && is_absolute_http_uri(other_proxy))
+            target = ogs_msprintf("%.*s%s", (int)len, other_proxy, path ? path : "");
+    } else if (location && is_absolute_http_uri(location)) {
+        target = ogs_strdup(location);
+    } else if (location && location[0] == '/' && location[1] != '/' && is_absolute_http_uri(request_uri)) {
+        const char *authority = strstr(request_uri, "://") + 3;
+        const char *end = strchr(authority, '/');
+
+        target = ogs_msprintf("%.*s%s", (int)(end ? end - request_uri : (long)strlen(request_uri)), request_uri, location);
+    }
+    if (redirect) OpenAPI_redirect_response_free(redirect);
+    return target;
+}
+
+/* The seconds of a Retry-After that is a number of seconds, within [1, PCF_MBS_BSF_RETRY_MAX_SECONDS]; the default for one that is
+ * missing or that is a date (a date needs a clock that agrees with the BSF, and no clause asks for it) */
+static int retry_after_seconds(const char *retry_after)
+{
+    long value = 0;
+    const char *c = retry_after;
+
+    if (!c) return PCF_MBS_BSF_RETRY_DEFAULT_SECONDS;
+    while (*c == ' ' || *c == '\t') c++;
+    if (*c < '0' || *c > '9') return PCF_MBS_BSF_RETRY_DEFAULT_SECONDS;
+    for (; *c >= '0' && *c <= '9'; c++) {
+        value = value * 10 + (*c - '0');
+        if (value > PCF_MBS_BSF_RETRY_MAX_SECONDS) value = PCF_MBS_BSF_RETRY_MAX_SECONDS;
+    }
+    while (*c == ' ' || *c == '\t') c++;
+    if (*c) return PCF_MBS_BSF_RETRY_DEFAULT_SECONDS;
+    return value < 1 ? 1 : (int)value;
+}
+
+/* Why: the answer to the DELETE of a binding is a success for 204 and for 404 (the BSF holds none, which is what the PCF wants),
+ * the DELETE goes to the other BSF for 307 and 308, and it is sent again after the wait of the BSF for 429 and 503 (traffic that
+ * the BSF cannot take is abated by the sender, TS 29.500 clauses 6.4.2.1 to 6.4.2.3); every other code is a refusal.
+ * Basis: 3GPP TS 29.521 V19.7.0, clause 5.3.10.3.2; 3GPP TS 29.500 V19.7.1, clauses 5.2.7.1, 6.10.9.1 and 6.4.2.3. */
+pcf_mbs_bsf_delete_action_e pcf_mbs_bsf_delete_decide(int status, const char *request_uri, const char *location,
+        const char *retry_after, const char *body, size_t body_len, int redirects, int retries, char **target,
+        int *delay_seconds)
+{
+    ogs_assert(request_uri);
+    ogs_assert(target);
+    ogs_assert(delay_seconds);
+
+    *target = NULL;
+    switch (status) {
+    case OGS_SBI_HTTP_STATUS_NO_CONTENT:
+    case OGS_SBI_HTTP_STATUS_NOT_FOUND:
+        return PCF_MBS_BSF_DELETE_DONE;
+    case OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT:
+    case OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT:
+        if (redirects >= PCF_MBS_BSF_REDIRECT_MAX_HOPS) return PCF_MBS_BSF_DELETE_FAILED;
+        *target = redirect_target(request_uri, location, body, body_len);
+        return *target ? PCF_MBS_BSF_DELETE_REDIRECT : PCF_MBS_BSF_DELETE_FAILED;
+    case OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS:
+    case OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE:
+        if (retries >= PCF_MBS_BSF_RETRY_MAX) return PCF_MBS_BSF_DELETE_FAILED;
+        *delay_seconds = retry_after_seconds(retry_after);
+        return PCF_MBS_BSF_DELETE_RETRY;
+    default:
+        return PCF_MBS_BSF_DELETE_FAILED;
+    }
+}
+
+/* The client for a URI that the BSF gave (the binding, or the BSF that a redirection names); one is added when there is none */
+static bool client_ensure(const char *uri)
 {
     OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
     char *fqdn = NULL;
     uint16_t fqdn_port = 0;
     ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+    bool ok = true;
 
+    if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) ||
+            scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("[%s] is not a URI", uri);
+        return false;
+    }
+    if (!ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6) &&
+            !ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6)) {
+        ogs_error("The client of the BSF could not be added [%s]", uri);
+        ok = false;
+    }
+    if (fqdn) ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+    return ok;
+}
+
+/* The binding that the BSF created: its Location is the resource to remove later, and the client of the BSF is kept for it */
+static void binding_created(pcf_mbs_ex_t *ex, ogs_sbi_message_t *recvmsg)
+{
     if (!recvmsg->http.location) {
         ogs_error("The BSF created a binding without a Location");
         return;
     }
-    if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, recvmsg->http.location) ||
-            scheme == OpenAPI_uri_scheme_NULL) {
-        ogs_error("The Location of the binding [%s] is not a URI", recvmsg->http.location);
-        return;
-    }
-    if (!ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6)) {
-        if (!ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6)) {
-            ogs_error("The client of the BSF could not be added [%s]", recvmsg->http.location);
-            ogs_free(fqdn);
-            ogs_freeaddrinfo(addr);
-            ogs_freeaddrinfo(addr6);
-            return;
-        }
-    }
-    ogs_free(fqdn);
-    ogs_freeaddrinfo(addr);
-    ogs_freeaddrinfo(addr6);
+    if (!client_ensure(recvmsg->http.location)) return;
     binding_store(ex->base_key, recvmsg->http.location);
     ex->registered_here = true;
+}
+
+/* The DELETE of the binding is sent, to the URI that the exchange holds; the exchange ends when it cannot be sent */
+static void bsf_delete_send(pcf_mbs_ex_t *ex)
+{
+    if (!ex_send(ex, STEP_BSF_DEREGISTER, OpenAPI_service_name_nbsf_management, build_bsf_deregister, NULL))
+        ex_free(ex);
+}
+
+static void retry_timer_cb(void *data)
+{
+    pcf_event_t *e = pcf_event_new(PCF_EVT_MBS_BSF_DELETE_RETRY);
+
+    ogs_assert(e);
+    /* the timer's data names the exchange, never a pointer */
+    e->h.sbi.data = data;
+    if (ogs_queue_push(ogs_app()->queue, e) != OGS_OK) {
+        ogs_error("ogs_queue_push() failed for the new DELETE of a binding");
+        ogs_event_free(e);
+    }
+}
+
+void pcf_mbs_ex_handle_retry(ogs_pool_id_t ex_id)
+{
+    pcf_mbs_ex_t *ex = ex_find(ex_id);
+
+    if (!ex || ex->kind != EX_BSF_DEREGISTER) return;
+    ogs_info("The BSF is asked again to remove the binding [%s]", ex->binding_uri);
+    bsf_delete_send(ex);
+}
+
+/* The answer of the BSF to the DELETE of the binding; what to do is decided by pcf_mbs_bsf_delete_decide() */
+static void bsf_delete_answered(pcf_mbs_ex_t *ex, ogs_sbi_message_t *recvmsg, const ogs_sbi_response_t *response)
+{
+    const char *retry_after = response && response->http.headers ? ogs_sbi_header_get(response->http.headers, OGS_SBI_RETRY_AFTER) : NULL;
+    char *target = NULL;
+    int delay = 0;
+
+    switch (pcf_mbs_bsf_delete_decide(recvmsg->res_status, ex->binding_uri, recvmsg->http.location, retry_after,
+            response ? response->http.content : NULL, response ? response->http.content_length : 0, ex->redirects, ex->retries,
+            &target, &delay)) {
+    case PCF_MBS_BSF_DELETE_DONE:
+        if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_NOT_FOUND)
+            ogs_info("The BSF holds no binding [%s]; nothing is left to remove", ex->binding_uri);
+        break;
+    case PCF_MBS_BSF_DELETE_REDIRECT:
+        if (client_ensure(target)) {
+            ogs_info("The BSF redirected the removal of the binding [%d]; sent to [%s]", recvmsg->res_status, target);
+            ex->redirects++;
+            ogs_free(ex->binding_uri);
+            ex->binding_uri = target;
+            bsf_delete_send(ex);
+            return;
+        }
+        ogs_error("The removal of the binding cannot be sent to [%s]", target);
+        ogs_free(target);
+        break;
+    case PCF_MBS_BSF_DELETE_RETRY:
+        if (!ex->retry_timer) ex->retry_timer = ogs_timer_add(ogs_app()->timer_mgr, retry_timer_cb, OGS_UINT_TO_POINTER(ex->id));
+        if (ex->retry_timer) {
+            ogs_warn("The BSF answered [%d] to the removal of the binding; sent again in [%d] seconds", recvmsg->res_status, delay);
+            ex->retries++;
+            ogs_timer_start(ex->retry_timer, ogs_time_from_sec(delay));
+            return;
+        }
+        break;
+    default:
+        ogs_warn("The removal of the binding at the BSF was answered with [%d]; the binding is not removed", recvmsg->res_status);
+        break;
+    }
+    ex_free(ex);
 }
 
 static void ex_bsf_answered(pcf_mbs_ex_t *ex, ogs_sbi_message_t *recvmsg)
@@ -564,7 +743,7 @@ static void ex_udr_answered(pcf_mbs_ex_t *ex, ogs_sbi_message_t *recvmsg)
         ogs_warn("The retrieval of the MBS Session policy control data was answered with [%d]", recvmsg->res_status);
 }
 
-void pcf_mbs_ex_handle_response(ogs_sbi_xact_t *xact, ogs_sbi_message_t *recvmsg)
+void pcf_mbs_ex_handle_response(ogs_sbi_xact_t *xact, ogs_sbi_message_t *recvmsg, const ogs_sbi_response_t *response)
 {
     pcf_mbs_ex_t *ex;
     ogs_pool_id_t ex_id;
@@ -597,9 +776,7 @@ void pcf_mbs_ex_handle_response(ogs_sbi_xact_t *xact, ogs_sbi_message_t *recvmsg
         ex_udr_answered(ex, recvmsg);
         break;
     case STEP_BSF_DEREGISTER:
-        if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
-            ogs_warn("The removal of the binding at the BSF was answered with [%d]", recvmsg->res_status);
-        ex_free(ex);
+        bsf_delete_answered(ex, recvmsg, response);
         return;
     default:
         ogs_assert_if_reached();

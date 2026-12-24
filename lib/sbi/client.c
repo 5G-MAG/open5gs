@@ -50,6 +50,7 @@ typedef struct connection_s {
     bool memory_overflow;
 
     char *location;
+    char *retry_after;
     char *producer_id;
     char *www_authenticate;
 
@@ -611,6 +612,8 @@ static void connection_free(connection_t *conn)
 
     if (conn->location)
         ogs_free(conn->location);
+    if (conn->retry_after)
+        ogs_free(conn->retry_after);
     if (conn->producer_id)
         ogs_free(conn->producer_id);
     if (conn->www_authenticate)
@@ -737,6 +740,9 @@ static void check_multi_info(ogs_sbi_client_t *client)
                 if (conn->location)
                     ogs_sbi_header_set(response->http.headers,
                             OGS_SBI_LOCATION, conn->location);
+                if (conn->retry_after)
+                    ogs_sbi_header_set(response->http.headers,
+                            OGS_SBI_RETRY_AFTER, conn->retry_after);
                 if (conn->producer_id)
                     ogs_sbi_header_set(response->http.headers,
                             OGS_SBI_CUSTOM_PRODUCER_ID, conn->producer_id);
@@ -946,6 +952,22 @@ static size_t header_cb(void *ptr, size_t size, size_t nmemb, void *data)
                     len+1);
             ogs_assert(conn->location);
             conn->location[len] = 0;
+        }
+    } else if (ogs_strncasecmp(ptr, OGS_SBI_RETRY_AFTER,
+                strlen(OGS_SBI_RETRY_AFTER)) == 0) {
+    /*
+     * ptr : "Retry-After: 120\r\n": how long a consumer waits before it makes
+     * a new request after a 429 or a 503 (TS 29.500 clause 6.4.2.3)
+     */
+        int len = strlen(ptr) - strlen(OGS_SBI_RETRY_AFTER) - 2 - 2;
+        if (len > 0) {
+            if (conn->retry_after)
+                ogs_free(conn->retry_after);
+            conn->retry_after = ogs_memdup(
+                    (char *)ptr + strlen(OGS_SBI_RETRY_AFTER) + 2,
+                    len+1);
+            ogs_assert(conn->retry_after);
+            conn->retry_after[len] = 0;
         }
     } else if (ogs_strncasecmp(ptr,
                 OGS_SBI_CUSTOM_PRODUCER_ID,

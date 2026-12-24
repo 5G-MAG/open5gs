@@ -576,7 +576,7 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                     if (!sbi_xact)
                         ogs_error("SBI transaction has already been removed [%d]", sbi_xact_id);
                     else
-                        pcf_mbs_ex_handle_response(sbi_xact, &message);
+                        pcf_mbs_ex_handle_response(sbi_xact, &message, response);
                     break;
                 }
                 SWITCH(message.h.resource.component[3])
@@ -696,7 +696,7 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                 if (!sbi_xact)
                     ogs_error("SBI transaction has already been removed [%d]", sbi_xact_id);
                 else
-                    pcf_mbs_ex_handle_response(sbi_xact, &message);
+                    pcf_mbs_ex_handle_response(sbi_xact, &message, response);
                 break;
 
             CASE(OGS_SBI_RESOURCE_NAME_PCF_BINDINGS)
@@ -925,6 +925,10 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             ogs_error("Unknown timer[%s:%d]",
                     ogs_timer_get_name(e->h.timer_id), e->h.timer_id);
         }
+        break;
+
+    case PCF_EVT_MBS_BSF_DELETE_RETRY:
+        pcf_mbs_ex_handle_retry(OGS_POINTER_TO_UINT(e->h.sbi.data));
         break;
 
     default:

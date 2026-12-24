@@ -307,6 +307,129 @@ static void test_session_in_use_c9701621f0e7(void)
     OpenAPI_mbs_session_id_free(other);
 }
 
+#define BSF_BINDING_URI "http://bsf1.example:7777/nbsf-management/v1/pcf-mbs-bindings/0001"
+#define BSF_BINDING_URI_OTHER "http://bsf2.example:7777/nbsf-management/v1/pcf-mbs-bindings/0002"
+
+static pcf_mbs_bsf_delete_action_e bsf_delete(int status, const char *location, const char *retry_after, const char *body,
+        int redirects, int retries, char **target, int *delay)
+{
+    return pcf_mbs_bsf_delete_decide(status, BSF_BINDING_URI, location, retry_after, body, body ? strlen(body) : 0, redirects,
+            retries, target, delay);
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.10.3.2: “Successful case: The "Individual PCF for an MBS Session Binding" resource is successfully deleted.” (case bf918dd204e5)
+ * TS 29.500 V19.7.1 clause 5.2.7.1: “This means that all 3GPP NFs shall support the processing of the specific HTTP status code for the specific HTTP method, when received in a HTTP response message.” (case bf918dd204e5)
+ */
+static void test_bsf_delete_answers_bf918dd204e5(void)
+{
+    static const int refused[] = { 400, 401, 403, 500, 501, 502, 504 };
+    char *target = NULL;
+    int delay = -1;
+    size_t i;
+
+    /* 204: the binding is gone. 404: the BSF has none, so nothing is left to remove */
+    CHECK_INT(PCF_MBS_BSF_DELETE_DONE, bsf_delete(204, NULL, NULL, NULL, 0, 0, &target, &delay));
+    CHECK_INT(PCF_MBS_BSF_DELETE_DONE, bsf_delete(404, NULL, NULL, "{\"status\":404,\"cause\":\"BINDING_NOT_FOUND\"}", 0, 0, &target, &delay));
+    CHECK(target == NULL);
+
+    /* the other mandatory codes of the DELETE are not a success and are not asked again */
+    for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        CHECK_INT(PCF_MBS_BSF_DELETE_FAILED, bsf_delete(refused[i], NULL, NULL, "{\"status\":500,\"cause\":\"SYSTEM_FAILURE\"}", 0, 0, &target, &delay));
+        CHECK(target == NULL);
+    }
+}
+
+/*
+ * TS 29.521 V19.7.0 clause 5.3.10.3.2: “Contains an alternative URI of the resource located in an alternative BSF (service) instance towards which the request is redirected.” (case bf918dd204e5)
+ * TS 29.500 V19.7.1 clause 6.10.9.1: “The HTTP client should then send the HTTP request towards the new target NF service instance using the same or a different SCP.” (case bf918dd204e5)
+ */
+static void test_bsf_delete_redirect_bf918dd204e5(void)
+{
+    char *target = NULL;
+    int delay = -1;
+    int status;
+
+    /* 307 and 308: the DELETE goes to the URI of the Location */
+    for (status = 307; status <= 308; status++) {
+        target = NULL;
+        CHECK_INT(PCF_MBS_BSF_DELETE_REDIRECT, bsf_delete(status, BSF_BINDING_URI_OTHER, NULL, NULL, 0, 0, &target, &delay));
+        CHECK(target != NULL);
+        if (target) CHECK_STR(BSF_BINDING_URI_OTHER, target);
+        ogs_free(target);
+    }
+    /* a Location that is a path goes on the origin of the URI that was asked */
+    target = NULL;
+    CHECK_INT(PCF_MBS_BSF_DELETE_REDIRECT, bsf_delete(307, "/nbsf-management/v1/pcf-mbs-bindings/0003", NULL, NULL, 1, 0, &target, &delay));
+    if (target) CHECK_STR("http://bsf1.example:7777/nbsf-management/v1/pcf-mbs-bindings/0003", target);
+    ogs_free(target);
+
+    /* a redirection that gives no URI that can be used, and the one after the last that is followed, leave the binding */
+    target = NULL;
+    CHECK_INT(PCF_MBS_BSF_DELETE_FAILED, bsf_delete(307, NULL, NULL, NULL, 0, 0, &target, &delay));
+    CHECK_INT(PCF_MBS_BSF_DELETE_FAILED, bsf_delete(307, "not a uri", NULL, NULL, 0, 0, &target, &delay));
+    CHECK_INT(PCF_MBS_BSF_DELETE_FAILED, bsf_delete(308, BSF_BINDING_URI_OTHER, NULL, NULL, PCF_MBS_BSF_REDIRECT_MAX_HOPS, 0, &target, &delay));
+    CHECK(target == NULL);
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 6.10.9.1: “The HTTP client should then send the HTTP request towards the target NF service instance using the SCP indicated in the 307 or 308 response; when doing so, the HTTP client shall ignore the information received in the Location header field if it receives a 307 Temporary Redirect or 308 Permanent Redirect response with the cause attribute set to "SCP_REDIRECTION" and including a Location header field, and it shall use the apiRoot included in targetScp IE as the apiRoot of the request URI to retransmit the HTTP request message via the alternative SCP.” (case bf918dd204e5)
+ */
+static void test_bsf_delete_scp_redirect_bf918dd204e5(void)
+{
+    static const char scp[] = "{\"cause\":\"SCP_REDIRECTION\",\"targetScp\":\"http://scp2.example:8080\"}";
+    static const char other[] = "{\"cause\":\"SOMETHING_ELSE\",\"targetScp\":\"http://scp2.example:8080\"}";
+    char *target = NULL;
+    int delay = -1;
+
+    /* the apiRoot of the SCP and the path of the request; the Location is not used */
+    CHECK_INT(PCF_MBS_BSF_DELETE_REDIRECT, bsf_delete(307, "http://ignored.example/x", NULL, scp, 0, 0, &target, &delay));
+    CHECK(target != NULL);
+    if (target) CHECK_STR("http://scp2.example:8080/nbsf-management/v1/pcf-mbs-bindings/0001", target);
+    ogs_free(target);
+
+    /* a RedirectResponse that is not about an SCP leaves the Location in use */
+    target = NULL;
+    CHECK_INT(PCF_MBS_BSF_DELETE_REDIRECT, bsf_delete(308, BSF_BINDING_URI_OTHER, NULL, other, 0, 0, &target, &delay));
+    if (target) CHECK_STR(BSF_BINDING_URI_OTHER, target);
+    ogs_free(target);
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 6.4.2.3: “The HTTP header field "Retry-After" may be added in the response to indicate how long the NF Service Consumer has to wait before making a new request.” (case bf918dd204e5)
+ * TS 29.500 V19.7.1 clause 6.4.2.1: “If possible, traffic diversion shall always be preferred to throttling; the result of the throttling is a permanent rejection of the transaction.” (case bf918dd204e5)
+ */
+static void test_bsf_delete_overload_bf918dd204e5(void)
+{
+    static const int overloaded[] = { 429, 503 };
+    char *target = NULL;
+    int delay;
+    size_t i;
+
+    for (i = 0; i < sizeof(overloaded) / sizeof(overloaded[0]); i++) {
+        /* the wait is the one that the BSF gives, within the longest that the PCF takes */
+        delay = -1;
+        CHECK_INT(PCF_MBS_BSF_DELETE_RETRY, bsf_delete(overloaded[i], NULL, "7", NULL, 0, 0, &target, &delay));
+        CHECK_INT(7, delay);
+        delay = -1;
+        CHECK_INT(PCF_MBS_BSF_DELETE_RETRY, bsf_delete(overloaded[i], NULL, "100000", NULL, 0, 0, &target, &delay));
+        CHECK_INT(PCF_MBS_BSF_RETRY_MAX_SECONDS, delay);
+        delay = -1;
+        CHECK_INT(PCF_MBS_BSF_DELETE_RETRY, bsf_delete(overloaded[i], NULL, "0", NULL, 0, 1, &target, &delay));
+        CHECK_INT(1, delay);
+        /* no Retry-After, or one that is not a number of seconds (an HTTP date): the wait of the PCF */
+        delay = -1;
+        CHECK_INT(PCF_MBS_BSF_DELETE_RETRY, bsf_delete(overloaded[i], NULL, NULL, NULL, 0, 0, &target, &delay));
+        CHECK_INT(PCF_MBS_BSF_RETRY_DEFAULT_SECONDS, delay);
+        delay = -1;
+        CHECK_INT(PCF_MBS_BSF_DELETE_RETRY, bsf_delete(overloaded[i], NULL, "Wed, 21 Oct 2026 07:28:00 GMT", NULL, 0, 0, &target, &delay));
+        CHECK_INT(PCF_MBS_BSF_RETRY_DEFAULT_SECONDS, delay);
+        /* after the last time that it is sent again the BSF is not asked any more */
+        CHECK_INT(PCF_MBS_BSF_DELETE_FAILED, bsf_delete(overloaded[i], NULL, "7", NULL, 0, PCF_MBS_BSF_RETRY_MAX, &target, &delay));
+    }
+    CHECK(target == NULL);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-mbs-sbi-test-XXXXXX";
@@ -335,6 +458,10 @@ int main(void)
     test_binding_api_root_cb82a00bb674();
     test_bsf_check_wanted_04a06df64cb2();
     test_session_in_use_c9701621f0e7();
+    test_bsf_delete_answers_bf918dd204e5();
+    test_bsf_delete_redirect_bf918dd204e5();
+    test_bsf_delete_scp_redirect_bf918dd204e5();
+    test_bsf_delete_overload_bf918dd204e5();
 
     ogs_sbi_message_final();
     pcf_mbs_policy_final();

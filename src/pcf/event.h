@@ -26,6 +26,14 @@
 extern "C" {
 #endif
 
+typedef enum {
+    PCF_EVT_BASE = OGS_MAX_NUM_OF_PROTO_EVENT,
+    PCF_EVT_MBS_BSF_DELETE_RETRY,       /* the wait before the DELETE of a binding is sent again is over */
+
+    PCF_EVT_TOP,
+
+} pcf_event_e;
+
 typedef struct pcf_ue_am_s pcf_ue_am_t;
 typedef struct pcf_ue_sm_s pcf_ue_sm_t;
 typedef struct pcf_sess_s pcf_sess_t;
