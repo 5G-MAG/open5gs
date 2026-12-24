@@ -3249,7 +3249,8 @@ static bool mbsr_restriction_holds(amf_ue_t *amf_ue)
     return true;
 }
 
-int amf_ue_mbsr_authorization(amf_ue_t *amf_ue)
+/* What the subscription and the local policy give, whether or not the deregistration of the MBSR waits for the NG-RAN node */
+static int mbsr_policy_authorization(amf_ue_t *amf_ue)
 {
     ogs_assert(amf_ue);
 
@@ -3263,6 +3264,18 @@ int amf_ue_mbsr_authorization(amf_ue_t *amf_ue)
     return AMF_MBSR_NOT_AUTHORIZED;
 }
 
+int amf_ue_mbsr_authorization(amf_ue_t *amf_ue)
+{
+    ogs_assert(amf_ue);
+
+    /* The MBSR whose Network-initiated Deregistration waits for the NG-RAN node is told to it as not authorized.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+    if (amf_ue->mbsr.node && amf_ue->mbsr.deregistering)
+        return AMF_MBSR_NOT_AUTHORIZED;
+
+    return mbsr_policy_authorization(amf_ue);
+}
+
 bool amf_ue_mbsr_registration_refused(amf_ue_t *amf_ue)
 {
     ogs_assert(amf_ue);
@@ -3270,7 +3283,7 @@ bool amf_ue_mbsr_registration_refused(amf_ue_t *amf_ue)
     /* The Registration of an MBSR-UE that the PLMN does not allow is rejected, instead of accepted with the MBSR
      * authorization indication (not authorized).
      * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
-    return amf_ue_mbsr_authorization(amf_ue) == AMF_MBSR_NOT_AUTHORIZED &&
+    return mbsr_policy_authorization(amf_ue) == AMF_MBSR_NOT_AUTHORIZED &&
             !amf_self()->mbsr.register_not_authorized;
 }
 

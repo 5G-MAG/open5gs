@@ -65,6 +65,14 @@ int gmm_update_mbsr_authorization(amf_ue_t *amf_ue);
 /* Deregisters an MBSR the authorization of which changed or is not allowed, with or without the re-registration required
  * indication as the PLMN allows the MBSR to remain registered, and stops the wait for the NG-RAN node */
 int gmm_mbsr_deregister(amf_ue_t *amf_ue);
+/*
+ * The Network-initiated Deregistration of an MBSR that is registered with authorization to act as MBSR waits for the NG-RAN node:
+ * the UE CONTEXT MODIFICATION REQUEST updates it with the authorization indication as not authorized, and gmm_mbsr_deregister()
+ * sends the DEREGISTRATION REQUEST \p reason and \p cause give when the NG-RAN node asks for the release of the UE context or
+ * the time amf.mbsr.deregistration_delay is over. False for any other UE: its deregistration is not held back.
+ */
+bool gmm_mbsr_hold_back_deregistration(
+        amf_ue_t *amf_ue, OpenAPI_deregistration_reason_e reason, ogs_nas_5gmm_cause_t cause);
 
 #ifdef __cplusplus
 }

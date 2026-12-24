@@ -580,6 +580,18 @@ amf_mbsr_update_modes_unit_exe = executable('amf-mbsr-update-modes',
 
 test('amf-mbsr-update-modes', amf_mbsr_update_modes_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_mbsr_held_back_unit_exe = executable('amf-mbsr-held-back',
+    sources : files('amf-mbsr-held-back-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=nas_5gs_send_de_registration_request',
+                 '-Wl,--wrap=nas_5gs_send_gmm_reject',
+                 '-Wl,--wrap=amf_ue_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_sbi_server_send_response'],
+    dependencies : libamf_dep)
+
+test('amf-mbsr-held-back', amf_mbsr_held_back_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_mbsr_ue_context_unit_exe = executable('amf-mbsr-ue-context',
     sources : files('amf-mbsr-ue-context-test.c'),
     include_directories : include_directories('../../src/amf'),

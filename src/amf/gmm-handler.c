@@ -1930,25 +1930,79 @@ static uint8_t gmm_cause_from_access_control(ogs_plmn_id_t *plmn_id)
     return OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED;
 }
 
+bool gmm_mbsr_hold_back_deregistration(
+        amf_ue_t *amf_ue, OpenAPI_deregistration_reason_e reason, ogs_nas_5gmm_cause_t cause)
+{
+    ran_ue_t *ran_ue;
+    ogs_pkbuf_t *ngapbuf;
+    int r;
+
+    ogs_assert(amf_ue);
+
+    if (!amf_ue->mbsr.node || amf_ue->mbsr.indicated != AMF_MBSR_AUTHORIZED || !CM_CONNECTED(amf_ue) ||
+            !OGS_FSM_CHECK(&amf_ue->sm, gmm_state_registered))
+        return false;
+    ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    if (!ran_ue)
+        return false;
+
+    /* The wait that a change of the authorization began has no reason of its own: the one of this trigger is the reason */
+    if (!amf_ue->mbsr.dereg_given) {
+        amf_ue->mbsr.dereg_given = true;
+        amf_ue->mbsr.dereg_reason = reason;
+        amf_ue->mbsr.dereg_cause = cause;
+    }
+    if (amf_ue->mbsr.deregistering)
+        return true;
+
+    /* Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4: the AMF updates the NG-RAN node with the authorization indication as not
+     * authorized (amf_ue_mbsr_authorization() gives it while the deregistration waits). */
+    amf_ue->mbsr.deregistering = true;
+    ngapbuf = ngap_build_ue_context_modification_request(amf_ue);
+    ogs_assert(ngapbuf);
+    r = ngap_send_to_ran_ue(ran_ue, ngapbuf);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+
+    ogs_timer_start(amf_ue->mbsr_deregistration.timer, ogs_time_from_sec(amf_self()->mbsr.deregistration_delay));
+    ogs_info("[%s] Deregistration of the MBSR held back until the NG-RAN node has completed the operation", amf_ue->supi);
+    return true;
+}
+
 int gmm_mbsr_deregister(amf_ue_t *amf_ue)
 {
     OpenAPI_deregistration_reason_e reason = OpenAPI_deregistration_reason_REREGISTRATION_REQUIRED;
     ogs_nas_5gmm_cause_t cause = 0;
+    bool given;
 
     ogs_assert(amf_ue);
 
-    /* The MBSR that is not authorized and that the PLMN does not allow to remain registered is deregistered without the
-     * re-registration required indication, the one that is allowed to operate as a UE, or that has become allowed to
+    /* The wait ends: what the deregistration of the trigger that waited is, or what the MBSR gets for the change of its
+     * authorization */
+    given = amf_ue->mbsr.dereg_given;
+    if (given) {
+        reason = amf_ue->mbsr.dereg_reason;
+        cause = amf_ue->mbsr.dereg_cause;
+    }
+    amf_ue->mbsr.deregistering = false;
+    amf_ue->mbsr.dereg_given = false;
+    CLEAR_AMF_UE_TIMER(amf_ue->mbsr_deregistration);
+
+    /* The MBSR that is not authorized and that the PLMN does not allow to remain registered, and the one that is not
+     * allowed to operate as a UE (its subscription restricts the RAT of its connection), is deregistered without the
+     * re-registration required indication; the one that is allowed to operate as a UE, or that has become allowed to
      * operate as an MBSR, with it.
      * Basis: 3GPP TS 24.501 V19.9.0, clause 5.5.2.3.1. */
-    if (!amf_self()->mbsr.register_not_authorized &&
-            amf_ue_mbsr_authorization(amf_ue) == AMF_MBSR_NOT_AUTHORIZED) {
-        reason = OpenAPI_deregistration_reason_SUBSCRIPTION_WITHDRAWN;
-        cause = amf_self()->mbsr.reject_cause;
+    if (!given) {
+        if (amf_ue_is_rat_restricted(amf_ue)) {
+            reason = OpenAPI_deregistration_reason_SUBSCRIPTION_WITHDRAWN;
+            cause = OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED;
+        } else if (amf_ue_mbsr_registration_refused(amf_ue)) {
+            reason = OpenAPI_deregistration_reason_SUBSCRIPTION_WITHDRAWN;
+            cause = amf_self()->mbsr.reject_cause;
+        }
     }
 
-    amf_ue->mbsr.deregistering = false;
-    CLEAR_AMF_UE_TIMER(amf_ue->mbsr_deregistration);
     return amf_namf_network_initiated_deregistration(amf_ue, reason, cause);
 }
 

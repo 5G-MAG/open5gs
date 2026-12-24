@@ -173,6 +173,7 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
     amf_ue->mbsr.indicated = mbsrai;
     /* the MBSR registered again: it has the new status, the AMF does not wait to deregister it any more */
     amf_ue->mbsr.deregistering = false;
+    amf_ue->mbsr.dereg_given = false;
     CLEAR_AMF_UE_TIMER(amf_ue->mbsr_deregistration);
     if (mbsrai != AMF_MBSR_NO_INFORMATION) {
         registration_accept->presencemask |=

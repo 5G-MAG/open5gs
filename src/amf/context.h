@@ -460,6 +460,9 @@ struct amf_ue_s {
         int indicated;      /* the MBSRAI that the UE has last been told (AMF_MBSR_*) */
         bool tell_ran;      /* the DOWNLINK NAS TRANSPORT that is built carries the status to the NG-RAN node too */
         bool deregistering; /* the NG-RAN node has been told of the new status and the AMF waits to deregister the MBSR */
+        bool dereg_given;   /* a Network-initiated Deregistration that waits for the NG-RAN node has its reason and cause (below) */
+        OpenAPI_deregistration_reason_e dereg_reason;
+        ogs_nas_5gmm_cause_t dereg_cause;
         OpenAPI_mbsr_operation_allowed_t *operation_allowed; /* the data as the subscription (or the old AMF) gave them */
     } mbsr;
 

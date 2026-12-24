@@ -698,6 +698,15 @@ int amf_namf_callback_handle_dereg_notify(
      * 10. Signalling Connecion Release
      */
     if (CM_CONNECTED(amf_ue)) {
+        /*
+         * The Network-initiated Deregistration of an MBSR that is registered with authorization to act as MBSR waits for the
+         * NG-RAN node, which is updated first.
+         * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4.
+         */
+        if (gmm_mbsr_hold_back_deregistration(amf_ue,
+                    DeregistrationData->dereg_reason, OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED))
+            goto cleanup;
+
         r = nas_5gs_send_de_registration_request(
                 amf_ue,
                 DeregistrationData->dereg_reason,
@@ -1165,6 +1174,14 @@ int amf_namf_callback_handle_sdm_data_change_notify(
                 state = AMF_NETWORK_INITIATED_IMPLICIT_DE_REGISTERED;
             }
 
+        } else if (amf_ue_is_rat_restricted(amf_ue) &&
+                gmm_mbsr_hold_back_deregistration(amf_ue,
+                    OpenAPI_deregistration_reason_SUBSCRIPTION_WITHDRAWN, OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED)) {
+            /*
+             * An MBSR that is registered with authorization, and is not allowed to operate as a UE, is deregistered when the
+             * NG-RAN node has completed its operation (gmm_mbsr_deregister()).
+             * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4, and 3GPP TS 24.501 V19.9.0, clause 5.5.2.3.1.
+             */
         } else if (amf_ue_is_rat_restricted(amf_ue)) {
             /*
              * - AMF_NETWORK_INITIATED_EXPLICIT_DE_REGISTERED
