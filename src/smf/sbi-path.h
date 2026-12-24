@@ -296,6 +296,7 @@ bool smf_sbi_mbs_create_tai(const smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai);
 /* Namf_MBSBroadcast ContextRelease towards every AMF that has a context of the MBS session. Returns the number of
  * requests that could not be sent. */
 int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess);
+int smf_sbi_send_mbs_broadcast_context_delete(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 
 /* The Nudm_SDM_Unsubscribe of the MBS subscription data of a UE: a DELETE of \p resource_uri through \p client, which no
  * transaction and no PDU session is waiting for. Returns false if the request could not be sent. */

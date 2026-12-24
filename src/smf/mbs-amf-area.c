@@ -122,7 +122,7 @@ static bool uncovered_callback(const ogs_5gs_tai_t *tai, void *data)
     if (tai_is_unserved(uncovered->mbs_sess, tai))
         return false;
     ogs_list_for_each(&uncovered->mbs_sess->amf_list, amf)
-        if (amf_entry_serves_tai(amf, tai))
+        if (!amf->releasing && amf_entry_serves_tai(amf, tai))
             return false;
     uncovered->tai = *tai;
     return true;
@@ -185,6 +185,53 @@ int smf_mbs_sess_create_more_contexts(smf_mbs_sess_t *mbs_sess)
         smf_mbs_sess_note_unserved_tai(mbs_sess, &tai);
     }
     return 0;
+}
+
+typedef struct serves_area_s {
+    const smf_mbs_amf_t *amf;
+    bool area_has_tai;
+} serves_area_t;
+
+static bool serves_area_callback(const ogs_5gs_tai_t *tai, void *data)
+{
+    serves_area_t *serves = data;
+
+    serves->area_has_tai = true;
+    return amf_entry_serves_tai(serves->amf, tai);
+}
+
+int smf_mbs_sess_release_amfs_outside_area(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_amf_t *amf = NULL;
+    int released = 0;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&mbs_sess->amf_list, amf) {
+        serves_area_t serves;
+
+        if (!amf->mbs_context_ref || amf->releasing)
+            continue;
+        memset(&serves, 0, sizeof(serves));
+        serves.amf = amf;
+        /* the callback stops at the first TAI the AMF serves; an area that has no TAI says nothing of the AMFs */
+        if (area_each_tai(mbs_sess->mbs_service_area, serves_area_callback, &serves) || !serves.area_has_tai)
+            continue;
+
+        /* The AMF has no TAI of the new area to serve for the session, so its context is released instead of updated.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.3. */
+        ogs_info("MBS session mbsSessionRef[%s]: the AMF of mbsContextRef[%s] serves no TAI of the new MBS service area; releasing its context",
+                mbs_sess->mbs_session_ref ? mbs_sess->mbs_session_ref : "", amf->mbs_context_ref);
+        amf->releasing = true;
+        if (smf_mbs_context_release_send(mbs_sess, amf) != OGS_OK) {
+            /* no release is in flight: the entry stays as it was, and is updated with the others */
+            ogs_error("Failed to send MBS Broadcast ContextRelease for mbsContextRef[%s]", amf->mbs_context_ref);
+            amf->releasing = false;
+            continue;
+        }
+        released++;
+    }
+    return released;
 }
 
 void smf_mbs_sess_area_changed(smf_mbs_sess_t *mbs_sess)

@@ -6707,6 +6707,100 @@ static void test_1dfc6f56ec12_the_new_service_area_gets_the_amfs_that_serve_it(v
     ogs_sbi_nf_instance_remove(amf_one);
 }
 
+/* The service area is updated: the AMFs of the session that serve none of the TAIs of the new area get a ContextRelease, the others stay.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.3: “Depending on the change of the MBS service area, the MB-SMF may send Namf_MBSBroadcast_ContextCreate to some AMFs in the new MBS service area, Namf_MBSBroadcast_ContextRelease to some other AMFs in the old MBS service area.”
+ */
+static int release_sends;
+static smf_mbs_amf_t *release_entries[4];
+static int release_result;
+
+static int record_release(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
+{
+    CHECK(mbs_sess != NULL && amf != NULL);
+    if (release_sends < 4)
+        release_entries[release_sends] = amf;
+    release_sends++;
+    return release_result;
+}
+
+static void test_b6bf2313085c_the_amfs_outside_the_new_service_area_are_released(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    smf_mbs_amf_t *a, *b, *any, *unbound;
+    ogs_sbi_nf_instance_t *amf_one, *amf_two, *amf_any;
+    ogs_mbs_service_area_t *area;
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    smf_mbs_set_context_release_sender(record_release);
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    release_sends = 0;
+    release_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+    amf_two = add_amf_for_tacs("tai-amf-two", "000002", NULL);
+    amf_any = add_amf_for_tacs("tai-amf-any", NULL, NULL);
+
+    a = answered_entry(mbs_sess, NULL, "61", "tai-amf-one");
+    b = answered_entry(mbs_sess, NULL, "62", "tai-amf-two");
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 0);
+
+    /* the new area is TAC 2 only: the AMF that serves TAC 1 only is released, the one that serves TAC 2 is kept */
+    area = area_of_tacs("000002", NULL);
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = area;
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 1);
+    CHECK(release_sends == 1 && release_entries[0] == a && a->releasing && !b->releasing);
+    /* an AMF that is being released is not released again, and it is not one that serves a TAI of the area */
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 1);
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+
+    /* the area changes to TAC 1: the AMF that is being released does not serve it for the session, so a Create is sent for it */
+    area = area_of_tacs("000001", NULL);
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = area;
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 1 && release_sends == 2 && release_entries[1] == b && b->releasing);
+    smf_mbs_sess_area_changed(mbs_sess);
+    CHECK(tai_creates == 1 && tai_create_tai.tac.v == 1);
+    smf_mbs_sess_amf_remove(mbs_sess, tai_create_entry);
+    smf_mbs_sess_amf_remove(mbs_sess, a);
+    smf_mbs_sess_amf_remove(mbs_sess, b);
+
+    /* a release that cannot be sent leaves the entry as it was */
+    {
+        smf_mbs_amf_t *kept = answered_entry(mbs_sess, NULL, "65", "tai-amf-two");
+
+        release_result = OGS_ERROR;
+        CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 3 && !kept->releasing);
+        release_result = OGS_OK;
+        smf_mbs_sess_amf_remove(mbs_sess, kept);
+        release_sends = 2;
+    }
+
+    /* an AMF whose profile lists no TAI serves any, and an entry bound to no instance is not taken to serve none: nothing is released */
+    any = answered_entry(mbs_sess, NULL, "63", "tai-amf-any");
+    unbound = smf_mbs_sess_amf_add(mbs_sess);
+    unbound->mbs_context_ref = ogs_strdup("64");
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 2);
+    CHECK(!any->releasing && !unbound->releasing);
+
+    /* an area that has no TAI says nothing of the AMFs: none is released */
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = NULL;
+    CHECK(smf_mbs_sess_release_amfs_outside_area(mbs_sess) == 0 && release_sends == 2);
+
+    smf_mbs_set_context_release_sender(NULL);
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+    ogs_sbi_nf_instance_remove(amf_two);
+    ogs_sbi_nf_instance_remove(amf_any);
+}
+
 /* A Create for a TAI that another AMF of the session does not serve does not end the session when it fails: the session has
  * its context in the AMF of the first Create.
  *
@@ -12399,6 +12493,7 @@ int main(void)
     test_1dfc6f56ec12_a_tai_that_no_amf_of_the_session_serves_gets_a_create();
     test_1dfc6f56ec12_a_tai_that_no_amf_serves_is_not_asked_for_again();
     test_1dfc6f56ec12_the_new_service_area_gets_the_amfs_that_serve_it();
+    test_b6bf2313085c_the_amfs_outside_the_new_service_area_are_released();
     test_1dfc6f56ec12_a_create_for_another_tai_that_fails_keeps_the_session();
     test_mb_upf_selection();
     test_mbs_policy_control_config();

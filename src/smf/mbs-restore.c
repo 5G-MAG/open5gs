@@ -46,6 +46,22 @@ void smf_mbs_set_context_create_sender(int (*sender)(smf_mbs_sess_t *))
     context_create_sender = sender ? sender : smf_sbi_send_mbs_broadcast_context_create;
 }
 
+/* the ContextRelease sender, replaceable for a test that has no SBI */
+static int (*context_release_sender)(smf_mbs_sess_t *, smf_mbs_amf_t *) = smf_sbi_send_mbs_broadcast_context_delete;
+
+void smf_mbs_set_context_release_sender(int (*sender)(smf_mbs_sess_t *, smf_mbs_amf_t *))
+{
+    context_release_sender = sender ? sender : smf_sbi_send_mbs_broadcast_context_delete;
+}
+
+int smf_mbs_context_release_send(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(amf);
+
+    return context_release_sender(mbs_sess, amf);
+}
+
 /* Whether an AMF is registered at the NRF (the NF instances this MB-SMF knows), replaceable for a test */
 static bool real_amf_available(void)
 {

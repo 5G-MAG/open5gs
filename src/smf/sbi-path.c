@@ -1948,6 +1948,19 @@ static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess)
     mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_bc].nf_instance_id = NULL;
 }
 
+int smf_sbi_send_mbs_broadcast_context_delete(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(amf);
+
+    mbs_bc_reset_cached_instance(mbs_sess);
+
+    return smf_sbi_old_discover_and_send(
+            OpenAPI_service_name_namf_mbs_bc, amf_discovery_option(amf),
+            smf_namf_build_mbs_broadcast_context_delete_request,
+            mbs_sess, NULL, amf->id, amf);
+}
+
 int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_amf_t *amf = NULL;
@@ -1956,15 +1969,11 @@ int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess)
     ogs_assert(mbs_sess);
 
     ogs_list_for_each(&mbs_sess->amf_list, amf) {
-        if (!amf->mbs_context_ref)
+        /* an AMF that is being released was sent its ContextRelease, and its answer drops the entry */
+        if (!amf->mbs_context_ref || amf->releasing)
             continue;
 
-        mbs_bc_reset_cached_instance(mbs_sess);
-
-        if (smf_sbi_old_discover_and_send(
-                OpenAPI_service_name_namf_mbs_bc, amf_discovery_option(amf),
-                smf_namf_build_mbs_broadcast_context_delete_request,
-                mbs_sess, NULL, amf->id, amf) != OGS_OK) {
+        if (smf_sbi_send_mbs_broadcast_context_delete(mbs_sess, amf) != OGS_OK) {
             ogs_error("Failed to send MBS Broadcast ContextDelete for mbsContextRef[%s]", amf->mbs_context_ref);
             failures++;
         }
@@ -1998,10 +2007,15 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
 
     ogs_assert(mbs_sess);
 
+    /* The AMFs that serve none of the TAIs of the new area are released instead of updated.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.3. */
+    if (service_area)
+        smf_mbs_sess_release_amfs_outside_area(mbs_sess);
+
     ogs_list_for_each(&mbs_sess->amf_list, amf) {
         smf_namf_context_update_param_t param;
 
-        if (!amf->mbs_context_ref)
+        if (!amf->mbs_context_ref || amf->releasing)
             continue;
 
         memset(&param, 0, sizeof(param));

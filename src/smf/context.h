@@ -1029,6 +1029,11 @@ typedef struct smf_mbs_amf_s {
      * the session served (TS 23.247 V19.3.0 clause 7.3.1 step 2: the AMF(s) are discovered from the MBS service area). */
     bool has_tai;
     ogs_5gs_tai_t tai;
+
+    /* The MB-SMF sent the ContextRelease of the entry because the AMF serves none of the TAIs of the new MBS service area and has not answered
+     * yet: the AMF is not sent a ContextUpdate, nor a second release, and it does not serve a TAI of the area for the session (TS 23.247
+     * V19.3.0 clause 7.3.3). */
+    bool releasing;
 } smf_mbs_amf_t;
 
 /* An N3mb DL tunnel of an NG-RAN node that wants the session by unicast transport (TS 23.247 V18.8.0 cl. 7.3.1 step
@@ -1514,6 +1519,17 @@ void smf_mbs_amf_create_failed(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 
 /* The ContextCreate sender of the MB-SMF (src/smf/mbs-restore.c; a test replaces it) */
 int smf_mbs_context_create_send(smf_mbs_sess_t *mbs_sess);
+
+/* The MBS service area of \p mbs_sess changed: the ContextRelease goes to each AMF of the session whose context is bound to an AMF that serves
+ * none of the TAIs of the new area (the NF profile of the AMF lists TAIs and none is one of the area), and the entry is marked releasing; the
+ * entry is dropped when the AMF answers. An area that has no TAI, an AMF whose profile lists no TAI, and an entry bound to no known instance
+ * are not released. Returns the number of releases sent. Call it before the ContextUpdate goes to the other AMFs. */
+int smf_mbs_sess_release_amfs_outside_area(smf_mbs_sess_t *mbs_sess);
+
+/* The ContextRelease sender of the MB-SMF (src/smf/mbs-restore.c; a test replaces it) */
+int smf_mbs_context_release_send(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+/* The ContextRelease sender, replaceable for a test that has no SBI (NULL: the real one) */
+void smf_mbs_set_context_release_sender(int (*sender)(smf_mbs_sess_t *, smf_mbs_amf_t *));
 /* The N3mb DL tunnel of an NG-RAN node: made, or replaced when the node gave another one; *changed tells whether
  * it is new or another one. */
 smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_set(smf_mbs_sess_t *mbs_sess, const char *ran_id,
