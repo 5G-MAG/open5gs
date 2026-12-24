@@ -23,6 +23,7 @@
 #include "namf-build.h"
 #include "mbs-join.h"
 #include "mbs-subsc.h"
+#include "mbs-redirect.h"
 
 /* The NF instance of the MB-SMF collocated with this SMF, NULL when the MBS services are not offered. */
 static ogs_sbi_nf_instance_t *mbs_nf_instance = NULL;
@@ -1124,21 +1125,101 @@ static char *problem_cause(const ogs_sbi_response_t *response)
     return cause;
 }
 
+/* A StatusNotify that is on its way: the subscription it is for, and the request as it was sent last, so that a 307 or a 308
+ * can be answered with the same request to the URI that the answer gives */
+typedef struct mbs_notify_s {
+    char *subscription_id;
+    ogs_sbi_request_t *request;
+    unsigned int hops;
+} mbs_notify_t;
+
+static void mbs_notify_free(mbs_notify_t *notify)
+{
+    if (!notify)
+        return;
+    if (notify->subscription_id)
+        ogs_free(notify->subscription_id);
+    if (notify->request)
+        ogs_sbi_request_free(notify->request);
+    ogs_free(notify);
+}
+
+static int mbs_status_notify_cb(int status, ogs_sbi_response_t *response, void *data);
+
+/* The StatusNotify is sent again to the URI that a 307 or a 308 gives, at most SMF_MBS_REDIRECT_MAX_HOPS times; a 308 also
+ * gives the subscriber's new notification URI to the subscription. Returns whether it was sent again; the notification is
+ * then still on its way. */
+static bool mbs_status_notify_redirect(mbs_notify_t *notify, ogs_sbi_response_t *response)
+{
+    bool permanent = false;
+    char *target = NULL;
+    const char *location = NULL;
+    ogs_sbi_client_t *client = NULL;
+    ogs_sbi_request_t *request = NULL;
+    smf_mbs_subsc_t *subsc = NULL;
+
+    if (response->status != OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT &&
+            response->status != OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT)
+        return false;
+    if (notify->hops >= SMF_MBS_REDIRECT_MAX_HOPS) {
+        ogs_error("MBS Session StatusNotify: more than [%d] redirections, not followed", SMF_MBS_REDIRECT_MAX_HOPS);
+        return false;
+    }
+
+    /* Why: the subscriber redirects the notification to another endpoint, which is sent the same notification.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.5.2.3.1. */
+    location = response->http.headers ? ogs_sbi_header_get(response->http.headers, OGS_SBI_LOCATION) : NULL;
+    target = smf_mbs_redirect_target_uri(notify->request->h.uri, response->status, location, response->http.content,
+            response->http.content_length, &permanent);
+    if (!target) {
+        ogs_error("MBS Session StatusNotify redirected [%d] without a usable Location", response->status);
+        return false;
+    }
+    client = smf_mbs_redirect_client(target);
+    request = client ? smf_mbs_redirect_clone_request(notify->request, target) : NULL;
+    if (!request) {
+        ogs_error("MBS Session StatusNotify cannot be sent to the redirection [%s]", target);
+        ogs_free(target);
+        return false;
+    }
+
+    /* the subscriber's permanent redirection is where its notifications go from now on */
+    subsc = smf_mbs_subsc_find_by_id(notify->subscription_id);
+    if (permanent && subsc && !smf_mbs_subsc_set_notify_uri(subsc, target))
+        ogs_warn("MBS subscription [%s]: the permanent redirection [%s] is not kept", subsc->id, target);
+
+    ogs_sbi_request_free(notify->request);
+    notify->request = request;
+    notify->hops++;
+    ogs_free(target);
+
+    if (!ogs_sbi_send_request_to_client(client, mbs_status_notify_cb, notify->request, notify)) {
+        ogs_error("MBS Session StatusNotify could not be sent to the redirection [%s]", notify->request->h.uri);
+        return false;
+    }
+    return true;
+}
+
 static int mbs_status_notify_cb(
         int status, ogs_sbi_response_t *response, void *data)
 {
-    char *subscription_id = data;
+    mbs_notify_t *notify = data;
     char *cause;
 
     if (status != OGS_OK) {
         ogs_log_message(
                 status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
                 "mbs_status_notify_cb() failed [%d]", status);
-        ogs_free(subscription_id);
+        mbs_notify_free(notify);
         return OGS_ERROR;
     }
 
     ogs_assert(response);
+
+    if (mbs_status_notify_redirect(notify, response)) {
+        ogs_sbi_response_free(response);
+        return OGS_OK;
+    }
 
     /* TS 29.532 V18.6.0 cl. 5.3.2.8.1 step 2a: "On success, the MB-SMF shall return a "204 No Content" response."
      * The target is the subscriber's own URI, which does not follow the 3GPP path of the SBI parser: the status and
@@ -1149,10 +1230,10 @@ static int mbs_status_notify_cb(
     /* Why: a subscriber that says the subscription is gone gets no more notifications.
      * Basis: 3GPP TS 29.500 V19.7.1, clause 6.2.3. */
     cause = problem_cause(response);
-    smf_mbs_subsc_notify_answered(subscription_id, response->status, cause);
+    smf_mbs_subsc_notify_answered(notify->subscription_id, response->status, cause);
     if (cause)
         ogs_free(cause);
-    ogs_free(subscription_id);
+    mbs_notify_free(notify);
 
     ogs_sbi_response_free(response);
     return OGS_OK;
@@ -1208,7 +1289,7 @@ bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *res
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request)
 {
     bool rc;
-    char *subscription_id;
+    mbs_notify_t *notify;
 
     ogs_assert(subsc);
     ogs_assert(request);
@@ -1218,13 +1299,18 @@ bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *r
         return false;
     }
 
-    /* the answer names the subscription by its identifier: the subscription may be gone when the answer comes */
-    subscription_id = ogs_strdup(subsc->id);
-    ogs_assert(subscription_id);
-    rc = ogs_sbi_send_request_to_client(subsc->client, mbs_status_notify_cb, request, subscription_id);
+    /* the answer names the subscription by its identifier: the subscription may be gone when the answer comes; the request is
+     * kept for a redirection */
+    notify = ogs_calloc(1, sizeof(*notify));
+    ogs_assert(notify);
+    notify->subscription_id = ogs_strdup(subsc->id);
+    ogs_assert(notify->subscription_id);
+    notify->request = smf_mbs_redirect_clone_request(request, request->h.uri ? request->h.uri : subsc->notify_uri);
+    ogs_assert(notify->request);
+    rc = ogs_sbi_send_request_to_client(subsc->client, mbs_status_notify_cb, request, notify);
     ogs_expect(rc == true);
     if (!rc)
-        ogs_free(subscription_id);
+        mbs_notify_free(notify);
 
     return rc;
 }
