@@ -62,6 +62,20 @@ typedef struct smf_mbs_ctx_qos_snapshot_s {
         uint8_t arp_priority_level;
         bool arp_may_preempt;
         bool arp_preemptable;
+        bool gbr;
+        uint64_t mfbr;
+        uint64_t gfbr;
+        bool has_priority_level;
+        uint8_t priority_level;
+        bool has_aver_window;
+        uint16_t aver_window;
+        bool has_max_data_burst_vol;
+        uint32_t max_data_burst_vol;
+        bool dynamic_5qi;
+        bool delay_critical;
+        uint16_t packet_delay_budget;
+        uint8_t per_scalar;
+        uint8_t per_exponent;
     } flow[SMF_MBS_CTX_MAX_QOS_FLOWS];
 } smf_mbs_ctx_qos_snapshot_t;
 

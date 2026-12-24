@@ -26,6 +26,7 @@ static OGS_POOL(request_pool, ogs_sbi_request_t);
 static OGS_POOL(response_pool, ogs_sbi_response_t);
 
 static char *build_json(ogs_sbi_message_t *message);
+static void mbs_gbr_flow_info_uplink(cJSON *node, bool add);
 static int parse_json(ogs_sbi_message_t *message,
         char *content_type, char *json);
 
@@ -1689,6 +1690,32 @@ void ogs_sbi_http_hash_free(ogs_hash_t *hash)
     ogs_hash_destroy(hash);
 }
 
+/* Why: the GbrQosFlowInformation of an MBS QoS flow has the downlink rates only, the generated model has the uplink ones as well and
+ * mandatory, so the uplink members are taken out of what is sent and put back, as 0 bps, in what is received.
+ * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.22. */
+static void mbs_gbr_flow_info_uplink(cJSON *node, bool add)
+{
+    static const char *const members[] = { "maxFbrUl", "guaFbrUl" };
+    cJSON *child = NULL, *gbr = NULL;
+    int i;
+
+    if (!node)
+        return;
+    gbr = cJSON_IsObject(node) ? cJSON_GetObjectItemCaseSensitive(node, "gbrQosFlowInfo") : NULL;
+    if (cJSON_IsObject(gbr)) {
+        for (i = 0; i < 2; i++) {
+            cJSON *member = cJSON_GetObjectItemCaseSensitive(gbr, members[i]);
+
+            if (add && !member)
+                cJSON_AddStringToObject(gbr, members[i], "0 bps");
+            else if (!add && cJSON_IsString(member) && !strcmp(member->valuestring, "0 bps"))
+                cJSON_DeleteItemFromObjectCaseSensitive(gbr, members[i]);
+        }
+    }
+    for (child = node->child; child; child = child->next)
+        mbs_gbr_flow_info_uplink(child, add);
+}
+
 static char *build_json(ogs_sbi_message_t *message)
 {
     char *content = NULL;
@@ -2046,6 +2073,7 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_context_status_notify_req_data_convertToJSON(
                 message->ContextStatusNotifyReqData);
         ogs_assert(item);
+        mbs_gbr_flow_info_uplink(item, false);
     } else if (message->ContextCreateReqData) {
         item = OpenAPI_context_create_req_data_convertToJSON(
                 message->ContextCreateReqData);
@@ -3526,6 +3554,7 @@ static int parse_json(ogs_sbi_message_t *message,
                  * context of a multicast MBS session); its response, "204 No Content", has no body to parse.
                  * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
                 if (message->res_status == 0) {
+                    mbs_gbr_flow_info_uplink(item, true);
                     message->ContextStatusNotifyReqData =
                         OpenAPI_context_status_notify_req_data_parseFromJSON(item);
                     if (!message->ContextStatusNotifyReqData) {
