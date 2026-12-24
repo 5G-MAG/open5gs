@@ -62,6 +62,10 @@ smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_first(void)
 {
     return NULL;
 }
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_find_by_tmgi(const ogs_tmgi_t *tmgi)
+{
+    return NULL;
+}
 smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next(const smf_mbs_ctx_cons_t *cons)
 {
     return NULL;

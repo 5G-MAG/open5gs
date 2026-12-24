@@ -20,6 +20,7 @@
 #include <ctype.h>
 
 #include "mbs-qosflow.h"
+#include "mbs-indiv.h"
 
 bool smf_mbs_tmgi_equal(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
 {
@@ -45,6 +46,40 @@ bool smf_mbs_five_qi_is_gbr(uint8_t five_qi)
     default:
         return false;
     }
+}
+
+bool smf_mbs_session_inactive(const ogs_tmgi_t *tmgi)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_tmgi((ogs_tmgi_t *)tmgi);
+    smf_mbs_ctx_cons_t *cons = NULL;
+
+    if (mbs_sess)
+        return mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE;
+    cons = smf_mbs_ctx_cons_find_by_tmgi(tmgi);
+    return cons && cons->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE;
+}
+
+bool smf_mbs_assoc_flow_held_back(smf_sess_t *sess, const smf_mbs_assoc_flow_t *flow)
+{
+    ogs_assert(sess);
+    ogs_assert(flow);
+
+    /* Why: the unicast QoS flows associated with an inactive MBS session are not established in an NG-RAN node that does not support MBS.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.8. */
+    return sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_NO && smf_mbs_session_inactive(&flow->tmgi);
+}
+
+int smf_mbs_assoc_flows_count_missing(smf_sess_t *sess)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+    int count = 0;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow)
+        if (flow->ngran_missing && flow->state != SMF_MBS_ASSOC_FLOW_TO_DELETE && !smf_mbs_assoc_flow_held_back(sess, flow))
+            count++;
+    return count;
 }
 
 smf_mbs_assoc_flow_t *smf_mbs_assoc_flow_find(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi)

@@ -86,18 +86,6 @@ void smf_mbs_mobility_path_switch_support(smf_sess_t *sess, int level)
     smf_mbs_indiv_ngran_support_level(sess, level);
 }
 
-/* Whether the multicast MBS session of the TMGI is inactive: it is one of this SMF (the MB-SMF), or the SMF holds its context of another MB-SMF */
-static bool session_inactive(const ogs_tmgi_t *tmgi)
-{
-    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_tmgi((ogs_tmgi_t *)tmgi);
-    smf_mbs_ctx_cons_t *cons = NULL;
-
-    if (mbs_sess)
-        return mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE;
-    cons = smf_mbs_ctx_cons_find_by_tmgi(tmgi);
-    return cons && cons->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE;
-}
-
 void smf_mbs_mobility_handover_target(smf_sess_t *sess, struct NGAP_ProtocolExtensionContainer *ext)
 {
     int level;
@@ -139,7 +127,7 @@ void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess)
          * is acknowledged, from the UE and the NG-RAN node (the individual delivery of a session that is inactive has no DL PDRs).
          * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.7. */
         if (sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_NO && !HOME_ROUTED_ROAMING_IN_VSMF(sess) &&
-                smf_mbs_assoc_flows_release_if(sess, session_inactive))
+                smf_mbs_assoc_flows_release_if(sess, smf_mbs_session_inactive))
             smf_mbs_removal_release_flows_at_ngran(sess);
         return;
     }

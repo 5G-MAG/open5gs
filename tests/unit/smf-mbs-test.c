@@ -13658,8 +13658,8 @@ static uint8_t qosflow_five_qi_of(NGAP_QosFlowLevelQosParameters_t *params)
         (uint8_t)params->qosCharacteristics->choice.nonDynamic5QI->fiveQI : 0;
 }
 
-/* The answer of the SMF to the request (a PDU Session Resource Modify Request Transfer): false when it has none or it does not decode */
-static bool qosflow_n2_of_answer(qosflow_n2_t *out)
+/* A PDU Session Resource Modify Request Transfer: false when there is none or it does not decode */
+static bool qosflow_n2_of_modify(ogs_pkbuf_t *n2, qosflow_n2_t *out)
 {
     NGAP_PDUSessionResourceModifyRequestTransfer_t message;
     ogs_pkbuf_t *copy;
@@ -13667,9 +13667,9 @@ static bool qosflow_n2_of_answer(qosflow_n2_t *out)
     int i, j, k;
 
     memset(out, 0, sizeof(*out));
-    if (!join_answer.n2)
+    if (!n2)
         return false;
-    copy = ogs_pkbuf_copy(join_answer.n2);
+    copy = ogs_pkbuf_copy(n2);
     memset(&message, 0, sizeof(message));
     if (ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message), copy) == OGS_OK) {
         ok = true;
@@ -13707,6 +13707,12 @@ static bool qosflow_n2_of_answer(qosflow_n2_t *out)
     }
     ogs_pkbuf_free(copy);
     return ok;
+}
+
+/* The answer of the SMF to the request (a PDU Session Resource Modify Request Transfer): false when it has none or it does not decode */
+static bool qosflow_n2_of_answer(qosflow_n2_t *out)
+{
+    return qosflow_n2_of_modify(join_answer.n2, out);
 }
 
 /* The same for the PDU Session Resource Setup Request Transfer that the SMF builds for \p sess */
@@ -19493,6 +19499,109 @@ static void test_tmgi_expiry_releases_its_sessions(void)
     ogs_free(live_id.mbs_service_id);
 }
 
+/* Whether the QFI is one of the QoS flows that an N2 SM information adds or sets up */
+static bool qosflow_n2_adds(const qosflow_n2_t *n2, uint8_t qfi)
+{
+    int i;
+
+    for (i = 0; i < n2->add_count; i++)
+        if (n2->add_qfi[i] == qfi)
+            return true;
+    return false;
+}
+
+/* Case f07d66fffa68: the Service Request of a PDU session that joined a multicast MBS session that is inactive.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.8: “For the non-MBS supporting NG-RAN node, the unicast QoS flow associated with the MBS session are not established.”
+ * TS 23.247 V19.3.0 clause 7.2.5.2: “user plane of the associated PDU session is activated already but the QoS profile(s) for associated QoS flow(s) needs to be provided for the PDU session”
+ *
+ * The PDU Session Resource Setup Request Transfer of the Service Request leaves the QoS flows dedicated for multicast out (and the mapping
+ * to the multicast QoS flows) when the multicast MBS session is inactive and the NG-RAN node does not support MBS; it has them when the
+ * session is active, and when the NG-RAN node supports MBS. The activation of the session gives the flows left out to the NG-RAN node, once;
+ * a flow that is deleted while the NG-RAN node does not have it is not released there. */
+static void test_f07d66fffa68_service_request_leaves_out_the_flows_of_an_inactive_session(void)
+{
+    indiv_fixture_t f;
+    qosflow_n2_t n2;
+    smf_mbs_assoc_flow_t *flow_a, *flow_b;
+    OpenAPI_list_t *supi_list = OpenAPI_list_create();
+    ogs_pkbuf_t *pkbuf;
+    uint8_t qfi_a = 0, qfi_b = 0;
+    int bearers;
+
+    indiv_fixture_init(&f);
+    /* the QoS flow the fixture has is one of the N2 SM information too: a 5QI and an ARP that encode */
+    f.qos_flow->qos.index = 9;
+    f.qos_flow->qos.arp.priority_level = 8;
+    qosflow_session_ready(f.sess);
+    bearers = (int)ogs_list_count(&f.sess->bearer_list);
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    flow_a = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.qfi[0]);
+    flow_b = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.qfi[1]);
+    CHECK(flow_a != NULL && flow_b != NULL);
+    if (!flow_a || !flow_b || !supi_list) {
+        indiv_fixture_final(&f);
+        return;
+    }
+    qfi_a = flow_a->qfi;
+    qfi_b = flow_b->qfi;
+
+    /* the session is active: the Service Request sets both flows up, with the mapping */
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(qosflow_n2_of_setup(f.sess, &n2));
+    CHECK(n2.add_count == bearers + 2 && qosflow_n2_adds(&n2, qfi_a) && qosflow_n2_adds(&n2, qfi_b) && n2.map_count == 2);
+    CHECK(!flow_a->ngran_missing && !flow_b->ngran_missing);
+
+    /* the session is inactive and the NG-RAN node does not support MBS: neither the flows nor the mapping */
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(smf_mbs_assoc_flow_held_back(f.sess, flow_a));
+    CHECK(qosflow_n2_of_setup(f.sess, &n2));
+    CHECK(n2.add_count == bearers && !qosflow_n2_adds(&n2, qfi_a) && !qosflow_n2_adds(&n2, qfi_b) && n2.map_count == 0);
+    CHECK(flow_a->ngran_missing && flow_b->ngran_missing);
+    CHECK(smf_mbs_assoc_flows_count_missing(f.sess) == 0);
+
+    /* the NG-RAN node supports MBS: the flows are given as before (the shared delivery has them as the fall-back) */
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_YES;
+    CHECK(!smf_mbs_assoc_flow_held_back(f.sess, flow_a));
+    CHECK(qosflow_n2_of_setup(f.sess, &n2));
+    CHECK(n2.add_count == bearers + 2 && n2.map_count == 2 && !flow_a->ngran_missing && !flow_b->ngran_missing);
+
+    /* the activation of the session gives the flows that the Service Request left out, once */
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    CHECK(qosflow_n2_of_setup(f.sess, &n2) && n2.add_count == bearers);
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(smf_mbs_assoc_flows_count_missing(f.sess) == 2);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    OpenAPI_list_add(supi_list, f.smf_ue->supi);
+    n1n2_sent_reset();
+    smf_mbs_send_activation_n2_transfer(f.mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(qosflow_n2_of_modify(n1n2_sent.n2, &n2));
+    CHECK(n2.add_count == 2 && qosflow_n2_adds(&n2, qfi_a) && qosflow_n2_adds(&n2, qfi_b) && n2.map_count == 2);
+    CHECK(!flow_a->ngran_missing && !flow_b->ngran_missing && smf_mbs_assoc_flows_count_missing(f.sess) == 0);
+    n1n2_sent_reset();
+    smf_mbs_send_activation_n2_transfer(f.mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 1 && qosflow_n2_of_modify(n1n2_sent.n2, &n2) && n2.add_count == 0 && n2.map_count == 2);
+
+    /* a flow that goes while the NG-RAN node does not have it is not released there */
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(qosflow_n2_of_setup(f.sess, &n2) && n2.add_count == bearers);
+    CHECK(flow_a->ngran_missing && flow_b->ngran_missing);
+    CHECK(smf_mbs_assoc_flows_leave(f.sess, f.mbs_sess->tmgi) == 2);
+    pkbuf = ngap_build_pdu_session_resource_modify_request_transfer(f.sess, false, NULL);
+    CHECK(qosflow_n2_of_modify(pkbuf, &n2) && n2.release_count == 0);
+    ogs_pkbuf_free(pkbuf);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_DELETE) == 0);
+
+    n1n2_sent_reset();
+    OpenAPI_list_free(supi_list);
+    indiv_fixture_final(&f);
+}
+
 /* The update of the QoS of a multicast MBS session that a PDU session joined: the flow dedicated for the first multicast QoS flow, which has
  * another 5QI now, is modified; the one of the second, which is gone, is deleted; and a multicast QoS flow that the update adds gets a flow.
  *
@@ -20756,6 +20865,7 @@ int main(void)
     test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
     test_68f01e07cedf_rejected_qos_flow_is_released();
     test_519b09994dbd_qos_update_modifies_adds_and_deletes_the_flows_dedicated_for_multicast();
+    test_f07d66fffa68_service_request_leaves_out_the_flows_of_an_inactive_session();
     test_519b09994dbd_qos_update_of_a_context_of_another_mb_smf_reaches_the_joined_pdu_sessions();
     test_519b09994dbd_patch_of_the_qos_tells_the_joined_pdu_sessions();
     test_68f01e07cedf_qer_of_a_gbr_associated_flow();

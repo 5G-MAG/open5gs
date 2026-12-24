@@ -382,7 +382,8 @@ static void l4s_modify_item_ext(NGAP_QosFlowAddOrModifyRequestItem_t *item, smf_
 }
 
 /* The Associated MBS QoS Flow Setup Request List of the item of an MBS session \p tmgi: each of its MBS QoS flows that the PDU session has a QoS
- * flow dedicated for multicast for, with that flow (the flows that are to be deleted are not named). The same for the Associated MBS QoS Flow
+ * flow dedicated for multicast for, with that flow (the flows that are to be deleted are not named, nor those that the setup leaves out,
+ * smf_mbs_assoc_flow_held_back()). The same for the Associated MBS QoS Flow
  * Setup or Modify Request List. Basis: 3GPP TS 38.413 V19.4.0, clauses 9.3.1.211 and 9.3.1.212. */
 static void associated_mbs_qos_flows_setup(NGAP_MBSSessionSetupRequestItem_t *mbs_item, smf_sess_t *sess, const ogs_tmgi_t *tmgi)
 {
@@ -392,7 +393,7 @@ static void associated_mbs_qos_flows_setup(NGAP_MBSSessionSetupRequestItem_t *mb
     ogs_list_for_each(&sess->mbs_assoc_flow_list, flow) {
         NGAP_AssociatedMBSQosFlowSetupRequestItem_t *item = NULL;
 
-        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE || !smf_mbs_tmgi_equal(&flow->tmgi, tmgi))
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE || !smf_mbs_tmgi_equal(&flow->tmgi, tmgi) || smf_mbs_assoc_flow_held_back(sess, flow))
             continue;
 
         if (!list) {
@@ -884,6 +885,12 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
             if (assoc_flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE)
                 continue;
 
+            /* The unicast QoS flow associated with an inactive MBS session is not established in an NG-RAN node that does not support MBS;
+             * the N2 SM information that activates the session gives it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.8. */
+            assoc_flow->ngran_missing = smf_mbs_assoc_flow_held_back(sess, assoc_flow);
+            if (assoc_flow->ngran_missing)
+                continue;
+
             QosFlowSetupRequestItem =
                 CALLOC(1, sizeof(struct NGAP_QosFlowSetupRequestItem));
             ogs_assert(QosFlowSetupRequestItem);
@@ -1046,6 +1053,18 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
                 NGAP_CauseNas_normal_release;
         }
     }
+}
+
+/* The flows dedicated for multicast that are to be deleted and that the NG-RAN node has (it was not given one that the setup left out) */
+static int assoc_flows_to_release(smf_sess_t *sess)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+    int count = 0;
+
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow)
+        if (flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE && !flow->ngran_missing)
+            count++;
+    return count;
 }
 
 ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
@@ -1213,7 +1232,8 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
      * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.1.3 and 7.2.2.2.
      */
     if (!HOME_ROUTED_ROAMING_IN_VSMF(sess) &&
-            (smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) || smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_MODIFY))) {
+            (smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) || smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_MODIFY) ||
+             smf_mbs_assoc_flows_count_missing(sess))) {
         smf_mbs_assoc_flow_t *assoc_flow = NULL;
 
         if (!QosFlowAddOrModifyRequestList) {
@@ -1231,8 +1251,16 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         }
 
         ogs_list_for_each(&sess->mbs_assoc_flow_list, assoc_flow) {
-            if (assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_CREATE && assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_MODIFY)
+            /* a flow that the setup left out while its multicast MBS session was inactive is given now that the session is not (7.2.5.2 step 8b) */
+            bool missing = assoc_flow->ngran_missing && assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_DELETE &&
+                !smf_mbs_assoc_flow_held_back(sess, assoc_flow);
+
+            if (assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_CREATE && assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_MODIFY && !missing)
                 continue;
+            /* a flow that is still held back is not given, whatever the update of the others is (it has its state for the UE) */
+            if (assoc_flow->ngran_missing && smf_mbs_assoc_flow_held_back(sess, assoc_flow))
+                continue;
+            assoc_flow->ngran_missing = false;
 
             QosFlowAddOrModifyRequestItem = CALLOC(1, sizeof(*QosFlowAddOrModifyRequestItem));
             ogs_assert(QosFlowAddOrModifyRequestItem);
@@ -1245,7 +1273,7 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         }
     }
 
-    if (!HOME_ROUTED_ROAMING_IN_VSMF(sess) && smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_DELETE)) {
+    if (!HOME_ROUTED_ROAMING_IN_VSMF(sess) && assoc_flows_to_release(sess)) {
         smf_mbs_assoc_flow_t *assoc_flow = NULL;
         NGAP_PDUSessionResourceModifyRequestTransferIEs_t *release_ie = NULL;
         NGAP_QosFlowListWithCause_t *QosFlowListWithCause = NULL;
@@ -1265,7 +1293,7 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         ogs_list_for_each(&sess->mbs_assoc_flow_list, assoc_flow) {
             NGAP_QosFlowWithCauseItem_t *QosFlowWithCauseItem = NULL;
 
-            if (assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_DELETE)
+            if (assoc_flow->state != SMF_MBS_ASSOC_FLOW_TO_DELETE || assoc_flow->ngran_missing)
                 continue;
 
             QosFlowWithCauseItem = CALLOC(1, sizeof(*QosFlowWithCauseItem));

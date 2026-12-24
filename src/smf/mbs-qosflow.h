@@ -53,6 +53,8 @@ typedef struct smf_mbs_assoc_flow_s {
     bool has_max_packet_loss_rate_dl;   /* a GBR flow with the Maximum Packet Loss Rate in the downlink (tenth of percent) of the multicast QoS flow */
     uint16_t max_packet_loss_rate_dl;
     smf_mbs_assoc_flow_state_e state;
+    bool ngran_missing;                 /* the last PDU Session Resource Setup Request Transfer left the flow out (the multicast MBS session was
+                                         * inactive and the NG-RAN node does not support MBS), so the NG-RAN node does not have it yet */
 } smf_mbs_assoc_flow_t;
 
 /* The most flows a PDU session is given: the QFI has 6 bits and 0 is not used, so a PDU session has up to OGS_MAX_QOS_FLOW_ID QoS flows, one
@@ -77,6 +79,22 @@ bool smf_mbs_packet_loss_rate_of(uint8_t five_qi, uint16_t *rate);
 
 /* Whether the flow has the GFBR and the MFBR of a GBR QoS flow (qos.gbr.downlink and qos.mbr.downlink; those in the uplink are 0) */
 bool smf_mbs_assoc_flow_is_gbr(const smf_mbs_assoc_flow_t *flow);
+
+/* Whether the multicast MBS session of the TMGI is in Inactive state: it is one that this SMF holds (as the MB-SMF), or the SMF holds the context
+ * of the session of another MB-SMF */
+bool smf_mbs_session_inactive(const ogs_tmgi_t *tmgi);
+
+/*
+ * Whether the flow is left out of the N2 SM information that activates the user plane of the PDU session (the Service Request): the
+ * multicast MBS session of the flow is in Inactive state and the NG-RAN node of the PDU session does not support MBS. The N2 SM
+ * information that activates the multicast MBS session gives such a flow to the NG-RAN node later (smf_mbs_assoc_flows_count_missing()).
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.8.
+ */
+bool smf_mbs_assoc_flow_held_back(smf_sess_t *sess, const smf_mbs_assoc_flow_t *flow);
+
+/* The flows that the NG-RAN node has not got (ngran_missing) and that are not held back (any more): the next PDU Session Resource Modify
+ * Request Transfer gives them to it, and clears the mark. The flows that are to be deleted are not counted. */
+int smf_mbs_assoc_flows_count_missing(smf_sess_t *sess);
 
 /* The PDU session joined the multicast MBS session: each of its multicast QoS flows that the PDU session has no flow for gets one (to be
  * created, nothing is sent here). \p flows is the list of the session: smf_mbs_qos_flow_t of an MBS session this SMF holds, or
