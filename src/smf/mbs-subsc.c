@@ -23,6 +23,7 @@
 #include "mbs-update.h"
 #include "nmbsmf-handler.h"
 #include "mbs-redirect.h"
+#include "mbs-http.h"
 #include "sbi-path.h"
 
 uint32_t smf_mbs_subsc_events_from_list(OpenAPI_list_t *event_list, bool *unsupported)
@@ -245,17 +246,21 @@ bool smf_nmbsmf_handle_status_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_messag
      * structure) shall contain: the MBS Session ID; Area Session ID, for a location dependent MBS session; the list
      * of MBS session events requested to be subscribed; the Notification URI". */
     if (!message->StatusSubscribeReqData || !message->StatusSubscribeReqData->subscription) {
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
-                "Requested MBS Session StatusSubscribe failed, no subscription", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
+                "Requested MBS Session StatusSubscribe failed, no subscription", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING,
+                "/subscription");
         return false;
     }
     request = message->StatusSubscribeReqData->subscription;
 
     if (!request->notify_uri || !request->event_list || request->event_list->count == 0 ||
             !request->mbs_session_id) {
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
                 "Requested MBS Session StatusSubscribe failed, [mbsSessionId], [eventList] and [notifyUri] are mandatory",
-                NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+                NMBSMF_MBSSESSION_MANDATORY_IE_MISSING,
+                !request->mbs_session_id ? "/subscription/mbsSessionId" :
+                !request->event_list || request->event_list->count == 0 ? "/subscription/eventList" :
+                "/subscription/notifyUri");
         return false;
     }
 
@@ -285,9 +290,9 @@ bool smf_nmbsmf_handle_status_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_messag
     /* TS 29.571 V19.8.0 table 5.9.4.7-1, areaSessionId: "It shall be present for a location dependent MBS session,
      * except for an MBS session subscription request that is sent within an MBS session creation request" */
     if (mbs_sess->location_dependent && !request->is_area_session_id) {
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
+        smf_mbs_http_send_ie_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
                 "Requested MBS Session StatusSubscribe failed, [areaSessionId] is mandatory for a location dependent "
-                "MBS session", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+                "MBS session", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING, "/subscription/areaSessionId");
         return false;
     }
 

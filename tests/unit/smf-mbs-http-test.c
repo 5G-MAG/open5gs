@@ -646,6 +646,35 @@ static void test_c589b1b78d9e_a_resource_that_does_not_exist_is_a_404(void)
     answer_clear();
 }
 
+#define TITLE_MANDATORY_IE_MISSING "Mandatory IE missing"
+#define TITLE_BAD_REQUEST "Bad Request"
+#define DETAIL_NO_TMGI_NUMBER "no tmgiNumber"
+#define DETAIL_NO_TMGI_LIST "no tmgi-list"
+#define CAUSE_MANDATORY_IE_MISSING "MANDATORY_IE_MISSING"
+#define CAUSE_MANDATORY_QUERY_PARAM_MISSING "MANDATORY_QUERY_PARAM_MISSING"
+#define PARAM_TMGI_NUMBER "/tmgiNumber"
+#define PARAM_QUERY_TMGI_LIST "query: tmgi-list"
+
+/* Case c589b1b78d9e: the IE or the query parameter of an error is in invalidParams.
+ * TS 29.571 V19.8.0 table 5.2.4.6-1: “If the invalid parameter is an attribute in a JSON body, this IE shall contain the attribute's name and shall be encoded as a JSON Pointer.”
+ * TS 29.571 V19.8.0 table 5.2.4.6-1: “If the invalid parameter is a query parameter, this IE shall be formatted as the concatenation of the string "query: " plus the name of such query parameter.” */
+static void test_c589b1b78d9e_an_error_of_an_ie_names_it(void)
+{
+    answer_clear();
+    CHECK(smf_mbs_http_send_ie_error((ogs_sbi_stream_t *)&fake_stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                TITLE_MANDATORY_IE_MISSING, DETAIL_NO_TMGI_NUMBER, CAUSE_MANDATORY_IE_MISSING, PARAM_TMGI_NUMBER));
+    CHECK(answer.answered && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR(CAUSE_MANDATORY_IE_MISSING, answer.cause);
+    CHECK_STR(PARAM_TMGI_NUMBER, answer.param);
+
+    answer_clear();
+    CHECK(smf_mbs_http_send_ie_error((ogs_sbi_stream_t *)&fake_stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                TITLE_BAD_REQUEST, DETAIL_NO_TMGI_LIST, CAUSE_MANDATORY_QUERY_PARAM_MISSING, PARAM_QUERY_TMGI_LIST));
+    CHECK_STR(CAUSE_MANDATORY_QUERY_PARAM_MISSING, answer.cause);
+    CHECK_STR(PARAM_QUERY_TMGI_LIST, answer.param);
+    answer_clear();
+}
+
 /* Case c589b1b78d9e: the 400 of a body that cannot be parsed.
  * TS 29.500 V19.7.1 table 5.2.7.2-1: “The HTTP request has an invalid format.” */
 static void test_c589b1b78d9e_a_body_that_cannot_be_parsed_has_an_invalid_format(void)
@@ -693,6 +722,7 @@ int main(void)
     test_49820d437860_overload_is_a_503();
     test_c589b1b78d9e_a_resource_that_does_not_exist_is_a_404();
     test_c589b1b78d9e_a_body_that_cannot_be_parsed_has_an_invalid_format();
+    test_c589b1b78d9e_an_error_of_an_ie_names_it();
 
     answer_clear();
     printf("smf-mbs-http: %d checks, %d failed\n", checks, failures);

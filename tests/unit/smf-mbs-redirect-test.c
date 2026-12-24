@@ -204,6 +204,7 @@ typedef struct answer_s {
     char *location;
     char *target_nf_id;
     char *cause;
+    char *param;
 } answer_t;
 
 static answer_t answer;
@@ -213,12 +214,15 @@ static void answer_clear(void)
     ogs_free(answer.location);
     ogs_free(answer.target_nf_id);
     ogs_free(answer.cause);
+    ogs_free(answer.param);
     memset(&answer, 0, sizeof(answer));
 }
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
 bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason);
 ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
@@ -248,6 +252,15 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
     answer.answered = true;
     answer.status = status;
     answer.cause = cause ? ogs_strdup(cause) : NULL;
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason)
+{
+    (void)reason;
+    __wrap_ogs_sbi_server_send_error(stream, status, message, title, detail, cause);
+    answer.param = param ? ogs_strdup(param) : NULL;
     return true;
 }
 

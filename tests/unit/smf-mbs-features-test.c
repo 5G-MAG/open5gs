@@ -123,6 +123,7 @@ typedef struct answer_s {
     bool answered;
     int status;
     char *cause;
+    char *param;
 } answer_t;
 
 static answer_t answer;
@@ -130,12 +131,15 @@ static answer_t answer;
 static void answer_clear(void)
 {
     ogs_free(answer.cause);
+    ogs_free(answer.param);
     memset(&answer, 0, sizeof(answer));
 }
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
 bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason);
 ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
@@ -159,6 +163,15 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
     answer.answered = true;
     answer.status = status;
     answer.cause = cause ? ogs_strdup(cause) : NULL;
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason)
+{
+    (void)reason;
+    __wrap_ogs_sbi_server_send_error(stream, status, message, title, detail, cause);
+    answer.param = param ? ogs_strdup(param) : NULL;
     return true;
 }
 
@@ -250,6 +263,36 @@ static void test_2230926a483c_create_reads_the_supported_features(void)
     CHECK(answer.answered);
     CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
     CHECK_STR("ERROR_INPUT_PARAMETERS", answer.cause);
+    OpenAPI_create_req_data_free(request);
+    answer_clear();
+}
+
+#define CAUSE_OPTIONAL_IE_INCORRECT "OPTIONAL_IE_INCORRECT"
+#define PARAM_INTENDED_SERV_AREA_LIST "/mbsSession/mbsServiceArea/intendedServAreaList"
+#define CREATE_WITH_EMPTY_INTENDED_SERVICE_AREA \
+    "{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\"," \
+    "\"mbsServiceArea\":{\"intendedServAreaList\":[\"\"]}}}"
+
+/* Case c589b1b78d9e: an optional IE with a value that cannot be processed is OPTIONAL_IE_INCORRECT, and the IE is in invalidParams.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “An optional IE (within the JSON body or within an HTTP header) for an HTTP method was received with a semantically incorrect value that prevents successful processing of the service request.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “NOTE 1: "invalidParams" attribute shall be included in the "ProblemDetails" data structure indicating unsupported, missing or incorrect IE(s) or query parameter(s) or 3gpp-Sbi-Discovery-* header(s).” */
+static void test_c589b1b78d9e_an_incorrect_optional_ie_is_named(void)
+{
+    ogs_sbi_message_t message;
+    cJSON *doc = cJSON_Parse(CREATE_WITH_EMPTY_INTENDED_SERVICE_AREA);
+    OpenAPI_create_req_data_t *request = doc ? OpenAPI_create_req_data_parseFromJSON(doc) : NULL;
+
+    CHECK(request != NULL);
+    cJSON_Delete(doc);
+    if (!request)
+        return;
+    memset(&message, 0, sizeof(message));
+    message.CreateReqData = request;
+    answer_clear();
+    CHECK(!smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&fake_stream, &message));
+    CHECK(answer.answered && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR(CAUSE_OPTIONAL_IE_INCORRECT, answer.cause);
+    CHECK_STR(PARAM_INTENDED_SERV_AREA_LIST, answer.param);
     OpenAPI_create_req_data_free(request);
     answer_clear();
 }
@@ -355,6 +398,7 @@ int main(void)
 
     test_59a7f7a81dff_features_are_negotiated();
     test_2230926a483c_create_reads_the_supported_features();
+    test_c589b1b78d9e_an_incorrect_optional_ie_is_named();
     test_4791d9de52df_create_response_has_features_and_event_reports();
 
     answer_clear();

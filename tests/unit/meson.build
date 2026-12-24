@@ -265,6 +265,7 @@ smf_mbs_subsc_unit_exe = executable('smf-mbs-subsc',
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
     link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
                  '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
                  '-Wl,--wrap=ogs_sbi_server_from_stream',
                  '-Wl,--wrap=ogs_sbi_send_request_to_client'],
     dependencies : libsmf_dep)
@@ -279,6 +280,7 @@ smf_mbs_redirect_unit_exe = executable('smf-mbs-redirect',
                  '-Wl,--wrap=smf_sbi_old_discover_and_send',
                  '-Wl,--wrap=ogs_sbi_server_send_response',
                  '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
                  '-Wl,--wrap=ogs_sbi_server_from_stream'],
     dependencies : libsmf_dep)
 
@@ -290,6 +292,7 @@ smf_mbs_features_unit_exe = executable('smf-mbs-features',
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
     link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
                  '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
                  '-Wl,--wrap=ogs_sbi_server_from_stream'],
     dependencies : libsmf_dep)
 

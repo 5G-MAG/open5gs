@@ -61,6 +61,11 @@ bool smf_mbs_http_reject(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *requ
  * if not, leaves them alone. */
 bool smf_mbs_http_inbound_server_error(int inbound_status, int *status, const char **cause, const char **title);
 
+/* An error of an IE or of a query parameter of the request: the IE is named in invalidParams, as the JSON Pointer of the attribute
+ * in the body ("/tmgiNumber") or as "query: " and the name of the query parameter */
+bool smf_mbs_http_send_ie_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message, const char *title,
+        const char *detail, const char *cause, const char *param);
+
 /* 404 with the cause RESOURCE_URI_STRUCTURE_NOT_FOUND: no resource of the API has the first segment of the path of \p message */
 void smf_mbs_http_resource_not_found(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 

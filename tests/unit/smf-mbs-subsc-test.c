@@ -124,6 +124,7 @@ typedef struct answer_s {
     char *title;
     char *detail;
     char *cause;
+    char *param;
 } answer_t;
 
 static answer_t answer;
@@ -136,12 +137,15 @@ static void answer_clear(void)
     ogs_free(answer.title);
     ogs_free(answer.detail);
     ogs_free(answer.cause);
+    ogs_free(answer.param);
     memset(&answer, 0, sizeof(answer));
 }
 
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
 bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason);
 ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
 bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data);
@@ -177,6 +181,15 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
     answer.title = title ? ogs_strdup(title) : NULL;
     answer.detail = detail ? ogs_strdup(detail) : NULL;
     answer.cause = cause ? ogs_strdup(cause) : NULL;
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason)
+{
+    (void)reason;
+    __wrap_ogs_sbi_server_send_error(stream, status, message, title, detail, cause);
+    answer.param = param ? ogs_strdup(param) : NULL;
     return true;
 }
 
@@ -455,6 +468,33 @@ static void test_c9f5ab4b3c91_nid_of_an_ssm_session(void)
     smf_mbs_sess_release(plmn);
 }
 
+#define CAUSE_MANDATORY_IE_MISSING "MANDATORY_IE_MISSING"
+#define PARAM_EVENT_LIST "/subscription/eventList"
+#define PARAM_MBS_SESSION_ID "/subscription/mbsSessionId"
+
+/* Case c589b1b78d9e: a mandatory IE that is missing is MANDATORY_IE_MISSING, and the IE is in invalidParams.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “A mandatory IE (within the JSON body or within the variable part of an "apiSpecificResourceUriPart" or within an HTTP header), or conditional IE but mandatory required, for an HTTP method is not included in the request.”
+ * TS 29.571 V19.8.0 table 5.2.4.6-1: “If the invalid parameter is an attribute in a JSON body, this IE shall contain the attribute's name and shall be encoded as a JSON Pointer.” */
+static void test_c589b1b78d9e_a_missing_ie_of_the_status_subscribe_is_named(void)
+{
+    ogs_ssm_t *ssm = ssm_v4("232.9.9.9", "10.9.9.1");
+
+    /* no event to subscribe to */
+    subscribe(id_by_ssm(ssm), false, 0, delivery_status, 0);
+    CHECK(answer.answered && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR(CAUSE_MANDATORY_IE_MISSING, answer.cause);
+    CHECK_STR(PARAM_EVENT_LIST, answer.param);
+
+    /* no MBS session ID */
+    subscribe(NULL, false, 0, delivery_status, 1);
+    CHECK(answer.answered && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR(CAUSE_MANDATORY_IE_MISSING, answer.cause);
+    CHECK_STR(PARAM_MBS_SESSION_ID, answer.param);
+
+    ogs_free(ssm);
+    answer_clear();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -464,6 +504,7 @@ int main(void)
 
     test_3e0298f30dc0_subscription_by_ssm();
     test_c9f5ab4b3c91_nid_of_an_ssm_session();
+    test_c589b1b78d9e_a_missing_ie_of_the_status_subscribe_is_named();
 
     notified_clear();
     answer_clear();

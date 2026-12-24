@@ -402,6 +402,17 @@ bool smf_mbs_http_inbound_server_error(int inbound_status, int *status, const ch
     return true;
 }
 
+bool smf_mbs_http_send_ie_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message, const char *title,
+        const char *detail, const char *cause, const char *param)
+{
+    ogs_assert(stream);
+    ogs_assert(param);
+
+    /* Why: the error of an IE or of a query parameter names it in invalidParams.
+     * Basis: 3GPP TS 29.500 V19.7.1, table 5.2.7.2-1, note 1. */
+    return ogs_sbi_server_send_invalid_param(stream, status, message, title, detail, cause, param, title);
+}
+
 void smf_mbs_http_resource_not_found(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
     ogs_assert(stream);
