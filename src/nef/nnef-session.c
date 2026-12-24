@@ -719,28 +719,33 @@ static bool patch_remove(cJSON *doc, const char *ptr)
     return done;
 }
 
-/* What of \p path is below the MBS service information: the JSON Pointer within it ("" for the attribute itself); NULL if it is not */
-static const char *below_serv_info(const char *path)
+/* What of \p path is below the attribute (a JSON Pointer such as "/mbsServInfo"): the JSON Pointer within it ("" for the attribute itself); NULL if it is not */
+static const char *below_attribute(const char *path, const char *attribute)
 {
-    static const char attribute[] = "/mbsServInfo";
+    size_t len = strlen(attribute);
 
-    if (strncmp(path, attribute, sizeof(attribute) - 1) || (path[sizeof(attribute) - 1] && path[sizeof(attribute) - 1] != '/'))
+    if (strncmp(path, attribute, len) || (path[len] && path[len] != '/'))
         return NULL;
 
-    return path + sizeof(attribute) - 1;
+    return path + len;
 }
 
-/* One PatchItem applied to the MBS service information \p *doc: 0, or what nef_session_pcf_patch() answers when it cannot */
-static int apply_patch_item(cJSON **doc, cJSON *item)
+static const char *below_serv_info(const char *path)
+{
+    return below_attribute(path, "/mbsServInfo");
+}
+
+/* One PatchItem applied to the value \p *doc of the attribute: 0, or what nef_session_pcf_patch() answers when it cannot */
+static int apply_patch_item(cJSON **doc, cJSON *item, const char *attribute)
 {
     const char *op = cJSON_GetObjectItemCaseSensitive(item, "op")->valuestring;
-    const char *at = below_serv_info(cJSON_GetObjectItemCaseSensitive(item, "path")->valuestring), *from = NULL;
+    const char *at = below_attribute(cJSON_GetObjectItemCaseSensitive(item, "path")->valuestring, attribute), *from = NULL;
     cJSON *value = cJSON_GetObjectItemCaseSensitive(item, "value"), *source = NULL, *target = NULL;
     cJSON *from_item = cJSON_GetObjectItemCaseSensitive(item, "from");
     bool copy = !strcmp(op, "copy"), move = !strcmp(op, "move");
 
     if (copy || move) {
-        from = cJSON_IsString(from_item) ? below_serv_info(from_item->valuestring) : NULL;
+        from = cJSON_IsString(from_item) ? below_attribute(from_item->valuestring, attribute) : NULL;
         if (!from)
             return cJSON_IsString(from_item) ? NEF_SESSION_PATCH_NOT_SERVED : NEF_SESSION_PATCH_NOT_APPLICABLE;
         source = pointer_get(*doc, from);
@@ -862,7 +867,7 @@ int nef_session_pcf_patch(cJSON *items, const char *held, char **patch_text, cha
             now = cJSON_Duplicate(old, 1);
             ogs_assert(now);
         }
-        rv = apply_patch_item(&now, item);
+        rv = apply_patch_item(&now, item, "/mbsServInfo");
         if (rv)
             break;
         rv = 1;
@@ -880,6 +885,136 @@ int nef_session_pcf_patch(cJSON *items, const char *held, char **patch_text, cha
     }
     cJSON_Delete(out);
     cJSON_Delete(old);
+    cJSON_Delete(now);
+
+    return rv;
+}
+
+/*
+ * A modification of the MBS service area that the AF gives as geographical areas or civic addresses is applied to the area the NEF
+ * holds for the AF; the MB-SMF takes the area as cells and tracking areas only, so it is told the translation of the area the
+ * modifications result in, in place of the items that name the external area.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.3.
+ */
+int nef_session_area_patch(cJSON *items, const char *held, char **patch_text, char **new_held)
+{
+    static const char attribute[] = "/extMbsServiceArea";
+    cJSON *item = NULL, *now = NULL, *out = NULL, *replacement = NULL, *internal = NULL;
+    bool present = false, placed = false;
+    int rv = 0;
+
+    ogs_assert(patch_text);
+    ogs_assert(new_held);
+    *patch_text = NULL;
+    *new_held = NULL;
+
+    cJSON_ArrayForEach(item, items) {
+        cJSON *path = cJSON_GetObjectItemCaseSensitive(item, "path"), *op = cJSON_GetObjectItemCaseSensitive(item, "op");
+        cJSON *from = cJSON_GetObjectItemCaseSensitive(item, "from"), *value = cJSON_GetObjectItemCaseSensitive(item, "value");
+        const char *at = cJSON_IsString(path) ? below_attribute(path->valuestring, attribute) : NULL;
+
+        if (!at) {
+            /* what is copied or moved from the area to elsewhere is not served */
+            if (cJSON_IsString(from) && below_attribute(from->valuestring, attribute)) {
+                rv = NEF_SESSION_PATCH_NOT_SERVED;
+                break;
+            }
+            continue;
+        }
+        if (!cJSON_IsString(op)) {
+            rv = NEF_SESSION_PATCH_NOT_APPLICABLE;
+            break;
+        }
+        if (!now) {
+            now = held ? cJSON_Parse(held) : NULL;
+            present = cJSON_IsObject(now);
+            if (!present) {
+                cJSON_Delete(now);
+                now = cJSON_CreateObject();
+                ogs_assert(now);
+            }
+        }
+
+        if (!*at && !strcmp(op->valuestring, "remove")) {
+            /* the area is removed as a whole */
+            if (!present) {
+                rv = NEF_SESSION_PATCH_NOT_APPLICABLE;
+                break;
+            }
+            cJSON_Delete(now);
+            now = cJSON_CreateObject();
+            ogs_assert(now);
+            present = false;
+        } else if (!*at && (!strcmp(op->valuestring, "add") || !strcmp(op->valuestring, "replace"))) {
+            /* the area is given as a whole */
+            if (!cJSON_IsObject(value)) {
+                rv = NEF_SESSION_PATCH_NOT_APPLICABLE;
+                break;
+            }
+            cJSON_Delete(now);
+            now = cJSON_Duplicate(value, 1);
+            ogs_assert(now);
+            present = true;
+        } else {
+            rv = apply_patch_item(&now, item, attribute);
+            if (rv)
+                break;
+            present = true;
+        }
+        rv = 1;
+    }
+
+    if (rv > 0) {
+        replacement = cJSON_CreateObject();
+        ogs_assert(replacement);
+        cJSON_AddStringToObject(replacement, "path", "/mbsServiceArea");
+        if (!present) {
+            cJSON_AddStringToObject(replacement, "op", "remove");
+        } else if (nef_area_form(now) != NEF_AREA_FORM_EXTERNAL) {
+            rv = NEF_SESSION_PATCH_NOT_APPLICABLE;
+        } else {
+            internal = nef_area_internal(now);
+            if (!internal) {
+                rv = NEF_SESSION_PATCH_NOT_SUPPORTED;
+            } else {
+                cJSON_AddStringToObject(replacement, "op", "add");
+                cJSON_AddItemToObject(replacement, "value", internal);
+            }
+        }
+    }
+
+    if (rv > 0) {
+        out = cJSON_CreateArray();
+        ogs_assert(out);
+        /* the items that name the area are one item, at the place of the first of them */
+        cJSON_ArrayForEach(item, items) {
+            cJSON *path = cJSON_GetObjectItemCaseSensitive(item, "path");
+
+            if (cJSON_IsString(path) && below_attribute(path->valuestring, attribute)) {
+                if (!placed) {
+                    cJSON_AddItemToArray(out, replacement);
+                    replacement = NULL;
+                    placed = true;
+                }
+                continue;
+            }
+            cJSON_AddItemToArray(out, cJSON_Duplicate(item, 1));
+        }
+        *patch_text = cJSON_PrintUnformatted(out);
+        ogs_assert(*patch_text);
+        if (present) {
+            *new_held = cJSON_PrintUnformatted(now);
+        } else {
+            cJSON *null = cJSON_CreateNull();
+
+            ogs_assert(null);
+            *new_held = cJSON_PrintUnformatted(null);
+            cJSON_Delete(null);
+        }
+        ogs_assert(*new_held);
+    }
+    cJSON_Delete(replacement);
+    cJSON_Delete(out);
     cJSON_Delete(now);
 
     return rv;
@@ -1510,6 +1645,16 @@ static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, 
         return;
     }
     set_af_id(res, item->valuestring);
+    /* the area as the AF gave it is what its later modifications of the area are applied to */
+    item = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(doc, "mbsSession"), "extMbsServiceArea");
+    if (item) {
+        char *text = cJSON_PrintUnformatted(item);
+
+        ogs_assert(text);
+        res->ext_area = ogs_strdup(text);
+        ogs_assert(res->ext_area);
+        cJSON_free(text);
+    }
     item = cJSON_GetObjectItemCaseSensitive(doc, "suppFeat");
     if (cJSON_IsString(item)) {
         res->supp_feat = nef_session_negotiate(item->valuestring);
@@ -1583,13 +1728,16 @@ static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, 
 }
 
 /*
- * The AF names the changes as an array of PatchItem; a service area given as geographic areas or civic addresses needs the
- * translation the NEF does not have.
+ * The AF names the changes as an array of PatchItem; the items that modify a service area given as geographical areas or civic
+ * addresses go to the MB-SMF as the modification of the area they result in, translated to the cells and tracking areas it takes.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.3.
  */
 static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request)
 {
     cJSON *doc = request->http.content ? cJSON_Parse(request->http.content) : NULL, *item = NULL;
+    const char *content = request->http.content;
+    char *mapped = NULL, *area_held = NULL;
+    int area_rv;
 
     if (!cJSON_IsArray(doc) || cJSON_GetArraySize(doc) < 1) {
         cJSON_Delete(doc);
@@ -1606,11 +1754,39 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
                     "MANDATORY_IE_MISSING");
             return;
         }
-        if (!strncmp(path->valuestring, "/extMbsServiceArea", 18)) {
-            cJSON_Delete(doc);
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, "Not implemented", "extMbsServiceArea", NULL);
-            return;
-        }
+    }
+
+    /* what the MB-SMF accepts of an earlier modification is not pending any longer */
+    if (res->pending_ext_area) {
+        ogs_free(res->pending_ext_area);
+        res->pending_ext_area = NULL;
+    }
+    area_rv = nef_session_area_patch(doc, res->ext_area, &mapped, &area_held);
+    if (area_rv == NEF_SESSION_PATCH_NOT_SERVED) {
+        cJSON_Delete(doc);
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, "Not implemented", "extMbsServiceArea", NULL);
+        return;
+    }
+    if (area_rv == NEF_SESSION_PATCH_NOT_APPLICABLE) {
+        cJSON_Delete(doc);
+        send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                "The modification of the MBS service area cannot be applied", "extMbsServiceArea", "MANDATORY_IE_INCORRECT");
+        return;
+    }
+    if (area_rv == NEF_SESSION_PATCH_NOT_SUPPORTED) {
+        /* the area the modifications result in is one that no MB-SMF can support */
+        cJSON_Delete(doc);
+        nef_area_send_refusal(stream, NEF_AREA_NOT_SUPPORTED, NULL);
+        return;
+    }
+    if (area_rv > 0) {
+        cJSON_Delete(doc);
+        doc = cJSON_Parse(mapped);
+        ogs_assert(doc);
+        content = mapped;
+        res->pending_ext_area = ogs_strdup(area_held);
+        ogs_assert(res->pending_ext_area);
+        cJSON_free(area_held);
     }
 
     /*
@@ -1621,21 +1797,25 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
         char *patch = NULL, *held = NULL;
         int rv = nef_session_pcf_patch(doc, res->serv_info, &patch, &held);
 
-        if (rv == NEF_SESSION_PATCH_NOT_SERVED) {
+        if (rv == NEF_SESSION_PATCH_NOT_SERVED || rv == NEF_SESSION_PATCH_NOT_APPLICABLE) {
             cJSON_Delete(doc);
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, "Not implemented", "mbsServInfo", NULL);
-            return;
-        }
-        if (rv == NEF_SESSION_PATCH_NOT_APPLICABLE) {
-            cJSON_Delete(doc);
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    "The modification of the MBS service information cannot be applied", "mbsServInfo", NULL);
+            if (mapped)
+                cJSON_free(mapped);
+            if (res->pending_ext_area) {
+                ogs_free(res->pending_ext_area);
+                res->pending_ext_area = NULL;
+            }
+            if (rv == NEF_SESSION_PATCH_NOT_SERVED)
+                send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, "Not implemented", "mbsServInfo", NULL);
+            else
+                send_error(stream, message, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                        "The modification of the MBS service information cannot be applied", "mbsServInfo", NULL);
             return;
         }
         if (rv > 0) {
             if (res->pending_body)
                 ogs_free(res->pending_body);
-            res->pending_body = ogs_strdup(request->http.content);
+            res->pending_body = ogs_strdup(content);
             ogs_assert(res->pending_body);
             /* the PCF holds the new MBS service information once it accepts the modification */
             if (res->pending_serv_info)
@@ -1647,13 +1827,17 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
             send_pcf(res, stream, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_MERGE_PATCH_TYPE, patch);
             cJSON_free(patch);
             cJSON_Delete(doc);
+            if (mapped)
+                cJSON_free(mapped);
             return;
         }
     }
     cJSON_Delete(doc);
 
     res->phase = PH_NONE;
-    forward(res, stream, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_PATCH_TYPE, request->http.content, false);
+    forward(res, stream, OGS_SBI_HTTP_METHOD_PATCH, OGS_SBI_CONTENT_PATCH_TYPE, content, false);
+    if (mapped)
+        cJSON_free(mapped);
 }
 
 static void handle_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request)
@@ -1883,6 +2067,18 @@ static void handle_session_response(nef_res_t *res, ogs_sbi_stream_t *stream, og
         char *af_body = response->status == OGS_SBI_HTTP_STATUS_OK && (res->supp_feat & NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA) ?
                 nef_session_af_update_rsp(content) : NULL;
 
+        /* the MB-SMF holds the new service area, which is what the next modification of it is applied to */
+        if (res->pending_ext_area) {
+            if (res->ext_area)
+                ogs_free(res->ext_area);
+            res->ext_area = NULL;
+            if (!strcmp(res->pending_ext_area, "null"))
+                ogs_free(res->pending_ext_area);
+            else
+                res->ext_area = res->pending_ext_area;
+            res->pending_ext_area = NULL;
+        }
+
         /* only an AF that supports the feature is told that the service area was reduced */
         if (af_body) {
             nef_relay_send(stream, OGS_SBI_HTTP_STATUS_OK, NULL, NULL, af_body);
@@ -2023,6 +2219,10 @@ void nef_session_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_s
             if (res->pending_serv_info) {
                 ogs_free(res->pending_serv_info);
                 res->pending_serv_info = NULL;
+            }
+            if (res->pending_ext_area) {
+                ogs_free(res->pending_ext_area);
+                res->pending_ext_area = NULL;
             }
             res->phase = PH_NONE;
         }

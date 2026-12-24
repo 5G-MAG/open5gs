@@ -2673,6 +2673,95 @@ static void test_session_area_910069203cdd(void)
 }
 
 /*
+ * Case 734f808d726f: a modification of the MBS service area of a session names the external area as the AF has it, and goes to the
+ * MB-SMF as the replacement of the internal one the whole area translates to; the other PatchItems go as they are.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.3: “if updated MBS Service Area information is provided within the "extMbsServiceArea" attribute, the NEF shall translate the received geographical area(s) or civic address(es) to a list of cell ID(s) and/or list of TAI(s) before relaying it to the MB-SMF.”
+ */
+static void test_session_area_patch_734f808d726f(void)
+{
+    static const char ge[] = "{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"}]}";
+    cJSON *items = NULL, *out = NULL, *first = NULL, *held = NULL;
+    char *patch = NULL, *now = NULL;
+    int rv;
+
+    /* the area replaced as a whole: the MB-SMF gets the translation of the new one, the NEF holds the new one */
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/extMbsServiceArea\",\"value\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"VD\"}]}}]");
+    rv = nef_session_area_patch(items, ge, &patch, &now);
+    CHECK(rv > 0);
+    out = patch ? cJSON_Parse(patch) : NULL;
+    CHECK(cJSON_GetArraySize(out) == 1);
+    first = cJSON_GetArrayItem(out, 0);
+    CHECK_STR("add", cJSON_GetObjectItemCaseSensitive(first, "op") ? cJSON_GetObjectItemCaseSensitive(first, "op")->valuestring : NULL);
+    CHECK_STR("/mbsServiceArea", cJSON_GetObjectItemCaseSensitive(first, "path") ? cJSON_GetObjectItemCaseSensitive(first, "path")->valuestring : NULL);
+    CHECK_STR("000002", cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(
+                    cJSON_GetObjectItemCaseSensitive(first, "value"), "taiList"), 0), "tac") ?
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(
+                    cJSON_GetObjectItemCaseSensitive(first, "value"), "taiList"), 0), "tac")->valuestring : NULL);
+    held = now ? cJSON_Parse(now) : NULL;
+    CHECK(strstr(now ? now : "", "\"VD\"") != NULL && strstr(now ? now : "", "\"GE\"") == NULL);
+    cJSON_Delete(held);
+    cJSON_Delete(out);
+    if (patch)
+        cJSON_free(patch);
+    if (now)
+        cJSON_free(now);
+    cJSON_Delete(items);
+
+    /* an item below the attribute is applied to the area the NEF holds, and the other items are kept in their places */
+    items = cJSON_Parse("[{\"op\":\"add\",\"path\":\"/extMbsServiceArea/civicAddressList/-\",\"value\":{\"country\":\"CH\",\"A1\":\"VD\"}},"
+            "{\"op\":\"replace\",\"path\":\"/activationTime\",\"value\":\"2030-01-01T00:00:00Z\"}]");
+    rv = nef_session_area_patch(items, ge, &patch, &now);
+    CHECK(rv > 0);
+    out = patch ? cJSON_Parse(patch) : NULL;
+    CHECK(cJSON_GetArraySize(out) == 2);
+    first = cJSON_GetArrayItem(out, 0);
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(first, "value"), "taiList")) == 2);
+    CHECK_STR("/activationTime", cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(out, 1), "path") ?
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(out, 1), "path")->valuestring : NULL);
+    cJSON_Delete(out);
+    if (patch)
+        cJSON_free(patch);
+    if (now)
+        cJSON_free(now);
+    cJSON_Delete(items);
+
+    /* the area removed: the MB-SMF is told to remove the internal one, the NEF holds none */
+    items = cJSON_Parse("[{\"op\":\"remove\",\"path\":\"/extMbsServiceArea\"}]");
+    rv = nef_session_area_patch(items, ge, &patch, &now);
+    CHECK(rv > 0);
+    out = patch ? cJSON_Parse(patch) : NULL;
+    first = cJSON_GetArrayItem(out, 0);
+    CHECK_STR("remove", cJSON_GetObjectItemCaseSensitive(first, "op") ? cJSON_GetObjectItemCaseSensitive(first, "op")->valuestring : NULL);
+    CHECK_STR("/mbsServiceArea", cJSON_GetObjectItemCaseSensitive(first, "path") ? cJSON_GetObjectItemCaseSensitive(first, "path")->valuestring : NULL);
+    CHECK_STR("null", now);
+    cJSON_Delete(out);
+    if (patch)
+        cJSON_free(patch);
+    if (now)
+        cJSON_free(now);
+    cJSON_Delete(items);
+
+    /* no item names the area; an area that no entry of the table translates; an item the held area cannot take; a value of no form */
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/activationTime\",\"value\":\"2030-01-01T00:00:00Z\"}]");
+    CHECK(nef_session_area_patch(items, ge, &patch, &now) == 0);
+    CHECK(patch == NULL && now == NULL);
+    cJSON_Delete(items);
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/extMbsServiceArea\",\"value\":{\"civicAddressList\":[{\"country\":\"FR\"}]}}]");
+    CHECK(nef_session_area_patch(items, ge, &patch, &now) == NEF_SESSION_PATCH_NOT_SUPPORTED);
+    CHECK(patch == NULL && now == NULL);
+    cJSON_Delete(items);
+    items = cJSON_Parse("[{\"op\":\"remove\",\"path\":\"/extMbsServiceArea/civicAddressList/3\"}]");
+    CHECK(nef_session_area_patch(items, ge, &patch, &now) == NEF_SESSION_PATCH_NOT_APPLICABLE);
+    cJSON_Delete(items);
+    items = cJSON_Parse("[{\"op\":\"add\",\"path\":\"/extMbsServiceArea/civicAddressList/-\",\"value\":{\"country\":\"CH\"}}]");
+    CHECK(nef_session_area_patch(items, NULL, &patch, &now) == NEF_SESSION_PATCH_NOT_APPLICABLE);
+    cJSON_Delete(items);
+    items = cJSON_Parse("[{\"op\":\"replace\",\"path\":\"/extMbsServiceArea\",\"value\":{\"taiList\":[]}}]");
+    CHECK(nef_session_area_patch(items, ge, &patch, &now) == NEF_SESSION_PATCH_NOT_APPLICABLE);
+    cJSON_Delete(items);
+}
+
+/*
  * Case 362a9952a498 (POST), 64ed13941712 (PATCH) and df2ec8f35ffd (DELETE) of an MBS session: the failure cases of clause 5.20.7. The
  * PCF and the MB-SMF name some errors as their own APIs do, the AF is told the error of the API of the NEF that has the same meaning;
  * an error the table of the NEF has nothing similar for goes on as it is.
@@ -3292,6 +3381,7 @@ int main(void)
     test_session_pcf_binding();
     test_session_pcf_routing_binding_d957f8104333();
     test_session_area_910069203cdd();
+    test_session_area_patch_734f808d726f();
     test_session_error_causes_362a9952a498();
     test_session_subsc_of_creation_4e18911085f7();
     test_session_pcf_patch_inside_a07bc3fb1cd3();

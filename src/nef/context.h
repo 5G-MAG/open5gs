@@ -143,6 +143,8 @@ typedef struct nef_res_s {
     char *pcf_text;             /* what the PCF answered to the creation of the context, as JSON text */
     char *serv_info;            /* the MBS service information of the session as the PCF holds it, as JSON text */
     char *pending_serv_info;    /* what it becomes when the PCF accepts the modification not answered yet */
+    char *ext_area;             /* the extMbsServiceArea of the session as the AF has it, as JSON text, or NULL for none */
+    char *pending_ext_area;     /* what it becomes when the MB-SMF accepts the modification not answered yet ("null" for none) */
     bool supp_feat_given;       /* the AF named features in its creation request */
     unsigned pending_features;  /* the features of the AF a POST or PUT to the MBSF not answered yet names, and whether it names any */
     bool pending_features_given;

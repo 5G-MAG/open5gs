@@ -119,6 +119,7 @@ bool nef_session_request_timeout(nef_res_t *res, ogs_sbi_stream_t *stream);
 /* What nef_session_pcf_patch() answers when it cannot pass the modification on: the NEF does not serve it, or it cannot be applied */
 #define NEF_SESSION_PATCH_NOT_SERVED (-1)
 #define NEF_SESSION_PATCH_NOT_APPLICABLE (-2)
+#define NEF_SESSION_PATCH_NOT_SUPPORTED (-3)
 /*
  * The MbsAppSessionCtxtPatch for the PCF from the PatchItem array \p items of the AF, that is the modifications of the MBS service
  * information, which the PCF holds as \p held (JSON text, NULL for none): 1 with \p patch_text the JSON Merge Patch for the PCF and
@@ -127,6 +128,16 @@ bool nef_session_request_timeout(nef_res_t *res, ogs_sbi_stream_t *stream);
  * NEF_SESSION_PATCH_NOT_APPLICABLE if they cannot be applied to \p held.
  */
 int nef_session_pcf_patch(cJSON *items, const char *held, char **patch_text, char **new_held);
+/*
+ * The PatchItem array for the MB-SMF from the PatchItem array \p items of the AF, where the items that modify the MBS service area
+ * the AF gave as geographical areas or civic addresses (extMbsServiceArea), which the NEF holds as \p held (JSON text, NULL for none),
+ * are one item for the area they result in: 1 with \p patch_text that array (the area translated to the cells and tracking areas the
+ * MB-SMF takes, in mbsServiceArea, or its removal) and \p new_held the area after the modifications (JSON text, "null" if removed);
+ * 0 if no item touches the area; NEF_SESSION_PATCH_NOT_SERVED for a copy or a move from the area to elsewhere;
+ * NEF_SESSION_PATCH_NOT_APPLICABLE if the items cannot be applied to \p held or give an area that is not an external one;
+ * NEF_SESSION_PATCH_NOT_SUPPORTED if the area they result in cannot be translated.
+ */
+int nef_session_area_patch(cJSON *items, const char *held, char **patch_text, char **new_held);
 /* The PatchItem array \p patch_text with the item that conveys the indication that the PCF is to be contacted */
 char *nef_session_patch_contact_pcf(const char *patch_text);
 /* The ProblemDetails of the PCF or the MB-SMF with the cause the API of the NEF has for it; NULL if there is nothing to translate */
