@@ -700,7 +700,7 @@ void smf_nmbsmf_take_associated_session_id(smf_mbs_sess_t *mbs_sess, const OpenA
 }
 
 /* Whether the Create request names a TMGI that this MB-SMF did not allocate and is to accept (adding it to its TMGIs,
- * *tmgi): a location dependent broadcast MBS session, and the operator's policy (smf.mbsAcceptForeignTmgi) says so. */
+ * *tmgi): a location dependent broadcast MBS session, and the operator's policy (smf.mbsAcceptForeignTmgi, on by default) does not say no. */
 smf_nmbsmf_foreign_tmgi_e smf_nmbsmf_accept_foreign_tmgi(const OpenAPI_ext_mbs_session_t *session,
         const ogs_tmgi_t *received, bool is_multicast, ogs_tmgi_t **tmgi)
 {
