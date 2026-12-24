@@ -1,0 +1,441 @@
+/*
+ * Unit tests of the protocol errors that the MB-SMF generates for a request of Nmbsmf_MBSSession or Nmbsmf_TMGI (src/smf/mbs-http.c):
+ * the request is checked before its body is parsed, and what the MB-SMF answers is caught at the server.
+ *
+ * This file is self-contained (its own main): it runs on its own with `meson test smf-mbs-http`.
+ */
+
+#include "ogs-core.h"
+#include "ogs-app.h"
+#include "ogs-pfcp.h"
+#include "ogs-gtp.h"
+#include "ogs-sbi.h"
+#include "context.h"
+#include "smf-sm.h"
+#include "sbi-path.h"
+#include "nmbsmf-handler.h"
+#include "mbs-http.h"
+
+static int checks, failures;
+
+#define CHECK(cond) do { \
+    checks++; \
+    if (!(cond)) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+#define CHECK_STR(expected, actual) do { \
+    const char *a_ = (actual); \
+    checks++; \
+    if (!a_ || strcmp((expected), a_) != 0) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: expected [%s] got [%s]\n", \
+                __FILE__, __LINE__, (expected), a_ ? a_ : "(null)"); \
+    } \
+} while (0)
+
+static const char *test_config =
+    "logger:\n"
+    "  level: error\n"
+    "global:\n"
+    "  max:\n"
+    "    ue: 1024\n"
+    "smf:\n"
+    "  sbi:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "        port: 7777\n"
+    "  pfcp:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "    client:\n"
+    "      upf:\n"
+    "        - address: 127.0.0.7\n"
+    "  gtpc:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "  gtpu:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "  session:\n"
+    "    - subnet: 10.45.0.0/16\n"
+    "      gateway: 10.45.0.1\n"
+    "  dns:\n"
+    "    - 8.8.8.8\n"
+    "  info:\n"
+    "    - s_nssai:\n"
+    "        - sst: 1\n"
+    "          sd: 1\n"
+    "          dnn:\n"
+    "            - internet\n"
+    "      tai:\n"
+    "        - plmn_id:\n"
+    "            mcc: 001\n"
+    "            mnc: 01\n"
+    "          tac: 1\n";
+
+static int smf_context_setup(void)
+{
+    char dir[] = "/tmp/smf-mbs-http-test-XXXXXX";
+    char path[64];
+    FILE *fp;
+    const char *argv[] = { "smf-mbs-http", "-c", path, NULL };
+
+    if (!mkdtemp(dir)) return OGS_ERROR;
+    snprintf(path, sizeof(path), "%s/smf.yaml", dir);
+    fp = fopen(path, "w");
+    if (!fp) return OGS_ERROR;
+    fputs(test_config, fp);
+    fclose(fp);
+
+    if (ogs_app_initialize(NULL, path, argv) != OGS_OK) return OGS_ERROR;
+    unlink(path);
+    rmdir(dir);
+
+    if (ogs_app_parse_local_conf("smf") != OGS_OK) return OGS_ERROR;
+    ogs_gtp_context_init(ogs_app()->pool.nf * OGS_MAX_NUM_OF_GTPU_RESOURCE);
+    ogs_pfcp_context_init();
+    ogs_sbi_context_init(OpenAPI_nf_type_SMF);
+    smf_context_init();
+    if (ogs_gtp_context_parse_config("smf", "upf") != OGS_OK) return OGS_ERROR;
+    if (ogs_pfcp_context_parse_config("smf", "upf") != OGS_OK) return OGS_ERROR;
+    if (ogs_sbi_context_parse_config("smf", "nrf", "scp") != OGS_OK) return OGS_ERROR;
+    if (smf_context_parse_config() != OGS_OK) return OGS_ERROR;
+
+    {
+        ogs_socknode_t *node = ogs_list_first(&ogs_pfcp_self()->pfcp_list);
+        if (!node) return OGS_ERROR;
+        ogs_pfcp_self()->pfcp_addr = node->addr;
+    }
+    return OGS_OK;
+}
+
+/*
+ * What the MB-SMF answers is caught at the server: the status, the cause of the ProblemDetails, the invalid parameter and the
+ * header fields that matter.
+ */
+typedef struct answer_s {
+    bool answered;
+    int status;
+    char *cause;
+    char *param;
+    char *allow;
+    char *retry_after;
+    char *accept_patch;
+} answer_t;
+
+static answer_t answer;
+
+static void answer_clear(void)
+{
+    ogs_free(answer.cause);
+    ogs_free(answer.param);
+    ogs_free(answer.allow);
+    ogs_free(answer.retry_after);
+    ogs_free(answer.accept_patch);
+    memset(&answer, 0, sizeof(answer));
+}
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause);
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason);
+bool __wrap_ogs_sbi_server_send_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, const char *allow);
+
+static char *header_copy(ogs_hash_t *headers, const char *name)
+{
+    const char *value = ogs_sbi_oauth2_header_get(headers, name);
+
+    return value ? ogs_strdup(value) : NULL;
+}
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    (void)stream;
+    answer_clear();
+    answer.answered = true;
+    answer.status = response->status;
+    answer.allow = header_copy(response->http.headers, "Allow");
+    answer.retry_after = header_copy(response->http.headers, "Retry-After");
+    answer.accept_patch = header_copy(response->http.headers, "Accept-Patch");
+    if (response->http.content) {
+        cJSON *json = cJSON_Parse(response->http.content);
+        cJSON *cause = json ? cJSON_GetObjectItemCaseSensitive(json, "cause") : NULL;
+
+        if (cause && cJSON_IsString(cause))
+            answer.cause = ogs_strdup(cause->valuestring);
+        cJSON_Delete(json);
+    }
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause)
+{
+    (void)stream;
+    (void)message;
+    (void)title;
+    (void)detail;
+    answer_clear();
+    answer.answered = true;
+    answer.status = status;
+    answer.cause = cause ? ogs_strdup(cause) : NULL;
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause, const char *param, const char *reason)
+{
+    (void)reason;
+    __wrap_ogs_sbi_server_send_error(stream, status, message, title, detail, cause);
+    answer.param = param ? ogs_strdup(param) : NULL;
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, const char *allow)
+{
+    (void)stream;
+    (void)message;
+    answer_clear();
+    answer.answered = true;
+    answer.status = OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED;
+    answer.allow = ogs_strdup(allow);
+    return true;
+}
+
+static int fake_stream;     /* only its address is used */
+
+/* A request of a client: \p body is NULL for none; \p content_length is what the Content-Length header says (NULL for no header) */
+static ogs_sbi_request_t *request_new(const char *method, const char *uri, const char *content_type, const char *body,
+        const char *content_length)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+
+    request->h.method = ogs_strdup(method);
+    request->h.uri = ogs_strdup(uri);
+    if (content_type)
+        ogs_sbi_header_set(request->http.headers, "content-type", content_type);
+    if (content_length)
+        ogs_sbi_header_set(request->http.headers, "content-length", content_length);
+    if (body) {
+        request->http.content = ogs_strdup(body);
+        request->http.content_length = strlen(body);
+    }
+    return request;
+}
+
+static bool rejected(ogs_sbi_request_t *request)
+{
+    bool result;
+
+    answer_clear();
+    result = smf_mbs_http_reject_at((ogs_sbi_stream_t *)&fake_stream, request, 1000);
+    CHECK(result == answer.answered);
+    ogs_sbi_request_free(request);
+    return result;
+}
+
+#define SESSIONS "/nmbsmf-mbssession/v1/mbs-sessions"
+#define TMGI "/nmbsmf-tmgi/v1/tmgi"
+#define JSON "application/json"
+#define BODY "{}"
+#define SESSIONS_V2 "/nmbsmf-mbssession/v2/mbs-sessions"
+#define TMGI_V3 "/nmbsmf-tmgi/v3/tmgi"
+#define MEDIA_JSON_PATCH "application/json-patch+json"
+#define MEDIA_MERGE_PATCH "application/merge-patch+json"
+#define MEDIA_MULTIPART "multipart/related; boundary=x"
+#define CAUSE_INCORRECT_LENGTH "INCORRECT_LENGTH"
+
+/* Case c589b1b78d9e: what the MB-SMF accepts passes the check and is left to the handlers. */
+static void test_c589b1b78d9e_requests_that_are_in_order_pass(void)
+{
+    ogs_sbi_request_t *request;
+
+    CHECK(!rejected(request_new("POST", SESSIONS, JSON, BODY, "2")));
+    CHECK(!rejected(request_new("POST", SESSIONS, JSON "; charset=UTF-8", BODY, NULL)));
+    CHECK(!rejected(request_new("PATCH", SESSIONS "/ref-1", "application/json-patch+json", "[]", "2")));
+    CHECK(!rejected(request_new("DELETE", SESSIONS "/ref-1", NULL, NULL, NULL)));
+    /* the ContextUpdate has opaque N2 information in a multipart message: TS 29.532 V19.3.0 clause 6.2.2.4 */
+    CHECK(!rejected(request_new("POST", SESSIONS "/contexts/update", "multipart/related; boundary=x; type=\"application/json\"",
+            BODY, NULL)));
+    CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    /* DELETE of the TMGI API has the query parameter tmgi-list */
+    request = request_new("DELETE", TMGI, NULL, NULL, NULL);
+    ogs_sbi_header_set(request->http.params, "tmgi-list", "[]");
+    CHECK(!rejected(request));
+    /* a request of another API is not for this check */
+    CHECK(!rejected(request_new("PUT", "/nsmf-pdusession/v1/sm-contexts", "text/plain", "x", "99")));
+    CHECK(!rejected(request_new("POST", "/nsmf-pdusession/v2/sm-contexts", JSON, BODY, NULL)));
+}
+
+/* Case c589b1b78d9e: INVALID_API.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: "The HTTP request contains an unsupported API name or API version in the URI." */
+static void test_c589b1b78d9e_unsupported_api_version(void)
+{
+    CHECK(rejected(request_new("POST", SESSIONS_V2, JSON, BODY, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR("INVALID_API", answer.cause);
+    CHECK(rejected(request_new("DELETE", TMGI_V3, NULL, NULL, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR("INVALID_API", answer.cause);
+}
+
+/* Case c589b1b78d9e: 411.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: "The request is rejected due to incorrect value of a Content-length header field." */
+static void test_c589b1b78d9e_incorrect_content_length(void)
+{
+    CHECK(rejected(request_new("POST", SESSIONS, JSON, BODY, "7")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_LENGTH_REQUIRED);
+    CHECK_STR(CAUSE_INCORRECT_LENGTH, answer.cause);
+    CHECK(rejected(request_new("PATCH", SESSIONS "/ref-1", MEDIA_JSON_PATCH, "[]", "abc")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_LENGTH_REQUIRED);
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, "-1")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_LENGTH_REQUIRED);
+}
+
+/* Case c589b1b78d9e: 415.
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “If the received HTTP request contains unsupported content format, the NF shall reject the HTTP request with the HTTP status code "415 Unsupported Media Type".”
+ * The answer to a PATCH names the JSON Patch in its Accept-Patch header field, as the API defines the JSON Patch only. */
+static void test_c589b1b78d9e_unsupported_media_type(void)
+{
+    CHECK(rejected(request_new("POST", SESSIONS, "text/plain", BODY, "2")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE);
+    CHECK(answer.accept_patch == NULL);
+    CHECK(rejected(request_new("POST", SESSIONS, NULL, BODY, "2")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE);
+    CHECK(rejected(request_new("POST", TMGI, MEDIA_MULTIPART, BODY, "2")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE);
+    CHECK(rejected(request_new("PATCH", SESSIONS "/ref-1", MEDIA_MULTIPART, BODY, "2")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE);
+    CHECK(rejected(request_new("PATCH", SESSIONS "/ref-1", MEDIA_MERGE_PATCH, BODY, "2")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE);
+    CHECK_STR(MEDIA_JSON_PATCH, answer.accept_patch);
+    CHECK(rejected(request_new("PATCH", SESSIONS "/ref-1", JSON, "[]", "2")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE);
+    CHECK_STR(MEDIA_JSON_PATCH, answer.accept_patch);
+}
+
+/* Case c589b1b78d9e: 501 and 406.
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “A request using an HTTP method which is not supported by any resource of a given 5GC SBI API shall be rejected with the HTTP status code "501 Not Implemented".”
+ * A GET that asks for a representation the MB-SMF cannot give is 406 (table 5.2.7.1-1 has the code for GET only). */
+static void test_c589b1b78d9e_method_not_implemented_and_not_acceptable(void)
+{
+    ogs_sbi_request_t *request;
+
+    CHECK(rejected(request_new("GET", SESSIONS "/ref-1", NULL, NULL, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED);
+    CHECK(rejected(request_new("PUT", TMGI, JSON, BODY, "2")));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED);
+    CHECK(rejected(request_new("OPTIONS", TMGI, NULL, NULL, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED);
+
+    request = request_new("GET", SESSIONS "/ref-1", NULL, NULL, NULL);
+    ogs_sbi_header_set(request->http.headers, "accept", "text/html");
+    CHECK(rejected(request));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_ACCEPTABLE);
+    request = request_new("GET", SESSIONS "/ref-1", NULL, NULL, NULL);
+    ogs_sbi_header_set(request->http.headers, "accept", "text/html, application/problem+json;q=0.5");
+    CHECK(rejected(request));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED);
+    request = request_new("GET", SESSIONS "/ref-1", NULL, NULL, NULL);
+    ogs_sbi_header_set(request->http.headers, "accept", "*/*");
+    CHECK(rejected(request));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED);
+}
+
+/* Case c589b1b78d9e: 405 with the Allow header field.
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “the NF shall reject the request with the HTTP status code "405 Method Not Allowed" and shall include in the response an Allow header field containing the supported method(s) for that resource.” */
+static void test_c589b1b78d9e_method_not_allowed_has_allow(void)
+{
+    ogs_sbi_message_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)"PATCH";
+    answer_clear();
+    smf_mbs_http_method_not_allowed((ogs_sbi_stream_t *)&fake_stream, &message, "POST");
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
+    CHECK_STR("POST", answer.allow);
+    answer_clear();
+}
+
+/* Case c589b1b78d9e: INVALID_QUERY_PARAM.
+ * TS 29.500 V19.7.1 clause 5.2.9: "reject the request with a 400 Bad Request including a ProblemDetails IE with:" the cause INVALID_QUERY_PARAM and the invalidParams that name the query parameter, for a non-safe method. */
+static void test_c589b1b78d9e_unsupported_query_parameter(void)
+{
+    ogs_sbi_request_t *request;
+
+    request = request_new("POST", SESSIONS, JSON, BODY, "2");
+    ogs_sbi_header_set(request->http.params, "foo", "1");
+    CHECK(rejected(request));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR("INVALID_QUERY_PARAM", answer.cause);
+    CHECK_STR("query: foo", answer.param);
+
+    /* tmgi-list is the parameter of the Deallocate only */
+    request = request_new("POST", TMGI, JSON, BODY, "2");
+    ogs_sbi_header_set(request->http.params, "tmgi-list", "[]");
+    CHECK(rejected(request));
+    CHECK_STR("INVALID_QUERY_PARAM", answer.cause);
+    request = request_new("DELETE", TMGI, NULL, NULL, NULL);
+    ogs_sbi_header_set(request->http.params, "tmgi-list", "[]");
+    ogs_sbi_header_set(request->http.params, "other", "x");
+    CHECK(rejected(request));
+    CHECK_STR("query: other", answer.param);
+}
+
+/* Case c589b1b78d9e: 429, when smf.mbsRateLimit is set.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: "The request is rejected due to excessive traffic which, if continued over time, may lead to (or may increase) an overload situation of the NF service instance." */
+static void test_c589b1b78d9e_too_many_requests(void)
+{
+    int i;
+
+    /* without the limit nothing is refused for the number of requests */
+    for (i = 0; i < 20; i++)
+        CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+
+    CHECK(smf_mbs_http_configure_rate_limit(3, 10));
+    for (i = 0; i < 3; i++)
+        CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(rejected(request_new("POST", SESSIONS, JSON, BODY, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS);
+    CHECK_STR("NF_SERVICE_CONGESTION_RISK", answer.cause);
+    CHECK(answer.retry_after != NULL);
+
+    /* the window ends: the next request is served */
+    answer_clear();
+    {
+        ogs_sbi_request_t *request = request_new("POST", TMGI, JSON, BODY, NULL);
+
+        CHECK(!smf_mbs_http_reject_at((ogs_sbi_stream_t *)&fake_stream, request, 1011));
+        ogs_sbi_request_free(request);
+    }
+
+    CHECK(!smf_mbs_http_configure_rate_limit(0, 1));
+    CHECK(!smf_mbs_http_configure_rate_limit(5, 0));
+    smf_mbs_http_reset();
+}
+
+int main(void)
+{
+    if (smf_context_setup() != OGS_OK) {
+        fprintf(stderr, "FAIL: cannot set up the SMF context\n");
+        return 2;
+    }
+
+    test_c589b1b78d9e_requests_that_are_in_order_pass();
+    test_c589b1b78d9e_unsupported_api_version();
+    test_c589b1b78d9e_incorrect_content_length();
+    test_c589b1b78d9e_unsupported_media_type();
+    test_c589b1b78d9e_method_not_implemented_and_not_acceptable();
+    test_c589b1b78d9e_method_not_allowed_has_allow();
+    test_c589b1b78d9e_unsupported_query_parameter();
+    test_c589b1b78d9e_too_many_requests();
+
+    answer_clear();
+    printf("smf-mbs-http: %d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}

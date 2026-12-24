@@ -269,6 +269,18 @@ smf_mbs_features_unit_exe = executable('smf-mbs-features',
 
 test('smf-mbs-features', smf_mbs_features_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_http_unit_exe = executable('smf-mbs-http',
+    sources : files('smf-mbs-http-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_send_invalid_param',
+                 '-Wl,--wrap=ogs_sbi_server_send_method_not_allowed'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-http', smf_mbs_http_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_pcc_unit_exe = executable('smf-mbs-pcc',
     sources : files('smf-mbs-pcc-test.c'),
     include_directories : include_directories('../../src/smf'),

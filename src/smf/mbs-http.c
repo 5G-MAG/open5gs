@@ -1,0 +1,294 @@
+/*
+ * Copyright (C) 2026 by 5G-MAG
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "mbs-http.h"
+
+#define HTTP_RETRY_AFTER "Retry-After"
+#define HTTP_ACCEPT_PATCH "Accept-Patch"
+#define MEDIA_TYPE_JSON "application/json"
+#define MEDIA_TYPE_JSON_PATCH "application/json-patch+json"
+#define MEDIA_TYPE_MULTIPART "multipart/related"
+#define MEDIA_TYPE_PROBLEM "application/problem+json"
+#define QUERY_TMGI_LIST "tmgi-list"
+
+typedef enum {
+    API_NONE = 0,
+    API_MBS_SESSION,
+    API_TMGI,
+} api_e;
+
+static struct {
+    int requests;           /* 0: no limit */
+    int seconds;
+    int64_t window_start;
+    int count;
+} rate_limit = { 0, 1, 0, 0 };
+
+bool smf_mbs_http_configure_rate_limit(int requests, int seconds)
+{
+    if (requests < 1 || seconds < 1)
+        return false;
+    rate_limit.requests = requests;
+    rate_limit.seconds = seconds;
+    rate_limit.window_start = 0;
+    rate_limit.count = 0;
+    return true;
+}
+
+void smf_mbs_http_reset(void)
+{
+    rate_limit.requests = 0;
+    rate_limit.seconds = 1;
+    rate_limit.window_start = 0;
+    rate_limit.count = 0;
+}
+
+/* The API of a request URI "/{apiName}/{apiVersion}/..."; *version is the second segment (not terminated) of the length *version_len */
+static api_e api_of(const char *uri, const char **version, size_t *version_len)
+{
+    const char *p = uri, *end;
+    size_t len;
+    api_e api;
+
+    if (!p || *p != '/')
+        return API_NONE;
+    p++;
+    end = strchr(p, '/');
+    if (!end)
+        return API_NONE;
+    len = (size_t)(end - p);
+    if (len == strlen(OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION) &&
+            !strncmp(p, OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION, len))
+        api = API_MBS_SESSION;
+    else if (len == strlen(OGS_SBI_SERVICE_NAME_NMBSMF_TMGI) && !strncmp(p, OGS_SBI_SERVICE_NAME_NMBSMF_TMGI, len))
+        api = API_TMGI;
+    else
+        return API_NONE;
+    p = end + 1;
+    *version = p;
+    *version_len = strcspn(p, "/?#");
+    return api;
+}
+
+static bool media_type_is(const char *value, const char *media_type)
+{
+    size_t len = strlen(media_type);
+
+    while (*value == ' ')
+        value++;
+    return !ogs_strncasecmp(value, media_type, len) && (value[len] == '\0' || value[len] == ';' || value[len] == ' ');
+}
+
+/* Whether the Accept header field \p accept allows a JSON representation (the answers of the MB-SMF are application/json and
+ * application/problem+json); a header field that is absent allows everything */
+static bool accept_allows_json(const char *accept)
+{
+    const char *p = accept;
+
+    if (!accept)
+        return true;
+    while (*p) {
+        const char *end = strchr(p, ',');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        char range[64];
+        size_t i = 0, start = 0;
+
+        while (start < len && p[start] == ' ')
+            start++;
+        while (start + i < len && p[start + i] != ';' && p[start + i] != ' ' && i < sizeof(range) - 1) {
+            range[i] = p[start + i];
+            i++;
+        }
+        range[i] = '\0';
+        if (!ogs_strcasecmp(range, "*/*") || !ogs_strcasecmp(range, "application/*") ||
+                !ogs_strcasecmp(range, MEDIA_TYPE_JSON) || !ogs_strcasecmp(range, MEDIA_TYPE_PROBLEM))
+            return true;
+        if (!end)
+            break;
+        p = end + 1;
+    }
+    return false;
+}
+
+/* The ProblemDetails of a protocol error with one more header field (Retry-After or Accept-Patch) */
+static void send_problem_with_header(ogs_sbi_stream_t *stream, int status, const char *title, const char *detail,
+        const char *cause, const char *header, const char *value)
+{
+    OpenAPI_problem_details_t problem;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response;
+
+    memset(&problem, 0, sizeof(problem));
+    problem.is_status = true;
+    problem.status = status;
+    problem.title = (char *)title;
+    problem.detail = (char *)detail;
+    problem.cause = (char *)cause;
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    sendmsg.http.content_type = (char *)MEDIA_TYPE_PROBLEM;
+    sendmsg.ProblemDetails = &problem;
+    response = ogs_sbi_build_response(&sendmsg, status);
+    ogs_assert(response);
+    if (header && value)
+        ogs_sbi_header_set(response->http.headers, header, value);
+    if (!ogs_sbi_server_send_response(stream, response))
+        ogs_error("The answer to a rejected request could not be sent");
+}
+
+bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request, int64_t now)
+{
+    const char *version = NULL;
+    size_t version_len = 0;
+    const char *method, *value;
+    api_e api;
+    bool has_body;
+    ogs_hash_index_t *hi;
+
+    ogs_assert(stream);
+    ogs_assert(request);
+
+    api = api_of(request->h.uri, &version, &version_len);
+    if (api == API_NONE)
+        return false;
+    method = request->h.method ? request->h.method : "";
+
+    /* Why: the API version of the URI that this MB-SMF does not serve is a protocol error of its own.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    if (version_len != strlen(OGS_SBI_API_V1) || strncmp(version, OGS_SBI_API_V1, version_len)) {
+        ogs_error("Not supported API version in [%s]", request->h.uri);
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Not supported version",
+                request->h.uri, "INVALID_API");
+        return true;
+    }
+
+    /* Why: an operator that does not want the MB-SMF to take more than a number of requests in a time makes it refuse them.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    if (rate_limit.requests > 0) {
+        if (!rate_limit.window_start || now < rate_limit.window_start ||
+                now - rate_limit.window_start >= rate_limit.seconds) {
+            rate_limit.window_start = now;
+            rate_limit.count = 0;
+        }
+        if (rate_limit.count >= rate_limit.requests) {
+            char retry[16];
+
+            snprintf(retry, sizeof(retry), "%d",
+                    (int)(rate_limit.window_start + rate_limit.seconds - now > 0 ?
+                        rate_limit.window_start + rate_limit.seconds - now : 1));
+            ogs_warn("Too many requests of the Nmbsmf APIs [%d in %d s]", rate_limit.requests, rate_limit.seconds);
+            send_problem_with_header(stream, OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS, "Too Many Requests",
+                    "excessive traffic of the Nmbsmf APIs", "NF_SERVICE_CONGESTION_RISK", HTTP_RETRY_AFTER, retry);
+            return true;
+        }
+        rate_limit.count++;
+    }
+
+    /* Why: the APIs have no resource that a GET reaches, and the GET of a client that accepts no JSON is not acceptable at all.
+     * Basis: 3GPP TS 29.500 V19.7.1, clauses 5.2.7.1 and 5.2.7.2. */
+    if (strcmp(method, OGS_SBI_HTTP_METHOD_POST) && strcmp(method, OGS_SBI_HTTP_METHOD_PATCH) &&
+            strcmp(method, OGS_SBI_HTTP_METHOD_DELETE)) {
+        if (!strcmp(method, OGS_SBI_HTTP_METHOD_GET) &&
+                !accept_allows_json(ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_ACCEPT))) {
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_ACCEPTABLE, NULL, "Not Acceptable",
+                    "the Nmbsmf APIs answer with application/json", NULL);
+            return true;
+        }
+        ogs_error("Not implemented HTTP method [%s]", method);
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, NULL, "Not Implemented", method, NULL);
+        return true;
+    }
+
+    has_body = request->http.content && request->http.content_length;
+
+    /* Why: a Content-Length that is not the size of the body received is a malformed request.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    value = ogs_sbi_oauth2_header_get(request->http.headers, "Content-Length");
+    if (value) {
+        char *end = NULL;
+        long long length = strtoll(value, &end, 10);
+
+        if (!*value || *end || length < 0 || (size_t)length != (size_t)request->http.content_length) {
+            ogs_error("Incorrect Content-Length [%s] for a body of [%d] octets", value, (int)request->http.content_length);
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_LENGTH_REQUIRED, NULL, "Length Required",
+                    "the Content-Length does not match the body", "INCORRECT_LENGTH");
+            return true;
+        }
+    }
+
+    /* Why: a body that is not in the content format of the operation (JSON, JSON Patch for a PATCH, multipart for a ContextUpdate)
+     * is refused. Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    if (has_body) {
+        bool patch = !strcmp(method, OGS_SBI_HTTP_METHOD_PATCH);
+        const char *content_type = ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CONTENT_TYPE);
+
+        bool accepted = content_type && media_type_is(content_type, patch ? MEDIA_TYPE_JSON_PATCH : MEDIA_TYPE_JSON);
+
+        /* the ContextUpdate carries opaque N2 information in a multipart message (TS 29.532 V19.3.0 clause 6.2.2.4) */
+        if (!accepted && content_type && !patch && api == API_MBS_SESSION && media_type_is(content_type, MEDIA_TYPE_MULTIPART))
+            accepted = true;
+        if (!accepted) {
+            ogs_error("Unsupported content format [%s]", content_type ? content_type : "");
+            send_problem_with_header(stream, OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE, "Unsupported Media Type",
+                    content_type ? content_type : "no Content-Type", NULL,
+                    patch ? HTTP_ACCEPT_PATCH : NULL, patch ? MEDIA_TYPE_JSON_PATCH : NULL);
+            return true;
+        }
+    }
+
+    /* Why: the methods that change something refuse a query parameter that the API does not have; only the Deallocate of the
+     * TMGI API has one (tmgi-list).
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.9. */
+    if (request->http.params) {
+        for (hi = ogs_hash_first(request->http.params); hi; hi = ogs_hash_next(hi)) {
+            const char *key = ogs_hash_this_key(hi);
+
+            if (api == API_TMGI && !strcmp(method, OGS_SBI_HTTP_METHOD_DELETE) && !strcmp(key, QUERY_TMGI_LIST))
+                continue;
+            {
+                char *param = ogs_msprintf("query: %s", key);
+
+                ogs_error("Unsupported query parameter [%s]", key);
+                ogs_sbi_server_send_invalid_param(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Unsupported query parameter",
+                        key, "INVALID_QUERY_PARAM", param, "unsupported query parameter");
+                ogs_free(param);
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool smf_mbs_http_reject(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request)
+{
+    return smf_mbs_http_reject_at(stream, request, (int64_t)ogs_time_sec(ogs_time_now()));
+}
+
+void smf_mbs_http_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, const char *allow)
+{
+    ogs_assert(stream);
+    ogs_assert(allow);
+
+    /* Why: the method is one of the API but not of the target resource, so the response lists the ones it has.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    ogs_error("Invalid HTTP method [%s]", message && message->h.method ? message->h.method : "");
+    if (!ogs_sbi_server_send_method_not_allowed(stream, message, allow))
+        ogs_error("The answer to a method that is not allowed could not be sent");
+}

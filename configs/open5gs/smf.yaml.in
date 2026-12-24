@@ -83,6 +83,12 @@ smf:
 #    nf_instance_id: 3f1b2c3e-0000-4000-8000-000000000014
 #    status: 307
 #    when: unknownResource
+  # The most requests of the Nmbsmf_MBSSession and Nmbsmf_TMGI APIs that this MB-SMF serves in a window of `seconds` seconds (1 if
+  # absent); the next request gets 429 with the cause NF_SERVICE_CONGESTION_RISK and a Retry-After header field until the window ends
+  # (TS 29.500 clause 5.2.7.2). No limit when absent.
+#  mbsRateLimit:
+#    requests: 1000
+#    seconds: 1
   gtpc:
     server:
       - address: 127.0.0.4

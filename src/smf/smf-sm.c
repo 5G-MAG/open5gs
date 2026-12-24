@@ -35,6 +35,7 @@
 #include "binding.h"
 #include "nmbsmf-handler.h"
 #include "mbs-redirect.h"
+#include "mbs-http.h"
 #include "mbs-subsc.h"
 #include "mbs-restore.h"
 #include "mbs-tmgi.h"
@@ -503,6 +504,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             break;
         }
 
+        /* The protocol errors of the requests of the Nmbsmf APIs are answered before the body is read. */
+        if (smf_mbs_http_reject(stream, sbi_request))
+            break;
+
         rv = ogs_sbi_parse_request(&sbi_message, sbi_request);
         if (rv != OGS_OK) {
             /* 'sbi_message' buffer is released in ogs_sbi_parse_request() */
@@ -872,11 +877,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     break;
 
                 DEFAULT
-                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                    ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                    smf_mbs_http_method_not_allowed(stream, &sbi_message, "POST, DELETE");
                 END
                 break;
 
@@ -908,11 +909,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         smf_nmbsmf_handle_mbs_session_context_update(stream, &sbi_message);
                         break;
                     DEFAULT
-                        ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                        ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                    "Invalid HTTP method", sbi_message.h.method, NULL));
+                        smf_mbs_http_method_not_allowed(stream, &sbi_message, "POST");
                     END
                     break;
                 }
@@ -924,11 +921,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         smf_nmbsmf_handle_mbs_session_create(stream, &sbi_message);
                         break;
                     DEFAULT
-                        ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                        ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                    "Invalid HTTP method", sbi_message.h.method, NULL));
+                        smf_mbs_http_method_not_allowed(stream, &sbi_message, "POST");
                     END
                     break;
                 CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS)
@@ -941,11 +934,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                             smf_nmbsmf_handle_status_subscribe(stream, &sbi_message);
                             break;
                         DEFAULT
-                            ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                            ogs_assert(true ==
-                                ogs_sbi_server_send_error(stream,
-                                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                        "Invalid HTTP method", sbi_message.h.method, NULL));
+                            smf_mbs_http_method_not_allowed(stream, &sbi_message, "POST");
                         END
                         break;
                     DEFAULT
@@ -966,11 +955,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                             smf_nmbsmf_handle_status_unsubscribe(mbs_subsc, stream, &sbi_message);
                             break;
                         DEFAULT
-                            ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                            ogs_assert(true ==
-                                ogs_sbi_server_send_error(stream,
-                                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                        "Invalid HTTP method", sbi_message.h.method, NULL));
+                            smf_mbs_http_method_not_allowed(stream, &sbi_message, "PATCH, DELETE");
                         END
                     END
                     break;
@@ -994,11 +979,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         smf_nmbsmf_handle_mbs_session_patch(mbs_sess, stream, &sbi_message);
                         break;
                     DEFAULT
-                        ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
-                        ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                "Invalid HTTP method", sbi_message.h.method, NULL));
+                        smf_mbs_http_method_not_allowed(stream, &sbi_message, "DELETE, PATCH");
                     END
                 END
 		break;

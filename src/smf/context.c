@@ -30,6 +30,7 @@
 #include "mbs-charging.h"
 #include "mbs-chf.h"
 #include "mbs-redirect.h"
+#include "mbs-http.h"
 #include "mbs-pcf.h"
 #include "mbs-pcc.h"
 #include "mbs-update.h"
@@ -1424,6 +1425,30 @@ int smf_context_parse_config(void)
                         ogs_error("`smf.mbsRedirect` [uri: %s, nf_instance_id: %s, status: %s, when: %s] is not acceptable: uri is "
                                 "an http or https apiRoot without a path; status is 307 or 308; when is unknownResource or always",
                                 uri ? uri : "", nf_instance_id ? nf_instance_id : "", status ? status : "", when ? when : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsRateLimit")) {
+                    /* Off unless given: the most requests of the Nmbsmf APIs that this MB-SMF serves in a window, then 429.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+                    ogs_yaml_iter_t limit_iter;
+                    const char *requests = NULL, *seconds = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &limit_iter);
+                    while (ogs_yaml_iter_next(&limit_iter)) {
+                        const char *limit_key = ogs_yaml_iter_key(&limit_iter);
+                        ogs_assert(limit_key);
+                        if (!strcmp(limit_key, "requests")) {
+                            requests = ogs_yaml_iter_value(&limit_iter);
+                        } else if (!strcmp(limit_key, "seconds")) {
+                            seconds = ogs_yaml_iter_value(&limit_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsRateLimit.%s`", limit_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!requests || !smf_mbs_http_configure_rate_limit(atoi(requests), seconds ? atoi(seconds) : 1)) {
+                        ogs_error("`smf.mbsRateLimit` [requests: %s, seconds: %s] is not acceptable: requests is a positive number "
+                                "and seconds, 1 if absent, is a positive number", requests ? requests : "", seconds ? seconds : "");
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {

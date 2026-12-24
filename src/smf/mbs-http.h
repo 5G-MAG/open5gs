@@ -1,0 +1,56 @@
+/*
+ * Copyright (C) 2026 by 5G-MAG
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef SMF_MBS_HTTP_H
+#define SMF_MBS_HTTP_H
+
+#include "context.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * The protocol errors that the MB-SMF generates for a request of Nmbsmf_MBSSession or Nmbsmf_TMGI before the body is read:
+ * INVALID_API (400), 429 when smf.mbsRateLimit is set, 406 for a GET that asks for a representation that is not JSON, 501 for a
+ * method that no resource of the APIs has, INCORRECT_LENGTH (411), 415 and INVALID_QUERY_PARAM (400). The access token errors
+ * (401 and 403) are answered by lib/sbi when the NF is configured with oauth2.require_token.
+ * Basis: 3GPP TS 29.532 V19.3.0, clause 6.1.7.1; 3GPP TS 29.500 V19.7.1, clauses 5.2.7.2 and 5.2.9.
+ */
+
+/* smf.mbsRateLimit: at most \p requests requests of the two APIs in a window of \p seconds seconds, then 429 until the window
+ * ends. Without the call (the default) there is no limit. Returns false for a value that is not a positive number. */
+bool smf_mbs_http_configure_rate_limit(int requests, int seconds);
+
+/* The state of the window is dropped (the limit stays) */
+void smf_mbs_http_reset(void);
+
+/* Answers the request on \p stream and returns true when the MB-SMF rejects it; false when the request is for no Nmbsmf API
+ * or is in order. \p now is the time in seconds, for the window of the rate limit. */
+bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request, int64_t now);
+bool smf_mbs_http_reject(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request);
+
+/* 405 with the Allow header field: \p allow lists the methods of the target resource, as "POST, DELETE" */
+void smf_mbs_http_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, const char *allow);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SMF_MBS_HTTP_H */
