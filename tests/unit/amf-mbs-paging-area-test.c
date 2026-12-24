@@ -4,8 +4,8 @@
  * area when the request has one.
  *
  * Cases of board 84: 39471c6a373a (the paging area covers all the registration areas of the CM-IDLE UEs and is restricted to
- * the MBS service area), 3c701f1a66af (mbsServiceArea), 4e66f3395c59 (mbsServiceAreaInfoList). The paging differentiation of
- * the clause (ARP and 5QI, may) is not done: no clause gives the wire contract of a differentiation.
+ * the MBS service area; the message gives the UE list and the MBS service area), 3c701f1a66af (mbsServiceArea), 4e66f3395c59
+ * (mbsServiceAreaInfoList).
  *
  * Self-contained (its own main): `meson test amf-mbs-paging-area`.
  */
@@ -186,19 +186,19 @@ static void test_39471c6a373a_paging_area_is_the_registration_areas(void)
         CHECK(request && paging);
         /* a UE last seen in TAC 2 pages the three TACs of its registration area, not only the TAC it was last seen in */
         ue = make_tai(2);
-        CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
         CHECK(paging_num(paging) == 3 && paging_has(paging, 1) && paging_has(paging, 2) && paging_has(paging, 3));
         /* another UE of the same registration area adds nothing */
         ue = make_tai(3);
-        CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
         CHECK(paging_num(paging) == 3);
         /* a UE of another registration area adds that one */
         ue = make_tai(10);
-        CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
         CHECK(paging_num(paging) == 4 && paging_has(paging, 10));
         /* a UE whose TAI no served TAI holds is paged where it was last seen */
         ue = make_tai(99);
-        CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
         CHECK(paging_num(paging) == 5 && paging_has(paging, 99));
         amf_namf_mt_paging_free(paging);
         OpenAPI_enable_group_reachability_req_data_free(request);
@@ -210,7 +210,7 @@ static void test_39471c6a373a_paging_area_is_the_registration_areas(void)
         amf_mt_paging_t *paging = amf_namf_mt_paging_create(request, 2);
 
         ue = make_tai(2);
-        CHECK(!amf_namf_mt_paging_add_ue(paging, &ue));
+        CHECK(!amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
         CHECK(paging_num(paging) <= 2);
         amf_namf_mt_paging_free(paging);
         OpenAPI_enable_group_reachability_req_data_free(request);
@@ -233,11 +233,11 @@ static void test_3c701f1a66af_paging_area_is_inside_the_service_area(void)
 
         CHECK(request && request->mbs_service_area);
         ue = make_tai(1);
-        CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
         CHECK(paging_num(paging) == 1 && paging_has(paging, 2));
         /* a UE whose registration area has nothing inside the area is not paged at all */
         ue = make_tai(10);
-        CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
         CHECK(paging_num(paging) == 1 && !paging_has(paging, 10));
         amf_namf_mt_paging_free(paging);
         OpenAPI_enable_group_reachability_req_data_free(request);
@@ -250,7 +250,7 @@ static void test_3c701f1a66af_paging_area_is_inside_the_service_area(void)
 
         CHECK(request && request->mbs_service_area);
         ue = make_tai(1);
-        CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
         CHECK(paging_num(paging) == 1 && paging_has(paging, 3));
         amf_namf_mt_paging_free(paging);
         OpenAPI_enable_group_reachability_req_data_free(request);
@@ -260,7 +260,7 @@ static void test_3c701f1a66af_paging_area_is_inside_the_service_area(void)
         amf_mt_paging_t *paging = amf_namf_mt_paging_create(request, 8);
 
         ue = make_tai(1);
-        CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
         CHECK(paging_num(paging) == 3);
         amf_namf_mt_paging_free(paging);
         OpenAPI_enable_group_reachability_req_data_free(request);
@@ -283,12 +283,262 @@ static void test_4e66f3395c59_paging_area_is_inside_the_areas_of_the_list(void)
     CHECK(request && request->mbs_service_area_info_list && request->mbs_service_area_info_list->count == 2);
     /* the service area of a location dependent session is the union of the areas of the list */
     ue = make_tai(3);
-    CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
     ue = make_tai(10);
-    CHECK(amf_namf_mt_paging_add_ue(paging, &ue));
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
     CHECK(paging_num(paging) == 2 && paging_has(paging, 1) && paging_has(paging, 10));
     amf_namf_mt_paging_free(paging);
     OpenAPI_enable_group_reachability_req_data_free(request);
+}
+
+/* The MULTICAST GROUP PAGING messages that the AMF handed to the senders, with the node each went to */
+static struct { amf_gnb_t *gnb; ogs_pkbuf_t *pkbuf; } sent[16];
+static int num_sent;
+
+static int record_sender(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf)
+{
+    if (num_sent < (int)OGS_ARRAY_SIZE(sent)) {
+        sent[num_sent].gnb = gnb;
+        sent[num_sent++].pkbuf = pkbuf;
+    } else
+        ogs_pkbuf_free(pkbuf);
+    return OGS_OK;
+}
+
+static void forget_sent(void)
+{
+    while (num_sent > 0)
+        ogs_pkbuf_free(sent[--num_sent].pkbuf);
+}
+
+static amf_gnb_t *add_gnb(uint32_t gnb_id, int num_of_tacs, const uint32_t *tacs)
+{
+    amf_gnb_t *gnb = ogs_calloc(1, sizeof(*gnb));
+    int i;
+
+    gnb->gnb_id = gnb_id;
+    gnb->id = (ogs_pool_id_t)gnb_id;
+    gnb->num_of_supported_ta_list = num_of_tacs;
+    for (i = 0; i < num_of_tacs; i++) {
+        gnb->supported_ta_list[i].tac.v = tacs[i];
+        gnb->supported_ta_list[i].num_of_bplmn_list = 1;
+        ogs_plmn_id_build(&gnb->supported_ta_list[i].bplmn_list[0].plmn_id, 999, 70, 2);
+    }
+    ogs_list_add(&amf_self()->gnb_list, gnb);
+    return gnb;
+}
+
+static void remove_gnb(amf_gnb_t *gnb)
+{
+    ogs_list_remove(&amf_self()->gnb_list, gnb);
+    ogs_free(gnb);
+}
+
+/* The MULTICAST GROUP PAGING of \p pkbuf, decoded into \p pdu (to be freed by the caller) */
+static NGAP_MulticastGroupPaging_t *decode_group_paging(ogs_pkbuf_t *pkbuf, NGAP_NGAP_PDU_t *pdu)
+{
+    memset(pdu, 0, sizeof(*pdu));
+    if (ogs_ngap_decode(pdu, pkbuf) != OGS_OK)
+        return NULL;
+    if (pdu->present != NGAP_NGAP_PDU_PR_initiatingMessage ||
+            pdu->choice.initiatingMessage->procedureCode != NGAP_ProcedureCode_id_MulticastGroupPaging)
+        return NULL;
+    return pdu->choice.initiatingMessage->value.choice.MulticastGroupPaging;
+}
+
+static NGAP_MulticastGroupPagingIEs_t *group_paging_ie(NGAP_MulticastGroupPaging_t *message, long id)
+{
+    int i;
+
+    for (i = 0; message && i < OGS_ASN_LIST_COUNT(message->protocolIEs); i++) {
+        NGAP_MulticastGroupPagingIEs_t *ie = OGS_ASN_LIST_GET(message->protocolIEs, i);
+
+        if (ie->id == id)
+            return ie;
+    }
+    return NULL;
+}
+
+/* The UE Identity Index Values of the UE Paging List of the area item \p item, in order; -1 when the item has no list */
+static int paging_list_ue_ids(NGAP_MulticastGroupPaging_t *message, int item, int *ue_ids, int max)
+{
+    NGAP_MulticastGroupPagingIEs_t *ie = group_paging_ie(message, NGAP_ProtocolIE_ID_id_MulticastGroupPagingAreaList);
+    NGAP_MulticastGroupPagingAreaItem_t *area_item = NULL;
+    int i;
+
+    if (!ie || item >= ie->value.choice.MulticastGroupPagingAreaList->list.count)
+        return -1;
+    area_item = ie->value.choice.MulticastGroupPagingAreaList->list.array[item];
+    if (!area_item->uE_PagingList)
+        return -1;
+    for (i = 0; i < area_item->uE_PagingList->list.count && i < max; i++) {
+        const BIT_STRING_t *index = &area_item->uE_PagingList->list.array[i]->uEIdentityIndexValue->choice.indexLength10;
+
+        ue_ids[i] = (index->buf[0] << 2) | (index->buf[1] >> 6);
+    }
+    return area_item->uE_PagingList->list.count;
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.2.5.2: "The AMF sends a Multicast Group paging request message to the NG-RAN node(s) belonging to
+ * this Multicast Paging Area with the involved UE list and TMGI as the identifier to be paged if the related NG-RAN node(s)
+ * support MBS."
+ *
+ * TS 38.413 V19.4.0 clause 8.5.2.2: "If the UE Paging List IE is included in the MULTICAST GROUP PAGING message, the NG-RAN node
+ * shall, if supported, use it according to TS 38.304 [12]."
+ *
+ * TS 38.304 V19.3.0 clause 7.1: "- 5G-S-TMSI mod 1024"
+ */
+static void test_39471c6a373a_the_group_paging_lists_the_ues_of_each_paging_area(void)
+{
+    static const uint32_t tacs_a[] = { 1, 2, 3, 10 };
+    uint32_t tacs_b[10], tacs_c[10];
+    ogs_tmgi_t tmgi;
+    ogs_5gs_tai_t ue;
+    OpenAPI_enable_group_reachability_req_data_t *request = request_from(NULL);
+    amf_mt_paging_t *paging = amf_namf_mt_paging_create(request, 1024);
+    amf_gnb_t *a, *b, *c;
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_MulticastGroupPaging_t *message;
+    int ue_ids[32], n, i;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"000001";
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+    for (i = 0; i < 10; i++) {
+        tacs_b[i] = 100 + i;
+        tacs_c[i] = 110 + i;
+    }
+    a = add_gnb(1, 4, tacs_a);
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+
+    /* A and C have the same 5G-S-TMSI mod 1024 (0x12345678 mod 1024 is 632), B has 6: the value is listed once */
+    ue = make_tai(2);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 0x12345678, 0));
+    ue = make_tai(10);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1030, 0));
+    ue = make_tai(3);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 0x12345678 + 1024, 0));
+    CHECK(amf_namf_mt_page(&tmgi, paging) == OGS_OK);
+    CHECK(num_sent == 1 && sent[0].gnb == a);
+    message = num_sent ? decode_group_paging(sent[0].pkbuf, &pdu) : NULL;
+    CHECK(message != NULL);
+    n = paging_list_ue_ids(message, 0, ue_ids, 32);
+    CHECK(n == 2 && ue_ids[0] == 632 && ue_ids[1] == 6);
+    if (message)
+        ogs_ngap_free(&pdu);
+    forget_sent();
+    amf_namf_mt_paging_free(paging);
+
+    /* a paging area of 20 TAIs is two area items (16 and 4 TAIs): each lists the UEs of its TAIs */
+    paging = amf_namf_mt_paging_create(request, 1024);
+    b = add_gnb(2, 10, tacs_b);
+    c = add_gnb(3, 10, tacs_c);
+    for (i = 0; i < 20; i++) {
+        ue = make_tai(100 + i);
+        CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 2000 + i, 0));
+    }
+    CHECK(amf_namf_mt_page(&tmgi, paging) == OGS_OK);
+    CHECK(num_sent == 2 && sent[0].gnb == b && sent[1].gnb == c);
+    message = num_sent ? decode_group_paging(sent[0].pkbuf, &pdu) : NULL;
+    CHECK(message != NULL);
+    n = paging_list_ue_ids(message, 0, ue_ids, 32);
+    CHECK(n == 16 && ue_ids[0] == 976 && ue_ids[15] == 991);
+    n = paging_list_ue_ids(message, 1, ue_ids, 32);
+    CHECK(n == 4 && ue_ids[0] == 992 && ue_ids[3] == 995);
+    if (message)
+        ogs_ngap_free(&pdu);
+    forget_sent();
+    amf_namf_mt_paging_free(paging);
+
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    remove_gnb(a);
+    remove_gnb(b);
+    remove_gnb(c);
+    OpenAPI_enable_group_reachability_req_data_free(request);
+}
+
+/*
+ * TS 38.413 V19.4.0 clause 8.5.2.2: "If the MBS Service Area IE is included in the MULTICAST GROUP PAGING message, the NG-RAN node
+ * shall take it into account during multicast group paging, as specified in TS 23.247 [44]."
+ *
+ * TS 23.247 V19.3.0 clause 7.2.5.2: "The paging area needs to be further restricted to be within the MBS service area if
+ * received in step 3."
+ */
+static void test_39471c6a373a_the_group_paging_gives_the_mbs_service_area(void)
+{
+    static const uint32_t tacs[] = { 1, 2, 3, 10 };
+    ogs_tmgi_t tmgi;
+    ogs_5gs_tai_t ue = make_tai(1);
+    amf_gnb_t *gnb = add_gnb(1, 4, tacs);
+    OpenAPI_enable_group_reachability_req_data_t *request;
+    amf_mt_paging_t *paging;
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_MulticastGroupPaging_t *message;
+    NGAP_MulticastGroupPagingIEs_t *ie;
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"000001";
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+
+    /* a request without an MBS service area: the message has none */
+    request = request_from(NULL);
+    paging = amf_namf_mt_paging_create(request, 1024);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
+    CHECK(amf_namf_mt_page(&tmgi, paging) == OGS_OK && num_sent == 1);
+    message = num_sent ? decode_group_paging(sent[0].pkbuf, &pdu) : NULL;
+    CHECK(message && !group_paging_ie(message, NGAP_ProtocolIE_ID_id_MBS_ServiceArea));
+    if (message)
+        ogs_ngap_free(&pdu);
+    forget_sent();
+    amf_namf_mt_paging_free(paging);
+    OpenAPI_enable_group_reachability_req_data_free(request);
+
+    /* mbsServiceArea: the one area, not location dependent */
+    request = request_from("\"mbsServiceArea\":{\"taiList\":[" TAI_JSON("000002") "]}");
+    paging = amf_namf_mt_paging_create(request, 1024);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
+    CHECK(amf_namf_mt_page(&tmgi, paging) == OGS_OK && num_sent == 1);
+    message = num_sent ? decode_group_paging(sent[0].pkbuf, &pdu) : NULL;
+    ie = group_paging_ie(message, NGAP_ProtocolIE_ID_id_MBS_ServiceArea);
+    CHECK(ie && ie->value.choice.MBS_ServiceArea->present == NGAP_MBS_ServiceArea_PR_locationindependent);
+    if (ie && ie->value.choice.MBS_ServiceArea->present == NGAP_MBS_ServiceArea_PR_locationindependent) {
+        NGAP_MBS_ServiceAreaInformation_t *info = ie->value.choice.MBS_ServiceArea->choice.locationindependent;
+
+        CHECK(info->mBS_ServiceAreaTAIList && info->mBS_ServiceAreaTAIList->list.count == 1);
+    }
+    if (message)
+        ogs_ngap_free(&pdu);
+    forget_sent();
+    amf_namf_mt_paging_free(paging);
+    OpenAPI_enable_group_reachability_req_data_free(request);
+
+    /* mbsServiceAreaInfoList: each area with its Area Session ID, location dependent */
+    request = request_from(
+            "\"mbsServiceAreaInfoList\":[{\"areaSessionId\":1,\"mbsServiceArea\":{\"taiList\":[" TAI_JSON("000001") "]}},"
+            "{\"areaSessionId\":2,\"mbsServiceArea\":{\"taiList\":[" TAI_JSON("00000A") "]}}]");
+    paging = amf_namf_mt_paging_create(request, 1024);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &ue, 1, 0));
+    CHECK(amf_namf_mt_page(&tmgi, paging) == OGS_OK && num_sent == 1);
+    message = num_sent ? decode_group_paging(sent[0].pkbuf, &pdu) : NULL;
+    ie = group_paging_ie(message, NGAP_ProtocolIE_ID_id_MBS_ServiceArea);
+    CHECK(ie && ie->value.choice.MBS_ServiceArea->present == NGAP_MBS_ServiceArea_PR_locationdependent);
+    if (ie && ie->value.choice.MBS_ServiceArea->present == NGAP_MBS_ServiceArea_PR_locationdependent) {
+        NGAP_MBS_ServiceAreaInformationList_t *list = ie->value.choice.MBS_ServiceArea->choice.locationdependent;
+
+        CHECK(list->list.count == 2);
+        CHECK(list->list.count == 2 && list->list.array[0]->mBS_AreaSessionID == 1 &&
+                list->list.array[1]->mBS_AreaSessionID == 2);
+    }
+    if (message)
+        ogs_ngap_free(&pdu);
+    forget_sent();
+    amf_namf_mt_paging_free(paging);
+    OpenAPI_enable_group_reachability_req_data_free(request);
+
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    remove_gnb(gnb);
 }
 
 int main(void)
@@ -301,6 +551,8 @@ int main(void)
     test_39471c6a373a_paging_area_is_the_registration_areas();
     test_3c701f1a66af_paging_area_is_inside_the_service_area();
     test_4e66f3395c59_paging_area_is_inside_the_areas_of_the_list();
+    test_39471c6a373a_the_group_paging_lists_the_ues_of_each_paging_area();
+    test_39471c6a373a_the_group_paging_gives_the_mbs_service_area();
 
     amf_context_final();
     ogs_sbi_context_final();

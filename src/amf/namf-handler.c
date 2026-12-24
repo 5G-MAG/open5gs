@@ -24,6 +24,7 @@
 #include "nsmf-handler.h"
 
 #include "nas-path.h"
+#include "ngap-build.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
 #include "namf-build.h"
@@ -5300,7 +5301,42 @@ struct amf_mt_paging_s {
     int num;
     int max;
     ogs_list_t areas;   /* ogs_mbs_service_area_t of the request that name TAIs, joined by their lnode */
+
+    /* The MBS service area as the MULTICAST GROUP PAGING gives it: the areas of \p areas, each with its Area Session ID when the
+     * request is location dependent (the shells are the paging's, the areas are those of \p areas) */
+    ogs_list_t area_items;
+    bool location_dependent;
+
+    /* The CM-IDLE UEs that were added, as the UE Paging List and the per-UE Paging need them */
+    struct amf_mt_paging_ue_s {
+        ogs_pool_id_t amf_ue_id;
+        ngap_group_paging_ue_t ue;
+        uint16_t *tai_index;
+    } *ues;
+    int num_of_ue;
+    int max_of_ue;
 };
+
+static void amf_namf_mt_paging_add_area_item(amf_mt_paging_t *paging, uint16_t area_session_id, ogs_mbs_service_area_t *area)
+{
+    amf_mbs_area_item_t *item = ogs_calloc(1, sizeof(*item));
+
+    ogs_assert(item);
+    item->area_session_id = area_session_id;
+    item->area = area;
+    ogs_list_add(&paging->area_items, item);
+}
+
+/* The shells only: the areas belong to \p areas */
+static void amf_namf_mt_paging_free_area_items(amf_mt_paging_t *paging)
+{
+    amf_mbs_area_item_t *item = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&paging->area_items, next, item) {
+        ogs_list_remove(&paging->area_items, item);
+        ogs_free(item);
+    }
+}
 
 amf_mt_paging_t *amf_namf_mt_paging_create(const OpenAPI_enable_group_reachability_req_data_t *request, int max)
 {
@@ -5317,15 +5353,17 @@ amf_mt_paging_t *amf_namf_mt_paging_create(const OpenAPI_enable_group_reachabili
     ogs_assert(paging->tai);
     paging->max = max;
     ogs_list_init(&paging->areas);
+    ogs_list_init(&paging->area_items);
 
     /* The paging stays within the MBS service area of the request: mbsServiceArea, or the union of mbsServiceAreaInfoList.
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2. */
     if (request->mbs_service_area) {
         area = NULL;
         amf_namf_parse_mbs_service_area(&area, request->mbs_service_area);
-        if (area && amf_namf_area_names_tais(area))
+        if (area && amf_namf_area_names_tais(area)) {
             ogs_list_add(&paging->areas, area);
-        else if (area)
+            amf_namf_mt_paging_add_area_item(paging, 0, area);
+        } else if (area)
             ogs_mbs_service_area_free(area);
     }
     info_list = request->mbs_service_area_info_list;
@@ -5337,9 +5375,16 @@ amf_mt_paging_t *amf_namf_mt_paging_create(const OpenAPI_enable_group_reachabili
                 continue;
             area = NULL;
             amf_namf_parse_mbs_service_area(&area, info->mbs_service_area);
-            if (area && amf_namf_area_names_tais(area))
+            if (area && amf_namf_area_names_tais(area)) {
                 ogs_list_add(&paging->areas, area);
-            else if (area)
+                /* the areas of a location dependent session are given with their Area Session IDs, the one area of a
+                 * session that is not location dependent without */
+                if (!paging->location_dependent) {
+                    amf_namf_mt_paging_free_area_items(paging);
+                    paging->location_dependent = true;
+                }
+                amf_namf_mt_paging_add_area_item(paging, info->area_session_id, area);
+            } else if (area)
                 ogs_mbs_service_area_free(area);
         }
     }
@@ -5367,10 +5412,13 @@ static bool amf_namf_mt_paging_inside(const amf_mt_paging_t *paging, const ogs_5
     return false;
 }
 
-bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_tai)
+bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_tai, uint32_t m_tmsi,
+        ogs_pool_id_t amf_ue_id)
 {
     ogs_5gs_tai_t *area = NULL;
-    int count, i, j;
+    struct amf_mt_paging_ue_s *record = NULL;
+    uint16_t *index = NULL;
+    int count, i, j, num_of_index = 0;
     bool fits = true;
 
     ogs_assert(paging);
@@ -5380,6 +5428,8 @@ bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2. */
     area = ogs_calloc(paging->max + 1, sizeof(*area));
     ogs_assert(area);
+    index = ogs_calloc(paging->max + 1, sizeof(*index));
+    ogs_assert(index);
     count = amf_registration_area_tais(ue_tai, area, paging->max + 1);
     if (count < 0) {
         area[0] = *ue_tai;
@@ -5387,25 +5437,47 @@ bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_
     }
 
     for (i = 0; i < count; i++) {
-        bool already = false;
+        int found = -1;
 
         if (!amf_namf_mt_paging_inside(paging, &area[i]))
             continue;
         for (j = 0; j < paging->num; j++) {
             if (memcmp(&paging->tai[j], &area[i], sizeof(ogs_5gs_tai_t)) == 0) {
-                already = true;
+                found = j;
                 break;
             }
         }
-        if (already)
-            continue;
-        if (paging->num >= paging->max) {
-            fits = false;
-            continue;
+        if (found < 0) {
+            if (paging->num >= paging->max) {
+                fits = false;
+                continue;
+            }
+            found = paging->num;
+            paging->tai[paging->num++] = area[i];
         }
-        paging->tai[paging->num++] = area[i];
+        index[num_of_index++] = found;
     }
     ogs_free(area);
+
+    /* The UE is listed for the paging areas that hold a TAI of its registration area; one with none inside is not paged. */
+    if (!num_of_index) {
+        ogs_free(index);
+        return fits;
+    }
+    if (paging->num_of_ue >= paging->max_of_ue) {
+        paging->max_of_ue = paging->max_of_ue ? paging->max_of_ue * 2 : 16;
+        paging->ues = ogs_realloc(paging->ues, paging->max_of_ue * sizeof(*paging->ues));
+        ogs_assert(paging->ues);
+    }
+    record = &paging->ues[paging->num_of_ue++];
+    memset(record, 0, sizeof(*record));
+    record->amf_ue_id = amf_ue_id;
+    /* UE_ID of the paging formulas of TS 38.304: the least significant bits of the 5G-S-TMSI, which end in the 5G-TMSI.
+     * Basis: 3GPP TS 38.304 V19.3.0, clause 7.1. */
+    record->ue.ue_id = m_tmsi % 1024;
+    record->tai_index = index;
+    record->ue.tai_index = index;
+    record->ue.num_of_tai_index = num_of_index;
 
     return fits;
 }
@@ -5419,12 +5491,106 @@ ogs_5gs_tai_t *amf_namf_mt_paging_tais(const amf_mt_paging_t *paging, int *num)
     return paging->tai;
 }
 
+ogs_pkbuf_t *amf_namf_mt_paging_group_message(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging)
+{
+    ngap_group_paging_info_t info;
+    ngap_group_paging_ue_t *ues = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    int i;
+
+    ogs_assert(tmgi);
+    ogs_assert(paging);
+
+    memset(&info, 0, sizeof(info));
+    if (paging->num_of_ue) {
+        ues = ogs_calloc(paging->num_of_ue, sizeof(*ues));
+        ogs_assert(ues);
+        for (i = 0; i < paging->num_of_ue; i++)
+            ues[i] = paging->ues[i].ue;
+        info.ues = ues;
+        info.num_of_ue = paging->num_of_ue;
+    }
+    info.location_dependent = paging->location_dependent;
+    info.area_items = (ogs_list_t *)&paging->area_items;
+
+    pkbuf = ngap_build_multicast_group_paging((ogs_tmgi_t *)tmgi, paging->tai, paging->num, &info);
+    ogs_free(ues);
+    return pkbuf;
+}
+
+/* Whether one of the TAs that \p gnb declared at NG Setup is one of the \p num TAIs of \p tais, PLMN and TAC together */
+static bool gnb_serves_one_of(const amf_gnb_t *gnb, const ogs_5gs_tai_t *tais, int num)
+{
+    int i, j, k;
+
+    for (i = 0; i < gnb->num_of_supported_ta_list; i++)
+        for (j = 0; j < gnb->supported_ta_list[i].num_of_bplmn_list; j++)
+            for (k = 0; k < num; k++)
+                if (memcmp(&gnb->supported_ta_list[i].bplmn_list[j].plmn_id, &tais[k].plmn_id, OGS_PLMN_ID_LEN) == 0 &&
+                        gnb->supported_ta_list[i].tac.v == tais[k].tac.v)
+                    return true;
+    return false;
+}
+
+/*
+ * The Multicast Group Paging goes to the NG-RAN nodes that declared a TA of the paging area at NG Setup, PLMN and TAC together,
+ * which is how ngap_send_paging() resolves the paging area of a single UE. OGS_NOTFOUND when no gNB is in it.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2.
+ */
+int amf_namf_mt_page(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging)
+{
+    ogs_pkbuf_t *group = NULL;
+    amf_gnb_t *gnb = NULL;
+    int sent = 0;
+
+    ogs_assert(tmgi);
+    ogs_assert(paging);
+
+    group = amf_namf_mt_paging_group_message(tmgi, paging);
+    if (!group) {
+        ogs_error("ngap_build_multicast_group_paging() failed");
+        return OGS_ERROR;
+    }
+
+    ogs_list_for_each(&amf_self()->gnb_list, gnb) {
+        ogs_pkbuf_t *copy = NULL;
+
+        if (!gnb_serves_one_of(gnb, paging->tai, paging->num))
+            continue;
+
+        /* the sender takes the buffer it is given, so each gNB needs its own copy; the message itself is freed once */
+        copy = ogs_pkbuf_copy(group);
+        if (!copy) {
+            ogs_error("ogs_pkbuf_copy() failed");
+            break;
+        }
+        if (mbs_comm_ngap_sender(gnb, copy) != OGS_OK) {
+            ogs_error("Multicast Group Paging: the message could not be sent to the gNB [%d]", gnb->gnb_id);
+            continue;
+        }
+        sent++;
+    }
+
+    ogs_pkbuf_free(group);
+
+    if (!sent) {
+        ogs_warn("Multicast Group Paging: no gNB in the paging area");
+        return OGS_NOTFOUND;
+    }
+    return OGS_OK;
+}
+
 void amf_namf_mt_paging_free(amf_mt_paging_t *paging)
 {
     ogs_mbs_service_area_t *area = NULL, *next = NULL;
+    int i;
 
     if (!paging)
         return;
+    for (i = 0; i < paging->num_of_ue; i++)
+        ogs_free(paging->ues[i].tai_index);
+    ogs_free(paging->ues);
+    amf_namf_mt_paging_free_area_items(paging);
     ogs_list_for_each_safe(&paging->areas, next, area) {
         ogs_list_remove(&paging->areas, area);
         ogs_mbs_service_area_free(area);
@@ -5446,7 +5612,6 @@ int amf_namf_mt_handle_enable_group_reachability(
 
     ogs_tmgi_t tmgi;
     amf_mt_paging_t *paging = NULL;
-    ogs_5gs_tai_t *idle_tai = NULL;
     int num_of_idle_tai = 0;
 
     /* The paging area cannot carry more TAIs than the NGAP message can: TS 38.413 cl.9.2.4.2's range
@@ -5522,7 +5687,7 @@ int amf_namf_mt_handle_enable_group_reachability(
 
             /* CM-IDLE: the registration area of the UE joins the paging area, within the MBS service area if the request
              * has one. One entry per distinct TAI, since the area is a set of TAIs and not a list of UEs. */
-            if (!amf_namf_mt_paging_add_ue(paging, &amf_ue->nr_tai))
+            if (!amf_namf_mt_paging_add_ue(paging, &amf_ue->nr_tai, amf_ue->current.guti.m_tmsi, amf_ue->id))
                 ogs_error("EnableGroupReachability: paging area already holds %d TAIs, UE [%s] not paged "
                         "everywhere", max_idle_tai, supi);
         }
@@ -5545,7 +5710,7 @@ int amf_namf_mt_handle_enable_group_reachability(
         ogs_free(node->data);
     OpenAPI_list_free(ue_connected_list);
 
-    idle_tai = amf_namf_mt_paging_tais(paging, &num_of_idle_tai);
+    amf_namf_mt_paging_tais(paging, &num_of_idle_tai);
     if (num_of_idle_tai) {
         /* ogs_sbi_parse_tmgi() aliases the request's strings rather than copying them, and recvmsg
          * outlives this call, so tmgi stays valid for the send below and owns nothing to free. */
@@ -5553,11 +5718,10 @@ int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_parse_tmgi(&tmgi, EnableGroupReachabilityReqData->tmgi);
 
         /* OGS_NOTFOUND here means no gNB declared a TA in the area, which is a deployment fact
-         * rather than a failure of this handler; ngap_send_multicast_group_paging() has already
+         * rather than a failure of this handler; amf_namf_mt_page() has already
          * warned. Either way the response above has been sent and stands. */
-        if (ngap_send_multicast_group_paging(
-                    &tmgi, idle_tai, num_of_idle_tai) == OGS_ERROR)
-            ogs_error("ngap_send_multicast_group_paging() failed");
+        if (amf_namf_mt_page(&tmgi, paging) == OGS_ERROR)
+            ogs_error("the Multicast Group Paging failed");
     }
 
     amf_namf_mt_paging_free(paging);

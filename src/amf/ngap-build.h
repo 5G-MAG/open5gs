@@ -148,9 +148,27 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
 ogs_pkbuf_t *ngap_build_distribution_release_response(
         ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
 
-/* MULTICAST GROUP PAGING (TS 38.413 cl.8.5.2); see the definition for what is and is not built. */
+/* One UE of the paging area of a MULTICAST GROUP PAGING: its UE Identity Index Value and the TAIs of the paging area that its
+ * registration area contributes, as indexes into the TAI list of the message */
+typedef struct ngap_group_paging_ue_s {
+    uint16_t ue_id;             /* 5G-S-TMSI mod 1024 */
+    const uint16_t *tai_index;
+    int num_of_tai_index;
+} ngap_group_paging_ue_t;
+
+/* What the MULTICAST GROUP PAGING gives besides the TMGI and the TAIs: the UEs (UE Paging List of the area items they are in) and the
+ * MBS service area of the session (MBS Service Area IE: the one area of mbsServiceArea, or the Area Session ID of each area of
+ * mbsServiceAreaInfoList when \p location_dependent). None of them: NULL, or zero UEs and no area items. */
+typedef struct ngap_group_paging_info_s {
+    const ngap_group_paging_ue_t *ues;
+    int num_of_ue;
+    bool location_dependent;
+    ogs_list_t *area_items;     /* of amf_mbs_area_item_t */
+} ngap_group_paging_info_t;
+
+/* MULTICAST GROUP PAGING (TS 38.413 cl.8.5.2); see the definition for what is and is not built. \p info may be NULL. */
 ogs_pkbuf_t *ngap_build_multicast_group_paging(
-    ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai);
+    ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai, const ngap_group_paging_info_t *info);
 
 #ifdef __cplusplus
 }

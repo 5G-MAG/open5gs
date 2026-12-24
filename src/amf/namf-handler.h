@@ -268,10 +268,17 @@ int amf_namf_mt_handle_enable_group_reachability(
  */
 typedef struct amf_mt_paging_s amf_mt_paging_t;
 amf_mt_paging_t *amf_namf_mt_paging_create(const OpenAPI_enable_group_reachability_req_data_t *request, int max);
-/* Adds the registration area of a CM-IDLE UE last seen in \p ue_tai, inside the service area if there is one. Returns false
+/* Adds the registration area of a CM-IDLE UE last seen in \p ue_tai, inside the service area if there is one, and the UE with the
+ * 5G-TMSI \p m_tmsi of its 5G-GUTI (\p amf_ue_id: its context, 0 if none). Returns false
  * when a TAI of it did not fit within the maximum (the UE is then not paged everywhere it should be). */
-bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_tai);
+bool amf_namf_mt_paging_add_ue(amf_mt_paging_t *paging, const ogs_5gs_tai_t *ue_tai, uint32_t m_tmsi,
+        ogs_pool_id_t amf_ue_id);
 ogs_5gs_tai_t *amf_namf_mt_paging_tais(const amf_mt_paging_t *paging, int *num);
+/* The MULTICAST GROUP PAGING of the paging for \p tmgi: the TAIs, the UEs added and the MBS service area of the request. NULL if
+ * the paging has no TAI. */
+ogs_pkbuf_t *amf_namf_mt_paging_group_message(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging);
+/* Sends the paging to the NG-RAN nodes of its area. OGS_NOTFOUND when no gNB declared a TA in it. */
+int amf_namf_mt_page(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging);
 void amf_namf_mt_paging_free(amf_mt_paging_t *paging);
 
 #ifdef __cplusplus
