@@ -182,6 +182,8 @@ static void stream_answered(fake_stream_t *stream, int status, const char *conte
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
 bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);
+bool __wrap_ogs_sbi_server_send_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message,
+        const char *allow);
 ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream);
 void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
@@ -203,6 +205,17 @@ bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_
 {
     (void)message;
     stream_answered((fake_stream_t *)stream, status, NULL, 0, NULL, NULL, title, detail, cause);
+    return true;
+}
+
+/* The 405 of the AMF carries the methods of the resource in an Allow header field, TS 29.500 V19.7.1 clause 5.2.7.2; the test
+ * takes the status, the title and the Allow value (as the detail) */
+bool __wrap_ogs_sbi_server_send_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message,
+        const char *allow)
+{
+    (void)message;
+    stream_answered((fake_stream_t *)stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, NULL, 0, NULL, NULL,
+            "Method Not Allowed", allow, NULL);
     return true;
 }
 
