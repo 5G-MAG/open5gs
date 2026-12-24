@@ -482,7 +482,7 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(smf_mbs_sess_t
     OpenAPI_mbs_session_id_t *id = build_mbs_session_id(mbs_sess);
     OpenAPI_service_area_t *service_area = NULL;
     OpenAPI_mbs_service_area_t *area = NULL;
-    OpenAPI_list_t *upf_ids = NULL, *ran_ids;
+    OpenAPI_list_t *ran_ids;
     OpenAPI_mbs_session_activity_status_e status = OpenAPI_mbs_session_activity_status_NULL;
     char *start = NULL, *stop = NULL;
 
@@ -500,15 +500,12 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(smf_mbs_sess_t
      * Basis: 3GPP TS 32.279 V19.0.0, clause 5.1.3. */
     if (mbs_sess->mbs_service_area)
         area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
-    /* Why: the service area also lists the MB-UPF and the NG-RAN nodes that the session has, when they are known.
-     * Basis: 3GPP TS 32.291 V19.7.0, clause 6.1.6.2.14.7. */
-    if (conf.mb_upf_id) {
-        upf_ids = OpenAPI_list_create();
-        OpenAPI_list_add(upf_ids, ogs_strdup(conf.mb_upf_id));
-    }
+    /* Why: the service area lists the gNBs and the UPFs that have established tunnels with the MB-UPF, not the MB-UPF itself; a
+     * broadcast MBS session has tunnels with gNBs only (the N3mb DL tunnels), so it lists no UPF.
+     * Basis: 3GPP TS 32.279 V19.0.0, clause 5.1.3. */
     ran_ids = build_ran_node_ids(mbs_sess);
-    if (area || upf_ids || ran_ids)
-        service_area = OpenAPI_service_area_create(false, area, upf_ids, ran_ids);
+    if (area || ran_ids)
+        service_area = OpenAPI_service_area_create(false, area, NULL, ran_ids);
     return OpenAPI_mbs_session_charging_information_create(id, service_type_of(mbs_sess), service_area, start, stop,
             status, build_serving_nf(mbs_sess));
 }
