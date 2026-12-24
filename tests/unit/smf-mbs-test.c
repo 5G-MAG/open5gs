@@ -11630,7 +11630,9 @@ static void test_individual_delivery_usage_reports(void)
  * TS 29.244 V19.6.0 clause 5.34.3.2: “this information allows the SMF to determine if it needs to report this N19mb DL Tunnel ID to the
  * MB-SMF;”
  * TS 29.244 V19.6.0 clause 5.34.3.2: “This tells the SMF that it shall request the MB-SMF to inform the MB-UPF to stop sending MBS Session
- * data towards this N19mb DL Tunnel.” */
+ * data towards this N19mb DL Tunnel.”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “the SMF shall assume that the UPF had already allocated the N19mb DL TEID earlier than the PFCP
+ * Session Establishment or Modification Request.” */
 static void test_n19mb_tunnel_of_the_upf(void)
 {
     indiv_fixture_t f;
@@ -11677,12 +11679,19 @@ static void test_n19mb_tunnel_of_the_upf(void)
     CHECK(smf_mbs_indiv_find_upf(f.mbs_sess, &f.node) == NULL);
     CHECK(!smf_mbs_sess_n19mb_has(f.mbs_sess, &upf_addr, 0x2468) && ogs_list_empty(&f.mbs_sess->dl_tunnel_list));
 
-    /* a tunnel without the NN19DT indication, of a UPF the SMF has no record of: the MB-SMF is told, as another SMF may have been the one that
-     * allocated it */
+    /* a tunnel without the NN19DT indication, of a UPF the SMF has no record of: the UPF had allocated it earlier, the MB-SMF was told of it
+     * then, and the SMF keeps it for the release */
     info.n19mb_dl_tunnel_presence = true;
     memset(&info.flags, 0, sizeof(info.flags));
     smf_mbs_indiv_handle_n4_information(f.sess, &info);
-    CHECK(smf_mbs_sess_n19mb_has(f.mbs_sess, &upf_addr, 0x2468));
+    upf = smf_mbs_indiv_find_upf(f.mbs_sess, &f.node);
+    CHECK(upf != NULL && upf->teid == 0x2468 && !upf->started);
+    CHECK(!smf_mbs_sess_n19mb_has(f.mbs_sess, &upf_addr, 0x2468));
+
+    /* the UPF allocates a tunnel anew (NN19DT): the MB-SMF is told */
+    info.flags.nn19dt = 1;
+    smf_mbs_indiv_handle_n4_information(f.sess, &info);
+    CHECK(upf->started && smf_mbs_sess_n19mb_has(f.mbs_sess, &upf_addr, 0x2468));
 
     /* an MBS session that this MB-SMF does not hold is none of its business */
     info.id[0] ^= 0xff;
@@ -14587,7 +14596,7 @@ static void ci_answer_with_transport(ci_fixture_t *f)
 }
 
 /* The MBS Session N4 Information of the UPF's answer: the N19mb DL tunnel that it allocated, or its release */
-static void ci_n4_information(ci_fixture_t *f, smf_mbs_sess_t *stand_in, const ogs_ip_t *upf, uint32_t teid, bool release)
+static void ci_n4_information(ci_fixture_t *f, smf_mbs_sess_t *stand_in, const ogs_ip_t *upf, uint32_t teid, bool release, bool nn19dt)
 {
     ogs_pfcp_mbs_session_n4_info_t info;
     ogs_pfcp_tlv_mbs_session_n4_information_t tlv[OGS_PFCP_MAX_NUM_OF_MBS_N4_INFO];
@@ -14602,7 +14611,7 @@ static void ci_n4_information(ci_fixture_t *f, smf_mbs_sess_t *stand_in, const o
         info.n19mb_dl_tunnel.teid = htobe32(teid);
         info.n19mb_dl_tunnel.addr = upf->addr;
         info.n19mb_dl_tunnel_len = 1 + 4 + OGS_IPV4_LEN;
-        info.flags.nn19dt = 1;
+        info.flags.nn19dt = nn19dt;
     }
     memset(tlv, 0, sizeof(tlv));
     ogs_pfcp_build_mbs_session_n4_information(&tlv[0], &info);
@@ -14675,23 +14684,29 @@ static void test_individual_delivery_of_a_context_of_another_mb_smf_574be963b2a3
         return;
     }
     expected = smf_mbs_n19mb_build_dl_tunnel_info(&upf, 0x2468);
-    ci_n4_information(&f, stand_in, &upf, 0x2468, false);
+    ci_n4_information(&f, stand_in, &upf, 0x2468, false, true);
     CHECK(ci_sent.count == 1 && ci_sent.start && ci_sent.dl_tunnel_info && expected && strcmp(ci_sent.dl_tunnel_info, expected) == 0);
     CHECK(smf_mbs_indiv_find_upf(stand_in, &f.node) != NULL && smf_mbs_indiv_find_upf(stand_in, &f.node)->started);
-    ci_n4_information(&f, stand_in, &upf, 0x2468, false);       /* a second PDU session of the UPF has the same tunnel */
+    ci_n4_information(&f, stand_in, &upf, 0x2468, false, true);       /* a second PDU session of the UPF has the same tunnel */
     CHECK(ci_sent.count == 1);
 
     /* the UPF removes the tunnel (the last PDU session left it): the MB-SMF is asked to stop */
-    ci_n4_information(&f, stand_in, &upf, 0, true);
+    ci_n4_information(&f, stand_in, &upf, 0, true, true);
     CHECK(ci_sent.count == 2 && !ci_sent.start && ci_sent.dl_tunnel_info && expected && strcmp(ci_sent.dl_tunnel_info, expected) == 0);
     CHECK(smf_mbs_indiv_find_upf(stand_in, &f.node) == NULL);
 
+    /* a tunnel that the UPF had allocated earlier (no NN19DT) was told to the MB-SMF then, and is not told again; the release of it is */
+    ci_n4_information(&f, stand_in, &upf, 0x2468, false, false);
+    CHECK(ci_sent.count == 2 && smf_mbs_indiv_find_upf(stand_in, &f.node) != NULL && !smf_mbs_indiv_find_upf(stand_in, &f.node)->started);
+    ci_n4_information(&f, stand_in, &upf, 0, true, true);
+    CHECK(ci_sent.count == 3 && !ci_sent.start && smf_mbs_indiv_find_upf(stand_in, &f.node) == NULL);
+
     /* the tunnel is there again, and the last UE leaves before the UPF has said anything of it: the tunnel is taken back with the context */
-    ci_n4_information(&f, stand_in, &upf, 0x2468, false);
-    CHECK(ci_sent.count == 3 && ci_sent.start);
+    ci_n4_information(&f, stand_in, &upf, 0x2468, false, true);
+    CHECK(ci_sent.count == 4 && ci_sent.start);
     CHECK(smf_mbs_ctx_cons_remove_joined_ue(f.cons, f.sess->id));
     f.cons = NULL;
-    CHECK(ci_sent.count == 4 && !ci_sent.start && ci_sent.dl_tunnel_info && expected && strcmp(ci_sent.dl_tunnel_info, expected) == 0);
+    CHECK(ci_sent.count == 5 && !ci_sent.start && ci_sent.dl_tunnel_info && expected && strcmp(ci_sent.dl_tunnel_info, expected) == 0);
     ogs_free(expected);
     ci_final(&f);
 
@@ -14701,7 +14716,7 @@ static void test_individual_delivery_of_a_context_of_another_mb_smf_574be963b2a3
     CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
     stand_in = smf_mbs_ctx_cons_stand_in(f.cons);
     if (stand_in) {
-        ci_n4_information(&f, stand_in, &upf, 0x2468, false);
+        ci_n4_information(&f, stand_in, &upf, 0x2468, false, true);
         CHECK(ci_sent.count == 1);
         f.cons->released = true;
         CHECK(smf_mbs_ctx_cons_remove_joined_ue(f.cons, f.sess->id));

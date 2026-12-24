@@ -752,9 +752,10 @@ void smf_mbs_indiv_handle_n4_information(smf_sess_t *sess, const ogs_pfcp_mbs_se
         upf->addr = addr;
         upf->teid = teid;
 
-        /* The MB-UPF is told to send the data to the tunnel when the UPF allocated it, and when the SMF has no record of having done so:
-         * the tunnel may have been allocated for another SMF, which told it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
-        if (!upf->started) {
+        /* The MB-UPF is told to send the data to the tunnel when the UPF newly allocated it (NN19DT). Without that indication the UPF
+         * allocated it earlier, for a PDU session of this SMF or of another, and the MB-SMF was told then; the tunnel is kept to be given
+         * back when the UPF removes it (N19DTR). Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3; 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        if (!upf->started && info->flags.nn19dt) {
             n19mb_apply(mbs_sess, true, &upf->addr, upf->teid);
             upf->started = true;
         }
