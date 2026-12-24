@@ -1175,6 +1175,42 @@ static void test_edd8bcb6e7f9_status_notification_names_the_area_session_id_of_i
 }
 
 /*
+ * Case d2ad3d471538 (the ContextStatusNotify of a ContextCreate with several Area Session IDs names the Area Session ID), from
+ * these clauses:
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "For a location dependent MBS service, one single ContextCreate service operation is performed per MBS session (for a given AMF)."
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * TS 29.518 V19.8.0 clause 5.6.2.5: "Area Session ID, if this is a Location dependent broadcast MBS service;"
+ * One ContextCreate lists two Area Session IDs: the AMF keeps a context for each Area Session ID in the one resource, and a
+ * ContextStatusNotify is for one of them, so the completion of the session start is notified once for each Area Session ID, each
+ * with the Area Session ID it is for.
+ */
+static void test_d2ad3d471538_a_create_with_several_areas_is_notified_for_each_area_session_id(void)
+{
+    const int areas[2] = { 1, 2 };
+    const uint32_t tacs[2] = { TAC_A, TAC_B };
+    amf_gnb_t *a, *b;
+    int i, found_1 = 0, found_2 = 0;
+
+    reset();
+    a = add_gnb(&tacs[0], 1);
+    b = add_gnb(&tacs[1], 1);
+    context_create("000001", NULL, areas, tacs, 2);
+    CHECK(num_contexts() == 1);
+    gnb_sends_setup_response(a, "000001", NULL);
+    gnb_sends_setup_response(b, "000001", NULL);
+
+    CHECK(num_notified == 2);
+    for (i = 0; i < num_notified; i++) {
+        CHECK(strstr(notified[i], "MBS_SESSION_START_COMPLETE") != NULL);
+        if (strstr(notified[i], "\"areaSessionId\":1"))
+            found_1++;
+        if (strstr(notified[i], "\"areaSessionId\":2"))
+            found_2++;
+    }
+    CHECK(found_1 == 1 && found_2 == 1);
+}
+
+/*
  * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
  * session and Area Session ID for an MBS session with Location dependent Broadcast service."
  * A ContextUpdate is for the context its mbsContextRef names: of two contexts of one TMGI, the other is not changed.
@@ -2496,6 +2532,7 @@ int main(void)
     test_edd8bcb6e7f9_same_area_session_id_replaces_the_context();
     test_edd8bcb6e7f9_location_independent_session_has_one_context();
     test_edd8bcb6e7f9_status_notification_names_the_area_session_id_of_its_context();
+    test_d2ad3d471538_a_create_with_several_areas_is_notified_for_each_area_session_id();
     test_edd8bcb6e7f9_update_is_for_the_context_it_names();
     test_edd8bcb6e7f9_create_of_two_area_session_ids_replaces_the_context_of_each();
     test_edd8bcb6e7f9_update_to_an_area_session_id_of_another_context_is_refused();

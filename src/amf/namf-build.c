@@ -404,11 +404,36 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
  * reports that this AMF has taken over the control of the Broadcast MBS session upon the failure of the AMF that held it: an
  * operation event of the type AMF_CHANGE with \p amf_id, the NF instance ID of the AMF that sends the notification, as amfId.
  * Basis: 3GPP TS 29.518 V19.8.0, clauses 5.6.2.5 and 6.5.6.2.8; 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+ * The notification is for the first Area Session ID of a context that has several (see
+ * amf_namf_build_mbs_broadcast_context_status_notify_area()).
  */
 ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_amf_change(
         amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
         bool released_ind, const amf_gnb_t *required_release_gnb, OpenAPI_ngran_failure_indication_e indication,
         const char *amf_id)
+{
+    return amf_namf_build_mbs_broadcast_context_status_notify_area(mbs_context, n2_info_list, operation_status,
+            released_ind, required_release_gnb, indication, amf_id, 0);
+}
+
+int amf_namf_mbs_notify_area_count(const amf_mbs_context_t *mbs_context)
+{
+    ogs_assert(mbs_context);
+
+    /* a context of one Area Session ID, or of none, is notified once */
+    return mbs_context->location_dependent && ogs_list_count(&mbs_context->area_items) > 1 ?
+        (int)ogs_list_count(&mbs_context->area_items) : 1;
+}
+
+/*
+ * As amf_namf_build_mbs_broadcast_context_status_notify_amf_change(), for the Area Session ID with the index \p area_index in
+ * the Area Session IDs of the context (the notification of a context of one Area Session ID is the only one with index 0).
+ * Basis: 3GPP TS 29.518 V19.8.0, clauses 5.6.2.2, 5.6.2.5 and 6.5.6.2.4.
+ */
+ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_area(
+        amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
+        bool released_ind, const amf_gnb_t *required_release_gnb, OpenAPI_ngran_failure_indication_e indication,
+        const char *amf_id, int area_index)
 {
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = NULL;
@@ -430,13 +455,19 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_amf_change
     memset(&ContextStatusNotification, 0, sizeof(ContextStatusNotification));
     ContextStatusNotification.mbs_session_id = amf_namf_build_mbs_session_id(&mbs_context->tmgi, mbs_context->nid);
 
-    /* TS 29.518 Table 6.5.6.2.4-1, areaSessionId: "This IE shall be present if this is a Location dependent
-     * broadcast MBS service." */
-    // The attribute holds one Area Session ID (cardinality 0..1): it is set when the session has one. With several, the
-    // notification cannot name one, and none is set (see the commit that introduced the list of Area Session IDs).
-    if (mbs_context->location_dependent && ogs_list_count(&mbs_context->area_items) <= 1) {
+    /* a notification is for one Area Session ID: the attribute holds one (0..1), and it is the one of the context entry that
+     * the notification is for
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 6.5.6.2.4. */
+    if (mbs_context->location_dependent) {
+        amf_mbs_area_item_t *item = NULL;
+        int i = 0;
+
+        ogs_list_for_each(&mbs_context->area_items, item) {
+            if (i++ == area_index)
+                break;
+        }
         ContextStatusNotification.is_area_session_id = true;
-        ContextStatusNotification.area_session_id = mbs_context->area_session_id;
+        ContextStatusNotification.area_session_id = item ? item->area_session_id : mbs_context->area_session_id;
     }
 
     ContextStatusNotification.n2_mbs_sm_info_list =

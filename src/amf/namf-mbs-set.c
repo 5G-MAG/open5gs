@@ -627,9 +627,9 @@ static int amf_change_cb(int status, ogs_sbi_response_t *response, void *data)
  * Basis: 3GPP TS 29.518 V19.8.0, clauses 5.6.2.5 and 6.5.6.2.8. */
 static bool send_amf_change(amf_mbs_context_t *ctx, const char *amf_id)
 {
-    bool rc;
+    bool rc = true;
     ogs_list_t n2_info_list;
-    ogs_sbi_request_t *request = NULL;
+    int i;
 
     if (!ctx->notify_client) {
         ogs_warn("[%s] MBS Broadcast ContextStatusNotify: no notify_client for this session, not sent", ctx->mbs_context_ref);
@@ -637,16 +637,24 @@ static bool send_amf_change(amf_mbs_context_t *ctx, const char *amf_id)
     }
 
     ogs_list_init(&n2_info_list);
-    request = amf_namf_build_mbs_broadcast_context_status_notify_amf_change(ctx, &n2_info_list,
-            OpenAPI_operation_status_NULL, false, NULL, OpenAPI_ngran_failure_indication_NG_RAN_REQUIRED_RELEASE, amf_id);
-    if (!request) {
-        ogs_error("amf_namf_build_mbs_broadcast_context_status_notify_amf_change() failed");
-        return false;
-    }
+    /* one notification for each Area Session ID of the context
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 5.6.2.5. */
+    for (i = 0; i < amf_namf_mbs_notify_area_count(ctx); i++) {
+        ogs_sbi_request_t *request = amf_namf_build_mbs_broadcast_context_status_notify_area(ctx, &n2_info_list,
+                OpenAPI_operation_status_NULL, false, NULL, OpenAPI_ngran_failure_indication_NG_RAN_REQUIRED_RELEASE, amf_id,
+                i);
 
-    rc = ogs_sbi_send_request_to_client(ctx->notify_client, amf_change_cb, request, NULL);
-    ogs_expect(rc == true);
-    ogs_sbi_request_free(request);
+        if (!request) {
+            ogs_error("amf_namf_build_mbs_broadcast_context_status_notify_area() failed");
+            rc = false;
+            continue;
+        }
+        if (!ogs_sbi_send_request_to_client(ctx->notify_client, amf_change_cb, request, NULL)) {
+            ogs_error("the ContextStatusNotify with the AMF_CHANGE was not sent");
+            rc = false;
+        }
+        ogs_sbi_request_free(request);
+    }
     return rc;
 }
 
