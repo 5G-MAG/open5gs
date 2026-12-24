@@ -157,6 +157,10 @@ pcf:
 #                      whole and reaches all of its rules. Modifying a rule is done with an update of the MBS service information.
 #   failureRetries     the reinstalls in a row that failure reports can make for one MBS Policy Association (0 to 100, default 3); an update
 #                      that reports no failure ends the series.
+#   alternative        another PCF instance that holds the Individual MBS Policy resources that this one does not: a GET of an identifier that
+#                      this PCF does not know is answered with a redirect to the resource there (TS 29.537 clause 6.1.3.3.3.1). apiRoot is its
+#                      HTTP or HTTPS URI, nfInstanceId (optional, a UUID) is sent as 3gpp-Sbi-Target-Nf-Id, redirect is temporary (307, the
+#                      default) or permanent (308). Without it an unknown identifier is answered 404.
 #
 #  mbsPolicy:
 #    defaultMaxBitRate: 10 Mbps
@@ -172,6 +176,10 @@ pcf:
 #      RESOURCE_ALLOCATION_FAILURE: reinstall
 #      MBS_QOS_DECISION_ERROR: remove
 #    failureRetries: 3
+#    alternative:
+#      apiRoot: https://pcf2.example.org:7777
+#      nfInstanceId: 54804518-4191-46b3-955c-ac631f953ed8
+#      redirect: temporary
 #    charging:
 #      ratingGroup: 5000
 #      meteringMethod: VOLUME

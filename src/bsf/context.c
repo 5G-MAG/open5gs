@@ -207,6 +207,12 @@ int bsf_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(bsf_key, "oauth2")) {
                     /* handle config in sbi library */
+                } else if (!strcmp(bsf_key, "mbsBinding")) {
+                    rv = bsf_mbs_binding_parse_config(&bsf_iter);
+                    if (rv != OGS_OK) {
+                        ogs_error("bsf_mbs_binding_parse_config() failed");
+                        return rv;
+                    }
                 } else
                     ogs_warn("unknown key `%s`", bsf_key);
             }

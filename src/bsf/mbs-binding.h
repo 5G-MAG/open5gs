@@ -50,6 +50,8 @@ typedef struct bsf_mbs_answer_s {
     OpenAPI_pcf_mbs_binding_t *data;            /* PcfMbsBinding of a 201 or 200 answer; the caller frees it */
     OpenAPI_list_t *list;                       /* the array of PcfMbsBinding of a discovery; the caller frees it */
     cJSON *existing;                            /* MbsBindingResp members of a 403 answer; the caller frees it */
+    char *location;                             /* the URI of the request at the alternative BSF instance, for a 307 or 308 answer; the caller frees it */
+    char *target_nf_id;                         /* "nfinst=" and the instance ID of that BSF, when configured; the caller frees it */
 } bsf_mbs_answer_t;
 
 void bsf_mbs_binding_init(void);
@@ -65,6 +67,14 @@ void bsf_mbs_binding_discover(const char *mbs_session_id, const char *supp_feat,
 void bsf_mbs_binding_update(const char *id, const OpenAPI_pcf_mbs_binding_patch_t *request, bsf_mbs_answer_t *answer);
 
 void bsf_mbs_answer_clear(bsf_mbs_answer_t *answer);
+
+/* The alternative BSF instance (bsf.mbsBinding.alternative): the Discovery of a session that has no binding here and the
+ * Deregister of a binding that is not here are answered with a redirect to it, 307 Temporary Redirect or, when \p permanent, 308
+ * Permanent Redirect (TS 29.521 V19.7.0 tables 5.3.9.3.2-3 and 5.3.10.3.2-3). A NULL \p api_root takes it away. Returns false,
+ * changing nothing, when \p api_root is not an HTTP or HTTPS URI or \p nf_instance_id is not a UUID. */
+bool bsf_mbs_binding_set_alternative(const char *api_root, const char *nf_instance_id, bool permanent);
+/* The bsf.mbsBinding section of the configuration */
+int bsf_mbs_binding_parse_config(ogs_yaml_iter_t *parent);
 
 #ifdef __cplusplus
 }

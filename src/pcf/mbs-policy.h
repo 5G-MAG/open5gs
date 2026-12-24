@@ -125,6 +125,10 @@ typedef struct pcf_mbs_config_s {
     int      num_qos_override;          /* the values for standardized 5QIs that differ from the table (pcf.mbsPolicy.qosOverride) */
     pcf_mbs_qos_override_t qos_override[PCF_MBS_MAX_QOS_OVERRIDE];
     pcf_mbs_res_prio_t sdf_res_prio[PCF_MBS_MAX_RES_PRIO + 1];  /* by the number n of PRIO_n (pcf.mbsPolicy.sdfResPrio) */
+    char    *alt_api_root;              /* the apiRoot of the alternative PCF instance that a GET of an unknown policy is redirected to; NULL = none
+                                         * (pcf.mbsPolicy.alternative) */
+    char    *alt_nf_id;                 /* its NF instance ID, for the 3gpp-Sbi-Target-Nf-Id header; NULL = none */
+    bool     alt_permanent;             /* 308 Permanent Redirect rather than 307 Temporary Redirect */
 } pcf_mbs_config_t;
 
 typedef enum {
@@ -181,6 +185,9 @@ void pcf_mbs_policy_init(void);
 void pcf_mbs_policy_final(void);
 
 pcf_mbs_config_t *pcf_mbs_config(void);
+/* Sets (api_root NULL clears) the alternative PCF instance of \p config. Returns false, changing nothing, when \p api_root is not
+ * an HTTP or HTTPS URI or \p nf_instance_id is not the identifier of an NF instance (a UUID). */
+bool pcf_mbs_config_set_alternative(pcf_mbs_config_t *config, const char *api_root, const char *nf_instance_id, bool permanent);
 void pcf_mbs_config_default(pcf_mbs_config_t *config);
 
 /* The MBS Session ID as one string (TMGI or source specific multicast address; NID included) */

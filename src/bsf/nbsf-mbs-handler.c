@@ -20,6 +20,20 @@
 #include "context.h"
 #include "nbsf-mbs-handler.h"
 
+ogs_sbi_response_t *bsf_mbs_redirect_response(bsf_mbs_answer_t *answer)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response;
+
+    ogs_assert(answer);
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    sendmsg.http.location = answer->location;
+    sendmsg.http.custom.target_nf_id = answer->target_nf_id;
+    response = ogs_sbi_build_response(&sendmsg, answer->status);
+    ogs_assert(response);
+    return response;
+}
+
 static void send_answer(ogs_sbi_stream_t *stream, bsf_mbs_answer_t *answer, const char *id)
 {
     ogs_sbi_message_t sendmsg;
@@ -29,7 +43,10 @@ static void send_answer(ogs_sbi_stream_t *stream, bsf_mbs_answer_t *answer, cons
     ogs_assert(answer);
     memset(&sendmsg, 0, sizeof(sendmsg));
 
-    if (answer->status >= 300) {
+    if (answer->location) {
+        response = bsf_mbs_redirect_response(answer);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    } else if (answer->status >= 300) {
         /* An error is a ProblemDetails with its cause, and a 403 for an existing binding carries the PCF of that
          * binding as well, as the MbsExtProblemDetails.
          * Basis: 3GPP TS 29.521 V19.7.0, clause 5.3.9.3.1. */

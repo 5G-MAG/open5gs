@@ -30,6 +30,10 @@ extern "C" {
  * /pcf-mbs-bindings, PATCH and DELETE /pcf-mbs-bindings/{bindingId} */
 bool bsf_nbsf_mbs_binding_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
+/* The 307 or 308 response of a redirect to the alternative BSF instance: Location, and the 3gpp-Sbi-Target-Nf-Id header when the answer
+ * has the instance ID of that BSF. The answer keeps its strings. */
+ogs_sbi_response_t *bsf_mbs_redirect_response(bsf_mbs_answer_t *answer);
+
 #ifdef __cplusplus
 }
 #endif

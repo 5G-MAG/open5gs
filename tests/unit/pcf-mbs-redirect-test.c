@@ -124,6 +124,97 @@ static void test_redirect_response_carries_the_target_8d716228fd70(void)
     pcf_mbs_answer_clear(&answer);
 }
 
+#define ALT_ROOT "https://pcf2.example.org:7777"
+#define ALT_ID "54804518-4191-46b3-955c-ac631f953ed8"
+#define ALT_URI_OF_UNKNOWN ALT_ROOT "/npcf-mbspolicycontrol/v1/mbs-policies/unknown"
+#define ALT_TARGET "nfinst=" ALT_ID
+#define SESSION_OF_A_POLICY \
+    "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000003\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}," \
+    "\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\"," \
+    "\"maxReqMbsBwDl\":\"1 Mbps\"}}}}}"
+
+/*
+ * A GET of an Individual MBS Policy that this PCF does not hold is answered with a redirect to the alternative PCF instance that
+ * the operator configured (pcf.mbsPolicy.alternative): 307 for a temporary and 308 for a permanent one, with the URI of the
+ * resource at that instance as Location and its instance ID in the 3gpp-Sbi-Target-Nf-Id header. (case 0e039720a134)
+ * TS 29.537 V19.4.0 Table 6.1.3.3.3.1-4: “Contains an alternative URI of the resource located in an alternative PCF (service) instance towards which the request is redirected.”
+ * TS 29.537 V19.4.0 Table 6.1.3.3.3.1-4: “Identifier of the target PCF (service) instance towards which the request is redirected.”
+ */
+static void test_get_of_an_unknown_policy_is_redirected_0e039720a134(void)
+{
+    pcf_mbs_answer_t answer;
+    pcf_mbs_config_t *config = pcf_mbs_config();
+    ogs_sbi_response_t *response;
+    cJSON *item;
+    OpenAPI_mbs_policy_ctxt_data_t *request;
+    char *id;
+
+    /* no alternative instance: the policy is not found, as before */
+    pcf_mbs_policy_get("unknown", &answer);
+    CHECK_INT(404, answer.status);
+    CHECK(answer.location == NULL && answer.target_nf_id == NULL);
+    pcf_mbs_answer_clear(&answer);
+
+    /* a temporary alternative, the apiRoot without the slash that ends it */
+    CHECK(pcf_mbs_config_set_alternative(config, ALT_ROOT "/", ALT_ID, false));
+    pcf_mbs_policy_get("unknown", &answer);
+    CHECK_INT(307, answer.status);
+    CHECK_STR(ALT_URI_OF_UNKNOWN, answer.location);
+    CHECK_STR(ALT_TARGET, answer.target_nf_id);
+    response = pcf_mbs_redirect_response(&answer);
+    CHECK(response != NULL);
+    if (response) {
+        CHECK_INT(307, response->status);
+        CHECK_STR(ALT_URI_OF_UNKNOWN, ogs_sbi_header_get(response->http.headers, "Location"));
+        CHECK_STR(ALT_TARGET, ogs_sbi_header_get(response->http.headers, "3gpp-Sbi-Target-Nf-Id"));
+        ogs_sbi_response_free(response);
+    }
+    pcf_mbs_answer_clear(&answer);
+
+    /* a permanent one, without an instance ID: the Location alone */
+    CHECK(pcf_mbs_config_set_alternative(config, ALT_ROOT, NULL, true));
+    pcf_mbs_policy_get("unknown", &answer);
+    CHECK_INT(308, answer.status);
+    CHECK_STR(ALT_URI_OF_UNKNOWN, answer.location);
+    CHECK(answer.target_nf_id == NULL);
+    pcf_mbs_answer_clear(&answer);
+
+    /* a policy that this PCF holds is returned and not redirected */
+    item = json_or_die(SESSION_OF_A_POLICY);
+    request = OpenAPI_mbs_policy_ctxt_data_parseFromJSON(item);
+    cJSON_Delete(item);
+    CHECK(request != NULL);
+    if (request) {
+        memset(&answer, 0, sizeof(answer));
+        pcf_mbs_policy_create(request, &answer);
+        OpenAPI_mbs_policy_ctxt_data_free(request);
+        id = answer.policy ? ogs_strdup(answer.policy->id) : NULL;
+        pcf_mbs_answer_clear(&answer);
+        CHECK(id != NULL);
+        if (id) {
+            pcf_mbs_policy_get(id, &answer);
+            CHECK_INT(200, answer.status);
+            CHECK(answer.location == NULL);
+            pcf_mbs_answer_clear(&answer);
+            ogs_free(id);
+        }
+    }
+
+    /* a value that is no instance of a PCF is refused and the configuration stays */
+    CHECK(!pcf_mbs_config_set_alternative(config, "pcf2.example.org", NULL, false));
+    CHECK(!pcf_mbs_config_set_alternative(config, "ftp://pcf2.example.org", NULL, false));
+    CHECK(!pcf_mbs_config_set_alternative(config, ALT_ROOT, "not-an-instance-id", false));
+    pcf_mbs_policy_get("unknown", &answer);
+    CHECK_INT(308, answer.status);
+    pcf_mbs_answer_clear(&answer);
+
+    /* none again */
+    CHECK(pcf_mbs_config_set_alternative(config, NULL, NULL, false));
+    pcf_mbs_policy_get("unknown", &answer);
+    CHECK_INT(404, answer.status);
+    pcf_mbs_answer_clear(&answer);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-mbs-redirect-test-XXXXXX";
@@ -150,6 +241,7 @@ int main(void)
 
     test_target_nf_id_of_the_binding_8d716228fd70();
     test_redirect_response_carries_the_target_8d716228fd70();
+    test_get_of_an_unknown_policy_is_redirected_0e039720a134();
 
     ogs_sbi_message_final();
     pcf_mbs_policy_final();

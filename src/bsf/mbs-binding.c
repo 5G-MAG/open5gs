@@ -18,6 +18,7 @@
  */
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <strings.h>
 #include "mbs-binding.h"
 
@@ -29,6 +30,13 @@
     copy_; })
 
 static OGS_LIST(binding_list);
+
+/* the alternative BSF instance of bsf.mbsBinding.alternative */
+static struct {
+    char *api_root;         /* without the slash that ends it; NULL = none */
+    char *nf_id;            /* NULL = none */
+    bool permanent;
+} alternative;
 
 static void binding_free(bsf_mbs_binding_t *entry)
 {
@@ -45,6 +53,8 @@ void bsf_mbs_binding_init(void)
 void bsf_mbs_binding_final(void)
 {
     bsf_mbs_binding_t *entry, *next;
+
+    bsf_mbs_binding_set_alternative(NULL, NULL, false);
 
     ogs_list_for_each_safe(&binding_list, next, entry) {
         ogs_list_remove(&binding_list, entry);
@@ -237,6 +247,76 @@ void bsf_mbs_binding_register(const OpenAPI_pcf_mbs_binding_t *request, bsf_mbs_
     answer->data = representation(entry, request->supp_feat);
 }
 
+/* An NF instance ID is a UUID in its text form (TS 29.571 clause 5.3.2, NfInstanceId) */
+static bool is_nf_instance_id(const char *text)
+{
+    size_t i;
+
+    if (!text || strlen(text) != 36) return false;
+    for (i = 0; i < 36; i++) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (text[i] != '-') return false;
+        } else if (!isxdigit((unsigned char)text[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool bsf_mbs_binding_set_alternative(const char *api_root, const char *nf_instance_id, bool permanent)
+{
+    char *root = NULL, *id = NULL;
+    const char *host;
+    size_t len;
+
+    if (api_root) {
+        if (!strncmp(api_root, "https://", 8)) host = api_root + 8;
+        else if (!strncmp(api_root, "http://", 7)) host = api_root + 7;
+        else return false;
+        if (!*host || *host == '/' || strpbrk(api_root, " \t\r\n")) return false;
+        if (nf_instance_id && !is_nf_instance_id(nf_instance_id)) return false;
+        root = ogs_strdup(api_root);
+        ogs_assert(root);
+        for (len = strlen(root); len > 0 && root[len - 1] == '/'; len--)
+            root[len - 1] = '\0';
+        if (nf_instance_id) {
+            id = ogs_strdup(nf_instance_id);
+            ogs_assert(id);
+        }
+    }
+    if (alternative.api_root) ogs_free(alternative.api_root);
+    if (alternative.nf_id) ogs_free(alternative.nf_id);
+    alternative.api_root = root;
+    alternative.nf_id = id;
+    alternative.permanent = root ? permanent : false;
+    return true;
+}
+
+/* Why: the BSF that does not hold the resource redirects the request to the alternative BSF instance that the operator named,
+ * with the URI of the request there and, when known, the instance ID of that BSF.
+ * Basis: 3GPP TS 29.521 V19.7.0, clauses 5.3.9.3.2 and 5.3.10.3.2. */
+static bool redirect_to_alternative(const char *path_and_query, bsf_mbs_answer_t *answer)
+{
+    if (!alternative.api_root) return false;
+    answer->status = alternative.permanent ? OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT :
+        OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT;
+    answer->location = ogs_msprintf("%s%s", alternative.api_root, path_and_query);
+    ogs_assert(answer->location);
+    if (alternative.nf_id) {
+        answer->target_nf_id = ogs_msprintf("nfinst=%s", alternative.nf_id);
+        ogs_assert(answer->target_nf_id);
+    }
+    return true;
+}
+
+static char *bindings_path(const char *id)
+{
+    return id ? ogs_msprintf("/%s/%s/%s/%s", OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management),
+                OGS_SBI_API_V1, OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS, id) :
+        ogs_msprintf("/%s/%s/%s", OpenAPI_service_name_ToString(OpenAPI_service_name_nbsf_management),
+                OGS_SBI_API_V1, OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS);
+}
+
 void bsf_mbs_binding_deregister(const char *id, bsf_mbs_answer_t *answer)
 {
     bsf_mbs_binding_t *entry = bsf_mbs_binding_find(id);
@@ -245,6 +325,13 @@ void bsf_mbs_binding_deregister(const char *id, bsf_mbs_answer_t *answer)
     memset(answer, 0, sizeof(*answer));
 
     if (!entry) {
+        if (alternative.api_root && id) {
+            char *path = bindings_path(id);
+
+            redirect_to_alternative(path, answer);
+            ogs_free(path);
+            return;
+        }
         fail(answer, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, "No such binding");
         return;
     }
@@ -288,6 +375,26 @@ void bsf_mbs_binding_discover(const char *mbs_session_id, const char *supp_feat,
 
     if (matches > 1) {
         fail(answer, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MULTIPLE_BINDING_INFO_FOUND", "More than one binding");
+        return;
+    }
+
+    if (!found && alternative.api_root) {
+        char *base = bindings_path(NULL), *encoded = ogs_sbi_url_encode(mbs_session_id), *path;
+
+        ogs_assert(encoded);
+        if (supp_feat) {
+            char *supp = ogs_sbi_url_encode(supp_feat);
+
+            ogs_assert(supp);
+            path = ogs_msprintf("%s?mbs-session-id=%s&supp-feat=%s", base, encoded, supp);
+            ogs_free(supp);
+        } else {
+            path = ogs_msprintf("%s?mbs-session-id=%s", base, encoded);
+        }
+        redirect_to_alternative(path, answer);
+        ogs_free(path);
+        ogs_free(encoded);
+        ogs_free(base);
         return;
     }
 
@@ -362,5 +469,54 @@ void bsf_mbs_answer_clear(bsf_mbs_answer_t *answer)
         OpenAPI_list_free(answer->list);
     }
     if (answer->existing) cJSON_Delete(answer->existing);
+    if (answer->location) ogs_free(answer->location);
+    if (answer->target_nf_id) ogs_free(answer->target_nf_id);
     memset(answer, 0, sizeof(*answer));
+}
+
+int bsf_mbs_binding_parse_config(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t iter;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    while (ogs_yaml_iter_next(&iter)) {
+        const char *key = ogs_yaml_iter_key(&iter);
+
+        if (!strcmp(key, "alternative")) {
+            ogs_yaml_iter_t alt_iter;
+            const char *api_root = NULL, *nf_id = NULL, *value;
+            bool permanent = false;
+
+            ogs_yaml_iter_recurse(&iter, &alt_iter);
+            while (ogs_yaml_iter_next(&alt_iter)) {
+                const char *alt_key = ogs_yaml_iter_key(&alt_iter);
+
+                value = ogs_yaml_iter_value(&alt_iter);
+                if (!strcmp(alt_key, "apiRoot")) {
+                    api_root = value;
+                } else if (!strcmp(alt_key, "nfInstanceId")) {
+                    nf_id = value;
+                } else if (!strcmp(alt_key, "redirect")) {
+                    if (value && !strcmp(value, "permanent")) permanent = true;
+                    else if (value && !strcmp(value, "temporary")) permanent = false;
+                    else {
+                        ogs_error("`bsf.mbsBinding.alternative.redirect` [%s] is temporary or permanent", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                } else {
+                    ogs_error("unknown key `bsf.mbsBinding.alternative.%s`", alt_key);
+                    return OGS_ERROR;
+                }
+            }
+            if (!api_root || !bsf_mbs_binding_set_alternative(api_root, nf_id, permanent)) {
+                ogs_error("`bsf.mbsBinding.alternative` needs an apiRoot that is an HTTP or HTTPS URI, and its nfInstanceId, when given, "
+                        "is a UUID");
+                return OGS_ERROR;
+            }
+        } else {
+            ogs_error("unknown key `bsf.mbsBinding.%s`", key);
+            return OGS_ERROR;
+        }
+    }
+    return OGS_OK;
 }

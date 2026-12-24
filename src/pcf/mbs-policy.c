@@ -47,6 +47,10 @@ static void config_clear(pcf_mbs_config_t *config)
 
     if (config->session_ambr)
         ogs_free(config->session_ambr);
+    if (config->alt_api_root)
+        ogs_free(config->alt_api_root);
+    if (config->alt_nf_id)
+        ogs_free(config->alt_nf_id);
     for (i = 0; i < config->num_qos_char; i++)
         if (config->qos_char[i].packet_error_rate)
             ogs_free(config->qos_char[i].packet_error_rate);
@@ -1351,6 +1355,69 @@ void pcf_mbs_policy_delete(const char *id, pcf_mbs_answer_t *answer)
     answer->status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
 }
 
+/* An NF instance ID is a UUID in its text form (TS 29.571 clause 5.3.2, NfInstanceId) */
+static bool is_nf_instance_id(const char *text)
+{
+    size_t i;
+
+    if (!text || strlen(text) != 36) return false;
+    for (i = 0; i < 36; i++) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (text[i] != '-') return false;
+        } else if (!isxdigit((unsigned char)text[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool pcf_mbs_config_set_alternative(pcf_mbs_config_t *config, const char *api_root, const char *nf_instance_id, bool permanent)
+{
+    char *root = NULL, *id = NULL;
+    const char *host;
+    size_t len;
+
+    ogs_assert(config);
+    if (api_root) {
+        if (!strncmp(api_root, "https://", 8)) host = api_root + 8;
+        else if (!strncmp(api_root, "http://", 7)) host = api_root + 7;
+        else return false;
+        if (!*host || *host == '/' || strpbrk(api_root, " \t\r\n")) return false;
+        if (nf_instance_id && !is_nf_instance_id(nf_instance_id)) return false;
+        root = ogs_strdup(api_root);
+        ogs_assert(root);
+        for (len = strlen(root); len > 0 && root[len - 1] == '/'; len--)
+            root[len - 1] = '\0';
+        if (nf_instance_id) {
+            id = ogs_strdup(nf_instance_id);
+            ogs_assert(id);
+        }
+    }
+    if (config->alt_api_root) ogs_free(config->alt_api_root);
+    if (config->alt_nf_id) ogs_free(config->alt_nf_id);
+    config->alt_api_root = root;
+    config->alt_nf_id = id;
+    config->alt_permanent = root ? permanent : false;
+    return true;
+}
+
+/* Why: the PCF that does not hold the Individual MBS Policy redirects the request to the alternative PCF instance that the
+ * operator named, with the URI of the resource there and, when known, the instance ID of that PCF.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+static void redirect_to_alternative(const char *id, pcf_mbs_answer_t *answer)
+{
+    answer->status = self_config.alt_permanent ? OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT :
+        OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT;
+    answer->location = ogs_msprintf("%s/%s/%s/%s/%s", self_config.alt_api_root,
+            OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_mbspolicycontrol), OGS_SBI_API_V1,
+            OGS_SBI_RESOURCE_NAME_MBS_POLICIES, id);
+    ogs_assert(answer->location);
+    if (self_config.alt_nf_id) {
+        answer->target_nf_id = ogs_msprintf("nfinst=%s", self_config.alt_nf_id);
+        ogs_assert(answer->target_nf_id);
+    }
+}
+
 void pcf_mbs_policy_get(const char *id, pcf_mbs_answer_t *answer)
 {
     pcf_mbs_policy_t *policy = pcf_mbs_policy_find(id);
@@ -1358,6 +1425,10 @@ void pcf_mbs_policy_get(const char *id, pcf_mbs_answer_t *answer)
     ogs_assert(answer);
     memset(answer, 0, sizeof(*answer));
     if (!policy) {
+        if (self_config.alt_api_root && id) {
+            redirect_to_alternative(id, answer);
+            return;
+        }
         fail(answer, PCF_MBS_POLICY_ASSOCIATION_NOT_FOUND, NULL);
         return;
     }
@@ -1783,6 +1854,37 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
                 return OGS_ERROR;
             }
             config->failure_retries = retries;
+        } else if (!strcmp(key, "alternative")) {
+            ogs_yaml_iter_t alt_iter;
+            const char *api_root = NULL, *nf_id = NULL;
+            bool permanent = false;
+
+            ogs_yaml_iter_recurse(&iter, &alt_iter);
+            while (ogs_yaml_iter_next(&alt_iter)) {
+                const char *alt_key = ogs_yaml_iter_key(&alt_iter);
+
+                value = ogs_yaml_iter_value(&alt_iter);
+                if (!strcmp(alt_key, "apiRoot")) {
+                    api_root = value;
+                } else if (!strcmp(alt_key, "nfInstanceId")) {
+                    nf_id = value;
+                } else if (!strcmp(alt_key, "redirect")) {
+                    if (value && !strcmp(value, "permanent")) permanent = true;
+                    else if (value && !strcmp(value, "temporary")) permanent = false;
+                    else {
+                        ogs_error("`pcf.mbsPolicy.alternative.redirect` [%s] is temporary or permanent", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                } else {
+                    ogs_error("unknown key `pcf.mbsPolicy.alternative.%s`", alt_key);
+                    return OGS_ERROR;
+                }
+            }
+            if (!api_root || !pcf_mbs_config_set_alternative(config, api_root, nf_id, permanent)) {
+                ogs_error("`pcf.mbsPolicy.alternative` needs an apiRoot that is an HTTP or HTTPS URI, and its nfInstanceId, when given, "
+                        "is a UUID");
+                return OGS_ERROR;
+            }
         } else if (!strcmp(key, "qi")) {
             ogs_yaml_iter_t qi_iter;
 

@@ -12,6 +12,7 @@
 #include "ogs-app.h"
 #include "ogs-sbi.h"
 #include "mbs-binding.h"
+#include "nbsf-mbs-handler.h"
 
 static int checks, failures;
 
@@ -688,6 +689,117 @@ static void test_wire_pcf_mbs_bindings_fe7bb2c1053e(void)
     bsf_mbs_answer_clear(&answer);
 }
 
+#define ALT_ROOT "https://bsf2.example.org:7777"
+#define ALT_ID "54804518-4191-46b3-955c-ac631f953ed8"
+#define BINDINGS_PATH "/nbsf-management/v1/pcf-mbs-bindings"
+#define ALT_TARGET "nfinst=" ALT_ID
+
+/*
+ * A GET or a DELETE for an MBS Session binding that this BSF does not hold is answered with a redirect to the alternative BSF
+ * instance that the operator configured (bsf.mbsBinding.alternative): 307 for a temporary and 308 for a permanent one, with
+ * the URI of the request at that instance as Location and its instance ID in the 3gpp-Sbi-Target-Nf-Id header. (cases
+ * 3a6d83cda868, ab1b490455d5 and bf918dd204e5)
+ * TS 29.521 V19.7.0 Table 5.3.9.3.2-4: “Contains an alternative target URI located in an alternative BSF (service) instance towards which the request should be redirected.”
+ * TS 29.521 V19.7.0 Table 5.3.9.3.2-5: “Contains the identifier of the target BSF (service) instance towards which the request should be redirected.”
+ * TS 29.521 V19.7.0 Table 5.3.10.3.2-5: “Contains an alternative URI of the resource located in an alternative BSF (service) instance towards which the request is redirected.”
+ */
+static void test_get_and_delete_are_redirected_3a6d83cda868_ab1b490455d5_bf918dd204e5(void)
+{
+    bsf_mbs_answer_t answer;
+    ogs_sbi_response_t *response;
+    char *id, *encoded, *expected;
+
+    /* no alternative instance: an empty array and a 404, as before */
+    bsf_mbs_binding_discover(TMGI("000090"), NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.location == NULL);
+    bsf_mbs_answer_clear(&answer);
+    bsf_mbs_binding_deregister("no-such-binding", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NOT_FOUND, answer.status);
+    bsf_mbs_answer_clear(&answer);
+
+    /* a temporary alternative: a GET with no binding of the session, the query as it came, supp-feat too when it came */
+    CHECK(bsf_mbs_binding_set_alternative(ALT_ROOT "/", ALT_ID, false));
+    encoded = ogs_sbi_url_encode(TMGI("000090"));
+    expected = ogs_msprintf(ALT_ROOT BINDINGS_PATH "?mbs-session-id=%s", encoded);
+    bsf_mbs_binding_discover(TMGI("000090"), NULL, &answer);
+    CHECK_INT(307, answer.status);
+    CHECK_STR(expected, answer.location);
+    CHECK_STR(ALT_TARGET, answer.target_nf_id);
+    CHECK(answer.location && !strchr(answer.location, '{') && !strchr(answer.location, '"'));
+    response = bsf_mbs_redirect_response(&answer);
+    CHECK(response != NULL);
+    if (response) {
+        CHECK_INT(307, response->status);
+        CHECK_STR(expected, ogs_sbi_header_get(response->http.headers, "Location"));
+        CHECK_STR(ALT_TARGET, ogs_sbi_header_get(response->http.headers, "3gpp-Sbi-Target-Nf-Id"));
+        ogs_sbi_response_free(response);
+    }
+    bsf_mbs_answer_clear(&answer);
+    ogs_free(expected);
+    expected = ogs_msprintf(ALT_ROOT BINDINGS_PATH "?mbs-session-id=%s&supp-feat=1", encoded);
+    bsf_mbs_binding_discover(TMGI("000090"), "1", &answer);
+    CHECK_INT(307, answer.status);
+    CHECK_STR(expected, answer.location);
+    bsf_mbs_answer_clear(&answer);
+    ogs_free(expected);
+    ogs_free(encoded);
+
+    /* a DELETE of a binding that is not here: the resource at the alternative instance */
+    bsf_mbs_binding_deregister("no-such-binding", &answer);
+    CHECK_INT(307, answer.status);
+    CHECK_STR(ALT_ROOT BINDINGS_PATH "/no-such-binding", answer.location);
+    CHECK_STR(ALT_TARGET, answer.target_nf_id);
+    bsf_mbs_answer_clear(&answer);
+
+    /* a permanent one, with no instance ID: the Location alone */
+    CHECK(bsf_mbs_binding_set_alternative(ALT_ROOT, NULL, true));
+    bsf_mbs_binding_deregister("no-such-binding", &answer);
+    CHECK_INT(308, answer.status);
+    CHECK(answer.target_nf_id == NULL);
+    response = bsf_mbs_redirect_response(&answer);
+    CHECK(response != NULL);
+    if (response) {
+        CHECK_INT(308, response->status);
+        CHECK_STR(ALT_ROOT BINDINGS_PATH "/no-such-binding", ogs_sbi_header_get(response->http.headers, "Location"));
+        CHECK(ogs_sbi_header_get(response->http.headers, "3gpp-Sbi-Target-Nf-Id") == NULL);
+        ogs_sbi_response_free(response);
+    }
+    bsf_mbs_answer_clear(&answer);
+    bsf_mbs_binding_discover(TMGI("000090"), NULL, &answer);
+    CHECK_INT(308, answer.status);
+    bsf_mbs_answer_clear(&answer);
+
+    /* a binding that this BSF holds is served and not redirected */
+    id = register_json("{\"mbsSessionId\":" TMGI("000091") ",\"pcfFqdn\":\"pcf.example\"}", &answer);
+    bsf_mbs_answer_clear(&answer);
+    CHECK(id != NULL);
+    bsf_mbs_binding_discover(TMGI("000091"), NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    CHECK(answer.list && answer.list->count == 1 && answer.location == NULL);
+    bsf_mbs_answer_clear(&answer);
+    if (id) {
+        bsf_mbs_binding_deregister(id, &answer);
+        CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, answer.status);
+        bsf_mbs_answer_clear(&answer);
+        ogs_free(id);
+    }
+
+    /* a value that is no instance of a BSF is refused and the configuration stays */
+    CHECK(!bsf_mbs_binding_set_alternative("bsf2.example.org", NULL, false));
+    CHECK(!bsf_mbs_binding_set_alternative("ftp://bsf2.example.org", NULL, false));
+    CHECK(!bsf_mbs_binding_set_alternative(ALT_ROOT, "not-an-instance-id", false));
+    bsf_mbs_binding_deregister("no-such-binding", &answer);
+    CHECK_INT(308, answer.status);
+    bsf_mbs_answer_clear(&answer);
+
+    /* none again */
+    CHECK(bsf_mbs_binding_set_alternative(NULL, NULL, false));
+    bsf_mbs_binding_deregister("no-such-binding", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NOT_FOUND, answer.status);
+    bsf_mbs_answer_clear(&answer);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/bsf-mbs-binding-test-XXXXXX";
@@ -721,6 +833,7 @@ int main(void)
     test_deregister_204_404_c6c035d9124a();
     test_update_200_204_404_b46944f74ece();
     test_wire_pcf_mbs_bindings_fe7bb2c1053e();
+    test_get_and_delete_are_redirected_3a6d83cda868_ab1b490455d5_bf918dd204e5();
 
     ogs_sbi_message_final();
     bsf_mbs_binding_final();
