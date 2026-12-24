@@ -143,6 +143,12 @@ pcf:
 #                      triggers anyway, so the default is none: the PCF is implicitly subscribed and sends no "mbsPcrts". A set that differs
 #                      from the one an MBS Policy Association has is sent complete with the next answer to the MB-SMF; an empty set after a
 #                      non-empty one is sent as null.
+#   maxMbsArpLevel     how the PCF reads the maxMbsArpLevel of the MBS Session policy control data of the UDR (TS 29.519 clause 5.4.2.31 gives
+#                      "the highest ARP level value allowed for any MBS PCC rule" and does not say whether that is the highest number or the
+#                      highest priority of ArpPriorityLevel): priority (the default) is the highest priority that a rule may have, so a
+#                      rule has that priority level or a higher number; value is the highest number, so a rule has that level or a lower
+#                      number. A reqMbsArp of the request outside the limit is not authorized (403); the ARP that the operator gives is
+#                      brought to the limit.
 #   failureAction      what the PCF does with the MBS PCC rules that an MBS failure report of the MB-SMF names (TS 29.537 clause 5.2.4.1 leaves
 #                      it to the PCF), by failure code (a value of the MbsFailureCode, for example RESOURCE_ALLOCATION_FAILURE): retain (the
 #                      default of every code: the decision stays), reinstall (the rules are provisioned again with the MBS QoS decisions that
@@ -161,6 +167,7 @@ pcf:
 #    bsfBinding: false
 #    udrPolicyData: false
 #    triggers: MBS_SESSION_UPDATE
+#    maxMbsArpLevel: priority
 #    failureAction:
 #      RESOURCE_ALLOCATION_FAILURE: reinstall
 #      MBS_QOS_DECISION_ERROR: remove

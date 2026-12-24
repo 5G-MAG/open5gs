@@ -649,6 +649,22 @@ static void decision_provision_chars(const pcf_mbs_config_t *config, OpenAPI_mbs
     }
 }
 
+/* The highest ARP level of the UDR data bounds the ARP priority level of a component. A level that the request asks for and the data does
+ * not allow is not authorized; the one that the operator gives is brought to the level.
+ * Basis: 3GPP TS 29.519 V19.9.0, clause 5.4.2.31. */
+static bool arp_level_respected(const pcf_mbs_config_t *config, const OpenAPI_mbs_sess_pol_ctrl_data_t *udr,
+        const OpenAPI_mbs_media_comp_t *comp, comp_qos_t *qos)
+{
+    int max;
+
+    if (!udr || !udr->is_max_mbs_arp_level) return true;
+    max = udr->max_mbs_arp_level;
+    if (config->max_arp_is_value ? qos->arp.priority_level <= max : qos->arp.priority_level >= max) return true;
+    if (comp->mbs_qo_s_req && comp->mbs_qo_s_req->req_mbs_arp) return false;
+    qos->arp.priority_level = max;
+    return true;
+}
+
 /* The MBS Session policy control data of the UDR bound the authorization next to the operator policies: the 5QI of every QoS
  * decision is one of the allowed 5QIs, the guaranteed bit rates of the GBR QoS decisions add up to no more than the maximum
  * aggregated bit rate of the GBR QoS flows, and the MBS Session-AMBR is not above the maximum one.
@@ -691,8 +707,6 @@ static bool udr_data_respected(const OpenAPI_mbs_sess_pol_ctrl_data_t *udr, Open
             out->auth_mbs_sess_ambr = ogs_sbi_bitrate_to_string(max, OGS_SBI_BITRATE_BPS);
         }
     }
-    /* maxMbsArpLevel is not applied: its highest ARP level value can mean the numerically highest value or the highest priority,
-     * and the specification does not say which. Basis: 3GPP TS 29.519 V19.9.0, clause 5.4.2.31. */
     return true;
 }
 
@@ -725,6 +739,10 @@ pcf_mbs_result_e pcf_mbs_policy_authorize_with(const OpenAPI_mbs_service_info_t 
         comp_qos_t qos;
 
         derive_component(config, info, comp, previous, &qos);
+        if (!arp_level_respected(config, udr, comp, &qos)) {
+            OpenAPI_mbs_policy_decision_free(out);
+            return PCF_MBS_SERVICE_INFO_NOT_AUTHORIZED;
+        }
         total += qos.max;
         decision_add_comp(out, &qos, comp);
     }
@@ -1743,6 +1761,14 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
             config->udr_policy_data = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "triggers")) {
             if (parse_triggers(ogs_yaml_iter_value(&iter), &config->pcrts) != OGS_OK) return OGS_ERROR;
+        } else if (!strcmp(key, "maxMbsArpLevel")) {
+            value = ogs_yaml_iter_value(&iter);
+            if (value && !strcmp(value, "priority")) config->max_arp_is_value = false;
+            else if (value && !strcmp(value, "value")) config->max_arp_is_value = true;
+            else {
+                ogs_error("`pcf.mbsPolicy.maxMbsArpLevel` [%s] is priority or value", value ? value : "");
+                return OGS_ERROR;
+            }
         } else if (!strcmp(key, "failureAction")) {
             ogs_yaml_iter_t action_iter;
 

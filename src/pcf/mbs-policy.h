@@ -116,6 +116,8 @@ typedef struct pcf_mbs_config_s {
     OpenAPI_metering_method_e charging_metering;  /* meteringMethod of it; NULL = left to the MB-SMF */
     uint32_t pcrts;                     /* the MBS Policy Control Request Triggers that the PCF subscribes explicitly (pcf.mbsPolicy.triggers):
                                          * bit n is the MbsPcrt of value n; 0 = none, the consumer's pre-configured ones apply */
+    bool     max_arp_is_value;          /* maxMbsArpLevel of the UDR data is the highest number that an ARP priority level may have; false: it
+                                         * is the highest priority, so the lowest number, that a rule may have (pcf.mbsPolicy.maxMbsArpLevel) */
     uint8_t  failure_action[PCF_MBS_FAILURE_CODES];  /* pcf_mbs_failure_action_e by MbsFailureCode (pcf.mbsPolicy.failureAction) */
     int      failure_retries;           /* the reinstalls in a row for the failures of a policy association (pcf.mbsPolicy.failureRetries) */
     int      num_qos_char;              /* the sets of MBS QoS characteristics of the dynamically assigned 5QIs (pcf.mbsPolicy.qosChar) */

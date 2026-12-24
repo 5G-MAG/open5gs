@@ -47,6 +47,11 @@ static int checks, failures;
 #define FLOW "\"mbsFlowDescs\":[\"permit out 17 from 10.0.0.1 to 232.1.1.1 5004\"]"
 #define AUDIO_COMP(num, bw) \
     "\"" #num "\":{\"mbsMedCompNum\":" #num "," FLOW ",\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\",\"maxReqMbsBwDl\":\"" bw "\"}}"
+/* a service information with an audio component that has no ARP of its own, and with one that asks for the priority level n */
+#define AUDIO_PLAIN "{\"mbsMediaComps\":{" AUDIO_COMP(1, "1 Mbps") "}}"
+#define AUDIO_ARP(level) "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," FLOW ",\"mbsMediaInfo\":{\"mbsMedType\":\"AUDIO\"," \
+    "\"maxReqMbsBwDl\":\"1 Mbps\"},\"mbsQoSReq\":{\"5qi\":9,\"maxBitRate\":\"1 Mbps\",\"reqMbsArp\":{\"priorityLevel\":" #level "," \
+    "\"preemptCap\":\"NOT_PREEMPT\",\"preemptVuln\":\"NOT_PREEMPTABLE\"}}}}}"
 #define SERV_INFO(comps) "\"mbsServInfo\":{\"mbsMediaComps\":{" comps "}}"
 
 static cJSON *json_or_die(const char *json)
@@ -272,6 +277,128 @@ static void test_udr_data_in_the_operations_ee7638a3f1a9(void)
     OpenAPI_mbs_sess_pol_ctrl_data_free(udr);
 }
 
+static OpenAPI_map_t *entry_of(OpenAPI_list_t *list, const char *key)
+{
+    OpenAPI_lnode_t *node;
+
+    if (!list) return NULL;
+    OpenAPI_list_for_each(list, node) {
+        OpenAPI_map_t *kv = node->data;
+        if (kv->key && !strcmp(kv->key, key)) return kv;
+    }
+    return NULL;
+}
+
+/* The QoS decision of the component 1 of the decision that an authorization made: its ARP priority level, 0 for none */
+static int decision_arp_level(const char *info_json, const char *udr_json, pcf_mbs_result_e *result)
+{
+    OpenAPI_mbs_service_info_t *info = service_info(info_json);
+    OpenAPI_mbs_sess_pol_ctrl_data_t *udr = udr_json ? udr_data(udr_json) : NULL;
+    OpenAPI_mbs_policy_decision_t *decision = NULL;
+    OpenAPI_map_t *dec;
+    cJSON *acceptable = NULL;
+    int level = 0;
+
+    *result = pcf_mbs_policy_authorize_with(info, udr, NULL, &decision, &acceptable);
+    dec = decision ? entry_of(decision->mbs_qos_decs, "qos-1") : NULL;
+    if (dec && dec->value && ((OpenAPI_mbs_qos_dec_t *)dec->value)->arp)
+        level = ((OpenAPI_mbs_qos_dec_t *)dec->value)->arp->priority_level;
+    if (decision) OpenAPI_mbs_policy_decision_free(decision);
+    if (acceptable) cJSON_Delete(acceptable);
+    OpenAPI_mbs_service_info_free(info);
+    if (udr) OpenAPI_mbs_sess_pol_ctrl_data_free(udr);
+    return level;
+}
+
+/*
+ * TS 29.519 V19.9.0 Table 5.4.2.31-1: “maxMbsArpLevel | ArpPriorityLevel | O | 0..1 | Contains the highest ARP level value allowed for any MBS PCC rule of the MBS Session. |” (case ac722b8b1e3d)
+ * TS 23.247 V19.3.0 Table 6.10.2-1: “ARP | Highest ARP for any PCC rule of an MBS session (NOTE 1) | Optional” (case cd1b24ad3698)
+ */
+static void test_udr_max_arp_level_ac722b8b1e3d(void)
+{
+    pcf_mbs_config_t *config = pcf_mbs_config();
+    pcf_mbs_result_e result;
+    int level;
+
+    pcf_mbs_config_default(config);
+
+    /* the level is the highest priority that a rule may have (the default reading): a rule with a level of a higher priority,
+     * which is a lower number, is not authorized, and the others are */
+    CHECK_INT(PCF_MBS_SERVICE_INFO_NOT_AUTHORIZED, authorize(AUDIO_ARP(3), "{\"maxMbsArpLevel\":5}"));
+    CHECK_INT(PCF_MBS_OK, authorize(AUDIO_ARP(5), "{\"maxMbsArpLevel\":5}"));
+    CHECK_INT(PCF_MBS_OK, authorize(AUDIO_ARP(8), "{\"maxMbsArpLevel\":5}"));
+
+    /* the ARP that the operator gives is brought within the level: 9 stays where it is within the level 5 and goes to 12 for the level 12 */
+    level = decision_arp_level(AUDIO_PLAIN, "{\"maxMbsArpLevel\":5}", &result);
+    CHECK_INT(PCF_MBS_OK, result);
+    CHECK_INT(config->arp_priority_level, level);
+    level = decision_arp_level(AUDIO_PLAIN, "{\"maxMbsArpLevel\":12}", &result);
+    CHECK_INT(PCF_MBS_OK, result);
+    CHECK_INT(12, level);
+
+    /* no level in the data, no data: the ARP is the one of the operator */
+    level = decision_arp_level(AUDIO_PLAIN, "{\"maxGbr\":\"2 Mbps\"}", &result);
+    CHECK_INT(PCF_MBS_OK, result);
+    CHECK_INT(config->arp_priority_level, level);
+    CHECK_INT(PCF_MBS_OK, authorize(AUDIO_ARP(1), NULL));
+    CHECK_INT(PCF_MBS_OK, authorize(AUDIO_ARP(1), "{\"maxMbsSessionAmbr\":\"8 Mbps\"}"));
+
+    /* the other reading, chosen by the operator: the level is the highest number that a rule may have */
+    config->max_arp_is_value = true;
+    CHECK_INT(PCF_MBS_OK, authorize(AUDIO_ARP(3), "{\"maxMbsArpLevel\":5}"));
+    CHECK_INT(PCF_MBS_OK, authorize(AUDIO_ARP(5), "{\"maxMbsArpLevel\":5}"));
+    CHECK_INT(PCF_MBS_SERVICE_INFO_NOT_AUTHORIZED, authorize(AUDIO_ARP(8), "{\"maxMbsArpLevel\":5}"));
+    level = decision_arp_level(AUDIO_PLAIN, "{\"maxMbsArpLevel\":5}", &result);
+    CHECK_INT(PCF_MBS_OK, result);
+    CHECK_INT(5, level);
+    level = decision_arp_level(AUDIO_PLAIN, "{\"maxMbsArpLevel\":12}", &result);
+    CHECK_INT(PCF_MBS_OK, result);
+    CHECK_INT(config->arp_priority_level, level);
+    pcf_mbs_config_default(config);
+}
+
+/* pcf.mbsPolicy.maxMbsArpLevel is priority or value */
+static int parse_max_arp(const char *value)
+{
+    yaml_parser_t parser;
+    yaml_document_t document;
+    ogs_yaml_iter_t root, pcf;
+    char text[256];
+    int rv = OGS_ERROR;
+
+    snprintf(text, sizeof(text), "pcf:\n  mbsPolicy:\n    maxMbsArpLevel: %s\n", value);
+    if (!yaml_parser_initialize(&parser)) return OGS_ERROR;
+    yaml_parser_set_input_string(&parser, (const unsigned char *)text, strlen(text));
+    if (!yaml_parser_load(&parser, &document)) {
+        yaml_parser_delete(&parser);
+        return OGS_ERROR;
+    }
+    ogs_yaml_iter_init(&root, &document);
+    while (ogs_yaml_iter_next(&root)) {
+        if (strcmp(ogs_yaml_iter_key(&root), "pcf")) continue;
+        ogs_yaml_iter_recurse(&root, &pcf);
+        while (ogs_yaml_iter_next(&pcf))
+            if (!strcmp(ogs_yaml_iter_key(&pcf), "mbsPolicy")) rv = pcf_mbs_policy_parse_config(&pcf);
+    }
+    yaml_document_delete(&document);
+    yaml_parser_delete(&parser);
+    return rv;
+}
+
+static void test_max_arp_level_configuration(void)
+{
+    pcf_mbs_config_t *config = pcf_mbs_config();
+
+    pcf_mbs_config_default(config);
+    CHECK(!config->max_arp_is_value);
+    CHECK_INT(OGS_OK, parse_max_arp("value"));
+    CHECK(config->max_arp_is_value);
+    CHECK_INT(OGS_OK, parse_max_arp("priority"));
+    CHECK(!config->max_arp_is_value);
+    CHECK_INT(OGS_ERROR, parse_max_arp("highest"));
+    pcf_mbs_config_default(config);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-mbs-udr-data-test-XXXXXX";
@@ -298,6 +425,8 @@ int main(void)
 
     test_udr_key_ff04451cc307();
     test_udr_data_authorization_ee7638a3f1a9();
+    test_udr_max_arp_level_ac722b8b1e3d();
+    test_max_arp_level_configuration();
     test_udr_data_in_the_operations_ee7638a3f1a9();
 
     ogs_sbi_message_final();
