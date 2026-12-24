@@ -45,6 +45,7 @@
 #include "mbs-timer.h"
 #include "mbs-nas.h"
 #include "mbs-subsc.h"
+#include "mbs-activity.h"
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
 #include "mbs-tmgi.h"
@@ -7922,6 +7923,208 @@ static void test_session_report_request(void)
         CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
     }
 
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* What the change of the activity status asks of the MB-SMF, taken instead of the sending of it */
+static smf_mbs_activity_change_t activity_captured[8];
+static int activity_captures;
+
+static void capture_activity(smf_mbs_sess_t *mbs_sess, const smf_mbs_activity_change_t *change)
+{
+    (void)mbs_sess;
+    if (activity_captures < (int)OGS_ARRAY_SIZE(activity_captured))
+        activity_captured[activity_captures] = *change;
+    activity_captures++;
+}
+
+/* A Session Report Request of the MB-UPF for the session, with a Downlink Data Report and/or a User Plane Inactivity
+ * Report: returns the number of changes of the activity status taken so far */
+static int report_taken(smf_mbs_sess_t *mbs_sess, bool dldr, bool upir)
+{
+    ogs_pfcp_user_plane_report_t report;
+    ogs_pfcp_message_t *msg;
+    ogs_pkbuf_t *pkbuf;
+    uint16_t offending = 0;
+
+    memset(&report, 0, sizeof(report));
+    if (dldr) {
+        report.type.downlink_data_report = 1;
+        report.downlink_data.pdr_id = 3;
+        report.downlink_data.qfi = 5;
+    }
+    if (upir)
+        report.type.user_plane_inactivity_report = 1;
+    pkbuf = ogs_pfcp_build_session_report_request(OGS_PFCP_SESSION_REPORT_REQUEST_TYPE, &report);
+    msg = pkbuf ? parse_session_report(pkbuf) : NULL;
+    CHECK(msg != NULL);
+    if (!msg)
+        return -1;
+    CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &msg->pfcp_session_report_request, &offending) ==
+            OGS_PFCP_CAUSE_REQUEST_ACCEPTED && offending == 0);
+    ogs_pfcp_message_free(msg);
+    return activity_captures;
+}
+
+/* The Update FARs of the N4mb Session Modification Request that the session's state gives: the Apply Action of both of
+ * the two flows of the session, and whether the User Plane Inactivity Timer comes with them */
+static void check_update_fars(smf_mbs_sess_t *mbs_sess, uint16_t apply_action, bool timer, uint32_t seconds)
+{
+    smf_n4mb_modification_t mod;
+    ogs_pfcp_message_t *msg;
+    int n;
+
+    memset(&mod, 0, sizeof(mod));
+    mod.update_apply_action = true;
+    mod.provision_inactivity_timer = true;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg != NULL);
+    if (!msg)
+        return;
+    for (n = 0; n < 2; n++)
+        CHECK(msg->pfcp_session_modification_request.update_far[n].presence &&
+                msg->pfcp_session_modification_request.update_far[n].apply_action.presence &&
+                msg->pfcp_session_modification_request.update_far[n].apply_action.u16 == apply_action);
+    CHECK(!msg->pfcp_session_modification_request.update_far[2].presence);
+    CHECK(msg->pfcp_session_modification_request.user_plane_inactivity_timer.presence == timer);
+    if (timer) {
+        uint32_t be = htobe32(seconds);
+
+        CHECK(msg->pfcp_session_modification_request.user_plane_inactivity_timer.len == sizeof(be) &&
+                memcmp(msg->pfcp_session_modification_request.user_plane_inactivity_timer.data, &be, sizeof(be)) == 0);
+    }
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.2.4: the MB-UPF triggers the deactivation and the activation of a multicast MBS session */
+static void test_mb_upf_triggers_activity(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_far_t *far;
+    uint32_t seconds = 0;
+    static const uint8_t expected_300[4] = { 0x00, 0x00, 0x01, 0x2c };
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    activity_captures = 0;
+    smf_mbs_activity_set_effects(capture_activity);
+
+    /* the operator's timer, a number of seconds that the Unsigned32 of the IE holds, never zero ("The timer value "0"
+     * shall be interpreted as an indication that user plane inactivity detection and reporting is stopped."); a bad one
+     * changes nothing */
+    CHECK(smf_mbs_up_inactivity_configure(NULL) && !smf_mbs_up_inactivity_timer(NULL));
+    CHECK(!smf_mbs_up_inactivity_configure("") && !smf_mbs_up_inactivity_configure("0") &&
+            !smf_mbs_up_inactivity_configure("-5") && !smf_mbs_up_inactivity_configure("10x") &&
+            !smf_mbs_up_inactivity_configure("4294967296"));
+    CHECK(!smf_mbs_up_inactivity_timer(NULL));
+    CHECK(smf_mbs_up_inactivity_configure("4294967295") && smf_mbs_up_inactivity_timer(&seconds) && seconds == 4294967295U);
+    CHECK(!smf_mbs_up_inactivity_configure("0") && smf_mbs_up_inactivity_timer(&seconds) && seconds == 4294967295U);
+    CHECK(smf_mbs_up_inactivity_configure(NULL) && !smf_mbs_up_inactivity_timer(NULL));
+
+    /* the Session Establishment Request: no timer without the operator's, the timer with it for a multicast session that
+     * forwards, none for a broadcast session or an inactive one */
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg && !msg->pfcp_session_establishment_request.user_plane_inactivity_timer.presence);
+    CHECK(smf_mbs_up_inactivity_configure("300") && smf_mbs_up_inactivity_timer(&seconds) && seconds == 300);
+    CHECK(smf_mbs_sess_up_inactivity_wanted(mbs_sess, &seconds) && seconds == 300);
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg && msg->pfcp_session_establishment_request.user_plane_inactivity_timer.presence &&
+            msg->pfcp_session_establishment_request.user_plane_inactivity_timer.len == 4 &&
+            memcmp(msg->pfcp_session_establishment_request.user_plane_inactivity_timer.data, expected_300, 4) == 0);
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(!smf_mbs_sess_up_inactivity_wanted(mbs_sess, NULL));
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg && !msg->pfcp_session_establishment_request.user_plane_inactivity_timer.presence);
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("BROADCAST");
+    CHECK(!smf_mbs_sess_up_inactivity_wanted(mbs_sess, NULL));
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg && !msg->pfcp_session_establishment_request.user_plane_inactivity_timer.presence);
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+
+    /* the Update FARs that do not provision the timer carry none (a tunnel change is not an activation) */
+    {
+        smf_n4mb_modification_t mod;
+
+        memset(&mod, 0, sizeof(mod));
+        mod.update_apply_action = true;
+        msg = build_and_parse_modification_of(mbs_sess, &mod);
+        CHECK(msg && !msg->pfcp_session_modification_request.user_plane_inactivity_timer.presence);
+    }
+
+    /* DL data at a session that forwards: nothing to activate */
+    CHECK(report_taken(mbs_sess, true, false) == 0 &&
+            mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+
+    /* the user plane inactivity report deactivates it: the FARs buffer with NOCP, so that the next DL data is reported,
+     * and there is no timer (an inactive session has nothing to be inactive about) */
+    CHECK(report_taken(mbs_sess, false, true) == 1);
+    CHECK(smf_mbs_sess_forwarding_stopped(mbs_sess) && mbs_sess->dl_data_activation);
+    CHECK(activity_captured[0].deactivated && activity_captured[0].stop_forwarding && !activity_captured[0].activated &&
+            !activity_captured[0].resume_forwarding);
+    check_update_fars(mbs_sess, OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP, false, 0);
+    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
+        CHECK(far->apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
+    CHECK(smf_mbs_sess_stopped_apply_action(mbs_sess) == (OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP));
+
+    /* a second report of inactivity: it is inactive already */
+    CHECK(report_taken(mbs_sess, false, true) == 1);
+
+    /* the Downlink Data Report activates it: the FARs forward again and the timer is provisioned again */
+    CHECK(report_taken(mbs_sess, true, false) == 2);
+    CHECK(!smf_mbs_sess_forwarding_stopped(mbs_sess) && !mbs_sess->dl_data_activation &&
+            mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE);
+    CHECK(activity_captured[1].activated && activity_captured[1].resume_forwarding && !activity_captured[1].deactivated &&
+            !activity_captured[1].stop_forwarding);
+    check_update_fars(mbs_sess, OGS_PFCP_APPLY_ACTION_FSSM, true, 300);
+
+    /* another Downlink Data Report: it is active already */
+    CHECK(report_taken(mbs_sess, true, false) == 2);
+
+    /* both reports in one message: the DL data activates it, and the inactivity is out of date */
+    CHECK(report_taken(mbs_sess, false, true) == 3 && mbs_sess->dl_data_activation);
+    CHECK(report_taken(mbs_sess, true, true) == 4 && !smf_mbs_sess_forwarding_stopped(mbs_sess) &&
+            activity_captured[3].activated && !activity_captured[3].deactivated);
+
+    /* a session that the AF deactivated drops, and its DL data report (which the MB-UPF does not send for it) activates
+     * nothing */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    mbs_sess->dl_data_activation = false;
+    check_update_fars(mbs_sess, OGS_PFCP_APPLY_ACTION_DROP, false, 0);
+    CHECK(report_taken(mbs_sess, true, false) == 4 && smf_mbs_sess_forwarding_stopped(mbs_sess));
+    CHECK(report_taken(mbs_sess, false, true) == 4);
+
+    /* the AF deactivates a session that the MB-UPF deactivated: the FARs drop; the AF's activation clears it */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(report_taken(mbs_sess, false, true) == 5 && mbs_sess->dl_data_activation);
+    CHECK(smf_mbs_sess_af_wrote_activity_status(mbs_sess) && !mbs_sess->dl_data_activation);
+    check_update_fars(mbs_sess, OGS_PFCP_APPLY_ACTION_DROP, false, 0);
+    CHECK(report_taken(mbs_sess, true, false) == 5 && smf_mbs_sess_forwarding_stopped(mbs_sess));
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(report_taken(mbs_sess, false, true) == 6 && mbs_sess->dl_data_activation);
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(!smf_mbs_sess_af_wrote_activity_status(mbs_sess) && !mbs_sess->dl_data_activation);
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(!smf_mbs_sess_af_wrote_activity_status(mbs_sess));
+
+    /* a broadcast session has no activity status to change, and a session that is being released is left to go */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("BROADCAST");
+    CHECK(report_taken(mbs_sess, false, true) == 6);
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->release_triggered = true;
+    CHECK(report_taken(mbs_sess, false, true) == 6);
+    mbs_sess->release_triggered = false;
+
+    smf_mbs_activity_set_effects(NULL);
+    CHECK(smf_mbs_up_inactivity_configure(NULL));
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -17017,6 +17220,7 @@ int main(void)
     test_multicast_transport_information_answer();
     test_node_report_several_peers();
     test_session_report_request();
+    test_mb_upf_triggers_activity();
     test_mbs_charging_urr();
     test_usage_reports();
     test_query_all_urrs();

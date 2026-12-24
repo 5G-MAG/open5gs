@@ -23,6 +23,7 @@
 #include "mbs-n3mb.h"
 #include "mbs-charging.h"
 #include "n4mb-ids.h"
+#include "mbs-activity.h"
 
 /* TS 29.244 V18.10.0 clause 8.2.206: "The NID field shall be encoded with 11 hexadecimal digits, bit 8 to bit 5
  * of the octet "o" is the most significant digit and bit 8 to bit 5 of the octet "o+5" is the least significant
@@ -74,6 +75,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     uint8_t qer_indications = 0x01;    /* IQFISN */
     uint8_t traffic_endpoint_id = 1;
     uint8_t area_session_id[2];
+    uint32_t up_inactivity_timer, up_inactivity_seconds;
 
     ogs_debug("N4mb Session Establishment Request");
 
@@ -258,7 +260,17 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         }
     }
 
-    // NOTE (borieher): (O), user_plane_inactivity_timer
+    /* TS 29.244 V19.6.0 table 7.5.2.1-1: "User Plane Inactivity Timer | O | This IE may be present to request the UP
+     * function to send a User Plane Inactivity Report when no user plane packets are received for this PFCP session for a
+     * duration exceeding the User Plane Inactivity Timer." (N4mb "X"): the multicast MBS session that forwards, with the
+     * operator's timer (clause 5.34.2.4: the deactivation "is to be triggered upon user plane inactivity report from the
+     * MB-UPF"). */
+    if (smf_mbs_sess_up_inactivity_wanted(mbs_sess, &up_inactivity_seconds)) {
+        up_inactivity_timer = htobe32(up_inactivity_seconds);
+        req->user_plane_inactivity_timer.presence = 1;
+        req->user_plane_inactivity_timer.data = &up_inactivity_timer;
+        req->user_plane_inactivity_timer.len = sizeof(up_inactivity_timer);
+    }
 
     /* MBS Session N4mb Control Information */
     req->mbs_session_n4mb_control_information.presence = 1;
@@ -387,6 +399,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     ogs_pfcp_smreq_flags_t smreq_flags;
     uint8_t qer_indications = 0x01;    /* IQFISN */
     uint8_t traffic_endpoint_id = 1;
+    uint32_t up_inactivity_timer, up_inactivity_seconds;
     int i;
 
     ogs_debug("N4mb Session Modification Request");
@@ -420,9 +433,12 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
                 req->update_far[i].apply_action.presence = 1;
                 /* TS 29.244 V19.6.0 clause 5.34.2.4: at deactivation the MB-SMF requests the MB-UPF "to change the
                  * Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
-                 * corresponding to the MBS session, if the deactivation is requested by the AF;" */
+                 * corresponding to the MBS session, if the deactivation is requested by the AF;" or "to report the
+                 * receipt of subsequent DL MBS session data, by setting the Apply Action IE from "FSSM and/or MBSU" to
+                 * "BUFF and NOCP" in the FAR of the PFCP session corresponding to the MBS session, if the activation of
+                 * the MBS session is to be triggered upon receiving DL data report from the MB-UPF;" */
                 req->update_far[i].apply_action.u16 = smf_mbs_sess_forwarding_stopped(mbs_sess) ?
-                        OGS_PFCP_APPLY_ACTION_DROP : far->apply_action;
+                        smf_mbs_sess_stopped_apply_action(mbs_sess) : far->apply_action;
             }
             if (mod->tunnel && mod->tunnel->has_add) {
                 memset(&outer_header_creation, 0, sizeof(outer_header_creation));
@@ -508,6 +524,17 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         smreq_flags.query_all_urrs = 1;
         pfcp_message->pfcp_session_modification_request.pfcpsmreq_flags.presence = 1;
         pfcp_message->pfcp_session_modification_request.pfcpsmreq_flags.u8 = smreq_flags.value;
+    }
+
+    /* TS 29.244 V19.6.0 clause 5.34.2.4: at the (re)activation, "optionally including a User Plane Inactivity Timer IE to
+     * provision or update the user plane inactivity timer to request the MB-UPF to report user plane inactivity, if the
+     * deactivation of the MBS session is to be triggered upon user plane inactivity report from the MB-UPF." Table
+     * 7.5.4.1-1: "User Plane Inactivity Timer | C | This IE shall be present if it needs to be changed." (N4mb "X"). */
+    if (mod->provision_inactivity_timer && smf_mbs_sess_up_inactivity_wanted(mbs_sess, &up_inactivity_seconds)) {
+        up_inactivity_timer = htobe32(up_inactivity_seconds);
+        req->user_plane_inactivity_timer.presence = 1;
+        req->user_plane_inactivity_timer.data = &up_inactivity_timer;
+        req->user_plane_inactivity_timer.len = sizeof(up_inactivity_timer);
     }
 
     pfcp_message->h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;

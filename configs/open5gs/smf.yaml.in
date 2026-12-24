@@ -22,6 +22,11 @@ smf:
 #  mbsPolicyControl:
 #    enabled: true
 #    failureAction: reject
+#  # Deactivation of a multicast MBS session on user plane inactivity (TS 29.244 clause 5.34.2.4): with a number of seconds,
+#  # the MB-SMF provisions the User Plane Inactivity Timer at the MB-UPF; on the inactivity report it deactivates the session
+#  # and has the MB-UPF report the next downlink data, which activates it again. Absent: the MB-SMF does not provision it and
+#  # the AF alone deactivates the session. No default.
+#  mbsUserPlaneInactivityTimer: 300
 #  # MBS charging (TS 29.244 clause 5.34.2.5, "MBS charging is optional"): with enabled, the MB-SMF provisions a URR for
 #  # the volume of MBS data of each MBS session in an MB-UPF that sets the MBSCH feature (volume measurement only, no
 #  # quota). Off when absent. volumeThreshold (octets of MBS data) and period (seconds) are the reporting triggers

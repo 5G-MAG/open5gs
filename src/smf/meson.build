@@ -95,6 +95,7 @@ libsmf_sources = files('''
     n4mb-handler.h
     mbs-nas.h
     mbs-qosflow.h
+    mbs-activity.h
     mbs-join.h
     test-only-mbs-join.h
 
@@ -166,6 +167,7 @@ libsmf_sources = files('''
     mbs-nas.c
     mbs-join.c
     mbs-qosflow.c
+    mbs-activity.c
     test-only-mbs-join.c
 '''.split())
 

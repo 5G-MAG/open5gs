@@ -33,6 +33,7 @@
 #include "mbs-pcf.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
+#include "mbs-activity.h"
 #include "mbs-removal.h"
 #include "mbs-qosflow.h"
 #include "mbs-update.h"
@@ -1376,6 +1377,19 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
+                } else if (!strcmp(smf_key, "mbsUserPlaneInactivityTimer")) {
+                    /* TS 29.244 V19.6.0 cl. 5.34.2.4: at the (re)activation of a multicast MBS session the MB-SMF may
+                     * provision "a User Plane Inactivity Timer IE ... to request the MB-UPF to report user plane
+                     * inactivity, if the deactivation of the MBS session is to be triggered upon user plane inactivity
+                     * report from the MB-UPF." No clause names the time (rule 12): it is the operator's, in seconds, and
+                     * with none configured the MB-SMF does not provision it. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_up_inactivity_configure(value ? value : "")) {
+                        ogs_error("`smf.mbsUserPlaneInactivityTimer` [%s] is not a positive number of seconds (at most "
+                                "4294967295)", value ? value : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
                     /* TS 29.532 V18.6.0 cl.5.3.2.2.1/5.3.2.3.1 step 2b: this MB-SMF instance's own
                      * configured coverage, used by smf_mbs_service_area_reduce(). No clause,

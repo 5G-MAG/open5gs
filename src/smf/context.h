@@ -1187,6 +1187,10 @@ typedef struct smf_mbs_sess_s {
 
     // Multicast specific
     OpenAPI_mbs_session_activity_status_e activity_status;
+    /* The multicast MBS session is inactive because the MB-UPF reported user plane inactivity: its FARs buffer with NOCP,
+     * and the MB-UPF's DL data report activates it again (TS 29.244 V19.6.0 clause 5.34.2.4). False for one that the AF
+     * deactivated, whose FARs drop. */
+    bool dl_data_activation;
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* PFCP session context */
