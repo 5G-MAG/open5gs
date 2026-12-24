@@ -133,6 +133,11 @@ static void fill_assoc_qos_level_parameters(NGAP_QosFlowLevelQosParameters_t *pa
     asn_uint642INTEGER(&gbr->maximumFlowBitRateUL, 0);
     asn_uint642INTEGER(&gbr->guaranteedFlowBitRateDL, flow->qos.gbr.downlink);
     asn_uint642INTEGER(&gbr->guaranteedFlowBitRateUL, 0);
+    if (flow->has_max_packet_loss_rate_dl) {
+        gbr->maximumPacketLossRateDL = CALLOC(1, sizeof(*gbr->maximumPacketLossRateDL));
+        ogs_assert(gbr->maximumPacketLossRateDL);
+        *gbr->maximumPacketLossRateDL = flow->max_packet_loss_rate_dl;
+    }
 }
 
 
@@ -1555,6 +1560,7 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
     NGAP_QosFlowLevelQosParameters_t *params = NULL;
     NGAP_AllocationAndRetentionPriority_t *arp = NULL;
     NGAP_NonDynamic5QIDescriptor_t *nonDynamic5QI = NULL;
+    uint16_t loss_rate = 0;
 
     params = CALLOC(1, sizeof(*params));
     ogs_assert(params);
@@ -1588,6 +1594,13 @@ static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const
         asn_uint642INTEGER(&gbr->maximumFlowBitRateUL, 0);
         asn_uint642INTEGER(&gbr->guaranteedFlowBitRateDL, qos_flow->gfbr);
         asn_uint642INTEGER(&gbr->guaranteedFlowBitRateUL, 0);
+        /* the Maximum Packet Loss Rate in the downlink is the operator's for the 5QI, if there is one.
+         * Basis: 3GPP TS 38.413 V19.4.0, clause 9.3.1.10. */
+        if (smf_mbs_packet_loss_rate_of(qos_flow->five_qi, &loss_rate)) {
+            gbr->maximumPacketLossRateDL = CALLOC(1, sizeof(*gbr->maximumPacketLossRateDL));
+            ogs_assert(gbr->maximumPacketLossRateDL);
+            *gbr->maximumPacketLossRateDL = loss_rate;
+        }
     }
 
     mbs_qos_flow_characteristics(params, qos_flow);

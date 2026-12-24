@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "mbs-ctxsubsc.h"
+#include "mbs-qosflow.h"
 #include "mbs-update.h"
 #include "mbs-security.h"
 #include "nmbsmf-handler.h"
@@ -243,11 +244,16 @@ static OpenAPI_qos_flow_profile_t *build_qos_flow_profile(const smf_mbs_qos_flow
                 flow->has_aver_window, flow->aver_window, flow->has_max_data_burst_vol, flow->max_data_burst_vol,
                 false, 0, false, 0, false, 0);
     }
-    /* the rates are the downlink ones; the uplink members that the model needs are left out of what is sent */
-    if (flow->gbr)
+    /* the rates are the downlink ones; the uplink members that the model needs are left out of what is sent. The Maximum Packet Loss Rate
+     * is the operator's for the 5QI, if there is one. Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.22. */
+    if (flow->gbr) {
+        uint16_t loss_rate = 0;
+        bool has_loss_rate = smf_mbs_packet_loss_rate_of(flow->five_qi, &loss_rate);
+
         gbr = OpenAPI_gbr_qos_flow_information_create(ogs_sbi_bitrate_to_string(flow->mfbr, OGS_SBI_BITRATE_BPS),
                 ogs_strdup("0 bps"), ogs_sbi_bitrate_to_string(flow->gfbr, OGS_SBI_BITRATE_BPS), ogs_strdup("0 bps"),
-                OpenAPI_notification_control_NULL, false, 0, false, 0, NULL, NULL);
+                OpenAPI_notification_control_NULL, has_loss_rate, loss_rate, false, 0, NULL, NULL);
+    }
 
     return OpenAPI_qos_flow_profile_create(flow->five_qi, non_dynamic, dynamic, arp, gbr,
             OpenAPI_reflective_qo_s_attribute_NULL, OpenAPI_additional_qos_flow_info_NULL,

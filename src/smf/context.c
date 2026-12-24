@@ -1419,6 +1419,24 @@ int smf_context_parse_config(void)
                                 reject_earlier_than ? reject_earlier_than : "", back_off_timer ? back_off_timer : "none");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsMaxPacketLossRate")) {
+                    /* The Maximum Packet Loss Rate of a GBR QoS flow is optional and no clause names a value per 5QI (rule 12): it is
+                     * the operator's, in tenth of percent per 5QI, and a flow whose 5QI is not in the table has none.
+                     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.2.8. */
+                    ogs_yaml_iter_t loss_iter;
+
+                    smf_mbs_packet_loss_rate_reset();
+                    ogs_yaml_iter_recurse(&smf_iter, &loss_iter);
+                    while (ogs_yaml_iter_next(&loss_iter)) {
+                        const char *five_qi = ogs_yaml_iter_key(&loss_iter);
+                        const char *rate = ogs_yaml_iter_value(&loss_iter);
+
+                        if (!smf_mbs_packet_loss_rate_configure(five_qi, rate)) {
+                            ogs_error("`smf.mbsMaxPacketLossRate` [%s: %s] needs a 5QI from 1 to 255 and a rate from 0 to 1000 (tenth "
+                                    "of percent)", five_qi ? five_qi : "", rate ? rate : "");
+                            return OGS_ERROR;
+                        }
+                    }
                 } else if (!strcmp(smf_key, "mbsIndividualKeepOnDeactivation")) {
                     /* TS 29.244 V19.6.0 cl. 5.34.3.2: the DL PDRs are removed at the deactivation of the MBS session "unless the SMF
                      * decides to keep the UPF receiving MBS Session data from N19mb, in which case the PDR shall be associated with a

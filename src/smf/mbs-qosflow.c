@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <ctype.h>
+
 #include "mbs-qosflow.h"
 
 bool smf_mbs_tmgi_equal(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
@@ -92,13 +94,47 @@ static void flow_free(smf_sess_t *sess, smf_mbs_assoc_flow_t *flow)
     ogs_free(flow);
 }
 
+#define PACKET_LOSS_RATE_MAX 1000
+/* 0: no entry, else the rate plus one */
+static uint16_t packet_loss_rate_table[256];
+
+bool smf_mbs_packet_loss_rate_configure(const char *five_qi, const char *rate)
+{
+    char *end = NULL;
+    long qi, value;
+
+    if (!five_qi || !rate || !isdigit((unsigned char)*five_qi) || !isdigit((unsigned char)*rate))
+        return false;
+    qi = strtol(five_qi, &end, 10);
+    if (*end || qi < 1 || qi > 255)
+        return false;
+    value = strtol(rate, &end, 10);
+    if (*end || value < 0 || value > PACKET_LOSS_RATE_MAX)
+        return false;
+    packet_loss_rate_table[qi] = (uint16_t)(value + 1);
+    return true;
+}
+
+void smf_mbs_packet_loss_rate_reset(void)
+{
+    memset(packet_loss_rate_table, 0, sizeof(packet_loss_rate_table));
+}
+
+bool smf_mbs_packet_loss_rate_of(uint8_t five_qi, uint16_t *rate)
+{
+    if (!packet_loss_rate_table[five_qi])
+        return false;
+    *rate = packet_loss_rate_table[five_qi] - 1;
+    return true;
+}
+
 bool smf_mbs_assoc_flow_is_gbr(const smf_mbs_assoc_flow_t *flow)
 {
     return flow && flow->qos.gbr.downlink > 0;
 }
 
 static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, uint8_t five_qi, bool gbr, uint64_t gfbr, uint64_t mfbr,
-        bool has_arp, int arp_priority_level, bool arp_may_preempt, bool arp_preemptable)
+        bool has_plr, uint16_t plr, bool has_arp, int arp_priority_level, bool arp_may_preempt, bool arp_preemptable)
 {
     smf_mbs_assoc_flow_t *flow = NULL;
     ogs_qos_t qos;
@@ -163,6 +199,8 @@ static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, 
     ogs_assert(flow->tmgi.mbs_service_id);
     flow->mbs_qfi = mbs_qfi;
     flow->qos = qos;
+    flow->has_max_packet_loss_rate_dl = gbr && has_plr;
+    flow->max_packet_loss_rate_dl = plr;
     flow->state = SMF_MBS_ASSOC_FLOW_TO_CREATE;
 
     ogs_list_add(&sess->mbs_assoc_flow_list, &flow->lnode);
@@ -181,9 +219,14 @@ int smf_mbs_assoc_flows_join(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_
     ogs_assert(flows);
 
     ogs_list_for_each(flows, flow)
-        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->gbr, flow->gfbr, flow->mfbr, flow->arp_present,
+    {
+        uint16_t plr = 0;
+        bool has_plr = flow->gbr && smf_mbs_packet_loss_rate_of(flow->five_qi, &plr);
+
+        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->gbr, flow->gfbr, flow->mfbr, has_plr, plr, flow->arp_present,
                     flow->arp_priority_level, flow->arp_may_preempt, flow->arp_preemptable))
             added++;
+    }
     return added;
 }
 
@@ -197,8 +240,9 @@ int smf_mbs_assoc_flows_join_cons(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_
     ogs_assert(flows);
 
     ogs_list_for_each(flows, flow)
-        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->gbr, flow->gfbr, flow->mfbr, flow->has_arp,
-                    flow->arp_priority_level, flow->arp_may_preempt, flow->arp_preemptable))
+        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->gbr, flow->gfbr, flow->mfbr, flow->has_max_packet_loss_rate_dl,
+                    flow->max_packet_loss_rate_dl, flow->has_arp, flow->arp_priority_level, flow->arp_may_preempt,
+                    flow->arp_preemptable))
             added++;
     return added;
 }

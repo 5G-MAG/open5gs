@@ -51,6 +51,9 @@ typedef struct smf_mbs_cons_flow_s {
     bool gbr;
     uint64_t gfbr;
     uint64_t mfbr;
+    /* the Maximum Packet Loss Rate in the downlink of the GbrQosFlowInformation (tenth of percent) */
+    bool has_max_packet_loss_rate_dl;
+    uint16_t max_packet_loss_rate_dl;
 } smf_mbs_cons_flow_t;
 
 /* a PDU session that waits for the context before its PDU SESSION ESTABLISHMENT ACCEPT can be sent */

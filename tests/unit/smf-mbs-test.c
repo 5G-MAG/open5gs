@@ -2124,6 +2124,63 @@ static void test_enforced_bit_rates(void)
     CHECK(detail && strstr(detail, "mbsSessionAmbr") != NULL);
 }
 
+/* The Maximum Packet Loss Rate of the GBR QoS Flow Information of a GBR flow (TS 38.413 clause 9.3.1.10, in tenth of percent, 9.3.1.79) is
+ * the one that the operator configures for its 5QI (smf.mbsMaxPacketLossRate); a flow that is not GBR has none, whatever the 5QI, and with
+ * none configured (the default) no flow has it.
+ * TS 23.501 V19.9.0 clause 5.7.2.8: “The Maximum Packet Loss Rate (UL, DL) indicates the maximum rate for lost packets of the QoS Flow that can be tolerated in the uplink and downlink direction.”
+ * TS 38.413 V19.4.0 clause 9.3.1.79: “Ratio of lost packets per number of packets sent, expressed in tenth of percent.”
+ * Case 265ed5932c3f. */
+static void test_265ed5932c3f_max_packet_loss_rate_in_the_n2_gbr_information(void)
+{
+    static const char *const gbr_and_non_gbr =
+        "{\"mbsSessionAmbr\":\"1 Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":4,"
+        "\"guarBitRate\":\"2 Mbps\",\"maxBitRate\":\"4.5 Mbps\"}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    smf_mbs_sess_t *mbs_sess;
+    int multicast;
+
+    /* the table has the 5QI of the GBR flow and that of the other (which is not GBR) */
+    smf_mbs_packet_loss_rate_reset();
+    CHECK(smf_mbs_packet_loss_rate_configure("4", "10"));
+    CHECK(smf_mbs_packet_loss_rate_configure("9", "5"));
+    for (multicast = 0; multicast < 2; multicast++) {
+        mbs_sess = make_session(gbr_and_non_gbr, area_1_text);
+        CHECK(mbs_sess != NULL);
+        if (!mbs_sess)
+            return;
+        {
+            NGAP_QosFlowLevelQosParameters_t *gbr_flow = qos_parameters_of_flow(mbs_sess, multicast, 1);
+
+            CHECK(gbr_flow && gbr_flow->gBR_QosInformation && gbr_flow->gBR_QosInformation->maximumPacketLossRateDL &&
+                    *gbr_flow->gBR_QosInformation->maximumPacketLossRateDL == 10);
+            /* the flow has no uplink, so it has no loss rate in the uplink */
+            CHECK(gbr_flow && gbr_flow->gBR_QosInformation && !gbr_flow->gBR_QosInformation->maximumPacketLossRateUL);
+        }
+        CHECK(qos_parameters_of_flow(mbs_sess, multicast, 2) && !qos_parameters_of_flow(mbs_sess, multicast, 2)->gBR_QosInformation);
+        smf_mbs_sess_release(mbs_sess);
+    }
+
+    /* a GBR flow whose 5QI is not in the table has none; the table is the operator's: values over 1000 and 5QIs that are not one are no entry */
+    smf_mbs_packet_loss_rate_reset();
+    CHECK(smf_mbs_packet_loss_rate_configure("1", "0"));
+    CHECK(!smf_mbs_packet_loss_rate_configure("4", "1001"));
+    CHECK(!smf_mbs_packet_loss_rate_configure("4", "-1"));
+    CHECK(!smf_mbs_packet_loss_rate_configure("4", "ten"));
+    CHECK(!smf_mbs_packet_loss_rate_configure("0", "10"));
+    CHECK(!smf_mbs_packet_loss_rate_configure("256", "10"));
+    CHECK(!smf_mbs_packet_loss_rate_configure(NULL, "10"));
+    CHECK(!smf_mbs_packet_loss_rate_configure("4", NULL));
+    mbs_sess = make_session(gbr_and_non_gbr, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (mbs_sess) {
+        NGAP_QosFlowLevelQosParameters_t *gbr_flow = qos_parameters_of_flow(mbs_sess, false, 1);
+
+        CHECK(gbr_flow && gbr_flow->gBR_QosInformation && !gbr_flow->gBR_QosInformation->maximumPacketLossRateDL);
+        smf_mbs_sess_release(mbs_sess);
+    }
+    smf_mbs_packet_loss_rate_reset();
+}
+
 static void test_update(void)
 {
     smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
@@ -13147,6 +13204,8 @@ typedef struct {
     uint8_t add_qfi[QOSFLOW_MAX], add_5qi[QOSFLOW_MAX];
     /* the GBR QoS Information of an added flow, if it has one */
     bool add_has_gbr[QOSFLOW_MAX];
+    bool add_has_plr_dl[QOSFLOW_MAX];
+    long add_plr_dl[QOSFLOW_MAX];
     uint64_t add_mfbr_dl[QOSFLOW_MAX], add_gfbr_dl[QOSFLOW_MAX], add_mfbr_ul[QOSFLOW_MAX], add_gfbr_ul[QOSFLOW_MAX];
     int release_count;
     uint8_t release_qfi[QOSFLOW_MAX];
@@ -13178,6 +13237,10 @@ static void qosflow_gbr_of(qosflow_n2_t *out, int i, NGAP_QosFlowLevelQosParamet
     if (!gbr)
         return;
     out->add_has_gbr[i] = true;
+    if (gbr->maximumPacketLossRateDL) {
+        out->add_has_plr_dl[i] = true;
+        out->add_plr_dl[i] = *gbr->maximumPacketLossRateDL;
+    }
     asn_INTEGER2uint64(&gbr->maximumFlowBitRateDL, &out->add_mfbr_dl[i]);
     asn_INTEGER2uint64(&gbr->guaranteedFlowBitRateDL, &out->add_gfbr_dl[i]);
     asn_INTEGER2uint64(&gbr->maximumFlowBitRateUL, &out->add_mfbr_ul[i]);
@@ -13642,7 +13705,51 @@ static void test_68f01e07cedf_gbr_multicast_flow_gives_a_gbr_flow_dedicated_for_
     CHECK(n2.add_5qi[0] == 2 && n2.add_has_gbr[0]);
     CHECK(n2.add_mfbr_dl[0] == 4500000 && n2.add_gfbr_dl[0] == 2000000 && n2.add_mfbr_ul[0] == 0 && n2.add_gfbr_ul[0] == 0);
     CHECK(n2.add_5qi[1] == 9 && !n2.add_has_gbr[1]);
+    CHECK(!n2.add_has_plr_dl[0]);       /* no table: none */
     join_fixture_final(&f);
+
+    /* with the Maximum Packet Loss Rate that the operator configures for the 5QI of the multicast QoS flow (case 265ed5932c3f): the GBR
+     * flow has it in its GBR QoS Information, the other (the 5QI 9 is in the table too) has no GBR QoS Information at all */
+    CHECK(smf_mbs_packet_loss_rate_configure("2", "15"));
+    CHECK(smf_mbs_packet_loss_rate_configure("9", "5"));
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    qosflow_session_ready(f.sess);
+    qosflow_add_gbr(f.mbs_a, 1, 2, 2000000, 4500000);
+    qosflow_add(f.mbs_a, 2, 9);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(qosflow_n2_of_answer(&n2) && n2.add_count == 2);
+    CHECK(n2.add_has_plr_dl[0] && n2.add_plr_dl[0] == 15);
+    CHECK(!n2.add_has_plr_dl[1] && !n2.add_has_gbr[1]);
+    join_fixture_final(&f);
+
+    /* the flow of the context of another MB-SMF has its rates and its loss rate as that MB-SMF reported them (they are not the table's) */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    qosflow_session_ready(f.sess);
+    {
+        smf_mbs_cons_flow_t cons_flow;
+        smf_mbs_assoc_flow_t *assoc;
+        ogs_list_t flows;
+
+        memset(&cons_flow, 0, sizeof(cons_flow));
+        cons_flow.qfi = 1;
+        cons_flow.five_qi = 2;
+        cons_flow.gbr = true;
+        cons_flow.gfbr = 1000000;
+        cons_flow.mfbr = 3000000;
+        cons_flow.has_max_packet_loss_rate_dl = true;
+        cons_flow.max_packet_loss_rate_dl = 20;
+        ogs_list_init(&flows);
+        ogs_list_add(&flows, &cons_flow);
+        CHECK(smf_mbs_assoc_flows_join_cons(f.sess, &f.tmgi_a, &flows) == 1);
+        assoc = smf_mbs_assoc_flow_find(f.sess, &f.tmgi_a, 1);
+        CHECK(assoc != NULL && smf_mbs_assoc_flow_is_gbr(assoc));
+        CHECK(assoc && assoc->qos.gbr.downlink == 1000000 && assoc->qos.mbr.downlink == 3000000);
+        CHECK(assoc && assoc->has_max_packet_loss_rate_dl && assoc->max_packet_loss_rate_dl == 20);
+        smf_mbs_assoc_flows_leave(f.sess, &f.tmgi_a);
+        smf_mbs_assoc_flows_confirm(f.sess);
+    }
+    join_fixture_final(&f);
+    smf_mbs_packet_loss_rate_reset();
 
     /* the establishment of the PDU session gives the same */
     join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
@@ -14358,16 +14465,25 @@ static void test_context_status_consumer_stand_in(void)
         added->arp_present = true;
         added->arp_priority_level = 3;
         added->arp_may_preempt = true;
+        /* a GBR flow: the SMF takes the downlink rates and the Maximum Packet Loss Rate of its GbrQosFlowInformation (cases 68f01e07cedf and
+         * 265ed5932c3f) */
+        added->gbr = true;
+        added->gfbr = 1000000;
+        added->mfbr = 2500000;
         ogs_list_add(&mbs_sess->mbs_qos_flow_list, added);
     }
+    CHECK(smf_mbs_packet_loss_rate_configure("6", "30"));
     report = smf_mbs_ctx_event_report_build(mbs_sess, OpenAPI_context_status_event_type_QOS_INFO, &before);
     CHECK(cons_notify(subsc, report) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    smf_mbs_packet_loss_rate_reset();
     CHECK(ogs_list_count(&cons->flow_list) == 2);
     cf = ogs_list_first(&cons->flow_list);
-    CHECK(cf && cf->qfi == 1 && cf->five_qi == 8);
+    CHECK(cf && cf->qfi == 1 && cf->five_qi == 8 && !cf->gbr && !cf->has_max_packet_loss_rate_dl);
     cf = cf ? ogs_list_next(cf) : NULL;
     CHECK(cf && cf->qfi == 7 && cf->five_qi == 6 && cf->has_arp && cf->arp_priority_level == 3 && cf->arp_may_preempt &&
             !cf->arp_preemptable);
+    CHECK(cf && cf->gbr && cf->gfbr == 1000000 && cf->mfbr == 2500000 && cf->has_max_packet_loss_rate_dl &&
+            cf->max_packet_loss_rate_dl == 30);
 
     /* MULT_TRANS_ADD_CHANGE: the new transport address of the N19mb reference point */
     mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
@@ -18361,6 +18477,7 @@ int main(void)
     test_requested_flow_bit_rates();
     test_media_component_takes_its_qos_from_mbs_qos_req();
     test_enforced_bit_rates();
+    test_265ed5932c3f_max_packet_loss_rate_in_the_n2_gbr_information();
     test_json_patch();
     test_update();
     test_flow_sdf_filters();

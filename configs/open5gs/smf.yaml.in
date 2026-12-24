@@ -35,6 +35,12 @@ smf:
 #  mbsJoinBeforeStart:
 #    rejectEarlierThan: 3600
 #    backOffTimer: 300
+#  # The Maximum Packet Loss Rate of a GBR QoS flow of an MBS session (TS 23.501 clause 5.7.2.8, optional; TS 38.413 clause 9.3.1.10),
+#  # by 5QI, in tenth of percent (0 to 1000). A GBR flow whose 5QI is not listed has none, and with none listed (the default) no flow has
+#  # one. It goes in the GBR QoS Information of the NG-RAN, in the QoS information that the MB-SMF reports and in the QoS flow that the
+#  # PDU session gets for the flow. TS 23.501 allows it for GBR flows of voice media only (5QI 1 is the one of conversational voice).
+#  mbsMaxPacketLossRate:
+#    1: 10
 #  # 5GC Individual MBS traffic delivery (TS 29.244 clause 5.34.3.2): when a multicast MBS session is deactivated, true keeps the UPF
 #  # receiving its data over N19mb (the DL PDRs of the PDU sessions drop it until the session is activated again); false (the
 #  # default) removes the DL PDRs, and the UPF stops receiving the data when no PDU session is left.

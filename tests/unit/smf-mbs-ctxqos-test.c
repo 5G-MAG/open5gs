@@ -30,6 +30,7 @@
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
 #include "mbs-pcc.h"
+#include "mbs-qosflow.h"
 #include "asn_internal.h"
 
 static int checks, failures;
@@ -297,6 +298,76 @@ static void test_2be969bf50d2_1123cd80665d_5944f1295bc1_a_gbr_flow_has_its_rates
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* Case 265ed5932c3f: the GbrQosFlowInformation of a GBR MBS QoS flow has the maxPacketLossRateDl that the operator configures for its 5QI, and
+ * no maxPacketLossRateUl (the flow has no uplink); the subscriber takes it from there. Without one configured, or for a flow that is not GBR,
+ * it is left out.
+ * TS 29.532 V19.3.0 clause 6.2.6.2.22: "Maximum rate for lost packets that can be tolerated in the downlink direction. See 3GPP TS 23.501 [2]." */
+static void test_265ed5932c3f_max_packet_loss_rate_in_the_gbr_qos_flow_information(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session();
+    smf_mbs_qos_flow_t *flow;
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t message;
+    cJSON *body, *profile, *gbr;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    flow = add_flow(mbs_sess, 1, 2);
+    flow->gbr = true;
+    flow->mfbr = 4000000;
+    flow->gfbr = 2000000;
+    add_flow(mbs_sess, 2, 9);
+
+    /* none configured: left out */
+    smf_mbs_packet_loss_rate_reset();
+    request = qos_notify(mbs_sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        body = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+        profile = body ? profile_in(body, 1) : NULL;
+        gbr = profile ? cJSON_GetObjectItemCaseSensitive(profile, "gbrQosFlowInfo") : NULL;
+        CHECK(gbr != NULL && !cJSON_GetObjectItemCaseSensitive(gbr, "maxPacketLossRateDl"));
+        cJSON_Delete(body);
+        ogs_sbi_request_free(request);
+    }
+
+    CHECK(smf_mbs_packet_loss_rate_configure("2", "15"));
+    CHECK(smf_mbs_packet_loss_rate_configure("9", "5"));
+    request = qos_notify(mbs_sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        body = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+        profile = body ? profile_in(body, 1) : NULL;
+        gbr = profile ? cJSON_GetObjectItemCaseSensitive(profile, "gbrQosFlowInfo") : NULL;
+        CHECK(gbr != NULL && cJSON_GetObjectItemCaseSensitive(gbr, "maxPacketLossRateDl") &&
+                cJSON_GetObjectItemCaseSensitive(gbr, "maxPacketLossRateDl")->valueint == 15);
+        CHECK(gbr != NULL && !cJSON_GetObjectItemCaseSensitive(gbr, "maxPacketLossRateUl"));
+        /* the flow that is not GBR has no GbrQosFlowInformation, its 5QI being in the table */
+        profile = body ? profile_in(body, 2) : NULL;
+        CHECK(profile != NULL && !cJSON_GetObjectItemCaseSensitive(profile, "gbrQosFlowInfo"));
+        cJSON_Delete(body);
+
+        request->h.uri = ogs_strdup("/nsmf-callback/v1/mbs-context-status-notify");
+        memset(&message, 0, sizeof(message));
+        CHECK(ogs_sbi_parse_request(&message, request) == OGS_OK);
+        if (message.ContextStatusNotifyReqData && message.ContextStatusNotifyReqData->report_list &&
+                message.ContextStatusNotifyReqData->report_list->first) {
+            OpenAPI_context_status_event_report_t *report = message.ContextStatusNotifyReqData->report_list->first->data;
+            OpenAPI_qos_flow_add_modify_request_item_t *item =
+                report && report->qos_info && report->qos_info->qos_flows_add_mod_request_list ?
+                    report->qos_info->qos_flows_add_mod_request_list->first->data : NULL;
+
+            CHECK(item && item->qos_flow_profile && item->qos_flow_profile->gbr_qos_flow_info &&
+                    item->qos_flow_profile->gbr_qos_flow_info->is_max_packet_loss_rate_dl &&
+                    item->qos_flow_profile->gbr_qos_flow_info->max_packet_loss_rate_dl == 15);
+        }
+        ogs_sbi_message_free(&message);
+        ogs_sbi_request_free(request);
+    }
+    smf_mbs_packet_loss_rate_reset();
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* Case 17c571628ccf: a dynamically assigned 5QI has its QoS characteristics in the dynamic5Qi of the QosFlowProfile.
  * TS 29.532 V19.3.0 clause 6.2.6.2.21: "When present, this IE shall indicate the QoS Characteristics for a Non-standardised or not pre-configured 5QI for downlink." */
 static void test_17c571628ccf_a_dynamic_5qi_has_its_characteristics_in_the_qos_info(void)
@@ -348,6 +419,7 @@ int main(void)
     }
 
     test_2be969bf50d2_1123cd80665d_5944f1295bc1_a_gbr_flow_has_its_rates_in_the_qos_info();
+    test_265ed5932c3f_max_packet_loss_rate_in_the_gbr_qos_flow_information();
     test_17c571628ccf_a_dynamic_5qi_has_its_characteristics_in_the_qos_info();
 
     printf("smf-mbs-ctxqos: %d checks, %d failed\n", checks, failures);

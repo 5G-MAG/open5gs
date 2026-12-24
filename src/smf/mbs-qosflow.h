@@ -49,6 +49,8 @@ typedef struct smf_mbs_assoc_flow_s {
     uint8_t qfi;                        /* the QFI of the associated unicast QoS flow, one that the PDU session had no use for */
     uint8_t *qfi_node;                  /* of the QFI pool of the PDU session */
     ogs_qos_t qos;                      /* 5QI, ARP and, for a GBR flow, GFBR and MFBR in the downlink, those of the multicast QoS flow */
+    bool has_max_packet_loss_rate_dl;   /* a GBR flow with the Maximum Packet Loss Rate in the downlink (tenth of percent) of the multicast QoS flow */
+    uint16_t max_packet_loss_rate_dl;
     smf_mbs_assoc_flow_state_e state;
 } smf_mbs_assoc_flow_t;
 
@@ -60,6 +62,17 @@ typedef struct smf_mbs_assoc_flow_s {
 /* Whether the 5QI is a standardized one of a GBR or a delay-critical GBR QoS flow.
  * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.4. */
 bool smf_mbs_five_qi_is_gbr(uint8_t five_qi);
+
+/*
+ * The Maximum Packet Loss Rate in the downlink (in tenth of percent, 0 to 1000) of a GBR QoS flow, by its 5QI: the operator's table
+ * (smf.mbsMaxPacketLossRate), because no specification names a value per 5QI and the MBS service information of the AF gives none. A GBR flow
+ * of which the 5QI is not in the table has none, and with an empty table (the default) no flow has one. configure() adds an entry
+ * (\p five_qi 1 to 255, \p rate 0 to 1000) and returns false for one that is not valid.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.2.8; 3GPP TS 38.413 V19.4.0, clauses 9.3.1.10 and 9.3.1.79.
+ */
+bool smf_mbs_packet_loss_rate_configure(const char *five_qi, const char *rate);
+void smf_mbs_packet_loss_rate_reset(void);
+bool smf_mbs_packet_loss_rate_of(uint8_t five_qi, uint16_t *rate);
 
 /* Whether the flow has the GFBR and the MFBR of a GBR QoS flow (qos.gbr.downlink and qos.mbr.downlink; those in the uplink are 0) */
 bool smf_mbs_assoc_flow_is_gbr(const smf_mbs_assoc_flow_t *flow);

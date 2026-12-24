@@ -765,6 +765,8 @@ static void apply_qos_info(smf_mbs_ctx_cons_t *cons, const OpenAPI_qos_info_t *q
         flow->has_arp = false;
         flow->gbr = false;
         flow->gfbr = flow->mfbr = 0;
+        flow->has_max_packet_loss_rate_dl = false;
+        flow->max_packet_loss_rate_dl = 0;
         if (item->qos_flow_profile) {
             flow->five_qi = item->qos_flow_profile->_5qi;
             if (item->qos_flow_profile->gbr_qos_flow_info) {
@@ -773,6 +775,10 @@ static void apply_qos_info(smf_mbs_ctx_cons_t *cons, const OpenAPI_qos_info_t *q
                 flow->gbr = true;
                 flow->mfbr = gbr->max_fbr_dl ? ogs_sbi_bitrate_from_string(gbr->max_fbr_dl) : 0;
                 flow->gfbr = gbr->gua_fbr_dl ? ogs_sbi_bitrate_from_string(gbr->gua_fbr_dl) : 0;
+                if (gbr->is_max_packet_loss_rate_dl && gbr->max_packet_loss_rate_dl >= 0 && gbr->max_packet_loss_rate_dl <= 1000) {
+                    flow->has_max_packet_loss_rate_dl = true;
+                    flow->max_packet_loss_rate_dl = (uint16_t)gbr->max_packet_loss_rate_dl;
+                }
             }
             if (item->qos_flow_profile->arp) {
                 flow->has_arp = true;
