@@ -5,6 +5,7 @@
 
 #include "context.h"
 #include "iptv.h"
+#include "sbi-path.h"
 
 static smf_iptv_config_t config;
 
@@ -30,8 +31,8 @@ void smf_iptv_config_final(void)
  * smf.iptv: the DNNs of the PDU sessions that are used for IPTV (a 5G-RG establishes a PDU session with a specific DNN for it), the
  * names of the pre-defined PDRs of the UPF for IGMP (none: an SDF filter) and for MLD (default "mld"), whether the UPF reports the joins
  * and the leaves (default true) and whether a group that no Multicast Access Control rule of the PCF names is allowed (default
- * deny: "The default value "NOT_ALLOWED" applies").
- * Basis: 3GPP TS 23.316 V19.0.0, clause 7.7.1.1.1.
+ * deny: NOT_ALLOWED is the value of mulAccCtrl that applies when it has not been supplied).
+ * Basis: 3GPP TS 29.512 V19.7.0, clause 5.6.2.10.
  */
 int smf_iptv_parse_config(ogs_yaml_iter_t *iter)
 {
@@ -719,4 +720,162 @@ void smf_iptv_sess_final(smf_sess_t *sess)
     for (i = 0; i < sess->iptv.num_of_rule; i++)
         access_rule_free(&sess->iptv.rule[i]);
     memset(&sess->iptv, 0, sizeof(sess->iptv));
+}
+
+/* ---- the joins and the leaves of the UE: to the PCF ------------------------------------------------------------------------- */
+
+/*
+ * The PCF subscribes to the reports of the joins and the leaves of a 5G-RG with the policy control request triggers 5G_RG_JOIN and
+ * 5G_RG_LEAVE; a list that the PCF provides is the new complete list, one that it does not provide leaves the triggers as they are.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause 4.2.6.4.
+ */
+void smf_iptv_policy_triggers(smf_sess_t *sess, OpenAPI_sm_policy_decision_t *SmPolicyDecision)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(SmPolicyDecision);
+
+    if (!SmPolicyDecision->policy_ctrl_req_triggers)
+        return;
+
+    sess->iptv.rg_join_trigger = false;
+    sess->iptv.rg_leave_trigger = false;
+    OpenAPI_list_for_each(SmPolicyDecision->policy_ctrl_req_triggers, node) {
+        OpenAPI_policy_control_request_trigger_e trigger = (OpenAPI_policy_control_request_trigger_e)(intptr_t)node->data;
+
+        if (trigger == OpenAPI_policy_control_request_trigger__5G_RG_JOIN)
+            sess->iptv.rg_join_trigger = true;
+        else if (trigger == OpenAPI_policy_control_request_trigger__5G_RG_LEAVE)
+            sess->iptv.rg_leave_trigger = true;
+    }
+}
+
+static char *address_text(int family, const void *addr)
+{
+    char text[INET6_ADDRSTRLEN];
+
+    if (!inet_ntop(family, addr, text, sizeof(text)))
+        return NULL;
+    return ogs_strdup(text);
+}
+
+/* One IpMulticastAddressInfo for each source of the flow, or one for the group alone */
+static void add_flow(OpenAPI_list_t *list, const ogs_tlv_octet_t *group, const ogs_tlv_octet_t *sources, int max_sources)
+{
+    ogs_pfcp_decoded_ip_multicast_address_t decoded_group;
+    int i, num_of_source = 0;
+    bool v6;
+
+    if (!group->presence || ogs_pfcp_parse_ip_multicast_address(&decoded_group, group) < 0)
+        return;
+    if (decoded_group.any || decoded_group.range) {
+        /* IpMulticastAddressInfo names one address: a range or any group is not a flow that the UP function reports */
+        ogs_warn("A join or leave of a range of IP multicast groups cannot be told to the PCF");
+        return;
+    }
+    v6 = decoded_group.start.ipv6;
+
+    for (i = 0; i < max_sources && sources[i].presence; i++) {
+        ogs_pfcp_decoded_source_ip_address_t source;
+        OpenAPI_ip_multicast_address_info_t *info = NULL;
+        char *mul = NULL, *src = NULL;
+
+        if (ogs_pfcp_parse_source_ip_address(&source, &sources[i]) < 0)
+            continue;
+        if (v6 ? !source.addr.ipv6 : !source.addr.ipv4)
+            continue;
+        mul = address_text(v6 ? AF_INET6 : AF_INET, v6 ? (void *)decoded_group.start.addr6 : (void *)&decoded_group.start.addr);
+        src = address_text(v6 ? AF_INET6 : AF_INET, v6 ? (void *)source.addr.addr6 : (void *)&source.addr.addr);
+        if (!mul || !src) {
+            ogs_free(mul);
+            ogs_free(src);
+            continue;
+        }
+        info = v6 ? OpenAPI_ip_multicast_address_info_create(NULL, NULL, src, mul) :
+                    OpenAPI_ip_multicast_address_info_create(src, mul, NULL, NULL);
+        ogs_assert(info);
+        OpenAPI_list_add(list, info);
+        num_of_source++;
+    }
+
+    if (num_of_source == 0) {
+        OpenAPI_ip_multicast_address_info_t *info = NULL;
+        char *mul = address_text(v6 ? AF_INET6 : AF_INET, v6 ? (void *)decoded_group.start.addr6 : (void *)&decoded_group.start.addr);
+
+        if (!mul)
+            return;
+        info = v6 ? OpenAPI_ip_multicast_address_info_create(NULL, NULL, NULL, mul) :
+                    OpenAPI_ip_multicast_address_info_create(NULL, mul, NULL, NULL);
+        ogs_assert(info);
+        OpenAPI_list_add(list, info);
+    }
+}
+
+OpenAPI_list_t *smf_iptv_report_flows(const ogs_pfcp_tlv_usage_report_session_report_request_t *report, bool join)
+{
+    OpenAPI_list_t *list = NULL;
+    int i;
+
+    ogs_assert(report);
+
+    list = OpenAPI_list_create();
+    ogs_assert(list);
+
+    for (i = 0; i < OGS_ARRAY_SIZE(report->join_ip_muticast_information); i++) {
+        if (join && report->join_ip_muticast_information[i].presence)
+            add_flow(list, &report->join_ip_muticast_information[i].ip_multicast_address,
+                    report->join_ip_muticast_information[i].source_ip_address,
+                    OGS_ARRAY_SIZE(report->join_ip_muticast_information[i].source_ip_address));
+        if (!join && report->leave_ip_muticast_information[i].presence)
+            add_flow(list, &report->leave_ip_muticast_information[i].ip_multicast_address,
+                    report->leave_ip_muticast_information[i].source_ip_address,
+                    OGS_ARRAY_SIZE(report->leave_ip_muticast_information[i].source_ip_address));
+    }
+
+    if (list->count == 0) {
+        OpenAPI_list_free(list);
+        return NULL;
+    }
+    return list;
+}
+
+void smf_iptv_mul_addr_infos_free(OpenAPI_list_t *infos)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!infos)
+        return;
+    OpenAPI_list_for_each(infos, node)
+        OpenAPI_ip_multicast_address_info_free(node->data);
+    OpenAPI_list_free(infos);
+}
+
+/*
+ * The usage report of the UPF with the join and leave IP multicast information: the SMF detects that a 5G-RG has joined or left
+ * IP multicast groups and tells the PCF, when the PCF has subscribed to it.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.4.2.
+ */
+bool smf_iptv_report_join_leave(smf_sess_t *sess, const ogs_pfcp_tlv_usage_report_session_report_request_t *report)
+{
+    bool has_join = false, has_leave = false;
+    int i;
+
+    ogs_assert(sess);
+    ogs_assert(report);
+
+    for (i = 0; i < OGS_ARRAY_SIZE(report->join_ip_muticast_information); i++) {
+        if (report->join_ip_muticast_information[i].presence)
+            has_join = true;
+        if (report->leave_ip_muticast_information[i].presence)
+            has_leave = true;
+    }
+    if (!has_join && !has_leave)
+        return false;
+
+    if (has_join && sess->iptv.rg_join_trigger)
+        smf_sbi_send_smpolicycontrol_ip_multicast_report(sess, true, smf_iptv_report_flows(report, true));
+    if (has_leave && sess->iptv.rg_leave_trigger)
+        smf_sbi_send_smpolicycontrol_ip_multicast_report(sess, false, smf_iptv_report_flows(report, false));
+    return true;
 }

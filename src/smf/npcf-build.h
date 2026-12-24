@@ -73,6 +73,15 @@ typedef struct smf_npcf_smpolicycontrol_qos_mon_report_s {
 
 ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_qos_mon_update(
         smf_sess_t *sess, void *data);
+
+/* A 5G-RG has joined or left IP multicast groups (TS 29.512 V19.7.0 clause C.3.4.2); the builder frees the report and its flows */
+typedef struct smf_npcf_smpolicycontrol_ip_multicast_report_s {
+    bool join;                  /* 5G_RG_JOIN, or 5G_RG_LEAVE */
+    OpenAPI_list_t *infos;      /* of OpenAPI_ip_multicast_address_info_t */
+} smf_npcf_smpolicycontrol_ip_multicast_report_t;
+
+ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_ip_multicast_update(
+        smf_sess_t *sess, void *data);
 ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_qnc_update(
         smf_sess_t *sess, void *data);
 ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_usage_update(

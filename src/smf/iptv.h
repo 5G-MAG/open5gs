@@ -44,6 +44,8 @@ typedef struct smf_iptv_sess_s {
     smf_iptv_access_rule_t  rule[SMF_IPTV_MAX_ACCESS_RULE];
     int                     num_of_rule;
     bool                    rules_changed;  /* the access rules changed since the N4 rules were built */
+    bool                    rg_join_trigger;    /* 5G_RG_JOIN armed by the PCF: the joins of the 5G-RG are reported to it */
+    bool                    rg_leave_trigger;   /* 5G_RG_LEAVE armed by the PCF: the leaves of the 5G-RG are reported to it */
 
     ogs_pfcp_pdr_t          *pdr[SMF_IPTV_MAX_PDR];
     int                     num_of_pdr;
@@ -92,6 +94,20 @@ void smf_iptv_rollback(struct smf_sess_s *sess);
 
 /* Removes all the rules of the service from the PFCP session (the session is built again, or ends) */
 void smf_iptv_remove(struct smf_sess_s *sess);
+
+/*
+ * The policy control request triggers of a decision of the PCF: 5G_RG_JOIN and 5G_RG_LEAVE subscribe it to the joins and the leaves
+ * of the 5G-RG. A list in the decision replaces the triggers of before.
+ */
+void smf_iptv_policy_triggers(struct smf_sess_s *sess, OpenAPI_sm_policy_decision_t *SmPolicyDecision);
+
+/* The IP multicast flows (IpMulticastAddressInfo, one for each group and source) of the Join or Leave IP Multicast Information IEs of a usage
+ * report; NULL when there is none. Freed with smf_iptv_mul_addr_infos_free(). */
+OpenAPI_list_t *smf_iptv_report_flows(const ogs_pfcp_tlv_usage_report_session_report_request_t *report, bool join);
+void smf_iptv_mul_addr_infos_free(OpenAPI_list_t *infos);
+
+/* A usage report of the UPF with joins or leaves: the flows go to the PCF when it has subscribed. False when the report has none. */
+bool smf_iptv_report_join_leave(struct smf_sess_s *sess, const ogs_pfcp_tlv_usage_report_session_report_request_t *report);
 
 /* Frees the IPTV state of the session */
 void smf_iptv_sess_final(struct smf_sess_s *sess);

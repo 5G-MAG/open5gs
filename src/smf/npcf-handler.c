@@ -201,6 +201,9 @@ static void update_authorized_pcc_rule_and_qos(
             sess->policy.l4s_trigger = true;
     }
 
+    /* 5G_RG_JOIN and 5G_RG_LEAVE armed by the PCF: the joins and the leaves of the 5G-RG go to it (clause C.3.4.2) */
+    smf_iptv_policy_triggers(sess, SmPolicyDecision);
+
     /* QOS_MONITORING armed by the PCF: the reports of the UPF go to it (clause 4.2.4.24) */
     OpenAPI_list_for_each(SmPolicyDecision->policy_ctrl_req_triggers, node) {
         if ((OpenAPI_policy_control_request_trigger_e)(intptr_t)node->data ==

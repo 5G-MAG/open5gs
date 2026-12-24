@@ -596,6 +596,48 @@ ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_qos_mon_update(
     return request;
 }
 
+/*
+ * The SM policy update of the SMF when a 5G-RG has joined or left IP multicast groups: the trigger 5G_RG_JOIN or 5G_RG_LEAVE in
+ * repPolicyCtrlReqTriggers and the flows in mulAddrInfos.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.4.2.
+ */
+ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_ip_multicast_update(
+        smf_sess_t *sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    smf_npcf_smpolicycontrol_ip_multicast_report_t *report = data;
+    OpenAPI_sm_policy_update_context_data_t UpdateData;
+    OpenAPI_list_t *Triggers = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(sess->policy_association.resource_uri);
+    ogs_assert(report);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.uri = ogs_msprintf("%s/%s", sess->policy_association.resource_uri, OGS_SBI_RESOURCE_NAME_UPDATE);
+
+    memset(&UpdateData, 0, sizeof(UpdateData));
+    Triggers = OpenAPI_list_create();
+    ogs_assert(Triggers);
+    OpenAPI_list_add(Triggers, (void *)(intptr_t)(report->join ?
+                OpenAPI_policy_control_request_trigger__5G_RG_JOIN : OpenAPI_policy_control_request_trigger__5G_RG_LEAVE));
+    UpdateData.rep_policy_ctrl_req_triggers = Triggers;
+    UpdateData.mul_addr_infos = report->infos;
+    message.SmPolicyUpdateContextData = &UpdateData;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    OpenAPI_list_free(Triggers);
+    ogs_free(message.h.uri);
+    smf_iptv_mul_addr_infos_free(report->infos);
+    ogs_free(report);
+
+    return request;
+}
+
 ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_update(
         smf_sess_t *sess, void *data)
 {

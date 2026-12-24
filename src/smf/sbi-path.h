@@ -270,6 +270,9 @@ void smf_sbi_send_smpolicycontrol_qnc_report(
 void smf_sbi_send_smpolicycontrol_qos_monitoring_report(
         smf_sess_t *sess, smf_bearer_t *qos_flow,
         const ogs_pfcp_qos_monitoring_measurement_t *measurement);
+/* A 5G-RG has joined or left IP multicast groups (TS 29.512 V19.7.0 clause C.3.4.2); takes the list of OpenAPI_ip_multicast_address_info_t */
+void smf_sbi_send_smpolicycontrol_ip_multicast_report(
+        smf_sess_t *sess, bool join, OpenAPI_list_t *infos);
 void smf_sbi_send_smpolicycontrol_rule_report(
         smf_sess_t *sess, bool success, smf_bearer_t **qos_flow, int num_of_qos_flow);
 // NOTE (borieher): Temporary workaround

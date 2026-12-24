@@ -1669,6 +1669,32 @@ void smf_sbi_send_smpolicycontrol_qos_monitoring_report(
     ogs_expect(r == OGS_OK);
 }
 
+void smf_sbi_send_smpolicycontrol_ip_multicast_report(
+        smf_sess_t *sess, bool join, OpenAPI_list_t *infos)
+{
+    smf_npcf_smpolicycontrol_ip_multicast_report_t *report = NULL;
+    int r;
+
+    ogs_assert(sess);
+
+    if (!infos)
+        return;
+    if (!PCF_SM_POLICY_ASSOCIATED(sess)) {
+        smf_iptv_mul_addr_infos_free(infos);
+        return;
+    }
+
+    report = ogs_calloc(1, sizeof(*report));
+    ogs_assert(report);
+    report->join = join;
+    report->infos = infos;
+
+    r = smf_sbi_discover_and_send(
+            OpenAPI_service_name_npcf_smpolicycontrol, NULL,
+            smf_npcf_smpolicycontrol_build_ip_multicast_update, sess, NULL, 0, report);
+    ogs_expect(r == OGS_OK);
+}
+
 static void rule_report_send(
         smf_sess_t *sess, bool success, smf_bearer_t **qos_flow, int num_of_qos_flow, const char *alt_qos_param_id)
 {

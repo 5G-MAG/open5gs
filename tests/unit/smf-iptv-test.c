@@ -16,6 +16,7 @@
 #include "context.h"
 #include "metrics.h"
 #include "n4-build.h"
+#include "npcf-build.h"
 
 static int checks, failures;
 
@@ -722,6 +723,153 @@ static void test_modification_request(void)
     smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
 }
 
+/* The Join and Leave IP Multicast Information IEs of a usage report, in the wire form of clauses 8.2.137 and 8.2.138 */
+static const uint8_t wire_group_232_1_2_3[] = { 0x02, 232, 1, 2, 3 };
+static const uint8_t wire_group_239_9_9_9[] = { 0x02, 239, 9, 9, 9 };
+static const uint8_t wire_group_ff3e_1234[] = { 0x01, 0xff, 0x3e, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34 };
+static const uint8_t wire_source_10_0_0_1[] = { 0x02, 10, 0, 0, 1 };
+static const uint8_t wire_source_10_0_0_2[] = { 0x02, 10, 0, 0, 2 };
+
+static void set_octet(ogs_tlv_octet_t *octet, const uint8_t *data, size_t len)
+{
+    octet->presence = 1;
+    octet->data = (void *)data;
+    octet->len = len;
+}
+
+static OpenAPI_sm_policy_decision_t *decision_of(const char *json_text)
+{
+    cJSON *json = cJSON_Parse(json_text);
+    OpenAPI_sm_policy_decision_t *decision = json ? OpenAPI_sm_policy_decision_parseFromJSON(json) : NULL;
+
+    if (json)
+        cJSON_Delete(json);
+    return decision;
+}
+
+/*
+ * TS 29.512 V19.7.0 clause C.3.4.2: “If the "WWC" feature is supported and "5G_RG_JOIN" and/or "5G_RG_LEAVE" are provisioned and when the SMF detects a 5G-RG has joined or left to an IP Multicast Group, the SMF shall send an HTTP POST message as defined in clause 4.2.4.2 and include the "5G_RG_JOIN" or "5G_RG_LEAVE" within the "repPolicyCtrlReqTriggers" attribute respectively and the received one or more IP multicast addressing information within the "mulAddrInfos" attribute.”
+ * TS 29.512 V19.7.0 clause C.3.4.2: “Within each IpMulticastAddressInfo data structure, the SMF shall include the destination IPv4 multicast address of the DL multicast flow within the "ipv4MulAddr" attribute and the source IPv4 address of the DL multicast flow within the "srcIpv4Addr" attribute if available or the destination IPv6 multicast address of the DL multicast flow within the "ipv6MulAddr" attribute and the source IPv6 address of the DL multicast flow within the "srcIpv6Addr" attribute if available.”
+ * TS 29.512 V19.7.0 clause 4.2.6.4: “In order to update the policy control request trigger, the PCF shall provide the new complete list of applicable policy control request triggers by including one or several policy control request trigger(s) within the "policyCtrlReqTriggers" attribute within the SmPolicyDecision data structure.”
+ * Cases a0c9e2717ca2 and 175a70a39715 (the SMF side; 27cfc18daacb and 20e596a742e0 are the same text for the NF service consumer).
+ */
+static void test_join_and_leave_reports_to_the_pcf(void)
+{
+    smf_sess_t *sess = make_session("iptv", true, true);
+    OpenAPI_sm_policy_decision_t *decision = NULL;
+    ogs_pfcp_tlv_usage_report_session_report_request_t report;
+    OpenAPI_list_t *flows = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    OpenAPI_ip_multicast_address_info_t *info = NULL;
+    smf_npcf_smpolicycontrol_ip_multicast_report_t *update = NULL;
+    ogs_sbi_request_t *request = NULL;
+    cJSON *body = NULL, *list = NULL, *item = NULL;
+    int n;
+
+    /* the triggers that the PCF provisions: a new list replaces the one before, a decision without the attribute leaves it */
+    decision = decision_of("{\"policyCtrlReqTriggers\":[\"5G_RG_JOIN\"]}");
+    CHECK(decision != NULL);
+    if (decision) {
+        smf_iptv_policy_triggers(sess, decision);
+        CHECK(sess->iptv.rg_join_trigger && !sess->iptv.rg_leave_trigger);
+        OpenAPI_sm_policy_decision_free(decision);
+    }
+    decision = decision_of("{\"sessRules\":{}}");
+    CHECK(decision != NULL);
+    if (decision) {
+        smf_iptv_policy_triggers(sess, decision);
+        CHECK(sess->iptv.rg_join_trigger && !sess->iptv.rg_leave_trigger);
+        OpenAPI_sm_policy_decision_free(decision);
+    }
+    decision = decision_of("{\"policyCtrlReqTriggers\":[\"5G_RG_LEAVE\",\"RE_TIMEOUT\"]}");
+    CHECK(decision != NULL);
+    if (decision) {
+        smf_iptv_policy_triggers(sess, decision);
+        CHECK(!sess->iptv.rg_join_trigger && sess->iptv.rg_leave_trigger);
+        OpenAPI_sm_policy_decision_free(decision);
+    }
+
+    /* a usage report with two flows joined (one group with two sources, one with none) and one flow left */
+    memset(&report, 0, sizeof(report));
+    report.presence = 1;
+    set_octet(&report.join_ip_muticast_information[0].ip_multicast_address, wire_group_232_1_2_3, sizeof(wire_group_232_1_2_3));
+    report.join_ip_muticast_information[0].presence = 1;
+    set_octet(&report.join_ip_muticast_information[0].source_ip_address[0], wire_source_10_0_0_1, sizeof(wire_source_10_0_0_1));
+    set_octet(&report.join_ip_muticast_information[0].source_ip_address[1], wire_source_10_0_0_2, sizeof(wire_source_10_0_0_2));
+    report.join_ip_muticast_information[1].presence = 1;
+    set_octet(&report.join_ip_muticast_information[1].ip_multicast_address, wire_group_ff3e_1234, sizeof(wire_group_ff3e_1234));
+    report.leave_ip_muticast_information[0].presence = 1;
+    set_octet(&report.leave_ip_muticast_information[0].ip_multicast_address, wire_group_239_9_9_9, sizeof(wire_group_239_9_9_9));
+
+    flows = smf_iptv_report_flows(&report, true);
+    CHECK(flows != NULL);
+    n = 0;
+    OpenAPI_list_for_each(flows, node) {
+        info = node->data;
+        if (n == 0) {
+            CHECK(info->ipv4_mul_addr && !strcmp(info->ipv4_mul_addr, "232.1.2.3"));
+            CHECK(info->src_ipv4_addr && !strcmp(info->src_ipv4_addr, "10.0.0.1"));
+            CHECK(!info->ipv6_mul_addr && !info->src_ipv6_addr);
+        } else if (n == 1) {
+            CHECK(info->ipv4_mul_addr && !strcmp(info->ipv4_mul_addr, "232.1.2.3"));
+            CHECK(info->src_ipv4_addr && !strcmp(info->src_ipv4_addr, "10.0.0.2"));
+        } else if (n == 2) {
+            CHECK(info->ipv6_mul_addr && !strcmp(info->ipv6_mul_addr, "ff3e::1234"));
+            CHECK(!info->src_ipv6_addr && !info->ipv4_mul_addr && !info->src_ipv4_addr);
+        }
+        n++;
+    }
+    CHECK(n == 3);
+    smf_iptv_mul_addr_infos_free(flows);
+
+    flows = smf_iptv_report_flows(&report, false);
+    CHECK(flows != NULL);
+    n = 0;
+    OpenAPI_list_for_each(flows, node) {
+        info = node->data;
+        CHECK(info->ipv4_mul_addr && !strcmp(info->ipv4_mul_addr, "239.9.9.9") && !info->src_ipv4_addr);
+        n++;
+    }
+    CHECK(n == 1);
+
+    /* the request to the PCF: a POST of the update of the SM policy, with the trigger and the flows */
+    sess->policy_association.resource_uri = ogs_strdup("http://127.0.0.9:7777/npcf-smpolicycontrol/v1/sm-policies/1");
+    update = ogs_calloc(1, sizeof(*update));
+    ogs_assert(update);
+    update->join = false;
+    update->infos = flows;
+    request = smf_npcf_smpolicycontrol_build_ip_multicast_update(sess, update);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(request->h.method && !strcmp(request->h.method, OGS_SBI_HTTP_METHOD_POST));
+        CHECK(request->h.uri && strstr(request->h.uri, "/sm-policies/1/update"));
+        body = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+        CHECK(body != NULL);
+        if (body) {
+            list = cJSON_GetObjectItem(body, "repPolicyCtrlReqTriggers");
+            CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+            item = list ? cJSON_GetArrayItem(list, 0) : NULL;
+            CHECK(item && cJSON_IsString(item) && !strcmp(item->valuestring, "5G_RG_LEAVE"));
+            list = cJSON_GetObjectItem(body, "mulAddrInfos");
+            CHECK(cJSON_IsArray(list) && cJSON_GetArraySize(list) == 1);
+            item = list ? cJSON_GetObjectItem(cJSON_GetArrayItem(list, 0), "ipv4MulAddr") : NULL;
+            CHECK(item && cJSON_IsString(item) && !strcmp(item->valuestring, "239.9.9.9"));
+            cJSON_Delete(body);
+        }
+        ogs_sbi_request_free(request);
+    }
+
+    /* a report that has no flow is not one of join and leave; one that has is, and without the PCF there is nothing to send */
+    memset(&report, 0, sizeof(report));
+    report.presence = 1;
+    CHECK(smf_iptv_report_join_leave(sess, &report) == false);
+    report.join_ip_muticast_information[0].presence = 1;
+    set_octet(&report.join_ip_muticast_information[0].ip_multicast_address, wire_group_232_1_2_3, sizeof(wire_group_232_1_2_3));
+    CHECK(smf_iptv_report_join_leave(sess, &report) == true);
+
+    smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -736,6 +884,7 @@ int main(void)
     test_pcc_rules_of_the_pcf();
     test_replacement_of_the_rules();
     test_modification_request();
+    test_join_and_leave_reports_to_the_pcf();
 
     printf("smf-iptv: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

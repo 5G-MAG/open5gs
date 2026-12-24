@@ -1880,6 +1880,9 @@ uint8_t smf_n4_handle_session_report_request(
             if (use_rep->urr_id.presence == 0)
                 continue;
             urr_id = use_rep->urr_id.u32;
+            /* the joins and the leaves of the 5G-RG (Usage Report Trigger IPMJL) go to the PCF; they are no usage of the Gy interface */
+            if (smf_iptv_report_join_leave(sess, use_rep))
+                continue;
             /* the report of a usage monitoring control instance of the PCF goes to the PCF, not to the Gy interface */
             if (um_usage_report(sess, urr_id, &use_rep->volume_measurement,
                         use_rep->duration_measurement.presence ?
