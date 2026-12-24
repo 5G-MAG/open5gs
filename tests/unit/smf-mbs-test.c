@@ -7112,6 +7112,65 @@ static void test_mb_upf_selection(void)
     smf_mbs_sess_release(b);
 }
 
+/*
+ * The MB-UPF is selected by the MBS service area too: a UPF whose configuration has TACs or NR cell IDs of the area is preferred, round
+ * robin among them, and a session whose area no UPF configuration names is selected as before.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.4: “The MB-SMF may select the MB-UPF based on the MBS service area.”
+ *
+ * TS 23.247 V19.3.0 clause 7.2.4.2.0: “The MB-SMF may select the MB-UPF based on the MBS service area.”
+ */
+static void test_50541ee9eb58_mb_upf_is_selected_by_the_service_area(void)
+{
+    ogs_pfcp_node_t n[3];
+    ogs_pfcp_node_t *saved = ogs_pfcp_self()->pfcp_node;
+    smf_mbs_sess_t *by_tac = make_session(NULL, "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000002\"}]}");
+    smf_mbs_sess_t *by_cell = make_session(NULL, "{\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"tac\":\"000007\"},\"cellList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"000000010\"}]}]}");
+    smf_mbs_sess_t *elsewhere = make_session(NULL, "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000063\"}]}");
+    int i, round, others = 0;
+
+    CHECK(by_tac && by_cell && elsewhere);
+    if (!by_tac || !by_cell || !elsewhere) return;
+    memset(n, 0, sizeof(n));
+    for (i = 0; i < 3; i++) {
+        n[i].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+        ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    }
+    n[0].num_of_tac = 1;
+    n[0].tac[0] = 5;
+    n[1].num_of_tac = 1;
+    n[1].tac[0] = 2;
+    n[2].num_of_nr_cell_id = 1;
+    n[2].nr_cell_id[0] = 0x10;
+    ogs_pfcp_self()->pfcp_node = NULL;
+
+    /* a TAC of the area: the UPF with that TAC, every time; a cell of the area: the UPF with that cell */
+    for (round = 0; round < 3; round++) {
+        smf_mbs_sess_select_upf(by_tac);
+        CHECK(by_tac->pfcp_node == &n[1]);
+        smf_mbs_sess_select_upf(by_cell);
+        CHECK(by_cell->pfcp_node == &n[2]);
+    }
+
+    /* an area that no UPF names: any associated UPF, in turn as before */
+    for (round = 0; round < 6; round++) {
+        smf_mbs_sess_select_upf(elsewhere);
+        others += (elsewhere->pfcp_node == &n[0]) + (elsewhere->pfcp_node == &n[1]) + (elsewhere->pfcp_node == &n[2]);
+    }
+    CHECK(others == 6);
+
+    for (i = 0; i < 3; i++)
+        ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    ogs_pfcp_self()->pfcp_node = saved;
+    by_tac->pfcp_node = NULL;
+    by_cell->pfcp_node = NULL;
+    elsewhere->pfcp_node = NULL;
+    smf_mbs_sess_release(by_tac);
+    smf_mbs_sess_release(by_cell);
+    smf_mbs_sess_release(elsewhere);
+}
+
 /* TS 23.247 V18.8.0 cl. 7.1.1.3: "Deployment of dynamic PCC is optional." The MB-SMF contacts a PCF only when the
  * operator enables it, and the action for MBS_POLICY_CONTEXT_DENIED has no default (TS 29.537 cl. 5.2.2.2.2: "based
  * on the internally configured failure actions"). */
@@ -20150,6 +20209,7 @@ int main(void)
     test_amf_takeover();
     test_amf_alternative_from_nrf();
     test_mb_upf_selection();
+    test_50541ee9eb58_mb_upf_is_selected_by_the_service_area();
     test_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();
     test_mbs_pcf_classify();
