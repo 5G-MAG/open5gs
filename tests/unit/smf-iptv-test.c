@@ -396,7 +396,7 @@ static void test_downlink_rules(void)
         ogs_pkbuf_free(pkbuf);
     smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
 
-    /* without a rule of the PCF the configuration decides: the default is that no group is allowed, so no DL PDR; "allow" allows any */
+    /* without a rule of the PCF no group is allowed, so no DL PDR: the groups are denied, whatever the configuration (the key default_access that allowed any is gone) */
     sess = make_session("iptv", true, true);
     qos_flow = smf_default_bearer_in_sess(sess);
     CHECK(smf_iptv_provision(sess, qos_flow) == true);
@@ -419,38 +419,6 @@ static void test_downlink_rules(void)
     if (pkbuf)
         ogs_pkbuf_free(pkbuf);
     smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
-
-    smf_iptv_config()->default_allow = true;
-    sess = make_session("iptv", true, true);
-    qos_flow = smf_default_bearer_in_sess(sess);
-    CHECK(smf_iptv_provision(sess, qos_flow) == true);
-    message = build_request(sess, &pkbuf);
-    CHECK(message != NULL);
-    if (message) {
-        const ogs_pfcp_session_establishment_request_t *req = &message->pfcp_session_establishment_request;
-        pdr_view_t v[8];
-        int i, n = control_pdrs(req, v, 8);
-
-        CHECK(n == 2);      /* IPMA for any group: one PDR for IGMP and one for MLD, with no IP Multicast Addressing Info */
-        for (i = 0; i < n; i++) {
-            CHECK(v[i].action == OGS_PFCP_APPLY_ACTION_IPMA);
-            infos_of(v[i].pdr, false, text, sizeof(text));
-            CHECK_STR(text, "");
-        }
-        for (i = 0; i < OGS_ARRAY_SIZE(req->create_pdr) && req->create_pdr[i].presence; i++) {
-            const ogs_pfcp_tlv_create_pdr_t *pdr = &req->create_pdr[i];
-
-            if (pdr->pdi.source_interface.u8 == OGS_PFCP_INTERFACE_CORE && pdr->pdi.ip_multicast_addressing_info[0].presence) {
-                infos_of(pdr, true, text, sizeof(text));
-                CHECK_STR(text, "any");
-            }
-        }
-        ogs_pfcp_message_free(message);
-    }
-    if (pkbuf)
-        ogs_pkbuf_free(pkbuf);
-    smf_ue_remove(smf_ue_find_by_id(sess->smf_ue_id));
-    smf_iptv_config()->default_allow = false;
 }
 
 /*

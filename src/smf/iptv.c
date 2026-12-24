@@ -30,8 +30,8 @@ void smf_iptv_config_final(void)
 /*
  * smf.iptv: the DNNs of the PDU sessions that are used for IPTV (a 5G-RG establishes a PDU session with a specific DNN for it), the
  * names of the pre-defined PDRs of the UPF for IGMP (none: an SDF filter) and for MLD (default "mld"), whether the UPF reports the joins
- * and the leaves (default true) and whether a group that no Multicast Access Control rule of the PCF names is allowed (default
- * deny: NOT_ALLOWED is the value of mulAccCtrl that applies when it has not been supplied).
+ * and the leaves (default true). A group that no Multicast Access Control rule of the PCF allows is not allowed: that is not a
+ * choice of the deployment, so smf.iptv.default_access, which could allow any group, is refused with a message that says so.
  * Basis: 3GPP TS 29.512 V19.7.0, clause 5.6.2.10.
  */
 int smf_iptv_parse_config(ogs_yaml_iter_t *iter)
@@ -84,16 +84,9 @@ int smf_iptv_parse_config(ogs_yaml_iter_t *iter)
         } else if (!strcmp(key, "join_leave_report")) {
             config.join_leave_report = ogs_yaml_iter_bool(&iptv_iter);
         } else if (!strcmp(key, "default_access")) {
-            const char *v = ogs_yaml_iter_value(&iptv_iter);
-
-            if (v && !strcmp(v, "allow")) {
-                config.default_allow = true;
-            } else if (v && !strcmp(v, "deny")) {
-                config.default_allow = false;
-            } else {
-                ogs_error("smf.iptv.default_access in '%s' is allow or deny", ogs_app()->file);
-                return OGS_ERROR;
-            }
+            ogs_error("smf.iptv.default_access in '%s' is not supported: a group that no PCC rule allows is not allowed",
+                    ogs_app()->file);
+            return OGS_ERROR;
         } else {
             ogs_error("unknown key `smf.iptv.%s`", key);
             return OGS_ERROR;
@@ -422,9 +415,9 @@ static void group_sets(smf_sess_t *sess, group_set_t *allow, group_set_t *deny)
             group_set_add_flow(rule->allowed ? allow : deny, rule->flow[j]);
     }
 
-    /* Without a rule of the PCF the groups follow the configuration: allowed or, as the default of mulAccCtrl, not allowed */
-    if (sess->iptv.num_of_rule == 0 && smf_iptv_config()->default_allow)
-        allow->any = true;
+    /* Why: without a rule of the PCF no group is allowed, as the default of mulAccCtrl is not allowed and the UPF adds the PDU session
+     * to a group only when the group is allowed.
+     * Basis: 3GPP TS 29.512 V19.7.0, clause 5.6.2.10. */
 }
 
 /* ---- the N4 rules --------------------------------------------------------------------------------------------------------- */

@@ -29,7 +29,6 @@ typedef struct smf_iptv_config_s {
     char        *igmp_predefined_pdr;       /* NULL: the PDR of IGMP has an SDF filter of IP protocol 2 */
     char        *mld_predefined_pdr;        /* the pre-defined PDR of MLD at the UPF */
     bool        join_leave_report;          /* a URR with the trigger IP multicast join/leave */
-    bool        default_allow;              /* the groups a session may join when the PCF has no Multicast Access Control rule */
 } smf_iptv_config_t;
 
 typedef struct smf_iptv_access_rule_s {
