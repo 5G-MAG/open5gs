@@ -16357,6 +16357,7 @@ static smf_mbs_sess_t *chf_test_open(const char *answer_features, const char *an
 #define CHF_RAN2 "{\"gNbId\":{\"bitLength\":22,\"gNBValue\":\"000002\"},\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}"
 #define CHF_AMF_ID "0b9d3a4e-5f6c-4a7b-8c9d-0e1f2a3b4c5d"
 #define CHF_UPF_ID "7c1e2f30-4a5b-4c6d-9e7f-8091a2b3c4d5"
+#define CHF_PSA_UPF_ID "2d4a6f80-1b3c-4e5f-8a9b-0c1d2e3f4a5b"
 
 static cJSON *jobj(cJSON *object, const char *key)
 {
@@ -16519,15 +16520,14 @@ static void test_880558c85a07_the_activity_status_of_a_multicast_session_is_repo
     smf_mbs_chf_set_sender(NULL);
 }
 
-/* Cases 65e038dc6079 and 1b0d4511ab50: the MB-UPF is named in the usage and in the service area, when the MB-SMF knows its
- * NF instance ID (smf.mbsCharging.mbUpfId); a value that is no NF instance ID is refused.
+/* Case 65e038dc6079: the MB-UPF is named in the usage, when the MB-SMF knows its NF instance ID (smf.mbsCharging.mbUpfId); a value
+ * that is no NF instance ID is refused. The MB-UPF is not one of the UPFs of the service area.
  * TS 32.291 V19.7.0 Table 6.1.6.2.14.3-1: “mBUPFID | NfInstanceId | OC | 0..1 | identifier of MB-UPF |”
- * TS 32.291 V19.7.0 Table 6.1.6.2.14.7-1: “uPFIDs | array(NfInstanceId) | OC | 0..N | list of UPF identifiers. |”
  * TS 32.279 V19.0.0 Table 6.1.1.2-1: “MB-UPF ID | OC | This field holds the MB-UPF identifier used to identify the MB-UPF. This field shall only be included when used units are reported per MB-UPF.” */
-static void test_65e038dc6079_1b0d4511ab50_the_mb_upf_is_named(void)
+static void test_65e038dc6079_the_mb_upf_is_named(void)
 {
     smf_mbs_sess_t *mbs_sess;
-    cJSON *usage, *ids;
+    cJSON *usage;
 
     CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
     smf_mbs_chf_set_sender(chf_test_sender);
@@ -16541,7 +16541,6 @@ static void test_65e038dc6079_1b0d4511ab50_the_mb_upf_is_named(void)
     mbs_sess = chf_ie_session(false);
     if (!mbs_sess) return;
     chf_ie_open(mbs_sess);
-    CHECK(jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "uPFIDs") == NULL);
     chf_ie_terminate(mbs_sess);
     usage = cJSON_GetArrayItem(jobj(chf_test.body, "multipleUnitUsage"), 0);
     CHECK(usage != NULL && jobj(usage, "mBUPFID") == NULL);
@@ -16551,14 +16550,68 @@ static void test_65e038dc6079_1b0d4511ab50_the_mb_upf_is_named(void)
     mbs_sess = chf_ie_session(false);
     if (!mbs_sess) return;
     chf_ie_open(mbs_sess);
-    ids = jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "uPFIDs");
-    CHECK(cJSON_GetArraySize(ids) == 1);
-    CHECK_STR(CHF_UPF_ID, cJSON_GetArrayItem(ids, 0) ? cJSON_GetArrayItem(ids, 0)->valuestring : NULL);
+    /* the MB-UPF is no UPF that has a tunnel with the MB-UPF: the service area does not list it */
+    CHECK(jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "uPFIDs") == NULL);
     chf_ie_terminate(mbs_sess);
     usage = cJSON_GetArrayItem(jobj(chf_test.body, "multipleUnitUsage"), 0);
     CHECK_STR(CHF_UPF_ID, jobj(usage, "mBUPFID") ? jobj(usage, "mBUPFID")->valuestring : NULL);
     smf_mbs_sess_release(mbs_sess);
     CHECK(smf_mbs_chf_set_mb_upf_id(NULL));
+    smf_mbs_chf_set_sender(NULL);
+}
+
+/* Case 1b0d4511ab50: the service area lists the UPFs that have established an N19mb tunnel with the MB-UPF for the session, by their NF
+ * instance IDs (smf.mbsCharging.upfIds by the PFCP address of the UPF); a UPF without a configured ID is not named, and nothing is made up.
+ * TS 32.279 V19.0.0 clause 5.1.3: “or a list of gNBs and UPFs that have established tunnels with MB-UPFs (clause 6.9 of TS 23.247 [9]).”
+ * TS 32.291 V19.7.0 Table 6.1.6.2.14.7-1: “uPFIDs | array(NfInstanceId) | OC | 0..N | list of UPF identifiers. |” */
+static void test_1b0d4511ab50_the_upfs_with_n19mb_tunnels_are_in_the_service_area(void)
+{
+    static ogs_pfcp_node_t psa_1, psa_2;
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_n19mb_upf_t *upf;
+    cJSON *ids;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+
+    /* an address that is none, and an ID that is none, are refused */
+    CHECK(!smf_mbs_chf_add_upf_id("not an address", CHF_UPF_ID));
+    CHECK(!smf_mbs_chf_add_upf_id("127.0.0.8", "psa-upf"));
+    CHECK(smf_mbs_chf_add_upf_id("127.0.0.8", CHF_PSA_UPF_ID));
+    CHECK(smf_mbs_chf_set_mb_upf_id(CHF_UPF_ID));
+
+    CHECK(ogs_addaddrinfo(&psa_1.addr_list, AF_INET, "127.0.0.8", 8805, 0) == OGS_OK);
+    CHECK(ogs_addaddrinfo(&psa_2.addr_list, AF_INET, "127.0.0.9", 8805, 0) == OGS_OK);
+
+    /* no tunnel: no UPF is listed, the MB-UPF is not either */
+    mbs_sess = chf_ie_session(true);
+    if (!mbs_sess) return;
+    chf_ie_open(mbs_sess);
+    CHECK(jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "uPFIDs") == NULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* two UPFs with a tunnel, one of them with an ID: only that one is named */
+    mbs_sess = chf_ie_session(true);
+    if (!mbs_sess) return;
+    upf = ogs_calloc(1, sizeof(*upf));
+    upf->node = &psa_1;
+    upf->teid = 0x11;
+    ogs_list_add(&mbs_sess->n19mb_upf_list, upf);
+    upf = ogs_calloc(1, sizeof(*upf));
+    upf->node = &psa_2;
+    upf->teid = 0x12;
+    ogs_list_add(&mbs_sess->n19mb_upf_list, upf);
+    chf_ie_open(mbs_sess);
+    ids = jobj(jobj(jobj(chf_test.body, "mBSSessionChargingInformation"), "serviceArea"), "uPFIDs");
+    CHECK(cJSON_GetArraySize(ids) == 1);
+    CHECK_STR(CHF_PSA_UPF_ID, cJSON_GetArrayItem(ids, 0) ? cJSON_GetArrayItem(ids, 0)->valuestring : NULL);
+    smf_mbs_sess_release(mbs_sess);
+
+    smf_mbs_chf_clear_upf_ids();
+    CHECK(smf_mbs_chf_set_mb_upf_id(NULL));
+    ogs_freeaddrinfo(psa_1.addr_list);
+    ogs_freeaddrinfo(psa_2.addr_list);
     smf_mbs_chf_set_sender(NULL);
 }
 
@@ -21350,7 +21403,8 @@ int main(void)
     test_mbs_chf_charging_id();
     test_47eaa1086ac3_the_charging_information_names_the_serving_amf();
     test_880558c85a07_the_activity_status_of_a_multicast_session_is_reported();
-    test_65e038dc6079_1b0d4511ab50_the_mb_upf_is_named();
+    test_65e038dc6079_the_mb_upf_is_named();
+    test_1b0d4511ab50_the_upfs_with_n19mb_tunnels_are_in_the_service_area();
     test_b29913f2e49c_the_ran_nodes_of_the_session_are_in_the_service_area();
     test_mbs_chf_abort_and_release();
     test_mbs_chf_wiring();

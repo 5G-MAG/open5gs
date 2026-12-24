@@ -1317,6 +1317,47 @@ int smf_context_parse_config(void)
                             /* Why: a PFCP peer has no NF instance ID, which the charging data names the MB-UPF by.
                              * Basis: 3GPP TS 32.291 V19.7.0, clause 6.1.6.2.14.3. */
                             mb_upf_id = ogs_yaml_iter_value(&charging_iter);
+                        } else if (!strcmp(charging_key, "upfIds")) {
+                            /* Why: a PFCP peer has no NF instance ID, which the uPFIDs of the charging data name a UPF that has an
+                             * N19mb tunnel with the MB-UPF by.
+                             * Basis: 3GPP TS 32.291 V19.7.0, clause 6.1.6.2.14.7. */
+                            ogs_yaml_iter_t upf_array, upf_iter;
+
+                            smf_mbs_chf_clear_upf_ids();
+                            ogs_yaml_iter_recurse(&charging_iter, &upf_array);
+                            do {
+                                const char *upf_address = NULL, *upf_id = NULL;
+
+                                if (ogs_yaml_iter_type(&upf_array) == YAML_MAPPING_NODE) {
+                                    memcpy(&upf_iter, &upf_array, sizeof(ogs_yaml_iter_t));
+                                } else if (ogs_yaml_iter_type(&upf_array) == YAML_SEQUENCE_NODE) {
+                                    if (!ogs_yaml_iter_next(&upf_array))
+                                        break;
+                                    ogs_yaml_iter_recurse(&upf_array, &upf_iter);
+                                } else if (ogs_yaml_iter_type(&upf_array) == YAML_SCALAR_NODE) {
+                                    break;
+                                } else
+                                    ogs_assert_if_reached();
+
+                                while (ogs_yaml_iter_next(&upf_iter)) {
+                                    const char *upf_key = ogs_yaml_iter_key(&upf_iter);
+                                    ogs_assert(upf_key);
+                                    if (!strcmp(upf_key, "address")) {
+                                        upf_address = ogs_yaml_iter_value(&upf_iter);
+                                    } else if (!strcmp(upf_key, "id")) {
+                                        upf_id = ogs_yaml_iter_value(&upf_iter);
+                                    } else {
+                                        ogs_error("unknown key `smf.mbsCharging.upfIds.%s`", upf_key);
+                                        return OGS_ERROR;
+                                    }
+                                }
+                                if (!smf_mbs_chf_add_upf_id(upf_address, upf_id)) {
+                                    ogs_error("`smf.mbsCharging.upfIds` [address: %s, id: %s] is not acceptable: the PFCP "
+                                            "address of the UPF and its NF instance ID (a UUID)",
+                                            upf_address ? upf_address : "", upf_id ? upf_id : "");
+                                    return OGS_ERROR;
+                                }
+                            } while (ogs_yaml_iter_type(&upf_array) == YAML_SEQUENCE_NODE);
                         } else if (!strcmp(charging_key, "chf")) {
                             ogs_yaml_iter_t chf_iter;
 
