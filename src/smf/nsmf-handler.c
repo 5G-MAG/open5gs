@@ -27,6 +27,7 @@
 #include "nudm-handler.h"
 #include "nsmf-handler.h"
 #include "mbs-indiv.h"
+#include "mbs-qosflow.h"
 
 bool smf_nsmf_handle_create_sm_context(
     smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
@@ -659,6 +660,17 @@ bool smf_nsmf_handle_update_sm_context(
         SmContextUpdateData->_5g_mm_cause_value;
     sess->nsmf_param.cause = SmContextUpdateData->cause;
 
+    /*
+     * The AMF has the user plane resources of the PDU session over 3GPP access released locally (a registration or a notification response
+     * of the UE shows that they are not there): the PDU session is no longer reached over 3GPP access, so the UE is removed from the
+     * multicast MBS sessions it joined with it, and the QoS flows dedicated for multicast go.
+     * Basis: 3GPP TS 24.501 V19.9.0, clauses 5.5.1.3.4 and 5.6.3.3.
+     */
+    if (SmContextUpdateData->ma_release_ind == OpenAPI_ma_release_indication_REL_MAPDU_OVER_3GPP) {
+        smf_sess_leave_mbs_sessions(sess);
+        smf_mbs_assoc_flows_remove_all(sess);
+    }
+
     if (SmContextUpdateData->n1_sm_msg) {
         n1SmMsg = SmContextUpdateData->n1_sm_msg;
         if (!n1SmMsg || !n1SmMsg->content_id) {
@@ -1144,6 +1156,13 @@ bool smf_nsmf_handle_update_sm_context(
         sess->amf_nf_id = ogs_strdup(SmContextUpdateData->serving_nf_id);
         ogs_assert(sess->amf_nf_id);
 
+        memset(&sendmsg, 0, sizeof(sendmsg));
+        response = ogs_sbi_build_response(
+            &sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    } else if (SmContextUpdateData->ma_release_ind) {
+        /* the release of one access of an MA PDU session has nothing more for this SMF, which has no MA PDU session: the AMF is answered */
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(
             &sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);

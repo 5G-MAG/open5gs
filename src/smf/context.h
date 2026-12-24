@@ -1359,6 +1359,8 @@ void smf_sess_set_paging_n1n2message_location(
         smf_sess_t *sess, char *n1n2message_location);
 
 void smf_sess_remove(smf_sess_t *sess);
+/* The UE is removed from the multicast MBS sessions that the PDU session joined (the PDU session stays) */
+void smf_sess_leave_mbs_sessions(smf_sess_t *sess);
 void smf_sess_remove_all(smf_ue_t *smf_ue);
 
 smf_sess_t *smf_sess_find(uint32_t index);

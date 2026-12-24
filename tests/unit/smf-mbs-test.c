@@ -16413,6 +16413,46 @@ static void test_0b4b899bfcb2_removal_carries_the_updated_service_area(void)
     indiv_fixture_final(&f);
 }
 
+/* TS 24.501 V19.9.0 clause 5.6.3.3: “If the MA PDU session is associated with one or more MBS sessions, the SMF shall consider the UE as removed from the associated MBS sessions.”
+ * TS 24.501 V19.9.0 clause 5.5.1.3.4: “If the REGISTRATION REQUEST message is sent over 3GPP access and the MA PDU session is associated with one or more multicast MBS sessions, the SMF shall consider the UE as removed from the associated multicast MBS sessions; and”
+ * TS 29.502 V19.8.0 clause 6.1.6.2.4: “When present, it indicates the access to be released.”
+ * The AMF asks for the release of the 3GPP access of the PDU session (maReleaseInd): the UE is removed from the multicast MBS sessions that the
+ * PDU session joined and its QoS flows dedicated for multicast go, the PDU session stays and the AMF is answered with 204; the release of the
+ * non-3GPP access takes nothing from the multicast sessions (the UE joined them over the 3GPP access). */
+static void test_92b9a79f250b_release_of_the_3gpp_access_removes_the_ue_from_multicast_sessions(void)
+{
+    indiv_fixture_t f;
+    OpenAPI_sm_context_update_data_t data;
+    ogs_sbi_message_t message;
+
+    cons_env_begin();
+    indiv_fixture_init(&f);
+    qosflow_session_arp(f.sess);
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_sess, f.sess->id));
+
+    memset(&data, 0, sizeof(data));
+    memset(&message, 0, sizeof(message));
+    message.SmContextUpdateData = &data;
+
+    data.ma_release_ind = OpenAPI_ma_release_indication_REL_MAPDU_OVER_N3GPP;
+    CHECK(smf_nsmf_handle_update_sm_context(f.sess, (ogs_sbi_stream_t *)&cons_stream, &message));
+    CHECK(cons_answer.count == 1 && cons_answer.response && cons_answer.response->status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_sess, f.sess->id));
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 2);
+
+    cons_answer_reset();
+    data.ma_release_ind = OpenAPI_ma_release_indication_REL_MAPDU_OVER_3GPP;
+    CHECK(smf_nsmf_handle_update_sm_context(f.sess, (ogs_sbi_stream_t *)&cons_stream, &message));
+    CHECK(cons_answer.count == 1 && cons_answer.response && cons_answer.response->status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_sess, f.sess->id));
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 0 && ogs_list_empty(&f.sess->mbs_assoc_flow_list));
+
+    indiv_fixture_final(&f);
+    cons_env_end();
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -16578,6 +16618,7 @@ int main(void)
     test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
     test_68f01e07cedf_rejected_qos_flow_is_released();
     test_0b4b899bfcb2_removal_carries_the_updated_service_area();
+    test_92b9a79f250b_release_of_the_3gpp_access_removes_the_ue_from_multicast_sessions();
     test_mbs_security_nas_container();
     test_mbs_start_time();
     test_context_status_consumer_request();

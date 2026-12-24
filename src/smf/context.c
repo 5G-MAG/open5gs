@@ -2617,7 +2617,7 @@ void smf_sess_set_paging_n1n2message_location(
 
 /* The PDU session goes, so the UE is removed from the multicast MBS sessions it joined with it.
  * Basis: 3GPP TS 24.501 V19.8.0, clause 5.6.1.4.1. */
-static void smf_sess_leave_mbs_sessions(smf_sess_t *sess)
+void smf_sess_leave_mbs_sessions(smf_sess_t *sess)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
 
