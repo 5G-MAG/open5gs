@@ -24,6 +24,7 @@
 #include "ngap-path.h"
 #include "mbs-indiv.h"
 #include "mbs-mobility.h"
+#include "mbs-removal.h"
 
 /*
  * TS 38.413 V19.1.0 clause 9.3.1.267: the NG-RAN node tells per QoS flow whether the ECN marking or congestion information reporting
@@ -224,6 +225,26 @@ static void handle_pdu_set_indicator_handover(smf_sess_t *sess, struct NGAP_Prot
     }
 }
 
+/*
+ * The QoS flows that the NG-RAN node rejected (it failed to set them up or to add them): the SMF releases those that are dedicated for
+ * multicast, and tells the UE once the answer is handled (smf_mbs_removal_release_flows()). The DL PDRs of the MBS session's data that went
+ * over such a flow are given the default QoS flow by the next sync of the PDU session with the MBS session (smf_mbs_indiv_ngran_support()).
+ * Basis: 3GPP TS 23.502 V19.10.0, clauses 4.3.2.2.1 and 4.3.3.2.
+ */
+static bool release_rejected_assoc_flows(smf_sess_t *sess, NGAP_QosFlowListWithCause_t *list)
+{
+    bool released = false;
+    int i;
+
+    for (i = 0; list && i < OGS_ASN_LIST_COUNT(list); i++) {
+        NGAP_QosFlowWithCauseItem_t *item = OGS_ASN_LIST_GET(list, i);
+
+        if (item && smf_mbs_assoc_flow_rejected(sess, item->qosFlowIdentifier))
+            released = true;
+    }
+    return released;
+}
+
 int ngap_handle_pdu_session_resource_setup_response_transfer(
         smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *pkbuf)
 {
@@ -237,6 +258,7 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
 
     bool far_update = false;
     int num_of_qos_flow_modified = 0;
+    bool assoc_released = false;
 
     NGAP_PDUSessionResourceSetupResponseTransfer_t message;
 
@@ -272,6 +294,7 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
 
     handle_l4s_status_ext(sess, message.iE_Extensions, true);
     handle_pdu_set_indicator_ext(sess, message.iE_Extensions, true);
+    assoc_released = release_rejected_assoc_flows(sess, message.qosFlowFailedToSetupList);
     smf_mbs_indiv_ngran_support_level(sess, smf_mbs_ngran_support_level_in_extensions(
                 message.iE_Extensions, SMF_MBS_SUPPORT_SETUP_RESPONSE));
 
@@ -524,6 +547,8 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
 
     rv = OGS_OK;
 cleanup:
+    if (assoc_released && rv == OGS_OK)
+        smf_mbs_removal_release_flows(sess);
     ogs_asn_free(
             &asn_DEF_NGAP_PDUSessionResourceSetupResponseTransfer, &message);
     return rv;
@@ -771,6 +796,7 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
     smf_ue_t *smf_ue = NULL;
     smf_bearer_t *qos_flow = NULL;
     int rv, i, num_of_assoc = 0;
+    bool assoc_released = false;
 
     ogs_pfcp_far_t *dl_far = NULL;
 
@@ -801,6 +827,7 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
 
     handle_l4s_status_ext(sess, message.iE_Extensions, false);
     handle_pdu_set_indicator_ext(sess, message.iE_Extensions, false);
+    assoc_released = release_rejected_assoc_flows(sess, message.qosFlowFailedToAddOrModifyList);
     smf_mbs_indiv_ngran_support_level(sess, smf_mbs_ngran_support_level_in_extensions(
                 message.iE_Extensions, SMF_MBS_SUPPORT_MODIFY_RESPONSE));
 
@@ -927,6 +954,8 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
     rv = OGS_OK;
 
 cleanup:
+    if (assoc_released && rv == OGS_OK)
+        smf_mbs_removal_release_flows(sess);
     ogs_asn_free(
             &asn_DEF_NGAP_PDUSessionResourceModifyResponseTransfer, &message);
     return rv;

@@ -57,6 +57,10 @@ typedef struct smf_n1_n2_message_transfer_param_s {
  * PDU SESSION MODIFICATION COMMAND with the decision "Remove UE from multicast MBS session"). Like the security update it has no N2 SM
  * information in this SMF, and the response handling is the one of the other pushes with nothing waiting on a stream. */
 #define SMF_MBS_UE_REMOVAL                              10
+/* TS 23.502 cl.4.3.3.2: the N1 SM container the SMF pushes to a UE when the NG-RAN node rejected QoS flows dedicated for multicast (a PDU
+ * SESSION MODIFICATION COMMAND that deletes them). No N2 SM information goes with it (the NG-RAN node has not got the flows), and the
+ * response handling is the one of the other pushes with nothing waiting on a stream. */
+#define SMF_MBS_QOS_FLOW_RELEASE                        11
     int state;
 
     ogs_pkbuf_t *n1smbuf;

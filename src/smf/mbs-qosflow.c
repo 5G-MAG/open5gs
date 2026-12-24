@@ -211,6 +211,25 @@ int smf_mbs_assoc_flows_leave(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
     return to_delete;
 }
 
+bool smf_mbs_assoc_flow_rejected(smf_sess_t *sess, uint8_t qfi)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+
+    ogs_assert(sess);
+
+    flow = smf_mbs_assoc_flow_find_by_qfi(sess, qfi);
+    if (!flow || flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE)
+        return false;
+
+    ogs_warn("[%d] The NG-RAN node rejected the QoS flow dedicated for multicast [QFI:%d]: the SMF releases it", sess->psi, qfi);
+    if (flow->state == SMF_MBS_ASSOC_FLOW_TO_CREATE) {
+        flow_free(sess, flow);
+        return false;
+    }
+    flow->state = SMF_MBS_ASSOC_FLOW_TO_DELETE;
+    return true;
+}
+
 void smf_mbs_assoc_flows_confirm(smf_sess_t *sess)
 {
     smf_mbs_assoc_flow_t *flow = NULL, *next = NULL;

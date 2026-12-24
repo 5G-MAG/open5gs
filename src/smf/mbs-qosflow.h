@@ -71,6 +71,11 @@ int smf_mbs_assoc_flows_join_cons(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_
  * others are to be deleted. Returns the number of flows that are to be deleted. */
 int smf_mbs_assoc_flows_leave(smf_sess_t *sess, const ogs_tmgi_t *tmgi);
 
+/* The NG-RAN node rejected the QoS flow with the QFI (it failed to set it up or to add it): a flow dedicated for multicast is released, the UE is
+ * to be told (the flow is to be deleted; one that no message has given the UE is freed at once). Returns true when the flow is to be deleted.
+ * Basis: 3GPP TS 23.502 V19.10.0, clauses 4.3.2.2.1 and 4.3.3.2. */
+bool smf_mbs_assoc_flow_rejected(smf_sess_t *sess, uint8_t qfi);
+
 smf_mbs_assoc_flow_t *smf_mbs_assoc_flow_find(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi);
 smf_mbs_assoc_flow_t *smf_mbs_assoc_flow_find_by_qfi(smf_sess_t *sess, uint8_t qfi);
 int smf_mbs_assoc_flows_count(smf_sess_t *sess, smf_mbs_assoc_flow_state_e state);

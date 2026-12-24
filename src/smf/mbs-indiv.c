@@ -408,6 +408,23 @@ static void join_left(smf_mbs_sess_t *mbs_sess, smf_mbs_join_t *join)
         smf_mbs_indiv_left(sess, mbs_sess);
 }
 
+/* Whether a DL PDR of the MBS session's data has the QER of an associated QoS flow that the PDU session no longer has (the NG-RAN node
+ * rejected it): the PDRs are given again, the data of that multicast QoS flow goes over the default QoS flow. */
+static bool stale_qers(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    int i, n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+
+    for (i = 0; i < n; i++) {
+        ogs_pfcp_qer_t *qer = smf_mbs_indiv_own_qer(sess, pdrs[i]);
+        smf_mbs_assoc_flow_t *flow = qer ? smf_mbs_assoc_flow_find_by_qfi(sess, qer->qfi) : NULL;
+
+        if (qer && (!flow || flow->state == SMF_MBS_ASSOC_FLOW_TO_DELETE))
+            return true;
+    }
+    return false;
+}
+
 static void sync_join(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_join_t *join = smf_mbs_sess_find_join(mbs_sess, sess->id);
@@ -424,7 +441,7 @@ static void sync_join(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
             join->n4_pending = true;
             join->n4_associated = true;
         }
-    } else if (!wanted && join->n4_associated) {
+    } else if ((!wanted || stale_qers(sess, mbs_sess)) && join->n4_associated) {
         if (sess->pfcp_node && sess->upf_n4_seid &&
                 smf_5gc_pfcp_send_mbs_association_request(sess, mbs_sess, false) == OGS_OK)
             join->n4_pending = true;

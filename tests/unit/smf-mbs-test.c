@@ -34,6 +34,7 @@
 #include "nmbsmf-handler.h"
 #include "namf-build.h"
 #include "namf-handler.h"
+#include "ngap-handler.h"
 #include "nmbsmf-handler.h"
 #include "mbs-update.h"
 #include "mbs-security.h"
@@ -16193,6 +16194,157 @@ static void test_tmgi_expiry_releases_its_sessions(void)
     ogs_free(live_id.mbs_service_id);
 }
 
+/* TS 23.502 V19.10.0 clause 4.3.2.2.1: “If the list of rejected QFI(s) is included in N2 SM information, the SMF shall release the rejected QFI(s) associated QoS profiles.”
+ * TS 23.502 V19.10.0 clause 4.3.3.2: “If the (R)AN rejects QFI(s), the SMF is responsible of updating the QoS rules and QoS Flow level QoS parameters if needed for the QoS Flow(s) associated with the QoS rule(s) in the UE accordingly, i.e. the SMF shall trigger a separate NAS PDU Session Modification procedure after step 11 to align the SM context of this PDU Session in UE.”
+ * A PDU session with the two QoS flows dedicated for multicast of a session, individually delivered (a DL PDR with the QER of each flow), whose
+ * NG-RAN node rejects the first of them in the PDU Session Resource Modify Response Transfer: the flow is released (the PDU session keeps
+ * the other), the UE is told in a PDU SESSION MODIFICATION COMMAND of the SMF's own that deletes it (PTI not assigned, no Received MBS
+ * container, no N2 SM information), and the DL PDRs are given again, the data of that multicast QoS flow going over the default QoS flow
+ * (its QER) and the other over its flow's QER. A flow that no message has given the UE goes without a command. */
+static void test_68f01e07cedf_rejected_qos_flow_is_released(void)
+{
+    indiv_fixture_t f;
+    smf_mbs_join_t *join;
+    smf_mbs_assoc_flow_t *assoc[2];
+    smf_bearer_t *bearer;
+    ogs_sockaddr_t addr;
+    ogs_pfcp_xact_t *xact, *next;
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    NGAP_PDUSessionResourceModifyResponseTransfer_t message;
+    NGAP_QosFlowWithCauseItem_t *item;
+    ogs_pkbuf_t *transfer, *copy;
+    ogs_nas_5gs_message_t nas;
+    uint8_t qfi[QOSFLOW_MAX], code[QOSFLOW_MAX], five_qi[QOSFLOW_MAX];
+    uint8_t rejected_qfi, kept_qfi;
+    int i, n, own, n_pdrs_before;
+
+    cons_env_begin();
+    indiv_fixture_init(&f);
+    bearer = smf_default_bearer_in_sess(f.sess);
+    memset(&addr, 0, sizeof(addr));
+    addr.ogs_sa_family = AF_INET;
+    addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin.sin_port = htobe16(8805);
+    f.node.addr_list = &addr;
+    n_pdrs_before = ogs_list_count(&f.sess->pfcp.pdr_list);
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+
+    qosflow_session_arp(f.sess);
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    assoc[0] = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.qfi[0]);
+    assoc[1] = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.qfi[1]);
+    CHECK(assoc[0] != NULL && assoc[1] != NULL && bearer != NULL);
+    if (!assoc[0] || !assoc[1] || !bearer) {
+        smf_mbs_removal_set_sender(NULL);
+        ogs_pfcp_xact_final();
+        f.node.addr_list = NULL;
+        indiv_fixture_final(&f);
+        cons_env_end();
+        return;
+    }
+    rejected_qfi = assoc[0]->qfi;
+    kept_qfi = assoc[1]->qfi;
+
+    /* the UE and the NG-RAN node have the flows (the COMMAND went), the NG-RAN node does not support MBS: the association is on its way,
+     * then answered */
+    smf_mbs_assoc_flows_confirm(f.sess);
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    join = smf_mbs_sess_find_join(f.mbs_sess, f.sess->id);
+    CHECK(join != NULL && join->n4_associated);
+    CHECK(ogs_list_count(&f.node.local_list) == 1);
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    n = smf_mbs_indiv_find_pdrs(f.sess, f.mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+    CHECK(n == 2);
+    for (i = 0, own = 0; i < n; i++)
+        if (smf_mbs_indiv_own_qer(f.sess, pdrs[i]))
+            own++;
+    CHECK(own == 2);
+
+    /* the NG-RAN node answers the modification with the first flow failed to add: the flow is released, the UE told, the PDRs given again */
+    memset(&message, 0, sizeof(message));
+    message.qosFlowFailedToAddOrModifyList = CALLOC(1, sizeof(*message.qosFlowFailedToAddOrModifyList));
+    item = CALLOC(1, sizeof(*item));
+    item->qosFlowIdentifier = rejected_qfi;
+    item->cause = CALLOC(1, sizeof(*item->cause));
+    item->cause->present = NGAP_Cause_PR_radioNetwork;
+    item->cause->choice.radioNetwork = NGAP_CauseRadioNetwork_unspecified;
+    ASN_SEQUENCE_ADD(&message.qosFlowFailedToAddOrModifyList->list, item);
+    /* encoding frees the message */
+    transfer = ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceModifyResponseTransfer, &message);
+    CHECK(transfer != NULL);
+    if (transfer) {
+        CHECK(ngap_handle_pdu_session_resource_modify_response_transfer(f.sess, (ogs_sbi_stream_t *)&cons_stream, transfer) == OGS_OK);
+        ogs_pkbuf_free(transfer);
+    }
+
+    /* the NG-RAN node's answer is answered, and the PDU session keeps one flow */
+    CHECK(cons_answer.count == 1 && cons_answer.response && cons_answer.response->status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_mbs_assoc_flow_find_by_qfi(f.sess, rejected_qfi) == NULL);
+    CHECK(smf_mbs_assoc_flow_find_by_qfi(f.sess, kept_qfi) == assoc[1] && assoc[1]->state == SMF_MBS_ASSOC_FLOW_ACTIVE);
+
+    /* the UE is told: a COMMAND that deletes the flow and has nothing of MBS, no N2 SM information with it */
+    CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_QOS_FLOW_RELEASE);
+    CHECK(removal_sent.n1 != NULL && removal_sent.n2 == NULL);
+    n = qosflow_descriptions_raw(removal_sent.n1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND, qfi, code, five_qi, QOSFLOW_MAX);
+    CHECK(n == 1 && code[0] == OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION && qfi[0] == rejected_qfi);
+    copy = removal_sent.n1 ? ogs_pkbuf_copy(removal_sent.n1) : NULL;
+    memset(&nas, 0, sizeof(nas));
+    CHECK(copy != NULL && ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+    CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+            nas.gsm.h.procedure_transaction_identity == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED &&
+            !(nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT));
+    if (copy)
+        ogs_pkbuf_free(copy);
+
+    /* the DL PDRs: dissociated, and given again once the UPF answered, the first multicast flow over the default QER and the other over the QER
+     * of its associated flow */
+    CHECK(ogs_list_count(&f.node.local_list) == 2);
+    xact = ogs_list_last(&f.node.local_list);
+    CHECK(xact != NULL && xact->modify_flags == OGS_PFCP_MODIFY_MBS_DISSOCIATE);
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs_before);
+    CHECK(join != NULL && !join->n4_associated && join->n4_pending);
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(join != NULL && join->n4_associated);
+    CHECK(ogs_list_count(&f.node.local_list) == 3);
+    n = smf_mbs_indiv_find_pdrs(f.sess, f.mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+    CHECK(n == 2);
+    for (i = 0; i < n; i++) {
+        if (pdrs[i]->qfi == f.qfi[0])
+            CHECK(pdrs[i]->qer == bearer->qer && smf_mbs_indiv_own_qer(f.sess, pdrs[i]) == NULL);
+        else
+            CHECK(smf_mbs_indiv_own_qer(f.sess, pdrs[i]) != NULL && pdrs[i]->qer->qfi == kept_qfi);
+    }
+
+    /* a later join gives the flow again; rejected before any message gave it to the UE, it goes at once and nothing is sent */
+    removal_reset();
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 1);
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) == 1);
+    {
+        smf_mbs_assoc_flow_t *again = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.qfi[0]);
+
+        CHECK(again != NULL && !smf_mbs_assoc_flow_rejected(f.sess, again ? again->qfi : 0));
+    }
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) == 0 && !smf_mbs_removal_release_flows(f.sess));
+    CHECK(removal_sent.count == 0);
+
+    /* the UE leaves: the PDRs go, then the PDU session */
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(smf_mbs_sess_remove_joined_ue(f.mbs_sess, f.sess->id));
+    smf_mbs_assoc_flows_leave(f.sess, f.mbs_sess->tmgi);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    indiv_fixture_final(&f);
+    ogs_list_for_each_safe(&f.node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    f.node.addr_list = NULL;
+    ogs_pfcp_xact_final();
+    cons_env_end();
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -16356,6 +16508,7 @@ int main(void)
     test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multicast();
     test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows();
     test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
+    test_68f01e07cedf_rejected_qos_flow_is_released();
     test_mbs_security_nas_container();
     test_mbs_start_time();
     test_context_status_consumer_request();

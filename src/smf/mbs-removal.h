@@ -59,6 +59,10 @@ int smf_mbs_removal_up_activated(smf_sess_t *sess);
 void smf_mbs_removal_forget(ogs_pool_id_t sess_id);
 void smf_mbs_removal_final(void);
 
+/* The NG-RAN node rejected QoS flows dedicated for multicast of the PDU session (smf_mbs_assoc_flow_rejected() marked them): the UE is told to
+ * delete them in a PDU SESSION MODIFICATION COMMAND of the SMF's own. Returns false when there is no flow to delete. */
+bool smf_mbs_removal_release_flows(smf_sess_t *sess);
+
 /* The function that sends the N1 SM container to the AMF (Namf_Communication_N1N2MessageTransfer, taking the ownership of the buffer in
  * \p param); NULL puts the default one back. For the tests. */
 typedef void (*smf_mbs_removal_sender_f)(smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param);
