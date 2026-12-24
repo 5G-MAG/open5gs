@@ -1241,6 +1241,71 @@ static void test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_i
     CHECK(smf_mbs_ngran_support_level_in_extensions(NULL, SMF_MBS_SUPPORT_SETUP_RESPONSE) == 0);
 }
 
+/* Stand-ins for the charging of the PDU session, which is of the broadcast branch (src/smf/pdu-chf.c): the SMF refers to these functions as
+ * weak symbols, so these definitions are what it calls here. They record the order of the calls. */
+static struct {
+    int seq, joined, left, observed;
+    int joined_at, observed_at, left_at;
+    bool individual;
+    smf_sess_t *sess;
+    smf_mbs_sess_t *mbs_sess;
+} charging;
+
+void smf_pdu_chf_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    charging.joined++;
+    charging.joined_at = ++charging.seq;
+    charging.sess = sess;
+    charging.mbs_sess = mbs_sess;
+}
+
+void smf_pdu_chf_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    charging.left++;
+    charging.left_at = ++charging.seq;
+    charging.sess = sess;
+    charging.mbs_sess = mbs_sess;
+}
+
+void smf_pdu_chf_delivery_observer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool individual)
+{
+    charging.observed++;
+    charging.observed_at = ++charging.seq;
+    charging.individual = individual;
+    charging.sess = sess;
+    charging.mbs_sess = mbs_sess;
+}
+
+/* Case 1d23616b361e, where the two branches meet: the join is known to the charging of the PDU session before the delivery method of it is
+ * told, the method goes to the charging without a registration, and the leave is told to it.
+ * TS 32.255 V19.7.0 clause 5.2.2.24.3: “After joining the multicast session, the UE may move from an NG-RAN supporting MBS to an NG-RAN not supporting MBS and vice versa, which requires the handover procedure to provide the appropriate delivery method and collect the corresponding charging information.” */
+static void test_1d23616b361e_the_charging_knows_the_join_before_the_delivery_method(void)
+{
+    fixture_t f;
+
+    fixture_init(&f);
+    memset(&charging, 0, sizeof(charging));
+    smf_mbs_sess_remove_joined_ue(f.mbs_sess, f.sess->id);
+    CHECK(charging.left == 1 && charging.sess == f.sess && charging.mbs_sess == f.mbs_sess);
+
+    memset(&charging, 0, sizeof(charging));
+    smf_mbs_sess_add_joined_ue(f.mbs_sess, f.sess->id);
+    CHECK(charging.joined == 1 && charging.sess == f.sess && charging.mbs_sess == f.mbs_sess && charging.observed == 0);
+
+    /* the first answer of an NG-RAN node that does not support MBS: the join, which started as shared, is individual */
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    CHECK(charging.observed == 1 && charging.individual && charging.observed_at > charging.joined_at);
+    smf_mbs_indiv_ngran_support(f.sess, true);
+    CHECK(charging.observed == 2 && !charging.individual);
+
+    /* a duplicate join is not a second join */
+    smf_mbs_sess_add_joined_ue(f.mbs_sess, f.sess->id);
+    CHECK(charging.joined == 1);
+
+    drop_xacts(&f);
+    fixture_final(&f);
+}
+
 /* the extension IEs of a Handover Request Acknowledge Transfer with the MBS Support Indicator of this value (-1: with none) */
 static void handover_target(smf_sess_t *sess, int value)
 {
@@ -1400,6 +1465,7 @@ int main(void)
     test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_a_session_of_another_mb_smf();
     test_xn_handover_a570585c0609_to_a_node_with_rrc_inactive_reception_modifies_the_pdu_session();
     test_xn_handover_a570585c0609_without_assistance_information_or_rrc_inactive_reception_triggers_no_modification();
+    test_1d23616b361e_the_charging_knows_the_join_before_the_delivery_method();
     test_1d23616b361e_the_move_between_ngran_nodes_tells_the_delivery_method();
 
     printf("smf-mbs-mobility: %d checks, %d failed\n", checks, failures);

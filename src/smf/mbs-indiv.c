@@ -572,7 +572,13 @@ static bool stale_qers(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     return false;
 }
 
-static smf_mbs_indiv_delivery_f delivery_observer;
+/*
+ * The part of the SMF that charges the PDU session (smf_pdu_chf_delivery_observer(), src/smf/pdu-chf.c) is of the broadcast branch: a weak
+ * reference, so that this branch is complete without it and the observer is in place when the two branches meet.
+ */
+extern void smf_pdu_chf_delivery_observer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool individual) __attribute__((weak));
+
+static smf_mbs_indiv_delivery_f delivery_observer = smf_pdu_chf_delivery_observer;
 
 void smf_mbs_indiv_set_delivery_observer(smf_mbs_indiv_delivery_f observer)
 {

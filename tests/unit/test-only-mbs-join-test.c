@@ -66,6 +66,11 @@ smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_find_by_tmgi(const ogs_tmgi_t *tmgi)
 {
     return NULL;
 }
+/* mbs-join.c tells the charging of the PDU session, if there is one, of the joins and the leaves: it looks the PDU session up */
+smf_sess_t *smf_sess_find_by_id(ogs_pool_id_t id)
+{
+    return NULL;
+}
 smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next(const smf_mbs_ctx_cons_t *cons)
 {
     return NULL;
