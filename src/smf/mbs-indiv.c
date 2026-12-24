@@ -26,6 +26,7 @@
 #include "mbs-qosflow.h"
 #include "mbs-charging.h"
 #include "mbs-ctxcons.h"
+#include "pdu-chf.h"
 #include "n4mb-build.h"
 #include "n4mb-ids.h"
 #include "pfcp-path.h"
@@ -900,6 +901,13 @@ void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, 
         }
         return;
     }
+
+    /* Why: the UPF took the association, so the multicast MBS session reaches the PDU session by the PDRs of its own PFCP session
+     * (5GC individual MBS traffic delivery), and by the shared N3mb tunnel again once it took the dissociation; the time of the
+     * method that ends is closed at the CHF.
+     * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3. */
+    if (mbs_sess)
+        smf_pdu_chf_delivery_changed(sess, mbs_sess, associate ? SMF_PDU_CHF_DELIVERY_INDIVIDUAL : SMF_PDU_CHF_DELIVERY_SHARED);
 
     /* A change that came while the request was on its way */
     smf_mbs_indiv_sync(sess);
