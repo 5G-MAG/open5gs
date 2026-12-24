@@ -160,6 +160,18 @@ typedef struct amf_context_s {
         /* seconds that the AMF waits for the NG-RAN node to complete the operation for a non-authorized MBSR before it
          * deregisters the MBSR */
         int         deregistration_delay;
+        /* amf.mbsr.area_code: the TAIs that an Area Code of the mbsrLocationAreas of mbsrOperationAllowed is interpreted
+         * into; no document says where the interpretation comes from, so none unless configured.
+         * Basis: 3GPP TS 23.502 V19.10.0, clause 5.2.3.3.1. */
+#define AMF_MAX_NUM_OF_MBSR_AREA_CODE   32
+#define AMF_MAX_LEN_OF_MBSR_AREA_CODE   64
+#define AMF_MAX_NUM_OF_MBSR_AREA_TAI    64
+        int         num_of_area_code;
+        struct {
+            char            code[AMF_MAX_LEN_OF_MBSR_AREA_CODE + 1];
+            int             num_of_tai;
+            ogs_5gs_tai_t   tai[AMF_MAX_NUM_OF_MBSR_AREA_TAI];
+        } area_code[AMF_MAX_NUM_OF_MBSR_AREA_CODE];
         /* whether the AMF considers the Additional ULI of a UE served by an MBSR when it determines the presence of the
          * UE in an Area Of Interest; the clause makes it optional, so true unless configured.
          * Basis: 3GPP TS 23.502 V19.10.0, clause D.1. */
@@ -1584,6 +1596,8 @@ void amf_ue_set_mbsr_operation_allowed(
         amf_ue_t *amf_ue, OpenAPI_mbsr_operation_allowed_t *mbsr_operation_allowed);
 /* The MBSR authorization of the UE, for the UE that indicated itself as a mobile IAB node on its NG connection */
 int amf_ue_mbsr_authorization(amf_ue_t *amf_ue);
+/* Whether the Area Code \p code is configured (amf.mbsr.area_code) with the TAI of the PLMN \p plmn_id and the TAC \p tac */
+bool amf_mbsr_area_code_has_tai(const char *code, const ogs_plmn_id_t *plmn_id, uint32_t tac);
 /* Whether the Registration of the UE is rejected because it is an MBSR that is not authorized and the PLMN, by the
  * operator configuration, does not allow such an MBSR-UE to be registered */
 bool amf_ue_mbsr_registration_refused(amf_ue_t *amf_ue);

@@ -18,6 +18,7 @@
  */
 #include <inttypes.h>
 
+#include "mbsr-recur.h"
 #include "namf-evts.h"
 #include "namf-mbs-set.h"
 #include "ngap-path.h"
@@ -615,6 +616,121 @@ static int amf_context_validation(void)
     return OGS_OK;
 }
 
+/* amf.mbsr.area_code: a list of Area Codes, each with its `code` and the `tai` list of the TAIs it is interpreted into (a
+ * `plmn_id` with `mcc` and `mnc`, and the `tac` or a list of them) */
+static int mbsr_parse_area_codes(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t list_iter;
+
+    ogs_yaml_iter_recurse(parent, &list_iter);
+    while (ogs_yaml_iter_next(&list_iter)) {
+        ogs_yaml_iter_t area_iter;
+        int n = self.mbsr.num_of_area_code, i;
+        const char *code = NULL;
+
+        if (n >= AMF_MAX_NUM_OF_MBSR_AREA_CODE) {
+            ogs_error("Too many amf.mbsr.area_code in '%s': at most %d", ogs_app()->file, AMF_MAX_NUM_OF_MBSR_AREA_CODE);
+            return OGS_ERROR;
+        }
+        memset(&self.mbsr.area_code[n], 0, sizeof(self.mbsr.area_code[n]));
+
+        ogs_yaml_iter_recurse(&list_iter, &area_iter);
+        while (ogs_yaml_iter_next(&area_iter)) {
+            const char *key = ogs_yaml_iter_key(&area_iter);
+            ogs_assert(key);
+            if (!strcmp(key, "code")) {
+                code = ogs_yaml_iter_value(&area_iter);
+            } else if (!strcmp(key, "tai")) {
+                ogs_yaml_iter_t tai_list;
+
+                ogs_yaml_iter_recurse(&area_iter, &tai_list);
+                while (ogs_yaml_iter_next(&tai_list)) {
+                    ogs_yaml_iter_t tai_iter;
+                    const char *mcc = NULL, *mnc = NULL;
+                    unsigned long tacs[AMF_MAX_NUM_OF_MBSR_AREA_TAI];
+                    int num_of_tac = 0;
+
+                    ogs_yaml_iter_recurse(&tai_list, &tai_iter);
+                    while (ogs_yaml_iter_next(&tai_iter)) {
+                        const char *tai_key = ogs_yaml_iter_key(&tai_iter);
+                        ogs_assert(tai_key);
+                        if (!strcmp(tai_key, "plmn_id")) {
+                            ogs_yaml_iter_t plmn_iter;
+
+                            ogs_yaml_iter_recurse(&tai_iter, &plmn_iter);
+                            while (ogs_yaml_iter_next(&plmn_iter)) {
+                                const char *plmn_key = ogs_yaml_iter_key(&plmn_iter);
+                                ogs_assert(plmn_key);
+                                if (!strcmp(plmn_key, "mcc"))
+                                    mcc = ogs_yaml_iter_value(&plmn_iter);
+                                else if (!strcmp(plmn_key, "mnc"))
+                                    mnc = ogs_yaml_iter_value(&plmn_iter);
+                            }
+                        } else if (!strcmp(tai_key, "tac")) {
+                            ogs_yaml_iter_t tac_iter;
+
+                            ogs_yaml_iter_recurse(&tai_iter, &tac_iter);
+                            do {
+                                const char *v;
+                                char *end = NULL;
+
+                                if (ogs_yaml_iter_type(&tac_iter) == YAML_SEQUENCE_NODE &&
+                                        !ogs_yaml_iter_next(&tac_iter))
+                                    break;
+                                v = ogs_yaml_iter_value(&tac_iter);
+                                if (!v || !*v || num_of_tac >= AMF_MAX_NUM_OF_MBSR_AREA_TAI) {
+                                    ogs_error("Invalid amf.mbsr.area_code tac in '%s'", ogs_app()->file);
+                                    return OGS_ERROR;
+                                }
+                                tacs[num_of_tac] = strtoul(v, &end, 10);
+                                if (*end || tacs[num_of_tac] > 0xffffff) {
+                                    ogs_error("Invalid amf.mbsr.area_code tac `%s` in '%s': a number up to 16777215", v,
+                                            ogs_app()->file);
+                                    return OGS_ERROR;
+                                }
+                                num_of_tac++;
+                            } while (ogs_yaml_iter_type(&tac_iter) == YAML_SEQUENCE_NODE);
+                        }
+                    }
+                    if (!mcc || !mnc || !num_of_tac) {
+                        ogs_error("amf.mbsr.area_code `tai` of '%s' needs `plmn_id` (`mcc`, `mnc`) and `tac`",
+                                ogs_app()->file);
+                        return OGS_ERROR;
+                    }
+                    for (i = 0; i < num_of_tac; i++) {
+                        ogs_5gs_tai_t *tai;
+
+                        if (self.mbsr.area_code[n].num_of_tai >= AMF_MAX_NUM_OF_MBSR_AREA_TAI) {
+                            ogs_error("Too many TAIs in an amf.mbsr.area_code in '%s': at most %d", ogs_app()->file,
+                                    AMF_MAX_NUM_OF_MBSR_AREA_TAI);
+                            return OGS_ERROR;
+                        }
+                        tai = &self.mbsr.area_code[n].tai[self.mbsr.area_code[n].num_of_tai++];
+                        ogs_plmn_id_build(&tai->plmn_id, atoi(mcc), atoi(mnc), (uint8_t)strlen(mnc));
+                        tai->tac.v = (uint32_t)tacs[i];
+                    }
+                }
+            } else
+                ogs_warn("unknown key `%s`", key);
+        }
+
+        if (!code || !*code || strlen(code) > AMF_MAX_LEN_OF_MBSR_AREA_CODE || !self.mbsr.area_code[n].num_of_tai) {
+            ogs_error("amf.mbsr.area_code of '%s' needs a `code` of at most %d characters and a `tai` list",
+                    ogs_app()->file, AMF_MAX_LEN_OF_MBSR_AREA_CODE);
+            return OGS_ERROR;
+        }
+        for (i = 0; i < n; i++) {
+            if (!strcmp(self.mbsr.area_code[i].code, code)) {
+                ogs_error("amf.mbsr.area_code `%s` of '%s' is given twice", code, ogs_app()->file);
+                return OGS_ERROR;
+            }
+        }
+        snprintf(self.mbsr.area_code[n].code, sizeof(self.mbsr.area_code[n].code), "%s", code);
+        self.mbsr.num_of_area_code++;
+    }
+    return OGS_OK;
+}
+
 int amf_context_parse_config(void)
 {
     int rv;
@@ -684,7 +800,8 @@ int amf_context_parse_config(void)
                     ogs_yaml_iter_recurse(&amf_iter, &mbsr_iter);
                     while (ogs_yaml_iter_next(&mbsr_iter)) {
                         const char *mbsr_key = ogs_yaml_iter_key(&mbsr_iter);
-                        const char *v = ogs_yaml_iter_value(&mbsr_iter);
+                        /* area_code is a list, the other keys have a value */
+                        const char *v = ogs_yaml_iter_has_value(&mbsr_iter) ? ogs_yaml_iter_value(&mbsr_iter) : NULL;
                         ogs_assert(mbsr_key);
                         if (!strcmp(mbsr_key, "update")) {
                             if (v && !strcmp(v, "configuration_update"))
@@ -710,6 +827,9 @@ int amf_context_parse_config(void)
                                 return OGS_ERROR;
                             }
                             self.mbsr.deregistration_delay = (int)seconds;
+                        } else if (!strcmp(mbsr_key, "area_code")) {
+                            if (mbsr_parse_area_codes(&mbsr_iter) != OGS_OK)
+                                return OGS_ERROR;
                         } else if (!strcmp(mbsr_key, "additional_uli")) {
                             self.mbsr.additional_uli = ogs_yaml_iter_bool(&mbsr_iter);
                         } else
@@ -3022,8 +3142,39 @@ static bool mbsr_tai_listed(OpenAPI_list_t *list, const ogs_plmn_id_t *plmn_id, 
     return false;
 }
 
-/* Whether every TA of the registration area that the UE is given at its current TA is one of the TAIs of mbsrLocation */
-static bool mbsr_registration_area_listed(amf_ue_t *amf_ue, OpenAPI_list_t *list)
+bool amf_mbsr_area_code_has_tai(const char *code, const ogs_plmn_id_t *plmn_id, uint32_t tac)
+{
+    int i, j;
+
+    for (i = 0; i < self.mbsr.num_of_area_code; i++) {
+        if (strcmp(self.mbsr.area_code[i].code, code))
+            continue;
+        for (j = 0; j < self.mbsr.area_code[i].num_of_tai; j++)
+            if (memcmp(&self.mbsr.area_code[i].tai[j].plmn_id, plmn_id, OGS_PLMN_ID_LEN) == 0 &&
+                    self.mbsr.area_code[i].tai[j].tac.v == tac)
+                return true;
+    }
+    return false;
+}
+
+/* Whether the TA (plmn_id, tac) is one of the TAIs of the location information, given directly or through its Area Codes */
+static bool mbsr_location_has_tai(
+        OpenAPI_mbsr_location_info_t *info, const ogs_plmn_id_t *plmn_id, uint32_t tac)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (mbsr_tai_listed(info->mbsr_location, plmn_id, tac))
+        return true;
+    OpenAPI_list_for_each(info->mbsr_location_areas, node) {
+        if (node->data && amf_mbsr_area_code_has_tai(node->data, plmn_id, tac))
+            return true;
+    }
+    return false;
+}
+
+/* Whether every TA of the registration area that the UE is given at its current TA is one of the TAIs of the location
+ * information */
+static bool mbsr_registration_area_listed(amf_ue_t *amf_ue, OpenAPI_mbsr_location_info_t *info)
 {
     int i, j, k;
     ogs_5gs_tai0_list_t *list0;
@@ -3039,14 +3190,14 @@ static bool mbsr_registration_area_listed(amf_ue_t *amf_ue, OpenAPI_list_t *list
 
     for (j = 0; j < OGS_MAX_NUM_OF_TAI && list0->tai[j].num; j++)
         for (k = 0; k < list0->tai[j].num && k < OGS_MAX_NUM_OF_TAI; k++)
-            if (!mbsr_tai_listed(list, &list0->tai[j].plmn_id, list0->tai[j].tac[k].v))
+            if (!mbsr_location_has_tai(info, &list0->tai[j].plmn_id, list0->tai[j].tac[k].v))
                 return false;
     for (j = 0; j < OGS_MAX_NUM_OF_TAI && list1->tai[j].num; j++)
         for (k = 0; k < list1->tai[j].num; k++)
-            if (!mbsr_tai_listed(list, &list1->tai[j].plmn_id, list1->tai[j].tac.v + k))
+            if (!mbsr_location_has_tai(info, &list1->tai[j].plmn_id, list1->tai[j].tac.v + k))
                 return false;
     for (j = 0; j < list2->num && j < OGS_MAX_NUM_OF_TAI; j++)
-        if (!mbsr_tai_listed(list, &list2->tai[j].plmn_id, list2->tai[j].tac.v))
+        if (!mbsr_location_has_tai(info, &list2->tai[j].plmn_id, list2->tai[j].tac.v))
             return false;
     return true;
 }
@@ -3065,29 +3216,34 @@ static bool mbsr_time_window_holds(OpenAPI_valid_time_period_t *period, ogs_time
     return true;
 }
 
-/* Whether the location and the time information of mbsrOperationAllowed hold now: the TAIs shall list the registration area
- * and a time window shall contain now. Area Codes and recurring time periods are not interpreted: they never hold. */
+/* Whether the location and the time information of mbsrOperationAllowed hold now: a TAI of the location information
+ * (listed or through an Area Code) shall be every TA of the registration area, and a time window or a recurring time period
+ * shall contain now. */
 static bool mbsr_restriction_holds(amf_ue_t *amf_ue)
 {
     OpenAPI_mbsr_operation_allowed_t *allowed = amf_ue->mbsr.operation_allowed;
     OpenAPI_lnode_t *node = NULL;
-    bool in_window = false;
+    bool in_period = false;
     ogs_time_t now;
 
     if (!allowed)
         return false;
     if (allowed->mbsr_location_info) {
-        if (!allowed->mbsr_location_info->mbsr_location ||
-                !mbsr_registration_area_listed(amf_ue, allowed->mbsr_location_info->mbsr_location))
+        if ((!allowed->mbsr_location_info->mbsr_location && !allowed->mbsr_location_info->mbsr_location_areas) ||
+                !mbsr_registration_area_listed(amf_ue, allowed->mbsr_location_info))
             return false;
     }
     if (allowed->mbsr_time_info) {
         now = ogs_time_now();
         OpenAPI_list_for_each(allowed->mbsr_time_info->mbsr_time_window, node) {
             if (mbsr_time_window_holds(node->data, now))
-                in_window = true;
+                in_period = true;
         }
-        if (!in_window)
+        OpenAPI_list_for_each(allowed->mbsr_time_info->mbsr_recur_time, node) {
+            if (amf_mbsr_recur_time_holds(node->data, now))
+                in_period = true;
+        }
+        if (!in_period)
             return false;
     }
     return true;

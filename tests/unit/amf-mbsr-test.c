@@ -6,9 +6,10 @@
  * Cases of board 84 (card 375): 259601cd2530 and cadb3c2b08f1 (initial registration, authorized and not authorized),
  * d3852e8d67f8 and 62322189676f (mobility and periodic registration update, authorized and not authorized); all shall.
  * Cases of card 526: 499aa72e5b8f and e740ffd56e5e (the CONFIGURATION UPDATE COMMAND when the authorization changes), shall.
- * Case 62a84df6b3d5 (card 468, may): the location information (a list of TAIs) and the time information (time windows) of
- * mbsrOperationAllowed restrict the operation. What the AMF cannot interpret stays "not authorized": how an Area Code is
- * interpreted into TAIs is open, and so is how a recurring time period repeats.
+ * Case 62a84df6b3d5 (card 468, may): the location information (TAIs and Area Codes) and the time information (time windows
+ * and recurring time periods) of mbsrOperationAllowed restrict the operation. The Area Codes are interpreted into TAIs by
+ * the amf.mbsr.area_code configuration (the clause does not say where the interpretation comes from); the recurring time
+ * periods are evaluated by src/amf/mbsr-recur.c (its own test is amf-mbsr-recur).
  *
  * Self-contained (its own main): `meson test amf-mbsr`.
  */
@@ -40,7 +41,7 @@ static const char *test_config =
     "  level: error\n"
     "global:\n"
     "  max:\n"
-    "    ue: 64\n"
+    "    ue: 128\n"
     "amf:\n"
     "  sbi:\n"
     "    server:\n"
@@ -77,6 +78,30 @@ static const char *test_config =
     "    full: Open5GS\n"
     "    short: Next\n"
     "  amf_name: open5gs-amf-test\n"
+    "  mbsr:\n"
+    "    area_code:\n"
+    "      - code: area-1\n"
+    "        tai:\n"
+    "          - plmn_id:\n"
+    "              mcc: 999\n"
+    "              mnc: 70\n"
+    "            tac: [ 1, 2 ]\n"
+    "      - code: area-2\n"
+    "        tai:\n"
+    "          - plmn_id:\n"
+    "              mcc: 999\n"
+    "              mnc: 70\n"
+    "            tac: 3\n"
+    "          - plmn_id:\n"
+    "              mcc: 001\n"
+    "              mnc: 01\n"
+    "            tac: 1\n"
+    "      - code: area-3\n"
+    "        tai:\n"
+    "          - plmn_id:\n"
+    "              mcc: 999\n"
+    "              mnc: 70\n"
+    "            tac: 1\n"
     "  time:\n"
     "    t3512:\n"
     "      value: 540\n";
@@ -561,7 +586,9 @@ static void date_time(char *buf, size_t size, int seconds)
  * TS 23.501 V19.9.0 clause 5.35A.4: “When the AMF formulates the registration area for an authorized MBSR, the TAs included
  * in the registration area are authorized for MBSR operation homogenously, taking any MBSR Operation allowed information in
  * subscription data and operator local policy into account.” The registration area is not narrowed: the operation is
- * authorized only when every TA of it (the TACs 1 and 2 of the test) is in the list. Area Codes are not interpreted. */
+ * authorized only when every TA of it (the TACs 1 and 2 of the test) is in the list or in an Area Code of the list. The
+ * Area Codes are interpreted by the configuration of the test: area-1 is the TACs 1 and 2 of the PLMN 999/70, area-2 the
+ * TAC 3 of it and the TAC 1 of another PLMN, area-3 the TAC 1 only. */
 static void test_62a84df6b3d5_the_tai_list_restricts_the_mbsr_operation(void)
 {
     /* both TAs of the registration area are listed */
@@ -579,16 +606,28 @@ static void test_62a84df6b3d5_the_tai_list_restricts_the_mbsr_operation(void)
     CHECK(mbsrai_of(65, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":["
             "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"},"
             "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000002\"}]}}") == AMF_MBSR_NOT_AUTHORIZED);
-    /* Area Codes: not interpreted */
+    /* Area Codes: the TAs of the registration area are all in area-1 */
     CHECK(mbsrai_of(66, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocationAreas\":[\"area-1\"]}}") ==
+            AMF_MBSR_AUTHORIZED);
+    /* an Area Code that does not cover the registration area, one that is not known, one that covers a part of it (alone, and
+     * with another that does not complete it) */
+    CHECK(mbsrai_of(68, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocationAreas\":[\"area-2\"]}}") ==
             AMF_MBSR_NOT_AUTHORIZED);
+    CHECK(mbsrai_of(69, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocationAreas\":[\"area-9\"]}}") ==
+            AMF_MBSR_NOT_AUTHORIZED);
+    CHECK(mbsrai_of(84, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocationAreas\":[\"area-3\"]}}") ==
+            AMF_MBSR_NOT_AUTHORIZED);
+    CHECK(mbsrai_of(85, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocationAreas\":[\"area-3\",\"area-2\"]}}") ==
+            AMF_MBSR_NOT_AUTHORIZED);
+    /* a location information with neither the TAIs nor the Area Codes (not valid data) allows nothing */
+    CHECK(mbsrai_of(87, "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{}}") == AMF_MBSR_NOT_AUTHORIZED);
     /* the location does not allow a UE that is not allowed */
     CHECK(mbsrai_of(67, "{\"mbsrOperationAllowedInd\":false,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_1 "," TAI_2 "]}}") ==
             AMF_MBSR_NOT_AUTHORIZED);
 }
 
 /* The same clause: the time windows. The operation is authorized within a window; a window may lack its end or its start.
- * A recurring time period is not interpreted. Location and time together: both shall hold. */
+ * Location and time together: both shall hold. The recurring time periods are in the next test. */
 static void test_62a84df6b3d5_the_time_windows_restrict_the_mbsr_operation(void)
 {
     char past[64], future[64], later[64], json[1024];
@@ -623,10 +662,10 @@ static void test_62a84df6b3d5_the_time_windows_restrict_the_mbsr_operation(void)
             "[{\"startTime\":\"%s\"}]}}", future);
     CHECK(mbsrai_of(77, json) == AMF_MBSR_NOT_AUTHORIZED);
 
-    /* a recurring time period alone is not interpreted */
+    /* a recurring time period alone: its first occurrence holds now */
     snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrRecurTime\":"
             "[{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},\"recurType\":\"DAILY\"}]}}", past, future);
-    CHECK(mbsrai_of(78, json) == AMF_MBSR_NOT_AUTHORIZED);
+    CHECK(mbsrai_of(78, json) == AMF_MBSR_AUTHORIZED);
     /* a window that holds is enough, next to a recurring time period */
     snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":"
             "[{\"startTime\":\"%s\",\"endTime\":\"%s\"}],\"mbsrRecurTime\":"
@@ -644,6 +683,82 @@ static void test_62a84df6b3d5_the_time_windows_restrict_the_mbsr_operation(void)
     snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocation\":[" TAI_1
             "]},\"mbsrTimeInfo\":{\"mbsrTimeWindow\":[{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}", past, future);
     CHECK(mbsrai_of(82, json) == AMF_MBSR_NOT_AUTHORIZED);
+}
+
+/* The weekday of the time that is \p seconds from now, as the DayOfWeek of TS 29.571 (1 Monday to 7 Sunday) */
+static int day_of_week(int seconds)
+{
+    time_t t = ogs_time_sec(ogs_time_now()) + seconds;
+    struct tm tm;
+
+    gmtime_r(&t, &tm);
+    return (tm.tm_wday + 6) % 7 + 1;
+}
+
+/* TS 23.502 V19.10.0 clause 5.2.3.3.1: “If present, additional location information (i.e. a list of TAIs or Area Codes that
+ * can be interpreted by AMF into TAIs ) and/or time information (including one or more time windows, and/or one or more
+ * recurring time periods) may also be present to restrict the MBSR operation to be within the location and time provided.”
+ * A recurring time period (TS 29.503 V19.7.0 clause 6.1.6.2.111) repeats the window by its recurType; the operation is
+ * authorized within one of its occurrences. The periods are anchored to the clock of the test: the window is the one day
+ * before, or one week before, around now. */
+static void test_62a84df6b3d5_the_recurring_time_periods_restrict_the_mbsr_operation(void)
+{
+    char a_day_ago_from[64], a_day_ago_to[64], earlier_from[64], earlier_to[64], a_week_ago_from[64], a_week_ago_to[64];
+    char ended[64], not_ended[64], json[1024];
+    int weekday = day_of_week(-7 * 24 * 3600 - 3600);
+
+    date_time(a_day_ago_from, sizeof(a_day_ago_from), -24 * 3600 - 3600);
+    date_time(a_day_ago_to, sizeof(a_day_ago_to), -24 * 3600 + 3600);
+    date_time(earlier_from, sizeof(earlier_from), -24 * 3600 - 5 * 3600);
+    date_time(earlier_to, sizeof(earlier_to), -24 * 3600 - 3 * 3600);
+    date_time(a_week_ago_from, sizeof(a_week_ago_from), -7 * 24 * 3600 - 3600);
+    date_time(a_week_ago_to, sizeof(a_week_ago_to), -7 * 24 * 3600 + 3600);
+    date_time(ended, sizeof(ended), -1800);
+    date_time(not_ended, sizeof(not_ended), 7 * 24 * 3600);
+
+#define RECUR_JSON(recur) "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrRecurTime\":[" recur "]}}"
+
+    /* DAILY: the window of the day before is the same time of day today */
+    snprintf(json, sizeof(json), RECUR_JSON("{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},"
+            "\"recurType\":\"DAILY\"}"), a_day_ago_from, a_day_ago_to);
+    CHECK(mbsrai_of(100, json) == AMF_MBSR_AUTHORIZED);
+    /* the same time of day, but the window of the day before is outside today at this time */
+    snprintf(json, sizeof(json), RECUR_JSON("{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},"
+            "\"recurType\":\"DAILY\"}"), earlier_from, earlier_to);
+    CHECK(mbsrai_of(101, json) == AMF_MBSR_NOT_AUTHORIZED);
+    /* one of several periods holds */
+    snprintf(json, sizeof(json), RECUR_JSON("{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},"
+            "\"recurType\":\"DAILY\"},{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},"
+            "\"recurType\":\"DAILY\"}"), earlier_from, earlier_to, a_day_ago_from, a_day_ago_to);
+    CHECK(mbsrai_of(102, json) == AMF_MBSR_AUTHORIZED);
+
+    /* WEEKLY on the weekday of the window and not on the next one */
+    snprintf(json, sizeof(json), RECUR_JSON("{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},"
+            "\"recurType\":\"WEEKLY\",\"recurDay\":[%d]}"), a_week_ago_from, a_week_ago_to, weekday);
+    CHECK(mbsrai_of(103, json) == AMF_MBSR_AUTHORIZED);
+    snprintf(json, sizeof(json), RECUR_JSON("{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},"
+            "\"recurType\":\"WEEKLY\",\"recurDay\":[%d]}"), a_week_ago_from, a_week_ago_to, weekday % 7 + 1);
+    CHECK(mbsrai_of(104, json) == AMF_MBSR_NOT_AUTHORIZED);
+
+    /* recurEndTime: the recurrence has ended, or has not */
+    snprintf(json, sizeof(json), RECUR_JSON("{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},"
+            "\"recurType\":\"DAILY\",\"recurEndTime\":\"%s\"}"), a_day_ago_from, a_day_ago_to, ended);
+    CHECK(mbsrai_of(105, json) == AMF_MBSR_NOT_AUTHORIZED);
+    snprintf(json, sizeof(json), RECUR_JSON("{\"recurTimeWindow\":{\"startTime\":\"%s\",\"endTime\":\"%s\"},"
+            "\"recurType\":\"DAILY\",\"recurEndTime\":\"%s\"}"), a_day_ago_from, a_day_ago_to, not_ended);
+    CHECK(mbsrai_of(106, json) == AMF_MBSR_AUTHORIZED);
+
+    /* the location and the recurring time period: both shall hold */
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocationAreas\":"
+            "[\"area-1\"]},\"mbsrTimeInfo\":{\"mbsrRecurTime\":[{\"recurTimeWindow\":{\"startTime\":\"%s\","
+            "\"endTime\":\"%s\"},\"recurType\":\"DAILY\"}]}}", a_day_ago_from, a_day_ago_to);
+    CHECK(mbsrai_of(107, json) == AMF_MBSR_AUTHORIZED);
+    snprintf(json, sizeof(json), "{\"mbsrOperationAllowedInd\":true,\"mbsrLocationInfo\":{\"mbsrLocationAreas\":"
+            "[\"area-3\"]},\"mbsrTimeInfo\":{\"mbsrRecurTime\":[{\"recurTimeWindow\":{\"startTime\":\"%s\","
+            "\"endTime\":\"%s\"},\"recurType\":\"DAILY\"}]}}", a_day_ago_from, a_day_ago_to);
+    CHECK(mbsrai_of(108, json) == AMF_MBSR_NOT_AUTHORIZED);
+
+#undef RECUR_JSON
 }
 
 /* TS 23.501 V19.9.0 clause 5.35A.4: “When the MBSR authorization state changes for a registered MBSR node (either
@@ -696,6 +811,7 @@ int main(void)
     test_e740ffd56e5e_authorization_granted_is_sent_in_a_configuration_update_command();
     test_62a84df6b3d5_the_tai_list_restricts_the_mbsr_operation();
     test_62a84df6b3d5_the_time_windows_restrict_the_mbsr_operation();
+    test_62a84df6b3d5_the_recurring_time_periods_restrict_the_mbsr_operation();
     test_62a84df6b3d5_the_end_of_a_time_window_withdraws_the_authorization();
 
     amf_context_final();

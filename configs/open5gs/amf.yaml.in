@@ -340,9 +340,21 @@ amf:
 #        serves (a may of TS 23.501 clause 5.35A.6 and TS 23.502 clause D.1) when it determines the presence of the UE in
 #        an Area Of Interest: the UE is in the service area when its TAI or cell, or the TAI or cell of its Additional
 #        ULI, is one of the area. The AMF keeps the Additional ULI in either case.
+#      area_code: the Area Codes that the AMF interprets into TAIs, for the mbsrLocationAreas of the MBSR Operation
+#        allowed information (TS 23.502 clause 5.2.3.3.1; the clause does not say where the interpretation comes from).
+#        Each has a code and the TAIs (a plmn_id and a tac, or a list of them) that it stands for. An MBSR is authorized
+#        where the TAIs of mbsrLocation and of these Area Codes together hold every TA of its registration area. An Area
+#        Code that is not listed here stands for no TAI. Default: none.
 #  mbsr:
 #    update: configuration_update
 #    register_not_authorized: true
 #    reject_cause: 11
 #    deregistration_delay: 30
 #    additional_uli: true
+#    area_code:
+#      - code: area-1
+#        tai:
+#          - plmn_id:
+#              mcc: 999
+#              mnc: 70
+#            tac: [ 1, 2 ]
