@@ -36,6 +36,7 @@ typedef enum smf_mbs_pcf_op_e {
     SMF_MBS_PCF_OP_UPDATE,
     SMF_MBS_PCF_OP_DELETE,
     SMF_MBS_PCF_OP_REPORT,          /* an Update that only carries the mbsErrorReport (TS 29.537 clause 5.2.4.1) */
+    SMF_MBS_PCF_OP_GET,             /* the retrieval of the Individual MBS Policy resource (TS 29.537 clause 6.1.3.3.3.1) */
 } smf_mbs_pcf_op_e;
 
 typedef enum smf_mbs_pcf_outcome_e {
@@ -62,9 +63,15 @@ void smf_mbs_pcf_classify(smf_mbs_pcf_op_e op, int pcf_status, const char *pcf_c
  * nothing, when the text is not acceptable. */
 bool smf_mbs_pcf_configure_local(const char *selection, const char *uri);
 
-/* The requests (the data of the builder is unused for Create and Delete) */
+/* The configuration smf.mbsPolicyControl.retrieveAfterTimeout: whether the MB-SMF retrieves the Individual MBS Policy
+ * resource after an Update or an error report that the PCF did not answer in time (false, the default, when \p value is
+ * NULL). Returns false, changing nothing, when the text is neither true nor false. */
+bool smf_mbs_pcf_configure_retrieve(const char *value);
+
+/* The requests (the data of the builder is unused for Create, Get and Delete) */
 ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_create(smf_mbs_sess_t *mbs_sess, void *data);
 ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_delete(smf_mbs_sess_t *mbs_sess, void *data);
+ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_get(smf_mbs_sess_t *mbs_sess, void *data);
 /* The data of the Update is the MBS service information as JSON text, or NULL when the Update brings none */
 ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_update(smf_mbs_sess_t *mbs_sess, void *data);
 
@@ -88,6 +95,11 @@ bool smf_mbs_pcf_create_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
  * the PCF has answered (or not, in time). Returns false when the exchange could not be started: nothing has been
  * answered, the caller goes on with the release. */
 bool smf_mbs_pcf_delete_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
+
+/* Starts the retrieval of the Individual MBS Policy resource of the MBS Policy Association of the session (the GET of TS 29.537
+ * clause 6.1.3.3.3.1). The policy decision of the answer replaces the one in force. Returns false, sending nothing, when the
+ * session has no association or another exchange with the PCF is in flight, or the request could not be sent. */
+bool smf_mbs_pcf_retrieve_send(smf_mbs_sess_t *mbs_sess);
 
 /* Whether the MBS service information of the session has a media component that names a QoS reference (qosRef) and nothing else
  * to derive its QoS from, while no MBS Policy Decision of a PCF is installed to resolve it */

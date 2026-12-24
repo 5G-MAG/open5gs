@@ -35,7 +35,8 @@ void smf_mbs_pcf_classify(smf_mbs_pcf_op_e op, int pcf_status, const char *pcf_c
     memset(answer, 0, sizeof(*answer));
 
     if ((op == SMF_MBS_PCF_OP_CREATE && pcf_status == OGS_SBI_HTTP_STATUS_CREATED) ||
-            ((op == SMF_MBS_PCF_OP_UPDATE || op == SMF_MBS_PCF_OP_REPORT) && pcf_status == OGS_SBI_HTTP_STATUS_OK) ||
+            ((op == SMF_MBS_PCF_OP_UPDATE || op == SMF_MBS_PCF_OP_REPORT || op == SMF_MBS_PCF_OP_GET) &&
+                pcf_status == OGS_SBI_HTTP_STATUS_OK) ||
             (op == SMF_MBS_PCF_OP_DELETE && pcf_status == OGS_SBI_HTTP_STATUS_NO_CONTENT)) {
         answer->outcome = SMF_MBS_PCF_OUTCOME_OK;
         return;
@@ -269,6 +270,29 @@ ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_delete(smf_mbs_sess_t *mbs_se
 
     memset(&message, 0, sizeof(message));
     message.h.method = (char *)OGS_SBI_HTTP_METHOD_DELETE;
+    message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_mbspolicycontrol);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_POLICIES;
+    message.h.resource.component[1] = mbs_sess->pcf_policy_id;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    return request;
+}
+
+/* Retrieves the Individual MBS Policy resource: a GET with no query parameter and no body.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_get(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->pcf_policy_id);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_GET;
     message.h.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_npcf_mbspolicycontrol);
     message.h.api.version = (char *)OGS_SBI_API_V1;
     message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_POLICIES;
@@ -975,6 +999,58 @@ static bool pcf_redirected(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
     return true;
 }
 
+/* The Get (TS 29.537 clause 6.1.3.3.3.1) */
+
+/* Whether the MB-SMF retrieves the policy after an exchange that timed out: no clause says when an MB-SMF retrieves it, so
+ * it is the operator's choice, off by default. Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+static bool retrieve_after_timeout;
+
+bool smf_mbs_pcf_configure_retrieve(const char *value)
+{
+    if (!value) {
+        retrieve_after_timeout = false;
+        return true;
+    }
+    if (!strcmp(value, "true")) {
+        retrieve_after_timeout = true;
+        return true;
+    }
+    if (!strcmp(value, "false")) {
+        retrieve_after_timeout = false;
+        return true;
+    }
+    return false;
+}
+
+bool smf_mbs_pcf_retrieve_send(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->pcf_policy_id || mbs_sess->pcf_pending || mbs_sess->release_triggered)
+        return false;
+    return pcf_send(mbs_sess, SMF_MBS_PCF_OP_GET, NULL, smf_npcf_mbspolicycontrol_build_get, NULL);
+}
+
+/* The answer to the Get: the policy decision that the PCF holds replaces the one in force, as for an error report.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+static void get_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    smf_mbs_pcc_result_t result;
+
+    pcf_take_stream(mbs_sess);
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK) {
+        ogs_warn("MBS session mbsSessionRef[%s]: the PCF answered %d [%s] to the retrieval of the MBS Policy",
+                mbs_sess->mbs_session_ref, recvmsg->res_status, problem_cause(recvmsg) ? problem_cause(recvmsg) : "");
+        return;
+    }
+    if (mbs_sess->release_triggered)
+        return;
+    if (decision_install(mbs_sess, recvmsg, true, &result))
+        decision_flows_applied(mbs_sess, &result);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_pcf_report_flush(mbs_sess);
+}
+
 void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_message_t *recvmsg)
 {
     ogs_assert(mbs_sess);
@@ -1000,6 +1076,9 @@ void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_s
         break;
     case SMF_MBS_PCF_OP_REPORT:
         report_answered(mbs_sess, recvmsg);
+        break;
+    case SMF_MBS_PCF_OP_GET:
+        get_answered(mbs_sess, recvmsg);
         break;
     default:
         ogs_error("MBS session mbsSessionRef[%s]: unknown exchange with the PCF", mbs_sess->mbs_session_ref);
@@ -1036,6 +1115,8 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
         if (stream)
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot receive SBI message",
                     "Requested MBS Session Update failed, the PCF did not answer", NULL);
+        if (retrieve_after_timeout)
+            smf_mbs_pcf_retrieve_send(mbs_sess);
         break;
     case SMF_MBS_PCF_OP_REPORT:
         /* the report is not sent again: the PCF learns of the state with the next Update */
@@ -1043,6 +1124,11 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
             ogs_free(mbs_sess->pcf_report_sent);
             mbs_sess->pcf_report_sent = NULL;
         }
+        if (retrieve_after_timeout)
+            smf_mbs_pcf_retrieve_send(mbs_sess);
+        break;
+    case SMF_MBS_PCF_OP_GET:
+        /* not repeated: the policy is retrieved again with the next exchange that times out */
         break;
     case SMF_MBS_PCF_OP_DELETE:
         /* no answer: the MBS session is released, the association is left to the PCF */

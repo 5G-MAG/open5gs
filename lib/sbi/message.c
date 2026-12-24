@@ -4009,7 +4009,7 @@ static int parse_json(ogs_sbi_message_t *message,
 
         case OpenAPI_service_name_npcf_mbspolicycontrol:
             /* TS 29.537 clause 6.1.3: POST /mbs-policies (Create), POST /mbs-policies/{mbsPolicyId}/update (Update),
-             * DELETE /mbs-policies/{mbsPolicyId}. A body of an error response is a problem details, parsed above. */
+             * GET and DELETE /mbs-policies/{mbsPolicyId}. A body of an error response is a problem details, parsed above. */
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_POLICIES)
                 if (!message->h.resource.component[1]) {
@@ -4022,6 +4022,17 @@ static int parse_json(ogs_sbi_message_t *message,
                         }
                     } else if (message->res_status ==
                             OGS_SBI_HTTP_STATUS_CREATED) {
+                        message->MbsPolicyData =
+                            OpenAPI_mbs_policy_data_parseFromJSON(item);
+                        if (!message->MbsPolicyData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                } else if (!message->h.resource.component[2]) {
+                    /* The 200 of the GET carries MbsPolicyData; the 204 of the DELETE has no body.
+                     * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+                    if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
                         message->MbsPolicyData =
                             OpenAPI_mbs_policy_data_parseFromJSON(item);
                         if (!message->MbsPolicyData) {

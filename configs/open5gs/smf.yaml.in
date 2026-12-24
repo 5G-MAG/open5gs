@@ -26,6 +26,10 @@ smf:
 #    failureAction: reject
 #    selection: local
 #    uri: http://127.0.0.13:7777
+#    # retrieveAfterTimeout (optional): true makes the MB-SMF retrieve the Individual MBS Policy resource (TS 29.537 clause
+#    # 6.1.3.3.3.1, the GET) after an update or an error report that the PCF did not answer in time, and put the policy decision of
+#    # the answer in force; no clause says when an MB-SMF retrieves it. false is the default.
+#    retrieveAfterTimeout: true
 #  # MBS charging (TS 29.244 clause 5.34.2.5, "MBS charging is optional"): with enabled, the MB-SMF provisions a URR for
 #  # the volume of MBS data of each MBS session in an MB-UPF that sets the MBSCH feature (volume measurement only, no
 #  # quota). Off when absent. volumeThreshold (octets of MBS data) and period (seconds) are the reporting triggers

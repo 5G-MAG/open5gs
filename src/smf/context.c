@@ -1246,6 +1246,7 @@ int smf_context_parse_config(void)
                      * default (rule 12). */
                     ogs_yaml_iter_t pcf_iter;
                     const char *enabled = NULL, *failure_action = NULL, *pcf_selection = NULL, *pcf_uri = NULL;
+                    const char *retrieve = NULL;
 
                     ogs_yaml_iter_recurse(&smf_iter, &pcf_iter);
                     while (ogs_yaml_iter_next(&pcf_iter)) {
@@ -1259,6 +1260,8 @@ int smf_context_parse_config(void)
                             pcf_selection = ogs_yaml_iter_value(&pcf_iter);
                         } else if (!strcmp(pcf_key, "uri")) {
                             pcf_uri = ogs_yaml_iter_value(&pcf_iter);
+                        } else if (!strcmp(pcf_key, "retrieveAfterTimeout")) {
+                            retrieve = ogs_yaml_iter_value(&pcf_iter);
                         } else {
                             ogs_error("unknown key `smf.mbsPolicyControl.%s`", pcf_key);
                             return OGS_ERROR;
@@ -1280,6 +1283,13 @@ int smf_context_parse_config(void)
                     }
                     if (!pcf_selection && pcf_uri) {
                         ogs_error("`smf.mbsPolicyControl.uri` [%s] needs `selection` to name local", pcf_uri);
+                        return OGS_ERROR;
+                    }
+                    /* No clause says when an MB-SMF retrieves the policy: after an exchange that timed out, only on request.
+                     * Basis: 3GPP TS 29.537 V19.4.0, clause 6.1.3.3.3.1. */
+                    if (!smf_mbs_pcf_configure_retrieve(retrieve)) {
+                        ogs_error("`smf.mbsPolicyControl.retrieveAfterTimeout` [%s] is not acceptable: true or false",
+                                retrieve ? retrieve : "");
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsCharging")) {

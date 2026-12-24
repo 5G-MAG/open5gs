@@ -7439,6 +7439,21 @@ static void test_npcf_mbspolicycontrol_messages(void)
     ogs_sbi_message_free(&message);
     ogs_sbi_response_free(response);
 
+    /*
+     * TS 29.537 V19.4.0 clause 6.1.3.3.3.1: “This method enables an NF service consumer (e.g. MB-SMF) to retrieve an existing "Individual MBS Policy" resource at the PCF.” (case c64f90fdfbb2)
+     */
+    /* the 200 of Get: the Individual MBS Policy resource, as MbsPolicyData, whose policy decision is the one now in force */
+    response = pcf_response(200, "GET", "/mbs-policies/42", "application/json",
+            "{\"mbsPolicyCtxtData\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"001\","
+            "\"mnc\":\"01\"}}}},\"mbsPolicies\":{\"authMbsSessAmbr\":\"2 Mbps\"},\"suppFeat\":\"1\"}", NULL);
+    rv = ogs_sbi_parse_response(&message, response);
+    CHECK(rv == OGS_OK);
+    CHECK(message.MbsPolicyData && message.MbsPolicyData->mbs_policy_ctxt_data && message.MbsPolicyData->mbs_policies &&
+            message.MbsPolicyData->mbs_policies->auth_mbs_sess_ambr &&
+            !strcmp(message.MbsPolicyData->mbs_policies->auth_mbs_sess_ambr, "2 Mbps"));
+    ogs_sbi_message_free(&message);
+    ogs_sbi_response_free(response);
+
     /* a problem without it */
     response = pcf_response(403, "POST", "/mbs-policies", "application/problem+json",
             "{\"status\":403,\"cause\":\"MBS_POLICY_CONTEXT_DENIED\"}", NULL);
@@ -7483,6 +7498,8 @@ static void test_mbs_pcf_classify(void)
     check_answer(u, 200, NULL, rej, ok, 0, NULL);
     check_answer(d, 204, NULL, rej, ok, 0, NULL);
     check_answer(c, 200, NULL, rej, rjt, 500, "SYSTEM_FAILURE");      /* not the status of Create */
+    check_answer(SMF_MBS_PCF_OP_GET, 200, NULL, rej, ok, 0, NULL);
+    check_answer(SMF_MBS_PCF_OP_GET, 404, NULL, rej, rjt, 500, "SYSTEM_FAILURE");
 
     /* the errors of the PCF with the same cause for the consumer, for Create and Update */
     check_answer(c, 400, "INVALID_MBS_SERVICE_INFO", rej, rjt, 400, "INVALID_MBS_SERVICE_INFO");
