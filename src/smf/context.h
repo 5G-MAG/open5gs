@@ -225,7 +225,7 @@ typedef struct smf_context_s {
     ogs_list_t mbs_fsa_id_list;
 
     /* Operator policy (smf.yaml `mbsAcceptForeignTmgi`): the MB-SMF accepts, for a location dependent broadcast MBS
-     * session, a TMGI that another MB-SMF allocated. Off unless configured. */
+     * session, a TMGI that another MB-SMF allocated. On unless configured off. */
     bool mbs_accept_foreign_tmgi;
 
     /* The grace period, in seconds, after which the SMF removes a UE that left all MBS service areas of a multicast MBS session

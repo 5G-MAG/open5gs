@@ -170,7 +170,6 @@ static const char *test_config =
     "      gateway: 10.45.0.1\n"
     "  dns:\n"
     "    - 8.8.8.8\n"
-    "  mbsAcceptForeignTmgi: true\n"
     "  mbsTmgiValidity: 600\n"
     "  mbsOutsideAreaGraceTimer: 60\n"
     "  mbsFsaIds:\n"
@@ -7100,9 +7099,11 @@ static void test_fsa_ids_from_configuration(void)
     CHECK(ogs_list_count(&smf_self()->mbs_fsa_id_list) == 2);
 }
 
-/* TS 29.532 V18.6.0 cl. 5.3.2.2.1: "For a location dependent broadcast MBS session, based on operator's policy, the
- * MB-SMF shall accept a TMGI value allocated by another MB-SMF." The policy is smf.mbsAcceptForeignTmgi (true in the test
- * configuration). */
+/* Case 003f02f96f38 (the TMGI of another MB-SMF is accepted), from these two clauses.
+ * TS 29.532 V18.6.0 cl. 5.3.2.2.1: "For a location dependent broadcast MBS session, based on operator's
+ * policy, the MB-SMF shall accept a TMGI value allocated by another MB-SMF."; TS 23.247 V19.3.0 cl. 7.3.4: "an MB-SMF shall
+ * accept TMGIs allocated by other MB-SMF." The policy is smf.mbsAcceptForeignTmgi; the test configuration has no such key,
+ * so the MB-SMF accepts by default and the operator may refuse. */
 static void test_foreign_tmgi(void)
 {
     static const char loc_dep[] = "{\"serviceType\":\"BROADCAST\",\"locationDependent\":true}";
@@ -7128,7 +7129,7 @@ static void test_foreign_tmgi(void)
     received.mbs_service_id = (char *)"0dEaD1";
     memcpy(&received.plmn_id, &plmn, sizeof(plmn));
 
-    /* the configuration of the test says true; the setting is read from it */
+    /* the configuration of the test has no key: the default is to accept */
     CHECK(smf_mbs_accepts_foreign_tmgi());
     CHECK(smf_tmgi_find_by_tmgi(&received) == NULL);
 
