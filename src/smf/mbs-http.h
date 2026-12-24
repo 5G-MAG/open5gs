@@ -46,6 +46,15 @@ void smf_mbs_http_reset(void);
 bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request, int64_t now);
 bool smf_mbs_http_reject(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request);
 
+/* 502 Bad Gateway: the status of the answer to the consumer of the MB-SMF when a server that the MB-SMF accessed to fulfil the
+ * request (the PCF, the CHF) answered with a 5xx or a 429 */
+#define SMF_MBS_HTTP_STATUS_BAD_GATEWAY 502
+
+/* Whether \p inbound_status, the status that an inbound server answered, makes the MB-SMF reject the request of its consumer
+ * with 502 and the cause INBOUND_SERVER_ERROR: a 5xx or a 429. If so, sets \p status, \p cause and \p title for the answer;
+ * if not, leaves them alone. */
+bool smf_mbs_http_inbound_server_error(int inbound_status, int *status, const char **cause, const char **title);
+
 /* 405 with the Allow header field: \p allow lists the methods of the target resource, as "POST, DELETE" */
 void smf_mbs_http_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, const char *allow);
 

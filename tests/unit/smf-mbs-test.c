@@ -7518,7 +7518,10 @@ static void test_mbs_pcf_classify(void)
 
     /* what no clause maps */
     check_answer(u, 404, "MBS_POLICY_ASSOCIATION_NOT_FOUND", rej, rjt, 500, "SYSTEM_FAILURE");
-    check_answer(c, 500, NULL, rej, rjt, 500, "SYSTEM_FAILURE");
+    check_answer(c, 500, NULL, rej, rjt, 502, "INBOUND_SERVER_ERROR");     /* case 49820d437860: a 5xx of the PCF */
+    check_answer(u, 503, NULL, rej, rjt, 502, "INBOUND_SERVER_ERROR");
+    check_answer(d, 429, "NF_SERVICE_CONGESTION_RISK", rej, rjt, 502, "INBOUND_SERVER_ERROR");
+    check_answer(c, 504, NULL, all, rjt, 502, "INBOUND_SERVER_ERROR");
     check_answer(c, 400, "SOMETHING_ELSE", rej, rjt, 500, "SYSTEM_FAILURE");
     check_answer(c, 403, NULL, all, rjt, 500, "SYSTEM_FAILURE");
     check_answer(c, 308, NULL, rej, rjt, 500, "SYSTEM_FAILURE");

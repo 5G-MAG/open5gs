@@ -281,6 +281,25 @@ bool smf_mbs_http_reject(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *requ
     return smf_mbs_http_reject_at(stream, request, (int64_t)ogs_time_sec(ogs_time_now()));
 }
 
+bool smf_mbs_http_inbound_server_error(int inbound_status, int *status, const char **cause, const char **title)
+{
+    ogs_assert(status);
+    ogs_assert(cause);
+    ogs_assert(title);
+
+    /* Why: the request of the consumer failed because a server that the MB-SMF accessed answered with an error of the server side
+     * or with a 429, so the answer to the consumer is a 502 with the cause INBOUND_SERVER_ERROR.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.4.2.1. */
+    if (inbound_status < 500 && inbound_status != OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS)
+        return false;
+    if (inbound_status > 599)
+        return false;
+    *status = SMF_MBS_HTTP_STATUS_BAD_GATEWAY;
+    *cause = "INBOUND_SERVER_ERROR";
+    *title = "Bad Gateway";
+    return true;
+}
+
 void smf_mbs_http_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, const char *allow)
 {
     ogs_assert(stream);

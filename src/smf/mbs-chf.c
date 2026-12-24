@@ -20,6 +20,7 @@
 #include "mbs-chf.h"
 #include "mbs-pcc.h"
 #include "mbs-charging.h"
+#include "mbs-http.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -823,8 +824,8 @@ static void create_failed(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, in
          * request is rejected due to generic error condition in the NF." for an answer that refuses (no clause of TS 32.279
          * or TS 29.532 names an error of the Nmbsmf_MBSSession Create for a charging failure) */
         ogs_sbi_server_send_error(stream, status, NULL, status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT ?
-                "Cannot reach the CHF" : "Internal Server Error", "MBS Session Create failed, the charging of the MBS "
-                "session was not accepted", cause);
+                "Cannot reach the CHF" : status == SMF_MBS_HTTP_STATUS_BAD_GATEWAY ? "Bad Gateway" : "Internal Server Error",
+                "MBS Session Create failed, the charging of the MBS session was not accepted", cause);
     smf_mbs_sess_release(mbs_sess);
 }
 
@@ -1005,6 +1006,17 @@ static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         return;
     }
 
+    {
+        int status = 0;
+        const char *cause = NULL, *title = NULL;
+
+        /* Why: the CHF answered the Initial with a 5xx or a 429, so the Create is rejected with a 502 and INBOUND_SERVER_ERROR.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 6.4.2.1. */
+        if (smf_mbs_http_inbound_server_error(recvmsg->res_status, &status, &cause, &title)) {
+            create_failed(mbs_sess, stream, status, cause, "error answer of the server side");
+            return;
+        }
+    }
     create_failed(mbs_sess, stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "SYSTEM_FAILURE", "error answer");
 }
 

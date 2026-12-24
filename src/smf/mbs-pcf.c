@@ -20,6 +20,7 @@
 #include "mbs-pcf.h"
 #include "mbs-pcc.h"
 #include "mbs-redirect.h"
+#include "mbs-http.h"
 #include "n4mb-build.h"
 #include "pfcp-path.h"
 #include "nmbsmf-handler.h"
@@ -88,7 +89,12 @@ void smf_mbs_pcf_classify(smf_mbs_pcf_op_e op, int pcf_status, const char *pcf_c
         }
     }
 
-    /* no clause maps the other answers (a 404 of the association, a 5xx, a redirect): TS 29.500 V18.10.0 table
+    /* Why: the consumer is told a 502 when the PCF answers with a 5xx or a 429.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.4.2.1. */
+    if (smf_mbs_http_inbound_server_error(pcf_status, &answer->status, &answer->cause, &answer->title))
+        return;
+
+    /* no clause maps the other answers (a 404 of the association, a redirect): TS 29.500 V18.10.0 table
      * 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The request is rejected due to generic error
      * condition in the NF." */
     answer->status = OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR;

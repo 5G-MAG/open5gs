@@ -249,6 +249,8 @@ static bool rejected(ogs_sbi_request_t *request)
 #define MEDIA_MERGE_PATCH "application/merge-patch+json"
 #define MEDIA_MULTIPART "multipart/related; boundary=x"
 #define CAUSE_INCORRECT_LENGTH "INCORRECT_LENGTH"
+#define CAUSE_INBOUND_SERVER_ERROR "INBOUND_SERVER_ERROR"
+#define TITLE_BAD_GATEWAY "Bad Gateway"
 
 /* Case c589b1b78d9e: what the MB-SMF accepts passes the check and is left to the handlers. */
 static void test_c589b1b78d9e_requests_that_are_in_order_pass(void)
@@ -419,6 +421,33 @@ static void test_c589b1b78d9e_too_many_requests(void)
     smf_mbs_http_reset();
 }
 
+/* Case 49820d437860: 502, when an inbound server answers with a 5xx or a 429.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected due to the receipt of an 5xx error from an inbound server that the NF Service Producer accessed while attempting to fulfil the request (see clause 6.4.2.1).”
+ * TS 29.500 V19.7.1 clause 6.4.2.1: “the former NF Service Producer shall reject the service request from the NF Service Consumer with a 502 Bad Gateway HTTP error response including the "problemDetails" with the "cause" attribute set to "INBOUND_SERVER_ERROR".” */
+static void test_49820d437860_an_inbound_server_error_is_a_502(void)
+{
+    static const int inbound_errors[] = { 429, 500, 501, 502, 503, 504, 599 };
+    static const int no_inbound_errors[] = { 200, 201, 204, 307, 308, 400, 403, 404, 409, 428, 430 };
+    size_t i;
+
+    for (i = 0; i < sizeof(inbound_errors) / sizeof(inbound_errors[0]); i++) {
+        int status = 0;
+        const char *cause = NULL, *title = NULL;
+
+        CHECK(smf_mbs_http_inbound_server_error(inbound_errors[i], &status, &cause, &title));
+        CHECK(status == SMF_MBS_HTTP_STATUS_BAD_GATEWAY);
+        CHECK_STR(CAUSE_INBOUND_SERVER_ERROR, cause);
+        CHECK_STR(TITLE_BAD_GATEWAY, title);
+    }
+    for (i = 0; i < sizeof(no_inbound_errors) / sizeof(no_inbound_errors[0]); i++) {
+        int status = 0;
+        const char *cause = NULL, *title = NULL;
+
+        CHECK(!smf_mbs_http_inbound_server_error(no_inbound_errors[i], &status, &cause, &title));
+        CHECK(status == 0 && cause == NULL && title == NULL);
+    }
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -434,6 +463,7 @@ int main(void)
     test_c589b1b78d9e_method_not_allowed_has_allow();
     test_c589b1b78d9e_unsupported_query_parameter();
     test_c589b1b78d9e_too_many_requests();
+    test_49820d437860_an_inbound_server_error_is_a_502();
 
     answer_clear();
     printf("smf-mbs-http: %d checks, %d failed\n", checks, failures);
