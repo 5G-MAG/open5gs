@@ -143,6 +143,14 @@ pcf:
 #                      triggers anyway, so the default is none: the PCF is implicitly subscribed and sends no "mbsPcrts". A set that differs
 #                      from the one an MBS Policy Association has is sent complete with the next answer to the MB-SMF; an empty set after a
 #                      non-empty one is sent as null.
+#   failureAction      what the PCF does with the MBS PCC rules that an MBS failure report of the MB-SMF names (TS 29.537 clause 5.2.4.1 leaves
+#                      it to the PCF), by failure code (a value of the MbsFailureCode, for example RESOURCE_ALLOCATION_FAILURE): retain (the
+#                      default of every code: the decision stays), reinstall (the rules are provisioned again with the MBS QoS decisions that
+#                      they refer to) or remove (the rules and the MBS QoS decisions that no other rule refers to are removed, until the
+#                      next update of the MBS service information gives them again). A report that names no rule is about the decision as a
+#                      whole and reaches all of its rules. Modifying a rule is done with an update of the MBS service information.
+#   failureRetries     the reinstalls in a row that failure reports can make for one MBS Policy Association (0 to 100, default 3); an update
+#                      that reports no failure ends the series.
 #
 #  mbsPolicy:
 #    defaultMaxBitRate: 10 Mbps
@@ -153,6 +161,10 @@ pcf:
 #    bsfBinding: false
 #    udrPolicyData: false
 #    triggers: MBS_SESSION_UPDATE
+#    failureAction:
+#      RESOURCE_ALLOCATION_FAILURE: reinstall
+#      MBS_QOS_DECISION_ERROR: remove
+#    failureRetries: 3
 #    charging:
 #      ratingGroup: 5000
 #      meteringMethod: VOLUME

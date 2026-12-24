@@ -72,6 +72,9 @@ void pcf_mbs_config_default(pcf_mbs_config_t *config)
     config->arp_priority_level = 9;
     config->arp_preempt_cap = OpenAPI_preemption_capability_NOT_PREEMPT;
     config->arp_preempt_vuln = OpenAPI_preemption_vulnerability_PREEMPTABLE;
+    /* A failure leaves the rules as they are unless the operator chose, and a reinstall that fails again is reported again.
+     * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+    config->failure_retries = PCF_MBS_FAILURE_RETRIES_DEFAULT;
 }
 
 pcf_mbs_config_t *pcf_mbs_config(void)
@@ -797,6 +800,20 @@ static void diff_maps(OpenAPI_list_t *previous, OpenAPI_list_t *next, OpenAPI_li
         }
 }
 
+/* A delta without a change is none, and a list of it that has no entry is not sent */
+static OpenAPI_mbs_policy_decision_t *decision_trim(OpenAPI_mbs_policy_decision_t *delta)
+{
+    if (!delta) return NULL;
+    if ((!delta->mbs_pcc_rules || !delta->mbs_pcc_rules->count) && (!delta->mbs_qos_decs || !delta->mbs_qos_decs->count) &&
+            !delta->auth_mbs_sess_ambr && !delta->mbs_qos_chars) {
+        OpenAPI_mbs_policy_decision_free(delta);
+        return NULL;
+    }
+    if (delta->mbs_pcc_rules && !delta->mbs_pcc_rules->count) { OpenAPI_list_free(delta->mbs_pcc_rules); delta->mbs_pcc_rules = NULL; }
+    if (delta->mbs_qos_decs && !delta->mbs_qos_decs->count) { OpenAPI_list_free(delta->mbs_qos_decs); delta->mbs_qos_decs = NULL; }
+    return delta;
+}
+
 static OpenAPI_mbs_policy_decision_t *decision_diff(const OpenAPI_mbs_policy_decision_t *previous,
         const OpenAPI_mbs_policy_decision_t *next)
 {
@@ -847,13 +864,159 @@ static OpenAPI_mbs_policy_decision_t *decision_diff(const OpenAPI_mbs_policy_dec
         }
     }
 
-    if (!delta->mbs_pcc_rules->count && !delta->mbs_qos_decs->count && !delta->auth_mbs_sess_ambr && !delta->mbs_qos_chars) {
-        OpenAPI_mbs_policy_decision_free(delta);
-        return NULL;
+    return decision_trim(delta);
+}
+
+/* The rule is one of those that the report names; a report that names none is about the decision as a whole, so it names them all */
+static bool report_names(const OpenAPI_mbs_report_t *report, const char *key)
+{
+    OpenAPI_lnode_t *node;
+
+    if (!report->mbs_pcc_rule_ids || !report->mbs_pcc_rule_ids->count) return true;
+    OpenAPI_list_for_each(report->mbs_pcc_rule_ids, node)
+        if (node->data && !strcmp(node->data, key)) return true;
+    return false;
+}
+
+/* The key goes into the delta as a removal; an entry that the delta holds for it is a removal from then on */
+static void delta_remove(OpenAPI_list_t *list, const char *key, void (*free_value)(void *))
+{
+    OpenAPI_map_t *kv = map_entry(list, key);
+
+    if (kv) {
+        if (kv->value) free_value(kv->value);
+        kv->value = NULL;
+        return;
     }
-    if (!delta->mbs_pcc_rules->count) { OpenAPI_list_free(delta->mbs_pcc_rules); delta->mbs_pcc_rules = NULL; }
-    if (!delta->mbs_qos_decs->count) { OpenAPI_list_free(delta->mbs_qos_decs); delta->mbs_qos_decs = NULL; }
-    return delta;
+    OpenAPI_list_add(list, OpenAPI_map_create(ogs_strdup(key), NULL));
+}
+
+static void free_rule(void *rule) { OpenAPI_mbs_pcc_rule_free(rule); }
+static void free_qos_dec(void *qos_dec) { OpenAPI_mbs_qos_dec_free(qos_dec); }
+
+/* The MBS QoS decisions that a rule refers to join the delta, so that the consumer binds the rule again */
+static void delta_add_rule(OpenAPI_mbs_policy_decision_t *delta, const OpenAPI_mbs_policy_decision_t *decision,
+        const char *key, const OpenAPI_mbs_pcc_rule_t *rule)
+{
+    OpenAPI_lnode_t *ref;
+
+    if (!map_entry(delta->mbs_pcc_rules, key))
+        OpenAPI_list_add(delta->mbs_pcc_rules, OpenAPI_map_create(ogs_strdup(key), DUP(mbs_pcc_rule, rule)));
+    if (!rule->ref_mbs_qos_dec) return;
+    OpenAPI_list_for_each(rule->ref_mbs_qos_dec, ref) {
+        OpenAPI_map_t *qos_dec = map_entry(decision->mbs_qos_decs, ref->data);
+
+        if (qos_dec && qos_dec->value && !map_entry(delta->mbs_qos_decs, ref->data))
+            OpenAPI_list_add(delta->mbs_qos_decs, OpenAPI_map_create(ogs_strdup(ref->data), DUP(mbs_qos_dec, qos_dec->value)));
+    }
+}
+
+static bool qos_dec_referred(const OpenAPI_mbs_policy_decision_t *decision, const char *key)
+{
+    OpenAPI_lnode_t *node, *ref;
+
+    OpenAPI_list_for_each(decision->mbs_pcc_rules, node) {
+        OpenAPI_mbs_pcc_rule_t *rule = ((OpenAPI_map_t *)node->data)->value;
+
+        if (!rule) continue;
+        OpenAPI_list_for_each(rule->ref_mbs_qos_dec, ref)
+            if (ref->data && !strcmp(ref->data, key)) return true;
+    }
+    return false;
+}
+
+/* The entry leaves the map list; the caller has its key and value, which this frees */
+static void map_drop(OpenAPI_list_t *list, OpenAPI_map_t *kv, void (*free_value)(void *))
+{
+    OpenAPI_lnode_t *node;
+
+    for (node = list->first; node; node = node->next)
+        if (node->data == kv) break;
+    ogs_assert(node);
+    OpenAPI_list_remove(list, node);
+    ogs_free(kv->key);
+    if (kv->value) free_value(kv->value);
+    OpenAPI_map_free(kv);
+}
+
+/* A failure that the consumer reported: what the operator chose for its failure code is done to the rules that the report names.
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+static OpenAPI_mbs_policy_decision_t *decision_react(pcf_mbs_policy_t *policy, const OpenAPI_mbs_error_report_t *error,
+        OpenAPI_mbs_policy_decision_t *delta)
+{
+    const pcf_mbs_config_t *config = pcf_mbs_config();
+    OpenAPI_mbs_policy_decision_t *decision = policy->decision;
+    OpenAPI_lnode_t *node, *rule_node;
+    bool reinstalled = false;
+
+    if (!error || !error->mbs_reports) {
+        policy->reinstalls = 0;
+        return delta;
+    }
+    if (!decision || !decision->mbs_pcc_rules) return delta;
+
+    OpenAPI_list_for_each(error->mbs_reports, node) {
+        const OpenAPI_mbs_report_t *report = node->data;
+        int action = (report && report->failure_code > OpenAPI_mbs_failure_code_NULL &&
+                report->failure_code < PCF_MBS_FAILURE_CODES) ? config->failure_action[report->failure_code] : PCF_MBS_FAILURE_RETAIN;
+        OpenAPI_list_t *keys;
+
+        if (action == PCF_MBS_FAILURE_RETAIN) continue;
+        if (action == PCF_MBS_FAILURE_REINSTALL && policy->reinstalls >= config->failure_retries) {
+            ogs_warn("MBS policy association [%s]: not reinstalling again after %d failure reports in a row", policy->id, policy->reinstalls);
+            continue;
+        }
+        if (!delta) delta = decision_new();
+        if (!delta->mbs_pcc_rules) delta->mbs_pcc_rules = OpenAPI_list_create();
+        if (!delta->mbs_qos_decs) delta->mbs_qos_decs = OpenAPI_list_create();
+
+        /* the keys first: a removal changes the list that is walked */
+        keys = OpenAPI_list_create();
+        ogs_assert(keys);
+        OpenAPI_list_for_each(decision->mbs_pcc_rules, rule_node) {
+            OpenAPI_map_t *kv = rule_node->data;
+
+            if (kv->value && report_names(report, kv->key)) OpenAPI_list_add(keys, kv->key);
+        }
+        OpenAPI_list_for_each(keys, rule_node) {
+            char *key = ogs_strdup(rule_node->data);
+            OpenAPI_map_t *kv = map_entry(decision->mbs_pcc_rules, key);
+
+            ogs_assert(key && kv);
+            if (action == PCF_MBS_FAILURE_REINSTALL) {
+                delta_add_rule(delta, decision, key, kv->value);
+                reinstalled = true;
+            } else {
+                map_drop(decision->mbs_pcc_rules, kv, free_rule);
+                delta_remove(delta->mbs_pcc_rules, key, free_rule);
+            }
+            ogs_free(key);
+        }
+        OpenAPI_list_free(keys);
+
+        /* the MBS QoS decisions that no rule refers to go with the rules */
+        if (action == PCF_MBS_FAILURE_REMOVE && decision->mbs_qos_decs) {
+            keys = OpenAPI_list_create();
+            ogs_assert(keys);
+            OpenAPI_list_for_each(decision->mbs_qos_decs, rule_node) {
+                OpenAPI_map_t *kv = rule_node->data;
+
+                if (!qos_dec_referred(decision, kv->key)) OpenAPI_list_add(keys, kv->key);
+            }
+            OpenAPI_list_for_each(keys, rule_node) {
+                char *key = ogs_strdup(rule_node->data);
+                OpenAPI_map_t *kv = map_entry(decision->mbs_qos_decs, key);
+
+                ogs_assert(key && kv);
+                map_drop(decision->mbs_qos_decs, kv, free_qos_dec);
+                delta_remove(delta->mbs_qos_decs, key, free_qos_dec);
+                ogs_free(key);
+            }
+            OpenAPI_list_free(keys);
+        }
+    }
+    if (reinstalled) policy->reinstalls++;
+    return decision_trim(delta);
 }
 
 void pcf_mbs_answer_clear(pcf_mbs_answer_t *answer)
@@ -1148,6 +1311,7 @@ void pcf_mbs_policy_update_with(const char *id, const OpenAPI_mbs_policy_ctxt_da
     delta = decision_diff(policy->decision, next);
     if (policy->decision) OpenAPI_mbs_policy_decision_free(policy->decision);
     policy->decision = next;
+    delta = decision_react(policy, request->mbs_error_report, delta);
 
     answer->status = OGS_SBI_HTTP_STATUS_OK;
     answer->policy = policy;
@@ -1233,6 +1397,35 @@ static int parse_triggers(const char *value, uint32_t *mask)
     }
     ogs_free(text);
     *mask = parsed;
+    return OGS_OK;
+}
+
+/* pcf.mbsPolicy.failureAction: for a value of the MbsFailureCode the action that the PCF takes for the rules of a failure report,
+ * retain, reinstall or remove (retain is the default of every value).
+ * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.4.1. */
+static int parse_failure_action(ogs_yaml_iter_t *map, pcf_mbs_config_t *config)
+{
+    while (ogs_yaml_iter_next(map)) {
+        const char *name = ogs_yaml_iter_key(map), *value = ogs_yaml_iter_value(map);
+        OpenAPI_mbs_failure_code_e code = name ? OpenAPI_mbs_failure_code_FromString((char *)name) : OpenAPI_mbs_failure_code_NULL;
+        int action;
+
+        if (code == OpenAPI_mbs_failure_code_NULL || !strcmp(name, "NULL")) {
+            ogs_error("`pcf.mbsPolicy.failureAction` [%s] is not a value of the MbsFailureCode (NF_MALFUNCTION, NF_RESOURCES_UNAVAILABLE, "
+                    "RESOURCE_ALLOCATION_FAILURE, MBS_QOS_VALIDATION_FAILURE, NO_MBS_QOS_FLOW, MBS_QOS_DECISION_ERROR, "
+                    "MBS_POLICY_PARAM_ERROR)", name ? name : "");
+            return OGS_ERROR;
+        }
+        if (value && !strcmp(value, "retain")) action = PCF_MBS_FAILURE_RETAIN;
+        else if (value && !strcmp(value, "reinstall")) action = PCF_MBS_FAILURE_REINSTALL;
+        else if (value && !strcmp(value, "remove")) action = PCF_MBS_FAILURE_REMOVE;
+        else {
+            ogs_error("`pcf.mbsPolicy.failureAction.%s` [%s] is retain, reinstall or remove", name, value ? value : "");
+            return OGS_ERROR;
+        }
+        ogs_assert(code < PCF_MBS_FAILURE_CODES);
+        config->failure_action[code] = action;
+    }
     return OGS_OK;
 }
 
@@ -1550,6 +1743,20 @@ int pcf_mbs_policy_parse_config(ogs_yaml_iter_t *parent)
             config->udr_policy_data = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "triggers")) {
             if (parse_triggers(ogs_yaml_iter_value(&iter), &config->pcrts) != OGS_OK) return OGS_ERROR;
+        } else if (!strcmp(key, "failureAction")) {
+            ogs_yaml_iter_t action_iter;
+
+            ogs_yaml_iter_recurse(&iter, &action_iter);
+            if (parse_failure_action(&action_iter, config) != OGS_OK) return OGS_ERROR;
+        } else if (!strcmp(key, "failureRetries")) {
+            int retries;
+
+            value = ogs_yaml_iter_value(&iter);
+            if (!parse_whole(value, 0, 100, &retries)) {
+                ogs_error("`pcf.mbsPolicy.failureRetries` [%s] is not a whole number (0 to 100)", value ? value : "");
+                return OGS_ERROR;
+            }
+            config->failure_retries = retries;
         } else if (!strcmp(key, "qi")) {
             ogs_yaml_iter_t qi_iter;
 

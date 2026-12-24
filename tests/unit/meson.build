@@ -190,6 +190,14 @@ pcf_mbs_triggers_unit_exe = executable('pcf-mbs-triggers',
 
 test('pcf-mbs-triggers', pcf_mbs_triggers_unit_exe, is_parallel : false, suite: 'unit')
 
+pcf_mbs_failure_unit_exe = executable('pcf-mbs-failure',
+    sources : files('pcf-mbs-failure-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs-failure', pcf_mbs_failure_unit_exe, is_parallel : false, suite: 'unit')
+
 bsf_mbs_binding_unit_exe = executable('bsf-mbs-binding',
     sources : files('bsf-mbs-binding-test.c'),
     include_directories : include_directories('../../src/bsf'),

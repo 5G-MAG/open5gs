@@ -87,6 +87,17 @@ typedef struct pcf_mbs_res_prio_s {
     OpenAPI_preemption_vulnerability_e preempt_vuln;
 } pcf_mbs_res_prio_t;
 
+/* What the PCF does with the MBS PCC rules that an MBS failure report names (pcf.mbsPolicy.failureAction): TS 29.537 V19.4.0 clause
+ * 5.2.4.1 leaves it to the PCF whether to retain, re-install, modify or remove them. Modifying is what the next update of the MBS service
+ * information does, so the PCF has the other three. */
+typedef enum {
+    PCF_MBS_FAILURE_RETAIN = 0,         /* the default: the MBS Policy Decision stays as it is */
+    PCF_MBS_FAILURE_REINSTALL,          /* the rules are provisioned again, with the MBS QoS decisions that they refer to */
+    PCF_MBS_FAILURE_REMOVE,             /* the rules are removed, with the MBS QoS decisions that no other rule refers to */
+} pcf_mbs_failure_action_e;
+#define PCF_MBS_FAILURE_CODES 8         /* the values of the MbsFailureCode, with NULL as value 0 */
+#define PCF_MBS_FAILURE_RETRIES_DEFAULT 3
+
 /* What "as set by the operator" means in TS 29.513 table 7.5.2-1 and 7.5.2-2 */
 typedef struct pcf_mbs_config_s {
     uint64_t default_max_bitrate;       /* bit/s: Max_DR_DL when the request gives none */
@@ -105,6 +116,8 @@ typedef struct pcf_mbs_config_s {
     OpenAPI_metering_method_e charging_metering;  /* meteringMethod of it; NULL = left to the MB-SMF */
     uint32_t pcrts;                     /* the MBS Policy Control Request Triggers that the PCF subscribes explicitly (pcf.mbsPolicy.triggers):
                                          * bit n is the MbsPcrt of value n; 0 = none, the consumer's pre-configured ones apply */
+    uint8_t  failure_action[PCF_MBS_FAILURE_CODES];  /* pcf_mbs_failure_action_e by MbsFailureCode (pcf.mbsPolicy.failureAction) */
+    int      failure_retries;           /* the reinstalls in a row for the failures of a policy association (pcf.mbsPolicy.failureRetries) */
     int      num_qos_char;              /* the sets of MBS QoS characteristics of the dynamically assigned 5QIs (pcf.mbsPolicy.qosChar) */
     pcf_mbs_qos_char_t qos_char[PCF_MBS_MAX_QOS_CHAR];
     int      num_qos_override;          /* the values for standardized 5QIs that differ from the table (pcf.mbsPolicy.qosOverride) */
@@ -133,6 +146,7 @@ typedef struct pcf_mbs_policy_s {
     OpenAPI_mbs_policy_decision_t *decision;    /* the MBS policies provisioned to the consumer so far */
     uint64_t features;                          /* the negotiated features */
     uint32_t pcrts;                             /* the MBS Policy Control Request Triggers provisioned to the consumer, as in the config */
+    int reinstalls;                             /* the reinstalls in a row that failure reports made; an update with no report resets it */
 } pcf_mbs_policy_t;
 
 /* An Individual MBS Application Session Context (TS 29.537 clause 5.3) */
