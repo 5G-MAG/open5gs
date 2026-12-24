@@ -250,7 +250,10 @@ smf_mbs_redirect_unit_exe = executable('smf-mbs-redirect',
     sources : files('smf-mbs-redirect-test.c'),
     include_directories : include_directories('../../src/smf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
-    link_args : ['-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    link_args : ['-Wl,--wrap=ogs_sbi_send_request_to_client',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream'],
     dependencies : libsmf_dep)
 
 test('smf-mbs-redirect', smf_mbs_redirect_unit_exe, is_parallel : false, suite: 'unit')
