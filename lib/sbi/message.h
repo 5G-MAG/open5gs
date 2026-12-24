@@ -394,6 +394,20 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_REQUESTER_FEATURES
 #define OGS_SBI_CUSTOM_DISCOVERY_GUAMI  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_GUAMI
+#define OGS_SBI_CUSTOM_DISCOVERY_AMF_REGION_ID  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_AMF_REGION_ID
+#define OGS_SBI_CUSTOM_DISCOVERY_AMF_SET_ID  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_AMF_SET_ID
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_TAI  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_TAI
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_NF_INSTANCES  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_NF_INSTANCES
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_LOCALITY  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_LOCALITY
+#define OGS_SBI_CUSTOM_DISCOVERY_PGW_IND  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PGW_IND
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_PGW_IND  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_PGW_IND
 #define OGS_SBI_CUSTOM_DISCOVERY_HNRF_URI  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_HNRF_URI
 #define OGS_SBI_CUSTOM_DISCOVERY_TAI_LIST  \
@@ -454,6 +468,13 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_SINGLE_NSSAI                  "single-nssai"
 #define OGS_SBI_PARAM_SNSSAI                        "snssai"
 #define OGS_SBI_PARAM_GUAMI                         "guami"
+#define OGS_SBI_PARAM_AMF_REGION_ID                 "amf-region-id"
+#define OGS_SBI_PARAM_AMF_SET_ID                    "amf-set-id"
+#define OGS_SBI_PARAM_PREFERRED_TAI                 "preferred-tai"
+#define OGS_SBI_PARAM_PREFERRED_NF_INSTANCES        "preferred-nf-instances"
+#define OGS_SBI_PARAM_PREFERRED_LOCALITY            "preferred-locality"
+#define OGS_SBI_PARAM_PGW_IND                       "pgw-ind"
+#define OGS_SBI_PARAM_PREFERRED_PGW_IND             "preferred-pgw-ind"
 #define OGS_SBI_PARAM_SNSSAIS                       "snssais"
 #define OGS_SBI_PARAM_TAI                           "tai"
 #define OGS_SBI_PARAM_TAI_LIST                      "tai-list"
@@ -600,6 +621,25 @@ typedef struct ogs_sbi_discovery_option_s {
 
     bool guami_presence;
     ogs_guami_t guami;
+
+    /* the AMF Region and the AMF Set (amf-region-id, amf-set-id): the AMFs of that region, of that set */
+    bool amf_region_id_presence;
+    uint8_t amf_region_id;
+    bool amf_set_id_presence;
+    uint16_t amf_set_id;
+
+    /* the NFs to prefer: those that can serve a TAI (preferred-tai), the NF instances (preferred-nf-instances: their IDs, as the
+     * query has them, separated by commas) and those at a location (preferred-locality) */
+    bool preferred_tai_presence;
+    ogs_5gs_tai_t preferred_tai;
+    char *preferred_nf_instances;
+    char *preferred_locality;
+
+    /* a combined SMF/PGW-C (true) or a standalone SMF (false) is to be discovered (pgw-ind), or is preferred (preferred-pgw-ind) */
+    bool pgw_ind_presence;
+    bool pgw_ind;
+    bool preferred_pgw_ind_presence;
+    bool preferred_pgw_ind;
 
     int num_of_target_plmn_list;
     ogs_plmn_id_t target_plmn_list[OGS_MAX_NUM_OF_PLMN];
@@ -1017,6 +1057,30 @@ char *ogs_sbi_discovery_option_build_guami(
         ogs_sbi_discovery_option_t *discovery_option);
 int ogs_sbi_discovery_option_parse_guami(
         ogs_sbi_discovery_option_t *discovery_option, char *guami);
+
+void ogs_sbi_discovery_option_set_preferred_tai(
+        ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai);
+char *ogs_sbi_discovery_option_build_preferred_tai(ogs_sbi_discovery_option_t *discovery_option);
+int ogs_sbi_discovery_option_parse_preferred_tai(ogs_sbi_discovery_option_t *discovery_option, char *tai);
+/* the NF instance IDs, separated by commas; the option keeps a copy of them */
+void ogs_sbi_discovery_option_set_preferred_nf_instances(ogs_sbi_discovery_option_t *discovery_option, const char *ids);
+bool ogs_sbi_discovery_option_is_preferred_nf_instance(ogs_sbi_discovery_option_t *discovery_option, const char *nf_instance_id);
+void ogs_sbi_discovery_option_set_preferred_locality(ogs_sbi_discovery_option_t *discovery_option, const char *locality);
+void ogs_sbi_discovery_option_set_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool pgw_ind);
+void ogs_sbi_discovery_option_set_preferred_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool preferred_pgw_ind);
+/* the value of a query parameter that is a boolean: "true" or "false" */
+int ogs_sbi_discovery_option_parse_boolean(const char *text, bool *value);
+
+void ogs_sbi_discovery_option_set_amf_region_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint8_t amf_region_id);
+void ogs_sbi_discovery_option_set_amf_set_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint16_t amf_set_id);
+/* The text of the AmfRegionId (two hexadecimal digits) and of the AmfSetId (three, of the 10 bits of the set) as the query has it,
+ * as a new string; and their parsing, which refuses a text that is not of that form */
+char *ogs_sbi_discovery_option_build_amf_region_id(ogs_sbi_discovery_option_t *discovery_option);
+char *ogs_sbi_discovery_option_build_amf_set_id(ogs_sbi_discovery_option_t *discovery_option);
+int ogs_sbi_discovery_option_parse_amf_region_id(ogs_sbi_discovery_option_t *discovery_option, const char *text);
+int ogs_sbi_discovery_option_parse_amf_set_id(ogs_sbi_discovery_option_t *discovery_option, const char *text);
 
 void ogs_sbi_discovery_option_set_required_pfcp_features(
         ogs_sbi_discovery_option_t *discovery_option, const char *features);

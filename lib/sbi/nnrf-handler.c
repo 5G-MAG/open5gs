@@ -116,6 +116,9 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     if (NFProfile->fqdn)
         nf_instance->fqdn = ogs_strdup(NFProfile->fqdn);
 
+    if (NFProfile->locality)
+        nf_instance->locality = ogs_strdup(NFProfile->locality);
+
     if (NFProfile->is_priority == true)
         nf_instance->priority = NFProfile->priority;
     if (NFProfile->is_capacity == true)
@@ -501,10 +504,14 @@ static void handle_nf_service(
         }
     }
 
-    if (NFService->is_priority == true)
+    if (NFService->is_priority == true) {
         nf_service->priority = NFService->priority;
-    if (NFService->is_capacity == true)
+        nf_service->is_priority = true;
+    }
+    if (NFService->is_capacity == true) {
         nf_service->capacity = NFService->capacity;
+        nf_service->is_capacity = true;
+    }
     if (NFService->is_load == true)
         nf_service->load = NFService->load;
 
@@ -543,6 +550,10 @@ static bool handle_smf_info(
         ogs_error("Failed to add SMF nfInfo");
         return false;
     }
+
+    /* a combined SMF/PGW-C registers its pgwFqdn */
+    if (SmfInfo->pgw_fqdn)
+        nf_info->smf.pgw_fqdn = ogs_strdup(SmfInfo->pgw_fqdn);
 
     sNssaiSmfInfoList = SmfInfo->s_nssai_smf_info_list;
     OpenAPI_list_for_each(sNssaiSmfInfoList, node) {

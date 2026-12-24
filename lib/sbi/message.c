@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <ctype.h>
 #include "ogs-sbi.h"
 #include "yuarel.h"
 
@@ -939,6 +940,34 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
                                 &discovery_option->guami.amf_id));
             }
         }
+        if (discovery_option->amf_region_id_presence) {
+            char *v = ogs_sbi_discovery_option_build_amf_region_id(discovery_option);
+
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_AMF_REGION_ID, v);
+            ogs_free(v);
+        }
+        if (discovery_option->amf_set_id_presence) {
+            char *v = ogs_sbi_discovery_option_build_amf_set_id(discovery_option);
+
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_AMF_SET_ID, v);
+            ogs_free(v);
+        }
+        if (discovery_option->preferred_tai_presence) {
+            char *v = ogs_sbi_discovery_option_build_preferred_tai(discovery_option);
+
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_TAI, v);
+            ogs_free(v);
+        }
+        if (discovery_option->preferred_nf_instances)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_NF_INSTANCES,
+                    discovery_option->preferred_nf_instances);
+        if (discovery_option->preferred_locality)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_LOCALITY, discovery_option->preferred_locality);
+        if (discovery_option->pgw_ind_presence)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PGW_IND, discovery_option->pgw_ind ? "true" : "false");
+        if (discovery_option->preferred_pgw_ind_presence)
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_PGW_IND,
+                    discovery_option->preferred_pgw_ind ? "true" : "false");
         if (discovery_option->num_of_service_names) {
 
     /*
@@ -1634,6 +1663,62 @@ int ogs_sbi_parse_request(
             if (v) {
                 if (ogs_sbi_discovery_option_parse_guami(
                             discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_TAI)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_preferred_tai(discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_NF_INSTANCES)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && *v && !discovery_option->preferred_nf_instances) {
+                ogs_sbi_discovery_option_set_preferred_nf_instances(discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_LOCALITY)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v && !discovery_option->preferred_locality) {
+                ogs_sbi_discovery_option_set_preferred_locality(discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PGW_IND) ||
+                   !strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_PGW_IND)) {
+            char *v = ogs_hash_this_val(hi);
+            bool value = false;
+
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_boolean(v, &value) != OGS_OK) {
+                    ogs_error("Invalid %s [%s]", (char *)ogs_hash_this_key(hi), v);
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PGW_IND))
+                    ogs_sbi_discovery_option_set_pgw_ind(discovery_option, value);
+                else
+                    ogs_sbi_discovery_option_set_preferred_pgw_ind(discovery_option, value);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_AMF_REGION_ID)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_amf_region_id(discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_AMF_SET_ID)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_amf_set_id(discovery_option, v) != OGS_OK) {
                     ogs_sbi_discovery_option_free(discovery_option);
                     return OGS_ERROR;
                 }
@@ -4891,6 +4976,40 @@ static int parse_json(ogs_sbi_message_t *message,
             END
             break;
 
+        case OGS_SBI_SERVICE_NAME_ID_NPCF_CALLBACK:
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY)
+                /* The Application Data Change Notification that the UDR POSTs to the notificationUri (TS 29.519 V19.9.0
+                 * clause 6.3.4): an array of ApplicationDataChangeNotif. */
+                if (message->res_status == 0 && item) {
+                    OpenAPI_application_data_change_notif_t *notif_item = NULL;
+                    cJSON *notifJSON = NULL;
+
+                    if (!cJSON_IsArray(item)) {
+                        rv = OGS_ERROR;
+                        ogs_error("Unknown JSON");
+                        goto cleanup;
+                    }
+                    message->ApplicationDataChangeNotifList = OpenAPI_list_create();
+                    cJSON_ArrayForEach(notifJSON, item) {
+                        notif_item = OpenAPI_application_data_change_notif_parseFromJSON(notifJSON);
+                        if (!notif_item) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                            goto cleanup;
+                        }
+                        OpenAPI_list_add(message->ApplicationDataChangeNotifList, notif_item);
+                    }
+                }
+                break;
+
+            DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
         default:
             rv = OGS_ERROR;
             ogs_error("Not implemented API name [%s]",
@@ -4976,40 +5095,6 @@ static void multipart_parser_data_free(multipart_parser_data_t *data)
         if (data->part[i].content_type)
             ogs_free(data->part[i].content_type);
         if (data->part[i].content_id)
-        case OGS_SBI_SERVICE_NAME_ID_NPCF_CALLBACK:
-            SWITCH(message->h.resource.component[0])
-            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY)
-                /* The Application Data Change Notification that the UDR POSTs to the notificationUri (TS 29.519 V19.9.0
-                 * clause 6.3.4): an array of ApplicationDataChangeNotif. */
-                if (message->res_status == 0 && item) {
-                    OpenAPI_application_data_change_notif_t *notif_item = NULL;
-                    cJSON *notifJSON = NULL;
-
-                    if (!cJSON_IsArray(item)) {
-                        rv = OGS_ERROR;
-                        ogs_error("Unknown JSON");
-                        goto cleanup;
-                    }
-                    message->ApplicationDataChangeNotifList = OpenAPI_list_create();
-                    cJSON_ArrayForEach(notifJSON, item) {
-                        notif_item = OpenAPI_application_data_change_notif_parseFromJSON(notifJSON);
-                        if (!notif_item) {
-                            rv = OGS_ERROR;
-                            ogs_error("JSON parse error");
-                            goto cleanup;
-                        }
-                        OpenAPI_list_add(message->ApplicationDataChangeNotifList, notif_item);
-                    }
-                }
-                break;
-
-            DEFAULT
-                rv = OGS_ERROR;
-                ogs_error("Unknown resource name [%s]",
-                        message->h.resource.component[0]);
-            END
-            break;
-
             ogs_free(data->part[i].content_id);
         if (data->part[i].content)
             ogs_free(data->part[i].content);
@@ -5481,6 +5566,10 @@ void ogs_sbi_discovery_option_free(
         ogs_free(discovery_option->mbsmf_serving_area);
     if (discovery_option->mbs_session_id_list)
         ogs_free(discovery_option->mbs_session_id_list);
+    if (discovery_option->preferred_nf_instances)
+        ogs_free(discovery_option->preferred_nf_instances);
+    if (discovery_option->preferred_locality)
+        ogs_free(discovery_option->preferred_locality);
 
     ogs_free(discovery_option);
 }
@@ -5781,6 +5870,254 @@ void ogs_sbi_discovery_option_set_guami(
 
     memcpy(&discovery_option->guami, guami, sizeof(ogs_guami_t));
     discovery_option->guami_presence = true;
+}
+
+/* The Tai as the text of a query parameter has it, and the Tai of such a text */
+static char *tai_to_text(ogs_5gs_tai_t *tai)
+{
+    OpenAPI_tai_t Tai;
+    cJSON *taiItem = NULL;
+    char *v = NULL;
+
+    memset(&Tai, 0, sizeof(Tai));
+
+    Tai.plmn_id = ogs_sbi_build_plmn_id(&tai->plmn_id);
+    ogs_assert(Tai.plmn_id);
+    Tai.tac = ogs_uint24_to_0string(tai->tac);
+    ogs_assert(Tai.tac);
+
+    taiItem = OpenAPI_tai_convertToJSON(&Tai);
+    ogs_assert(taiItem);
+
+    ogs_sbi_free_plmn_id(Tai.plmn_id);
+    ogs_free(Tai.tac);
+
+    v = cJSON_PrintUnformatted(taiItem);
+    ogs_expect(v);
+    cJSON_Delete(taiItem);
+
+    return v;
+}
+
+static int tai_from_text(ogs_5gs_tai_t *tai, const char *text)
+{
+    OpenAPI_tai_t *Tai = NULL;
+    cJSON *taiItem = NULL;
+    char *v = ogs_sbi_url_decode((char *)text);
+
+    if (!v) {
+        ogs_error("ogs_sbi_url_decode() failed : tai[%s]", text);
+        return OGS_ERROR;
+    }
+    taiItem = cJSON_Parse(v);
+    ogs_free(v);
+    if (!taiItem || !cJSON_IsObject(taiItem)) {
+        ogs_error("Cannot parse tai[%s]", text);
+        if (taiItem)
+            cJSON_Delete(taiItem);
+        return OGS_ERROR;
+    }
+    Tai = OpenAPI_tai_parseFromJSON(taiItem);
+    cJSON_Delete(taiItem);
+    if (!Tai) {
+        ogs_error("OpenAPI_tai_parseFromJSON() failed : tai[%s]", text);
+        return OGS_ERROR;
+    }
+
+    memset(tai, 0, sizeof(*tai));
+    if (Tai->plmn_id)
+        ogs_sbi_parse_plmn_id(&tai->plmn_id, Tai->plmn_id);
+    if (Tai->tac)
+        tai->tac = ogs_uint24_from_string_hexadecimal(Tai->tac);
+    OpenAPI_tai_free(Tai);
+    return OGS_OK;
+}
+
+void ogs_sbi_discovery_option_set_preferred_tai(ogs_sbi_discovery_option_t *discovery_option, ogs_5gs_tai_t *tai)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(tai);
+
+    memcpy(&discovery_option->preferred_tai, tai, sizeof(ogs_5gs_tai_t));
+    discovery_option->preferred_tai_presence = true;
+}
+
+char *ogs_sbi_discovery_option_build_preferred_tai(ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(discovery_option->preferred_tai_presence);
+
+    return tai_to_text(&discovery_option->preferred_tai);
+}
+
+int ogs_sbi_discovery_option_parse_preferred_tai(ogs_sbi_discovery_option_t *discovery_option, char *tai)
+{
+    ogs_5gs_tai_t parsed;
+
+    ogs_assert(discovery_option);
+    ogs_assert(tai);
+
+    if (tai_from_text(&parsed, tai) != OGS_OK)
+        return OGS_ERROR;
+    ogs_sbi_discovery_option_set_preferred_tai(discovery_option, &parsed);
+    return OGS_OK;
+}
+
+void ogs_sbi_discovery_option_set_preferred_nf_instances(ogs_sbi_discovery_option_t *discovery_option, const char *ids)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(ids);
+
+    if (discovery_option->preferred_nf_instances)
+        ogs_free(discovery_option->preferred_nf_instances);
+    discovery_option->preferred_nf_instances = ogs_strdup(ids);
+    ogs_assert(discovery_option->preferred_nf_instances);
+}
+
+bool ogs_sbi_discovery_option_is_preferred_nf_instance(ogs_sbi_discovery_option_t *discovery_option, const char *nf_instance_id)
+{
+    const char *p;
+    size_t len;
+
+    ogs_assert(discovery_option);
+
+    if (!discovery_option->preferred_nf_instances || !nf_instance_id || !*nf_instance_id)
+        return false;
+
+    len = strlen(nf_instance_id);
+    for (p = discovery_option->preferred_nf_instances; *p; ) {
+        const char *end = strchr(p, ',');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+
+        if (n == len && strncasecmp(p, nf_instance_id, len) == 0)
+            return true;
+        if (!end)
+            break;
+        p = end + 1;
+    }
+    return false;
+}
+
+void ogs_sbi_discovery_option_set_preferred_locality(ogs_sbi_discovery_option_t *discovery_option, const char *locality)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(locality);
+
+    if (discovery_option->preferred_locality)
+        ogs_free(discovery_option->preferred_locality);
+    discovery_option->preferred_locality = ogs_strdup(locality);
+    ogs_assert(discovery_option->preferred_locality);
+}
+
+void ogs_sbi_discovery_option_set_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool pgw_ind)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->pgw_ind = pgw_ind;
+    discovery_option->pgw_ind_presence = true;
+}
+
+void ogs_sbi_discovery_option_set_preferred_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool preferred_pgw_ind)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->preferred_pgw_ind = preferred_pgw_ind;
+    discovery_option->preferred_pgw_ind_presence = true;
+}
+
+int ogs_sbi_discovery_option_parse_boolean(const char *text, bool *value)
+{
+    ogs_assert(value);
+
+    if (text && !strcmp(text, "true"))
+        *value = true;
+    else if (text && !strcmp(text, "false"))
+        *value = false;
+    else
+        return OGS_ERROR;
+    return OGS_OK;
+}
+
+void ogs_sbi_discovery_option_set_amf_region_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint8_t amf_region_id)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->amf_region_id = amf_region_id;
+    discovery_option->amf_region_id_presence = true;
+}
+
+void ogs_sbi_discovery_option_set_amf_set_id(
+        ogs_sbi_discovery_option_t *discovery_option, uint16_t amf_set_id)
+{
+    ogs_assert(discovery_option);
+
+    discovery_option->amf_set_id = amf_set_id;
+    discovery_option->amf_set_id_presence = true;
+}
+
+char *ogs_sbi_discovery_option_build_amf_region_id(ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(discovery_option->amf_region_id_presence);
+
+    return ogs_msprintf("%02x", discovery_option->amf_region_id);
+}
+
+char *ogs_sbi_discovery_option_build_amf_set_id(ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_assert(discovery_option);
+    ogs_assert(discovery_option->amf_set_id_presence);
+
+    return ogs_msprintf("%03x", discovery_option->amf_set_id);
+}
+
+/* The value of a text that has exactly the given number of hexadecimal digits, or -1 */
+static int hex_digits_value(const char *text, size_t digits)
+{
+    int value = 0;
+    size_t i;
+
+    if (!text || strlen(text) != digits)
+        return -1;
+    for (i = 0; i < digits; i++) {
+        if (!isxdigit((unsigned char)text[i]))
+            return -1;
+        value = value * 16 + (isdigit((unsigned char)text[i]) ? text[i] - '0' : (tolower((unsigned char)text[i]) - 'a' + 10));
+    }
+    return value;
+}
+
+/*
+ * Why: the AMF Region Identity is eight bits and the AMF Set Identity ten, and the query has them as the strings of the data types
+ * AmfRegionId (two hexadecimal digits) and AmfSetId (three, the first of them 0 to 3); a text of another form is an incorrect query
+ * parameter.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.3.2.
+ */
+int ogs_sbi_discovery_option_parse_amf_region_id(ogs_sbi_discovery_option_t *discovery_option, const char *text)
+{
+    int value = hex_digits_value(text, 2);
+
+    ogs_assert(discovery_option);
+    if (value < 0) {
+        ogs_error("Invalid amf-region-id [%s]", text ? text : "");
+        return OGS_ERROR;
+    }
+    ogs_sbi_discovery_option_set_amf_region_id(discovery_option, (uint8_t)value);
+    return OGS_OK;
+}
+
+int ogs_sbi_discovery_option_parse_amf_set_id(ogs_sbi_discovery_option_t *discovery_option, const char *text)
+{
+    int value = hex_digits_value(text, 3);
+
+    ogs_assert(discovery_option);
+    if (value < 0 || value > 0x3ff) {
+        ogs_error("Invalid amf-set-id [%s]", text ? text : "");
+        return OGS_ERROR;
+    }
+    ogs_sbi_discovery_option_set_amf_set_id(discovery_option, (uint16_t)value);
+    return OGS_OK;
 }
 
 char *ogs_sbi_discovery_option_build_guami(

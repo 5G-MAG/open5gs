@@ -1,6 +1,7 @@
 /*
  * Unit test of how the NF discovery selects the NF: the tai-list parameter, the supported-features parameter, the AMF that acts
- * as a backup for a GUAMI, and the address and FQDN a consumer takes from the profile it gets.
+ * as a backup for a GUAMI, the AMF Region and the AMF Set of a query for an AMF, the preferences of a query, the combined SMF/PGW-C,
+ * the NF instance a consumer selects by priority and weight, and the address and FQDN a consumer takes from the profile it gets.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test nrf-discovery-selection`.
  */
@@ -768,6 +769,633 @@ static void test_88abee9def38_the_fqdn_is_used_with_https(void)
     ogs_sbi_nf_instance_remove_all();
 }
 
+static ogs_sbi_nf_instance_t *new_amf_of(const char *id, uint8_t region, uint16_t set)
+{
+    ogs_sbi_nf_instance_t *amf = new_amf(id, 1);
+    ogs_sbi_nf_info_t *nf_info = ogs_list_first(&amf->nf_info_list);
+
+    nf_info->amf.amf_region_id = region;
+    nf_info->amf.amf_set_id = set;
+    return amf;
+}
+
+static bool amf_matched_by(ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *option)
+{
+    return ogs_sbi_discovery_option_is_matched(nf_instance, OpenAPI_nf_type_SMF, option);
+}
+
+/*
+ * The request a consumer builds to discover an AMF carries the AMF Region and the AMF Set as the two query parameters, as the
+ * strings of the data types AmfRegionId (two hexadecimal characters) and AmfSetId (three, the first of them 0 to 3), and the NRF
+ * reads the same values from it.
+ *
+ * TS 23.502 V19.10.0 clause 5.2.7.3.2: “If the target NF is AMF and the consumer NF is other than MB-SMF, the request may include:”
+ * TS 23.502 V19.10.0 clause 5.2.7.3.2: “AMF region, AMF Set, GUAMI and Target TAI(s).”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “AMF Region Identity.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “AMF Set Identity.”
+ * TS 29.571 V19.8.0 clause 5.3.2: “It is encoded as a string of 2 hexadecimal characters (i.e. 8 bits).”
+ * TS 29.571 V19.8.0 clause 5.3.2: “It is encoded as a string of 3 hexadecimal characters where the first character is limited to values 0 to 3 (i.e. 10 bits).”
+ */
+static void test_586c7079e42e_the_request_carries_the_amf_region_and_the_amf_set(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+
+    ogs_sbi_discovery_option_set_amf_region_id(option, 0x0a);
+    ogs_sbi_discovery_option_set_amf_set_id(option, 0x2c);
+
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("0a", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_AMF_REGION_ID));
+        CHECK_STR("02c", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_AMF_SET_ID));
+
+        CHECK(parse_at_the_nrf(request, &parsed) == OGS_OK);
+        CHECK(parsed.param.discovery_option != NULL);
+        if (parsed.param.discovery_option) {
+            CHECK(parsed.param.discovery_option->amf_region_id_presence == true);
+            CHECK(parsed.param.discovery_option->amf_region_id == 0x0a);
+            CHECK(parsed.param.discovery_option->amf_set_id_presence == true);
+            CHECK(parsed.param.discovery_option->amf_set_id == 0x2c);
+        }
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+
+    /* without the two parameters the query has neither */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_dnn(option, (char *)"internet");
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_AMF_REGION_ID) == NULL);
+        CHECK(ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_AMF_SET_ID) == NULL);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+}
+
+/* A value of another form than the two data types is refused: it is an incorrect query parameter */
+static void test_586c7079e42e_a_value_of_another_form_is_refused(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+
+    CHECK(ogs_sbi_discovery_option_parse_amf_region_id(option, "ff") == OGS_OK);
+    CHECK(option->amf_region_id == 0xff);
+    CHECK(ogs_sbi_discovery_option_parse_amf_region_id(option, "A0") == OGS_OK);
+    CHECK(option->amf_region_id == 0xa0);
+    CHECK(ogs_sbi_discovery_option_parse_amf_region_id(option, "f") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_amf_region_id(option, "0ff") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_amf_region_id(option, "g1") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_amf_region_id(option, "") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_amf_region_id(option, NULL) == OGS_ERROR);
+    CHECK(option->amf_region_id == 0xa0);
+
+    CHECK(ogs_sbi_discovery_option_parse_amf_set_id(option, "3ff") == OGS_OK);
+    CHECK(option->amf_set_id == 0x3ff);
+    CHECK(ogs_sbi_discovery_option_parse_amf_set_id(option, "001") == OGS_OK);
+    CHECK(option->amf_set_id == 1);
+    CHECK(ogs_sbi_discovery_option_parse_amf_set_id(option, "400") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_amf_set_id(option, "fff") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_amf_set_id(option, "01") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_amf_set_id(option, "0001") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_amf_set_id(option, "0x1") == OGS_ERROR);
+    CHECK(option->amf_set_id == 1);
+    ogs_sbi_discovery_option_free(option);
+
+    /* at the NRF a query with such a value does not parse */
+    {
+        ogs_sbi_request_t *request = ogs_sbi_request_new();
+        ogs_sbi_message_t parsed;
+
+        request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+        request->h.uri = ogs_strdup("/nnrf-disc/v1/nf-instances");
+        ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_TARGET_NF_TYPE, "AMF");
+        ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_REQUESTER_NF_TYPE, "SMF");
+        ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_AMF_SET_ID, "4aa");
+        memset(&parsed, 0, sizeof(parsed));
+        CHECK(ogs_sbi_parse_request(&parsed, request) != OGS_OK);
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+}
+
+/*
+ * The NRF returns the AMFs of the AMF Region and of the AMF Set asked for: the ones whose AmfInfo has that region and that set, as
+ * it is a query for NFs that are identified by them.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “AMF Region Identity.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “AMF Set Identity.”
+ */
+static void test_586c7079e42e_the_nrf_returns_the_amfs_of_the_region_and_of_the_set(void)
+{
+    ogs_sbi_nf_instance_t *in_set = new_amf_of("586c7079-0000-0000-0000-000000000001", 2, 1);
+    ogs_sbi_nf_instance_t *same_region = new_amf_of("586c7079-0000-0000-0000-000000000002", 2, 5);
+    ogs_sbi_nf_instance_t *other_region = new_amf_of("586c7079-0000-0000-0000-000000000003", 7, 1);
+    ogs_sbi_discovery_option_t *option;
+
+    /* the region only */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_amf_region_id(option, 2);
+    CHECK(amf_matched_by(in_set, option) == true);
+    CHECK(amf_matched_by(same_region, option) == true);
+    CHECK(amf_matched_by(other_region, option) == false);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the set only */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_amf_set_id(option, 1);
+    CHECK(amf_matched_by(in_set, option) == true);
+    CHECK(amf_matched_by(same_region, option) == false);
+    CHECK(amf_matched_by(other_region, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    /* both */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_amf_region_id(option, 2);
+    ogs_sbi_discovery_option_set_amf_set_id(option, 1);
+    CHECK(amf_matched_by(in_set, option) == true);
+    CHECK(amf_matched_by(same_region, option) == false);
+    CHECK(amf_matched_by(other_region, option) == false);
+    ogs_sbi_discovery_option_free(option);
+
+    /* with the GUAMI of the AMF as well, the AMF of the region and the set that has it */
+    option = ogs_sbi_discovery_option_new();
+    {
+        ogs_guami_t guami = make_guami(1);
+
+        ogs_sbi_discovery_option_set_guami(option, &guami);
+    }
+    ogs_sbi_discovery_option_set_amf_region_id(option, 2);
+    CHECK(amf_matched_by(in_set, option) == true);
+    CHECK(amf_matched_by(other_region, option) == false);
+    ogs_sbi_discovery_option_free(option);
+
+    /* without the parameters the AMFs are not told apart by them */
+    option = ogs_sbi_discovery_option_new();
+    CHECK(amf_matched_by(in_set, option) == true);
+    CHECK(amf_matched_by(other_region, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+static ogs_sbi_nf_instance_t *new_smf(const char *id, uint32_t tac, const char *locality, const char *pgw_fqdn)
+{
+    ogs_sbi_nf_instance_t *smf = new_instance(OpenAPI_nf_type_SMF, id);
+    ogs_sbi_nf_info_t *nf_info = ogs_sbi_nf_info_add(&smf->nf_info_list, OpenAPI_nf_type_SMF);
+
+    nf_info->smf.num_of_slice = 1;
+    nf_info->smf.slice[0].s_nssai.sst = 1;
+    nf_info->smf.slice[0].s_nssai.sd.v = OGS_S_NSSAI_NO_SD_VALUE;
+    nf_info->smf.slice[0].num_of_dnn = 1;
+    nf_info->smf.slice[0].dnn[0] = ogs_strdup("internet");
+    nf_info->smf.num_of_nr_tai = 1;
+    nf_info->smf.nr_tai[0] = make_tai(tac);
+    if (pgw_fqdn)
+        nf_info->smf.pgw_fqdn = ogs_strdup(pgw_fqdn);
+    if (locality)
+        smf->locality = ogs_strdup(locality);
+    return smf;
+}
+
+static bool smf_matched_by(ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_discovery_option_t *option)
+{
+    return ogs_sbi_discovery_option_is_matched(nf_instance, OpenAPI_nf_type_AMF, option);
+}
+
+/*
+ * The request a consumer builds to discover an NF carries the preferences as the query parameters preferred-tai (a Tai),
+ * preferred-nf-instances (the NF instance IDs, form style, comma separated), preferred-locality and preferred-pgw-ind, and the
+ * NRF reads the same values from it.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When present, the NRF shall prefer NF profiles that can serve the TAI, or the NRF shall return NF profiles not matching the TAI if no NF profile is found matching the TAI.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When present, this IE shall contain a list of preferred candidate NF instance IDs.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “When present, the NRF shall prefer NF profiles with a locality attribute that matches the preferred-locality.”
+ */
+static void test_bcd1f5dbe768_the_request_carries_the_preferences(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+    ogs_5gs_tai_t tai = make_tai(0x2a);
+
+    ogs_sbi_discovery_option_set_preferred_tai(option, &tai);
+    ogs_sbi_discovery_option_set_preferred_nf_instances(option, "id-1,id-2");
+    ogs_sbi_discovery_option_set_preferred_locality(option, "dc-123");
+    ogs_sbi_discovery_option_set_pgw_ind(option, true);
+    ogs_sbi_discovery_option_set_preferred_pgw_ind(option, false);
+
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_AMF, OpenAPI_nf_type_SMF, option);
+    CHECK(request != NULL);
+    if (request) {
+        const char *v = ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PREFERRED_TAI);
+        cJSON *json = v ? cJSON_Parse(v) : NULL;
+
+        CHECK(json != NULL && cJSON_IsObject(json));
+        CHECK_STR("00002a", json && cJSON_GetObjectItemCaseSensitive(json, "tac") ?
+                cJSON_GetObjectItemCaseSensitive(json, "tac")->valuestring : NULL);
+        if (json)
+            cJSON_Delete(json);
+        CHECK_STR("id-1,id-2", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PREFERRED_NF_INSTANCES));
+        CHECK_STR("dc-123", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PREFERRED_LOCALITY));
+        CHECK_STR("true", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PGW_IND));
+        CHECK_STR("false", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PREFERRED_PGW_IND));
+
+        CHECK(parse_at_the_nrf(request, &parsed) == OGS_OK);
+        CHECK(parsed.param.discovery_option != NULL);
+        if (parsed.param.discovery_option) {
+            ogs_sbi_discovery_option_t *got = parsed.param.discovery_option;
+
+            CHECK(got->preferred_tai_presence == true && got->preferred_tai.tac.v == 0x2a);
+            CHECK_STR("id-1,id-2", got->preferred_nf_instances);
+            CHECK_STR("dc-123", got->preferred_locality);
+            CHECK(got->pgw_ind_presence == true && got->pgw_ind == true);
+            CHECK(got->preferred_pgw_ind_presence == true && got->preferred_pgw_ind == false);
+            CHECK(ogs_sbi_discovery_option_is_preferred_nf_instance(got, "id-2") == true);
+            CHECK(ogs_sbi_discovery_option_is_preferred_nf_instance(got, "id-3") == false);
+            CHECK(ogs_sbi_discovery_option_is_preferred_nf_instance(got, "id") == false);
+        }
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+
+    /* a boolean that is not true or false, and a Tai that is not one, are refused at the NRF */
+    {
+        bool value = true;
+
+        CHECK(ogs_sbi_discovery_option_parse_boolean("false", &value) == OGS_OK && value == false);
+        CHECK(ogs_sbi_discovery_option_parse_boolean("true", &value) == OGS_OK && value == true);
+        CHECK(ogs_sbi_discovery_option_parse_boolean("1", &value) == OGS_ERROR);
+        CHECK(ogs_sbi_discovery_option_parse_boolean("TRUE", &value) == OGS_ERROR);
+        CHECK(ogs_sbi_discovery_option_parse_boolean(NULL, &value) == OGS_ERROR);
+    }
+    {
+        ogs_sbi_request_t *bad = ogs_sbi_request_new();
+
+        bad->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+        bad->h.uri = ogs_strdup("/nnrf-disc/v1/nf-instances");
+        ogs_sbi_header_set(bad->http.params, OGS_SBI_PARAM_TARGET_NF_TYPE, "SMF");
+        ogs_sbi_header_set(bad->http.params, OGS_SBI_PARAM_REQUESTER_NF_TYPE, "AMF");
+        ogs_sbi_header_set(bad->http.params, OGS_SBI_PARAM_PREFERRED_PGW_IND, "yes");
+        memset(&parsed, 0, sizeof(parsed));
+        CHECK(ogs_sbi_parse_request(&parsed, bad) != OGS_OK);
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(bad);
+
+        bad = ogs_sbi_request_new();
+        bad->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+        bad->h.uri = ogs_strdup("/nnrf-disc/v1/nf-instances");
+        ogs_sbi_header_set(bad->http.params, OGS_SBI_PARAM_TARGET_NF_TYPE, "SMF");
+        ogs_sbi_header_set(bad->http.params, OGS_SBI_PARAM_REQUESTER_NF_TYPE, "AMF");
+        ogs_sbi_header_set(bad->http.params, OGS_SBI_PARAM_PREFERRED_TAI, "not a tai");
+        memset(&parsed, 0, sizeof(parsed));
+        CHECK(ogs_sbi_parse_request(&parsed, bad) != OGS_OK);
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(bad);
+    }
+}
+
+/*
+ * The NRF tells which preferences of the query an NF meets: the TAI it can serve, the instance ID in the list, the locality it
+ * registered; and it prefers the ones that meet those that some NF meets, the others only when none does.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The AMF may perform the SMF discovery based on the dnn, snssais and preferred-tai during a PDU session establishment procedure, and the NRF shall return the SMF profiles matching all if possible, or the SMF profiles only matching dnn and snssais.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If so, the NRF shall first check if the NF profiles of the preferred NF instances match the other query parameters, and if so, then the NRF shall return the corresponding NF profiles; otherwise, the NRF shall return a list of candidate NF profiles matching the query parameters other than the preferred-nf-instance-ids.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF may return additional NFs in the response not matching the preferred target NF location, e.g. if no NF profile is found matching the preferred target NF location.”
+ */
+static void test_bcd1f5dbe768_the_nrf_prefers_the_nfs_that_meet_the_preferences(void)
+{
+    ogs_sbi_nf_instance_t *smf1 = new_smf("bcd1f5db-0000-0000-0000-000000000001", 1, "dc-1", NULL);
+    ogs_sbi_nf_instance_t *smf2 = new_smf("bcd1f5db-0000-0000-0000-000000000002", 2, "dc-2", NULL);
+    ogs_sbi_nf_instance_t *smf3 = new_smf("bcd1f5db-0000-0000-0000-000000000003", 3, NULL, NULL);
+    ogs_sbi_discovery_option_t *option;
+    ogs_5gs_tai_t tai2 = make_tai(2), tai9 = make_tai(9);
+    uint32_t required;
+
+    /* no preference in the query */
+    option = ogs_sbi_discovery_option_new();
+    CHECK(ogs_sbi_discovery_option_preferences(option) == 0);
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == 0);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the TAI: the SMF whose SmfInfo has it meets the preference, the others do not */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_tai(option, &tai2);
+    CHECK(ogs_sbi_discovery_option_preferences(option) == OGS_SBI_PREFERENCE_TAI);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf1, option) == 0);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf2, option) == OGS_SBI_PREFERENCE_TAI);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf3, option) == 0);
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == OGS_SBI_PREFERENCE_TAI);
+    /* the preference is not a filter: every SMF still matches the query */
+    CHECK(smf_matched_by(smf1, option) == true);
+    CHECK(smf_matched_by(smf2, option) == true);
+    CHECK(smf_matched_by(smf3, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    /* a TAI that no SMF serves: no NF meets the preference, so it is not required and every SMF is returned */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_tai(option, &tai9);
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == 0);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the NF instances of the list */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_nf_instances(option,
+            "bcd1f5db-0000-0000-0000-000000000003,bcd1f5db-0000-0000-0000-0000000000ff");
+    CHECK(ogs_sbi_discovery_option_preferences(option) == OGS_SBI_PREFERENCE_NF_INSTANCE);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf1, option) == 0);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf3, option) == OGS_SBI_PREFERENCE_NF_INSTANCE);
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == OGS_SBI_PREFERENCE_NF_INSTANCE);
+    ogs_sbi_discovery_option_free(option);
+
+    /* a list of instances that are not there is not required */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_nf_instances(option, "bcd1f5db-0000-0000-0000-0000000000ff");
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == 0);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the locality: the SMFs that registered it, and not those that registered none */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_locality(option, "dc-2");
+    CHECK(ogs_sbi_discovery_option_preferences(option) == OGS_SBI_PREFERENCE_LOCALITY);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf1, option) == 0);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf2, option) == OGS_SBI_PREFERENCE_LOCALITY);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf3, option) == 0);
+    ogs_sbi_discovery_option_free(option);
+
+    /* two preferences: the ones some NF meets are all required, and the handler falls back when no NF meets them together */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_tai(option, &tai2);
+    ogs_sbi_discovery_option_set_preferred_locality(option, "dc-1");
+    required = ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option);
+    CHECK(required == (OGS_SBI_PREFERENCE_TAI | OGS_SBI_PREFERENCE_LOCALITY));
+    CHECK((required & ~ogs_sbi_discovery_option_preferences_met(smf1, option)) != 0);
+    CHECK((required & ~ogs_sbi_discovery_option_preferences_met(smf2, option)) != 0);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * A combined SMF/PGW-C is an SMF whose SmfInfo has the pgwFqdn. With pgw-ind true only the combined ones are returned, with false
+ * only the standalone ones; with preferred-pgw-ind the ones asked for are preferred and the others returned when there is none.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If the combined SMF/PGW-C is requested to be discovered, the NRF shall return in the response the SMF instances registered with the SmfInfo containing pgwFqdn.”
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If no matching is found, the NRF shall return a list of standalone SMF instances matching the other query parameters.”
+ */
+static void test_bcd1f5dbe768_the_nrf_tells_the_combined_smf_pgw_from_the_standalone_smf(void)
+{
+    ogs_sbi_nf_instance_t *combined = new_smf("bcd1f5db-0000-0000-0000-000000000011", 1, NULL, "pgw.example.org");
+    ogs_sbi_nf_instance_t *standalone = new_smf("bcd1f5db-0000-0000-0000-000000000012", 1, NULL, NULL);
+    ogs_sbi_nf_instance_t *amf = new_amf("bcd1f5db-0000-0000-0000-000000000013", 1);
+    ogs_sbi_discovery_option_t *option;
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_pgw_ind(option, true);
+    CHECK(smf_matched_by(combined, option) == true);
+    CHECK(smf_matched_by(standalone, option) == false);
+    CHECK(ogs_sbi_discovery_option_preferences(option) == 0);
+    ogs_sbi_discovery_option_free(option);
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_pgw_ind(option, false);
+    CHECK(smf_matched_by(combined, option) == false);
+    CHECK(smf_matched_by(standalone, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    /* the parameter is for SMFs: another NF type is not told apart by it */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_pgw_ind(option, true);
+    CHECK(ogs_sbi_discovery_option_is_matched(amf, OpenAPI_nf_type_SMF, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_pgw_ind(option, true);
+    CHECK(smf_matched_by(combined, option) == true);
+    CHECK(smf_matched_by(standalone, option) == true);
+    CHECK(ogs_sbi_discovery_option_preferences(option) == OGS_SBI_PREFERENCE_PGW);
+    CHECK(ogs_sbi_discovery_option_preferences_met(combined, option) == OGS_SBI_PREFERENCE_PGW);
+    CHECK(ogs_sbi_discovery_option_preferences_met(standalone, option) == 0);
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == OGS_SBI_PREFERENCE_PGW);
+    ogs_sbi_discovery_option_free(option);
+
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_pgw_ind(option, false);
+    CHECK(ogs_sbi_discovery_option_preferences_met(combined, option) == 0);
+    CHECK(ogs_sbi_discovery_option_preferences_met(standalone, option) == OGS_SBI_PREFERENCE_PGW);
+    ogs_sbi_discovery_option_free(option);
+
+    /* with only combined SMFs registered, the standalone ones that are preferred are not there: nothing is required */
+    ogs_sbi_nf_instance_remove(standalone);
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_pgw_ind(option, false);
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == 0);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The locality of an NF profile and the pgwFqdn of its SmfInfo are kept as registered, and the profile the NRF returns holds them
+ * again.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “Operator defined information about the location of the NF instance (e.g. geographic location, data center)”
+ */
+static void test_bcd1f5dbe768_the_locality_and_the_pgw_fqdn_are_kept(void)
+{
+    ogs_sbi_nf_instance_t *smf = new_smf("bcd1f5db-0000-0000-0000-000000000021", 1, "dc-77", "pgw.example.org"), *stored;
+    OpenAPI_nf_profile_t *profile, *parsed_profile = NULL, *again;
+    ogs_sbi_nf_info_t *stored_info;
+    cJSON *json;
+    char *text;
+
+    profile = ogs_nnrf_nfm_build_nf_profile(smf, OpenAPI_service_name_NULL, NULL, false);
+    CHECK(profile != NULL);
+    if (!profile) {
+        ogs_sbi_nf_instance_remove_all();
+        return;
+    }
+    CHECK_STR("dc-77", profile->locality);
+    CHECK(profile->smf_info != NULL || profile->smf_info_list != NULL);
+    if (profile->smf_info)
+        CHECK_STR("pgw.example.org", profile->smf_info->pgw_fqdn);
+
+    json = OpenAPI_nf_profile_convertToJSON(profile);
+    text = json ? cJSON_PrintUnformatted(json) : NULL;
+    if (json)
+        cJSON_Delete(json);
+    if (text) {
+        json = cJSON_Parse(text);
+        parsed_profile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+        if (json)
+            cJSON_Delete(json);
+        cJSON_free(text);
+    }
+    CHECK(parsed_profile != NULL);
+    stored = ogs_sbi_nf_instance_add();
+    CHECK(stored != NULL);
+    if (parsed_profile && stored) {
+        ogs_sbi_nf_instance_set_id(stored, parsed_profile->nf_instance_id);
+        CHECK(ogs_nnrf_nfm_handle_nf_profile(stored, parsed_profile) == true);
+        CHECK_STR("dc-77", stored->locality);
+        stored_info = ogs_sbi_nf_info_find(&stored->nf_info_list, OpenAPI_nf_type_SMF);
+        CHECK(stored_info != NULL);
+        if (stored_info)
+            CHECK_STR("pgw.example.org", stored_info->smf.pgw_fqdn);
+
+        again = ogs_nnrf_nfm_build_nf_profile(stored, OpenAPI_service_name_NULL, NULL, false);
+        CHECK(again != NULL);
+        if (again) {
+            CHECK_STR("dc-77", again->locality);
+            if (again->smf_info)
+                CHECK_STR("pgw.example.org", again->smf_info->pgw_fqdn);
+            ogs_nnrf_nfm_free_nf_profile(again);
+        }
+    }
+    if (parsed_profile)
+        OpenAPI_nf_profile_free(parsed_profile);
+    ogs_nnrf_nfm_free_nf_profile(profile);
+    ogs_sbi_nf_instance_remove_all();
+}
+
+static ogs_sbi_nf_instance_t *new_amf_with(const char *id, int priority, int capacity)
+{
+    ogs_sbi_nf_instance_t *amf = new_amf(id, 1);
+
+    amf->priority = priority;
+    amf->capacity = capacity;
+    return amf;
+}
+
+static const char *selected_id(ogs_sbi_discovery_option_t *option, uint32_t random)
+{
+    ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_select(OpenAPI_nf_type_AMF, OpenAPI_nf_type_SMF, option, random);
+
+    return nf_instance ? nf_instance->id : "none";
+}
+
+/*
+ * The NF instance a consumer selects among the ones that match is chosen as the priority and the weight of the servers of a
+ * DNS SRV record are used: the lowest priority value first, and among those with it a choice weighted by the capacity.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “The priority and capacity attributes shall be used for NF selection in the same way that priority and weight are used for server selection as defined in IETF RFC 2782 [23].”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “lower values indicate a higher priority.”
+ */
+static void test_88abee9def38_the_nf_is_selected_by_priority_and_weight(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+
+    /* a: priority 1, b: priority 0 weight 100, c: priority 0 weight 300 */
+    new_amf_with("88abee9d-0000-0000-0000-00000000000a", 1, 100);
+    new_amf_with("88abee9d-0000-0000-0000-00000000000b", 0, 100);
+    new_amf_with("88abee9d-0000-0000-0000-00000000000c", 0, 300);
+
+    /* the instance of the lower priority value is never selected while those of a higher priority are there */
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000b", selected_id(option, 0));
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000b", selected_id(option, 99));
+    /* the sum of the weights is 400: the points 1 to 100 are for b, 101 to 400 for c */
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000b", selected_id(option, 100));
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000c", selected_id(option, 101));
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000c", selected_id(option, 400));
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000b", selected_id(option, 401));
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000c", selected_id(option, 502));
+
+    /* the choice is by chance: both of them are selected over many draws, c three times as often as b */
+    {
+        int b = 0, c = 0;
+        uint32_t r;
+
+        for (r = 0; r < 4010; r++) {
+            const char *id = selected_id(option, r);
+
+            if (strcmp(id, "88abee9d-0000-0000-0000-00000000000b") == 0)
+                b++;
+            else if (strcmp(id, "88abee9d-0000-0000-0000-00000000000c") == 0)
+                c++;
+        }
+        CHECK(b + c == 4010);
+        CHECK(b > 900 && b < 1100);
+        CHECK(c > 2900 && c < 3100);
+    }
+
+    /* the real choice returns one of the two */
+    {
+        ogs_sbi_nf_instance_t *found = ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_AMF, OpenAPI_nf_type_SMF, option);
+
+        CHECK(found != NULL && found->priority == 0);
+    }
+    ogs_sbi_nf_instance_remove_all();
+
+    /* an instance with no weight is for the point 0 only, and the one of the only priority without weights is the first */
+    new_amf_with("88abee9d-0000-0000-0000-00000000000d", 0, 0);
+    new_amf_with("88abee9d-0000-0000-0000-00000000000e", 0, 50);
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000d", selected_id(option, 0));
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000e", selected_id(option, 1));
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000e", selected_id(option, 50));
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000d", selected_id(option, 51));
+    ogs_sbi_nf_instance_remove_all();
+
+    new_amf_with("88abee9d-0000-0000-0000-00000000000f", 3, 0);
+    new_amf_with("88abee9d-0000-0000-0000-000000000010", 3, 0);
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000f", selected_id(option, 0));
+    CHECK_STR("88abee9d-0000-0000-0000-00000000000f", selected_id(option, 12345));
+    ogs_sbi_nf_instance_remove_all();
+
+    /* no NF instance: none */
+    CHECK_STR("none", selected_id(option, 0));
+    ogs_sbi_discovery_option_free(option);
+}
+
+/*
+ * The priority and the capacity of the NF service the query is for have precedence over those of the NF profile.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “Priority in the nfServiceList has precedence over the priority in this attribute (NOTE 4).”
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “if capacity is also present in the nfServiceList parameters, those will have precedence over this value.”
+ */
+static void test_88abee9def38_the_priority_of_the_service_has_precedence(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_sbi_nf_instance_t *a = new_amf_with("88abee9d-0000-0000-0000-000000000021", 0, 100);
+    ogs_sbi_nf_instance_t *b = new_amf_with("88abee9d-0000-0000-0000-000000000022", 1, 100);
+    ogs_sbi_nf_service_t *service_a = ogs_sbi_nf_service_add(a, "s1", OpenAPI_service_name_namf_comm, OpenAPI_uri_scheme_http);
+    ogs_sbi_nf_service_t *service_b = ogs_sbi_nf_service_add(b, "s2", OpenAPI_service_name_namf_comm, OpenAPI_uri_scheme_http);
+
+    ogs_sbi_discovery_option_add_service_names(option, OpenAPI_service_name_namf_comm);
+
+    /* a has the better priority in its profile, b in its service */
+    service_a->is_priority = true;
+    service_a->priority = 7;
+    service_b->is_priority = true;
+    service_b->priority = 2;
+    CHECK_STR("88abee9d-0000-0000-0000-000000000022", selected_id(option, 0));
+    CHECK_STR("88abee9d-0000-0000-0000-000000000022", selected_id(option, 77));
+
+    /* a service that has no priority of its own leaves the one of the profile */
+    service_a->is_priority = false;
+    service_b->is_priority = false;
+    CHECK_STR("88abee9d-0000-0000-0000-000000000021", selected_id(option, 0));
+
+    /* the capacity of the service is the weight: equal priority, a has 1, b has 3 */
+    service_a->is_priority = true;
+    service_a->priority = 1;
+    service_a->is_capacity = true;
+    service_a->capacity = 1;
+    service_b->is_priority = true;
+    service_b->priority = 1;
+    service_b->is_capacity = true;
+    service_b->capacity = 3;
+    CHECK_STR("88abee9d-0000-0000-0000-000000000021", selected_id(option, 1));
+    CHECK_STR("88abee9d-0000-0000-0000-000000000022", selected_id(option, 2));
+    CHECK_STR("88abee9d-0000-0000-0000-000000000022", selected_id(option, 4));
+
+    ogs_sbi_discovery_option_free(option);
+    ogs_sbi_nf_instance_remove_all();
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -785,6 +1413,15 @@ int main(void)
     test_bcd1f5dbe768_the_nrf_returns_the_backup_amf_of_the_gone_amf();
     test_88abee9def38_the_consumer_takes_one_of_the_addresses_at_random();
     test_88abee9def38_the_fqdn_is_used_with_https();
+    test_586c7079e42e_the_request_carries_the_amf_region_and_the_amf_set();
+    test_586c7079e42e_a_value_of_another_form_is_refused();
+    test_586c7079e42e_the_nrf_returns_the_amfs_of_the_region_and_of_the_set();
+    test_bcd1f5dbe768_the_request_carries_the_preferences();
+    test_bcd1f5dbe768_the_nrf_prefers_the_nfs_that_meet_the_preferences();
+    test_bcd1f5dbe768_the_nrf_tells_the_combined_smf_pgw_from_the_standalone_smf();
+    test_bcd1f5dbe768_the_locality_and_the_pgw_fqdn_are_kept();
+    test_88abee9def38_the_nf_is_selected_by_priority_and_weight();
+    test_88abee9def38_the_priority_of_the_service_has_precedence();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

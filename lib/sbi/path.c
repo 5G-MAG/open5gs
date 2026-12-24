@@ -588,6 +588,52 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
                                 discovery_option->tai.tac.v);
             }
 
+            if (discovery_option && discovery_option->preferred_tai_presence) {
+                char *v = ogs_sbi_discovery_option_build_preferred_tai(discovery_option);
+                char *encoded = v ? ogs_sbi_url_encode(v) : NULL;
+
+                if (encoded)
+                    ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_TAI, encoded);
+                else
+                    ogs_error("build failed: preferred-tai");
+                if (encoded)
+                    ogs_free(encoded);
+                if (v)
+                    ogs_free(v);
+            }
+
+            if (discovery_option && discovery_option->preferred_nf_instances)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_NF_INSTANCES,
+                        discovery_option->preferred_nf_instances);
+
+            if (discovery_option && discovery_option->preferred_locality)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_LOCALITY,
+                        discovery_option->preferred_locality);
+
+            if (discovery_option && discovery_option->pgw_ind_presence)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PGW_IND,
+                        discovery_option->pgw_ind ? "true" : "false");
+
+            if (discovery_option && discovery_option->preferred_pgw_ind_presence)
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_PGW_IND,
+                        discovery_option->preferred_pgw_ind ? "true" : "false");
+
+            if (discovery_option && discovery_option->amf_region_id_presence) {
+                char *v = ogs_sbi_discovery_option_build_amf_region_id(discovery_option);
+
+                ogs_debug("amf-region-id [%s]", v);
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_AMF_REGION_ID, v);
+                ogs_free(v);
+            }
+
+            if (discovery_option && discovery_option->amf_set_id_presence) {
+                char *v = ogs_sbi_discovery_option_build_amf_set_id(discovery_option);
+
+                ogs_debug("amf-set-id [%s]", v);
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_AMF_SET_ID, v);
+                ogs_free(v);
+            }
+
             if (discovery_option && discovery_option->guami_presence) {
                 bool rc = false;
                 char *v = ogs_sbi_discovery_option_build_guami(discovery_option);

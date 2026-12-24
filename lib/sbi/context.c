@@ -1494,6 +1494,10 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
         ogs_free(nf_instance->fqdn);
     nf_instance->fqdn = NULL;
 
+    if (nf_instance->locality)
+        ogs_free(nf_instance->locality);
+    nf_instance->locality = NULL;
+
     for (i = 0; i < nf_instance->num_of_ipv4; i++) {
         if (nf_instance->ipv4[i])
             ogs_freeaddrinfo(nf_instance->ipv4[i]);
@@ -1583,15 +1587,91 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find(char *id)
     return nf_instance;
 }
 
-ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
+/*
+ * The priority and the weight an NF instance has for a query: those of the NF service the query is for when it is for one and the
+ * service registered them, which have precedence, else those of the NF profile.
+ */
+static void nf_selection_values(
+        ogs_sbi_nf_instance_t *nf_instance,
+        ogs_sbi_discovery_option_t *discovery_option,
+        int *priority, int *weight)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+
+    *priority = nf_instance->priority;
+    *weight = nf_instance->capacity;
+
+    if (!discovery_option || discovery_option->num_of_service_names != 1)
+        return;
+
+    ogs_list_for_each(&nf_instance->nf_service_list, nf_service) {
+        if (nf_service->name != discovery_option->service_names[0])
+            continue;
+        if (nf_service->is_priority)
+            *priority = nf_service->priority;
+        if (nf_service->is_capacity)
+            *weight = nf_service->capacity;
+        break;
+    }
+    if (*weight < 0)
+        *weight = 0;
+}
+
+/*
+ * Why: the NF instances that match are not all taken in the order of the list: the lowest priority value is chosen, and among those with
+ * it a weighted random choice, as the servers of a DNS SRV record are chosen.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+ */
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
         OpenAPI_nf_type_e target_nf_type,
         OpenAPI_nf_type_e requester_nf_type,
-        ogs_sbi_discovery_option_t *discovery_option)
+        ogs_sbi_discovery_option_t *discovery_option,
+        uint32_t random)
 {
-    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    ogs_sbi_nf_instance_t *nf_instance = NULL, *first_zero = NULL;
+    int priority, weight, best = 0;
+    uint64_t total = 0, running = 0, point;
+    bool any = false;
 
     ogs_assert(target_nf_type);
     ogs_assert(requester_nf_type);
+
+    /* the lowest priority value (the highest priority) */
+    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
+        if (ogs_sbi_discovery_param_is_matched(
+                    nf_instance, target_nf_type, requester_nf_type,
+                    discovery_option) == false)
+            continue;
+
+        nf_selection_values(nf_instance, discovery_option, &priority, &weight);
+        if (!any || priority < best)
+            best = priority;
+        any = true;
+    }
+    if (!any)
+        return NULL;
+
+    /* the sum of the weights with it, and the first one that has none */
+    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
+        if (ogs_sbi_discovery_param_is_matched(
+                    nf_instance, target_nf_type, requester_nf_type,
+                    discovery_option) == false)
+            continue;
+
+        nf_selection_values(nf_instance, discovery_option, &priority, &weight);
+        if (priority != best)
+            continue;
+        total += weight;
+        if (weight == 0 && !first_zero)
+            first_zero = nf_instance;
+    }
+
+    /* a point from 0 to the sum: the one that has no weight is for 0 only, the others by the running sum of their weights */
+    point = random % (total + 1);
+    if (point == 0 && first_zero)
+        return first_zero;
+    if (total == 0)
+        return first_zero;
 
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
         if (ogs_sbi_discovery_param_is_matched(
@@ -1599,10 +1679,25 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
                     discovery_option) == false)
             continue;
 
-        return nf_instance;
+        nf_selection_values(nf_instance, discovery_option, &priority, &weight);
+        if (priority != best || weight == 0)
+            continue;
+        running += weight;
+        if (running >= point)
+            return nf_instance;
     }
 
-    return NULL;
+    return first_zero;
+}
+
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    return ogs_sbi_nf_instance_select(
+            target_nf_type, requester_nf_type, discovery_option,
+            ogs_random32());
 }
 
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_service(
@@ -1887,6 +1982,10 @@ static void smf_info_free(ogs_sbi_smf_info_t *smf_info)
 {
     int i, j;
     ogs_assert(smf_info);
+
+    if (smf_info->pgw_fqdn)
+        ogs_free(smf_info->pgw_fqdn);
+    smf_info->pgw_fqdn = NULL;
 
     for (i = 0; i < smf_info->num_of_slice; i++) {
         for (j = 0; j < smf_info->slice[i].num_of_dnn; j++)
@@ -2835,6 +2934,146 @@ static bool tai_list_is_matched(
     return true;
 }
 
+/* The NF instance is a combined SMF/PGW-C: one of its SmfInfo has the pgwFqdn */
+static bool nf_instance_is_combined_smf_pgw(ogs_sbi_nf_instance_t *nf_instance)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        if (nf_info->nf_type == OpenAPI_nf_type_SMF && nf_info->smf.pgw_fqdn)
+            return true;
+    }
+    return false;
+}
+
+/*
+ * The NF instance can serve the TAI: one of its infos does, or it has none for its type (no restriction).
+ */
+static bool nf_instance_serves_tai(ogs_sbi_nf_instance_t *nf_instance, ogs_5gs_tai_t *tai)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    bool has_info = false;
+
+    ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
+        if (nf_info->nf_type != nf_instance->nf_type)
+            continue;
+        has_info = true;
+
+        if (nf_info->nf_type == OpenAPI_nf_type_SMF) {
+            if (ogs_sbi_check_smf_info_tai(&nf_info->smf, tai))
+                return true;
+        } else if (nf_info->nf_type == OpenAPI_nf_type_MB_SMF) {
+            if (ogs_sbi_check_smf_info_tai(&nf_info->mb_smf.served, tai))
+                return true;
+        } else if (nf_info->nf_type == OpenAPI_nf_type_AMF) {
+            if (ogs_sbi_check_amf_info_tai(&nf_info->amf, tai))
+                return true;
+        } else if (ogs_sbi_nf_type_has_tai_scope_info(nf_info->nf_type)) {
+            if (ogs_sbi_check_tai_scope_info_tai(&nf_info->tai_scope, tai))
+                return true;
+        } else {
+            return true;
+        }
+    }
+
+    return !has_info;
+}
+
+uint32_t ogs_sbi_discovery_option_preferences(
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    uint32_t preferences = 0;
+
+    ogs_assert(discovery_option);
+
+    if (discovery_option->preferred_nf_instances)
+        preferences |= OGS_SBI_PREFERENCE_NF_INSTANCE;
+    if (discovery_option->preferred_tai_presence)
+        preferences |= OGS_SBI_PREFERENCE_TAI;
+    if (discovery_option->preferred_locality)
+        preferences |= OGS_SBI_PREFERENCE_LOCALITY;
+    if (discovery_option->preferred_pgw_ind_presence)
+        preferences |= OGS_SBI_PREFERENCE_PGW;
+
+    return preferences;
+}
+
+/*
+ * Why: a query can say which NFs it prefers: those that can serve a TAI, the NF instances it lists, those at a location, and the
+ * combined SMF/PGW-C or the standalone SMF; the NRF tells which of them an NF meets, and prefers the ones that meet them.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ */
+uint32_t ogs_sbi_discovery_option_preferences_met(
+        ogs_sbi_nf_instance_t *nf_instance,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    uint32_t met = 0;
+
+    ogs_assert(nf_instance);
+    ogs_assert(discovery_option);
+
+    if (discovery_option->preferred_nf_instances &&
+            ogs_sbi_discovery_option_is_preferred_nf_instance(
+                discovery_option, nf_instance->id))
+        met |= OGS_SBI_PREFERENCE_NF_INSTANCE;
+
+    if (discovery_option->preferred_tai_presence &&
+            nf_instance_serves_tai(
+                nf_instance, &discovery_option->preferred_tai))
+        met |= OGS_SBI_PREFERENCE_TAI;
+
+    if (discovery_option->preferred_locality && nf_instance->locality &&
+            strcmp(nf_instance->locality,
+                discovery_option->preferred_locality) == 0)
+        met |= OGS_SBI_PREFERENCE_LOCALITY;
+
+    /* the preference for a combined SMF/PGW-C or a standalone SMF is for SMFs only */
+    if (discovery_option->preferred_pgw_ind_presence &&
+            (nf_instance->nf_type != OpenAPI_nf_type_SMF ||
+             nf_instance_is_combined_smf_pgw(nf_instance) ==
+                discovery_option->preferred_pgw_ind))
+        met |= OGS_SBI_PREFERENCE_PGW;
+
+    return met;
+}
+
+/*
+ * Why: the NRF prefers the NF profiles that meet a preference of the query, and returns the others when no NF profile meets it.
+ * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+ */
+uint32_t ogs_sbi_discovery_required_preferences(
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    uint32_t wanted, met = 0;
+
+    ogs_assert(discovery_option);
+
+    wanted = ogs_sbi_discovery_option_preferences(discovery_option);
+    if (!wanted)
+        return 0;
+
+    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
+        if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
+            continue;
+        if (nf_instance->nf_type != target_nf_type)
+            continue;
+        if (ogs_sbi_nf_instance_is_allowed_nf_type(
+                nf_instance, requester_nf_type) == false)
+            continue;
+        if (ogs_sbi_discovery_option_is_matched(
+                nf_instance, requester_nf_type, discovery_option) == false)
+            continue;
+
+        met |= ogs_sbi_discovery_option_preferences_met(
+                nf_instance, discovery_option);
+    }
+
+    return wanted & met;
+}
+
 bool ogs_sbi_discovery_option_is_matched(
         ogs_sbi_nf_instance_t *nf_instance,
         OpenAPI_nf_type_e requester_nf_type,
@@ -2871,6 +3110,16 @@ bool ogs_sbi_discovery_option_is_matched(
     if (discovery_option->num_of_target_plmn_list &&
         ogs_sbi_discovery_option_target_plmn_list_is_matched(
             nf_instance, discovery_option) == false)
+        return false;
+
+    /*
+     * Why: a combined SMF/PGW-C is an SMF whose SmfInfo has the pgwFqdn, and the query asks for a combined one or a standalone one.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    if (discovery_option->pgw_ind_presence &&
+            nf_instance->nf_type == OpenAPI_nf_type_SMF &&
+            nf_instance_is_combined_smf_pgw(nf_instance) !=
+                discovery_option->pgw_ind)
         return false;
 
     if (discovery_option->num_of_tai_list &&
@@ -2939,6 +3188,16 @@ bool ogs_sbi_discovery_option_is_matched(
 
         /* --- AMF --- */
         if (nf_info->nf_type == OpenAPI_nf_type_AMF) {
+            /*
+             * Why: the AMFs that the NRF returns for an AMF Region or an AMF Set are the ones whose AmfInfo has that region and that set.
+             * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+             */
+            if (discovery_option->amf_region_id_presence &&
+                    nf_info->amf.amf_region_id != discovery_option->amf_region_id)
+                return false;
+            if (discovery_option->amf_set_id_presence &&
+                    nf_info->amf.amf_set_id != discovery_option->amf_set_id)
+                return false;
             if (requester_nf_type == OpenAPI_nf_type_AMF &&
                 discovery_option->guami_presence &&
                 ogs_sbi_check_amf_info_guami(
