@@ -285,6 +285,11 @@ int smf_sbi_old_discover_and_send(
 int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi_client_t **client,
         ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state, void *data);
 
+/* The same for the PDU session \p sess: the Nchf_ConvergedCharging request that \p build makes for it goes to the CHF whose
+ * apiRoot is \p uri (src/smf/pdu-chf.c); the answer comes as the SBI response event of the transaction, with \p state. */
+int smf_sbi_send_to_local_chf_of_sess(smf_sess_t *sess, const char *uri, ogs_sbi_client_t **client,
+        ogs_sbi_request_t *(*build)(smf_sess_t *sess, void *data), int state, void *data);
+
 /* The same for the service \p service_name of any NF whose apiRoot is \p uri (the PCF of TS 29.513 clause 8.6.1 that is locally
  * configured in the MB-SMF): the transaction is of that service, so its answer is handled with those of the service. */
 int smf_sbi_send_to_local_nf(smf_mbs_sess_t *mbs_sess, OpenAPI_service_name_e service_name, const char *uri,

@@ -23,6 +23,7 @@
 #include "ngap-build.h"
 #include "mbs-nas.h"
 #include "mbs-join.h"
+#include "pdu-chf.h"
 
 #include "ipfw/ipfw2.h"
 
@@ -632,10 +633,16 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
             continue;
         if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
             smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+            /* Why: a join of a multicast MBS session is a chargeable event of the PDU session.
+             * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3. */
+            smf_pdu_chf_joined(sess, mbs_sess);
             ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
                     smf_ue->supi, sess->psi, mbs_sess->index);
         } else {
             smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+            /* Why: a leave of a multicast MBS session is a chargeable event of the PDU session.
+             * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3. */
+            smf_pdu_chf_left(sess, mbs_sess);
             ogs_info("[%s:%d] MBS Session[%d]: left",
                     smf_ue->supi, sess->psi, mbs_sess->index);
         }

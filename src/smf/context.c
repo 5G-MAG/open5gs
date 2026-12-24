@@ -31,6 +31,7 @@
 #include "mbs-chf.h"
 #include "mbs-redirect.h"
 #include "mbs-http.h"
+#include "pdu-chf.h"
 #include "mbs-pcf.h"
 #include "mbs-pcc.h"
 #include "mbs-update.h"
@@ -1365,6 +1366,49 @@ int smf_context_parse_config(void)
                                 "TERMINATE, CONTINUE or RETRY_AND_TERMINATE", chf_selection ? chf_selection : "",
                                 chf_uri ? chf_uri : "", chf_rating_group ? chf_rating_group : "",
                                 chf_failure ? chf_failure : "", enabled ? enabled : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "pduCharging")) {
+                    /* TS 32.255 V19.7.0 clause 5.1.2: "The SMF may support PDU session charging of 5G multicast services."
+                     * Off unless smf.pduCharging.chf is configured; what the text leaves to the operator is the CHF selection
+                     * and the rating group of the used units. */
+                    ogs_yaml_iter_t pdu_iter;
+                    const char *pdu_selection = NULL, *pdu_uri = NULL, *pdu_rating_group = NULL;
+                    bool has_pdu_chf = false;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &pdu_iter);
+                    while (ogs_yaml_iter_next(&pdu_iter)) {
+                        const char *pdu_key = ogs_yaml_iter_key(&pdu_iter);
+                        ogs_assert(pdu_key);
+                        if (!strcmp(pdu_key, "chf")) {
+                            ogs_yaml_iter_t chf_iter;
+
+                            has_pdu_chf = true;
+                            ogs_yaml_iter_recurse(&pdu_iter, &chf_iter);
+                            while (ogs_yaml_iter_next(&chf_iter)) {
+                                const char *chf_key = ogs_yaml_iter_key(&chf_iter);
+                                ogs_assert(chf_key);
+                                if (!strcmp(chf_key, "selection")) {
+                                    pdu_selection = ogs_yaml_iter_value(&chf_iter);
+                                } else if (!strcmp(chf_key, "uri")) {
+                                    pdu_uri = ogs_yaml_iter_value(&chf_iter);
+                                } else if (!strcmp(chf_key, "ratingGroup")) {
+                                    pdu_rating_group = ogs_yaml_iter_value(&chf_iter);
+                                } else {
+                                    ogs_error("unknown key `smf.pduCharging.chf.%s`", chf_key);
+                                    return OGS_ERROR;
+                                }
+                            }
+                        } else {
+                            ogs_error("unknown key `smf.pduCharging.%s`", pdu_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (has_pdu_chf && !smf_pdu_chf_configure(pdu_selection, pdu_uri, pdu_rating_group)) {
+                        ogs_error("`smf.pduCharging.chf` [selection: %s, uri: %s, ratingGroup: %s] is not acceptable: "
+                                "selection is nrf or local, uri is the apiRoot of the CHF (http or https, required with "
+                                "local) and ratingGroup is a positive number", pdu_selection ? pdu_selection : "",
+                                pdu_uri ? pdu_uri : "", pdu_rating_group ? pdu_rating_group : "");
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "ngranRestoreDelay")) {
@@ -2734,6 +2778,9 @@ void smf_sess_remove(smf_sess_t *sess)
             sess->session.name, sess->psi,
             sess->ipv4 ? OGS_INET_NTOP(&sess->ipv4->addr, buf1) : "",
             sess->ipv6 ? OGS_INET6_NTOP(&sess->ipv6->addr, buf2) : "");
+
+    /* the charging session of the multicast MBS sessions that the PDU session joined ends with it */
+    smf_pdu_chf_sess_release(sess);
 
     ogs_list_remove(&smf_ue->sess_list, sess);
 
