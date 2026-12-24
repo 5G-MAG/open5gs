@@ -79,6 +79,9 @@ void upf_context_init(void)
     /* The UPF supports IPTV: it ends the IGMP and MLD messages of the UE and replicates the IP multicast traffic of N6.
      * Basis: 3GPP TS 29.244 V19.6.0, clause 5.25. */
     ogs_pfcp_self()->up_function_features.iptv = 1;
+    /* The UPF activates and deactivates pre-defined PDRs on request of the SMF (octet 7).
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19. */
+    ogs_pfcp_self()->up_function_features.adpdp = 1;
     ogs_pfcp_self()->up_function_features_len = 10;
 
     ogs_list_init(&self.sess_list);
@@ -466,6 +469,62 @@ int upf_context_parse_config(void)
                         self.qer_averaging_window = atoi(v);
                     else
                         ogs_warn("upf.averaging_window must be a number of milliseconds greater than 0");
+                } else if (!strcmp(upf_key, "predefined_pdr")) {
+                    /*
+                     * The pre-defined PDRs that the SMF can activate: each has a name, an IP protocol and, for ICMP and ICMPv6, the
+                     * ICMP types:   predefined_pdr: [ { name: mld, ip_protocol: 58, icmp_type: [131, 132, 143] } ]
+                     */
+                    ogs_yaml_iter_t predefined_array, predefined_iter;
+
+                    ogs_yaml_iter_recurse(&upf_iter, &predefined_array);
+                    do {
+                        const char *name = NULL;
+                        int ip_protocol = -1, num_of_icmp_type = 0;
+                        uint8_t icmp_type[OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE];
+
+                        OGS_YAML_ARRAY_NEXT(&predefined_array, &predefined_iter);
+                        while (ogs_yaml_iter_next(&predefined_iter)) {
+                            const char *key = ogs_yaml_iter_key(&predefined_iter);
+
+                            ogs_assert(key);
+                            if (!strcmp(key, "name")) {
+                                name = ogs_yaml_iter_value(&predefined_iter);
+                            } else if (!strcmp(key, "ip_protocol")) {
+                                const char *v = ogs_yaml_iter_value(&predefined_iter);
+
+                                if (v)
+                                    ip_protocol = atoi(v);
+                            } else if (!strcmp(key, "icmp_type")) {
+                                ogs_yaml_iter_t type_array;
+
+                                ogs_yaml_iter_recurse(&predefined_iter, &type_array);
+                                do {
+                                    const char *v = NULL;
+
+                                    if (ogs_yaml_iter_type(&type_array) == YAML_SEQUENCE_NODE &&
+                                            !ogs_yaml_iter_next(&type_array))
+                                        break;
+                                    v = ogs_yaml_iter_value(&type_array);
+                                    if (!v)
+                                        continue;
+                                    if (num_of_icmp_type >= OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE) {
+                                        ogs_error("More than %d upf.predefined_pdr.icmp_type in '%s'",
+                                                OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE, ogs_app()->file);
+                                        return OGS_ERROR;
+                                    }
+                                    icmp_type[num_of_icmp_type++] = atoi(v);
+                                } while (ogs_yaml_iter_type(&type_array) == YAML_SEQUENCE_NODE);
+                            } else {
+                                ogs_warn("unknown key `%s` in upf/predefined_pdr section", key);
+                            }
+                        }
+                        if (!name || ip_protocol < 0 || ip_protocol > 255) {
+                            ogs_error("An upf.predefined_pdr in '%s' needs a name and an ip_protocol of 0 to 255", ogs_app()->file);
+                            return OGS_ERROR;
+                        }
+                        if (!ogs_pfcp_predefined_pdr_add(name, ip_protocol, icmp_type, num_of_icmp_type))
+                            return OGS_ERROR;
+                    } while (ogs_yaml_iter_type(&predefined_array) == YAML_SEQUENCE_NODE);
                 } else if (!strcmp(upf_key, "mbs")) {
                     ogs_yaml_iter_t upf_mbs_iter;
                     ogs_yaml_iter_recurse(&upf_iter, &upf_mbs_iter);
@@ -771,6 +830,20 @@ int upf_context_parse_config(void)
                 }
             }
         }
+    }
+
+    /*
+     * Default pre-defined PDRs, when none is configured: "igmp" matches the IGMP messages (IP protocol 2) and "mld" the MLD messages
+     * (IPv6 Next Header 58) that an UE sends: the reports (131, 143) and the MLDv1 Done (132).
+     * Assumption: TS 29.244 V19.6.0 clause 5.25 names the ICMP types 131 and 143; the type 132 is added so that a leave of MLDv1 is
+     * taken, the configuration can reduce the list to the two of the clause.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19.
+     */
+    if (!ogs_list_first(&ogs_pfcp_self()->predefined_pdr_list)) {
+        static const uint8_t mld_type[] = { 131, 132, 143 };
+
+        ogs_pfcp_predefined_pdr_add("igmp", 2, NULL, 0);
+        ogs_pfcp_predefined_pdr_add("mld", 58, mld_type, sizeof(mld_type));
     }
 
     rv = upf_context_validation();

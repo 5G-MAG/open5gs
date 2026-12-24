@@ -27,6 +27,7 @@ _spec.loader.exec_module(H)
 
 ie = H.ie
 T_FTEID, T_SDF, T_FWD_PARAMS = 21, 23, 4
+T_ACTIVATE_PREDEFINED = 106
 T_IPMC_INFO, T_IPMC_ADDR, T_SRC_IP = 188, 191, 192
 T_CREATED_PDR = 8
 T_CREATE_URR, T_URR_ID, T_MEAS_METHOD, T_REP_TRIGGERS = 6, 81, 62, 37
@@ -86,12 +87,17 @@ def sdf(description):
     return ie(T_SDF, b'\x01\x00' + struct.pack('>H', len(d)) + d)
 
 
-def ul_pdr(n, far_id, infos=(), proto=2, precedence=10, urr=None):
+def ul_pdr(n, far_id, infos=(), proto=2, precedence=10, urr=None, predefined=()):
     """An uplink PDR that identifies the IGMP (protocol 2) or the MLD (protocol 58) messages of the UE, with the IP Multicast Addressing
-    Info IEs of the groups it is for (none: any group), and the URR that reports the joins and the leaves."""
-    pdi = [ie(H.T_SRC_IF, bytes([SRC_ACCESS])), ie(T_FTEID, b'\x05'), sdf('permit out %d from any to any' % proto)] + list(infos)
+    Info IEs of the groups it is for (none: any group), and the URR that reports the joins and the leaves. With predefined, the PDR
+    activates these pre-defined PDRs (Activate Predefined Rules IEs) instead of having an SDF filter."""
+    pdi = [ie(H.T_SRC_IF, bytes([SRC_ACCESS])), ie(T_FTEID, b'\x05')]
+    if not predefined:
+        pdi.append(sdf('permit out %d from any to any' % proto))
+    pdi += list(infos)
     parts = [ie(H.T_PDR_ID, struct.pack('>H', n)), ie(H.T_PRECEDENCE, struct.pack('>I', precedence)),
              ie(H.T_PDI, pdi), ie(H.T_FAR_ID, struct.pack('>I', far_id))]
+    parts += [ie(T_ACTIVATE_PREDEFINED, name.encode()) for name in predefined]
     if urr is not None:
         parts.append(ie(T_URR_ID, struct.pack('>I', urr)))
     return ie(H.T_CREATE_PDR, parts)
@@ -249,10 +255,10 @@ def received(peer):
 class Ue:
     """A PFCP session of a PDU session for IPTV: the uplink PDR for IGMP and the downlink PDR of the IP multicast flows, with the NG-RAN
     node that is a peer of the test."""
-    def __init__(self, cp_seid, peer_ip, n3_teid, ul=None, dl=None, ul_apply=APPLY_IPMA, extra=(), proto=2, urr=None):
+    def __init__(self, cp_seid, peer_ip, n3_teid, ul=None, dl=None, ul_apply=APPLY_IPMA, extra=(), proto=2, urr=None, predefined=()):
         self.peer = H.GtpuPeer(peer_ip)
         self.cp_seid = cp_seid
-        rules = [ul_pdr(1, 1, infos=ul or (), proto=proto, urr=urr), control_far(1, ul_apply),
+        rules = [ul_pdr(1, 1, infos=ul or (), proto=proto, urr=urr, predefined=predefined), control_far(1, ul_apply),
                  dl_pdr(2, 2, dl if dl is not None else [mc_info(None)]), fwd_far(2, peer_ip, n3_teid)] + list(extra)
         if urr is not None:
             rules.append(ipmjl_urr(urr))
@@ -502,6 +508,67 @@ def t_ipmc_a_urr_with_the_ipmjl_trigger_reports_the_flows_joined_and_left():
     finally:
         a.close()
         plain.close()
+
+
+# ---- the pre-defined PDRs (clause 5.19) that the IGMP and MLD PDRs of clause 5.25 use ------------------------------------------------
+
+# TS 29.244 V19.6.0 clause 8.2.25: “The UP function supports the Activation and Deactivation of Pre-defined PDRs (see clause 5.19).”
+@test
+def t_ipmc_the_association_response_has_the_adpdp_feature():
+    ies = dict(H.parse_ies(H.U.assoc_rsp[8:]))
+    features = ies[43]                  # UP Function Features, clause 8.2.25
+    assert len(features) >= 3, 'the UP Function Features have %d octets' % len(features)
+    assert features[2] & 0x02, 'octet 7 of the UP Function Features is %#x: the ADPDP flag (bit 2) is not set' % features[2]
+
+
+# TS 29.244 V19.6.0 clause 5.25: “- with a pre-defined PDR matching traffic with IPv6 Next Header type value 58 and ICMP Field Type value 131 or 143, for MLD traffic.”
+@test
+def t_ipmc_a_pdr_with_the_predefined_mld_pdr_takes_the_mld_messages_and_not_the_igmp_ones():
+    g6 = 'ff3e::1234'
+    a = Ue(0xb101, '127.0.0.41', 0x4101, predefined=['mld'], dl=[mc_info(None), mc_info(g6)])
+    try:
+        from_ue(a.teid, igmp_v2_report(GROUP))
+        from_n6()
+        assert count(a.peer) == 0, 'an IGMP report joins through a PDR that has the pre-defined PDR of MLD'
+        from_ue(a.teid, mld_v1(131, g6))
+        from_n6(g6, source='fd46::1')
+        assert count(a.peer) == 1, 'an MLDv1 report (type 131) does not join through the pre-defined PDR of MLD'
+        from_ue(a.teid, mld_v2_report((3, g6, [])))
+        from_n6(g6, source='fd46::1')
+        assert count(a.peer) == 0, 'an MLDv2 report (type 143) is not taken through the pre-defined PDR of MLD'
+        from_ue(a.teid, mld_v2_report((2, g6, [])))
+        from_n6(g6, source='fd46::1')
+        assert count(a.peer) == 1, 'an MLDv2 report (type 143) does not join through the pre-defined PDR of MLD'
+    finally:
+        a.close()
+
+
+# TS 29.244 V19.6.0 clause 5.25: “- with a PDI containing an SDF filter with a Flow Description identifying packets with IP Protocol number of 2, or with a pre-defined PDR matching the same, for IGMP traffic;”
+@test
+def t_ipmc_a_pdr_with_the_predefined_igmp_pdr_takes_the_igmp_messages():
+    a = Ue(0xb111, '127.0.0.41', 0x4101, predefined=['igmp'])
+    try:
+        from_ue(a.teid, igmp_v2_report(GROUP))
+        from_n6()
+        assert count(a.peer) == 1, 'an IGMP report does not join through the pre-defined PDR of IGMP'
+        from_ue(a.teid, mld_v1(131, 'ff3e::1234'))
+        from_n6('ff3e::1234', source='fd46::1')
+        assert count(a.peer) == 0, 'an MLD report is taken by the pre-defined PDR of IGMP'
+    finally:
+        a.close()
+
+
+# TS 29.244 V19.6.0 clause 5.19: “A pre-defined PDR shall be configured in the UP function before it can be activated in a PFCP session.”
+@test
+def t_ipmc_a_predefined_pdr_that_is_not_configured_is_refused():
+    peer = H.GtpuPeer('127.0.0.41')
+    try:
+        rules = [ul_pdr(1, 1, predefined=['not-configured']), control_far(1, APPLY_IPMA)]
+        r = H.U.establish(request(0xb121, *rules))
+        assert H.cause(r) == 73, 'the cause is %s, not 73 (Rule creation/modification Failure)' % H.cause(r)
+        assert H.offending(r) == T_ACTIVATE_PREDEFINED, 'the offending IE is %s, not 106' % H.offending(r)
+    finally:
+        peer.close()
 
 
 def main():

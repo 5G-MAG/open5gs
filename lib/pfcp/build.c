@@ -533,6 +533,14 @@ void ogs_pfcp_build_create_pdr(
 
     ogs_pfcp_build_pdr_qer_ids(message->qer_id, OGS_ARRAY_SIZE(message->qer_id), pdr);
 
+    /* One Activate Predefined Rules IE for each pre-defined PDR that the PDR activates. Basis: 3GPP TS 29.244 V19.6.0, clause 5.19. */
+    for (j = 0; j < pdr->num_of_predefined_rules &&
+            j < OGS_ARRAY_SIZE(message->activate_predefined_rules); j++) {
+        message->activate_predefined_rules[j].presence = 1;
+        message->activate_predefined_rules[j].data = pdr->predefined_rules_name[j];
+        message->activate_predefined_rules[j].len = strlen(pdr->predefined_rules_name[j]);
+    }
+
     // IP Multicast Addressing Info in PDI IE, one for each flow of the PDR. The IEs are encoded as TS 29.244 V18.10.0 figures
     // 8.2.137-1 and 8.2.138-1 draw them, not copied from the structure, which holds an IPv6 address after the IPv4 one.
     for (j = 0; j < pdr->num_of_ip_multicast_addressing_info; j++) {

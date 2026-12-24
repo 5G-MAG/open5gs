@@ -865,8 +865,7 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
                     continue;
 
                 /* Check if Rule List in PDR */
-                if (ogs_list_first(&pdr->rule_list) &&
-                    ogs_pfcp_pdr_rule_find_by_packet(pdr, pkbuf) == NULL)
+                if (!ogs_pfcp_pdr_packet_matches(pdr, pkbuf))
                     continue;
 
                 break;

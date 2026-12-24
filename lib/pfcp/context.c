@@ -111,6 +111,7 @@ void ogs_pfcp_context_final(void)
     ogs_hash_destroy(self.far_teid_hash);
 
     ogs_pfcp_llssm_remove_all();
+    ogs_pfcp_predefined_pdr_remove_all();
 
     ogs_pfcp_dev_remove_all();
     ogs_pfcp_subnet_remove_all();
@@ -1841,6 +1842,9 @@ void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr)
     if (pdr->ip_multicast_addressing_info)
         ogs_free(pdr->ip_multicast_addressing_info);
 
+    while (pdr->num_of_predefined_rules)
+        ogs_free(pdr->predefined_rules_name[--pdr->num_of_predefined_rules]);
+
     if (pdr->id_node)
         ogs_pool_free(&pdr->sess->pdr_id_pool, pdr->id_node);
 
@@ -3059,4 +3063,100 @@ void ogs_pfcp_llssm_remove_all(void)
 
     ogs_list_for_each_safe(&self.llssm_list, next_ll_ssm, ll_ssm)
         ogs_pfcp_llssm_remove(ll_ssm);
+}
+
+ogs_pfcp_predefined_pdr_t *ogs_pfcp_predefined_pdr_add(
+        const char *name, uint8_t ip_protocol, const uint8_t *icmp_type, int num_of_icmp_type)
+{
+    ogs_pfcp_predefined_pdr_t *predefined = NULL;
+
+    ogs_assert(name);
+    ogs_assert(num_of_icmp_type == 0 || icmp_type);
+
+    if (num_of_icmp_type > OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE) {
+        ogs_error("Pre-defined PDR[%s] has %d ICMP types, at most %d", name, num_of_icmp_type,
+                OGS_PFCP_MAX_NUM_OF_PREDEFINED_ICMP_TYPE);
+        return NULL;
+    }
+    if (ogs_pfcp_predefined_pdr_find(name)) {
+        ogs_error("Pre-defined PDR[%s] is configured twice", name);
+        return NULL;
+    }
+
+    predefined = ogs_calloc(1, sizeof(*predefined));
+    ogs_assert(predefined);
+    predefined->name = ogs_strdup(name);
+    ogs_assert(predefined->name);
+    predefined->ip_protocol = ip_protocol;
+    predefined->num_of_icmp_type = num_of_icmp_type;
+    if (num_of_icmp_type)
+        memcpy(predefined->icmp_type, icmp_type, num_of_icmp_type);
+
+    ogs_list_add(&self.predefined_pdr_list, predefined);
+
+    return predefined;
+}
+
+ogs_pfcp_predefined_pdr_t *ogs_pfcp_predefined_pdr_find(const char *name)
+{
+    ogs_pfcp_predefined_pdr_t *predefined = NULL;
+
+    ogs_assert(name);
+
+    ogs_list_for_each(&self.predefined_pdr_list, predefined) {
+        if (strcmp(predefined->name, name) == 0)
+            return predefined;
+    }
+
+    return NULL;
+}
+
+void ogs_pfcp_predefined_pdr_remove_all(void)
+{
+    ogs_pfcp_predefined_pdr_t *predefined = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&self.predefined_pdr_list, next, predefined) {
+        ogs_list_remove(&self.predefined_pdr_list, predefined);
+        ogs_free(predefined->name);
+        ogs_free(predefined);
+    }
+}
+
+bool ogs_pfcp_pdr_activate_predefined_rules(ogs_pfcp_pdr_t *pdr, const char *name)
+{
+    int i;
+
+    ogs_assert(pdr);
+    ogs_assert(name);
+
+    for (i = 0; i < pdr->num_of_predefined_rules; i++) {
+        if (strcmp(pdr->predefined_rules_name[i], name) == 0)
+            return false;
+    }
+    if (pdr->num_of_predefined_rules >= OGS_ARRAY_SIZE(pdr->predefined_rules_name))
+        return false;
+
+    pdr->predefined_rules_name[pdr->num_of_predefined_rules] = ogs_strdup(name);
+    ogs_assert(pdr->predefined_rules_name[pdr->num_of_predefined_rules]);
+    pdr->num_of_predefined_rules++;
+
+    return true;
+}
+
+void ogs_pfcp_pdr_deactivate_predefined_rules(ogs_pfcp_pdr_t *pdr, const char *name)
+{
+    int i;
+
+    ogs_assert(pdr);
+    ogs_assert(name);
+
+    for (i = 0; i < pdr->num_of_predefined_rules; i++) {
+        if (strcmp(pdr->predefined_rules_name[i], name) != 0)
+            continue;
+        ogs_free(pdr->predefined_rules_name[i]);
+        pdr->num_of_predefined_rules--;
+        for (; i < pdr->num_of_predefined_rules; i++)
+            pdr->predefined_rules_name[i] = pdr->predefined_rules_name[i + 1];
+        return;
+    }
 }

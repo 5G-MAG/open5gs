@@ -584,7 +584,7 @@ static bool group_is_accepted(upf_sess_t *sess, const ogs_pkbuf_t *pkbuf, const 
             continue;
         if (!(pdr->far->apply_action & (OGS_PFCP_APPLY_ACTION_IPMA | OGS_PFCP_APPLY_ACTION_IPMD)))
             continue;
-        if (ogs_list_first(&pdr->rule_list) && ogs_pfcp_pdr_rule_find_by_packet(pdr, (ogs_pkbuf_t *)pkbuf) == NULL)
+        if (!ogs_pfcp_pdr_packet_matches(pdr, (ogs_pkbuf_t *)pkbuf))
             continue;
         if (!pdr_covers(pdr, true, &record->group, record->source, record->num_of_source, any_source))
             continue;
@@ -834,7 +834,7 @@ static ogs_pfcp_pdr_t *dl_pdr_for(upf_sess_t *sess, const ogs_pkbuf_t *pkbuf, co
             continue;
         if (!pdr_covers(pdr, false, group, source, 1, false))
             continue;
-        if (ogs_list_first(&pdr->rule_list) && ogs_pfcp_pdr_rule_find_by_packet(pdr, (ogs_pkbuf_t *)pkbuf) == NULL)
+        if (!ogs_pfcp_pdr_packet_matches(pdr, (ogs_pkbuf_t *)pkbuf))
             continue;
         return pdr;
     }

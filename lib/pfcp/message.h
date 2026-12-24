@@ -1305,7 +1305,7 @@ typedef struct ogs_pfcp_tlv_create_pdr_s {
     ogs_pfcp_tlv_far_id_t far_id;
     ogs_pfcp_tlv_urr_id_t urr_id[8];
     ogs_pfcp_tlv_qer_id_t qer_id[8];
-    ogs_pfcp_tlv_activate_predefined_rules_t activate_predefined_rules;
+    ogs_pfcp_tlv_activate_predefined_rules_t activate_predefined_rules[8];
     ogs_pfcp_tlv_activation_time_t activation_time;
     ogs_pfcp_tlv_deactivation_time_t deactivation_time;
     ogs_pfcp_tlv_mar_id_t mar_id;
@@ -1599,8 +1599,8 @@ typedef struct ogs_pfcp_tlv_update_pdr_s {
     ogs_pfcp_tlv_far_id_t far_id;
     ogs_pfcp_tlv_urr_id_t urr_id[8];
     ogs_pfcp_tlv_qer_id_t qer_id[8];
-    ogs_pfcp_tlv_activate_predefined_rules_t activate_predefined_rules;
-    ogs_pfcp_tlv_deactivate_predefined_rules_t deactivate_predefined_rules;
+    ogs_pfcp_tlv_activate_predefined_rules_t activate_predefined_rules[8];
+    ogs_pfcp_tlv_deactivate_predefined_rules_t deactivate_predefined_rules[8];
     ogs_pfcp_tlv_activation_time_t activation_time;
     ogs_pfcp_tlv_deactivation_time_t deactivation_time;
     ogs_pfcp_tlv_ip_multicast_addressing_info_within_pfcp_session_establishment_request_t ip_multicast_addressing_info[8];

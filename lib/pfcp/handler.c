@@ -601,6 +601,61 @@ static int check_ip_multicast_addressing_info(
 }
 
 /*
+ * The Activate Predefined Rules IEs of a Create PDR or an Update PDR IE name pre-defined PDRs that have to be configured in the UP
+ * function: a name that is not configured refuses the request.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19.
+ */
+static int check_activate_predefined_rules(
+        const ogs_pfcp_tlv_activate_predefined_rules_t *ies, int num_of_ies,
+        uint8_t *cause_value, uint16_t *offending_ie_value)
+{
+    int i;
+
+    for (i = 0; i < num_of_ies; i++) {
+        char *name = NULL;
+        bool found;
+
+        if (!ies[i].presence)
+            continue;
+
+        name = ogs_strndup(ies[i].data, ies[i].len);
+        ogs_assert(name);
+        found = ogs_pfcp_predefined_pdr_find(name) != NULL;
+        if (!found)
+            ogs_error("The pre-defined PDR [%s] is not configured", name);
+        ogs_free(name);
+
+        if (!found) {
+            *cause_value = OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE;
+            *offending_ie_value = OGS_PFCP_ACTIVATE_PREDEFINED_RULES_TYPE;
+            return OGS_ERROR;
+        }
+    }
+
+    return OGS_OK;
+}
+
+/* The pre-defined PDRs that a PDR activates are the ones of the IEs of the request; a Create PDR IE has the whole list */
+static void store_activate_predefined_rules(ogs_pfcp_pdr_t *pdr,
+        const ogs_pfcp_tlv_activate_predefined_rules_t *ies, int num_of_ies)
+{
+    int i;
+
+    for (i = 0; i < num_of_ies; i++) {
+        char *name = NULL;
+
+        if (!ies[i].presence)
+            continue;
+
+        name = ogs_strndup(ies[i].data, ies[i].len);
+        ogs_assert(name);
+        if (!ogs_pfcp_pdr_activate_predefined_rules(pdr, name))
+            ogs_warn("PDR[%d] does not take the pre-defined PDR [%s]", pdr->id, name);
+        ogs_free(name);
+    }
+}
+
+/*
  * The IP multicast address(es) of a request replace the ones the PDR had, no part of the earlier ones stays; each IE of the request
  * is one flow of the PDR, with its source specific addresses. The addresses are kept in the slots of the structures of
  * the types (an IPv6 address apart from an IPv4 address), as the encoders read them. The IEs are valid (check_ip_multicast_addressing_info()).
@@ -784,6 +839,11 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         }
     }
 
+    if (check_activate_predefined_rules(message->activate_predefined_rules,
+            OGS_ARRAY_SIZE(message->activate_predefined_rules),
+            cause_value, offending_ie_value) != OGS_OK)
+        return NULL;
+
     pdr = ogs_pfcp_pdr_find_or_add(sess, message->pdr_id.u16);
     if (!pdr) {
         ogs_error("ogs_pfcp_pdr_find_or_add() failed");
@@ -791,6 +851,12 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
         *offending_ie_value = OGS_PFCP_PDR_ID_TYPE;
         return NULL;
     }
+
+    while (pdr->num_of_predefined_rules)
+        ogs_pfcp_pdr_deactivate_predefined_rules(pdr, pdr->predefined_rules_name[0]);
+    store_activate_predefined_rules(pdr,
+            message->activate_predefined_rules,
+            OGS_ARRAY_SIZE(message->activate_predefined_rules));
 
     if (message->precedence.presence) {
         ogs_pfcp_pdr_reorder_by_precedence(pdr, message->precedence.u32);
@@ -1225,6 +1291,31 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_update_pdr(ogs_pfcp_sess_t *sess,
         ogs_error("The IP Multicast Addressing Info of the PDR is not valid");
         return NULL;
     }
+
+    if (check_activate_predefined_rules(message->activate_predefined_rules,
+            OGS_ARRAY_SIZE(message->activate_predefined_rules),
+            cause_value, offending_ie_value) != OGS_OK)
+        return NULL;
+
+    /*
+     * The CP function updates the use of the pre-defined PDRs that the PDR has by the Deactivate Predefined Rules and the Activate
+     * Predefined Rules IEs.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19.
+     */
+    for (i = 0; i < OGS_ARRAY_SIZE(message->deactivate_predefined_rules); i++) {
+        char *name = NULL;
+
+        if (!message->deactivate_predefined_rules[i].presence)
+            continue;
+        name = ogs_strndup(message->deactivate_predefined_rules[i].data,
+                message->deactivate_predefined_rules[i].len);
+        ogs_assert(name);
+        ogs_pfcp_pdr_deactivate_predefined_rules(pdr, name);
+        ogs_free(name);
+    }
+    store_activate_predefined_rules(pdr,
+            message->activate_predefined_rules,
+            OGS_ARRAY_SIZE(message->activate_predefined_rules));
 
     if (message->pdi.presence) {
         if (message->pdi.source_interface.presence == 0) {
