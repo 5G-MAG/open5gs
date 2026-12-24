@@ -6307,7 +6307,7 @@ static void test_amf_takeover(void)
 /* The AMF set and the alternative AMF from the NF instances of the NRF (the lookups of the real MB-SMF): the amfSetId and
  * amfRegionId of the amfInfo of the NF profile; "another AMF of the same AMF set" is a registered AMF instance with the
  * same two values (and the same PLMN when the profiles give one). */
-static ogs_sbi_nf_instance_t *add_amf_instance(const char *id, uint8_t set_id, uint16_t region_id, const char *mnc,
+static ogs_sbi_nf_instance_t *add_amf_instance(const char *id, uint16_t set_id, uint16_t region_id, const char *mnc,
         OpenAPI_nf_status_e status)
 {
     ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_add();
@@ -6379,6 +6379,56 @@ static void test_amf_alternative_from_nrf(void)
     ogs_sbi_nf_instance_remove(d);
     ogs_sbi_nf_instance_remove(e);
     ogs_sbi_nf_instance_remove(f);
+}
+
+/* The AMF Set ID is 10 bits (an AMF set of 257 is not the set of 1): the alternative AMF of the set is one of the same set.
+ *
+ * TS 29.571 V19.8.0 clause 5.3.2: “String representing the AMF Set ID (10 bits) as specified in clause 2.10.1 of TS 23.003 [7].”
+ */
+static void test_amf_set_id_has_ten_bits(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    smf_mbs_amf_t *amf;
+    ogs_sbi_nf_instance_t *owner, *same_low_bits, *same_set;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(count_context_create);
+    smf_mbs_set_amf_available_check(fake_amf_available);
+    smf_mbs_set_context_update_sender(record_takeover_update);
+    amf_registered = true;
+
+    owner = add_amf_instance("set-amf-owner", 257, 3, "01", OpenAPI_nf_status_REGISTERED);
+    same_low_bits = add_amf_instance("set-amf-one", 1, 3, "01", OpenAPI_nf_status_REGISTERED);
+    amf = bound_entry(mbs_sess, "41", "set-amf-owner");
+    CHECK(amf->amf_set.known && amf->amf_set.set_id == 257 && amf->amf_set.region_id == 3);
+
+    /* the AMF of set 1 is not of the set of the failed AMF (257): the context is created again */
+    ogs_sbi_nf_instance_remove(owner);
+    takeover_updates = 0;
+    context_creates = 0;
+    CHECK(smf_mbs_amf_instance_lost("set-amf-owner") == 1);
+    CHECK(takeover_updates == 0 && context_creates == 1);
+    mbs_sess->broadcast_context_pending = false;
+
+    /* an AMF of set 257 is */
+    owner = add_amf_instance("set-amf-owner", 257, 3, "01", OpenAPI_nf_status_REGISTERED);
+    same_set = add_amf_instance("set-amf-257", 257, 3, "01", OpenAPI_nf_status_REGISTERED);
+    amf = bound_entry(mbs_sess, "42", "set-amf-owner");
+    ogs_sbi_nf_instance_remove(owner);
+    takeover_updates = 0;
+    context_creates = 0;
+    CHECK(smf_mbs_amf_instance_lost("set-amf-owner") == 1);
+    CHECK(takeover_updates == 1 && context_creates == 0);
+    CHECK_STR("set-amf-257", amf->nf_instance_id);
+
+    smf_mbs_set_context_update_sender(NULL);
+    smf_mbs_set_amf_available_check(NULL);
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(same_low_bits);
+    ogs_sbi_nf_instance_remove(same_set);
 }
 
 /* TS 23.247 V18.8.0 cl. 7.1.1.2 step 11: "For broadcast communication, if no MBS FSA ID(s) have been received, the MB-SMF
@@ -11987,6 +12037,7 @@ int main(void)
     test_no_ngap_signalling_ind_in_request();
     test_amf_takeover();
     test_amf_alternative_from_nrf();
+    test_amf_set_id_has_ten_bits();
     test_mb_upf_selection();
     test_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();

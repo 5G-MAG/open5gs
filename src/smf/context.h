@@ -974,8 +974,8 @@ typedef struct smf_mbs_fsa_id_s {
 /* The AMF set of an AMF instance, from the amfInfo of its NF profile */
 typedef struct smf_mbs_amf_set_s {
     bool known;
-    uint8_t set_id;
-    uint16_t region_id;
+    uint16_t set_id;            /* the AMF Set ID is 10 bits, TS 29.571 V19.8.0 clause 5.3.2 (AmfSetId) */
+    uint8_t region_id;          /* the AMF Region ID is 8 bits */
     bool has_plmn;              /* the PLMN of the first GUAMI of the profile */
     ogs_plmn_id_t plmn_id;
 } smf_mbs_amf_set_t;
