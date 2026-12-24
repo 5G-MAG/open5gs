@@ -81,6 +81,17 @@ ogs_pfcp_far_t *smf_mbs_indiv_drop_far_create(smf_sess_t *sess, smf_mbs_sess_t *
 void smf_mbs_indiv_drop_far_remove(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
 void smf_mbs_indiv_pdrs_follow(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_far_t *far);
 
+/*
+ * The delivery method of a multicast MBS session that the PDU session joined is shared while its NG-RAN node supports MBS (or has not said),
+ * and individual while it does not. The observer is called when the method changes, after the PDU session joined (the first time for a PDU
+ * session whose NG-RAN node does not support MBS: the join starts as shared), at the move between an NG-RAN node that supports MBS and one
+ * that does not, so that the part of the SMF that charges the PDU session can close the time of the previous method (smf_pdu_chf_delivery_changed()
+ * of the charging of the PDU session, where that is built in). No observer, no call.
+ * Basis: 3GPP TS 32.255 V19.7.0, clause 5.2.2.24.3.
+ */
+typedef void (*smf_mbs_indiv_delivery_f)(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool individual);
+void smf_mbs_indiv_set_delivery_observer(smf_mbs_indiv_delivery_f observer);
+
 /* The NG-RAN node of the PDU session answered: with the MBS Support Indicator, or without. What is to change at the UPF follows. */
 void smf_mbs_indiv_ngran_support(smf_sess_t *sess, bool supported);
 

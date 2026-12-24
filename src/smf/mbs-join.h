@@ -61,6 +61,9 @@ typedef struct smf_mbs_join_s {
     bool n4_suspended;
     uint32_t drop_far_id;
 
+    /* The delivery method that the SMF last told the observer (smf_mbs_indiv_set_delivery_observer()): shared until it says individual */
+    bool delivery_individual;
+
     /* MBS charging of the individual delivery (mbs-indiv.h): the URR that goes with the DL PDRs in the PFCP session of the PDU session (0 when
      * there is none), and the usage that the UPF reported for it since the join */
     uint32_t urr_id;

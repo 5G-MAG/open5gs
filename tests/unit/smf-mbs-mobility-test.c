@@ -1309,6 +1309,72 @@ static void test_n2_handover_a570585c0609_completion_gives_the_level_of_the_targ
     fixture_final(&f);
 }
 
+static struct {
+    int count;
+    smf_sess_t *sess;
+    smf_mbs_sess_t *mbs_sess;
+    bool individual;
+} delivery;
+
+static void delivery_observed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool individual)
+{
+    delivery.count++;
+    delivery.sess = sess;
+    delivery.mbs_sess = mbs_sess;
+    delivery.individual = individual;
+}
+
+/*
+ * Case 1d23616b361e.
+ * TS 32.255 V19.7.0 clause 5.2.2.24.3: “After joining the multicast session, the UE may move from an NG-RAN supporting MBS to an NG-RAN not supporting MBS and vice versa, which requires the handover procedure to provide the appropriate delivery method and collect the corresponding charging information.”
+ *
+ * The move of the PDU session between an NG-RAN node that supports MBS and one that does not changes the delivery method of the multicast
+ * MBS session that it joined, shared to individual and back. The observer (the charging of the PDU session, where that is built in) is told
+ * of each change, once, with the PDU session, the MBS session and the new method: after an N2 handover, after a path switch, and at the first
+ * answer of a node that does not support MBS.
+ */
+static void test_1d23616b361e_the_move_between_ngran_nodes_tells_the_delivery_method(void)
+{
+    fixture_t f;
+
+    fixture_init(&f);
+    memset(&delivery, 0, sizeof(delivery));
+    smf_mbs_indiv_set_delivery_observer(delivery_observed);
+
+    /* an NG-RAN node that supports MBS: the delivery is shared, as it starts, and nobody is told */
+    smf_mbs_indiv_ngran_support(f.sess, true);
+    CHECK(delivery.count == 0);
+
+    /* the N2 handover to a node that does not support MBS */
+    handover_target(f.sess, -1);
+    smf_mbs_mobility_handover_completed(f.sess);
+    CHECK(f.sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_NO);
+    CHECK(delivery.count == 1 && delivery.individual && delivery.sess == f.sess && delivery.mbs_sess == f.mbs_sess);
+
+    /* the same answer again changes nothing */
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    CHECK(delivery.count == 1);
+
+    /* the N2 handover back to a node that supports MBS */
+    handover_target(f.sess, NGAP_MBS_SupportIndicator_multicast_supported);
+    smf_mbs_mobility_handover_completed(f.sess);
+    CHECK(delivery.count == 2 && !delivery.individual && delivery.mbs_sess == f.mbs_sess);
+
+    /* the Xn handover (the Path Switch Request without the MBS support information) to a node that does not */
+    smf_mbs_mobility_path_switch_support(f.sess, 0);
+    CHECK(delivery.count == 3 && delivery.individual);
+
+    /* a PDU session that has not joined is not told */
+    smf_mbs_sess_remove_joined_ue(f.mbs_sess, f.sess->id);
+    smf_mbs_indiv_ngran_support(f.sess, true);
+    CHECK(delivery.count == 3);
+
+    smf_mbs_indiv_set_delivery_observer(NULL);
+    drop_xacts(&f);
+    smf_mbs_sess_add_joined_ue(f.mbs_sess, f.sess->id);
+    fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -1334,6 +1400,7 @@ int main(void)
     test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_a_session_of_another_mb_smf();
     test_xn_handover_a570585c0609_to_a_node_with_rrc_inactive_reception_modifies_the_pdu_session();
     test_xn_handover_a570585c0609_without_assistance_information_or_rrc_inactive_reception_triggers_no_modification();
+    test_1d23616b361e_the_move_between_ngran_nodes_tells_the_delivery_method();
 
     printf("smf-mbs-mobility: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

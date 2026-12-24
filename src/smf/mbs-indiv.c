@@ -572,12 +572,31 @@ static bool stale_qers(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     return false;
 }
 
+static smf_mbs_indiv_delivery_f delivery_observer;
+
+void smf_mbs_indiv_set_delivery_observer(smf_mbs_indiv_delivery_f observer)
+{
+    delivery_observer = observer;
+}
+
 static void sync_join(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_join_t *join = smf_mbs_sess_find_join(mbs_sess, sess->id);
-    bool wanted, keep;
+    bool wanted, keep, individual;
 
-    if (!join || join->n4_pending)
+    if (!join)
+        return;
+
+    /* Why: the move between an NG-RAN node that supports MBS and one that does not changes the delivery method, which the charging of the PDU session collects.
+     * Basis: 3GPP TS 32.255 V19.7.0, clause 5.2.2.24.3. */
+    individual = sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_NO;
+    if (individual != join->delivery_individual) {
+        join->delivery_individual = individual;
+        if (delivery_observer)
+            delivery_observer(sess, mbs_sess, individual);
+    }
+
+    if (join->n4_pending)
         return;
     wanted = smf_mbs_indiv_wanted(sess, mbs_sess);
     keep = smf_mbs_indiv_keep_wanted(sess, mbs_sess);
