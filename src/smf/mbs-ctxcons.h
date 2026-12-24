@@ -47,6 +47,10 @@ typedef struct smf_mbs_cons_flow_s {
     int arp_priority_level;
     bool arp_may_preempt;
     bool arp_preemptable;
+    /* a GBR flow: the GFBR and the MFBR in the downlink in bit/s (gbrQosFlowInfo of the qosFlowProfile) */
+    bool gbr;
+    uint64_t gfbr;
+    uint64_t mfbr;
 } smf_mbs_cons_flow_t;
 
 /* a PDU session that waits for the context before its PDU SESSION ESTABLISHMENT ACCEPT can be sent */

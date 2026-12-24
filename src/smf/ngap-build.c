@@ -113,6 +113,30 @@ static void fill_qos_level_parameters(
 
 
 /*
+ * The QoS Flow Level QoS Parameters of a QoS flow dedicated for multicast: those of the multicast QoS flow, which has no uplink. A GBR flow has
+ * the GBR QoS Information with the GFBR and the MFBR of the multicast QoS flow in the downlink and 0 in the uplink.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 6.6.
+ */
+static void fill_assoc_qos_level_parameters(NGAP_QosFlowLevelQosParameters_t *params, const smf_mbs_assoc_flow_t *flow)
+{
+    NGAP_GBR_QosInformation_t *gbr = NULL;
+
+    fill_qos_level_parameters(params, &flow->qos, false);
+    if (!smf_mbs_assoc_flow_is_gbr(flow))
+        return;
+
+    ogs_assert(flow->qos.mbr.downlink <= OGS_MAX_BITRATE_NGAP);
+    ogs_assert(flow->qos.gbr.downlink <= OGS_MAX_BITRATE_NGAP);
+    gbr = params->gBR_QosInformation = CALLOC(1, sizeof(*gbr));
+    ogs_assert(gbr);
+    asn_uint642INTEGER(&gbr->maximumFlowBitRateDL, flow->qos.mbr.downlink);
+    asn_uint642INTEGER(&gbr->maximumFlowBitRateUL, 0);
+    asn_uint642INTEGER(&gbr->guaranteedFlowBitRateDL, flow->qos.gbr.downlink);
+    asn_uint642INTEGER(&gbr->guaranteedFlowBitRateUL, 0);
+}
+
+
+/*
  * The Alternative QoS Parameters Set List and the PDU Set QoS Parameters of a QoS flow (TS 38.413 V19.1.0 clauses 9.3.1.152 and 9.3.1.153 and the
  * PDU Set QoS Parameters IE of the QoS Flow Level QoS Parameters IE; TS 29.512 V19.7.0 clauses 4.2.6.2.1 and 4.2.6.6.2). The list is an
  * extension of the GBR QoS Information, so it goes with GBR flows only; the index of an item is its position in the list, 1 having the
@@ -866,7 +890,7 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
                 CALLOC(1, sizeof(*QosFlowSetupRequestItem->qosFlowLevelQosParameters));
             ogs_assert(QosFlowSetupRequestItem->qosFlowLevelQosParameters);
 
-            fill_qos_level_parameters(QosFlowSetupRequestItem->qosFlowLevelQosParameters, &assoc_flow->qos, false);
+            fill_assoc_qos_level_parameters(QosFlowSetupRequestItem->qosFlowLevelQosParameters, assoc_flow);
         }
     }
 
@@ -1211,7 +1235,7 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
             QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters =
                 CALLOC(1, sizeof(NGAP_QosFlowLevelQosParameters_t));
             ogs_assert(QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters);
-            fill_qos_level_parameters(QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters, &assoc_flow->qos, false);
+            fill_assoc_qos_level_parameters(QosFlowAddOrModifyRequestItem->qosFlowLevelQosParameters, assoc_flow);
         }
     }
 

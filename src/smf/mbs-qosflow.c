@@ -92,7 +92,12 @@ static void flow_free(smf_sess_t *sess, smf_mbs_assoc_flow_t *flow)
     ogs_free(flow);
 }
 
-static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, uint8_t five_qi,
+bool smf_mbs_assoc_flow_is_gbr(const smf_mbs_assoc_flow_t *flow)
+{
+    return flow && flow->qos.gbr.downlink > 0;
+}
+
+static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, uint8_t five_qi, bool gbr, uint64_t gfbr, uint64_t mfbr,
         bool has_arp, int arp_priority_level, bool arp_may_preempt, bool arp_preemptable)
 {
     smf_mbs_assoc_flow_t *flow = NULL;
@@ -102,11 +107,12 @@ static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, 
     if (smf_mbs_assoc_flow_find(sess, tmgi, mbs_qfi))
         return false;
 
-    /* The Authorized QoS flow description of a GBR QoS flow needs the GFBR and the MFBR, which the SMF holds none of for a multicast QoS flow:
-     * the flow is not given. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
-    if (smf_mbs_five_qi_is_gbr(five_qi)) {
-        ogs_warn("[%d] The multicast QoS flow [QFI:%d] has the GBR 5QI [%d]: no QoS flow dedicated for multicast, the SMF holds no GFBR "
-                "and MFBR for it", sess->psi, mbs_qfi, five_qi);
+    /* The Authorized QoS flow description of a GBR QoS flow needs the GFBR and the MFBR: a GBR multicast QoS flow for which the SMF holds
+     * none is not given a flow. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+    gbr = gbr || smf_mbs_five_qi_is_gbr(five_qi);
+    if (gbr && (gfbr == 0 || mfbr == 0)) {
+        ogs_warn("[%d] The multicast QoS flow [QFI:%d] is a GBR flow [5QI:%d] and the SMF holds no GFBR or MFBR for it: no QoS flow "
+                "dedicated for multicast", sess->psi, mbs_qfi, five_qi);
         return false;
     }
     if (ogs_list_count(&sess->mbs_assoc_flow_list) >= SMF_MBS_ASSOC_FLOW_MAX) {
@@ -119,6 +125,13 @@ static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, 
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
     memset(&qos, 0, sizeof(qos));
     qos.index = five_qi;
+    /* The rates of a GBR flow are those of the multicast QoS flow in the downlink; the flow has no uplink, as every flow dedicated for multicast
+     * is "without UL", so its GFBR and MFBR in the uplink are 0 (the uplink of the 5QI is not taken from anywhere else).
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 6.6. */
+    if (gbr) {
+        qos.gbr.downlink = gfbr;
+        qos.mbr.downlink = mfbr < gfbr ? gfbr : mfbr;
+    }
     if (has_arp) {
         qos.arp.priority_level = arp_priority_level;
         qos.arp.pre_emption_capability = arp_may_preempt ? OGS_5GC_PRE_EMPTION_ENABLED : OGS_5GC_PRE_EMPTION_DISABLED;
@@ -153,8 +166,8 @@ static bool flow_add(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t mbs_qfi, 
     flow->state = SMF_MBS_ASSOC_FLOW_TO_CREATE;
 
     ogs_list_add(&sess->mbs_assoc_flow_list, &flow->lnode);
-    ogs_info("[%d] QoS flow dedicated for multicast: QFI [%d] for the multicast QoS flow [QFI:%d, 5QI:%d]", sess->psi, flow->qfi,
-            mbs_qfi, five_qi);
+    ogs_info("[%d] QoS flow dedicated for multicast: QFI [%d] for the multicast QoS flow [QFI:%d, 5QI:%d%s]", sess->psi, flow->qfi,
+            mbs_qfi, five_qi, gbr ? ", GBR" : "");
     return true;
 }
 
@@ -168,8 +181,8 @@ int smf_mbs_assoc_flows_join(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_list_
     ogs_assert(flows);
 
     ogs_list_for_each(flows, flow)
-        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->arp_present, flow->arp_priority_level,
-                    flow->arp_may_preempt, flow->arp_preemptable))
+        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->gbr, flow->gfbr, flow->mfbr, flow->arp_present,
+                    flow->arp_priority_level, flow->arp_may_preempt, flow->arp_preemptable))
             added++;
     return added;
 }
@@ -184,8 +197,8 @@ int smf_mbs_assoc_flows_join_cons(smf_sess_t *sess, const ogs_tmgi_t *tmgi, ogs_
     ogs_assert(flows);
 
     ogs_list_for_each(flows, flow)
-        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->has_arp, flow->arp_priority_level,
-                    flow->arp_may_preempt, flow->arp_preemptable))
+        if (flow_add(sess, tmgi, flow->qfi, flow->five_qi, flow->gbr, flow->gfbr, flow->mfbr, flow->has_arp,
+                    flow->arp_priority_level, flow->arp_may_preempt, flow->arp_preemptable))
             added++;
     return added;
 }

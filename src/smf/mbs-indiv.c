@@ -401,9 +401,9 @@ static void charging_urr_create(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_
 }
 
 /* The QER that carries the QFI of the associated QoS flow of the multicast QoS flow: the PDU session has one when it was given that flow
- * (mbs-qosflow.h), and the data of the flow goes over it. A QoS flow the PDU session has no associated flow for (no QFI was free, or the
- * flow is a GBR flow) goes over the QoS flow of the default QER.
- * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+ * (mbs-qosflow.h), and the data of the flow goes over it, with the MBR and the GBR of a GBR flow in the downlink. A QoS flow the PDU
+ * session has no associated flow for (no QFI was free, or a GBR flow that has no GFBR or MFBR) goes over the QoS flow of the default QER.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2; 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
 static ogs_pfcp_qer_t *associated_qer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, uint8_t mbs_qfi)
 {
     smf_mbs_assoc_flow_t *assoc = smf_mbs_assoc_flow_find(sess, mbs_sess->tmgi, mbs_qfi);
@@ -418,6 +418,10 @@ static ogs_pfcp_qer_t *associated_qer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess
         return NULL;
     }
     qer->qfi = assoc->qfi;
+    if (smf_mbs_assoc_flow_is_gbr(assoc)) {
+        qer->mbr.downlink = assoc->qos.mbr.downlink;
+        qer->gbr.downlink = assoc->qos.gbr.downlink;
+    }
     return qer;
 }
 

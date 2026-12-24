@@ -103,6 +103,33 @@ static int gsm_encode_mbs_assoc_qos_flow_descriptions(
         d->param[0].len = sizeof(d->param[0].qos_index);
         d->param[0].qos_index = flow->qos.index;
         d->num_of_parameter = 1;
+
+        /* A GBR flow has all four rates: the GFBR and the MFBR of the multicast QoS flow in the downlink and 0 in the uplink, which the flow does
+         * not have (a rate of 0 is value 0 of the unit 1 kbps, ogs_nas_bitrate_from_uint64() has no code for it).
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+        if (smf_mbs_assoc_flow_is_gbr(flow)) {
+            static const struct { uint8_t identifier; bool downlink; bool gfbr; } rate[] = {
+                { OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK, false, true },
+                { OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK, true, true },
+                { OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_UPLINK, false, false },
+                { OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK, true, false },
+            };
+            size_t i;
+
+            for (i = 0; i < sizeof(rate) / sizeof(rate[0]); i++) {
+                ogs_nas_qos_flow_parameter_t *param = &d->param[d->num_of_parameter++];
+                uint64_t bitrate = !rate[i].downlink ? 0 : rate[i].gfbr ? flow->qos.gbr.downlink : flow->qos.mbr.downlink;
+
+                param->identifier = rate[i].identifier;
+                param->len = sizeof(param->br);
+                if (bitrate)
+                    ogs_nas_bitrate_from_uint64(&param->br, bitrate);
+                else {
+                    param->br.unit = OGS_NAS_BR_UNIT_1K;
+                    param->br.value = 0;
+                }
+            }
+        }
     }
     return num;
 }

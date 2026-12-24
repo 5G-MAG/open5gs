@@ -13026,6 +13026,9 @@ static void test_removal_of_a_ue_without_user_plane(void)
 typedef struct {
     int add_count;
     uint8_t add_qfi[QOSFLOW_MAX], add_5qi[QOSFLOW_MAX];
+    /* the GBR QoS Information of an added flow, if it has one */
+    bool add_has_gbr[QOSFLOW_MAX];
+    uint64_t add_mfbr_dl[QOSFLOW_MAX], add_gfbr_dl[QOSFLOW_MAX], add_mfbr_ul[QOSFLOW_MAX], add_gfbr_ul[QOSFLOW_MAX];
     int release_count;
     uint8_t release_qfi[QOSFLOW_MAX];
     int map_count;
@@ -13046,6 +13049,20 @@ static void qosflow_session_ready(smf_sess_t *sess)
 {
     setup_transfer_ready(sess);
     qosflow_session_arp(sess);
+}
+
+/* The GBR QoS Information of the parameters of a flow, if there is one, at the place \p i of \p out */
+static void qosflow_gbr_of(qosflow_n2_t *out, int i, NGAP_QosFlowLevelQosParameters_t *params)
+{
+    NGAP_GBR_QosInformation_t *gbr = params ? params->gBR_QosInformation : NULL;
+
+    if (!gbr)
+        return;
+    out->add_has_gbr[i] = true;
+    asn_INTEGER2uint64(&gbr->maximumFlowBitRateDL, &out->add_mfbr_dl[i]);
+    asn_INTEGER2uint64(&gbr->guaranteedFlowBitRateDL, &out->add_gfbr_dl[i]);
+    asn_INTEGER2uint64(&gbr->maximumFlowBitRateUL, &out->add_mfbr_ul[i]);
+    asn_INTEGER2uint64(&gbr->guaranteedFlowBitRateUL, &out->add_gfbr_ul[i]);
 }
 
 static uint8_t qosflow_five_qi_of(NGAP_QosFlowLevelQosParameters_t *params)
@@ -13077,6 +13094,7 @@ static bool qosflow_n2_of_answer(qosflow_n2_t *out)
 
                 for (j = 0; j < list->list.count && out->add_count < QOSFLOW_MAX; j++) {
                     out->add_qfi[out->add_count] = list->list.array[j]->qosFlowIdentifier;
+                    qosflow_gbr_of(out, out->add_count, list->list.array[j]->qosFlowLevelQosParameters);
                     out->add_5qi[out->add_count++] = qosflow_five_qi_of(list->list.array[j]->qosFlowLevelQosParameters);
                 }
             } else if (ie->id == NGAP_ProtocolIE_ID_id_QosFlowToReleaseList) {
@@ -13126,6 +13144,7 @@ static bool qosflow_n2_of_setup(smf_sess_t *sess, qosflow_n2_t *out)
 
                 for (j = 0; j < list->list.count && out->add_count < QOSFLOW_MAX; j++) {
                     out->add_qfi[out->add_count] = list->list.array[j]->qosFlowIdentifier;
+                    qosflow_gbr_of(out, out->add_count, list->list.array[j]->qosFlowLevelQosParameters);
                     out->add_5qi[out->add_count++] = qosflow_five_qi_of(list->list.array[j]->qosFlowLevelQosParameters);
                 }
             } else if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList) {
@@ -13192,6 +13211,30 @@ static void qosflow_add(smf_mbs_sess_t *mbs_sess, uint8_t qfi, uint8_t five_qi)
     ogs_list_add(&mbs_sess->mbs_qos_flow_list, flow);
 }
 
+static void qosflow_add_gbr(smf_mbs_sess_t *mbs_sess, uint8_t qfi, uint8_t five_qi, uint64_t gfbr, uint64_t mfbr)
+{
+    smf_mbs_qos_flow_t *flow = ogs_calloc(1, sizeof(*flow));
+
+    ogs_assert(flow);
+    flow->qfi = qfi;
+    flow->five_qi = five_qi;
+    flow->gbr = true;
+    flow->gfbr = gfbr;
+    flow->mfbr = mfbr;
+    ogs_list_add(&mbs_sess->mbs_qos_flow_list, flow);
+}
+
+/* The bit rate of the parameter \p id of a description, -1 when it has none */
+static int64_t qosflow_description_rate(const ogs_nas_qos_flow_description_t *d, uint8_t id)
+{
+    int i;
+
+    for (i = 0; i < d->num_of_parameter; i++)
+        if (d->param[i].identifier == id)
+            return (int64_t)ogs_nas_bitrate_to_uint64((ogs_nas_bitrate_t *)&d->param[i].br);
+    return -1;
+}
+
 /* A description of the operation \p code for the flow \p qfi with the 5QI \p five_qi (0: no parameters) */
 static bool qosflow_description_is(const ogs_nas_qos_flow_description_t *d, uint8_t code, uint8_t qfi, uint8_t five_qi)
 {
@@ -13210,7 +13253,8 @@ static bool qosflow_description_is(const ogs_nas_qos_flow_description_t *d, uint
  * TS 23.247 V19.3.0 clause 7.2.1.3: “inform the NG-RAN about the relation between the Multicast MBS Session Context and the UE's PDU Session context by including the MBS Session ID and the mapping between the multicast QoS flow(s) and associated QoS flow(s).”
  * A join of a session with two multicast QoS flows gives the UE two new QoS flows with QFIs that the PDU session has no use for, with the 5QI
  * of the multicast flow, no QoS rule; the NG-RAN node the QoS flows to add and the mapping; a join again of the same session gives nothing new,
- * the join of another session gives its own flows; a GBR multicast QoS flow, for which the SMF holds no GFBR and MFBR, gets none. */
+ * the join of another session gives its own flows; a GBR multicast QoS flow, for which the SMF holds no GFBR and MFBR, gets none (one that
+ * it holds them for does, see the next test). */
 static void test_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast(void)
 {
     join_fixture_t f;
@@ -13259,7 +13303,18 @@ static void test_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast(v
     CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 3);
     join_fixture_final(&f);
 
-    /* a GBR multicast QoS flow gets none (the description of a GBR flow needs the GFBR and the MFBR); the join is accepted all the same */
+    /* a GBR multicast QoS flow gets its flow too, with the rates of the multicast flow (see test_68f01e07cedf_gbr_...) */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    qosflow_session_ready(f.sess);
+    qosflow_add_gbr(f.mbs_a, 1, 1, 2000000, 4500000);
+    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK);
+    CHECK(join_command_flow_descriptions(desc) == 1);
+    CHECK(qosflow_n2_of_answer(&n2) && n2.add_count == 1 && n2.map_count == 1);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_fixture_final(&f);
+
+    /* a GBR 5QI of a multicast QoS flow for which the SMF has no GFBR or MFBR cannot be described: none, the join is accepted all the same */
     join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
     qosflow_session_ready(f.sess);
     qosflow_add(f.mbs_a, 1, 1);
@@ -13395,6 +13450,58 @@ static void test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_mu
     establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
     CHECK(establishment_accept_descriptions(f.sess, desc) == 1);
     CHECK(qosflow_n2_of_setup(f.sess, &n2) && n2.add_count == 1 && n2.map_count == 0);
+    join_fixture_final(&f);
+}
+
+/* TS 24.501 V19.9.0 clause 6.4.1.3: “5) When the flow description operation is "Create new QoS flow description", and the UE determines that there is a QoS flow description of a GBR QoS flow (as described in 3GPP TS 23.501 [8] table 5.7.4-1) which lacks at least one of the mandatory parameters (i.e. GFBR uplink, GFBR downlink, MFBR uplink and MFBR downlink).”
+ * TS 23.247 V19.3.0 clause 7.2.1.3: “The SMF uses the same QoS in the received MBS QoS Flow QoS information for the associated QoS Flow in the unicast PDU session.”
+ * TS 23.247 V19.3.0 clause 6.6: “For multicast MBS sessions, the handling of QoS rule and QoS Flow level QoS parameters of the associated QoS Flow(s) is the same as for other QoS Flow without UL in a PDU Session.”
+ * The QoS flow dedicated for multicast of a GBR multicast QoS flow has all four parameters in its description (the GFBR and the MFBR of the
+ * multicast flow in the downlink, 0 in the uplink, which the flow does not have), the GBR QoS Information in the N2 SM information, and the
+ * same in the PDU SESSION ESTABLISHMENT ACCEPT; a non-GBR flow does not have them (case 68f01e07cedf and 1569ab79a62e). */
+static void test_68f01e07cedf_gbr_multicast_flow_gives_a_gbr_flow_dedicated_for_multicast(void)
+{
+    join_fixture_t f;
+    ogs_nas_qos_flow_description_t desc[QOSFLOW_MAX];
+    uint8_t container[MBS_JOIN_ENTRY_LEN];
+    qosflow_n2_t n2;
+    int n;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    qosflow_session_ready(f.sess);
+    qosflow_add_gbr(f.mbs_a, 1, 2, 2000000, 4500000);
+    qosflow_add(f.mbs_a, 2, 9);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_command_flow_descriptions(desc) == 2);
+    CHECK(desc[0].code == OGS_NAS_CREATE_NEW_QOS_FLOW_DESCRIPTION && desc[0].param[0].qos_index == 2);
+    CHECK(desc[0].num_of_parameter == 5);
+    CHECK(qosflow_description_rate(&desc[0], OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK) == 2000000);
+    CHECK(qosflow_description_rate(&desc[0], OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK) == 4500000);
+    CHECK(qosflow_description_rate(&desc[0], OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_UPLINK) == 0);
+    CHECK(qosflow_description_rate(&desc[0], OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_UPLINK) == 0);
+    CHECK(qosflow_description_is(&desc[1], OGS_NAS_CREATE_NEW_QOS_FLOW_DESCRIPTION, desc[1].identifier, 9));
+
+    CHECK(qosflow_n2_of_answer(&n2) && n2.add_count == 2);
+    CHECK(n2.add_5qi[0] == 2 && n2.add_has_gbr[0]);
+    CHECK(n2.add_mfbr_dl[0] == 4500000 && n2.add_gfbr_dl[0] == 2000000 && n2.add_mfbr_ul[0] == 0 && n2.add_gfbr_ul[0] == 0);
+    CHECK(n2.add_5qi[1] == 9 && !n2.add_has_gbr[1]);
+    join_fixture_final(&f);
+
+    /* the establishment of the PDU session gives the same */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    establishment_ready(f.sess);
+    qosflow_session_arp(f.sess);
+    qosflow_add_gbr(f.mbs_a, 1, 2, 2000000, 4500000);
+    establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+    n = establishment_accept_descriptions(f.sess, desc);
+    CHECK(n == 2);
+    if (n == 2) {
+        CHECK(desc[1].param[0].qos_index == 2 && desc[1].num_of_parameter == 5);
+        CHECK(qosflow_description_rate(&desc[1], OGS_NAX_QOS_FLOW_PARAMETER_ID_GFBR_DOWNLINK) == 2000000);
+        CHECK(qosflow_description_rate(&desc[1], OGS_NAX_QOS_FLOW_PARAMETER_ID_MFBR_DOWNLINK) == 4500000);
+    }
+    CHECK(qosflow_n2_of_setup(f.sess, &n2) && n2.add_count == 2);
+    CHECK(n2.add_has_gbr[1] && n2.add_mfbr_dl[1] == 4500000 && n2.add_gfbr_dl[1] == 2000000);
     join_fixture_final(&f);
 }
 
@@ -17283,6 +17390,71 @@ static void test_68f01e07cedf_rejected_qos_flow_is_released(void)
     ogs_pfcp_xact_final();
     cons_env_end();
 }
+/* TS 23.247 V19.3.0 clause 7.2.1.3: “The SMF uses the same QoS in the received MBS QoS Flow QoS information for the associated QoS Flow in the unicast PDU session.”
+ * The QER of the DL PDR of a GBR multicast QoS flow, individually delivered, has the MBR and the GBR of the associated QoS flow (those of the
+ * multicast QoS flow, in the downlink); the QER of a non-GBR flow has none (case 68f01e07cedf). */
+static void test_68f01e07cedf_qer_of_a_gbr_associated_flow(void)
+{
+    indiv_fixture_t f;
+    smf_mbs_qos_flow_t *flow;
+    ogs_sockaddr_t addr;
+    ogs_pfcp_xact_t *xact, *next;
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    int i, n, gbr_qers = 0, other_qers = 0;
+
+    cons_env_begin();
+    indiv_fixture_init(&f);
+    memset(&addr, 0, sizeof(addr));
+    addr.ogs_sa_family = AF_INET;
+    addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin.sin_port = htobe16(8805);
+    f.node.addr_list = &addr;
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+
+    qosflow_session_arp(f.sess);
+    flow = ogs_list_first(&f.mbs_sess->mbs_qos_flow_list);
+    CHECK(flow != NULL);
+    if (flow) {
+        flow->five_qi = 2;
+        flow->gbr = true;
+        flow->gfbr = 2000000;
+        flow->mfbr = 4500000;
+    }
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    n = smf_mbs_indiv_find_pdrs(f.sess, f.mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+    CHECK(n == 2);
+    for (i = 0; i < n; i++) {
+        ogs_pfcp_qer_t *qer = smf_mbs_indiv_own_qer(f.sess, pdrs[i]);
+
+        CHECK(qer != NULL);
+        if (!qer)
+            continue;
+        if (qer->gbr.downlink == 2000000 && qer->mbr.downlink == 4500000 && qer->gbr.uplink == 0 && qer->mbr.uplink == 0)
+            gbr_qers++;
+        else if (!qer->gbr.downlink && !qer->mbr.downlink && !qer->gbr.uplink && !qer->mbr.uplink)
+            other_qers++;
+    }
+    CHECK(gbr_qers == 1 && other_qers == 1);
+
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(smf_mbs_sess_remove_joined_ue(f.mbs_sess, f.sess->id));
+    smf_mbs_assoc_flows_leave(f.sess, f.mbs_sess->tmgi);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    indiv_fixture_final(&f);
+    ogs_list_for_each_safe(&f.node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    f.node.addr_list = NULL;
+    ogs_pfcp_xact_final();
+    cons_env_end();
+}
+
 /*
  * TS 29.244 V19.6.0 clause 5.34.3.2: “During a restoration procedure for an MB-UPF failure without Restart (see clause 8.2.3 of TS 23.527
  * []), if multicast transport is used over N19mb:”
@@ -18130,10 +18302,12 @@ int main(void)
     test_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast();
     test_bbbfa311fd5b_leave_deletes_the_qos_flows_dedicated_for_multicast();
     test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_multicast();
+    test_68f01e07cedf_gbr_multicast_flow_gives_a_gbr_flow_dedicated_for_multicast();
     test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multicast();
     test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows();
     test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
     test_68f01e07cedf_rejected_qos_flow_is_released();
+    test_68f01e07cedf_qer_of_a_gbr_associated_flow();
     test_0b4b899bfcb2_removal_carries_the_updated_service_area();
     test_995b56208d4d_service_area_update_of_another_mb_smf_is_given_to_the_joined_ues();
     test_20bc7688f451_path_switch_to_a_node_without_mbs_releases_the_flows_of_inactive_sessions();

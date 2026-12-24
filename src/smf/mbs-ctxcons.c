@@ -174,6 +174,9 @@ static void stand_in_refresh(smf_mbs_ctx_cons_t *cons)
         item->arp_priority_level = flow->arp_priority_level;
         item->arp_may_preempt = flow->arp_may_preempt;
         item->arp_preemptable = flow->arp_preemptable;
+        item->gbr = flow->gbr;
+        item->gfbr = flow->gfbr;
+        item->mfbr = flow->mfbr;
         ogs_list_add(&stand_in->mbs_qos_flow_list, item);
     }
 }
@@ -760,8 +763,17 @@ static void apply_qos_info(smf_mbs_ctx_cons_t *cons, const OpenAPI_qos_info_t *q
         }
         flow->five_qi = 0;
         flow->has_arp = false;
+        flow->gbr = false;
+        flow->gfbr = flow->mfbr = 0;
         if (item->qos_flow_profile) {
             flow->five_qi = item->qos_flow_profile->_5qi;
+            if (item->qos_flow_profile->gbr_qos_flow_info) {
+                const OpenAPI_gbr_qos_flow_information_t *gbr = item->qos_flow_profile->gbr_qos_flow_info;
+
+                flow->gbr = true;
+                flow->mfbr = gbr->max_fbr_dl ? ogs_sbi_bitrate_from_string(gbr->max_fbr_dl) : 0;
+                flow->gfbr = gbr->gua_fbr_dl ? ogs_sbi_bitrate_from_string(gbr->gua_fbr_dl) : 0;
+            }
             if (item->qos_flow_profile->arp) {
                 flow->has_arp = true;
                 flow->arp_priority_level = item->qos_flow_profile->arp->priority_level;

@@ -48,7 +48,7 @@ typedef struct smf_mbs_assoc_flow_s {
     uint8_t mbs_qfi;                    /* the QFI of the multicast QoS flow */
     uint8_t qfi;                        /* the QFI of the associated unicast QoS flow, one that the PDU session had no use for */
     uint8_t *qfi_node;                  /* of the QFI pool of the PDU session */
-    ogs_qos_t qos;                      /* 5QI and ARP, those of the multicast QoS flow */
+    ogs_qos_t qos;                      /* 5QI, ARP and, for a GBR flow, GFBR and MFBR in the downlink, those of the multicast QoS flow */
     smf_mbs_assoc_flow_state_e state;
 } smf_mbs_assoc_flow_t;
 
@@ -60,6 +60,9 @@ typedef struct smf_mbs_assoc_flow_s {
 /* Whether the 5QI is a standardized one of a GBR or a delay-critical GBR QoS flow.
  * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.4. */
 bool smf_mbs_five_qi_is_gbr(uint8_t five_qi);
+
+/* Whether the flow has the GFBR and the MFBR of a GBR QoS flow (qos.gbr.downlink and qos.mbr.downlink; those in the uplink are 0) */
+bool smf_mbs_assoc_flow_is_gbr(const smf_mbs_assoc_flow_t *flow);
 
 /* The PDU session joined the multicast MBS session: each of its multicast QoS flows that the PDU session has no flow for gets one (to be
  * created, nothing is sent here). \p flows is the list of the session: smf_mbs_qos_flow_t of an MBS session this SMF holds, or
