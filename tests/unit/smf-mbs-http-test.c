@@ -254,6 +254,13 @@ static bool rejected(ogs_sbi_request_t *request)
 #define CAUSE_MAX_JSON_SIZE_EXCEEDED "MAX_JSON_SIZE_EXCEEDED"
 #define MAX_JSON_SIZE 16000000
 #define CAUSE_NF_SERVICE_CONGESTION "NF_SERVICE_CONGESTION"
+#define CAUSE_RESOURCE_URI_STRUCTURE_NOT_FOUND "RESOURCE_URI_STRUCTURE_NOT_FOUND"
+#define CAUSE_SUBSCRIPTION_NOT_FOUND "SUBSCRIPTION_NOT_FOUND"
+#define CAUSE_INVALID_MSG_FORMAT "INVALID_MSG_FORMAT"
+#define NOT_JSON "{bad"
+#define SVC_TMGI "nmbsmf-tmgi"
+#define SVC_SESSION "nmbsmf-mbssession"
+#define SM_CONTEXTS "/nsmf-pdusession/v1/sm-contexts"
 #define MULTIPART_BOUNDARY "----boundary"
 
 /* Case c589b1b78d9e: what the MB-SMF accepts passes the check and is left to the handlers. */
@@ -582,6 +589,90 @@ static void test_49820d437860_overload_is_a_503(void)
     smf_mbs_http_reset();
 }
 
+/* Case c589b1b78d9e: the 404 of a resource that does not exist, and of a subscription that is not found.
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “If the specified target resource does not exist, the NF shall reject the HTTP method with the HTTP status code "404 Not Found".”
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “neither matches the format of an expected known variable part nor matches the name of an expected fixed part, and therefore is not found in the NF.”
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request for modification or deletion of a subscription, or the notification request, is rejected because the subscription is not found in the NF.” */
+static void test_c589b1b78d9e_a_resource_that_does_not_exist_is_a_404(void)
+{
+    ogs_sbi_message_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.h.resource.component[0] = (char *)"nosuchresource";
+
+    answer_clear();
+    smf_mbs_http_resource_not_found((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK_STR(CAUSE_RESOURCE_URI_STRUCTURE_NOT_FOUND, answer.cause);
+
+    /* a segment after the ones of a resource is a part that no resource has */
+    {
+        static const struct {
+            const char *service, *c0, *c1, *c2, *c3;
+            bool extra;
+        } paths[] = {
+            { SVC_TMGI, "tmgi", NULL, NULL, NULL, false },
+            { SVC_TMGI, "tmgi", "x", NULL, NULL, true },
+            { SVC_SESSION, "mbs-sessions", NULL, NULL, NULL, false },
+            { SVC_SESSION, "mbs-sessions", "ref-1", NULL, NULL, false },
+            { SVC_SESSION, "mbs-sessions", "ref-1", "x", NULL, true },
+            { SVC_SESSION, "mbs-sessions", "subscriptions", NULL, NULL, false },
+            { SVC_SESSION, "mbs-sessions", "subscriptions", "id-1", NULL, false },
+            { SVC_SESSION, "mbs-sessions", "subscriptions", "id-1", "x", true },
+            { SVC_SESSION, "mbs-sessions", "contexts", "update", NULL, false },
+            { SVC_SESSION, "mbs-sessions", "contexts", "subscriptions", "id-1", false },
+            { SVC_TMGI, "nosuchresource", NULL, NULL, NULL, false },
+            { "nsmf-pdusession", "sm-contexts", "ref", "x", "y", false },
+        };
+        size_t i;
+
+        for (i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+            ogs_sbi_message_t probe;
+
+            memset(&probe, 0, sizeof(probe));
+            probe.h.service.name = (char *)paths[i].service;
+            probe.h.resource.component[0] = (char *)paths[i].c0;
+            probe.h.resource.component[1] = (char *)paths[i].c1;
+            probe.h.resource.component[2] = (char *)paths[i].c2;
+            probe.h.resource.component[3] = (char *)paths[i].c3;
+            CHECK(smf_mbs_http_resource_uri_has_extra_segment(&probe) == paths[i].extra);
+        }
+    }
+
+    answer_clear();
+    smf_mbs_http_subscription_not_found((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK_STR(CAUSE_SUBSCRIPTION_NOT_FOUND, answer.cause);
+    answer_clear();
+}
+
+/* Case c589b1b78d9e: the 400 of a body that cannot be parsed.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The HTTP request has an invalid format.” */
+static void test_c589b1b78d9e_a_body_that_cannot_be_parsed_has_an_invalid_format(void)
+{
+    ogs_sbi_request_t *request;
+
+    request = request_new("POST", SESSIONS, JSON, NOT_JSON, NULL);
+    answer_clear();
+    CHECK(smf_mbs_http_answer_unparsable((ogs_sbi_stream_t *)&fake_stream, request));
+    CHECK(answer.answered && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK_STR(CAUSE_INVALID_MSG_FORMAT, answer.cause);
+    ogs_sbi_request_free(request);
+
+    request = request_new("POST", TMGI, JSON, NOT_JSON, NULL);
+    answer_clear();
+    CHECK(smf_mbs_http_answer_unparsable((ogs_sbi_stream_t *)&fake_stream, request));
+    CHECK_STR(CAUSE_INVALID_MSG_FORMAT, answer.cause);
+    ogs_sbi_request_free(request);
+
+    /* a request of an API that is not Nmbsmf is left to the caller */
+    request = request_new("POST", SM_CONTEXTS, JSON, NOT_JSON, NULL);
+    answer_clear();
+    CHECK(!smf_mbs_http_answer_unparsable((ogs_sbi_stream_t *)&fake_stream, request));
+    CHECK(!answer.answered);
+    ogs_sbi_request_free(request);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -600,6 +691,8 @@ int main(void)
     test_49820d437860_an_inbound_server_error_is_a_502();
     test_49820d437860_a_json_body_of_more_than_16_million_octets_is_a_413();
     test_49820d437860_overload_is_a_503();
+    test_c589b1b78d9e_a_resource_that_does_not_exist_is_a_404();
+    test_c589b1b78d9e_a_body_that_cannot_be_parsed_has_an_invalid_format();
 
     answer_clear();
     printf("smf-mbs-http: %d checks, %d failed\n", checks, failures);

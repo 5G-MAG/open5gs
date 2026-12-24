@@ -402,6 +402,70 @@ bool smf_mbs_http_inbound_server_error(int inbound_status, int *status, const ch
     return true;
 }
 
+void smf_mbs_http_resource_not_found(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
+{
+    ogs_assert(stream);
+    ogs_assert(message);
+
+    /* Why: a resource that no resource of the API matches does not exist, which is a 404 with its own cause.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    ogs_error("Invalid resource name [%s]", message->h.resource.component[0] ? message->h.resource.component[0] : "");
+    ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message, "Not Found",
+            message->h.resource.component[0], "RESOURCE_URI_STRUCTURE_NOT_FOUND");
+}
+
+bool smf_mbs_http_resource_uri_has_extra_segment(const ogs_sbi_message_t *message)
+{
+    char *const *component;
+
+    ogs_assert(message);
+    component = (char *const *)message->h.resource.component;
+
+    if (message->h.service.name && !strcmp(message->h.service.name, OGS_SBI_SERVICE_NAME_NMBSMF_TMGI))
+        return component[0] && !strcmp(component[0], OGS_SBI_RESOURCE_NAME_TMGI) && component[1] != NULL;
+
+    if (!message->h.service.name || strcmp(message->h.service.name, OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION))
+        return false;
+    if (!component[0] || strcmp(component[0], OGS_SBI_RESOURCE_NAME_MBS_SESSIONS) || !component[1])
+        return false;
+    if (!strcmp(component[1], OGS_SBI_RESOURCE_NAME_CONTEXTS))
+        return false;
+    if (!strcmp(component[1], OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS))
+        return component[3] != NULL;
+    return component[2] != NULL;
+}
+
+void smf_mbs_http_subscription_not_found(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
+{
+    ogs_assert(stream);
+    ogs_assert(message);
+
+    /* Why: the modification or the deletion of a subscription that is not held is a 404 with its own cause.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    ogs_warn("Not found [%s]", message->h.uri ? message->h.uri : "");
+    ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message, "Not Found",
+            "Unknown MBS session subscription", "SUBSCRIPTION_NOT_FOUND");
+}
+
+bool smf_mbs_http_answer_unparsable(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request)
+{
+    const char *version = NULL;
+    size_t version_len = 0;
+
+    ogs_assert(stream);
+    ogs_assert(request);
+
+    if (api_of(request->h.uri, &version, &version_len) == API_NONE)
+        return false;
+
+    /* Why: a body that cannot be parsed is a request with an invalid format.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    ogs_error("cannot parse HTTP sbi_message");
+    ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Invalid message format",
+            "the body of the request cannot be parsed", "INVALID_MSG_FORMAT");
+    return true;
+}
+
 void smf_mbs_http_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, const char *allow)
 {
     ogs_assert(stream);

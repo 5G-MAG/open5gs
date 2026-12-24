@@ -61,6 +61,20 @@ bool smf_mbs_http_reject(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *requ
  * if not, leaves them alone. */
 bool smf_mbs_http_inbound_server_error(int inbound_status, int *status, const char **cause, const char **title);
 
+/* 404 with the cause RESOURCE_URI_STRUCTURE_NOT_FOUND: no resource of the API has the first segment of the path of \p message */
+void smf_mbs_http_resource_not_found(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
+
+/* Whether the path of \p message has a segment after the ones of a resource of its API, such as /tmgi/x or /mbs-sessions/{ref}/x:
+ * a part that no resource has. What follows /mbs-sessions/contexts is left to the dispatcher. */
+bool smf_mbs_http_resource_uri_has_extra_segment(const ogs_sbi_message_t *message);
+
+/* 404 with the cause SUBSCRIPTION_NOT_FOUND: the subscription that \p message names is not held */
+void smf_mbs_http_subscription_not_found(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
+
+/* The body of \p request could not be parsed: for a request of Nmbsmf_MBSSession or Nmbsmf_TMGI answers 400 with the cause
+ * INVALID_MSG_FORMAT and returns true; for any other request returns false and answers nothing */
+bool smf_mbs_http_answer_unparsable(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *request);
+
 /* 405 with the Allow header field: \p allow lists the methods of the target resource, as "POST, DELETE" */
 void smf_mbs_http_method_not_allowed(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, const char *allow);
 

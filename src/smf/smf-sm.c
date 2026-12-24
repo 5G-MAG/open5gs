@@ -516,6 +516,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         rv = ogs_sbi_parse_request(&sbi_message, sbi_request);
         if (rv != OGS_OK) {
             /* 'sbi_message' buffer is released in ogs_sbi_parse_request() */
+            if (smf_mbs_http_answer_unparsable(stream, sbi_request))
+                break;
             ogs_error("cannot parse HTTP sbi_message");
             ogs_assert(true ==
                 ogs_sbi_server_send_error(
@@ -870,6 +872,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             smf_mbs_redirect_begin(sbi_request);
             if (smf_mbs_redirect_answer(stream, &sbi_message, true))
                 break;
+            if (smf_mbs_http_resource_uri_has_extra_segment(&sbi_message)) {
+                smf_mbs_http_resource_not_found(stream, &sbi_message);
+                break;
+            }
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_TMGI)
                 SWITCH(sbi_message.h.method)
@@ -887,13 +893,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 break;
 
             DEFAULT
-                ogs_error("Invalid resource name [%s]",
-                        sbi_message.h.resource.component[0]);
-                ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
-                        "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                smf_mbs_http_resource_not_found(stream, &sbi_message);
             END
             break;
 
@@ -901,6 +901,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             smf_mbs_redirect_begin(sbi_request);
             if (smf_mbs_redirect_answer(stream, &sbi_message, true))
                 break;
+            if (smf_mbs_http_resource_uri_has_extra_segment(&sbi_message)) {
+                smf_mbs_http_resource_not_found(stream, &sbi_message);
+                break;
+            }
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSIONS)
                 // TS 29.532 ContextUpdate: POST /mbs-sessions/contexts/update, a fixed sub-resource of
@@ -945,11 +949,9 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     DEFAULT
                         mbs_subsc = smf_mbs_subsc_find_by_id(sbi_message.h.resource.component[2]);
                         if (!mbs_subsc) {
-                            ogs_warn("Not found [%s]", sbi_message.h.uri);
                             if (smf_mbs_redirect_answer(stream, &sbi_message, false))
                                 break;
-                            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
-                                    &sbi_message, "Not Found", "Unknown MBS session subscription", NULL);
+                            smf_mbs_http_subscription_not_found(stream, &sbi_message);
                             break;
                         }
                         SWITCH(sbi_message.h.method)
@@ -989,13 +991,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 END
 		break;
             DEFAULT
-                ogs_error("Invalid resource name [%s]",
-                        sbi_message.h.resource.component[0]);
-                ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
-                        "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                smf_mbs_http_resource_not_found(stream, &sbi_message);
             END
 	    break;
 
