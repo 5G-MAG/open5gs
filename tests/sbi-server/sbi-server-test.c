@@ -43,7 +43,13 @@ extern const ogs_sbi_server_actions_t ogs_nghttp2_server_actions;
 #define TEST_MAX_PARALLEL 4
 
 static ogs_pool_id_t pending_id[TEST_NUM_OF_REQUESTS * 2];
+/* the request is for the identification of the server: the answer has a Server header field of the NF */
+static bool pending_own_server[TEST_NUM_OF_REQUESTS * 2];
 static int num_of_pending;
+
+/* the paths of the requests that ask for the answer with a Server header field of the NF or without */
+#define TEST_PATH_OWN_SERVER "/server/own"
+#define TEST_OWN_SERVER "MBSF-5f4e3b6a-0000-4000-8000-000000000001"
 
 static volatile bool running;
 static int num_of_unresolved;
@@ -64,6 +70,8 @@ static int server_cb(ogs_sbi_request_t *request, void *data)
 
     ogs_assert(num_of_pending < (int)OGS_ARRAY_SIZE(pending_id));
     pending_id[num_of_pending] = OGS_POINTER_TO_UINT(data);
+    pending_own_server[num_of_pending] =
+        request->h.uri && !strcmp(request->h.uri, TEST_PATH_OWN_SERVER);
     num_of_pending++;
 
     return OGS_OK;
@@ -104,6 +112,9 @@ static void answer_pending(void)
         response->http.content_length = strlen(name);
         ogs_sbi_header_set(
                 response->http.headers, "Content-Type", "text/plain");
+        if (pending_own_server[i])
+            ogs_sbi_header_set(
+                    response->http.headers, "Server", TEST_OWN_SERVER);
 
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
     }
@@ -245,6 +256,103 @@ static void sbi_server_test2(abts_case *tc, void *data)
     run_requests(tc, TEST_DUAL_PORT, TEST_DUAL_PORT);
 }
 
+/*
+ * The Server header field of a response: the NF that sets its own (the MBSF and the MBSTF identify themselves in it) is the only one
+ * that appears, the server of the library adds its own only when the NF set none.
+ *
+ * TS 26.517 V19.3.0 clause 8.2.3.3.1: “When one of the MBS User Services functions defined in TS 26.502 [6] responds to an HTTP request, it shall identify itself to the requesting client using a Server response header (see clause 10.2.4 of RFC 9110 [19]) that includes a product identifier indicating the type and host name of the responding server in its token element.”
+ * TS 26.517 V19.3.0 clause 8.2.3.3.2: “When responding to Nmbsf service operations made by the MBS Application Provider (AF/AS) at reference point Nmb10, the MBSF's Server response header is set as specified in clauses 6.1.2.2.1 and 6.2.2.2.1 of TS 29.580 [17].”
+ */
+struct server_fields {
+    int num_of_server;
+    char value[96];
+};
+
+static size_t header_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    struct server_fields *f = userdata;
+    size_t n = size * nmemb;
+
+    /* a header field of HTTP/1.1 or the lower case one of HTTP/2 as curl prints it */
+    if (n > 7 && !strncasecmp(ptr, "server:", 7)) {
+        const char *v = ptr + 7;
+        size_t len = n - 7;
+
+        while (len && (*v == ' ' || *v == '\t')) { v++; len--; }
+        while (len && (v[len - 1] == '\r' || v[len - 1] == '\n')) len--;
+        if (f->num_of_server == 0 && len < sizeof(f->value)) {
+            memcpy(f->value, v, len);
+            f->value[len] = 0;
+        }
+        f->num_of_server++;
+    }
+
+    return n;
+}
+
+static void get_server_fields(abts_case *tc, int port, bool h2, const char *path, struct server_fields *f)
+{
+    CURL *easy = curl_easy_init();
+    char url[64];
+    struct transfer t;
+
+    memset(f, 0, sizeof(*f));
+    memset(&t, 0, sizeof(t));
+    ABTS_PTR_NOTNULL(tc, easy);
+    snprintf(url, sizeof(url), "http://127.0.0.1:%d%s", port, path);
+    curl_easy_setopt(easy, CURLOPT_URL, url);
+    curl_easy_setopt(easy, CURLOPT_HTTP_VERSION, h2 ?
+            (long)CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE : (long)CURL_HTTP_VERSION_1_1);
+    curl_easy_setopt(easy, CURLOPT_FORBID_REUSE, 1L);
+    curl_easy_setopt(easy, CURLOPT_TIMEOUT, 20L);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, &t);
+    curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, header_cb);
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, f);
+    ABTS_INT_EQUAL(tc, CURLE_OK, curl_easy_perform(easy));
+    curl_easy_cleanup(easy);
+}
+
+/* the NF set a Server header field: the response has that one only, on the HTTP/2 server, ... */
+static void sbi_server_test3(abts_case *tc, void *data)
+{
+    struct server_fields f;
+
+    get_server_fields(tc, TEST_H2_PORT, true, TEST_PATH_OWN_SERVER, &f);
+    ABTS_INT_EQUAL(tc, 1, f.num_of_server);
+    ABTS_STR_EQUAL(tc, TEST_OWN_SERVER, f.value);
+}
+
+/* ... on the HTTP/1.1 server, ... */
+static void sbi_server_test4(abts_case *tc, void *data)
+{
+    struct server_fields f;
+
+    get_server_fields(tc, TEST_H1_PORT, false, TEST_PATH_OWN_SERVER, &f);
+    ABTS_INT_EQUAL(tc, 1, f.num_of_server);
+    ABTS_STR_EQUAL(tc, TEST_OWN_SERVER, f.value);
+}
+
+/* ... and on the server of both protocols */
+static void sbi_server_test5(abts_case *tc, void *data)
+{
+    struct server_fields f;
+
+    get_server_fields(tc, TEST_DUAL_PORT, true, TEST_PATH_OWN_SERVER, &f);
+    ABTS_INT_EQUAL(tc, 1, f.num_of_server);
+    ABTS_STR_EQUAL(tc, TEST_OWN_SERVER, f.value);
+}
+
+/* the NF set none: the server of the library identifies itself, once */
+static void sbi_server_test6(abts_case *tc, void *data)
+{
+    struct server_fields f;
+
+    get_server_fields(tc, TEST_H2_PORT, true, "/server/none", &f);
+    ABTS_INT_EQUAL(tc, 1, f.num_of_server);
+    ABTS_TRUE(tc, !strncmp(f.value, "Open5GS ", 8));
+}
+
 int main(int argc, const char *const argv[])
 {
     int rv;
@@ -303,6 +411,10 @@ int main(int argc, const char *const argv[])
     suite = ADD_SUITE(suite)
     abts_run_test(suite, sbi_server_test1, NULL);
     abts_run_test(suite, sbi_server_test2, NULL);
+    abts_run_test(suite, sbi_server_test3, NULL);
+    abts_run_test(suite, sbi_server_test4, NULL);
+    abts_run_test(suite, sbi_server_test5, NULL);
+    abts_run_test(suite, sbi_server_test6, NULL);
 
     running = false;
     ogs_thread_destroy(thread);

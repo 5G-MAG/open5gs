@@ -680,6 +680,7 @@ static bool server_send_rspmem_persistent(
     char datebuf[DATE_STRLEN];
     char srv_version[128];
     char clen[128];
+    bool nf_server = false;
 
     ogs_assert(response);
 
@@ -700,9 +701,19 @@ static bool server_send_rspmem_persistent(
 
     nvlen = 3; /* :status && server && date */
 
+    /*
+     * The NF identifies itself with its own Server header field (the MBSF and the MBSTF do): the one of the library is left out, Server is
+     * not a list field. The library identifies the NF that sets none.
+     * Basis: 3GPP TS 26.517 V19.3.0, clause 8.2.3.3.1.
+     */
     for (hi = ogs_hash_first(response->http.headers);
-            hi; hi = ogs_hash_next(hi))
+            hi; hi = ogs_hash_next(hi)) {
         nvlen++;
+        if (ogs_strcasecmp(ogs_hash_this_key(hi), "server") == 0)
+            nf_server = true;
+    }
+    if (nf_server)
+        nvlen--;
 
     if (response->http.content && response->http.content_length)
         nvlen++;
@@ -724,9 +735,12 @@ static bool server_send_rspmem_persistent(
 
     add_header(&nva[i++], ":status", status_string[response->status]);
 
-    ogs_snprintf(srv_version, sizeof(srv_version),
-            "Open5GS %s", ogs_app()->version ? ogs_app()->version : "TEST");
-    add_header(&nva[i++], "server", srv_version);
+    if (!nf_server) {
+        ogs_snprintf(srv_version, sizeof(srv_version),
+                "Open5GS %s",
+                ogs_app()->version ? ogs_app()->version : "TEST");
+        add_header(&nva[i++], "server", srv_version);
+    }
     add_header(&nva[i++], "date", get_date_string(datebuf));
 
     if (response->http.content && response->http.content_length) {
