@@ -7054,22 +7054,6 @@ bool smf_mbs_ctx_subsc_is_expired(const smf_mbs_ctx_subsc_t *subsc)
     return expiry <= ogs_time_now();
 }
 
-static bool ip_equal(const ogs_ip_t *a, const ogs_ip_t *b)
-{
-    if (a->ipv4 != b->ipv4 || a->ipv6 != b->ipv6)
-        return false;
-    if (a->ipv4 && a->addr != b->addr)
-        return false;
-    if (a->ipv6 && memcmp(a->addr6, b->addr6, OGS_IPV6_LEN) != 0)
-        return false;
-    return true;
-}
-
-static bool ssm_equal(const ogs_ssm_t *a, const ogs_ssm_t *b)
-{
-    return ip_equal(&a->src_ip_addr, &b->src_ip_addr) && ip_equal(&a->dest_ip_addr, &b->dest_ip_addr);
-}
-
 bool smf_mbs_ctx_subsc_is_about(const smf_mbs_ctx_subsc_t *subsc, const smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(subsc);
@@ -7081,7 +7065,7 @@ bool smf_mbs_ctx_subsc_is_about(const smf_mbs_ctx_subsc_t *subsc, const smf_mbs_
             ogs_plmn_id_mnc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc(&subsc->tmgi.plmn_id) &&
             ogs_plmn_id_mnc_len(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc_len(&subsc->tmgi.plmn_id))
         return true;
-    if (subsc->has_ssm && mbs_sess->ssm && ssm_equal(mbs_sess->ssm, &subsc->ssm))
+    if (subsc->has_ssm && mbs_sess->ssm && ogs_ssm_equal(mbs_sess->ssm, &subsc->ssm))
         return true;
 
     return false;
