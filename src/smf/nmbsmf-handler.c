@@ -1747,6 +1747,10 @@ static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patc
     if (!status)
         return;
     mbs_sess->activity_status = status;
+    /* Why: a change of the activity status is a chargeable event of the MBS session.
+     * Basis: 3GPP TS 32.279 V19.0.0, clause 5.2.1.2. */
+    if (status != was)
+        smf_mbs_chf_activity_changed(mbs_sess);
 
     /* Only the transition into ACTIVE starts the activation procedure, not every PATCH
      * naming activityStatus. TS 23.247 V18.8.0 clause 7.2.5.1 describes it as the state

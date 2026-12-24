@@ -77,6 +77,11 @@ typedef enum smf_mbs_chf_trigger_e {
 bool smf_mbs_chf_configure(const char *selection, const char *uri, const char *rating_group,
         const char *failure_handling);
 
+/* The NF instance ID of the MB-UPF (smf.mbsCharging.mbUpfId), which the charging data names when it is known: no clause
+ * says how the MB-SMF learns it, and a PFCP peer has none. NULL forgets it. Returns false, changing nothing, when \p id is no
+ * NfInstanceId (a UUID). */
+bool smf_mbs_chf_set_mb_upf_id(const char *id);
+
 /* Whether the MB-SMF is to do converged charging; the rating group of the used units */
 bool smf_mbs_chf_enabled(uint32_t *rating_group);
 
@@ -127,6 +132,10 @@ void smf_mbs_chf_take_volume(smf_mbs_sess_t *mbs_sess, uint64_t downlink_volume)
  * is established (\p established) or released. With a Query URR sent (\p query_follows) the counts are closed when its
  * usage report is in (smf_mbs_chf_reports_taken()), else at once. */
 void smf_mbs_chf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, const char *ran_id, bool query_follows);
+
+/* The activity status of the multicast MBS session changed (to the one in \p mbs_sess->activity_status): the counts close
+ * and the Update goes with the trigger, when the CHF has it enabled (TS 32.279 V19.0.0 table 5.2.1.2-1) */
+void smf_mbs_chf_activity_changed(smf_mbs_sess_t *mbs_sess);
 
 /* The usage reports of a Session Modification Response are in: the counts of the events that waited for them close */
 void smf_mbs_chf_reports_taken(smf_mbs_sess_t *mbs_sess);

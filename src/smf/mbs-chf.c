@@ -62,6 +62,7 @@ static struct {
     uint32_t rating_group;
     smf_mbs_chf_failure_handling_e failure_handling;
     ogs_sbi_client_t *local_client;
+    char *mb_upf_id;                /* the NF instance ID of the MB-UPF (smf.mbsCharging.mbUpfId), NULL when not known */
 } conf;
 
 static smf_mbs_chf_sender_f sender;
@@ -154,6 +155,37 @@ bool smf_mbs_chf_enabled(uint32_t *rating_group)
         return false;
     if (rating_group)
         *rating_group = conf.rating_group;
+    return true;
+}
+
+/* The NfInstanceId of TS 29.571 is a UUID: 8-4-4-4-12 hexadecimal digits */
+static bool is_nf_instance_id(const char *id)
+{
+    int i;
+
+    if (!id || strlen(id) != 36)
+        return false;
+    for (i = 0; i < 36; i++) {
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (id[i] != '-')
+                return false;
+        } else if (!isxdigit((unsigned char)id[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool smf_mbs_chf_set_mb_upf_id(const char *id)
+{
+    if (id && !is_nf_instance_id(id))
+        return false;
+    if (conf.mb_upf_id) {
+        ogs_free(conf.mb_upf_id);
+        conf.mb_upf_id = NULL;
+    }
+    if (id)
+        conf.mb_upf_id = ogs_strdup(id);
     return true;
 }
 
@@ -368,14 +400,89 @@ static OpenAPI_mbs_service_type_e service_type_of(const smf_mbs_sess_t *mbs_sess
     return OpenAPI_mbs_service_type_BROADCAST;
 }
 
+/* Whether \p ran_id is among the NG-RAN IDs of \p seen */
+static bool ran_id_seen(OpenAPI_list_t *seen, const char *ran_id)
+{
+    OpenAPI_lnode_t *node;
+
+    OpenAPI_list_for_each(seen, node)
+        if (!strcmp(node->data, ran_id))
+            return true;
+    return false;
+}
+
+/* The NG-RAN nodes that have a connection with the MBS session, once each, as GlobalRanNodeId objects: those of the N3mb
+ * DL tunnels and those of the shared delivery. NULL when there is none. */
+static OpenAPI_list_t *build_ran_node_ids(smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_list_t *nodes = OpenAPI_list_create(), *seen = OpenAPI_list_create();
+    smf_mbs_dl_tunnel_t *tunnel;
+    smf_mbs_shared_node_t *shared;
+    OpenAPI_lnode_t *node;
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (tunnel->ran_id && !ran_id_seen(seen, tunnel->ran_id))
+            OpenAPI_list_add(seen, tunnel->ran_id);
+    ogs_list_for_each(&mbs_sess->shared_node_list, shared)
+        if (shared->ran_id && !ran_id_seen(seen, shared->ran_id))
+            OpenAPI_list_add(seen, shared->ran_id);
+    OpenAPI_list_for_each(seen, node) {
+        cJSON *json = cJSON_Parse(node->data);
+        OpenAPI_global_ran_node_id_t *ran = json ? OpenAPI_global_ran_node_id_parseFromJSON(json) : NULL;
+
+        if (json)
+            cJSON_Delete(json);
+        if (ran)
+            OpenAPI_list_add(nodes, ran);
+        else
+            ogs_error("the NG-RAN ID [%s] is not a GlobalRanNodeId: it is not reported", (char *)node->data);
+    }
+    OpenAPI_list_free(seen);
+    if (!nodes->count) {
+        OpenAPI_list_free(nodes);
+        return NULL;
+    }
+    return nodes;
+}
+
+/* The AMF that serves the MBS session: the first one of the broadcast context, or of the shared delivery of a multicast
+ * session, that is known by its NF instance ID. NULL when there is none. */
+static OpenAPI_serving_network_function_id_t *build_serving_nf(smf_mbs_sess_t *mbs_sess)
+{
+    const char *id = NULL;
+    smf_mbs_amf_t *amf;
+    OpenAPI_plmn_id_t *plmn = NULL;
+
+    ogs_list_for_each(&mbs_sess->amf_list, amf) {
+        if (amf->nf_instance_id) {
+            id = amf->nf_instance_id;
+            if (amf->amf_set.known && amf->amf_set.has_plmn)
+                plmn = ogs_sbi_build_plmn_id(&amf->amf_set.plmn_id);
+            break;
+        }
+    }
+    if (!id)
+        smf_mbs_sess_shared_amf_instances(mbs_sess, &id, 1);
+    if (!id)
+        return NULL;
+    /* the AMF Identifier (the AMF Region ID, the AMF Set ID and the AMF Pointer) is not given: the pointer is not known */
+    return OpenAPI_serving_network_function_id_create(
+            OpenAPI_nf_identification_create(ogs_strdup(id), NULL, NULL, plmn, OpenAPI_node_functionality_AMF, NULL),
+            NULL);
+}
+
 /* TS 32.279 V19.0.0 table 6.2.2-1 gives the MBS Session Charging Information to all of Initial, Update and
  * Termination, with MBS Session Start Time in the Initial only ("I---") and MBS Session Stop Time in the Termination only
- * ("--T-"). */
-static OpenAPI_mbs_session_charging_information_t *build_mbs_info(const smf_mbs_sess_t *mbs_sess, smf_mbs_chf_op_e op,
+ * ("--T-"), MBS Session Activity Status in the Update and the Termination ("-UT-") and Serving Network Function ID in all
+ * of them ("IUT-"). */
+static OpenAPI_mbs_session_charging_information_t *build_mbs_info(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_op_e op,
         ogs_time_t now)
 {
     OpenAPI_mbs_session_id_t *id = build_mbs_session_id(mbs_sess);
     OpenAPI_service_area_t *service_area = NULL;
+    OpenAPI_mbs_service_area_t *area = NULL;
+    OpenAPI_list_t *upf_ids = NULL, *ran_ids;
+    OpenAPI_mbs_session_activity_status_e status = OpenAPI_mbs_session_activity_status_NULL;
     char *start = NULL, *stop = NULL;
 
     if (!id)
@@ -384,16 +491,25 @@ static OpenAPI_mbs_session_charging_information_t *build_mbs_info(const smf_mbs_
         start = ogs_sbi_gmtime_string(mbs_sess->chf->start_time);
     if (op == SMF_MBS_CHF_OP_RELEASE)
         stop = ogs_sbi_gmtime_string(now);
+    /* Why: the activity status is that of a multicast MBS session, in the Update and the Termination only.
+     * Basis: 3GPP TS 32.279 V19.0.0, clause 6.2.1.2. */
+    if (op != SMF_MBS_CHF_OP_CREATE && service_type_of(mbs_sess) == OpenAPI_mbs_service_type_MULTICAST)
+        status = mbs_sess->activity_status;
     /* The charging information names the area over which the MBS session data is distributed, as the AF gave it.
      * Basis: 3GPP TS 32.279 V19.0.0, clause 5.1.3. */
-    if (mbs_sess->mbs_service_area) {
-        OpenAPI_mbs_service_area_t *area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
-
-        if (area)
-            service_area = OpenAPI_service_area_create(false, area, NULL, NULL);
+    if (mbs_sess->mbs_service_area)
+        area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
+    /* Why: the service area also lists the MB-UPF and the NG-RAN nodes that the session has, when they are known.
+     * Basis: 3GPP TS 32.291 V19.7.0, clause 6.1.6.2.14.7. */
+    if (conf.mb_upf_id) {
+        upf_ids = OpenAPI_list_create();
+        OpenAPI_list_add(upf_ids, ogs_strdup(conf.mb_upf_id));
     }
+    ran_ids = build_ran_node_ids(mbs_sess);
+    if (area || upf_ids || ran_ids)
+        service_area = OpenAPI_service_area_create(false, area, upf_ids, ran_ids);
     return OpenAPI_mbs_session_charging_information_create(id, service_type_of(mbs_sess), service_area, start, stop,
-            OpenAPI_mbs_session_activity_status_NULL, NULL);
+            status, build_serving_nf(mbs_sess));
 }
 
 static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool with_mbs,
@@ -459,7 +575,10 @@ static OpenAPI_list_t *build_usage(struct smf_mbs_chf_s *chf, const smf_mbs_sess
     ogs_list_for_each(&chf->inflight, c)
         OpenAPI_list_add(list, build_container(c, with_mbs, method));
     usage = OpenAPI_list_create();
-    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)rating_group, NULL, list, NULL));
+    /* Why: the usage is that of the MB-UPF of the session, which is named when its NF instance ID is known.
+     * Basis: 3GPP TS 32.279 V19.0.0, clause 6.1.1.2. */
+    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)rating_group, NULL, list,
+                conf.mb_upf_id ? ogs_strdup(conf.mb_upf_id) : NULL));
     return usage;
 }
 
@@ -1186,6 +1305,25 @@ void smf_mbs_chf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, co
         return;
     }
     close_event(mbs_sess, trigger, ogs_time_now(), established ? ran_id : NULL);
+    send_next(mbs_sess);
+}
+
+void smf_mbs_chf_activity_changed(smf_mbs_sess_t *mbs_sess)
+{
+    struct smf_mbs_chf_s *chf = mbs_sess->chf;
+    smf_mbs_chf_trigger_e trigger;
+
+    if (!chf || !chf->active || service_type_of(mbs_sess) != OpenAPI_mbs_service_type_MULTICAST)
+        return;
+    if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE)
+        trigger = SMF_MBS_CHF_TRIGGER_ACTIVITY_ACTIVE;
+    else if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE)
+        trigger = SMF_MBS_CHF_TRIGGER_ACTIVITY_INACTIVE;
+    else
+        return;
+    if (!chf->trig[trigger].enabled)
+        return;
+    close_event(mbs_sess, trigger, ogs_time_now(), NULL);
     send_next(mbs_sess);
 }
 

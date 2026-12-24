@@ -38,6 +38,10 @@ smf:
 #    # gives none: DURATION, VOLUME, DURATION_VOLUME (the default) or EVENT. The rating group of that data, when it gives one,
 #    # replaces the ratingGroup of `chf` below.
 #    meteringMethod: DURATION_VOLUME
+#    # mbUpfId (optional): the NF instance ID (a UUID) of the MB-UPF, which the charging data names it by (mBUPFID of the used
+#    # units, uPFIDs of the service area, TS 32.291 clauses 6.1.6.2.14.3 and 6.1.6.2.14.7). A PFCP peer has none, so without
+#    # it the MB-UPF is not named.
+#    mbUpfId: 7c1e2f30-4a5b-4c6d-9e7f-8091a2b3c4d5
 #    # Converged charging of the MBS sessions at a CHF (TS 32.279 clause 5.2.1.1, the service Nchf_ConvergedCharging of
 #    # TS 32.291): off when `chf` is absent, and needs `enabled: true`. All four keys are required, no clause names a value.
 #    # selection: how the CHF is selected (TS 32.279 clause 5.1.5), nrf (discovery at the NRF), local (the apiRoot in uri) or
