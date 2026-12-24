@@ -98,6 +98,13 @@ char *nef_session_bsf_session_id(cJSON *af, const char *tmgi_text);
  */
 char *nef_session_bsf_pcf_id(const char *answer);
 /*
+ * The MBS service area of the body \p body (an MbsSessionCreateReq, or the MbsSession for the MB-SMF), in the form it is there, as the
+ * JSON text for cJSON_free(); NULL if the body has none or it is of no form.
+ */
+char *nef_session_area_text(const char *body);
+/* The creation of the session \p res is taken back (the PCF context and the TMGI the NEF allocated are released) and the resource goes */
+void nef_session_drop_creation(nef_res_t *res);
+/*
  * The Routing Binding Indication (the value of the 3gpp-Sbi-Routing-Binding field) that the binding of the answer of the BSF gives for
  * the requests to the PCF, as a new string for ogs_free(): "bl=nf-instance; nfinst=<instance id>[; nfset=<set id>]" for the binding
  * level NF_INSTANCE, "bl=nf-set; nfset=<set id>" for NF_SET; NULL if the binding names no level, or not the identifier its level needs.

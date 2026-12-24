@@ -1382,11 +1382,12 @@ static void test_session_checks(void)
     CHECK_STR("MANDATORY_IE_MISSING", cause);
     cJSON_Delete(doc);
 
-    /* the attributes the NEF cannot serve (service area translation, the features of the API) are refused, not dropped */
+    /* a service area that is of no form is incorrect (the areas of each form are checked in test_session_area_910069203cdd) */
     doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
             "\"extMbsServiceArea\":{}}}");
-    CHECK(nef_session_check_create(doc, &detail, &cause) == 501);
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
     CHECK_STR("mbsSession.extMbsServiceArea", detail);
+    CHECK_STR("MANDATORY_IE_INCORRECT", cause);
     cJSON_Delete(doc);
 
     /* the attributes of the feature 5MBS2 are the AF's to send: relayed when it negotiated the feature, dropped when it did not */
@@ -2569,6 +2570,109 @@ static void test_session_pcf_routing_binding_d957f8104333(void)
 }
 
 /*
+ * Cases 910069203cdd, 29aeb27c5fab and db56b28d6d9c: an MBS session creation carries the MBS service area in the attribute of its
+ * form; the NEF translates an external area to the cells and tracking areas the MB-SMF takes, which is the only form it takes, and an
+ * area that cannot be translated is one that the MB-SMFs do not support. The MB-SMF is chosen by the service area, as the creation
+ * body has it.
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “if the MBS Service Area information is provided within the "extMbsServiceArea" attribute, the NEF shall translate the received geographical area(s) or civic address(es) to a list of cell ID(s) and/or list of TAI(s) before relaying it to the MB-SMF;”
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “if the NEF discovers the target MB-SMF based on the MBS Service Area and the received MBS Service Area information cannot be covered by the MB-SMF Service Area of a single MB-SMF, the NEF shall reject the request and respond to the AF with an HTTP "403 Forbidden" status code with the response body including the ProblemDetailsTmgiAlloc data structure containing:”
+ * TS 29.522 V19.7.0 clause 4.4.29.3.2: “if the received MBS Service Area is not supported (e.g., the received MBS Service Area cannot be covered by the service area(s) of any MB-SMF), the NEF shall skip the following steps below and respond to the AF with an HTTP "403 Forbidden" status code with the response body including the "MBS_SERVICE_AREA_NOT_SUPPORTED" application error.”
+ * TS 29.571 V19.8.0 clause 5.9.4.6: “This IE may be present only over the N33 interface; it shall not be present over other interfaces.”
+ */
+static void test_session_area_910069203cdd(void)
+{
+    const char *detail = NULL, *cause = NULL;
+    cJSON *doc = NULL, *af = NULL, *rsp = NULL, *area = NULL;
+    char *text = NULL;
+
+    /* both forms are accepted, each in its attribute */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"mbsServiceArea\":{\"taiList\":[" TEST_TAI("000001") "]}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"extMbsServiceArea\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"}]}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 0);
+    cJSON_Delete(doc);
+
+    /* the area of the other form in an attribute, an area of no form, and both attributes are incorrect */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"mbsServiceArea\":{\"civicAddressList\":[{\"country\":\"CH\"}]}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("mbsSession.mbsServiceArea", detail);
+    CHECK_STR("MANDATORY_IE_INCORRECT", cause);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"extMbsServiceArea\":{\"taiList\":[" TEST_TAI("000001") "]}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    CHECK_STR("mbsSession.extMbsServiceArea", detail);
+    cJSON_Delete(doc);
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"mbsServiceArea\":{\"taiList\":[" TEST_TAI("000001") "]},"
+            "\"extMbsServiceArea\":{\"civicAddressList\":[{\"country\":\"CH\"}]}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 400);
+    cJSON_Delete(doc);
+
+    /* an external area that no entry of the table translates is not supported */
+    doc = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgiAllocReq\":true,"
+            "\"extMbsServiceArea\":{\"civicAddressList\":[{\"country\":\"FR\"}]}}}");
+    CHECK(nef_session_check_create(doc, &detail, &cause) == 403);
+    CHECK_STR("MBS_SERVICE_AREA_NOT_SUPPORTED", cause);
+    cJSON_Delete(doc);
+
+    /* the MB-SMF gets the translation in the internal attribute, and no external area */
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"locationDependent\":true,"
+            "\"mbsSessionId\":{\"ssm\":{\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}},"
+            "\"extMbsServiceArea\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"}]},\"mbsServInfo\":{}}}");
+    text = nef_session_build_create(af, NULL, NULL, NULL);
+    CHECK(text != NULL);
+    rsp = cJSON_Parse(text);
+    area = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(rsp, "mbsSession"), "mbsServiceArea");
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(area, "taiList")) == 1);
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(area, "ncgiList")) == 1);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(rsp, "mbsSession"), "extMbsServiceArea") == NULL);
+    cJSON_Delete(rsp);
+    cJSON_free(text);
+    cJSON_Delete(af);
+
+    /* an area in the internal form goes as it is */
+    af = cJSON_Parse("{\"afId\":\"af\",\"mbsSession\":{\"serviceType\":\"MULTICAST\","
+            "\"mbsSessionId\":{\"ssm\":{\"destIpAddr\":{\"ipv4Addr\":\"232.1.1.1\"}}},"
+            "\"mbsServiceArea\":{\"taiList\":[" TEST_TAI("000005") "]}}}");
+    text = nef_session_build_create(af, NULL, NULL, NULL);
+    rsp = cJSON_Parse(text);
+    area = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(rsp, "mbsSession"), "mbsServiceArea");
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(area, "taiList")) == 1);
+    CHECK_STR("000005", cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(area, "taiList"), 0), "tac") ?
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(area, "taiList"), 0), "tac")->valuestring : NULL);
+    cJSON_Delete(rsp);
+    cJSON_free(text);
+    cJSON_Delete(af);
+
+    /* the area by which the MB-SMF is chosen: the one of the body to the MB-SMF, or that of the AF in the form it was given */
+    text = nef_session_area_text("{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"mbsServiceArea\":{\"taiList\":[" TEST_TAI("000005") "]}}}");
+    CHECK(text != NULL);
+    if (text) {
+        doc = cJSON_Parse(text);
+        CHECK(cJSON_GetObjectItemCaseSensitive(doc, "taiList") != NULL);
+        cJSON_Delete(doc);
+        cJSON_free(text);
+    }
+    text = nef_session_area_text("{\"mbsSession\":{\"extMbsServiceArea\":{\"civicAddressList\":[{\"country\":\"CH\"}]}}}");
+    CHECK(text != NULL);
+    if (text) {
+        doc = cJSON_Parse(text);
+        CHECK(cJSON_GetObjectItemCaseSensitive(doc, "civicAddressList") != NULL);
+        cJSON_Delete(doc);
+        cJSON_free(text);
+    }
+    CHECK(nef_session_area_text("{\"mbsSession\":{\"serviceType\":\"MULTICAST\"}}") == NULL);
+    CHECK(nef_session_area_text("{\"mbsSession\":{\"mbsServiceArea\":{}}}") == NULL);
+    CHECK(nef_session_area_text("not json") == NULL);
+    CHECK(nef_session_area_text(NULL) == NULL);
+}
+
+/*
  * Case 362a9952a498 (POST), 64ed13941712 (PATCH) and df2ec8f35ffd (DELETE) of an MBS session: the failure cases of clause 5.20.7. The
  * PCF and the MB-SMF name some errors as their own APIs do, the AF is told the error of the API of the NEF that has the same meaning;
  * an error the table of the NEF has nothing similar for goes on as it is.
@@ -3187,6 +3291,7 @@ int main(void)
     test_session_policy_authorization();
     test_session_pcf_binding();
     test_session_pcf_routing_binding_d957f8104333();
+    test_session_area_910069203cdd();
     test_session_error_causes_362a9952a498();
     test_session_subsc_of_creation_4e18911085f7();
     test_session_pcf_patch_inside_a07bc3fb1cd3();

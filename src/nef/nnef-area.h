@@ -86,6 +86,8 @@ const char *nef_area_cause(nef_area_cover_e cover);
  * when \p reduced is not NULL. A new string; NULL for COVERED.
  */
 char *nef_area_problem(nef_area_cover_e cover, cJSON *reduced);
+/* The 403 answer to the AF for \p cover (see nef_area_problem()) */
+void nef_area_send_refusal(ogs_sbi_stream_t *stream, nef_area_cover_e cover, cJSON *reduced);
 
 #ifdef __cplusplus
 }

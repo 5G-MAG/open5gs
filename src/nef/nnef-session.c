@@ -21,6 +21,7 @@
 #include "nnef-tmgi.h"
 #include "nnef-pp.h"
 #include "sbi-path.h"
+#include "nnef-area.h"
 
 #define SESSION_SERVICE OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION
 #define PCF_SERVICE "npcf-mbspolicyauth"
@@ -46,9 +47,6 @@ static const char *const subsc_write_only[] = { "notifyUri", "notifyCorrelationI
 
 /* The attributes of the MbsSession that belong to the feature 5MBS2 of the NEF API */
 static const char *const session_5mbs2[] = { "associatedSessionId", "nrRedCapUeInfo", NULL };
-
-/* The attributes of a creation request that the NEF does not serve yet: refused, never ignored */
-static const char *const create_unserved[] = { "extMbsServiceArea", NULL };
 
 /* The features of the Nmbsmf_MBSSession API that carry the attributes of the feature 5MBS2 of the NEF API (TS 29.532 clause 6.2.8) */
 #define MBSMF_FEAT_MOCNS 0x1
@@ -149,7 +147,6 @@ static int check_subscription(cJSON *subsc, const char *prefix, const char **det
  */
 int nef_session_check_create(cJSON *doc, const char **detail, const char **cause)
 {
-    static char name[64];
     cJSON *session = NULL, *item = NULL;
     int i;
 
@@ -186,12 +183,28 @@ int nef_session_check_create(cJSON *doc, const char **detail, const char **cause
             return i;
     }
 
-    for (i = 0; create_unserved[i]; i++) {
-        if (cJSON_GetObjectItemCaseSensitive(session, create_unserved[i])) {
-            snprintf(name, sizeof(name), "mbsSession.%s", create_unserved[i]);
-            *detail = name;
-            return OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED;
+    /*
+     * The MBS service area is in the attribute of its form; the area of an AF that gives geographical areas or civic addresses has to
+     * be one that the table of the operator translates, or no MB-SMF supports it.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+     */
+    if (cJSON_GetObjectItemCaseSensitive(session, "mbsServiceArea") && cJSON_GetObjectItemCaseSensitive(session, "extMbsServiceArea"))
+        return bad_request("mbsSession.mbsServiceArea", detail, cause, "MANDATORY_IE_INCORRECT");
+    item = cJSON_GetObjectItemCaseSensitive(session, "mbsServiceArea");
+    if (item && nef_area_form(item) != NEF_AREA_FORM_INTERNAL)
+        return bad_request("mbsSession.mbsServiceArea", detail, cause, "MANDATORY_IE_INCORRECT");
+    item = cJSON_GetObjectItemCaseSensitive(session, "extMbsServiceArea");
+    if (item && nef_area_form(item) != NEF_AREA_FORM_EXTERNAL)
+        return bad_request("mbsSession.extMbsServiceArea", detail, cause, "MANDATORY_IE_INCORRECT");
+    if (item) {
+        cJSON *translated = nef_area_internal(item);
+
+        if (!translated) {
+            *detail = "mbsSession.extMbsServiceArea";
+            *cause = "MBS_SERVICE_AREA_NOT_SUPPORTED";
+            return OGS_SBI_HTTP_STATUS_FORBIDDEN;
         }
+        cJSON_Delete(translated);
     }
 
     return 0;
@@ -255,6 +268,21 @@ char *nef_session_build_create(cJSON *af, const char *callback, const char *tmgi
     copy = cJSON_Duplicate(session, 1);
     ogs_assert(copy);
     strip(copy, mbsmf_extension);
+    /*
+     * The MB-SMF takes the service area as cells and tracking areas, and the external form is for the N33 interface alone: an area of
+     * geographical areas or civic addresses goes as its translation.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+     */
+    item = cJSON_GetObjectItemCaseSensitive(copy, "extMbsServiceArea");
+    if (item) {
+        cJSON *internal = nef_area_internal(item);
+
+        if (internal && !cJSON_GetObjectItemCaseSensitive(copy, "mbsServiceArea"))
+            cJSON_AddItemToObject(copy, "mbsServiceArea", internal);
+        else
+            cJSON_Delete(internal);
+        cJSON_DeleteItemFromObjectCaseSensitive(copy, "extMbsServiceArea");
+    }
     /*
      * The Associated Session ID and the NR RedCap UE information belong to the feature 5MBS2: they go on, with the features of the
      * MB-SMF API that carry them, when the AF negotiated it, and are dropped when it did not.
@@ -473,6 +501,24 @@ char *nef_session_bsf_session_id(cJSON *af, const char *tmgi_text)
         ogs_assert(text);
         cJSON_Delete(id);
     }
+
+    return text;
+}
+
+char *nef_session_area_text(const char *body)
+{
+    cJSON *doc = body ? cJSON_Parse(body) : NULL, *session = cJSON_GetObjectItemCaseSensitive(doc, "mbsSession"), *area = NULL;
+    char *text = NULL;
+
+    area = cJSON_GetObjectItemCaseSensitive(session, "mbsServiceArea");
+    if (!area || nef_area_form(area) != NEF_AREA_FORM_INTERNAL) {
+        area = cJSON_GetObjectItemCaseSensitive(session, "extMbsServiceArea");
+        if (area && nef_area_form(area) != NEF_AREA_FORM_EXTERNAL)
+            area = NULL;
+    }
+    if (area)
+        text = cJSON_PrintUnformatted(area);
+    cJSON_Delete(doc);
 
     return text;
 }
@@ -1074,7 +1120,7 @@ ogs_sbi_discovery_option_t *nef_session_discovery_option(const char *body)
 static int forward(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method, const char *content_type, const char *body,
         bool subscription)
 {
-    char *producer_id = res->producer_uri ? nef_uri_last_segment(res->producer_uri) : NULL;
+    char *producer_id = res->producer_uri ? nef_uri_last_segment(res->producer_uri) : NULL, *area_text = NULL;
     nef_relay_t relay;
     int rv;
 
@@ -1091,8 +1137,21 @@ static int forward(nef_res_t *res, ogs_sbi_stream_t *stream, const char *method,
     relay.content_type = content_type;
     relay.body = body;
 
-    rv = nef_sbi_discover_and_send(OpenAPI_service_name_nmbsmf_mbssession, nef_session_discovery_option(body), nef_relay_build_request, res,
-            stream, &relay);
+    /*
+     * The creation of a session with a service area goes to the MB-SMF that serves the whole area, chosen among those the NRF
+     * discovers; when none does, the AF is refused.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+     */
+    if (!res->producer_uri && !subscription && !strcmp(method, OGS_SBI_HTTP_METHOD_POST))
+        area_text = nef_session_area_text(body);
+    if (area_text) {
+        rv = nef_sbi_discover_for_area(OpenAPI_service_name_nmbsmf_mbssession, nef_session_discovery_option(body), nef_relay_build_request,
+                res, stream, &relay, area_text);
+        cJSON_free(area_text);
+    } else {
+        rv = nef_sbi_discover_and_send(OpenAPI_service_name_nmbsmf_mbssession, nef_session_discovery_option(body), nef_relay_build_request,
+                res, stream, &relay);
+    }
 
     if (producer_id)
         ogs_free(producer_id);
@@ -1218,6 +1277,11 @@ static void drop_creation(nef_res_t *res)
     nef_res_remove(res);
 }
 
+void nef_session_drop_creation(nef_res_t *res)
+{
+    drop_creation(res);
+}
+
 /*
  * The AF is checked by the afId of the body, and later requests by the afId of the AF that created the resource, as they carry
  * none. Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
@@ -1257,9 +1321,20 @@ static char *callback_for(ogs_sbi_stream_t *stream, nef_res_t *sub)
  */
 static void create_tmgi(nef_res_t *res, ogs_sbi_stream_t *stream)
 {
+    char *area_text = nef_session_area_text(res->body);
+    int rv;
+
     res->phase = PH_CREATE_TMGI;
-    if (nef_sbi_discover_and_send(OpenAPI_service_name_nmbsmf_tmgi, NULL, nef_tmgi_build_allocate, res, stream,
-                "{\"tmgiNumber\":1}") != OGS_OK)
+    /* the TMGI is allocated by an MB-SMF that serves the area of the session, which is chosen as that of the session is */
+    if (area_text) {
+        rv = nef_sbi_discover_for_area(OpenAPI_service_name_nmbsmf_tmgi, NULL, nef_tmgi_build_allocate, res, stream,
+                (void *)"{\"tmgiNumber\":1}", area_text);
+        cJSON_free(area_text);
+    } else {
+        rv = nef_sbi_discover_and_send(OpenAPI_service_name_nmbsmf_tmgi, NULL, nef_tmgi_build_allocate, res, stream,
+                "{\"tmgiNumber\":1}");
+    }
+    if (rv != OGS_OK)
         drop_creation(res);
 }
 
@@ -1406,7 +1481,7 @@ static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, 
     char *callback = NULL, *body = NULL;
     int status = nef_session_check_create(doc, &detail, &cause);
 
-    if (status) {
+    if (status && status != OGS_SBI_HTTP_STATUS_FORBIDDEN) {
         const char *title = status == OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED ? "Not implemented" :
                 cause && !strcmp(cause, "MANDATORY_IE_MISSING") ? "Mandatory attribute missing" : "Invalid request body";
 
@@ -1419,6 +1494,12 @@ static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, 
     if (!nef_af_is_authorized(item->valuestring)) {
         cJSON_Delete(doc);
         send_error(stream, message, OGS_SBI_HTTP_STATUS_FORBIDDEN, "AF not authorized", NULL, NULL);
+        return;
+    }
+    if (status == OGS_SBI_HTTP_STATUS_FORBIDDEN) {
+        /* the only refusal of the check is for the service area that no MB-SMF can support */
+        cJSON_Delete(doc);
+        nef_area_send_refusal(stream, NEF_AREA_NOT_SUPPORTED, NULL);
         return;
     }
 

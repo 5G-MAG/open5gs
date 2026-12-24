@@ -46,11 +46,11 @@ int nef_sbi_discover_and_send(
 
 /*
  * The same for a request that carries an MBS service area (\p area_text, the JSON text of an MbsServiceArea or an
- * ExternalMbsServiceArea): the NRF is asked for the MB-SMFs and the discovery answer is judged by the area, see
- * nef_tmgi_area_discovered(). The answer to the AF is sent there, or here when the discovery cannot start.
+ * ExternalMbsServiceArea): the NRF is asked for the MB-SMFs (with \p discovery_option, which may be NULL, taken over) and the
+ * discovery answer is judged by the area, see nef_tmgi_area_discovered(). The answer to the AF is sent there, or here when the discovery cannot start.
  */
 int nef_sbi_discover_for_area(
-        OpenAPI_service_name_e service_name,
+        OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
         ogs_sbi_request_t *(*build)(nef_res_t *res, void *data),
         nef_res_t *res, ogs_sbi_stream_t *stream, void *data, const char *area_text);
 

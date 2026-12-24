@@ -192,11 +192,10 @@ static bool discovery_is_delegated(void)
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.2.2.
  */
 int nef_sbi_discover_for_area(
-        OpenAPI_service_name_e service_name,
+        OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
         ogs_sbi_request_t *(*build)(nef_res_t *res, void *data),
         nef_res_t *res, ogs_sbi_stream_t *stream, void *data, const char *area_text)
 {
-    ogs_sbi_discovery_option_t *discovery_option = NULL;
     cJSON *area = NULL;
     ogs_5gs_tai_t tai;
 
@@ -207,14 +206,16 @@ int nef_sbi_discover_for_area(
         res->area_text = ogs_strdup(area_text);
         ogs_assert(res->area_text);
 
-        return discover_and_send(service_name, NULL, build, res, stream, data, true);
+        return discover_and_send(service_name, discovery_option, build, res, stream, data, true);
     }
 
     area = cJSON_Parse(area_text);
     if (nef_area_first_tai(area, &tai)) {
-        discovery_option = ogs_sbi_discovery_option_new();
-        ogs_assert(discovery_option);
-        OGS_SBI_FEATURES_SET(discovery_option->requester_features, OGS_SBI_NNRF_DISC_SERVICE_MAP);
+        if (!discovery_option) {
+            discovery_option = ogs_sbi_discovery_option_new();
+            ogs_assert(discovery_option);
+            OGS_SBI_FEATURES_SET(discovery_option->requester_features, OGS_SBI_NNRF_DISC_SERVICE_MAP);
+        }
         ogs_sbi_discovery_option_set_tai(discovery_option, &tai);
     }
     cJSON_Delete(area);

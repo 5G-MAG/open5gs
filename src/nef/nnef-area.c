@@ -18,6 +18,7 @@
  */
 
 #include "nnef-area.h"
+#include "relay.h"
 
 /*
  * An entry of the table of the operator: the civic address elements and the box it stands for, and the MbsServiceArea (TAIs and
@@ -841,4 +842,15 @@ bool nef_area_first_tai(cJSON *area, ogs_5gs_tai_t *tai)
     cJSON_Delete(internal);
 
     return found;
+}
+
+/* The 403 of an MBS service area that the MB-SMFs do not serve as one: ProblemDetailsTmgiAlloc, with the reduced area when there is one */
+void nef_area_send_refusal(ogs_sbi_stream_t *stream, nef_area_cover_e cover, cJSON *reduced)
+{
+    char *text = nef_area_problem(cover, reduced);
+
+    ogs_error("The MBS service area of the request is refused [%s]", nef_area_cause(cover));
+    ogs_assert(text);
+    nef_relay_send(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, OGS_SBI_CONTENT_PROBLEM_TYPE, NULL, text);
+    cJSON_free(text);
 }

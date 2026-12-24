@@ -18,6 +18,7 @@
  */
 
 #include "nnef-tmgi.h"
+#include "nnef-session.h"
 #include "sbi-path.h"
 #include "nnef-area.h"
 
@@ -367,17 +368,6 @@ static void send_error(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, int
     ogs_assert(true == nef_relay_send_error(stream, status, message, title, detail, cause));
 }
 
-/* The 403 of an MBS service area that the MB-SMFs do not serve as one: ProblemDetailsTmgiAlloc, with the reduced area when there is one */
-static void send_area_refusal(ogs_sbi_stream_t *stream, nef_area_cover_e cover, cJSON *reduced)
-{
-    char *text = nef_area_problem(cover, reduced);
-
-    ogs_error("The MBS service area of the allocation is refused [%s]", nef_area_cause(cover));
-    ogs_assert(text);
-    nef_relay_send(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, OGS_SBI_CONTENT_PROBLEM_TYPE, NULL, text);
-    cJSON_free(text);
-}
-
 /*
  * The AF is checked by the afId of the body before the request goes to the MB-SMF.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.2.2.
@@ -434,7 +424,7 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
 
         if (!translated) {
             cJSON_Delete(doc);
-            send_area_refusal(stream, NEF_AREA_NOT_SUPPORTED, NULL);
+            nef_area_send_refusal(stream, NEF_AREA_NOT_SUPPORTED, NULL);
             return;
         }
         cJSON_Delete(translated);
@@ -463,7 +453,7 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
             char *area_text = cJSON_PrintUnformatted(area);
 
             ogs_assert(area_text);
-            if (nef_sbi_discover_for_area(OpenAPI_service_name_nmbsmf_tmgi, nef_tmgi_build_allocate, res, stream, params,
+            if (nef_sbi_discover_for_area(OpenAPI_service_name_nmbsmf_tmgi, NULL, nef_tmgi_build_allocate, res, stream, params,
                         area_text) != OGS_OK)
                 nef_res_remove(res);
             cJSON_free(area_text);
@@ -482,13 +472,25 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
     cJSON_Delete(doc);
 }
 
-/* The AF stream and the allocation of the NRF discovery of an allocation request with a service area; NULL if it is not one */
+/* The operation that is refused or cannot go on: a session creation takes back what it did (the PCF context, the TMGI), the rest goes */
+static void area_drop(nef_res_t *res)
+{
+    if (res->kind == NEF_RES_MBS_SESSION)
+        nef_session_drop_creation(res);
+    else
+        nef_res_remove(res);
+}
+
+/*
+ * The AF stream and the operation (a TMGI allocation, or an MBS session creation or its allocation of a TMGI) of the NRF discovery of
+ * a request with a service area; NULL if it is not one
+ */
 static nef_res_t *area_allocation_of(ogs_sbi_xact_t *xact, ogs_sbi_stream_t **stream)
 {
     nef_res_t *res = nef_res_find_by_id(xact->sbi_object_id);
 
     *stream = NULL;
-    if (!res || res->kind != NEF_RES_TMGI_OP || !res->area_text)
+    if (!res || (res->kind != NEF_RES_TMGI_OP && res->kind != NEF_RES_MBS_SESSION) || !res->area_text)
         return NULL;
     if (xact->assoc_stream_id >= OGS_MIN_POOL_ID && xact->assoc_stream_id <= OGS_MAX_POOL_ID)
         *stream = ogs_sbi_stream_find_by_id(xact->assoc_stream_id);
@@ -509,11 +511,13 @@ bool nef_tmgi_area_discovered(ogs_sbi_xact_t *xact, OpenAPI_search_result_t *Sea
     OpenAPI_lnode_t *node = NULL;
     cJSON *area = NULL, *reduced = NULL;
     nef_area_cover_e cover = NEF_AREA_NOT_SUPPORTED;
-    char service_name[] = OGS_SBI_SERVICE_NAME_NMBSMF_TMGI, api_version[] = OGS_SBI_API_V1;
+    char service_name[64], api_version[] = OGS_SBI_API_V1;
     int num = 0, selected = 0, found = 0;
 
     if (!res)
         return false;
+    ogs_cpystrn(service_name, xact->service_name == OpenAPI_service_name_nmbsmf_mbssession ?
+            OGS_SBI_SERVICE_NAME_NMBSMF_MBS_SESSION : OGS_SBI_SERVICE_NAME_NMBSMF_TMGI, sizeof(service_name));
 
     if (SearchResult && SearchResult->validity_period && SearchResult->nf_instances) {
         OpenAPI_list_for_each(SearchResult->nf_instances, node)
@@ -529,7 +533,8 @@ bool nef_tmgi_area_discovered(ogs_sbi_xact_t *xact, OpenAPI_search_result_t *Sea
             ogs_sbi_nf_instance_t *instance = profile && profile->nf_instance_id ?
                     ogs_sbi_nf_instance_find(profile->nf_instance_id) : NULL;
 
-            if (instance && ogs_sbi_discovery_param_is_matched(instance, OpenAPI_nf_type_MB_SMF, xact->requester_nf_type, NULL) &&
+            if (instance && ogs_sbi_discovery_param_is_matched(instance, OpenAPI_nf_type_MB_SMF, xact->requester_nf_type,
+                        xact->discovery_option) &&
                 ogs_sbi_client_find_by_service_name(instance, service_name, api_version))
                 candidates[num++] = instance;
         }
@@ -548,14 +553,14 @@ bool nef_tmgi_area_discovered(ogs_sbi_xact_t *xact, OpenAPI_search_result_t *Sea
             /* the transaction has gone with the failure */
             if (stream)
                 send_error(stream, NULL, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, "Cannot send the allocation", NULL, NULL);
-            nef_res_remove(res);
+            area_drop(res);
         }
     } else {
         /* the transaction goes first: the answer closes the stream, which removes the transactions attached to it */
         ogs_sbi_xact_remove(xact);
         if (stream)
-            send_area_refusal(stream, cover, reduced);
-        nef_res_remove(res);
+            nef_area_send_refusal(stream, cover, reduced);
+        area_drop(res);
     }
     cJSON_Delete(reduced);
     if (candidates)
@@ -576,11 +581,11 @@ bool nef_tmgi_area_discovery_failed(ogs_sbi_xact_t *xact, int status)
     ogs_sbi_xact_remove(xact);
     if (stream) {
         if (status == OGS_SBI_HTTP_STATUS_NOT_FOUND)
-            send_area_refusal(stream, NEF_AREA_NOT_SUPPORTED, NULL);
+            nef_area_send_refusal(stream, NEF_AREA_NOT_SUPPORTED, NULL);
         else
             send_error(stream, NULL, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, "Cannot discover", NULL, NULL);
     }
-    nef_res_remove(res);
+    area_drop(res);
 
     return true;
 }
