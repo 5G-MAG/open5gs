@@ -21,6 +21,7 @@
 #include "mbs-join.h"
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
+#include "mbs-mobility.h"
 #include "n4-build.h"
 #include "n4-handler.h"
 #include "metrics.h"
@@ -16514,6 +16515,181 @@ static void test_995b56208d4d_service_area_update_of_another_mb_smf_is_given_to_
     indiv_fixture_final(&f);
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.3.7: “For an MBS non-supporting NG-RAN, Path Switch Request sent from NG-RAN does not include the MBS support information. If the MBS session is still inactive, the SMF, after acknowledging the path switch request, removes the associated QoS flow(s) information if it was provided before.”
+ * TS 23.247 V19.3.0 clause 7.2.3.6: “After a handover to a target NG-RAN node not supporting MBS, the SMF removes the associated QoS flow(s) information.”
+ * TS 23.247 V19.3.0 clause 7.2.3.6: “NOTE 2: Whether the associated QoS Flow(s) are removed from UE, NG-RAN, or only resource in NG-RAN is removed is up to implementation.”
+ * The Path Switch Request of a target node that does not say that it supports MBS, once acknowledged: the QoS flows dedicated for multicast of
+ * the multicast MBS sessions that are inactive, which the UE and the NG-RAN node have, are deleted at both (a COMMAND and the N2 SM
+ * information in one message), the DL PDRs of the individual delivery go over the default QoS flow; those of a session that is active stay (the
+ * data goes over them), and nothing goes when the target node supports MBS. The same for the context of a session of another MB-SMF. */
+static void test_20bc7688f451_path_switch_to_a_node_without_mbs_releases_the_flows_of_inactive_sessions(void)
+{
+    indiv_fixture_t f;
+    smf_mbs_join_t *join;
+    smf_mbs_assoc_flow_t *assoc[2];
+    smf_bearer_t *bearer;
+    ogs_sockaddr_t addr;
+    ogs_pfcp_xact_t *xact, *next;
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    uint8_t qfi[QOSFLOW_MAX], code[QOSFLOW_MAX], five_qi[QOSFLOW_MAX];
+    uint8_t assoc_qfi[2];
+    int i, n;
+
+    cons_env_begin();
+    indiv_fixture_init(&f);
+    bearer = smf_default_bearer_in_sess(f.sess);
+    memset(&addr, 0, sizeof(addr));
+    addr.ogs_sa_family = AF_INET;
+    addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin.sin_port = htobe16(8805);
+    f.node.addr_list = &addr;
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+
+    qosflow_session_arp(f.sess);
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    assoc[0] = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.qfi[0]);
+    assoc[1] = smf_mbs_assoc_flow_find(f.sess, f.mbs_sess->tmgi, f.qfi[1]);
+    CHECK(assoc[0] != NULL && assoc[1] != NULL && bearer != NULL);
+    if (!assoc[0] || !assoc[1] || !bearer) {
+        smf_mbs_removal_set_sender(NULL);
+        ogs_pfcp_xact_final();
+        f.node.addr_list = NULL;
+        indiv_fixture_final(&f);
+        cons_env_end();
+        return;
+    }
+    assoc_qfi[0] = assoc[0]->qfi;
+    assoc_qfi[1] = assoc[1]->qfi;
+
+    /* the UE and the NG-RAN node have the flows; the session is inactive; the target node says that it supports MBS: nothing is released */
+    smf_mbs_assoc_flows_confirm(f.sess);
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    f.sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_YES;
+    smf_mbs_mobility_path_switch_support(f.sess, 1);
+    smf_mbs_mobility_path_switch_acknowledged(f.sess);
+    CHECK(removal_sent.count == 0 && smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 2);
+
+    /* the session is active and the target node does not support MBS: the individual delivery is on its way, then answered */
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    join = smf_mbs_sess_find_join(f.mbs_sess, f.sess->id);
+    CHECK(join != NULL && join->n4_associated);
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(ogs_list_count(&f.node.local_list) == 1);
+
+    /* a Path Switch Request without the MBS support information, the session active: the flows carry its data, they stay */
+    smf_mbs_mobility_path_switch_support(f.sess, 0);
+    smf_mbs_mobility_path_switch_acknowledged(f.sess);
+    CHECK(removal_sent.count == 0 && smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 2);
+    CHECK(ogs_list_count(&f.node.local_list) == 1);
+
+    /* the session is inactive when the Path Switch Request is read (its data is not delivered, the DL PDRs go), and nothing is released before the
+     * acknowledge */
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    smf_mbs_mobility_path_switch_support(f.sess, 0);
+    CHECK(removal_sent.count == 0 && smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 2);
+    CHECK(ogs_list_count(&f.node.local_list) == 2);
+    xact = ogs_list_last(&f.node.local_list);
+    CHECK(xact != NULL && xact->modify_flags == OGS_PFCP_MODIFY_MBS_DISSOCIATE);
+
+    /* acknowledged, the session being inactive: the COMMAND deletes both flows and the N2 SM information releases them, in one message */
+    smf_mbs_mobility_path_switch_acknowledged(f.sess);
+    CHECK(removal_sent.count == 1 && removal_sent.sess == f.sess && removal_sent.state == SMF_MBS_QOS_FLOW_RELEASE);
+    CHECK(removal_sent.n1 != NULL && removal_sent.n2 != NULL);
+    n = qosflow_descriptions_raw(removal_sent.n1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND, qfi, code, five_qi, QOSFLOW_MAX);
+    CHECK(n == 2 && code[0] == OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION && code[1] == OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION &&
+            ((qfi[0] == assoc_qfi[0] && qfi[1] == assoc_qfi[1]) || (qfi[0] == assoc_qfi[1] && qfi[1] == assoc_qfi[0])));
+    if (removal_sent.n2) {
+        NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+        ogs_pkbuf_t *copy = ogs_pkbuf_copy(removal_sent.n2);
+        int released = 0, mbs_lists = 0;
+
+        memset(&message, 0, sizeof(message));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message), copy) == OGS_OK);
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+            if (ie->id == NGAP_ProtocolIE_ID_id_QosFlowToReleaseList) {
+                NGAP_QosFlowListWithCause_t *list = ie->value.choice.QosFlowListWithCause;
+                int j;
+
+                released = list->list.count;
+                for (j = 0; j < list->list.count; j++)
+                    CHECK(list->list.array[j]->qosFlowIdentifier == assoc_qfi[0] || list->list.array[j]->qosFlowIdentifier == assoc_qfi[1]);
+            }
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionSetuporModifyRequestList || ie->id == NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList)
+                mbs_lists++;
+        }
+        CHECK(released == 2 && mbs_lists == 0);
+        ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+        ogs_pkbuf_free(copy);
+    }
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 0 &&
+            smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_DELETE) == 0);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_sess, f.sess->id));
+    removal_reset();
+
+    /* the UPF answers the dissociation: no DL PDR is given again while the session is inactive */
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(ogs_list_count(&f.node.local_list) == 2);
+    CHECK(smf_mbs_indiv_find_pdrs(f.sess, f.mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs)) == 0);
+
+    /* a path switch again to a node without MBS: nothing is left to release */
+    smf_mbs_mobility_path_switch_support(f.sess, 0);
+    smf_mbs_mobility_path_switch_acknowledged(f.sess);
+    CHECK(removal_sent.count == 0);
+
+    /* the context of a session of another MB-SMF that is inactive: its flow goes as well */
+    {
+        ogs_tmgi_t other;
+        smf_mbs_ctx_cons_t *cons;
+        smf_mbs_cons_flow_t flow;
+
+        make_tmgi_for_test(&other, "AF0ED1");
+        cons_forget("AF0ED1");
+        cons = smf_mbs_ctx_cons_add(&other);
+        CHECK(cons != NULL);
+        if (cons) {
+            memset(&flow, 0, sizeof(flow));
+            flow.qfi = 1;
+            flow.five_qi = 9;
+            ogs_list_add(&cons->flow_list, &flow);
+            cons->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+            CHECK(smf_mbs_assoc_flows_join_cons(f.sess, &other, &cons->flow_list) == 1);
+            smf_mbs_assoc_flows_confirm(f.sess);
+            smf_mbs_mobility_path_switch_support(f.sess, 0);
+            smf_mbs_mobility_path_switch_acknowledged(f.sess);
+            CHECK(removal_sent.count == 1 && removal_sent.state == SMF_MBS_QOS_FLOW_RELEASE && removal_sent.n2 != NULL);
+            CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 0);
+            removal_reset();
+
+            /* an active one stays */
+            cons->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+            CHECK(smf_mbs_assoc_flows_join_cons(f.sess, &other, &cons->flow_list) == 1);
+            smf_mbs_assoc_flows_confirm(f.sess);
+            smf_mbs_mobility_path_switch_support(f.sess, 0);
+            smf_mbs_mobility_path_switch_acknowledged(f.sess);
+            CHECK(removal_sent.count == 0 && smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 1);
+            smf_mbs_assoc_flows_leave(f.sess, &other);
+            smf_mbs_assoc_flows_confirm(f.sess);
+            ogs_list_remove(&cons->flow_list, &flow);
+            smf_mbs_ctx_cons_remove(cons);
+        }
+    }
+
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    CHECK(smf_mbs_sess_remove_joined_ue(f.mbs_sess, f.sess->id));
+    indiv_fixture_final(&f);
+    ogs_list_for_each_safe(&f.node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    f.node.addr_list = NULL;
+    ogs_pfcp_xact_final();
+    cons_env_end();
+}
+
 /* TS 24.501 V19.9.0 clause 5.6.3.3: “If the MA PDU session is associated with one or more MBS sessions, the SMF shall consider the UE as removed from the associated MBS sessions.”
  * TS 24.501 V19.9.0 clause 5.5.1.3.4: “If the REGISTRATION REQUEST message is sent over 3GPP access and the MA PDU session is associated with one or more multicast MBS sessions, the SMF shall consider the UE as removed from the associated multicast MBS sessions; and”
  * TS 29.502 V19.8.0 clause 6.1.6.2.4: “When present, it indicates the access to be released.”
@@ -16904,6 +17080,7 @@ int main(void)
     test_68f01e07cedf_rejected_qos_flow_is_released();
     test_0b4b899bfcb2_removal_carries_the_updated_service_area();
     test_995b56208d4d_service_area_update_of_another_mb_smf_is_given_to_the_joined_ues();
+    test_20bc7688f451_path_switch_to_a_node_without_mbs_releases_the_flows_of_inactive_sessions();
     test_92b9a79f250b_release_of_the_3gpp_access_removes_the_ue_from_multicast_sessions();
     test_68f01e07cedf_request_with_mbs_container_and_qos_flow_descriptions_gets_flows();
     test_mbs_security_nas_container();

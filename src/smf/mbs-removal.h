@@ -70,6 +70,10 @@ void smf_mbs_removal_final(void);
  * delete them in a PDU SESSION MODIFICATION COMMAND of the SMF's own. Returns false when there is no flow to delete. */
 bool smf_mbs_removal_release_flows(smf_sess_t *sess);
 
+/* The same for flows that the NG-RAN node has (smf_mbs_assoc_flows_release_inactive() marked them): the N2 SM information that releases them goes
+ * with the command, in the same message to the AMF. Returns false when there is no flow to delete. */
+bool smf_mbs_removal_release_flows_at_ngran(smf_sess_t *sess);
+
 /* The function that sends the N1 SM container to the AMF (Namf_Communication_N1N2MessageTransfer, taking the ownership of the buffer in
  * \p param); NULL puts the default one back. For the tests. */
 typedef void (*smf_mbs_removal_sender_f)(smf_sess_t *sess, smf_n1_n2_message_transfer_param_t *param);

@@ -43,7 +43,10 @@ extern "C" {
 void smf_mbs_mobility_path_switch_support(smf_sess_t *sess, int level);
 
 /* The Path Switch Request Acknowledge of the PDU session went to the AMF: the modification of the PDU session at the target NG-RAN node,
- * with the multicast MBS sessions that the PDU session joined in the N2 SM information, is sent when the path switch asked for it. */
+ * with the multicast MBS sessions that the PDU session joined in the N2 SM information, is sent when the path switch asked for it. When the
+ * target node did not say that it supports MBS, the QoS flows dedicated for multicast of the multicast MBS sessions that are still inactive
+ * are released (the UE and the node are told).
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.7. */
 void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess);
 
 #ifdef __cplusplus

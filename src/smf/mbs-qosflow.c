@@ -211,6 +211,24 @@ int smf_mbs_assoc_flows_leave(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
     return to_delete;
 }
 
+int smf_mbs_assoc_flows_release_if(smf_sess_t *sess, smf_mbs_assoc_flow_select_f select)
+{
+    smf_mbs_assoc_flow_t *flow = NULL;
+    int to_delete = 0;
+
+    ogs_assert(sess);
+    ogs_assert(select);
+
+    /* a flow that no message has given yet is not one that "was provided before" */
+    ogs_list_for_each(&sess->mbs_assoc_flow_list, flow) {
+        if (flow->state == SMF_MBS_ASSOC_FLOW_ACTIVE && select(&flow->tmgi)) {
+            flow->state = SMF_MBS_ASSOC_FLOW_TO_DELETE;
+            to_delete++;
+        }
+    }
+    return to_delete;
+}
+
 bool smf_mbs_assoc_flow_rejected(smf_sess_t *sess, uint8_t qfi)
 {
     smf_mbs_assoc_flow_t *flow = NULL;

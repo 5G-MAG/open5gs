@@ -119,7 +119,7 @@ int smf_mbs_removal_tell_context_service_area_updated(smf_mbs_ctx_cons_t *cons, 
     return told;
 }
 
-bool smf_mbs_removal_release_flows(smf_sess_t *sess)
+static bool release_flows(smf_sess_t *sess, bool ngran)
 {
     smf_n1_n2_message_transfer_param_t param;
     ogs_list_t list;
@@ -130,16 +130,28 @@ bool smf_mbs_removal_release_flows(smf_sess_t *sess)
         return false;
 
     /* The UE is told in a separate PDU SESSION MODIFICATION COMMAND that has the Authorized QoS flow descriptions with the delete operation and
-     * no Received MBS container (the join stands); the NG-RAN node did not set the flows up, so no N2 SM information goes with it.
-     * Basis: 3GPP TS 23.502 V19.10.0, clause 4.3.3.2. */
+     * no Received MBS container (the join stands); when the NG-RAN node did not set the flows up no N2 SM information goes with it, when it
+     * has them it gets the one that releases them. Basis: 3GPP TS 23.502 V19.10.0, clause 4.3.3.2. */
     ogs_list_init(&list);
     memset(&param, 0, sizeof(param));
     param.state = SMF_MBS_QOS_FLOW_RELEASE;
     param.n1smbuf = build_network_command(sess, &list);
+    if (param.n1smbuf && ngran)
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &list);
     if (param.n1smbuf)
         sender(sess, &param);
     smf_mbs_assoc_flows_confirm(sess);
     return param.n1smbuf != NULL;
+}
+
+bool smf_mbs_removal_release_flows(smf_sess_t *sess)
+{
+    return release_flows(sess, false);
+}
+
+bool smf_mbs_removal_release_flows_at_ngran(smf_sess_t *sess)
+{
+    return release_flows(sess, true);
 }
 
 /* A UE that is to be told when the user plane of its PDU session is next activated */
