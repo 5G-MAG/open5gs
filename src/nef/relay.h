@@ -75,6 +75,11 @@ ogs_sbi_response_t *nef_media_type_check(const ogs_sbi_request_t *request, const
  */
 char *nef_json_pointer_of_name(const char *name);
 /*
+ * The cause of table 5.2.7.2-1 of TS 29.500 that an error of the NEF has when the place that raises it names none: NF_CONGESTION_RISK for
+ * 429, UNSPECIFIED_NF_FAILURE for 500, INBOUND_SERVER_ERROR for 502 and NF_SERVICE_CONGESTION for 503; NULL for the other statuses.
+ */
+const char *nef_error_cause_default(int status);
+/*
  * The error answer to the AF, which for the causes whose note asks for it (the IE or the query parameter that is missing or incorrect)
  * names the IE in invalidParams: \p detail is its name as nef_json_pointer_of_name() takes it.
  */

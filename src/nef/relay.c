@@ -405,6 +405,29 @@ char *nef_json_pointer_of_name(const char *name)
 }
 
 /*
+ * Why: the protocol and application errors of the table apply to the status codes that the NEF answers, so a 429, a 500, a 502 and a
+ * 503 carry the cause that tells what the NEF could not do: the traffic that may lead to an overload, a failure of the NEF, the answer
+ * of a server that the NEF asked, and the congestion of the NEF service (the limits of the NEF on its resources and on the requests
+ * that it serves at the same time).
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+ */
+const char *nef_error_cause_default(int status)
+{
+    switch (status) {
+    case OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS:
+        return "NF_CONGESTION_RISK";
+    case OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR:
+        return "UNSPECIFIED_NF_FAILURE";
+    case NEF_HTTP_STATUS_BAD_GATEWAY:
+        return "INBOUND_SERVER_ERROR";
+    case OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE:
+        return "NF_SERVICE_CONGESTION";
+    default:
+        return NULL;
+    }
+}
+
+/*
  * The detail of the error of a check is the IE at fault: the name of an attribute, or of the attributes down to it joined by dots, or the
  * name of the data type of the body.
  * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
@@ -414,6 +437,9 @@ bool nef_relay_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_
 {
     char *pointer = NULL;
     bool done;
+
+    if (!cause)
+        cause = nef_error_cause_default(status);
 
     /* A resource this NEF does not hold is for the alternative NEF when nef.redirect names one; an error of the path is not that.
      * Basis: 3GPP TS 29.522 V19.7.0, clause 5.20.2.3.3.3. */

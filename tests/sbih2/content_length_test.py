@@ -15,6 +15,11 @@ Usage: content_length_test.py <path of open5gs-nrfd>
 # TS 29.500 V19.7.1 clause 5.2.7.1: “Table 5.2.7.1-1 specifies HTTP status codes per HTTP method which shall be supported on SBI.”
 # TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to incorrect value of a Content-length header field.”
 #
+# A request with a body past the maximum the server takes is answered 413 Content Too Large with the application error of that status
+# code in the table (cases 06fc8968b79c and ec1645ba2297).
+#
+# TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected because the JSON payload size exceeds the allowed maximum size (see clause 6.2 of TS 29.501 [5]).”
+#
 import json
 import os
 import socket
@@ -93,6 +98,8 @@ class Connection:
         self.reset = {}
         self.goaway = None
         self.closed = False
+        self.window = {0: 65535}
+        self.initial = 65535
 
     def request(self, sid, method, path, headers=(), body=(), pseudo=None):
         """Sends a request: \\p body is a sequence of DATA frame payloads, the last one ends the stream"""
@@ -134,7 +141,13 @@ class Connection:
                 return
             payload, self.buf = self.buf[9:9 + length], self.buf[9 + length:]
             if ftype == 4 and not flags & 1:
+                for i in range(0, len(payload) - 5, 6):
+                    if int.from_bytes(payload[i:i + 2], "big") == 4:
+                        self.initial = int.from_bytes(payload[i + 2:i + 6], "big")
                 self.sock.sendall(frame(4, 1, 0))
+            elif ftype == 8:
+                key = sid if sid else 0
+                self.window[key] = self.window.get(key, self.initial if sid else 65535) + int.from_bytes(payload[:4], "big")
             elif ftype == 1:
                 self.status[sid] = decode_status(payload)
             elif ftype == 0:
@@ -145,6 +158,49 @@ class Connection:
                 self.goaway = int.from_bytes(payload[4:8], "big")
             if sid and flags & 1 and ftype in (0, 1):
                 self.ended.add(sid)
+
+    def read_some(self):
+        """Reads what the server has sent, waiting for it up to the timeout of the socket"""
+        try:
+            chunk = self.sock.recv(65536)
+        except socket.timeout:
+            self.closed = True
+            return
+        except OSError:
+            self.closed = True
+            return
+        if not chunk:
+            self.closed = True
+            return
+        self.buf += chunk
+        self.parse()
+
+    def send_body(self, sid, total):
+        """Sends \\p total bytes of DATA on the stream within the flow control windows of the server, until the stream is answered or reset"""
+        chunk = b"x" * 16384
+        sent = 0
+        self.window.setdefault(sid, self.initial)
+        while sent < total and sid not in self.ended and sid not in self.reset and not self.closed and self.goaway is None:
+            if self.window[0] < len(chunk) or self.window.get(sid, 0) < len(chunk):
+                self.read_some()
+                continue
+            try:
+                self.sock.sendall(frame(0, 0, sid, chunk))
+            except OSError:
+                self.closed = True
+                break
+            self.window[0] -= len(chunk)
+            self.window[sid] -= len(chunk)
+            sent += len(chunk)
+            if sent % (64 * len(chunk)) == 0:
+                self.sock.setblocking(False)
+                try:
+                    self.buf += self.sock.recv(65536)
+                    self.parse()
+                except (BlockingIOError, OSError):
+                    pass
+                self.sock.settimeout(5)
+        return sent
 
     def problem(self, sid):
         try:
@@ -167,6 +223,11 @@ def exchange(port, method, path, headers=(), body=(), pseudo=None):
 def is_length_error(conn, sid=1):
     problem = conn.problem(sid)
     return conn.status.get(sid) == 411 and problem.get("status") == 411 and problem.get("cause") == "INCORRECT_LENGTH"
+
+
+def too_large(conn, sid=1):
+    problem = conn.problem(sid)
+    return conn.status.get(sid) == 413 and problem.get("status") == 413 and problem.get("cause") == "MAX_JSON_SIZE_EXCEEDED"
 
 
 def free_port():
@@ -248,6 +309,17 @@ def run(port):
 
     conn = exchange(port, "GET", "/nnrf-nfm/v1/nf-instances")
     check(conn.status.get(1) == 200, "the NF is still serving after the malformed requests, got %r" % conn.status.get(1))
+
+    # a body past the maximum of the server (256 MiB) is answered 413 with the application error of that status code
+    conn = Connection(port)
+    block = b"".join(literal(n, v) for n, v in [(":method", "POST"), (":scheme", "http"), (":path", path), (":authority", "127.0.0.1")]
+                     + json_type)
+    conn.sock.sendall(frame(1, 0x4, 1, block))
+    conn.send_body(1, 256 * 1024 * 1024 + 64 * 16384)
+    conn.wait([1], timeout=10)
+    check(too_large(conn), "a body past the maximum is answered 413 MAX_JSON_SIZE_EXCEEDED, got %r %r reset %r"
+          % (conn.status.get(1), conn.problem(1), conn.reset.get(1)))
+    conn.close()
 
 
 def main():

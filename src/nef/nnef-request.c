@@ -4,6 +4,7 @@
  * Basis: 3GPP TS 29.522 V19.7.0, clause 5.29.7.1.
  */
 #include "nnef-request.h"
+#include "relay.h"
 
 static struct {
     bool content_length_required;
@@ -59,7 +60,7 @@ int nef_request_parse_config(ogs_yaml_iter_t *iter)
     return OGS_OK;
 }
 
-static ogs_sbi_response_t *problem_response(int status, const char *title, const char *detail)
+static ogs_sbi_response_t *problem_response(int status, const char *title, const char *detail, const char *cause)
 {
     ogs_sbi_response_t *response = ogs_sbi_response_new();
     cJSON *problem = cJSON_CreateObject();
@@ -71,6 +72,8 @@ static ogs_sbi_response_t *problem_response(int status, const char *title, const
     cJSON_AddNumberToObject(problem, "status", status);
     if (detail)
         cJSON_AddStringToObject(problem, "detail", detail);
+    if (cause)
+        cJSON_AddStringToObject(problem, "cause", cause);
     response->http.content = cJSON_PrintUnformatted(problem);
     ogs_assert(response->http.content);
     response->http.content_length = strlen(response->http.content);
@@ -160,7 +163,8 @@ ogs_sbi_response_t *nef_request_check(const ogs_sbi_request_t *request, int64_t 
             self.count = 0;
         }
         if (++self.count > self.max_requests_per_second) {
-            response = problem_response(OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS, "Too Many Requests", NULL);
+            response = problem_response(OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS, "Too Many Requests", NULL,
+                    nef_error_cause_default(OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS));
             ogs_sbi_header_set(response->http.headers, "Retry-After", "1");
             return response;
         }
@@ -173,7 +177,7 @@ ogs_sbi_response_t *nef_request_check(const ogs_sbi_request_t *request, int64_t 
     if (!strcmp(method, OGS_SBI_HTTP_METHOD_GET)) {
         accept = ogs_sbi_oauth2_header_get(request->http.headers, "accept");
         if (accept && *accept && accept_is_not_acceptable(accept))
-            return problem_response(OGS_SBI_HTTP_STATUS_NOT_ACCEPTABLE, "Not Acceptable", accept);
+            return problem_response(OGS_SBI_HTTP_STATUS_NOT_ACCEPTABLE, "Not Acceptable", accept, NULL);
         return NULL;
     }
 
@@ -186,7 +190,7 @@ ogs_sbi_response_t *nef_request_check(const ogs_sbi_request_t *request, int64_t 
              !strcmp(method, OGS_SBI_HTTP_METHOD_PATCH)) &&
             request->http.content && request->http.content_length > 0 &&
             !ogs_sbi_oauth2_header_get(request->http.headers, "content-length"))
-        return problem_response(OGS_SBI_HTTP_STATUS_LENGTH_REQUIRED, "Length Required", NULL);
+        return problem_response(OGS_SBI_HTTP_STATUS_LENGTH_REQUIRED, "Length Required", NULL, NULL);
 
     return NULL;
 }
@@ -217,7 +221,7 @@ ogs_sbi_response_t *nef_method_not_allowed_response(const ogs_sbi_message_t *mes
     ogs_sbi_response_t *response;
 
     ogs_assert(allow);
-    response = problem_response(OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Method Not Allowed", message ? message->h.method : NULL);
+    response = problem_response(OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Method Not Allowed", message ? message->h.method : NULL, NULL);
     ogs_sbi_header_set(response->http.headers, OGS_SBI_ALLOW, allow);
 
     return response;

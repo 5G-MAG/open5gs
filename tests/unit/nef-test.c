@@ -3634,6 +3634,45 @@ static void test_oauth2_nf_services(void)
     config->require_token = false;
 }
 
+/*
+ * TS 29.122 V19.8.0 clause 5.2.6: “The protocol and application errors in clause 5.2.7.2 of 3GPP TS 29.500 [44] are applicable for the above status codes for the APIs.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to excessive traffic which, if continued over time, may lead to (or may increase) an overload situation of the NF instance.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to unspecified reason at the NF.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to the receipt of an 5xx error from an inbound server that the NF Service Producer accessed while attempting to fulfil the request (see clause 6.4.2.1).”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “The NF service instance experiences congestion and performs overload control, which does not allow the request to be processed.”
+ * The errors of the NEF carry the cause of the table that fits their status: 429 NF_CONGESTION_RISK, 500 UNSPECIFIED_NF_FAILURE,
+ * 502 INBOUND_SERVER_ERROR and 503 NF_SERVICE_CONGESTION; the statuses that have no cause of that kind have none.
+ */
+static void test_error_causes_06fc8968b79c_ec1645ba2297(void)
+{
+    ogs_sbi_response_t *response = NULL;
+    int i;
+
+    CHECK(!strcmp(nef_error_cause_default(429), "NF_CONGESTION_RISK"));
+    CHECK(!strcmp(nef_error_cause_default(500), "UNSPECIFIED_NF_FAILURE"));
+    CHECK(!strcmp(nef_error_cause_default(502), "INBOUND_SERVER_ERROR"));
+    CHECK(!strcmp(nef_error_cause_default(503), "NF_SERVICE_CONGESTION"));
+    CHECK(nef_error_cause_default(400) == NULL);
+    CHECK(nef_error_cause_default(404) == NULL);
+    CHECK(nef_error_cause_default(411) == NULL);
+
+    /* the 429 of the rate limit has the cause in its ProblemDetails */
+    nef_request_set(true, 1);
+    for (i = 0; i < 2; i++) {
+        ogs_sbi_request_t *request = af_request("DELETE", NULL, NULL, NULL);
+
+        response = nef_request_check(request, 5000);
+        ogs_sbi_request_free(request);
+        if (i == 0)
+            CHECK(response == NULL);
+    }
+    CHECK(response != NULL && response->status == 429);
+    CHECK(response && response->http.content && strstr(response->http.content, "\"cause\":\"NF_CONGESTION_RISK\""));
+    if (response)
+        ogs_sbi_response_free(response);
+    nef_request_set(true, 0);
+}
+
 int main(void)
 {
     if (nef_setup() != OGS_OK) {
@@ -3677,6 +3716,7 @@ int main(void)
     test_error_names_the_invalid_ie_06fc8968b79c();
     test_malformed_body_06fc8968b79c();
     test_request_checks_06fc8968b79c();
+    test_error_causes_06fc8968b79c_ec1645ba2297();
     test_groupmsg_route();
     test_groupmsg_checks();
     test_groupmsg_representation();

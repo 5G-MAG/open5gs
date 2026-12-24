@@ -1645,11 +1645,16 @@ static int on_frame_recv(nghttp2_session *session,
                  * "If the received HTTP request contains content larger than the NF is able to
                  * process, the NF shall reject the HTTP request with the HTTP status code"
                  * 413 Content Too Large. Table 5.2.7.1-1 marks 413 mandatory for PATCH/POST. */
+                /*
+                 * Why: the 413 answer to a payload over the maximum names the application error of the table.
+                 * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+                 */
                 ogs_error("[DROP] Overflow");
                 ogs_assert(true ==
                     ogs_sbi_server_send_error(stream,
                         OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE, NULL,
-                        "Payload Too Large", "Request body exceeds the maximum size this server accepts", NULL));
+                        "Payload Too Large", "Request body exceeds the maximum size this server accepts",
+                        "MAX_JSON_SIZE_EXCEEDED"));
                 break;
             }
 
@@ -2003,7 +2008,12 @@ static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
     }
 
 #define MAX_HTTP_CONTENT_LEN (256 * 1024 * 1024) /* 256MB */
-    if (request->http.content_length + len > MAX_HTTP_CONTENT_LEN) {
+    /*
+     * Why: the content is kept with a terminating NUL, so a content of the whole maximum does not fit and is answered 413 as
+     * one past it is, not 503 for the allocation that fails.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+     */
+    if (request->http.content_length + len >= MAX_HTTP_CONTENT_LEN) {
         stream->memory_overflow = true;
 
         ogs_error("Payload too large : Content-Length[%d], len[%d]",
@@ -2011,7 +2021,7 @@ static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
 
         ogs_sbi_server_send_error(stream,
                 OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE,
-                NULL, "Payload too large", NULL, NULL);
+                NULL, "Payload too large", NULL, "MAX_JSON_SIZE_EXCEEDED");
 
         return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     }
@@ -2035,9 +2045,14 @@ static int on_data_chunk_recv(nghttp2_session *session, uint8_t flags,
                     (int)request->http.content_length, (int)len);
         ogs_log_hexdump(OGS_LOG_ERROR, data, len);
 
+        /*
+         * Why: the content cannot be kept for lack of memory, which the table has as insufficient resources of the NF, with the
+         * status code 500 that goes with that cause.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+         */
         ogs_sbi_server_send_error(stream,
-                OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
-                NULL, "Memory Overflow", NULL, NULL);
+                OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                NULL, "Memory Overflow", NULL, "INSUFFICIENT_RESOURCES");
 
         return NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE;
     }
