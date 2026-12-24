@@ -222,6 +222,17 @@ udr_iptv_config_unit_exe = executable('udr-iptv-config',
 
 test('udr-iptv-config', udr_iptv_config_unit_exe, is_parallel : false, suite: 'unit')
 
+udr_iptv_yaml_unit_exe = executable('udr-iptv-yaml',
+    sources : files('udr-iptv-yaml-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-iptv-yaml', udr_iptv_yaml_unit_exe, is_parallel : false, suite: 'unit')
+foreach refused : ['no-id', 'supi-and-group', 'no-channel', 'same-id-twice', 'id-with-capitals', 'unknown-access-status']
+    test('udr-iptv-yaml-' + refused, udr_iptv_yaml_unit_exe, args : [refused], is_parallel : false, suite: 'unit')
+endforeach
+
 udr_mbsr_operation_allowed_unit_exe = executable('udr-mbsr-operation-allowed',
     sources : files('udr-mbsr-operation-allowed-test.c'),
     include_directories : include_directories('../../src/udr'),

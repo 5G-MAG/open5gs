@@ -22,6 +22,7 @@ libudr_sources = files('''
     nudr-handler.c
     mbs-session-policy.c
     iptv-config.c
+    iptv-yaml.c
 
     sbi-path.c
     udr-sm.c

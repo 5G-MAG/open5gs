@@ -44,6 +44,39 @@ udr:
 #      maxGbr: 1 Mbps
 
 ################################################################################
+# IPTV Configurations (Nudr application-data/iptvConfigData, TS 29.519 clause 6.2.11)
+################################################################################
+#
+# The UDR holds the IPTV configuration data and answers the query of the IPTV Configurations with the configurations that
+# match config-ids, dnns, snssais, supis and inter-group-ids. Those that the operator provisions here are put into it at the
+# start as the PUT of an Individual IPTV Configuration would; a consumer may change them afterwards. Each entry is the
+# IptvConfigData of TS 29.522 clause 5.9.2.3.2 with the configurationId of the resource:
+#
+#   configurationId       the identifier of the configuration (lower case words separated by hyphens; required)
+#   supi or interGroupId  the UE or the group of UEs it applies to (exactly one of them)
+#   afAppId, dnn, snssai (sst, sd)  as in the data type
+#   multiAccCtrls         the channels, each with multicastV4Addr or multicastV6Addr, srcIpv4Addr or srcIpv6Addr (optional)
+#                         and accStatus: FULLY_ALLOWED, PREVIEW_ALLOWED or NO_ALLOWED
+#
+# The UDR does not start with an entry that it cannot hold.
+#
+#  iptvConfigData:
+#    - configurationId: iptv-1
+#      supi: imsi-001010000000001
+#      afAppId: iptv-app
+#      dnn: iptv
+#      snssai:
+#        sst: 1
+#      multiAccCtrls:
+#        channel-1:
+#          multicastV4Addr: 232.1.1.1
+#          srcIpv4Addr: 10.0.0.1
+#          accStatus: FULLY_ALLOWED
+#        channel-2:
+#          multicastV4Addr: 232.1.1.2
+#          accStatus: NO_ALLOWED
+
+################################################################################
 # SBI Server
 ################################################################################
 #  o Bind to the address on the eth0 and advertise as open5gs-udr.svc.local

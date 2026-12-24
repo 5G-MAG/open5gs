@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "mbs-session-policy.h"
 #include "iptv-config.h"
+#include "iptv-yaml.h"
 
 static udr_context_t self;
 
@@ -108,6 +109,9 @@ int udr_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(udr_key, "mbsSessionPolicy")) {
                     rv = udr_mbs_sess_pol_parse_config(&udr_iter);
+                    if (rv != OGS_OK) return rv;
+                } else if (!strcmp(udr_key, "iptvConfigData")) {
+                    rv = udr_iptv_config_parse_config(&udr_iter);
                     if (rv != OGS_OK) return rv;
                 } else
                     ogs_warn("unknown key `%s`", udr_key);
