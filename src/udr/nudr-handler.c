@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "nudr-handler.h"
 #include "mbs-session-policy.h"
+#include "iptv-config.h"
 
 static bool nudr_validate_imsi_supi(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, char *supi)
@@ -1470,6 +1471,116 @@ static bool handle_mbs_session_pol_data(
             ogs_sbi_server_send_error(stream, answer.status, recvmsg, answer.title, recvmsg->h.uri, answer.cause));
     }
     udr_mbs_answer_clear(&answer);
+    return ok;
+}
+
+/* The IPTV Configurations, /application-data/iptvConfigData (a query), and the Individual IPTV Configuration,
+ * /application-data/iptvConfigData/{configurationId} (PUT, PATCH and DELETE).
+ * Basis: 3GPP TS 29.519 V19.9.0, clauses 6.2.11 and 6.2.12. */
+bool udr_nudr_dr_handle_application_data(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    udr_iptv_answer_t answer;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response;
+    ogs_sbi_server_t *server;
+    ogs_sbi_header_t header;
+    const char *method = recvmsg->h.method;
+    char *res_uri_base = NULL, *location = NULL;
+    const char *id = recvmsg->h.resource.component[2];
+    bool ok;
+
+    ogs_assert(stream);
+    server = ogs_sbi_server_from_stream(stream);
+    ogs_assert(server);
+
+    if (!recvmsg->h.resource.component[1] ||
+            strcmp(recvmsg->h.resource.component[1], OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA) != 0 ||
+            recvmsg->h.resource.component[3]) {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, recvmsg,
+                "Unknown resource name", recvmsg->h.uri, NULL));
+        return false;
+    }
+
+    memset(&header, 0, sizeof(header));
+    header.service.name = (char *)OpenAPI_service_name_ToString(OpenAPI_service_name_nudr_dr);
+    header.api.version = (char *)OGS_SBI_API_V1;
+    header.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_APPLICATION_DATA;
+    header.resource.component[1] = (char *)OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA;
+    res_uri_base = ogs_sbi_server_uri(server, &header);
+    ogs_assert(res_uri_base);
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    if (!id) {
+        udr_iptv_query_t query;
+
+        if (strcmp(method, OGS_SBI_HTTP_METHOD_GET) != 0) {
+            ogs_free(res_uri_base);
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, recvmsg,
+                    "Invalid HTTP method", method, NULL));
+            return false;
+        }
+        memset(&query, 0, sizeof(query));
+        query.config_ids = recvmsg->param.config_ids;
+        query.dnns = recvmsg->param.dnns;
+        query.snssais = recvmsg->param.snssais;
+        query.supis = recvmsg->param.supis;
+        query.inter_group_ids = recvmsg->param.inter_group_ids;
+        query.res_uri_base = res_uri_base;
+        udr_iptv_config_query(&query, &answer);
+        sendmsg.IptvConfigDataList = answer.list;
+    } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_PUT)) {
+        if (!recvmsg->IptvConfigData) {
+            ogs_free(res_uri_base);
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                    "No IptvConfigData", recvmsg->h.uri, "MANDATORY_IE_MISSING"));
+            return false;
+        }
+        udr_iptv_config_put(id, recvmsg->IptvConfigData, &answer);
+        sendmsg.IptvConfigData = answer.data;
+        if (answer.created) {
+            header.resource.component[2] = (char *)id;
+            location = ogs_sbi_server_uri(server, &header);
+            ogs_assert(location);
+            sendmsg.http.location = location;
+        }
+    } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_PATCH)) {
+        if (!recvmsg->IptvConfigDataPatch) {
+            ogs_free(res_uri_base);
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                    "No IptvConfigDataPatch", recvmsg->h.uri, "MANDATORY_IE_MISSING"));
+            return false;
+        }
+        udr_iptv_config_patch(id, recvmsg->IptvConfigDataPatch, &answer);
+        sendmsg.IptvConfigData = answer.data;
+    } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_DELETE)) {
+        udr_iptv_config_delete(id, &answer);
+    } else {
+        ogs_free(res_uri_base);
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, recvmsg,
+                "Invalid HTTP method", method, NULL));
+        return false;
+    }
+
+    ok = answer.status < 300;
+    if (ok) {
+        response = ogs_sbi_build_response(&sendmsg, answer.status);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    } else {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, answer.status, recvmsg, answer.title, recvmsg->h.uri, answer.cause));
+    }
+    /* the answer owns the data that the response was built from */
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    udr_iptv_answer_clear(&answer);
+    if (location) ogs_free(location);
+    ogs_free(res_uri_base);
     return ok;
 }
 

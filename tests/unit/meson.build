@@ -213,6 +213,15 @@ udr_mbs_policy_unit_exe = executable('udr-mbs-policy',
     dependencies : libudr_dep)
 
 test('udr-mbs-policy', udr_mbs_policy_unit_exe, is_parallel : false, suite: 'unit')
+
+udr_iptv_config_unit_exe = executable('udr-iptv-config',
+    sources : files('udr-iptv-config-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libudr_dep)
+
+test('udr-iptv-config', udr_iptv_config_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_inactive_unit_exe = executable('amf-inactive',
     sources : files('amf-inactive-test.c'),
     include_directories : include_directories('../../src/amf'),

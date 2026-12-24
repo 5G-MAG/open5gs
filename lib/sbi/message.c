@@ -320,6 +320,16 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_mbs_policy_data_free(message->MbsPolicyData);
     if (message->MbsSessPolCtrlData)
         OpenAPI_mbs_sess_pol_ctrl_data_free(message->MbsSessPolCtrlData);
+    if (message->IptvConfigData)
+        OpenAPI_iptv_config_data_free(message->IptvConfigData);
+    if (message->IptvConfigDataPatch)
+        OpenAPI_iptv_config_data_patch_free(message->IptvConfigDataPatch);
+    if (message->IptvConfigDataList) {
+        OpenAPI_lnode_t *node = NULL;
+        OpenAPI_list_for_each(message->IptvConfigDataList, node)
+            OpenAPI_iptv_config_data_free(node->data);
+        OpenAPI_list_free(message->IptvConfigDataList);
+    }
     if (message->MbsAppSessionCtxt)
         OpenAPI_mbs_app_session_ctxt_free(message->MbsAppSessionCtxt);
     if (message->MbsAppSessionCtxtPatch)
@@ -946,6 +956,26 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_MBS_SESSION_ID, message->param.mbs_session_id);
     }
+    if (message->param.config_ids) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_CONFIG_IDS, message->param.config_ids);
+    }
+    if (message->param.dnns) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_DNNS, message->param.dnns);
+    }
+    if (message->param.snssais) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_SNSSAIS, message->param.snssais);
+    }
+    if (message->param.supis) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_SUPIS, message->param.supis);
+    }
+    if (message->param.inter_group_ids) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_INTER_GROUP_IDS, message->param.inter_group_ids);
+    }
     if (message->param.bsf_supi) {
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_BSF_SUPI, message->param.bsf_supi);
@@ -1502,6 +1532,16 @@ int ogs_sbi_parse_request(
             message->param.supp_feat = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_MBS_SESSION_ID)) {
             message->param.mbs_session_id = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_CONFIG_IDS)) {
+            message->param.config_ids = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_DNNS)) {
+            message->param.dnns = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_SNSSAIS)) {
+            message->param.snssais = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_SUPIS)) {
+            message->param.supis = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_INTER_GROUP_IDS)) {
+            message->param.inter_group_ids = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_BSF_SUPI)) {
             message->param.bsf_supi = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_BSF_GPSI)) {
@@ -2184,6 +2224,25 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_mbs_sess_pol_ctrl_data_convertToJSON(
                 message->MbsSessPolCtrlData);
         ogs_assert(item);
+    } else if (message->IptvConfigData) {
+        item = OpenAPI_iptv_config_data_convertToJSON(
+                message->IptvConfigData);
+        ogs_assert(item);
+    } else if (message->IptvConfigDataPatch) {
+        item = OpenAPI_iptv_config_data_patch_convertToJSON(
+                message->IptvConfigDataPatch);
+        ogs_assert(item);
+    } else if (message->IptvConfigDataList) {
+        OpenAPI_lnode_t *node = NULL;
+
+        item = cJSON_CreateArray();
+        ogs_assert(item);
+        OpenAPI_list_for_each(message->IptvConfigDataList, node) {
+            cJSON *iptvItem = OpenAPI_iptv_config_data_convertToJSON(node->data);
+
+            ogs_assert(iptvItem);
+            cJSON_AddItemToArray(item, iptvItem);
+        }
     } else if (message->MbsAppSessionCtxt) {
         item = OpenAPI_mbs_app_session_ctxt_convertToJSON(
                 message->MbsAppSessionCtxt);
@@ -2876,6 +2935,57 @@ static int parse_json(ogs_sbi_message_t *message,
                         ogs_error("Unknown resource name [%s]",
                                 message->h.resource.component[3]);
                     END
+                END
+                break;
+
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA)
+                /* The IPTV Configurations (TS 29.519 V19.9.0 clauses 6.2.11 and 6.2.12): the array that answers the query,
+                 * the IptvConfigData of a PUT and of the answers, and the merge patch of a PATCH. */
+                SWITCH(message->h.resource.component[1])
+                CASE(OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA)
+                    if (!message->h.resource.component[2]) {
+                        if (message->res_status == OGS_SBI_HTTP_STATUS_OK && item) {
+                            OpenAPI_iptv_config_data_t *iptv_item = NULL;
+                            cJSON *iptvJSON = NULL;
+
+                            if (!cJSON_IsArray(item)) {
+                                rv = OGS_ERROR;
+                                ogs_error("Unknown JSON");
+                                goto cleanup;
+                            }
+                            message->IptvConfigDataList = OpenAPI_list_create();
+                            cJSON_ArrayForEach(iptvJSON, item) {
+                                iptv_item = OpenAPI_iptv_config_data_parseFromJSON(iptvJSON);
+                                if (!iptv_item) {
+                                    rv = OGS_ERROR;
+                                    ogs_error("JSON parse error");
+                                    goto cleanup;
+                                }
+                                OpenAPI_list_add(message->IptvConfigDataList, iptv_item);
+                            }
+                        }
+                    } else if (message->res_status == 0 && message->h.method &&
+                            !strcmp(message->h.method, OGS_SBI_HTTP_METHOD_PATCH)) {
+                        message->IptvConfigDataPatch =
+                            OpenAPI_iptv_config_data_patch_parseFromJSON(item);
+                        if (!message->IptvConfigDataPatch) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    } else if (message->res_status < 300 && item) {
+                        message->IptvConfigData =
+                            OpenAPI_iptv_config_data_parseFromJSON(item);
+                        if (!message->IptvConfigData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                DEFAULT
+                    rv = OGS_ERROR;
+                    ogs_error("Unknown resource name [%s]",
+                            message->h.resource.component[1]);
                 END
                 break;
 

@@ -120,6 +120,8 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_CONTEXT_DATA          "context-data"
 #define OGS_SBI_RESOURCE_NAME_PROVISIONED_DATA      "provisioned-data"
 #define OGS_SBI_RESOURCE_NAME_POLICY_DATA           "policy-data"
+#define OGS_SBI_RESOURCE_NAME_APPLICATION_DATA      "application-data"
+#define OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA      "iptvConfigData"
 #define OGS_SBI_RESOURCE_NAME_UES                   "ues"
 #define OGS_SBI_RESOURCE_NAME_AM_DATA               "am-data"
 
@@ -450,6 +452,11 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_MAC_ADDR48                    "macAddr48"
 #define OGS_SBI_PARAM_SUPP_FEAT                     "supp-feat"
 #define OGS_SBI_PARAM_MBS_SESSION_ID                "mbs-session-id"
+#define OGS_SBI_PARAM_CONFIG_IDS                    "config-ids"
+#define OGS_SBI_PARAM_DNNS                          "dnns"
+#define OGS_SBI_PARAM_SNSSAIS                       "snssais"
+#define OGS_SBI_PARAM_SUPIS                         "supis"
+#define OGS_SBI_PARAM_INTER_GROUP_IDS               "inter-group-ids"
 #define OGS_SBI_PARAM_BSF_SUPI                      "supi"
 #define OGS_SBI_PARAM_BSF_GPSI                      "gpsi"
 #define OGS_SBI_PARAM_HOME_PLMN_ID                  "home-plmn-id"
@@ -653,6 +660,14 @@ typedef struct ogs_sbi_message_s {
         char *bsf_gpsi;
         char *mbs_session_id;   /* Nbsf_Management query "mbs-session-id", the MbsSessionId as JSON (TS 29.521 table 5.3.9.3.2-1) */
 
+        /* Nudr_DataRepository query of the IPTV Configurations (TS 29.519 V19.9.0 table 6.2.11.3.1-1): the lists as
+         * the comma separated text of the query, snssais as the JSON array of Snssai */
+        char *config_ids;
+        char *dnns;
+        char *snssais;
+        char *supis;
+        char *inter_group_ids;
+
         bool home_plmn_id_presence;
         ogs_plmn_id_t home_plmn_id;
         bool tai_presence;
@@ -776,6 +791,9 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_mbs_policy_ctxt_data_update_t *MbsPolicyCtxtDataUpdate;
     OpenAPI_mbs_policy_data_t *MbsPolicyData;
     OpenAPI_mbs_sess_pol_ctrl_data_t *MbsSessPolCtrlData;
+    OpenAPI_iptv_config_data_t *IptvConfigData;
+    OpenAPI_iptv_config_data_patch_t *IptvConfigDataPatch;
+    OpenAPI_list_t *IptvConfigDataList;     /* IptvConfigData, the answer to the query of the IPTV Configurations */
     OpenAPI_mbs_app_session_ctxt_t *MbsAppSessionCtxt;
     OpenAPI_mbs_app_session_ctxt_patch_t *MbsAppSessionCtxtPatch;
     OpenAPI_charging_data_request_t *ChargingDataRequest;
