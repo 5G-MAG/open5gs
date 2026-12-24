@@ -198,6 +198,10 @@ extern "C" {
  * "{request.body#/reachabilityNotifyUri}", so the consumer chooses it. Named to the same
  * "<subject>-notify" convention as the resource above. */
 #define OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY "ue-reachability-info-notify"
+/* This SMF's own callback resource for the notifications of Namf_EventExposure (TS 29.518 V19.8.0 clause 5.3.2.4.1: the AMF
+ * POSTs an AmfEventNotification to the eventNotifyUri the consumer gave in its subscription). The URI is the consumer's own
+ * choice, and carries the PDU session of the subscription in its second component. */
+#define OGS_SBI_RESOURCE_NAME_MBS_AOI_NOTIFY        "mbs-aoi-notify"
 
 #define OGS_SBI_PATCH_PATH_NF_STATUS                "/nfStatus"
 #define OGS_SBI_PATCH_PATH_LOAD                     "/load"

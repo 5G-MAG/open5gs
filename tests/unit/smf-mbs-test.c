@@ -17458,6 +17458,365 @@ static void test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_local_session_is_refuse
     join_fixture_final(&f);
 }
 
+/* An AMF whose Namf_EventExposure is at 127.0.0.20: the subscription requests of the SMF go to its client, where they stay */
+static ogs_sbi_nf_instance_t *add_events_amf_instance(void)
+{
+    ogs_sbi_nf_instance_t *nf = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_service_t *service;
+    ogs_sbi_client_t *client;
+    ogs_sockaddr_t *addr = NULL;
+
+    ogs_sbi_nf_instance_set_id(nf, (char *)"amf-of-the-area-of-interest-test");
+    ogs_sbi_nf_instance_set_type(nf, OpenAPI_nf_type_AMF);
+    nf->nf_status = OpenAPI_nf_status_REGISTERED;
+    service = ogs_sbi_nf_service_add(nf, (char *)"namf-evts", OpenAPI_service_name_namf_evts, OpenAPI_uri_scheme_http);
+    ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V1, "1.0.0", NULL);
+    ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, "127.0.0.20", 7777, 0));
+    client = ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    if (!client)
+        client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL);
+    ogs_assert(client);
+    OGS_SBI_SETUP_CLIENT(service, client);
+    ogs_freeaddrinfo(addr);
+    return nf;
+}
+
+/* What the SMF asked the AMF to end: the subscriptions it removed */
+static struct {
+    int count;
+    char uri[8][256];
+} aoi_unsubscribed;
+
+bool __wrap_smf_sbi_send_amf_event_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri);
+bool __wrap_smf_sbi_send_amf_event_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri)
+{
+    (void)client;
+    if (aoi_unsubscribed.count < 8)
+        snprintf(aoi_unsubscribed.uri[aoi_unsubscribed.count], sizeof(aoi_unsubscribed.uri[0]), "%s", resource_uri);
+    aoi_unsubscribed.count++;
+    return true;
+}
+
+/* The Create of an Area Of Interest subscription that the SMF has out for the PDU session */
+static ogs_sbi_xact_t *aoi_subscribe_xact(smf_sess_t *sess)
+{
+    ogs_sbi_xact_t *xact = NULL;
+
+    ogs_list_for_each(&sess->sbi.xact_list, xact)
+        if (xact->service_name == OpenAPI_service_name_namf_evts && xact->request)
+            return xact;
+    return NULL;
+}
+
+static int aoi_subscribe_xacts(smf_sess_t *sess)
+{
+    ogs_sbi_xact_t *xact = NULL;
+    int n = 0;
+
+    ogs_list_for_each(&sess->sbi.xact_list, xact)
+        if (xact->service_name == OpenAPI_service_name_namf_evts)
+            n++;
+    return n;
+}
+
+/* The reports of an AMF for the areas \p pra_id[i] of the Area Of Interest, with the presence \p state[i] */
+static OpenAPI_list_t *aoi_reports(int count, const char *const *pra_id, const OpenAPI_presence_state_e *state)
+{
+    OpenAPI_list_t *list = OpenAPI_list_create();
+    OpenAPI_amf_event_report_t *report = ogs_calloc(1, sizeof(*report));
+    int i;
+
+    report->type = OpenAPI_amf_event_type_PRESENCE_IN_AOI_REPORT;
+    report->state = ogs_calloc(1, sizeof(*report->state));
+    report->state->active = true;
+    report->time_stamp = ogs_strdup("2026-12-24T12:00:00Z");
+    report->area_list = OpenAPI_list_create();
+    for (i = 0; i < count; i++) {
+        OpenAPI_presence_info_t *info = ogs_calloc(1, sizeof(*info));
+        OpenAPI_amf_event_area_t *area = ogs_calloc(1, sizeof(*area));
+
+        info->pra_id = ogs_strdup(pra_id[i]);
+        info->presence_state = state[i];
+        area->presence_info = info;
+        OpenAPI_list_add(report->area_list, area);
+    }
+    OpenAPI_list_add(list, report);
+    return list;
+}
+
+static void aoi_reports_free(OpenAPI_list_t *list)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_amf_event_report_free(node->data);
+    OpenAPI_list_free(list);
+}
+
+/* The AMF created the subscription at \p location, with the presence \p state[i] of the areas \p pra_id[i] in its answer */
+static void aoi_amf_created(smf_sess_t *sess, ogs_sbi_xact_t *xact, const char *location, int count,
+        const char *const *pra_id, const OpenAPI_presence_state_e *state)
+{
+    ogs_sbi_message_t message;
+    OpenAPI_amf_created_event_subscription_t created;
+    int xact_state = xact->state;
+
+    memset(&message, 0, sizeof(message));
+    memset(&created, 0, sizeof(created));
+    created.report_list = aoi_reports(count, pra_id, state);
+    message.res_status = OGS_SBI_HTTP_STATUS_CREATED;
+    message.http.location = (char *)location;
+    message.AmfCreatedEventSubscription = &created;
+    ogs_sbi_xact_remove(xact);
+    smf_mbs_aoi_handle_response(sess, xact_state, &message);
+    aoi_reports_free(created.report_list);
+}
+
+/* The notification of the AMF to the SMF: the correlation \p correlation of the PDU session \p sess_id, with the presence */
+static void aoi_amf_notifies(ogs_pool_id_t sess_id, const char *correlation, int count, const char *const *pra_id,
+        const OpenAPI_presence_state_e *state)
+{
+    ogs_sbi_message_t message, parsed;
+    ogs_sbi_request_t *request;
+    OpenAPI_amf_event_notification_t notification;
+    char id_str[16], path[96];
+
+    snprintf(id_str, sizeof(id_str), "%d", (int)sess_id);
+    memset(&message, 0, sizeof(message));
+    memset(&notification, 0, sizeof(notification));
+    notification.notify_correlation_id = (char *)correlation;
+    notification.report_list = aoi_reports(count, pra_id, state);
+    snprintf(path, sizeof(path), "/namf-evts/v1/mbs-aoi-notify/%s", id_str);
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.uri = (char *)"http://127.0.0.4:7777/namf-evts/v1/mbs-aoi-notify";
+    message.AmfEventNotification = &notification;
+
+    /* the request of the AMF as the SMF receives it: on its path, and parsed by the SBI library */
+    request = ogs_sbi_build_request(&message);
+    CHECK(request != NULL);
+    aoi_reports_free(notification.report_list);
+    if (!request)
+        return;
+    ogs_free(request->h.uri);
+    request->h.uri = ogs_strdup(path);
+    memset(&parsed, 0, sizeof(parsed));
+    CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
+    CHECK(parsed.AmfEventNotification != NULL);
+    join_answer_reset();
+    smf_mbs_aoi_handle_notify(&join_stream, &parsed);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.1: "The SMF supplies all MBS service areas of the location dependent MBS session as Area Of
+ * Interest."
+ *
+ * TS 29.518 V19.8.0 clause 5.3.1.2: "Continuous Report should be requested when subscribing to the Presence-In-AOI-Report event,
+ * unless the NF service consumer only needs to receive the current presence state."
+ *
+ * Cases 6179cbcf8a36, df7fdd4acc3f and 9667a8e870c4 (the subscription). A TMGI with parts in TAC 1 and TAC 2 (Area Session IDs
+ * as allocated): the UE in TAC 2 joins, and the SMF asks the AMF for a continuous Presence-In-AOI-Report of the UE with both areas,
+ * each named by its Area Session ID, reported at once; the answer of the AMF names the subscription, the notifications of the AMF
+ * keep the presence of each area, a notification of a subscription the SMF does not know is answered 404, and the leave removes
+ * the subscription at the AMF. */
+static void test_6179cbcf8a36_the_join_of_a_location_dependent_session_subscribes_all_its_areas(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_xact_t *xact;
+    ogs_sbi_nf_instance_t *amf;
+    cJSON *json, *event, *areas, *item, *info, *options;
+    char id1[16], id2[16];
+    const char *pra[2];
+    OpenAPI_presence_state_e presence[2];
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    part[0] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result);
+    part[1] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("2", NULL), NULL, true, &result);
+    CHECK(part[0] && part[1]);
+    if (!part[0] || !part[1]) {
+        join_mbs_session_release(part[0]);
+        join_fixture_final(&f);
+        return;
+    }
+    ogs_sbi_nf_instance_set_id(ogs_sbi_self()->nf_instance, (char *)"2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11");
+    amf = add_events_amf_instance();
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 2;
+    snprintf(id1, sizeof(id1), "%u", (unsigned)part[0]->area_session_id);
+    snprintf(id2, sizeof(id2), "%u", (unsigned)part[1]->area_session_id);
+    pra[0] = id1;
+    pra[1] = id2;
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    CHECK(aoi_subscribe_xacts(f.sess) == 1);
+    xact = aoi_subscribe_xact(f.sess);
+    CHECK(xact != NULL);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && aoi->num_area == 2 && aoi->pending);
+    if (!xact || !aoi) {
+        ogs_sbi_nf_instance_remove(amf);
+        join_mbs_session_release(part[1]);
+        join_mbs_session_release(part[0]);
+        join_fixture_final(&f);
+        return;
+    }
+
+    CHECK_STR("POST", xact->request->h.method);
+    CHECK_STR("namf-evts", xact->request->h.service.name);
+    CHECK_STR("subscriptions", xact->request->h.resource.component[0]);
+    json = xact->request->http.content ? cJSON_Parse(xact->request->http.content) : NULL;
+    CHECK(json != NULL);
+    if (json) {
+        info = cJSON_GetObjectItemCaseSensitive(json, "subscription");
+        CHECK(cJSON_IsObject(info));
+        item = cJSON_GetObjectItemCaseSensitive(info, "eventNotifyUri");
+        CHECK(cJSON_IsString(item) && strstr(item->valuestring, "/namf-evts/v1/mbs-aoi-notify/") != NULL);
+        item = cJSON_GetObjectItemCaseSensitive(info, "notifyCorrelationId");
+        CHECK(cJSON_IsString(item) && atoi(item->valuestring) == (int)aoi->serial);
+        item = cJSON_GetObjectItemCaseSensitive(info, "supi");
+        CHECK(cJSON_IsString(item) && strcmp(item->valuestring, f.smf_ue->supi) == 0);
+        item = cJSON_GetObjectItemCaseSensitive(info, "nfId");
+        CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "2e1cf1f2-4d5e-41ee-b6a3-5e3c8e1b6d11") == 0);
+        options = cJSON_GetObjectItemCaseSensitive(info, "options");
+        item = cJSON_GetObjectItemCaseSensitive(options, "trigger");
+        CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "CONTINUOUS") == 0);
+        item = cJSON_GetObjectItemCaseSensitive(info, "eventList");
+        CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1);
+        event = cJSON_GetArrayItem(item, 0);
+        item = cJSON_GetObjectItemCaseSensitive(event, "type");
+        CHECK(cJSON_IsString(item) && strcmp(item->valuestring, "PRESENCE_IN_AOI_REPORT") == 0);
+        item = cJSON_GetObjectItemCaseSensitive(event, "immediateFlag");
+        CHECK(cJSON_IsTrue(item));
+        areas = cJSON_GetObjectItemCaseSensitive(event, "areaList");
+        CHECK(cJSON_IsArray(areas) && cJSON_GetArraySize(areas) == 2);
+        item = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(areas, 0), "presenceInfo"), "praId");
+        CHECK(cJSON_IsString(item) && (strcmp(item->valuestring, id1) == 0 || strcmp(item->valuestring, id2) == 0));
+        item = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(areas, 0), "presenceInfo"),
+                "trackingAreaList");
+        CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1);
+        cJSON_Delete(json);
+    }
+
+    /* the AMF created the subscription and reports the UE in the area of TAC 2 */
+    presence[0] = OpenAPI_presence_state_OUT_OF_AREA;
+    presence[1] = OpenAPI_presence_state_IN_AREA;
+    aoi_amf_created(f.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-1", 2, pra, presence);
+    CHECK(aoi->resource_uri && strcmp(aoi->resource_uri, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-1") == 0);
+    CHECK(!aoi->pending);
+    CHECK(aoi->area[0].presence + aoi->area[1].presence == SMF_MBS_AOI_PRESENCE_OUT_OF_AREA + SMF_MBS_AOI_PRESENCE_IN_AREA);
+
+    /* a notification: the UE is now in the area of TAC 1 and out of that of TAC 2 */
+    {
+        char serial[16];
+        int i;
+
+        snprintf(serial, sizeof(serial), "%u", (unsigned)aoi->serial);
+        presence[0] = OpenAPI_presence_state_IN_AREA;
+        presence[1] = OpenAPI_presence_state_OUT_OF_AREA;
+        aoi_amf_notifies(f.sess->id, serial, 2, pra, presence);
+        CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        for (i = 0; i < aoi->num_area; i++)
+            CHECK(aoi->area[i].presence == (aoi->area[i].area_session_id == part[0]->area_session_id ?
+                        SMF_MBS_AOI_PRESENCE_IN_AREA : SMF_MBS_AOI_PRESENCE_OUT_OF_AREA));
+
+        /* a subscription that the SMF does not know ends at the AMF with this answer */
+        aoi_amf_notifies(f.sess->id, "999", 2, pra, presence);
+        CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    }
+
+    /* the leave ends the subscription at the AMF */
+    CHECK(aoi_unsubscribed.count == 0);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-1") == 0);
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL);
+
+    ogs_sbi_nf_instance_remove(amf);
+    join_mbs_session_release(part[1]);
+    join_mbs_session_release(part[0]);
+    join_fixture_final(&f);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.3.2: "If the Join Request from the UE is accepted, the SMF subscribes to the UE mobility event
+ * notification from the AMF (e.g. UE moving into or out of Area Of Interest, which is set by MBS service area), by invoking
+ * Namf_EventExposure_Subscribe service operation as specified in clause 5.2.2.3.2 of TS 23.502 [6]."
+ *
+ * TS 23.247 V19.3.0 clause 7.2.4.3.2: "The SMF supplies the service area associated with the Multicast MBS session as Area Of
+ * Interest."
+ *
+ * A local multicast MBS session (TAC 1): the join subscribes its one area, a session without an MBS service area has no Area Of
+ * Interest and no subscription, the answer of the AMF that the SMF does not wait for any more (the PDU session left) is ended at
+ * the AMF, and a PDU session that is released ends its subscription at the AMF. */
+static void test_6179cbcf8a36_the_join_of_a_local_session_subscribes_its_area(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_xact_t *xact;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+    const char *pra[1] = { "0" };
+    OpenAPI_presence_state_e presence[1] = { OpenAPI_presence_state_IN_AREA };
+
+    /* without an MBS service area: no Area Of Interest */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(aoi_subscribe_xacts(f.sess) == 0 && smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL);
+    join_fixture_final(&f);
+
+    /* with one: the area of the session */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, false, &result);
+    CHECK(f.mbs_a != NULL);
+    if (!f.mbs_a) {
+        join_fixture_final(&f);
+        return;
+    }
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    xact = aoi_subscribe_xact(f.sess);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(xact != NULL && aoi != NULL && aoi->num_area == 1 && aoi->area[0].area_session_id == 0);
+    if (!xact || !aoi) {
+        ogs_sbi_nf_instance_remove(amf);
+        join_fixture_final(&f);
+        return;
+    }
+
+    /* the UE leaves while the Create is out: the AMF creates the subscription, and the SMF ends it */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL && aoi_unsubscribed.count == 0);
+    aoi_amf_created(f.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-2", 1, pra, presence);
+    CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-2") == 0);
+
+    /* joined again, created, and the PDU session is released: the subscription ends with it */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    xact = aoi_subscribe_xact(f.sess);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(xact != NULL && aoi != NULL);
+    if (xact && aoi) {
+        aoi_amf_created(f.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-3", 1, pra, presence);
+        CHECK(aoi->resource_uri != NULL);
+    }
+    aoi_unsubscribed.count = 0;
+    smf_sess_remove(f.sess);
+    CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-3") == 0);
+
+    ogs_sbi_nf_instance_remove(amf);
+    join_fixture_final(&f);
+}
+
 /* The PFCP modification of the QoS operations of a UE request */
 static struct {
     int count;
@@ -19096,6 +19455,8 @@ int main(void)
     test_reachability_goes_to_the_amf_of_each_ue();
     test_location_dependent_join_takes_the_part_of_the_ue();
     test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_local_session_is_refused_the_join();
+    test_6179cbcf8a36_the_join_of_a_location_dependent_session_subscribes_all_its_areas();
+    test_6179cbcf8a36_the_join_of_a_local_session_subscribes_its_area();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();

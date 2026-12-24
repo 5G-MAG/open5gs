@@ -42,6 +42,7 @@
 #include "mbs-pcc.h"
 #include "mbs-update.h"
 #include "mbs-join.h"
+#include "mbs-aoi.h"
 #include "mbs-nas.h"
 
 static smf_context_t self;
@@ -2772,6 +2773,7 @@ void smf_sess_remove(smf_sess_t *sess)
     OGS_NAS_CLEAR_DATA(&sess->nas.ue_epco);
 
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
+    smf_mbs_aoi_sess_removed(sess);
 
     for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
         OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);

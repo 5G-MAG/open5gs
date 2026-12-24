@@ -139,6 +139,12 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
  * EnableGroupReachabilityReqData), so there is no empty form of this request to send. */
 ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
         smf_mbs_sess_t *mbs_sess, void *data);
+/* The Namf_EventExposure_Subscribe request (TS 29.518 V19.8.0 clause 5.3.2.2.2) of the Area Of Interest \p data (a smf_mbs_aoi_t) of the
+ * PDU session \p sess: a continuous Presence-In-AOI-Report event for the UE of the session, whose areas are the MBS service areas of
+ * the MBS session, with the current presence reported at once; the AMF notifies this SMF at the URI of the PDU session. */
+ogs_sbi_request_t *smf_namf_evts_build_subscribe(smf_sess_t *sess, void *data);
+/* The Namf_EventExposure_Unsubscribe request (TS 29.518 V19.8.0 clause 5.3.2.3.1) of the subscription at \p resource_uri */
+ogs_sbi_request_t *smf_namf_evts_build_unsubscribe(const char *resource_uri);
 /* Whether two AMF NF instance IDs (NULL: no known AMF) name the same AMF */
 bool smf_namf_mt_same_amf(const char *a, const char *b);
 

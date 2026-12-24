@@ -4226,6 +4226,26 @@ static int parse_json(ogs_sbi_message_t *message,
                 END
                 break;
 
+            /* The notification the AMF POSTs to the eventNotifyUri of this SMF (TS 29.518 V19.8.0 clause 5.3.2.4.1) */
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_AOI_NOTIFY)
+                SWITCH(message->h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    if (message->res_status == 0) {
+                        message->AmfEventNotification =
+                            OpenAPI_amf_event_notification_parseFromJSON(item);
+                        if (!message->AmfEventNotification) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+
+                DEFAULT
+                    rv = OGS_ERROR;
+                    ogs_error("Unknown method [%s]", message->h.method);
+                END
+                break;
+
             DEFAULT
                 rv = OGS_ERROR;
                 ogs_error("Unknown resource name [%s]",

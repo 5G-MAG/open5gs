@@ -26,6 +26,38 @@
 extern "C" {
 #endif
 
+/* The presence of the UE in one MBS service area, as the AMF reports it for an Area Of Interest (PresenceState, TS 29.571
+ * V19.8.0 clause 5.4.3.20) or as the SMF derives it from the User Location Information of the UE */
+typedef enum smf_mbs_aoi_presence_e {
+    SMF_MBS_AOI_PRESENCE_UNKNOWN = 0,
+    SMF_MBS_AOI_PRESENCE_IN_AREA,
+    SMF_MBS_AOI_PRESENCE_OUT_OF_AREA,
+} smf_mbs_aoi_presence_e;
+
+typedef struct smf_mbs_aoi_area_s {
+    uint16_t area_session_id;   /* of the part of the location dependent MBS session; 0 for the area of a local one */
+    smf_mbs_aoi_presence_e presence;
+} smf_mbs_aoi_area_t;
+
+/* The Area Of Interest of one PDU session for one multicast MBS session (a TMGI): the MBS service areas of the MBS session
+ * (the single one of a local MBS session, those of all parts of a location dependent one) with the presence of the UE in each,
+ * and the Namf_EventExposure subscription at the AMF that reports it. Held by smf_sess_t.mbs_aoi_list. */
+struct smf_mbs_aoi_s {
+    ogs_lnode_t lnode;
+    uint32_t serial;            /* within the PDU session; the notification correlation ID of the subscription */
+    ogs_plmn_id_t plmn_id;      /* the TMGI */
+    char *service_id;
+    bool location_dependent;    /* the areas are the parts of a location dependent MBS session */
+    char *resource_uri;         /* the subscription at the AMF; NULL until the AMF created it */
+    ogs_sbi_client_t *client;   /* of the AMF that holds it */
+    bool pending;               /* the Create of the subscription is out */
+    int num_area;
+    smf_mbs_aoi_area_t *area;
+};
+
+/* The state of the SBI transaction of the Create of the subscription of \p aoi, which the answer carries back */
+#define SMF_MBS_AOI_STATE_SUBSCRIBE(aoi)    ((int)(((aoi)->serial << 4) | 0x1))
+
 /*
  * Local MBS and location dependent MBS in the SMF: where a UE is, compared with the MBS service area(s) of the multicast MBS
  * session it joins or has joined.
@@ -38,6 +70,30 @@ bool smf_mbs_sess_is_local(const smf_mbs_sess_t *mbs_sess);
 
 /* Whether the TAI \p tai or the NR cell \p cgi of the UE is in the MBS service area of the MBS session */
 bool smf_mbs_sess_covers_location(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi);
+
+/* The PDU session \p sess has joined the multicast MBS session \p mbs_sess (an accepted join): the Area Of Interest of the TMGI is
+ * recorded, and the SMF subscribes at the AMF to the UE moving in or out of it. A session that is neither local nor location
+ * dependent has no Area Of Interest. Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+void smf_mbs_aoi_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
+/* The PDU session has left the multicast MBS session of the TMGI (or is removed from it): the subscription at the AMF ends */
+void smf_mbs_aoi_left(smf_sess_t *sess, const ogs_tmgi_t *tmgi);
+
+/* The PDU session is removed: all its subscriptions end */
+void smf_mbs_aoi_sess_removed(smf_sess_t *sess);
+
+smf_mbs_aoi_t *smf_mbs_aoi_find(smf_sess_t *sess, const ogs_tmgi_t *tmgi);
+
+/* The EventList of the subscription for the Area Of Interest \p aoi: one AmfEventArea per MBS service area, whose praId is the
+ * Area Session ID; NULL when no part of the MBS session has an area to subscribe */
+OpenAPI_list_t *smf_mbs_aoi_event_area_list(const smf_mbs_aoi_t *aoi);
+
+/* The answer of the AMF to the Create of the subscription with the state \p state of the transaction; \p sess is NULL when the
+ * PDU session is gone, and the subscription the AMF created is then ended */
+void smf_mbs_aoi_handle_response(smf_sess_t *sess, int state, ogs_sbi_message_t *recvmsg);
+
+/* An AmfEventNotification POSTed by the AMF to the eventNotifyUri of this SMF */
+void smf_mbs_aoi_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
 #ifdef __cplusplus
 }

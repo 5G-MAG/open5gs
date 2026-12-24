@@ -35,6 +35,7 @@
 #include "binding.h"
 #include "nmbsmf-handler.h"
 #include "mbs-redirect.h"
+#include "mbs-aoi.h"
 #include "mbs-subsc.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
@@ -1176,6 +1177,32 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             END
             break;
 
+        case OpenAPI_service_name_namf_evts:
+            SWITCH(sbi_message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_AOI_NOTIFY)
+                SWITCH(sbi_message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    smf_mbs_aoi_handle_notify(stream, &sbi_message);
+                    break;
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
+                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                END
+                break;
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        sbi_message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                        "Invalid resource name",
+                        sbi_message.h.resource.component[0], NULL));
+            END
+            break;
+
         case OpenAPI_service_name_namf_mt:
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY)
@@ -1830,6 +1857,30 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 }
                 smf_mbs_pcf_handle_response(mbs_sess, pcf_state, &sbi_message);
             }
+            break;
+
+        case OpenAPI_service_name_namf_evts:
+            sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+            ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact_id <= OGS_MAX_POOL_ID);
+
+            sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+            if (!sbi_xact) {
+                /* CLIENT_WAIT timer could remove SBI transaction
+                 * before receiving SBI message */
+                ogs_error("SBI transaction has already been removed [%d]",
+                        sbi_xact_id);
+                break;
+            }
+
+            sbi_object_id = sbi_xact->sbi_object_id;
+            state = sbi_xact->state;
+
+            ogs_sbi_xact_remove(sbi_xact);
+
+            /* the answer to the Create of an Area Of Interest subscription; the PDU session may be gone, and then the
+             * subscription the AMF created is ended */
+            smf_mbs_aoi_handle_response(smf_sess_find_by_id(sbi_object_id), state, &sbi_message);
             break;
 
         case OpenAPI_service_name_namf_mt:

@@ -805,10 +805,14 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
         }
         if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
             smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+            /* the SMF subscribes at the AMF to the UE moving in or out of the MBS service area(s) of the session.
+             * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+            smf_mbs_aoi_joined(sess, mbs_sess);
             ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
                     smf_ue->supi, sess->psi, mbs_sess->index);
         } else {
             smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+            smf_mbs_aoi_left(sess, mbs_sess->tmgi);
             ogs_info("[%s:%d] MBS Session[%d]: left",
                     smf_ue->supi, sess->psi, mbs_sess->index);
         }
