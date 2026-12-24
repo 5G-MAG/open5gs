@@ -834,6 +834,18 @@ int ogs_dbi_subscription_data(char *supi,
                 ogs_error("[%s] Cannot read %s", supi,
                         OGS_QMC_CONFIG_INFO_STRING);
             }
+        } else if (!strcmp(key, OGS_MBSR_OPERATION_ALLOWED_STRING) &&
+                BSON_ITER_HOLDS_DOCUMENT(&iter)) {
+            char *json = ogs_dbi_read_json_document(&iter);
+
+            if (json) {
+                if (subscription_data->mbsr_operation_allowed)
+                    ogs_free(subscription_data->mbsr_operation_allowed);
+                subscription_data->mbsr_operation_allowed = json;
+            } else {
+                ogs_error("[%s] Cannot read %s", supi,
+                        OGS_MBSR_OPERATION_ALLOWED_STRING);
+            }
         } else if (!strcmp(key, OGS_MME_HOST_STRING) &&
             BSON_ITER_HOLDS_UTF8(&iter)) {
             utf8 = bson_iter_utf8(&iter, &length);
@@ -860,6 +872,30 @@ out:
     ogs_free(supi_id);
 
     return rv;
+}
+
+char *ogs_dbi_read_json_document(bson_iter_t *iter)
+{
+    const uint8_t *doc_data = NULL;
+    uint32_t doc_len = 0;
+    bson_t doc;
+    char *json = NULL, *text = NULL;
+
+    ogs_assert(iter);
+
+    if (!BSON_ITER_HOLDS_DOCUMENT(iter))
+        return NULL;
+
+    bson_iter_document(iter, &doc_len, &doc_data);
+    if (!bson_init_static(&doc, doc_data, doc_len) ||
+            !(json = bson_as_relaxed_extended_json(&doc, NULL)))
+        return NULL;
+
+    text = ogs_strdup(json);
+    ogs_assert(text);
+    bson_free(json);
+
+    return text;
 }
 
 void ogs_dbi_read_mbs_allowed_session_id(bson_iter_t *iter,

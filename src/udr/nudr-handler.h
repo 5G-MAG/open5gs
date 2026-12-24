@@ -39,6 +39,13 @@ bool udr_nudr_dr_handle_policy_data(
 bool udr_nudr_dr_handle_application_data(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 
+/*
+ * The MbsrOperationAllowed of the Access and Mobility Subscription data of a UE, from the JSON text that the subscriber document holds
+ * (ogs_subscription_data_t.mbsr_operation_allowed); NULL when there is none or the text is not an MbsrOperationAllowed. To be freed
+ * with OpenAPI_mbsr_operation_allowed_free().
+ */
+OpenAPI_mbsr_operation_allowed_t *udr_mbsr_operation_allowed(const char *supi, const char *json);
+
 #ifdef __cplusplus
 }
 #endif

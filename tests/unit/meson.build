@@ -222,6 +222,14 @@ udr_iptv_config_unit_exe = executable('udr-iptv-config',
 
 test('udr-iptv-config', udr_iptv_config_unit_exe, is_parallel : false, suite: 'unit')
 
+udr_mbsr_operation_allowed_unit_exe = executable('udr-mbsr-operation-allowed',
+    sources : files('udr-mbsr-operation-allowed-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : [libudr_dep, libdbi_dep])
+
+test('udr-mbsr-operation-allowed', udr_mbsr_operation_allowed_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_inactive_unit_exe = executable('amf-inactive',
     sources : files('amf-inactive-test.c'),
     include_directories : include_directories('../../src/amf'),
