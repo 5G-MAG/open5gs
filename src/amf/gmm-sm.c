@@ -1040,6 +1040,17 @@ void gmm_state_registered(ogs_fsm_t *s, amf_event_t *e)
                     ogs_time_from_sec(amf_self()->time.t3512.value + 240));
             break;
 
+        case AMF_TIMER_MBSR_DEREGISTRATION:
+            /* The time that the AMF waited for the NG-RAN node to complete the operation for the MBSR that is not
+             * authorized is over, the AMF deregisters the MBSR and releases the NAS signalling connection.
+             * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+            ogs_info("[%s] MBSR: the time for the NG-RAN node is over, Network-initiated Deregistration",
+                    amf_ue->supi);
+            r = gmm_mbsr_deregister(amf_ue);
+            if (r != OGS_OK)
+                ogs_warn("[%s] MBSR: the UE is not connected, not deregistered", amf_ue->supi);
+            break;
+
         case AMF_TIMER_IMPLICIT_DEREGISTRATION:
 
             /*

@@ -202,6 +202,17 @@ int amf_nudm_sdm_handle_provisioned(
             }
         }
 
+        if (amf_ue_mbsr_registration_refused(amf_ue)) {
+            ogs_error("[%s] Registration rejected: the PLMN does not allow the MBSR-UE that is not authorized",
+                    amf_ue->supi);
+            r = nas_5gs_send_gmm_reject(
+                    ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue,
+                    amf_self()->mbsr.reject_cause);
+            ogs_expect(r == OGS_OK);
+            ogs_assert(r != OGS_ERROR);
+            return OGS_ERROR;
+        }
+
         if (amf_update_allowed_nssai(amf_ue) == false) {
             ogs_error("No Allowed-NSSAI");
             r = nas_5gs_send_gmm_reject(

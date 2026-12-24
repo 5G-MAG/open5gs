@@ -134,6 +134,24 @@ typedef struct amf_context_s {
      * session it served (TS 23.527 V18.6.0 cl. 8.3.3, optional to support); false unless configured. */
     bool            mbs_report_ng_ran_failure;
 
+    /* amf.mbsr: the operator configuration of the MBSR authorization (TS 23.501 V19.9.0 cl. 5.35A.4); the defaults are
+     * set in amf_context_init(). */
+    struct {
+        /* how the MBSR is told that its authorization changed: UE Configuration Update (default) or Deregistration */
+        enum {
+            AMF_MBSR_UPDATE_BY_CONFIGURATION_UPDATE = 0,
+            AMF_MBSR_UPDATE_BY_DEREGISTRATION,
+        } update;
+        /* whether the PLMN allows an MBSR-UE that is not authorized as MBSR to be registered, and to remain registered */
+        bool        register_not_authorized;
+        /* the 5GMM cause of the Registration Reject, and of the Deregistration without re-registration required, for
+         * an MBSR-UE that the PLMN does not allow */
+        int         reject_cause;
+        /* seconds that the AMF waits for the NG-RAN node to complete the operation for a non-authorized MBSR before it
+         * deregisters the MBSR */
+        int         deregistration_delay;
+    } mbsr;
+
     /* Generator for unique identification */
     uint64_t        amf_ue_ngap_id; /* amf_ue_ngap_id generator */
 
@@ -414,6 +432,7 @@ struct amf_ue_s {
         bool node;
         int indicated;      /* the MBSRAI that the UE has last been told (AMF_MBSR_*) */
         bool tell_ran;      /* the DOWNLINK NAS TRANSPORT that is built carries the status to the NG-RAN node too */
+        bool deregistering; /* the NG-RAN node has been told of the new status and the AMF waits to deregister the MBSR */
         OpenAPI_mbsr_operation_allowed_t *operation_allowed; /* the data as the subscription (or the old AMF) gave them */
     } mbsr;
 
@@ -701,6 +720,7 @@ struct amf_ue_s {
         CLEAR_AMF_UE_TIMER((__aMF)->t3570); \
         CLEAR_AMF_UE_TIMER((__aMF)->mobile_reachable); \
         CLEAR_AMF_UE_TIMER((__aMF)->implicit_deregistration); \
+        CLEAR_AMF_UE_TIMER((__aMF)->mbsr_deregistration); \
     } while(0);
 #define CLEAR_AMF_UE_TIMER(__aMF_UE_TIMER) \
     do { \
@@ -715,7 +735,7 @@ struct amf_ue_s {
         ogs_pkbuf_t     *pkbuf;
         ogs_timer_t     *timer;
         uint32_t        retry_count;;
-    } t3513, t3522, t3550, t3555, t3560, t3570, mobile_reachable, implicit_deregistration;
+    } t3513, t3522, t3550, t3555, t3560, t3570, mobile_reachable, implicit_deregistration, mbsr_deregistration;
 
     /* UE Radio Capability */
     OCTET_STRING_t  ueRadioCapability;
@@ -1548,6 +1568,9 @@ void amf_ue_set_mbsr_operation_allowed(
         amf_ue_t *amf_ue, OpenAPI_mbsr_operation_allowed_t *mbsr_operation_allowed);
 /* The MBSR authorization of the UE, for the UE that indicated itself as a mobile IAB node on its NG connection */
 int amf_ue_mbsr_authorization(amf_ue_t *amf_ue);
+/* Whether the Registration of the UE is rejected because it is an MBSR that is not authorized and the PLMN, by the
+ * operator configuration, does not allow such an MBSR-UE to be registered */
+bool amf_ue_mbsr_registration_refused(amf_ue_t *amf_ue);
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai);
 

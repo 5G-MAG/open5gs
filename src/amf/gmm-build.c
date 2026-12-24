@@ -171,6 +171,9 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
      * Basis: 3GPP TS 24.501 V19.9.0, clause 5.5.1.2.4. */
     mbsrai = amf_ue_mbsr_authorization(amf_ue);
     amf_ue->mbsr.indicated = mbsrai;
+    /* the MBSR registered again: it has the new status, the AMF does not wait to deregister it any more */
+    amf_ue->mbsr.deregistering = false;
+    CLEAR_AMF_UE_TIMER(amf_ue->mbsr_deregistration);
     if (mbsrai != AMF_MBSR_NO_INFORMATION) {
         registration_accept->presencemask |=
             OGS_NAS_5GS_REGISTRATION_ACCEPT_FEATURE_AUTHORIZATION_INDICATION_PRESENT;

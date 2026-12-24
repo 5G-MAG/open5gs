@@ -62,6 +62,10 @@ int gmm_handle_ul_nas_transport(
 /* Tells a UE operating as an MBSR, in a CONFIGURATION UPDATE COMMAND, that its MBSR authorization changed */
 int gmm_update_mbsr_authorization(amf_ue_t *amf_ue);
 
+/* Deregisters an MBSR the authorization of which changed or is not allowed, with or without the re-registration required
+ * indication as the PLMN allows the MBSR to remain registered, and stops the wait for the NG-RAN node */
+int gmm_mbsr_deregister(amf_ue_t *amf_ue);
+
 #ifdef __cplusplus
 }
 #endif

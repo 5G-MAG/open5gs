@@ -443,6 +443,15 @@ void amf_context_init(void)
     ogs_list_init(&self.ngap_list);
     ogs_list_init(&self.ngap_list6);
 
+    /* The MBSR authorization (amf.mbsr): no clause gives a value of these; the AMF tells the MBSR with the UE
+     * Configuration Update procedure, allows an MBSR-UE that is not authorized as MBSR to be registered, gives it 5GMM
+     * cause #11 (PLMN not allowed) when it does not, and waits 30 seconds for the NG-RAN node before it deregisters
+     * the MBSR. */
+    self.mbsr.update = AMF_MBSR_UPDATE_BY_CONFIGURATION_UPDATE;
+    self.mbsr.register_not_authorized = true;
+    self.mbsr.reject_cause = OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED;
+    self.mbsr.deregistration_delay = 30;
+
     /* Allocate TWICE the pool to check if maximum number of gNBs is reached */
     ogs_pool_init(&amf_gnb_pool, ogs_global_conf()->max.peer*2);
     ogs_pool_init(&amf_ue_pool, ogs_global_conf()->max.ue);
@@ -668,6 +677,40 @@ int amf_context_parse_config(void)
                             self.mbs_reestablish_after = (uint32_t)seconds;
                         } else
                             ogs_warn("unknown key `%s`", mbs_key);
+                    }
+                } else if (!strcmp(amf_key, "mbsr")) {
+                    ogs_yaml_iter_t mbsr_iter;
+                    ogs_yaml_iter_recurse(&amf_iter, &mbsr_iter);
+                    while (ogs_yaml_iter_next(&mbsr_iter)) {
+                        const char *mbsr_key = ogs_yaml_iter_key(&mbsr_iter);
+                        const char *v = ogs_yaml_iter_value(&mbsr_iter);
+                        ogs_assert(mbsr_key);
+                        if (!strcmp(mbsr_key, "update")) {
+                            if (v && !strcmp(v, "configuration_update"))
+                                self.mbsr.update = AMF_MBSR_UPDATE_BY_CONFIGURATION_UPDATE;
+                            else if (v && !strcmp(v, "deregistration"))
+                                self.mbsr.update = AMF_MBSR_UPDATE_BY_DEREGISTRATION;
+                            else {
+                                ogs_error("Invalid amf.mbsr.update `%s` in '%s': `configuration_update` or "
+                                        "`deregistration`", v ? v : "", ogs_app()->file);
+                                return OGS_ERROR;
+                            }
+                        } else if (!strcmp(mbsr_key, "register_not_authorized")) {
+                            self.mbsr.register_not_authorized = ogs_yaml_iter_bool(&mbsr_iter);
+                        } else if (!strcmp(mbsr_key, "reject_cause")) {
+                            if (v) self.mbsr.reject_cause = atoi(v);
+                        } else if (!strcmp(mbsr_key, "deregistration_delay")) {
+                            char *end = NULL;
+                            unsigned long seconds = (v && *v && *v != '-') ? strtoul(v, &end, 10) : 0;
+
+                            if (!v || !*v || *v == '-' || *end || seconds > 86400) {
+                                ogs_error("Invalid amf.mbsr.deregistration_delay `%s` in '%s': a number of seconds, "
+                                        "at most 86400", v ? v : "", ogs_app()->file);
+                                return OGS_ERROR;
+                            }
+                            self.mbsr.deregistration_delay = (int)seconds;
+                        } else
+                            ogs_warn("unknown key `%s`", mbsr_key);
                     }
                 } else if (!strcmp(amf_key, "ngap")) {
                     ogs_yaml_iter_t ngap_iter;
@@ -2111,6 +2154,15 @@ amf_ue_t *amf_ue_add(ran_ue_t *ran_ue)
         return NULL;
     }
     amf_ue->implicit_deregistration.pkbuf = NULL;
+    amf_ue->mbsr_deregistration.timer = ogs_timer_add(
+            ogs_app()->timer_mgr, amf_timer_mbsr_deregistration_expire,
+            OGS_UINT_TO_POINTER(amf_ue->id));
+    if (!amf_ue->mbsr_deregistration.timer) {
+        ogs_error("ogs_timer_add() failed");
+        ogs_pool_id_free(&amf_ue_pool, amf_ue);
+        return NULL;
+    }
+    amf_ue->mbsr_deregistration.pkbuf = NULL;
 
     /* SBI Type */
     amf_ue->sbi.type = OGS_SBI_OBJ_UE_TYPE;
@@ -2239,6 +2291,7 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     ogs_timer_delete(amf_ue->t3570.timer);
     ogs_timer_delete(amf_ue->mobile_reachable.timer);
     ogs_timer_delete(amf_ue->implicit_deregistration.timer);
+    ogs_timer_delete(amf_ue->mbsr_deregistration.timer);
 
     /* Free SBI object memory */
     if (ogs_list_count(&amf_ue->sbi.xact_list))
@@ -3048,6 +3101,17 @@ int amf_ue_mbsr_authorization(amf_ue_t *amf_ue)
     if (amf_ue->mbsr.allowed && (!amf_ue->mbsr.restricted || mbsr_restriction_holds(amf_ue)))
         return AMF_MBSR_AUTHORIZED;
     return AMF_MBSR_NOT_AUTHORIZED;
+}
+
+bool amf_ue_mbsr_registration_refused(amf_ue_t *amf_ue)
+{
+    ogs_assert(amf_ue);
+
+    /* The Registration of an MBSR-UE that the PLMN does not allow is rejected, instead of accepted with the MBSR
+     * authorization indication (not authorized).
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+    return amf_ue_mbsr_authorization(amf_ue) == AMF_MBSR_NOT_AUTHORIZED &&
+            !amf_self()->mbsr.register_not_authorized;
 }
 
 void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)

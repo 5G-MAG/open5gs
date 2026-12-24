@@ -323,3 +323,21 @@ amf:
 #    restoration: amf
 #    reestablish_after: 60    # an example, not a default
 #    report_ng_ran_failure: true
+#
+#  o Mobile base station relay (MBSR): what the operator configures of the MBSR authorization (TS 23.501 clause 5.35A.4).
+#    No document gives a value; the ones shown are the defaults.
+#      update: how the MBSR is told that its authorization changed: configuration_update (the UE Configuration Update
+#        procedure) or deregistration (the Deregistration with the re-registration required indication; for an MBSR
+#        that is no longer authorized the NG-RAN node is told first, with the UE Context Modification).
+#      register_not_authorized: whether the PLMN allows an MBSR that is not authorized as MBSR to be registered, and to
+#        remain registered. With false the AMF rejects its Registration, and deregisters it without the
+#        re-registration required indication when its authorization is withdrawn.
+#      reject_cause: the 5GMM cause of that Registration Reject and of that Deregistration (11, PLMN not allowed).
+#      deregistration_delay: the seconds that the AMF waits for the NG-RAN node to complete the operation for a
+#        non-authorized MBSR (the UE CONTEXT RELEASE REQUEST of the NG-RAN node ends the wait) before it deregisters the
+#        MBSR.
+#  mbsr:
+#    update: configuration_update
+#    register_not_authorized: true
+#    reject_cause: 11
+#    deregistration_delay: 30

@@ -23,6 +23,8 @@
 #include "nas-path.h"
 #include "sbi-path.h"
 #include "namf-evts.h"
+#include "namf-handler.h"
+#include "ngap-build.h"
 
 #include "gmm-handler.h"
 
@@ -1926,6 +1928,28 @@ static uint8_t gmm_cause_from_access_control(ogs_plmn_id_t *plmn_id)
     return OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED;
 }
 
+int gmm_mbsr_deregister(amf_ue_t *amf_ue)
+{
+    OpenAPI_deregistration_reason_e reason = OpenAPI_deregistration_reason_REREGISTRATION_REQUIRED;
+    ogs_nas_5gmm_cause_t cause = 0;
+
+    ogs_assert(amf_ue);
+
+    /* The MBSR that is not authorized and that the PLMN does not allow to remain registered is deregistered without the
+     * re-registration required indication, the one that is allowed to operate as a UE, or that has become allowed to
+     * operate as an MBSR, with it.
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 5.5.2.3.1. */
+    if (!amf_self()->mbsr.register_not_authorized &&
+            amf_ue_mbsr_authorization(amf_ue) == AMF_MBSR_NOT_AUTHORIZED) {
+        reason = OpenAPI_deregistration_reason_SUBSCRIPTION_WITHDRAWN;
+        cause = amf_self()->mbsr.reject_cause;
+    }
+
+    amf_ue->mbsr.deregistering = false;
+    CLEAR_AMF_UE_TIMER(amf_ue->mbsr_deregistration);
+    return amf_namf_network_initiated_deregistration(amf_ue, reason, cause);
+}
+
 int gmm_update_mbsr_authorization(amf_ue_t *amf_ue)
 {
     gmm_configuration_update_command_param_t param;
@@ -1941,6 +1965,33 @@ int gmm_update_mbsr_authorization(amf_ue_t *amf_ue)
     mbsrai = amf_ue_mbsr_authorization(amf_ue);
     if (mbsrai == AMF_MBSR_NO_INFORMATION || mbsrai == amf_ue->mbsr.indicated)
         return OGS_OK;
+    if (amf_ue->mbsr.deregistering)
+        return OGS_OK;
+
+    /* The Deregistration is used when the operator has configured it, and when the PLMN does not allow the MBSR to
+     * remain registered. For an MBSR that is no longer authorized the NG-RAN node is told first with the UE Context
+     * Modification and has time to hand over the UEs of the MBSR; the AMF deregisters the MBSR when the NG-RAN node
+     * asks to release the UE context for it, or when the time configured is over. The MBSR that has become authorized
+     * is told when it registers again.
+     * Basis: 3GPP TS 23.501 V19.9.0, clause 5.35A.4. */
+    if (amf_self()->mbsr.update == AMF_MBSR_UPDATE_BY_DEREGISTRATION ||
+            (!amf_self()->mbsr.register_not_authorized && mbsrai == AMF_MBSR_NOT_AUTHORIZED)) {
+        ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+        if (mbsrai == AMF_MBSR_NOT_AUTHORIZED && amf_ue->mbsr.indicated == AMF_MBSR_AUTHORIZED && ran_ue) {
+            ogs_pkbuf_t *ngapbuf = ngap_build_ue_context_modification_request(amf_ue);
+
+            ogs_assert(ngapbuf);
+            r = ngap_send_to_ran_ue(ran_ue, ngapbuf);
+            if (r != OGS_OK)
+                return r;
+            amf_ue->mbsr.deregistering = true;
+            ogs_timer_start(amf_ue->mbsr_deregistration.timer,
+                    ogs_time_from_sec(amf_self()->mbsr.deregistration_delay));
+            return OGS_OK;
+        }
+        return gmm_mbsr_deregister(amf_ue);
+    }
 
     memset(&param, 0, sizeof(param));
     param.mbsrai = mbsrai;
