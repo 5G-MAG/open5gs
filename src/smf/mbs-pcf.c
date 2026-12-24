@@ -494,8 +494,10 @@ bool smf_mbs_pcf_create_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
     ogs_assert(stream);
 
     if (!pcf_send(mbs_sess, SMF_MBS_PCF_OP_CREATE, stream, smf_npcf_mbspolicycontrol_build_create, NULL)) {
+        /* A PCF that cannot be reached is a target NF that is not reachable, the response names that cause.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot discover",
-                "MBS Session Create failed, no PCF could be reached for the MBS policy", NULL);
+                "MBS Session Create failed, no PCF could be reached for the MBS policy", "TARGET_NF_NOT_REACHABLE");
         return false;
     }
     return true;
@@ -786,8 +788,11 @@ bool smf_mbs_pcf_update_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
                 service_info ? (void *)serv_info_json : NULL)) {
         ogs_free(mbs_sess->pcf_patch_json);
         mbs_sess->pcf_patch_json = NULL;
+        /* A PCF that cannot be reached is a target NF that is not reachable, the response names that cause.
+         * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot discover",
-                "Requested MBS Session Update failed, no PCF could be reached for the MBS policy", NULL);
+                "Requested MBS Session Update failed, no PCF could be reached for the MBS policy",
+                "TARGET_NF_NOT_REACHABLE");
         return false;
     }
     return true;
@@ -1108,9 +1113,12 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
 
     switch (op) {
     case SMF_MBS_PCF_OP_CREATE:
-        if (stream)
+        if (stream) {
+            /* A PCF that cannot be reached is a target NF that is not reachable, the response names that cause.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot receive SBI message",
-                    "MBS Session Create failed, the PCF did not answer", NULL);
+                    "MBS Session Create failed, the PCF did not answer", "TARGET_NF_NOT_REACHABLE");
+        }
         smf_mbs_sess_release(mbs_sess);
         break;
     case SMF_MBS_PCF_OP_UPDATE:
@@ -1118,9 +1126,12 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
             ogs_free(mbs_sess->pcf_patch_json);
             mbs_sess->pcf_patch_json = NULL;
         }
-        if (stream)
+        if (stream) {
+            /* A PCF that cannot be reached is a target NF that is not reachable, the response names that cause.
+             * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL, "Cannot receive SBI message",
-                    "Requested MBS Session Update failed, the PCF did not answer", NULL);
+                    "Requested MBS Session Update failed, the PCF did not answer", "TARGET_NF_NOT_REACHABLE");
+        }
         if (retrieve_after_timeout)
             smf_mbs_pcf_retrieve_send(mbs_sess);
         break;

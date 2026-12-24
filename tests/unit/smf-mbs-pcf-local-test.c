@@ -141,6 +141,61 @@ bool __wrap_ogs_sbi_send_request_to_client(ogs_sbi_client_t *client, ogs_sbi_cli
     return true;
 }
 
+/* The stream of the request of the consumer, and the answer that the MB-SMF gives on it */
+typedef struct fake_stream_s {
+    ogs_sbi_stream_common_t common;     /* must come first: the SBI code reads the stream as this */
+    bool open;
+    int status;
+    char *title;
+    char *cause;
+} fake_stream_t;
+
+static fake_stream_t fake_streams[8];
+static int num_fake_streams;
+
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause);
+ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream);
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
+
+static fake_stream_t *new_stream(void)
+{
+    fake_stream_t *stream = &fake_streams[num_fake_streams];
+
+    ogs_assert(num_fake_streams < 8);
+    memset(stream, 0, sizeof(*stream));
+    stream->common.id = ++num_fake_streams;
+    stream->common.server = ogs_list_first(&ogs_sbi_self()->server_list);
+    stream->open = true;
+    return stream;
+}
+
+ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream)
+{
+    return ((fake_stream_t *)stream)->common.id;
+}
+
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
+{
+    if (id < 1 || id > (ogs_pool_id_t)num_fake_streams || !fake_streams[id - 1].open)
+        return NULL;
+    return &fake_streams[id - 1];
+}
+
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause)
+{
+    fake_stream_t *s = (fake_stream_t *)stream;
+
+    (void)message;
+    (void)detail;
+    s->open = false;
+    s->status = status;
+    s->title = title ? ogs_strdup(title) : NULL;
+    s->cause = cause ? ogs_strdup(cause) : NULL;
+    return true;
+}
+
 static void sent_clear(void)
 {
     int i;
@@ -365,6 +420,53 @@ static void test_c64f90fdfbb2_the_retrieval_after_a_timeout_is_configured(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/*
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “Protocol and application errors common to several 5GC SBI API specifications for which the NF shall include in the HTTP response content a "ProblemDetails" data structure or application specific error data structure with the "cause" attribute indicating corresponding error are listed in table 5.2.7.2-1.” The table lists TARGET_NF_NOT_REACHABLE with 504 Gateway Timeout (case c589b1b78d9e).
+ */
+static void test_c589b1b78d9e_the_504_for_a_pcf_that_does_not_answer_names_its_cause(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    fake_stream_t *stream;
+
+    /* the Create of the MBS session: the PCF gives no answer in time */
+    mbs_sess = session_with_policy();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_pcf_configure_local("local", "http://127.0.0.1:7791"));
+    stream = new_stream();
+    sent_clear();
+    CHECK(smf_mbs_pcf_create_send(mbs_sess, (ogs_sbi_stream_t *)stream));
+    CHECK(num_sent == 1);
+    smf_mbs_pcf_timeout(mbs_sess->id, mbs_sess->pcf_serial);
+    CHECK(stream->status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
+    CHECK_STR("TARGET_NF_NOT_REACHABLE", stream->cause);
+
+    /* the Update of the MBS session: the same */
+    mbs_sess = session_with_policy();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    stream = new_stream();
+    mbs_sess->pcf_pending = SMF_MBS_PCF_OP_UPDATE;
+    mbs_sess->pcf_stream_id = ogs_sbi_id_from_stream((ogs_sbi_stream_t *)stream);
+    smf_mbs_pcf_timeout(mbs_sess->id, mbs_sess->pcf_serial);
+    CHECK(stream->status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
+    CHECK_STR("TARGET_NF_NOT_REACHABLE", stream->cause);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* no PCF can be reached for the Create: the request cannot be sent */
+    mbs_sess = session_with_policy();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(smf_mbs_pcf_configure_local("nrf", NULL));
+    stream = new_stream();
+    if (!smf_mbs_pcf_create_send(mbs_sess, (ogs_sbi_stream_t *)stream)) {
+        CHECK(stream->status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
+        CHECK_STR("TARGET_NF_NOT_REACHABLE", stream->cause);
+    }
+    smf_mbs_sess_release(mbs_sess);
+    sent_clear();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -375,6 +477,7 @@ int main(void)
     test_c9adc933e81e_the_pcf_is_locally_configured();
     test_c64f90fdfbb2_the_mb_smf_retrieves_the_individual_mbs_policy();
     test_c64f90fdfbb2_the_retrieval_after_a_timeout_is_configured();
+    test_c589b1b78d9e_the_504_for_a_pcf_that_does_not_answer_names_its_cause();
 
     printf("smf-mbs-pcf-local: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
