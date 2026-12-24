@@ -952,8 +952,8 @@ static bool send_mbs_broadcast_context_status_notify(
         amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
         bool released_ind, const amf_gnb_t *ngran_gnb, OpenAPI_ngran_failure_indication_e indication)
 {
-    bool rc;
-    ogs_sbi_request_t *request = NULL;
+    bool rc = true;
+    int i;
 
     ogs_assert(mbs_context);
 
@@ -962,18 +962,26 @@ static bool send_mbs_broadcast_context_status_notify(
         return false;
     }
 
-    request = amf_namf_build_mbs_broadcast_context_status_notify_event(
-            mbs_context, n2_info_list, operation_status, released_ind, ngran_gnb, indication);
-    if (!request) {
-        ogs_error("amf_namf_build_mbs_broadcast_context_status_notify_event() failed");
-        return false;
+    /* a notification is for one Area Session ID: a context that has several is notified for each of them, with the same
+     * content, as the response of a NG-RAN node does not say which area it is for
+     * Basis: 3GPP TS 29.518 V19.8.0, clause 5.6.2.5. */
+    for (i = 0; i < amf_namf_mbs_notify_area_count(mbs_context); i++) {
+        ogs_sbi_request_t *request = amf_namf_build_mbs_broadcast_context_status_notify_area(
+                mbs_context, n2_info_list, operation_status, released_ind, ngran_gnb, indication, i);
+
+        if (!request) {
+            ogs_error("amf_namf_build_mbs_broadcast_context_status_notify_area() failed");
+            rc = false;
+            continue;
+        }
+
+        if (!ogs_sbi_send_request_to_client(mbs_context->notify_client, client_notify_cb, request, NULL)) {
+            ogs_error("MBS Broadcast ContextStatusNotify: the request was not sent");
+            rc = false;
+        }
+
+        ogs_sbi_request_free(request);
     }
-
-    rc = ogs_sbi_send_request_to_client(
-            mbs_context->notify_client, client_notify_cb, request, NULL);
-    ogs_expect(rc == true);
-
-    ogs_sbi_request_free(request);
 
     return rc;
 }

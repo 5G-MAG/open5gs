@@ -2320,17 +2320,27 @@ static void test_ngap_arm_several_areas(void)
         ogs_pkbuf_free(request);
     }
 
-    /* with several Area Session IDs a notification cannot name one: areaSessionId (0..1) is left out */
+    /* with several Area Session IDs a notification is for one of them: the first by default, the one with the index asked for
+     * otherwise (the sender notifies for each; case d2ad3d471538); the TS 29.518 V19.8.0 clause 6.5.6.2.4 areaSessionId (0..1)
+     * is always present for a location dependent session */
     {
         ogs_list_t infos;
         ogs_sbi_request_t *notify;
 
         ogs_list_init(&infos);
         ctx.notify_uri = (char *)"http://127.0.0.30:9999/notify";
+        CHECK(amf_namf_mbs_notify_area_count(&ctx) == 3);
         notify = amf_namf_build_mbs_broadcast_context_status_notify(&ctx, &infos, OpenAPI_operation_status_NULL, false, NULL);
         CHECK(notify != NULL);
         if (notify) {
-            CHECK(strstr(body_of(notify), "areaSessionId") == NULL);
+            CHECK(strstr(body_of(notify), "\"areaSessionId\":7") != NULL);
+            ogs_sbi_request_free(notify);
+        }
+        notify = amf_namf_build_mbs_broadcast_context_status_notify_area(&ctx, &infos, OpenAPI_operation_status_NULL, false,
+                NULL, OpenAPI_ngran_failure_indication_NG_RAN_REQUIRED_RELEASE, 1);
+        CHECK(notify != NULL);
+        if (notify) {
+            CHECK(strstr(body_of(notify), "\"areaSessionId\":300") != NULL);
             ogs_sbi_request_free(notify);
         }
     }
