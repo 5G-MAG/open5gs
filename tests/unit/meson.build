@@ -207,6 +207,15 @@ smf_mbs_mobility_unit_exe = executable('smf-mbs-mobility',
 
 test('smf-mbs-mobility', smf_mbs_mobility_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_redirect_unit_exe = executable('smf-mbs-redirect',
+    sources : files('smf-mbs-redirect-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-redirect', smf_mbs_redirect_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_pcc_unit_exe = executable('smf-mbs-pcc',
     sources : files('smf-mbs-pcc-test.c'),
     include_directories : include_directories('../../src/smf'),
