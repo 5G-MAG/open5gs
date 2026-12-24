@@ -582,6 +582,32 @@ bool smf_nsmf_handle_create_sm_context(
     return true;
 }
 
+/*
+ * The AMF gives the S-NSSAI for the serving PLMN after an EPS to 5GS mobility registration: the session keeps it and the UP function is told.
+ * Basis: 3GPP TS 29.502 V19.8.0, clause 6.1.6.2.4; 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+static void update_s_nssai(smf_sess_t *sess, OpenAPI_snssai_t *sNssai)
+{
+    ogs_s_nssai_t s_nssai;
+
+    ogs_assert(sess);
+    ogs_assert(sNssai);
+
+    s_nssai.sst = sNssai->sst;
+    s_nssai.sd = ogs_s_nssai_sd_from_string(sNssai->sd);
+
+    if (s_nssai.sst == sess->s_nssai.sst && s_nssai.sd.v == sess->s_nssai.sd.v)
+        return;
+
+    smf_metrics_inst_by_slice_add(&sess->serving_plmn_id, &sess->s_nssai, SMF_METR_GAUGE_SM_SESSIONNBR, -1);
+    sess->s_nssai = s_nssai;
+    smf_metrics_inst_by_slice_add(&sess->serving_plmn_id, &sess->s_nssai, SMF_METR_GAUGE_SM_SESSIONNBR, 1);
+
+    /* a PFCP session that is not established yet gets the new S-NSSAI in its Establishment Request */
+    if (sess->pfcp_node && sess->upf_n4_seid && !sess->epc)
+        ogs_assert(OGS_OK == smf_5gc_pfcp_send_s_nssai_update_request(sess));
+}
+
 bool smf_nsmf_handle_update_sm_context(
     smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
@@ -662,6 +688,22 @@ bool smf_nsmf_handle_update_sm_context(
     sess->nsmf_param.gmm_cause =
         SmContextUpdateData->_5g_mm_cause_value;
     sess->nsmf_param.cause = SmContextUpdateData->cause;
+
+    if (SmContextUpdateData->s_nssai) {
+        update_s_nssai(sess, SmContextUpdateData->s_nssai);
+
+        /* an update that only gives the S-NSSAI has nothing else to do */
+        if (!SmContextUpdateData->n1_sm_msg && !SmContextUpdateData->n2_sm_info &&
+                !SmContextUpdateData->up_cnx_state && !SmContextUpdateData->ho_state &&
+                !(SmContextUpdateData->is_release == true && SmContextUpdateData->release == true) &&
+                !SmContextUpdateData->serving_nf_id) {
+            memset(&sendmsg, 0, sizeof(sendmsg));
+            response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+            ogs_assert(response);
+            ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+            return true;
+        }
+    }
 
     if (SmContextUpdateData->n1_sm_msg) {
         n1SmMsg = SmContextUpdateData->n1_sm_msg;

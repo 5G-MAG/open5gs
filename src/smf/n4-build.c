@@ -678,6 +678,43 @@ ogs_pkbuf_t *smf_n4_build_qos_flow_to_modify_list(
 }
 
 /*
+ * The S-NSSAI of the PDU session changed after the UP function was given the first one: a request that has the S-NSSAI IE alone.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+ogs_pkbuf_t *smf_n4_build_s_nssai_update_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_s_nssai_t s_nssai;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    /* the SD with its most significant octet first (TS 29.244 clauses 7.1 and 8.2.176), as in the establishment */
+    s_nssai.sst = sess->s_nssai.sst;
+    s_nssai.sd = ogs_htobe24(sess->s_nssai.sd);
+    req->s_nssai.presence = 1;
+    req->s_nssai.len = 4;
+    req->s_nssai.data = &s_nssai;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
  * The usage monitoring control instances of the PCF (TS 29.512 V19.7.0 clause 4.2.4.10) at the UP function: Create URR for an
  * instance it does not have, Update PDR for the PDRs that report to it, Update URR for new thresholds, and Query URR (one in a
  * message) when the PCF asks for the usage (TS 29.244 clause 7.5.4.4).

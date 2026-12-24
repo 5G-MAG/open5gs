@@ -360,6 +360,14 @@ void smf_5gc_n4_handle_session_modification_response(
         return;
     }
 
+    /* The S-NSSAI of the session: nothing to read in the answer */
+    if (flags & SMF_PFCP_MODIFY_S_NSSAI) {
+        ogs_pfcp_xact_commit(xact);
+        if (rsp->cause.presence && rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+            ogs_warn("PFCP Cause [%d] : S-NSSAI not accepted", rsp->cause.u8);
+        return;
+    }
+
     /* A Session Reporting Rule for QoS monitoring: nothing to read in the answer */
     if (flags & OGS_PFCP_MODIFY_QOS_MONITORING) {
         ogs_pfcp_xact_commit(xact);

@@ -730,6 +730,33 @@ int smf_5gc_pfcp_send_usage_monitoring_request(smf_sess_t *sess)
     return rv;
 }
 
+/*
+ * The new S-NSSAI of the PDU session goes to the UP function that was given the first one, in a Session Modification Request of its own.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+int smf_5gc_pfcp_send_s_nssai_update_request(smf_sess_t *sess)
+{
+    int rv;
+    ogs_pfcp_xact_t *xact = NULL;
+
+    ogs_assert(sess);
+
+    xact = ogs_pfcp_xact_local_create(
+            sess->pfcp_node, sess_5gc_timeout, OGS_UINT_TO_POINTER(sess->id));
+    if (!xact) {
+        ogs_error("ogs_pfcp_xact_local_create() failed");
+        return OGS_ERROR;
+    }
+
+    xact->local_seid = sess->smf_n4_seid;
+    xact->modify_flags = SMF_PFCP_MODIFY_S_NSSAI;
+
+    rv = smf_pfcp_send_modify_list(sess, smf_n4_build_s_nssai_update_request, xact, 0);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}
+
 /* The Session Reporting Rule for the QoS monitoring of one flow goes to the UPF in a Session Modification Request of its own */
 int smf_5gc_pfcp_send_qos_monitoring_request(smf_sess_t *sess, smf_bearer_t *qos_flow)
 {

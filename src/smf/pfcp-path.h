@@ -46,6 +46,13 @@ int smf_5gc_pfcp_send_qos_flow_list_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         uint64_t flags, ogs_time_t duration);
 int smf_5gc_pfcp_send_usage_monitoring_request(smf_sess_t *sess);
+
+/*
+ * The S-NSSAI of the session changed: a Session Modification Request of its own carries it to the UP function. The flag is the
+ * SMF's own (xact->modify_flags, bit 62), it is not a PFCP library flag.
+ */
+#define SMF_PFCP_MODIFY_S_NSSAI ((uint64_t)1<<62)
+int smf_5gc_pfcp_send_s_nssai_update_request(smf_sess_t *sess);
 int smf_5gc_pfcp_send_qos_monitoring_request(smf_sess_t *sess, smf_bearer_t *qos_flow);
 int smf_5gc_pfcp_send_l4s_request(smf_sess_t *sess, smf_bearer_t *qos_flow);
 int smf_5gc_pfcp_send_iptv_request(smf_sess_t *sess);
