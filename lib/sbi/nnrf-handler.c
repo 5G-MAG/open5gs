@@ -31,6 +31,9 @@ static bool handle_sepp_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_sepp_info_t *SeppInfo);
 static bool handle_amf_info(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_amf_info_t *AmfInfo);
+static bool handle_tai_scope_info(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e nf_type,
+        OpenAPI_list_t *TaiList, OpenAPI_list_t *TaiRangeList);
 
 void ogs_nnrf_nfm_handle_nf_register(
         ogs_sbi_nf_instance_t *nf_instance, ogs_sbi_message_t *recvmsg)
@@ -367,6 +370,36 @@ bool ogs_nnrf_nfm_handle_nf_profile(
                 handle_amf_info(nf_instance, AmfInfoMap->value) == false)
             return false;
     }
+    /*
+     * The TAIs that an NEF, an NWDAF, a DCCF and an MFAF serve, which the tai-list of a discovery is held against.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    if (NFProfile->nef_info &&
+            handle_tai_scope_info(nf_instance, OpenAPI_nf_type_NEF,
+                NFProfile->nef_info->tai_list, NFProfile->nef_info->tai_range_list) == false)
+        return false;
+    if (NFProfile->nwdaf_info &&
+            handle_tai_scope_info(nf_instance, OpenAPI_nf_type_NWDAF,
+                NFProfile->nwdaf_info->tai_list, NFProfile->nwdaf_info->tai_range_list) == false)
+        return false;
+    OpenAPI_list_for_each(NFProfile->nwdaf_info_list, node) {
+        OpenAPI_map_t *NwdafInfoMap = node->data;
+        OpenAPI_nwdaf_info_t *NwdafInfo = NwdafInfoMap ? NwdafInfoMap->value : NULL;
+
+        if (NwdafInfo &&
+                handle_tai_scope_info(nf_instance, OpenAPI_nf_type_NWDAF,
+                    NwdafInfo->tai_list, NwdafInfo->tai_range_list) == false)
+            return false;
+    }
+    if (NFProfile->dccf_info &&
+            handle_tai_scope_info(nf_instance, OpenAPI_nf_type_DCCF,
+                NFProfile->dccf_info->tai_list, NFProfile->dccf_info->tai_range_list) == false)
+        return false;
+    if (NFProfile->mfaf_info &&
+            handle_tai_scope_info(nf_instance, OpenAPI_nf_type_MFAF,
+                NFProfile->mfaf_info->tai_list, NFProfile->mfaf_info->tai_range_list) == false)
+        return false;
+
     if (NFProfile->scp_info &&
             handle_scp_info(nf_instance, NFProfile->scp_info) == false)
         return false;
@@ -874,6 +907,72 @@ static bool handle_amf_info_guami_list(
 
         ogs_sbi_parse_guami(&guami[*num_of_guami], GuamiItem);
         (*num_of_guami)++;
+    }
+
+    return true;
+}
+
+static bool handle_tai_scope_info(
+        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e nf_type,
+        OpenAPI_list_t *TaiList, OpenAPI_list_t *TaiRangeList)
+{
+    ogs_sbi_nf_info_t *nf_info = NULL;
+    ogs_sbi_tai_scope_info_t *scope = NULL;
+    OpenAPI_lnode_t *node = NULL, *node2 = NULL;
+
+    ogs_assert(nf_instance);
+
+    nf_info = ogs_sbi_nf_info_add(&nf_instance->nf_info_list, nf_type);
+    if (!nf_info) {
+        ogs_error("Failed to add %s nfInfo", OpenAPI_nf_type_ToString(nf_type));
+        return false;
+    }
+    scope = &nf_info->tai_scope;
+
+    OpenAPI_list_for_each(TaiList, node) {
+        OpenAPI_tai_t *TaiItem = node->data;
+
+        if (TaiItem && TaiItem->plmn_id && TaiItem->tac) {
+            ogs_5gs_tai_t *nr_tai = NULL;
+
+            if (scope->num_of_nr_tai >= OGS_MAX_NUM_OF_TAI) {
+                ogs_error("OVERFLOW TaiItem [%d:%d]", scope->num_of_nr_tai, OGS_MAX_NUM_OF_TAI);
+                return false;
+            }
+            nr_tai = &scope->nr_tai[scope->num_of_nr_tai++];
+            ogs_sbi_parse_plmn_id(&nr_tai->plmn_id, TaiItem->plmn_id);
+            nr_tai->tac = ogs_uint24_from_string_hexadecimal(TaiItem->tac);
+        }
+    }
+
+    OpenAPI_list_for_each(TaiRangeList, node) {
+        OpenAPI_tai_range_t *TaiRangeItem = node->data;
+
+        if (TaiRangeItem && TaiRangeItem->plmn_id && TaiRangeItem->tac_range_list) {
+            int range = scope->num_of_nr_tai_range;
+
+            if (range >= OGS_MAX_NUM_OF_TAI) {
+                ogs_error("OVERFLOW TaiRangeItem [%d:%d]", range, OGS_MAX_NUM_OF_TAI);
+                return false;
+            }
+            ogs_sbi_parse_plmn_id(&scope->nr_tai_range[range].plmn_id, TaiRangeItem->plmn_id);
+
+            OpenAPI_list_for_each(TaiRangeItem->tac_range_list, node2) {
+                OpenAPI_tac_range_t *TacRangeItem = node2->data;
+                int tac_index = scope->nr_tai_range[range].num_of_tac_range;
+
+                if (TacRangeItem && TacRangeItem->start && TacRangeItem->end) {
+                    if (tac_index >= OGS_MAX_NUM_OF_TAI) {
+                        ogs_error("OVERFLOW TAI [%d:%d]", tac_index, OGS_MAX_NUM_OF_TAI);
+                        return false;
+                    }
+                    scope->nr_tai_range[range].start[tac_index] = ogs_uint24_from_string_hexadecimal(TacRangeItem->start);
+                    scope->nr_tai_range[range].end[tac_index] = ogs_uint24_from_string_hexadecimal(TacRangeItem->end);
+                    scope->nr_tai_range[range].num_of_tac_range++;
+                }
+            }
+            scope->num_of_nr_tai_range++;
+        }
     }
 
     return true;

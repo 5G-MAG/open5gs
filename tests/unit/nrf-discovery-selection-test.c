@@ -269,6 +269,96 @@ static void test_ce03f27d926b_the_nrf_returns_the_nfs_that_support_all_the_tais(
     ogs_sbi_nf_instance_remove_all();
 }
 
+/* An NF profile as the NF sends it to the NRF, stored in an NF instance of the NRF */
+static ogs_sbi_nf_instance_t *registered_profile(const char *json_text)
+{
+    cJSON *json = cJSON_Parse(json_text);
+    OpenAPI_nf_profile_t *profile = json ? OpenAPI_nf_profile_parseFromJSON(json) : NULL;
+    ogs_sbi_nf_instance_t *stored = NULL;
+
+    if (json)
+        cJSON_Delete(json);
+    CHECK(profile != NULL);
+    if (!profile)
+        return NULL;
+    stored = ogs_sbi_nf_instance_add();
+    CHECK(stored != NULL);
+    if (stored) {
+        ogs_sbi_nf_instance_set_id(stored, profile->nf_instance_id);
+        CHECK(ogs_nnrf_nfm_handle_nf_profile(stored, profile) == true);
+    }
+    OpenAPI_nf_profile_free(profile);
+    return stored;
+}
+
+/*
+ * The tai-list of the discovery is held to the NEFs, NWDAFs, DCCFs and MFAFs as it is to the AMFs and the MB-SMFs: the NRF returns the
+ * ones whose NefInfo, NwdafInfo, DccfInfo and MfafInfo (taiList and taiRangeList) support all the TAIs, and the ones that list none.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF shall return NFs which support all the TAIs in the list.”
+ */
+static void test_ce03f27d926b_the_nrf_applies_the_list_to_nef_nwdaf_dccf_and_mfaf(void)
+{
+    static const char *const head = "{\"nfStatus\":\"REGISTERED\",";
+    ogs_sbi_nf_instance_t *nef, *nwdaf, *nwdaf_listed, *dccf, *mfaf, *nef_no_info;
+    ogs_sbi_discovery_option_t *option;
+    char text[1024];
+
+    snprintf(text, sizeof(text),
+            "%s\"nfType\":\"NEF\",\"nfInstanceId\":\"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c201\","
+            "\"nefInfo\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"},"
+            "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000002\"}]}}", head);
+    nef = registered_profile(text);
+    snprintf(text, sizeof(text),
+            "%s\"nfType\":\"NWDAF\",\"nfInstanceId\":\"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c202\","
+            "\"nwdafInfo\":{\"taiRangeList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"tacRangeList\":[{\"start\":\"000005\",\"end\":\"000009\"}]}]}}", head);
+    nwdaf = registered_profile(text);
+    snprintf(text, sizeof(text),
+            "%s\"nfType\":\"NWDAF\",\"nfInstanceId\":\"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c203\","
+            "\"nwdafInfoList\":{\"1\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"}]},"
+            "\"2\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000002\"}]}}}", head);
+    nwdaf_listed = registered_profile(text);
+    snprintf(text, sizeof(text),
+            "%s\"nfType\":\"DCCF\",\"nfInstanceId\":\"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c204\","
+            "\"dccfInfo\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"000001\"}]}}", head);
+    dccf = registered_profile(text);
+    snprintf(text, sizeof(text),
+            "%s\"nfType\":\"MFAF\",\"nfInstanceId\":\"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c205\",\"mfafInfo\":{}}", head);
+    mfaf = registered_profile(text);
+    snprintf(text, sizeof(text),
+            "%s\"nfType\":\"NEF\",\"nfInstanceId\":\"3f2fa9d4-4ea1-41ed-9a0a-5b3d79f1c206\"}", head);
+    nef_no_info = registered_profile(text);
+
+    /* the TAIs 1 and 2: the NEF serves both, the second NWDAF has them in two NwdafInfo, the first NWDAF serves 5 to 9, the DCCF only 1 */
+    option = option_with_tais(1, 2);
+    CHECK(nef && matched_by(nef, option) == true);
+    CHECK(nwdaf && matched_by(nwdaf, option) == false);
+    CHECK(nwdaf_listed && matched_by(nwdaf_listed, option) == true);
+    CHECK(dccf && matched_by(dccf, option) == false);
+    CHECK(mfaf && matched_by(mfaf, option) == true);
+    CHECK(nef_no_info && matched_by(nef_no_info, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    option = option_with_tais(1, 3);
+    CHECK(nef && matched_by(nef, option) == false);
+    CHECK(nwdaf_listed && matched_by(nwdaf_listed, option) == false);
+    CHECK(dccf && matched_by(dccf, option) == false);
+    CHECK(mfaf && matched_by(mfaf, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    option = option_with_tais(6, 9);
+    CHECK(nwdaf && matched_by(nwdaf, option) == true);
+    CHECK(nef && matched_by(nef, option) == false);
+    ogs_sbi_discovery_option_free(option);
+
+    option = option_with_tais(1, 1);
+    CHECK(dccf && matched_by(dccf, option) == true);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
 /*
  * The supported-features of the discovery are in the request the consumer builds and the NRF reads them from it; they are
  * hexadecimal, as the features of an NF service are.
@@ -688,6 +778,7 @@ int main(void)
     test_ce03f27d926b_the_request_carries_the_tai_list();
     test_ce03f27d926b_the_tai_list_is_an_array_of_tai();
     test_ce03f27d926b_the_nrf_returns_the_nfs_that_support_all_the_tais();
+    test_ce03f27d926b_the_nrf_applies_the_list_to_nef_nwdaf_dccf_and_mfaf();
     test_956c70198c7d_the_request_carries_the_supported_features();
     test_956c70198c7d_the_nrf_returns_the_mb_smf_that_supports_the_feature();
     test_bcd1f5dbe768_the_backup_guamis_of_an_amf_are_kept();

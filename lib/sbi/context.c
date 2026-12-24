@@ -1954,6 +1954,13 @@ void ogs_sbi_nf_info_remove(ogs_list_t *list, ogs_sbi_nf_info_t *nf_info)
             ogs_free(nf_info->mb_upf.supported_pfcp_features);
         nf_info->mb_upf.supported_pfcp_features = NULL;
         break;
+    case OpenAPI_nf_type_NEF:
+    case OpenAPI_nf_type_NWDAF:
+    case OpenAPI_nf_type_DCCF:
+    case OpenAPI_nf_type_MFAF:
+        nf_info->tai_scope.num_of_nr_tai = 0;
+        nf_info->tai_scope.num_of_nr_tai_range = 0;
+        break;
     case OpenAPI_nf_type_SCP:
         scp_info_free(&nf_info->scp);
         break;
@@ -2066,6 +2073,43 @@ bool ogs_sbi_check_amf_info_tai(
             for (j = 0; j < amf_info->nr_tai_range[i].num_of_tac_range; j++) {
                 if (tai->tac.v >= amf_info->nr_tai_range[i].start[j].v &&
                     tai->tac.v <= amf_info->nr_tai_range[i].end[j].v)
+                    return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+bool ogs_sbi_nf_type_has_tai_scope_info(OpenAPI_nf_type_e nf_type)
+{
+    return nf_type == OpenAPI_nf_type_NEF || nf_type == OpenAPI_nf_type_NWDAF ||
+        nf_type == OpenAPI_nf_type_DCCF || nf_type == OpenAPI_nf_type_MFAF;
+}
+
+bool ogs_sbi_check_tai_scope_info_tai(
+        ogs_sbi_tai_scope_info_t *tai_scope, ogs_5gs_tai_t *tai)
+{
+    int i, j;
+
+    ogs_assert(tai_scope);
+    ogs_assert(tai);
+
+    /* The absence of the taiList and the taiRangeList indicates that the NF can be selected for any TAI */
+    if (tai_scope->num_of_nr_tai == 0 && tai_scope->num_of_nr_tai_range == 0)
+        return true;
+
+    for (i = 0; i < tai_scope->num_of_nr_tai; i++) {
+        if (memcmp(&tai->plmn_id, &tai_scope->nr_tai[i].plmn_id, OGS_PLMN_ID_LEN) == 0 &&
+                tai->tac.v == tai_scope->nr_tai[i].tac.v)
+            return true;
+    }
+
+    for (i = 0; i < tai_scope->num_of_nr_tai_range; i++) {
+        if (memcmp(&tai->plmn_id, &tai_scope->nr_tai_range[i].plmn_id, OGS_PLMN_ID_LEN) == 0) {
+            for (j = 0; j < tai_scope->nr_tai_range[i].num_of_tac_range; j++) {
+                if (tai->tac.v >= tai_scope->nr_tai_range[i].start[j].v &&
+                        tai->tac.v <= tai_scope->nr_tai_range[i].end[j].v)
                     return true;
             }
         }
@@ -2744,7 +2788,8 @@ bool ogs_sbi_discovery_option_is_backup_amf_matched(
 }
 
 /*
- * The NF has to support all the TAIs of the tai-list; an NF that registers no TAIs is not held to the list.
+ * The NF has to support all the TAIs of the tai-list (NEF, MB-SMF, AMF, NWDAF, DCCF and MFAF); an NF that registers no info is not
+ * held to the list.
  * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
  */
 static bool tai_list_is_matched(
@@ -2756,7 +2801,8 @@ static bool tai_list_is_matched(
     int i;
 
     if (nf_instance->nf_type != OpenAPI_nf_type_AMF &&
-            nf_instance->nf_type != OpenAPI_nf_type_MB_SMF)
+            nf_instance->nf_type != OpenAPI_nf_type_MB_SMF &&
+            !ogs_sbi_nf_type_has_tai_scope_info(nf_instance->nf_type))
         return true;
 
     ogs_list_for_each(&nf_instance->nf_info_list, nf_info) {
@@ -2776,6 +2822,9 @@ static bool tai_list_is_matched(
             else if (nf_info->nf_type == OpenAPI_nf_type_MB_SMF)
                 served = ogs_sbi_check_smf_info_tai(
                         &nf_info->mb_smf.served, &discovery_option->tai_list[i]);
+            else if (ogs_sbi_nf_type_has_tai_scope_info(nf_info->nf_type))
+                served = ogs_sbi_check_tai_scope_info_tai(
+                        &nf_info->tai_scope, &discovery_option->tai_list[i]);
             if (served)
                 break;
         }

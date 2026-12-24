@@ -410,6 +410,10 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
 
             /* MbSmfInfo and MbUpfInfo are maps of their own (mbSmfInfoList, mbUpfInfoList), built below. */
 
+        } else if (ogs_sbi_nf_type_has_tai_scope_info(nf_info->nf_type)) {
+
+            /* The TAIs that an NEF, NWDAF, DCCF or MFAF serves are only kept to answer a discovery with a tai-list. */
+
         } else if (nf_info->nf_type == OpenAPI_nf_type_SCP) {
 
             /* SCP info will be skipped here first and dealt with below. */

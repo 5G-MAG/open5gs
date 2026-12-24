@@ -568,6 +568,22 @@ typedef struct ogs_sbi_amf_info_s {
     } nr_tai_range[OGS_MAX_NUM_OF_TAI];
 } ogs_sbi_amf_info_t;
 
+/*
+ * The TAIs that an NEF, an NWDAF, a DCCF or an MFAF serves (taiList and taiRangeList of its NefInfo, NwdafInfo, DccfInfo or MfafInfo),
+ * which the tai-list of a discovery is held against.
+ */
+typedef struct ogs_sbi_tai_scope_info_s {
+    int num_of_nr_tai;
+    ogs_5gs_tai_t nr_tai[OGS_MAX_NUM_OF_TAI];
+
+    int num_of_nr_tai_range;
+    struct {
+        ogs_plmn_id_t plmn_id;
+        int num_of_tac_range;
+        ogs_uint24_t start[OGS_MAX_NUM_OF_TAI], end[OGS_MAX_NUM_OF_TAI];
+    } nr_tai_range[OGS_MAX_NUM_OF_TAI];
+} ogs_sbi_tai_scope_info_t;
+
 typedef struct ogs_sbi_nf_info_s {
     ogs_lnode_t lnode;
 
@@ -577,6 +593,7 @@ typedef struct ogs_sbi_nf_info_s {
         ogs_sbi_mb_smf_info_t mb_smf;
         ogs_sbi_mb_upf_info_t mb_upf;
         ogs_sbi_amf_info_t amf;
+        ogs_sbi_tai_scope_info_t tai_scope;     /* NEF, NWDAF, DCCF and MFAF */
         ogs_sbi_scp_info_t scp;
         ogs_sbi_sepp_info_t sepp;
     };
@@ -670,6 +687,11 @@ bool ogs_sbi_check_amf_info_backup_guami(
         ogs_sbi_amf_info_t *amf_info, ogs_guami_t *guami, bool failure);
 bool ogs_sbi_check_amf_info_tai(
         ogs_sbi_amf_info_t *amf_info, ogs_5gs_tai_t *tai);
+/* An NEF, NWDAF, DCCF or MFAF with no TAI in its info serves any TAI */
+bool ogs_sbi_check_tai_scope_info_tai(
+        ogs_sbi_tai_scope_info_t *tai_scope, ogs_5gs_tai_t *tai);
+/* The nf_info of the types that have the TAIs they serve (NEF, NWDAF, DCCF, MFAF) */
+bool ogs_sbi_nf_type_has_tai_scope_info(OpenAPI_nf_type_e nf_type);
 bool ogs_sbi_check_smf_info_slice(
         ogs_sbi_smf_info_t *smf_info, ogs_s_nssai_t *s_nssai, char *dnn);
 bool ogs_sbi_check_smf_info_tai(
