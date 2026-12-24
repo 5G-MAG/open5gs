@@ -938,8 +938,11 @@ typedef struct smf_mbs_qos_flow_s {
     bool gbr;
     uint64_t mfbr;
     uint64_t gfbr;
-    /* The MBS Session-AMBR in bit/s when this is the only non-GBR flow of the session, else 0 */
+    /* The MBS Session-AMBR in bit/s of a non-GBR flow, else 0. The MB-UPF enforces it on the QER of the flow when this is
+     * the only non-GBR flow of the session, and on one QER that the PDRs of all the non-GBR flows name when there are two
+     * or more (ambr_shared, smf_mbs_qos_flows_set_session_ambr()). */
     uint64_t session_ambr;
+    bool ambr_shared;
     /* The key of the media component in mbsMediaComps (the mbsMedCompNum attribute) that gave the flow, NULL
      * for the default flow of a session without MBS service information. An update keeps the QFI and the user
      * plane rules of the flow with the same key. */
@@ -1147,6 +1150,9 @@ typedef struct smf_mbs_sess_s {
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* PFCP session context */
+    /* The QER with the MBS Session-AMBR as Maximum Bitrate, which the PDRs of all the non-GBR flows name next to their own
+     * QER; NULL unless the session has two or more non-GBR flows and an MBS Session-AMBR (TS 29.244 V19.6.0 clause 7.5.2.5) */
+    ogs_pfcp_qer_t *shared_qer;
 
     ogs_pool_id_t *smf_n4mb_seid_node; /* A node of SMF-N4mb-SEID */
     uint64_t smf_n4mb_seid; /* SMF N4mb SEID is derived from NODE */
@@ -1582,6 +1588,18 @@ bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri
  * nothing provisioned, when there are more flows than the QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess);
 
+/* Gives the MBS Session-AMBR \p ambr to the non-GBR flows of \p flows, for the MB-UPF to enforce: on the QER of the flow
+ * when there is one non-GBR flow, on a QER that the PDRs of all of them name when there are more. */
+void smf_mbs_qos_flows_set_session_ambr(ogs_list_t *flows, uint64_t ambr);
+/* The QERs that the user plane rules of \p flows need: one for each flow and one more for the Session-AMBR of two or more
+ * non-GBR flows. A PFCP session holds OGS_MAX_NUM_OF_QER QERs. */
+int smf_mbs_qos_flows_num_qers(const ogs_list_t *flows);
+
+/* Whether the QERs of \p new_flows fit a PFCP session: the QERs that the session holds now (the flows that go are taken
+ * out after the new ones are made, and the QER of the Session-AMBR with them) and those that come are in it together for one
+ * message. A session that the MB-UPF does not know yet (\p announced false) has no flows that go. */
+bool smf_mbs_sess_flows_fit(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, bool announced);
+
 /* What the replacement of the QoS flows of an MBS session did to its user plane rules: the PDRs created (their
  * FAR and QER are the PDR's own) and the identifiers of the rules removed. */
 typedef struct smf_mbs_flow_change_s {
@@ -1601,6 +1619,14 @@ typedef struct smf_mbs_flow_change_s {
     bool qos_changed;       /* a flow that stays has other QoS parameters (5QI, ARP, bit rates, Averaging Window...) */
     int num_modified;       /* those flows */
     uint8_t modified_qfi[OGS_MAX_NUM_OF_PDR];
+    /* The QER of the Session-AMBR that the PDRs of two or more non-GBR flows name (smf_mbs_sess_t.shared_qer): created,
+     * with another Maximum Bitrate, or the identifier of the one that is gone (0 for none) */
+    bool shared_qer_created;
+    bool shared_qer_updated;
+    uint32_t shared_qer_removed_id;
+    /* The PDRs of flows that stay whose list of QERs is another one (a PDR that is added has its list in its Create PDR) */
+    int num_requalified;
+    ogs_pfcp_pdr_t *requalified[OGS_MAX_NUM_OF_PDR];
 } smf_mbs_flow_change_t;
 
 bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, smf_mbs_flow_change_t *change);

@@ -734,28 +734,33 @@ static void flow_from_binding(smf_mbs_qos_flow_t *flow, const pcc_flow_t *bound)
 static void derive_flows(smf_mbs_pcc_t *pcc, ogs_list_t *bound, ogs_list_t *flows)
 {
     pcc_flow_t *b;
-    smf_mbs_qos_flow_t *flow, *non_gbr = NULL;
-    int num_non_gbr = 0;
+    smf_mbs_qos_flow_t *flow;
 
     ogs_list_for_each(bound, b) {
         flow = ogs_calloc(1, sizeof(*flow));
         ogs_assert(flow);
         flow_from_binding(flow, b);
         ogs_list_add(flows, flow);
-        if (!flow->gbr) {
-            non_gbr = flow;
-            num_non_gbr++;
-        }
     }
-    /* Why: the authorized Session-AMBR is the maximum bit rate of the QER of the non-GBR flow, at the MB-UPF only.
+    /* Why: the authorized Session-AMBR is enforced at the MB-UPF only, on the QER of the non-GBR flow or, for two or more
+     * of them, on a QER that all their PDRs name.
      * Basis: 3GPP TS 29.537 V19.4.0, clause 5.2.3.2.4. */
-    if (pcc->has_ambr) {
-        if (num_non_gbr == 1)
-            non_gbr->session_ambr = pcc->ambr;
-        else if (num_non_gbr > 1)
-            ogs_warn("The authorized MBS Session-AMBR is not enforced: %d non-GBR QoS flows would share one QER",
-                    num_non_gbr);
+    if (pcc->has_ambr)
+        smf_mbs_qos_flows_set_session_ambr(flows, pcc->ambr);
+}
+
+/* The QERs that the flows bound need: one each, and one more for the Session-AMBR of two or more non-GBR flows */
+static int bound_num_qers(const smf_mbs_pcc_t *pcc, ogs_list_t *bound)
+{
+    pcc_flow_t *b;
+    int num = 0, num_non_gbr = 0;
+
+    ogs_list_for_each(bound, b) {
+        num++;
+        if (!b->qos.gbr)
+            num_non_gbr++;
     }
+    return num + ((pcc->has_ambr && pcc->ambr && num_non_gbr > 1) ? 1 : 0);
 }
 
 static void qos_flows_free(ogs_list_t *flows)
@@ -846,25 +851,7 @@ static bool restore_failed_rules(smf_mbs_pcc_t *work, smf_mbs_pcc_t *orig, smf_m
  * one N4mb message (smf_mbs_sess_replace_flows()); a session that the MB-UPF does not know yet has no flows that go */
 static bool flows_fit(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows, bool announced)
 {
-    smf_mbs_qos_flow_t *flow, *old;
-    int num_new = 0, num_old = 0, num_kept = 0;
-
-    ogs_list_for_each(new_flows, flow) {
-        num_new++;
-        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old) {
-            if (flow->med_comp_num && old->med_comp_num && strcmp(flow->med_comp_num, old->med_comp_num) == 0) {
-                num_kept++;
-                break;
-            }
-        }
-    }
-    if (announced) {
-        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old)
-            num_old++;
-    } else {
-        num_kept = 0;
-    }
-    return num_new <= OGS_MAX_NUM_OF_QER && num_old + (num_new - num_kept) <= OGS_MAX_NUM_OF_QER;
+    return smf_mbs_sess_flows_fit(mbs_sess, new_flows, announced);
 }
 
 bool smf_mbs_pcc_install(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t *decision,
@@ -873,8 +860,6 @@ bool smf_mbs_pcc_install(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t
     smf_mbs_pcc_t *work;
     ogs_list_t bound, flows;
     pcc_rule_t *rule;
-    int num_flows = 0;
-    pcc_flow_t *b;
     bool announced = mbs_sess->upf_n4mb_seid != 0;     /* the MB-UPF holds the session: it knows the flows */
 
     ogs_assert(mbs_sess);
@@ -894,9 +879,7 @@ bool smf_mbs_pcc_install(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t
     }
 
     /* the flows that fit the user plane rules of the session: those of the rules with the lowest precedence do not */
-    ogs_list_for_each(&bound, b)
-        num_flows++;
-    while (num_flows > OGS_MAX_NUM_OF_QER) {
+    while (bound_num_qers(work, &bound) > OGS_MAX_NUM_OF_QER) {
         pcc_flow_t *last = ogs_list_last(&bound);
 
         ogs_list_for_each(&work->rules, rule) {
@@ -909,7 +892,6 @@ bool smf_mbs_pcc_install(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_policy_decision_t
         }
         ogs_list_remove(&bound, last);
         ogs_free(last);
-        num_flows--;
     }
 
     if (ogs_list_first(&bound)) {

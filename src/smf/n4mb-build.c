@@ -174,10 +174,13 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         ogs_pfcp_build_create_qer(&req->create_qer[i], i, qer);
         /* TS 29.244 V18.10.0 cl. 5.34.2.2: "the IQFISN (Insert DL MBS QFI Sequence Number) flag in the Create QER
          * IE shall be set to "1" to request the MB-UPF to insert the DL MBS QFI Sequence Number in the PDU session
-         * container in user plane packets"; cl. 8.2.216: "Bit 1 - IQFISN" of octet 5. */
-        req->create_qer[i].qer_indications.presence = 1;
-        req->create_qer[i].qer_indications.data = &qer_indications;
-        req->create_qer[i].qer_indications.len = sizeof(qer_indications);
+         * container in user plane packets"; cl. 8.2.216: "Bit 1 - IQFISN" of octet 5. The QER of the Session-AMBR is
+         * not the QER of a flow: it has no QFI and inserts nothing. */
+        if (qer->qfi) {
+            req->create_qer[i].qer_indications.presence = 1;
+            req->create_qer[i].qer_indications.data = &qer_indications;
+            req->create_qer[i].qer_indications.len = sizeof(qer_indications);
+        }
         i++;
     }
 
@@ -569,6 +572,12 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->remove_qer[i].qer_id.presence = 1;
         req->remove_qer[i].qer_id.u32 = flows->removed[i].qer_id;
     }
+    /* the QER of the Session-AMBR that is gone (the PDRs that named it name their own QER only, in the Update PDR below) */
+    if (flows && flows->shared_qer_removed_id) {
+        req->remove_qer[flows->num_removed].presence = 1;
+        req->remove_qer[flows->num_removed].qer_id.presence = 1;
+        req->remove_qer[flows->num_removed].qer_id.u32 = flows->shared_qer_removed_id;
+    }
 
     for (i = 0; flows && i < flows->num_added; i++) {
         ogs_pfcp_pdr_t *pdr = flows->added[i];
@@ -590,6 +599,30 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->create_qer[i].qer_indications.data = &qer_indications;
         req->create_qer[i].qer_indications.len = sizeof(qer_indications);
     }
+    /* the QER of the Session-AMBR that comes (no QFI, no QER Indications: it is not the QER of a flow) */
+    if (flows && flows->shared_qer_created) {
+        ogs_assert(mbs_sess->shared_qer);
+        ogs_pfcp_build_create_qer(&req->create_qer[flows->num_added], flows->num_added, mbs_sess->shared_qer);
+    }
+
+    /* The PDRs of the flows that stay name another list of QERs: the whole list, as a PDR names the list of all its QERs
+     * (TS 29.244 V19.6.0 table 7.5.4.2-1, QER ID). */
+    for (i = 0; flows && i < flows->num_requalified; i++) {
+        const ogs_pfcp_pdr_t *pdr = flows->requalified[i];
+        int n = 0;
+
+        req->update_pdr[i].presence = 1;
+        req->update_pdr[i].pdr_id.presence = 1;
+        req->update_pdr[i].pdr_id.u16 = pdr->id;
+        if (pdr->qer) {
+            req->update_pdr[i].qer_id[n].presence = 1;
+            req->update_pdr[i].qer_id[n++].u32 = pdr->qer->id;
+        }
+        if (pdr->qer_shared) {
+            req->update_pdr[i].qer_id[n].presence = 1;
+            req->update_pdr[i].qer_id[n++].u32 = pdr->qer_shared->id;
+        }
+    }
 
     /* A flow that stays with other bit rates (TS 29.244 table 7.5.4.1-1, Update QER). */
     for (i = 0; flows && i < flows->num_updated; i++) {
@@ -601,6 +634,13 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
             req->update_qer[i].maximum_bitrate.presence = 1;
         if (flows->updated_gbr_removed[i])
             req->update_qer[i].guaranteed_bitrate.presence = 1;
+    }
+    /* the QER of the Session-AMBR with another Maximum Bitrate */
+    if (flows && flows->shared_qer_updated) {
+        ogs_assert(mbs_sess->shared_qer);
+        ogs_pfcp_build_update_qer(&req->update_qer[flows->num_updated], flows->num_updated, mbs_sess->shared_qer,
+                OGS_PFCP_MODIFY_QOS_MODIFY);
+        req->update_qer[flows->num_updated].qer_indications.presence = 0;
     }
 
     /* TS 29.244 V18.10.0 clause 5.34.2.5: "The MB-SMF may request the MB-UPF, in a PFCP Session Modification Request, to

@@ -2187,13 +2187,38 @@ static void test_enforced_bit_rates(void)
     CHECK(update.flow_change.num_updated == 0);
     smf_mbs_sess_release(mbs_sess);
 
-    /* two non-GBR flows would have to share a QER: none of them takes the Session-AMBR */
+    /* Case e2f40498578b: two non-GBR flows share one QER, the Session-AMBR is its Maximum Bitrate and the QERs of the flows
+     * have none.
+     * TS 29.244 V19.6.0 table 7.5.2.5-1: “the Session-AMBR, for a QER that is referenced by all the PDRs of the non-GBR QoS flows of a PDU session” */
     mbs_sess = make_session(two_non_gbr, area_1_text);
     CHECK(mbs_sess != NULL);
     if (!mbs_sess)
         return;
     CHECK(create_qer_bit_rates(mbs_sess, 1, &mbr, &gbr) && mbr == 0);
     CHECK(create_qer_bit_rates(mbs_sess, 2, &mbr, &gbr) && mbr == 0);
+    CHECK(mbs_sess->shared_qer != NULL);
+    if (mbs_sess->shared_qer) {
+        uint32_t shared = mbs_sess->shared_qer->id;
+
+        /* the QER has no QFI: it is the one Create QER that has none */
+        CHECK(mbs_sess->shared_qer->qfi == 0 && create_qer_bit_rates(mbs_sess, 0, &mbr, &gbr) && mbr == 1000000);
+        CHECK(flow_of(mbs_sess, "1")->pdr->qer_shared == mbs_sess->shared_qer &&
+                flow_of(mbs_sess, "2")->pdr->qer_shared == mbs_sess->shared_qer);
+
+        /* another Session-AMBR: an Update QER of the shared QER and nothing else */
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
+                "/mbsServInfo/mbsSessionAmbr", "\"3 Mbps\"") == SMF_MBS_UPDATE_OK);
+        CHECK(update.flow_change.shared_qer_updated && update.flow_change.num_updated == 0 &&
+                update.flow_change.num_requalified == 0 && !update.n2_info_changed);
+        CHECK(update_qer_mbr(mbs_sess, &update.flow_change, shared, &mbr) && mbr == 3000000);
+
+        /* no Session-AMBR: the QER goes, and the two PDRs name the QER of their flow only */
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove,
+                "/mbsServInfo/mbsSessionAmbr", NULL) == SMF_MBS_UPDATE_OK);
+        CHECK(update.flow_change.shared_qer_removed_id == shared && update.flow_change.num_requalified == 2);
+        CHECK(mbs_sess->shared_qer == NULL && flow_of(mbs_sess, "1")->pdr->qer_shared == NULL &&
+                flow_of(mbs_sess, "2")->pdr->qer_shared == NULL);
+    }
     smf_mbs_sess_release(mbs_sess);
 
     CHECK(!service_info_is_valid("{\"mbsSessionAmbr\":\"1Mbps\",\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,"

@@ -787,6 +787,268 @@ static void test_e2f40498578b_the_authorized_session_ambr_goes_to_the_mb_upf(voi
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The QER IDs of the list of a Create PDR or an Update PDR, in order; returns how many */
+static int qer_id_list(const ogs_pfcp_tlv_qer_id_t *ids, size_t size, uint32_t out[2])
+{
+    size_t i;
+    int n = 0;
+
+    for (i = 0; i < size; i++) {
+        if (!ids[i].presence)
+            continue;
+        if (n < 2)
+            out[n] = ids[i].u32;
+        n++;
+    }
+    return n;
+}
+
+static const ogs_pfcp_tlv_create_qer_t *create_qer_with_id(const ogs_pfcp_tlv_create_qer_t *list, int size, uint32_t id)
+{
+    int i;
+
+    for (i = 0; i < size && list[i].presence; i++)
+        if (list[i].qer_id.u32 == id)
+            return &list[i];
+    return NULL;
+}
+
+static const ogs_pfcp_tlv_update_qer_t *update_qer_with_id(const ogs_pfcp_session_modification_request_t *req, uint32_t id)
+{
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(req->update_qer) && req->update_qer[i].presence; i++)
+        if (req->update_qer[i].qer_id.u32 == id)
+            return &req->update_qer[i];
+    return NULL;
+}
+
+static bool removes_qer_with_id(const ogs_pfcp_session_modification_request_t *req, uint32_t id)
+{
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(req->remove_qer) && req->remove_qer[i].presence; i++)
+        if (req->remove_qer[i].qer_id.u32 == id)
+            return true;
+    return false;
+}
+
+/* How many IEs of an array of IEs are present */
+#define COUNT_PRESENT(list) ({ int n_ = 0; size_t k_; \
+        for (k_ = 0; k_ < OGS_ARRAY_SIZE(list); k_++) if ((list)[k_].presence) n_++; n_; })
+
+#define E2F4_RULE(n, prec) \
+    "\"rule-" #n "\":{\"mbsPccRuleId\":\"rule-" #n "\",\"precedence\":" #prec ",\"refMbsQosDec\":[\"qos-" #n "\"]}"
+#define E2F4_QOS(n, qi) "\"qos-" #n "\":{\"mbsQosId\":\"qos-" #n "\",\"5qi\":" #qi "}"
+#define E2F4_ONE_RULE "{\"mbsPccRules\":{" E2F4_RULE(1, 1) "},\"mbsQosDecs\":{" E2F4_QOS(1, 9) "},\"authMbsSessAmbr\":\"5 Mbps\"}"
+#define E2F4_SECOND_RULE "{\"mbsPccRules\":{" E2F4_RULE(2, 2) "},\"mbsQosDecs\":{" E2F4_QOS(2, 8) "}}"
+#define E2F4_TWO_RULES \
+    "{\"mbsPccRules\":{" E2F4_RULE(1, 1) "," E2F4_RULE(2, 2) "},\"mbsQosDecs\":{" E2F4_QOS(1, 9) "," E2F4_QOS(2, 8) \
+    "},\"authMbsSessAmbr\":\"5 Mbps\"}"
+#define E2F4_ONE_FLOW_SERVICE_INFO "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}"
+
+/* Case e2f40498578b: the MBS Session-AMBR of two or more non-GBR flows is the Maximum Bitrate of one QER that the PDRs of all
+ * of them name next to the QER of their own flow (and of the only non-GBR flow, on the QER of the flow); the QER is created,
+ * updated and removed as the flows and the Session-AMBR come, change and go.
+ * TS 29.537 V19.4.0 clause 5.2.3.2.4: “Upon reception of the authorized MBS Session-AMBR from the PCF, the NF service consumer (MB-SMF) shall trigger the necessary procedures towards the MB-UPF for the provisioning and enforcement of the MBS Session-AMBR for the concerned MBS session.”
+ * TS 29.244 V19.6.0 table 7.5.2.5-1: “the Session-AMBR, for a QER that is referenced by all the PDRs of the non-GBR QoS flows of a PDU session” */
+static void test_e2f40498578b_the_session_ambr_of_several_flows_is_one_qer_that_their_pdrs_name(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_pcc_result_t result;
+    smf_mbs_qos_flow_t *flow1, *flow2;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_session_establishment_request_t *est;
+    ogs_pfcp_session_modification_request_t *mod;
+    const ogs_pfcp_tlv_create_qer_t *shared_ie, *own_ie;
+    const ogs_pfcp_tlv_update_qer_t *update_ie;
+    uint32_t ids[2], shared_id, own1_id, own2_id, old_shared_id;
+    uint16_t pdr1_id;
+    long long uplink = -1;
+    int i;
+    char text[2048];
+    int len = 0;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    /* a session that the MB-UPF does not know yet: two non-GBR flows, the Session-AMBR on a QER of its own */
+    mbs_sess->upf_n4mb_seid = 0;
+    CHECK(install(mbs_sess, E2F4_TWO_RULES, &result));
+    CHECK(ogs_list_first(&result.failures) == NULL);
+    flow1 = flow_of_rule(mbs_sess, "rule-1");
+    flow2 = flow_of_rule(mbs_sess, "rule-2");
+    CHECK(count_flows(mbs_sess) == 2 && flow1 && flow2 && flow1->pdr && flow2->pdr);
+    CHECK(mbs_sess->shared_qer != NULL && mbs_sess->shared_qer->qfi == 0 && mbs_sess->shared_qer->mbr.downlink == 5000000);
+    CHECK(flow1 && flow1->pdr->qer_shared == mbs_sess->shared_qer && flow2 && flow2->pdr->qer_shared == mbs_sess->shared_qer);
+    CHECK(flow1 && flow1->pdr->qer->mbr.downlink == 0 && flow2 && flow2->pdr->qer->mbr.downlink == 0);
+    smf_mbs_pcc_result_clear(&result);
+    if (!flow1 || !flow2 || !mbs_sess->shared_qer) { smf_mbs_sess_release(mbs_sess); return; }
+
+    msg = build_and_parse_establishment(mbs_sess);
+    CHECK(msg != NULL);
+    if (!msg) { smf_mbs_sess_release(mbs_sess); return; }
+    est = &msg->pfcp_session_establishment_request;
+    shared_id = mbs_sess->shared_qer->id;
+    CHECK(COUNT_PRESENT(est->create_qer) == 3);
+    shared_ie = create_qer_with_id(est->create_qer, OGS_ARRAY_SIZE(est->create_qer), shared_id);
+    CHECK(shared_ie != NULL);
+    if (shared_ie) {
+        CHECK(!shared_ie->qos_flow_identifier.presence && !shared_ie->qer_indications.presence);
+        CHECK(bitrate_dl(&shared_ie->maximum_bitrate, &uplink) == 5000000);
+    }
+    for (i = 0; i < 2; i++) {
+        smf_mbs_qos_flow_t *flow = i ? flow2 : flow1;
+
+        own_ie = create_qer_with_id(est->create_qer, OGS_ARRAY_SIZE(est->create_qer), flow->pdr->qer->id);
+        CHECK(own_ie && own_ie->qos_flow_identifier.presence && own_ie->qos_flow_identifier.u8 == flow->qfi);
+        CHECK(own_ie && !own_ie->maximum_bitrate.presence);
+    }
+    /* every Create PDR names the QER of its flow and then the shared QER */
+    CHECK(COUNT_PRESENT(est->create_pdr) == 2);
+    for (i = 0; i < 2 && est->create_pdr[i].presence; i++) {
+        smf_mbs_qos_flow_t *flow = est->create_pdr[i].pdr_id.u16 == flow1->pdr->id ? flow1 : flow2;
+
+        CHECK(qer_id_list(est->create_pdr[i].qer_id, OGS_ARRAY_SIZE(est->create_pdr[i].qer_id), ids) == 2);
+        CHECK(ids[0] == flow->pdr->qer->id && ids[1] == shared_id);
+    }
+    smf_mbs_sess_release(mbs_sess);
+
+    /* a session that the MB-UPF holds, with one non-GBR flow: the Session-AMBR is on the QER of the flow, as before */
+    mbs_sess = make_session(E2F4_ONE_FLOW_SERVICE_INFO, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(install(mbs_sess, E2F4_ONE_RULE, &result));
+    smf_mbs_pcc_result_clear(&result);
+    flow1 = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow1 && flow1->pdr && flow1->pdr->qer->mbr.downlink == 5000000);
+    CHECK(mbs_sess->shared_qer == NULL && flow1 && flow1->pdr->qer_shared == NULL);
+    if (!flow1) { smf_mbs_sess_release(mbs_sess); return; }
+    pdr1_id = flow1->pdr->id;
+    own1_id = flow1->pdr->qer->id;
+
+    /* a second non-GBR flow comes: the QER is created, the first PDR names it, and the QER of the first flow loses the rate */
+    CHECK(install(mbs_sess, E2F4_SECOND_RULE, &result));
+    CHECK(ogs_list_first(&result.failures) == NULL);
+    flow2 = flow_of_rule(mbs_sess, "rule-2");
+    CHECK(flow2 && flow2->pdr && mbs_sess->shared_qer && mbs_sess->shared_qer->mbr.downlink == 5000000);
+    CHECK(result.flow_change.num_added == 1 && result.flow_change.shared_qer_created && !result.flow_change.shared_qer_updated);
+    CHECK(result.flow_change.shared_qer_removed_id == 0);
+    CHECK(result.flow_change.num_requalified == 1 && result.flow_change.requalified[0] == flow1->pdr);
+    CHECK(result.flow_change.num_updated == 1 && result.flow_change.updated[0] == flow1->pdr &&
+            result.flow_change.updated_mbr_removed[0]);
+    if (!flow2 || !mbs_sess->shared_qer) { smf_mbs_pcc_result_clear(&result); smf_mbs_sess_release(mbs_sess); return; }
+    shared_id = mbs_sess->shared_qer->id;
+    own2_id = flow2->pdr->qer->id;
+    msg = build_and_parse_modification(mbs_sess, &result.flow_change);
+    CHECK(msg != NULL);
+    if (msg) {
+        mod = &msg->pfcp_session_modification_request;
+        CHECK(COUNT_PRESENT(mod->create_qer) == 2);
+        shared_ie = create_qer_with_id(mod->create_qer, OGS_ARRAY_SIZE(mod->create_qer), shared_id);
+        CHECK(shared_ie && !shared_ie->qos_flow_identifier.presence && !shared_ie->qer_indications.presence);
+        CHECK(shared_ie && bitrate_dl(&shared_ie->maximum_bitrate, &uplink) == 5000000);
+        own_ie = create_qer_with_id(mod->create_qer, OGS_ARRAY_SIZE(mod->create_qer), own2_id);
+        CHECK(own_ie && own_ie->qos_flow_identifier.presence && !own_ie->maximum_bitrate.presence);
+        CHECK(mod->create_pdr[0].presence && !mod->create_pdr[1].presence);
+        CHECK(qer_id_list(mod->create_pdr[0].qer_id, OGS_ARRAY_SIZE(mod->create_pdr[0].qer_id), ids) == 2 &&
+                ids[0] == own2_id && ids[1] == shared_id);
+        /* the PDR that stays names its own QER and the shared one, in an Update PDR that has nothing else */
+        CHECK(mod->update_pdr[0].presence && !mod->update_pdr[1].presence && mod->update_pdr[0].pdr_id.u16 == pdr1_id);
+        CHECK(qer_id_list(mod->update_pdr[0].qer_id, OGS_ARRAY_SIZE(mod->update_pdr[0].qer_id), ids) == 2 &&
+                ids[0] == own1_id && ids[1] == shared_id);
+        CHECK(!mod->update_pdr[0].pdi.presence && !mod->update_pdr[0].far_id.presence);
+        update_ie = update_qer_with_id(mod, own1_id);
+        CHECK(update_ie && update_ie->maximum_bitrate.presence && update_ie->maximum_bitrate.len == 0);
+        CHECK(update_qer_with_id(mod, shared_id) == NULL);
+    }
+    smf_mbs_pcc_result_clear(&result);
+
+    /* another Session-AMBR: the maximum bit rate of the shared QER alone is updated */
+    CHECK(install(mbs_sess, "{\"authMbsSessAmbr\":\"8 Mbps\"}", &result));
+    CHECK(mbs_sess->shared_qer && mbs_sess->shared_qer->id == shared_id && mbs_sess->shared_qer->mbr.downlink == 8000000);
+    CHECK(result.flow_change.shared_qer_updated && !result.flow_change.shared_qer_created);
+    CHECK(result.flow_change.num_updated == 0 && result.flow_change.num_requalified == 0 && result.flow_change.num_added == 0);
+    msg = build_and_parse_modification(mbs_sess, &result.flow_change);
+    CHECK(msg != NULL);
+    if (msg) {
+        mod = &msg->pfcp_session_modification_request;
+        update_ie = update_qer_with_id(mod, shared_id);
+        CHECK(update_ie && bitrate_dl(&update_ie->maximum_bitrate, &uplink) == 8000000);
+        CHECK(!mod->update_qer[1].presence && !mod->update_pdr[0].presence && !mod->create_qer[0].presence);
+    }
+    smf_mbs_pcc_result_clear(&result);
+
+    /* the second flow goes: the QER is removed, the PDR that stays names its own QER only, and that has the rate again */
+    old_shared_id = shared_id;
+    CHECK(install(mbs_sess, "{\"mbsPccRules\":{\"rule-2\":null}}", &result));
+    CHECK(count_flows(mbs_sess) == 1 && mbs_sess->shared_qer == NULL);
+    flow1 = flow_of_rule(mbs_sess, "rule-1");
+    CHECK(flow1 && flow1->pdr->qer_shared == NULL && flow1->pdr->qer->mbr.downlink == 8000000);
+    CHECK(result.flow_change.shared_qer_removed_id == old_shared_id && !result.flow_change.shared_qer_created);
+    CHECK(result.flow_change.num_requalified == 1 && result.flow_change.requalified[0] == flow1->pdr);
+    CHECK(result.flow_change.num_removed == 1 && result.flow_change.num_updated == 1);
+    msg = build_and_parse_modification(mbs_sess, &result.flow_change);
+    CHECK(msg != NULL);
+    if (msg) {
+        mod = &msg->pfcp_session_modification_request;
+        CHECK(removes_qer_with_id(mod, old_shared_id) && removes_qer_with_id(mod, own2_id));
+        CHECK(mod->update_pdr[0].presence && mod->update_pdr[0].pdr_id.u16 == pdr1_id);
+        CHECK(qer_id_list(mod->update_pdr[0].qer_id, OGS_ARRAY_SIZE(mod->update_pdr[0].qer_id), ids) == 1 && ids[0] == own1_id);
+        update_ie = update_qer_with_id(mod, own1_id);
+        CHECK(update_ie && bitrate_dl(&update_ie->maximum_bitrate, &uplink) == 8000000);
+    }
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* the QER of the Session-AMBR is one of the QERs of the session: with it three flows are all that fit, and the rule of
+     * the flow that does not fit is reported; without a Session-AMBR the four flows fit */
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    mbs_sess->upf_n4mb_seid = 0;
+    len += snprintf(text + len, sizeof(text) - len, "{\"mbsPccRules\":{");
+    for (i = 1; i <= 4; i++)
+        len += snprintf(text + len, sizeof(text) - len,
+                "%s\"rule-%d\":{\"mbsPccRuleId\":\"rule-%d\",\"precedence\":%d,\"refMbsQosDec\":[\"qos-%d\"]}",
+                i > 1 ? "," : "", i, i, i, i);
+    len += snprintf(text + len, sizeof(text) - len, "},\"mbsQosDecs\":{");
+    for (i = 1; i <= 4; i++)
+        len += snprintf(text + len, sizeof(text) - len, "%s\"qos-%d\":{\"mbsQosId\":\"qos-%d\",\"5qi\":%d}",
+                i > 1 ? "," : "", i, i, 5 + i);
+    snprintf(text + len, sizeof(text) - len, "},\"authMbsSessAmbr\":\"5 Mbps\"}");
+    CHECK(install(mbs_sess, text, &result));
+    CHECK(count_flows(mbs_sess) == 3 && mbs_sess->shared_qer != NULL);
+    CHECK(flow_of_rule(mbs_sess, "rule-3") != NULL && flow_of_rule(mbs_sess, "rule-4") == NULL);
+    CHECK(ogs_list_count(&mbs_sess->pfcp.qer_list) == OGS_MAX_NUM_OF_QER);
+    {
+        cJSON *report = report_of(&result);
+        cJSON *entry = report ? mbs_report(report, 0) : NULL;
+
+        CHECK(entry && report_has_rule(entry, "rule-4") && !report_has_rule(entry, "rule-3"));
+        CHECK(entry && json_text(entry, "failureCode") &&
+                strcmp(json_text(entry, "failureCode"), "NF_RESOURCES_UNAVAILABLE") == 0);
+        if (report) cJSON_Delete(report);
+    }
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+
+    /* no Session-AMBR: no shared QER, four flows */
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    mbs_sess->upf_n4mb_seid = 0;
+    {
+        char *cut = strstr(text, ",\"authMbsSessAmbr\"");
+
+        if (cut) strcpy(cut, "}");
+    }
+    CHECK(install(mbs_sess, text, &result));
+    CHECK(count_flows(mbs_sess) == 4 && mbs_sess->shared_qer == NULL);
+    smf_mbs_pcc_result_clear(&result);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* Cases 0c7a829bf046, 527e179cef3b, 9363bf24a758, 623d7b70f149 and 2badcff2370c: a rule that cannot be installed is reported with
  * the status INACTIVE and the failure code in an MbsReport of the MbsErrorReport; the other rules of the decision are
  * installed. A rule that refers to a QoS Decision that is not there, a GBR rule without a guaranteed bit rate, and the
@@ -1729,6 +1991,7 @@ int main(void)
     test_63af1fff6a0b_ea1e84d47a45_a_removed_rule_leaves_its_flow_and_the_last_one_deletes_it();
     test_2a95e7d7b1b6_dbf021e84362_the_gbr_of_a_flow_is_the_sum_of_that_of_its_rules();
     test_e2f40498578b_the_authorized_session_ambr_goes_to_the_mb_upf();
+    test_e2f40498578b_the_session_ambr_of_several_flows_is_one_qer_that_their_pdrs_name();
     test_0c7a829bf046_623d7b70f149_a_rule_that_cannot_be_installed_is_reported_inactive();
     test_2badcff2370c_c275c359bd43_the_failed_modification_of_an_active_rule_keeps_it();
     test_bc62c162de69_the_rules_of_flows_that_cannot_be_kept_are_reported();
