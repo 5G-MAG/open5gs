@@ -123,6 +123,7 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_APPLICATION_DATA      "application-data"
 #define OGS_SBI_RESOURCE_NAME_IPTV_CONFIG_DATA      "iptvConfigData"
 #define OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY        "subs-to-notify"
+#define OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY "application-data-notify"
 #define OGS_SBI_RESOURCE_NAME_UES                   "ues"
 #define OGS_SBI_RESOURCE_NAME_AM_DATA               "am-data"
 

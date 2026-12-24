@@ -106,6 +106,7 @@ void pcf_context_final(void)
     pcf_bdt_final();
     pcf_mbs_sbi_final();
     pcf_mbs_policy_final();
+    pcf_iptv_subs_final();
 
     ogs_assert(self.supi_am_hash);
     ogs_hash_destroy(self.supi_am_hash);

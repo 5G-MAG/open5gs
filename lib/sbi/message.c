@@ -4976,6 +4976,40 @@ static void multipart_parser_data_free(multipart_parser_data_t *data)
         if (data->part[i].content_type)
             ogs_free(data->part[i].content_type);
         if (data->part[i].content_id)
+        case OGS_SBI_SERVICE_NAME_ID_NPCF_CALLBACK:
+            SWITCH(message->h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY)
+                /* The Application Data Change Notification that the UDR POSTs to the notificationUri (TS 29.519 V19.9.0
+                 * clause 6.3.4): an array of ApplicationDataChangeNotif. */
+                if (message->res_status == 0 && item) {
+                    OpenAPI_application_data_change_notif_t *notif_item = NULL;
+                    cJSON *notifJSON = NULL;
+
+                    if (!cJSON_IsArray(item)) {
+                        rv = OGS_ERROR;
+                        ogs_error("Unknown JSON");
+                        goto cleanup;
+                    }
+                    message->ApplicationDataChangeNotifList = OpenAPI_list_create();
+                    cJSON_ArrayForEach(notifJSON, item) {
+                        notif_item = OpenAPI_application_data_change_notif_parseFromJSON(notifJSON);
+                        if (!notif_item) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                            goto cleanup;
+                        }
+                        OpenAPI_list_add(message->ApplicationDataChangeNotifList, notif_item);
+                    }
+                }
+                break;
+
+            DEFAULT
+                rv = OGS_ERROR;
+                ogs_error("Unknown resource name [%s]",
+                        message->h.resource.component[0]);
+            END
+            break;
+
             ogs_free(data->part[i].content_id);
         if (data->part[i].content)
             ogs_free(data->part[i].content);

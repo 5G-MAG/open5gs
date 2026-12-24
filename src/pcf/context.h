@@ -217,6 +217,8 @@ struct pcf_sess_s {
     struct {
         pcf_iptv_rules_t rules;
         OpenAPI_list_t *configs;
+        OpenAPI_list_t *kept;       /* the IptvConfigData that apply to the session, with their resUri, which a change of the UDR replaces */
+        bool established;           /* the response to the creation was sent: the session can be told of a change */
         char *inter_grp_ids;
         bool supi_fetched;
         bool group_fetched;

@@ -2,7 +2,7 @@
  * Unit test of the IPTV service of the PCF (src/pcf/iptv.c): the PCC rules that the Multicast Access Control information of the UDR
  * becomes (TS 29.512 V19.7.0 clause C.3.6.1). The functions need no peer.
  * Cases of board 84: 619770dd815c, de53adca5fd8, e2f2aed58394, f5f5372ff6e1, 09df40b7b66a, 30970a21aa0e,
- * a3215d6fdbca, 24e8a3c3fc24, 609d84cfb49f, 0ea970d349a4 and dbe478b01730. Runs on its own with `meson test pcf-iptv`.
+ * a3215d6fdbca, 24e8a3c3fc24, 609d84cfb49f, 0ea970d349a4, dbe478b01730, 7f3fde23f542 and 0687bfce040f. Runs on its own with `meson test pcf-iptv`.
  */
 
 #include <unistd.h>
@@ -589,6 +589,219 @@ static void test_refused_reports_dbe478b01730(void)
     pcf_sess_remove(sess);
 }
 
+/* The ApplicationDataChangeNotif of the text, a notification of the UDR */
+static OpenAPI_application_data_change_notif_t *notif_of(const char *json)
+{
+    cJSON *item = cJSON_Parse(json);
+    OpenAPI_application_data_change_notif_t *notif = item ? OpenAPI_application_data_change_notif_parseFromJSON(item) : NULL;
+
+    if (!notif) {
+        fprintf(stderr, "test JSON is not an ApplicationDataChangeNotif: %s\n", json);
+        exit(2);
+    }
+    cJSON_Delete(item);
+    return notif;
+}
+
+#define RES_C1 "http://udr.example/nudr-dr/v1/application-data/iptvConfigData/c1"
+#define RES_C2 "http://udr.example/nudr-dr/v1/application-data/iptvConfigData/c2"
+#define CHANNEL(group, status) "\"a\":{\"multicastV4Addr\":\"" group "\",\"accStatus\":\"" status "\"}"
+#define UPDATE(who, res, entries) "{\"resUri\":\"" res "\",\"iptvConfigData\":{" who ",\"afAppId\":\"iptv\",\"multiAccCtrls\":{" entries "}}}"
+#define OF_USER "\"supi\":\"imsi-001010000000001\""
+
+/* An established session of the user with the configuration c1: the channel 232.1.1.1 is allowed */
+static pcf_sess_t *established_session(const char *supi, const char *groups)
+{
+    pcf_sess_t *sess = make_session(supi, true);
+    OpenAPI_list_t *configs = configs_from("[{\"supi\":\"imsi-001010000000001\",\"afAppId\":\"iptv\",\"resUri\":\"" RES_C1 "\","
+            "\"multiAccCtrls\":{" CHANNEL("232.1.1.1", "FULLY_ALLOWED") "}}]");
+    OpenAPI_sm_policy_decision_t decision;
+    OpenAPI_list_t *pcc_rules = OpenAPI_list_create(), *triggers = OpenAPI_list_create();
+    OpenAPI_lnode_t *node = NULL;
+
+    if (groups) {
+        OpenAPI_list_t *list = OpenAPI_list_create();
+
+        OpenAPI_list_add(list, ogs_strdup(groups));
+        pcf_iptv_sess_set_groups(sess, list);
+        OpenAPI_list_for_each(list, node)
+            ogs_free(node->data);
+        OpenAPI_list_free(list);
+    }
+    pcf_iptv_sess_add_configs(sess, configs);
+    configs_free(configs);
+    pcf_iptv_sess_make_rules(sess);
+    memset(&decision, 0, sizeof(decision));
+    pcf_iptv_sess_to_decision(sess, pcc_rules, &decision, triggers);
+    OpenAPI_list_for_each(pcc_rules, node) {
+        OpenAPI_map_t *map = node->data;
+
+        if (map->value)
+            ogs_sbi_free_pcc_rule(map->value);
+        ogs_free(map);
+    }
+    OpenAPI_list_free(pcc_rules);
+    OpenAPI_list_free(triggers);
+    ogs_sbi_decision_free_traffic_control(&decision);
+    return sess;
+}
+
+/* The change of the notification of the text for the session: whether the rules changed, and the decision that tells it (as JSON) */
+static bool change_of(pcf_sess_t *sess, const char *json, cJSON **decision)
+{
+    OpenAPI_application_data_change_notif_t *notif = notif_of(json);
+    pcf_iptv_rules_t old;
+    bool changed = pcf_iptv_sess_change(sess, notif, &old);
+
+    if (decision)
+        *decision = changed ? decision_json(&sess->iptv.rules, &old) : NULL;
+    pcf_iptv_rules_clear(&old);
+    OpenAPI_application_data_change_notif_free(notif);
+    return changed;
+}
+
+static cJSON *pcc_rule_of(const cJSON *decision, const char *id)
+{
+    return cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive((cJSON *)decision, "pccRules"), id);
+}
+
+/*
+ * TS 29.512 V19.7.0 clause C.3.3.2: “If the PCF fetches the Multicast Access Control information from the UDR as defined in 3GPP TS 29.519 [15], for each impacted PDU session, the PCF shall authorize a PCC rule as defined in Annex C.3.6.1 and provision it to the SMF in the HTTP POST message.”
+ * TS 29.512 V19.7.0 clause C.3.6.1: “receives the notification of the Multicast Access Control information from the UDR as defined in 3GPP TS 29.519 [15] applicable for a SUPI(s) and/or Internal Group Id(s) and/or DNN/S-NSSAI combination(s) during the PDU session modification, the PCF authorizes the Multicast Access Control information.”
+ * TS 29.512 V19.7.0 clause 4.2.6.2.1: “For deactivating or removing a PCC rule, the map entry value shall be set to "NULL".”
+ * A notified change of an IPTV configuration is authorized again for the sessions that it is for (the SUPI, a group of the user, the
+ * DNN and the S-NSSAI of the session): the session gets the PCC rules of the information that remains, the rules that go are removed,
+ * and a change that leaves the rules as they are, or is for another user, another group or another DNN, tells nothing.
+ */
+static void test_notification_7f3fde23f542(void)
+{
+    pcf_sess_t *sess = established_session("imsi-001010000000001", "group-1");
+    cJSON *decision = NULL;
+    OpenAPI_list_t *triggers = OpenAPI_list_create();
+
+    CHECK_INT(1, sess->iptv.rules.num_of_rule);
+
+    /* a channel is added, one that the user may not receive: the allowed rule is as before, a rule for the others comes */
+    CHECK(change_of(sess, UPDATE(OF_USER, RES_C1, CHANNEL("232.1.1.1", "FULLY_ALLOWED") ",\"b\":{\"multicastV4Addr\":\"232.1.1.2\",\"accStatus\":\"NO_ALLOWED\"}"), &decision));
+    CHECK_INT(2, sess->iptv.rules.num_of_rule);
+    CHECK(decision && pcc_rule_of(decision, "iptv-allowed-1") && pcc_rule_of(decision, "iptv-notallowed-1"));
+    if (decision) cJSON_Delete(decision);
+    pcf_iptv_sess_change_triggers(sess, triggers);
+    CHECK_INT(2, triggers->count);
+    OpenAPI_list_free(triggers);
+
+    /* the same data again, and the data with something else changed: the rules are the same, nothing is told */
+    CHECK(!change_of(sess, UPDATE(OF_USER, RES_C1, CHANNEL("232.1.1.1", "FULLY_ALLOWED") ",\"b\":{\"multicastV4Addr\":\"232.1.1.2\",\"accStatus\":\"NO_ALLOWED\"}"), NULL));
+    CHECK_INT(2, sess->iptv.rules.num_of_rule);
+
+    /* a channel that the user may receive no more: the rule of the allowed channels goes (its value is NULL) */
+    CHECK(change_of(sess, UPDATE(OF_USER, RES_C1, CHANNEL("232.1.1.1", "NO_ALLOWED")), &decision));
+    CHECK_INT(1, sess->iptv.rules.num_of_rule);
+    CHECK(decision && pcc_rule_of(decision, "iptv-allowed-1") && cJSON_IsNull(pcc_rule_of(decision, "iptv-allowed-1")));
+    CHECK(decision && pcc_rule_of(decision, "iptv-notallowed-1") && cJSON_IsObject(pcc_rule_of(decision, "iptv-notallowed-1")));
+    if (decision) cJSON_Delete(decision);
+
+    /* a configuration of the group of the user comes in: its channel is allowed */
+    CHECK(change_of(sess, UPDATE("\"interGroupId\":\"group-1\"", RES_C2, CHANNEL("232.9.9.9", "FULLY_ALLOWED")), &decision));
+    CHECK_INT(2, sess->iptv.rules.num_of_rule);
+    CHECK(decision && cJSON_IsObject(pcc_rule_of(decision, "iptv-allowed-1")));
+    if (decision) cJSON_Delete(decision);
+
+    /* the data of other users and groups, and of another DNN or S-NSSAI, is not for the session */
+    CHECK(!change_of(sess, UPDATE("\"supi\":\"imsi-001010000000099\"", "http://udr.example/x/c3", CHANNEL("232.7.7.7", "FULLY_ALLOWED")), NULL));
+    CHECK(!change_of(sess, UPDATE("\"interGroupId\":\"group-9\"", "http://udr.example/x/c4", CHANNEL("232.7.7.8", "FULLY_ALLOWED")), NULL));
+    CHECK(!change_of(sess, UPDATE(OF_USER ",\"dnn\":\"other\"", "http://udr.example/x/c5", CHANNEL("232.7.7.9", "FULLY_ALLOWED")), NULL));
+    CHECK(!change_of(sess, UPDATE(OF_USER ",\"snssai\":{\"sst\":2}", "http://udr.example/x/c6", CHANNEL("232.7.7.9", "FULLY_ALLOWED")), NULL));
+    CHECK_INT(2, sess->iptv.rules.num_of_rule);
+
+    /* a deletion has the resUri alone: the configurations that the session has under it are gone, and the rules with them */
+    CHECK(change_of(sess, "{\"resUri\":\"" RES_C2 "\"}", &decision));
+    CHECK_INT(1, sess->iptv.rules.num_of_rule);
+    CHECK(decision && cJSON_IsNull(pcc_rule_of(decision, "iptv-allowed-1")));
+    if (decision) cJSON_Delete(decision);
+    CHECK(change_of(sess, "{\"resUri\":\"" RES_C1 "\"}", &decision));
+    CHECK_INT(0, sess->iptv.rules.num_of_rule);
+    CHECK(decision && cJSON_IsNull(pcc_rule_of(decision, "iptv-notallowed-1")));
+    if (decision) cJSON_Delete(decision);
+    CHECK(!change_of(sess, "{\"resUri\":\"" RES_C1 "\"}", NULL));
+    pcf_sess_remove(sess);
+
+    /* a session that is not established yet, and one without the WWC feature, are not told */
+    sess = make_session("imsi-001010000000001", true);
+    CHECK(!change_of(sess, UPDATE(OF_USER, RES_C1, CHANNEL("232.1.1.1", "FULLY_ALLOWED")), NULL));
+    pcf_sess_remove(sess);
+    sess = make_session("imsi-001010000000001", false);
+    CHECK(!pcf_iptv_is_wanted(sess));
+    CHECK(!change_of(sess, UPDATE(OF_USER, RES_C1, CHANNEL("232.1.1.1", "FULLY_ALLOWED")), NULL));
+    pcf_sess_remove(sess);
+}
+
+/*
+ * TS 29.519 V19.9.0 clause 6.2.13.3.1: “ApplicationDataSubs | M | 1 | Identifies the subscription to notification of application data modification.”
+ * TS 29.519 V19.9.0 clause 6.4.2.10: “URI provided by the NF service consumer indicating where to receive the subscribed notifications from the UDR.”
+ * TS 29.519 V19.9.0 clause 6.4.2.12: “Indicate the type of application data.”
+ * TS 29.519 V19.9.0 clause 6.3.4: “Notification of application data changes.”
+ * The PCF subscribes once, when the first association that needs it is established (the next one tries again when the UDR did not
+ * create it): a POST of an ApplicationDataSubs with the data filter of the IPTV data and the URI at which the PCF receives the
+ * notifications; the notification comes as a POST with an array of ApplicationDataChangeNotif.
+ */
+static void test_subscription_0687bfce040f(void)
+{
+    pcf_sess_t *sess = make_session("imsi-001010000000001", true), *no_wwc = make_session("imsi-001010000000002", false);
+    ogs_sbi_request_t *request = NULL;
+    ogs_sbi_message_t parsed;
+    char *uri = NULL;
+
+    CHECK(!pcf_iptv_subs_needed(no_wwc));
+    CHECK(!pcf_iptv_subs_is_active());
+    CHECK(pcf_iptv_subs_needed(sess));
+    CHECK(!pcf_iptv_subs_needed(sess));                 /* it is being made */
+    pcf_iptv_subs_failed();
+    CHECK(pcf_iptv_subs_needed(sess));                  /* the UDR did not create it: again */
+    pcf_iptv_subs_done("http://udr.example/nudr-dr/v1/application-data/subs-to-notify/1");
+    CHECK(pcf_iptv_subs_is_active());
+    CHECK(!pcf_iptv_subs_needed(sess));
+
+    uri = pcf_iptv_subs_notification_uri();
+    CHECK(uri != NULL);
+    if (uri) {
+        CHECK(strstr(uri, "/npcf-callback/v1/application-data-notify") != NULL);
+        ogs_free(uri);
+    }
+
+    request = pcf_nudr_dr_build_subscribe_iptv_config(sess, NULL);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("POST", request->h.method);
+        CHECK_STR("nudr-dr", request->h.service.name);
+        CHECK_STR("application-data", request->h.resource.component[0]);
+        CHECK_STR("subs-to-notify", request->h.resource.component[1]);
+        CHECK(request->http.content && strstr(request->http.content, "\"dataInd\":\"IPTV\""));
+        CHECK(request->http.content && strstr(request->http.content, "/npcf-callback/v1/application-data-notify"));
+        ogs_sbi_request_free(request);
+    }
+
+    /* the notification, as the UDR sends it, is read as the array of ApplicationDataChangeNotif */
+    request = ogs_sbi_request_new();
+    ogs_assert(request);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/npcf-callback/v1/application-data-notify");
+    request->http.content = ogs_strdup("[{\"resUri\":\"" RES_C1 "\"},{" "\"resUri\":\"" RES_C2 "\",\"iptvConfigData\":{" OF_USER
+            ",\"afAppId\":\"iptv\",\"multiAccCtrls\":{" CHANNEL("232.1.1.1", "FULLY_ALLOWED") "}}}]");
+    request->http.content_length = strlen(request->http.content);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    CHECK_INT(OGS_OK, ogs_sbi_parse_request(&parsed, request));
+    CHECK_STR("npcf-callback", parsed.h.service.name);
+    CHECK_STR("application-data-notify", parsed.h.resource.component[0]);
+    CHECK(parsed.ApplicationDataChangeNotifList && parsed.ApplicationDataChangeNotifList->count == 2);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+
+    pcf_sess_remove(no_wwc);
+    pcf_sess_remove(sess);
+    pcf_iptv_subs_final();
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-iptv-test-XXXXXX";
@@ -600,7 +813,8 @@ int main(void)
     snprintf(path, sizeof(path), "%s/pcf.yaml", dir);
     fp = fopen(path, "w");
     if (!fp) return 2;
-    fputs("logger:\n  level: error\n", fp);
+    fputs("logger:\n  level: error\npcf:\n  sbi:\n    server:\n      - address: 127.0.0.13\n        port: 7777\n"
+          "    client:\n      nrf:\n        - uri: http://127.0.0.10:7777\n", fp);
     fclose(fp);
     if (ogs_app_initialize(NULL, path, argv) != OGS_OK) {
         fprintf(stderr, "FAIL: cannot initialise the application\n");
@@ -610,9 +824,18 @@ int main(void)
     rmdir(dir);
 
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_ERROR);
+    if (ogs_app_parse_local_conf("pcf") != OGS_OK) {
+        fprintf(stderr, "FAIL: the local configuration is not accepted\n");
+        return 2;
+    }
     ogs_local_conf()->time.message.duration = ogs_time_from_msec(10000);
+    ogs_sbi_context_init(OpenAPI_nf_type_PCF);
     ogs_sbi_message_init(32, 32);
     pcf_context_init();
+    if (ogs_sbi_context_parse_config("pcf", "nrf", "scp") != OGS_OK || pcf_context_parse_config() != OGS_OK) {
+        fprintf(stderr, "FAIL: the PCF configuration is not accepted\n");
+        return 2;
+    }
 
     test_rules_619770dd815c_de53adca5fd8();
     test_traffic_control_e2f2aed58394_f5f5372ff6e1();
@@ -624,9 +847,11 @@ int main(void)
     test_rules_of_the_session_619770dd815c();
     test_reports_30970a21aa0e_a3215d6fdbca_24e8a3c3fc24_609d84cfb49f_0ea970d349a4();
     test_refused_reports_dbe478b01730();
+    test_notification_7f3fde23f542();
+    test_subscription_0687bfce040f();
 
     pcf_context_final();
-    ogs_sbi_message_final();
+    ogs_sbi_context_final();
     printf("pcf-iptv: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

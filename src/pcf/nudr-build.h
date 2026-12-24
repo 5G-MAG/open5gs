@@ -36,6 +36,10 @@ ogs_sbi_request_t *pcf_nudr_dr_build_query_sm_data(
 ogs_sbi_request_t *pcf_nudr_dr_build_query_iptv_config(
         pcf_sess_t *sess, void *data);
 
+/* The subscription to the changes of the IPTV configuration data of the UDR (the one of the PCF, not of the session) */
+ogs_sbi_request_t *pcf_nudr_dr_build_subscribe_iptv_config(
+        pcf_sess_t *sess, void *data);
+
 #ifdef __cplusplus
 }
 #endif

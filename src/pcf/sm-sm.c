@@ -333,7 +333,11 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                 break;
 
             CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA)
-                pcf_nudr_dr_handle_query_iptv_config(sess, stream, message);
+                if (message->h.resource.component[1] &&
+                        !strcmp(message->h.resource.component[1], OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY))
+                    pcf_nudr_dr_handle_subscribe_iptv_config(sess, stream, message);
+                else
+                    pcf_nudr_dr_handle_query_iptv_config(sess, stream, message);
                 break;
 
             DEFAULT

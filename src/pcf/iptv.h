@@ -106,6 +106,29 @@ void pcf_iptv_sess_to_decision(struct pcf_sess_s *sess, OpenAPI_list_t *pcc_rule
         OpenAPI_list_t *triggers);
 
 /*
+ * The notification of the UDR that an IPTV configuration changed (an ApplicationDataChangeNotif: the new IptvConfigData and the
+ * resUri, or the resUri alone for a deletion). The PCF re-authorizes the Multicast Access Control information of the session when
+ * the change is one that applies to it (its SUPI or one of its Internal Group Ids, its DNN and S-NSSAI): true when the rules of the
+ * session changed, and \p old then has the rules that the session had (the caller frees it with pcf_iptv_rules_clear()). The rules
+ * that the decision of the change gives are those of pcf_iptv_rules_to_decision(sess->iptv.rules, old).
+ */
+bool pcf_iptv_sess_change(struct pcf_sess_s *sess, const OpenAPI_application_data_change_notif_t *notif, pcf_iptv_rules_t *old);
+
+/* The policy control request triggers of the decision of a change: the reports of the joins and the leaves, when the session has rules */
+void pcf_iptv_sess_change_triggers(const struct pcf_sess_s *sess, OpenAPI_list_t *triggers);
+
+/*
+ * The subscription of the PCF to the changes of the IPTV configurations at the UDR (TS 29.519 V19.9.0 clause 6.2.13): one for the
+ * PCF, made when the first SM policy association that needs it is established, before the configurations are queried.
+ */
+bool pcf_iptv_subs_needed(const struct pcf_sess_s *sess);    /* true: the PCF has to subscribe now (and notes that it is doing so) */
+void pcf_iptv_subs_done(const char *location);               /* the UDR created the subscription: its resource URI (copied) */
+void pcf_iptv_subs_failed(void);                             /* the UDR did not create it: the next association tries again */
+bool pcf_iptv_subs_is_active(void);
+char *pcf_iptv_subs_notification_uri(void);                  /* the URI at which the PCF receives the notifications (free it) */
+void pcf_iptv_subs_final(void);
+
+/*
  * The reports of the 5G-RG of an SM policy update (5G_RG_JOIN or 5G_RG_LEAVE in repPolicyCtrlReqTriggers, the flows in mulAddrInfos):
  * the PCF keeps which IP multicast groups the 5G-RG has joined. A flow that is not valid is a request that the PCF refuses and that
  * changes nothing.

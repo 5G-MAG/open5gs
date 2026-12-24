@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "nudr-handler.h"
 #include "bdt.h"
 #include "nmbspolicycontrol-handler.h"
 #include "nmbspolicyauth-handler.h"
@@ -363,6 +364,34 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                         pcf_ue_sm ? pcf_ue_sm->supi : "Unknown", sess->psi);
                 PCF_SESS_CLEAR(sess);
             }
+            break;
+
+        case OGS_SBI_SERVICE_NAME_ID_NPCF_CALLBACK:
+            SWITCH(message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY)
+                SWITCH(message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    pcf_nudr_dr_handle_application_data_notify(stream, &message);
+                    break;
+
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &message,
+                            "Invalid HTTP method", message.h.method, NULL));
+                END
+                break;
+
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &message,
+                        "Invalid resource name",
+                        message.h.resource.component[0], NULL));
+            END
             break;
 
         default:

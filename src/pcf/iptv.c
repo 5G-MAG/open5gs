@@ -363,26 +363,26 @@ static bool config_applies(const pcf_sess_t *sess, const OpenAPI_iptv_config_dat
  */
 void pcf_iptv_sess_make_rules(pcf_sess_t *sess)
 {
-    OpenAPI_list_t *applicable = OpenAPI_list_create();
     OpenAPI_lnode_t *node = NULL;
 
     ogs_assert(sess);
-    ogs_assert(applicable);
 
+    if (!sess->iptv.kept) {
+        sess->iptv.kept = OpenAPI_list_create();
+        ogs_assert(sess->iptv.kept);
+    }
     OpenAPI_list_for_each(sess->iptv.configs, node) {
         OpenAPI_iptv_config_data_t *config = node->data;
 
         if (config && config_applies(sess, config))
-            OpenAPI_list_add(applicable, config);
+            OpenAPI_list_add(sess->iptv.kept, config);
+        else if (config)
+            OpenAPI_iptv_config_data_free(config);
     }
-    pcf_iptv_rules_from_config(&sess->iptv.rules, applicable);
-    OpenAPI_list_free(applicable);
-
-    OpenAPI_list_for_each(sess->iptv.configs, node)
-        OpenAPI_iptv_config_data_free(node->data);
     if (sess->iptv.configs)
         OpenAPI_list_free(sess->iptv.configs);
     sess->iptv.configs = NULL;
+    pcf_iptv_rules_from_config(&sess->iptv.rules, sess->iptv.kept);
 }
 
 /*
@@ -396,12 +396,207 @@ void pcf_iptv_sess_to_decision(pcf_sess_t *sess, OpenAPI_list_t *pcc_rules, Open
     ogs_assert(sess);
     ogs_assert(triggers);
 
+    sess->iptv.established = pcf_iptv_is_wanted(sess);
     if (!sess->iptv.rules.num_of_rule)
         return;
 
     pcf_iptv_rules_to_decision(&sess->iptv.rules, NULL, pcc_rules, decision);
+    pcf_iptv_sess_change_triggers(sess, triggers);
+}
+
+void pcf_iptv_sess_change_triggers(const pcf_sess_t *sess, OpenAPI_list_t *triggers)
+{
+    ogs_assert(sess);
+    ogs_assert(triggers);
+
+    if (!sess->iptv.rules.num_of_rule)
+        return;
     OpenAPI_list_add(triggers, (void *)OpenAPI_policy_control_request_trigger__5G_RG_JOIN);
     OpenAPI_list_add(triggers, (void *)OpenAPI_policy_control_request_trigger__5G_RG_LEAVE);
+}
+
+/* ---- the changes of the IPTV configurations at the UDR --------------------------------------------------------------------- */
+
+static bool text_in_list(const char *list, const char *text)
+{
+    char *copy, *token, *saveptr = NULL;
+    bool found = false;
+
+    if (!list || !text)
+        return false;
+    copy = ogs_strdup(list);
+    ogs_assert(copy);
+    for (token = strtok_r(copy, ",", &saveptr); token && !found; token = strtok_r(NULL, ",", &saveptr))
+        found = strcmp(token, text) == 0;
+    ogs_free(copy);
+    return found;
+}
+
+/* A configuration is for the session when it is for the SUPI of the user or for one of the groups of the user */
+static bool config_is_for(const pcf_sess_t *sess, const char *supi, const OpenAPI_iptv_config_data_t *config)
+{
+    if (config->supi && supi && strcmp(config->supi, supi) == 0)
+        return config_applies(sess, config);
+    if (config->inter_group_id && text_in_list(sess->iptv.inter_grp_ids, config->inter_group_id))
+        return config_applies(sess, config);
+    return false;
+}
+
+static bool rules_equal(const pcf_iptv_rules_t *a, const pcf_iptv_rules_t *b)
+{
+    int i, j, k;
+
+    if (a->num_of_rule != b->num_of_rule)
+        return false;
+    for (i = 0; i < a->num_of_rule; i++) {
+        bool same = false;
+
+        for (j = 0; j < b->num_of_rule && !same; j++) {
+            if (strcmp(a->rule[i].id, b->rule[j].id) != 0 || a->rule[i].allowed != b->rule[j].allowed ||
+                    a->rule[i].num_of_flow != b->rule[j].num_of_flow)
+                continue;
+            same = true;
+            for (k = 0; k < a->rule[i].num_of_flow; k++)
+                if (strcmp(a->rule[i].flow[k], b->rule[j].flow[k]) != 0)
+                    same = false;
+        }
+        if (!same)
+            return false;
+    }
+    return true;
+}
+
+/*
+ * The notification of the UDR that Multicast Access Control information changed is authorized again for each impacted PDU session:
+ * the configuration of the change replaces the one of the same resUri in the information of the session, or is taken out of it for
+ * a deletion, and the PCC rules are those of the information that remains.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
+ */
+bool pcf_iptv_sess_change(pcf_sess_t *sess, const OpenAPI_application_data_change_notif_t *notif, pcf_iptv_rules_t *old)
+{
+    pcf_ue_sm_t *pcf_ue_sm = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    bool changed = false;
+
+    ogs_assert(sess);
+    ogs_assert(notif);
+    ogs_assert(old);
+    memset(old, 0, sizeof(*old));
+
+    if (!sess->iptv.established || !notif->res_uri)
+        return false;
+    pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
+    if (!pcf_ue_sm)
+        return false;
+
+    /* the configuration of the resource that changed is taken out; the new data, when the session is one that it is for, comes in */
+    OpenAPI_list_for_each(sess->iptv.kept, node) {
+        OpenAPI_iptv_config_data_t *config = node->data;
+
+        if (config && config->res_uri && strcmp(config->res_uri, notif->res_uri) == 0) {
+            OpenAPI_iptv_config_data_free(config);
+            OpenAPI_list_remove(sess->iptv.kept, node);
+            changed = true;
+            break;
+        }
+    }
+    if (notif->iptv_config_data && config_is_for(sess, pcf_ue_sm->supi, notif->iptv_config_data)) {
+        cJSON *json = OpenAPI_iptv_config_data_convertToJSON(notif->iptv_config_data);
+        OpenAPI_iptv_config_data_t *copy = json ? OpenAPI_iptv_config_data_parseFromJSON(json) : NULL;
+
+        if (json)
+            cJSON_Delete(json);
+        ogs_assert(copy);
+        if (copy->res_uri)
+            ogs_free(copy->res_uri);
+        copy->res_uri = ogs_strdup(notif->res_uri);
+        ogs_assert(copy->res_uri);
+        if (!sess->iptv.kept) {
+            sess->iptv.kept = OpenAPI_list_create();
+            ogs_assert(sess->iptv.kept);
+        }
+        OpenAPI_list_add(sess->iptv.kept, copy);
+        changed = true;
+    }
+    if (!changed)
+        return false;
+
+    *old = sess->iptv.rules;
+    memset(&sess->iptv.rules, 0, sizeof(sess->iptv.rules));
+    pcf_iptv_rules_from_config(&sess->iptv.rules, sess->iptv.kept);
+    if (rules_equal(old, &sess->iptv.rules)) {
+        pcf_iptv_rules_clear(old);
+        return false;
+    }
+    return true;
+}
+
+/* ---- the subscription of the PCF to the changes ----------------------------------------------------------------------------- */
+
+static struct {
+    enum { SUBS_NONE = 0, SUBS_PENDING, SUBS_ACTIVE } state;
+    ogs_time_t since;
+    char *location;
+} subs;
+
+/*
+ * Why: the PCF learns of the changes of the Multicast Access Control information of the UDR from one subscription of its own, for the
+ * IPTV configuration data, made before the first configurations are queried so that no change is missed; a subscription that did not
+ * come (the UDR did not answer) is made again by the next association.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
+ */
+bool pcf_iptv_subs_needed(const pcf_sess_t *sess)
+{
+    ogs_time_t now = ogs_get_monotonic_time();
+
+    if (!pcf_iptv_is_wanted(sess))
+        return false;
+    if (subs.state == SUBS_ACTIVE)
+        return false;
+    if (subs.state == SUBS_PENDING && now - subs.since < ogs_local_conf()->time.message.duration)
+        return false;
+    subs.state = SUBS_PENDING;
+    subs.since = now;
+    return true;
+}
+
+void pcf_iptv_subs_done(const char *location)
+{
+    if (subs.location)
+        ogs_free(subs.location);
+    subs.location = location ? ogs_strdup(location) : NULL;
+    subs.state = SUBS_ACTIVE;
+}
+
+void pcf_iptv_subs_failed(void)
+{
+    subs.state = SUBS_NONE;
+}
+
+bool pcf_iptv_subs_is_active(void)
+{
+    return subs.state == SUBS_ACTIVE;
+}
+
+char *pcf_iptv_subs_notification_uri(void)
+{
+    ogs_sbi_server_t *server = ogs_sbi_server_first();
+    ogs_sbi_header_t header;
+
+    if (!server)
+        return NULL;
+    memset(&header, 0, sizeof(header));
+    header.service.name = (char *)OGS_SBI_SERVICE_NAME_NPCF_CALLBACK;
+    header.api.version = (char *)OGS_SBI_API_V1;
+    header.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_APPLICATION_DATA_NOTIFY;
+    return ogs_sbi_server_uri(server, &header);
+}
+
+void pcf_iptv_subs_final(void)
+{
+    if (subs.location)
+        ogs_free(subs.location);
+    memset(&subs, 0, sizeof(subs));
 }
 
 /* An IP address of the family that the text is in, and the destination of a flow an IP multicast address */
@@ -548,6 +743,10 @@ void pcf_iptv_sess_clear(pcf_sess_t *sess)
         OpenAPI_iptv_config_data_free(node->data);
     if (sess->iptv.configs)
         OpenAPI_list_free(sess->iptv.configs);
+    OpenAPI_list_for_each(sess->iptv.kept, node)
+        OpenAPI_iptv_config_data_free(node->data);
+    if (sess->iptv.kept)
+        OpenAPI_list_free(sess->iptv.kept);
     if (sess->iptv.inter_grp_ids)
         ogs_free(sess->iptv.inter_grp_ids);
     memset(&sess->iptv, 0, sizeof(sess->iptv));

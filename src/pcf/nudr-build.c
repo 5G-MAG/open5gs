@@ -116,3 +116,47 @@ ogs_sbi_request_t *pcf_nudr_dr_build_query_iptv_config(
 
     return request;
 }
+
+/*
+ * Why: the PCF asks the UDR to tell it of the changes of IPTV configuration data, in the data filter of one entry (dataInd IPTV), and
+ * gives the URI at which it receives them.
+ * Basis: 3GPP TS 29.519 V19.9.0, clause 6.2.13.3.1.
+ */
+ogs_sbi_request_t *pcf_nudr_dr_build_subscribe_iptv_config(
+        pcf_sess_t *sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_application_data_subs_t *subs = NULL;
+    OpenAPI_data_filter_t *filter = NULL;
+    OpenAPI_list_t *filters = NULL;
+    char *notification_uri = pcf_iptv_subs_notification_uri();
+
+    ogs_assert(sess);
+    ogs_assert(notification_uri);
+
+    filter = OpenAPI_data_filter_create(OpenAPI_data_ind_IPTV, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+            false, 0, NULL, NULL, NULL, NULL);
+    ogs_assert(filter);
+    filters = OpenAPI_list_create();
+    ogs_assert(filters);
+    OpenAPI_list_add(filters, filter);
+    subs = OpenAPI_application_data_subs_create(notification_uri, NULL, filters, NULL, false, 0, NULL,
+            ogs_strdup("0"), NULL, NULL);
+    ogs_assert(subs);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.service.name =
+        OpenAPI_service_name_ToString(OpenAPI_service_name_nudr_dr);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_APPLICATION_DATA;
+    message.h.resource.component[1] = (char *)OGS_SBI_RESOURCE_NAME_SUBS_TO_NOTIFY;
+    message.ApplicationDataSubs = subs;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_assert(request);
+    OpenAPI_application_data_subs_free(subs);
+
+    return request;
+}

@@ -193,7 +193,16 @@ cleanup:
  */
 static int next_step_of_the_establishment(pcf_sess_t *sess, ogs_sbi_stream_t *stream)
 {
-    pcf_iptv_query_e query = pcf_iptv_sess_next_query(sess);
+    pcf_iptv_query_e query;
+
+    /* the subscription to the changes comes before the first query, so that no change is missed */
+    if (pcf_iptv_subs_needed(sess))
+        return pcf_sess_sbi_discover_and_send(
+                OpenAPI_service_name_nudr_dr, NULL,
+                pcf_nudr_dr_build_subscribe_iptv_config,
+                sess, stream, NULL);
+
+    query = pcf_iptv_sess_next_query(sess);
 
     if (query != PCF_IPTV_QUERY_NONE)
         return pcf_sess_sbi_discover_and_send(
@@ -231,6 +240,120 @@ bool pcf_nudr_dr_handle_query_iptv_config(
     ogs_assert(r != OGS_ERROR);
 
     return r == OGS_OK;
+}
+
+bool pcf_nudr_dr_handle_subscribe_iptv_config(
+    pcf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    pcf_ue_sm_t *pcf_ue_sm = NULL;
+    int r;
+
+    ogs_assert(sess);
+    pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
+    ogs_assert(pcf_ue_sm);
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_CREATED && recvmsg->http.location) {
+        pcf_iptv_subs_done(recvmsg->http.location);
+    } else {
+        /* the association goes on: it has the information of the UDR as it is now, and not its changes */
+        ogs_warn("[%s:%d] The UDR did not create the subscription to the IPTV configurations [%d]",
+                pcf_ue_sm->supi, sess->psi, recvmsg->res_status);
+        pcf_iptv_subs_failed();
+    }
+
+    r = next_step_of_the_establishment(sess, stream);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+
+    return r == OGS_OK;
+}
+
+/* The decision that tells the SMF of the rules of a session after a change: those that are new or changed, and the removal of those that went */
+static void send_iptv_change(pcf_sess_t *sess, const pcf_iptv_rules_t *old)
+{
+    OpenAPI_sm_policy_decision_t SmPolicyDecision;
+    OpenAPI_list_t *PccRuleList = OpenAPI_list_create();
+    OpenAPI_list_t *Triggers = OpenAPI_list_create();
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(PccRuleList);
+    ogs_assert(Triggers);
+    memset(&SmPolicyDecision, 0, sizeof(SmPolicyDecision));
+
+    pcf_iptv_rules_to_decision(&sess->iptv.rules, old, PccRuleList, &SmPolicyDecision);
+    pcf_iptv_sess_change_triggers(sess, Triggers);
+    if (PccRuleList->count)
+        SmPolicyDecision.pcc_rules = PccRuleList;
+    if (Triggers->count)
+        SmPolicyDecision.policy_ctrl_req_triggers = Triggers;
+
+    if (!pcf_sbi_send_smpolicycontrol_update_notify(sess, &SmPolicyDecision))
+        ogs_error("The change of the IPTV rules was not sent to the SMF [%s]", sess->sm_policy_id);
+
+    ogs_sbi_decision_free_traffic_control(&SmPolicyDecision);
+    OpenAPI_list_free(Triggers);
+    OpenAPI_list_for_each(PccRuleList, node) {
+        OpenAPI_map_t *map = node->data;
+
+        if (map) {
+            if (map->value)
+                ogs_sbi_free_pcc_rule(map->value);
+            ogs_free(map);
+        }
+    }
+    OpenAPI_list_free(PccRuleList);
+}
+
+/*
+ * Why: the information that the UDR notifies is authorized for each impacted PDU session, and the PCC rules that result go to the SMF
+ * in the notification of the update of the SM policy association.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.3.2.
+ */
+bool pcf_nudr_dr_handle_application_data_notify(
+    ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    pcf_ue_sm_t *pcf_ue_sm = NULL;
+    pcf_sess_t *sess = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    if (!recvmsg->ApplicationDataChangeNotifList || !recvmsg->ApplicationDataChangeNotifList->count) {
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                "No ApplicationDataChangeNotif", recvmsg->h.uri, "MANDATORY_IE_MISSING"));
+        return false;
+    }
+
+    OpenAPI_list_for_each(recvmsg->ApplicationDataChangeNotifList, node) {
+        OpenAPI_application_data_change_notif_t *notif = node->data;
+
+        /* only the data of the IPTV service is of the PCF: a deletion has the resUri alone, and the sessions that have that resource know it */
+        if (!notif)
+            continue;
+        ogs_list_for_each(&pcf_self()->pcf_ue_sm_list, pcf_ue_sm) {
+            ogs_list_for_each(&pcf_ue_sm->sess_list, sess) {
+                pcf_iptv_rules_t old;
+
+                if (pcf_iptv_sess_change(sess, notif, &old)) {
+                    send_iptv_change(sess, &old);
+                    pcf_iptv_rules_clear(&old);
+                }
+            }
+        }
+    }
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+    return true;
 }
 
 bool pcf_nudr_dr_handle_query_sm_data(

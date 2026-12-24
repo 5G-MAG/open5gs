@@ -37,6 +37,15 @@ bool pcf_nudr_dr_handle_query_sm_data(
 bool pcf_nudr_dr_handle_query_iptv_config(
     pcf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
+/* The answer of the UDR to the subscription to the changes of the IPTV configurations */
+bool pcf_nudr_dr_handle_subscribe_iptv_config(
+    pcf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
+/* The notification of the UDR that IPTV configurations changed (TS 29.519 V19.9.0 clause 6.3.4): answers 204 and tells the SMF of each
+ * PDU session whose Multicast Access Control rules changed */
+bool pcf_nudr_dr_handle_application_data_notify(
+    ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
+
 #ifdef __cplusplus
 }
 #endif
