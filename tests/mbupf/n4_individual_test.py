@@ -42,10 +42,11 @@ def mbs(service=1):
     return H.tmgi_id(service.to_bytes(3, 'big'))
 
 
-def dl_pdr(n, mbs_id, f_teid='choose', area=None, qfi=None, qer_id=None, far_id=None, precedence=100, ohr=None):
+def dl_pdr(n, mbs_id, f_teid='choose', area=None, qfi=None, qer_id=None, far_id=None, precedence=100, ohr=None, src_if=1):
     """A DL PDR for the data of an MBS session: the PDI has the MBS Session Identifier and the Local F-TEID, which the UPF
-    allocates (CHOOSE) or the SMF has from an earlier response."""
-    pdi = [ie(H.T_SRC_IF, b'\x01')]
+    allocates (CHOOSE) or the SMF has from an earlier response. src_if is the Source Interface (1: Core; 0: Access, for the PDR
+    of a data forwarding tunnel)."""
+    pdi = [ie(H.T_SRC_IF, bytes([src_if]))]
     if f_teid == 'choose':
         pdi.append(ie(T_FTEID, b'\x05'))
     elif f_teid is not None:
@@ -278,6 +279,37 @@ def t_N19mb_data_is_replicated_to_all_associated_pfcp_sessions():
     finally:
         for p in (p1, p2, p3):
             p.close()
+
+
+# Case 46390eddc9d8.
+# TS 23.247 V19.3.0 clause 7.2.3.5: “When the UPF forwards the received MBS data packet, the sequence number shall not be changed.”
+# TS 38.300 V19.5.0 clause 16.10.5.3.3: “Minimization of data loss and duplication avoidance may be applied by means of identical MBS QFI SNs received over the shared NG-U tunnel against those received over unicast NG-U tunnels or forwarding tunnels.”
+# A packet that the UPF forwards from one data forwarding tunnel to the next (the PDR has the Access as source and the FAR the Access
+# as destination) has the DL MBS QFI Sequence Number of the packet it received, as the packet of the individual delivery has it.
+@test
+def t_a_data_forwarding_tunnel_keeps_the_dl_mbs_qfi_sequence_number():
+    peer, = peers('127.0.0.44')
+    try:
+        r = H.U.establish(smf_request(0xa0f1, dl_pdr(1, None, src_if=0), fwd_far(1, '127.0.0.44', 0x4444)))
+        s = H.accepted(r, 'forwarding session')
+        try:
+            created = dict(H.parse_ies(created_pdr_f_teids(r)[0]))
+            f = created[T_FTEID]
+            teid = struct.unpack('>I', f[1:5])[0]
+            send_to_tunnel(teid, qfi=9, sn=0x0a0b0c0d)
+            got = drain(peer)
+            assert len(got) == 1, 'forwarded packets %d' % len(got)
+            qfi, sn, g = container_of(got[0])
+            assert g['teid'] == 0x4444 and qfi == 9, 'TEID %x, QFI %s' % (g['teid'], qfi)
+            assert sn == 0x0a0b0c0d, 'DL MBS QFI Sequence Number %s, the packet had 0x0a0b0c0d' % sn
+            # a packet without the number is forwarded without one
+            send_to_tunnel(teid, qfi=9)
+            got = drain(peer)
+            assert len(got) == 1 and container_of(got[0])[1] is None, 'a number came from nowhere'
+        finally:
+            H.U.delete(s)
+    finally:
+        peer.close()
 
 
 # Case 2e78c0964714.

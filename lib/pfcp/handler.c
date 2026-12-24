@@ -369,6 +369,18 @@ bool ogs_pfcp_up_handle_pdr(
             }
         }
 
+        /* A data forwarding tunnel through the UPF carries the MBS QFI SN of the packet on unchanged, as the N19mb path does.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.5. */
+        if (pdr->src_if == OGS_PFCP_INTERFACE_ACCESS &&
+                far->dst_if == OGS_PFCP_INTERFACE_ACCESS &&
+                recvhdr && recvhdr->mbs_sequence_number_presence &&
+                sendhdr.qos_flow_identifier &&
+                !sendhdr.mbs_sequence_number_presence &&
+                !pdr_deletes_pdu_session_container(pdr)) {
+            sendhdr.mbs_sequence_number_presence = true;
+            sendhdr.mbs_sequence_number = recvhdr->mbs_sequence_number;
+        }
+
         if (recvhdr) {
             /*
              * Issue #2584
