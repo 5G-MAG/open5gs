@@ -50,6 +50,9 @@ int smf_5gc_pfcp_send_l4s_request(smf_sess_t *sess, smf_bearer_t *qos_flow);
 /* Associates the PDU session with the multicast MBS session (DL PDRs for its data and the MBS Session N4 Control Information), or
  * dissociates it (the PDRs are removed): 5GC Individual MBS traffic delivery. */
 int smf_5gc_pfcp_send_mbs_association_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool associate);
+/* The DL PDRs of the MBS session's data are kept in the PFCP session with a FAR that drops (the session is inactive, and the UPF goes on
+ * receiving its data over N19mb), or, with resume, given the FAR of the N3 tunnel of the PDU session again. */
+int smf_5gc_pfcp_send_mbs_suspension_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool resume);
 int smf_5gc_pfcp_send_one_qos_flow_modification_request(
         smf_bearer_t *qos_flow, ogs_sbi_stream_t *stream,
         uint64_t flags, ogs_time_t duration);

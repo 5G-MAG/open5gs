@@ -116,18 +116,27 @@ bool smf_mbs_indiv_multicast_transport(smf_mbs_sess_t *mbs_sess)
             (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6);
 }
 
-bool smf_mbs_indiv_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
-{
-    ogs_assert(sess);
-    ogs_assert(mbs_sess);
+static bool keep_on_deactivation;
 
-    /* Only the PDU sessions that joined, and only while the NG-RAN node has said that it does not support MBS: the data of an MBS
-     * session that is deactivated, or is being released, is not delivered. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
+void smf_mbs_indiv_keep_configure(bool keep)
+{
+    keep_on_deactivation = keep;
+}
+
+bool smf_mbs_indiv_keep_enabled(void)
+{
+    return keep_on_deactivation;
+}
+
+/* What the individual delivery needs, whether the MBS session is active or not: the PDU session joined, its NG-RAN node has said that it
+ * does not support MBS, and its UPF is there and supports MBSN4. */
+static bool delivery_possible(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    /* Only the PDU sessions that joined, and only while the NG-RAN node has said that it does not support MBS.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
     if (!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
         return false;
     if (sess->mbs_ngran_support != SMF_MBS_NGRAN_SUPPORT_NO)
-        return false;
-    if (smf_mbs_sess_forwarding_stopped(mbs_sess) || mbs_sess->release_triggered)
         return false;
 
     /* The requirements of the N4 association apply when both the SMF and the UPF support MBSN4.
@@ -138,6 +147,106 @@ bool smf_mbs_indiv_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
         return false;
 
     return true;
+}
+
+bool smf_mbs_indiv_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    /* The data of an MBS session that is deactivated, or is being released, is not delivered. */
+    if (smf_mbs_sess_forwarding_stopped(mbs_sess) || mbs_sess->release_triggered)
+        return false;
+    return delivery_possible(sess, mbs_sess);
+}
+
+bool smf_mbs_indiv_keep_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    /* The tunnel is kept for the deactivation, not for the release of the session. */
+    if (!keep_on_deactivation || !smf_mbs_sess_forwarding_stopped(mbs_sess) || mbs_sess->release_triggered)
+        return false;
+    return delivery_possible(sess, mbs_sess);
+}
+
+ogs_pfcp_far_t *smf_mbs_indiv_drop_far(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    if (!join || !join->drop_far_id)
+        return NULL;
+    return ogs_pfcp_far_find(&sess->pfcp, join->drop_far_id);
+}
+
+ogs_pfcp_far_t *smf_mbs_indiv_drop_far_create(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    ogs_pfcp_far_t *far = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    if (!join)
+        return NULL;
+    /* a FAR of a suspension that was never taken away is not the one of this request */
+    smf_mbs_indiv_drop_far_remove(sess, mbs_sess);
+
+    far = ogs_pfcp_far_add(&sess->pfcp);
+    if (!far) {
+        ogs_error("[%s:%d] MBS Session[%d]: no FAR that drops the MBS data of the PDU session", supi_of(sess), sess->psi, mbs_sess->index);
+        return NULL;
+    }
+    far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
+    join->drop_far_id = far->id;
+    return far;
+}
+
+void smf_mbs_indiv_drop_far_remove(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+    ogs_pfcp_far_t *far = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+
+    far = smf_mbs_indiv_drop_far(sess, mbs_sess);
+    join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+    if (join) {
+        join->drop_far_id = 0;
+        join->n4_suspended = false;
+    }
+    if (far) {
+        smf_bearer_t *bearer = smf_default_bearer_in_sess(sess);
+        ogs_pfcp_pdr_t *pdr = NULL;
+
+        /* no DL PDR is left with a FAR that is gone: it goes the way of the N3 tunnel again */
+        ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+            if (pdr->far == far)
+                pdr->far = bearer ? bearer->dl_far : NULL;
+        }
+        ogs_pfcp_far_remove(far);
+    }
+}
+
+void smf_mbs_indiv_pdrs_follow(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_far_t *far)
+{
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    int i, n;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_sess);
+    ogs_assert(far);
+
+    n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+    for (i = 0; i < n; i++)
+        ogs_pfcp_pdr_associate_far(pdrs[i], far);
 }
 
 smf_mbs_n19mb_upf_t *smf_mbs_indiv_find_upf(smf_mbs_sess_t *mbs_sess, const ogs_pfcp_node_t *node)
@@ -428,11 +537,12 @@ static bool stale_qers(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 static void sync_join(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_join_t *join = smf_mbs_sess_find_join(mbs_sess, sess->id);
-    bool wanted;
+    bool wanted, keep;
 
     if (!join || join->n4_pending)
         return;
     wanted = smf_mbs_indiv_wanted(sess, mbs_sess);
+    keep = smf_mbs_indiv_keep_wanted(sess, mbs_sess);
 
     if (wanted && !join->n4_associated) {
         /* the leave of the UE is told from now on: the DL PDRs that this puts in the PFCP session come out with it */
@@ -441,11 +551,24 @@ static void sync_join(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
             join->n4_pending = true;
             join->n4_associated = true;
         }
-    } else if ((!wanted || stale_qers(sess, mbs_sess)) && join->n4_associated) {
+    } else if (join->n4_associated && (stale_qers(sess, mbs_sess) || (!wanted && !keep))) {
         if (sess->pfcp_node && sess->upf_n4_seid &&
                 smf_5gc_pfcp_send_mbs_association_request(sess, mbs_sess, false) == OGS_OK)
             join->n4_pending = true;
         join->n4_associated = false;
+        /* the FAR that drops goes with the PDRs, with the request or with the PFCP session */
+        if (!join->n4_pending)
+            smf_mbs_indiv_drop_far_remove(sess, mbs_sess);
+    } else if (join->n4_associated && wanted && join->n4_suspended) {
+        /* the MBS session is activated again: the DL PDRs forward the data to the N3 tunnel again.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        if (smf_5gc_pfcp_send_mbs_suspension_request(sess, mbs_sess, true) == OGS_OK)
+            join->n4_pending = true;
+    } else if (join->n4_associated && keep && !join->n4_suspended) {
+        /* the MBS session is deactivated: the UPF keeps receiving its data over N19mb, and the DL PDRs drop it.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        if (smf_5gc_pfcp_send_mbs_suspension_request(sess, mbs_sess, false) == OGS_OK)
+            join->n4_pending = true;
     }
 }
 
@@ -639,6 +762,40 @@ void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, 
                 join->n4_associated = false;
         }
         return;
+    }
+
+    /* A change that came while the request was on its way */
+    smf_mbs_indiv_sync(sess);
+}
+
+void smf_mbs_indiv_handle_keep_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, bool resume, uint8_t cause)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_id(mbs_sess_id);
+    smf_mbs_join_t *join = mbs_sess ? smf_mbs_sess_find_join(mbs_sess, sess->id) : NULL;
+    ogs_pfcp_far_t *drop = mbs_sess ? smf_mbs_indiv_drop_far(sess, mbs_sess) : NULL;
+
+    ogs_assert(sess);
+
+    /* the PDU session left the MBS session while the request was on its way: its PDRs and the FAR went with the dissociation */
+    if (!join)
+        return;
+    join->n4_pending = false;
+
+    if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        ogs_warn("[%s:%d] PFCP Cause [%d]: the DL PDRs of MBS session[%d] were not %s", supi_of(sess), sess->psi, cause, mbs_sess->index,
+                resume ? "given the FAR of the N3 tunnel again" : "kept with a FAR that drops");
+        /* what the UPF has is what it had: nothing of the request is taken over, and the SMF does not ask again until something changes */
+        if (!resume)
+            smf_mbs_indiv_drop_far_remove(sess, mbs_sess);
+        return;
+    }
+
+    if (resume) {
+        /* the PDRs that have the FAR that drops go back to the FAR of the N3 tunnel with it */
+        smf_mbs_indiv_drop_far_remove(sess, mbs_sess);
+    } else if (drop) {
+        smf_mbs_indiv_pdrs_follow(sess, mbs_sess, drop);
+        join->n4_suspended = true;
     }
 
     /* A change that came while the request was on its way */

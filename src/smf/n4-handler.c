@@ -343,6 +343,19 @@ void smf_5gc_n4_handle_session_modification_response(
         }
     }
 
+    /* The DL PDRs of an MBS session's data get the FAR that drops, or the FAR of the N3 tunnel again: the answer only tells whether it was done */
+    if (flags & (OGS_PFCP_MODIFY_MBS_SUSPEND | OGS_PFCP_MODIFY_MBS_RESUME)) {
+        uint8_t cause = rsp->cause.presence ? rsp->cause.u8 : OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+
+        ogs_pfcp_xact_commit(xact);
+        if (!sess) {
+            ogs_error("No Context");
+            return;
+        }
+        smf_mbs_indiv_handle_keep_response(sess, OGS_POINTER_TO_UINT(xact->data), (flags & OGS_PFCP_MODIFY_MBS_RESUME) != 0, cause);
+        return;
+    }
+
     /* The association of the PDU session with a multicast MBS session, or its end: the answer tells of the N19mb DL tunnel of the UPF */
     if (flags & (OGS_PFCP_MODIFY_MBS_ASSOCIATE | OGS_PFCP_MODIFY_MBS_DISSOCIATE)) {
         uint8_t cause = rsp->cause.presence ? rsp->cause.u8 : OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;

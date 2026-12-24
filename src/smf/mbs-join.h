@@ -54,6 +54,10 @@ typedef struct smf_mbs_join_s {
      * PDU session, and a PFCP request that puts them there or takes them away is on its way */
     bool n4_associated;
     bool n4_pending;
+    /* The DL PDRs are kept with a FAR that drops (the multicast MBS session is inactive, and the SMF keeps the UPF receiving its data over
+     * N19mb): the FAR is drop_far_id in the PFCP session, 0 when there is none. TS 29.244 V19.6.0 clause 5.34.3.2. */
+    bool n4_suspended;
+    uint32_t drop_far_id;
 
     /* MBS charging of the individual delivery (mbs-indiv.h): the URR that goes with the DL PDRs in the PFCP session of the PDU session (0 when
      * there is none), and the usage that the UPF reported for it since the join */

@@ -63,6 +63,24 @@ int smf_mbs_ngran_support_level_in_extensions(struct NGAP_ProtocolExtensionConta
  * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
 bool smf_mbs_indiv_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
 
+/* The operator's choice (smf.mbsIndividualKeepOnDeactivation) of what the SMF does with the DL PDRs of a deactivated multicast MBS session:
+ * off, they are removed; on, the UPF keeps receiving the data over N19mb and the PDRs are associated with a FAR that drops it, until the
+ * session is activated again or released. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+void smf_mbs_indiv_keep_configure(bool keep);
+bool smf_mbs_indiv_keep_enabled(void);
+
+/* Whether the DL PDRs of a deactivated MBS session are kept with a FAR that drops: the choice is on, and the PDU session is the one that
+ * the delivery would be for (as smf_mbs_indiv_wanted(), but for the activity of the MBS session, which has to be stopped). */
+bool smf_mbs_indiv_keep_wanted(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
+/* The FAR that drops, which the DL PDRs of the MBS session's data have while the delivery is suspended (NULL when there is none); created
+ * (the PDRs are not associated with it before the UPF accepted it); removed, and with it the suspension (the PDRs that have it go back to
+ * the FAR of the N3 tunnel); and the DL PDRs of the MBS session associated with the FAR that is given. */
+ogs_pfcp_far_t *smf_mbs_indiv_drop_far(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+ogs_pfcp_far_t *smf_mbs_indiv_drop_far_create(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+void smf_mbs_indiv_drop_far_remove(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+void smf_mbs_indiv_pdrs_follow(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, ogs_pfcp_far_t *far);
+
 /* The NG-RAN node of the PDU session answered: with the MBS Support Indicator, or without. What is to change at the UPF follows. */
 void smf_mbs_indiv_ngran_support(smf_sess_t *sess, bool supported);
 
@@ -108,6 +126,10 @@ void smf_mbs_indiv_handle_response_informations(smf_sess_t *sess, ogs_pfcp_tlv_m
 
 /* The answer to the association (associate) or dissociation of the PDU session with the MBS session came with the Cause */
 void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, bool associate, uint8_t cause);
+
+/* The answer to the Session Modification Request that suspends the delivery (the DL PDRs get the FAR that drops) or, with resume, takes it
+ * up again: the PDRs follow the FAR only when the UPF accepted the request. */
+void smf_mbs_indiv_handle_keep_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, bool resume, uint8_t cause);
 
 /*
  * MBS charging of the individual delivery: when the MB-SMF is configured for MBS charging (smf.mbsCharging, mbs-charging.h), the SMF asks the UPF

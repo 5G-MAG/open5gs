@@ -11798,6 +11798,363 @@ static void test_leaving_takes_the_dl_pdrs_out(void)
     indiv_fixture_final(&f);
 }
 
+/* the fixture of the tests of the kept N19mb tunnel: the fake PFCP node that collects the requests, and the PDU session associated with
+ * the MBS session (the UPF accepted the association) */
+typedef struct keep_fixture_s {
+    indiv_fixture_t indiv;
+    ogs_sockaddr_t addr;
+    smf_mbs_join_t *join;
+    int n_pdrs_before;
+} keep_fixture_t;
+
+static int modify_xacts(indiv_fixture_t *f, uint64_t flag)
+{
+    ogs_pfcp_xact_t *xact = NULL;
+    int n = 0;
+
+    ogs_list_for_each(&f->node.local_list, xact)
+        if (xact->modify_flags & flag)
+            n++;
+    return n;
+}
+
+static ogs_pfcp_xact_t *last_modify_xact(indiv_fixture_t *f, uint64_t flag)
+{
+    ogs_pfcp_xact_t *xact = NULL, *found = NULL;
+
+    ogs_list_for_each(&f->node.local_list, xact)
+        if (xact->modify_flags & flag)
+            found = xact;
+    return found;
+}
+
+/* The request of a transaction, as the UPF reads it; the caller frees it with ogs_pfcp_message_free() */
+static ogs_pfcp_message_t *xact_request(ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *message;
+    ogs_pkbuf_t *pkbuf;
+
+    if (!xact || !xact->seq[0].pkbuf)
+        return NULL;
+    pkbuf = ogs_pkbuf_copy(xact->seq[0].pkbuf);
+    message = ogs_pfcp_parse_msg(pkbuf);
+    ogs_pkbuf_free(pkbuf);
+    return message;
+}
+
+static void keep_fixture_init(keep_fixture_t *k, bool keep)
+{
+    indiv_fixture_t *f = &k->indiv;
+
+    memset(k, 0, sizeof(*k));
+    indiv_fixture_init(f);
+    k->addr.ogs_sa_family = AF_INET;
+    k->addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    k->addr.sin.sin_port = htobe16(8805);
+    f->node.addr_list = &k->addr;
+    k->n_pdrs_before = ogs_list_count(&f->sess->pfcp.pdr_list);
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    smf_mbs_indiv_keep_configure(keep);
+
+    /* the NG-RAN node does not support MBS: the PDU session is associated, and the UPF accepts it */
+    smf_mbs_indiv_ngran_support(f->sess, false);
+    k->join = smf_mbs_sess_find_join(f->mbs_sess, f->sess->id);
+    smf_mbs_indiv_handle_response(f->sess, f->mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+}
+
+static void keep_fixture_final(keep_fixture_t *k)
+{
+    indiv_fixture_t *f = &k->indiv;
+    ogs_pfcp_xact_t *xact, *next;
+
+    smf_mbs_indiv_keep_configure(false);
+    /* the leave is told to the UPF while the fake node is there */
+    if (smf_mbs_sess_has_joined_ue(f->mbs_sess, f->sess->id))
+        smf_mbs_sess_remove_joined_ue(f->mbs_sess, f->sess->id);
+    ogs_list_for_each_safe(&f->node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    f->node.addr_list = NULL;
+    ogs_pfcp_xact_final();
+    indiv_fixture_final(f);
+}
+
+static void activity_of(indiv_fixture_t *f, bool active)
+{
+    f->mbs_sess->activity_status = active ? OpenAPI_mbs_session_activity_status_ACTIVE : OpenAPI_mbs_session_activity_status_INACTIVE;
+    smf_mbs_indiv_session_changed(f->mbs_sess);
+}
+
+/* whether every DL PDR of the MBS session's data in the PFCP session has the FAR */
+static bool pdrs_have_far(indiv_fixture_t *f, const ogs_pfcp_far_t *far, int expected)
+{
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    int i, n = smf_mbs_indiv_find_pdrs(f->sess, f->mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+
+    if (n != expected)
+        return false;
+    for (i = 0; i < n; i++)
+        if (pdrs[i]->far != far)
+            return false;
+    return true;
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.3.2: “When a PDU Session should be no longer be associated with the MBS session, or with the MBS session
+ * and Area Session ID for a location dependent MBS service, (e.g. the PDU session leaves the MBS session, or when switching to 5GC Shared
+ * MBS traffic delivery), or when the MBS session to which the PDU session is associated is being deactivated, the SMF shall send a PFCP
+ * Session Modification Request message to remove the DL PDR(s) that were created to receive the MBS session data, unless the SMF decides
+ * to keep the UPF receiving MBS Session data from N19mb, in which case the PDR shall be associated with a FAR set to drop packets.”
+ * TS 23.247 V19.3.0 clause 7.2.5.3: “4b [Conditional] For UE(s) for which the 5GC individual delivery is used, the related SMF(s) may keep
+ * the shared tunnel that is used for Individual MBS traffic delivery over N19mb interface.” Without the operator's choice the PDRs are
+ * removed, as before. */
+static void test_the_dl_pdrs_are_removed_at_deactivation_unless_the_operator_keeps_the_tunnel(void)
+{
+    keep_fixture_t k;
+    indiv_fixture_t *f = &k.indiv;
+
+    CHECK(!smf_mbs_indiv_keep_enabled());
+    keep_fixture_init(&k, false);
+    CHECK(k.join != NULL && k.join->n4_associated && !k.join->n4_pending);
+    CHECK(!smf_mbs_indiv_keep_wanted(f->sess, f->mbs_sess));
+
+    activity_of(f, false);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_DISSOCIATE) == 1 && modify_xacts(f, OGS_PFCP_MODIFY_MBS_SUSPEND) == 0);
+    CHECK(k.join != NULL && !k.join->n4_associated && !k.join->n4_suspended && k.join->drop_far_id == 0);
+    CHECK((int)ogs_list_count(&f->sess->pfcp.pdr_list) == k.n_pdrs_before);
+    keep_fixture_final(&k);
+
+    /* the choice is made, and the session is active, or the PDU session did not get the delivery: nothing to keep */
+    keep_fixture_init(&k, true);
+    CHECK(smf_mbs_indiv_keep_enabled() && !smf_mbs_indiv_keep_wanted(f->sess, f->mbs_sess));
+    f->sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_YES;
+    f->mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(!smf_mbs_indiv_keep_wanted(f->sess, f->mbs_sess));
+    f->sess->mbs_ngran_support = SMF_MBS_NGRAN_SUPPORT_NO;
+    CHECK(smf_mbs_indiv_keep_wanted(f->sess, f->mbs_sess));
+    f->mbs_sess->release_triggered = true;
+    CHECK(!smf_mbs_indiv_keep_wanted(f->sess, f->mbs_sess));
+    f->mbs_sess->release_triggered = false;
+    f->node.up_function_features.mbsn4 = 0;
+    CHECK(!smf_mbs_indiv_keep_wanted(f->sess, f->mbs_sess));
+    f->node.up_function_features.mbsn4 = 1;
+    keep_fixture_final(&k);
+}
+
+/* TS 29.244 V19.6.0 clause 5.34.3.2: “associating the DL PDR(s) of the MBS QoS flows with the FAR provisioned with the N3 DL F-TEID to
+ * forward packets, if the SMF decided to keep the UPF receiving MBS Session data from N19mb by associating these DL PDR(s) with a FAR set
+ * to drop packets when the MBS session was deactivated.” The deactivation sends the PDRs to a FAR that drops, and the activation sends
+ * them back. */
+static void test_the_dl_pdrs_drop_while_the_mbs_session_is_inactive_and_forward_again_when_it_is_activated(void)
+{
+    keep_fixture_t k;
+    indiv_fixture_t *f = &k.indiv;
+    ogs_pfcp_xact_t *xact;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_session_modification_request_t *req;
+    ogs_pfcp_far_t *drop;
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    uint32_t drop_id;
+    int i, n;
+
+    keep_fixture_init(&k, true);
+    CHECK(k.join != NULL && k.join->n4_associated && !k.join->n4_pending && !k.join->n4_suspended);
+    CHECK(pdrs_have_far(f, f->qos_flow->dl_far, 2));
+
+    /* the deactivation: one request, which creates the FAR that drops and has the PDRs use it, and removes nothing */
+    activity_of(f, false);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_SUSPEND) == 1 && modify_xacts(f, OGS_PFCP_MODIFY_MBS_DISSOCIATE) == 0);
+    CHECK(k.join->n4_associated && k.join->n4_pending && !k.join->n4_suspended);
+    drop = smf_mbs_indiv_drop_far(f->sess, f->mbs_sess);
+    CHECK(drop != NULL && drop->apply_action == OGS_PFCP_APPLY_ACTION_DROP && drop->id == k.join->drop_far_id);
+    drop_id = drop ? drop->id : 0;
+    CHECK(drop_id != f->qos_flow->dl_far->id);
+    n = smf_mbs_indiv_find_pdrs(f->sess, f->mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+    CHECK(n == 2);
+    xact = last_modify_xact(f, OGS_PFCP_MODIFY_MBS_SUSPEND);
+    msg = xact_request(xact);
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        CHECK(req->create_far[0].presence && !req->create_far[1].presence);
+        CHECK(req->create_far[0].far_id.u32 == drop_id && req->create_far[0].apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP);
+        CHECK(!req->create_far[0].forwarding_parameters.presence);
+        for (i = 0; i < 2; i++) {
+            CHECK(req->update_pdr[i].presence && req->update_pdr[i].far_id.presence && req->update_pdr[i].far_id.u32 == drop_id);
+            CHECK(n == 2 && (req->update_pdr[i].pdr_id.u16 == pdrs[0]->id || req->update_pdr[i].pdr_id.u16 == pdrs[1]->id));
+        }
+        CHECK(!req->update_pdr[2].presence && !req->remove_pdr[0].presence && !req->remove_far[0].presence);
+        CHECK(!req->create_pdr[0].presence && !req->mbs_session_n4_control_information[0].presence);
+        ogs_pfcp_message_free(msg);
+    }
+    /* what the PDRs have is not changed before the UPF accepted it */
+    CHECK(pdrs_have_far(f, f->qos_flow->dl_far, 2));
+
+    smf_mbs_indiv_handle_keep_response(f->sess, f->mbs_sess->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(k.join->n4_suspended && !k.join->n4_pending && k.join->n4_associated);
+    CHECK(pdrs_have_far(f, smf_mbs_indiv_drop_far(f->sess, f->mbs_sess), 2));
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_SUSPEND) == 1 && modify_xacts(f, OGS_PFCP_MODIFY_MBS_DISSOCIATE) == 0);
+
+    /* a change that does not matter to the delivery asks for nothing */
+    smf_mbs_indiv_session_changed(f->mbs_sess);
+    smf_mbs_indiv_sync(f->sess);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_SUSPEND | OGS_PFCP_MODIFY_MBS_RESUME | OGS_PFCP_MODIFY_MBS_DISSOCIATE) == 1);
+
+    /* the activation: the PDRs get the FAR of the N3 tunnel again, and the FAR that drops is removed */
+    activity_of(f, true);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_RESUME) == 1 && k.join->n4_pending && k.join->n4_suspended);
+    msg = xact_request(last_modify_xact(f, OGS_PFCP_MODIFY_MBS_RESUME));
+    CHECK(msg != NULL);
+    if (msg) {
+        req = &msg->pfcp_session_modification_request;
+        for (i = 0; i < 2; i++)
+            CHECK(req->update_pdr[i].presence && req->update_pdr[i].far_id.u32 == f->qos_flow->dl_far->id);
+        CHECK(!req->update_pdr[2].presence && req->remove_far[0].presence && !req->remove_far[1].presence &&
+                req->remove_far[0].far_id.u32 == drop_id);
+        CHECK(!req->create_far[0].presence && !req->remove_pdr[0].presence);
+        ogs_pfcp_message_free(msg);
+    }
+    CHECK(pdrs_have_far(f, smf_mbs_indiv_drop_far(f->sess, f->mbs_sess), 2));
+
+    smf_mbs_indiv_handle_keep_response(f->sess, f->mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(!k.join->n4_suspended && !k.join->n4_pending && k.join->n4_associated && k.join->drop_far_id == 0);
+    CHECK(smf_mbs_indiv_drop_far(f->sess, f->mbs_sess) == NULL && ogs_pfcp_far_find(&f->sess->pfcp, drop_id) == NULL);
+    CHECK(pdrs_have_far(f, f->qos_flow->dl_far, 2));
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_SUSPEND | OGS_PFCP_MODIFY_MBS_RESUME) == 2 && modify_xacts(f, OGS_PFCP_MODIFY_MBS_DISSOCIATE) == 0);
+    CHECK((int)ogs_list_count(&f->sess->pfcp.pdr_list) == k.n_pdrs_before + 2);
+
+    /* and the session can be deactivated again */
+    activity_of(f, false);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_SUSPEND) == 2);
+    keep_fixture_final(&k);
+}
+
+/* A request that the UPF does not accept changes nothing of the PDRs that the SMF has, and the SMF does not ask again until something
+ * changes (the way of the association, TS 29.244 V19.6.0 clause 5.34.3.2: “In the former case, when all the DL PDR(s) that were created to
+ * receive the MBS session data have been removed, the UPF shall consider that the PFCP session (PDU session) is no longer associated with
+ * the MBS session (i.e. the UPF shall delete, from its PFCP session context, the MBS Session N4 Control Information corresponding to the
+ * MBS session).”) */
+static void test_a_suspension_that_the_upf_refuses_is_not_taken_over(void)
+{
+    keep_fixture_t k;
+    indiv_fixture_t *f = &k.indiv;
+    uint32_t drop_id;
+
+    keep_fixture_init(&k, true);
+    activity_of(f, false);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_SUSPEND) == 1);
+    drop_id = k.join->drop_far_id;
+    CHECK(drop_id != 0);
+
+    smf_mbs_indiv_handle_keep_response(f->sess, f->mbs_sess->id, false, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(!k.join->n4_pending && !k.join->n4_suspended && k.join->n4_associated && k.join->drop_far_id == 0);
+    CHECK(ogs_pfcp_far_find(&f->sess->pfcp, drop_id) == NULL && pdrs_have_far(f, f->qos_flow->dl_far, 2));
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_SUSPEND) == 1);
+
+    /* a later change asks again */
+    smf_mbs_indiv_session_changed(f->mbs_sess);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_SUSPEND) == 2);
+    smf_mbs_indiv_handle_keep_response(f->sess, f->mbs_sess->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(k.join->n4_suspended);
+
+    /* the UPF does not accept the take-up: the PDRs drop still, as the UPF has them */
+    drop_id = k.join->drop_far_id;
+    activity_of(f, true);
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_RESUME) == 1);
+    smf_mbs_indiv_handle_keep_response(f->sess, f->mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(!k.join->n4_pending && k.join->n4_suspended && k.join->drop_far_id == drop_id);
+    CHECK(pdrs_have_far(f, smf_mbs_indiv_drop_far(f->sess, f->mbs_sess), 2));
+    CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_RESUME) == 1);
+    keep_fixture_final(&k);
+}
+
+/* A suspended delivery ends the way an active one does: the DL PDRs are removed, and the FAR that drops with them (TS 29.244 V19.6.0
+ * clause 5.34.3.2: “In the former case, when all the DL PDR(s) that were created to receive the MBS session data have been removed, the UPF
+ * shall consider that the PFCP session (PDU session) is no longer associated with the MBS session (i.e. the UPF shall delete, from its PFCP
+ * session context, the MBS Session N4 Control Information corresponding to the MBS session).”) */
+static void test_the_end_of_a_suspended_delivery_removes_the_dl_pdrs_and_the_far_that_drops(void)
+{
+    keep_fixture_t k;
+    indiv_fixture_t *f = &k.indiv;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_session_modification_request_t *req;
+    uint32_t drop_id;
+    int round;
+
+    for (round = 0; round < 3; round++) {
+        keep_fixture_init(&k, true);
+        activity_of(f, false);
+        smf_mbs_indiv_handle_keep_response(f->sess, f->mbs_sess->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+        drop_id = k.join->drop_far_id;
+        CHECK(k.join->n4_suspended && drop_id != 0);
+
+        if (round == 0) {
+            /* the UE leaves */
+            CHECK(smf_mbs_sess_remove_joined_ue(f->mbs_sess, f->sess->id));
+        } else if (round == 1) {
+            /* the MBS session is being released */
+            f->mbs_sess->release_triggered = true;
+            smf_mbs_indiv_session_changed(f->mbs_sess);
+        } else {
+            /* the NG-RAN node of the PDU session supports MBS: the shared delivery */
+            smf_mbs_indiv_ngran_support(f->sess, true);
+        }
+        CHECK(modify_xacts(f, OGS_PFCP_MODIFY_MBS_DISSOCIATE) == 1 && modify_xacts(f, OGS_PFCP_MODIFY_MBS_RESUME) == 0);
+        msg = xact_request(last_modify_xact(f, OGS_PFCP_MODIFY_MBS_DISSOCIATE));
+        CHECK(msg != NULL);
+        if (msg) {
+            req = &msg->pfcp_session_modification_request;
+            CHECK(req->remove_pdr[0].presence && req->remove_pdr[1].presence && !req->remove_pdr[2].presence);
+            CHECK(req->remove_far[0].presence && !req->remove_far[1].presence && req->remove_far[0].far_id.u32 == drop_id);
+            ogs_pfcp_message_free(msg);
+        }
+        CHECK(ogs_pfcp_far_find(&f->sess->pfcp, drop_id) == NULL);
+        CHECK((int)ogs_list_count(&f->sess->pfcp.pdr_list) == k.n_pdrs_before);
+        if (round != 0)
+            CHECK(k.join != NULL && !k.join->n4_associated && !k.join->n4_suspended && k.join->drop_far_id == 0);
+        keep_fixture_final(&k);
+    }
+
+    /* the answer to the suspension that comes after the UE left finds nothing to change */
+    keep_fixture_init(&k, true);
+    activity_of(f, false);
+    CHECK(smf_mbs_sess_remove_joined_ue(f->mbs_sess, f->sess->id));
+    smf_mbs_indiv_handle_keep_response(f->sess, f->mbs_sess->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK((int)ogs_list_count(&f->sess->pfcp.pdr_list) == k.n_pdrs_before);
+    keep_fixture_final(&k);
+}
+
+/* A PDU session that has no DL PDRs for the MBS session, because the MBS session was deactivated before the UE joined, has nothing to
+ * keep, and is not associated: TS 23.247 V19.3.0 clause 7.2.5.3: “4b [Conditional] For UE(s) for which the 5GC individual delivery is used,
+ * the related SMF(s) may keep the shared tunnel that is used for Individual MBS traffic delivery over N19mb interface.” */
+static void test_a_pdu_session_that_joined_a_deactivated_session_is_not_associated_with_a_far_that_drops(void)
+{
+    indiv_fixture_t f;
+    ogs_sockaddr_t addr;
+    smf_mbs_join_t *join;
+    ogs_pfcp_xact_t *xact, *next;
+
+    indiv_fixture_init(&f);
+    memset(&addr, 0, sizeof(addr));
+    addr.ogs_sa_family = AF_INET;
+    addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin.sin_port = htobe16(8805);
+    f.node.addr_list = &addr;
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    smf_mbs_indiv_keep_configure(true);
+
+    f.mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    join = smf_mbs_sess_find_join(f.mbs_sess, f.sess->id);
+    CHECK(join != NULL && !join->n4_associated && !join->n4_suspended);
+    CHECK(ogs_list_count(&f.node.local_list) == 0);
+
+    smf_mbs_indiv_keep_configure(false);
+    ogs_list_for_each_safe(&f.node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    f.node.addr_list = NULL;
+    ogs_pfcp_xact_final();
+    indiv_fixture_final(&f);
+}
+
 /* The key information of an MbsSecurityContext: the Base64 texts of 3 bytes (01 02 03), 4 bytes (04 05 06 07), 16 bytes (10 to 1f),
  * 2 bytes (08 09) and 16 bytes (20 to 2f); the second MSK (40 to 4f), the second MTK (50 to 5f) */
 #define SEC_KEY_DOMAIN_ID "AQID"
@@ -17319,6 +17676,11 @@ int main(void)
     test_n19mb_tunnel_of_the_upf();
     test_refused_association_leaves_no_pdrs();
     test_leaving_takes_the_dl_pdrs_out();
+    test_the_dl_pdrs_are_removed_at_deactivation_unless_the_operator_keeps_the_tunnel();
+    test_the_dl_pdrs_drop_while_the_mbs_session_is_inactive_and_forward_again_when_it_is_activated();
+    test_a_suspension_that_the_upf_refuses_is_not_taken_over();
+    test_the_end_of_a_suspended_delivery_removes_the_dl_pdrs_and_the_far_that_drops();
+    test_a_pdu_session_that_joined_a_deactivated_session_is_not_associated_with_a_far_that_drops();
     test_mbs_security_context_check();
     test_mbs_security_context_create();
     test_mbs_security_context_update();

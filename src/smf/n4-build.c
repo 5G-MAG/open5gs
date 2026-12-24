@@ -876,6 +876,7 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
     smf_mbs_sess_t *mbs_sess = NULL;
     ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
     ogs_pfcp_urr_t *urr = NULL;
+    ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_mbs_session_n4_ctrl_t ctrl;
     bool associate;
     int i, k, n;
@@ -966,10 +967,19 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
                 k++;
             }
         }
+        /* and the FAR that drops, when the DL PDRs were kept with it (smf_mbs_indiv_keep_wanted()) */
+        far = smf_mbs_indiv_drop_far(sess, mbs_sess);
+        if (far) {
+            req->remove_far[0].presence = 1;
+            req->remove_far[0].far_id.presence = 1;
+            req->remove_far[0].far_id.u32 = far->id;
+        }
         for (i = 0; i < n; i++)
             smf_mbs_indiv_pdr_remove(sess, pdrs[i]);
         if (urr)
             smf_mbs_indiv_charging_urr_drop(sess, mbs_sess);
+        if (far)
+            smf_mbs_indiv_drop_far_remove(sess, mbs_sess);
     }
 
     pfcp_message->h.type = type;
@@ -977,6 +987,81 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
     ogs_expect(pkbuf);
     if (associate)
         ogs_pfcp_pdrbuf_clear();
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The DL PDRs of an MBS session's data are kept in the PFCP session of the PDU session while the MBS session is deactivated, so that the
+ * UPF goes on receiving its data over N19mb: a new FAR with the Apply Action set to "Drop", and the PDRs associated with it (suspend);
+ * and, when the MBS session is activated again, the PDRs associated with the FAR of the N3 DL F-TEID, and the FAR that drops removed
+ * (resume). The SMF changes its own PDRs when the UPF has accepted the request (smf_mbs_indiv_handle_keep_response()).
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2.
+ */
+ogs_pkbuf_t *smf_n4_build_mbs_suspension_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_bearer_t *bearer = NULL;
+    ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
+    ogs_pfcp_far_t *far = NULL, *drop = NULL;
+    bool resume;
+    int i, n;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+
+    resume = (xact->modify_flags & OGS_PFCP_MODIFY_MBS_RESUME) != 0;
+    mbs_sess = smf_mbs_sess_find_by_id(OGS_POINTER_TO_UINT(xact->data));
+    bearer = smf_default_bearer_in_sess(sess);
+    if (!mbs_sess || !bearer || !bearer->dl_far) {
+        ogs_error("No MBS session or no N3 FAR for the PFCP request that keeps the DL PDRs of the MBS session's data");
+        return NULL;
+    }
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, ogs_min(OGS_ARRAY_SIZE(pdrs), OGS_ARRAY_SIZE(req->update_pdr)));
+    drop = resume ? smf_mbs_indiv_drop_far(sess, mbs_sess) : NULL;
+    if (n <= 0 || (resume && !drop)) {
+        ogs_error("MBS session[%d]: no DL PDRs in the PFCP session to keep, or no FAR that drops to take away", mbs_sess->index);
+        ogs_free(pfcp_message);
+        return NULL;
+    }
+
+    if (resume) {
+        far = bearer->dl_far;
+        req->remove_far[0].presence = 1;
+        req->remove_far[0].far_id.presence = 1;
+        req->remove_far[0].far_id.u32 = drop->id;
+    } else {
+        far = smf_mbs_indiv_drop_far_create(sess, mbs_sess);
+        if (!far) {
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+        ogs_pfcp_build_create_far(&req->create_far[0], 0, far);
+    }
+    for (i = 0; i < n; i++) {
+        req->update_pdr[i].presence = 1;
+        req->update_pdr[i].pdr_id.presence = 1;
+        req->update_pdr[i].pdr_id.u16 = pdrs[i]->id;
+        req->update_pdr[i].far_id.presence = 1;
+        req->update_pdr[i].far_id.u32 = far->id;
+    }
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
     ogs_free(pfcp_message);
 
     return pkbuf;

@@ -34,6 +34,7 @@
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
 #include "mbs-activity.h"
+#include "mbs-indiv.h"
 #include "mbs-removal.h"
 #include "mbs-qosflow.h"
 #include "mbs-update.h"
@@ -1390,6 +1391,12 @@ int smf_context_parse_config(void)
                                 "4294967295)", value ? value : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsIndividualKeepOnDeactivation")) {
+                    /* TS 29.244 V19.6.0 cl. 5.34.3.2: the DL PDRs are removed at the deactivation of the MBS session "unless the SMF
+                     * decides to keep the UPF receiving MBS Session data from N19mb, in which case the PDR shall be associated with a
+                     * FAR set to drop packets." No clause names what decides it (rule 12): it is the operator's, and with none the PDRs
+                     * are removed. */
+                    smf_mbs_indiv_keep_configure(ogs_yaml_iter_bool(&smf_iter));
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
                     /* TS 29.532 V18.6.0 cl.5.3.2.2.1/5.3.2.3.1 step 2b: this MB-SMF instance's own
                      * configured coverage, used by smf_mbs_service_area_reduce(). No clause,

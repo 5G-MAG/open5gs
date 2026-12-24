@@ -27,6 +27,10 @@ smf:
 #  # and has the MB-UPF report the next downlink data, which activates it again. Absent: the MB-SMF does not provision it and
 #  # the AF alone deactivates the session. No default.
 #  mbsUserPlaneInactivityTimer: 300
+#  # 5GC Individual MBS traffic delivery (TS 29.244 clause 5.34.3.2): when a multicast MBS session is deactivated, true keeps the UPF
+#  # receiving its data over N19mb (the DL PDRs of the PDU sessions drop it until the session is activated again); false (the
+#  # default) removes the DL PDRs, and the UPF stops receiving the data when no PDU session is left.
+#  mbsIndividualKeepOnDeactivation: true
 #  # MBS charging (TS 29.244 clause 5.34.2.5, "MBS charging is optional"): with enabled, the MB-SMF provisions a URR for
 #  # the volume of MBS data of each MBS session in an MB-UPF that sets the MBSCH feature (volume measurement only, no
 #  # quota). Off when absent. volumeThreshold (octets of MBS data) and period (seconds) are the reporting triggers

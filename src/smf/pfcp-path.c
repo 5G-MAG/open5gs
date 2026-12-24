@@ -786,7 +786,8 @@ int smf_5gc_pfcp_send_l4s_request(smf_sess_t *sess, smf_bearer_t *qos_flow)
     return rv;
 }
 
-int smf_5gc_pfcp_send_mbs_association_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool associate)
+static int send_mbs_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, uint64_t modify_flags,
+        ogs_pkbuf_t *(*build)(uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact))
 {
     int rv;
     ogs_pfcp_xact_t *xact = NULL;
@@ -807,13 +808,25 @@ int smf_5gc_pfcp_send_mbs_association_request(smf_sess_t *sess, smf_mbs_sess_t *
     }
 
     xact->local_seid = sess->smf_n4_seid;
-    xact->modify_flags = associate ? OGS_PFCP_MODIFY_MBS_ASSOCIATE : OGS_PFCP_MODIFY_MBS_DISSOCIATE;
+    xact->modify_flags = modify_flags;
     xact->data = OGS_UINT_TO_POINTER(mbs_sess->id);
 
-    rv = smf_pfcp_send_modify_list(sess, smf_n4_build_mbs_association_request, xact, 0);
+    rv = smf_pfcp_send_modify_list(sess, build, xact, 0);
     ogs_expect(rv == OGS_OK);
 
     return rv;
+}
+
+int smf_5gc_pfcp_send_mbs_association_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool associate)
+{
+    return send_mbs_request(sess, mbs_sess, associate ? OGS_PFCP_MODIFY_MBS_ASSOCIATE : OGS_PFCP_MODIFY_MBS_DISSOCIATE,
+            smf_n4_build_mbs_association_request);
+}
+
+int smf_5gc_pfcp_send_mbs_suspension_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool resume)
+{
+    return send_mbs_request(sess, mbs_sess, resume ? OGS_PFCP_MODIFY_MBS_RESUME : OGS_PFCP_MODIFY_MBS_SUSPEND,
+            smf_n4_build_mbs_suspension_request);
 }
 
 int smf_5gc_pfcp_send_one_qos_flow_modification_request(
