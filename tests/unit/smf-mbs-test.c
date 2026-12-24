@@ -12073,6 +12073,98 @@ static void test_reachability_goes_to_the_amf_of_each_ue(void)
     ogs_sbi_nf_instance_remove(amf2);
 }
 
+/* The EnableGroupReachability request of \p mbs_sess for the PDU session \p sess (user plane deactivated, joined) as JSON; NULL when there
+ * is none. To be released with cJSON_Delete(). */
+static cJSON *reachability_request_json(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess)
+{
+    ogs_sbi_request_t *request;
+    cJSON *json = NULL;
+
+    sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+    request = smf_namf_mt_build_enable_group_reachability_request(mbs_sess, NULL);
+    if (request) {
+        if (request->http.content)
+            json = cJSON_Parse(request->http.content);
+        ogs_sbi_request_free(request);
+    }
+    smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+    return json;
+}
+
+/* A SMF UE of the reachability test of the MBS service area */
+static smf_ue_t *reachability_area_test_ue(void)
+{
+    return smf_ue_add_by_supi((char *)"imsi-001011234567810");
+}
+
+/* Case 39471c6a373a (the paging area is inside the MBS service area, which the SMF gives the AMF), from these clauses:
+ * TS 23.247 V19.3.0 clause 7.2.5.2: "The SMF invokes Namf_MT_EnableGroupReachability Request (List of UEs, [PDU Session ID of the
+ * associated PDU Sessions], TMGI, [UE reachability Notification Address], [most demanding ARP, 5QI of all MBS QoS Flow within MBS
+ * session], [MBS service area]) to AMF(s)."
+ * TS 29.518 V19.8.0 clause 6.3.6.2.7: "List of MBS Service Area and related Area Session ID for location dependent content"
+ * TS 29.518 V19.8.0 clause 6.3.6.2.7: "MBS Service Area for a local MBS session"
+ * Two parts of a location dependent session give the list with both areas and their Area Session IDs and no mbsServiceArea; a local
+ * session gives its mbsServiceArea and no list; a session with no area gives neither. */
+static void test_the_reachability_request_gives_the_mbs_service_area(void)
+{
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(smf_tmgi_gen_expiration_time(60));
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2], *local;
+    smf_ue_t *ue = reachability_area_test_ue();
+    smf_sess_t *sess = ue ? smf_sess_add_by_psi(ue, 5) : NULL;
+    cJSON *json, *list;
+
+    CHECK(sess != NULL);
+    CHECK(tmgi != NULL);
+    if (!sess || !tmgi)
+        return;
+    part[0] = create_session(tmgi, true, true, "1", NULL, &result);
+    part[1] = create_session(tmgi, false, true, "2", NULL, &result);
+    CHECK(part[0] && part[1]);
+    if (part[0] && part[1]) {
+        json = reachability_request_json(part[0], sess);
+        CHECK(json != NULL);
+        list = json ? cJSON_GetObjectItem(json, "mbsServiceAreaInfoList") : NULL;
+        CHECK(list != NULL && cJSON_GetArraySize(list) == 2);
+        CHECK(json && cJSON_GetObjectItem(json, "mbsServiceArea") == NULL);
+        if (cJSON_GetArraySize(list) == 2) {
+            CHECK(cJSON_GetObjectItem(cJSON_GetArrayItem(list, 0), "areaSessionId")->valueint == 1);
+            CHECK(cJSON_GetObjectItem(cJSON_GetArrayItem(list, 1), "areaSessionId")->valueint == 2);
+            CHECK(cJSON_GetObjectItem(cJSON_GetArrayItem(list, 0), "mbsServiceArea") != NULL);
+            CHECK(cJSON_GetObjectItem(cJSON_GetArrayItem(list, 1), "mbsServiceArea") != NULL);
+        }
+        cJSON_Delete(json);
+    }
+    if (part[0])
+        smf_mbs_sess_release(part[0]);
+    if (part[1])
+        smf_mbs_sess_release(part[1]);
+
+    local = make_session(NULL, area_1_text);
+    CHECK(local != NULL);
+    if (local) {
+        json = reachability_request_json(local, sess);
+        CHECK(json != NULL);
+        CHECK(json && cJSON_GetObjectItem(json, "mbsServiceArea") != NULL);
+        CHECK(json && cJSON_GetObjectItem(json, "mbsServiceAreaInfoList") == NULL);
+        cJSON_Delete(json);
+        smf_mbs_sess_release(local);
+    }
+
+    local = make_session(NULL, NULL);
+    CHECK(local != NULL);
+    if (local) {
+        json = reachability_request_json(local, sess);
+        CHECK(json != NULL);
+        CHECK(json && cJSON_GetObjectItem(json, "mbsServiceArea") == NULL);
+        CHECK(json && cJSON_GetObjectItem(json, "mbsServiceAreaInfoList") == NULL);
+        cJSON_Delete(json);
+        smf_mbs_sess_release(local);
+    }
+    smf_ue_remove(ue);
+}
+
 /* The MBS Area Session ID of the item of the MBS Session Setup or Modify Request List of a PDU Session Resource Modify Request
  * Transfer: -1 without an item, -2 when the item has none */
 static long modify_transfer_area_session_id(ogs_pkbuf_t *pkbuf)
@@ -13354,6 +13446,7 @@ int main(void)
     test_activation_reaches_only_the_deactivated_user_planes();
     test_join_with_qos_operations_is_answered_with_them();
     test_reachability_goes_to_the_amf_of_each_ue();
+    test_the_reachability_request_gives_the_mbs_service_area();
     test_location_dependent_join_takes_the_part_of_the_ue();
     test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_local_session_is_refused_the_join();
     test_6179cbcf8a36_the_join_of_a_location_dependent_session_subscribes_all_its_areas();
