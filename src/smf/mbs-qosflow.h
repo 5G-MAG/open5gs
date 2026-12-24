@@ -52,9 +52,10 @@ typedef struct smf_mbs_assoc_flow_s {
     smf_mbs_assoc_flow_state_e state;
 } smf_mbs_assoc_flow_t;
 
-/* The most flows a PDU session is given: the Authorized QoS flow descriptions of one message are at most OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION,
- * with the one of the default QoS flow in the PDU SESSION ESTABLISHMENT ACCEPT. */
-#define SMF_MBS_ASSOC_FLOW_MAX (OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION - 1)
+/* The most flows a PDU session is given: the QFI has 6 bits and 0 is not used, so a PDU session has up to OGS_MAX_QOS_FLOW_ID QoS flows, one
+ * of them the default QoS flow (the messages hold as many descriptions as that). The QFI pool of the PDU session is what gives out the rest.
+ * Basis: 3GPP TS 24.501 V19.9.0, clause 9.11.4.12. */
+#define SMF_MBS_ASSOC_FLOW_MAX (OGS_MAX_QOS_FLOW_ID - 1)
 
 /* Whether the 5QI is a standardized one of a GBR or a delay-critical GBR QoS flow.
  * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.4. */

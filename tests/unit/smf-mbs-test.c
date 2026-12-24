@@ -12376,7 +12376,7 @@ static void test_removal_of_a_ue_without_user_plane(void)
  * COMMAND and of the ACCEPT, the N2 SM information (the QoS flows and the mapping to the multicast QoS flows), the release.
  * ------------------------------------------------------------------------------------------------------------------ */
 
-#define QOSFLOW_MAX 8
+#define QOSFLOW_MAX 16
 
 /* What the N2 SM information of a message says of QoS flows: the QoS flows to set up (or to add), with their 5QI, those to release, and
  * the pairs of the multicast QoS flow and its associated QoS flow of the MBS Session Setup (or Setup or Modify) Request List */
@@ -12823,6 +12823,111 @@ static void test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multic
     smf_mbs_removal_set_sender(NULL);
     removal_reset();
     indiv_fixture_final(&f);
+}
+
+/* The Authorized QoS flow descriptions of a COMMAND or an ACCEPT as the octets of the IE say (TS 24.501 clause 9.11.4.12): the QFI, the
+ * operation code and the 5QI of each description (0 without one). Returns the number of descriptions, -1 when the message has no such IE and
+ * -2 when it does not decode. The parser of the library holds 8 descriptions, a PDU session has up to 63. */
+static int qosflow_descriptions_raw(ogs_pkbuf_t *pkbuf, uint8_t type, uint8_t *qfi, uint8_t *code, uint8_t *five_qi, int max)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    const uint8_t *b = NULL;
+    int len = 0, i = 0, n = -2;
+
+    if (!pkbuf)
+        return -2;
+    copy = ogs_pkbuf_copy(pkbuf);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK && nas.gsm.h.message_type == type) {
+        n = -1;
+        if (type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+                (nas.gsm.pdu_session_modification_command.presencemask &
+                    OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT)) {
+            b = (const uint8_t *)nas.gsm.pdu_session_modification_command.authorized_qos_flow_descriptions.buffer;
+            len = nas.gsm.pdu_session_modification_command.authorized_qos_flow_descriptions.length;
+        } else if (type == OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT &&
+                (nas.gsm.pdu_session_establishment_accept.presencemask &
+                    OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT)) {
+            b = (const uint8_t *)nas.gsm.pdu_session_establishment_accept.authorized_qos_flow_descriptions.buffer;
+            len = nas.gsm.pdu_session_establishment_accept.authorized_qos_flow_descriptions.length;
+        }
+        if (b) {
+            n = 0;
+            while (i + 3 <= len && n < max) {
+                int params = b[i + 2] & 0x3f, p;
+
+                qfi[n] = b[i] & 0x3f;
+                code[n] = b[i + 1] >> 5;
+                five_qi[n] = 0;
+                i += 3;
+                for (p = 0; p < params && i + 2 <= len; p++) {
+                    if (b[i] == OGS_NAX_QOS_FLOW_PARAMETER_ID_5QI && b[i + 1] == 1 && i + 3 <= len)
+                        five_qi[n] = b[i + 2];
+                    i += 2 + b[i + 1];
+                }
+                n++;
+            }
+        }
+    }
+    ogs_pkbuf_free(copy);
+    return n;
+}
+
+/* TS 24.501 V19.9.0 clause 6.3.2.2: “shall use separate QoS flows dedicated for multicast by including the Authorized QoS flow descriptions IE if no separate QoS flows dedicated for multicast exist or if the SMF wants to establish new QoS flows dedicated for multicast”
+ * (the SMF that accepts a join).
+ * TS 24.501 V19.9.0 clause 9.11.4.12: “The maximum length for the information element is 65538 octets.”
+ * TS 23.501 V19.9.0 clause 5.7.1.1: “The QFI shall be unique within a PDU Session.”
+ * The QFI has 6 bits (63 values) and the IE holds as many descriptions as fit, so no clause caps the QoS flows dedicated for multicast at
+ * the 7 that this SMF held. A session with 10 multicast QoS flows gives the UE 10 descriptions and the NG-RAN node 10 flows and the mapping,
+ * in the COMMAND of the join and in the ACCEPT of the establishment. */
+static void test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows(void)
+{
+    join_fixture_t f;
+    uint8_t qfi[QOSFLOW_MAX], code[QOSFLOW_MAX], five_qi[QOSFLOW_MAX], seen[64];
+    qosflow_n2_t n2;
+    int i, n;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    qosflow_session_ready(f.sess);
+    for (i = 1; i <= 10; i++)
+        qosflow_add(f.mbs_a, (uint8_t)i, (uint8_t)(i % 2 ? 9 : 8));
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    n = qosflow_descriptions_raw(join_answer.n1, OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND, qfi, code, five_qi, QOSFLOW_MAX);
+    CHECK(n == 10);
+    memset(seen, 0, sizeof(seen));
+    for (i = 0; i < n && i < 10; i++) {
+        CHECK(code[i] == OGS_NAS_CREATE_NEW_QOS_FLOW_DESCRIPTION && five_qi[i] == (i % 2 ? 8 : 9));
+        CHECK(qfi[i] >= 1 && qfi[i] <= 63 && qfi[i] != smf_default_bearer_in_sess(f.sess)->qfi && !seen[qfi[i]]);
+        seen[qfi[i] & 63] = 1;
+    }
+    CHECK(qosflow_n2_of_answer(&n2));
+    CHECK(n2.add_count == 10 && n2.map_count == 10);
+    for (i = 0; i < n2.map_count && i < 10 && i < n; i++)
+        CHECK(n2.map_mbs_qfi[i] == i + 1 && n2.map_qfi[i] == qfi[i] && n2.add_qfi[i] == qfi[i]);
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 10);
+    join_fixture_final(&f);
+
+    /* the ACCEPT of the establishment: the default QoS flow and the ten */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    establishment_ready(f.sess);
+    qosflow_session_arp(f.sess);
+    for (i = 1; i <= 10; i++)
+        qosflow_add(f.mbs_a, (uint8_t)i, 9);
+    {
+        uint8_t container[MBS_JOIN_ENTRY_LEN];
+        ogs_pkbuf_t *accept;
+
+        establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+        accept = gsm_build_pdu_session_establishment_accept(f.sess);
+        n = qosflow_descriptions_raw(accept, OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT, qfi, code, five_qi, QOSFLOW_MAX);
+        if (accept)
+            ogs_pkbuf_free(accept);
+    }
+    CHECK(n == 11);
+    CHECK(qosflow_n2_of_setup(f.sess, &n2) && n2.add_count == 11 && n2.map_count == 10);
+    join_fixture_final(&f);
 }
 
 /*
@@ -16160,6 +16265,7 @@ int main(void)
     test_bbbfa311fd5b_leave_deletes_the_qos_flows_dedicated_for_multicast();
     test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_multicast();
     test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multicast();
+    test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows();
     test_mbs_security_nas_container();
     test_mbs_start_time();
     test_context_status_consumer_request();

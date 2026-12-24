@@ -130,8 +130,9 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
     ogs_nas_dnn_t *dnn = NULL;
 
     ogs_nas_qos_rule_t qos_rule[OGS_NAS_MAX_NUM_OF_QOS_RULE];
+    /* the default QoS flow and the QoS flows dedicated for multicast: as many as a PDU session has QoS flows */
     ogs_nas_qos_flow_description_t
-        qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+        qos_flow_description[OGS_MAX_QOS_FLOW_ID];
 
     uint8_t *epco_buf = NULL;
     int16_t epco_len;
@@ -309,7 +310,7 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
         /* The QoS flows dedicated for the multicast MBS sessions that the PDU session joins with its establishment follow the default one.
          * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
         num_of_description = 1 + gsm_encode_mbs_assoc_qos_flow_descriptions(
-                sess, &qos_flow_description[1], OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION - 1, true);
+                sess, &qos_flow_description[1], OGS_MAX_QOS_FLOW_ID - 1, true);
 
         pdu_session_establishment_accept->presencemask |=
             OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
@@ -767,7 +768,7 @@ static ogs_pkbuf_t *build_modification_command_mbs(
         *pdu_session_modification_command =
             &message.gsm.pdu_session_modification_command;
     ogs_pkbuf_t *pkbuf = NULL;
-    ogs_nas_qos_flow_description_t qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+    ogs_nas_qos_flow_description_t qos_flow_description[OGS_MAX_QOS_FLOW_ID];
     int num_of_description;
 
     memset(&message, 0, sizeof(message));
@@ -789,7 +790,7 @@ static ogs_pkbuf_t *build_modification_command_mbs(
     /* The QoS flows dedicated for multicast that the UE is to have, or to lose. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
     if (with_assoc_flows) {
         num_of_description = gsm_encode_mbs_assoc_qos_flow_descriptions(
-                sess, qos_flow_description, OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION, false);
+                sess, qos_flow_description, OGS_MAX_QOS_FLOW_ID, false);
         if (num_of_description) {
             ogs_nas_qos_flow_descriptions_t *authorized_qos_flow_descriptions =
                 &pdu_session_modification_command->authorized_qos_flow_descriptions;
