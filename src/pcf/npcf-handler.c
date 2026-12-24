@@ -3598,6 +3598,24 @@ bool pcf_npcf_smpolicycontrol_handle_update(pcf_sess_t *sess,
         return false;
     }
 
+    /* the joins and the leaves of the 5G-RG of the IPTV service (TS 29.512 V19.7.0 clause C.3.4.2) */
+    switch (pcf_iptv_sess_report(sess, UpdateData)) {
+    case PCF_IPTV_REPORT_INCOMPLETE:
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "An IpMulticastAddressInfo has neither ipv4MulAddr nor ipv6MulAddr", recvmsg->h.uri,
+                "MANDATORY_IE_MISSING"));
+        return false;
+    case PCF_IPTV_REPORT_INVALID:
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "An address of mulAddrInfos is not valid", recvmsg->h.uri,
+                "OPTIONAL_IE_INCORRECT"));
+        return false;
+    default:
+        break;
+    }
+
     OpenAPI_list_for_each(UpdateData->rule_reports, node) {
         OpenAPI_rule_report_t *report = node->data;
         bool active;

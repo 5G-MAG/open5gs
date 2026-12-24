@@ -17,6 +17,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <arpa/inet.h>
+
 #include "context.h"
 #include "iptv.h"
 
@@ -402,12 +404,145 @@ void pcf_iptv_sess_to_decision(pcf_sess_t *sess, OpenAPI_list_t *pcc_rules, Open
     OpenAPI_list_add(triggers, (void *)OpenAPI_policy_control_request_trigger__5G_RG_LEAVE);
 }
 
+/* An IP address of the family that the text is in, and the destination of a flow an IP multicast address */
+static bool address_is_valid(const char *text, bool v6, bool multicast)
+{
+    unsigned char addr[sizeof(struct in6_addr)];
+
+    if (!text || inet_pton(v6 ? AF_INET6 : AF_INET, text, addr) != 1)
+        return false;
+    if (!multicast)
+        return true;
+    return v6 ? addr[0] == 0xff : (addr[0] >= 224 && addr[0] <= 239);
+}
+
+/* The flows of a report: the destination and the source of an IPv4 flow, then those of an IPv6 flow; NULL when the one is not there */
+static bool report_flows(const OpenAPI_ip_multicast_address_info_t *info, const char *src[2], const char *group[2])
+{
+    src[0] = src[1] = group[0] = group[1] = NULL;
+    if (!info)
+        return false;
+    group[0] = info->ipv4_mul_addr;
+    src[0] = info->ipv4_mul_addr ? info->src_ipv4_addr : NULL;
+    group[1] = info->ipv6_mul_addr;
+    src[1] = info->ipv6_mul_addr ? info->src_ipv6_addr : NULL;
+    return group[0] || group[1];
+}
+
+static void joined_set(pcf_sess_t *sess, const char *src, const char *group, bool join)
+{
+    OpenAPI_lnode_t *node = NULL;
+    char *text = flow_description(src, group);
+
+    if (!sess->iptv.joined) {
+        sess->iptv.joined = OpenAPI_list_create();
+        ogs_assert(sess->iptv.joined);
+    }
+    OpenAPI_list_for_each(sess->iptv.joined, node) {
+        if (strcmp(node->data, text) == 0) {
+            if (!join) {
+                ogs_free(node->data);
+                OpenAPI_list_remove(sess->iptv.joined, node);
+            }
+            ogs_free(text);
+            return;
+        }
+    }
+    if (join)
+        OpenAPI_list_add(sess->iptv.joined, text);
+    else
+        ogs_free(text);
+}
+
+/*
+ * The destination of a flow of a report is the IPv4 or the IPv6 multicast address of the DL multicast flow, one of the two at least,
+ * and the source (for the address of its family only) is an address of the flow too; a join or a leave is what the trigger of the
+ * update says.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause 5.6.2.46.
+ */
+pcf_iptv_report_e pcf_iptv_sess_report(pcf_sess_t *sess, const OpenAPI_sm_policy_update_context_data_t *update)
+{
+    OpenAPI_lnode_t *node = NULL;
+    bool join = false, leave = false;
+    int i;
+
+    ogs_assert(sess);
+    ogs_assert(update);
+
+    if (!update->mul_addr_infos || !pcf_iptv_is_wanted(sess))
+        return PCF_IPTV_REPORT_NONE;
+
+    /* all the flows are checked before one is noted, so that a refused request changes nothing */
+    OpenAPI_list_for_each(update->mul_addr_infos, node) {
+        const char *src[2], *group[2];
+
+        if (!report_flows(node->data, src, group))
+            return PCF_IPTV_REPORT_INCOMPLETE;
+        for (i = 0; i < 2; i++) {
+            if (!group[i])
+                continue;
+            if (!address_is_valid(group[i], i == 1, true) || (src[i] && !address_is_valid(src[i], i == 1, false)))
+                return PCF_IPTV_REPORT_INVALID;
+        }
+    }
+
+    OpenAPI_list_for_each(update->rep_policy_ctrl_req_triggers, node) {
+        OpenAPI_policy_control_request_trigger_e trigger = (OpenAPI_policy_control_request_trigger_e)(intptr_t)node->data;
+
+        if (trigger == OpenAPI_policy_control_request_trigger__5G_RG_JOIN)
+            join = true;
+        else if (trigger == OpenAPI_policy_control_request_trigger__5G_RG_LEAVE)
+            leave = true;
+    }
+    if (!join && !leave)
+        return PCF_IPTV_REPORT_NONE;
+
+    OpenAPI_list_for_each(update->mul_addr_infos, node) {
+        const char *src[2], *group[2];
+
+        report_flows(node->data, src, group);
+        for (i = 0; i < 2; i++) {
+            if (!group[i])
+                continue;
+            if (join)
+                joined_set(sess, src[i], group[i], true);
+            if (leave)
+                joined_set(sess, src[i], group[i], false);
+        }
+    }
+    return PCF_IPTV_REPORT_OK;
+}
+
+bool pcf_iptv_sess_has_joined(const pcf_sess_t *sess, const char *src, const char *group)
+{
+    OpenAPI_lnode_t *node = NULL;
+    char *text = NULL;
+    bool found = false;
+
+    ogs_assert(sess);
+    ogs_assert(group);
+
+    text = flow_description(src, group);
+    OpenAPI_list_for_each(sess->iptv.joined, node) {
+        if (strcmp(node->data, text) == 0) {
+            found = true;
+            break;
+        }
+    }
+    ogs_free(text);
+    return found;
+}
+
 void pcf_iptv_sess_clear(pcf_sess_t *sess)
 {
     OpenAPI_lnode_t *node = NULL;
 
     ogs_assert(sess);
 
+    OpenAPI_list_for_each(sess->iptv.joined, node)
+        ogs_free(node->data);
+    if (sess->iptv.joined)
+        OpenAPI_list_free(sess->iptv.joined);
     pcf_iptv_rules_clear(&sess->iptv.rules);
     OpenAPI_list_for_each(sess->iptv.configs, node)
         OpenAPI_iptv_config_data_free(node->data);

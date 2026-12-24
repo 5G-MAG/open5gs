@@ -1,7 +1,8 @@
 /*
  * Unit test of the IPTV service of the PCF (src/pcf/iptv.c): the PCC rules that the Multicast Access Control information of the UDR
  * becomes (TS 29.512 V19.7.0 clause C.3.6.1). The functions need no peer.
- * Cases of board 84: 619770dd815c, de53adca5fd8, e2f2aed58394, f5f5372ff6e1 and 09df40b7b66a. Runs on its own with `meson test pcf-iptv`.
+ * Cases of board 84: 619770dd815c, de53adca5fd8, e2f2aed58394, f5f5372ff6e1, 09df40b7b66a, 30970a21aa0e,
+ * a3215d6fdbca, 24e8a3c3fc24, 609d84cfb49f, 0ea970d349a4 and dbe478b01730. Runs on its own with `meson test pcf-iptv`.
  */
 
 #include <unistd.h>
@@ -494,6 +495,100 @@ static void test_rules_of_the_session_619770dd815c(void)
     pcf_sess_remove(sess);
 }
 
+/* The SmPolicyUpdateContextData of the text, and the report of the PCF on it */
+static pcf_iptv_report_e report_of(pcf_sess_t *sess, const char *json)
+{
+    cJSON *item = cJSON_Parse(json);
+    OpenAPI_sm_policy_update_context_data_t *update = item ? OpenAPI_sm_policy_update_context_data_parseFromJSON(item) : NULL;
+    pcf_iptv_report_e report;
+
+    if (!update) {
+        fprintf(stderr, "test JSON is not an SmPolicyUpdateContextData: %s\n", json);
+        exit(2);
+    }
+    cJSON_Delete(item);
+    report = pcf_iptv_sess_report(sess, update);
+    OpenAPI_sm_policy_update_context_data_free(update);
+    return report;
+}
+
+#define JOIN(infos) "{\"repPolicyCtrlReqTriggers\":[\"5G_RG_JOIN\"],\"mulAddrInfos\":[" infos "]}"
+#define LEAVE(infos) "{\"repPolicyCtrlReqTriggers\":[\"5G_RG_LEAVE\"],\"mulAddrInfos\":[" infos "]}"
+
+/*
+ * TS 29.512 V19.7.0 clause 5.6.2.19: “Contains the IP multicast address information.”
+ * TS 29.512 V19.7.0 clause 5.6.2.46: “Indicates the destination IPv4 multicast address of the DL multicast flow.”
+ * TS 29.512 V19.7.0 clause 5.6.2.46: “Indicates the destination IPv6 multicast address of the DL multicast flow.”
+ * TS 29.512 V19.7.0 clause 5.6.2.46: “Indicates the source IPv4 address of the DL multicast flow. Maybe included if the "ipv4MulAddr" attribute is included.”
+ * TS 29.512 V19.7.0 clause 5.6.2.46: “Indicates the source IPv6 address of the DL multicast flow. Maybe included if the "ipv6MulAddr" attribute is included.”
+ * TS 29.512 V19.7.0 clause 5.6.3.6: “If the "WWC" feature is supported and "5G_RG_JOIN" is provisioned and when the NF service consumer detects a 5G-RG has joined to an IP Multicast Group, the NF service consumer shall include the "5G_RG_JOIN" within the "repPolicyCtrlReqTriggers" attribute and the IP multicast addressing information within the "mulAddrInfos" attribute.”
+ * TS 29.512 V19.7.0 clause 5.6.3.6: “If the "WWC" feature is supported and "5G_RG_LEAVE" is provisioned and when the NF service consumer detects a 5G-RG has left an IP Multicast Group, the NF service consumer shall include the "5G_RG_LEAVE" within the "repPolicyCtrlReqTriggers" attribute and the IP multicast addressing information within the "mulAddrInfos" attribute.”
+ * The PCF reads the IP multicast address information of an update and keeps the groups that the 5G-RG has joined: the IPv4 and the IPv6 flows
+ * with their destination and their source, a leave that takes the group away.
+ */
+static void test_reports_30970a21aa0e_a3215d6fdbca_24e8a3c3fc24_609d84cfb49f_0ea970d349a4(void)
+{
+    pcf_sess_t *sess = make_session("imsi-001010000000005", true);
+
+    CHECK_INT(PCF_IPTV_REPORT_OK, report_of(sess, JOIN(
+        "{\"ipv4MulAddr\":\"232.1.1.1\",\"srcIpv4Addr\":\"10.0.0.1\"},"
+        "{\"ipv4MulAddr\":\"239.1.1.2\"},"
+        "{\"ipv6MulAddr\":\"ff3e::8000:1\",\"srcIpv6Addr\":\"2001:db8::1\"}")));
+    CHECK(pcf_iptv_sess_has_joined(sess, "10.0.0.1", "232.1.1.1"));
+    CHECK(!pcf_iptv_sess_has_joined(sess, NULL, "232.1.1.1"));
+    CHECK(pcf_iptv_sess_has_joined(sess, NULL, "239.1.1.2"));
+    CHECK(pcf_iptv_sess_has_joined(sess, "2001:db8::1", "ff3e::8000:1"));
+
+    /* the same join again changes nothing; a leave takes the group away, the others stay */
+    CHECK_INT(PCF_IPTV_REPORT_OK, report_of(sess, JOIN("{\"ipv4MulAddr\":\"239.1.1.2\"}")));
+    CHECK_INT(PCF_IPTV_REPORT_OK, report_of(sess, LEAVE("{\"ipv4MulAddr\":\"239.1.1.2\"}")));
+    CHECK(!pcf_iptv_sess_has_joined(sess, NULL, "239.1.1.2"));
+    CHECK(pcf_iptv_sess_has_joined(sess, "10.0.0.1", "232.1.1.1"));
+    CHECK_INT(PCF_IPTV_REPORT_OK, report_of(sess, LEAVE("{\"ipv4MulAddr\":\"239.1.1.2\"}")));
+
+    /* a flow with a source of the other family: the source is not the one of the destination, it is left out */
+    CHECK_INT(PCF_IPTV_REPORT_OK, report_of(sess, JOIN("{\"ipv4MulAddr\":\"239.1.1.3\",\"srcIpv6Addr\":\"2001:db8::2\"}")));
+    CHECK(pcf_iptv_sess_has_joined(sess, NULL, "239.1.1.3"));
+
+    /* an update with no report, or with a trigger of another kind */
+    CHECK_INT(PCF_IPTV_REPORT_NONE, report_of(sess, "{\"repPolicyCtrlReqTriggers\":[\"AC_TY_CH\"]}"));
+    CHECK_INT(PCF_IPTV_REPORT_NONE, report_of(sess, "{\"mulAddrInfos\":[{\"ipv4MulAddr\":\"239.1.1.9\"}]}"));
+    CHECK(!pcf_iptv_sess_has_joined(sess, NULL, "239.1.1.9"));
+    pcf_sess_remove(sess);
+
+    /* without the WWC feature the information is not read */
+    sess = make_session("imsi-001010000000006", false);
+    CHECK_INT(PCF_IPTV_REPORT_NONE, report_of(sess, JOIN("{\"ipv4MulAddr\":\"232.1.1.1\"}")));
+    CHECK(!pcf_iptv_sess_has_joined(sess, NULL, "232.1.1.1"));
+    pcf_sess_remove(sess);
+}
+
+/*
+ * TS 29.512 V19.7.0 clause 5.6.2.46: “NOTE: Either "ipv4MulAddr" attribute or "ipv6MulAddr" attribute shall be included.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “A mandatory IE (within the JSON body or within the variable part of an "apiSpecificResourceUriPart" or within an HTTP header), or conditional IE but mandatory required, for an HTTP method is not included in the request.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “An optional IE (within the JSON body or within an HTTP header) for an HTTP method was received with a semantically incorrect value that prevents successful processing of the service request.”
+ * A flow with no destination address is refused, and so is one whose address is not an IP multicast address or whose source is not an address;
+ * the PCF notes nothing of a request that it refuses.
+ */
+static void test_refused_reports_dbe478b01730(void)
+{
+    pcf_sess_t *sess = make_session("imsi-001010000000007", true);
+
+    /* neither of the two destinations (the source alone is not a flow) */
+    CHECK_INT(PCF_IPTV_REPORT_INCOMPLETE, report_of(sess, JOIN("{\"srcIpv4Addr\":\"10.0.0.1\"}")));
+    CHECK_INT(PCF_IPTV_REPORT_INCOMPLETE, report_of(sess, JOIN("{}")));
+    /* one good flow and one without a destination: none is noted */
+    CHECK_INT(PCF_IPTV_REPORT_INCOMPLETE, report_of(sess, JOIN("{\"ipv4MulAddr\":\"232.1.1.1\"},{\"srcIpv4Addr\":\"10.0.0.1\"}")));
+    CHECK(!pcf_iptv_sess_has_joined(sess, NULL, "232.1.1.1"));
+    /* an address that is not of the kind */
+    CHECK_INT(PCF_IPTV_REPORT_INVALID, report_of(sess, JOIN("{\"ipv4MulAddr\":\"10.0.0.1\"}")));
+    CHECK_INT(PCF_IPTV_REPORT_INVALID, report_of(sess, JOIN("{\"ipv4MulAddr\":\"not-an-address\"}")));
+    CHECK_INT(PCF_IPTV_REPORT_INVALID, report_of(sess, JOIN("{\"ipv6MulAddr\":\"2001:db8::1\"}")));
+    CHECK_INT(PCF_IPTV_REPORT_INVALID, report_of(sess, JOIN("{\"ipv4MulAddr\":\"232.1.1.1\",\"srcIpv4Addr\":\"300.1.1.1\"}")));
+    CHECK(!pcf_iptv_sess_has_joined(sess, NULL, "232.1.1.1"));
+    pcf_sess_remove(sess);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-iptv-test-XXXXXX";
@@ -527,6 +622,8 @@ int main(void)
     test_removed_rules();
     test_fetch_09df40b7b66a();
     test_rules_of_the_session_619770dd815c();
+    test_reports_30970a21aa0e_a3215d6fdbca_24e8a3c3fc24_609d84cfb49f_0ea970d349a4();
+    test_refused_reports_dbe478b01730();
 
     pcf_context_final();
     ogs_sbi_message_final();

@@ -220,6 +220,7 @@ struct pcf_sess_s {
         char *inter_grp_ids;
         bool supi_fetched;
         bool group_fetched;
+        OpenAPI_list_t *joined;     /* the flows (text) of the IP multicast groups that the 5G-RG has joined */
     } iptv;
 
     ogs_list_t app_list;

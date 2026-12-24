@@ -105,6 +105,23 @@ void pcf_iptv_sess_make_rules(struct pcf_sess_s *sess);
 void pcf_iptv_sess_to_decision(struct pcf_sess_s *sess, OpenAPI_list_t *pcc_rules, OpenAPI_sm_policy_decision_t *decision,
         OpenAPI_list_t *triggers);
 
+/*
+ * The reports of the 5G-RG of an SM policy update (5G_RG_JOIN or 5G_RG_LEAVE in repPolicyCtrlReqTriggers, the flows in mulAddrInfos):
+ * the PCF keeps which IP multicast groups the 5G-RG has joined. A flow that is not valid is a request that the PCF refuses and that
+ * changes nothing.
+ */
+typedef enum {
+    PCF_IPTV_REPORT_NONE = 0,       /* the update has no report of this kind (or the WWC feature is not negotiated) */
+    PCF_IPTV_REPORT_OK,             /* the joins and the leaves are noted */
+    PCF_IPTV_REPORT_INCOMPLETE,     /* a flow has neither ipv4MulAddr nor ipv6MulAddr */
+    PCF_IPTV_REPORT_INVALID,        /* an address is not an IP address, or the destination is not an IP multicast address */
+} pcf_iptv_report_e;
+
+pcf_iptv_report_e pcf_iptv_sess_report(struct pcf_sess_s *sess, const OpenAPI_sm_policy_update_context_data_t *update);
+
+/* The 5G-RG has joined the IP multicast group (the source is NULL for a group of any source) */
+bool pcf_iptv_sess_has_joined(const struct pcf_sess_s *sess, const char *src, const char *group);
+
 void pcf_iptv_sess_clear(struct pcf_sess_s *sess);
 
 #ifdef __cplusplus
