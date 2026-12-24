@@ -1459,6 +1459,21 @@ int smf_context_parse_config(void)
                     /* the IPTV service of the PDU sessions of a 5G-RG (src/smf/iptv.c) */
                     if (smf_iptv_parse_config(&smf_iter) != OGS_OK)
                         return OGS_ERROR;
+                } else if (!strcmp(smf_key, "mbsOutsideAreaGraceTimer")) {
+                    /* Per the operator's policy the SMF may remove a UE that is outside all MBS service areas of a multicast MBS session
+                     * from it after a locally configured time; none is named for the time, so it is the operator's, in seconds, and the
+                     * SMF removes nobody unless it is given. 0 removes the UE as soon as it is known to be outside.
+                     * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.6 and 7.2.4.3.5. */
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+                    char *end = NULL;
+                    long seconds = value ? strtol(value, &end, 10) : -1;
+
+                    if (!value || !*value || *end || seconds < 0 || seconds > INT_MAX) {
+                        ogs_error("`smf.mbsOutsideAreaGraceTimer` [%s] is not a number of seconds, 0 or more", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                    self.has_mbs_outside_area_grace = true;
+                    self.mbs_outside_area_grace = (int)seconds;
                 } else if (!strcmp(smf_key, "mbsUpfDiscovery")) {
                     /* Off unless `enabled: true`; the period of the discovery (seconds) is the operator's and required with it.
                      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.3. */

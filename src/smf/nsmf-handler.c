@@ -26,6 +26,7 @@
 #include "gsm-handler.h"
 #include "nudm-handler.h"
 #include "nsmf-handler.h"
+#include "mbs-aoi.h"
 
 bool smf_nsmf_handle_create_sm_context(
     smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
@@ -642,6 +643,10 @@ bool smf_nsmf_handle_update_sm_context(
             ogs_debug("    NR_CGI[PLMN_ID:%06x,CELL_ID:0x%llx]",
                 ogs_plmn_id_hexdump(&sess->nr_cgi.plmn_id),
                 (long long)sess->nr_cgi.cell_id);
+
+            /* the SMF is becoming aware of a UE location change (handover, mobility registration update, service request).
+             * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.6 and 7.2.4.3.5. */
+            smf_mbs_aoi_location_changed(sess);
         }
 
         sess->nsmf_param.ue_location = true;

@@ -20,6 +20,7 @@
 #include "mbs-aoi.h"
 #include "sbi-path.h"
 #include "mbs-join.h"
+#include "event.h"
 
 bool smf_mbs_sess_is_local(const smf_mbs_sess_t *mbs_sess)
 {
@@ -129,8 +130,17 @@ static int aoi_areas_collect(smf_mbs_aoi_t *aoi)
     return aoi->num_area;
 }
 
+static const smf_mbs_aoi_ops_t *aoi_ops;
+
+void smf_mbs_aoi_set_ops(const smf_mbs_aoi_ops_t *ops)
+{
+    aoi_ops = ops;
+}
+
 static void aoi_free(smf_mbs_aoi_t *aoi)
 {
+    if (aoi->grace_timer)
+        ogs_timer_delete(aoi->grace_timer);
     if (aoi->service_id)
         ogs_free(aoi->service_id);
     if (aoi->resource_uri)
@@ -259,6 +269,8 @@ static void aoi_unsubscribe_uri(const char *uri)
         ogs_error("Area Of Interest subscription [%s]: the removal could not be sent", uri);
 }
 
+static void aoi_update_from_location(smf_sess_t *sess, smf_mbs_aoi_t *aoi);
+
 static void aoi_remove(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
 {
     ogs_list_remove(&sess->mbs_aoi_list, &aoi->lnode);
@@ -303,6 +315,7 @@ void smf_mbs_aoi_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
         return;
     }
     ogs_list_add(&sess->mbs_aoi_list, &aoi->lnode);
+    aoi_update_from_location(sess, aoi);
 
     aoi->pending = true;
     if (!smf_sbi_send_amf_event_subscribe(sess, aoi)) {
@@ -334,6 +347,181 @@ void smf_mbs_aoi_sess_removed(smf_sess_t *sess)
         aoi_remove(sess, aoi);
 }
 
+/*
+ * The location of the UE against the MBS service areas
+ */
+
+static void aoi_tmgi(const smf_mbs_aoi_t *aoi, ogs_tmgi_t *tmgi)
+{
+    memset(tmgi, 0, sizeof(*tmgi));
+    tmgi->plmn_id = aoi->plmn_id;
+    tmgi->mbs_service_id = aoi->service_id;
+}
+
+/* The grace period of the Area Of Interest of the PDU session is over: the event goes to the SMF's own loop */
+static void aoi_grace_event(ogs_pool_id_t sess_id, uint32_t serial)
+{
+    smf_event_t *e = smf_event_new(SMF_EVT_MBS_AOI_GRACE);
+
+    ogs_assert(e);
+    e->sess_id = sess_id;
+    e->h.sbi.state = (int)serial;
+    if (ogs_queue_push(ogs_app()->queue, e) != OGS_OK) {
+        ogs_error("ogs_queue_push() failed for the grace period of an Area Of Interest");
+        ogs_event_free(e);
+    }
+}
+
+static void aoi_grace_cb(void *data)
+{
+    aoi_grace_event((ogs_pool_id_t)((uintptr_t)data & 0xffffffffu), (uint32_t)((uintptr_t)data >> 32));
+}
+
+static void aoi_grace_start(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
+{
+    /* Without the policy of the operator the UE is not removed: the removal is a decision of the operator's policy. */
+    if (!smf_self()->has_mbs_outside_area_grace)
+        return;
+
+    if (smf_self()->mbs_outside_area_grace == 0) {
+        aoi_grace_event(sess->id, aoi->serial);
+        return;
+    }
+
+    if (!aoi->grace_timer) {
+        aoi->grace_timer = ogs_timer_add(ogs_app()->timer_mgr, aoi_grace_cb, NULL);
+        ogs_assert(aoi->grace_timer);
+    }
+    aoi->grace_timer->data = (void *)(((uintptr_t)aoi->serial << 32) | sess->id);
+    ogs_timer_start(aoi->grace_timer, ogs_time_from_sec(smf_self()->mbs_outside_area_grace));
+}
+
+static void aoi_grace_stop(smf_mbs_aoi_t *aoi)
+{
+    if (aoi->grace_timer)
+        ogs_timer_stop(aoi->grace_timer);
+}
+
+/* The UE of a location dependent session is in the area of the part \p in_area, not in that of the part it joined: it joins that part */
+static void aoi_area_switch(smf_sess_t *sess, smf_mbs_aoi_t *aoi, int in_area)
+{
+    ogs_tmgi_t tmgi;
+    smf_mbs_sess_t *from, *to;
+
+    aoi_tmgi(aoi, &tmgi);
+    from = smf_mbs_sess_find_joined_by_tmgi(&tmgi, sess->id);
+    to = aoi_part(aoi, in_area);
+    if (!from || !to || from == to)
+        return;
+
+    /* The SMF updates the Area Session ID of the UE MBS Session Context.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.2.3. */
+    smf_mbs_sess_remove_joined_ue(from, sess->id);
+    smf_mbs_sess_add_joined_ue(to, sess->id);
+    ogs_info("[%d] MBS Session[%d]: the UE moved to the area of MBS Session[%d]", (int)sess->psi, from->index, to->index);
+
+    if (aoi_ops && aoi_ops->area_changed)
+        aoi_ops->area_changed(sess, from, to);
+}
+
+/* What the presence of the UE in the areas of the Area Of Interest comes to: the area it is in, or all of them left, or back. The
+ * delivery is told, and the grace period of a UE that is outside runs.
+ * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.6 and 7.2.4.3.5. */
+static void aoi_evaluate(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
+{
+    int i, in_area = -1;
+    bool all_out = aoi->num_area > 0;
+
+    for (i = 0; i < aoi->num_area; i++) {
+        if (aoi->area[i].presence == SMF_MBS_AOI_PRESENCE_IN_AREA && in_area < 0)
+            in_area = i;
+        if (aoi->area[i].presence != SMF_MBS_AOI_PRESENCE_OUT_OF_AREA)
+            all_out = false;
+    }
+
+    if (aoi->location_dependent && in_area >= 0)
+        aoi_area_switch(sess, aoi, in_area);
+
+    if (all_out == aoi->outside)
+        return;
+    aoi->outside = all_out;
+
+    {
+        ogs_tmgi_t tmgi;
+        smf_mbs_sess_t *mbs_sess;
+
+        aoi_tmgi(aoi, &tmgi);
+        mbs_sess = smf_mbs_sess_find_joined_by_tmgi(&tmgi, sess->id);
+        ogs_info("[%d] MBS Session[%d]: the UE is %s the MBS service area(s)", (int)sess->psi, mbs_sess ? (int)mbs_sess->index : 0,
+                all_out ? "outside" : "back in");
+        if (mbs_sess && aoi_ops && aoi_ops->outside_changed)
+            aoi_ops->outside_changed(sess, mbs_sess, all_out);
+    }
+
+    if (all_out)
+        aoi_grace_start(sess, aoi);
+    else
+        aoi_grace_stop(aoi);
+}
+
+/* The presence of the UE in each area from the User Location Information that the SMF holds; unchanged when the SMF holds none */
+static void aoi_update_from_location(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
+{
+    int i;
+
+    /* TAC 0 is no TAC of a tracking area (TS 38.413, clause 9.3.3.10): the AMF gave no location */
+    if (sess->nr_tai.tac.v == 0)
+        return;
+
+    for (i = 0; i < aoi->num_area; i++) {
+        smf_mbs_sess_t *part = aoi_part(aoi, i);
+
+        if (!part)
+            continue;
+        aoi->area[i].presence = smf_mbs_sess_covers_location(part, &sess->nr_tai, &sess->nr_cgi) ?
+            SMF_MBS_AOI_PRESENCE_IN_AREA : SMF_MBS_AOI_PRESENCE_OUT_OF_AREA;
+    }
+}
+
+void smf_mbs_aoi_location_changed(smf_sess_t *sess)
+{
+    smf_mbs_aoi_t *aoi = NULL, *next = NULL;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each_safe(&sess->mbs_aoi_list, next, aoi) {
+        aoi_update_from_location(sess, aoi);
+        aoi_evaluate(sess, aoi);
+    }
+}
+
+void smf_mbs_aoi_grace_expired(ogs_pool_id_t sess_id, uint32_t serial)
+{
+    smf_sess_t *sess = smf_sess_find_by_id(sess_id);
+    smf_mbs_aoi_t *aoi = sess ? aoi_find_by_serial(sess, serial) : NULL;
+    ogs_tmgi_t tmgi;
+    smf_mbs_sess_t *mbs_sess;
+
+    /* the UE came back, or left, or the PDU session is gone */
+    if (!aoi || !aoi->outside)
+        return;
+
+    aoi_tmgi(aoi, &tmgi);
+    mbs_sess = smf_mbs_sess_find_joined_by_tmgi(&tmgi, sess->id);
+    if (!mbs_sess)
+        return;
+
+    /* Per the policy of the operator the SMF removes the UE from the multicast MBS session, and ends the subscription.
+     * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.6 and 7.2.4.3.5. */
+    if (!aoi_ops || !aoi_ops->remove_ue || !aoi_ops->remove_ue(sess, mbs_sess)) {
+        ogs_warn("[%d] MBS Session[%d]: the UE is outside the MBS service area(s) and is not removed", (int)sess->psi, mbs_sess->index);
+        return;
+    }
+
+    smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+    aoi_remove(sess, aoi);
+}
+
 static smf_mbs_aoi_presence_e presence_from_state(OpenAPI_presence_state_e state)
 {
     switch (state) {
@@ -347,7 +535,7 @@ static smf_mbs_aoi_presence_e presence_from_state(OpenAPI_presence_state_e state
 }
 
 /* The Presence-In-AOI-Report events of \p report_list: the presence of the UE in each of the areas of \p aoi they name */
-static void aoi_reports_apply(smf_mbs_aoi_t *aoi, OpenAPI_list_t *report_list)
+static void aoi_reports_apply(smf_sess_t *sess, smf_mbs_aoi_t *aoi, OpenAPI_list_t *report_list)
 {
     OpenAPI_lnode_t *node = NULL, *area_node = NULL;
 
@@ -371,6 +559,8 @@ static void aoi_reports_apply(smf_mbs_aoi_t *aoi, OpenAPI_list_t *report_list)
             }
         }
     }
+
+    aoi_evaluate(sess, aoi);
 }
 
 void smf_mbs_aoi_handle_response(smf_sess_t *sess, int state, ogs_sbi_message_t *recvmsg)
@@ -412,7 +602,7 @@ void smf_mbs_aoi_handle_response(smf_sess_t *sess, int state, ogs_sbi_message_t 
     ogs_assert(aoi->resource_uri);
     aoi->client = client_of_uri(uri);
     if (created)
-        aoi_reports_apply(aoi, created->report_list);
+        aoi_reports_apply(sess, aoi, created->report_list);
 }
 
 void smf_mbs_aoi_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -448,7 +638,7 @@ void smf_mbs_aoi_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recv
         return;
     }
 
-    aoi_reports_apply(aoi, notification->report_list);
+    aoi_reports_apply(sess, aoi, notification->report_list);
 
     /* a successful notification is answered with 204.
      * Basis: 3GPP TS 29.518 V19.8.0, clause 5.3.2.4.1. */

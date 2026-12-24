@@ -486,6 +486,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         smf_pdu_chf_timeout(e->sess_id, e->h.sbi.state);
         break;
 
+    case SMF_EVT_MBS_AOI_GRACE:
+        smf_mbs_aoi_grace_expired(e->sess_id, (uint32_t)e->h.sbi.state);
+        break;
+
     case SMF_EVT_N4_TIMER:
     case SMF_EVT_N4_NO_HEARTBEAT:
         ogs_assert(e);

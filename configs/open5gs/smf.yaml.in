@@ -15,6 +15,11 @@ smf:
 #  # Validity of the TMGIs that the MB-SMF allocates or refreshes, in seconds (TS 29.532 clause 5.2.2.2.1, the
 #  # expiration time of the TMGIs); 7200 when absent.
 #  mbsTmgiValidity: 7200
+#  # The grace period, in seconds, after which the SMF removes a UE that left all MBS service areas of a multicast MBS session
+#  # (a local or a location dependent one) from the session (TS 23.247 clauses 7.2.4.2.6 and 7.2.4.3.5, "Per operator's
+#  # policy (e.g. when a local configured timer expires ..."). The SMF removes nobody when the key is absent; 0 removes the UE
+#  # as soon as it is known to be outside. A UE that comes back before the time is over is not removed.
+#  mbsOutsideAreaGraceTimer: 60
 #  # MBS policy control (TS 23.247 clause 7.1.1.3, "Deployment of dynamic PCC is optional."): with enabled, the MB-SMF
 #  # creates, updates and deletes an MBS Policy Association at a PCF discovered through the NRF
 #  # (Npcf_MBSPolicyControl, TS 29.537). Off when absent. failureAction is what the MB-SMF does with an MBS session

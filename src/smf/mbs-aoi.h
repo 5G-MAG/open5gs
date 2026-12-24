@@ -51,9 +51,28 @@ struct smf_mbs_aoi_s {
     char *resource_uri;         /* the subscription at the AMF; NULL until the AMF created it */
     ogs_sbi_client_t *client;   /* of the AMF that holds it */
     bool pending;               /* the Create of the subscription is out */
+    bool outside;               /* the UE is outside all the MBS service areas of the MBS session */
+    ogs_timer_t *grace_timer;   /* the time since the UE left them, when the SMF removes the UE after a grace period */
     int num_area;
     smf_mbs_aoi_area_t *area;
 };
+
+/* What the multicast delivery does about the location of the UE; each function is optional. The SMF itself keeps the presence of the
+ * UE in the areas of the MBS session, the join of the UE in the part of the area it is in, and the grace period; the delivery
+ * (individual delivery, the removal of the UE with its N1 and N2 messages) is of the procedures that have it. */
+typedef struct smf_mbs_aoi_ops_s {
+    /* The UE left all MBS service areas of the MBS session (\p outside), or came back to one of them */
+    void (*outside_changed)(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool outside);
+    /* The UE of a location dependent MBS session moved from the area of the part \p from to that of the part \p to; its join is
+     * already moved */
+    void (*area_changed)(smf_sess_t *sess, smf_mbs_sess_t *from, smf_mbs_sess_t *to);
+    /* The grace period of the UE outside the MBS service areas is over: remove it from the MBS session (clause 7.2.2.3); returns
+     * whether the UE is removed, and then the SMF takes it off its context and ends the subscription */
+    bool (*remove_ue)(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+} smf_mbs_aoi_ops_t;
+
+/* The SMF has the delivery of the UEs do \p ops; NULL for none */
+void smf_mbs_aoi_set_ops(const smf_mbs_aoi_ops_t *ops);
 
 /* The state of the SBI transaction of the Create of the subscription of \p aoi, which the answer carries back */
 #define SMF_MBS_AOI_STATE_SUBSCRIBE(aoi)    ((int)(((aoi)->serial << 4) | 0x1))
@@ -87,6 +106,14 @@ smf_mbs_aoi_t *smf_mbs_aoi_find(smf_sess_t *sess, const ogs_tmgi_t *tmgi);
 /* The EventList of the subscription for the Area Of Interest \p aoi: one AmfEventArea per MBS service area, whose praId is the
  * Area Session ID; NULL when no part of the MBS session has an area to subscribe */
 OpenAPI_list_t *smf_mbs_aoi_event_area_list(const smf_mbs_aoi_t *aoi);
+
+/* The SMF is aware of a new location of the UE of \p sess (its User Location Information in an N11 message): the presence of the UE
+ * in the areas of every Area Of Interest of the PDU session is derived from it, and acted on as a notification of the AMF is.
+ * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.6 and 7.2.4.3.5. */
+void smf_mbs_aoi_location_changed(smf_sess_t *sess);
+
+/* The grace period of the Area Of Interest with the serial \p serial of the PDU session \p sess_id has expired (SMF_EVT_MBS_AOI_GRACE) */
+void smf_mbs_aoi_grace_expired(ogs_pool_id_t sess_id, uint32_t serial);
 
 /* The answer of the AMF to the Create of the subscription with the state \p state of the transaction; \p sess is NULL when the
  * PDU session is gone, and the subscription the AMF created is then ended */

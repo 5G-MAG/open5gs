@@ -228,6 +228,12 @@ typedef struct smf_context_s {
      * session, a TMGI that another MB-SMF allocated. Off unless configured. */
     bool mbs_accept_foreign_tmgi;
 
+    /* The grace period, in seconds, after which the SMF removes a UE that left all MBS service areas of a multicast MBS session
+     * from it (smf.yaml `mbsOutsideAreaGraceTimer`); unset when not configured, and then the SMF does not remove the UE. 0 removes it
+     * at once. Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.6 and 7.2.4.3.5. */
+    bool has_mbs_outside_area_grace;
+    int mbs_outside_area_grace;
+
     /* Seconds a TMGI stays allocated from its allocation or refresh (smf.yaml `mbsTmgiValidity`) */
     int mbs_tmgi_validity;
 
