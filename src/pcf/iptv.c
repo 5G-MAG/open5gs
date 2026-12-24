@@ -1,0 +1,268 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "iptv.h"
+
+/* A multicast channel of the Multicast Access Control information: the group, its source when it has one, and the status */
+typedef struct channel_s {
+    char    *src;
+    char    *group;
+    bool    allowed;
+} channel_t;
+
+typedef struct channels_s {
+    int         num;
+    int         size;
+    channel_t   *item;
+} channels_t;
+
+static void channels_clear(channels_t *channels)
+{
+    int i;
+
+    for (i = 0; i < channels->num; i++) {
+        if (channels->item[i].src)
+            ogs_free(channels->item[i].src);
+        ogs_free(channels->item[i].group);
+    }
+    if (channels->item)
+        ogs_free(channels->item);
+    memset(channels, 0, sizeof(*channels));
+}
+
+/* A channel that a configuration gives another status than an earlier one has is not allowed */
+static void channels_add(channels_t *channels, const char *src, const char *group, bool allowed)
+{
+    int i;
+
+    for (i = 0; i < channels->num; i++) {
+        channel_t *channel = &channels->item[i];
+
+        if (strcmp(channel->group, group) == 0 &&
+                ((!channel->src && !src) || (channel->src && src && strcmp(channel->src, src) == 0))) {
+            channel->allowed = channel->allowed && allowed;
+            return;
+        }
+    }
+
+    if (channels->num == channels->size) {
+        channels->size = channels->size ? channels->size * 2 : 16;
+        channels->item = ogs_realloc(channels->item, channels->size * sizeof(channel_t));
+        ogs_assert(channels->item);
+    }
+    channels->item[channels->num].src = src ? ogs_strdup(src) : NULL;
+    channels->item[channels->num].group = ogs_strdup(group);
+    ogs_assert(channels->item[channels->num].group);
+    channels->item[channels->num].allowed = allowed;
+    channels->num++;
+}
+
+static char *flow_description(const char *src, const char *group)
+{
+    char *text = ogs_msprintf("permit out ip from %s to %s", src ? src : "any", group);
+
+    ogs_assert(text);
+    return text;
+}
+
+/* The rules of the channels of one status, OGS_MAX_NUM_OF_FLOW_IN_PCC_RULE flows each */
+static void rules_add(pcf_iptv_rules_t *rules, const channels_t *channels, bool allowed)
+{
+    pcf_iptv_rule_t *rule = NULL;
+    int i, count = 0;
+
+    for (i = 0; i < channels->num; i++) {
+        const channel_t *channel = &channels->item[i];
+
+        if (channel->allowed != allowed)
+            continue;
+        if (!rule || rule->num_of_flow == OGS_MAX_NUM_OF_FLOW_IN_PCC_RULE) {
+            rules->rule = ogs_realloc(rules->rule, (rules->num_of_rule + 1) * sizeof(pcf_iptv_rule_t));
+            ogs_assert(rules->rule);
+            rule = &rules->rule[rules->num_of_rule++];
+            memset(rule, 0, sizeof(*rule));
+            rule->id = ogs_msprintf("iptv-%s-%d", allowed ? "allowed" : "notallowed", ++count);
+            ogs_assert(rule->id);
+            rule->allowed = allowed;
+        }
+        rule->flow[rule->num_of_flow++] = flow_description(channel->src, channel->group);
+    }
+}
+
+/*
+ * The channel of an entry of the Multicast Access Control information: its addresses are the multicast addresses of the channel and the
+ * source of each. Only FULLY_ALLOWED allows the channel; with PREVIEW_ALLOWED the user is allowed once a preview begins, not before.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
+ */
+void pcf_iptv_rules_from_config(pcf_iptv_rules_t *rules, const OpenAPI_list_t *configs)
+{
+    channels_t channels;
+    OpenAPI_lnode_t *node = NULL, *entry = NULL;
+
+    ogs_assert(rules);
+    pcf_iptv_rules_clear(rules);
+    memset(&channels, 0, sizeof(channels));
+
+    OpenAPI_list_for_each((OpenAPI_list_t *)configs, node) {
+        OpenAPI_iptv_config_data_t *config = node->data;
+
+        if (!config)
+            continue;
+        OpenAPI_list_for_each(config->multi_acc_ctrls, entry) {
+            OpenAPI_map_t *map = entry->data;
+            OpenAPI_multicast_access_control_t *control = map ? map->value : NULL;
+            bool allowed;
+
+            if (!control)
+                continue;
+            allowed = control->acc_status == OpenAPI_access_right_status_FULLY_ALLOWED;
+            if (control->multicast_v4_addr)
+                channels_add(&channels, control->src_ipv4_addr, control->multicast_v4_addr, allowed);
+            if (control->multicast_v6_addr)
+                channels_add(&channels, control->src_ipv6_addr, control->multicast_v6_addr, allowed);
+        }
+    }
+
+    /* separate PCC rules for the channels that are allowed and those that are not */
+    rules_add(rules, &channels, true);
+    rules_add(rules, &channels, false);
+    channels_clear(&channels);
+}
+
+bool pcf_iptv_rules_find(const pcf_iptv_rules_t *rules, const char *src, const char *group, bool *allowed)
+{
+    char *text = NULL;
+    int i, j;
+    bool found = false;
+
+    ogs_assert(rules);
+    ogs_assert(group);
+
+    text = flow_description(src, group);
+    for (i = 0; i < rules->num_of_rule && !found; i++) {
+        for (j = 0; j < rules->rule[i].num_of_flow; j++) {
+            if (strcmp(rules->rule[i].flow[j], text) == 0) {
+                if (allowed)
+                    *allowed = rules->rule[i].allowed;
+                found = true;
+                break;
+            }
+        }
+    }
+    ogs_free(text);
+    return found;
+}
+
+static bool rules_have(const pcf_iptv_rules_t *rules, const char *id)
+{
+    int i;
+
+    for (i = 0; i < rules->num_of_rule; i++)
+        if (strcmp(rules->rule[i].id, id) == 0)
+            return true;
+    return false;
+}
+
+static void tc_decs_add(OpenAPI_sm_policy_decision_t *decision, const char *id, OpenAPI_traffic_control_data_t *tc)
+{
+    OpenAPI_map_t *map = NULL;
+
+    if (!decision->traff_cont_decs) {
+        decision->traff_cont_decs = OpenAPI_list_create();
+        ogs_assert(decision->traff_cont_decs);
+    }
+    map = OpenAPI_map_create((char *)id, tc);
+    ogs_assert(map);
+    OpenAPI_list_add(decision->traff_cont_decs, map);
+}
+
+/*
+ * A PCC rule for the channels of one status and the Traffic Control Data instance that it refers to: mulAccCtrl says whether the flows
+ * are allowed (the gate function is not used, so there is no flowStatus), and the rule has no QoS data, as it makes no QoS flow.
+ * Basis: 3GPP TS 29.512 V19.7.0, clause C.3.6.1.
+ */
+void pcf_iptv_rules_to_decision(const pcf_iptv_rules_t *rules, const pcf_iptv_rules_t *old,
+        OpenAPI_list_t *pcc_rules, OpenAPI_sm_policy_decision_t *decision)
+{
+    int i, j;
+    OpenAPI_map_t *map = NULL;
+
+    ogs_assert(rules);
+    ogs_assert(pcc_rules);
+    ogs_assert(decision);
+
+    for (i = 0; i < rules->num_of_rule; i++) {
+        const pcf_iptv_rule_t *rule = &rules->rule[i];
+        OpenAPI_pcc_rule_t *PccRule = ogs_calloc(1, sizeof(*PccRule));
+        OpenAPI_traffic_control_data_t *Tc = ogs_calloc(1, sizeof(*Tc));
+
+        ogs_assert(PccRule);
+        ogs_assert(Tc);
+
+        PccRule->pcc_rule_id = rule->id;
+        PccRule->is_precedence = true;
+        PccRule->precedence = rule->allowed ? PCF_IPTV_PRECEDENCE_ALLOWED : PCF_IPTV_PRECEDENCE_NOT_ALLOWED;
+        PccRule->flow_infos = OpenAPI_list_create();
+        ogs_assert(PccRule->flow_infos);
+        for (j = 0; j < rule->num_of_flow; j++) {
+            OpenAPI_flow_information_t *Flow = ogs_calloc(1, sizeof(*Flow));
+
+            ogs_assert(Flow);
+            Flow->flow_description = rule->flow[j];
+            Flow->flow_direction = OpenAPI_flow_direction_DOWNLINK;
+            OpenAPI_list_add(PccRule->flow_infos, Flow);
+        }
+        PccRule->ref_tc_data = OpenAPI_list_create();
+        ogs_assert(PccRule->ref_tc_data);
+        OpenAPI_list_add(PccRule->ref_tc_data, rule->id);
+        map = OpenAPI_map_create(rule->id, PccRule);
+        ogs_assert(map);
+        OpenAPI_list_add(pcc_rules, map);
+
+        Tc->tc_id = rule->id;
+        Tc->mul_acc_ctrl = rule->allowed ? OpenAPI_npcf_multicast_access_control_ALLOWED :
+                OpenAPI_npcf_multicast_access_control_NOT_ALLOWED;
+        tc_decs_add(decision, rule->id, Tc);
+    }
+
+    /* what the earlier decision had and this one has not: removed */
+    for (i = 0; old && i < old->num_of_rule; i++) {
+        if (rules_have(rules, old->rule[i].id))
+            continue;
+        map = OpenAPI_map_create(old->rule[i].id, NULL);
+        ogs_assert(map);
+        OpenAPI_list_add(pcc_rules, map);
+        tc_decs_add(decision, old->rule[i].id, NULL);
+    }
+}
+
+void pcf_iptv_rules_clear(pcf_iptv_rules_t *rules)
+{
+    int i, j;
+
+    ogs_assert(rules);
+    for (i = 0; i < rules->num_of_rule; i++) {
+        ogs_free(rules->rule[i].id);
+        for (j = 0; j < rules->rule[i].num_of_flow; j++)
+            ogs_free(rules->rule[i].flow[j]);
+    }
+    if (rules->rule)
+        ogs_free(rules->rule);
+    memset(rules, 0, sizeof(*rules));
+}

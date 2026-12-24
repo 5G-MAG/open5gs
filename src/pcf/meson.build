@@ -30,6 +30,7 @@ libpcf_sources = files('''
     nbsf-build.c
     nbsf-handler.c
 
+    iptv.c
     mbs-policy.c
     mbs-sbi.c
     nmbspolicycontrol-handler.c

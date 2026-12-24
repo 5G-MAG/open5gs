@@ -623,3 +623,11 @@ pfcp_smf_set_unit_exe = executable('pfcp-smf-set',
     dependencies : libpfcp_dep)
 
 test('pfcp-smf-set', pfcp_smf_set_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_iptv_unit_exe = executable('pcf-iptv',
+    sources : files('pcf-iptv-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libpcf_dep)
+
+test('pcf-iptv', pcf_iptv_unit_exe, is_parallel : false, suite: 'unit')
