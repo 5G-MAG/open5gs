@@ -561,6 +561,7 @@ static ogs_pkbuf_t *join_transfer(fixture_t *f)
     info.recognized = true;
     info.operation = SMF_MBS_NAS_OPERATION_JOIN;
     info.mbs_sess_found = true;
+    info.accepted = true;
     info.tmgi = *f->mbs_sess->tmgi;
     ogs_list_init(&list);
     ogs_list_add(&list, &info.lnode);

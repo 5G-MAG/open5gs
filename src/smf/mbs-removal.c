@@ -121,6 +121,7 @@ static ogs_pkbuf_t *build_n2(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
     info.recognized = true;
     info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
     info.mbs_sess_found = true;
+    info.accepted = true;
     info.tmgi = *tmgi;
 
     ogs_list_init(&list);

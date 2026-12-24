@@ -104,6 +104,7 @@ void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess)
         info->recognized = true;
         info->operation = SMF_MBS_NAS_OPERATION_JOIN;
         info->mbs_sess_found = true;
+        info->accepted = true;
         info->tmgi = *mbs_sess->tmgi;
         ogs_list_add(&list, &info->lnode);
     }

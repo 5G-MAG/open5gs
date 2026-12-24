@@ -11878,6 +11878,7 @@ static smf_mbs_nas_session_info_t *join_info(ogs_list_t *list, const ogs_tmgi_t 
     info->recognized = true;
     info->operation = SMF_MBS_NAS_OPERATION_JOIN;
     info->mbs_sess_found = true;
+    info->accepted = rejection_cause == 0;
     info->rejection_cause = rejection_cause;
     info->tmgi = *tmgi;
     info->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
