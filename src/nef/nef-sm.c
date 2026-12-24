@@ -27,6 +27,7 @@
 #include "nnef-groupmsg.h"
 #include "nnef-oauth2.h"
 #include "nnef-request.h"
+#include "nnef-redirect.h"
 
 void nef_state_initial(ogs_fsm_t *s, nef_event_t *e)
 {
@@ -169,6 +170,17 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             }
 
             /*
+             * A NEF that hands its resources over to the alternative NEF redirects every request, the others only the request for a
+             * resource they do not hold (the handlers of the APIs redirect that one through nef_relay_send_error()).
+             * Basis: 3GPP TS 29.522 V19.7.0, clause 5.20.2.3.3.3.
+             */
+            nef_redirect_begin(request);
+            if (nef_redirect_answer(stream, true)) {
+                nef_redirect_end();
+                break;
+            }
+
+            /*
              * A body of a media type the operation does not take is rejected before anything is relayed.
              * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
              */
@@ -194,14 +206,17 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
 
             if (!strcmp(message.h.service.name, NEF_API_NAME_MBS_TMGI)) {
                 nef_tmgi_handle_request(stream, &message, request);
+                nef_redirect_end();
                 break;
             }
             if (!strcmp(message.h.service.name, NEF_API_NAME_MBS_SESSION)) {
                 nef_session_handle_request(stream, &message, request);
+                nef_redirect_end();
                 break;
             }
             if (!strcmp(message.h.service.name, NEF_API_NAME_MBS_GROUP_MSG)) {
                 nef_groupmsg_handle_request(stream, &message, request);
+                nef_redirect_end();
                 break;
             }
 
@@ -221,6 +236,7 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             }
 
             nef_api_handle_request(api, stream, &message, request);
+            nef_redirect_end();
             break;
         }
 

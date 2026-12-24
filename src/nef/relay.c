@@ -18,6 +18,7 @@
  */
 
 #include "relay.h"
+#include "nnef-redirect.h"
 
 ogs_sbi_request_t *nef_relay_build_request(nef_res_t *res, void *data)
 {
@@ -413,6 +414,12 @@ bool nef_relay_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_
 {
     char *pointer = NULL;
     bool done;
+
+    /* A resource this NEF does not hold is for the alternative NEF when nef.redirect names one; an error of the path is not that.
+     * Basis: 3GPP TS 29.522 V19.7.0, clause 5.20.2.3.3.3. */
+    if (status == OGS_SBI_HTTP_STATUS_NOT_FOUND && (!cause || strcmp(cause, "RESOURCE_URI_STRUCTURE_NOT_FOUND")) &&
+            nef_redirect_answer(stream, false))
+        return true;
 
     if (!detail || !cause_names_invalid_param(cause))
         return ogs_sbi_server_send_error(stream, status, message, title, detail, cause);

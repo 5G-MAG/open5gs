@@ -30,6 +30,7 @@ libnef_sources = files('''
     nnef-groupmsg.c
     nnef-oauth2.c
     nnef-request.c
+    nnef-redirect.c
 
     sbi-path.c
     nef-sm.c
