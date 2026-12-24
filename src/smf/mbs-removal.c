@@ -174,6 +174,11 @@ static bool tell_flows_updated(smf_sess_t *sess)
     return true;
 }
 
+bool smf_mbs_removal_tell_flows_changed(smf_sess_t *sess)
+{
+    return tell_flows_updated(sess);
+}
+
 int smf_mbs_removal_tell_qos_updated(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_join_t *join = NULL;

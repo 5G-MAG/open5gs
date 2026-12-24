@@ -20,6 +20,7 @@
 #include "mbs-aoi-delivery.h"
 #include "mbs-indiv.h"
 #include "mbs-nas.h"
+#include "mbs-qosflow.h"
 #include "mbs-removal.h"
 
 /* The grace period is over: the UE is told that it is removed from the multicast MBS session, because it is outside of the MBS service
@@ -33,13 +34,24 @@ static bool delivery_remove_ue(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     return smf_mbs_removal_tell_ue_removed(sess, mbs_sess->tmgi, SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA);
 }
 
-/* The UE left all MBS service areas, or is back in one: the 5GC Individual MBS traffic delivery of its data stops, or is given again.
- * Basis: 3GPP TS 23.247 V19.3.0, clause 6.2.3. */
+/* The UE left all MBS service areas, or is back in one: the 5GC Individual MBS traffic delivery of its data stops, or is given again, and
+ * with a NG-RAN node that does not support MBS the QoS flow dedicated for multicast is deleted, or added again, at the UE, the NG-RAN node
+ * and the UPF.
+ * Basis: 3GPP TS 23.247 V19.3.0, clauses 6.2.3, 7.2.4.2.5 and 7.2.4.2.6. */
 static void delivery_outside_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool outside)
 {
     ogs_assert(sess);
+    ogs_assert(mbs_sess);
 
     smf_mbs_indiv_sync(sess);
+
+    if (sess->mbs_ngran_support != SMF_MBS_NGRAN_SUPPORT_NO || !mbs_sess->tmgi)
+        return;
+    if (outside)
+        smf_mbs_assoc_flows_leave(sess, mbs_sess->tmgi);
+    else
+        smf_mbs_assoc_flows_join(sess, mbs_sess->tmgi, &mbs_sess->mbs_qos_flow_list);
+    smf_mbs_removal_tell_flows_changed(sess);
 }
 
 /* The join of the UE has moved to the part of the new area: the DL PDRs of the old part's data go, those of the new part's data are given.

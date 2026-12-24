@@ -84,6 +84,12 @@ bool smf_mbs_removal_release_flows(smf_sess_t *sess);
 int smf_mbs_removal_tell_qos_updated(smf_mbs_sess_t *mbs_sess);
 int smf_mbs_removal_tell_context_qos_updated(smf_mbs_ctx_cons_t *cons);
 
+/* The QoS flows dedicated for multicast of the PDU session that the SMF marked to be created or deleted (smf_mbs_assoc_flows_join() and
+ * smf_mbs_assoc_flows_leave()) are told to the UE in a PDU SESSION MODIFICATION COMMAND, with the N2 SM information of them when the user plane of
+ * the PDU session is activated. Returns false when there is no flow to tell.
+ * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.5 and 7.2.4.2.6. */
+bool smf_mbs_removal_tell_flows_changed(smf_sess_t *sess);
+
 /* The same for flows that the NG-RAN node has (smf_mbs_assoc_flows_release_inactive() marked them): the N2 SM information that releases them goes
  * with the command, in the same message to the AMF. Returns false when there is no flow to delete. */
 bool smf_mbs_removal_release_flows_at_ngran(smf_sess_t *sess);

@@ -18743,6 +18743,52 @@ static void test_bcef8dcd9ec0_individual_delivery_stops_for_a_ue_outside_all_are
     aoi_indiv_fixture_final(&f);
 }
 
+/* Case 839e599f4fa3 (the QoS flow of the UE that moved out of the areas and came back), from these clauses:
+ * TS 23.247 V19.3.0 clause 7.2.4.2.6: "If RAN node does not support MBS, the SMF delete the associated QoS flow from the RAN node and the UPF."
+ * TS 23.247 V19.3.0 clause 7.2.4.2.5: "If the UE is still in the multicast MBS session, the SMF adds the associated QoS flow at NG-RAN and UPF."
+ * A UE of a NG-RAN node that does not support MBS leaves all the MBS service areas: its QoS flow dedicated for multicast is deleted and the
+ * UE and the NG-RAN node are told; it comes back to an area: the flow is added and told. With a NG-RAN node that supports MBS the flow stays. */
+static void test_839e599f4fa3_the_associated_qos_flow_goes_and_comes_back_with_the_ue(void)
+{
+    aoi_indiv_fixture_t f;
+
+    if (!aoi_indiv_fixture_init(&f)) {
+        aoi_indiv_fixture_final(&f);
+        return;
+    }
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    f.j.sess->session.qos.arp.priority_level = 8;       /* the ARP of the multicast QoS flow, which gives none, is the one of the PDU session */
+    CHECK(join_request(f.j.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    smf_mbs_assoc_flows_confirm(f.j.sess);
+    CHECK(ogs_list_count(&f.j.sess->mbs_assoc_flow_list) == 1);
+    removal_reset();
+
+    /* a NG-RAN node that supports MBS: the flow stays when the UE is outside all areas */
+    smf_mbs_indiv_ngran_support(f.j.sess, true);
+    f.j.sess->nr_tai.tac.v = 3;
+    smf_mbs_aoi_location_changed(f.j.sess);
+    CHECK(ogs_list_count(&f.j.sess->mbs_assoc_flow_list) == 1 && removal_sent.count == 0);
+    f.j.sess->nr_tai.tac.v = 2;
+    smf_mbs_aoi_location_changed(f.j.sess);
+    CHECK(ogs_list_count(&f.j.sess->mbs_assoc_flow_list) == 1 && removal_sent.count == 0);
+
+    /* one that does not: the flow goes with the UE and is told, and comes back with it */
+    smf_mbs_indiv_ngran_support(f.j.sess, false);
+    f.j.sess->nr_tai.tac.v = 3;
+    smf_mbs_aoi_location_changed(f.j.sess);
+    CHECK(ogs_list_empty(&f.j.sess->mbs_assoc_flow_list));
+    CHECK(removal_sent.count == 1 && removal_sent.state == SMF_MBS_QOS_FLOW_UPDATE && removal_sent.n1 != NULL);
+    f.j.sess->nr_tai.tac.v = 2;
+    smf_mbs_aoi_location_changed(f.j.sess);
+    CHECK(ogs_list_count(&f.j.sess->mbs_assoc_flow_list) == 1);
+    CHECK(removal_sent.count == 2 && removal_sent.state == SMF_MBS_QOS_FLOW_UPDATE && removal_sent.n1 != NULL);
+
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    aoi_indiv_fixture_final(&f);
+}
+
 /* TS 23.247 V19.3.0 clause 6.2.3: "When UE moves to a new MBS service area, content data from the new MBS service area shall be delivered to
  * the UE, and the network ceases to deliver the content data from the old MBS service areas to the UE."
  *
@@ -20425,6 +20471,7 @@ int main(void)
     test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_removed_after_the_grace_period();
     test_935f09030f9e_the_ue_that_stayed_outside_is_sent_the_removal_command();
     test_bcef8dcd9ec0_individual_delivery_stops_for_a_ue_outside_all_areas();
+    test_839e599f4fa3_the_associated_qos_flow_goes_and_comes_back_with_the_ue();
     test_68fb0ceafe23_individual_delivery_follows_the_ue_to_the_new_area();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
