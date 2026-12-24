@@ -742,6 +742,16 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
             }
         }
 
+        /* The MB-UPF holds none of the DL tunnels (it deleted them at the deactivation): the tunnel change waits in the stored tunnels,
+         * which the activation provisions. The report of the usage of the URRs is still asked for. Basis: 3GPP TS 29.244 V19.6.0,
+         * clause 5.34.2.4. */
+        if (mbs_sess->dl_fteids_deleted) {
+            mod.tunnel = NULL;
+            mod.update_apply_action = false;
+            if (!mod.query_all_urrs)
+                continue;
+        }
+
         if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK) {
             ogs_error("The MB-UPF could not be told of the N3mb DL tunnel change [%d] of mbsSessionRef[%s]", i,
                     mbs_sess->mbs_session_ref);

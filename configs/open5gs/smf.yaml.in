@@ -41,6 +41,10 @@ smf:
 #  # PDU session gets for the flow. TS 23.501 allows it for GBR flows of voice media only (5QI 1 is the one of conversational voice).
 #  mbsMaxPacketLossRate:
 #    1: 10
+#  # Deactivation of a multicast MBS session (TS 29.244 clause 5.34.2.4): true has the MB-SMF ask the MB-UPF to delete the DL N3mb and N19mb
+#  # F-TEIDs that it stores (the DETEID flag of the PFCPSMReq-Flags) and provision them again at the activation; false (the default) has
+#  # the MB-UPF keep them.
+#  mbsDeleteFteidsOnDeactivation: true
 #  # 5GC Individual MBS traffic delivery (TS 29.244 clause 5.34.3.2): when a multicast MBS session is deactivated, true keeps the UPF
 #  # receiving its data over N19mb (the DL PDRs of the PDU sessions drop it until the session is activated again); false (the
 #  # default) removes the DL PDRs, and the UPF stops receiving the data when no PDU session is left.

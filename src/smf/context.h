@@ -1206,6 +1206,9 @@ typedef struct smf_mbs_sess_s {
      * and the MB-UPF's DL data report activates it again (TS 29.244 V19.6.0 clause 5.34.2.4). False for one that the AF
      * deactivated, whose FARs drop. */
     bool dl_data_activation;
+    /* The MB-SMF told the MB-UPF to delete the DL N3mb and N19mb F-TEIDs it holds at the deactivation (the DETEID flag); the stored
+     * tunnels (dl_tunnel_list) are provisioned again at the activation (TS 29.244 V19.6.0 clause 5.34.2.4). */
+    bool dl_fteids_deleted;
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* PFCP session context */

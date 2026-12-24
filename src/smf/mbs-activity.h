@@ -46,6 +46,26 @@ extern "C" {
  * inactivity detection and reporting is stopped."). No clause names a value (rule 12): it is the operator's. */
 bool smf_mbs_up_inactivity_configure(const char *seconds);
 
+/*
+ * The configuration smf.mbsDeleteFteidsOnDeactivation (off by default): the MB-SMF stores the N3mb and N19mb DL F-TEIDs and "does not want to
+ * keep these F-TEIDs in the MB-UPF when the MBS session is deactivated" when the operator says so (no clause names what decides it, rule 12).
+ * Then the Session Modification Request that deactivates the session sets the DETEID flag, and the one that activates it again provisions
+ * every stored tunnel. Without it the MB-UPF keeps the F-TEIDs.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.2.4.
+ */
+void smf_mbs_activity_delete_fteids_configure(bool on);
+
+/* What the Session Modification Request that deactivates the session carries (the Apply Action of the FARs, and the DETEID flag when the
+ * operator wants the F-TEIDs deleted and the MB-SMF stores some that the MB-UPF has not been told to delete yet; the session remembers
+ * that they are gone, mbs_sess->dl_fteids_deleted). */
+void smf_mbs_sess_deactivation_modification(smf_mbs_sess_t *mbs_sess, smf_n4mb_modification_t *mod);
+
+/* The Session Modification Requests that activate the session again: the first has the Apply Action and the User Plane Inactivity Timer,
+ * and, when the F-TEIDs were deleted at the deactivation, the stored tunnels in the Add MBS Unicast Parameters (at most
+ * SMF_N4MB_MAX_UNICAST_PARAMS in a request, the rest in the ones that follow). Returns the number of requests put at \p mods (at most
+ * \p max); the tunnels are provisioned once. */
+int smf_mbs_sess_reactivation_modifications(smf_mbs_sess_t *mbs_sess, smf_n4mb_modification_t *mods, int max);
+
 /* The operator's timer; false when there is none */
 bool smf_mbs_up_inactivity_timer(uint32_t *seconds);
 

@@ -1437,6 +1437,11 @@ int smf_context_parse_config(void)
                             return OGS_ERROR;
                         }
                     }
+                } else if (!strcmp(smf_key, "mbsDeleteFteidsOnDeactivation")) {
+                    /* The MB-SMF may ask the MB-UPF to delete the DL N3mb and N19mb F-TEIDs it stores when the session is deactivated,
+                     * and no clause names what decides it (rule 12): it is the operator's, and with none the MB-UPF keeps them.
+                     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.2.4. */
+                    smf_mbs_activity_delete_fteids_configure(ogs_yaml_iter_bool(&smf_iter));
                 } else if (!strcmp(smf_key, "mbsIndividualKeepOnDeactivation")) {
                     /* TS 29.244 V19.6.0 cl. 5.34.3.2: the DL PDRs are removed at the deactivation of the MBS session "unless the SMF
                      * decides to keep the UPF receiving MBS Session data from N19mb, in which case the PDR shall be associated with a

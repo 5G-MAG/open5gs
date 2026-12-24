@@ -8185,6 +8185,112 @@ static void test_mb_upf_triggers_activity(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The PFCPSMReq-Flags bit DETEID (bit 6) of the Session Modification Request that deactivates the session */
+#define DETEID_BIT 0x20
+
+/* TS 29.244 V19.6.0 clause 5.34.2.4: “optionally, to delete all unicast DL N3mb F-TEIDs and all unicast DL N19mb F-TEIDs, i.e. to delete all the information earlier received in all the Add MBS Unicast Parameters IEs, by setting the "DETEID" flag to "1" in the PFCPSMReq-Flags, if the MB-SMF stores N3mb F-TEIDs and N19mb F-TEIDs and does not want to keep these F-TEIDs in the MB-UPF when the MBS session is deactivated.”
+ * TS 29.244 V19.6.0 clause 5.34.2.4: “provisioning all unicast NG-RAN DL N3mb F-TEIDs and UPF N19mb F-TEID (which are stored and were possibly updated in the MB-SMF) in the Add MBS Unicast Parameters IEs to request the MB-UPF to forward one copy of the MBS session data to these DL tunnels when the unicast transport is used, if all the DL N3mb and N19mb F-TEIDs were deleted during the MBS session deactivation procedure; and”
+ * With the operator's option (smf.mbsDeleteFteidsOnDeactivation, off by default) the Session Modification Request that deactivates a session
+ * that has stored DL tunnels sets the DETEID flag, and the one that activates it again provisions every stored tunnel in the Add MBS Unicast
+ * Parameters of the Update FAR (at most 8 in a request, the rest in the requests that follow, the first one having the Apply Action and
+ * the timer); without the option, or without a stored tunnel, no flag is set and nothing is provisioned (case 80ca162fb2a4). */
+static void test_80ca162fb2a4_deactivation_deletes_the_dl_fteids_and_activation_provisions_them(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_n4mb_modification_t mods[4], mod;
+    ogs_pfcp_message_t *msg;
+    ogs_ip_t addr;
+    char name[16];
+    int i, n, given;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    smf_mbs_activity_delete_fteids_configure(true);
+
+    /* no stored tunnel: nothing to delete, nothing to provision */
+    memset(&mod, 0, sizeof(mod));
+    smf_mbs_sess_deactivation_modification(mbs_sess, &mod);
+    CHECK(mod.update_apply_action && !mod.delete_dl_fteids && !mbs_sess->dl_fteids_deleted);
+    CHECK(smf_mbs_sess_reactivation_modifications(mbs_sess, mods, 4) == 1 && !mods[0].provision_dl_tunnels);
+
+    /* ten stored tunnels of ten NG-RAN nodes */
+    memset(&addr, 0, sizeof(addr));
+    addr.ipv4 = 1;
+    addr.len = OGS_IPV4_LEN;
+    for (i = 0; i < 10; i++) {
+        snprintf(name, sizeof(name), "ran-%d", i);
+        addr.addr = htobe32(0x0a000100 + i);
+        CHECK(smf_mbs_sess_dl_tunnel_set(mbs_sess, name, &addr, 0x1000 + i, NULL) != NULL);
+    }
+
+    /* without the option: no flag, the F-TEIDs stay at the MB-UPF and are not provisioned again */
+    smf_mbs_activity_delete_fteids_configure(false);
+    memset(&mod, 0, sizeof(mod));
+    smf_mbs_sess_deactivation_modification(mbs_sess, &mod);
+    CHECK(mod.update_apply_action && !mod.delete_dl_fteids && !mbs_sess->dl_fteids_deleted);
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg && !msg->pfcp_session_modification_request.pfcpsmreq_flags.presence);
+    CHECK(smf_mbs_sess_reactivation_modifications(mbs_sess, mods, 4) == 1 && !mods[0].provision_dl_tunnels);
+
+    /* with it: DETEID, and the state is remembered */
+    smf_mbs_activity_delete_fteids_configure(true);
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    memset(&mod, 0, sizeof(mod));
+    smf_mbs_sess_deactivation_modification(mbs_sess, &mod);
+    CHECK(mod.update_apply_action && mod.delete_dl_fteids && mbs_sess->dl_fteids_deleted);
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg && msg->pfcp_session_modification_request.pfcpsmreq_flags.presence &&
+            (msg->pfcp_session_modification_request.pfcpsmreq_flags.u8 & DETEID_BIT));
+    CHECK(msg && msg->pfcp_session_modification_request.update_far[0].presence &&
+            msg->pfcp_session_modification_request.update_far[0].apply_action.presence &&
+            !msg->pfcp_session_modification_request.update_far[0].add_mbs_unicast_parameters[0].presence);
+
+    /* a second deactivation while it is deactivated: the tunnels are deleted already, no second flag */
+    memset(&mod, 0, sizeof(mod));
+    smf_mbs_sess_deactivation_modification(mbs_sess, &mod);
+    CHECK(!mod.delete_dl_fteids && mbs_sess->dl_fteids_deleted);
+
+    /* the activation: the first request has the Apply Action, the timer and eight tunnels, the second the other two */
+    CHECK(smf_mbs_up_inactivity_configure("300"));
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    n = smf_mbs_sess_reactivation_modifications(mbs_sess, mods, 4);
+    CHECK(n == 2 && !mbs_sess->dl_fteids_deleted);
+    CHECK(mods[0].update_apply_action && mods[0].provision_inactivity_timer && mods[0].provision_dl_tunnels && !mods[0].delete_dl_fteids);
+    CHECK(!mods[1].update_apply_action && !mods[1].provision_inactivity_timer && mods[1].provision_dl_tunnels);
+    for (i = 0, given = 0; i < n; i++) {
+        int k;
+
+        msg = build_and_parse_modification_of(mbs_sess, &mods[i]);
+        CHECK(msg && msg->pfcp_session_modification_request.update_far[0].presence);
+        CHECK(msg && !msg->pfcp_session_modification_request.pfcpsmreq_flags.presence);
+        CHECK(msg && (msg->pfcp_session_modification_request.update_far[0].apply_action.presence == (i == 0)));
+        CHECK(msg && (msg->pfcp_session_modification_request.user_plane_inactivity_timer.presence == (i == 0)));
+        for (k = 0; msg && k < 8 && msg->pfcp_session_modification_request.update_far[0].add_mbs_unicast_parameters[k].presence; k++) {
+            ogs_pfcp_tlv_add_mbs_unicast_parameters_t *add = &msg->pfcp_session_modification_request.update_far[0].add_mbs_unicast_parameters[k];
+            const uint8_t *id = add->mbs_unicast_parameters_id.data;
+            const ogs_pfcp_outer_header_creation_t *ohc = (const ogs_pfcp_outer_header_creation_t *)add->outer_header_creation.data;
+
+            CHECK(add->mbs_unicast_parameters_id.len == 2 && ((id[0] << 8) | id[1]) == given + 1);
+            CHECK(ohc && ohc->gtpu4 && be32toh(ohc->teid) == (uint32_t)(0x1000 + given) && ohc->addr == htobe32(0x0a000100 + given));
+            given++;
+        }
+        CHECK(!msg || !msg->pfcp_session_modification_request.update_far[0].add_mbs_unicast_parameters[8].presence);
+    }
+    CHECK(given == 10);
+
+    /* provisioned: a second activation has nothing to provision */
+    CHECK(smf_mbs_sess_reactivation_modifications(mbs_sess, mods, 4) == 1 && !mods[0].provision_dl_tunnels);
+
+    smf_mbs_up_inactivity_configure(NULL);
+    smf_mbs_activity_delete_fteids_configure(false);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.2.3: “For the active MBS session, to release radio resources as early as possible, the MB-SMF may trigger
  * Multicast Session Deactivation towards the NG-RAN as specified in steps 5-9 of clause 7.2.5.3, prior to or in parallel with triggering
  * MBS Session Release to the SMF.” */
@@ -18537,6 +18643,7 @@ int main(void)
     test_node_report_several_peers();
     test_session_report_request();
     test_mb_upf_triggers_activity();
+    test_80ca162fb2a4_deactivation_deletes_the_dl_fteids_and_activation_provisions_them();
     test_release_of_an_active_multicast_session_deactivates_at_the_ng_ran();
     test_mbs_charging_urr();
     test_usage_reports();

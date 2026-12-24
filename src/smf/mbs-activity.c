@@ -29,6 +29,12 @@
 
 static bool timer_on;
 static uint32_t timer_seconds;
+static bool delete_fteids;
+
+void smf_mbs_activity_delete_fteids_configure(bool on)
+{
+    delete_fteids = on;
+}
 
 bool smf_mbs_up_inactivity_configure(const char *seconds)
 {
@@ -84,16 +90,78 @@ uint16_t smf_mbs_sess_stopped_apply_action(const smf_mbs_sess_t *mbs_sess)
             (OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP) : OGS_PFCP_APPLY_ACTION_DROP;
 }
 
+void smf_mbs_sess_deactivation_modification(smf_mbs_sess_t *mbs_sess, smf_n4mb_modification_t *mod)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(mod);
+
+    memset(mod, 0, sizeof(*mod));
+    mod->update_apply_action = true;
+    mod->modify_flags = OGS_PFCP_MODIFY_MBS_APPLY_ACTION;
+    /* The F-TEIDs that the MB-SMF stores are deleted at the MB-UPF when the operator wants that. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.2.4. */
+    if (delete_fteids && !mbs_sess->dl_fteids_deleted && !ogs_list_empty(&mbs_sess->dl_tunnel_list)) {
+        mod->delete_dl_fteids = true;
+        mbs_sess->dl_fteids_deleted = true;
+    }
+}
+
+int smf_mbs_sess_reactivation_modifications(smf_mbs_sess_t *mbs_sess, smf_n4mb_modification_t *mods, int max)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    int tunnels = 0, n = 1, i;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mods);
+    ogs_assert(max > 0);
+
+    memset(mods, 0, sizeof(*mods));
+    mods[0].update_apply_action = true;
+    mods[0].provision_inactivity_timer = true;
+    if (!mbs_sess->dl_fteids_deleted)
+        return 1;
+
+    /* The stored tunnels go back, a tunnel that several NG-RAN nodes gave once; the Update FAR has room for SMF_N4MB_MAX_UNICAST_PARAMS of
+     * them. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.2.4. */
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (!smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, tunnel))
+            tunnels++;
+    mbs_sess->dl_fteids_deleted = false;
+    if (!tunnels)
+        return 1;
+    n = (tunnels + SMF_N4MB_MAX_UNICAST_PARAMS - 1) / SMF_N4MB_MAX_UNICAST_PARAMS;
+    if (n > max) {
+        ogs_error("MBS Session mbsSessionRef[%s]: %d DL tunnels need %d requests, the first %d are sent", mbs_sess->mbs_session_ref,
+                tunnels, n, max);
+        n = max;
+    }
+    for (i = 0; i < n; i++) {
+        if (i)
+            memset(&mods[i], 0, sizeof(mods[i]));
+        mods[i].provision_dl_tunnels = true;
+        mods[i].tunnels_skip = i * SMF_N4MB_MAX_UNICAST_PARAMS;
+    }
+    return n;
+}
+
 /* The MB-UPF is told to forward again, and to report the user plane inactivity from now on */
 static void send_resume_forwarding(smf_mbs_sess_t *mbs_sess)
 {
+    smf_n4mb_modification_t mods[16];
+    int i, n = smf_mbs_sess_reactivation_modifications(mbs_sess, mods, OGS_ARRAY_SIZE(mods));
+
+    for (i = 0; i < n; i++)
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mods[i]) != OGS_OK)
+            ogs_error("The MB-UPF could not be told to forward mbsSessionRef[%s] again", mbs_sess->mbs_session_ref);
+}
+
+/* The MB-UPF is told to stop forwarding (and to delete the DL F-TEIDs, when the operator wants it) */
+static void send_stop_forwarding(smf_mbs_sess_t *mbs_sess)
+{
     smf_n4mb_modification_t mod;
 
-    memset(&mod, 0, sizeof(mod));
-    mod.update_apply_action = true;
-    mod.provision_inactivity_timer = true;
+    smf_mbs_sess_deactivation_modification(mbs_sess, &mod);
     if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
-        ogs_error("The MB-UPF could not be told to forward mbsSessionRef[%s] again", mbs_sess->mbs_session_ref);
+        ogs_error("The MB-UPF could not be told to stop forwarding mbsSessionRef[%s]", mbs_sess->mbs_session_ref);
 }
 
 void smf_mbs_sess_activity_changed(smf_mbs_sess_t *mbs_sess, const smf_mbs_activity_change_t *change)
@@ -104,7 +172,7 @@ void smf_mbs_sess_activity_changed(smf_mbs_sess_t *mbs_sess, const smf_mbs_activ
     /* TS 23.247 V19.3.0 clause 7.2.5.3 step 2: "the MB-SMF still instructs the MB-UPF to stop forwarding and
      * possibly to buffer MBS data." */
     if (change->stop_forwarding)
-        smf_mbs_sess_send_apply_action(mbs_sess);
+        send_stop_forwarding(mbs_sess);
 
     /* TS 23.247 V19.3.0 clause 7.2.5.2 step 11: "If the MB-SMF finds out there are shared tunnel established, step11-15
      * are performed. The MB-SMF invokes Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM Information

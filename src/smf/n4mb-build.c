@@ -134,6 +134,9 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
             smf_mbs_dl_tunnel_t *tunnel = NULL;
             int n = 0;
 
+            /* the new MB-UPF is given the stored tunnels: none is left to provision at the activation */
+            mbs_sess->dl_fteids_deleted = false;
+
             ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
                 if (smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, tunnel))
                     continue;   /* a tunnel that several NG-RAN nodes gave is given once, TS 23.247 clause 7.3.1 step 8 */
@@ -390,6 +393,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     const smf_mbs_flow_change_t *flows = mod->flows;
     ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_outer_header_creation_t outer_header_creation;
+    ogs_pfcp_outer_header_creation_t unicast_ohc[SMF_N4MB_MAX_UNICAST_PARAMS];
+    uint8_t unicast_ids[SMF_N4MB_MAX_UNICAST_PARAMS][2];
     uint8_t unicast_params_id[2], remove_params[2];
     uint8_t destination_interface;
 
@@ -421,7 +426,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
      * 7.5.2.3-6 (Add MBS Unicast Parameters): Destination Interface "M", MBS Unicast Parameters ID "M", Outer Header
      * Creation "M ... It shall contain the F-TEID of the remote GTP-U peer when adding a GTP-U/UDP/IP header." Table
      * 7.5.4.3-4 (Remove MBS Unicast Parameters): MBS Unicast Parameters ID "M". */
-    if (mod->tunnel || mod->update_apply_action) {
+    if (mod->tunnel || mod->update_apply_action || mod->provision_dl_tunnels) {
         i = 0;
         ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
             if (i >= OGS_MAX_NUM_OF_FAR)
@@ -463,6 +468,47 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
                 req->update_far[i].add_mbs_unicast_parameters[0].mbs_unicast_parameters_id.len = sizeof(unicast_params_id);
                 req->update_far[i].add_mbs_unicast_parameters[0].outer_header_creation.presence = 1;
                 req->update_far[i].add_mbs_unicast_parameters[0].outer_header_creation.data = &outer_header_creation;
+            }
+            /* At the activation, the tunnels that the deactivation took away: "provisioning all unicast NG-RAN DL N3mb F-TEIDs and UPF
+             * N19mb F-TEID (which are stored and were possibly updated in the MB-SMF) in the Add MBS Unicast Parameters IEs ... if all the
+             * DL N3mb and N19mb F-TEIDs were deleted during the MBS session deactivation procedure". Basis: 3GPP TS 29.244 V19.6.0,
+             * clause 5.34.2.4. */
+            if (mod->provision_dl_tunnels) {
+                smf_mbs_dl_tunnel_t *stored = NULL;
+                int n = 0, skip = mod->tunnels_skip;
+
+                ogs_list_for_each(&mbs_sess->dl_tunnel_list, stored) {
+                    if (smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, stored))
+                        continue;
+                    if (skip > 0) {
+                        skip--;
+                        continue;
+                    }
+                    if (n >= SMF_N4MB_MAX_UNICAST_PARAMS)
+                        break;
+                    memset(&unicast_ohc[n], 0, sizeof(unicast_ohc[n]));
+                    unicast_ohc[n].teid = htobe32(stored->teid);
+                    unicast_ids[n][0] = (stored->unicast_params_id >> 8) & 0xff;
+                    unicast_ids[n][1] = stored->unicast_params_id & 0xff;
+                    if (stored->addr.ipv4) {
+                        unicast_ohc[n].gtpu4 = 1;
+                        unicast_ohc[n].addr = stored->addr.addr;
+                        req->update_far[i].add_mbs_unicast_parameters[n].outer_header_creation.len = 2 + 4 + OGS_IPV4_LEN;
+                    } else {
+                        unicast_ohc[n].gtpu6 = 1;
+                        memcpy(unicast_ohc[n].addr6, stored->addr.addr6, OGS_IPV6_LEN);
+                        req->update_far[i].add_mbs_unicast_parameters[n].outer_header_creation.len = 2 + 4 + OGS_IPV6_LEN;
+                    }
+                    req->update_far[i].add_mbs_unicast_parameters[n].presence = 1;
+                    req->update_far[i].add_mbs_unicast_parameters[n].destination_interface.presence = 1;
+                    req->update_far[i].add_mbs_unicast_parameters[n].destination_interface.u8 = OGS_PFCP_INTERFACE_ACCESS;
+                    req->update_far[i].add_mbs_unicast_parameters[n].mbs_unicast_parameters_id.presence = 1;
+                    req->update_far[i].add_mbs_unicast_parameters[n].mbs_unicast_parameters_id.data = unicast_ids[n];
+                    req->update_far[i].add_mbs_unicast_parameters[n].mbs_unicast_parameters_id.len = sizeof(unicast_ids[n]);
+                    req->update_far[i].add_mbs_unicast_parameters[n].outer_header_creation.presence = 1;
+                    req->update_far[i].add_mbs_unicast_parameters[n].outer_header_creation.data = &unicast_ohc[n];
+                    n++;
+                }
             }
             if (mod->tunnel && mod->tunnel->has_remove) {
                 remove_params[0] = (mod->tunnel->remove_id >> 8) & 0xff;
@@ -524,9 +570,12 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     /* TS 29.244 V18.10.0 clause 5.34.2.5: "The MB-SMF may request the MB-UPF, in a PFCP Session Modification Request, to
      * report its ongoing volume measurement for one or multiple URRs of the PFCP session, by including one or more
      * Query URR IEs or by setting the QAURR (Query All URRs) flag, as defined in clause 5.2.2.3.1" */
-    if (mod->query_all_urrs) {
+    if (mod->query_all_urrs || mod->delete_dl_fteids) {
         smreq_flags.value = 0;
-        smreq_flags.query_all_urrs = 1;
+        smreq_flags.query_all_urrs = mod->query_all_urrs;
+        /* the DL F-TEIDs of the NG-RAN nodes and UPFs that the MB-UPF forwards to are deleted at the deactivation. Basis: 3GPP TS 29.244
+         * V19.6.0, clauses 5.34.2.4 and 8.2.31. */
+        smreq_flags.delete_all_dl_n3mb_and_or_n19mb_f_teids = mod->delete_dl_fteids;
         pfcp_message->pfcp_session_modification_request.pfcpsmreq_flags.presence = 1;
         pfcp_message->pfcp_session_modification_request.pfcpsmreq_flags.u8 = smreq_flags.value;
     }
