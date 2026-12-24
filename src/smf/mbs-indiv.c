@@ -644,6 +644,44 @@ void smf_mbs_indiv_session_changed(smf_mbs_sess_t *mbs_sess)
     }
 }
 
+void smf_mbs_indiv_transport_changed(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!smf_mbs_indiv_multicast_transport(mbs_sess))
+        return;
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+        /* the one whose PDRs are in the UPF; the request that is on its way has the transport as it was built */
+        if (!sess || !join->n4_associated || join->n4_pending || !sess->pfcp_node || !sess->upf_n4_seid)
+            continue;
+        if (smf_5gc_pfcp_send_mbs_transport_request(sess, mbs_sess) == OGS_OK)
+            join->n4_pending = true;
+    }
+}
+
+void smf_mbs_indiv_handle_transport_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, uint8_t cause)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_id(mbs_sess_id);
+    smf_mbs_join_t *join = mbs_sess ? smf_mbs_sess_find_join(mbs_sess, sess->id) : NULL;
+
+    ogs_assert(sess);
+
+    if (join)
+        join->n4_pending = false;
+    /* the PDU session stays associated: the UPF keeps the DL PDRs, and the data stops reaching it when its tree is gone */
+    if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        ogs_warn("[%s:%d] PFCP Cause [%d]: the UPF did not take the new multicast transport of the MBS session", supi_of(sess), sess->psi,
+                cause);
+
+    /* A change that came while the request was on its way */
+    smf_mbs_indiv_sync(sess);
+}
+
 void smf_mbs_indiv_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
     smf_ue_t *smf_ue = NULL;

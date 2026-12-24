@@ -30,6 +30,7 @@
 #include "mbs-charging.h"
 #include "mbs-chf.h"
 #include "mbs-n3mb.h"
+#include "mbs-indiv.h"
 #include "mbs-nrf.h"
 #include "mbs-activity.h"
 #include "mbs-pcf.h"
@@ -691,8 +692,10 @@ bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs
     changed = taken && had && (mbs_sess->c_teid != old_c_teid ||
             memcmp(&old_ll_ssm.dest_ip_addr, &mbs_sess->ll_ssm.dest_ip_addr, sizeof(old_ll_ssm.dest_ip_addr)) != 0 ||
             memcmp(&old_ll_ssm.src_ip_addr, &mbs_sess->ll_ssm.src_ip_addr, sizeof(old_ll_ssm.src_ip_addr)) != 0);
-    if (changed)
+    if (changed) {
         smf_mbs_ctx_report_event(mbs_sess, OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE, NULL);
+        smf_mbs_indiv_transport_changed(mbs_sess);
+    }
 
     return taken;
 }

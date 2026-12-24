@@ -118,6 +118,7 @@ typedef struct ogs_pfcp_xact_s {
 #define OGS_PFCP_MODIFY_MBS_DISSOCIATE ((uint64_t)1<<42) /* the DL PDRs of an MBS session's data are removed from the PFCP session */
 #define OGS_PFCP_MODIFY_MBS_SUSPEND ((uint64_t)1<<43) /* the DL PDRs of an MBS session's data are kept, with a FAR that drops (the session is inactive) */
 #define OGS_PFCP_MODIFY_MBS_RESUME ((uint64_t)1<<44) /* the DL PDRs kept with a FAR that drops are given the FAR of the N3 tunnel again */
+#define OGS_PFCP_MODIFY_MBS_TRANSPORT ((uint64_t)1<<45) /* the multicast transport of an MBS session's data changed: the UPF joins the new tree */
 #define OGS_PFCP_MODIFY_URR  ((uint64_t)1<<27) /* type of trigger */
 #define OGS_PFCP_MODIFY_URR_MEAS_METHOD ((uint64_t)1<<28)
 #define OGS_PFCP_MODIFY_URR_REPORT_TRIGGER ((uint64_t)1<<29)

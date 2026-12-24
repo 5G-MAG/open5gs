@@ -357,7 +357,7 @@ void smf_5gc_n4_handle_session_modification_response(
     }
 
     /* The association of the PDU session with a multicast MBS session, or its end: the answer tells of the N19mb DL tunnel of the UPF */
-    if (flags & (OGS_PFCP_MODIFY_MBS_ASSOCIATE | OGS_PFCP_MODIFY_MBS_DISSOCIATE)) {
+    if (flags & (OGS_PFCP_MODIFY_MBS_ASSOCIATE | OGS_PFCP_MODIFY_MBS_DISSOCIATE | OGS_PFCP_MODIFY_MBS_TRANSPORT)) {
         uint8_t cause = rsp->cause.presence ? rsp->cause.u8 : OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
 
         ogs_pfcp_xact_commit(xact);
@@ -371,7 +371,10 @@ void smf_5gc_n4_handle_session_modification_response(
             smf_mbs_indiv_take_usage_reports_of_modification_response(sess,
                     smf_mbs_sess_find_by_id(OGS_POINTER_TO_UINT(xact->data)), rsp);
         }
-        smf_mbs_indiv_handle_response(sess, OGS_POINTER_TO_UINT(xact->data), (flags & OGS_PFCP_MODIFY_MBS_ASSOCIATE) != 0, cause);
+        if (flags & OGS_PFCP_MODIFY_MBS_TRANSPORT)
+            smf_mbs_indiv_handle_transport_response(sess, OGS_POINTER_TO_UINT(xact->data), cause);
+        else
+            smf_mbs_indiv_handle_response(sess, OGS_POINTER_TO_UINT(xact->data), (flags & OGS_PFCP_MODIFY_MBS_ASSOCIATE) != 0, cause);
         return;
     }
 

@@ -894,9 +894,16 @@ void smf_mbs_ctx_cons_apply_report(smf_mbs_ctx_cons_t *cons, const OpenAPI_conte
         break;
     }
     case OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE:
-        if (report->multicast_trans_add_info)
+        if (report->multicast_trans_add_info) {
             apply_transport(cons, report->multicast_trans_add_info->ll_ssm, true,
                     report->multicast_trans_add_info->c_teid);
+            /* the UPFs of the PDU sessions that receive the session individually join the new tree.
+             * Basis: 3GPP TS 23.527 V19.3.0, clause 8.2.3. */
+            if (cons->stand_in) {
+                stand_in_refresh(cons);
+                smf_mbs_indiv_transport_changed(cons->stand_in);
+            }
+        }
         break;
     case OpenAPI_context_status_event_type_SECURITY_INFO:
         if (report->mbs_security_context) {

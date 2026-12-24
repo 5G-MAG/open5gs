@@ -878,13 +878,14 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
     ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_mbs_session_n4_ctrl_t ctrl;
-    bool associate;
+    bool associate, transport;
     int i, k, n;
 
     ogs_assert(sess);
     ogs_assert(xact);
 
     associate = (xact->modify_flags & OGS_PFCP_MODIFY_MBS_ASSOCIATE) != 0;
+    transport = (xact->modify_flags & OGS_PFCP_MODIFY_MBS_TRANSPORT) != 0;
     mbs_sess = smf_mbs_sess_find_by_id(OGS_POINTER_TO_UINT(xact->data));
     if (!mbs_sess) {
         ogs_error("No MBS session for the PFCP request that associates the PDU session with it");
@@ -898,7 +899,28 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
     }
     req = &pfcp_message->pfcp_session_modification_request;
 
-    if (associate) {
+    if (transport) {
+        /* The UPF is told to use the new Low Layer Source Specific Multicast address and C-TEID that the MB-UPF allocated: the DL PDRs are
+         * there already, and only the control information goes. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
+        n = smf_mbs_indiv_find_pdrs(sess, mbs_sess, pdrs, OGS_ARRAY_SIZE(pdrs));
+        if (n <= 0) {
+            ogs_error("The DL PDRs for the data of MBS session[%d] are not in the PFCP session", mbs_sess->index);
+            ogs_free(pfcp_message);
+            return NULL;
+        }
+        memset(&ctrl, 0, sizeof(ctrl));
+        ctrl.id_len = pdrs[0]->mbs.id_len;
+        memcpy(ctrl.id, pdrs[0]->mbs.id, ctrl.id_len);
+        if (pdrs[0]->mbs.area_session_id_presence) {
+            ctrl.area_session_id_presence = true;
+            ctrl.area_session_id[0] = pdrs[0]->mbs.area_session_id >> 8;
+            ctrl.area_session_id[1] = pdrs[0]->mbs.area_session_id & 0xff;
+        }
+        ctrl.multicast_transport_information_presence = true;
+        smf_n4mb_fill_multicast_transport_information(mbs_sess, &ctrl.multicast_transport_information);
+        ogs_pfcp_pdrbuf_init();
+        ogs_pfcp_build_mbs_session_n4_control_information(&req->mbs_session_n4_control_information[0], &ctrl);
+    } else if (associate) {
         n = smf_mbs_indiv_create_pdrs(sess, mbs_sess, pdrs,
                 ogs_min(OGS_ARRAY_SIZE(pdrs), OGS_ARRAY_SIZE(req->create_pdr)));
         if (n <= 0) {
@@ -985,7 +1007,7 @@ ogs_pkbuf_t *smf_n4_build_mbs_association_request(
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
-    if (associate)
+    if (associate || transport)
         ogs_pfcp_pdrbuf_clear();
     ogs_free(pfcp_message);
 

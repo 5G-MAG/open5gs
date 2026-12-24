@@ -829,6 +829,11 @@ int smf_5gc_pfcp_send_mbs_suspension_request(smf_sess_t *sess, smf_mbs_sess_t *m
             smf_n4_build_mbs_suspension_request);
 }
 
+int smf_5gc_pfcp_send_mbs_transport_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    return send_mbs_request(sess, mbs_sess, OGS_PFCP_MODIFY_MBS_TRANSPORT, smf_n4_build_mbs_association_request);
+}
+
 int smf_5gc_pfcp_send_one_qos_flow_modification_request(
         smf_bearer_t *qos_flow, ogs_sbi_stream_t *stream,
         uint64_t flags, ogs_time_t duration)

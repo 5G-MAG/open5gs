@@ -29,7 +29,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "n4mb-handler.h"
-#include "n4mb-handler.h"
+#include "n4-handler.h"
 #include "ngap-build.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
@@ -11284,7 +11284,7 @@ static void test_individual_delivery_is_wanted(void)
 }
 
 /* The Session Modification Request of the transaction, as the UPF reads it */
-static ogs_pfcp_message_t *indiv_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool associate)
+static ogs_pfcp_message_t *indiv_request_flags(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, uint64_t flags)
 {
     static ogs_pfcp_message_t *message;
     ogs_pfcp_xact_t xact;
@@ -11296,7 +11296,7 @@ static ogs_pfcp_message_t *indiv_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_s
         message = NULL;
     }
     memset(&xact, 0, sizeof(xact));
-    xact.modify_flags = associate ? OGS_PFCP_MODIFY_MBS_ASSOCIATE : OGS_PFCP_MODIFY_MBS_DISSOCIATE;
+    xact.modify_flags = flags;
     xact.data = OGS_UINT_TO_POINTER(mbs_sess->id);
 
     pkbuf = smf_n4_build_mbs_association_request(OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE, sess, &xact);
@@ -11312,6 +11312,11 @@ static ogs_pfcp_message_t *indiv_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_s
     message = ogs_pfcp_parse_msg(pkbuf);
     ogs_pkbuf_free(pkbuf);
     return message;
+}
+
+static ogs_pfcp_message_t *indiv_request(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool associate)
+{
+    return indiv_request_flags(sess, mbs_sess, associate ? OGS_PFCP_MODIFY_MBS_ASSOCIATE : OGS_PFCP_MODIFY_MBS_DISSOCIATE);
 }
 
 /* TS 29.244 V19.6.0 clause 5.34.3.2: “When a PDU session needs to be associated with an MBS session (e.g. when a UE requests to join a
@@ -14623,7 +14628,7 @@ static void test_individual_delivery_of_a_context_of_another_mb_smf_574be963b2a3
     ci_fixture_t f;
     smf_mbs_sess_t *stand_in;
     smf_mbs_join_t *join;
-    ogs_pfcp_xact_t *xact;
+    ogs_pfcp_xact_t *xact, *nx;
     ogs_pfcp_pdr_t *pdrs[8];
     ogs_ip_t upf = ip4_of("10.20.30.40");
     char *expected;
@@ -14722,6 +14727,41 @@ static void test_individual_delivery_of_a_context_of_another_mb_smf_574be963b2a3
         CHECK(smf_mbs_ctx_cons_remove_joined_ue(f.cons, f.sess->id));
         f.cons = NULL;
         CHECK(ci_sent.count == 1);
+    }
+    ci_final(&f);
+
+    /* the MB-SMF reports a new multicast transport address of the context (a restoration after the failure of its MB-UPF): the UPF of the
+     * PDU session that receives the session individually is told */
+    ci_init(&f);
+    CHECK(smf_mbs_n19mb_transport_configure("multicast"));
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+    stand_in = smf_mbs_ctx_cons_stand_in(f.cons);
+    ci_answer_with_transport(&f);
+    join = stand_in ? smf_mbs_sess_find_join(stand_in, f.sess->id) : NULL;
+    CHECK(join != NULL && join->n4_associated && join->n4_pending);
+    if (join) {
+        smf_mbs_sess_t *source = new_broadcast_session();
+        OpenAPI_context_status_event_report_t *report = NULL;
+
+        smf_mbs_indiv_handle_response(f.sess, stand_in->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+        ogs_list_for_each_safe(&f.node.local_list, nx, xact)
+            ogs_pfcp_xact_delete(xact);
+        CHECK(source != NULL);
+        if (source) {
+            source->ll_ssm.dest_ip_addr = ip4_of("232.9.9.9");
+            source->ll_ssm.src_ip_addr = ip4_of("10.0.0.2");
+            source->c_teid = 0x88;
+            report = smf_mbs_ctx_event_report_build(source, OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE, NULL);
+            CHECK(report != NULL);
+            if (report) {
+                smf_mbs_ctx_cons_apply_report(f.cons, report);
+                OpenAPI_context_status_event_report_free(report);
+            }
+            smf_mbs_sess_release(source);
+        }
+        xact = ogs_list_first(&f.node.local_list);
+        CHECK(f.cons->c_teid == 0x88 && ogs_list_count(&f.node.local_list) == 1 && xact != NULL &&
+                xact->modify_flags == OGS_PFCP_MODIFY_MBS_TRANSPORT && OGS_POINTER_TO_UINT(xact->data) == stand_in->id);
     }
     ci_final(&f);
 
@@ -17243,6 +17283,124 @@ static void test_68f01e07cedf_rejected_qos_flow_is_released(void)
     ogs_pfcp_xact_final();
     cons_env_end();
 }
+/*
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “During a restoration procedure for an MB-UPF failure without Restart (see clause 8.2.3 of TS 23.527
+ * []), if multicast transport is used over N19mb:”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “the SMF shall instruct the UPF to use the new Low Layer Source Specific Multicast address, i.e. the
+ * Multicast address and the source IP address and the GTP-U Common TEID which have been allocated by the new MB-UPF for the MBS session,
+ * by sending a PFCP Session Modification Request message with the MBS Session N4 Control Information IE including the MBS Session
+ * Identifier, the Area Session ID (for a location dependent MBS service) and the Multicast Transport Information IE containing the new LL
+ * SSM address and GTP-U Common TEID;”
+ * TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall set the indication "JMTI"(Joined N19mb Multicast Tree Indication) in the MBSN4Resp-Flags
+ * IE in the PFCP Session Modification Response to indicate that the UPF has joined the multicast tree from MB-UPF.”
+ */
+static void test_new_multicast_transport_of_the_mb_upf_a0fed5720bb3(void)
+{
+    indiv_fixture_t f;
+    ogs_sockaddr_t addr;
+    smf_mbs_join_t *join;
+    ogs_pfcp_xact_t *xact, *next;
+    ogs_pfcp_message_t *msg;
+    ogs_pfcp_multicast_transport_information_t mti;
+    int n_pdrs;
+
+    indiv_fixture_init(&f);
+    memset(&addr, 0, sizeof(addr));
+    addr.ogs_sa_family = AF_INET;
+    addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin.sin_port = htobe16(8805);
+    f.node.addr_list = &addr;
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    CHECK(smf_mbs_n19mb_transport_configure("multicast"));
+
+    /* nothing to tell while the PDU session is not associated */
+    smf_mbs_indiv_transport_changed(f.mbs_sess);
+    CHECK(ogs_list_empty(&f.node.local_list));
+
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    join = smf_mbs_sess_find_join(f.mbs_sess, f.sess->id);
+    CHECK(join != NULL && join->n4_associated);
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(!join->n4_pending);
+    ogs_list_for_each_safe(&f.node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    n_pdrs = ogs_list_count(&f.sess->pfcp.pdr_list);
+
+    /* the MB-UPF that took the session over allocated another address and C-TEID, which its N4mb response gives: the UPF is told, and the
+     * DL PDRs stay as they are */
+    {
+        ogs_pfcp_multicast_transport_information_t mti;
+        ogs_tlv_octet_t octet;
+        uint8_t buf[64];
+
+        memset(&mti, 0, sizeof(mti));
+        mti.c_teid = htobe32(0x88);
+        mti.ip_multicast_distribution_address.address_type = 0;
+        mti.ip_multicast_distribution_address.address_length = OGS_IPV4_LEN;
+        mti.ip_multicast_distribution_address.ipv4_addr = ip4_of("232.9.9.9").addr;
+        mti.ip_source_address.address_type = 0;
+        mti.ip_source_address.address_length = OGS_IPV4_LEN;
+        mti.ip_source_address.ipv4_addr = ip4_of("10.0.0.2").addr;
+        memset(&octet, 0, sizeof(octet));
+        ogs_pfcp_build_multicast_transport_information(&octet, &mti, buf, sizeof(buf));
+        CHECK(smf_n4mb_take_multicast_transport_information(f.mbs_sess, &octet));
+    }
+    xact = ogs_list_first(&f.node.local_list);
+    CHECK(ogs_list_count(&f.node.local_list) == 1 && xact != NULL && xact->modify_flags == OGS_PFCP_MODIFY_MBS_TRANSPORT &&
+            OGS_POINTER_TO_UINT(xact->data) == f.mbs_sess->id);
+    CHECK(join->n4_pending && join->n4_associated);
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs);
+    msg = indiv_request_flags(f.sess, f.mbs_sess, OGS_PFCP_MODIFY_MBS_TRANSPORT);
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_session_modification_request_t *req = &msg->pfcp_session_modification_request;
+
+        CHECK(req->mbs_session_n4_control_information[0].presence && req->mbs_session_n4_control_information[0].mbs_session_identifier.presence &&
+                req->mbs_session_n4_control_information[0].multicast_transport_information.presence);
+        CHECK(!req->create_pdr[0].presence && !req->remove_pdr[0].presence);
+        memset(&mti, 0, sizeof(mti));
+        if (req->mbs_session_n4_control_information[0].multicast_transport_information.presence)
+            CHECK(ogs_pfcp_parse_multicast_transport_information(&mti,
+                        &req->mbs_session_n4_control_information[0].multicast_transport_information) >= 0);
+        CHECK(mti.ip_multicast_distribution_address.address_type == 0 && mti.ip_multicast_distribution_address.ipv4_addr == ip4_of("232.9.9.9").addr &&
+                mti.ip_source_address.address_type == 0 && mti.ip_source_address.ipv4_addr == ip4_of("10.0.0.2").addr &&
+                be32toh(mti.c_teid) == 0x88);
+    }
+    CHECK((int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs);
+
+    /* nothing is asked while the request is on its way */
+    smf_mbs_indiv_transport_changed(f.mbs_sess);
+    CHECK(ogs_list_count(&f.node.local_list) == 1);
+
+    /* the answer of the UPF through the handler of the Session Modification Response: the PDU session stays associated (the transaction is
+     * not taken for a dissociation) */
+    {
+        ogs_pfcp_session_modification_response_t rsp;
+
+        memset(&rsp, 0, sizeof(rsp));
+        rsp.cause.presence = 1;
+        rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+        smf_5gc_n4_handle_session_modification_response(f.sess, xact, &rsp);
+    }
+    CHECK(!join->n4_pending && join->n4_associated && (int)ogs_list_count(&f.sess->pfcp.pdr_list) == n_pdrs);
+    /* and when the UPF refuses */
+    smf_mbs_indiv_transport_changed(f.mbs_sess);
+    CHECK(join->n4_pending);
+    smf_mbs_indiv_handle_transport_response(f.sess, f.mbs_sess->id, OGS_PFCP_CAUSE_REQUEST_REJECTED);
+    CHECK(!join->n4_pending && join->n4_associated);
+
+    /* unicast transport has no multicast tree to join */
+    ogs_list_for_each_safe(&f.node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    CHECK(smf_mbs_n19mb_transport_configure("unicast"));
+    smf_mbs_indiv_transport_changed(f.mbs_sess);
+    CHECK(ogs_list_empty(&f.node.local_list));
+    CHECK(smf_mbs_n19mb_transport_configure("multicast"));
+
+    f.node.addr_list = NULL;
+    ogs_pfcp_xact_final();
+    indiv_fixture_final(&f);
+}
 
 /* TS 24.501 V19.9.0 clause 6.3.2.2: “The SMF may include the updated MBS service area in each of the Received MBS information, if any.”
  * TS 24.501 V19.9.0 clause 9.11.4.31: “The purpose of the Received MBS container information element is to indicate to the UE the information of the multicast MBS sessions that the network accepts or rejects the UE to join, the information of the multicast MBS sessions that the UE is removed from, or the information of the updated MBS service area.”
@@ -17993,6 +18151,7 @@ int main(void)
     test_join_more_mbs_sessions_than_a_pdu_session_takes();
     test_join_of_a_broadcast_session_is_rejected();
     test_individual_delivery_of_a_context_of_another_mb_smf_574be963b2a3();
+    test_new_multicast_transport_of_the_mb_upf_a0fed5720bb3();
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
     test_rejected_request_applies_the_leaves_and_no_join();

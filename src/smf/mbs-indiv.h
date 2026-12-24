@@ -131,6 +131,12 @@ void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, 
  * up again: the PDRs follow the FAR only when the UPF accepted the request. */
 void smf_mbs_indiv_handle_keep_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, bool resume, uint8_t cause);
 
+/* The MB-UPF of the multicast MBS session allocated a new LL SSM address and C-TEID (a restoration after its failure without restart):
+ * the UPF of each PDU session that receives the session individually by multicast transport is told, and joins the new tree and leaves the
+ * previous one. smf_mbs_indiv_handle_transport_response() is the answer of the UPF. */
+void smf_mbs_indiv_transport_changed(smf_mbs_sess_t *mbs_sess);
+void smf_mbs_indiv_handle_transport_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, uint8_t cause);
+
 /*
  * MBS charging of the individual delivery: when the MB-SMF is configured for MBS charging (smf.mbsCharging, mbs-charging.h), the SMF asks the UPF
  * to measure the volume of the MBS data that reaches the UE over its PDU session. The URR is provisioned with the DL PDRs of the MBS session's
