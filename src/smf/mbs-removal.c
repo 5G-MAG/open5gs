@@ -222,13 +222,14 @@ static bool send_command(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t cause
      * N2 SM information. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
     smf_mbs_assoc_flows_leave(sess, tmgi);
 
+    /* The NG-RAN node is told to remove the UE from the MBS session whether the PDU session has such flows or not.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3. */
     memset(&param, 0, sizeof(param));
     param.state = SMF_MBS_UE_REMOVAL;
     param.n1smbuf = smf_mbs_removal_build_command(sess, tmgi, cause);
     if (!param.n1smbuf)
         return false;
-    if (smf_mbs_assoc_flows_count(sess, SMF_MBS_ASSOC_FLOW_TO_DELETE))
-        param.n2smbuf = build_n2(sess, tmgi);
+    param.n2smbuf = build_n2(sess, tmgi);
     sender(sess, &param);
     smf_mbs_assoc_flows_confirm(sess);
     return true;

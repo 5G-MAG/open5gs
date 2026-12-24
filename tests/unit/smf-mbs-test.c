@@ -13945,6 +13945,59 @@ static void test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multic
     indiv_fixture_final(&f);
 }
 
+/* The removal of a UE from a multicast MBS session tells the NG-RAN node to remove the UE from the session, whether the PDU session has QoS
+ * flows dedicated for multicast or not (case e182193d3f4c).
+ *
+ * TS 23.247 V19.3.0 clause 7.2.2.3: “In N2 SM information, the SMF informs the NG-RAN to remove the UE from the MBS session.”
+ * TS 23.247 V19.3.0 clause 7.2.2.4: “In the following case, the shared delivery tunnel may be released between NG-RAN and MB-UPF:”
+ * TS 23.247 V19.3.0 clause 7.2.2.4: “MBS session deletion.” */
+static void test_e182193d3f4c_removal_without_flows_tells_the_ng_ran(void)
+{
+    indiv_fixture_t f;
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL);
+    if (!f.mbs_sess || !f.mbs_sess->tmgi) {
+        indiv_fixture_final(&f);
+        return;
+    }
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+
+    /* the PDU session has no QoS flow dedicated for multicast: the command goes to the UE, and the N2 SM information to the NG-RAN node, with
+     * the MBS session to release and no QoS flow to release */
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 0);
+    CHECK(smf_mbs_removal_tell_released(f.mbs_sess) == 1);
+    CHECK(removal_sent.count == 1 && removal_sent.state == SMF_MBS_UE_REMOVAL && removal_sent.n1 != NULL);
+    CHECK(removal_sent.n2 != NULL);
+    if (removal_sent.n2) {
+        NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+        ogs_pkbuf_t *copy = ogs_pkbuf_copy(removal_sent.n2);
+        int i, released_flows = 0, released_sessions = 0;
+
+        memset(&message, 0, sizeof(message));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message, sizeof(message), copy) == OGS_OK);
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+            NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+            if (ie->id == NGAP_ProtocolIE_ID_id_QosFlowToReleaseList)
+                released_flows = ie->value.choice.QosFlowListWithCause->list.count;
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList)
+                released_sessions = ie->value.choice.MBSSessionToReleaseList->list.count;
+        }
+        CHECK(released_flows == 0 && released_sessions == 1);
+        ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+        ogs_pkbuf_free(copy);
+    }
+    removal_reset();
+
+    smf_mbs_removal_final();
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    indiv_fixture_final(&f);
+}
+
 /* The Authorized QoS flow descriptions of a COMMAND or an ACCEPT as the octets of the IE say (TS 24.501 clause 9.11.4.12): the QFI, the
  * operation code and the 5QI of each description (0 without one). Returns the number of descriptions, -1 when the message has no such IE and
  * -2 when it does not decode. The parser of the library holds 8 descriptions, a PDU session has up to 63. */
@@ -18709,6 +18762,7 @@ int main(void)
     test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_multicast();
     test_68f01e07cedf_gbr_multicast_flow_gives_a_gbr_flow_dedicated_for_multicast();
     test_bbbfa311fd5b_removal_deletes_the_qos_flows_dedicated_for_multicast();
+    test_e182193d3f4c_removal_without_flows_tells_the_ng_ran();
     test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows();
     test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
     test_68f01e07cedf_rejected_qos_flow_is_released();
