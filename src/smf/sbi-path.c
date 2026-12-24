@@ -24,6 +24,7 @@
 #include "mbs-join.h"
 #include "mbs-subsc.h"
 #include "mbs-redirect.h"
+#include "mbs-features.h"
 
 /* The NF instance of the MB-SMF collocated with this SMF, NULL when the MBS services are not offered. */
 static ogs_sbi_nf_instance_t *mbs_nf_instance = NULL;
@@ -133,10 +134,10 @@ static ogs_sbi_nf_instance_t *build_mbs_nf_instance(ogs_sbi_nf_instance_t *smf)
         ogs_assert(service);
         ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
         /*
-         * The MB-SMF takes the NrRedCapUeInfo of an MBS session: the feature REDCAP (number 2) of the API.
+         * The MB-SMF takes the associatedSessionId and the NrRedCapUeInfo of a broadcast session: the features MOCNS and REDCAP.
          * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.8.
          */
-        service->supported_features = ogs_strdup("2");
+        service->supported_features = smf_mbs_features_to_string(SMF_MBS_FEATURES_SUPPORTED);
         ogs_assert(service->supported_features);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MBSF);

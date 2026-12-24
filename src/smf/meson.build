@@ -77,6 +77,7 @@ libsmf_sources = files('''
     mbs-update.h
     mbs-subsc.h
     mbs-redirect.h
+    mbs-features.h
     mbs-n3mb.h
     mbs-restore.h
     mbs-tmgi.h
@@ -138,6 +139,7 @@ libsmf_sources = files('''
     mbs-update.c
     mbs-subsc.c
     mbs-redirect.c
+    mbs-features.c
     mbs-n3mb.c
     mbs-restore.c
     mbs-tmgi.c

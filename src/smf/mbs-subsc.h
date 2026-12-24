@@ -64,6 +64,12 @@ void smf_mbs_sess_report_tmgi_expiry(smf_mbs_sess_t *mbs_sess);
 ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subsc, smf_mbs_sess_t *mbs_sess,
         OpenAPI_mbs_session_event_type_e event_type, OpenAPI_broadcast_delivery_status_e status);
 
+/* The event reports of the Create response (TS 29.532 V19.3.0 table 6.2.6.2.3-1, eventList): the report of the events of the
+ * subscription for which the session has the information; NULL when there is none. To be freed with
+ * OpenAPI_mbs_session_event_report_list_free() or with the CreateRspData that takes it. */
+OpenAPI_mbs_session_event_report_list_t *smf_mbs_subsc_build_create_event_reports(const smf_mbs_subsc_t *subsc,
+        smf_mbs_sess_t *mbs_sess);
+
 /* The answer of a subscriber to a notification of the subscription: its HTTP status and the cause of its ProblemDetails
  * (NULL without). The subscription ends with a 400 and RESOURCE_CONTEXT_NOT_FOUND, a 404 and SUBSCRIPTION_NOT_FOUND, or
  * SMF_MBS_SUBSC_MAX_NOT_FOUND 404 answers in a row. Returns true when it ended. */

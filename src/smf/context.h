@@ -1215,6 +1215,10 @@ typedef struct smf_mbs_sess_s {
      * smf_nmbsmf_handle_mbs_session_create()'s own comment for what this closes. */
     ogs_list_t mbs_fsa_id_list;
 
+    /* The features of the Nmbsmf_MBSSession API negotiated by the Create request (mbs-features.h): the ones the consumer
+     * indicated in supportedFeatures and this MB-SMF supports; 0 when it indicated none */
+    uint64_t supported_features;
+
     /* TS 29.532 MbsSession.nrRedCapUeInfo of a broadcast session, from the Create request or the last Update */
     smf_mbs_nr_red_cap_e nr_red_cap_ue_info;
 

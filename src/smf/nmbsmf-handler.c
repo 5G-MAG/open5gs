@@ -35,6 +35,7 @@
 #include "mbs-tmgi.h"
 #include "namf-handler.h"
 #include "mbs-redirect.h"
+#include "mbs-features.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -783,6 +784,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
     bool tmgi_allocated = false;
     bool tmgi_for_alloc_req = false;
     smf_mbs_sess_create_result_e create_result = SMF_MBS_SESS_CREATE_OK;
+    uint64_t requested_features = 0;
 
     int rv = OGS_OK;
 
@@ -855,6 +857,18 @@ bool smf_nmbsmf_handle_mbs_session_create(
         ogs_error("MBS Session Create: mbsSessionId.nid is not 11 hexadecimal digits");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             message, "Error input parameters", "MBS Session Create failed, [mbsSessionId.nid] is not 11 hexadecimal digits",
+            NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+        rv = OGS_ERROR;
+        goto cleanup;
+    }
+
+    /* The features of the consumer are a SupportedFeatures string (TS 29.571 V19.8.0 table 5.2.2-1); anything else is an
+     * erroneous input. */
+    if (CreateReqData->supported_features &&
+            !smf_mbs_features_parse(CreateReqData->supported_features, &requested_features)) {
+        ogs_error("MBS Session Create: supportedFeatures is not a string of hexadecimal characters");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            message, "Error input parameters", "MBS Session Create failed, [supportedFeatures] is not a string of hexadecimal characters",
             NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
         rv = OGS_ERROR;
         goto cleanup;
@@ -1361,6 +1375,11 @@ bool smf_nmbsmf_handle_mbs_session_create(
 
     smf_nmbsmf_take_area_session_policy_id(mbs_sess, CreateReqData->mbs_session);
     smf_nmbsmf_take_associated_session_id(mbs_sess, CreateReqData->mbs_session);
+
+    /* The features both the consumer and this MB-SMF support are the ones of the session; the attributes of MOCNS and REDCAP
+     * are still taken when the consumer did not negotiate them, so that a consumer that sends them without supportedFeatures
+     * is served as before. Basis: 3GPP TS 29.500 V19.7.1, clause 6.6.2. */
+    mbs_sess->supported_features = smf_mbs_features_negotiate(requested_features);
 
     mbs_sess->ingress_tun_addr_req = (CreateReqData->mbs_session->is_ingress_tun_addr_req &&
                                       CreateReqData->mbs_session->ingress_tun_addr_req != 0);

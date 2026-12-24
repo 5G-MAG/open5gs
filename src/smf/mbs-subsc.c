@@ -556,22 +556,15 @@ static OpenAPI_list_t *build_ingress_tun_addr_list(smf_mbs_sess_t *mbs_sess)
     return list;
 }
 
-ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subsc, smf_mbs_sess_t *mbs_sess,
-        OpenAPI_mbs_session_event_type_e event_type, OpenAPI_broadcast_delivery_status_e status)
+/* The list with the report of \p event_type for the subscription \p subsc, with the information of \p mbs_sess; NULL when the
+ * session has nothing to report for the event (the ingress tunnel address is not known). */
+static OpenAPI_mbs_session_event_report_list_t *build_event_report_list(const smf_mbs_subsc_t *subsc,
+        smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_session_event_type_e event_type,
+        OpenAPI_broadcast_delivery_status_e status)
 {
-    ogs_sbi_message_t message;
-    ogs_sbi_request_t *request = NULL;
     OpenAPI_mbs_session_event_report_t *report = NULL;
-    OpenAPI_mbs_session_event_report_list_t *report_list = NULL;
-    OpenAPI_status_notify_req_data_t *StatusNotifyReqData = NULL;
     OpenAPI_list_t *reports = NULL;
     OpenAPI_ingress_tun_addr_info_t *ingress_info = NULL;
-
-    ogs_assert(subsc);
-    ogs_assert(mbs_sess);
-
-    if (!(subsc->events & SMF_MBS_EVENT(event_type)) || smf_mbs_subsc_is_expired(subsc) || !subsc->notify_uri)
-        return NULL;
 
     /* cl. 5.3.2.8.1 step 1: "The content of the POST request (StatusNotifyReqData data structure) shall contain:
      * Notification Correlation ID, if this information is available in the MBS session status subscription; the list
@@ -590,8 +583,42 @@ ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subs
                 status : OpenAPI_broadcast_delivery_status_NULL);
     reports = OpenAPI_list_create();
     OpenAPI_list_add(reports, report);
-    report_list = OpenAPI_mbs_session_event_report_list_create(reports,
+    return OpenAPI_mbs_session_event_report_list_create(reports,
             subsc->notify_correlation_id ? ogs_strdup(subsc->notify_correlation_id) : NULL);
+}
+
+OpenAPI_mbs_session_event_report_list_t *smf_mbs_subsc_build_create_event_reports(const smf_mbs_subsc_t *subsc,
+        smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(subsc);
+    ogs_assert(mbs_sess);
+
+    /* The Create response reports the events of its subscription whose information exists then: the ingress tunnel address.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.2.1. */
+    if (!(subsc->events & SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE)) ||
+            smf_mbs_subsc_is_expired(subsc))
+        return NULL;
+    return build_event_report_list(subsc, mbs_sess, OpenAPI_mbs_session_event_type_INGRESS_TUNNEL_ADD_CHANGE,
+            OpenAPI_broadcast_delivery_status_NULL);
+}
+
+ogs_sbi_request_t *smf_mbs_subsc_build_status_notify(const smf_mbs_subsc_t *subsc, smf_mbs_sess_t *mbs_sess,
+        OpenAPI_mbs_session_event_type_e event_type, OpenAPI_broadcast_delivery_status_e status)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_mbs_session_event_report_list_t *report_list = NULL;
+    OpenAPI_status_notify_req_data_t *StatusNotifyReqData = NULL;
+
+    ogs_assert(subsc);
+    ogs_assert(mbs_sess);
+
+    if (!(subsc->events & SMF_MBS_EVENT(event_type)) || smf_mbs_subsc_is_expired(subsc) || !subsc->notify_uri)
+        return NULL;
+
+    report_list = build_event_report_list(subsc, mbs_sess, event_type, status);
+    if (!report_list)
+        return NULL;
     StatusNotifyReqData = OpenAPI_status_notify_req_data_create(report_list);
 
     memset(&message, 0, sizeof(message));

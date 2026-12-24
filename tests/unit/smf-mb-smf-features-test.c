@@ -1,6 +1,6 @@
 /*
  * Unit test of the features the MB-SMF registers for its Nmbsmf_MBSSession service at the NRF: the NF profile of the MB-SMF
- * names the feature REDCAP, which a consumer selects an MB-SMF by.
+ * names the features MOCNS and REDCAP, which a consumer selects an MB-SMF by.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test smf-mb-smf-features`.
  */
@@ -101,10 +101,12 @@ static const OpenAPI_nf_service_t *find_service(const OpenAPI_nf_profile_t *prof
 }
 
 /*
- * The Nmbsmf_MBSSession service of the MB-SMF profile names the feature REDCAP (the bit 0x2, "2"): the MB-SMF takes the
- * nrRedCapUeInfo of an MBS session. The Nmbsmf_TMGI service has no such feature.
+ * The Nmbsmf_MBSSession service of the MB-SMF profile names the features MOCNS (the bit 0x1) and REDCAP (the bit 0x2), "3": the
+ * MB-SMF takes the associatedSessionId and the nrRedCapUeInfo of an MBS session. The Nmbsmf_TMGI service has no such feature.
+ * Case 956c70198c7d and 59a7f7a81dff.
  *
  * TS 29.532 V19.3.0 clause 6.2.8: “The NF service consumer may use the feature for selecting an MB-SMF supporting the NrRedCapUeInfo (as defined in 3GPP TS 29.571 [18]) and communicating the same to the NG-RAN.”
+ * TS 29.500 V19.7.1 clause 6.6.2: “Additionally, a NF instance should register all the features it supports to the NRF, to enable NF Service Consumers to discover NF Service Producers supporting specific features.”
  */
 static void test_956c70198c7d_the_mb_smf_registers_the_feature_redcap(void)
 {
@@ -126,7 +128,7 @@ static void test_956c70198c7d_the_mb_smf_registers_the_feature_redcap(void)
     service = find_service(profile, OpenAPI_service_name_nmbsmf_mbssession);
     CHECK(service != NULL);
     CHECK(service != NULL && service->supported_features != NULL);
-    CHECK(service != NULL && service->supported_features != NULL && strcmp(service->supported_features, "2") == 0);
+    CHECK(service != NULL && service->supported_features != NULL && strcmp(service->supported_features, "3") == 0);
 
     service = find_service(profile, OpenAPI_service_name_nmbsmf_tmgi);
     CHECK(service != NULL);

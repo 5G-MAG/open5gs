@@ -22,6 +22,7 @@
 #include "n4mb-handler.h"
 #include "mbs-session-id.h"
 #include "mbs-subsc.h"
+#include "mbs-features.h"
 #include "pfcp-path.h"
 
 // NOTE (borieher): Needed for the SBI request
@@ -336,7 +337,7 @@ uint8_t smf_n4mb_handle_session_establishment_response(
 
     Ext_mbs_session = smf_mbs_sess_build_representation(mbs_sess, Red_mbs_service_area, mbs_session_subsc);
 
-    CreateRspData = OpenAPI_create_rsp_data_create(Ext_mbs_session, NULL, NULL);
+    CreateRspData = smf_mbs_sess_build_create_rsp_data(mbs_sess, Ext_mbs_session);
 
     /*********************************************************************
      * Send OGS_SBI_HTTP_STATUS_CREATED (/nmbsmf-mbssession/v1/mbs-sessions) to the consumer NF
