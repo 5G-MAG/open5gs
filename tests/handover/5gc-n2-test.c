@@ -1080,6 +1080,8 @@ static void direct_cancel_func(abts_case *tc, void *data)
     ogs_pkbuf_t *recvbuf;
     ogs_ngap_message_t message;
     int i;
+    uint64_t source_amf_ue_ngap_id, target_amf_ue_ngap_id;
+    uint64_t source_ran_ue_ngap_id, target_ran_ue_ngap_id;
 
     uint8_t tmp[OGS_HUGE_LEN];
     char *_gtp_payload = "34ff0024"
@@ -1438,6 +1440,82 @@ static void direct_cancel_func(abts_case *tc, void *data)
     recvbuf = testgnb_ngap_read(ngap1);
     ABTS_PTR_NOTNULL(tc, recvbuf);
     testngap_recv(test_ue, recvbuf);
+
+    /* Send HandoverRequired */
+    sendbuf = testngap_build_handover_required(
+            test_ue, NGAP_HandoverType_intra5gs,
+            0x4001, 28,
+            NGAP_Cause_PR_radioNetwork,
+            NGAP_CauseRadioNetwork_handover_desirable_for_radio_reason,
+            true);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap1, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Receive HandoverRequest */
+    recvbuf = testgnb_ngap_read(ngap2);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+
+    /* Send HandoverRequestAcknowledge */
+    ogs_list_for_each(&test_ue->sess_list, sess)
+        sess->gnb_n3_addr = test_self()->gnb2_addr;
+
+    sendbuf = testngap_build_handover_request_ack(test_ue);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap2, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    target_amf_ue_ngap_id = test_ue->amf_ue_ngap_id;
+    target_ran_ue_ngap_id = test_ue->ran_ue_ngap_id;
+
+    /* Receive HandoverCommand */
+    recvbuf = testgnb_ngap_read(ngap1);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+
+    /* The target does not see the UE: Send UEContextReleaseRequest */
+    source_amf_ue_ngap_id = test_ue->amf_ue_ngap_id;
+    source_ran_ue_ngap_id = test_ue->ran_ue_ngap_id;
+    test_ue->amf_ue_ngap_id = target_amf_ue_ngap_id;
+    test_ue->ran_ue_ngap_id = target_ran_ue_ngap_id;
+    sendbuf = testngap_build_ue_context_release_request(test_ue,
+            NGAP_Cause_PR_radioNetwork,
+            NGAP_CauseRadioNetwork_ho_failure_in_target_5GC_ngran_node_or_target_system,
+            true);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap2, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    /* Receive UEContextReleaseCommand */
+    recvbuf = testgnb_ngap_read(ngap2);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    testngap_recv(test_ue, recvbuf);
+    ABTS_INT_EQUAL(tc,
+            NGAP_ProcedureCode_id_UEContextRelease,
+            test_ue->ngap_procedure_code);
+
+    /* Send UEContextReleaseComplete */
+    sendbuf = testngap_build_ue_context_release_complete(test_ue);
+    ABTS_PTR_NOTNULL(tc, sendbuf);
+    rv = testgnb_ngap_send(ngap2, sendbuf);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+
+    ogs_msleep(300);
+
+    /* The source still serves the UE: the user plane is active in it */
+    test_ue->amf_ue_ngap_id = source_amf_ue_ngap_id;
+    test_ue->ran_ue_ngap_id = source_ran_ue_ngap_id;
+    sess = test_sess_find_by_psi(test_ue, 5);
+    ogs_assert(sess);
+    sess->gnb_n3_addr = test_self()->gnb1_addr;
+    qos_flow = test_qos_flow_find_by_qfi(sess, 1);
+    ogs_assert(qos_flow);
+    rv = test_gtpu_send_ping(gtpu1, qos_flow, TEST_PING_IPV4);
+    ABTS_INT_EQUAL(tc, OGS_OK, rv);
+    recvbuf = testgnb_gtpu_read(gtpu1);
+    ABTS_PTR_NOTNULL(tc, recvbuf);
+    ogs_pkbuf_free(recvbuf);
 
     /* Send UEContextReleaseRequest */
     sendbuf = testngap_build_ue_context_release_request(test_ue,

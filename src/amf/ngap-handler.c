@@ -1932,6 +1932,20 @@ void ngap_handle_ue_context_release_request(
          * remain registered.
          * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.6. */
         ogs_info("[%s] MBSR released as not authorized: Network-initiated Deregistration", amf_ue->supi);
+    } else if (ran_ue_find_by_id(ran_ue->source_ue_id) &&
+                amf_ue->ran_ue_id == ran_ue->source_ue_id) {
+        /*
+         * [Implementation-defined] Jaime (UPV): The target of a handover that
+         * the UE did not complete releases its own NG connection only. The
+         * source still serves the UE, so its PDU Sessions stay active.
+         */
+        ogs_warn("[%s] The target releases the UE before the handover ends",
+                amf_ue->supi);
+        r = ngap_send_ran_ue_context_release_command(ran_ue,
+                Cause->present, (int)Cause->choice.radioNetwork,
+                NGAP_UE_CTX_REL_NG_HANDOVER_FAILURE, 0);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
     } else {
         int xact_count = amf_sess_xact_count(amf_ue);
 
