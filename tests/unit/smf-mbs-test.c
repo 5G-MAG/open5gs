@@ -188,6 +188,7 @@ static const char *test_config =
     "    - 8.8.8.8\n"
     "  mbsAcceptForeignTmgi: true\n"
     "  mbsTmgiValidity: 600\n"
+    "  mbsOutsideAreaGraceTimer: 60\n"
     "  mbsFsaIds:\n"
     "    - 00A001\n"
     "    - 00a002\n"
@@ -17817,6 +17818,269 @@ static void test_6179cbcf8a36_the_join_of_a_local_session_subscribes_its_area(vo
     join_fixture_final(&f);
 }
 
+/* What the delivery of the UEs is told of the location of the UE */
+static struct {
+    int outside_calls;
+    bool outside;
+    int area_calls;
+    smf_mbs_sess_t *from, *to;
+    int remove_calls;
+    bool remove_result;
+} aoi_delivery;
+
+static void aoi_delivery_outside_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool outside)
+{
+    (void)sess;
+    (void)mbs_sess;
+    aoi_delivery.outside_calls++;
+    aoi_delivery.outside = outside;
+}
+
+static void aoi_delivery_area_changed(smf_sess_t *sess, smf_mbs_sess_t *from, smf_mbs_sess_t *to)
+{
+    (void)sess;
+    aoi_delivery.area_calls++;
+    aoi_delivery.from = from;
+    aoi_delivery.to = to;
+}
+
+static bool aoi_delivery_remove_ue(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    (void)sess;
+    (void)mbs_sess;
+    aoi_delivery.remove_calls++;
+    return aoi_delivery.remove_result;
+}
+
+static const smf_mbs_aoi_ops_t aoi_delivery_ops = {
+    .outside_changed = aoi_delivery_outside_changed,
+    .area_changed = aoi_delivery_area_changed,
+    .remove_ue = aoi_delivery_remove_ue,
+};
+
+static void aoi_delivery_reset(bool remove_result)
+{
+    memset(&aoi_delivery, 0, sizeof(aoi_delivery));
+    aoi_delivery.remove_result = remove_result;
+    smf_mbs_aoi_set_ops(&aoi_delivery_ops);
+}
+
+static bool aoi_grace_running(smf_mbs_aoi_t *aoi)
+{
+    return aoi->grace_timer && aoi->grace_timer->running;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.6: "When the SMF receives a notification about a UE location change or is becoming aware of a UE
+ * location change (e.g. during handover, Mobility Registration Update and Service Request procedures), the SMF checks whether the
+ * new UE location is inside or outside all MBS service areas of the location dependent MBS session:"
+ *
+ * TS 23.247 V19.3.0 clause 7.2.4.2.6: "Per operator's policy (e.g. when a local configured timer expires since the UE left the whole
+ * MBS service area of the MBS session) the SMF may remove the UE from the multicast MBS session as defined in clause 7.2.2.3."
+ *
+ * TS 23.247 V19.3.0 clause 7.2.4.2.3: "The SMF updates the Area Session ID in the locally stored the UE MBS Session Context with the
+ * corresponding Area Session ID if the Area Session ID is changed."
+ *
+ * Cases 935f09030f9e, 553684edf290, 9667a8e870c4, 53d6ccf59810, 796bb3472840, 07db5b309610 and 839e599f4fa3 (the location part).
+ * A TMGI with parts in TAC 1 and TAC 2, the UE joined in TAC 2: a new User Location Information in TAC 1 moves its join to the part of
+ * TAC 1 (and tells the delivery), one outside both is outside all areas (the delivery is told and the grace period of
+ * smf.mbsOutsideAreaGraceTimer runs), a notification of the AMF that puts it in an area again stops the grace period, and the UE
+ * is removed when the grace period is over while it is outside; a state UNKNOWN is not outside. Without the grace timer configured
+ * the SMF does not remove the UE. */
+static void test_935f09030f9e_a_ue_that_left_all_areas_is_removed_after_the_grace_period(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_xact_t *xact;
+    ogs_sbi_nf_instance_t *amf;
+    char id1[16], id2[16], serial[16];
+    const char *pra[2];
+    OpenAPI_presence_state_e presence[2];
+
+    CHECK(smf_self()->has_mbs_outside_area_grace && smf_self()->mbs_outside_area_grace == 60);
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    part[0] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result);
+    part[1] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("2", NULL), NULL, true, &result);
+    CHECK(part[0] && part[1]);
+    if (!part[0] || !part[1]) {
+        join_mbs_session_release(part[0]);
+        join_fixture_final(&f);
+        return;
+    }
+    amf = add_events_amf_instance();
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    aoi_delivery_reset(true);
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 2;
+    snprintf(id1, sizeof(id1), "%u", (unsigned)part[0]->area_session_id);
+    snprintf(id2, sizeof(id2), "%u", (unsigned)part[1]->area_session_id);
+    pra[0] = id1;
+    pra[1] = id2;
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    xact = aoi_subscribe_xact(f.sess);
+    CHECK(aoi != NULL && xact != NULL && smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    if (!aoi || !xact) {
+        ogs_sbi_nf_instance_remove(amf);
+        join_mbs_session_release(part[1]);
+        join_mbs_session_release(part[0]);
+        join_fixture_final(&f);
+        return;
+    }
+    snprintf(serial, sizeof(serial), "%u", (unsigned)aoi->serial);
+    presence[0] = OpenAPI_presence_state_OUT_OF_AREA;
+    presence[1] = OpenAPI_presence_state_IN_AREA;
+    aoi_amf_created(f.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-9", 2, pra, presence);
+    CHECK(!aoi->outside && aoi_delivery.outside_calls == 0 && aoi_delivery.area_calls == 0);
+
+    /* a new location in TAC 1: the UE is in the other area, and its join follows it */
+    f.sess->nr_tai.tac.v = 1;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(smf_mbs_sess_has_joined_ue(part[0], f.sess->id) && !smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    CHECK(aoi_delivery.area_calls == 1 && aoi_delivery.from == part[1] && aoi_delivery.to == part[0]);
+    CHECK(!aoi->outside && aoi_delivery.outside_calls == 0 && !aoi_grace_running(aoi));
+
+    /* a new location in TAC 3: outside both areas, the grace period runs, and the UE stays joined */
+    f.sess->nr_tai.tac.v = 3;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(aoi->outside && aoi_delivery.outside_calls == 1 && aoi_delivery.outside);
+    CHECK(aoi_grace_running(aoi));
+    CHECK(smf_mbs_sess_has_joined_ue(part[0], f.sess->id));
+
+    /* the AMF reports the UE in the area of TAC 2: back in, the grace period stops, and the join follows to that area */
+    presence[0] = OpenAPI_presence_state_OUT_OF_AREA;
+    presence[1] = OpenAPI_presence_state_IN_AREA;
+    aoi_amf_notifies(f.sess->id, serial, 2, pra, presence);
+    CHECK(join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!aoi->outside && aoi_delivery.outside_calls == 2 && !aoi_delivery.outside);
+    CHECK(!aoi_grace_running(aoi));
+    CHECK(smf_mbs_sess_has_joined_ue(part[1], f.sess->id) && aoi_delivery.area_calls == 2 && aoi_delivery.to == part[1]);
+
+    /* a state that the AMF cannot tell is not outside */
+    presence[0] = OpenAPI_presence_state_UNKNOWN;
+    presence[1] = OpenAPI_presence_state_UNKNOWN;
+    aoi_amf_notifies(f.sess->id, serial, 2, pra, presence);
+    CHECK(!aoi->outside && aoi_delivery.outside_calls == 2);
+
+    /* without the policy the SMF runs no grace period: the UE is outside, and stays joined */
+    smf_self()->has_mbs_outside_area_grace = false;
+    presence[0] = OpenAPI_presence_state_OUT_OF_AREA;
+    presence[1] = OpenAPI_presence_state_OUT_OF_AREA;
+    aoi_amf_notifies(f.sess->id, serial, 2, pra, presence);
+    CHECK(aoi->outside && aoi_delivery.outside_calls == 3 && !aoi_grace_running(aoi));
+    presence[1] = OpenAPI_presence_state_IN_AREA;
+    aoi_amf_notifies(f.sess->id, serial, 2, pra, presence);
+    CHECK(!aoi->outside && aoi_delivery.outside_calls == 4 && smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    smf_self()->has_mbs_outside_area_grace = true;
+
+    /* outside again, with the policy */
+    presence[1] = OpenAPI_presence_state_OUT_OF_AREA;
+    aoi_amf_notifies(f.sess->id, serial, 2, pra, presence);
+    CHECK(aoi->outside && aoi_delivery.outside_calls == 5 && aoi_delivery.outside && aoi_grace_running(aoi));
+
+    /* the delivery cannot remove it: it stays */
+    aoi_delivery.remove_result = false;
+    smf_mbs_aoi_grace_expired(f.sess->id, aoi->serial);
+    CHECK(aoi_delivery.remove_calls == 1 && smf_mbs_sess_has_joined_ue(part[1], f.sess->id) && smf_mbs_aoi_find(f.sess, &f.tmgi_a));
+
+    /* the grace period is over: the UE is removed, and the subscription at the AMF ends */
+    aoi_delivery.remove_result = true;
+    CHECK(aoi_unsubscribed.count == 0);
+    smf_mbs_aoi_grace_expired(f.sess->id, aoi->serial);
+    CHECK(aoi_delivery.remove_calls == 2);
+    CHECK(!smf_mbs_sess_has_joined_ue(part[1], f.sess->id) && !smf_mbs_sess_has_joined_ue(part[0], f.sess->id));
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL);
+    CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-9") == 0);
+
+    smf_mbs_aoi_set_ops(NULL);
+    ogs_sbi_nf_instance_remove(amf);
+    join_mbs_session_release(part[1]);
+    join_mbs_session_release(part[0]);
+    join_fixture_final(&f);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.3.5: "Per operator's policy (e.g. when a local configured timer expires since the UE left the MBS
+ * service area of the MBS session) the SMF may remove the UE from the multicast MBS session as defined in clause 7.2.2.3."
+ *
+ * A local multicast MBS session (TAC 1), the UE joined in TAC 1: a location in TAC 3 is outside the area (the grace period runs),
+ * the location in TAC 1 again is back (it stops), and the UE removed after the grace period is not joined any more. A grace period of 0
+ * is over at once: the SMF queues the event. */
+static void test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_removed_after_the_grace_period(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, false, &result);
+    CHECK(f.mbs_a != NULL);
+    if (!f.mbs_a) {
+        ogs_sbi_nf_instance_remove(amf);
+        join_fixture_final(&f);
+        return;
+    }
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    aoi_delivery_reset(true);
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && aoi->num_area == 1 && aoi->area[0].presence == SMF_MBS_AOI_PRESENCE_IN_AREA);
+    if (!aoi) {
+        ogs_sbi_nf_instance_remove(amf);
+        join_fixture_final(&f);
+        return;
+    }
+
+    f.sess->nr_tai.tac.v = 3;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(aoi->outside && aoi_delivery.outside_calls == 1 && aoi_delivery.outside && aoi_grace_running(aoi));
+    f.sess->nr_tai.tac.v = 1;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(!aoi->outside && aoi_delivery.outside_calls == 2 && !aoi_delivery.outside && !aoi_grace_running(aoi));
+    /* no location is no change */
+    f.sess->nr_tai.tac.v = 0;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(!aoi->outside && aoi_delivery.outside_calls == 2);
+
+    /* a grace period of 0 is over at once: no timer runs, the SMF queues the event of the expiry */
+    smf_self()->mbs_outside_area_grace = 0;
+    f.sess->nr_tai.tac.v = 3;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(aoi->outside && !aoi_grace_running(aoi));
+    {
+        smf_event_t *e = NULL;
+
+        CHECK(ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK && e != NULL);
+        if (e) {
+            CHECK(e->h.id == SMF_EVT_MBS_AOI_GRACE && e->sess_id == f.sess->id && (uint32_t)e->h.sbi.state == aoi->serial);
+            ogs_event_free(e);
+        }
+    }
+    smf_self()->mbs_outside_area_grace = 60;
+    f.sess->nr_tai.tac.v = 1;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(!aoi->outside && aoi_delivery.outside_calls == 4);
+
+    f.sess->nr_tai.tac.v = 3;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(aoi->outside && aoi_grace_running(aoi));
+    smf_mbs_aoi_grace_expired(f.sess->id, aoi->serial);
+    CHECK(aoi_delivery.remove_calls == 1 && !smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL);
+
+    smf_mbs_aoi_set_ops(NULL);
+    ogs_sbi_nf_instance_remove(amf);
+    join_fixture_final(&f);
+}
+
 /* The PFCP modification of the QoS operations of a UE request */
 static struct {
     int count;
@@ -19457,6 +19721,8 @@ int main(void)
     test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_local_session_is_refused_the_join();
     test_6179cbcf8a36_the_join_of_a_location_dependent_session_subscribes_all_its_areas();
     test_6179cbcf8a36_the_join_of_a_local_session_subscribes_its_area();
+    test_935f09030f9e_a_ue_that_left_all_areas_is_removed_after_the_grace_period();
+    test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_removed_after_the_grace_period();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();
