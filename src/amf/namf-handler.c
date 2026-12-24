@@ -28,10 +28,10 @@
 #include "ngap-path.h"
 #include "sbi-path.h"
 #include "namf-build.h"
+#include "namf-mbs-set.h"
 
 static bool amf_namf_parse_tai(ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool amf_namf_parse_ncgi(ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
-static void amf_namf_parse_mbs_service_area(ogs_mbs_service_area_t **out, OpenAPI_mbs_service_area_t *api_area);
 
 int amf_namf_comm_handle_n1_n2_message_transfer(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -2297,7 +2297,7 @@ static bool amf_namf_parse_ncgi(ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi)
 /* Fills (allocating as needed) *out with api_area's own tai_list and ncgi_list, converted. Shared by
  * both branches of amf_namf_handle_mbs_broadcast_context_create() (mbsServiceArea and each entry of
  * mbsServiceAreaInfoList carry the same OpenAPI_mbs_service_area_t shape). */
-static void amf_namf_parse_mbs_service_area(ogs_mbs_service_area_t **out, OpenAPI_mbs_service_area_t *api_area)
+void amf_namf_parse_mbs_service_area(ogs_mbs_service_area_t **out, OpenAPI_mbs_service_area_t *api_area)
 {
     OpenAPI_lnode_t *node;
 
@@ -2526,7 +2526,7 @@ static bool amf_namf_gnb_affected_by_area_change(const amf_gnb_t *gnb,
  * TAIs does not narrow the choice here. NOT IMPLEMENTED: whether the gNB supports MBS (no NGAP indication of it is held),
  * matching of the cells themselves.
  */
-static bool amf_gnb_takes_mbs_session(amf_gnb_t *gnb, amf_mbs_context_t *mbs_context)
+bool amf_gnb_takes_mbs_session(amf_gnb_t *gnb, amf_mbs_context_t *mbs_context)
 {
     ogs_assert(gnb);
     ogs_assert(mbs_context);
@@ -2726,7 +2726,7 @@ bool amf_namf_area_info_list_is_valid(const OpenAPI_list_t *list)
  * Parses a validated mbsServiceAreaInfoList into \p items (an amf_mbs_area_item_t per entry, in order) and adds the
  * areas of all its entries to \p union_area, which the choice of the NG-RANs uses.
  */
-static void amf_namf_parse_area_info_list(const OpenAPI_list_t *list, ogs_list_t *items, ogs_mbs_service_area_t **union_area)
+void amf_namf_parse_area_info_list(const OpenAPI_list_t *list, ogs_list_t *items, ogs_mbs_service_area_t **union_area)
 {
     OpenAPI_lnode_t *node = NULL;
 
@@ -3304,6 +3304,10 @@ static void amf_namf_send_mbs_broadcast_context_create_response(amf_mbs_context_
 
     // What did not fit in the response follows in notifications, now that the consumer has the context's reference.
     amf_namf_notify_remaining_n2_info(mbs_context, &rest, operation_status);
+
+    // The context exists for the consumer: the AMFs of the AMF set keep a copy of it.
+    // Basis: 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+    amf_mbs_set_context_changed(mbs_context);
 }
 
 /*
@@ -3352,6 +3356,9 @@ static void amf_mbs_update_accept(amf_mbs_context_t *mbs_context, amf_mbs_area_u
         ogs_warn("MBS Broadcast ContextUpdate: the N2 MBS SM container could not be kept for restoration");
     if (notify_uri)
         amf_namf_set_mbs_context_notify_client(mbs_context, notify_uri, "ContextUpdate");
+    // The copies of the context in the AMFs of the AMF set follow it.
+    // Basis: 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+    amf_mbs_set_context_changed(mbs_context);
 }
 
 int amf_namf_handle_mbs_broadcast_context_update(
@@ -3405,6 +3412,11 @@ int amf_namf_handle_mbs_broadcast_context_update(
         rv = OGS_ERROR;
         goto cleanup;
     }
+
+        // The MB-SMF addresses the copy of a context of an AMF that has failed: it has chosen this AMF as the AMF of the
+        // session (TS 23.527 V19.5.0 cl. 8.3.2.4, alternative B), and the request is dealt with as for any context.
+    if (mbs_context->standby)
+        amf_mbs_context_take_over(mbs_context, false);
 
         // One deferred response per context: the stream, the request count and the response count are shared by
         // ContextCreate, ContextUpdate and ContextRelease. An update that arrived now would take the stream of the
@@ -3550,6 +3562,9 @@ int amf_namf_handle_mbs_broadcast_context_update(
             rv = OGS_ERROR;
             goto cleanup;
         }
+        // The copies of the context in the AMFs of the AMF set follow the new notification URI.
+        // Basis: 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+        amf_mbs_set_context_changed(mbs_context);
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
@@ -4107,7 +4122,7 @@ void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
     // TS 23.527 V18.6.0 cl. 8.3.2.2 step 3: the NG-RAN "serves at least one TAI or one cell being part of the MBS service
     // area of an existing MBS session". A session that is being released is not restored.
     ogs_list_for_each(&amf_self()->amf_mbs_context_list, mbs_context) {
-        if (mbs_context->release_pending || !amf_gnb_takes_mbs_session(gnb, mbs_context))
+        if (mbs_context->standby || mbs_context->release_pending || !amf_gnb_takes_mbs_session(gnb, mbs_context))
             continue;
 
         if (amf_self()->mbs_restoration == AMF_MBS_RESTORATION_BY_AMF)
@@ -4612,6 +4627,10 @@ int amf_namf_handle_mbs_broadcast_context_delete(
             recvmsg, "Not Found", "Requested MBS Broadcast ContextDelete failed, mbsContextRef not found", NULL);
         return OGS_ERROR;
     }
+
+        // As for a ContextUpdate: the MB-SMF has chosen this AMF, which holds the copy of the context of an AMF that failed.
+    if (mbs_context->standby)
+        amf_mbs_context_take_over(mbs_context, false);
 
     if (mbs_context->release_pending) {
         ogs_error("MBS Broadcast ContextDelete: mbsContextRef[%s] is already being released", mbs_context_ref);

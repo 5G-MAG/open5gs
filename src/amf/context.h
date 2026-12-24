@@ -1247,6 +1247,19 @@ typedef struct amf_mbs_context_s {
     ogs_time_t response_deadline;
     bool response_window_is_update;
 
+    /*
+     * The AMF set (TS 23.527 V19.5.0 cl. 8.3.2.4): the AMF that holds the context keeps a copy of it in the other AMFs
+     * of its AMF set, so that one of them can become the AMF of the broadcast MBS session when it fails (namf-mbs-set.c).
+     * standby is true in such a copy: it is no context of an NG-RAN procedure, nothing is sent to an NG-RAN for it, and
+     * owner_instance_id is the NF instance ID of the AMF that holds the context. The copy has the mbsContextRef of the
+     * context (the MB-SMF addresses the AMF that took over with it). holder_instance_id are the AMFs that hold a copy.
+     */
+#define AMF_MBS_SET_MAX_HOLDERS 16
+    bool standby;
+    char *owner_instance_id;
+    char *holder_instance_id[AMF_MBS_SET_MAX_HOLDERS];
+    int num_holders;
+
 } amf_mbs_context_t;
 
 /*

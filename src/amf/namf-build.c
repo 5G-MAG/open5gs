@@ -395,6 +395,21 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
         amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
         bool released_ind, const amf_gnb_t *required_release_gnb, OpenAPI_ngran_failure_indication_e indication)
 {
+    return amf_namf_build_mbs_broadcast_context_status_notify_amf_change(mbs_context, n2_info_list, operation_status,
+            released_ind, required_release_gnb, indication, NULL);
+}
+
+/*
+ * As amf_namf_build_mbs_broadcast_context_status_notify_event(), and when \p amf_id is not NULL the notification also
+ * reports that this AMF has taken over the control of the Broadcast MBS session upon the failure of the AMF that held it: an
+ * operation event of the type AMF_CHANGE with \p amf_id, the NF instance ID of the AMF that sends the notification, as amfId.
+ * Basis: 3GPP TS 29.518 V19.8.0, clauses 5.6.2.5 and 6.5.6.2.8; 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+ */
+ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_amf_change(
+        amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
+        bool released_ind, const amf_gnb_t *required_release_gnb, OpenAPI_ngran_failure_indication_e indication,
+        const char *amf_id)
+{
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = NULL;
 
@@ -451,6 +466,13 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
             ContextStatusNotification.operation_events = events;
         } else
             ogs_warn("MBS Broadcast ContextStatusNotify: the gNB ID of the NG-RAN is not known, no operation event");
+    }
+
+    if (amf_id) {
+        if (!ContextStatusNotification.operation_events)
+            ContextStatusNotification.operation_events = OpenAPI_list_create();
+        OpenAPI_list_add(ContextStatusNotification.operation_events,
+                OpenAPI_operation_event_create(OpenAPI_op_event_type_AMF_CHANGE, ogs_strdup(amf_id), NULL));
     }
 
     message.ContextStatusNotification = &ContextStatusNotification;

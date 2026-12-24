@@ -75,6 +75,14 @@ int amf_namf_handle_mbs_broadcast_context_update(
 /* Whether \p notify_uri has a scheme and an address, so that notifications can be sent to it */
 bool amf_namf_notify_uri_is_valid(const char *notify_uri);
 
+/* The MBS service area (or the Area Session IDs with their areas) of a request, as the context keeps it; the areas are added
+ * to \p out (to \p items and \p union_area), which are allocated as needed */
+void amf_namf_parse_mbs_service_area(ogs_mbs_service_area_t **out, OpenAPI_mbs_service_area_t *api_area);
+void amf_namf_parse_area_info_list(const OpenAPI_list_t *list, ogs_list_t *items, ogs_mbs_service_area_t **union_area);
+
+/* Whether the setup or the modification of the session of \p mbs_context goes to \p gnb */
+bool amf_gnb_takes_mbs_session(amf_gnb_t *gnb, amf_mbs_context_t *mbs_context);
+
 /*
  * Replaces the notification URI and client of \p mbs_context (the target of its ContextStatusNotify requests) by
  * \p notify_uri. False, with the earlier URI and client kept, when \p notify_uri cannot be set up.

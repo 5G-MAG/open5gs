@@ -44,6 +44,12 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
         amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
         bool released_ind, const amf_gnb_t *ngran_gnb, OpenAPI_ngran_failure_indication_e indication);
 
+/* As the one above; with \p amf_id (not NULL) an operation event AMF_CHANGE names this AMF as the one that took over */
+ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_amf_change(
+        amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
+        bool released_ind, const amf_gnb_t *required_release_gnb, OpenAPI_ngran_failure_indication_e indication,
+        const char *amf_id);
+
 /* Whether the n2MbsSmInfo entry's ranId \p ran_id names \p gnb (the same GlobalRanNodeId the AMF builds for it) */
 bool amf_namf_ran_id_is_gnb(const amf_gnb_t *gnb, OpenAPI_global_ran_node_id_t *ran_id);
 

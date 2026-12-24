@@ -3958,6 +3958,11 @@ static int parse_json(ogs_sbi_message_t *message,
                     }
                     break;
 
+                CASE(OGS_SBI_HTTP_METHOD_PUT)
+                    /* The copy of a context that an AMF keeps for another AMF of its AMF set (src/amf/namf-mbs-set.c,
+                     * implementation specific): the AMF reads its body itself. */
+                    break;
+
                 DEFAULT
                     rv = OGS_ERROR;
                     ogs_error("Unknown method [%s]", message->h.method);

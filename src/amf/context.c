@@ -19,6 +19,7 @@
 #include <inttypes.h>
 
 #include "namf-evts.h"
+#include "namf-mbs-set.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
 
@@ -486,6 +487,7 @@ void amf_context_final(void)
 {
     ogs_assert(context_initialized == 1);
 
+    amf_mbs_set_final();
     amf_gnb_remove_all();
     amf_ue_remove_all();
     amf_evts_final();
@@ -3904,8 +3906,14 @@ static amf_mbs_context_t *amf_mbs_context_add(void)
     amf_mbs_context->index = ogs_pool_index(&amf_mbs_context_pool, amf_mbs_context);
     ogs_assert(amf_mbs_context->index > 0 && amf_mbs_context->index <= ogs_global_conf()->max.mbs.mbs_sessions);
 
-    // Set mbsContextRef
-    amf_mbs_context->mbs_context_ref = ogs_msprintf("%d", amf_mbs_context->index);
+    // Set mbsContextRef. A copy of the context in another AMF of the AMF set keeps this reference, and the MB-SMF addresses
+    // the AMF that took over with it: the reference is made of the start of the NF instance ID of this AMF too, so that it
+    // is not the reference of a context of another AMF of the set.
+    // Basis: 3GPP TS 23.527 V19.5.0, clause 8.3.2.4.
+    if (ogs_sbi_self()->nf_instance && ogs_sbi_self()->nf_instance->id)
+        amf_mbs_context->mbs_context_ref = ogs_msprintf("%.8s-%d", ogs_sbi_self()->nf_instance->id, amf_mbs_context->index);
+    else
+        amf_mbs_context->mbs_context_ref = ogs_msprintf("%d", amf_mbs_context->index);
     ogs_assert(amf_mbs_context->mbs_context_ref);
 
     ogs_list_add(&self.amf_mbs_context_list, amf_mbs_context);
@@ -3920,7 +3928,12 @@ static amf_mbs_context_t *amf_mbs_context_add(void)
 // amf_mbs_context_t from the mbsContextRef path segment the DELETE request addresses, and remove it.
 void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context)
 {
+    int i;
+
     ogs_assert(amf_mbs_context);
+
+    /* the AMFs of the AMF set that hold a copy of the context forget it */
+    amf_mbs_set_context_ended(amf_mbs_context);
 
     ogs_list_remove(&self.amf_mbs_context_list, amf_mbs_context);
 
@@ -3953,6 +3966,10 @@ void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context)
     }
     if (amf_mbs_context->notify_uri)
         ogs_free(amf_mbs_context->notify_uri);
+    if (amf_mbs_context->owner_instance_id)
+        ogs_free(amf_mbs_context->owner_instance_id);
+    for (i = 0; i < amf_mbs_context->num_holders; i++)
+        ogs_free(amf_mbs_context->holder_instance_id[i]);
     if (amf_mbs_context->t_response)
         ogs_timer_delete(amf_mbs_context->t_response);
     if (amf_mbs_context->t_reestablish)
@@ -4096,7 +4113,9 @@ amf_mbs_context_t *amf_mbs_context_find_by_session(
     ogs_assert(tmgi->mbs_service_id);
 
     ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (!amf_mbs_session_id_same(&amf_mbs_context->tmgi, amf_mbs_context->nid, tmgi, nid))
+        /* a copy of the context of another AMF of the AMF set is no context of the requests that this AMF is given */
+        if (amf_mbs_context->standby ||
+                !amf_mbs_session_id_same(&amf_mbs_context->tmgi, amf_mbs_context->nid, tmgi, nid))
             continue;
         if (!amf_mbs_context->location_dependent || num_area_session_ids == 0)
             return amf_mbs_context;
@@ -4130,7 +4149,8 @@ amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const ch
         amf_mbs_gnb_t *involved = NULL;
         int rank = 0;
 
-        if (!amf_mbs_session_id_same(&amf_mbs_context->tmgi, amf_mbs_context->nid, tmgi, nid))
+        if (amf_mbs_context->standby ||
+                !amf_mbs_session_id_same(&amf_mbs_context->tmgi, amf_mbs_context->nid, tmgi, nid))
             continue;
 
         involved = amf_mbs_context_find_involved_gnb(amf_mbs_context, gnb);
@@ -4193,7 +4213,7 @@ amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
     ogs_assert(tmgi->mbs_service_id);
 
     ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (amf_mbs_context->tmgi.mbs_service_id &&
+        if (!amf_mbs_context->standby && amf_mbs_context->tmgi.mbs_service_id &&
                 strcasecmp(amf_mbs_context->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
                 memcmp(&amf_mbs_context->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0)
             return amf_mbs_context;

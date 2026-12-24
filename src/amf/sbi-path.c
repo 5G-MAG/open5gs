@@ -73,6 +73,8 @@ int amf_sbi_open(void)
                     service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
+        /* the AMFs of the AMF set keep copies of the contexts for one another (namf-mbs-set.c) */
+        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
     }
 
     /* Build NF service information. It will be transmitted to NRF.
@@ -111,6 +113,9 @@ int amf_sbi_open(void)
     /* Setup Subscription-Data */
     ogs_sbi_subscription_spec_add(
             OpenAPI_nf_type_SEPP, OpenAPI_service_name_NULL);
+    /* the AMFs of the AMF set: the contexts of a broadcast MBS session are copied to them, and taken over when one fails */
+    ogs_sbi_subscription_spec_add(
+            OpenAPI_nf_type_AMF, OpenAPI_service_name_NULL);
     ogs_sbi_subscription_spec_add(
             OpenAPI_nf_type_NULL, OpenAPI_service_name_nausf_auth);
     ogs_sbi_subscription_spec_add(
