@@ -487,7 +487,8 @@ int smf_mbs_nas_build_received_mbs_container(
         }
         p = put_received_info(p, decision, cause, &info->tmgi, ssm ? &info->ssm : NULL,
                 (decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED || decision == SMF_MBS_NAS_DECISION_REMOVE_UE ||
-                    (decision == SMF_MBS_NAS_DECISION_JOIN_REJECTED && cause == SMF_MBS_NAS_CAUSE_NOT_STARTED)) ? info->service_area : NULL,
+                    (decision == SMF_MBS_NAS_DECISION_JOIN_REJECTED &&
+                     (cause == SMF_MBS_NAS_CAUSE_NOT_STARTED || cause == SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA))) ? info->service_area : NULL,
                 mti, timer, timer_len, info->security_container, info->security_container_len, NULL);
     }
 

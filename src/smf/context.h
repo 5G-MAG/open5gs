@@ -1578,6 +1578,8 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(ogs_tmgi_t *tmgi_to_find, boo
  * \p cgi (TS 23.247 V19.3.0 clause 7.2.4.2.1); NULL when none does */
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
         const ogs_nr_cgi_t *cgi);
+/* Whether the TAI or the NR cell lies in the MBS service area (its TAIs and its cells) */
+bool smf_mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi);
 /* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);

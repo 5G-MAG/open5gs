@@ -98,6 +98,7 @@ libsmf_sources = files('''
     mbs-qosflow.h
     mbs-activity.h
     mbs-join.h
+    mbs-aoi.h
     test-only-mbs-join.h
 
     init.c
@@ -171,6 +172,7 @@ libsmf_sources = files('''
     mbs-join.c
     mbs-qosflow.c
     mbs-activity.c
+    mbs-aoi.c
     test-only-mbs-join.c
 '''.split())
 

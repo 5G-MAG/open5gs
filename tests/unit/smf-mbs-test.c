@@ -24,6 +24,7 @@
 #include "mbs-mobility.h"
 #include "n4-build.h"
 #include "n4-handler.h"
+#include "mbs-aoi.h"
 #include "metrics.h"
 #include "smf-sm.h"
 #include "sbi-path.h"
@@ -9931,6 +9932,9 @@ static void test_join_gives_the_service_area(void)
     CHECK(smf_mbs_service_area_from_openapi(api_area, &f.mbs_a->mbs_service_area));
     OpenAPI_mbs_service_area_free(api_area);
 
+    /* the UE is in the area of the session */
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
     CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
     length = join_command_container(container, sizeof(container));
     CHECK(length == 9 + (int)sizeof(area_octets));
@@ -9987,6 +9991,9 @@ static void test_a569c3e5fe0e_8b85414d58e6_65c3b9109c10_nr_cgi_list_of_the_servi
 
     join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
     f.mbs_a->mbs_service_area = area;
+    /* the UE is in the cell of the first entry: a UE outside the area of a local session is refused the join */
+    ogs_plmn_id_build(&f.sess->nr_cgi.plmn_id, 1, 1, 2);
+    f.sess->nr_cgi.cell_id = 0x10;
 
     CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
     length = join_command_container(container, sizeof(container));
@@ -10036,6 +10043,9 @@ static void test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer
     /* the limit and the back-off timer: the session starts later, the UE is told so, with the area and the timer */
     CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, EARLY_BACK_OFF));
     join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    /* the UE is in the MBS service area of the session: a local session refuses a UE whose location the SMF does not hold */
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
     CHECK(smf_mbs_service_area_from_openapi(api_area, &f.mbs_a->mbs_service_area));
     if (f.mbs_a->start_time) ogs_free(f.mbs_a->start_time);
     f.mbs_a->start_time = ogs_strdup(EARLY_START_FAR);
@@ -10075,6 +10085,9 @@ static void test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer
     /* no back-off timer configured: the MBS timer indication says none and no timer follows the area */
     CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, NULL));
     join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    /* the UE is in the MBS service area of the session: a local session refuses a UE whose location the SMF does not hold */
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
     CHECK(smf_mbs_service_area_from_openapi(api_area, &f.mbs_a->mbs_service_area));
     if (f.mbs_a->start_time) ogs_free(f.mbs_a->start_time);
     f.mbs_a->start_time = ogs_strdup(EARLY_START_FAR);
@@ -17364,6 +17377,87 @@ static void test_location_dependent_join_takes_the_part_of_the_ue(void)
     join_fixture_final(&f);
 }
 
+/* The length of the Received MBS container of the PDU SESSION MODIFICATION COMMAND of the answer; 0 without one */
+static int join_command_container_length(void)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    int length = 0;
+
+    if (!join_answer.n1)
+        return 0;
+    copy = ogs_pkbuf_copy(join_answer.n1);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+            (nas.gsm.pdu_session_modification_command.presencemask &
+                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_RECEIVED_MBS_CONTAINER_PRESENT))
+        length = nas.gsm.pdu_session_modification_command.received_mbs_container.length;
+    ogs_pkbuf_free(copy);
+    return length;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.3.2: "If the SMF detects that the UE is outside the MBS service area, the SMF rejects the
+ * multicast session join, so sends a Join Reject to the UE indicating that the MBS join is rejected."
+ *
+ * TS 23.247 V19.3.0 clause 7.2.4.3.2: "The Joint Reject includes the reject reason (outside of local service area) and the
+ * MBS service area (i.e. Cell ID list or TAI list)."
+ *
+ * TS 23.247 V19.3.0 clause 6.2.2: "For multicast MBS service, UEs outside the MBS service area are not allowed to join the
+ * MBS service".
+ *
+ * A local multicast MBS session with an MBS service area of TAC 1 (case bcef8dcd9ec0): a UE in TAC 1 joins and the Join
+ * Accept carries the MBS service area; a UE in TAC 3 is refused with the rejection cause of a UE outside of the local MBS
+ * service area (TS 24.501 V19.9.0 clause 9.11.4.31), the Join Reject carries the MBS service area, and the UE is not recorded
+ * as joined. */
+static void test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_local_session_is_refused_the_join(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    uint8_t octet4 = 0;
+    int accepted_length, rejected_length;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, false, &result);
+    CHECK(f.mbs_a != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    if (!f.mbs_a) {
+        join_fixture_final(&f);
+        return;
+    }
+    CHECK(smf_mbs_sess_is_local(f.mbs_a));
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+
+    /* in TAC 1: accepted, with the area */
+    f.sess->nr_tai.tac.v = 1;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    accepted_length = join_command_container_length();
+    CHECK(accepted_length > 9);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+
+    /* in TAC 3: refused, with the area, and not joined */
+    f.sess->nr_tai.tac.v = 3;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) &&
+            octet4 == ((SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA << 5) | (0x1 << 3) | 0x3));
+    rejected_length = join_command_container_length();
+    CHECK(rejected_length == accepted_length);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+
+    /* a session without an MBS service area is not local: the join is not refused for the place of the UE */
+    join_fixture_final(&f);
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    CHECK(!smf_mbs_sess_is_local(f.mbs_a));
+    f.sess->nr_tai.tac.v = 3;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_ACCEPTED);
+    join_fixture_final(&f);
+}
+
 /* The PFCP modification of the QoS operations of a UE request */
 static struct {
     int count;
@@ -19001,6 +19095,7 @@ int main(void)
     test_join_with_qos_operations_is_answered_with_them();
     test_reachability_goes_to_the_amf_of_each_ue();
     test_location_dependent_join_takes_the_part_of_the_ue();
+    test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_local_session_is_refused_the_join();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();

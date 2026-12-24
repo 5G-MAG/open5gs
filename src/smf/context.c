@@ -5381,8 +5381,7 @@ static bool mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi)
         ogs_plmn_id_mnc_len(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc_len(&tmgi->plmn_id);
 }
 
-/* Whether the TAI or the NR cell lies in the MBS service area (its TAIs and its cells) */
-static bool mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tai,
+bool smf_mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tai,
         const ogs_nr_cgi_t *cgi)
 {
     ogs_tai_t *area_tai = NULL;
@@ -5422,7 +5421,7 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const o
 
     ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
         if (mbs_sess->location_dependent && mbs_sess_has_tmgi(mbs_sess, tmgi) &&
-                mbs_service_area_covers(mbs_sess->mbs_service_area, tai, cgi))
+                smf_mbs_service_area_covers(mbs_sess->mbs_service_area, tai, cgi))
             return mbs_sess;
     }
 
