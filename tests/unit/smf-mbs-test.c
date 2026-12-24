@@ -23,6 +23,7 @@
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
 #include "mbs-mobility.h"
+#include "pdu-chf.h"
 #include "n4-build.h"
 #include "n4-handler.h"
 #include "mbs-aoi.h"
@@ -20492,6 +20493,120 @@ static void test_68f01e07cedf_qer_of_a_gbr_associated_flow(void)
     cons_env_end();
 }
 
+/* The CHF of the test of the move between NG-RAN nodes: the trigger of each Charging Data Request that the SMF sent */
+static struct {
+    int sends;
+    char trigger[8][48];
+} mobility_chf;
+
+static bool mobility_chf_sender(smf_sess_t *sess, smf_pdu_chf_op_e op, ogs_sbi_request_t *(*build)(smf_sess_t *sess, void *data), void *data)
+{
+    ogs_sbi_request_t *request = build(sess, data);
+    cJSON *body, *trigger;
+    const char *name = "";
+
+    (void)op;
+    if (!request)
+        return false;
+    body = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    trigger = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(body, "triggers"), 0);
+    trigger = trigger ? cJSON_GetObjectItemCaseSensitive(trigger, "triggerType") : NULL;
+    if (trigger && cJSON_IsString(trigger))
+        name = trigger->valuestring;
+    if (mobility_chf.sends < 8)
+        snprintf(mobility_chf.trigger[mobility_chf.sends], sizeof(mobility_chf.trigger[0]), "%s", name);
+    mobility_chf.sends++;
+    if (body)
+        cJSON_Delete(body);
+    ogs_sbi_request_free(request);
+    return true;
+}
+
+static ogs_time_t mobility_chf_clock(void)
+{
+    return 5000 * OGS_USEC_PER_SEC;
+}
+
+static void mobility_chf_answer(smf_sess_t *sess, smf_pdu_chf_op_e op, int status, const char *location, const char *body)
+{
+    ogs_sbi_message_t msg;
+    cJSON *json = cJSON_Parse(body);
+
+    memset(&msg, 0, sizeof(msg));
+    msg.res_status = status;
+    msg.http.location = (char *)location;
+    msg.ChargingDataResponse = OpenAPI_charging_data_response_parseFromJSON(json);
+    cJSON_Delete(json);
+    smf_pdu_chf_handle_response(sess, SMF_PDU_CHF_XACT_FLAG | (int)op, &msg);
+    if (msg.ChargingDataResponse)
+        OpenAPI_charging_data_response_free(msg.ChargingDataResponse);
+}
+
+/* The UE of a PDU session that joined a multicast MBS session moves to an NG-RAN node that does not support MBS and back (case 030dc5898d3e):
+ * the individual delivery that replaces the shared one, and the shared one that replaces it again, are reported to the CHF.
+ * TS 32.255 V19.7.0 clause 5.2.2.24.3: “After joining the multicast session, the UE may move from an NG-RAN supporting MBS to an NG-RAN not supporting MBS and vice versa, which requires the handover procedure to provide the appropriate delivery method and collect the corresponding charging information.”
+ * TS 32.255 V19.7.0 clause 5.2.2.24.3: “xch-a. The SMF sends Charging Data Request [Update] to the CHF with the trigger "MBS delivery method change".” */
+static void test_030dc5898d3e_the_move_between_ng_ran_nodes_is_reported_to_the_chf(void)
+{
+    indiv_fixture_t f;
+    ogs_sockaddr_t addr;
+    ogs_pfcp_xact_t *xact, *next;
+    const char *update = "{\"invocationTimeStamp\":\"2026-12-01T10:00:01Z\",\"invocationSequenceNumber\":2}";
+
+    cons_env_begin();
+    indiv_fixture_init(&f);
+    memset(&addr, 0, sizeof(addr));
+    addr.ogs_sa_family = AF_INET;
+    addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin.sin_port = htobe16(8805);
+    f.node.addr_list = &addr;
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    qosflow_session_arp(f.sess);
+    smf_pdu_chf_set_sender(mobility_chf_sender);
+    smf_pdu_chf_set_clock(mobility_chf_clock);
+    CHECK(smf_pdu_chf_configure("nrf", NULL, "7"));
+    memset(&mobility_chf, 0, sizeof(mobility_chf));
+
+    /* the PDU session joined (the charging session is opened) and its multicast flows are in the PFCP session */
+    smf_pdu_chf_joined(f.sess, f.mbs_sess);
+    CHECK(mobility_chf.sends == 1);
+    mobility_chf_answer(f.sess, SMF_PDU_CHF_OP_CREATE, 201, "http://chf.example:7790/nchf-convergedcharging/v3/chargingdata/42",
+            "{\"invocationTimeStamp\":\"2026-12-01T10:00:00Z\",\"invocationSequenceNumber\":1,\"supportedFeatures\":\"400000\"}");
+    CHECK(smf_mbs_assoc_flows_join(f.sess, f.mbs_sess->tmgi, &f.mbs_sess->mbs_qos_flow_list) == 2);
+    smf_mbs_assoc_flows_confirm(f.sess);
+
+    /* the UE moves to an NG-RAN node that does not support MBS: the UPF takes the PDRs, the method is individual */
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    CHECK(mobility_chf.sends == 1);
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(mobility_chf.sends == 2);
+    CHECK_STR("MBS_DELIVERY_METHOD_CHANGE", mobility_chf.trigger[1]);
+    mobility_chf_answer(f.sess, SMF_PDU_CHF_OP_UPDATE, 200, NULL, update);
+
+    /* and back to one that supports it: the UPF drops the PDRs, the method is shared again */
+    smf_mbs_indiv_ngran_support(f.sess, true);
+    smf_mbs_indiv_handle_response(f.sess, f.mbs_sess->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(mobility_chf.sends == 3);
+    CHECK_STR("MBS_DELIVERY_METHOD_CHANGE", mobility_chf.trigger[2]);
+
+    smf_pdu_chf_sess_release(f.sess);
+    smf_pdu_chf_set_sender(NULL);
+    smf_pdu_chf_set_clock(NULL);
+    CHECK(smf_mbs_sess_remove_joined_ue(f.mbs_sess, f.sess->id));
+    smf_mbs_assoc_flows_leave(f.sess, f.mbs_sess->tmgi);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    indiv_fixture_final(&f);
+    ogs_list_for_each_safe(&f.node.local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+    f.node.addr_list = NULL;
+    ogs_pfcp_xact_final();
+    cons_env_end();
+}
+
 /*
  * TS 29.244 V19.6.0 clause 5.34.3.2: “During a restoration procedure for an MB-UPF failure without Restart (see clause 8.2.3 of TS 23.527
  * []), if multicast transport is used over N19mb:”
@@ -21409,6 +21524,8 @@ int main(void)
     test_mbs_chf_abort_and_release();
     test_mbs_chf_wiring();
     test_mbs_chf_off();
+    /* last: it turns the charging of the PDU sessions on, and there is no way to turn it off */
+    test_030dc5898d3e_the_move_between_ng_ran_nodes_is_reported_to_the_chf();
 
     smf_metrics_final();
 
