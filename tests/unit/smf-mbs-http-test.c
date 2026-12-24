@@ -253,6 +253,7 @@ static bool rejected(ogs_sbi_request_t *request)
 #define TITLE_BAD_GATEWAY "Bad Gateway"
 #define CAUSE_MAX_JSON_SIZE_EXCEEDED "MAX_JSON_SIZE_EXCEEDED"
 #define MAX_JSON_SIZE 16000000
+#define CAUSE_NF_SERVICE_CONGESTION "NF_SERVICE_CONGESTION"
 #define MULTIPART_BOUNDARY "----boundary"
 
 /* Case c589b1b78d9e: what the MB-SMF accepts passes the check and is left to the handlers. */
@@ -529,6 +530,58 @@ static void test_49820d437860_a_json_body_of_more_than_16_million_octets_is_a_41
     CHECK_STR(CAUSE_MAX_JSON_SIZE_EXCEEDED, answer.cause);
 }
 
+/* Case 49820d437860: 503, when smf.mbsOverload is set and more requests arrive than it allows.
+ * TS 29.500 V19.7.1 clause 6.4.2.2: “This status code should be sent when the NF Service Producer undergoes an overload situation, and it needs to reject HTTP requests.”
+ * TS 29.500 V19.7.1 clause 6.4.2.2: “Also, the HTTP header field "Retry-After" may be added in the response to convey an estimated time (in number of seconds) for the recovery of the service.”
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The NF service instance experiences congestion and performs overload control, which does not allow the request to be processed.” */
+static void test_49820d437860_overload_is_a_503(void)
+{
+    ogs_sbi_request_t *request;
+    int i;
+
+    /* without the setting nothing is refused for the number of requests */
+    for (i = 0; i < 20; i++)
+        CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+
+    CHECK(smf_mbs_http_configure_overload(5, 10));
+    for (i = 0; i < 5; i++)
+        CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    /* the requests over the limit are refused, whichever the API and the method, and still count */
+    CHECK(rejected(request_new("POST", SESSIONS, JSON, BODY, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
+    CHECK_STR(CAUSE_NF_SERVICE_CONGESTION, answer.cause);
+    CHECK(answer.retry_after != NULL);
+    CHECK(rejected(request_new("DELETE", TMGI, NULL, NULL, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
+
+    /* a request of no Nmbsmf API is not counted and not refused */
+    CHECK(!rejected(request_new("POST", "/nsmf-pdusession/v1/sm-contexts", JSON, BODY, NULL)));
+
+    /* the window ends: the next request is served */
+    answer_clear();
+    request = request_new("POST", TMGI, JSON, BODY, NULL);
+    CHECK(!smf_mbs_http_reject_at((ogs_sbi_stream_t *)&fake_stream, request, 1011));
+    ogs_sbi_request_free(request);
+
+    /* with smf.mbsRateLimit too: the 429 comes first, the 503 above it */
+    smf_mbs_http_reset();
+    CHECK(smf_mbs_http_configure_rate_limit(3, 10));
+    CHECK(smf_mbs_http_configure_overload(5, 10));
+    for (i = 0; i < 3; i++)
+        CHECK(!rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    for (i = 0; i < 2; i++) {
+        CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+        CHECK(answer.status == OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS);
+    }
+    CHECK(rejected(request_new("POST", TMGI, JSON, BODY, NULL)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
+    CHECK_STR(CAUSE_NF_SERVICE_CONGESTION, answer.cause);
+
+    CHECK(!smf_mbs_http_configure_overload(0, 1));
+    CHECK(!smf_mbs_http_configure_overload(5, 0));
+    smf_mbs_http_reset();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -546,6 +599,7 @@ int main(void)
     test_c589b1b78d9e_too_many_requests();
     test_49820d437860_an_inbound_server_error_is_a_502();
     test_49820d437860_a_json_body_of_more_than_16_million_octets_is_a_413();
+    test_49820d437860_overload_is_a_503();
 
     answer_clear();
     printf("smf-mbs-http: %d checks, %d failed\n", checks, failures);

@@ -29,7 +29,8 @@ extern "C" {
 /*
  * The protocol errors that the MB-SMF generates for a request of Nmbsmf_MBSSession or Nmbsmf_TMGI before the body is read:
  * INVALID_API (400), 429 when smf.mbsRateLimit is set, 406 for a GET that asks for a representation that is not JSON, 501 for a
- * method that no resource of the APIs has, INCORRECT_LENGTH (411), 415 and INVALID_QUERY_PARAM (400). The access token errors
+ * method that no resource of the APIs has, INCORRECT_LENGTH (411), 413, 415 and INVALID_QUERY_PARAM (400), and 503 when
+ * smf.mbsOverload is set. The access token errors
  * (401 and 403) are answered by lib/sbi when the NF is configured with oauth2.require_token.
  * Basis: 3GPP TS 29.532 V19.3.0, clause 6.1.7.1; 3GPP TS 29.500 V19.7.1, clauses 5.2.7.2 and 5.2.9.
  */
@@ -38,7 +39,12 @@ extern "C" {
  * ends. Without the call (the default) there is no limit. Returns false for a value that is not a positive number. */
 bool smf_mbs_http_configure_rate_limit(int requests, int seconds);
 
-/* The state of the window is dropped (the limit stays) */
+/* smf.mbsOverload: the MB-SMF is overloaded when more than \p requests requests of the two APIs arrive in a window of \p seconds
+ * seconds (the requests that it refuses count too); until the window ends it answers 503. Without the call (the default) it
+ * is never overloaded. Returns false for a value that is not a positive number. */
+bool smf_mbs_http_configure_overload(int requests, int seconds);
+
+/* The limits and the state of the windows are dropped (for the tests) */
 void smf_mbs_http_reset(void);
 
 /* Answers the request on \p stream and returns true when the MB-SMF rejects it; false when the request is for no Nmbsmf API

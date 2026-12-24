@@ -41,6 +41,24 @@ static struct {
     int count;
 } rate_limit = { 0, 1, 0, 0 };
 
+static struct {
+    int requests;           /* 0: never overloaded */
+    int seconds;
+    int64_t window_start;
+    int count;
+} overload = { 0, 1, 0, 0 };
+
+bool smf_mbs_http_configure_overload(int requests, int seconds)
+{
+    if (requests < 1 || seconds < 1)
+        return false;
+    overload.requests = requests;
+    overload.seconds = seconds;
+    overload.window_start = 0;
+    overload.count = 0;
+    return true;
+}
+
 bool smf_mbs_http_configure_rate_limit(int requests, int seconds)
 {
     if (requests < 1 || seconds < 1)
@@ -58,6 +76,10 @@ void smf_mbs_http_reset(void)
     rate_limit.seconds = 1;
     rate_limit.window_start = 0;
     rate_limit.count = 0;
+    overload.requests = 0;
+    overload.seconds = 1;
+    overload.window_start = 0;
+    overload.count = 0;
 }
 
 /* The API of a request URI "/{apiName}/{apiVersion}/..."; *version is the second segment (not terminated) of the length *version_len */
@@ -213,6 +235,26 @@ bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *r
     if (api == API_NONE)
         return false;
     method = request->h.method ? request->h.method : "";
+
+    /* Why: an MB-SMF that an operator has it consider overloaded rejects the requests of the APIs while the overload lasts, and
+     * tells the consumer when to come back.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.4.2.2. */
+    if (overload.requests > 0) {
+        if (!overload.window_start || now < overload.window_start || now - overload.window_start >= overload.seconds) {
+            overload.window_start = now;
+            overload.count = 0;
+        }
+        if (++overload.count > overload.requests) {
+            char retry[16];
+
+            snprintf(retry, sizeof(retry), "%d",
+                    (int)(overload.window_start + overload.seconds - now > 0 ? overload.window_start + overload.seconds - now : 1));
+            ogs_warn("The Nmbsmf APIs are overloaded [more than %d requests in %d s]", overload.requests, overload.seconds);
+            send_problem_with_header(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, "Service Unavailable",
+                    "the Nmbsmf APIs are overloaded", "NF_SERVICE_CONGESTION", HTTP_RETRY_AFTER, retry);
+            return true;
+        }
+    }
 
     /* Why: the API version of the URI that this MB-SMF does not serve is a protocol error of its own.
      * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */

@@ -109,6 +109,14 @@ smf:
 #  mbsRateLimit:
 #    requests: 1000
 #    seconds: 1
+  # The MB-SMF is overloaded when more than `requests` requests of the two APIs arrive in a window of `seconds` seconds (1 if
+  # absent), counting the ones it refuses; until the window ends it answers 503 with the cause NF_SERVICE_CONGESTION and a
+  # Retry-After header field (TS 29.500 clause 6.4.2.2). How an NF finds out that it is overloaded is left to it; when
+  # absent the MB-SMF is never overloaded. With mbsRateLimit too, give a `requests` above that of mbsRateLimit: the requests
+  # in between get 429.
+#  mbsOverload:
+#    requests: 2000
+#    seconds: 1
   gtpc:
     server:
       - address: 127.0.0.4

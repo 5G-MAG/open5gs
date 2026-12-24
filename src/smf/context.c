@@ -1531,6 +1531,30 @@ int smf_context_parse_config(void)
                                 "and seconds, 1 if absent, is a positive number", requests ? requests : "", seconds ? seconds : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsOverload")) {
+                    /* Off unless given: more requests of the Nmbsmf APIs than this in a window and the MB-SMF answers 503.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.4.2.2. */
+                    ogs_yaml_iter_t overload_iter;
+                    const char *requests = NULL, *seconds = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &overload_iter);
+                    while (ogs_yaml_iter_next(&overload_iter)) {
+                        const char *overload_key = ogs_yaml_iter_key(&overload_iter);
+                        ogs_assert(overload_key);
+                        if (!strcmp(overload_key, "requests")) {
+                            requests = ogs_yaml_iter_value(&overload_iter);
+                        } else if (!strcmp(overload_key, "seconds")) {
+                            seconds = ogs_yaml_iter_value(&overload_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsOverload.%s`", overload_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!requests || !smf_mbs_http_configure_overload(atoi(requests), seconds ? atoi(seconds) : 1)) {
+                        ogs_error("`smf.mbsOverload` [requests: %s, seconds: %s] is not acceptable: requests is a positive number "
+                                "and seconds, 1 if absent, is a positive number", requests ? requests : "", seconds ? seconds : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
                     /* TS 29.532 V18.6.0 cl.5.3.2.2.1/5.3.2.3.1 step 2b: this MB-SMF instance's own
                      * configured coverage, used by smf_mbs_service_area_reduce(). No clause,
