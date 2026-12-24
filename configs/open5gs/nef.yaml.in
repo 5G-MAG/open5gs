@@ -28,6 +28,13 @@ nef:
   #af_list:
   #  - af-1
 
+  # The checks of a request of an AF before an API handles it (TS 29.122, table 5.2.6-1). A POST, PUT or PATCH that has a body and
+  # no Content-Length header is answered 411 (content_length_required, on by default). With max_requests_per_second above 0, the
+  # requests over that number in a second are answered 429 with Retry-After: 1 (off by default).
+  #request:
+  #  content_length_required: true
+  #  max_requests_per_second: 100
+
   # With mbs_policy_authorization on, a request of 3gpp-mbs-session that carries MBS service information (mbsServInfo)
   # is authorised at the PCF the NEF discovers at the NRF (Npcf_MBSPolicyAuthorization) before the MB-SMF is asked, and
   # the NEF allocates the TMGI first when the AF names none and asks for one. Off by default.

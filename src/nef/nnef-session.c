@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "nnef-request.h"
 #include "nnef-session.h"
 #include "nnef-tmgi.h"
 #include "nnef-pp.h"
@@ -1905,13 +1906,13 @@ void nef_session_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *mes
         if (!strcmp(method, OGS_SBI_HTTP_METHOD_POST))
             handle_create(stream, message, request);
         else
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+            nef_relay_send_method_not_allowed(stream, message, "POST");
         break;
 
     case NEF_SESSION_ROUTE_SESSION:
         res = nef_res_find(NEF_RES_MBS_SESSION, seg1);
         if (strcmp(method, OGS_SBI_HTTP_METHOD_PATCH) && strcmp(method, OGS_SBI_HTTP_METHOD_DELETE)) {
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+            nef_relay_send_method_not_allowed(stream, message, "PATCH, DELETE");
         } else if (!res || !res->producer_uri) {
             send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Not found", message->h.uri, "MBS_SESSION_CONTEXT_NOT_FOUND");
         } else if (authorized(res, stream, message)) {
@@ -1954,14 +1955,14 @@ void nef_session_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *mes
             cJSON_free(text);
             cJSON_Delete(array);
         } else {
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+            nef_relay_send_method_not_allowed(stream, message, "GET, POST");
         }
         break;
 
     case NEF_SESSION_ROUTE_SUBSC:
         res = nef_res_find(NEF_RES_MBS_SESSION_SUBSC, seg2);
         if (strcmp(method, OGS_SBI_HTTP_METHOD_GET) && strcmp(method, OGS_SBI_HTTP_METHOD_DELETE)) {
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+            nef_relay_send_method_not_allowed(stream, message, "GET, DELETE");
         } else if (!res || !res->producer_uri) {
             send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Not found", message->h.uri, NULL);
         } else if (authorized(res, stream, message)) {
@@ -2322,7 +2323,7 @@ void nef_session_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t
         return;
     }
     if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", message->h.method, NULL);
+        nef_relay_send_method_not_allowed(stream, message, "POST");
         return;
     }
 

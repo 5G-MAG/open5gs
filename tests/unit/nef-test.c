@@ -19,6 +19,7 @@
 #include "nnef-groupmsg.h"
 #include "nnef-area.h"
 #include "nnef-oauth2.h"
+#include "nnef-request.h"
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 
@@ -49,6 +50,8 @@ static const char *test_config =
     "  max:\n"
     "    ue: 1024\n"
     "nef:\n"
+    "  request:\n"
+    "    max_requests_per_second: 3\n"
     "  external_areas:\n"
     "    - name: Geneva\n"
     "      civic:\n"
@@ -3227,6 +3230,127 @@ static void test_malformed_body_06fc8968b79c(void)
     ogs_sbi_request_free(request);
 }
 
+/* A request of an AF as the HTTP/2 server hands it over: the header names are in lower case */
+static ogs_sbi_request_t *af_request(const char *method, const char *accept, const char *content_length, const char *body)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+
+    ogs_assert(request);
+    request->h.method = ogs_strdup(method);
+    request->h.uri = ogs_strdup("/3gpp-mbs-session/v1/mbs-sessions");
+    if (accept)
+        ogs_sbi_header_set(request->http.headers, "accept", accept);
+    if (content_length)
+        ogs_sbi_header_set(request->http.headers, "content-length", content_length);
+    if (body) {
+        request->http.content = ogs_strdup(body);
+        request->http.content_length = strlen(body);
+    }
+    return request;
+}
+
+static void request_expect(const char *what, ogs_sbi_request_t *request, int64_t now, int status, const char *retry_after)
+{
+    ogs_sbi_response_t *response = nef_request_check(request, now);
+    const char *got;
+    char text[32];
+
+    checks++;
+    if ((!response && status != 0) || (response && response->status != status)) {
+        failures++;
+        fprintf(stderr, "FAIL [%s]: status %d, expected %d\n", what, response ? response->status : 0, status);
+    }
+    if (response) {
+        snprintf(text, sizeof(text), "\"status\":%d", status);
+        checks++;
+        if (!response->http.content || !strstr(response->http.content, text)) {
+            failures++;
+            fprintf(stderr, "FAIL [%s]: no ProblemDetails of status %d\n", what, status);
+        }
+        got = ogs_sbi_oauth2_header_get(response->http.headers, "Retry-After");
+        checks++;
+        if ((got == NULL) != (retry_after == NULL) || (got && strcmp(got, retry_after) != 0)) {
+            failures++;
+            fprintf(stderr, "FAIL [%s]: Retry-After [%s], expected [%s]\n", what, got ? got : "(none)", retry_after ? retry_after : "(none)");
+        }
+        ogs_sbi_response_free(response);
+    }
+    ogs_sbi_request_free(request);
+}
+
+/*
+ * Cases 70b0444f323b, 362a9952a498, 64ed13941712, df2ec8f35ffd, 06fc8968b79c and ec1645ba2297: the mandatory error codes of table 5.2.6-1
+ * of TS 29.122 for the northbound APIs of the NEF: 406 for a GET whose Accept the NEF cannot satisfy, 411 for a POST, PUT or PATCH
+ * with a body and no Content-Length, 429 when the rate of requests is over the limit that is configured (off by default), and the
+ * Allow header of a 405.
+ * TS 29.522 V19.7.0 clause 5.20.2.4.3.1: “The mandatory HTTP error status code for the GET method listed in table 5.2.6-1 of 3GPP TS 29.122 [4] also apply.”
+ * TS 29.522 V19.7.0 clause 5.20.2.2.3.1: “The mandatory HTTP error status code for the POST method listed in table 5.2.6-1 of 3GPP TS 29.122 [4] also apply.”
+ * TS 29.522 V19.7.0 clause 5.20.2.3.3.1: “The mandatory HTTP error status code for the PATCH method listed in table 5.2.6-1 of 3GPP TS 29.122 [4] also apply.”
+ * TS 29.522 V19.7.0 clause 5.20.2.3.3.3: “The mandatory HTTP error status code for the DELETE method listed in Table 5.2.6-1 of 3GPP TS 29.122 [4] also apply.”
+ * TS 29.522 V19.7.0 clause 5.29.7.1: “Protocol errors and application errors specified in clause 5.2.6 of 3GPP TS 29.122 [4] shall be supported for the HTTP status codes specified in table 5.2.6-1 of 3GPP TS 29.122 [4].”
+ * TS 29.122 V19.8.0 clause 5.2.6: “The content format provided in the "Accept" header is not acceptable by the server.”
+ * TS 29.122 V19.8.0 clause 5.2.6: “The code indicates that the server refuses to accept the request without a Content-Length header field.”
+ * TS 29.122 V19.8.0 clause 5.2.6: “The code indicates that due to excessive traffic which, if continued over time, may lead to (or may increase) an overload situation.”
+ * TS 29.122 V19.8.0 clause 5.2.6: “The HTTP header field "Retry-After" may be added in the response to indicate how long the client has to wait before making a new request.”
+ * TS 29.500 V19.7.1 clause 5.2.2.2: “This header field shall be used to indicate methods supported by the target resource.”
+ */
+static void test_request_checks_06fc8968b79c(void)
+{
+    ogs_sbi_response_t *response = NULL;
+    int64_t now = 1000;
+    int i;
+
+    /* the configuration: the limit of the test configuration is 3 requests in a second, a Content-Length is required by default */
+    CHECK(nef_request_max_per_second() == 3);
+    CHECK(nef_request_content_length_required());
+    nef_request_set(true, 0);
+
+    /* 406: only the GET, and only when no media range of the Accept header takes the JSON the NEF answers with */
+    request_expect("GET without Accept", af_request("GET", NULL, NULL, NULL), now, 0, NULL);
+    request_expect("GET Accept json", af_request("GET", "application/json", NULL, NULL), now, 0, NULL);
+    request_expect("GET Accept problem", af_request("GET", "application/problem+json", NULL, NULL), now, 0, NULL);
+    request_expect("GET Accept any", af_request("GET", "*/*", NULL, NULL), now, 0, NULL);
+    request_expect("GET Accept application any", af_request("GET", "text/html, application/*;q=0.8", NULL, NULL), now, 0, NULL);
+    request_expect("GET Accept json in a list", af_request("GET", "text/html;q=0.9, application/json;q=0.5", NULL, NULL), now, 0, NULL);
+    request_expect("GET Accept xml", af_request("GET", "application/xml", NULL, NULL), now, 406, NULL);
+    request_expect("GET Accept text", af_request("GET", "text/html, text/plain", NULL, NULL), now, 406, NULL);
+    request_expect("GET Accept json refused by q", af_request("GET", "text/html, application/json;q=0", NULL, NULL), now, 406, NULL);
+    request_expect("POST Accept xml", af_request("POST", "application/xml", "2", "{}"), now, 0, NULL);
+
+    /* 411: a body without the Content-Length header, for the POST, the PUT and the PATCH only */
+    request_expect("POST body without length", af_request("POST", NULL, NULL, "{\"a\":1}"), now, 411, NULL);
+    request_expect("PUT body without length", af_request("PUT", NULL, NULL, "{\"a\":1}"), now, 411, NULL);
+    request_expect("PATCH body without length", af_request("PATCH", NULL, NULL, "{\"a\":1}"), now, 411, NULL);
+    request_expect("POST body with length", af_request("POST", NULL, "7", "{\"a\":1}"), now, 0, NULL);
+    request_expect("POST without body", af_request("POST", NULL, NULL, NULL), now, 0, NULL);
+    request_expect("DELETE body without length", af_request("DELETE", NULL, NULL, "{\"a\":1}"), now, 0, NULL);
+    request_expect("GET body without length", af_request("GET", NULL, NULL, "{\"a\":1}"), now, 0, NULL);
+    nef_request_set(false, 0);
+    request_expect("POST body without length, not required", af_request("POST", NULL, NULL, "{\"a\":1}"), now, 0, NULL);
+    nef_request_set(true, 0);
+
+    /* 429: with the limit off no request is refused for its rate; with a limit of 3 in a second the fourth is, and the next second is a new one */
+    for (i = 0; i < 10; i++)
+        request_expect("limit off", af_request("GET", NULL, NULL, NULL), now, 0, NULL);
+    nef_request_set(true, 3);
+    for (i = 0; i < 3; i++)
+        request_expect("within the limit", af_request("DELETE", NULL, NULL, NULL), now + 10, 0, NULL);
+    request_expect("over the limit", af_request("DELETE", NULL, NULL, NULL), now + 10, 429, "1");
+    request_expect("still over the limit", af_request("GET", NULL, NULL, NULL), now + 10, 429, "1");
+    request_expect("the next second", af_request("GET", NULL, NULL, NULL), now + 11, 0, NULL);
+    nef_request_set(true, 0);
+
+    /* 405 with the Allow header of the target resource */
+    response = nef_method_not_allowed_response(NULL, "GET, POST");
+    CHECK(response != NULL);
+    if (response) {
+        CHECK(response->status == OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED);
+        CHECK_STR("GET, POST", ogs_sbi_oauth2_header_get(response->http.headers, "Allow"));
+        CHECK(response->http.content && strstr(response->http.content, "\"status\":405"));
+        ogs_sbi_response_free(response);
+    }
+}
+
 static void test_media_types(void)
 {
     static const char *const merge_apis[] = { "3gpp-mbs-us", "3gpp-mbs-ud-ingest", "3gpp-mbs-group-msg" };
@@ -3552,6 +3676,7 @@ int main(void)
     test_session_pcf_patch_inside_a07bc3fb1cd3();
     test_error_names_the_invalid_ie_06fc8968b79c();
     test_malformed_body_06fc8968b79c();
+    test_request_checks_06fc8968b79c();
     test_groupmsg_route();
     test_groupmsg_checks();
     test_groupmsg_representation();

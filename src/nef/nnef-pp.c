@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "nnef-request.h"
 #include "nnef-pp.h"
 #include "nnef-relay-api.h"
 #include "nnef-session.h"
@@ -1040,13 +1041,13 @@ void nef_pp_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message,
         else if (!strcmp(method, OGS_SBI_HTTP_METHOD_POST))
             handle_create(stream, message, request);
         else
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+            nef_relay_send_method_not_allowed(stream, message, "GET, POST");
         return;
     }
 
     if (strcmp(method, OGS_SBI_HTTP_METHOD_GET) && strcmp(method, OGS_SBI_HTTP_METHOD_PUT) &&
         strcmp(method, OGS_SBI_HTTP_METHOD_PATCH) && strcmp(method, OGS_SBI_HTTP_METHOD_DELETE)) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+        nef_relay_send_method_not_allowed(stream, message, "GET, PUT, PATCH, DELETE");
         return;
     }
     res = nef_res_find(NEF_RES_MBS_PP, seg1);

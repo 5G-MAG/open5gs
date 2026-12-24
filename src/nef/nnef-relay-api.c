@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "nnef-request.h"
 #include "nnef-relay-api.h"
 #include "sbi-path.h"
 
@@ -543,7 +544,7 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
             cJSON_free(text);
             cJSON_Delete(array);
         } else {
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+            nef_relay_send_method_not_allowed(stream, message, "GET, POST");
         }
         return;
     }
@@ -585,7 +586,7 @@ void nef_api_handle_request(const nef_api_t *api, ogs_sbi_stream_t *stream,
         if (mapped)
             cJSON_free(mapped);
     } else {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+        nef_relay_send_method_not_allowed(stream, message, "GET, PUT, PATCH, DELETE");
     }
 }
 
@@ -778,7 +779,7 @@ void nef_api_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
         return;
     }
     if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", message->h.method, NULL);
+        nef_relay_send_method_not_allowed(stream, message, "POST");
         return;
     }
 

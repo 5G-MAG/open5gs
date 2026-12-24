@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "nnef-request.h"
 #include "nnef-groupmsg.h"
 #include "nnef-relay-api.h"
 #include "nnef-area.h"
@@ -963,14 +964,14 @@ void nef_groupmsg_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
         else if (!strcmp(method, OGS_SBI_HTTP_METHOD_GET))
             collection_get(stream);
         else
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+            nef_relay_send_method_not_allowed(stream, message, "GET, POST");
         break;
 
     case NEF_GM_ROUTE_DELIVERY:
         res = nef_res_find(NEF_RES_GROUP_MSG, seg1);
         if (strcmp(method, OGS_SBI_HTTP_METHOD_GET) && strcmp(method, OGS_SBI_HTTP_METHOD_PATCH) &&
             strcmp(method, OGS_SBI_HTTP_METHOD_DELETE)) {
-            send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", method, NULL);
+            nef_relay_send_method_not_allowed(stream, message, "GET, PATCH, DELETE");
         } else if (!ready(res)) {
             send_error(stream, message, OGS_SBI_HTTP_STATUS_NOT_FOUND, "Not found", message->h.uri, NULL);
         } else if (!nef_af_is_authorized(res->af_id)) {
@@ -1212,7 +1213,7 @@ void nef_groupmsg_handle_notification(ogs_sbi_stream_t *stream, ogs_sbi_message_
         return;
     }
     if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", message->h.method, NULL);
+        nef_relay_send_method_not_allowed(stream, message, "POST");
         return;
     }
     res = nef_res_find(NEF_RES_GROUP_MSG, id);
@@ -1261,7 +1262,7 @@ void nef_groupmsg_handle_object_request(ogs_sbi_stream_t *stream, ogs_sbi_messag
     ogs_assert(stream);
 
     if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_GET)) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", message->h.method, NULL);
+        nef_relay_send_method_not_allowed(stream, message, "GET");
         return;
     }
     res = nef_res_find(NEF_RES_GROUP_MSG, message->h.resource.component[0]);

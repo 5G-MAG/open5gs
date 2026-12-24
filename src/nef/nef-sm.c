@@ -26,6 +26,7 @@
 #include "nnef-pp.h"
 #include "nnef-groupmsg.h"
 #include "nnef-oauth2.h"
+#include "nnef-request.h"
 
 void nef_state_initial(ogs_fsm_t *s, nef_event_t *e)
 {
@@ -134,6 +135,14 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
              * Basis: 3GPP TS 29.522 V19.7.0, clause 6.
              */
             if (nef_oauth2_reject(stream, request))
+                break;
+
+            /*
+             * A request that the NEF cannot take as such (a GET that accepts no JSON, a body without Content-Length, more requests than
+             * the configured rate) is refused before any API sees it.
+             * Basis: 3GPP TS 29.522 V19.7.0, clause 5.29.7.1.
+             */
+            if (nef_request_reject(stream, request))
                 break;
 
             rv = ogs_sbi_parse_header(&message, &request->h);

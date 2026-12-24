@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "nnef-request.h"
 #include "nnef-tmgi.h"
 #include "nnef-session.h"
 #include "sbi-path.h"
@@ -390,7 +391,7 @@ void nef_tmgi_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
         return;
     }
     if (strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
-        send_error(stream, message, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, "Invalid HTTP method", message->h.method, NULL);
+        nef_relay_send_method_not_allowed(stream, message, "POST");
         return;
     }
 
