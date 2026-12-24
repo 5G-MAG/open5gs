@@ -1100,16 +1100,30 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
     }
 
     pdr->qer = NULL;
+    pdr->qer_shared = NULL;
 
-    if (message->qer_id.presence) {
-        qer = ogs_pfcp_qer_find_or_add(sess, message->qer_id.u32);
+    /* The QER IDs are the list of the QERs of the PDR: the first is its own QER and the second the one that it shares.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
+    for (i = 0; i < OGS_ARRAY_SIZE(message->qer_id); i++) {
+        if (!message->qer_id[i].presence)
+            continue;
+        qer = ogs_pfcp_qer_find_or_add(sess, message->qer_id[i].u32);
         if (!qer) {
             ogs_error("ogs_pfcp_qer_find_or_add() failed");
             *cause_value = OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE;
             *offending_ie_value = OGS_PFCP_QER_ID_TYPE;
             return NULL;
         }
-        ogs_pfcp_pdr_associate_qer(pdr, qer);
+        if (!pdr->qer) {
+            ogs_pfcp_pdr_associate_qer(pdr, qer);
+        } else if (!pdr->qer_shared) {
+            ogs_pfcp_pdr_associate_shared_qer(pdr, qer);
+        } else {
+            ogs_error("PDR[%d] has more QERs than the two that it can hold", pdr->id);
+            *cause_value = OGS_PFCP_CAUSE_RULE_CREATION_MODIFICATION_FAILURE;
+            *offending_ie_value = OGS_PFCP_QER_ID_TYPE;
+            return NULL;
+        }
     }
 
     // IP Multicast Addressing Info in PDI IE

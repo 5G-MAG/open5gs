@@ -2215,6 +2215,74 @@ def t_sdf_filter_selects_the_flow():
         U.delete(s)
 
 
+def sdf_flow_pdr_qers(n, precedence, dport, qer_ids, te=b'\x01'):
+    """The Create PDR of a flow whose PDR is associated with a list of QERs (one QER ID IE for each)."""
+    pdi = [ie(T_SRC_IF, b'\x01'), ie(T_TE_ID, te), sdf('permit out 17 from 10.46.0.1 to 232.1.1.1 %d' % dport)]
+    return ie(T_CREATE_PDR, [ie(T_PDR_ID, struct.pack('>H', n)), ie(T_PRECEDENCE, struct.pack('>I', precedence)), ie(T_PDI, pdi),
+                             ie(T_FAR_ID, struct.pack('>I', n))] + [ie(T_QER_ID, struct.pack('>I', q)) for q in qer_ids])
+
+
+def shared_qer(qer_id, mbr_kbps):
+    """A Create QER with no QFI whose Maximum Bitrate is the Session-AMBR, for the PDRs of several flows to share."""
+    kbps = struct.pack('>Q', mbr_kbps)[3:]
+    return ie(T_CREATE_QER, [ie(T_QER_ID, struct.pack('>I', qer_id)), ie(T_GATE, b'\x00'), ie(T_MBR, kbps + kbps)])
+
+
+def tunnel_packets_passed(r, ports, payload):
+    """Sends one packet for each of the group ports into the session's ingress tunnel; the number that reached the N3mb group."""
+    lit = created_te(r)[T_LIT]
+    lst = N3mbListener(mc_group_of(r))
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for dport in ports:
+            sk.sendto(ip_packet(dport=dport, payload=payload), (socket.inet_ntoa(lit[3:7]), struct.unpack('>H', lit[1:3])[0]))
+        sk.close()
+        time.sleep(0.5)
+        return sum(1 for p in lst.packets() if b'mbs-data' in p)
+    finally:
+        lst.close()
+
+
+@test
+def t_shared_qer_is_one_maximum_bitrate_for_the_pdrs_that_name_it():
+    """TS 29.244 V19.6.0 cl. 7.5.2.2, QER ID: "Several IEs within the same IE type may be present to represent a list of QERs to
+    be associated to the PDR."; cl. 7.5.4.2: "this IE shall contain the list of all the QER IDs to be associated to the PDR."; cl.
+    7.5.2.5, Maximum Bitrate: "the Session-AMBR, for a QER that is referenced by all the PDRs of the non-GBR QoS flows of a PDU
+    session". Two flows with their own QER and one that they share, of 1 kbps (a burst of two packets of 1028 octets in the
+    averaging window): the packets of both flows together are limited, not each flow."""
+    payload = b'mbs-data' + bytes(992)
+    r = U.establish([node_id(), fseid(0xf1a1), sdf_flow_pdr(1, 100, 5000), far(), qer(),
+                     ie(T_CREATE_TE, [ie(T_TE_ID, b'\x01'), lit_choose()]), n4mb_ctrl(flags=0x01)])
+    s = accepted(r, 'session with one flow')
+    try:
+        # the second flow comes with the QER that both share; the first one names it with an Update PDR that lists all its QERs
+        m = modify(s, sdf_flow_pdr_qers(2, 50, 6000, (2, 3)), far(far_id=2), qer(qer_id=2, qfi=2, indications=1), shared_qer(3, 1),
+                   update_pdr(1, qer_id=1, extra=(ie(T_QER_ID, struct.pack('>I', 3)),)))
+        assert m and cause(m) == CAUSE_ACCEPTED, '%s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        passed = tunnel_packets_passed(r, [5000] * 3 + [6000] * 3, payload)
+        assert passed == 2, '%d of 6 packets passed the QER that both flows share (2 expected, not 2 for each flow)' % passed
+
+        # a QER that nobody creates, and more QERs than a PDR holds, are refused
+        m = modify(s, update_pdr(1, qer_id=1, extra=(ie(T_QER_ID, struct.pack('>I', 9)),)))
+        assert m and cause(m) == CAUSE_MANDATORY_INCORRECT and offending(m) == T_QER_ID, \
+            'unknown shared QER: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        m = modify(s, update_pdr(1, qer_id=1, extra=(ie(T_QER_ID, struct.pack('>I', 2)), ie(T_QER_ID, struct.pack('>I', 3)))))
+        assert m and cause(m) == CAUSE_RULE_FAILURE and offending(m) == T_QER_ID, \
+            'three QERs: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        # the QER that the PDRs share is not removed while they name it
+        m = modify(s, ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', 3))]))
+        assert m and cause(m) == CAUSE_RULE_FAILURE and offending(m) == T_QER_ID, \
+            'removal of a shared QER in use: %s/%s' % (cause(m) if m else None, offending(m) if m else None)
+
+        # with the lists of the QERs of both PDRs back to their own QER, the shared QER can go and the flows are not limited
+        m = modify(s, update_pdr(1, qer_id=1), update_pdr(2, qer_id=2), ie(T_REMOVE_QER, [ie(T_QER_ID, struct.pack('>I', 3))]))
+        assert m and cause(m) == CAUSE_ACCEPTED, '%s/%s' % (cause(m) if m else None, offending(m) if m else None)
+        passed = tunnel_packets_passed(r, [5000] * 3 + [6000] * 3, payload)
+        assert passed == 6, '%d of 6 packets passed without the shared QER' % passed
+    finally:
+        U.delete(s)
+
+
 @test
 def t_sdf_filter_that_cannot_be_compiled():
     """A flow description that is not valid is a semantically incorrect IE (cl. 7.6.8); the daemon must not stop."""

@@ -509,9 +509,17 @@ void ogs_pfcp_build_create_pdr(
         message->urr_id[i].u32 = pdr->urr[i]->id;
     }
 
+    /* the list of the QERs of the PDR: its own, then the one that it shares.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.2. */
     if (pdr->qer) {
-        message->qer_id.presence = 1;
-        message->qer_id.u32 = pdr->qer->id;
+        message->qer_id[0].presence = 1;
+        message->qer_id[0].u32 = pdr->qer->id;
+    }
+    if (pdr->qer_shared) {
+        int n = pdr->qer ? 1 : 0;
+
+        message->qer_id[n].presence = 1;
+        message->qer_id[n].u32 = pdr->qer_shared->id;
     }
 
     // IP Multicast Addressing Info in PDI IE, one for each flow of the PDR. The IEs are encoded as TS 29.244 V18.10.0 figures

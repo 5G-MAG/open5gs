@@ -242,6 +242,9 @@ typedef struct ogs_pfcp_pdr_s {
     ogs_pfcp_urr_t          *urr[OGS_MAX_NUM_OF_URR];
 
     ogs_pfcp_qer_t          *qer;
+    /* The second QER of the PDR, one that other PDRs refer to as well (the QER of the Session-AMBR, which all the PDRs of the non-GBR QoS
+     * flows of a PDU session or an MBS session share). TS 29.244 V19.6.0, clause 7.5.2.2: a PDR may be associated with a list of QERs. */
+    ogs_pfcp_qer_t          *qer_shared;
 
     int                     num_of_flow;
     struct {
@@ -630,6 +633,8 @@ void ogs_pfcp_pdr_reorder_by_precedence(
 void ogs_pfcp_pdr_associate_far(ogs_pfcp_pdr_t *pdr, ogs_pfcp_far_t *far);
 void ogs_pfcp_pdr_associate_urr(ogs_pfcp_pdr_t *pdr, ogs_pfcp_urr_t *urr);
 void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
+/* The QER that the PDR shares with others, in addition to its own; NULL ends the association */
+void ogs_pfcp_pdr_associate_shared_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer);
 void ogs_pfcp_pdr_remove(ogs_pfcp_pdr_t *pdr);
 
 /* The next free IP Multicast Addressing Info of the PDR (zeroed), or NULL when the PDR has all of them */

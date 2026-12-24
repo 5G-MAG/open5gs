@@ -401,6 +401,9 @@ def get_cells(cells):
         tlv_more = "7"
     if ie_type == 'URR ID' and comment.find('Several IEs within the same IE type may be present') != -1:
         tlv_more = "7"
+    # TS 29.244 table 7.5.2.2-1: "Several IEs within the same IE type may be present to represent a list of QERs to be associated to the PDR"
+    if ie_type == 'QER ID' and comment.find('Several IEs within the same IE type may be present') != -1:
+        tlv_more = "7"
 
     if int(tlv_more) > int(type_list[ie_type]["max_tlv_more"]):
         type_list[ie_type]["max_tlv_more"] = tlv_more
@@ -608,6 +611,9 @@ else:
 
                         # TS 29.244 table 7.5.4.2-1: several URR IDs of a PDR may be updated (those of Create PDR may be several)
                         if ie_name == "Update PDR" and cells["ie_type"] == "URR ID":
+                            cells["tlv_more"] = "7"
+                        # TS 29.244 table 7.5.4.2-1: the QER ID "shall contain the list of all the QER IDs to be associated to the PDR"
+                        if ie_name == "Update PDR" and cells["ie_type"] == "QER ID":
                             cells["tlv_more"] = "7"
 
                         ies.append(cells)

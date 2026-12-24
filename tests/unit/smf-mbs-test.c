@@ -1598,8 +1598,8 @@ static void test_per_flow_user_plane(void)
                     req->create_qer[i].qer_indications.len == 1 &&
                     (*(uint8_t *)req->create_qer[i].qer_indications.data & 0x01));
             /* the PDR refers to its own QER and FAR, to the endpoint */
-            CHECK(req->create_pdr[i].qer_id.presence && req->create_qer[i].qer_id.presence &&
-                    req->create_pdr[i].qer_id.u32 == req->create_qer[i].qer_id.u32);
+            CHECK(req->create_pdr[i].qer_id[0].presence && req->create_qer[i].qer_id.presence &&
+                    req->create_pdr[i].qer_id[0].u32 == req->create_qer[i].qer_id.u32);
             CHECK(req->create_pdr[i].far_id.presence && req->create_far[i].far_id.presence &&
                     req->create_pdr[i].far_id.u32 == req->create_far[i].far_id.u32);
             CHECK(req->create_pdr[i].pdi.traffic_endpoint_id.presence &&
@@ -2259,7 +2259,7 @@ static void test_update(void)
             CHECK(req->create_pdr[0].pdr_id.presence && req->create_pdr[0].pdr_id.u16 == update.flow_change.added[0]->id);
             CHECK(req->create_pdr[0].precedence.presence);
             CHECK(req->create_pdr[0].far_id.presence && req->create_pdr[0].far_id.u32 == req->create_far[0].far_id.u32);
-            CHECK(req->create_pdr[0].qer_id.presence && req->create_pdr[0].qer_id.u32 == req->create_qer[0].qer_id.u32);
+            CHECK(req->create_pdr[0].qer_id[0].presence && req->create_pdr[0].qer_id[0].u32 == req->create_qer[0].qer_id.u32);
             CHECK(req->create_far[0].apply_action.presence);
         }
     }

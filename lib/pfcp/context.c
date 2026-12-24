@@ -1733,6 +1733,13 @@ void ogs_pfcp_pdr_associate_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
     pdr->qer = qer;
 }
 
+void ogs_pfcp_pdr_associate_shared_qer(ogs_pfcp_pdr_t *pdr, ogs_pfcp_qer_t *qer)
+{
+    ogs_assert(pdr);
+
+    pdr->qer_shared = qer;
+}
+
 ogs_pfcp_ip_multicast_addressing_info_t *ogs_pfcp_pdr_add_ip_multicast_addressing_info(ogs_pfcp_pdr_t *pdr)
 {
     ogs_pfcp_ip_multicast_addressing_info_t *info = NULL;
@@ -2375,12 +2382,18 @@ ogs_pfcp_qer_t *ogs_pfcp_qer_find_or_add(
 void ogs_pfcp_qer_remove(ogs_pfcp_qer_t *qer)
 {
     ogs_pfcp_sess_t *sess = NULL;
+    ogs_pfcp_pdr_t *pdr = NULL;
 
     ogs_assert(qer);
     sess = qer->sess;
     ogs_assert(sess);
 
     ogs_list_remove(&sess->qer_list, qer);
+
+    /* a PDR that shared the QER is no longer associated with it */
+    ogs_list_for_each(&sess->pdr_list, pdr)
+        if (pdr->qer_shared == qer)
+            pdr->qer_shared = NULL;
 
     if (qer->id_node)
         ogs_pool_free(&qer->sess->qer_id_pool, qer->id_node);

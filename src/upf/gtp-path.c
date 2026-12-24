@@ -193,6 +193,20 @@ static bool far_buffers_pdr(const ogs_pfcp_pdr_t *pdr)
     return false;
 }
 
+/* Whether the QER that the PDR shares with other PDRs keeps the downlink packet from passing: its gate is closed, or the packet is above
+ * its Maximum Bitrate, which is the Session-AMBR for the QER that all the PDRs of the non-GBR QoS flows refer to.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.5. */
+static bool shared_qer_blocks(const ogs_pfcp_pdr_t *pdr, uint32_t octets)
+{
+    ogs_pfcp_qer_t *qer = pdr->qer_shared;
+
+    if (!qer)
+        return false;
+    if (qer->gate_status.downlink == OGS_PFCP_GATE_CLOSE)
+        return true;
+    return !ogs_pfcp_qer_rate_allow(qer, true, octets, ogs_get_monotonic_time(), upf_self()->qer_averaging_window);
+}
+
 void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t *mbs_sess)
 {
     upf_sess_t *sess = NULL;
@@ -307,6 +321,13 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
         return;
     }
 
+    /* The QER that the PDR shares with the PDRs of the other non-GBR flows (the Session-AMBR) bounds the packet as its own QER does */
+    if (!sess && shared_qer_blocks(pdr, recvbuf->len)) {
+        ogs_debug("MBS data discarded: the QER of the Session-AMBR gates or limits it");
+        ogs_pkbuf_free(recvbuf);
+        return;
+    }
+
     /* TS 29.244 clause 5.4.2 and 8.2.7: a closed downlink gate of the QER drops the packet */
     if (pdr->qer && pdr->qer->gate_status.downlink == OGS_PFCP_GATE_CLOSE) {
         ogs_debug("DL packet dropped, the gate of QER[%d] is closed", pdr->qer->id);
@@ -317,6 +338,12 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
     /* TS 29.244 clause 7.5.2.5: the maximum bit rate of the QER is enforced, a packet above it is dropped */
     if (sess && pdr->qer && !ogs_pfcp_qer_rate_allow(pdr->qer, true, recvbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window)) {
         ogs_debug("DL packet dropped, QER[%d] is above its maximum bit rate", pdr->qer->id);
+        ogs_pkbuf_free(recvbuf);
+        return;
+    }
+
+    if (sess && shared_qer_blocks(pdr, recvbuf->len)) {
+        ogs_debug("DL packet dropped, the shared QER[%d] gates or limits it", pdr->qer_shared->id);
         ogs_pkbuf_free(recvbuf);
         return;
     }
@@ -448,6 +475,12 @@ static void n19mb_forward(upf_sess_t *sess, ogs_pfcp_pdr_t *pdr, ogs_pkbuf_t *pk
      * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.5. */
     if (pdr->qer && !ogs_pfcp_qer_rate_allow(pdr->qer, true, pkbuf->len, ogs_get_monotonic_time(), upf_self()->qer_averaging_window)) {
         ogs_debug("MBS data dropped, QER[%d] is above its maximum bit rate", pdr->qer->id);
+        ogs_pkbuf_free(pkbuf);
+        return;
+    }
+
+    if (shared_qer_blocks(pdr, pkbuf->len)) {
+        ogs_debug("MBS data dropped, the shared QER[%d] gates or limits it", pdr->qer_shared->id);
         ogs_pkbuf_free(pkbuf);
         return;
     }
