@@ -24,6 +24,7 @@
 #include "mbs-nas.h"
 #include "mbs-join.h"
 #include "pdu-chf.h"
+#include "mbs-aoi.h"
 
 #include "ipfw/ipfw2.h"
 
@@ -844,6 +845,17 @@ int gsm_handle_pdu_session_modification_request(
                                 smf_ue->supi, sess->psi, mbs_sess->index);
                         continue;
                     }
+                }
+                /* A UE outside the MBS service area of a local multicast MBS session is refused, and the reject names the area.
+                 * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.3.2. */
+                if (mbs_sess && mbs_nas_session_info->operation == SMF_MBS_NAS_OPERATION_JOIN &&
+                        smf_mbs_sess_is_local(mbs_sess) &&
+                        !smf_mbs_sess_covers_location(mbs_sess, &sess->nr_tai, &sess->nr_cgi)) {
+                    mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                    mbs_nas_session_info->service_area = mbs_sess->mbs_service_area;
+                    ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the UE is outside of its MBS service area",
+                            smf_ue->supi, sess->psi, mbs_sess->index);
+                    continue;
                 }
                 if (!mbs_sess) {
                     /* TS 23.247 V18.8.0 cl.7.2.1.3 step 2's own "[Conditional]"
