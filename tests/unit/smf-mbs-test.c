@@ -15924,6 +15924,79 @@ static void test_context_status_consumer_waits(void)
     cons_env_end();
 }
 
+/* Case f3a091cd5919 (the discovery of the MB-SMF for a join), and the clause that it is made from.
+ * TS 23.247 V19.3.0 clause 7.2.4.2.1: "The SMF should provide the TAI where the UE is located as input for the MB-SMF discovery."
+ * The UE that joins a multicast MBS session of another MB-SMF makes the SMF discover that MB-SMF: with the MBS Session ID, and with the TAI
+ * where the UE is when the SMF holds one (a TAC of 0 is no location), so that the NRF can take the service areas of the profiles into account. */
+static int discovery_count;
+static bool discovery_has_tai;
+static ogs_5gs_tai_t discovery_tai;
+static bool discovery_has_session;
+
+static bool cons_starter_discovery(smf_mbs_ctx_cons_t *cons)
+{
+    ogs_sbi_discovery_option_t *option = smf_mbs_ctx_cons_discovery_option(cons);
+
+    discovery_count++;
+    discovery_has_session = option && option->mbs_session_id_list;
+    discovery_has_tai = option && option->tai_presence;
+    if (discovery_has_tai)
+        discovery_tai = option->tai;
+    if (option)
+        ogs_sbi_discovery_option_free(option);
+    return true;
+}
+
+static void test_f3a091cd5919_the_discovery_of_the_mb_smf_has_the_tai_of_the_ue(void)
+{
+    ogs_tmgi_t tmgi;
+    smf_ue_t *smf_ue;
+    smf_sess_t *sess;
+    smf_mbs_ctx_cons_t *cons;
+    uint8_t container[MBS_JOIN_ENTRY_LEN];
+    int round;
+
+    cons_env_begin();
+    cons_drain_events();
+    cons_forget("AF0EE0");
+    cons_forget("AF0EE1");
+    join_stream_init();
+    smf_mbs_ctx_cons_set_starter(cons_starter_discovery);
+
+    for (round = 0; round < 2; round++) {
+        const char *service_id = round ? "AF0EE1" : "AF0EE0";
+
+        sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+        smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+        join_cache_subscription(sess, JOIN_DATA_A_ONLY);
+        ogs_plmn_id_build(&sess->nr_tai.plmn_id, 1, 1, 2);
+        sess->nr_tai.tac.v = round ? 0 : 0x000102;
+        discovery_count = 0;
+        discovery_has_tai = false;
+        memset(&discovery_tai, 0, sizeof(discovery_tai));
+
+        establishment_ready(sess);
+        establishment_take(sess, container, join_entry(container, service_id, MBS_JOIN_OPERATION_JOIN));
+        CHECK(discovery_count == 1 && discovery_has_session);
+        if (round == 0) {
+            CHECK(discovery_has_tai && discovery_tai.tac.v == 0x000102 &&
+                    memcmp(&discovery_tai.plmn_id, &sess->nr_tai.plmn_id, sizeof(discovery_tai.plmn_id)) == 0);
+        } else {
+            CHECK(!discovery_has_tai);
+        }
+
+        make_tmgi_for_test(&tmgi, service_id);
+        cons = smf_mbs_ctx_cons_find_by_tmgi(&tmgi);
+        if (cons)
+            smf_mbs_ctx_cons_remove(cons);
+        smf_ue_remove(smf_ue);
+    }
+
+    smf_mbs_ctx_cons_set_starter(NULL);
+    cons_drain_events();
+    cons_env_end();
+}
+
 /* A PDU SESSION MODIFICATION REQUEST with a Requested MBS container (the join of \p join_id, then the leave of \p leave_id;
  * either NULL) and the Requested QoS rules and QoS flow descriptions given (NULL: absent) */
 static int mixed_request(smf_sess_t *sess, const char *join_id, const char *leave_id, const uint8_t *rules, int rules_length,
@@ -20369,6 +20442,7 @@ int main(void)
     test_context_status_consumer_stand_in();
     test_context_status_consumer_join();
     test_context_status_consumer_waits();
+    test_f3a091cd5919_the_discovery_of_the_mb_smf_has_the_tai_of_the_ue();
     test_context_status_consumer_renewal();
     test_context_update_consumer_9227ba0db24f();
     test_join_gives_the_service_area();

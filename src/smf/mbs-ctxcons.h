@@ -82,6 +82,8 @@ typedef struct smf_mbs_ctx_cons_s {
 
     char *key;                      /* last segment of the notification URI: tells which context a notification is of */
     ogs_tmgi_t tmgi;                /* the multicast MBS session */
+    bool has_tai;
+    ogs_5gs_tai_t tai;              /* the TAI where the UE was that made the SMF discover the MB-SMF, when the SMF held one */
     smf_mbs_cons_state_e state;
     ogs_timer_t *timer;
     uint32_t serial;                /* of the timer: tells a stale expiry */
@@ -120,9 +122,9 @@ smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_find_by_id(ogs_pool_id_t id);
 smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_find_by_key(const char *key);
 smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_find_by_tmgi(const ogs_tmgi_t *tmgi);
 
-/* The context of the multicast MBS session \p tmgi: the one there is, or a new one, for which the MB-SMF is discovered and the
- * subscription made. NULL if it cannot be made at all. */
-smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_get(const ogs_tmgi_t *tmgi);
+/* The context of the multicast MBS session \p tmgi: the one there is, or a new one, for which the MB-SMF is discovered (with \p tai,
+ * the TAI where the UE is, when it is not NULL) and the subscription made. NULL if it cannot be made at all. */
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_get(const ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai);
 
 /* A context, as it is when it is created and before anything is sent (what smf_mbs_ctx_cons_get() starts with) */
 smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_add(const ogs_tmgi_t *tmgi);
@@ -178,6 +180,8 @@ void smf_mbs_ctx_cons_set_unsubscribe_sender(smf_mbs_ctx_cons_unsubscribe_sender
  * SMF's own. Returns false when no subscription could be started. */
 typedef bool (*smf_mbs_ctx_cons_start_f)(smf_mbs_ctx_cons_t *cons);
 void smf_mbs_ctx_cons_set_starter(smf_mbs_ctx_cons_start_f starter);
+/* The discovery of the MB-SMF of the context at the NRF, to be freed by the caller; NULL if it cannot be built */
+ogs_sbi_discovery_option_t *smf_mbs_ctx_cons_discovery_option(smf_mbs_ctx_cons_t *cons);
 
 /* The PDU session \p sess_id joined the session (the UE is authorized by the caller); false if it had joined already */
 bool smf_mbs_ctx_cons_add_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id);

@@ -606,23 +606,37 @@ void smf_mbs_ctx_cons_set_starter(smf_mbs_ctx_cons_start_f f)
     starter = f;
 }
 
-/* The MB-SMF is discovered with the MBS session ID, and the subscription is sent to the one that is found. */
-static bool start_subscription(smf_mbs_ctx_cons_t *cons)
+/* The discovery of the MB-SMF of the context: the MBS session ID, and the TAI of the UE as input of the discovery when the SMF has it.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.2.1. */
+ogs_sbi_discovery_option_t *smf_mbs_ctx_cons_discovery_option(smf_mbs_ctx_cons_t *cons)
 {
     ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
     OpenAPI_mbs_session_id_t *id = NULL;
-    ogs_sbi_xact_t *xact = NULL;
-    int r;
 
     ogs_assert(option);
     id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(&cons->tmgi), NULL, NULL);
     if (!ogs_sbi_discovery_option_set_mbs_session_id(option, id)) {
         OpenAPI_mbs_session_id_free(id);
         ogs_sbi_discovery_option_free(option);
+        return NULL;
+    }
+    OpenAPI_mbs_session_id_free(id);
+    if (cons->has_tai)
+        ogs_sbi_discovery_option_set_tai(option, &cons->tai);
+    return option;
+}
+
+/* The MB-SMF is discovered with the MBS session ID, and the subscription is sent to the one that is found. */
+static bool start_subscription(smf_mbs_ctx_cons_t *cons)
+{
+    ogs_sbi_discovery_option_t *option = smf_mbs_ctx_cons_discovery_option(cons);
+    ogs_sbi_xact_t *xact = NULL;
+    int r;
+
+    if (!option) {
         fail(cons, "the MBS session ID cannot be put in a discovery");
         return false;
     }
-    OpenAPI_mbs_session_id_free(id);
 
     xact = ogs_sbi_xact_add(cons->id, &cons->sbi, OpenAPI_service_name_nmbsmf_mbssession, option,
             (ogs_sbi_build_f)build_subscribe_cb, cons, NULL);
@@ -681,7 +695,7 @@ static bool expired(const smf_mbs_ctx_cons_t *cons)
     return cons->expiry_time && ogs_sbi_time_from_string(&t, cons->expiry_time) && t <= ogs_time_now();
 }
 
-smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_get(const ogs_tmgi_t *tmgi)
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_get(const ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai)
 {
     smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(tmgi);
 
@@ -697,6 +711,10 @@ smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_get(const ogs_tmgi_t *tmgi)
     cons = smf_mbs_ctx_cons_add(tmgi);
     if (!cons)
         return NULL;
+    if (tai) {
+        cons->tai = *tai;
+        cons->has_tai = true;
+    }
     start(cons);
     return cons;
 }
@@ -1254,13 +1272,14 @@ unsigned int smf_mbs_ctx_cons_num_joined_by(ogs_pool_id_t sess_id)
 /* The PDU sessions that wait for a context */
 
 /* a join of a TMGI that the SMF holds no session of: the one of another MB-SMF, if it has one */
-static smf_mbs_ctx_cons_t *remote_for_join(const smf_mbs_nas_session_info_t *info)
+static smf_mbs_ctx_cons_t *remote_for_join(const smf_mbs_nas_session_info_t *info, const smf_sess_t *sess)
 {
     if (!info->recognized || info->operation != SMF_MBS_NAS_OPERATION_JOIN)
         return NULL;
     if (smf_mbs_sess_find_by_tmgi((ogs_tmgi_t *)&info->tmgi))
         return NULL;
-    return smf_mbs_ctx_cons_get(&info->tmgi);
+    /* a TAC of 0 is no location */
+    return smf_mbs_ctx_cons_get(&info->tmgi, sess->nr_tai.tac.v ? &sess->nr_tai : NULL);
 }
 
 void smf_mbs_ctx_cons_start_for_establishment(smf_sess_t *sess)
@@ -1270,7 +1289,7 @@ void smf_mbs_ctx_cons_start_for_establishment(smf_sess_t *sess)
     ogs_assert(sess);
 
     ogs_list_for_each(&sess->mbs_join_request_list, info) {
-        smf_mbs_ctx_cons_t *cons = remote_for_join(info);
+        smf_mbs_ctx_cons_t *cons = remote_for_join(info, sess);
         smf_mbs_cons_waiter_t *waiter = NULL;
 
         if (!cons || cons->state != SMF_MBS_CONS_PENDING)
@@ -1318,7 +1337,7 @@ bool smf_mbs_ctx_cons_park_modification(smf_sess_t *sess, const ogs_nas_5gs_mess
     smf_mbs_nas_parse_requested_mbs_container(
             (ogs_nas_requested_mbs_container_t *)&request->requested_mbs_container, &list);
     ogs_list_for_each(&list, info) {
-        smf_mbs_ctx_cons_t *cons = remote_for_join(info);
+        smf_mbs_ctx_cons_t *cons = remote_for_join(info, sess);
 
         if (cons && cons->state == SMF_MBS_CONS_PENDING) {
             pending = cons;
