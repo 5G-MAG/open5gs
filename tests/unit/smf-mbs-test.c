@@ -6431,6 +6431,363 @@ static void test_amf_set_id_has_ten_bits(void)
     ogs_sbi_nf_instance_remove(same_set);
 }
 
+/*
+ * The AMFs of a broadcast MBS session are discovered from its MBS service area.
+ */
+static int tai_creates;
+static bool tai_create_has_tai;
+static ogs_5gs_tai_t tai_create_tai;
+static smf_mbs_amf_t *tai_create_entry;
+static int tai_create_result;
+
+/* The ContextCreate sender of the real MB-SMF adds the entry that waits for the answer, for the TAI it discovers for */
+static int record_tai_create(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_5gs_tai_t tai;
+
+    tai_creates++;
+    tai_create_has_tai = mbs_sess->has_create_tai;
+    tai_create_tai = mbs_sess->create_tai;
+    CHECK(smf_sbi_mbs_create_tai(mbs_sess, &tai));
+    CHECK(tai.tac.v == mbs_sess->create_tai.tac.v);
+    if (tai_create_result != OGS_OK)
+        return tai_create_result;
+    tai_create_entry = smf_mbs_sess_amf_add(mbs_sess);
+    tai_create_entry->has_tai = true;
+    tai_create_entry->tai = tai;
+    return OGS_OK;
+}
+
+static ogs_sbi_nf_instance_t *add_amf_for_tacs(const char *id, const char *tac1, const char *tac2)
+{
+    ogs_sbi_nf_instance_t *nf_instance = add_amf_instance(id, 4, 3, "01", OpenAPI_nf_status_REGISTERED);
+    ogs_sbi_nf_info_t *nf_info = ogs_list_first(&nf_instance->nf_info_list);
+    const char *tacs[2] = { tac1, tac2 };
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        if (!tacs[i]) continue;
+        ogs_plmn_id_build(&nf_info->amf.nr_tai[nf_info->amf.num_of_nr_tai].plmn_id, 1, 1, 2);
+        nf_info->amf.nr_tai[nf_info->amf.num_of_nr_tai].tac = ogs_uint24_from_string_hexadecimal(tacs[i]);
+        nf_info->amf.num_of_nr_tai++;
+    }
+    return nf_instance;
+}
+
+/* The entry of a Create that the AMF answered with 201 Created */
+static smf_mbs_amf_t *answered_entry(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const char *ref, const char *instance)
+{
+    if (!amf)
+        amf = smf_mbs_sess_amf_add(mbs_sess);
+    amf->mbs_context_ref = ogs_strdup(ref);
+    amf->nf_instance_id = ogs_strdup(instance);
+    smf_mbs_amf_note_set(amf);
+    return amf;
+}
+
+static smf_mbs_sess_t *session_for_tacs(const char *tac1, const char *tac2)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+
+    if (mbs_sess)
+        mbs_sess->mbs_service_area = area_of_tacs(tac1, tac2);
+    return mbs_sess;
+}
+
+/* The first Create is for the first TAI of the area.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “2. The MB-SMF may use NRF to discover the AMF(s) supporting MBS based on the MBS service area and select the appropriate one(s).”
+ */
+static void test_1dfc6f56ec12_the_amf_is_discovered_for_a_tai_of_the_service_area(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000007", "000008");
+    smf_mbs_sess_t *no_area = new_broadcast_session();
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL && no_area != NULL);
+    if (!mbs_sess || !no_area) return;
+
+    /* the first TAI of the TAI list of the area */
+    CHECK(smf_mbs_sess_first_area_tai(mbs_sess, &tai));
+    CHECK(tai.tac.v == 7);
+    CHECK(smf_sbi_mbs_create_tai(mbs_sess, &tai) && tai.tac.v == 7);
+    /* the TAI of a Create for another one is that one */
+    mbs_sess->has_create_tai = true;
+    mbs_sess->create_tai.tac.v = 8;
+    CHECK(smf_sbi_mbs_create_tai(mbs_sess, &tai) && tai.tac.v == 8);
+    mbs_sess->has_create_tai = false;
+    /* a session whose area has no TAI has none: the AMF is not discovered for a TAI */
+    CHECK(!smf_mbs_sess_first_area_tai(no_area, &tai));
+    CHECK(!smf_sbi_mbs_create_tai(no_area, &tai));
+
+    /* the TAIs of the NCGI TAI list are TAIs of the area too, after those of the TAI list */
+    {
+        ogs_mbs_service_area_t *area = mbs_sess->mbs_service_area;
+        ogs_ncgi_tai_t *ncgi_tai = ogs_calloc(1, sizeof(*ncgi_tai));
+
+        ogs_plmn_id_build(&ncgi_tai->tai.plmn_id, 1, 1, 2);
+        ncgi_tai->tai.tac = ogs_strdup("000009");
+        area->ncgi_tai_list = ogs_calloc(1, sizeof(*area->ncgi_tai_list));
+        ogs_list_add(area->ncgi_tai_list, ncgi_tai);
+        CHECK(smf_mbs_sess_first_area_tai(mbs_sess, &tai) && tai.tac.v == 7);
+        while (!ogs_list_empty(area->tai_list)) {
+            ogs_tai_t *first = ogs_list_first(area->tai_list);
+            ogs_list_remove(area->tai_list, first);
+            ogs_tai_free(first);
+        }
+        CHECK(smf_mbs_sess_first_area_tai(mbs_sess, &tai) && tai.tac.v == 9);
+    }
+
+    smf_mbs_sess_release(mbs_sess);
+    smf_mbs_sess_release(no_area);
+}
+
+/* A TAI of the area that the AMF of the session does not serve is asked of the AMF that serves it, one Create at a time.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “The MB-SMF may use NRF to discover the AMF(s) supporting MBS based on the MBS service area and select the appropriate one(s).”
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “to the selected AMF(s) in parallel if the service type is broadcast service.”
+ */
+static void test_1dfc6f56ec12_a_tai_that_no_amf_of_the_session_serves_gets_a_create(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    smf_mbs_amf_t *a, *pending, *any, *unbound, *unknown;
+    ogs_sbi_nf_instance_t *amf_one, *amf_two, *amf_any;
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+    amf_two = add_amf_for_tacs("tai-amf-two", "000002", NULL);
+    amf_any = add_amf_for_tacs("tai-amf-any", NULL, NULL);
+
+    /* no entry: the first Create is the one that smf_mbs_create_first_context() sends, not one for another TAI */
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 0 && tai_creates == 0);
+
+    /* the entry of the first Create waits for its answer: one Create at a time */
+    pending = smf_mbs_sess_amf_add(mbs_sess);
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    smf_mbs_sess_amf_remove(mbs_sess, pending);
+
+    /* the AMF of the first Create serves TAC 1 only: TAC 2 has no AMF of the session */
+    a = answered_entry(mbs_sess, NULL, "31", "tai-amf-one");
+    CHECK(smf_mbs_sess_uncovered_tai(mbs_sess, &tai) && tai.tac.v == 2);
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 1);
+    CHECK(tai_creates == 1 && tai_create_has_tai && tai_create_tai.tac.v == 2);
+    CHECK(!mbs_sess->has_create_tai);
+    CHECK(tai_create_entry && tai_create_entry->has_tai && tai_create_entry->tai.tac.v == 2);
+    /* that Create waits for its answer: no other is sent */
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 0 && tai_creates == 1);
+
+    /* the AMF that serves TAC 2 answers: both TAIs have an AMF, nothing more is sent */
+    answered_entry(mbs_sess, tai_create_entry, "32", "tai-amf-two");
+    smf_mbs_amf_create_answered(mbs_sess, tai_create_entry);
+    CHECK(tai_creates == 1);
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    CHECK(mbs_sess->num_unserved_tais == 0);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 2);
+    smf_mbs_sess_amf_remove(mbs_sess, tai_create_entry);
+
+    /* an AMF whose profile lists no TAI serves any: nothing is asked of another AMF */
+    smf_mbs_sess_amf_remove(mbs_sess, a);
+    any = answered_entry(mbs_sess, NULL, "33", "tai-amf-any");
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    smf_mbs_sess_amf_remove(mbs_sess, any);
+
+    /* an entry that is bound to no instance, or to one that nothing is known of, is not taken to miss a TAI */
+    unbound = smf_mbs_sess_amf_add(mbs_sess);
+    unbound->mbs_context_ref = ogs_strdup("34");
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    smf_mbs_sess_amf_remove(mbs_sess, unbound);
+    unknown = answered_entry(mbs_sess, NULL, "35", "tai-amf-unknown");
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    smf_mbs_sess_amf_remove(mbs_sess, unknown);
+
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+    ogs_sbi_nf_instance_remove(amf_two);
+    ogs_sbi_nf_instance_remove(amf_any);
+}
+
+/* A TAI that no AMF of the NRF serves is asked for once, and not again.
+ *
+ * TS 29.571 V19.8.0 clause 5.9.4.5: “The TAI may be used e.g. to discover and select an AMF that serves NG-RAN nodes supporting the corresponding cells.”
+ */
+static void test_1dfc6f56ec12_a_tai_that_no_amf_serves_is_not_asked_for_again(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    ogs_sbi_nf_instance_t *amf_one, *amf_other;
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+    amf_other = add_amf_for_tacs("tai-amf-other", "000001", NULL);
+
+    answered_entry(mbs_sess, NULL, "36", "tai-amf-one");
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 1 && tai_creates == 1 && tai_create_tai.tac.v == 2);
+    /* the AMF of the NRF that answers does not serve TAC 2 either: that TAI stays without an AMF and the Create is not
+     * repeated for it */
+    answered_entry(mbs_sess, tai_create_entry, "37", "tai-amf-other");
+    smf_mbs_amf_create_answered(mbs_sess, tai_create_entry);
+    CHECK(mbs_sess->num_unserved_tais == 1 && mbs_sess->unserved_tai[0].tac.v == 2);
+    CHECK(tai_creates == 1);
+    CHECK(!smf_mbs_sess_uncovered_tai(mbs_sess, &tai));
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 0 && tai_creates == 1);
+    /* a TAI is noted once */
+    smf_mbs_sess_note_unserved_tai(mbs_sess, &tai_create_tai);
+    CHECK(mbs_sess->num_unserved_tais == 1);
+
+    /* a Create that cannot be sent leaves its TAI without an AMF; the TAIs after it are asked for */
+    smf_mbs_sess_amf_remove(mbs_sess, tai_create_entry);
+    mbs_sess->num_unserved_tais = 0;
+    tai_create_result = OGS_ERROR;
+    tai_creates = 0;
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 0);
+    CHECK(tai_creates == 1 && mbs_sess->num_unserved_tais == 1 && mbs_sess->unserved_tai[0].tac.v == 2);
+    CHECK(!mbs_sess->has_create_tai);
+    tai_create_result = OGS_OK;
+
+    /* the area changes: what was left without an AMF is asked for again, and the new TAI is asked for */
+    tai_creates = 0;
+    smf_mbs_sess_area_changed(mbs_sess);
+    CHECK(mbs_sess->num_unserved_tais == 0);
+    CHECK(tai_creates == 1 && tai_create_tai.tac.v == 2);
+
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+    ogs_sbi_nf_instance_remove(amf_other);
+}
+
+/* The service area is updated: the TAIs of the new area that no AMF of the session serves get a Create.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.3: “If the broadcast area is updated, the MB-SMF may use NRF to discover the AMF(s) based on the new broadcast area and select the appropriate one(s).”
+ */
+static void test_1dfc6f56ec12_the_new_service_area_gets_the_amfs_that_serve_it(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", NULL);
+    ogs_sbi_nf_instance_t *amf_one;
+    ogs_mbs_service_area_t *area;
+    ogs_5gs_tai_t tai;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+
+    answered_entry(mbs_sess, NULL, "38", "tai-amf-one");
+    /* the area has no TAI that the AMF does not serve */
+    smf_mbs_sess_area_changed(mbs_sess);
+    CHECK(tai_creates == 0);
+
+    /* the new area has TAC 5, which the AMF does not serve */
+    area = area_of_tacs("000001", "000005");
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = area;
+    CHECK(smf_mbs_sess_uncovered_tai(mbs_sess, &tai) && tai.tac.v == 5);
+    smf_mbs_sess_area_changed(mbs_sess);
+    CHECK(tai_creates == 1 && tai_create_has_tai && tai_create_tai.tac.v == 5);
+
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+}
+
+/* A Create for a TAI that another AMF of the session does not serve does not end the session when it fails: the session has
+ * its context in the AMF of the first Create.
+ *
+ * TS 23.247 V19.3.0 clause 7.3.1: “The MB-SMF may use NRF to discover the AMF(s) supporting MBS based on the MBS service area and select the appropriate one(s).”
+ */
+static void test_1dfc6f56ec12_a_create_for_another_tai_that_fails_keeps_the_session(void)
+{
+    smf_mbs_sess_t *mbs_sess = session_for_tacs("000001", "000002");
+    smf_mbs_amf_t *a, *more;
+    ogs_sbi_nf_instance_t *amf_one, *amf_two;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+
+    smf_mbs_set_context_create_sender(record_tai_create);
+    smf_mbs_set_amf_available_check(fake_amf_available);
+    amf_registered = true;
+    tai_creates = 0;
+    tai_create_result = OGS_OK;
+    amf_one = add_amf_for_tacs("tai-amf-one", "000001", NULL);
+    amf_two = add_amf_for_tacs("tai-amf-two", "000002", NULL);
+
+    a = answered_entry(mbs_sess, NULL, "39", "tai-amf-one");
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 1);
+    more = tai_create_entry;
+    CHECK(smf_mbs_amf_create_is_additional(mbs_sess, more));
+    CHECK(!smf_mbs_amf_create_is_additional(mbs_sess, a));
+
+    /* the Create is refused: its entry goes, the TAI stays without an AMF, the session does not wait for a context and no
+     * Create is sent again */
+    mbs_sess->broadcast_context_pending = false;
+    smf_mbs_amf_create_failed(mbs_sess, more);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 1 && ogs_list_first(&mbs_sess->amf_list) == a);
+    CHECK(!mbs_sess->broadcast_context_pending);
+    CHECK(mbs_sess->num_unserved_tais == 1 && mbs_sess->unserved_tai[0].tac.v == 2);
+    CHECK(tai_creates == 1);
+
+    /* the same when nothing answers it */
+    mbs_sess->num_unserved_tais = 0;
+    CHECK(smf_mbs_sess_create_more_contexts(mbs_sess) == 1 && tai_creates == 2);
+    more = tai_create_entry;
+    smf_mbs_namf_request_timed_out(mbs_sess, more);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 1);
+    CHECK(!mbs_sess->broadcast_context_pending);
+    CHECK(mbs_sess->num_unserved_tais == 1 && tai_creates == 2);
+
+    /* the AMF of the first Create loses its context: the context of the TAI that it served is created in another AMF */
+    mbs_sess->num_unserved_tais = 0;
+    more = answered_entry(mbs_sess, NULL, "40", "tai-amf-two");
+    tai_creates = 0;
+    CHECK(smf_mbs_amf_context_lost(mbs_sess, a) == OGS_OK);
+    CHECK(tai_creates == 1 && tai_create_has_tai && tai_create_tai.tac.v == 1);
+    CHECK(ogs_list_count(&mbs_sess->amf_list) == 2 && ogs_list_first(&mbs_sess->amf_list) == more);
+    CHECK(!mbs_sess->broadcast_context_pending);
+
+    /* a first Create that fails is asked for again after the operator's time, as before; one for another TAI is not */
+    while (!ogs_list_empty(&mbs_sess->amf_list))
+        smf_mbs_sess_amf_remove(mbs_sess, ogs_list_first(&mbs_sess->amf_list));
+    smf_mbs_set_context_create_sender(count_context_create);
+    smf_self()->has_mbs_context_retry_delay = true;
+    smf_self()->mbs_context_retry_delay = 1;
+    context_creates = 0;
+    more = smf_mbs_sess_amf_add(mbs_sess);
+    mbs_sess->broadcast_context_pending = true;
+    smf_mbs_amf_create_failed(mbs_sess, more);
+    CHECK(ogs_list_empty(&mbs_sess->amf_list));
+    CHECK(smf_mbs_context_retry_scheduled());
+    smf_mbs_context_retry_expired();            /* the time is over */
+    CHECK(context_creates == 1);
+    while (!ogs_list_empty(&mbs_sess->amf_list))
+        smf_mbs_sess_amf_remove(mbs_sess, ogs_list_first(&mbs_sess->amf_list));
+    mbs_sess->broadcast_context_pending = false;
+    smf_self()->has_mbs_context_retry_delay = false;
+
+    smf_mbs_set_amf_available_check(NULL);
+    smf_mbs_set_context_create_sender(NULL);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_sbi_nf_instance_remove(amf_one);
+    ogs_sbi_nf_instance_remove(amf_two);
+}
+
 /* TS 23.247 V18.8.0 cl. 7.1.1.2 step 11: "For broadcast communication, if no MBS FSA ID(s) have been received, the MB-SMF
  * selects MBS FSA ID(s) for the Broadcast MBS session based on local configuration." The configuration is smf.mbsFsaIds
  * (read from the test configuration: 00A001 and 00a002); TS 38.413 V18.8.0 cl. 9.3.5.3: at most 64 per MBS session. */
@@ -12038,6 +12395,11 @@ int main(void)
     test_amf_takeover();
     test_amf_alternative_from_nrf();
     test_amf_set_id_has_ten_bits();
+    test_1dfc6f56ec12_the_amf_is_discovered_for_a_tai_of_the_service_area();
+    test_1dfc6f56ec12_a_tai_that_no_amf_of_the_session_serves_gets_a_create();
+    test_1dfc6f56ec12_a_tai_that_no_amf_serves_is_not_asked_for_again();
+    test_1dfc6f56ec12_the_new_service_area_gets_the_amfs_that_serve_it();
+    test_1dfc6f56ec12_a_create_for_another_tai_that_fails_keeps_the_session();
     test_mb_upf_selection();
     test_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();

@@ -200,6 +200,13 @@ int smf_mbs_amf_context_lost(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
     ogs_warn("MBS session mbsSessionRef[%s]: the AMF instance [%s] holds no context mbsContextRef[%s] of it any more",
             mbs_sess->mbs_session_ref, amf->nf_instance_id, amf->mbs_context_ref ? amf->mbs_context_ref : "(none)");
     smf_mbs_sess_amf_remove(mbs_sess, amf);
+    /* the other AMFs of the session keep their contexts: the session waits for no context, and the TAIs that only the AMF
+     * that lost its context served are asked of another AMF
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.1. */
+    if (!ogs_list_empty(&mbs_sess->amf_list)) {
+        smf_mbs_sess_create_more_contexts(mbs_sess);
+        return OGS_OK;
+    }
     mbs_sess->broadcast_context_pending = true;
     return create_context_again(mbs_sess);
 }
@@ -271,6 +278,11 @@ int smf_mbs_amf_instance_lost(const char *nf_instance_id)
                     mbs_sess->mbs_session_ref, nf_instance_id);
             if (dropped)
                 mbs_sess->broadcast_context_pending = true;
+            /* the TAIs that only the AMF that is gone served are asked of another AMF, while the session has contexts in
+             * others
+             * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.1. */
+            if (dropped && !ogs_list_empty(&mbs_sess->amf_list) && amf_available_check())
+                smf_mbs_sess_create_more_contexts(mbs_sess);
             lost++;
         }
     }
@@ -314,8 +326,14 @@ void smf_mbs_namf_request_timed_out(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf
     /* A Create that nothing answered leaves no context: the entry waiting for it is dropped, as for any other failed
      * Create, and a session that waits for its context asks again; the time between the attempts is the SBI client
      * wait time of the operator. A request about an existing context keeps its entry. */
-    if (amf && !amf->mbs_context_ref)
+    if (amf && !amf->mbs_context_ref) {
+        /* a Create for a TAI that another AMF of the session does not serve: the TAI stays without an AMF */
+        if (smf_mbs_amf_create_is_additional(mbs_sess, amf)) {
+            smf_mbs_amf_create_failed(mbs_sess, amf);
+            return;
+        }
         smf_mbs_sess_amf_remove(mbs_sess, amf);
+    }
 
     if (!mbs_sess->broadcast_context_pending)
         return;
@@ -855,4 +873,11 @@ int smf_mbs_node_failed(ogs_pfcp_node_t *failed)
     }
 
     return sent;
+}
+
+int smf_mbs_context_create_send(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    return context_create_sender(mbs_sess);
 }

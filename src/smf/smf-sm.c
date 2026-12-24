@@ -1659,8 +1659,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         /* only an AMF that answered success is stored as a downstream node */
                         ogs_error("HTTP response error : %d",
                                 sbi_message.res_status);
-                        smf_mbs_sess_amf_remove(mbs_sess, mbs_amf);
-                        smf_mbs_context_create_failed(mbs_sess);
+                        smf_mbs_amf_create_failed(mbs_sess, mbs_amf);
                     }
                     break;
 

@@ -289,6 +289,10 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
  * request is outstanding or answered with "201 Created"). */
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess);
 
+/* The TAI of the MBS service area that the AMF of a ContextCreate is discovered for: mbs_sess->create_tai while the Create is
+ * for one that no AMF of the session serves, the first TAI of the area otherwise. False when the area has none. */
+bool smf_sbi_mbs_create_tai(const smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai);
+
 /* Namf_MBSBroadcast ContextRelease towards every AMF that has a context of the MBS session. Returns the number of
  * requests that could not be sent. */
 int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess);

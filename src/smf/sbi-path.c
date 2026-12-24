@@ -1738,9 +1738,24 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
 
 static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess);
 
+bool smf_sbi_mbs_create_tai(const smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(tai);
+
+    if (mbs_sess->has_create_tai) {
+        *tai = mbs_sess->create_tai;
+        return true;
+    }
+    return smf_mbs_sess_first_area_tai(mbs_sess, tai);
+}
+
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_amf_t *amf = NULL;
+    ogs_sbi_discovery_option_t *discovery_option = NULL;
+    ogs_5gs_tai_t tai;
+    bool has_tai;
     int r;
 
     ogs_assert(mbs_sess);
@@ -1749,9 +1764,22 @@ int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
      * AMF, so the AMF of the new context is discovered again. The slot is empty for the first Create. */
     mbs_bc_reset_cached_instance(mbs_sess);
 
+    /* The AMF is discovered from the MBS service area: it has to serve a TAI of the area, the first one for the first
+     * Create and, for a Create that follows, a TAI that no AMF of the session serves.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.1. */
+    has_tai = smf_sbi_mbs_create_tai(mbs_sess, &tai);
+    if (has_tai) {
+        discovery_option = ogs_sbi_discovery_option_new();
+        ogs_assert(discovery_option);
+        ogs_sbi_discovery_option_add_tai_list(discovery_option, &tai);
+    }
+
     amf = smf_mbs_sess_amf_add(mbs_sess);
+    amf->has_tai = has_tai;
+    if (has_tai)
+        amf->tai = tai;
     r = smf_sbi_old_discover_and_send(
-            OpenAPI_service_name_namf_mbs_bc, NULL,
+            OpenAPI_service_name_namf_mbs_bc, discovery_option,
             smf_namf_build_mbs_broadcast_context_create_request,
             mbs_sess, NULL, amf->id, amf);
     if (r != OGS_OK) {
@@ -1862,6 +1890,12 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
             failures++;
         }
     }
+
+    /* The service area changed: the AMFs are discovered again from the new area, so the TAIs of it that no AMF of the
+     * session serves get a context in the AMF that serves them.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.3. */
+    if (service_area)
+        smf_mbs_sess_area_changed(mbs_sess);
 
     return failures;
 }

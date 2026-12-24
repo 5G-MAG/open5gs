@@ -450,6 +450,10 @@ bool smf_namf_handle_mbs_broadcast_context_create_response(
         ogs_error("MBS Broadcast ContextCreate: the 201 has no content (mbsSessionId is mandatory)");
     }
 
+    /* the TAIs of the MBS service area that the AMFs of the session do not serve are asked of another AMF
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.1. */
+    smf_mbs_amf_create_answered(mbs_sess, amf);
+
     return true;
 }
 

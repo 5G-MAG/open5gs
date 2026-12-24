@@ -1010,6 +1010,11 @@ typedef struct smf_mbs_amf_s {
     /* A ContextUpdate that hands the context to an alternative AMF (noNgapSignallingInd true) has been sent and is not
      * answered yet. */
     bool takeover;
+
+    /* The Create of the entry was sent to an AMF that serves this TAI of the MBS service area, one that no other AMF of
+     * the session served (TS 23.247 V19.3.0 clause 7.3.1 step 2: the AMF(s) are discovered from the MBS service area). */
+    bool has_tai;
+    ogs_5gs_tai_t tai;
 } smf_mbs_amf_t;
 
 /* An N3mb DL tunnel of an NG-RAN node that wants the session by unicast transport (TS 23.247 V18.8.0 cl. 7.3.1 step
@@ -1093,6 +1098,14 @@ typedef struct smf_mbs_sess_s {
      * has an mbs_context_ref once its AMF answered the Namf_MBSBroadcast ContextCreate with "201 Created". */
     ogs_list_t amf_list;
     uint32_t next_amf_id;
+
+    /* The TAI of the MBS service area that the AMF of the next ContextCreate is discovered for (smf_mbs_sess_create_more_contexts()),
+     * and the TAIs for which no AMF was found: they are not asked for again. */
+    bool has_create_tai;
+    ogs_5gs_tai_t create_tai;
+#define SMF_MBS_MAX_UNSERVED_TAIS 32
+    ogs_5gs_tai_t unserved_tai[SMF_MBS_MAX_UNSERVED_TAIS];
+    int num_unserved_tais;
 
     /* The broadcast context of the session is to be created again: the AMF that held it is gone. Cleared when an AMF
      * answers the ContextCreate with 201 Created. */
@@ -1438,6 +1451,47 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm);
 smf_mbs_amf_t *smf_mbs_sess_amf_add(smf_mbs_sess_t *mbs_sess);
 smf_mbs_amf_t *smf_mbs_sess_amf_find(smf_mbs_sess_t *mbs_sess, uint32_t id);
 void smf_mbs_sess_amf_remove(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+
+/*
+ * The AMFs of a broadcast MBS session by the TAIs of its MBS service area (src/smf/mbs-amf-area.c; TS 23.247 V19.3.0
+ * clauses 7.3.1 and 7.3.3: the MB-SMF discovers the AMF(s) from the MBS service area and sends the ContextCreate to each of
+ * them). The first Create is for the first TAI of the area; once its AMF has answered, the TAIs that no AMF of the session
+ * serves are asked of another AMF, one Create at a time.
+ */
+
+/* The first TAI of the MBS service area of \p mbs_sess (the TAI list, then the NCGI TAI list); false when it has none */
+bool smf_mbs_sess_first_area_tai(const smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai);
+
+/* A TAI of the MBS service area that no AMF of the session serves and that was not found an AMF for. False while an entry is
+ * waiting for the answer of its Create, when the session has no entry, and when it has no such TAI. An entry serves a TAI when
+ * the NF profile of its AMF lists it (a profile with no TAI serves any), or when nothing is known of the AMF. */
+bool smf_mbs_sess_uncovered_tai(smf_mbs_sess_t *mbs_sess, ogs_5gs_tai_t *tai);
+
+/* No AMF is to be asked for \p tai any more */
+void smf_mbs_sess_note_unserved_tai(smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai);
+
+/* Sends the ContextCreate for the TAI that smf_mbs_sess_uncovered_tai() gives (mbs_sess->create_tai while the sender runs). A
+ * Create that cannot be sent leaves its TAI without an AMF and the next one is asked for. Returns 1 when one was sent, 0 when
+ * none was needed. */
+int smf_mbs_sess_create_more_contexts(smf_mbs_sess_t *mbs_sess);
+
+/* The MBS service area of \p mbs_sess changed: the TAIs that were left without an AMF are asked for again, and the TAIs of the
+ * new area that no AMF of the session serves are asked of the AMF that serves them. */
+void smf_mbs_sess_area_changed(smf_mbs_sess_t *mbs_sess);
+
+/* The AMF of the entry \p amf answered its ContextCreate with 201 Created, and the entry is bound to its instance: a TAI that
+ * its profile does not list stays without an AMF, and the next TAI that no AMF serves is asked for. */
+void smf_mbs_amf_create_answered(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+
+/* Whether the Create of \p amf is for a TAI that the AMFs that answered do not serve: the session has a context in another AMF */
+bool smf_mbs_amf_create_is_additional(const smf_mbs_sess_t *mbs_sess, const smf_mbs_amf_t *amf);
+
+/* The Create of \p amf failed (refused, or no answer): the entry is dropped; a Create for another TAI leaves that TAI without
+ * an AMF and the session goes on, the first Create is asked for again as smf_mbs_context_create_failed() says. */
+void smf_mbs_amf_create_failed(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
+
+/* The ContextCreate sender of the MB-SMF (src/smf/mbs-restore.c; a test replaces it) */
+int smf_mbs_context_create_send(smf_mbs_sess_t *mbs_sess);
 /* The N3mb DL tunnel of an NG-RAN node: made, or replaced when the node gave another one; *changed tells whether
  * it is new or another one. */
 smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_set(smf_mbs_sess_t *mbs_sess, const char *ran_id,
