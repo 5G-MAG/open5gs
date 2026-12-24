@@ -1625,6 +1625,7 @@ amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref);
 amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi);
 amf_mbs_context_t *amf_mbs_context_find_by_session(
         const ogs_tmgi_t *tmgi, const char *nid, const uint16_t *area_session_ids, int num_area_session_ids);
+bool amf_mbs_context_area_sessions_taken(const amf_mbs_context_t *amf_mbs_context, ogs_list_t *items);
 amf_mbs_context_t *amf_mbs_context_find_for_gnb(const ogs_tmgi_t *tmgi, const char *nid, amf_gnb_t *gnb);
 bool amf_mbs_context_set_nid(amf_mbs_context_t *amf_mbs_context, const char *nid);
 amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index);

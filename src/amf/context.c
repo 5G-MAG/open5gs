@@ -4441,6 +4441,33 @@ amf_mbs_context_t *amf_mbs_context_find_by_session(
 }
 
 /*
+ * Whether another context of the MBS session of \p amf_mbs_context serves one of the Area Session IDs of \p items (the
+ * amf_mbs_area_item_t of an update): giving the context those IDs would make two contexts of one Area Session ID. The MBS
+ * session is the TMGI and the NID, as for amf_mbs_context_find_by_session().
+ * Basis: 3GPP TS 29.518 V19.8.0, clause 5.6.2.2.
+ */
+bool amf_mbs_context_area_sessions_taken(const amf_mbs_context_t *amf_mbs_context, ogs_list_t *items)
+{
+    amf_mbs_context_t *other = NULL;
+    amf_mbs_area_item_t *item = NULL;
+
+    ogs_assert(amf_mbs_context);
+    ogs_assert(items);
+
+    ogs_list_for_each(&self.amf_mbs_context_list, other) {
+        if (other == amf_mbs_context || other->standby ||
+                !amf_mbs_session_id_same(&other->tmgi, other->nid, &amf_mbs_context->tmgi, amf_mbs_context->nid))
+            continue;
+        ogs_list_for_each(items, item) {
+            if (amf_mbs_context_serves_area_session(other, item->area_session_id))
+                return true;
+        }
+    }
+
+    return false;
+}
+
+/*
  * The context that a message of the NG-RAN node \p gnb about the MBS session \p tmgi and \p nid (NULL for none) is for. The
  * messages of the NG-RAN node name the MBS session and not the Area Session ID, so when the session has several contexts (one
  * for each Area Session ID of a location dependent service) the context is the one of the node: the one it owes an answer for

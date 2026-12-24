@@ -1595,6 +1595,84 @@ static bool problem(const fake_stream_t *stream, int status)
 }
 
 /*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
+ * session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * A ContextCreate for the Area Session IDs 1 and 2 of a TMGI that holds a context of the Area Session ID 1 and one of the Area
+ * Session ID 2 replaces both: no Area Session ID has two contexts afterwards. The context of the Area Session ID 3 is not
+ * its business and stays; the consumers of the two replaced contexts are answered.
+ */
+static void test_edd8bcb6e7f9_create_of_two_area_session_ids_replaces_the_context_of_each(void)
+{
+    const int area_1 = 1, area_2 = 2, area_3 = 3;
+    const int both[2] = { 1, 2 };
+    const uint32_t tacs_both[2] = { TAC_A, TAC_B };
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    fake_stream_t *first, *second, *third, *replacing;
+
+    reset();
+    add_gnb(&tac_a, 1);
+    add_gnb(&tac_b, 1);
+
+    first = context_create("000001", NULL, &area_1, &tac_a, 1);
+    second = context_create("000001", NULL, &area_2, &tac_b, 1);
+    third = context_create("000001", NULL, &area_3, &tac_a, 1);
+    CHECK(num_contexts() == 3);
+
+    replacing = context_create("000001", NULL, both, tacs_both, 2);
+    CHECK(last_create_ok);
+    CHECK(num_contexts() == 2);
+    CHECK(first->status == 500 && second->status == 500);
+    CHECK(third->open && third->status == 0);
+    CHECK(replacing->open);
+}
+
+/*
+ * TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS
+ * session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ * A ContextUpdate that gives a context an Area Session ID that another context of the MBS session serves would make two contexts
+ * of one Area Session ID: it is refused, and the context is as it was. An update that keeps the Area Session IDs of the
+ * context and adds one that no other context serves is not refused.
+ */
+static void test_edd8bcb6e7f9_update_to_an_area_session_id_of_another_context_is_refused(void)
+{
+    const int area_1 = 1, area_2 = 2;
+    const uint32_t tac_a = TAC_A, tac_b = TAC_B;
+    amf_gnb_t *a, *b;
+    fake_stream_t *first, *second, *refused, *accepted;
+    amf_mbs_context_t *ctx_b;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    b = add_gnb(&tac_b, 1);
+    first = context_create("000001", NULL, &area_1, &tac_a, 1);
+    second = context_create("000001", NULL, &area_2, &tac_b, 1);
+    gnb_sends_setup_response(a, "000001", NULL);
+    gnb_sends_setup_response(b, "000001", NULL);
+    CHECK(first->status == 201 && second->status == 201);
+    ctx_b = amf_mbs_context_find_by_ref(ref_of(second));
+    CHECK(ctx_b != NULL);
+    if (!ctx_b)
+        return;
+    take_sent(a, sent);
+    take_sent(b, sent);
+
+    refused = context_update(ref_of(second), "{\"mbsServiceAreaInfoList\":[{\"areaSessionId\":1,\"mbsServiceArea\":"
+            TAI_AREA_JSON("000002") "}]}");
+    CHECK(problem(refused, 400));
+    CHECK(refused->cause && strcmp(refused->cause, "OPTIONAL_IE_INCORRECT") == 0);
+    CHECK(take_sent(a, sent) == 0 && take_sent(b, sent) == 0);
+    CHECK(ctx_b->area_session_id == 2);
+    CHECK(ogs_list_count(&ctx_b->area_items) == 1);
+    CHECK(num_contexts() == 2);
+
+    accepted = context_update(ref_of(second), "{\"mbsServiceAreaInfoList\":[{\"areaSessionId\":2,\"mbsServiceArea\":"
+            TAI_AREA_JSON("000002") "},{\"areaSessionId\":3,\"mbsServiceArea\":" TAI_AREA_JSON("000002") "}]}");
+    CHECK(accepted->status != 400);
+    CHECK(ogs_list_count(&ctx_b->area_items) == 2);
+}
+
+/*
  * TS 29.518 V19.8.0 clause 5.6.2.2: "The ContextCreate service operation shall be used by the NF Service Consumer (e.g.
  * MB-SMF) to request the AMF to create a broadcast MBS session context."
  * The AMF makes the broadcast MBS session context of the request: the MBS session it names, the S-NSSAI and the notification URI
@@ -2419,6 +2497,8 @@ int main(void)
     test_edd8bcb6e7f9_location_independent_session_has_one_context();
     test_edd8bcb6e7f9_status_notification_names_the_area_session_id_of_its_context();
     test_edd8bcb6e7f9_update_is_for_the_context_it_names();
+    test_edd8bcb6e7f9_create_of_two_area_session_ids_replaces_the_context_of_each();
+    test_edd8bcb6e7f9_update_to_an_area_session_id_of_another_context_is_refused();
     test_52b548041781_one_tmgi_in_two_snpns_makes_two_contexts();
     test_52b548041781_a_tmgi_without_nid_is_another_session_than_one_with_it();
     test_52b548041781_same_tmgi_and_nid_replaces_the_context();

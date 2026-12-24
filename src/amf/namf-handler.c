@@ -2996,9 +2996,12 @@ int amf_namf_handle_mbs_broadcast_context_create(
         uint16_t area_session_ids[256];     /* at most 256 entries (amf_namf_area_info_list_is_valid()) */
         int num_area_session_ids = amf_namf_area_session_ids(ContextCreateReqData->mbs_service_area_info_list,
                 area_session_ids, OGS_ARRAY_SIZE(area_session_ids));
-        amf_mbs_context_t *stale_mbs_context = amf_mbs_context_find_by_session(
-                &tmgi, ContextCreateReqData->mbs_session_id->nid, area_session_ids, num_area_session_ids);
-        if (stale_mbs_context) {
+        amf_mbs_context_t *stale_mbs_context = NULL;
+
+        // Every context that serves an Area Session ID of the request is replaced, so that one context of each is left.
+        // Basis: 3GPP TS 29.518 V19.8.0, clause 5.6.2.2.
+        while ((stale_mbs_context = amf_mbs_context_find_by_session(
+                &tmgi, ContextCreateReqData->mbs_session_id->nid, area_session_ids, num_area_session_ids)) != NULL) {
             ogs_sbi_stream_t *pending = ogs_sbi_stream_find_by_id(stale_mbs_context->stream_id);
 
             ogs_warn("MBS Broadcast ContextCreate: replacing existing context [%s] of the same MBS session",
@@ -3495,6 +3498,18 @@ int amf_namf_handle_mbs_broadcast_context_update(
                 // "updated list of Area Session ID and related MBS service area, for a Location dependent broadcast MBS
                 // session."), as ContextCreate takes the list; it was validated above.
         amf_namf_parse_area_info_list(ContextUpdateReqData->mbs_service_area_info_list, &new_items, &new_area);
+            // An Area Session ID of the list is served by another context of the MBS session: refused (no clause names the status).
+            // Basis: 3GPP TS 29.518 V19.8.0, clause 5.6.2.2.
+        if (amf_mbs_context_area_sessions_taken(mbs_context, &new_items)) {
+            ogs_error("MBS Broadcast ContextUpdate: mbsServiceAreaInfoList has an Area Session ID that another context of "
+                    "the MBS session serves");
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "Bad Request",
+                "Requested MBS Broadcast ContextUpdate failed, [mbsServiceAreaInfoList] has an Area Session ID that "
+                "another context of the MBS session serves", "OPTIONAL_IE_INCORRECT");
+            rv = OGS_ERROR;
+            goto cleanup;
+        }
     } else if (has_service_area) {
         // mbsServiceAreaInfoList present but empty -- genuinely nothing to apply, distinct from the
         // real forwarding case just above.
