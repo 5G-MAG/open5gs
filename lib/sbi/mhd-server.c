@@ -449,6 +449,12 @@ static bool server_send_rspmem_persistent(
     sbi_sess = (ogs_sbi_session_t *)stream;
     ogs_assert(sbi_sess);
 
+    /*
+     * The response gives the peers of the request in its 3gpp-Sbi-NF-Peer-Info header.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+     */
+    ogs_sbi_response_set_peer_info(response, sbi_sess->request);
+
     connection = sbi_sess->connection;
     ogs_assert(connection);
 

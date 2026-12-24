@@ -433,6 +433,15 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
                     sbi_object->service_name_array[service_name], nf_instance);
     }
 
+    /*
+     * The NF instance that the request is sent to is its destination.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+     */
+    if (request->h.uri == NULL && nf_instance)
+        ogs_sbi_request_set_peer_destination(request, nf_instance->id, NULL);
+    else if (request->h.uri == NULL && discovery_option && discovery_option->target_nf_instance_id)
+        ogs_sbi_request_set_peer_destination(request, discovery_option->target_nf_instance_id, NULL);
+
     /* Target Client */
     if (request->h.uri == NULL) {
         if (nf_instance) {
@@ -733,6 +742,10 @@ bool ogs_sbi_send_request_to_nf_instance(
 
     ogs_assert(nf_instance);
 
+    /* The NF instance is the destination of the request (TS 29.500 clause 5.2.3.2.21) */
+    if (request->h.uri == NULL)
+        ogs_sbi_request_set_peer_destination(request, nf_instance->id, NULL);
+
     if (request->h.uri == NULL) {
         client = ogs_sbi_client_find_by_service_name(nf_instance,
                 request->h.service.name, request->h.api.version);
@@ -879,6 +892,9 @@ bool ogs_sbi_send_request_to_client(
     ogs_assert(client);
     ogs_assert(request);
 
+    /* The FQDN of the server is the destination of the request when its instance is not known (TS 29.500 clause 5.2.3.2.21) */
+    ogs_sbi_request_set_peer_destination(request, NULL, client->fqdn);
+
     scp_client = NF_INSTANCE_CLIENT(ogs_sbi_self()->scp_instance);
     sepp_client = NF_INSTANCE_CLIENT(ogs_sbi_self()->sepp_instance);
 
@@ -967,6 +983,7 @@ bool ogs_sbi_send_request_to_nrf(
             return false;
         }
         /* Send directly to NRF */
+        ogs_sbi_request_set_peer_destination(request, NF_INSTANCE_ID(ogs_sbi_self()->nrf_instance), nrf_client->fqdn);
         rc = ogs_sbi_client_send_request(nrf_client, client_cb,
                                          request, data);
         ogs_expect(rc == true);
@@ -1001,6 +1018,8 @@ bool ogs_sbi_send_request_to_nrf(
                                                      request, data);
             ogs_expect(rc == true);
         } else if (nrf_client) {
+            ogs_sbi_request_set_peer_destination(request,
+                    NF_INSTANCE_ID(ogs_sbi_self()->nrf_instance), nrf_client->fqdn);
             rc = ogs_sbi_client_send_request(nrf_client, client_cb,
                                              request, data);
             ogs_expect(rc == true);

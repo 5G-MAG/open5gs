@@ -846,6 +846,16 @@ bool ogs_sbi_client_send_via_scp_or_sepp(
     ogs_assert(request);
     ogs_assert(client);
 
+    /*
+     * The SCP or the SEPP that the request is sent to is its destination, and the request goes with the access
+     * scope (to an SCP) or with the PLMN that it comes from (to a SEPP).
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.1.
+     */
+    if (client == NF_INSTANCE_CLIENT(ogs_sbi_self()->sepp_instance))
+        ogs_sbi_request_set_next_hop(request, true, client->fqdn);
+    else if (client == NF_INSTANCE_CLIENT(ogs_sbi_self()->scp_instance))
+        ogs_sbi_request_set_next_hop(request, false, client->fqdn);
+
     if (request->h.uri) {
         /*
          * In case of the communication using SCP or SEPP,

@@ -447,6 +447,357 @@ void ogs_sbi_response_free(ogs_sbi_response_t *response)
     ogs_pool_free(&response_pool, response);
 }
 
+/*
+ * The mandatory custom headers that are carried as the value of the header, and the messages in which the NF service
+ * consumer or producer sends and receives each. The 3gpp-Sbi-Message-Priority header (an integer) and the
+ * 3gpp-Sbi-NF-Peer-Info header (parts) are handled apart. The ones of the table that are not here:
+ * 3gpp-Sbi-Target-apiRoot and 3gpp-Sbi-Discovery-* (built by path.c) and 3gpp-Sbi-Scp-apiRoot (an SCP only).
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.1.
+ */
+#define CUSTOM_REQUEST  1
+#define CUSTOM_RESPONSE 2
+static const struct {
+    const char *name;
+    size_t offset;
+    int messages;
+} custom_headers[] = {
+    { OGS_SBI_CUSTOM_CALLBACK, offsetof(ogs_sbi_message_t, http.custom.callback), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_ROUTING_BINDING, offsetof(ogs_sbi_message_t, http.custom.routing_binding), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_BINDING, offsetof(ogs_sbi_message_t, http.custom.binding), CUSTOM_REQUEST | CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_PRODUCER_ID, offsetof(ogs_sbi_message_t, http.custom.producer_id), CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_OCI, offsetof(ogs_sbi_message_t, http.custom.oci), CUSTOM_REQUEST | CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_LCI, offsetof(ogs_sbi_message_t, http.custom.lci), CUSTOM_REQUEST | CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_CLIENT_CREDENTIALS, offsetof(ogs_sbi_message_t, http.custom.client_credentials), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_SOURCE_NF_CLIENT_CREDENTIALS, offsetof(ogs_sbi_message_t, http.custom.source_nf_client_credentials),
+        CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_NRF_URI, offsetof(ogs_sbi_message_t, http.custom.nrf_uri), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_TARGET_NF_ID, offsetof(ogs_sbi_message_t, http.custom.target_nf_id), CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_MAX_FORWARD_HOPS, offsetof(ogs_sbi_message_t, http.custom.max_forward_hops), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_ORIGINATING_NETWORK_ID, offsetof(ogs_sbi_message_t, http.custom.originating_network_id),
+        CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_ACCESS_SCOPE, offsetof(ogs_sbi_message_t, http.custom.access_scope), CUSTOM_REQUEST },
+    { OGS_SBI_CUSTOM_ACCESS_TOKEN, offsetof(ogs_sbi_message_t, http.custom.access_token), CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_TARGET_NF_GROUP_ID, offsetof(ogs_sbi_message_t, http.custom.target_nf_group_id), CUSTOM_RESPONSE },
+    { OGS_SBI_CUSTOM_NRF_URI_CALLBACK, offsetof(ogs_sbi_message_t, http.custom.nrf_uri_callback), CUSTOM_REQUEST },
+};
+
+static char **custom_header_field(ogs_sbi_message_t *message, int i)
+{
+    return (char **)((char *)message + custom_headers[i].offset);
+}
+
+/* The value of the header \p name of \p headers (the name without regard to case: the HTTP/2 names are in lower case) */
+static char *header_find(ogs_hash_t *headers, const char *name)
+{
+    ogs_hash_index_t *hi;
+
+    for (hi = ogs_hash_first(headers); hi; hi = ogs_hash_next(hi))
+        if (!ogs_strcasecmp(ogs_hash_this_key(hi), name))
+            return ogs_hash_this_val(hi);
+    return NULL;
+}
+
+/* Sets the header \p name of \p headers, instead of the one that is there (its key and value are freed) */
+static void header_replace(ogs_hash_t *headers, const char *name, const char *value)
+{
+    ogs_hash_index_t *hi;
+    char *old_key = NULL, *old_val = NULL;
+
+    for (hi = ogs_hash_first(headers); hi; hi = ogs_hash_next(hi)) {
+        if (!ogs_strcasecmp(ogs_hash_this_key(hi), name)) {
+            old_key = (char *)ogs_hash_this_key(hi);
+            old_val = ogs_hash_this_val(hi);
+            break;
+        }
+    }
+    if (old_key) {
+        ogs_hash_set(headers, old_key, strlen(old_key), NULL);
+        ogs_free(old_key);
+        ogs_free(old_val);
+    }
+    ogs_sbi_header_set(headers, name, value);
+}
+
+/* The custom headers that are set in the message, as the headers of the HTTP message */
+static void build_custom_headers(ogs_hash_t *headers, ogs_sbi_message_t *message, int messages)
+{
+    size_t i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(custom_headers); i++) {
+        char *value = *custom_header_field(message, (int)i);
+
+        if ((custom_headers[i].messages & messages) && value && *value)
+            ogs_sbi_header_set(headers, custom_headers[i].name, value);
+    }
+
+    /* A message with a priority of 0 to 31 */
+    if (message->http.custom.message_priority_presence) {
+        if (message->http.custom.message_priority >= 0 && message->http.custom.message_priority <= 31) {
+            char priority[8];
+
+            ogs_snprintf(priority, sizeof(priority), "%d", message->http.custom.message_priority);
+            ogs_sbi_header_set(headers, OGS_SBI_CUSTOM_MESSAGE_PRIORITY, priority);
+        } else {
+            ogs_error("Invalid %s [%d]: 0 to 31", OGS_SBI_CUSTOM_MESSAGE_PRIORITY,
+                    message->http.custom.message_priority);
+        }
+    }
+}
+
+/* The custom headers of the HTTP message, in the message */
+static void parse_custom_headers(ogs_sbi_message_t *message, ogs_hash_t *headers, int messages)
+{
+    ogs_hash_index_t *hi;
+    size_t i;
+
+    for (hi = ogs_hash_first(headers); hi; hi = ogs_hash_next(hi)) {
+        const char *key = ogs_hash_this_key(hi);
+        char *value = ogs_hash_this_val(hi);
+
+        if (!key || !value)
+            continue;
+        if (strncasecmp(key, OGS_SBI_CUSTOM_3GPP_COMMON, strlen(OGS_SBI_CUSTOM_3GPP_COMMON)))
+            continue;
+
+        for (i = 0; i < OGS_ARRAY_SIZE(custom_headers); i++) {
+            if ((custom_headers[i].messages & messages) && !ogs_strcasecmp(key, custom_headers[i].name)) {
+                *custom_header_field(message, (int)i) = value;
+                break;
+            }
+        }
+
+        if (!ogs_strcasecmp(key, OGS_SBI_CUSTOM_MESSAGE_PRIORITY)) {
+            char *end = NULL;
+            long priority = strtol(value, &end, 10);
+
+            /* 0 to 31: a value that is not one is not a priority */
+            if (end != value && !*end && priority >= 0 && priority <= 31) {
+                message->http.custom.message_priority_presence = true;
+                message->http.custom.message_priority = (int)priority;
+            }
+        } else if (!ogs_strcasecmp(key, OGS_SBI_CUSTOM_NF_PEER_INFO)) {
+            ogs_sbi_peer_info_parse(&message->http.custom.peer_info, value);
+        }
+    }
+}
+
+static const struct {
+    const char *name;
+    size_t offset;
+} peer_info_fields[] = {
+    { "srcinst", offsetof(ogs_sbi_peer_info_t, srcinst) },
+    { "srcservinst", offsetof(ogs_sbi_peer_info_t, srcservinst) },
+    { "srcscp", offsetof(ogs_sbi_peer_info_t, srcscp) },
+    { "srcsepp", offsetof(ogs_sbi_peer_info_t, srcsepp) },
+    { "dstinst", offsetof(ogs_sbi_peer_info_t, dstinst) },
+    { "dstservinst", offsetof(ogs_sbi_peer_info_t, dstservinst) },
+    { "dstscp", offsetof(ogs_sbi_peer_info_t, dstscp) },
+    { "dstsepp", offsetof(ogs_sbi_peer_info_t, dstsepp) },
+    { "dstfqdn", offsetof(ogs_sbi_peer_info_t, dstfqdn) },
+    { "srcfqdn", offsetof(ogs_sbi_peer_info_t, srcfqdn) },
+};
+
+/*
+ * The peers are the peer types of the header, each with its token; a peer type that is not known is ignored.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+ */
+bool ogs_sbi_peer_info_parse(ogs_sbi_peer_info_t *info, const char *value)
+{
+    char *copy, *saveptr = NULL, *peerinfo;
+    bool ok = true;
+
+    ogs_assert(info);
+    memset(info, 0, sizeof(*info));
+    if (!value)
+        return false;
+
+    copy = ogs_strdup(value);
+    ogs_assert(copy);
+    for (peerinfo = strtok_r(copy, ";", &saveptr); peerinfo; peerinfo = strtok_r(NULL, ";", &saveptr)) {
+        char *eq, *name = peerinfo, *token;
+        size_t i, len;
+
+        while (*name == ' ' || *name == '\t')
+            name++;
+        eq = strchr(name, '=');
+        if (!eq || eq == name) {
+            ok = false;
+            break;
+        }
+        *eq = '\0';
+        token = eq + 1;
+        while (*token == ' ' || *token == '\t')
+            token++;
+        len = strlen(token);
+        while (len && (token[len - 1] == ' ' || token[len - 1] == '\t'))
+            token[--len] = '\0';
+        if (!len || len >= OGS_SBI_PEER_INFO_LEN) {
+            ok = false;
+            break;
+        }
+
+        /* a peer type that is not known is ignored */
+        for (i = 0; i < OGS_ARRAY_SIZE(peer_info_fields); i++) {
+            if (!strcmp(name, peer_info_fields[i].name)) {
+                ogs_cpystrn((char *)info + peer_info_fields[i].offset, token, OGS_SBI_PEER_INFO_LEN);
+                break;
+            }
+        }
+    }
+    ogs_free(copy);
+
+    if (!ok)
+        memset(info, 0, sizeof(*info));
+    return ok;
+}
+
+char *ogs_sbi_peer_info_build(const ogs_sbi_peer_info_t *info)
+{
+    char *value = NULL, *tmp;
+    size_t i;
+
+    ogs_assert(info);
+    for (i = 0; i < OGS_ARRAY_SIZE(peer_info_fields); i++) {
+        const char *token = (const char *)info + peer_info_fields[i].offset;
+
+        if (!*token)
+            continue;
+        /* an instance of a service is given with the instance */
+        if (!strcmp(peer_info_fields[i].name, "srcservinst") && !info->srcinst[0])
+            continue;
+        if (!strcmp(peer_info_fields[i].name, "dstservinst") && !info->dstinst[0])
+            continue;
+
+        tmp = value ? ogs_msprintf("%s; %s=%s", value, peer_info_fields[i].name, token) :
+                ogs_msprintf("%s=%s", peer_info_fields[i].name, token);
+        ogs_free(value);
+        value = tmp;
+    }
+    return value;
+}
+
+/* The peers of the HTTP message as its header has them: false when it has none or it is not of the form */
+static bool peer_info_of(ogs_hash_t *headers, ogs_sbi_peer_info_t *info)
+{
+    char *value = header_find(headers, OGS_SBI_CUSTOM_NF_PEER_INFO);
+
+    memset(info, 0, sizeof(*info));
+    return value && ogs_sbi_peer_info_parse(info, value);
+}
+
+static void peer_info_put(ogs_hash_t *headers, const ogs_sbi_peer_info_t *info)
+{
+    char *value = ogs_sbi_peer_info_build(info);
+
+    if (value) {
+        header_replace(headers, OGS_SBI_CUSTOM_NF_PEER_INFO, value);
+        ogs_free(value);
+    }
+}
+
+/* The source of a message is this NF instance, when the NF does not give another */
+static void peer_info_default_source(ogs_sbi_peer_info_t *info)
+{
+    if (!info->srcinst[0] && ogs_sbi_self()->nf_instance && ogs_sbi_self()->nf_instance->id)
+        ogs_cpystrn(info->srcinst, ogs_sbi_self()->nf_instance->id, OGS_SBI_PEER_INFO_LEN);
+}
+
+/*
+ * The destination of the request is the instance that the NF sends it to; the FQDN is given when there is no instance
+ * ID. Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+ */
+void ogs_sbi_request_set_peer_destination(
+        ogs_sbi_request_t *request, const char *nf_instance_id, const char *fqdn)
+{
+    ogs_sbi_peer_info_t info;
+
+    ogs_assert(request);
+
+    if (!nf_instance_id && !fqdn)
+        return;
+    peer_info_of(request->http.headers, &info);
+    peer_info_default_source(&info);
+    if (info.dstinst[0])
+        return;
+
+    if (nf_instance_id) {
+        ogs_cpystrn(info.dstinst, nf_instance_id, OGS_SBI_PEER_INFO_LEN);
+        /* an instance that is known is given, not its FQDN */
+        info.dstfqdn[0] = '\0';
+    } else if (!info.dstfqdn[0] && strlen(fqdn) < OGS_SBI_PEER_INFO_LEN) {
+        ogs_cpystrn(info.dstfqdn, fqdn, OGS_SBI_PEER_INFO_LEN);
+    }
+    peer_info_put(request->http.headers, &info);
+}
+
+/*
+ * The destination of the response is the source of the request, and the FQDN of the request is the source of the
+ * response when the request had the destination FQDN. Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+ */
+void ogs_sbi_response_set_peer_info(
+        ogs_sbi_response_t *response, ogs_sbi_request_t *request)
+{
+    ogs_sbi_peer_info_t info, from;
+
+    ogs_assert(response);
+
+    peer_info_of(response->http.headers, &info);
+    peer_info_default_source(&info);
+
+    if (request && peer_info_of(request->http.headers, &from)) {
+        if (!info.dstinst[0] && from.srcinst[0]) {
+            ogs_cpystrn(info.dstinst, from.srcinst, OGS_SBI_PEER_INFO_LEN);
+            if (!info.dstservinst[0])
+                ogs_cpystrn(info.dstservinst, from.srcservinst, OGS_SBI_PEER_INFO_LEN);
+        }
+        if (!info.dstscp[0])
+            ogs_cpystrn(info.dstscp, from.srcscp, OGS_SBI_PEER_INFO_LEN);
+        if (!info.dstsepp[0])
+            ogs_cpystrn(info.dstsepp, from.srcsepp, OGS_SBI_PEER_INFO_LEN);
+        if (!info.srcfqdn[0])
+            ogs_cpystrn(info.srcfqdn, from.dstfqdn, OGS_SBI_PEER_INFO_LEN);
+    }
+    peer_info_put(response->http.headers, &info);
+}
+
+/*
+ * The next hop of a request is an SCP or a SEPP: its FQDN is the destination of the request, an SCP is given the
+ * access scope of the request, and a SEPP the PLMN that the request comes from.
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.1.
+ */
+void ogs_sbi_request_set_next_hop(
+        ogs_sbi_request_t *request, bool sepp, const char *fqdn)
+{
+    ogs_sbi_peer_info_t info;
+
+    ogs_assert(request);
+
+    if (fqdn && *fqdn) {
+        peer_info_of(request->http.headers, &info);
+        peer_info_default_source(&info);
+        if (sepp && !info.dstsepp[0] && strlen(fqdn) + 5 < OGS_SBI_PEER_INFO_LEN)
+            ogs_snprintf(info.dstsepp, sizeof(info.dstsepp), "SEPP-%s", fqdn);
+        else if (!sepp && !info.dstscp[0] && strlen(fqdn) + 4 < OGS_SBI_PEER_INFO_LEN)
+            ogs_snprintf(info.dstscp, sizeof(info.dstscp), "SCP-%s", fqdn);
+        peer_info_put(request->http.headers, &info);
+    }
+
+    if (sepp) {
+        if (!header_find(request->http.headers, OGS_SBI_CUSTOM_ORIGINATING_NETWORK_ID) &&
+                ogs_local_conf()->num_of_serving_plmn_id) {
+            const ogs_plmn_id_t *plmn_id = &ogs_local_conf()->serving_plmn_id[0];
+            char network_id[16];
+
+            ogs_snprintf(network_id, sizeof(network_id), "%03d-%0*d",
+                    ogs_plmn_id_mcc(plmn_id), ogs_plmn_id_mnc_len(plmn_id), ogs_plmn_id_mnc(plmn_id));
+            ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_ORIGINATING_NETWORK_ID, network_id);
+        }
+    } else {
+        if (!header_find(request->http.headers, OGS_SBI_CUSTOM_ACCESS_SCOPE) && request->h.service.name)
+            ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_ACCESS_SCOPE, request->h.service.name);
+    }
+}
+
 ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
 {
     int i;
@@ -1115,13 +1466,15 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         ogs_sbi_header_set(request->http.headers,
                 OGS_SBI_ACCEPT_ENCODING, message->http.content_encoding);
 
-    if (message->http.custom.callback)
-        ogs_sbi_header_set(request->http.headers,
-                OGS_SBI_CUSTOM_CALLBACK, message->http.custom.callback);
+    build_custom_headers(request->http.headers, message, CUSTOM_REQUEST);
 
-    if (message->http.custom.nrf_uri)
-        ogs_sbi_header_set(request->http.headers,
-                OGS_SBI_CUSTOM_NRF_URI, message->http.custom.nrf_uri);
+    /* the request gives its source: this NF instance */
+    {
+        ogs_sbi_peer_info_t peer_info = message->http.custom.peer_info;
+
+        peer_info_default_source(&peer_info);
+        peer_info_put(request->http.headers, &peer_info);
+    }
 
     return request;
 }
@@ -1156,9 +1509,15 @@ ogs_sbi_response_t *ogs_sbi_build_response(
     if (message->http.cache_control)
         ogs_sbi_header_set(response->http.headers, "Cache-Control",
                 message->http.cache_control);
-    if (message->http.custom.target_nf_id)
-        ogs_sbi_header_set(response->http.headers, OGS_SBI_CUSTOM_TARGET_NF_ID,
-                message->http.custom.target_nf_id);
+    build_custom_headers(response->http.headers, message, CUSTOM_RESPONSE);
+
+    /* the response gives its source: this NF instance (the destination is that of the request, when it is sent) */
+    {
+        ogs_sbi_peer_info_t peer_info = message->http.custom.peer_info;
+
+        peer_info_default_source(&peer_info);
+        peer_info_put(response->http.headers, &peer_info);
+    }
 
     return response;
 }
@@ -1644,11 +2003,10 @@ int ogs_sbi_parse_request(
             message->http.content_type = ogs_hash_this_val(hi);
         } else if (!ogs_strcasecmp(ogs_hash_this_key(hi), OGS_SBI_ACCEPT)) {
             message->http.accept = ogs_hash_this_val(hi);
-        } else if (!ogs_strcasecmp(ogs_hash_this_key(hi),
-                    OGS_SBI_CUSTOM_CALLBACK)) {
-            message->http.custom.callback = ogs_hash_this_val(hi);
         }
     }
+
+    parse_custom_headers(message, request->http.headers, CUSTOM_REQUEST);
 
     if (parse_content(message, &request->http) != OGS_OK) {
         ogs_error("parse_content() failed");
@@ -1681,6 +2039,8 @@ int ogs_sbi_parse_response(
             message->http.location = ogs_hash_this_val(hi);
         }
     }
+
+    parse_custom_headers(message, response->http.headers, CUSTOM_RESPONSE);
 
     message->res_status = response->status;
 

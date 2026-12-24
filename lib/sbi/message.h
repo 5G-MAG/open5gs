@@ -412,6 +412,20 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_3GPP_COMMON "Access-Scope"
 #define OGS_SBI_CUSTOM_ACCESS_TOKEN      \
     OGS_SBI_CUSTOM_3GPP_COMMON "Access-Token"
+#define OGS_SBI_CUSTOM_LCI               \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Lci"
+#define OGS_SBI_CUSTOM_SOURCE_NF_CLIENT_CREDENTIALS \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Source-NF-Client-Credentials"
+#define OGS_SBI_CUSTOM_MAX_FORWARD_HOPS  \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Max-Forward-Hops"
+#define OGS_SBI_CUSTOM_ORIGINATING_NETWORK_ID \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Originating-Network-Id"
+#define OGS_SBI_CUSTOM_TARGET_NF_GROUP_ID \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Target-Nf-Group-Id"
+#define OGS_SBI_CUSTOM_NRF_URI_CALLBACK  \
+    OGS_SBI_CUSTOM_3GPP_COMMON "Nrf-Uri-Callback"
+#define OGS_SBI_CUSTOM_NF_PEER_INFO      \
+    OGS_SBI_CUSTOM_3GPP_COMMON "NF-Peer-Info"
 #define OGS_SBI_OPTIONAL_CUSTOM_SENDER_TIMESTAMP      \
     OGS_SBI_CUSTOM_3GPP_COMMON "Sender-Timestamp"
 #define OGS_SBI_OPTIONAL_CUSTOM_MAX_RSP_TIME      \
@@ -604,6 +618,25 @@ typedef struct ogs_sbi_discovery_option_s {
     uint16_t area_session_id;
 } ogs_sbi_discovery_option_t;
 
+/*
+ * The peers of an HTTP message, as the 3gpp-Sbi-NF-Peer-Info header gives them (TS 29.500 clause 5.2.3.2.21): the NF
+ * (service) instance IDs, or the SCP, SEPP or FQDN, of the source and of the destination. An empty string is a peer
+ * that is not given.
+ */
+#define OGS_SBI_PEER_INFO_LEN               256
+typedef struct ogs_sbi_peer_info_s {
+    char srcinst[OGS_SBI_PEER_INFO_LEN];
+    char srcservinst[OGS_SBI_PEER_INFO_LEN];
+    char srcscp[OGS_SBI_PEER_INFO_LEN];
+    char srcsepp[OGS_SBI_PEER_INFO_LEN];
+    char srcfqdn[OGS_SBI_PEER_INFO_LEN];
+    char dstinst[OGS_SBI_PEER_INFO_LEN];
+    char dstservinst[OGS_SBI_PEER_INFO_LEN];
+    char dstscp[OGS_SBI_PEER_INFO_LEN];
+    char dstsepp[OGS_SBI_PEER_INFO_LEN];
+    char dstfqdn[OGS_SBI_PEER_INFO_LEN];
+} ogs_sbi_peer_info_t;
+
 typedef struct ogs_sbi_message_s {
     ogs_sbi_header_t h;
 
@@ -614,10 +647,37 @@ typedef struct ogs_sbi_message_s {
         char *location;
         char *cache_control;
 
+        /*
+         * The mandatory HTTP custom headers of TS 29.500 Table 5.2.3.2.1-1 that an NF service consumer or producer
+         * sends or receives. Each is the value of the header as it goes on the wire: ogs_sbi_build_request() and
+         * ogs_sbi_build_response() send the ones that are set (the direction of each is in ogs_sbi_custom_headers[]
+         * of message.c), ogs_sbi_parse_request() and ogs_sbi_parse_response() give the ones that were received (a
+         * pointer into the headers of the message, not a copy).
+         */
         struct {
             char *callback;
             char *nrf_uri;
             char *target_nf_id;
+
+            /* the HTTP/2 message priority, 0 (the highest) to 31 */
+            bool message_priority_presence;
+            int message_priority;
+            char *routing_binding;
+            char *binding;
+            char *producer_id;
+            char *oci;
+            char *lci;
+            char *client_credentials;
+            char *source_nf_client_credentials;
+            char *max_forward_hops;
+            char *originating_network_id;
+            char *access_scope;
+            char *access_token;
+            char *target_nf_group_id;
+            char *nrf_uri_callback;
+
+            /* the peers of the message (3gpp-Sbi-NF-Peer-Info); empty fields are not sent */
+            ogs_sbi_peer_info_t peer_info;
         } custom;
     } http;
 
@@ -877,6 +937,24 @@ ogs_sbi_response_t *ogs_sbi_build_response(
         ogs_sbi_message_t *message, int status);
 int ogs_sbi_parse_response(
         ogs_sbi_message_t *message, ogs_sbi_response_t *response);
+
+/* The value of the 3gpp-Sbi-NF-Peer-Info header: parsed into \p info (false when it is not of the form of the clause),
+ * and built from it (the string is to be freed; NULL when no peer is given). */
+bool ogs_sbi_peer_info_parse(ogs_sbi_peer_info_t *info, const char *value);
+char *ogs_sbi_peer_info_build(const ogs_sbi_peer_info_t *info);
+
+/* The destination of a request, in its 3gpp-Sbi-NF-Peer-Info header: the NF instance \p nf_instance_id; or the FQDN
+ * \p fqdn when the instance is not known. An instance that the header already has is kept. */
+void ogs_sbi_request_set_peer_destination(
+        ogs_sbi_request_t *request, const char *nf_instance_id, const char *fqdn);
+/* The peers of the response to \p request in the 3gpp-Sbi-NF-Peer-Info header of the response: the source is this NF
+ * instance, the destination the source of the request (and the FQDN, SCP and SEPP of the request, swapped). */
+void ogs_sbi_response_set_peer_info(
+        ogs_sbi_response_t *response, ogs_sbi_request_t *request);
+/* The SCP or the SEPP that a request is sent to (its FQDN), as the destination of the request in its header, and
+ * the headers that go with it: 3gpp-Sbi-Access-Scope to an SCP, 3gpp-Sbi-Originating-Network-Id to a SEPP. */
+void ogs_sbi_request_set_next_hop(
+        ogs_sbi_request_t *request, bool sepp, const char *fqdn);
 
 #define ogs_sbi_header_set(ht, key, val) \
     ogs_hash_set(ht, ogs_strdup(key), strlen(key), ogs_strdup(val))

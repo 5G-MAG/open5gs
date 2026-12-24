@@ -499,6 +499,13 @@ amf_mbsr_unit_exe = executable('amf-mbsr',
 
 test('amf-mbsr', amf_mbsr_unit_exe, is_parallel : false, suite: 'unit')
 
+sbi_custom_headers_unit_exe = executable('sbi-custom-headers',
+    sources : files('sbi-custom-headers-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('sbi-custom-headers', sbi_custom_headers_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_mbsr_recur_unit_exe = executable('amf-mbsr-recur',
     sources : files('amf-mbsr-recur-test.c'),
     include_directories : include_directories('../../src/amf'),

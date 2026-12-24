@@ -699,6 +699,12 @@ static bool server_send_rspmem_persistent(
     fd = sock->fd;
     ogs_assert(fd != INVALID_SOCKET); /* Check if session is removed */
 
+    /*
+     * The response gives the peers of the request in its 3gpp-Sbi-NF-Peer-Info header.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.3.2.21.
+     */
+    ogs_sbi_response_set_peer_info(response, stream->request);
+
     nvlen = 3; /* :status && server && date */
 
     /*

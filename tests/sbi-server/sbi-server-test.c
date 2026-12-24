@@ -266,6 +266,9 @@ static void sbi_server_test2(abts_case *tc, void *data)
 struct server_fields {
     int num_of_server;
     char value[96];
+    /* the 3gpp-Sbi-NF-Peer-Info header field of the response: how many, and the first */
+    int num_of_peer_info;
+    char peer_info[320];
 };
 
 static size_t header_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
@@ -286,15 +289,29 @@ static size_t header_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
         }
         f->num_of_server++;
     }
+    if (n > 22 && !strncasecmp(ptr, "3gpp-sbi-nf-peer-info:", 22)) {
+        const char *v = ptr + 22;
+        size_t len = n - 22;
+
+        while (len && (*v == ' ' || *v == '\t')) { v++; len--; }
+        while (len && (v[len - 1] == '\r' || v[len - 1] == '\n')) len--;
+        if (f->num_of_peer_info == 0 && len < sizeof(f->peer_info)) {
+            memcpy(f->peer_info, v, len);
+            f->peer_info[len] = 0;
+        }
+        f->num_of_peer_info++;
+    }
 
     return n;
 }
 
-static void get_server_fields(abts_case *tc, int port, bool h2, const char *path, struct server_fields *f)
+static void get_server_fields_with_peer_info(abts_case *tc, int port, bool h2, const char *path,
+        const char *request_peer_info, struct server_fields *f)
 {
     CURL *easy = curl_easy_init();
     char url[64];
     struct transfer t;
+    struct curl_slist *list = NULL;
 
     memset(f, 0, sizeof(*f));
     memset(&t, 0, sizeof(t));
@@ -309,8 +326,21 @@ static void get_server_fields(abts_case *tc, int port, bool h2, const char *path
     curl_easy_setopt(easy, CURLOPT_WRITEDATA, &t);
     curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, header_cb);
     curl_easy_setopt(easy, CURLOPT_HEADERDATA, f);
+    if (request_peer_info) {
+        char field[320];
+
+        snprintf(field, sizeof(field), "3gpp-Sbi-NF-Peer-Info: %s", request_peer_info);
+        list = curl_slist_append(list, field);
+        curl_easy_setopt(easy, CURLOPT_HTTPHEADER, list);
+    }
     ABTS_INT_EQUAL(tc, CURLE_OK, curl_easy_perform(easy));
     curl_easy_cleanup(easy);
+    curl_slist_free_all(list);
+}
+
+static void get_server_fields(abts_case *tc, int port, bool h2, const char *path, struct server_fields *f)
+{
+    get_server_fields_with_peer_info(tc, port, h2, path, NULL, f);
 }
 
 /* the NF set a Server header field: the response has that one only, on the HTTP/2 server, ... */
@@ -351,6 +381,46 @@ static void sbi_server_test6(abts_case *tc, void *data)
     get_server_fields(tc, TEST_H2_PORT, true, "/server/none", &f);
     ABTS_INT_EQUAL(tc, 1, f.num_of_server);
     ABTS_TRUE(tc, !strncmp(f.value, "Open5GS ", 8));
+}
+
+/*
+ * The 3gpp-Sbi-NF-Peer-Info header field of a response: its source is this NF instance and its destination the source of the
+ * request; the FQDN that a request has as its destination is the source FQDN of the response.
+ *
+ * TS 29.500 V19.7.1 clause 5.2.3.2.21: “The header shall contain the source peer information, and should contain the destination peer information if available.”
+ *
+ * A request without the header gets the source only, on the HTTP/2 server, on the HTTP/1.1 server and on the server of both.
+ */
+static void peer_info_of_response(abts_case *tc, int port, bool h2)
+{
+    struct server_fields f;
+    char expected[320];
+
+    snprintf(expected, sizeof(expected), "srcinst=%s; dstinst=client-instance; srcfqdn=nrf.example",
+            ogs_sbi_self()->nf_instance->id);
+    get_server_fields_with_peer_info(tc, port, h2, "/server/none", "srcinst=client-instance; dstfqdn=nrf.example", &f);
+    ABTS_INT_EQUAL(tc, 1, f.num_of_peer_info);
+    ABTS_STR_EQUAL(tc, expected, f.peer_info);
+
+    snprintf(expected, sizeof(expected), "srcinst=%s", ogs_sbi_self()->nf_instance->id);
+    get_server_fields(tc, port, h2, "/server/none", &f);
+    ABTS_INT_EQUAL(tc, 1, f.num_of_peer_info);
+    ABTS_STR_EQUAL(tc, expected, f.peer_info);
+}
+
+static void sbi_server_test7(abts_case *tc, void *data)
+{
+    peer_info_of_response(tc, TEST_H2_PORT, true);
+}
+
+static void sbi_server_test8(abts_case *tc, void *data)
+{
+    peer_info_of_response(tc, TEST_H1_PORT, false);
+}
+
+static void sbi_server_test9(abts_case *tc, void *data)
+{
+    peer_info_of_response(tc, TEST_DUAL_PORT, true);
 }
 
 int main(int argc, const char *const argv[])
@@ -415,6 +485,9 @@ int main(int argc, const char *const argv[])
     abts_run_test(suite, sbi_server_test4, NULL);
     abts_run_test(suite, sbi_server_test5, NULL);
     abts_run_test(suite, sbi_server_test6, NULL);
+    abts_run_test(suite, sbi_server_test7, NULL);
+    abts_run_test(suite, sbi_server_test8, NULL);
+    abts_run_test(suite, sbi_server_test9, NULL);
 
     running = false;
     ogs_thread_destroy(thread);
