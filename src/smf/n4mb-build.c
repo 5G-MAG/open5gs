@@ -295,10 +295,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     memset(&mbsn4mbreq_flags, 0, sizeof(ogs_pfcp_mbsn4mbreq_flags_t));
 
     // If we are not using a UDP tunnel and SSM is present, add JMBSSM flag
-    if (!mbs_sess->ingress_tun_addr_req && !mbs_sess->ingress_tun_addr &&
-        (mbs_sess->mbs_session_id.is_ssm || mbs_sess->ssm)) {
+    if (smf_mbs_sess_multicast_ingress(mbs_sess))
         mbsn4mbreq_flags.join_mbs_session_ssm = 1;
-    }
 
     // Always allocate LL-SSM for talking to the RAN (or UPF)
     mbsn4mbreq_flags.provide_lower_layer_ssm = 1;

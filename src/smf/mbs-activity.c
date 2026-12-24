@@ -86,7 +86,8 @@ uint16_t smf_mbs_sess_stopped_apply_action(const smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess);
 
-    return mbs_sess->dl_data_activation ?
+    /* no SMF is subscribed: no UE is left to be served by a DL data report */
+    return mbs_sess->dl_data_activation && !mbs_sess->no_smf_subscribed ?
             (OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP) : OGS_PFCP_APPLY_ACTION_DROP;
 }
 
@@ -162,6 +163,35 @@ static void send_stop_forwarding(smf_mbs_sess_t *mbs_sess)
     smf_mbs_sess_deactivation_modification(mbs_sess, &mod);
     if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
         ogs_error("The MB-UPF could not be told to stop forwarding mbsSessionRef[%s]", mbs_sess->mbs_session_ref);
+}
+
+bool smf_mbs_sess_multicast_ingress(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    return !mbs_sess->ingress_tun_addr_req && !mbs_sess->ingress_tun_addr && (mbs_sess->mbs_session_id.is_ssm || mbs_sess->ssm);
+}
+
+void smf_mbs_sess_subscribers_changed(smf_mbs_sess_t *mbs_sess, bool none)
+{
+    ogs_assert(mbs_sess);
+
+    if (none == mbs_sess->no_smf_subscribed || !is_multicast(mbs_sess) || !smf_mbs_sess_multicast_ingress(mbs_sess))
+        return;
+
+    /*
+     * Why: the last SMF that is subscribed to the context of the session is gone, so no UE is left in it: the MB-UPF is told to stop
+     * forwarding the data it receives from the multicast tree, and to forward it again when an SMF subscribes. The MB-UPF joined the
+     * tree at the establishment of the session (JMBSSM) and no PFCP message makes it leave, which the clause makes optional.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.2.
+     */
+    mbs_sess->no_smf_subscribed = none;
+    if (none || smf_mbs_sess_forwarding_stopped(mbs_sess)) {
+        if (smf_mbs_sess_send_apply_action(mbs_sess) != OGS_OK)
+            ogs_error("The MB-UPF could not be told of the Apply Action of mbsSessionRef[%s]", mbs_sess->mbs_session_ref);
+    } else {
+        send_resume_forwarding(mbs_sess);
+    }
 }
 
 void smf_mbs_sess_activity_changed(smf_mbs_sess_t *mbs_sess, const smf_mbs_activity_change_t *change)

@@ -1221,6 +1221,9 @@ typedef struct smf_mbs_sess_s {
     /* The MB-SMF told the MB-UPF to delete the DL N3mb and N19mb F-TEIDs it holds at the deactivation (the DETEID flag); the stored
      * tunnels (dl_tunnel_list) are provisioned again at the activation (TS 29.244 V19.6.0 clause 5.34.2.4). */
     bool dl_fteids_deleted;
+    /* The last SMF that was subscribed to the context of the multicast MBS session unsubscribed, and the session uses multicast transport
+     * over N6mb: the MB-UPF was told to stop forwarding its data until an SMF subscribes again (TS 23.247 V19.3.0 clause 7.2.2.2 step 12). */
+    bool no_smf_subscribed;
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* PFCP session context */

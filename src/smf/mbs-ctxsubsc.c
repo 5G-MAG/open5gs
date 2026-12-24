@@ -24,6 +24,7 @@
 #include "mbs-security.h"
 #include "nmbsmf-handler.h"
 #include "mbs-redirect.h"
+#include "mbs-activity.h"
 #include "sbi-path.h"
 
 uint32_t smf_mbs_ctx_subsc_events_from_list(OpenAPI_list_t *event_list, uint32_t *one_time, uint32_t *immediate,
@@ -438,6 +439,8 @@ ogs_sbi_request_t *smf_mbs_ctx_subsc_build_notify(smf_mbs_ctx_subsc_t *subsc,
     return request;
 }
 
+static void subscription_ended(smf_mbs_ctx_subsc_t *subsc);
+
 void smf_mbs_ctx_report_event(smf_mbs_sess_t *mbs_sess, OpenAPI_context_status_event_type_e event_type,
         const smf_mbs_ctx_qos_snapshot_t *before)
 {
@@ -459,7 +462,7 @@ void smf_mbs_ctx_report_event(smf_mbs_sess_t *mbs_sess, OpenAPI_context_status_e
         /* An expired subscription is not kept.
  * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.13. */
         if (smf_mbs_ctx_subsc_is_expired(subsc)) {
-            smf_mbs_ctx_subsc_remove(subsc);
+            subscription_ended(subsc);
             continue;
         }
         if (!(subsc->events & SMF_MBS_CTX_EVENT(event_type)))
@@ -512,6 +515,38 @@ void smf_mbs_ctx_report_release(smf_mbs_sess_t *mbs_sess)
     ogs_list_for_each_safe(&smf_self()->smf_mbs_ctx_subsc_list, next, subsc)
         if (smf_mbs_ctx_subsc_is_about(subsc, mbs_sess))
             smf_mbs_ctx_subsc_remove(subsc);
+}
+
+/*
+ * The sessions that the subscription is about are told whether an SMF is left that is subscribed to their context (\p except is a
+ * subscription that is going, which is not counted).
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.2.
+ */
+static void subscribers_changed(const smf_mbs_ctx_subsc_t *about, const smf_mbs_ctx_subsc_t *except)
+{
+    smf_mbs_sess_t *mbs_sess = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&smf_self()->smf_mbs_sess_list, next, mbs_sess) {
+        smf_mbs_ctx_subsc_t *other = NULL;
+        bool none = true;
+
+        if (mbs_sess->release_triggered || !smf_mbs_ctx_subsc_is_about(about, mbs_sess))
+            continue;
+        ogs_list_for_each(&smf_self()->smf_mbs_ctx_subsc_list, other) {
+            if (other != except && smf_mbs_ctx_subsc_is_about(other, mbs_sess) && !smf_mbs_ctx_subsc_is_expired(other)) {
+                none = false;
+                break;
+            }
+        }
+        smf_mbs_sess_subscribers_changed(mbs_sess, none);
+    }
+}
+
+/* A subscription that ends before its session does */
+static void subscription_ended(smf_mbs_ctx_subsc_t *subsc)
+{
+    subscribers_changed(subsc, subsc);
+    smf_mbs_ctx_subsc_remove(subsc);
 }
 
 /* The MBS session the request names, by TMGI or SSM; an unknown one is a 404 UNKNOWN_MBS_SESSION.
@@ -645,6 +680,8 @@ bool smf_nmbsmf_handle_context_status_subscribe(ogs_sbi_stream_t *stream, ogs_sb
                 NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
         return false;
     }
+
+    subscribers_changed(subsc, NULL);
 
     /* An event reported at once in a One-time Reporting subscription is not reported again.
  * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.9.2. */
@@ -896,7 +933,7 @@ bool smf_nmbsmf_handle_context_status_unsubscribe(
     ogs_assert(stream);
     ogs_assert(message);
 
-    smf_mbs_ctx_subsc_remove(subsc);
+    subscription_ended(subsc);
 
     /* The answer is 204 No Content.
  * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.10.1. */

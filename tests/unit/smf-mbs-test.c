@@ -15076,6 +15076,91 @@ static void test_context_status_consumer_stand_in(void)
     cons_env_end();
 }
 
+/* Case 536a3e39e1aa: the last SMF that is subscribed to the context of a multicast MBS session unsubscribes.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.2.2: “For multicast transport between MB-UPF and content provider, if the SMF is the last remaining SMF that is subscribed for the MBS Session notification from the MB-SMF, i.e. if it is the last UE leaving the MBS session, the MB-SMF requests the MB-UPF to stop forwarding the multicast MBS session data and may request the MB-UPF to leave the multicast tree towards the AF/MBSF, if the MB-UPF joins the multicast tree when the first UE joins the MBS session.”
+ *
+ * With multicast transport over N6mb the session stops forwarding (the Apply Action of its FARs is DROP) when no SMF is subscribed any
+ * more, and forwards again when one subscribes; another SMF that is still subscribed keeps it forwarding; with unicast transport
+ * nothing changes. The MB-UPF joins the multicast tree at the establishment of the session (JMBSSM) and no PFCP message makes it leave,
+ * so the leaving of the tree, which the sentence makes optional, is not requested. */
+static void test_536a3e39e1aa_the_last_unsubscribing_smf_stops_the_forwarding(void)
+{
+    ogs_tmgi_t tmgi;
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_ctx_cons_t *cons;
+    smf_mbs_ctx_subsc_t *subsc, *other;
+    ogs_pfcp_far_t *far;
+    ogs_sbi_message_t message;
+    ogs_pfcp_message_t *msg;
+    smf_n4mb_modification_t mod;
+    int subscriptions = ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list);
+
+    cons_env_begin();
+    cons_forget("AF0ECE");
+    mbs_sess = cons_standin(&tmgi, MBS_JOIN_TMGI_A);
+    CHECK(mbs_sess != NULL);
+    cons = smf_mbs_ctx_cons_add(&tmgi);
+    CHECK(cons != NULL);
+    if (!mbs_sess || !cons) {
+        cons_env_end();
+        return;
+    }
+    mbs_sess->ssm = ogs_calloc(1, sizeof(*mbs_sess->ssm));      /* multicast transport over N6mb: an SSM, no ingress tunnel asked for */
+    ogs_assert(mbs_sess->ssm);
+    far = ogs_pfcp_far_add(&mbs_sess->pfcp);
+    far->apply_action = OGS_PFCP_APPLY_ACTION_FSSM;
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_DELETE;
+
+    CHECK(cons_subscribe(cons));
+    subsc = cons_subsc_of(cons);
+    CHECK(subsc != NULL && smf_mbs_sess_multicast_ingress(mbs_sess));
+    CHECK(!mbs_sess->no_smf_subscribed && !smf_mbs_sess_forwarding_stopped(mbs_sess));
+    /* a second SMF subscribed */
+    other = smf_mbs_ctx_subsc_add(&tmgi, NULL, SMF_MBS_CTX_EVENT(OpenAPI_context_status_event_type_STATUS_INFO), 0,
+            "http://127.0.0.1:7791/nsmf-callback/v1/x", NULL, NULL, "second-smf");
+    CHECK(other != NULL);
+
+    /* the first of the two SMFs unsubscribes: the other one keeps the session forwarding */
+    CHECK(subsc && smf_nmbsmf_handle_context_status_unsubscribe(subsc, (ogs_sbi_stream_t *)&cons_stream, &message));
+    CHECK(!mbs_sess->no_smf_subscribed && !smf_mbs_sess_forwarding_stopped(mbs_sess));
+
+    /* the last one unsubscribes: the MB-UPF is told to stop forwarding (the FARs drop, also for a session that would be activated by a
+     * DL data report) */
+    mbs_sess->dl_data_activation = true;
+    CHECK(other && smf_nmbsmf_handle_context_status_unsubscribe(other, (ogs_sbi_stream_t *)&cons_stream, &message));
+    CHECK(mbs_sess->no_smf_subscribed && smf_mbs_sess_forwarding_stopped(mbs_sess));
+    CHECK(smf_mbs_sess_stopped_apply_action(mbs_sess) == OGS_PFCP_APPLY_ACTION_DROP);
+    memset(&mod, 0, sizeof(mod));
+    mod.update_apply_action = true;
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg && msg->pfcp_session_modification_request.update_far[0].presence &&
+            msg->pfcp_session_modification_request.update_far[0].apply_action.presence &&
+            msg->pfcp_session_modification_request.update_far[0].apply_action.u16 == OGS_PFCP_APPLY_ACTION_DROP);
+
+    /* an SMF subscribes again: the session forwards again */
+    CHECK(cons_subscribe(cons));
+    other = cons_subsc_of(cons);
+    CHECK(other != NULL);
+    CHECK(!mbs_sess->no_smf_subscribed && !smf_mbs_sess_forwarding_stopped(mbs_sess));
+    msg = build_and_parse_modification_of(mbs_sess, &mod);
+    CHECK(msg && msg->pfcp_session_modification_request.update_far[0].apply_action.u16 == OGS_PFCP_APPLY_ACTION_FSSM);
+
+    /* unicast transport over N6mb (an ingress tunnel was asked for): nothing is stopped */
+    mbs_sess->ingress_tun_addr_req = true;
+    CHECK(!smf_mbs_sess_multicast_ingress(mbs_sess));
+    CHECK(other && smf_nmbsmf_handle_context_status_unsubscribe(other, (ogs_sbi_stream_t *)&cons_stream, &message));
+    CHECK(!mbs_sess->no_smf_subscribed && !smf_mbs_sess_forwarding_stopped(mbs_sess));
+    mbs_sess->ingress_tun_addr_req = false;
+
+    while (ogs_list_count(&smf_self()->smf_mbs_ctx_subsc_list) > subscriptions)
+        smf_mbs_ctx_subsc_remove(ogs_list_last(&smf_self()->smf_mbs_ctx_subsc_list));
+    smf_mbs_ctx_cons_remove(cons);
+    join_mbs_session_release(mbs_sess);
+    cons_env_end();
+}
+
 /* The subscription of the SMF to the events of a context is renewed when it expires and PDU sessions have joined: the SMF wants
  * to keep receiving the notifications, and a new subscription is what the MB-SMF accepts.
  *
@@ -20878,6 +20963,7 @@ int main(void)
     test_mbs_start_time();
     test_context_status_consumer_request();
     test_context_status_consumer_stand_in();
+    test_536a3e39e1aa_the_last_unsubscribing_smf_stops_the_forwarding();
     test_context_status_consumer_join();
     test_context_status_consumer_waits();
     test_f3a091cd5919_the_discovery_of_the_mb_smf_has_the_tai_of_the_ue();

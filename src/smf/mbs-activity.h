@@ -79,6 +79,16 @@ bool smf_mbs_sess_up_inactivity_wanted(const smf_mbs_sess_t *mbs_sess, uint32_t 
  * deactivated it. */
 uint16_t smf_mbs_sess_stopped_apply_action(const smf_mbs_sess_t *mbs_sess);
 
+/* Whether the session uses multicast transport over N6mb (the MB-UPF joins the multicast tree of the AF or MBSTF at the establishment of
+ * the session, the JMBSSM flag): no ingress tunnel address was asked for and the session has an SSM. */
+bool smf_mbs_sess_multicast_ingress(const smf_mbs_sess_t *mbs_sess);
+
+/* The SMFs that are subscribed to the context of the multicast MBS session changed: \p none says that no SMF is subscribed. When the last
+ * one is gone the MB-UPF is told to stop forwarding the session data (the Apply Action of the FARs is DROP), when one subscribes again to
+ * forward (a session that is inactive stays so). Only a session with multicast transport over N6mb is concerned.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.2. */
+void smf_mbs_sess_subscribers_changed(smf_mbs_sess_t *mbs_sess, bool none);
+
 /* What the change of the activity status of a multicast MBS session asks of the MB-SMF (TS 23.247 V19.3.0 clauses 7.2.5.2
  * and 7.2.5.3). The AF's Update and the reports of the MB-UPF fill it alike. */
 typedef struct smf_mbs_activity_change_s {

@@ -788,7 +788,7 @@ bool smf_mbs_sess_forwarding_stopped(const smf_mbs_sess_t *mbs_sess)
     ogs_assert(mbs_sess);
 
     return mbs_sess->service_type && !strcmp(mbs_sess->service_type, "MULTICAST") &&
-            mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE;
+            (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE || mbs_sess->no_smf_subscribed);
 }
 
 int smf_mbs_sess_send_apply_action(smf_mbs_sess_t *mbs_sess)
