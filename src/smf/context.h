@@ -1204,6 +1204,10 @@ typedef struct smf_mbs_sess_s {
     ogs_pool_id_t pcf_stream_id;
     ogs_timer_t *pcf_timer;
     int pcf_serial;
+    /* the builder of the request in flight and whether it has data of its own, and the redirections of it followed (src/smf/mbs-pcf.c) */
+    ogs_sbi_request_t *(*pcf_build)(struct smf_mbs_sess_s *mbs_sess, void *data);
+    bool pcf_build_has_data;
+    int pcf_redirects;
     char *pcf_patch_json;       /* the Update waiting for the answer of the PCF: its patch items, as a JSON array */
     char *pcf_report_json;      /* the MbsErrorReport that waits to be sent to the PCF, as JSON */
     char *pcf_report_sent;      /* the one that is in flight */

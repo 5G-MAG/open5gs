@@ -19,6 +19,7 @@
 
 #include "mbs-pcf.h"
 #include "mbs-pcc.h"
+#include "mbs-redirect.h"
 #include "n4mb-build.h"
 #include "pfcp-path.h"
 #include "nmbsmf-handler.h"
@@ -299,6 +300,7 @@ static void pcf_exchange_end(smf_mbs_sess_t *mbs_sess)
     if (mbs_sess->pcf_timer)
         ogs_timer_stop(mbs_sess->pcf_timer);
     mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
+    mbs_sess->pcf_build = NULL;
 }
 
 void smf_mbs_pcf_sess_clear(smf_mbs_sess_t *mbs_sess)
@@ -348,6 +350,9 @@ static bool pcf_send(smf_mbs_sess_t *mbs_sess, smf_mbs_pcf_op_e op, ogs_sbi_stre
 
     mbs_sess->pcf_pending = op;
     mbs_sess->pcf_stream_id = stream ? ogs_sbi_id_from_stream(stream) : 0;
+    mbs_sess->pcf_build = build;
+    mbs_sess->pcf_build_has_data = data != NULL;
+    mbs_sess->pcf_redirects = 0;
 
     /* no stream is given to the sender, which would answer it with 504 itself: the caller answers */
     if (smf_sbi_old_discover_and_send(OpenAPI_service_name_npcf_mbspolicycontrol, NULL, build, mbs_sess, NULL,
@@ -872,6 +877,67 @@ static void delete_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
     smf_nmbsmf_mbs_session_release_continue(mbs_sess, stream);
 }
 
+/* The PCF that does not handle the MBS session answers 307 or 308 and gives the other PCF in the Location: the request is sent again, the
+ * same one, to that PCF, at most SMF_MBS_REDIRECT_MAX_HOPS times for one request (no clause gives a limit). A request that has data of its
+ * own (the service information of an Update) is not repeated: the data is not kept. Returns whether the request was sent again; the
+ * exchange then goes on. */
+static bool pcf_redirected(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+{
+    bool permanent = false;
+    char *target = NULL;
+    ogs_sbi_client_t *client = NULL;
+    ogs_sbi_xact_t *xact = NULL;
+    ogs_sbi_request_t *request = NULL;
+    bool sent;
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT && recvmsg->res_status != OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT)
+        return false;
+    if (!mbs_sess->pcf_build || mbs_sess->pcf_build_has_data)
+        return false;
+    if (mbs_sess->pcf_redirects >= SMF_MBS_REDIRECT_MAX_HOPS) {
+        ogs_error("MBS session mbsSessionRef[%s]: the PCF redirected the request more than [%d] times, not followed",
+                mbs_sess->mbs_session_ref, SMF_MBS_REDIRECT_MAX_HOPS);
+        return false;
+    }
+
+    /* Why: the PCF that serves the MBS session is another one, and the MB-SMF repeats the request towards it.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.1.3. */
+    target = smf_mbs_redirect_target_uri("", recvmsg->res_status, recvmsg->http.location, NULL, 0, &permanent);
+    if (!target) {
+        ogs_error("MBS session mbsSessionRef[%s]: the PCF redirected the request [%d] without a usable Location",
+                mbs_sess->mbs_session_ref, recvmsg->res_status);
+        return false;
+    }
+    client = smf_mbs_redirect_client(target);
+    xact = client ? ogs_sbi_xact_add(mbs_sess->id, &mbs_sess->sbi, OpenAPI_service_name_npcf_mbspolicycontrol, NULL,
+            (ogs_sbi_build_f)mbs_sess->pcf_build, mbs_sess, NULL) : NULL;
+    if (!xact) {
+        ogs_error("MBS session mbsSessionRef[%s]: the request cannot be sent to the PCF [%s]", mbs_sess->mbs_session_ref, target);
+        ogs_free(target);
+        return false;
+    }
+    xact->state = mbs_sess->pcf_pending;
+    request = mbs_sess->pcf_build(mbs_sess, NULL);
+    if (!request) {
+        ogs_sbi_xact_remove(xact);
+        ogs_free(target);
+        return false;
+    }
+    mbs_sess->pcf_redirects++;
+    /* the client keeps its own copy of the request */
+    sent = ogs_sbi_send_request_to_client(client, ogs_sbi_client_handler, request, OGS_UINT_TO_POINTER(xact->id));
+    ogs_sbi_request_free(request);
+    if (!sent) {
+        ogs_error("MBS session mbsSessionRef[%s]: the request cannot be sent to the PCF [%s]", mbs_sess->mbs_session_ref, target);
+        ogs_sbi_xact_remove(xact);
+        ogs_free(target);
+        return false;
+    }
+    ogs_info("MBS session mbsSessionRef[%s]: the PCF redirected the request; sent to [%s]", mbs_sess->mbs_session_ref, target);
+    ogs_free(target);
+    return true;
+}
+
 void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_message_t *recvmsg)
 {
     ogs_assert(mbs_sess);
@@ -882,6 +948,8 @@ void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_s
                 mbs_sess->mbs_session_ref);
         return;
     }
+    if (pcf_redirected(mbs_sess, recvmsg))
+        return;
 
     switch (mbs_sess->pcf_pending) {
     case SMF_MBS_PCF_OP_CREATE:
