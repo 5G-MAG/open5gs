@@ -57,6 +57,11 @@ typedef struct smf_mbs_pcf_answer_s {
 void smf_mbs_pcf_classify(smf_mbs_pcf_op_e op, int pcf_status, const char *pcf_cause,
         smf_mbs_pcf_failure_action_e failure_action, smf_mbs_pcf_answer_t *answer);
 
+/* The configuration smf.mbsPolicyControl.selection and .uri: how the PCF of an MBS session is reached, nrf (discovery at the NRF,
+ * the default) or local (the PCF whose apiRoot is \p uri, an HTTP or HTTPS URI that local requires). Returns false, changing
+ * nothing, when the text is not acceptable. */
+bool smf_mbs_pcf_configure_local(const char *selection, const char *uri);
+
 /* The requests (the data of the builder is unused for Create and Delete) */
 ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_create(smf_mbs_sess_t *mbs_sess, void *data);
 ogs_sbi_request_t *smf_npcf_mbspolicycontrol_build_delete(smf_mbs_sess_t *mbs_sess, void *data);

@@ -328,6 +328,40 @@ void smf_mbs_pcf_sess_clear(smf_mbs_sess_t *mbs_sess)
     mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
 }
 
+/* How a PCF is reached: discovered at the NRF, or the PCF whose apiRoot is locally configured (smf.mbsPolicyControl.selection, nrf
+ * when absent). A discovery that finds no PCF is not told to the sender at once, so there is no order of the two to fall back on.
+ * Basis: 3GPP TS 29.513 V19.7.0, clause 8.6.1. */
+static struct {
+    bool local;
+    char *uri;
+    ogs_sbi_client_t *client;
+} pcf_conf;
+
+bool smf_mbs_pcf_configure_local(const char *selection, const char *uri)
+{
+    bool local;
+
+    if (!selection)
+        return false;
+    if (!strcmp(selection, "nrf"))
+        local = false;
+    else if (!strcmp(selection, "local"))
+        local = true;
+    else
+        return false;
+    /* the apiRoot is an HTTP or HTTPS URI */
+    if (local && (!uri || (strncmp(uri, "http://", 7) && strncmp(uri, "https://", 8))))
+        return false;
+
+    if (pcf_conf.uri)
+        ogs_free(pcf_conf.uri);
+    pcf_conf.uri = local ? ogs_strdup(uri) : NULL;
+    /* the client of an earlier configuration stays with the SBI context */
+    pcf_conf.client = NULL;
+    pcf_conf.local = local;
+    return true;
+}
+
 /* The requests of the exchange go through the discovery of a PCF at the NRF. The SBI client has its own time limit
  * (time.message.sbi.client_wait_duration), but a request that cannot be delivered is dropped without an event: the
  * session keeps its own timer of the same length, so that the consumer is always answered. */
@@ -355,8 +389,11 @@ static bool pcf_send(smf_mbs_sess_t *mbs_sess, smf_mbs_pcf_op_e op, ogs_sbi_stre
     mbs_sess->pcf_redirects = 0;
 
     /* no stream is given to the sender, which would answer it with 504 itself: the caller answers */
-    if (smf_sbi_old_discover_and_send(OpenAPI_service_name_npcf_mbspolicycontrol, NULL, build, mbs_sess, NULL,
-                (int)op, data) != OGS_OK) {
+    if ((pcf_conf.local ?
+                smf_sbi_send_to_local_nf(mbs_sess, OpenAPI_service_name_npcf_mbspolicycontrol, pcf_conf.uri,
+                    &pcf_conf.client, build, (int)op, data) :
+                smf_sbi_old_discover_and_send(OpenAPI_service_name_npcf_mbspolicycontrol, NULL, build, mbs_sess, NULL,
+                    (int)op, data)) != OGS_OK) {
         ogs_error("MBS session mbsSessionRef[%s]: the request to the PCF could not be sent", mbs_sess->mbs_session_ref);
         pcf_exchange_end(mbs_sess);
         return false;

@@ -1806,8 +1806,9 @@ int smf_sbi_old_discover_and_send(
     return OGS_OK;
 }
 
-int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi_client_t **client,
-        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state, void *data)
+int smf_sbi_send_to_local_nf(smf_mbs_sess_t *mbs_sess, OpenAPI_service_name_e service_name, const char *uri,
+        ogs_sbi_client_t **client, ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state,
+        void *data)
 {
     ogs_sbi_xact_t *xact = NULL;
     ogs_sbi_request_t *request = NULL;
@@ -1826,7 +1827,7 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
 
         if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) ||
                 scheme == OpenAPI_uri_scheme_NULL) {
-            ogs_error("The apiRoot of the CHF [%s] is not a URI", uri);
+            ogs_error("The apiRoot of the NF [%s] is not a URI", uri);
             return OGS_ERROR;
         }
         *client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
@@ -1836,15 +1837,15 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
         ogs_freeaddrinfo(addr);
         ogs_freeaddrinfo(addr6);
         if (!*client) {
-            ogs_error("ogs_sbi_client_add() failed for the CHF [%s]", uri);
+            ogs_error("ogs_sbi_client_add() failed for the NF [%s]", uri);
             return OGS_ERROR;
         }
     }
 
-    xact = ogs_sbi_xact_add(mbs_sess->id, &mbs_sess->sbi, OpenAPI_service_name_nchf_convergedcharging, NULL,
+    xact = ogs_sbi_xact_add(mbs_sess->id, &mbs_sess->sbi, service_name, NULL,
             (ogs_sbi_build_f)build, mbs_sess, data);
     if (!xact) {
-        ogs_error("ogs_sbi_xact_add() failed for the CHF [%s]", uri);
+        ogs_error("ogs_sbi_xact_add() failed for the NF [%s]", uri);
         return OGS_ERROR;
     }
     xact->state = state;
@@ -1858,11 +1859,18 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
     sent = ogs_sbi_send_request_to_client(*client, ogs_sbi_client_handler, request, OGS_UINT_TO_POINTER(xact->id));
     ogs_sbi_request_free(request);
     if (!sent) {
-        ogs_error("ogs_sbi_send_request_to_client() failed for the CHF [%s]", uri);
+        ogs_error("ogs_sbi_send_request_to_client() failed for the NF [%s]", uri);
         ogs_sbi_xact_remove(xact);
         return OGS_ERROR;
     }
     return OGS_OK;
+}
+
+int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi_client_t **client,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state, void *data)
+{
+    return smf_sbi_send_to_local_nf(mbs_sess, OpenAPI_service_name_nchf_convergedcharging, uri, client, build, state,
+            data);
 }
 
 static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess);

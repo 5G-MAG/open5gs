@@ -19,9 +19,13 @@ smf:
 #  # creates, updates and deletes an MBS Policy Association at a PCF discovered through the NRF
 #  # (Npcf_MBSPolicyControl, TS 29.537). Off when absent. failureAction is what the MB-SMF does with an MBS session
 #  # the PCF answers MBS_POLICY_CONTEXT_DENIED ("may reject or allow"): reject or allow; it is required with enabled.
+#  # selection (optional): how the PCF is reached, nrf (discovery at the NRF, the default) or local (TS 29.513 clause 8.6.1, "PCF
+#  # information may also be locally configured in the MB-SMF"): the PCF whose apiRoot is `uri`, an http or https URI that local needs.
 #  mbsPolicyControl:
 #    enabled: true
 #    failureAction: reject
+#    selection: local
+#    uri: http://127.0.0.13:7777
 #  # MBS charging (TS 29.244 clause 5.34.2.5, "MBS charging is optional"): with enabled, the MB-SMF provisions a URR for
 #  # the volume of MBS data of each MBS session in an MB-UPF that sets the MBSCH feature (volume measurement only, no
 #  # quota). Off when absent. volumeThreshold (octets of MBS data) and period (seconds) are the reporting triggers

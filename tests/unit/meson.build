@@ -298,6 +298,15 @@ smf_mbs_pcc_unit_exe = executable('smf-mbs-pcc',
 
 test('smf-mbs-pcc', smf_mbs_pcc_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_pcf_local_unit_exe = executable('smf-mbs-pcf-local',
+    sources : files('smf-mbs-pcf-local-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-pcf-local', smf_mbs_pcf_local_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_notify_unit_exe = executable('smf-mbs-notify',
     sources : files('smf-mbs-notify-test.c'),
     include_directories : include_directories('../../src/smf'),

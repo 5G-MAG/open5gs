@@ -1244,7 +1244,7 @@ int smf_context_parse_config(void)
                      * `enabled: true`; `failureAction` (reject or allow) is required with it, no clause names a
                      * default (rule 12). */
                     ogs_yaml_iter_t pcf_iter;
-                    const char *enabled = NULL, *failure_action = NULL;
+                    const char *enabled = NULL, *failure_action = NULL, *pcf_selection = NULL, *pcf_uri = NULL;
 
                     ogs_yaml_iter_recurse(&smf_iter, &pcf_iter);
                     while (ogs_yaml_iter_next(&pcf_iter)) {
@@ -1254,6 +1254,10 @@ int smf_context_parse_config(void)
                             enabled = ogs_yaml_iter_value(&pcf_iter);
                         } else if (!strcmp(pcf_key, "failureAction")) {
                             failure_action = ogs_yaml_iter_value(&pcf_iter);
+                        } else if (!strcmp(pcf_key, "selection")) {
+                            pcf_selection = ogs_yaml_iter_value(&pcf_iter);
+                        } else if (!strcmp(pcf_key, "uri")) {
+                            pcf_uri = ogs_yaml_iter_value(&pcf_iter);
                         } else {
                             ogs_error("unknown key `smf.mbsPolicyControl.%s`", pcf_key);
                             return OGS_ERROR;
@@ -1263,6 +1267,18 @@ int smf_context_parse_config(void)
                         ogs_error("`smf.mbsPolicyControl` [enabled: %s, failureAction: %s] is not acceptable: "
                                 "enabled is true or false; with true, failureAction is reject or allow",
                                 enabled ? enabled : "", failure_action ? failure_action : "");
+                        return OGS_ERROR;
+                    }
+                    /* The PCF is discovered at the NRF unless `selection` says that its information is locally configured.
+                     * Basis: 3GPP TS 29.513 V19.7.0, clause 8.6.1. */
+                    if (pcf_selection && !smf_mbs_pcf_configure_local(pcf_selection, pcf_uri)) {
+                        ogs_error("`smf.mbsPolicyControl` [selection: %s, uri: %s] is not acceptable: selection is nrf or "
+                                "local, and local needs the apiRoot of the PCF as an http or https URI in uri",
+                                pcf_selection, pcf_uri ? pcf_uri : "");
+                        return OGS_ERROR;
+                    }
+                    if (!pcf_selection && pcf_uri) {
+                        ogs_error("`smf.mbsPolicyControl.uri` [%s] needs `selection` to name local", pcf_uri);
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsCharging")) {

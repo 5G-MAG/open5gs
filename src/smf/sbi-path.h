@@ -285,6 +285,12 @@ int smf_sbi_old_discover_and_send(
 int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi_client_t **client,
         ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state, void *data);
 
+/* The same for the service \p service_name of any NF whose apiRoot is \p uri (the PCF of TS 29.513 clause 8.6.1 that is locally
+ * configured in the MB-SMF): the transaction is of that service, so its answer is handled with those of the service. */
+int smf_sbi_send_to_local_nf(smf_mbs_sess_t *mbs_sess, OpenAPI_service_name_e service_name, const char *uri,
+        ogs_sbi_client_t **client, ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), int state,
+        void *data);
+
 /* Namf_MBSBroadcast ContextCreate towards an AMF of the MBS session: a new entry of amf_list (kept only while the
  * request is outstanding or answered with "201 Created"). */
 int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess);
