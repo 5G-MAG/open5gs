@@ -338,7 +338,7 @@ char *nef_session_build_create(cJSON *af, const char *callback, const char *tmgi
  * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
  */
 char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bool af_named_features, const char *subsc_uri,
-        const char *allocated_text)
+        const char *allocated_text, const char *requested_ext_area)
 {
     cJSON *rsp = producer_body ? cJSON_Parse(producer_body) : NULL, *session = NULL, *out = NULL, *item = NULL, *subsc = NULL;
     char *text = NULL;
@@ -356,6 +356,22 @@ char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bo
     if (!(features & NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA)) {
         cJSON_DeleteItemFromObjectCaseSensitive(session, "redMbsServArea");
         cJSON_DeleteItemFromObjectCaseSensitive(session, "extRedMbsServArea");
+    } else if (requested_ext_area) {
+        /*
+         * Why: an AF that gave its service area as geographical areas or civic addresses is told the reduced area in that form, as
+         * the one of the two attributes (never both) that it is allowed to be given over this interface.
+         * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+         */
+        cJSON *reduced = cJSON_GetObjectItemCaseSensitive(session, "redMbsServArea");
+        cJSON *requested = reduced ? cJSON_Parse(requested_ext_area) : NULL, *kept = NULL;
+
+        if (!cJSON_GetObjectItemCaseSensitive(session, "extRedMbsServArea"))
+            kept = nef_area_reduced_external(requested, reduced);
+        if (kept) {
+            cJSON_DeleteItemFromObjectCaseSensitive(session, "redMbsServArea");
+            cJSON_AddItemToObject(session, "extRedMbsServArea", kept);
+        }
+        cJSON_Delete(requested);
     }
     if (!(features & NEF_SESSION_FEAT_5MBS2))
         strip(session, session_5mbs2);
@@ -363,8 +379,19 @@ char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bo
     if (cJSON_IsObject(subsc)) {
         strip(subsc, subsc_write_only);
         cJSON_DeleteItemFromObjectCaseSensitive(subsc, "mbsSessionSubscUri");
-        if (subsc_uri)
+        cJSON_DeleteItemFromObjectCaseSensitive(subsc, "subscriptionId");
+        if (subsc_uri) {
+            /*
+             * Why: the identifier of the subscription resource is given in both attributes that name it, the URI and the identifier,
+             * which is the last segment of the URI (the resource is .../mbs-sessions/subscriptions/{subscriptionId}).
+             * Basis: 3GPP TS 29.522 V19.7.0, clause 4.4.29.3.2.
+             */
+            const char *id = strrchr(subsc_uri, '/');
+
             cJSON_AddStringToObject(subsc, "mbsSessionSubscUri", subsc_uri);
+            if (id && id[1])
+                cJSON_AddStringToObject(subsc, "subscriptionId", id + 1);
+        }
     }
     if (allocated_text) {
         cJSON *allocated = cJSON_Parse(allocated_text), *member = NULL;
@@ -2031,7 +2058,8 @@ static void handle_session_response(nef_res_t *res, ogs_sbi_stream_t *stream, og
             sub = NULL;
         }
 
-        af_body = nef_session_af_create_rsp(content, res->supp_feat, res->supp_feat_given, subsc_location, res->alloc_text);
+        af_body = nef_session_af_create_rsp(content, res->supp_feat, res->supp_feat_given, subsc_location, res->alloc_text,
+                res->ext_area);
         cJSON_Delete(rsp);
         if (!af_body) {
             if (sub)

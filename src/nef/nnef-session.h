@@ -75,11 +75,14 @@ char *nef_session_build_create(cJSON *af, const char *callback, const char *tmgi
 /*
  * The MbsSessionCreateRsp for the AF from the CreateRspData the MB-SMF answered (JSON text), or NULL if that is not one; the
  * features the AF named are answered when \p af_named_features; the URI of the subscription created with the session is
- * \p subsc_uri when that is not NULL; the TMGI the NEF allocated and its expiry (\p allocated_text, see nef_session_allocated()) are
- * those of the session when that is not NULL.
+ * \p subsc_uri when that is not NULL, and the last segment of it is the subscriptionId; the TMGI the NEF allocated and its expiry
+ * (\p allocated_text, see nef_session_allocated()) are those of the session when that is not NULL. \p requested_ext_area (JSON text
+ * of the extMbsServiceArea of the request, NULL if the AF gave none) tells in which form the reduced service area goes to the AF:
+ * as extRedMbsServArea, with the elements of the request that the MB-SMF kept whole, when the AF gave its area as geographical
+ * areas or civic addresses and an element is kept whole; else as redMbsServArea, as the MB-SMF gave it.
  */
 char *nef_session_af_create_rsp(const char *producer_body, unsigned features, bool af_named_features, const char *subsc_uri,
-        const char *allocated_text);
+        const char *allocated_text, const char *requested_ext_area);
 
 /* The first TMGI of a TmgiAllocated answer of the MB-SMF and its expirationTime, as {"tmgi":..., "expirationTime":...}; else NULL */
 char *nef_session_allocated(const char *producer_body);

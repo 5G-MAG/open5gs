@@ -1320,10 +1320,10 @@ static void test_session_5mbs2(void)
         const char *rsp = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
                 "\"associatedSessionId\":{\"a\":1},\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"}}";
 
-        CHECK(json_is(nef_session_af_create_rsp(rsp, NEF_SESSION_FEAT_5MBS2, true, NULL, NULL),
+        CHECK(json_is(nef_session_af_create_rsp(rsp, NEF_SESSION_FEAT_5MBS2, true, NULL, NULL, NULL),
                 "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
                 "\"associatedSessionId\":{\"a\":1},\"nrRedCapUeInfo\":\"NR_REDCAP_UE_ONLY\"},\"suppFeat\":\"1\"}"));
-        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, false, NULL, NULL),
+        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, false, NULL, NULL, NULL),
                 "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"}}}"));
     }
 }
@@ -2346,30 +2346,78 @@ static void test_session_translation(void)
                 "\"redMbsServArea\":{\"taiList\":[]},\"contactPcfInd\":false,\"areaSessionPolicyId\":3,\"mbsSecurityContext\":{}},"
                 "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]},\"supportedFeatures\":\"3\"}";
 
-        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, true, NULL, NULL),
+        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, true, NULL, NULL, NULL),
                 "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"}},"
                 "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]},\"suppFeat\":\"0\"}"));
-        CHECK(json_is(nef_session_af_create_rsp(rsp, NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA, true, NULL, NULL),
+        CHECK(json_is(nef_session_af_create_rsp(rsp, NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA, true, NULL, NULL, NULL),
                 "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
                 "\"redMbsServArea\":{\"taiList\":[]}},"
                 "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]},\"suppFeat\":\"2\"}"));
         /* no suppFeat when the AF named no feature */
-        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, false, NULL, NULL),
+        CHECK(json_is(nef_session_af_create_rsp(rsp, 0, false, NULL, NULL, NULL),
                 "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"}},"
                 "\"eventList\":{\"eventReportList\":[{\"eventType\":\"BROADCAST_DELIVERY_STATUS\"}]}}"));
-        CHECK(nef_session_af_create_rsp("{}", 0, false, NULL, NULL) == NULL);
-        CHECK(nef_session_af_create_rsp("not json", 0, false, NULL, NULL) == NULL);
+        CHECK(nef_session_af_create_rsp("{}", 0, false, NULL, NULL, NULL) == NULL);
+        CHECK(nef_session_af_create_rsp("not json", 0, false, NULL, NULL, NULL) == NULL);
     }
 
     /*
-     * The URI of the subscription created with the session is that of the resource of the NEF.
+     * Case 23d3c7b4fe01: to an AF that gave its service area as geographical areas or civic addresses the reduced area goes as the
+     * extRedMbsServArea of the same form: the elements of the request that the MB-SMF kept whole. An element the reduced area holds
+     * only a part of cannot be said in that form, and when no element is kept whole the reduced area goes as redMbsServArea, which
+     * the specification names as the other way ("either"). The two are never together (TS 29.571 NOTE 3).
+     * TS 29.522 V19.7.0 clause 4.4.29.3.2: “if the "ReducedMbsServArea" feature is supported and the MB-SMF reduced the MBS Service Area initially requested by the AF, the reduced MBS Service Area that can be supported by the MB-SMF within either the "redMbsServArea" attribute or the "extRedMbsServArea" attribute; and”
+     * TS 29.571 V19.8.0 clause 5.9.4.6: “When present, it shall contain the reduced MBS Service Area in which the MBS session has been created, which shall either be geographical area information or civic address information.”
+     */
+    {
+        const char *civic = "{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"},{\"country\":\"CH\",\"A1\":\"VD\"}]}";
+        const char *geographic = "{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.14,\"lat\":46.20}},"
+                "{\"shape\":\"POINT\",\"point\":{\"lon\":9.52,\"lat\":47.14}}]}";
+        const char *kept_geneva = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T1 "]}}}";
+        const char *kept_both = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T1 "," GM_T2 "]}}}";
+        const char *kept_other = "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T3 "]}}}";
+        unsigned f = NEF_SESSION_FEAT_REDUCED_MBS_SERV_AREA;
+
+        CHECK(json_is(nef_session_af_create_rsp(kept_geneva, f, true, NULL, NULL, civic),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\","
+                "\"extRedMbsServArea\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"}]}},\"suppFeat\":\"2\"}"));
+        CHECK(json_is(nef_session_af_create_rsp(kept_both, f, true, NULL, NULL, civic),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\","
+                "\"extRedMbsServArea\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"},{\"country\":\"CH\",\"A1\":\"VD\"}]}},"
+                "\"suppFeat\":\"2\"}"));
+        CHECK(json_is(nef_session_af_create_rsp(kept_geneva, f, true, NULL, NULL, geographic),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\","
+                "\"extRedMbsServArea\":{\"geographicAreaList\":[{\"shape\":\"POINT\",\"point\":{\"lon\":6.14,\"lat\":46.20}}]}},"
+                "\"suppFeat\":\"2\"}"));
+        /* no element of the request is whole in the reduced area: the area as the MB-SMF gave it */
+        CHECK(json_is(nef_session_af_create_rsp(kept_other, f, true, NULL, NULL, civic),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T3 "]}},\"suppFeat\":\"2\"}"));
+        /* an AF that gave the area in the internal form, or none, has it as the MB-SMF gave it; one that does not support the feature has none */
+        CHECK(json_is(nef_session_af_create_rsp(kept_geneva, f, true, NULL, NULL, "{\"taiList\":[" GM_T1 "," GM_T2 "]}"),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"redMbsServArea\":{\"taiList\":[" GM_T1 "]}},\"suppFeat\":\"2\"}"));
+        CHECK(json_is(nef_session_af_create_rsp(kept_geneva, 0, true, NULL, NULL, civic),
+                "{\"mbsSession\":{\"serviceType\":\"BROADCAST\"},\"suppFeat\":\"0\"}"));
+    }
+
+    /*
+     * The URI of the subscription created with the session is that of the resource of the NEF, and its identifier is the
+     * subscriptionId, as case 873b587f1515 says: the two specifications name the one information in two attributes, both are given.
      * TS 29.571 V19.8.0 clause 5.9.4.7: “When present, it shall contain the URI of the individual subscription resource.”
+     * TS 29.522 V19.7.0 clause 4.4.29.3.2: “The "mbsSessionSubsc" attribute shall contains the identifier of the created "Individual MBS Session Subscription" resource within the "subscriptionId" attribute.”
      */
     CHECK(json_is(nef_session_af_create_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsSessionSubsc\":"
                     "{\"eventList\":[{}],\"mbsSessionSubscUri\":\"http://smf/mbs-sessions/subscriptions/7\"}}}", 0, false,
-                    "http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1", NULL),
+                    "http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1", NULL, NULL),
             "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsSessionSubsc\":"
-            "{\"eventList\":[{}],\"mbsSessionSubscUri\":\"http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1\"}}}"));
+            "{\"eventList\":[{}],\"mbsSessionSubscUri\":\"http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1\","
+            "\"subscriptionId\":\"u1\"}}}"));
+    /* an identifier that the MB-SMF named is replaced: the identifier is the one of the resource of the NEF */
+    CHECK(json_is(nef_session_af_create_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsSessionSubsc\":"
+                    "{\"eventList\":[{}],\"subscriptionId\":\"7\"}}}", 0, false,
+                    "http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1", NULL, NULL),
+            "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"mbsSessionSubsc\":"
+            "{\"eventList\":[{}],\"mbsSessionSubscUri\":\"http://nef/3gpp-mbs-session/v1/mbs-sessions/subscriptions/u1\","
+            "\"subscriptionId\":\"u1\"}}}"));
 
     /*
      * The update answer carries the reduced MBS service area, if the MB-SMF reduced it.
@@ -2483,7 +2531,7 @@ static void test_session_policy_authorization(void)
 
     /* the AF is answered with the TMGI that was allocated for it */
     CHECK(json_is(nef_session_af_create_rsp("{\"mbsSession\":{\"serviceType\":\"BROADCAST\"}}", 0, false, NULL,
-                    "{\"tmgi\":{\"mbsServiceId\":\"000001\"},\"expirationTime\":\"2030-01-01T00:00:00Z\"}"),
+                    "{\"tmgi\":{\"mbsServiceId\":\"000001\"},\"expirationTime\":\"2030-01-01T00:00:00Z\"}", NULL),
             "{\"mbsSession\":{\"serviceType\":\"BROADCAST\",\"tmgi\":{\"mbsServiceId\":\"000001\"},"
             "\"expirationTime\":\"2030-01-01T00:00:00Z\"}}"));
 

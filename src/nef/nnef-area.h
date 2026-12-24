@@ -82,6 +82,14 @@ nef_area_cover_e nef_area_select_mb_smf(cJSON *area, ogs_sbi_nf_instance_t *cons
  */
 cJSON *nef_area_subtract(cJSON *area, cJSON *retained);
 
+/*
+ * The part of the external area \p requested (geographical areas or civic addresses) that the internal area \p reduced has as a
+ * whole, as a new ExternalMbsServiceArea of the same form: the elements whose translation (see nef_area_translate_element()) has
+ * nothing outside \p reduced. An element that \p reduced has only a part of cannot be said in that form and is left out. NULL if
+ * \p requested is not an external area or no element is kept whole.
+ */
+cJSON *nef_area_reduced_external(cJSON *requested, cJSON *reduced);
+
 /* The first TAI of \p area (in either form, an external one translated); false if it has none */
 bool nef_area_first_tai(cJSON *area, ogs_5gs_tai_t *tai);
 

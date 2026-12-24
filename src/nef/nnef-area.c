@@ -938,6 +938,42 @@ cJSON *nef_area_subtract(cJSON *area, cJSON *retained)
     return out;
 }
 
+/*
+ * Why: the reduced area goes to an AF that gave its area as geographical areas or civic addresses in the form it gave it in.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+ */
+cJSON *nef_area_reduced_external(cJSON *requested, cJSON *reduced)
+{
+    cJSON *out = NULL, *element = NULL;
+    bool geographic = cJSON_IsArray(item(requested, "geographicAreaList"));
+    const char *name = geographic ? "geographicAreaList" : "civicAddressList";
+
+    if (nef_area_form(requested) != NEF_AREA_FORM_EXTERNAL || !cJSON_IsObject(reduced))
+        return NULL;
+
+    cJSON_ArrayForEach(element, item(requested, name)) {
+        cJSON *whole = nef_area_translate_element(element, geographic), *left = NULL;
+        bool kept = false;
+
+        if (whole) {
+            left = nef_area_subtract(whole, reduced);
+            kept = left == NULL;
+            cJSON_Delete(left);
+            cJSON_Delete(whole);
+        }
+        if (!kept)
+            continue;
+        if (!out) {
+            out = cJSON_CreateObject();
+            ogs_assert(out);
+            cJSON_AddItemToObject(out, name, cJSON_CreateArray());
+        }
+        cJSON_AddItemToArray(item(out, name), cJSON_Duplicate(element, 1));
+    }
+
+    return out;
+}
+
 bool nef_area_first_tai(cJSON *area, ogs_5gs_tai_t *tai)
 {
     cJSON *internal = NULL, *x = NULL;
