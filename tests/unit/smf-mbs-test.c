@@ -7497,6 +7497,137 @@ static void test_50541ee9eb58_mb_upf_is_selected_by_the_service_area(void)
     smf_mbs_sess_release(elsewhere);
 }
 
+/* The MBS service area of the session: the TAIs (hexadecimal TACs, as the MbsServiceArea has them) and cells of the JSON */
+static void select_area_set(smf_mbs_sess_t *mbs_sess, const char *text)
+{
+    cJSON *json = cJSON_Parse(text);
+    OpenAPI_mbs_service_area_t *api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+
+    cJSON_Delete(json);
+    if (mbs_sess->mbs_service_area) {
+        ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+        mbs_sess->mbs_service_area = NULL;
+    }
+    CHECK(api_area != NULL && smf_mbs_service_area_from_openapi(api_area, &mbs_sess->mbs_service_area));
+    OpenAPI_mbs_service_area_free(api_area);
+}
+
+/* How often each of the nodes is the selected one in \p rounds selections for the session */
+static void select_area_count(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *nodes, int num_nodes, int rounds, int *picked)
+{
+    int i, round;
+
+    memset(picked, 0, num_nodes * sizeof(*picked));
+    for (round = 0; round < rounds; round++) {
+        smf_mbs_sess_select_upf(mbs_sess);
+        for (i = 0; i < num_nodes; i++)
+            if (mbs_sess->pfcp_node == &nodes[i])
+                picked[i]++;
+    }
+}
+
+/*
+ * Case 7ba40fb27217.
+ * TS 23.247 V19.3.0 clause 7.1.3: “For the local Broadcast/Multicast MBS session and location dependent MBS session, the service area is taken into consideration for MB-UPF selection.”
+ * TS 29.571 V19.8.0 clause 5.9.4.6: “In a scenario where an MB-UPF covers a small service area (i.e. a list of TAIs that is a subset of the MBS service area), the MB-SMF needs to find other MB-UPF(s) to cover the whole MBS service area for the MBS session.”
+ *
+ * The TACs and the NR cells of a node of the UPF configuration are what the MB-UPF serves (a node with none serves any area): a session is given
+ * a node that serves every TAI of its service area (the TAIs and those of the cells), the one that has TACs or cells before the one that has
+ * none, and the one that serves the DNN as well first of all; then a node that serves a part of the area (a TAC or NR cell of it, case
+ * 50541ee9eb58); then any associated node as before.
+ */
+static void test_7ba40fb27217_mb_upf_selection_by_service_area(void)
+{
+    static const char *area_tac_1_2 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}";
+    static const char *area_tac_3 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}]}";
+    static const char *area_tac_1_3 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}]}";
+    static const char *area_tac_7 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"7\"}]}";
+    static const char *area_cell_tac_3 = "{\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"},"
+        "\"cellList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"000000001\"}]}]}";
+    static const char *area_cell_tac_8 = "{\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"8\"},"
+        "\"cellList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"000000020\"}]}]}";
+    ogs_pfcp_node_t n[3];
+    char *dnn_x = (char *)"mbs-x";
+    smf_mbs_sess_t *s = new_broadcast_session();
+    ogs_pfcp_node_t *saved = ogs_pfcp_self()->pfcp_node;
+    int i, picked[3];
+
+    CHECK(s != NULL);
+    if (!s) return;
+    memset(n, 0, sizeof(n));
+    for (i = 0; i < 3; i++) {
+        n[i].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+        ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    }
+    /* the first serves TAC 1 and 2, the second TAC 3, the third has no TAC */
+    n[0].num_of_tac = 2; n[0].tac[0] = 1; n[0].tac[1] = 2;
+    n[1].num_of_tac = 1; n[1].tac[0] = 3;
+    ogs_pfcp_self()->pfcp_node = NULL;
+    if (s->dnn) ogs_free(s->dnn);
+    s->dnn = ogs_strdup("mbs-x");
+
+    /* TAC 1 and 2: the first node, not the second, and not the one without TAC before it */
+    select_area_set(s, area_tac_1_2);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 6 && picked[1] == 0 && picked[2] == 0);
+
+    /* TAC 3, also as the TAC of the cell of a cell list: the second node */
+    select_area_set(s, area_tac_3);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 6 && picked[2] == 0);
+    select_area_set(s, area_cell_tac_3);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 6 && picked[2] == 0);
+
+    /* TAC 1 and 3: no node with TACs serves both, the one without TAC does */
+    select_area_set(s, area_tac_1_3);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 0 && picked[2] == 6);
+
+    /* the third serves TAC 9 only now: no node serves TAC 1 and 3, those that serve one of them are taken in turn (case 50541ee9eb58) */
+    n[2].num_of_tac = 1; n[2].tac[0] = 9;
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 3 && picked[1] == 3 && picked[2] == 0);
+    /* and an area that no node names at all is given to any associated node in turn, as before */
+    select_area_set(s, area_tac_7);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 2 && picked[1] == 2 && picked[2] == 2);
+
+    /* the cells of a TAI that the node does not have the TAC of: the node that has all of them serves the area */
+    n[2].num_of_tac = 0; n[2].num_of_nr_cell_id = 1; n[2].nr_cell_id[0] = 0x20;
+    select_area_set(s, area_cell_tac_8);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 0 && picked[2] == 6);
+    n[2].num_of_nr_cell_id = 0;
+
+    /* the node that serves the DNN as well comes first of all: the third serves the DNN, and any area as it has no TAC */
+    n[2].num_of_dnn = 1; n[2].dnn[0] = dnn_x;
+    select_area_set(s, area_tac_1_2);
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 0 && picked[1] == 0 && picked[2] == 6);
+    /* the first serves the DNN and the area too: the nodes that serve the DNN and the whole area in turn */
+    n[0].num_of_dnn = 1; n[0].dnn[0] = dnn_x;
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 3 && picked[1] == 0 && picked[2] == 3);
+
+    /* a session without a service area is served by any node, as before */
+    ogs_mbs_service_area_free(s->mbs_service_area);
+    s->mbs_service_area = NULL;
+    n[0].num_of_dnn = 0;
+    n[2].num_of_dnn = 0;
+    n[0].num_of_tac = n[1].num_of_tac = 0;
+    select_area_count(s, n, 3, 6, picked);
+    CHECK(picked[0] == 2 && picked[1] == 2 && picked[2] == 2);
+
+    for (i = 0; i < 3; i++)
+        ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    ogs_pfcp_self()->pfcp_node = saved;
+    s->pfcp_node = NULL;
+    smf_mbs_sess_release(s);
+}
+
 /* TS 23.247 V18.8.0 cl. 7.1.1.3: "Deployment of dynamic PCC is optional." The MB-SMF contacts a PCF only when the
  * operator enables it, and the action for MBS_POLICY_CONTEXT_DENIED has no default (TS 29.537 cl. 5.2.2.2.2: "based
  * on the internally configured failure actions"). */
@@ -13565,6 +13696,7 @@ int main(void)
     test_1dfc6f56ec12_a_create_for_another_tai_that_fails_keeps_the_session();
     test_mb_upf_selection();
     test_50541ee9eb58_mb_upf_is_selected_by_the_service_area();
+    test_7ba40fb27217_mb_upf_selection_by_service_area();
     test_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();
     test_mbs_pcf_classify();

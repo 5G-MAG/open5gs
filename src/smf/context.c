@@ -6239,10 +6239,86 @@ static bool compare_mbs_info(ogs_pfcp_node_t *node, smf_mbs_sess_t *mbs_sess)
     return node_serves_mbs_service_area(node, mbs_sess->mbs_service_area);
 }
 
-/* The associated node after \p current, going round the list of peers: one that serves the DNN of the session, else
- * (unless parameter.no_pfcp_rr_select) the next associated one; as selected_upf_node() does for PDU sessions. */
+/* Whether the node serves the DNN of the session (a session without a DNN is served by no node by it) */
+static bool mbs_upf_node_serves_dnn(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mbs_sess)
+{
+    int i;
+
+    for (i = 0; mbs_sess->dnn && i < node->num_of_dnn; i++)
+        if (ogs_strcasecmp(node->dnn[i], mbs_sess->dnn) == 0)
+            return true;
+    return false;
+}
+
+/* Whether the TAC is one that the node serves (smf.pfcp.client.upf[].tac) */
+static bool mbs_upf_node_serves_tai(const ogs_pfcp_node_t *node, const ogs_tai_t *tai)
+{
+    uint32_t tac;
+    int i;
+
+    if (!tai->tac)
+        return true;
+    tac = ogs_uint24_from_string_hexadecimal(tai->tac).v;
+    for (i = 0; i < node->num_of_tac; i++)
+        if (node->tac[i] == tac)
+            return true;
+    return false;
+}
+
+/* Whether every cell of the list is an NR cell that the node serves (smf.pfcp.client.upf[].nr_cell_id); false for an empty list */
+static bool mbs_upf_node_serves_cells(const ogs_pfcp_node_t *node, const ogs_ncgi_tai_t *ncgi_tai)
+{
+    ogs_ncgi_t *cell = NULL;
+    int i, cells = 0;
+
+    ogs_list_for_each((ogs_list_t *)&ncgi_tai->cell_list, cell) {
+        bool found = false;
+
+        cells++;
+        for (i = 0; cell->nr_cell_id && i < node->num_of_nr_cell_id; i++)
+            if (node->nr_cell_id[i] == strtoull(cell->nr_cell_id, NULL, 16))
+                found = true;
+        if (!found)
+            return false;
+    }
+    return cells > 0;
+}
+
+/*
+ * The service area criterion of the MB-UPF selection: a node that has no TAC and no NR cell in its configuration serves any area (as
+ * before), and one that has some serves the MBS service area when every TAI of it, the TAIs and those of the cells, has its TAC among them
+ * (or all the cells of a TAI that has not are among its NR cells).
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.3.
+ */
+static bool mbs_upf_node_serves_area(const ogs_pfcp_node_t *node, const smf_mbs_sess_t *mbs_sess)
+{
+    const ogs_mbs_service_area_t *area = mbs_sess->mbs_service_area;
+    ogs_tai_t *tai = NULL;
+    ogs_ncgi_tai_t *ncgi_tai = NULL;
+
+    if (!area || (node->num_of_tac == 0 && node->num_of_nr_cell_id == 0))
+        return true;
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, tai)
+            if (!mbs_upf_node_serves_tai(node, tai))
+                return false;
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai)
+            if (!mbs_upf_node_serves_tai(node, &ncgi_tai->tai) && !mbs_upf_node_serves_cells(node, ncgi_tai))
+                return false;
+    return true;
+}
+
+/*
+ * The associated node after \p current, going round the list of peers, by the first pass that has one: a node that serves the DNN and the
+ * whole service area of the session; one that has TACs or NR cells in its configuration and serves the whole area; (unless
+ * parameter.no_pfcp_rr_select) one that serves the whole area, which a node without any of them does too; one that serves the DNN or a TAC
+ * or NR cell of the area (compare_mbs_info(), the criterion of the UPF of a PDU session); (unless parameter.no_pfcp_rr_select) the next
+ * associated one. A session without a service area has the DNN pass and the last one only.
+ */
 static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_sess_t *mbs_sess)
 {
+    enum { PASS_DNN_AND_AREA, PASS_EXACT_AREA, PASS_AREA, PASS_INFO, PASS_ANY, PASS_LAST };
     ogs_pfcp_node_t *next, *node;
     int pass;
 
@@ -6250,17 +6326,24 @@ static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_
     ogs_assert(mbs_sess);
 
     next = ogs_list_next(current);
-    for (pass = 0; pass < 2; pass++) {
-        bool by_dnn = (pass == 0);
-
-        if (!by_dnn && ogs_global_conf()->parameter.no_pfcp_rr_select != 0)
-            break;
+    for (pass = 0; pass < PASS_LAST; pass++) {
+        if ((pass == PASS_AREA || pass == PASS_ANY) && ogs_global_conf()->parameter.no_pfcp_rr_select != 0)
+            continue;
+        if ((pass == PASS_EXACT_AREA || pass == PASS_AREA) && !mbs_sess->mbs_service_area)
+            continue;
+#define MBS_UPF_NODE_FITS(n) (OGS_FSM_CHECK(&(n)->sm, smf_pfcp_state_associated) && \
+        (pass == PASS_ANY || \
+         (pass == PASS_INFO && compare_mbs_info(n, mbs_sess)) || \
+         (pass == PASS_AREA && mbs_upf_node_serves_area(n, mbs_sess)) || \
+         (pass == PASS_EXACT_AREA && ((n)->num_of_tac || (n)->num_of_nr_cell_id) && mbs_upf_node_serves_area(n, mbs_sess)) || \
+         (pass == PASS_DNN_AND_AREA && mbs_upf_node_serves_dnn(n, mbs_sess) && mbs_upf_node_serves_area(n, mbs_sess))))
         for (node = next; node; node = ogs_list_next(node))
-            if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && (!by_dnn || compare_mbs_info(node, mbs_sess)))
+            if (MBS_UPF_NODE_FITS(node))
                 return node;
         for (node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list); node != next; node = ogs_list_next(node))
-            if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && (!by_dnn || compare_mbs_info(node, mbs_sess)))
+            if (MBS_UPF_NODE_FITS(node))
                 return node;
+#undef MBS_UPF_NODE_FITS
     }
 
     ogs_error("No UPFs are PFCP associated that are suited to RR");
@@ -6268,11 +6351,17 @@ static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_
 }
 
 /*
- * TS 23.247 V18.8.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by
+ * TS 23.247 V19.3.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by
  * considering MB-UPF deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session,
  * the service area is taken into consideration for MB-UPF selection." The selection is the one of the UPF for PDU
- * sessions (smf_sess_select_upf()): the DNN, the TACs and the NR cells of the UPF configuration, and the round robin
- * that advances the peer. A TAC or NR cell of the MBS service area counts as one of the session's location.
+ * sessions (smf_sess_select_upf()): the DNN, the TACs and the NR cells of the UPF configuration, and the round robin that advances the
+ * peer. A TAC or NR cell of the MBS service area counts as one of the session's location; a UPF that serves the whole service area is
+ * preferred (see selected_mbs_upf_node()). A UPF serves the whole area when every TAI of it (the TAIs, and those of the cells) has its TAC
+ * among those of the UPF configuration, or every cell of a TAI that has not is among its NR cells; a UPF with neither TACs nor NR cells
+ * serves any area. No clause says how an MBS service area maps onto that configuration, nor does TS 29.510 give an MB-UPF an area
+ * (MbUpfInfo), so the TACs and the NR cells of the node are taken, as for the UPF of a PDU session. A service area that no single MB-UPF
+ * serves is given to the node that the other criteria pick.
+ * pick.
  */
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
 {

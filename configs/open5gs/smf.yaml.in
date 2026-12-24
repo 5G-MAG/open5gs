@@ -471,6 +471,10 @@ smf:
 #          tac: 1
 #        - address: 127.0.0.12
 #          tac: [3,5,8]
+#   The MB-SMF takes the TACs and the NR cell IDs of an UPF as those of the MBS service area that this MB-UPF serves: for an MBS
+#   session it prefers a UPF that serves every TAI of its MBS service area (the TAIs and those of the cells; a UPF with neither tac
+#   nor nr_cell_id serves any area), one that serves the DNN of the session first; then one that serves the DNN or a TAC or cell of the
+#   area; then any associated one.
 #
 #  o UPF selection by UE's DNN/APN (either single DNN/APN or multiple DNNs/APNs)
 #  pfcp:
