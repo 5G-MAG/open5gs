@@ -21,9 +21,9 @@
 #include "mbs-assistance.h"
 
 /* Whether the list of MBS Session IDs names the multicast MBS session by its TMGI: the MBS Service ID, then the MCC and the MNC as strings
- * (the entries of the OpenAPI list have them so). An entry that names a session by its SSM only is not taken, as everywhere in the MBS
- * code of this SMF that looks a session up by its TMGI. */
-static bool list_has_tmgi(OpenAPI_list_t *mbs_session_id_list, const ogs_tmgi_t *tmgi)
+ * (the entries of the OpenAPI list have them so); or by its SSM, when the session has one: an entry names a session by either.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.1. */
+static bool list_has_session(OpenAPI_list_t *mbs_session_id_list, const ogs_tmgi_t *tmgi)
 {
     OpenAPI_lnode_t *node = NULL;
     char *mcc = NULL, *mnc = NULL;
@@ -38,13 +38,31 @@ static bool list_has_tmgi(OpenAPI_list_t *mbs_session_id_list, const ogs_tmgi_t 
     OpenAPI_list_for_each(mbs_session_id_list, node) {
         OpenAPI_mbs_session_id_t *session_id = node->data;
 
-        if (!session_id || !session_id->tmgi || !session_id->tmgi->mbs_service_id || !session_id->tmgi->plmn_id)
+        if (!session_id)
             continue;
 
-        if (strcmp(session_id->tmgi->mbs_service_id, tmgi->mbs_service_id) == 0 &&
+        if (session_id->tmgi && session_id->tmgi->mbs_service_id && session_id->tmgi->plmn_id &&
+                strcmp(session_id->tmgi->mbs_service_id, tmgi->mbs_service_id) == 0 &&
                 strcmp(session_id->tmgi->plmn_id->mcc, mcc) == 0 && strcmp(session_id->tmgi->plmn_id->mnc, mnc) == 0) {
             found = true;
             break;
+        }
+
+        /* the entry that names the session by its SSM: the session of that SSM is the one of the TMGI */
+        if (session_id->ssm && session_id->ssm->source_ip_addr && session_id->ssm->dest_ip_addr) {
+            ogs_ssm_t ssm;
+            smf_mbs_sess_t *mbs_sess = NULL;
+
+            memset(&ssm, 0, sizeof(ssm));
+            if (!ogs_sbi_parse_ssm(&ssm, session_id->ssm))
+                continue;
+            mbs_sess = smf_mbs_sess_find_by_ssm(&ssm);
+            if (mbs_sess && mbs_sess->tmgi && mbs_sess->tmgi->mbs_service_id &&
+                    strcmp(mbs_sess->tmgi->mbs_service_id, tmgi->mbs_service_id) == 0 &&
+                    memcmp(&mbs_sess->tmgi->plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0) {
+                found = true;
+                break;
+            }
         }
     }
 
@@ -62,7 +80,7 @@ bool smf_ue_mbs_assistance_info(smf_ue_t *smf_ue, const ogs_tmgi_t *tmgi)
     if (!smf_ue->mbs_subscription_data_valid || !smf_ue->mbs_subscription_data)
         return false;
 
-    return list_has_tmgi(smf_ue->mbs_subscription_data->ue_mbs_assistance_info, tmgi);
+    return list_has_session(smf_ue->mbs_subscription_data->ue_mbs_assistance_info, tmgi);
 }
 
 /* Whether the UE of the PDU session has MBS assistance information for the multicast MBS session */

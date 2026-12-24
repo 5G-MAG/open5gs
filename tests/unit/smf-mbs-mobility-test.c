@@ -24,6 +24,7 @@
 #include "ngap-handler.h"
 #include "ngap-build.h"
 #include "namf-build.h"
+#include "mbs-assistance.h"
 #include "mbs-join.h"
 #include "mbs-indiv.h"
 #include "mbs-nas.h"
@@ -813,6 +814,70 @@ static void test_join_a570585c0609_gives_the_mbs_assistance_information_of_the_u
     fixture_final(&f);
 }
 
+/* The MBS subscription data of the UE has this one entry of ueMbsAssistanceInfo */
+static void ue_subscription_entry(fixture_t *f, const char *entry)
+{
+    const ogs_tmgi_t *tmgi = f->mbs_sess->tmgi;
+    char *mcc = ogs_plmn_id_mcc_string(&tmgi->plmn_id);
+    char *mnc = ogs_plmn_id_mnc_string(&tmgi->plmn_id);
+    char *text = ogs_msprintf("{\"mbsAllowed\":true,\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"%s\","
+            "\"mnc\":\"%s\"}}}],\"ueMbsAssistanceInfo\":[%s]}", tmgi->mbs_service_id, mcc, mnc, entry);
+    cJSON *json = cJSON_Parse(text);
+
+    ogs_assert(json);
+    if (f->smf_ue->mbs_subscription_data)
+        OpenAPI_mbs_subscription_data_free(f->smf_ue->mbs_subscription_data);
+    f->smf_ue->mbs_subscription_data = OpenAPI_mbs_subscription_data_parseFromJSON(json);
+    ogs_assert(f->smf_ue->mbs_subscription_data);
+    f->smf_ue->mbs_subscription_data_valid = true;
+    cJSON_Delete(json);
+    ogs_free(text);
+    ogs_free(mcc);
+    ogs_free(mnc);
+}
+
+/* TS 29.571 V19.8.0 clause 5.9.4.1: “At least one of the tmgi IE and ssm IE shall be present.” An entry of the MBS assistance information
+ * of the UE that names the multicast MBS session by its SSM only is the session of that SSM. */
+static void test_assistance_information_a570585c0609_names_the_session_by_its_ssm(void)
+{
+    fixture_t f;
+    ogs_pkbuf_t *pkbuf;
+
+    fixture_init(&f);
+    f.mbs_sess->ssm = ogs_calloc(1, sizeof(*f.mbs_sess->ssm));
+    ogs_assert(f.mbs_sess->ssm);
+    f.mbs_sess->ssm->src_ip_addr = ip4_of("10.0.0.9");
+    f.mbs_sess->ssm->dest_ip_addr = ip4_of("232.9.9.9");
+
+    ue_subscription_entry(&f, "{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.9\"},\"destIpAddr\":{\"ipv4Addr\":\"232.9.9.9\"}}}");
+    CHECK(smf_ue_mbs_assistance_info(f.smf_ue, f.mbs_sess->tmgi));
+    pkbuf = join_transfer(&f);
+    CHECK(assistance_in_modify_request(pkbuf, f.mbs_sess->tmgi) == 1);
+    ogs_pkbuf_free(pkbuf);
+
+    /* the session of another TMGI is not named by it */
+    {
+        ogs_tmgi_t other = *f.mbs_sess->tmgi;
+
+        other.mbs_service_id = (char *)"0A0B0C";
+        CHECK(!smf_ue_mbs_assistance_info(f.smf_ue, &other));
+    }
+
+    /* another SSM, another source: not the session */
+    ue_subscription_entry(&f, "{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.9\"},\"destIpAddr\":{\"ipv4Addr\":\"232.9.9.10\"}}}");
+    CHECK(!smf_ue_mbs_assistance_info(f.smf_ue, f.mbs_sess->tmgi));
+    ue_subscription_entry(&f, "{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.8\"},\"destIpAddr\":{\"ipv4Addr\":\"232.9.9.9\"}}}");
+    CHECK(!smf_ue_mbs_assistance_info(f.smf_ue, f.mbs_sess->tmgi));
+
+    /* a session without an SSM is named by its TMGI only */
+    ogs_free(f.mbs_sess->ssm);
+    f.mbs_sess->ssm = NULL;
+    ue_subscription_entry(&f, "{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.0.0.9\"},\"destIpAddr\":{\"ipv4Addr\":\"232.9.9.9\"}}}");
+    CHECK(!smf_ue_mbs_assistance_info(f.smf_ue, f.mbs_sess->tmgi));
+
+    fixture_final(&f);
+}
+
 /* TS 23.247 V19.3.0 clause 6.17: “The SMF provides the "MBS assistance information for the MBS session" to the NG-RAN as part of the
  * associated PDU session information within the N2 SM information in the procedures where the associated PDU session information need
  * be sent to NG-RAN node, e.g. PDU Session modification for UE joining, handover procedure as detailed in clause 7.2.1.3 and clause
@@ -1026,6 +1091,7 @@ int main(void)
     test_xn_handover_d6abe61b8b77_modifies_the_pdu_session_when_the_tunnel_is_unchanged();
     test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_inactive();
     test_join_a570585c0609_gives_the_mbs_assistance_information_of_the_ue();
+    test_assistance_information_a570585c0609_names_the_session_by_its_ssm();
     test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_the_ue();
     test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_a_session_of_another_mb_smf();
     test_xn_handover_a570585c0609_to_a_node_with_rrc_inactive_reception_modifies_the_pdu_session();

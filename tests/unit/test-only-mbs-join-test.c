@@ -51,6 +51,11 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find)
 {
     return NULL;
 }
+/* mbs-assistance.c, linked whole too, looks up the sessions that the SMF holds by their SSM: none here */
+smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm)
+{
+    return NULL;
+}
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
         smf_sess_t *sess,
         uint8_t qos_rule_code, uint8_t qos_flow_description_code)
