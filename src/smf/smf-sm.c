@@ -34,6 +34,7 @@
 #include "nudm-handler.h"
 #include "binding.h"
 #include "nmbsmf-handler.h"
+#include "mbs-redirect.h"
 #include "mbs-subsc.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
@@ -891,6 +892,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             break;
 
         case OpenAPI_service_name_nmbsmf_tmgi:
+            /* a MB-SMF that is configured to hand every request over redirects it before the handler looks at it */
+            smf_mbs_redirect_begin(sbi_request);
+            if (smf_mbs_redirect_answer(stream, &sbi_message, true))
+                break;
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_TMGI)
                 SWITCH(sbi_message.h.method)
@@ -923,6 +928,9 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             break;
 
         case OpenAPI_service_name_nmbsmf_mbssession:
+            smf_mbs_redirect_begin(sbi_request);
+            if (smf_mbs_redirect_answer(stream, &sbi_message, true))
+                break;
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSIONS)
                 // TS 29.532 ContextUpdate: POST /mbs-sessions/contexts/update, a fixed sub-resource of
@@ -1026,6 +1034,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         mbs_subsc = smf_mbs_subsc_find_by_id(sbi_message.h.resource.component[2]);
                         if (!mbs_subsc) {
                             ogs_warn("Not found [%s]", sbi_message.h.uri);
+                            if (smf_mbs_redirect_answer(stream, &sbi_message, false))
+                                break;
                             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
                                     &sbi_message, "Not Found", "Unknown MBS session subscription", NULL);
                             break;
@@ -1051,6 +1061,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                             sbi_message.h.resource.component[1]);
                     if (!mbs_sess) {
                         ogs_warn("Not found [%s]", sbi_message.h.uri);
+                        if (smf_mbs_redirect_answer(stream, &sbi_message, false))
+                            break;
                         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
                                 &sbi_message, "Not Found", "Unknown MBS Session", NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION);
                         break;

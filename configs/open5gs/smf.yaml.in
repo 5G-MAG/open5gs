@@ -83,6 +83,17 @@ smf:
     client:
       upf:
         - address: 127.0.0.7
+#  # Redirection (TS 29.500 clause 6.10.9.1): the MB-SMF answers a request of Nmbsmf_MBSSession or Nmbsmf_TMGI with 307 Temporary
+#  # Redirect (or 308 Permanent Redirect) to the other MB-SMF of its NF set that uri, the apiRoot, names; the Location header is
+#  # uri with the path and the query of the request. nf_instance_id (optional) is that MB-SMF's NF instance ID, given in
+#  # 3gpp-Sbi-Target-Nf-Id. status is 307 (the default) or 308. when is unknownResource (the default: a request for an MBS session,
+#  # subscription or TMGI this MB-SMF does not hold) or always (every request: an MB-SMF that hands its sessions over). Off when
+#  # absent: the MB-SMF then answers 404 for what it does not hold.
+#  mbsRedirect:
+#    uri: http://127.0.0.14:7777
+#    nf_instance_id: 3f1b2c3e-0000-4000-8000-000000000014
+#    status: 307
+#    when: unknownResource
   gtpc:
     server:
       - address: 127.0.0.4

@@ -161,3 +161,133 @@ ogs_sbi_request_t *smf_mbs_redirect_clone_request(const ogs_sbi_request_t *reque
 
     return clone;
 }
+
+/* ---- the redirection of a request ---- */
+
+static struct {
+    bool enabled;
+    char *uri;                  /* the apiRoot, without a trailing "/" */
+    char *nf_instance_id;
+    int status;
+    bool always;
+} redirect;
+
+/* the path and the query of the request being dispatched */
+static char *request_tail;
+
+void smf_mbs_redirect_begin(const ogs_sbi_request_t *request)
+{
+    ogs_hash_index_t *hi = NULL;
+    char *tail = NULL;
+
+    if (request_tail) {
+        ogs_free(request_tail);
+        request_tail = NULL;
+    }
+    if (!redirect.enabled || !request || !request->h.uri)
+        return;
+
+    tail = ogs_strdup(request->h.uri);
+    ogs_assert(tail);
+    if (request->http.params) {
+        bool first = true;
+
+        for (hi = ogs_hash_first(request->http.params); hi; hi = ogs_hash_next(hi)) {
+            const char *key = ogs_hash_this_key(hi);
+            const char *val = ogs_hash_this_val(hi);
+            char *joined = ogs_msprintf("%s%c%s=%s", tail, first ? '?' : '&', key, val ? val : "");
+
+            ogs_assert(joined);
+            ogs_free(tail);
+            tail = joined;
+            first = false;
+        }
+    }
+    request_tail = tail;
+}
+
+void smf_mbs_redirect_reset(void)
+{
+    if (request_tail) {
+        ogs_free(request_tail);
+        request_tail = NULL;
+    }
+    if (redirect.uri)
+        ogs_free(redirect.uri);
+    if (redirect.nf_instance_id)
+        ogs_free(redirect.nf_instance_id);
+    memset(&redirect, 0, sizeof(redirect));
+}
+
+bool smf_mbs_redirect_configure(const char *uri, const char *nf_instance_id, const char *status, const char *when)
+{
+    size_t len;
+    int code = OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT;
+    bool always = false;
+
+    if (!uri || !is_absolute_http_uri(uri))
+        return false;
+    len = strlen(uri);
+    while (len && uri[len - 1] == '/')
+        len--;
+    /* the apiRoot has no path: the path of the request goes on it */
+    {
+        const char *authority = strstr(uri, "://") + 3;
+        const char *slash = memchr(authority, '/', len - (size_t)(authority - uri));
+
+        if (slash)
+            return false;
+    }
+    if (status) {
+        if (!strcmp(status, "308"))
+            code = OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT;
+        else if (strcmp(status, "307"))
+            return false;
+    }
+    if (when) {
+        if (!strcmp(when, "always"))
+            always = true;
+        else if (strcmp(when, "unknownResource"))
+            return false;
+    }
+    if (nf_instance_id && !*nf_instance_id)
+        return false;
+
+    smf_mbs_redirect_reset();
+    redirect.uri = ogs_strndup(uri, len);
+    redirect.nf_instance_id = nf_instance_id ? ogs_strdup(nf_instance_id) : NULL;
+    redirect.status = code;
+    redirect.always = always;
+    redirect.enabled = true;
+    return true;
+}
+
+bool smf_mbs_redirect_is_enabled(void)
+{
+    return redirect.enabled;
+}
+
+bool smf_mbs_redirect_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, bool resource_known)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(stream);
+    ogs_assert(message);
+
+    if (!redirect.enabled || (!request_tail && !message->h.uri) || (resource_known && !redirect.always))
+        return false;
+
+    /* Why: the other MB-SMF of the NF set is where the request is to go, and the response says where.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.10.9.1. */
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    sendmsg.http.location = ogs_msprintf("%s%s", redirect.uri, request_tail ? request_tail : message->h.uri);
+    ogs_assert(sendmsg.http.location);
+    sendmsg.http.custom.target_nf_id = redirect.nf_instance_id;
+    response = ogs_sbi_build_response(&sendmsg, redirect.status);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+    ogs_free(sendmsg.http.location);
+
+    return true;
+}

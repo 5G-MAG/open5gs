@@ -1,7 +1,9 @@
 /*
  * Unit tests of the redirection (307 Temporary Redirect, 308 Permanent Redirect) of the MB-SMF (src/smf/mbs-redirect.c): the
- * StatusNotify that the subscriber of an MBS status subscription answers with a redirection is sent again to the URI it gives.
- * What the MB-SMF would send is caught at ogs_sbi_send_request_to_client(); the answers are made here.
+ * StatusNotify that the subscriber of an MBS status subscription answers with a redirection is sent again to the URI it gives,
+ * and a request for what the MB-SMF does not hold is answered with the redirection to the other MB-SMF of the NF set when
+ * smf.mbsRedirect names one. What the MB-SMF would send is caught at ogs_sbi_send_request_to_client() and at the server's
+ * answer; the answers of the subscriber are made here.
  *
  * This file is self-contained (its own main): it runs on its own with `meson test smf-mbs-redirect`.
  */
@@ -157,6 +159,68 @@ static void sent_clear(void)
     memset(sent, 0, sizeof(sent));
     num_sent = 0;
 }
+
+/* what the server answers */
+typedef struct answer_s {
+    bool answered;
+    int status;
+    char *location;
+    char *target_nf_id;
+    char *cause;
+} answer_t;
+
+static answer_t answer;
+
+static void answer_clear(void)
+{
+    ogs_free(answer.location);
+    ogs_free(answer.target_nf_id);
+    ogs_free(answer.cause);
+    memset(&answer, 0, sizeof(answer));
+}
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause);
+ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    ogs_hash_t *headers = response->http.headers;
+    const char *location = headers ? ogs_sbi_header_get(headers, OGS_SBI_LOCATION) : NULL;
+    const char *target = headers ? ogs_sbi_header_get(headers, OGS_SBI_CUSTOM_TARGET_NF_ID) : NULL;
+
+    (void)stream;
+    answer_clear();
+    answer.answered = true;
+    answer.status = response->status;
+    answer.location = location ? ogs_strdup(location) : NULL;
+    answer.target_nf_id = target ? ogs_strdup(target) : NULL;
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause)
+{
+    (void)stream;
+    (void)message;
+    (void)title;
+    (void)detail;
+    answer_clear();
+    answer.answered = true;
+    answer.status = status;
+    answer.cause = cause ? ogs_strdup(cause) : NULL;
+    return true;
+}
+
+ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream)
+{
+    (void)stream;
+    return NULL;        /* the first server is used: no socket is open */
+}
+
+static int fake_stream;     /* only its address is used */
 
 /* The answer of the subscriber to the notification sent last: the callback of the MB-SMF gets it, as the SBI client gives it */
 static void subscriber_answers(int status, const char *location, const char *body)
@@ -355,6 +419,175 @@ static void test_d7dec177b1df_redirection_not_followed(void)
     smf_mbs_subsc_remove_all(mbs_sess);
 }
 
+
+/* The request as the dispatcher has it: the path and a query parameter; the handler gets the message of the same request */
+static ogs_sbi_request_t *request_new(const char *path, const char *key, const char *val)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+
+    request->h.uri = ogs_strdup(path);
+    if (key)
+        ogs_sbi_header_set(request->http.params, key, val);
+    return request;
+}
+
+#define SESSION_PATH "/nmbsmf-mbs-session/v1/mbs-sessions/ref-1"
+
+/* Case 31f79d72343c, 8ce6cfb4998a, e8b22fa52e3d, 26e9ddad4d04, 1eb16552f032, 77027199c5aa, c02fc6b74a1c, 7b89aa2d53a5 and 43aa104e4efa.
+ * TS 29.500 V19.7.1 clause 6.10.9.1: “When an HTTP server or SCP redirects an HTTP request (i.e. service request or notification/callback request) to a different target NF service instance, the URI of the target NF service instance towards which the request is redirected shall be given by the Location header field of the 307 Temporary Redirect or 308 Permanent Redirect response.”
+ * TS 29.500 V19.7.1 clause 6.10.9.1: “the NF (service) instance ID of the target NF (service) instance towards which the request is redirected should be indicated in the 3gpp-Sbi-Target-Nf-Id header of the 307 Temporary Redirect or 308 Permanent Redirect response”
+ * Without smf.mbsRedirect nothing is redirected; what it takes is checked, then a request for what the MB-SMF does not hold gets
+ * the redirection with the apiRoot of the other MB-SMF and the path and the query of the request, and a request for what it holds is
+ * left to the handler, unless every request is to be redirected. */
+static void test_31f79d72343c_server_redirects(void)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = request_new(SESSION_PATH, "a", "b");
+
+    memset(&message, 0, sizeof(message));
+    message.h.uri = request->h.uri;
+
+    /* not configured: never */
+    smf_mbs_redirect_reset();
+    CHECK(!smf_mbs_redirect_is_enabled());
+    smf_mbs_redirect_begin(request);
+    answer_clear();
+    CHECK(!smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, false));
+    CHECK(!answer.answered);
+
+    /* what is not acceptable */
+    CHECK(!smf_mbs_redirect_configure(NULL, NULL, NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure("ftp://127.0.0.14:7777", NULL, NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777/path", NULL, NULL, NULL));
+    CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, "309", NULL));
+    CHECK(!smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, NULL, "sometimes"));
+    CHECK(!smf_mbs_redirect_is_enabled());
+
+    /* the default: 307, for what is not held */
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777/", "3f1b2c3e-0000-4000-8000-000000000014", NULL, NULL));
+    smf_mbs_redirect_begin(request);
+    CHECK(!smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, true));
+    CHECK(!answer.answered);
+    CHECK(smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, false));
+    CHECK(answer.answered && answer.status == 307);
+    CHECK_STR("http://127.0.0.14:7777/nmbsmf-mbs-session/v1/mbs-sessions/ref-1?a=b", answer.location);
+    CHECK_STR("3f1b2c3e-0000-4000-8000-000000000014", answer.target_nf_id);
+
+    /* 308, and every request */
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, "308", "always"));
+    smf_mbs_redirect_begin(request);
+    CHECK(smf_mbs_redirect_answer((ogs_sbi_stream_t *)&fake_stream, &message, true));
+    CHECK(answer.answered && answer.status == 308);
+    CHECK_STR("http://127.0.0.14:7777/nmbsmf-mbs-session/v1/mbs-sessions/ref-1?a=b", answer.location);
+    CHECK(answer.target_nf_id == NULL);
+
+    ogs_sbi_request_free(request);
+    smf_mbs_redirect_reset();
+}
+
+/* Case c02fc6b74a1c and 7b89aa2d53a5: the handlers that answer 404 for a session or a TMGI that they do not hold answer the
+ * redirection instead when smf.mbsRedirect is set.
+ * TS 29.532 V19.3.0 clause 6.2.5.2.3.1: “Permanent redirection.”
+ * A StatusSubscribe for an MBS session that is not held, and a TMGI Deallocate of a TMGI that is not held. */
+static void test_c02fc6b74a1c_handlers_redirect_what_is_not_held(void)
+{
+    OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_create(
+            ogs_sbi_build_tmgi(&(ogs_tmgi_t){ .mbs_service_id = (char *)"0000ff" }), NULL, NULL);
+    OpenAPI_list_t *events = OpenAPI_list_create();
+    OpenAPI_mbs_session_subscription_t *subscription;
+    OpenAPI_status_subscribe_req_data_t *data;
+    OpenAPI_list_t *tmgi_list = OpenAPI_list_create();
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request;
+
+    /* StatusSubscribe */
+    OpenAPI_list_add(events, OpenAPI_mbs_session_event_create(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS));
+    subscription = OpenAPI_mbs_session_subscription_create(false, id, false, 0, events,
+            ogs_strdup("http://127.0.91.50:9000/notify"), NULL, NULL, NULL, NULL);
+    data = OpenAPI_status_subscribe_req_data_create(subscription);
+    memset(&message, 0, sizeof(message));
+    message.StatusSubscribeReqData = data;
+    message.h.uri = (char *)"/nmbsmf-mbs-session/v1/mbs-sessions/subscriptions";
+    request = request_new(message.h.uri, NULL, NULL);
+
+    smf_mbs_redirect_reset();
+    answer_clear();
+    smf_nmbsmf_handle_status_subscribe((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 404);
+
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, NULL, NULL));
+    smf_mbs_redirect_begin(request);
+    answer_clear();
+    smf_nmbsmf_handle_status_subscribe((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 307);
+    CHECK_STR("http://127.0.0.14:7777/nmbsmf-mbs-session/v1/mbs-sessions/subscriptions", answer.location);
+    OpenAPI_status_subscribe_req_data_free(data);
+    ogs_sbi_request_free(request);
+
+    /* TMGI Deallocate */
+    OpenAPI_list_add(tmgi_list, OpenAPI_tmgi_create(ogs_strdup("0000fe"), OpenAPI_plmn_id_create(ogs_strdup("001"), ogs_strdup("01"))));
+    memset(&message, 0, sizeof(message));
+    message.param.tmgi_list = tmgi_list;
+    message.h.uri = (char *)"/nmbsmf-tmgi/v1/tmgi";
+    request = request_new(message.h.uri, "tmgi-list", "x");
+
+    smf_mbs_redirect_reset();
+    answer_clear();
+    smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 404);
+
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, "308", NULL));
+    smf_mbs_redirect_begin(request);
+    answer_clear();
+    smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 308);
+    CHECK_STR("http://127.0.0.14:7777/nmbsmf-tmgi/v1/tmgi?tmgi-list=x", answer.location);
+
+    OpenAPI_tmgi_free(tmgi_list->first->data);
+    OpenAPI_list_free(tmgi_list);
+    ogs_sbi_request_free(request);
+    smf_mbs_redirect_reset();
+    answer_clear();
+}
+
+#define CONSUMER_NF_INSTANCE_ID "3f1b2c3e-0000-4000-8000-000000000001"
+
+/* Case 31f79d72343c: the ContextUpdate of a multicast MBS session that the MB-SMF does not hold gets the redirection, and 404 where
+ * smf.mbsRedirect is not set.
+ * TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2: “An alternative URI of the resource located on an alternative service instance within the same MB-SMF or MB-SMF (service) set.” */
+static void test_31f79d72343c_context_update_redirects_what_is_not_held(void)
+{
+    OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_create(
+            ogs_sbi_build_tmgi(&(ogs_tmgi_t){ .mbs_service_id = (char *)"0000fd" }), NULL, NULL);
+    OpenAPI_nmbsmf_context_update_req_data_t *data = OpenAPI_nmbsmf_context_update_req_data_create(
+            ogs_strdup(CONSUMER_NF_INSTANCE_ID), id, false, 0, OpenAPI_context_update_action_NULL, NULL, NULL, NULL,
+            false, 0);
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request;
+
+    memset(&message, 0, sizeof(message));
+    message.NmbsmfContextUpdateReqData = data;
+    message.h.uri = (char *)"/nmbsmf-mbs-session/v1/mbs-sessions/contexts/update";
+    request = request_new(message.h.uri, NULL, NULL);
+
+    smf_mbs_redirect_reset();
+    answer_clear();
+    smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 404);
+
+    CHECK(smf_mbs_redirect_configure("http://127.0.0.14:7777", NULL, NULL, NULL));
+    smf_mbs_redirect_begin(request);
+    answer_clear();
+    smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&fake_stream, &message);
+    CHECK(answer.answered && answer.status == 307);
+    CHECK_STR("http://127.0.0.14:7777/nmbsmf-mbs-session/v1/mbs-sessions/contexts/update", answer.location);
+
+    OpenAPI_nmbsmf_context_update_req_data_free(data);
+    ogs_sbi_request_free(request);
+    smf_mbs_redirect_reset();
+    answer_clear();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -366,8 +599,12 @@ int main(void)
     test_8aac76e9cada_temporary_redirect();
     test_91d55b15a817_permanent_redirect();
     test_d7dec177b1df_redirection_not_followed();
+    test_31f79d72343c_server_redirects();
+    test_c02fc6b74a1c_handlers_redirect_what_is_not_held();
+    test_31f79d72343c_context_update_redirects_what_is_not_held();
 
     sent_clear();
+    answer_clear();
     printf("smf-mbs-redirect: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

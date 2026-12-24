@@ -1085,6 +1085,9 @@ ogs_sbi_response_t *ogs_sbi_build_response(
     if (message->http.cache_control)
         ogs_sbi_header_set(response->http.headers, "Cache-Control",
                 message->http.cache_control);
+    if (message->http.custom.target_nf_id)
+        ogs_sbi_header_set(response->http.headers, OGS_SBI_CUSTOM_TARGET_NF_ID,
+                message->http.custom.target_nf_id);
 
     return response;
 }

@@ -40,6 +40,7 @@
 #include "mbs-tmgi.h"
 #include "namf-handler.h"
 #include "mbs-activity.h"
+#include "mbs-redirect.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -120,10 +121,12 @@ bool smf_nmbsmf_handle_tmgi_allocate(
             // TS 29.532 V18.6.0 cl. 6.1.3.2.3.1: "UNKNOWN_TMGI, if the TMGI to be refreshed is expired or not found in the MB-SMF."
             if (!tmgi_found || smf_tmgi_is_expired(tmgi_found)) {
                 ogs_error("TMGI Allocate: refresh error, TMGI not present or expired");
-                // TMGI not found, send error (404 + UNKNOWN_TMGI)
-                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
-                    message, "Unknown TMGI", "Requested TMGI Allocate (refresh) failed, TMGI expired or cannot be found",
-                    NMBSMF_TMGI_UNKNOWN_TMGI);
+                // TMGI not found: the other MB-SMF of the NF set when one is configured, else 404 + UNKNOWN_TMGI
+                if (!smf_mbs_redirect_answer(stream, message, false)) {
+                    ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                        message, "Unknown TMGI", "Requested TMGI Allocate (refresh) failed, TMGI expired or cannot be found",
+                        NMBSMF_TMGI_UNKNOWN_TMGI);
+                }
                 rv = OGS_ERROR;
                 goto cleanup;
             }
@@ -322,10 +325,12 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
 
         if (!tmgi_found) {
             ogs_error("TMGI Deallocate: deallocate error, TMGI not present");
-            // TMGI not found, send error (404 + UNKNOWN_TMGI)
-            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
-                message, "Unknown TMGI", "Requested TMGI Deallocate failed, TMGI expired or cannot be found",
-                NMBSMF_TMGI_UNKNOWN_TMGI);
+            // TMGI not found: the other MB-SMF of the NF set when one is configured, else 404 + UNKNOWN_TMGI
+            if (!smf_mbs_redirect_answer(stream, message, false)) {
+                ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                    message, "Unknown TMGI", "Requested TMGI Deallocate failed, TMGI expired or cannot be found",
+                    NMBSMF_TMGI_UNKNOWN_TMGI);
+            }
             return false;
         }
 
@@ -2540,6 +2545,8 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
             &error_status, &error_cause, &error_detail);
     if (!mbs_sess) {
         ogs_warn("ContextUpdate: %s", error_detail);
+        if (error_status == OGS_SBI_HTTP_STATUS_NOT_FOUND && smf_mbs_redirect_answer(stream, message, false))
+            return false;
         ogs_sbi_server_send_error(stream, error_status, message, error_status == OGS_SBI_HTTP_STATUS_NOT_FOUND ?
                 "Not Found" : "Mandatory IE incorrect", error_detail, error_cause);
         return false;

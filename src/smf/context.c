@@ -30,6 +30,7 @@
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
+#include "mbs-redirect.h"
 #include "mbs-pcf.h"
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
@@ -1448,6 +1449,35 @@ int smf_context_parse_config(void)
                      * FAR set to drop packets." No clause names what decides it (rule 12): it is the operator's, and with none the PDRs
                      * are removed. */
                     smf_mbs_indiv_keep_configure(ogs_yaml_iter_bool(&smf_iter));
+                } else if (!strcmp(smf_key, "mbsRedirect")) {
+                    /* Off unless `uri` is given: the other MB-SMF of this NF set that a request is redirected to.
+                     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.10.9.1. */
+                    ogs_yaml_iter_t redirect_iter;
+                    const char *uri = NULL, *nf_instance_id = NULL, *status = NULL, *when = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &redirect_iter);
+                    while (ogs_yaml_iter_next(&redirect_iter)) {
+                        const char *redirect_key = ogs_yaml_iter_key(&redirect_iter);
+                        ogs_assert(redirect_key);
+                        if (!strcmp(redirect_key, "uri")) {
+                            uri = ogs_yaml_iter_value(&redirect_iter);
+                        } else if (!strcmp(redirect_key, "nf_instance_id")) {
+                            nf_instance_id = ogs_yaml_iter_value(&redirect_iter);
+                        } else if (!strcmp(redirect_key, "status")) {
+                            status = ogs_yaml_iter_value(&redirect_iter);
+                        } else if (!strcmp(redirect_key, "when")) {
+                            when = ogs_yaml_iter_value(&redirect_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsRedirect.%s`", redirect_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!smf_mbs_redirect_configure(uri, nf_instance_id, status, when)) {
+                        ogs_error("`smf.mbsRedirect` [uri: %s, nf_instance_id: %s, status: %s, when: %s] is not acceptable: uri is "
+                                "an http or https apiRoot without a path; status is 307 or 308; when is unknownResource or always",
+                                uri ? uri : "", nf_instance_id ? nf_instance_id : "", status ? status : "", when ? when : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
                     /* TS 29.532 V18.6.0 cl.5.3.2.2.1/5.3.2.3.1 step 2b: this MB-SMF instance's own
                      * configured coverage, used by smf_mbs_service_area_reduce(). No clause,

@@ -596,6 +596,7 @@ typedef struct ogs_sbi_message_s {
         struct {
             char *callback;
             char *nrf_uri;
+            char *target_nf_id;
         } custom;
     } http;
 
