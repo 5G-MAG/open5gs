@@ -44,6 +44,7 @@
 #include "mbs-tmgi.h"
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
+#include "pdu-chf.h"
 
 void smf_state_initial(ogs_fsm_t *s, smf_event_t *e)
 {
@@ -499,6 +500,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
     case SMF_EVT_MBS_CHF_TIMEOUT:
         smf_mbs_chf_timeout(e->mbs_sess_id, e->h.sbi.state);
+        break;
+
+    case SMF_EVT_PDU_CHF_TIMEOUT:
+        smf_pdu_chf_timeout(e->sess_id, e->h.sbi.state);
         break;
 
     case SMF_EVT_MBS_AOI_GRACE:
@@ -1818,6 +1823,20 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                  * before receiving SBI message */
                 ogs_error("SBI transaction has already been removed [%d]",
                         sbi_xact_id);
+                break;
+            }
+
+            /* the charging of a PDU session of a multicast service (src/smf/pdu-chf.c) marks the state of its transactions */
+            if (sbi_xact->state & SMF_PDU_CHF_XACT_FLAG) {
+                int pdu_chf_state = sbi_xact->state;
+
+                sess = smf_sess_find_by_id(sbi_xact->sbi_object_id);
+                ogs_sbi_xact_remove(sbi_xact);
+                if (!sess) {
+                    ogs_error("PDU session has already been removed");
+                    break;
+                }
+                smf_pdu_chf_handle_response(sess, pdu_chf_state, &sbi_message);
                 break;
             }
 

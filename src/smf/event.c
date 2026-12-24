@@ -74,6 +74,8 @@ const char *smf_event_get_name(smf_event_t *e)
         return "SMF_EVT_MBS_PCF_TIMEOUT";
     case SMF_EVT_MBS_CHF_TIMEOUT:
         return "SMF_EVT_MBS_CHF_TIMEOUT";
+    case SMF_EVT_PDU_CHF_TIMEOUT:
+        return "SMF_EVT_PDU_CHF_TIMEOUT";
     case SMF_EVT_MBS_AOI_GRACE:
         return "SMF_EVT_MBS_AOI_GRACE";
 

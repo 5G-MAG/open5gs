@@ -204,7 +204,10 @@ smf_mbs_mobility_unit_exe = executable('smf-mbs-mobility',
                  '-Wl,--wrap=ogs_sbi_id_from_stream',
                  '-Wl,--wrap=ogs_sbi_send_response',
                  '-Wl,--wrap=smf_sbi_send_sm_context_updated_data',
-                 '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer'],
+                 '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer',
+                 '-Wl,--wrap=smf_pdu_chf_joined',
+                 '-Wl,--wrap=smf_pdu_chf_left',
+                 '-Wl,--wrap=smf_pdu_chf_delivery_observer'],
     dependencies : libsmf_dep)
 
 test('smf-mbs-mobility', smf_mbs_mobility_unit_exe, is_parallel : false, suite: 'unit')
@@ -228,6 +231,14 @@ smf_mbs_pcc_unit_exe = executable('smf-mbs-pcc',
     dependencies : libsmf_dep)
 
 test('smf-mbs-pcc', smf_mbs_pcc_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_pdu_chf_unit_exe = executable('smf-pdu-chf',
+    sources : files('smf-pdu-chf-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-pdu-chf', smf_pdu_chf_unit_exe, is_parallel : false, suite: 'unit')
 
 smf_mbs_notify_unit_exe = executable('smf-mbs-notify',
     sources : files('smf-mbs-notify-test.c'),

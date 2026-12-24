@@ -91,6 +91,7 @@ libsmf_sources = files('''
     mbs-tmgi.h
     mbs-charging.h
     mbs-chf.h
+    pdu-chf.h
     mbs-pcf.h
     n4mb-build.h
     n4mb-handler.h
@@ -165,6 +166,7 @@ libsmf_sources = files('''
     mbs-tmgi.c
     mbs-charging.c
     mbs-chf.c
+    pdu-chf.c
     mbs-pcf.c
     mbs-pcc.c
     n4mb-build.c

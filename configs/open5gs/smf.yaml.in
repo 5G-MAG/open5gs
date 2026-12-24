@@ -80,6 +80,14 @@ smf:
 #      uri: http://127.0.0.20:7790
 #      ratingGroup: 1
 #      failureHandling: CONTINUE
+#  # PDU session charging of 5G multicast services (TS 32.255 clause 5.1.2): off when `chf` is absent. The charging session of a
+#  # PDU session at the CHF opens when the PDU session joins its first multicast MBS session and ends with the PDU session; the
+#  # joins and the leaves, and the time of each joined MBS session by delivery method, are reported to it. selection: nrf
+#  # (discovery at the NRF) or local (the apiRoot in uri). ratingGroup: that of the used units (the time).
+#  pduCharging:
+#    chf:
+#      selection: nrf
+#      ratingGroup: 1
   sbi:
     server:
       - address: 127.0.0.4

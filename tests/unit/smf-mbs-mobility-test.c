@@ -1241,8 +1241,9 @@ static void test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_i
     CHECK(smf_mbs_ngran_support_level_in_extensions(NULL, SMF_MBS_SUPPORT_SETUP_RESPONSE) == 0);
 }
 
-/* Stand-ins for the charging of the PDU session, which is of the broadcast branch (src/smf/pdu-chf.c): the SMF refers to these functions as
- * weak symbols, so these definitions are what it calls here. They record the order of the calls. */
+/* Stand-ins for the charging of the PDU session (src/smf/pdu-chf.c): the SMF refers to these functions as weak symbols, and the link of this
+ * test wraps them (--wrap in tests/unit/meson.build), so these definitions are what it calls here, whether or not the charging is linked in.
+ * They record the order of the calls. */
 static struct {
     int seq, joined, left, observed;
     int joined_at, observed_at, left_at;
@@ -1251,7 +1252,7 @@ static struct {
     smf_mbs_sess_t *mbs_sess;
 } charging;
 
-void smf_pdu_chf_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+void __wrap_smf_pdu_chf_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
     charging.joined++;
     charging.joined_at = ++charging.seq;
@@ -1259,7 +1260,7 @@ void smf_pdu_chf_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     charging.mbs_sess = mbs_sess;
 }
 
-void smf_pdu_chf_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+void __wrap_smf_pdu_chf_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
     charging.left++;
     charging.left_at = ++charging.seq;
@@ -1267,7 +1268,7 @@ void smf_pdu_chf_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     charging.mbs_sess = mbs_sess;
 }
 
-void smf_pdu_chf_delivery_observer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool individual)
+void __wrap_smf_pdu_chf_delivery_observer(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool individual)
 {
     charging.observed++;
     charging.observed_at = ++charging.seq;
