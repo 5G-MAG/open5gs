@@ -471,6 +471,76 @@ static void test_d59c72bc722a_the_answer_of_the_upf_changes_the_delivery_method(
     smf_pdu_chf_set_sender(NULL);
 }
 
+/* Case f867d5a4dfea: the usage of the individual delivery, the octets of multicast data that the UPF counted for the PDU session, is in
+ * the container of the counts of that delivery, and not in those of the shared delivery. The leave of a UE whose individual delivery the
+ * UPF is asked to end is reported with the usage that comes with the answer.
+ * TS 32.255 V19.7.0 clause 5.1.3: “The SMF shall include the information of usage of per-UE PDU session for a 5GC individual MBS traffic delivery in charging information towards CHF.”
+ * TS 32.291 V19.7.0 Table 6.1.6.2.1.10-1: “downlinkVolume | Uint64 | OC | 0..1 | This field holds the amount of used volume (bytes) in downlink direction. |” */
+static void test_f867d5a4dfea_the_usage_of_the_individual_delivery_is_in_the_charging_information(void)
+{
+    smf_sess_t *sess = make_sess(SUPI_96, 10);
+    smf_mbs_sess_t *mbs1 = make_mbs_sess();
+    cJSON *container;
+
+    if (!sess || !mbs1) return;
+    smf_pdu_chf_set_sender(chf_test_sender);
+    smf_pdu_chf_set_clock(test_clock);
+    CHECK(smf_pdu_chf_configure("nrf", NULL, "7"));
+
+    clock_now = 4000 * OGS_USEC_PER_SEC;
+    chf_test.sends = 0;
+    CHECK(smf_mbs_sess_add_joined_ue(mbs1, sess->id));
+    smf_pdu_chf_joined(sess, mbs1);
+    answer(sess, SMF_PDU_CHF_OP_CREATE, 201, LOC, RSP);
+
+    /* usage that is reported while the delivery is shared is no usage of the individual one (the UPF has no URR then) */
+    smf_pdu_chf_usage(sess, mbs1, 9);
+    clock_now = 4050 * OGS_USEC_PER_SEC;
+    smf_mbs_indiv_handle_response(sess, mbs1->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(chf_test.sends == 2);
+    container = first_container();
+    CHECK_STR("SHARED", jstr(jobj(container, "pDUContainerInformation"), "mBSDeliveryMethod"));
+    CHECK(jobj(container, "downlinkVolume") == NULL);
+    answer(sess, SMF_PDU_CHF_OP_UPDATE, 200, NULL, "{\"invocationTimeStamp\":\"2026-12-01T10:00:01Z\",\"invocationSequenceNumber\":2}");
+
+    /* two usage reports of the individual delivery, then the end of the delivery by the answer of the UPF */
+    smf_pdu_chf_usage(sess, mbs1, 1000);
+    smf_pdu_chf_usage(sess, mbs1, 500);
+    clock_now = 4150 * OGS_USEC_PER_SEC;
+    smf_mbs_indiv_handle_response(sess, mbs1->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(chf_test.sends == 3);
+    container = first_container();
+    CHECK_STR("INDIVIDUAL", jstr(jobj(container, "pDUContainerInformation"), "mBSDeliveryMethod"));
+    CHECK(jobj(container, "downlinkVolume") && (long)jobj(container, "downlinkVolume")->valuedouble == 1500);
+    answer(sess, SMF_PDU_CHF_OP_UPDATE, 200, NULL, "{\"invocationTimeStamp\":\"2026-12-01T10:00:02Z\",\"invocationSequenceNumber\":3}");
+
+    /* the next time of the individual delivery starts at zero; the UE leaves while the UPF is asked to end the delivery: the leave
+     * waits for the usage that comes with the answer */
+    clock_now = 4200 * OGS_USEC_PER_SEC;
+    smf_mbs_indiv_handle_response(sess, mbs1->id, true, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(chf_test.sends == 4);
+    answer(sess, SMF_PDU_CHF_OP_UPDATE, 200, NULL, "{\"invocationTimeStamp\":\"2026-12-01T10:00:03Z\",\"invocationSequenceNumber\":4}");
+    smf_pdu_chf_usage(sess, mbs1, 300);
+    clock_now = 4260 * OGS_USEC_PER_SEC;
+    smf_pdu_chf_usage_awaited(sess, mbs1);
+    CHECK(smf_mbs_sess_remove_joined_ue(mbs1, sess->id));
+    smf_pdu_chf_left(sess, mbs1);
+    CHECK(chf_test.sends == 4);
+    smf_pdu_chf_usage(sess, mbs1, 200);
+    clock_now = 4270 * OGS_USEC_PER_SEC;
+    smf_mbs_indiv_handle_response(sess, mbs1->id, false, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(chf_test.sends == 5);
+    CHECK_STR("LEAVE_MULTICAST", trigger_of(chf_test.body));
+    container = first_container();
+    CHECK_STR("INDIVIDUAL", jstr(jobj(container, "pDUContainerInformation"), "mBSDeliveryMethod"));
+    CHECK(jobj(container, "time") && jobj(container, "time")->valueint == 70);
+    CHECK(jobj(container, "downlinkVolume") && (long)jobj(container, "downlinkVolume")->valuedouble == 500);
+
+    smf_pdu_chf_sess_release(sess);
+    smf_mbs_sess_release(mbs1);
+    smf_pdu_chf_set_sender(NULL);
+}
+
 /* The charging session ends with the PDU session: the sessions that are still joined count up to then, and the Termination
  * goes to the charging data of the Initial.
  * TS 32.255 V19.7.0 clause 6.2.1.2: "5G Multicast Service | OC | This field holds the 5G MBS service information, if present, the UE has joined the multicast service. It may have multiple occurrences." */
@@ -580,6 +650,7 @@ int main(void)
     test_88340ba68a83_7ee794cdb9f0_557bace4e8ee_the_join_and_the_leave_are_reported();
     test_9e748a71ea24_the_time_of_each_delivery_method_is_counted();
     test_d59c72bc722a_the_answer_of_the_upf_changes_the_delivery_method();
+    test_f867d5a4dfea_the_usage_of_the_individual_delivery_is_in_the_charging_information();
     test_the_release_of_the_pdu_session_terminates_the_charging_session();
     test_the_charging_of_a_join_does_not_depend_on_the_answer_of_the_chf();
 

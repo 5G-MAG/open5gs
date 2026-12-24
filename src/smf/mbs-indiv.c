@@ -755,8 +755,9 @@ void smf_mbs_indiv_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
     /* The DL PDRs that were created to receive the MBS session data are removed.
      * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.3.2. */
     join->n4_associated = false;
-    if (sess->pfcp_node && sess->upf_n4_seid)
-        smf_5gc_pfcp_send_mbs_association_request(sess, mbs_sess, false);
+    if (sess->pfcp_node && sess->upf_n4_seid &&
+            smf_5gc_pfcp_send_mbs_association_request(sess, mbs_sess, false) == OGS_OK)
+        smf_pdu_chf_usage_awaited(sess, mbs_sess);
 }
 
 static bool same_address(const ogs_ip_t *a, const ogs_ip_t *b)
@@ -888,6 +889,9 @@ void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, 
     if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         ogs_warn("[%s:%d] PFCP Cause [%d]: the MBS session was not %s the PFCP session", supi_of(sess), sess->psi, cause,
                 associate ? "associated with" : "dissociated from");
+        /* a leave that waited for the answer is reported without the usage that the UPF did not give */
+        if (!associate && mbs_sess)
+            smf_pdu_chf_usage_settled(sess, mbs_sess);
         /* The UPF refused: the PDRs are not there, and the SMF does not ask again until something changes. */
         if (associate && mbs_sess) {
             ogs_pfcp_pdr_t *pdrs[OGS_MAX_NUM_OF_PDR];
@@ -906,8 +910,12 @@ void smf_mbs_indiv_handle_response(smf_sess_t *sess, ogs_pool_id_t mbs_sess_id, 
      * (5GC individual MBS traffic delivery), and by the shared N3mb tunnel again once it took the dissociation; the time of the
      * method that ends is closed at the CHF.
      * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3. */
-    if (mbs_sess)
+    if (mbs_sess) {
+        /* the usage reports of the answer were taken before: a leave that waited for them is reported with them */
+        if (!associate)
+            smf_pdu_chf_usage_settled(sess, mbs_sess);
         smf_pdu_chf_delivery_changed(sess, mbs_sess, associate ? SMF_PDU_CHF_DELIVERY_INDIVIDUAL : SMF_PDU_CHF_DELIVERY_SHARED);
+    }
 
     /* A change that came while the request was on its way */
     smf_mbs_indiv_sync(sess);
@@ -1010,6 +1018,10 @@ bool smf_mbs_indiv_take_usage_report(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess,
         if (vm.dlvol)
             join->usage_downlink_volume += vm.downlink_volume;
     }
+    /* Why: the volume that the UPF counted for the PDU session is the usage of the individual delivery that the charging information has.
+     * Basis: 3GPP TS 32.255 V19.7.0, clause 5.1.3. */
+    if (vm.dlvol || vm.tovol)
+        smf_pdu_chf_usage(sess, mbs_sess, vm.dlvol ? vm.downlink_volume : vm.total_volume);
     ogs_info("[%s:%d] MBS Session[%d]: usage report [%s] URR [%u] UR-SEQN [%u] total [%" PRIu64 "] downlink [%" PRIu64
             "] octets (PDU session so far: [%" PRIu64 "] total, [%" PRIu64 "] downlink in [%u] reports)", supi_of(sess), sess->psi,
             mbs_sess->index, source, urr_id->u32, (seqn && seqn->presence) ? seqn->u32 : 0, vm.tovol ? vm.total_volume : 0,

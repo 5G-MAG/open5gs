@@ -71,6 +71,18 @@ void smf_pdu_chf_left(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
  * time of the previous method is closed (the Update with the trigger "MBS delivery method change") */
 void smf_pdu_chf_delivery_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, smf_pdu_chf_delivery_e method);
 
+/* The UPF is asked to end the individual delivery of \p mbs_sess to the PDU session \p sess (the dissociation): its last usage comes with its
+ * answer, so a leave that comes meanwhile is reported when smf_pdu_chf_usage_settled() says that the answer came. */
+void smf_pdu_chf_usage_awaited(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
+/* The UPF reported \p downlink_octets of multicast data that reached the UE by the PDU session over the individual delivery of
+ * \p mbs_sess (a usage report of the URR of that delivery): they are the volume of the container of the counts that are open */
+void smf_pdu_chf_usage(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, uint64_t downlink_octets);
+
+/* The UPF answered the dissociation (accepted or not), after the usage reports that came with the answer: a leave that waited for them
+ * is reported now */
+void smf_pdu_chf_usage_settled(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
 /* The PDU session is removed: the time of the sessions still joined is closed and the charging session terminated; the
  * state of the charging goes with it */
 void smf_pdu_chf_sess_release(smf_sess_t *sess);
