@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "mbs-ctxcons.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "mbs-ctxcons.h"
@@ -35,12 +36,21 @@
 static bool joined_a_session(smf_sess_t *sess, bool assistance_only)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_ctx_cons_t *cons = NULL;
     smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
         if (mbs_sess->release_triggered || !smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
             continue;
         if (!assistance_only || (smf_ue && smf_ue_mbs_assistance_info(smf_ue, mbs_sess->tmgi)))
+            return true;
+    }
+
+    /* the sessions of other MB-SMFs, the contexts that this SMF consumes */
+    for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons)) {
+        if (!smf_mbs_ctx_cons_is_ready(cons) || !smf_mbs_ctx_cons_has_joined_ue(cons, sess->id))
+            continue;
+        if (!assistance_only || (smf_ue && smf_ue_mbs_assistance_info(smf_ue, &cons->tmgi)))
             return true;
     }
 
@@ -92,6 +102,7 @@ void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess)
 {
     smf_ue_t *smf_ue = NULL;
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_ctx_cons_t *cons = NULL;
     smf_mbs_nas_session_info_t *info = NULL;
     smf_mbs_nas_session_info_t *next = NULL;
     smf_n1_n2_message_transfer_param_t param;
@@ -129,6 +140,19 @@ void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess)
         info->mbs_sess_found = true;
         info->accepted = true;
         info->tmgi = *mbs_sess->tmgi;
+        ogs_list_add(&list, &info->lnode);
+    }
+    for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons)) {
+        if (!smf_mbs_ctx_cons_is_ready(cons) || !smf_mbs_ctx_cons_has_joined_ue(cons, sess->id))
+            continue;
+
+        info = ogs_calloc(1, sizeof(*info));
+        ogs_assert(info);
+        info->recognized = true;
+        info->operation = SMF_MBS_NAS_OPERATION_JOIN;
+        info->mbs_sess_found = true;
+        info->accepted = true;
+        info->tmgi = cons->tmgi;
         ogs_list_add(&list, &info->lnode);
     }
 

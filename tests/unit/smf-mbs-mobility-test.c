@@ -25,8 +25,10 @@
 #include "ngap-build.h"
 #include "namf-build.h"
 #include "mbs-assistance.h"
+#include "mbs-ctxcons.h"
 #include "mbs-join.h"
 #include "mbs-indiv.h"
+#include "mbs-n19mb.h"
 #include "mbs-nas.h"
 #include "mbs-qosflow.h"
 
@@ -953,6 +955,115 @@ static void test_setup_request_a570585c0609_gives_the_mbs_assistance_information
     fixture_final(&f);
 }
 
+/* the ContextUpdate request of the SMF to the MB-SMF of a context that it consumes goes nowhere here */
+static bool update_goes_nowhere(smf_mbs_ctx_cons_t *cons, ogs_sbi_request_t *request, bool start)
+{
+    return true;
+}
+
+/* The PDU session of the fixture joined only the multicast MBS session of another MB-SMF, whose context this SMF consumes (READY) */
+static smf_mbs_ctx_cons_t *remote_session_only(fixture_t *f, ogs_tmgi_t *other)
+{
+    smf_mbs_ctx_cons_t *cons = NULL;
+
+    CHECK(smf_mbs_sess_remove_joined_ue(f->mbs_sess, f->sess->id));
+    CHECK(smf_mbs_n19mb_transport_configure("unicast"));
+    smf_mbs_ctx_cons_set_update_sender(update_goes_nowhere);
+    memset(other, 0, sizeof(*other));
+    other->mbs_service_id = (char *)"0A0B0C";
+    other->plmn_id = f->mbs_sess->tmgi->plmn_id;
+    cons = smf_mbs_ctx_cons_add(other);
+    ogs_assert(cons);
+    cons->state = SMF_MBS_CONS_READY;
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(cons, f->sess->id));
+    return cons;
+}
+
+static void remote_session_gone(smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_ctx_cons_remove(cons);
+    smf_mbs_ctx_cons_set_update_sender(NULL);
+    CHECK(smf_mbs_n19mb_transport_configure("multicast"));
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.8: “When the service request procedure is executed, the SMF provides the MBS session information
+ * indicating that the UE joined the MBS session to the NG-RAN within N2 SM container for the associated PDU Session.” The multicast MBS
+ * session of another MB-SMF that the PDU session joined, and that has no QoS flow dedicated for multicast of the PDU session yet, is named
+ * all the same. */
+static void test_setup_request_17f7ab63e387_names_a_session_of_another_mb_smf_that_has_no_qos_flow_yet(void)
+{
+    fixture_t f;
+    ogs_tmgi_t other;
+    smf_mbs_ctx_cons_t *cons;
+    ogs_pkbuf_t *pkbuf;
+
+    fixture_init(&f);
+    f.sess->session.session_type = OGS_PDU_SESSION_TYPE_IPV4;
+    f.qos_flow->qos.index = 9;
+    f.qos_flow->qos.arp.priority_level = 8;
+    cons = remote_session_only(&f, &other);
+
+    pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
+    CHECK(assistance_in_setup_request(pkbuf, &other) == 0);
+    ogs_pkbuf_free(pkbuf);
+
+    /* the UE has MBS assistance information for it */
+    ue_subscription(&f, false, &other);
+    pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
+    CHECK(assistance_in_setup_request(pkbuf, &other) == 1);
+    ogs_pkbuf_free(pkbuf);
+
+    /* a context that is not the subscribed one (not READY) is not named */
+    cons->state = SMF_MBS_CONS_FAILED;
+    pkbuf = ngap_build_pdu_session_resource_setup_request_transfer(f.sess);
+    CHECK(assistance_in_setup_request(pkbuf, &other) == -1);
+    ogs_pkbuf_free(pkbuf);
+
+    remote_session_gone(cons);
+    fixture_final(&f);
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.2.3.4: “After successful handover, if the target NG-RAN node supports MBS, the SMF triggers modification of
+ * the associated PDU Session at the target NG-RAN node by including the multicast MBS session related information in N2 SM Information as
+ * described in step 7 of clause 7.2.1.3, which may trigger the target NG-RAN node to initiate establishment of shared delivery as described
+ * in clause 7.2.1.4.” The multicast MBS session of another MB-SMF that the PDU session joined is among them.
+ */
+static void test_xn_handover_d6abe61b8b77_modifies_the_pdu_session_for_a_session_of_another_mb_smf(void)
+{
+    fixture_t f;
+    ogs_tmgi_t other;
+    smf_mbs_ctx_cons_t *cons;
+    ogs_pkbuf_t *transfer;
+    ogs_pfcp_xact_t *xact;
+
+    fixture_init(&f);
+    cons = remote_session_only(&f, &other);
+
+    /* the NG-RAN node does not support MBS: the PDU session is associated with the context at the UPF */
+    smf_mbs_indiv_ngran_support(f.sess, false);
+    xact = xact_with(&f, OGS_PFCP_MODIFY_MBS_ASSOCIATE);
+    CHECK(xact != NULL);
+    if (xact)
+        upf_accepts(&f, xact);
+    drop_xacts(&f);
+
+    transfer = path_switch_request_transfer(f.qos_flow, "10.9.9.1", 0x1001, true);
+    CHECK(transfer != NULL);
+    CHECK(ngap_handle_path_switch_request_transfer(f.sess, (ogs_sbi_stream_t *)&stream_marker, transfer) == OGS_OK);
+    xact = xact_with(&f, OGS_PFCP_MODIFY_XN_HANDOVER);
+    CHECK(xact != NULL);
+    CHECK(pushed.count == 0);
+    if (xact)
+        upf_accepts(&f, xact);
+    CHECK(answered.count == 1 && answered.n2type == OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK);
+    CHECK(pushed.count == 1 && pushed.state == SMF_MBS_SESSION_ACTIVATION);
+    CHECK(modify_request_names(pushed.n2smbuf, &other));
+
+    remote_session_gone(cons);
+    fixture_final(&f);
+}
+
 /*
  * TS 23.247 V19.3.0 clause 7.2.3.8.1: “For Xn-based handover or Connection Resume towards an target RAN node that supports MBS multicast
  * with reception in RRC_INACTIVE state, if the source RAN does not support MBS multicast with reception in RRC_INACTIVE state, after
@@ -1092,6 +1203,8 @@ int main(void)
     test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_inactive();
     test_join_a570585c0609_gives_the_mbs_assistance_information_of_the_ue();
     test_assistance_information_a570585c0609_names_the_session_by_its_ssm();
+    test_setup_request_17f7ab63e387_names_a_session_of_another_mb_smf_that_has_no_qos_flow_yet();
+    test_xn_handover_d6abe61b8b77_modifies_the_pdu_session_for_a_session_of_another_mb_smf();
     test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_the_ue();
     test_setup_request_a570585c0609_gives_the_mbs_assistance_information_of_a_session_of_another_mb_smf();
     test_xn_handover_a570585c0609_to_a_node_with_rrc_inactive_reception_modifies_the_pdu_session();

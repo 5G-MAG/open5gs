@@ -20,6 +20,7 @@
 #include "ngap-build.h"
 #include "mbs-nas.h"
 #include "mbs-assistance.h"
+#include "mbs-ctxcons.h"
 #include "mbs-join.h"
 #include "mbs-qosflow.h"
 
@@ -414,6 +415,7 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
     NGAP_PDUSessionResourceSetupRequestTransferIEs_t *ie = NULL;
     NGAP_MBSSessionSetupRequestList_t *list = NULL;
     smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_ctx_cons_t *cons = NULL;
     smf_mbs_assoc_flow_t *flow = NULL;
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
@@ -499,6 +501,45 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
         smf_mbs_assistance_to_setup_item(item, sess, &flow->tmgi);
         ogs_ngap_5gs_tmgi_to_ASN(&flow->tmgi, &item->mBS_SessionID->tMGI);
         associated_mbs_qos_flows_setup(item, sess, &flow->tmgi);
+    }
+
+    /* the session of another MB-SMF that the PDU session joined and has no QoS flow for yet is named, without any flow */
+    for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons)) {
+        NGAP_MBSSessionSetupRequestItem_t *item = NULL;
+        bool has_flow = false;
+
+        if (!smf_mbs_ctx_cons_is_ready(cons) || !smf_mbs_ctx_cons_has_joined_ue(cons, sess->id))
+            continue;
+        ogs_list_for_each(&sess->mbs_assoc_flow_list, flow)
+            if (flow->state != SMF_MBS_ASSOC_FLOW_TO_DELETE && smf_mbs_tmgi_equal(&flow->tmgi, &cons->tmgi))
+                has_flow = true;
+        if (has_flow)
+            continue;
+        if (list && list->list.count == NGAP_maxnoofMBSSessions)
+            break;
+
+        if (!list) {
+            ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceSetupRequestTransferIEs_t));
+            ogs_assert(ie);
+            ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+
+            ie->id = NGAP_ProtocolIE_ID_id_MBSSessionSetupRequestList;
+            ie->criticality = NGAP_Criticality_ignore;
+            ie->value.present = NGAP_PDUSessionResourceSetupRequestTransferIEs__value_PR_MBSSessionSetupRequestList;
+
+            list = CALLOC(1, sizeof(*list));
+            ogs_assert(list);
+            ie->value.choice.MBSSessionSetupRequestList = list;
+        }
+
+        item = CALLOC(1, sizeof(*item));
+        ogs_assert(item);
+        ASN_SEQUENCE_ADD(&list->list, item);
+
+        item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
+        ogs_assert(item->mBS_SessionID);
+        smf_mbs_assistance_to_setup_item(item, sess, &cons->tmgi);
+        ogs_ngap_5gs_tmgi_to_ASN(&cons->tmgi, &item->mBS_SessionID->tMGI);
     }
 }
 
