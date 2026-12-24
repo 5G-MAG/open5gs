@@ -1,7 +1,10 @@
 /*
  * Unit test of the answer of the AMF to the N2MessageTransfer request of the MB-SMF (Namf_MBSCommunication, multicast
  * MBS sessions) for an MBS session that the AMF does not know. The handler is called as the SBI server calls it; what it
- * answers is caught by wrapping the sending of the answer (ld --wrap). Runs on its own with `meson test amf-mbs-n2-transfer`.
+ * answers is caught by wrapping the sending of the answer (ld --wrap), and the stream that the answer goes to is a stand-in
+ * that the wrapped lookup of the stream by its id gives. The AMF answers a request that it handed to NG-RAN nodes when the
+ * first of them has answered, which the test does as the NGAP handlers do. Runs on its own with
+ * `meson test amf-mbs-n2-transfer`.
  */
 
 #include <unistd.h>
@@ -148,9 +151,19 @@ static int answered_status;
 static char answered_cause[64];
 static int num_answers;
 
+/* The stream of the request: the AMF keeps its id while it waits for the NG-RAN nodes and finds it again to answer */
+#define STREAM_ID 77
+static ogs_sbi_stream_common_t request_stream;
+
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);
 bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
+{
+    return id == STREAM_ID ? (void *)&request_stream : NULL;
+}
 
 bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause)
@@ -215,14 +228,19 @@ static int post_n2_message_transfer(OpenAPI_mbs_n2_message_transfer_req_data_t *
     num_answers = 0;
     answered_status = 0;
     answered_cause[0] = '\0';
-    rv = amf_namf_mbs_comm_handle_n2_message_transfer((ogs_sbi_stream_t *)&recvmsg, &recvmsg);
+    memset(&request_stream, 0, sizeof(request_stream));
+    request_stream.id = STREAM_ID;
+    rv = amf_namf_mbs_comm_handle_n2_message_transfer((ogs_sbi_stream_t *)&request_stream, &recvmsg);
 
     ogs_pkbuf_free(recvmsg.part[0].pkbuf);
     return rv;
 }
 
 /* TS 29.518 V19.8.0 clause 6.6.3.1.4.2.2: “When the MBS Session ID is not found in the NF Service Producer (i.e. AMF) the "cause" attribute shall be set to: - MBS_SESSION_NOT_FOUND” (response code 404 Not Found).
- * TS 29.518 V19.8.0 clause 6.6.7.3: “Indicates the MBS related N2 Message transfer has failed due to the MBS Session ID being unknown to the AMF.” */
+ * TS 29.518 V19.8.0 clause 6.6.7.3: “Indicates the MBS related N2 Message transfer has failed due to the MBS Session ID being unknown to the AMF.”
+ * A request that is handed to NG-RAN nodes is answered with the first success of one of them (TS 29.518 V19.8.0 clause 5.7.2.2:
+ * “The AMF should respond success when it receives the first successful response from the NG-RAN(s).”), the one for a session that
+ * the AMF does not know at once. */
 static void test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_session(void)
 {
     ogs_tmgi_t t1 = make_tmgi("000001");
@@ -233,42 +251,51 @@ static void test_fbd4116fba2f_3bf53004b2f1_n2_message_transfer_of_an_unknown_ses
     amf_namf_mbs_comm_set_ngap_sender(record_sender);
     ogs_list_add(&amf_self()->gnb_list, a);
 
-    /* nothing named, nothing stored: 404 with the cause of the table, and nothing is sent */
+    /* nothing named, nothing stored: 404 with the cause of the table at once, and nothing is sent */
     num_sent_to = 0;
     request = n2_message_transfer_request(NULL, -1);
     CHECK(request != NULL);
-    CHECK(post_n2_message_transfer(request) != OGS_OK);
+    CHECK(post_n2_message_transfer(request) == OGS_OK);
     CHECK(num_answers == 1 && answered_status == 404);
     CHECK(strcmp(answered_cause, "MBS_SESSION_NOT_FOUND") == 0);
     CHECK(num_sent_to == 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
 
-    /* the node has established shared delivery of the session: 200 OK, and the message is sent */
+    /* the node has established shared delivery of the session: the message is sent, and the 200 OK is for the answer of the node */
     ctx = amf_mbs_multicast_gnb_context_create(&t1, false, 0, a);
     ctx->established = true;
     request = n2_message_transfer_request(NULL, -1);
     CHECK(post_n2_message_transfer(request) == OGS_OK);
-    CHECK(num_answers == 1 && answered_status == 200 && answered_cause[0] == '\0');
     CHECK(num_sent_to == 1 && was_sent_to(a));
+    CHECK(num_answers == 0 && !ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    amf_namf_mbs_comm_ran_answered(a, &t1, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    CHECK(num_answers == 1 && answered_status == 200 && answered_cause[0] == '\0');
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
 
-    /* the session of another area is not the session stored: 404 */
+    /* the session of another area is not the session stored: 404 at once */
     num_sent_to = 0;
     request = n2_message_transfer_request(NULL, 5);
     CHECK(request && request->is_area_session_id && request->area_session_id == 5);
-    CHECK(post_n2_message_transfer(request) != OGS_OK);
+    CHECK(post_n2_message_transfer(request) == OGS_OK);
     CHECK(num_answers == 1 && answered_status == 404 && strcmp(answered_cause, "MBS_SESSION_NOT_FOUND") == 0);
     CHECK(num_sent_to == 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
     amf_mbs_multicast_gnb_context_release(&t1, false, 0, a);
 
-    /* a list of nodes of the MB-SMF names the nodes to send to; the table does not ask for the session to be stored: 200 OK */
+    /* a list of nodes of the MB-SMF names the nodes to send to; the table does not ask for the session to be stored: the
+     * message is sent and the 200 OK is for the answer of the node */
     num_sent_to = 0;
     request = n2_message_transfer_request("[" RAN_ID_JSON("000100") "]", -1);
     CHECK(request && request->ran_node_id_list);
     CHECK(post_n2_message_transfer(request) == OGS_OK);
-    CHECK(num_answers == 1 && answered_status == 200);
     CHECK(num_sent_to == 1 && was_sent_to(a));
+    CHECK(num_answers == 0);
+    amf_namf_mbs_comm_ran_answered(a, &t1, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    CHECK(num_answers == 1 && answered_status == 200);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
     OpenAPI_mbs_n2_message_transfer_req_data_free(request);
 
     amf_namf_mbs_comm_set_ngap_sender(NULL);

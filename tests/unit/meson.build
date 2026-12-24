@@ -89,7 +89,8 @@ amf_mbs_n2_transfer_unit_exe = executable('amf-mbs-n2-transfer',
     sources : files('amf-mbs-n2-transfer-test.c'),
     include_directories : include_directories('../../src/amf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
-    link_args : ['-Wl,--wrap=ogs_sbi_server_send_error',
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
                  '-Wl,--wrap=ogs_sbi_server_send_response'],
     dependencies : libamf_dep)
 
