@@ -6133,8 +6133,37 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid)
     return mbs_sess;
 }
 
-/* The DNN criterion of the UPF selection of PDU sessions (compare_ue_info()): the node serves the session's DNN. A
- * session without a DNN matches no node by it. */
+/* Whether a TAC or NR cell ID of the configuration of \p node is in \p area: the area criterion of compare_ue_info() */
+static bool node_serves_mbs_service_area(const ogs_pfcp_node_t *node, const ogs_mbs_service_area_t *area)
+{
+    ogs_tai_t *tai = NULL;
+    ogs_ncgi_tai_t *ncgi_tai = NULL;
+    ogs_ncgi_t *cell = NULL;
+    int i;
+
+    if (!area || (!node->num_of_tac && !node->num_of_nr_cell_id))
+        return false;
+
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, tai)
+            for (i = 0; tai->tac && i < node->num_of_tac; i++)
+                if (node->tac[i] == strtoul(tai->tac, NULL, 16))
+                    return true;
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai) {
+            for (i = 0; ncgi_tai->tai.tac && i < node->num_of_tac; i++)
+                if (node->tac[i] == strtoul(ncgi_tai->tai.tac, NULL, 16))
+                    return true;
+            ogs_list_for_each(&ncgi_tai->cell_list, cell)
+                for (i = 0; cell->nr_cell_id && i < node->num_of_nr_cell_id; i++)
+                    if (node->nr_cell_id[i] == strtoull(cell->nr_cell_id, NULL, 16))
+                        return true;
+        }
+    return false;
+}
+
+/* The criteria of the UPF selection of PDU sessions (compare_ue_info()): the node serves the session's DNN, or a TAC or NR cell of
+ * the MBS service area of the session. A session without a DNN is not matched by it. */
 static bool compare_mbs_info(ogs_pfcp_node_t *node, smf_mbs_sess_t *mbs_sess)
 {
     int i;
@@ -6142,12 +6171,10 @@ static bool compare_mbs_info(ogs_pfcp_node_t *node, smf_mbs_sess_t *mbs_sess)
     ogs_assert(node);
     ogs_assert(mbs_sess);
 
-    if (!mbs_sess->dnn)
-        return false;
-    for (i = 0; i < node->num_of_dnn; i++)
+    for (i = 0; mbs_sess->dnn && i < node->num_of_dnn; i++)
         if (ogs_strcasecmp(node->dnn[i], mbs_sess->dnn) == 0)
             return true;
-    return false;
+    return node_serves_mbs_service_area(node, mbs_sess->mbs_service_area);
 }
 
 /* The associated node after \p current, going round the list of peers: one that serves the DNN of the session, else
@@ -6182,9 +6209,8 @@ static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_
  * TS 23.247 V18.8.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by
  * considering MB-UPF deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session,
  * the service area is taken into consideration for MB-UPF selection." The selection is the one of the UPF for PDU
- * sessions (smf_sess_select_upf()): the DNN of the UPF configuration and the round robin that advances the peer.
- * The service area is not used: the UPF configuration holds cells and TACs for NG-RAN cells of a PDU session, and
- * no clause says how an MBS service area maps onto them.
+ * sessions (smf_sess_select_upf()): the DNN, the TACs and the NR cells of the UPF configuration, and the round robin
+ * that advances the peer. A TAC or NR cell of the MBS service area counts as one of the session's location.
  */
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
 {
