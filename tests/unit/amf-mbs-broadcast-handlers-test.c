@@ -2259,8 +2259,9 @@ static void test_9a68ee627fe0_35143b00f6cb_3ff4b416be5d_context_release_releases
     take_sent(c, sent);
     path = context_path(created, "");
 
+    /* the collection takes POST only: 405 with the Allow value (TS 29.500 V19.7.1 clause 5.2.7.2), not a release */
     collection = consumer_sends("DELETE", "/mbs-contexts", NULL, false);
-    CHECK(problem(collection, 400));
+    CHECK(problem(collection, 405) && collection->detail && strcmp(collection->detail, "POST") == 0);
     CHECK(amf_mbs_context_find_by_ref(ref_of(created)) != NULL);
     CHECK(take_sent(a, sent) == 0 && take_sent(b, sent) == 0 && take_sent(c, sent) == 0);
 
@@ -2339,7 +2340,7 @@ static void test_4774f994e101_failures_of_a_context_release_have_their_status_an
     failed = consumer_sends("DELETE", "/mbs-contexts/unknown", NULL, false);
     CHECK(problem(failed, 404));
     failed = consumer_sends("DELETE", "/mbs-contexts", NULL, false);
-    CHECK(problem(failed, 400));
+    CHECK(problem(failed, 405) && failed->detail && strcmp(failed->detail, "POST") == 0);
     CHECK(amf_mbs_context_find_by_ref(ref_of(created)) != NULL);
     CHECK(take_sent(a, sent) == 0);
 
