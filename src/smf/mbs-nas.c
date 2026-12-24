@@ -469,9 +469,10 @@ int smf_mbs_nas_build_received_mbs_container(
 
         /* TS 24.501 V19.8.0 clause 6.3.2.2: the SMF "may include in the Received MBS container IE the MBS service area
          * for each multicast MBS session and include in it the MBS TAI list, the NR CGI list or both, that identify the
-         * service area(s) for the local MBS service;" */
+         * service area(s) for the local MBS service;" and, for a UE that is removed, "may include the updated MBS service
+         * area in each of the Received MBS information, if any". */
         p = put_received_info(p, decision, cause, &info->tmgi, ssm ? &info->ssm : NULL,
-                decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED ? info->service_area : NULL,
+                (decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED || decision == SMF_MBS_NAS_DECISION_REMOVE_UE) ? info->service_area : NULL,
                 info->has_start_time ? info->start_time : NULL, info->has_start_time ? sizeof(info->start_time) : 0,
                 info->security_container, info->security_container_len, NULL);
     }

@@ -42,7 +42,8 @@ extern "C" {
 #endif
 
 /* The command that removes the UE of \p sess from the multicast MBS session \p tmgi, for the reason \p rejection_cause (the Rejection cause
- * of the Received MBS information); NULL when there is no TMGI. The caller owns the buffer. */
+ * of the Received MBS information); NULL when there is no TMGI. A removal for another reason than the release of the session carries the MBS
+ * service area that the session has now (of a session that is not location dependent). The caller owns the buffer. */
 ogs_pkbuf_t *smf_mbs_removal_build_command(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t rejection_cause);
 
 /* The multicast MBS session is released: each PDU session that joined it is sent the command, unless other parts of the MBS session (a

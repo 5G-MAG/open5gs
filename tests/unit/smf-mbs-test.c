@@ -16345,6 +16345,74 @@ static void test_68f01e07cedf_rejected_qos_flow_is_released(void)
     cons_env_end();
 }
 
+/* TS 24.501 V19.9.0 clause 6.3.2.2: “The SMF may include the updated MBS service area in each of the Received MBS information, if any.”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The purpose of the Received MBS container information element is to indicate to the UE the information of the multicast MBS sessions that the network accepts or rejects the UE to join, the information of the multicast MBS sessions that the UE is removed from, or the information of the updated MBS service area.”
+ * TS 23.247 V19.3.0 clause 7.2.2.3: “3. For the joined UEs with UP activated, the SMF invokes Namf_Communication_N1N2MessageTransfer to the AMF. The N1 SM container indicates UE removed from MBS session with appropriate cause (e.g. MBS session release, out of MBS service area, etc.).”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “User is outside of local MBS service area”
+ * The removal of a UE for a reason other than the release of the session (here the Rejection cause 4 above) carries
+ * the MBS service area that the session has now, as an MBS TAI list (MSAI 01) after the TMGI; the release of the session carries none (the
+ * session goes), nor does a session whose areas are given by the service announcement (location dependent) or one that has no area. */
+static void test_0b4b899bfcb2_removal_carries_the_updated_service_area(void)
+{
+    static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x01 };
+    indiv_fixture_t f;
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *pkbuf;
+    const uint8_t *octets;
+    ogs_mbs_service_area_t *area;
+    int length;
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL && f.mbs_sess->mbs_service_area != NULL);
+    if (!f.mbs_sess || !f.mbs_sess->tmgi || !f.mbs_sess->mbs_service_area) {
+        indiv_fixture_final(&f);
+        return;
+    }
+
+#define REMOVAL_CONTAINER(cause_arg) \
+    do { \
+        pkbuf = smf_mbs_removal_build_command(f.sess, f.mbs_sess->tmgi, (cause_arg)); \
+        memset(&nas, 0, sizeof(nas)); \
+        CHECK(pkbuf != NULL && ogs_nas_5gsm_decode(&nas, pkbuf) == OGS_OK); \
+        octets = nas.gsm.pdu_session_modification_command.received_mbs_container.buffer; \
+        length = nas.gsm.pdu_session_modification_command.received_mbs_container.length; \
+    } while (0)
+
+    /* the removal because the UE is outside the area: the decision, the cause 4, MSAI 01 and the area after the TMGI */
+    REMOVAL_CONTAINER(0x4);
+    CHECK(octets != NULL && length == 9 + (int)sizeof(area_octets));
+    CHECK(octets && octets[0] == ((0x4 << 5) | (0x1 << 3) | 0x4));
+    CHECK(octets && length == 9 + (int)sizeof(area_octets) && memcmp(octets + 9, area_octets, sizeof(area_octets)) == 0);
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+
+    /* the release of the session: no area */
+    REMOVAL_CONTAINER(SMF_MBS_NAS_CAUSE_SESSION_RELEASED);
+    CHECK(octets && length == 9 && octets[0] == ((SMF_MBS_NAS_CAUSE_SESSION_RELEASED << 5) | 0x4));
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+
+    /* a location dependent session: its areas come by the service announcement */
+    f.mbs_sess->location_dependent = true;
+    REMOVAL_CONTAINER(0x4);
+    CHECK(octets && length == 9 && octets[0] == ((0x4 << 5) | 0x4));
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+    f.mbs_sess->location_dependent = false;
+
+    /* a session with no area */
+    area = f.mbs_sess->mbs_service_area;
+    f.mbs_sess->mbs_service_area = NULL;
+    REMOVAL_CONTAINER(0x4);
+    CHECK(octets && length == 9 && octets[0] == ((0x4 << 5) | 0x4));
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+    f.mbs_sess->mbs_service_area = area;
+#undef REMOVAL_CONTAINER
+
+    indiv_fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -16509,6 +16577,7 @@ int main(void)
     test_68f01e07cedf_join_of_ten_multicast_qos_flows_gives_ten_qos_flows();
     test_68f01e07cedf_individual_delivery_goes_over_the_associated_qos_flows();
     test_68f01e07cedf_rejected_qos_flow_is_released();
+    test_0b4b899bfcb2_removal_carries_the_updated_service_area();
     test_mbs_security_nas_container();
     test_mbs_start_time();
     test_context_status_consumer_request();

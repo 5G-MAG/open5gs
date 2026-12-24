@@ -70,6 +70,16 @@ ogs_pkbuf_t *smf_mbs_removal_build_command(smf_sess_t *sess, const ogs_tmgi_t *t
     info.tmgi = *tmgi;
     info.rejection_cause = rejection_cause;
 
+    /* The UE that is removed for another reason than the release of the session (it is outside the area, say) is given the MBS service area
+     * that the session has now, unless the areas of the session are given by the service announcement (a location dependent session).
+     * Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+    if (rejection_cause != SMF_MBS_NAS_CAUSE_SESSION_RELEASED) {
+        smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_tmgi((ogs_tmgi_t *)tmgi);
+
+        if (mbs_sess && !mbs_sess->location_dependent)
+            info.service_area = mbs_sess->mbs_service_area;
+    }
+
     ogs_list_init(&list);
     ogs_list_add(&list, &info.lnode);
 
