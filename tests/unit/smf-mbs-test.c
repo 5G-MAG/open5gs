@@ -17,6 +17,7 @@
 #include "nudm-build.h"
 #include "nudm-handler.h"
 #include "nsmf-handler.h"
+#include "namf-build.h"
 #include "sbi-path.h"
 #include "mbs-join.h"
 #include "mbs-n19mb.h"
@@ -13359,6 +13360,97 @@ static void test_removal_of_a_ue_without_user_plane(void)
     indiv_fixture_final(&f);
 }
 
+/* The EnableGroupReachability request of the multicast session of the fixture, as the JSON that goes to the AMF; NULL if none is built */
+static cJSON *enable_group_reachability_json(indiv_fixture_t *f)
+{
+    ogs_sbi_request_t *request = NULL;
+    cJSON *json = NULL;
+
+    f->sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    request = smf_namf_mt_build_enable_group_reachability_request(f->mbs_sess, NULL);
+    if (!request)
+        return NULL;
+    json = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    ogs_sbi_request_free(request);
+    return json;
+}
+
+/*
+ * The most demanding ARP and 5QI of all the MBS QoS flows of the multicast session go to the AMF with the Namf_MT_EnableGroupReachability
+ * request at the activation of the session.
+ *
+ * TS 23.247 V19.3.0 clause 6.12: “At multicast MBS Session Activation, the SMF may provide the most demanding ARP and 5QI of all MBS QoS Flow within the MBS session to the AMF.”
+ */
+static void test_74872ea9326b_the_request_gives_the_most_demanding_arp_and_5qi(void)
+{
+    indiv_fixture_t f;
+    smf_mbs_qos_flow_t *flow;
+    cJSON *json, *arp;
+    int i = 0;
+
+    indiv_fixture_init(&f);
+    CHECK(f.mbs_sess != NULL && f.mbs_sess->tmgi != NULL);
+    if (!f.mbs_sess || !f.mbs_sess->tmgi) {
+        indiv_fixture_final(&f);
+        return;
+    }
+
+    /* the flows: 5QI 9 with the ARP priority level 8 (priority level 90 by the 5QI); 5QI 5 (10) with the ARP priority level 3 that may
+     * preempt and cannot be preempted; and, if the session has more, 5QI 9 without an ARP */
+    ogs_list_for_each(&f.mbs_sess->mbs_qos_flow_list, flow) {
+        flow->has_priority_level = false;
+        flow->five_qi = 9;
+        flow->arp_present = false;
+        if (i == 0) {
+            flow->arp_present = true;
+            flow->arp_priority_level = 8;
+            flow->arp_may_preempt = false;
+            flow->arp_preemptable = true;
+        } else if (i == 1) {
+            flow->five_qi = 5;
+            flow->arp_present = true;
+            flow->arp_priority_level = 3;
+            flow->arp_may_preempt = true;
+            flow->arp_preemptable = false;
+        }
+        i++;
+    }
+    json = enable_group_reachability_json(&f);
+    CHECK(json != NULL);
+    if (json) {
+        arp = cJSON_GetObjectItem(json, "arp");
+        CHECK(cJSON_IsNumber(cJSON_GetObjectItem(json, "5qi")) && cJSON_GetObjectItem(json, "5qi")->valueint == 5);
+        CHECK(arp && cJSON_GetObjectItem(arp, "priorityLevel") && cJSON_GetObjectItem(arp, "priorityLevel")->valueint == 3);
+        CHECK(arp && cJSON_IsString(cJSON_GetObjectItem(arp, "preemptCap")) &&
+                !strcmp(cJSON_GetObjectItem(arp, "preemptCap")->valuestring, "MAY_PREEMPT"));
+        CHECK(arp && cJSON_IsString(cJSON_GetObjectItem(arp, "preemptVuln")) &&
+                !strcmp(cJSON_GetObjectItem(arp, "preemptVuln")->valuestring, "NOT_PREEMPTABLE"));
+        cJSON_Delete(json);
+    }
+
+    /* a flow that gives its own Priority Level is ranked by it: 5QI 9 with the level 4 is more demanding than 5QI 5 (10) */
+    flow = ogs_list_first(&f.mbs_sess->mbs_qos_flow_list);
+    flow->has_priority_level = true;
+    flow->priority_level = 4;
+    json = enable_group_reachability_json(&f);
+    CHECK(json && cJSON_GetObjectItem(json, "5qi") && cJSON_GetObjectItem(json, "5qi")->valueint == 9);
+    /* the ARP is the one of the flow with the lowest ARP priority level whatever the 5QI */
+    arp = json ? cJSON_GetObjectItem(json, "arp") : NULL;
+    CHECK(arp && cJSON_GetObjectItem(arp, "priorityLevel") && cJSON_GetObjectItem(arp, "priorityLevel")->valueint == 3);
+    if (json)
+        cJSON_Delete(json);
+
+    /* no flow with an ARP: the request has the 5QI only */
+    ogs_list_for_each(&f.mbs_sess->mbs_qos_flow_list, flow)
+        flow->arp_present = false;
+    json = enable_group_reachability_json(&f);
+    CHECK(json && !cJSON_GetObjectItem(json, "arp") && cJSON_GetObjectItem(json, "5qi"));
+    if (json)
+        cJSON_Delete(json);
+
+    indiv_fixture_final(&f);
+}
+
 /* ------------------------------------------------------------------------------------------------------------------
  * The QoS flows of a PDU session that are dedicated for multicast (mbs-qosflow.h): the Authorized QoS flow descriptions of the
  * COMMAND and of the ACCEPT, the N2 SM information (the QoS flows and the mapping to the multicast QoS flows), the release.
@@ -20107,6 +20199,7 @@ int main(void)
     test_mbs_security_context_n1();
     test_network_removal_of_the_joined_ues();
     test_removal_of_a_ue_without_user_plane();
+    test_74872ea9326b_the_request_gives_the_most_demanding_arp_and_5qi();
     test_68f01e07cedf_join_gives_the_qos_flows_dedicated_for_multicast();
     test_bbbfa311fd5b_leave_deletes_the_qos_flows_dedicated_for_multicast();
     test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_multicast();

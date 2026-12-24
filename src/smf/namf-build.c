@@ -589,16 +589,90 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
     return request;
 }
 
+/*
+ * The default Priority Level of a standardized 5QI, 0 for a 5QI that the table does not list.
+ * Basis: 3GPP TS 23.501 V19.9.0, clause 5.7.4.
+ */
+static int five_qi_default_priority_level(uint8_t five_qi)
+{
+    switch (five_qi) {
+    case 69: return 5;
+    case 65: return 7;
+    case 5: return 10;
+    case 67: return 15;
+    case 86: return 18;
+    case 82: return 19;
+    case 1: case 66: return 20;
+    case 85: return 21;
+    case 83: return 22;
+    case 84: return 24;
+    case 75: case 87: case 88: case 89: case 90: return 25;
+    case 3: return 30;
+    case 2: return 40;
+    case 4: return 50;
+    case 70: return 55;
+    case 71: case 72: case 73: case 74: case 76: return 56;
+    case 6: return 60;
+    case 79: return 65;
+    case 80: return 68;
+    case 7: return 70;
+    case 8: return 80;
+    case 9: case 10: return 90;
+    default: return 0;
+    }
+}
+
+/* The Priority Level of an MBS QoS flow: its own, else the default of its 5QI, else 256 (the least demanding) */
+static int mbs_qos_flow_priority_level(const smf_mbs_qos_flow_t *flow)
+{
+    int level = flow->has_priority_level ? flow->priority_level : five_qi_default_priority_level(flow->five_qi);
+
+    return level > 0 ? level : 256;
+}
+
+/*
+ * The most demanding ARP (lowest priority level, ties: may preempt, not preemptable) and 5QI (lowest Priority Level) of the MBS QoS flows.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 6.12.
+ */
+static void most_demanding_qos(smf_mbs_sess_t *mbs_sess, OpenAPI_arp_t **arp, bool *has_five_qi, int *five_qi)
+{
+    smf_mbs_qos_flow_t *flow = NULL, *by_arp = NULL, *by_priority = NULL;
+
+    *arp = NULL;
+    *has_five_qi = false;
+    *five_qi = 0;
+
+    ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, flow) {
+        if (flow->arp_present && (!by_arp || flow->arp_priority_level < by_arp->arp_priority_level ||
+                    (flow->arp_priority_level == by_arp->arp_priority_level &&
+                     ((flow->arp_may_preempt && !by_arp->arp_may_preempt) ||
+                      (flow->arp_may_preempt == by_arp->arp_may_preempt && !flow->arp_preemptable && by_arp->arp_preemptable)))))
+            by_arp = flow;
+        if (!by_priority || mbs_qos_flow_priority_level(flow) < mbs_qos_flow_priority_level(by_priority))
+            by_priority = flow;
+    }
+
+    if (by_arp)
+        *arp = OpenAPI_arp_create(by_arp->arp_priority_level,
+                by_arp->arp_may_preempt ? OpenAPI_preemption_capability_MAY_PREEMPT : OpenAPI_preemption_capability_NOT_PREEMPT,
+                by_arp->arp_preemptable ? OpenAPI_preemption_vulnerability_PREEMPTABLE :
+                        OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE);
+    if (by_priority) {
+        *has_five_qi = true;
+        *five_qi = by_priority->five_qi;
+    }
+}
+
 /* TS 23.247 V18.8.0 clause 7.2.5.2 step 3: "The SMF invokes Namf_MT_EnableGroupReachability Request
  * (List of UEs, [PDU Session ID of the associated PDU Sessions], TMGI, [UE reachability Notification
  * Address], [most demanding ARP, 5QI of all MBS QoS Flow within MBS session], [MBS service area]) to
  * AMF(s)."
  *
- * Three of the attributes are sent: the two required ones, ueInfoList and tmgi (TS29518_Namf_MT.yaml,
- * EnableGroupReachabilityReqData), and reachabilityNotifyUri, the clause's "UE reachability
- * Notification Address". The rest of the bracketed optional ones are deliberately omitted rather than
- * fabricated: this SMF has no source for the most demanding ARP or 5QI of the session's QoS flows, and
- * none for an MBS service area.
+ * Five of the attributes are sent: the two required ones, ueInfoList and tmgi (TS29518_Namf_MT.yaml,
+ * EnableGroupReachabilityReqData), reachabilityNotifyUri, the clause's "UE reachability
+ * Notification Address", and the most demanding ARP and 5QI of the QoS flows of the session (arp and 5qi,
+ * see most_demanding_qos()). The MBS service area is deliberately omitted rather than fabricated: this
+ * SMF has no source for it here.
  *
  * The notification URI's second path component is this MBS session's own id, because
  * ReachabilityNotificationData carries no session identifier of its own (TS 29.518 table 6.3.6.2.10-1
@@ -624,6 +698,9 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
     OpenAPI_list_t *ue_info_list = NULL;
     OpenAPI_tmgi_t *tmgi = NULL;
     OpenAPI_plmn_id_t *plmn_id = NULL;
+    OpenAPI_arp_t *arp = NULL;
+    bool has_five_qi = false;
+    int five_qi = 0;
     char *mcc = NULL, *mnc = NULL;
 
     ogs_sbi_server_t *server = NULL;
@@ -702,10 +779,11 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
     notify_uri = ogs_sbi_server_uri(server, &header);
     ogs_assert(notify_uri);
 
+    most_demanding_qos(mbs_sess, &arp, &has_five_qi, &five_qi);
     EnableGroupReachabilityReqData = OpenAPI_enable_group_reachability_req_data_create(
             ue_info_list, tmgi, notify_uri /* reachability_notify_uri */,
             false /* is_mbs_service_area_null */, NULL /* mbs_service_area */, NULL /* mbs_service_area_info_list */,
-            NULL /* arp */, false /* is__5qi */, 0 /* _5qi */, NULL /* supported_features */);
+            arp, has_five_qi /* is__5qi */, five_qi /* _5qi */, NULL /* supported_features */);
     ogs_assert(EnableGroupReachabilityReqData);
 
     ogs_debug("Building EnableGroupReachability request [%d UE(s)]",
