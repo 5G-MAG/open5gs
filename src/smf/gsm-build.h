@@ -34,7 +34,10 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command(
         smf_sess_t *sess,
         uint8_t qos_rule_code, uint8_t qos_flow_description_code);
 /* The same, with the Received MBS container that answers the Requested MBS
- * container `mbs_nas_session_info_list` (mbs-nas.h) of the request */
+ * container `mbs_nas_session_info_list` (mbs-nas.h) of the request, and with the
+ * descriptions of the QoS flows dedicated for multicast that the PDU session is
+ * to be given or to lose (mbs-qosflow.h), in the same message. NULL for the list
+ * gives the first. */
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
         smf_sess_t *sess,
         uint8_t qos_rule_code, uint8_t qos_flow_description_code,

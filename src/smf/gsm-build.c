@@ -450,8 +450,8 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
     ogs_nas_qos_flow_descriptions_t *authorized_qos_flow_descriptions = NULL;
 
     ogs_nas_qos_rule_t qos_rule[OGS_NAS_MAX_NUM_OF_QOS_RULE];
-    ogs_nas_qos_flow_description_t
-        qos_flow_description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
+    /* the QoS flows of the request and the QoS flows dedicated for multicast of the PDU session, as many as it has QoS flows */
+    ogs_nas_qos_flow_description_t qos_flow_description[OGS_MAX_QOS_FLOW_ID];
 
     OpenAPI_qos_flow_add_modify_request_item_t *qosFlowAddModRequestItem = NULL;
     OpenAPI_qos_flow_release_request_item_t *qosFlowRelRequestItem = NULL;
@@ -640,19 +640,32 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
     } else if (HOME_ROUTED_ROAMING_IN_HSMF(sess)) {
         ogs_fatal("This should not be invoked from H-SMF during HR-Roaming");
         ogs_assert_if_reached();
-    } else if (qos_flow_description_code) {
+    } else if (qos_flow_description_code || mbs_nas_session_info_list) {
 
         i = 0;
         memset(&qos_flow_description, 0, sizeof(qos_flow_description));
 
-        ogs_list_for_each_entry(
-                &sess->qos_flow_to_modify_list, qos_flow, to_modify_node) {
-            ogs_assert(i < OGS_MAX_NUM_OF_BEARER);
+        if (qos_flow_description_code) {
+            ogs_list_for_each_entry(
+                    &sess->qos_flow_to_modify_list, qos_flow, to_modify_node) {
+                ogs_assert(i < OGS_MAX_NUM_OF_BEARER);
 
-            gsm_encode_qos_flow_description(
-                &qos_flow_description[i], qos_flow, qos_flow_description_code);
+                gsm_encode_qos_flow_description(
+                    &qos_flow_description[i], qos_flow, qos_flow_description_code);
 
-            i++;
+                i++;
+            }
+        }
+
+        /* the QoS flows dedicated for multicast of the multicast MBS sessions that the same request joined or left are described in
+         * the same message. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+        if (mbs_nas_session_info_list)
+            i += gsm_encode_mbs_assoc_qos_flow_descriptions(
+                    sess, &qos_flow_description[i], OGS_MAX_QOS_FLOW_ID - i, false);
+
+        if (!i) {
+            /* no QoS flow description to send */
+            goto mbs_container;
         }
 
         rv = ogs_nas_build_qos_flow_descriptions(
@@ -670,22 +683,9 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
     }
 
-    /* the answer to the Requested MBS container of the request, TS 24.501
-     * V19.8.0 clause 6.3.2.2 */
-    /* [Not implemented] Jaime (UPV): an accepted join creates no QoS flows
-     * dedicated for multicast (Authorized QoS flow descriptions and QoS rules),
-     * though TS 24.501 V19.8.0 clauses 6.3.2.2 and 6.4.1.3: “shall use separate
-     * QoS flows dedicated for multicast”. They serve the 5GC Individual MBS
-     * traffic delivery and its fall-back, which is not implemented (the UE
-     * receives over the shared delivery):
-     * TS 23.247 V19.3.0 clause 3.1: “A unicast QoS Flow that belongs to the
-     * associated PDU Session and is used for 5GC Individual MBS traffic delivery
-     * method.”
-     * TS 23.247 V19.3.0 clause 6.6: “If 5GC Individual MBS traffic delivery
-     * method is used to deliver multicast data packets, the network may use
-     * dedicated QoS Flows for multicast data packets in a PDU session.”
-     * TS 23.247 V19.3.0 clause 7.2.1.3: “Based on operator policy, the SMF may
-     * prepare for 5GC Individual MBS traffic delivery fall-back.” */
+mbs_container:
+    /* The answer to the Requested MBS container of the request: the decision for each multicast MBS session that the request joined or
+     * left. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
     if (mbs_nas_session_info_list) {
         smf_mbs_nas_build_received_mbs_container(
                 mbs_nas_session_info_list, &mbs_buffer, &mbs_length);

@@ -68,6 +68,9 @@ int gsm_handle_pdu_session_modification_request(
  * (mbs-nas.h), or only the leaves (joins false); the container is freed */
 void gsm_mbs_joins_and_leaves_apply(
         smf_sess_t *sess, ogs_list_t *mbs_list, bool joins);
+/* The QoS flows dedicated for multicast of the joins and the leaves that the SMF accepted in a Requested MBS container that came
+ * with QoS operations: made when the UPF has taken the QoS operations, before the answer is built (the list stays) */
+void gsm_mbs_assoc_flows_apply(smf_sess_t *sess, ogs_list_t *mbs_list);
 
 #ifdef __cplusplus
 }

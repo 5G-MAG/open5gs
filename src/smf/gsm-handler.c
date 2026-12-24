@@ -794,6 +794,44 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
     smf_mbs_nas_session_info_list_free(mbs_list);
 }
 
+/* A request that has the Requested MBS container and QoS operations is answered once the UPF has taken the QoS operations, with one
+ * message for both (gsm_build_pdu_session_modification_command_with_mbs()): the QoS flows dedicated for multicast of the joins and of
+ * the leaves that the SMF accepted are made then, with the answer, so that a request that is refused or that the UPF refuses leaves the
+ * PDU session with the flows it had. Call it before the messages are built and smf_mbs_assoc_flows_confirm() after they are sent.
+ * A request that deletes a QoS rule is answered with the release of its QoS flow, whose N2 SM information has no place for them. Basis:
+ * 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+void gsm_mbs_assoc_flows_apply(smf_sess_t *sess, ogs_list_t *mbs_list)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    if (!mbs_list)
+        return;
+
+    ogs_list_for_each(mbs_list, info) {
+        smf_mbs_sess_t *mbs_sess = NULL;
+
+        if (!info->accepted)
+            continue;
+        mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&info->tmgi, info->has_area_session_id, info->area_session_id);
+        if (!mbs_sess) {
+            /* a session of another MB-SMF: the SMF holds the context it subscribed to (mbs-ctxcons.h) */
+            smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi);
+
+            if (!cons || !smf_mbs_ctx_cons_is_ready(cons))
+                continue;
+            if (info->operation == SMF_MBS_NAS_OPERATION_JOIN)
+                smf_mbs_assoc_flows_join_cons(sess, &info->tmgi, &cons->flow_list);
+            else
+                smf_mbs_assoc_flows_leave(sess, &info->tmgi);
+            continue;
+        }
+        if (info->operation == SMF_MBS_NAS_OPERATION_JOIN)
+            smf_mbs_assoc_flows_join(sess, &info->tmgi, &mbs_sess->mbs_qos_flow_list);
+        else
+            smf_mbs_assoc_flows_leave(sess, &info->tmgi);
+    }
+}
+
 int gsm_handle_pdu_session_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_nas_5gs_pdu_session_modification_request_t *

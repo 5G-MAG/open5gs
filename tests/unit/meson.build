@@ -188,7 +188,8 @@ smf_mbs_unit_exe = executable('smf-mbs',
     link_args : ['-Wl,--wrap=smf_sbi_send_mbs_multicast_n2_message_transfer',
                  '-Wl,--wrap=smf_sbi_send_mbs_status_notify',
                  '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer',
-                 '-Wl,--wrap=smf_5gc_pfcp_send_qos_flow_list_modification_request'],
+                 '-Wl,--wrap=smf_5gc_pfcp_send_qos_flow_list_modification_request',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
     dependencies : libsmf_dep)
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')

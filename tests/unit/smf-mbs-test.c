@@ -22,6 +22,7 @@
 #include "mbs-n19mb.h"
 #include "mbs-indiv.h"
 #include "n4-build.h"
+#include "n4-handler.h"
 #include "metrics.h"
 #include "smf-sm.h"
 #include "sbi-path.h"
@@ -9849,8 +9850,8 @@ static void test_pdu_session_is_used_after_a_refused_join(void)
  * that the text does not make a syntax error (an implementation limit, a value that the SMF does not support, an IE of length 0, octets
  * after the last complete rule) is answered as before: PDU SESSION MODIFICATION REJECT with cause #96, HTTP 400, OGS_ERROR.
  */
-static int qos_request(smf_sess_t *sess, const uint8_t *rules, int rules_length, const uint8_t *descriptions, int descriptions_length,
-        const char *join_service_id)
+static int qos_request_op(smf_sess_t *sess, uint8_t operation, const uint8_t *rules, int rules_length, const uint8_t *descriptions,
+        int descriptions_length, const char *join_service_id)
 {
     ogs_nas_5gs_message_t message;
     uint8_t container[MBS_JOIN_ENTRY_LEN];
@@ -9864,7 +9865,7 @@ static int qos_request(smf_sess_t *sess, const uint8_t *rules, int rules_length,
     wire[n++] = MBS_JOIN_PTI;
     wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST;
     if (join_service_id) {
-        join_entry(container, join_service_id, MBS_JOIN_OPERATION_JOIN);
+        join_entry(container, join_service_id, operation);
         wire[n++] = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_TYPE;
         wire[n++] = 0; wire[n++] = MBS_JOIN_ENTRY_LEN;
         memcpy(wire + n, container, MBS_JOIN_ENTRY_LEN); n += MBS_JOIN_ENTRY_LEN;
@@ -9894,6 +9895,12 @@ static int qos_request(smf_sess_t *sess, const uint8_t *rules, int rules_length,
             &message.gsm.pdu_session_modification_request);
     ogs_pkbuf_free(pkbuf);
     return rv;
+}
+
+static int qos_request(smf_sess_t *sess, const uint8_t *rules, int rules_length, const uint8_t *descriptions, int descriptions_length,
+        const char *join_service_id)
+{
+    return qos_request_op(sess, MBS_JOIN_OPERATION_JOIN, rules, rules_length, descriptions, descriptions_length, join_service_id);
 }
 
 /* The IE was treated as not present: the join of the request is answered with a COMMAND that accepts it, with N2 SM information,
@@ -16453,6 +16460,190 @@ static void test_92b9a79f250b_release_of_the_3gpp_access_removes_the_ue_from_mul
     cons_env_end();
 }
 
+/* ------------------------------------------------------------------------------------------------------------------
+ * A request with the Requested MBS container and a Requested QoS flow descriptions IE is answered by one PDU SESSION MODIFICATION
+ * COMMAND, once the UPF has applied the QoS part, with the Received MBS container, the descriptions of its QoS flows and those dedicated
+ * for multicast, and the N2 SM information that has both.
+ *
+ * TS 24.501 V19.9.0 clause 6.3.2.2: “shall use separate QoS flows dedicated for multicast by including the Authorized QoS flow descriptions IE if no separate QoS flows dedicated for multicast exist or if the SMF wants to establish new QoS flows dedicated for multicast”
+ * The QoS flows are made when the UPF has taken the QoS operations, with the joins and the leaves: a request that is refused has no
+ * decision applied, the UE is not joined and has no QoS flow dedicated for multicast.
+ * ------------------------------------------------------------------------------------------------------------------ */
+/* the stream of the request is found by the id that the transaction of the UPF answer holds */
+static bool mixed_stream_found;
+
+#define MIXED_STREAM_ID 0x5a5a5a
+
+void *__real_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
+
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
+{
+    if (mixed_stream_found && id == MIXED_STREAM_ID)
+        return &join_stream;
+    return __real_ogs_sbi_stream_find_by_id(id);
+}
+
+/* The UPF accepts the modification that the request of the UE gave rise to: the answer of the SMF goes out */
+static void mixed_upf_answers(smf_sess_t *sess, ogs_pfcp_node_t *node, uint64_t flags)
+{
+    ogs_pfcp_xact_t *xact, *next;
+    ogs_pfcp_header_t h;
+    ogs_pfcp_session_modification_response_t rsp;
+    ogs_pkbuf_t *pkbuf;
+    smf_bearer_t *qos_flow = NULL;
+
+    xact = ogs_pfcp_xact_local_create(node, NULL, NULL);
+    CHECK(xact != NULL);
+    if (!xact)
+        return;
+    pkbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+    ogs_pkbuf_reserve(pkbuf, OGS_TLV_MAX_HEADROOM);
+    ogs_pkbuf_put(pkbuf, 4);
+    memset(&h, 0, sizeof(h));
+    h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
+    CHECK(ogs_pfcp_xact_update_tx(xact, &h, pkbuf) == OGS_OK);
+    /* as smf_5gc_pfcp_send_qos_flow_list_modification_request() makes it */
+    xact->modify_flags = flags | OGS_PFCP_MODIFY_SESSION;
+    xact->assoc_stream_id = MIXED_STREAM_ID;
+    ogs_list_for_each_entry(&sess->qos_flow_to_modify_list, qos_flow, to_modify_node)
+        xact->qos_flow_id[xact->num_of_qos_flow_id++] = qos_flow->id;
+
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    join_answer_reset();
+    smf_5gc_n4_handle_session_modification_response(sess, xact, &rsp);
+
+    ogs_list_for_each_safe(&node->local_list, next, xact)
+        ogs_pfcp_xact_delete(xact);
+}
+
+static void test_68f01e07cedf_request_with_mbs_container_and_qos_flow_descriptions_gets_flows(void)
+{
+    /* the QoS flow descriptions IE: the QoS flow of the PDU session, "Modify existing QoS flow description", one parameter, the MFBR
+     * downlink of 10 Mbps */
+    uint8_t modify[] = { 0, 0x60, 0x41, 0x05, 0x03, 0x06, 0x00, 0x0A };
+    static const uint8_t delete_rule_of_unknown_flow[] = { 0x3F, 0x00, 0x01, 0x40 };
+    join_fixture_t f;
+    smf_bearer_t *flow, *second;
+    ogs_nas_qos_flow_description_t desc[QOSFLOW_MAX];
+    qosflow_n2_t n2;
+    ogs_pfcp_node_t node;
+    ogs_sockaddr_t addr;
+    uint8_t octet4 = 0, rule[4];
+    uint8_t default_qfi, qfi_a1, qfi_a2;
+    char ids[2][7];
+    int rv, released;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    qosflow_session_ready(f.sess);
+    flow = smf_default_bearer_in_sess(f.sess);
+    CHECK(flow != NULL);
+    if (!flow) {
+        join_fixture_final(&f);
+        return;
+    }
+    default_qfi = flow->qfi;
+    modify[0] = default_qfi;
+    qosflow_add(f.mbs_a, 1, 9);
+    qosflow_add(f.mbs_a, 2, 8);
+
+    memset(&node, 0, sizeof(node));
+    memset(&addr, 0, sizeof(addr));
+    addr.ogs_sa_family = AF_INET;
+    addr.sin.sin_addr.s_addr = inet_addr("127.0.0.1");
+    addr.sin.sin_port = htobe16(8805);
+    node.addr_list = &addr;
+    CHECK(ogs_pfcp_xact_init() == OGS_OK);
+    memset(&qos_pfcp_sent, 0, sizeof(qos_pfcp_sent));
+    mixed_stream_found = true;
+
+    /* the join and the modification of the QoS flow in one request: nothing is answered before the UPF has applied the QoS part, and the UE
+     * has not joined yet, nor has it its QoS flows dedicated for multicast */
+    rv = qos_request(f.sess, NULL, 0, modify, sizeof(modify), MBS_JOIN_TMGI_A);
+    CHECK(rv == OGS_OK);
+    CHECK(qos_pfcp_sent.count == 1 && (qos_pfcp_sent.flags & OGS_PFCP_MODIFY_UE_REQUESTED) && (qos_pfcp_sent.flags & OGS_PFCP_MODIFY_QOS_MODIFY));
+    CHECK(join_answer.count == 0);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(ogs_list_empty(&f.sess->mbs_assoc_flow_list));
+    CHECK(ogs_list_count(&f.sess->mbs_request_list) == 1);
+
+    /* the UPF answers: one COMMAND, with the decision and the descriptions of the modified QoS flow and of the two new ones, and the N2 SM
+     * information with the three QoS flows and the MBS session; the UE has joined and has the two flows */
+    mixed_upf_answers(f.sess, &node, qos_pfcp_sent.flags);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(join_command_flow_descriptions(desc) == 3);
+    CHECK(desc[0].code == OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION && desc[0].identifier == default_qfi);
+    qfi_a1 = desc[1].identifier;
+    qfi_a2 = desc[2].identifier;
+    CHECK(qosflow_description_is(&desc[1], OGS_NAS_CREATE_NEW_QOS_FLOW_DESCRIPTION, qfi_a1, 9));
+    CHECK(qosflow_description_is(&desc[2], OGS_NAS_CREATE_NEW_QOS_FLOW_DESCRIPTION, qfi_a2, 8));
+    CHECK(qfi_a1 && qfi_a2 && qfi_a1 != qfi_a2 && qfi_a1 != default_qfi && qfi_a2 != default_qfi);
+    CHECK(qosflow_n2_of_answer(&n2));
+    CHECK(n2.add_count == 3 && n2.add_qfi[0] == default_qfi && n2.add_qfi[1] == qfi_a1 && n2.add_qfi[2] == qfi_a2);
+    CHECK(n2.map_count == 2 && n2.map_qfi[0] == qfi_a1 && n2.map_qfi[1] == qfi_a2);
+    CHECK(join_n2_mbs_sessions(ids, 2, &released) == 1 && !strcmp(ids[0], MBS_JOIN_TMGI_A) && released == 0);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 2 && smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) == 0);
+    CHECK(ogs_list_empty(&f.sess->mbs_request_list));
+
+    /* the leave and the modification in one request: the UE is still joined, with its flows, until the UPF answers; the COMMAND deletes the
+     * two QoS flows dedicated for multicast, the N2 SM information releases them and the MBS session */
+    qos_pfcp_sent.count = 0;
+    rv = qos_request_op(f.sess, MBS_JOIN_OPERATION_LEAVE, NULL, 0, modify, sizeof(modify), MBS_JOIN_TMGI_A);
+    CHECK(rv == OGS_OK && qos_pfcp_sent.count == 1 && join_answer.count == 0);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 2 && smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_DELETE) == 0);
+    mixed_upf_answers(f.sess, &node, qos_pfcp_sent.flags);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REMOVE);
+    CHECK(join_command_flow_descriptions(desc) == 3);
+    CHECK(desc[0].code == OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION && desc[0].identifier == default_qfi);
+    CHECK(desc[1].code == OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION && desc[1].identifier == qfi_a1);
+    CHECK(desc[2].code == OGS_NAS_DELETE_NEW_QOS_FLOW_DESCRIPTION && desc[2].identifier == qfi_a2);
+    CHECK(qosflow_n2_of_answer(&n2));
+    CHECK(n2.add_count == 1 && n2.release_count == 2 && n2.release_qfi[0] == qfi_a1 && n2.release_qfi[1] == qfi_a2);
+    CHECK(join_n2_mbs_sessions(ids, 2, &released) == 0 && released == 1);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_ACTIVE) == 0 && ogs_list_empty(&f.sess->mbs_assoc_flow_list));
+
+    /* a request that is refused (a QoS rule of a QoS flow that the PDU session does not have) has no join applied and no flow made */
+    qos_pfcp_sent.count = 0;
+    rv = qos_request(f.sess, delete_rule_of_unknown_flow, sizeof(delete_rule_of_unknown_flow), NULL, 0, MBS_JOIN_TMGI_A);
+    CHECK(rv == OGS_OK && qos_pfcp_sent.count == 0);
+    qos_check_rejected(OGS_SBI_HTTP_STATUS_BAD_REQUEST, OGS_5GSM_CAUSE_SEMANTIC_ERROR_IN_THE_QOS_OPERATION);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(ogs_list_empty(&f.sess->mbs_assoc_flow_list) && ogs_list_empty(&f.sess->mbs_request_list));
+
+    /* a request that deletes a QoS rule has its answer in the release of the QoS flow, whose N2 SM information has no place for the QoS
+     * flows dedicated for multicast: the join is answered and applied, and no flow is made for it */
+    second = smf_qos_flow_add(f.sess);
+    CHECK(second != NULL);
+    if (second) {
+        second->qos.index = 9;
+        second->qos.arp.priority_level = 8;
+        rule[0] = second->qfi;
+        rule[1] = 0x00;
+        rule[2] = 0x01;
+        rule[3] = OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE << 5;
+        qos_pfcp_sent.count = 0;
+        rv = qos_request(f.sess, rule, sizeof(rule), NULL, 0, MBS_JOIN_TMGI_A);
+        CHECK(rv == OGS_OK && qos_pfcp_sent.count == 1 && (qos_pfcp_sent.flags & OGS_PFCP_MODIFY_UE_REQUESTED));
+        CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+        CHECK(ogs_list_empty(&f.sess->mbs_assoc_flow_list));
+        mixed_upf_answers(f.sess, &node, qos_pfcp_sent.flags);
+        CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+        CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+        CHECK(ogs_list_empty(&f.sess->mbs_assoc_flow_list) && ogs_list_empty(&f.sess->mbs_request_list));
+    }
+
+    mixed_stream_found = false;
+    ogs_pfcp_xact_final();
+    join_fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -16619,6 +16810,7 @@ int main(void)
     test_68f01e07cedf_rejected_qos_flow_is_released();
     test_0b4b899bfcb2_removal_carries_the_updated_service_area();
     test_92b9a79f250b_release_of_the_3gpp_access_removes_the_ue_from_multicast_sessions();
+    test_68f01e07cedf_request_with_mbs_container_and_qos_flow_descriptions_gets_flows();
     test_mbs_security_nas_container();
     test_mbs_start_time();
     test_context_status_consumer_request();

@@ -31,6 +31,7 @@
 #include "fd-path.h"
 #include "gsm-handler.h"
 #include "mbs-nas.h"
+#include "mbs-qosflow.h"
 
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
 {
@@ -1197,6 +1198,11 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(stream);
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
+
+            /* The UPF has taken the QoS operations: the PDU session is given the QoS flows dedicated for multicast of its joins and
+             * loses those of its leaves, and the one message has them with the decisions. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+            gsm_mbs_assoc_flows_apply(sess, &sess->mbs_request_list);
+
             n1smbuf = gsm_build_pdu_session_modification_command_with_mbs(
                     sess, qos_rule_code, qos_flow_description_code,
                     &sess->mbs_request_list);
@@ -1210,6 +1216,10 @@ void smf_5gc_n4_handle_session_modification_response(
 
             smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream,
                     n1smbuf, OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
+
+            /* the UE and the NG-RAN node have the QoS flows dedicated for multicast that the messages give, and have lost those they take */
+            smf_mbs_assoc_flows_confirm(sess);
+
             gsm_mbs_joins_and_leaves_apply(sess, &sess->mbs_request_list, true);
         } else {
             ogs_fatal("Unknown flags [0x%llx]", (long long)flags);
