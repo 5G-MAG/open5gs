@@ -607,6 +607,87 @@ void smf_mbs_aoi_location_changed(smf_sess_t *sess)
     }
 }
 
+/*
+ * The areas of the MBS session were updated: the Area Of Interest of the PDU session is made again from them (its subscription at the AMF
+ * too), and the presence of the UE comes from the location that the SMF holds. The UE that was outside the areas and is not any more is back in;
+ * the UE that is outside them now, and was not, is one that left them, which the policy of the operator removes after its grace period; one that
+ * stays outside has the grace period run again from the update. \p remake makes the Area Of Interest again.
+ * Why: a UE previously inside the MBS service area and now outside the updated one may be removed from the multicast MBS session, based on
+ * the policy of the operator.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6.
+ */
+static void aoi_restart(smf_sess_t *sess, const ogs_tmgi_t *tmgi, smf_mbs_sess_t *mbs_sess, smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_aoi_t *aoi = smf_mbs_aoi_find(sess, tmgi);
+    bool was_outside = aoi && aoi->outside;
+    smf_mbs_sess_t *joined = mbs_sess;
+
+    if (!aoi)
+        return;
+    if (cons)
+        joined = smf_mbs_ctx_cons_stand_in(cons);
+    aoi_remove(sess, aoi);
+    if (cons)
+        smf_mbs_aoi_joined_context(sess, cons);
+    else
+        smf_mbs_aoi_joined(sess, mbs_sess);
+
+    aoi = smf_mbs_aoi_find(sess, tmgi);
+    if (!aoi) {
+        /* the session is not bound to an area any more (or the area has no part of the network): the UE is not outside it */
+        if (was_outside && joined && aoi_ops && aoi_ops->outside_changed)
+            aoi_ops->outside_changed(sess, joined, false);
+        return;
+    }
+
+    /* no location, no presence: the notifications of the AMF tell it */
+    if (sess->nr_tai.tac.v == 0)
+        return;
+    aoi->outside = was_outside;
+    smf_mbs_aoi_location_changed(sess);
+    if (was_outside && aoi->outside)
+        aoi_grace_start(sess, aoi);
+}
+
+void smf_mbs_aoi_area_updated(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_sess_t *part = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->tmgi)
+        return;
+    /* every PDU session joined one part of the session (one of a local session), whose Area Of Interest has all the parts' areas */
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, part) {
+        smf_mbs_join_t *join = NULL, *next = NULL;
+
+        if (!part->tmgi || strcasecmp(part->tmgi->mbs_service_id, mbs_sess->tmgi->mbs_service_id) != 0 ||
+                ogs_plmn_id_mcc(&part->tmgi->plmn_id) != ogs_plmn_id_mcc(&mbs_sess->tmgi->plmn_id) ||
+                ogs_plmn_id_mnc(&part->tmgi->plmn_id) != ogs_plmn_id_mnc(&mbs_sess->tmgi->plmn_id))
+            continue;
+        ogs_list_for_each_safe(&part->joined_sess_list, next, join) {
+            smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+            if (sess)
+                aoi_restart(sess, part->tmgi, part, NULL);
+        }
+    }
+}
+
+void smf_mbs_aoi_area_updated_context(smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_cons_join_t *join = NULL, *next = NULL;
+
+    ogs_assert(cons);
+
+    ogs_list_for_each_safe(&cons->join_list, next, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+        if (sess)
+            aoi_restart(sess, &cons->tmgi, NULL, cons);
+    }
+}
+
 void smf_mbs_aoi_grace_expired(ogs_pool_id_t sess_id, uint32_t serial)
 {
     smf_sess_t *sess = smf_sess_find_by_id(sess_id);

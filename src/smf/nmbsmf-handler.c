@@ -21,6 +21,7 @@
 #include "ogs-proto.h"
 
 #include "sbi-path.h"
+#include "mbs-aoi.h"
 #include "namf-build.h"
 #include "pfcp-path.h"
 #include "ngap-build.h"
@@ -1878,8 +1879,12 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
          * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
         if (flows)
             smf_mbs_removal_tell_qos_updated(mbs_sess);
-        if (area)
+        if (area) {
             smf_mbs_send_service_area_update(mbs_sess);
+            /* a UE that is outside the updated area is one that left the areas of the session.
+             * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+            smf_mbs_aoi_area_updated(mbs_sess);
+        }
     }
 
     ogs_assert(response);

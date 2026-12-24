@@ -104,6 +104,16 @@ void smf_mbs_aoi_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
  * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
 void smf_mbs_aoi_joined_context(smf_sess_t *sess, smf_mbs_ctx_cons_t *cons);
 
+/* The MBS service area of the multicast MBS session \p mbs_sess (a part of a location dependent one) was updated: the Area Of Interest of each
+ * PDU session that joined it is made again from the areas the session has now, and the location of the UE that the SMF holds (sess->nr_tai, the
+ * last that the AMF gave, which may be stale) is compared with them. A UE that was inside and is outside now is one that left the areas (the
+ * policy smf.mbsOutsideAreaGraceTimer removes it, 0 at once); one that was outside and is inside is back in. Basis: 3GPP TS 23.247 V19.3.0,
+ * clause 7.2.6. */
+void smf_mbs_aoi_area_updated(smf_mbs_sess_t *mbs_sess);
+
+/* The same for the context of a session of another MB-SMF, whose MBS service area(s) it reported (cons->service_area_json is the new one) */
+void smf_mbs_aoi_area_updated_context(smf_mbs_ctx_cons_t *cons);
+
 /* The PDU session has left the multicast MBS session of the TMGI (or is removed from it): the subscription at the AMF ends */
 void smf_mbs_aoi_left(smf_sess_t *sess, const ogs_tmgi_t *tmgi);
 

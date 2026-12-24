@@ -18575,6 +18575,109 @@ static void test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_remo
     join_fixture_final(&f);
 }
 
+/* Case 012859ac0451: the AF updates the MBS service area of a local multicast MBS session.
+ *
+ * TS 23.247 V19.3.0 clause 7.2.6: “For a UE previously inside the MBS service area but now outside the updated MBS service area of the multicast MBS session, the SMF may alternatively, based on operator policy, inform the UE in the N1 SM container that the UE has been removed from the multicast MBS session.”
+ *
+ * The Area Of Interest of each joined PDU session is made again from the updated area (the subscription at the AMF too), the presence of the
+ * UE is derived again from the location the SMF holds, and a UE that was inside and is outside now is treated as one that left the area: the
+ * operator's policy (smf.mbsOutsideAreaGraceTimer, 0 is at once) decides whether it is removed. A UE that was outside and is inside now is
+ * back in; one that stays outside keeps its removal pending; an update that does not touch the UE changes nothing. */
+static void test_012859ac0451_an_area_update_puts_the_ue_outside_the_updated_area(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+    smf_event_t *e = NULL;
+    bool had_grace = smf_self()->has_mbs_outside_area_grace;
+    int grace = smf_self()->mbs_outside_area_grace;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, false, &result);
+    CHECK(f.mbs_a != NULL);
+    if (!f.mbs_a) {
+        ogs_sbi_nf_instance_remove(amf);
+        join_fixture_final(&f);
+        return;
+    }
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    aoi_delivery_reset(true);
+    smf_self()->has_mbs_outside_area_grace = true;
+    smf_self()->mbs_outside_area_grace = 60;
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && !aoi->outside && aoi->area[0].presence == SMF_MBS_AOI_PRESENCE_IN_AREA);
+    if (!aoi) {
+        smf_self()->has_mbs_outside_area_grace = had_grace;
+        smf_self()->mbs_outside_area_grace = grace;
+        ogs_sbi_nf_instance_remove(amf);
+        join_fixture_final(&f);
+        return;
+    }
+
+    /* an update of the area that still has the UE: its Area Of Interest is the new one, nothing else changes */
+    ogs_mbs_service_area_free(f.mbs_a->mbs_service_area);
+    f.mbs_a->mbs_service_area = area_of_tacs("1", "2");
+    smf_mbs_aoi_area_updated(f.mbs_a);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && !aoi->outside && aoi_delivery.outside_calls == 0 && aoi_unsubscribed.count == 0);
+
+    /* an update that leaves the UE out: it is outside, and the grace period of the policy runs */
+    ogs_mbs_service_area_free(f.mbs_a->mbs_service_area);
+    f.mbs_a->mbs_service_area = area_of_tacs("3", NULL);
+    smf_mbs_aoi_area_updated(f.mbs_a);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && aoi->outside && aoi->area[0].presence == SMF_MBS_AOI_PRESENCE_OUT_OF_AREA);
+    CHECK(aoi_delivery.outside_calls == 1 && aoi_delivery.outside && aoi && aoi_grace_running(aoi));
+
+    /* the area is updated again and the UE stays outside: it is still outside, with its grace period running, and told nothing again */
+    ogs_mbs_service_area_free(f.mbs_a->mbs_service_area);
+    f.mbs_a->mbs_service_area = area_of_tacs("4", NULL);
+    smf_mbs_aoi_area_updated(f.mbs_a);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && aoi->outside && aoi_delivery.outside_calls == 1 && aoi && aoi_grace_running(aoi));
+
+    /* an update that has the UE again: it is back in */
+    ogs_mbs_service_area_free(f.mbs_a->mbs_service_area);
+    f.mbs_a->mbs_service_area = area_of_tacs("1", NULL);
+    smf_mbs_aoi_area_updated(f.mbs_a);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && !aoi->outside && aoi_delivery.outside_calls == 2 && !aoi_delivery.outside && aoi && !aoi_grace_running(aoi));
+
+    /* a grace period of 0 removes the UE at once: the event of the expiry is queued */
+    smf_self()->mbs_outside_area_grace = 0;
+    ogs_mbs_service_area_free(f.mbs_a->mbs_service_area);
+    f.mbs_a->mbs_service_area = area_of_tacs("3", NULL);
+    smf_mbs_aoi_area_updated(f.mbs_a);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && aoi->outside && ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK && e != NULL);
+    if (e) {
+        CHECK(e->h.id == SMF_EVT_MBS_AOI_GRACE && e->sess_id == f.sess->id);
+        ogs_event_free(e);
+    }
+
+    /* without the policy the UE is outside and is not removed */
+    smf_self()->has_mbs_outside_area_grace = false;
+    ogs_mbs_service_area_free(f.mbs_a->mbs_service_area);
+    f.mbs_a->mbs_service_area = area_of_tacs("1", NULL);
+    smf_mbs_aoi_area_updated(f.mbs_a);
+    ogs_mbs_service_area_free(f.mbs_a->mbs_service_area);
+    f.mbs_a->mbs_service_area = area_of_tacs("5", NULL);
+    smf_mbs_aoi_area_updated(f.mbs_a);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && aoi->outside && !aoi_grace_running(aoi) && ogs_queue_trypop(ogs_app()->queue, (void **)&e) != OGS_OK);
+
+    smf_self()->has_mbs_outside_area_grace = had_grace;
+    smf_self()->mbs_outside_area_grace = grace;
+    smf_mbs_aoi_set_ops(NULL);
+    ogs_sbi_nf_instance_remove(amf);
+    join_fixture_final(&f);
+}
+
 /* Whether the PDU SESSION MODIFICATION COMMAND of \p pkbuf removes the UE of \p sess from a multicast MBS session for the reason \p cause,
  * with the MBS service area if \p with_area (octet 4 of the Received MBS information: the cause, the MSAI bit, the decision 4) */
 static bool removal_command_has_cause(ogs_pkbuf_t *pkbuf, smf_sess_t *sess, uint8_t cause, bool with_area)
@@ -20848,6 +20951,7 @@ int main(void)
     test_6179cbcf8a36_the_join_of_a_local_session_subscribes_its_area();
     test_935f09030f9e_a_ue_that_left_all_areas_is_removed_after_the_grace_period();
     test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_removed_after_the_grace_period();
+    test_012859ac0451_an_area_update_puts_the_ue_outside_the_updated_area();
     test_935f09030f9e_the_ue_that_stayed_outside_is_sent_the_removal_command();
     test_bcef8dcd9ec0_individual_delivery_stops_for_a_ue_outside_all_areas();
     test_839e599f4fa3_the_associated_qos_flow_goes_and_comes_back_with_the_ue();

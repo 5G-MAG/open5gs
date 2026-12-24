@@ -18,6 +18,7 @@
  */
 
 #include "mbs-ctxcons.h"
+#include "mbs-aoi.h"
 #include "event.h"
 #include "gsm-build.h"
 #include "mbs-nas.h"
@@ -928,6 +929,10 @@ void smf_mbs_ctx_cons_apply_report(smf_mbs_ctx_cons_t *cons, const OpenAPI_conte
         if (!report->mbs_service_area_info_list &&
                 !((!before && !cons->service_area_json) || (before && cons->service_area_json && strcmp(before, cons->service_area_json) == 0)))
             tell_service_area_updated(cons, report->mbs_service_area);
+        /* the Area Of Interest of the UEs that joined follows the areas; a UE that is outside the updated areas left them.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+        if (!((!before && !cons->service_area_json) || (before && cons->service_area_json && strcmp(before, cons->service_area_json) == 0)))
+            smf_mbs_aoi_area_updated_context(cons);
         if (before)
             ogs_free(before);
         break;
