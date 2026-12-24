@@ -27,6 +27,7 @@
 #include "mbs-assistance.h"
 #include "mbs-ctxcons.h"
 #include "mbs-join.h"
+#include "mbs-mobility.h"
 #include "mbs-indiv.h"
 #include "mbs-n19mb.h"
 #include "mbs-nas.h"
@@ -1185,6 +1186,74 @@ static void test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_i
     CHECK(smf_mbs_ngran_support_level_in_extensions(NULL, SMF_MBS_SUPPORT_SETUP_RESPONSE) == 0);
 }
 
+/* the extension IEs of a Handover Request Acknowledge Transfer with the MBS Support Indicator of this value (-1: with none) */
+static void handover_target(smf_sess_t *sess, int value)
+{
+    NGAP_ProtocolExtensionContainer_14713P144_t list;
+    NGAP_HandoverRequestAcknowledgeTransfer_ExtIEs_t ie;
+    NGAP_HandoverRequestAcknowledgeTransfer_ExtIEs_t *array[1] = { &ie };
+    NGAP_MBS_SupportIndicator_t indicator = value;
+
+    memset(&list, 0, sizeof(list));
+    memset(&ie, 0, sizeof(ie));
+    list.list.array = (void *)array;
+    list.list.count = 1;
+    ie.id = NGAP_ProtocolIE_ID_id_MBS_SupportIndicator;
+    ie.extensionValue.choice.MBS_SupportIndicator = &indicator;
+    smf_mbs_mobility_handover_target(sess, value < 0 ? NULL : (struct NGAP_ProtocolExtensionContainer *)&list);
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.2.3.8.1: “During N2 handover, if the target NG-RAN node support MBS multicast with reception in RRC_INACTIVE
+ * state, it indicates to the SMF in the N2 SM information in the Handover Request Ack message that it supports MBS multicast with
+ * reception in RRC_INACTIVE state.”
+ * The target NG-RAN node says it with the Handover Request Acknowledge, and what it says applies when the handover has completed: the
+ * individual delivery ends when the node supports MBS, and the level of the reception in RRC_INACTIVE state is the node's.
+ */
+static void test_n2_handover_a570585c0609_completion_gives_the_level_of_the_target_node(void)
+{
+    fixture_t f;
+    ogs_pfcp_xact_t *xact = NULL;
+
+    fixture_init(&f);
+    individual_delivery_in_use(&f);
+
+    /* the acknowledge only keeps what the target node said */
+    handover_target(f.sess, NGAP_MBS_SupportIndicator_multicast_supported_with_reception_in_RRC_inactive);
+    CHECK(f.sess->handover.mbs_known && f.sess->handover.mbs_ngran_supported && f.sess->handover.mbs_ngran_rrc_inactive);
+    CHECK(f.sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_NO && !f.sess->mbs_ngran_rrc_inactive);
+    CHECK(join_of(&f) != NULL && join_of(&f)->n4_associated);
+
+    /* the completion: the shared delivery, with the reception in RRC_INACTIVE state */
+    smf_mbs_mobility_handover_completed(f.sess);
+    CHECK(!f.sess->handover.mbs_known);
+    CHECK(f.sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_YES && f.sess->mbs_ngran_rrc_inactive);
+    CHECK(xacts_with(&f, OGS_PFCP_MODIFY_MBS_DISSOCIATE) == 1);
+    xact = xact_with(&f, OGS_PFCP_MODIFY_MBS_DISSOCIATE);
+    if (xact)
+        upf_accepts(&f, xact);
+    CHECK(join_of(&f) != NULL && !join_of(&f)->n4_associated && !join_of(&f)->n4_pending);
+
+    /* a node that supports multicast without the reception in RRC_INACTIVE state */
+    handover_target(f.sess, NGAP_MBS_SupportIndicator_multicast_supported);
+    smf_mbs_mobility_handover_completed(f.sess);
+    CHECK(f.sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_YES && !f.sess->mbs_ngran_rrc_inactive);
+
+    /* a node without the indicator: the individual delivery again */
+    drop_xacts(&f);
+    handover_target(f.sess, -1);
+    CHECK(f.sess->handover.mbs_known && !f.sess->handover.mbs_ngran_supported);
+    smf_mbs_mobility_handover_completed(f.sess);
+    CHECK(f.sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_NO && !f.sess->mbs_ngran_rrc_inactive);
+    CHECK(xacts_with(&f, OGS_PFCP_MODIFY_MBS_ASSOCIATE) == 1);
+
+    /* the completion of a handover that did not hear of the target node changes nothing */
+    smf_mbs_mobility_handover_completed(f.sess);
+    CHECK(f.sess->mbs_ngran_support == SMF_MBS_NGRAN_SUPPORT_NO);
+
+    fixture_final(&f);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -1201,6 +1270,7 @@ int main(void)
     test_xn_handover_from_a_node_with_mbs_support_triggers_no_modification();
     test_xn_handover_d6abe61b8b77_modifies_the_pdu_session_when_the_tunnel_is_unchanged();
     test_mbs_support_indicator_a570585c0609_gives_the_reception_in_rrc_inactive();
+    test_n2_handover_a570585c0609_completion_gives_the_level_of_the_target_node();
     test_join_a570585c0609_gives_the_mbs_assistance_information_of_the_ue();
     test_assistance_information_a570585c0609_names_the_session_by_its_ssm();
     test_setup_request_17f7ab63e387_names_a_session_of_another_mb_smf_that_has_no_qos_flow_yet();

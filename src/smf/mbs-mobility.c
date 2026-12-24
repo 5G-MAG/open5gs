@@ -98,6 +98,29 @@ static bool session_inactive(const ogs_tmgi_t *tmgi)
     return cons && cons->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE;
 }
 
+void smf_mbs_mobility_handover_target(smf_sess_t *sess, struct NGAP_ProtocolExtensionContainer *ext)
+{
+    int level;
+
+    ogs_assert(sess);
+
+    level = smf_mbs_ngran_support_level_in_extensions(ext, SMF_MBS_SUPPORT_HANDOVER_REQUEST_ACK);
+    sess->handover.mbs_known = true;
+    sess->handover.mbs_ngran_supported = level > 0;
+    sess->handover.mbs_ngran_rrc_inactive = level >= 2;
+}
+
+void smf_mbs_mobility_handover_completed(smf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    if (!sess->handover.mbs_known)
+        return;
+    sess->handover.mbs_known = false;
+    /* the multicast MBS sessions of the PDU session follow the target NG-RAN node: individually delivered or not any more */
+    smf_mbs_indiv_ngran_support_level(sess, !sess->handover.mbs_ngran_supported ? 0 : sess->handover.mbs_ngran_rrc_inactive ? 2 : 1);
+}
+
 void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess)
 {
     smf_ue_t *smf_ue = NULL;

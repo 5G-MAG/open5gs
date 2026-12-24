@@ -28,6 +28,7 @@
 #include "nsmf-handler.h"
 #include "mbs-indiv.h"
 #include "mbs-qosflow.h"
+#include "mbs-mobility.h"
 
 bool smf_nsmf_handle_create_sm_context(
     smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
@@ -1001,12 +1002,7 @@ bool smf_nsmf_handle_update_sm_context(
                 smf_pdu_set_marking_update(sess);
             }
 
-            /* the multicast MBS sessions of the PDU session follow the target NG-RAN node: individually delivered or not any more */
-            if (sess->handover.mbs_known) {
-                sess->handover.mbs_known = false;
-                smf_mbs_indiv_ngran_support_level(sess, !sess->handover.mbs_ngran_supported ? 0 :
-                        sess->handover.mbs_ngran_rrc_inactive ? 2 : 1);
-            }
+            smf_mbs_mobility_handover_completed(sess);
 
             ogs_list_for_each(&sess->bearer_list, qos_flow) {
                 ogs_pfcp_far_t *dl_far = qos_flow->dl_far;

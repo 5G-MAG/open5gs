@@ -49,6 +49,11 @@ void smf_mbs_mobility_path_switch_support(smf_sess_t *sess, int level);
  * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.3.7. */
 void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess);
 
+/* The N2 handover: the Handover Request Acknowledge Transfer of the target NG-RAN node says what it supports of MBS (\p ext, its extension
+ * IEs); it applies when the handover completes (smf_mbs_mobility_handover_completed()). */
+void smf_mbs_mobility_handover_target(smf_sess_t *sess, struct NGAP_ProtocolExtensionContainer *ext);
+void smf_mbs_mobility_handover_completed(smf_sess_t *sess);
+
 #ifdef __cplusplus
 }
 #endif
