@@ -18228,12 +18228,13 @@ static struct {
     smf_mbs_sess_t *from, *to;
     int remove_calls;
     bool remove_result;
+    smf_mbs_sess_t *outside_sess, *remove_sess;     /* the session each of the two was told of */
 } aoi_delivery;
 
 static void aoi_delivery_outside_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess, bool outside)
 {
     (void)sess;
-    (void)mbs_sess;
+    aoi_delivery.outside_sess = mbs_sess;
     aoi_delivery.outside_calls++;
     aoi_delivery.outside = outside;
 }
@@ -18249,7 +18250,7 @@ static void aoi_delivery_area_changed(smf_sess_t *sess, smf_mbs_sess_t *from, sm
 static bool aoi_delivery_remove_ue(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
     (void)sess;
-    (void)mbs_sess;
+    aoi_delivery.remove_sess = mbs_sess;
     aoi_delivery.remove_calls++;
     return aoi_delivery.remove_result;
 }
@@ -18741,6 +18742,190 @@ static void test_bcef8dcd9ec0_individual_delivery_stops_for_a_ue_outside_all_are
     CHECK(join->n4_associated && aoi_indiv_requests(&f, OGS_PFCP_MODIFY_MBS_ASSOCIATE, f.part[1]) == 2);
 
     aoi_indiv_fixture_final(&f);
+}
+
+/* The PDU session joins the multicast MBS session of the context of another MB-SMF, or leaves it, as the SMF applies a request that it
+ * accepted (the UE is entered in the context by the caller of a join) */
+static void aoi_cons_join_or_leave(const ci_fixture_t *f, smf_mbs_nas_operation_e operation)
+{
+    smf_mbs_nas_session_info_t *info = ogs_calloc(1, sizeof(*info));
+    ogs_list_t list;
+
+    ogs_list_init(&list);
+    info->recognized = true;
+    info->mbs_sess_found = true;
+    info->accepted = true;
+    info->operation = operation;
+    info->tmgi.plmn_id = f->tmgi.plmn_id;
+    info->tmgi.mbs_service_id = ogs_strdup(f->tmgi.mbs_service_id);
+    ogs_list_add(&list, &info->lnode);
+    gsm_mbs_joins_and_leaves_apply(f->sess, &list, true);
+}
+
+/* Cases 935f09030f9e, 553684edf290, 9667a8e870c4, 53d6ccf59810, 796bb3472840, 07db5b309610 and 839e599f4fa3 (the location part), for a session of
+ * another MB-SMF, from these clauses:
+ * TS 23.247 V19.3.0 clause 7.2.4.3.5: "When the SMF receives a notification about a UE location change or is becoming aware of a UE location change (e.g. during handover, Mobility Registration Update and Service Request procedures), the SMF checks whether the new UE location is inside or outside the MBS service area of the MBS session."
+ * TS 23.247 V19.3.0 clause 7.2.4.3.5: "Per operator's policy (e.g. when a local configured timer expires since the UE left the MBS service area of the MBS session) the SMF may remove the UE from the multicast MBS session as defined in clause 7.2.2.3."
+ * The SMF that holds the context of a local multicast MBS session of another MB-SMF does what it does for a session of its own: a UE that
+ * joined subscribes the Area Of Interest at the AMF with the area the MB-SMF reported, a location outside it is outside (the delivery
+ * is told, with the stand-in session of the context), a location in it again is back, and the UE that stayed outside for the grace period is
+ * removed from the context, which ends with its last UE; the leave ends the subscription at the AMF. A location dependent session has the
+ * areas of the list that the MB-SMF reported. */
+static void test_935f09030f9e_a_ue_of_a_session_of_another_mb_smf_that_left_the_area_is_removed_after_the_grace_period(void)
+{
+    ci_fixture_t f;
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_xact_t *xact;
+    ogs_sbi_nf_instance_t *amf;
+    smf_mbs_sess_t *stand_in;
+    const char *pra[2] = { "1", "2" };
+    OpenAPI_presence_state_e presence[2];
+    int round;
+
+    ci_init(&f);
+    amf = add_events_amf_instance();
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+
+    for (round = 0; round < 2; round++) {
+        /* round 0: a local session, the area of TAC 2; round 1: a location dependent one, the areas of TAC 1 and TAC 2 */
+        const int num = round ? 2 : 1;
+
+        aoi_delivery_reset(true);
+        if (f.cons->service_area_json)
+            ogs_free(f.cons->service_area_json);
+        f.cons->service_area_json = ogs_strdup(round ?
+                "[{\"areaSessionId\":1,\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}},"
+                "{\"areaSessionId\":2,\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}}]" :
+                "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}");
+        pra[0] = round ? "1" : "0";
+        f.sess->nr_tai.tac.v = 2;
+
+        CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+        aoi_cons_join_or_leave(&f, SMF_MBS_NAS_OPERATION_JOIN);
+
+        aoi = smf_mbs_aoi_find(f.sess, &f.tmgi);
+        xact = aoi_subscribe_xact(f.sess);
+        CHECK(aoi != NULL && xact != NULL);
+        if (!aoi || !xact)
+            break;
+        CHECK(aoi->num_area == num && aoi->location_dependent == (round == 1));
+        presence[0] = round ? OpenAPI_presence_state_OUT_OF_AREA : OpenAPI_presence_state_IN_AREA;
+        presence[1] = OpenAPI_presence_state_IN_AREA;
+        aoi_amf_created(f.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-c", num, pra, presence);
+        stand_in = smf_mbs_ctx_cons_stand_in(f.cons);
+        CHECK(stand_in != NULL && !aoi->outside && aoi_delivery.outside_calls == 0);
+
+        /* outside the areas: the delivery is told of the stand-in session, and the grace period runs */
+        f.sess->nr_tai.tac.v = 3;
+        smf_mbs_aoi_location_changed(f.sess);
+        CHECK(aoi->outside && aoi_delivery.outside_calls == 1 && aoi_delivery.outside && aoi_delivery.outside_sess == stand_in);
+        CHECK(aoi_grace_running(aoi));
+
+        /* back in an area */
+        f.sess->nr_tai.tac.v = 2;
+        smf_mbs_aoi_location_changed(f.sess);
+        CHECK(!aoi->outside && aoi_delivery.outside_calls == 2 && !aoi_delivery.outside && !aoi_grace_running(aoi));
+
+        /* outside again, and the grace period is over: the UE is removed from the context, which ends with its last UE */
+        f.sess->nr_tai.tac.v = 3;
+        smf_mbs_aoi_location_changed(f.sess);
+        CHECK(aoi->outside && aoi_grace_running(aoi));
+        aoi_unsubscribed.count = 0;
+        smf_mbs_aoi_grace_expired(f.sess->id, aoi->serial);
+        CHECK(aoi_delivery.remove_calls == 1 && aoi_delivery.remove_sess == stand_in);
+        CHECK(smf_mbs_ctx_cons_find_by_tmgi(&f.tmgi) == NULL);
+        CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi) == NULL);
+        CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-c") == 0);
+
+        /* the context for the next round */
+        f.cons = smf_mbs_ctx_cons_add(&f.tmgi);
+        CHECK(f.cons != NULL);
+        if (!f.cons)
+            break;
+        f.cons->state = SMF_MBS_CONS_READY;
+    }
+
+    /* the leave ends the subscription at the AMF */
+    if (f.cons) {
+        CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+        f.cons->service_area_json = ogs_strdup("{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}");
+        f.sess->nr_tai.tac.v = 2;
+        aoi_cons_join_or_leave(&f, SMF_MBS_NAS_OPERATION_JOIN);
+        xact = aoi_subscribe_xact(f.sess);
+        CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi) != NULL && xact != NULL);
+        if (xact) {
+            presence[0] = OpenAPI_presence_state_IN_AREA;
+            aoi_amf_created(f.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-d", 1, pra, presence);
+        }
+        aoi_unsubscribed.count = 0;
+        aoi_cons_join_or_leave(&f, SMF_MBS_NAS_OPERATION_LEAVE);
+        CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi) == NULL);
+        CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-d") == 0);
+        f.cons = smf_mbs_ctx_cons_find_by_tmgi(&f.tmgi);
+    }
+
+    smf_mbs_aoi_set_ops(NULL);
+    ogs_sbi_nf_instance_remove(amf);
+    ci_final(&f);
+}
+
+/* Case 839e599f4fa3 (the QoS flows of the UE that moved out of the areas and came back), for a session of another MB-SMF, from these clauses:
+ * TS 23.247 V19.3.0 clause 7.2.4.2.6: "If RAN node does not support MBS, the SMF delete the associated QoS flow from the RAN node and the UPF."
+ * TS 23.247 V19.3.0 clause 7.2.4.2.5: "If the UE is still in the multicast MBS session, the SMF adds the associated QoS flow at NG-RAN and UPF."
+ * A UE of a NG-RAN node that does not support MBS joined a session of another MB-SMF and leaves all its MBS service areas: its QoS flows
+ * dedicated for multicast are deleted and told; it comes back to an area: they are added again, with the rates and the loss rate as the
+ * MB-SMF reported them. */
+static void test_839e599f4fa3_the_flows_of_a_session_of_another_mb_smf_go_and_come_back_with_the_ue(void)
+{
+    ci_fixture_t f;
+    ogs_sbi_nf_instance_t *amf;
+    smf_mbs_cons_flow_t *flow;
+    smf_mbs_assoc_flow_t *assoc;
+
+    ci_init(&f);
+    amf = add_events_amf_instance();
+    removal_reset();
+    smf_mbs_removal_set_sender(removal_capture);
+    smf_mbs_aoi_delivery_init();
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 2;
+    f.sess->session.qos.arp.priority_level = 8;     /* the flows of the MB-SMF give no ARP: the one of the PDU session is used */
+    f.cons->service_area_json = ogs_strdup("{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}");
+
+    /* the first flow is a GBR flow with the Maximum Packet Loss Rate that the MB-SMF reported (the table of the SMF has none for its 5QI) */
+    flow = ogs_list_first(&f.cons->flow_list);
+    flow->five_qi = 2;
+    flow->gbr = true;
+    flow->gfbr = 1000000;
+    flow->mfbr = 3000000;
+    flow->has_max_packet_loss_rate_dl = true;
+    flow->max_packet_loss_rate_dl = 20;
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+    CHECK(smf_mbs_assoc_flows_join_cons(f.sess, &f.tmgi, &f.cons->flow_list) == 2);
+    smf_mbs_assoc_flows_confirm(f.sess);
+    aoi_cons_join_or_leave(&f, SMF_MBS_NAS_OPERATION_JOIN);
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi) != NULL);
+    removal_reset();
+
+    f.sess->nr_tai.tac.v = 3;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(ogs_list_empty(&f.sess->mbs_assoc_flow_list));
+    CHECK(removal_sent.count == 1 && removal_sent.state == SMF_MBS_QOS_FLOW_UPDATE && removal_sent.n1 != NULL);
+
+    f.sess->nr_tai.tac.v = 2;
+    smf_mbs_aoi_location_changed(f.sess);
+    CHECK(ogs_list_count(&f.sess->mbs_assoc_flow_list) == 2);
+    CHECK(removal_sent.count == 2 && removal_sent.state == SMF_MBS_QOS_FLOW_UPDATE && removal_sent.n1 != NULL);
+    assoc = smf_mbs_assoc_flow_find(f.sess, &f.tmgi, 1);
+    CHECK(assoc != NULL && smf_mbs_assoc_flow_is_gbr(assoc) && assoc->qos.gbr.downlink == 1000000 && assoc->qos.mbr.downlink == 3000000);
+    CHECK(assoc && assoc->has_max_packet_loss_rate_dl && assoc->max_packet_loss_rate_dl == 20);
+
+    smf_mbs_removal_set_sender(NULL);
+    removal_reset();
+    smf_mbs_aoi_set_ops(NULL);
+    ogs_sbi_nf_instance_remove(amf);
+    ci_final(&f);
 }
 
 /* Case 839e599f4fa3 (the QoS flow of the UE that moved out of the areas and came back), from these clauses:
@@ -20472,6 +20657,8 @@ int main(void)
     test_935f09030f9e_the_ue_that_stayed_outside_is_sent_the_removal_command();
     test_bcef8dcd9ec0_individual_delivery_stops_for_a_ue_outside_all_areas();
     test_839e599f4fa3_the_associated_qos_flow_goes_and_comes_back_with_the_ue();
+    test_935f09030f9e_a_ue_of_a_session_of_another_mb_smf_that_left_the_area_is_removed_after_the_grace_period();
+    test_839e599f4fa3_the_flows_of_a_session_of_another_mb_smf_go_and_come_back_with_the_ue();
     test_68fb0ceafe23_individual_delivery_follows_the_ue_to_the_new_area();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();

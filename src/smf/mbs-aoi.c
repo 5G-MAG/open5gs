@@ -20,6 +20,7 @@
 #include "mbs-aoi.h"
 #include "sbi-path.h"
 #include "mbs-join.h"
+#include "mbs-update.h"
 #include "event.h"
 
 bool smf_mbs_sess_is_local(const smf_mbs_sess_t *mbs_sess)
@@ -94,6 +95,18 @@ static smf_mbs_sess_t *aoi_part(const smf_mbs_aoi_t *aoi, int index)
     return NULL;
 }
 
+/* The MBS service area number \p index of the Area Of Interest: the one that the MB-SMF reported, for a session of another MB-SMF, or that of
+ * the part of the session of this SMF; NULL for none */
+static const ogs_mbs_service_area_t *aoi_area_of(const smf_mbs_aoi_t *aoi, int index)
+{
+    smf_mbs_sess_t *part = NULL;
+
+    if (aoi->context)
+        return aoi->area[index].service_area;
+    part = aoi_part(aoi, index);
+    return part ? part->mbs_service_area : NULL;
+}
+
 static bool part_has_area(const smf_mbs_sess_t *mbs_sess)
 {
     return mbs_sess->mbs_service_area && !smf_mbs_service_area_is_empty(mbs_sess->mbs_service_area);
@@ -145,8 +158,14 @@ static void aoi_free(smf_mbs_aoi_t *aoi)
         ogs_free(aoi->service_id);
     if (aoi->resource_uri)
         ogs_free(aoi->resource_uri);
-    if (aoi->area)
+    if (aoi->area) {
+        int i;
+
+        for (i = 0; i < aoi->num_area; i++)
+            if (aoi->area[i].service_area)
+                ogs_mbs_service_area_free(aoi->area[i].service_area);
         ogs_free(aoi->area);
+    }
     ogs_free(aoi);
 }
 
@@ -209,13 +228,13 @@ OpenAPI_list_t *smf_mbs_aoi_event_area_list(const smf_mbs_aoi_t *aoi)
     ogs_assert(list);
 
     for (i = 0; i < aoi->num_area; i++) {
-        smf_mbs_sess_t *mbs_sess = aoi_part(aoi, i);
+        const ogs_mbs_service_area_t *area = aoi_area_of(aoi, i);
         OpenAPI_presence_info_t *info = NULL;
         OpenAPI_amf_event_area_t *event_area = NULL;
 
-        if (!mbs_sess || !mbs_sess->mbs_service_area)
+        if (!area)
             continue;
-        info = presence_info_of_area(mbs_sess->mbs_service_area, aoi->area[i].area_session_id);
+        info = presence_info_of_area(area, aoi->area[i].area_session_id);
         if (!info)
             continue;
         event_area = ogs_calloc(1, sizeof(*event_area));
@@ -286,9 +305,27 @@ static void aoi_remove(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
     aoi_free(aoi);
 }
 
+/* The Area Of Interest is held by the PDU session, the presence of the UE in its areas follows the location the SMF holds, and the
+ * subscription at the AMF is asked for; \p mbs_index names the session in the log */
+static void aoi_start(smf_sess_t *sess, smf_mbs_aoi_t *aoi, int mbs_index)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+
+    ogs_assert(smf_ue);
+
+    ogs_list_add(&sess->mbs_aoi_list, &aoi->lnode);
+    aoi_update_from_location(sess, aoi);
+
+    aoi->pending = true;
+    if (!smf_sbi_send_amf_event_subscribe(sess, aoi)) {
+        aoi->pending = false;
+        ogs_warn("[%s:%d] MBS Session[%d]: the Area Of Interest could not be subscribed at the AMF", smf_ue->supi ? smf_ue->supi : "",
+                sess->psi, mbs_index);
+    }
+}
+
 void smf_mbs_aoi_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
 {
-    smf_ue_t *smf_ue = NULL;
     smf_mbs_aoi_t *aoi = NULL;
 
     ogs_assert(sess);
@@ -299,9 +336,6 @@ void smf_mbs_aoi_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
         return;
     if (smf_mbs_aoi_find(sess, mbs_sess->tmgi))
         return;
-
-    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
-    ogs_assert(smf_ue);
 
     aoi = ogs_calloc(1, sizeof(*aoi));
     ogs_assert(aoi);
@@ -314,15 +348,79 @@ void smf_mbs_aoi_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
         aoi_free(aoi);
         return;
     }
-    ogs_list_add(&sess->mbs_aoi_list, &aoi->lnode);
-    aoi_update_from_location(sess, aoi);
+    aoi_start(sess, aoi, mbs_sess->index);
+}
 
-    aoi->pending = true;
-    if (!smf_sbi_send_amf_event_subscribe(sess, aoi)) {
-        aoi->pending = false;
-        ogs_warn("[%s:%d] MBS Session[%d]: the Area Of Interest could not be subscribed at the AMF", smf_ue->supi ? smf_ue->supi : "",
-                sess->psi, mbs_sess->index);
+/* The MBS service area as the MB-SMF reported it (an item of the list of areas of a location dependent session, or the area of a local one)
+ * is added to the areas of \p aoi, when it names a part of the network */
+static bool aoi_context_area_add(smf_mbs_aoi_t *aoi, int area_session_id, OpenAPI_mbs_service_area_t *api_area)
+{
+    ogs_mbs_service_area_t *area = NULL;
+
+    if (!api_area || !smf_mbs_service_area_from_openapi(api_area, &area) || !area)
+        return false;
+    if (smf_mbs_service_area_is_empty(area)) {
+        ogs_mbs_service_area_free(area);
+        return false;
     }
+    aoi->area[aoi->num_area].area_session_id = (uint16_t)area_session_id;
+    aoi->area[aoi->num_area].service_area = area;
+    aoi->num_area++;
+    return true;
+}
+
+void smf_mbs_aoi_joined_context(smf_sess_t *sess, smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_aoi_t *aoi = NULL;
+    cJSON *json = NULL, *item = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(cons);
+
+    /* a session available everywhere has no Area Of Interest */
+    if (!cons->tmgi.mbs_service_id || !cons->service_area_json || smf_mbs_aoi_find(sess, &cons->tmgi))
+        return;
+    json = cJSON_Parse(cons->service_area_json);
+    if (!json)
+        return;
+
+    aoi = ogs_calloc(1, sizeof(*aoi));
+    ogs_assert(aoi);
+    aoi->serial = ++sess->mbs_aoi_serial;
+    aoi->plmn_id = cons->tmgi.plmn_id;
+    aoi->service_id = ogs_strdup(cons->tmgi.mbs_service_id);
+    ogs_assert(aoi->service_id);
+    aoi->context = true;
+
+    if (cJSON_IsArray(json)) {
+        /* a location dependent session: the areas are listed by their Area Session ID */
+        aoi->location_dependent = true;
+        aoi->area = ogs_calloc(cJSON_GetArraySize(json) + 1, sizeof(*aoi->area));
+        ogs_assert(aoi->area);
+        cJSON_ArrayForEach(item, json) {
+            OpenAPI_mbs_service_area_info_t *info = OpenAPI_mbs_service_area_info_parseFromJSON(item);
+
+            if (info) {
+                aoi_context_area_add(aoi, info->area_session_id, info->mbs_service_area);
+                OpenAPI_mbs_service_area_info_free(info);
+            }
+        }
+    } else {
+        OpenAPI_mbs_service_area_t *api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+
+        aoi->area = ogs_calloc(1, sizeof(*aoi->area));
+        ogs_assert(aoi->area);
+        aoi_context_area_add(aoi, 0, api_area);
+        if (api_area)
+            OpenAPI_mbs_service_area_free(api_area);
+    }
+    cJSON_Delete(json);
+
+    if (!aoi->num_area) {
+        aoi_free(aoi);
+        return;
+    }
+    aoi_start(sess, aoi, 0);
 }
 
 void smf_mbs_aoi_left(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
@@ -356,6 +454,21 @@ static void aoi_tmgi(const smf_mbs_aoi_t *aoi, ogs_tmgi_t *tmgi)
     memset(tmgi, 0, sizeof(*tmgi));
     tmgi->plmn_id = aoi->plmn_id;
     tmgi->mbs_service_id = aoi->service_id;
+}
+
+/* The session that the PDU session joined, for the TMGI of the Area Of Interest: the part of the session of this SMF, or the stand-in session
+ * of the context of a session of another MB-SMF (what the delivery of mbs-indiv.c works on); NULL when it has not joined */
+static smf_mbs_sess_t *aoi_joined_session(const smf_sess_t *sess, const smf_mbs_aoi_t *aoi)
+{
+    ogs_tmgi_t tmgi;
+
+    aoi_tmgi(aoi, &tmgi);
+    if (aoi->context) {
+        smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&tmgi);
+
+        return cons && smf_mbs_ctx_cons_has_joined_ue(cons, sess->id) ? smf_mbs_ctx_cons_stand_in(cons) : NULL;
+    }
+    return smf_mbs_sess_find_joined_by_tmgi(&tmgi, sess->id);
 }
 
 /* The grace period of the Area Of Interest of the PDU session is over: the event goes to the SMF's own loop */
@@ -405,11 +518,13 @@ static void aoi_grace_stop(smf_mbs_aoi_t *aoi)
 /* The UE of a location dependent session is in the area of the part \p in_area, not in that of the part it joined: it joins that part */
 static void aoi_area_switch(smf_sess_t *sess, smf_mbs_aoi_t *aoi, int in_area)
 {
-    ogs_tmgi_t tmgi;
     smf_mbs_sess_t *from, *to;
 
-    aoi_tmgi(aoi, &tmgi);
-    from = smf_mbs_sess_find_joined_by_tmgi(&tmgi, sess->id);
+    /* The context of a session of another MB-SMF has one join for all areas of the session: there is no part to move the join to. */
+    if (aoi->context)
+        return;
+
+    from = aoi_joined_session(sess, aoi);
     to = aoi_part(aoi, in_area);
     if (!from || !to || from == to)
         return;
@@ -447,11 +562,8 @@ static void aoi_evaluate(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
     aoi->outside = all_out;
 
     {
-        ogs_tmgi_t tmgi;
-        smf_mbs_sess_t *mbs_sess;
+        smf_mbs_sess_t *mbs_sess = aoi_joined_session(sess, aoi);
 
-        aoi_tmgi(aoi, &tmgi);
-        mbs_sess = smf_mbs_sess_find_joined_by_tmgi(&tmgi, sess->id);
         ogs_info("[%d] MBS Session[%d]: the UE is %s the MBS service area(s)", (int)sess->psi, mbs_sess ? (int)mbs_sess->index : 0,
                 all_out ? "outside" : "back in");
         if (mbs_sess && aoi_ops && aoi_ops->outside_changed)
@@ -474,11 +586,11 @@ static void aoi_update_from_location(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
         return;
 
     for (i = 0; i < aoi->num_area; i++) {
-        smf_mbs_sess_t *part = aoi_part(aoi, i);
+        const ogs_mbs_service_area_t *area = aoi_area_of(aoi, i);
 
-        if (!part)
+        if (!area)
             continue;
-        aoi->area[i].presence = smf_mbs_sess_covers_location(part, &sess->nr_tai, &sess->nr_cgi) ?
+        aoi->area[i].presence = smf_mbs_service_area_covers(area, &sess->nr_tai, &sess->nr_cgi) ?
             SMF_MBS_AOI_PRESENCE_IN_AREA : SMF_MBS_AOI_PRESENCE_OUT_OF_AREA;
     }
 }
@@ -499,15 +611,13 @@ void smf_mbs_aoi_grace_expired(ogs_pool_id_t sess_id, uint32_t serial)
 {
     smf_sess_t *sess = smf_sess_find_by_id(sess_id);
     smf_mbs_aoi_t *aoi = sess ? aoi_find_by_serial(sess, serial) : NULL;
-    ogs_tmgi_t tmgi;
     smf_mbs_sess_t *mbs_sess;
 
     /* the UE came back, or left, or the PDU session is gone */
     if (!aoi || !aoi->outside)
         return;
 
-    aoi_tmgi(aoi, &tmgi);
-    mbs_sess = smf_mbs_sess_find_joined_by_tmgi(&tmgi, sess->id);
+    mbs_sess = aoi_joined_session(sess, aoi);
     if (!mbs_sess)
         return;
 
@@ -518,7 +628,15 @@ void smf_mbs_aoi_grace_expired(ogs_pool_id_t sess_id, uint32_t serial)
         return;
     }
 
-    smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+    if (aoi->context) {
+        ogs_tmgi_t tmgi;
+
+        /* the context goes with its last UE, and the stand-in session with it: nothing of it is used after this */
+        aoi_tmgi(aoi, &tmgi);
+        smf_mbs_ctx_cons_remove_joined_ue(smf_mbs_ctx_cons_find_by_tmgi(&tmgi), sess->id);
+    } else {
+        smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+    }
     aoi_remove(sess, aoi);
 }
 

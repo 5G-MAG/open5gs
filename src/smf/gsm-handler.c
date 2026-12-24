@@ -796,8 +796,13 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
                 continue;
             if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
                 smf_mbs_ctx_cons_add_joined_ue(cons, sess->id);
+                /* as for a session of this SMF, with the areas that the MB-SMF reported.
+                 * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+                smf_mbs_aoi_joined_context(sess, cons);
                 ogs_info("[%s:%d] MBS Session of another MB-SMF: joined (authorized)", smf_ue->supi, sess->psi);
             } else {
+                /* the subscription ends first: the context goes with its last UE */
+                smf_mbs_aoi_left(sess, &info->tmgi);
                 smf_mbs_ctx_cons_remove_joined_ue(cons, sess->id);
                 ogs_info("[%s:%d] MBS Session of another MB-SMF: left", smf_ue->supi, sess->psi);
             }

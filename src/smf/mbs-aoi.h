@@ -21,6 +21,7 @@
 #define SMF_MBS_AOI_H
 
 #include "context.h"
+#include "mbs-ctxcons.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -37,6 +38,8 @@ typedef enum smf_mbs_aoi_presence_e {
 typedef struct smf_mbs_aoi_area_s {
     uint16_t area_session_id;   /* of the part of the location dependent MBS session; 0 for the area of a local one */
     smf_mbs_aoi_presence_e presence;
+    ogs_mbs_service_area_t *service_area;   /* of a session of another MB-SMF, as it reported it (owned here); NULL for a session of this SMF,
+                                             * whose parts hold their areas */
 } smf_mbs_aoi_area_t;
 
 /* The Area Of Interest of one PDU session for one multicast MBS session (a TMGI): the MBS service areas of the MBS session
@@ -48,6 +51,7 @@ struct smf_mbs_aoi_s {
     ogs_plmn_id_t plmn_id;      /* the TMGI */
     char *service_id;
     bool location_dependent;    /* the areas are the parts of a location dependent MBS session */
+    bool context;               /* the session is one of another MB-SMF, of which the SMF holds the context (mbs-ctxcons.h) */
     char *resource_uri;         /* the subscription at the AMF; NULL until the AMF created it */
     ogs_sbi_client_t *client;   /* of the AMF that holds it */
     bool pending;               /* the Create of the subscription is out */
@@ -94,6 +98,11 @@ bool smf_mbs_sess_covers_location(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_
  * recorded, and the SMF subscribes at the AMF to the UE moving in or out of it. A session that is neither local nor location
  * dependent has no Area Of Interest. Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
 void smf_mbs_aoi_joined(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess);
+
+/* The same for a PDU session that has joined a multicast MBS session of another MB-SMF, of which the SMF holds the context \p cons: the
+ * areas are those that the MB-SMF reported (the MBS service area of a local session, the list of areas of a location dependent one).
+ * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+void smf_mbs_aoi_joined_context(smf_sess_t *sess, smf_mbs_ctx_cons_t *cons);
 
 /* The PDU session has left the multicast MBS session of the TMGI (or is removed from it): the subscription at the AMF ends */
 void smf_mbs_aoi_left(smf_sess_t *sess, const ogs_tmgi_t *tmgi);
