@@ -1798,6 +1798,44 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
     return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &message);
 }
 
+/* The MBS Service Area of the Distribution Setup Response of a part of a location dependent session: the Area Session ID and the
+ * MBS service area of every part of the session with its TMGI, a part that is being released left out. NULL when no part has an area. */
+static NGAP_MBS_ServiceArea_t *distribution_setup_response_service_area(smf_mbs_sess_t *mbs_sess)
+{
+    NGAP_MBS_ServiceArea_t *area;
+    NGAP_MBS_ServiceAreaInformationList_t *list;
+    smf_mbs_sess_t *part = NULL;
+
+    list = CALLOC(1, sizeof(*list));
+    ogs_assert(list);
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, part) {
+        NGAP_MBS_ServiceAreaInformationItem_t *item;
+        NGAP_MBS_ServiceAreaInformation_t *info;
+
+        if (!part->location_dependent || part->release_triggered || !part->mbs_service_area ||
+                smf_mbs_service_area_is_empty(part->mbs_service_area) || !smf_mbs_sess_has_tmgi(part, mbs_sess->tmgi))
+            continue;
+        item = CALLOC(1, sizeof(*item));
+        info = CALLOC(1, sizeof(*info));
+        ogs_assert(item);
+        ogs_assert(info);
+        item->mBS_AreaSessionID = part->area_session_id;
+        item->mBS_ServiceAreaInformation = info;
+        ogs_ngap_mbs_service_area_information_to_ASN(part->mbs_service_area, info);
+        ASN_SEQUENCE_ADD(list, item);
+    }
+    if (list->list.count == 0) {
+        ogs_free(list);
+        return NULL;
+    }
+
+    area = CALLOC(1, sizeof(*area));
+    ogs_assert(area);
+    area->present = NGAP_MBS_ServiceArea_PR_locationdependent;
+    area->choice.locationdependent = list;
+    return area;
+}
+
 ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs_sess)
 {
     /*
@@ -1906,6 +1944,11 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
         }
         message.mBSSessionStatus = NGAP_MBSSessionStatus_deactivated;
     }
+
+    /* The NG-RAN gets the areas of every part of a location dependent session, one of the two ways that the clause allows.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.2.1. */
+    if (mbs_sess->location_dependent)
+        message.mBS_ServiceArea = distribution_setup_response_service_area(mbs_sess);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &message);
