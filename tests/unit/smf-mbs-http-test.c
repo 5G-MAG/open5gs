@@ -251,6 +251,9 @@ static bool rejected(ogs_sbi_request_t *request)
 #define CAUSE_INCORRECT_LENGTH "INCORRECT_LENGTH"
 #define CAUSE_INBOUND_SERVER_ERROR "INBOUND_SERVER_ERROR"
 #define TITLE_BAD_GATEWAY "Bad Gateway"
+#define CAUSE_MAX_JSON_SIZE_EXCEEDED "MAX_JSON_SIZE_EXCEEDED"
+#define MAX_JSON_SIZE 16000000
+#define MULTIPART_BOUNDARY "----boundary"
 
 /* Case c589b1b78d9e: what the MB-SMF accepts passes the check and is left to the handlers. */
 static void test_c589b1b78d9e_requests_that_are_in_order_pass(void)
@@ -448,6 +451,84 @@ static void test_49820d437860_an_inbound_server_error_is_a_502(void)
     }
 }
 
+/* A request with a body of \p length octets (no Content-Length header field) */
+static ogs_sbi_request_t *request_with_body_of(const char *method, const char *uri, const char *content_type, size_t length)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+
+    request->h.method = ogs_strdup(method);
+    request->h.uri = ogs_strdup(uri);
+    ogs_sbi_header_set(request->http.headers, "content-type", content_type);
+    request->http.content = ogs_malloc(length + 1);
+    memset(request->http.content, 'a', length);
+    request->http.content[length] = '\0';
+    request->http.content_length = length;
+    return request;
+}
+
+/* A multipart/related body whose JSON part has \p json_length octets, and one binary part of \p binary_length octets */
+static ogs_sbi_request_t *multipart_request_with(size_t json_length, size_t binary_length)
+{
+    static const char json_head[] = "--" MULTIPART_BOUNDARY "\r\nContent-Type: application/json\r\n\r\n";
+    static const char binary_head[] = "\r\n--" MULTIPART_BOUNDARY "\r\nContent-Type: application/vnd.3gpp.ngap\r\n"
+            "Content-Id: n2\r\n\r\n";
+    static const char tail[] = "\r\n--" MULTIPART_BOUNDARY "--\r\n";
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    size_t length = strlen(json_head) + json_length + strlen(binary_head) + binary_length + strlen(tail);
+    char *p;
+
+    request->h.method = ogs_strdup("POST");
+    request->h.uri = ogs_strdup(SESSIONS "/contexts/update");
+    ogs_sbi_header_set(request->http.headers, "content-type", "multipart/related; boundary=" MULTIPART_BOUNDARY);
+    request->http.content = ogs_malloc(length + 1);
+    p = request->http.content;
+    memcpy(p, json_head, strlen(json_head));
+    p += strlen(json_head);
+    memset(p, 'a', json_length);
+    p += json_length;
+    memcpy(p, binary_head, strlen(binary_head));
+    p += strlen(binary_head);
+    memset(p, 'b', binary_length);
+    p += binary_length;
+    memcpy(p, tail, strlen(tail));
+    p += strlen(tail);
+    *p = '\0';
+    request->http.content_length = length;
+    return request;
+}
+
+/* Case 49820d437860: 413, for a JSON body of more than 16 million octets.
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “If the received HTTP request contains content larger than the NF is able to process, the NF shall reject the HTTP request with the HTTP status code "413 Content Too Large".”
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “The request is rejected because the JSON payload size exceeds the allowed maximum size (see clause 6.2 of TS 29.501 [5]).”
+ * TS 29.501 V19.5.0 clause 6.2: “The maximum size of the JSON body of any HTTP request/response shall not exceed 16 million octets before compression is applied, if any.” */
+static void test_49820d437860_a_json_body_of_more_than_16_million_octets_is_a_413(void)
+{
+    /* the largest body is in order */
+    CHECK(!rejected(request_with_body_of("POST", SESSIONS, JSON, MAX_JSON_SIZE)));
+    CHECK(!rejected(request_with_body_of("PATCH", SESSIONS "/ref-1", MEDIA_JSON_PATCH, MAX_JSON_SIZE)));
+
+    /* one octet more is not, for the three methods that have a body and for both APIs */
+    CHECK(rejected(request_with_body_of("POST", SESSIONS, JSON, MAX_JSON_SIZE + 1)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE);
+    CHECK_STR(CAUSE_MAX_JSON_SIZE_EXCEEDED, answer.cause);
+    CHECK(rejected(request_with_body_of("POST", TMGI, JSON, MAX_JSON_SIZE + 1)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE);
+    CHECK(rejected(request_with_body_of("PATCH", SESSIONS "/ref-1", MEDIA_JSON_PATCH, MAX_JSON_SIZE + 1)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE);
+    CHECK_STR(CAUSE_MAX_JSON_SIZE_EXCEEDED, answer.cause);
+
+    /* a body of another content format is still a 415 */
+    CHECK(rejected(request_with_body_of("POST", SESSIONS, "text/plain", MAX_JSON_SIZE + 1)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE);
+
+    /* the ContextUpdate: the limit is the one of its JSON part, the binary part of the N2 information is not JSON */
+    CHECK(!rejected(multipart_request_with(100, MAX_JSON_SIZE)));
+    CHECK(!rejected(multipart_request_with(MAX_JSON_SIZE, 100)));
+    CHECK(rejected(multipart_request_with(MAX_JSON_SIZE + 1, 100)));
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE);
+    CHECK_STR(CAUSE_MAX_JSON_SIZE_EXCEEDED, answer.cause);
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -464,6 +545,7 @@ int main(void)
     test_c589b1b78d9e_unsupported_query_parameter();
     test_c589b1b78d9e_too_many_requests();
     test_49820d437860_an_inbound_server_error_is_a_502();
+    test_49820d437860_a_json_body_of_more_than_16_million_octets_is_a_413();
 
     answer_clear();
     printf("smf-mbs-http: %d checks, %d failed\n", checks, failures);

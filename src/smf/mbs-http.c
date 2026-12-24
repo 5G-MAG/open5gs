@@ -26,6 +26,7 @@
 #define MEDIA_TYPE_MULTIPART "multipart/related"
 #define MEDIA_TYPE_PROBLEM "application/problem+json"
 #define QUERY_TMGI_LIST "tmgi-list"
+#define MAX_JSON_SIZE 16000000
 
 typedef enum {
     API_NONE = 0,
@@ -124,6 +125,50 @@ static bool accept_allows_json(const char *accept)
         p = end + 1;
     }
     return false;
+}
+
+/* The size of the largest JSON part of a multipart/related body, 0 if it has none: the parts start after a line that is the
+ * boundary delimiter, and end where the next delimiter starts */
+static size_t multipart_json_size(const char *content, size_t length)
+{
+    const char *end = content + length, *p = content, *line_end, *headers_end, *body, *next;
+    char delimiter[130], headers[512];
+    size_t delimiter_len, headers_len, largest = 0;
+
+    if (length >= 2 && !memcmp(p, "\r\n", 2))
+        p += 2;
+    line_end = memmem(p, (size_t)(end - p), "\r\n", 2);
+    if (!line_end || line_end - p < 3 || (size_t)(line_end - p) + 2 > sizeof(delimiter) || memcmp(p, "--", 2))
+        return 0;
+    memcpy(delimiter, "\r\n", 2);
+    memcpy(delimiter + 2, p, (size_t)(line_end - p));
+    delimiter_len = (size_t)(line_end - p) + 2;
+
+    p = line_end + 2;
+    while (p < end) {
+        headers_end = memmem(p, (size_t)(end - p), "\r\n\r\n", 4);
+        if (!headers_end)
+            break;
+        body = headers_end + 4;
+        next = memmem(body, (size_t)(end - body), delimiter, delimiter_len);
+
+        headers_len = (size_t)(headers_end - p) < sizeof(headers) - 1 ? (size_t)(headers_end - p) : sizeof(headers) - 1;
+        memcpy(headers, p, headers_len);
+        headers[headers_len] = '\0';
+        if (strcasestr(headers, MEDIA_TYPE_JSON)) {
+            size_t size = (size_t)((next ? next : end) - body);
+
+            if (size > largest)
+                largest = size;
+        }
+        if (!next)
+            break;
+        p = next + delimiter_len;
+        if (end - p < 2 || !memcmp(p, "--", 2))
+            break;
+        p += 2;
+    }
+    return largest;
 }
 
 /* The ProblemDetails of a protocol error with one more header field (Retry-After or Accept-Patch) */
@@ -248,6 +293,21 @@ bool smf_mbs_http_reject_at(ogs_sbi_stream_t *stream, const ogs_sbi_request_t *r
             send_problem_with_header(stream, OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE, "Unsupported Media Type",
                     content_type ? content_type : "no Content-Type", NULL,
                     patch ? HTTP_ACCEPT_PATCH : NULL, patch ? MEDIA_TYPE_JSON_PATCH : NULL);
+            return true;
+        }
+    }
+
+    /* Why: a JSON body of more than 16 million octets is larger than the MB-SMF processes (of the ContextUpdate it is the JSON part).
+     * Basis: 3GPP TS 29.501 V19.5.0, clause 6.2; 3GPP TS 29.500 V19.7.1, clause 5.2.7.2. */
+    if (has_body) {
+        const char *content_type = ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CONTENT_TYPE);
+        size_t json_size = media_type_is(content_type, MEDIA_TYPE_MULTIPART) ?
+            multipart_json_size(request->http.content, request->http.content_length) : request->http.content_length;
+
+        if (json_size > MAX_JSON_SIZE) {
+            ogs_error("The JSON body has [%zu] octets, more than [%d]", json_size, MAX_JSON_SIZE);
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_PAYLOAD_TOO_LARGE, NULL, "Content Too Large",
+                    "the JSON body is larger than 16 million octets", "MAX_JSON_SIZE_EXCEEDED");
             return true;
         }
     }
