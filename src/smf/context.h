@@ -345,6 +345,7 @@ typedef struct smf_bearer_s smf_bearer_t;
 typedef struct smf_sess_s smf_sess_t;
 
 #include "iptv.h"
+#include "vn-group.h"
 
 typedef struct smf_pf_s {
     ogs_lnode_t     lnode;
@@ -818,6 +819,7 @@ typedef struct smf_sess_s {
     } policy; /* Saved from N7 or Gx */
 
     smf_iptv_sess_t iptv;       /* the IPTV service of the PDU session (src/smf/iptv.c) */
+    smf_vn_sess_t   vn;         /* the 5G VN group communication of the PDU session (src/smf/vn-group.c) */
 
     /* Paging */
     struct {

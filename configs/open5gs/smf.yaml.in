@@ -91,6 +91,19 @@ smf:
     client:
       upf:
         - address: 127.0.0.7
+#  # 5G VN groups (TS 29.244 clauses 5.23.1 and 5.23.2, TS 23.501 clause 5.8.2.13), without N6-based forwarding: the PDU sessions
+#  # of the dnn (and of the s_nssai, when it is given) are the members of the group. The UDM and the UDR hold no 5G VN group data,
+#  # so the groups are given here. The SMF gives the UPF that has the GCOM feature, for each member, the PDRs and FARs that send the
+#  # traffic for the group (the address range of the dnn in smf.session, and the multicast and broadcast addresses) to the UPF
+#  # internal interface, and from it to the member. network_instance (default: the id) is the value that represents the group in
+#  # the Network Instance IE and keeps the groups apart. Off when absent.
+#  vn_group:
+#    - id: group1
+#      dnn: vn
+#      network_instance: vn.group1
+#      s_nssai:
+#        sst: 1
+#        sd: 000001
 #  # MB-UPF discovery (TS 23.247 clause 7.1.3, "may optionally utilize the NRF to discover MB-UPF instance(s)"): with
 #  # enabled, the MB-SMF asks the NRF (smf.sbi.client.nrf, which it needs) for the MB-UPFs every interval seconds, and adds
 #  # each one it has no PFCP peer for to its PFCP peers, with the DNNs of the MbUpfInfoList of its profile and the PFCP port

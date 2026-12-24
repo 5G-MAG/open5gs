@@ -201,6 +201,7 @@ void smf_context_final(void)
     smf_mbs_sess_remove_all();
     smf_tmgi_remove_all();
     smf_iptv_config_final();
+    smf_vn_config_final();
 
     if (self.nid) {
         ogs_free(self.nid);
@@ -1471,6 +1472,10 @@ int smf_context_parse_config(void)
                 } else if (!strcmp(smf_key, "iptv")) {
                     /* the IPTV service of the PDU sessions of a 5G-RG (src/smf/iptv.c) */
                     if (smf_iptv_parse_config(&smf_iter) != OGS_OK)
+                        return OGS_ERROR;
+                } else if (!strcmp(smf_key, "vn_group")) {
+                    /* the 5G VN groups, whose members are the PDU sessions of a DNN and an S-NSSAI (src/smf/vn-group.c) */
+                    if (smf_vn_parse_config(&smf_iter) != OGS_OK)
                         return OGS_ERROR;
                 } else if (!strcmp(smf_key, "mbsOutsideAreaGraceTimer")) {
                     /* Per the operator's policy the SMF may remove a UE that is outside all MBS service areas of a multicast MBS session
@@ -2929,6 +2934,7 @@ void smf_sess_remove(smf_sess_t *sess)
     smf_mbs_aoi_sess_removed(sess);
 
     smf_iptv_sess_final(sess);
+    smf_vn_remove(sess);
 
     for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
         OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);

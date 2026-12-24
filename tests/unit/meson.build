@@ -421,6 +421,14 @@ smf_s_nssai_update_unit_exe = executable('smf-s-nssai-update',
 
 test('smf-s-nssai-update', smf_s_nssai_update_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_vn_group_unit_exe = executable('smf-vn-group',
+    sources : files('smf-vn-group-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-vn-group', smf_vn_group_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_iptv_unit_exe = executable('smf-iptv',
     sources : files('smf-iptv-test.c'),
     include_directories : include_directories('../../src/smf'),

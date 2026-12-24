@@ -870,6 +870,7 @@ bool smf_npcf_smpolicycontrol_handle_create(
 
     /* Remove all previous QoS flow */
     smf_iptv_remove(sess);
+    smf_vn_remove(sess);
     smf_bearer_remove_all(sess);
 
     /* Setup Default QoS flow */
@@ -1072,6 +1073,9 @@ bool smf_npcf_smpolicycontrol_handle_create(
 
     /* A PDU session used for IPTV: the UL IGMP and MLD traffic and the DL IP multicast traffic are controlled by rules of the UPF */
     smf_iptv_provision(sess, qos_flow);
+
+    /* A PDU session of a 5G VN group: its traffic for the group goes to the UPF internal interface and comes from it for this UE */
+    smf_vn_provision(sess, qos_flow);
 
     ogs_assert(OGS_OK ==
             smf_5gc_pfcp_send_session_establishment_request(sess, stream, 0));
