@@ -9786,6 +9786,125 @@ static void test_join_gives_the_service_area(void)
     join_fixture_final(&f);
 }
 
+/* The join of a session that starts later than the limit of the operator is refused: the numbers and octets of the tests of
+ * test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer() */
+#define EARLY_START_FAR "2099-01-02T03:04:05Z"
+#define EARLY_LIMIT "3600"
+#define EARLY_BACK_OFF "300"
+/* the GPRS timer 3 of 300 s: 10 multiples of 30 seconds (unit 100, value 01010) */
+#define EARLY_BACK_OFF_OCTET 0x8a
+/* octet 4: Rejection cause 3 (bits 8 to 6), MSAI 1 (bits 5 and 4, the TAI list), decision 3 (bits 3 to 1) */
+#define EARLY_DECISION_WITH_AREA ((3 << 5) | (0x1 << 3) | 0x3)
+/* octet 5: MTI "MBS back-off timer included" (bits 3 and 2 are 10) */
+#define EARLY_MTI_BACK_OFF 0x04
+
+/* TS 23.247 V19.3.0 clause 7.2.1.3: “If a UE joins prior to the start time of the multicast MBS session, the SMF may accept the join request and indicate to the UE the start time, or it may reject the join request with an appropriate error cause and optionally a back-off timer.”
+ * TS 24.501 V19.9.0 clause 6.3.2.2: “if the Rejection cause is set to "multicast MBS session has not started or will not start soon", may include an MBS back-off timer value”
+ * TS 24.501 V19.9.0 clause 6.3.2.2: “may include in the Received MBS container IE the MBS service area for each multicast MBS session”
+ * TS 24.501 V19.9.0 clause 9.11.4.31: “The MBS back-off timer is coded as octet 3 described in clause 10.5.7.4a in 3GPP TS 24.008 [12].”
+ * TS 24.008 V19.5.0 clause 10.5.7.4: “Bits 6 to 8 defines the timer value unit for the GPRS timer as follows:”
+ * With the limit that the operator configures (a join that comes more than the limit before the start time of the session is
+ * refused) the join of a session that starts later is rejected with the cause "multicast MBS session has not started or will not
+ * start soon" (3), the MBS timer indication "MBS back-off timer included" and the back-off timer of the operator (none when it
+ * configures none) after the MBS service area, which the entry has too; the UE does not join. A session that starts within the
+ * limit, one without a start time, a UE that has joined already and no limit at all (the default) give the join as before. */
+static void test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer(void)
+{
+    static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x01 };
+    join_fixture_t f;
+    uint8_t received[64];
+    char *soon, *keep;
+    cJSON *json = cJSON_Parse(area_1_text);
+    OpenAPI_mbs_service_area_t *api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+    char ids[2][7];
+    int released, length;
+
+    cJSON_Delete(json);
+    smf_mbs_timer_init();
+
+    /* the limit and the back-off timer: the session starts later, the UE is told so, with the area and the timer */
+    CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, EARLY_BACK_OFF));
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    CHECK(smf_mbs_service_area_from_openapi(api_area, &f.mbs_a->mbs_service_area));
+    if (f.mbs_a->start_time) ogs_free(f.mbs_a->start_time);
+    f.mbs_a->start_time = ogs_strdup(EARLY_START_FAR);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK && !join_answer.has_n2);
+    length = join_command_container(received, sizeof(received));
+    CHECK(length == 9 + (int)sizeof(area_octets) + 1);
+    if (length == 9 + (int)sizeof(area_octets) + 1) {
+        CHECK(received[0] == EARLY_DECISION_WITH_AREA && received[1] == EARLY_MTI_BACK_OFF);
+        CHECK(memcmp(received + 9, area_octets, sizeof(area_octets)) == 0);
+        CHECK(received[9 + sizeof(area_octets)] == EARLY_BACK_OFF_OCTET);
+    }
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(join_n2_mbs_sessions(ids, 2, &released) < 1);
+    join_check_session_kept(&f);
+
+    /* the same UE joins again after the start time came within the limit: accepted, told the start time */
+    soon = ogs_sbi_gmtime_string(ogs_time_now() + ogs_time_from_sec(600));
+    ogs_free(f.mbs_a->start_time);
+    f.mbs_a->start_time = ogs_strdup(soon);
+    ogs_free(soon);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(received, sizeof(received));
+    CHECK(length == 9 + (int)sizeof(area_octets) + 6 && received[0] == ((0x1 << 3) | JOIN_DECISION_ACCEPTED));
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+
+    /* a UE that has joined is not refused when it joins again, whatever the start time */
+    keep = f.mbs_a->start_time;
+    f.mbs_a->start_time = ogs_strdup(EARLY_START_FAR);
+    ogs_free(keep);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(received, sizeof(received));
+    CHECK(length > 0 && (received[0] & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_fixture_final(&f);
+
+    /* no back-off timer configured: the MBS timer indication says none and no timer follows the area */
+    CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, NULL));
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    CHECK(smf_mbs_service_area_from_openapi(api_area, &f.mbs_a->mbs_service_area));
+    if (f.mbs_a->start_time) ogs_free(f.mbs_a->start_time);
+    f.mbs_a->start_time = ogs_strdup(EARLY_START_FAR);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(received, sizeof(received));
+    CHECK(length == 9 + (int)sizeof(area_octets));
+    CHECK(length > 1 && received[0] == EARLY_DECISION_WITH_AREA && received[1] == 0x00);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+
+    /* a session without a start time: accepted */
+    ogs_free(f.mbs_a->start_time);
+    f.mbs_a->start_time = NULL;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(received, sizeof(received));
+    CHECK(length > 0 && (received[0] & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_fixture_final(&f);
+
+    /* a limit of 0: every join before the start time is refused; the limit and the timer must be numbers of seconds that the timer has
+     * a coding for (a multiple of 2 seconds up to 62, of 30 seconds up to 930, and so on) */
+    CHECK(smf_mbs_timer_early_join_configure("0", "30"));
+    CHECK(!smf_mbs_timer_early_join_configure("soon", NULL));
+    CHECK(!smf_mbs_timer_early_join_configure("-1", NULL));
+    CHECK(!smf_mbs_timer_early_join_configure(EARLY_LIMIT, "7"));
+    CHECK(!smf_mbs_timer_early_join_configure(EARLY_LIMIT, "0"));
+    CHECK(!smf_mbs_timer_early_join_configure(NULL, EARLY_BACK_OFF));
+
+    /* no limit (the default): the join of a session that has not started is accepted and told the start time */
+    smf_mbs_timer_early_join_reset();
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    if (f.mbs_a->start_time) ogs_free(f.mbs_a->start_time);
+    f.mbs_a->start_time = ogs_strdup(EARLY_START_FAR);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    length = join_command_container(received, sizeof(received));
+    CHECK(length == 9 + 6 && received[0] == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_fixture_final(&f);
+
+    OpenAPI_mbs_service_area_free(api_area);
+}
+
 /* TS 24.501 V19.8.0 clause 9.11.4.30: "The purpose of the Requested MBS container information element is for UE to
  * request to join or leave one or more multicast MBS sessions." A join of a broadcast MBS session, even one that any UE may
  * join, is rejected as one of no session context (cause 5) and the UE does not join it. */
@@ -13453,6 +13572,44 @@ static void test_1569ab79a62e_establishment_gives_the_qos_flows_dedicated_for_mu
     join_fixture_final(&f);
 }
 
+/* TS 24.501 V19.9.0 clause 6.4.1.3: “if the Rejection cause is set to "multicast MBS session has not started or will not start soon", may include an MBS back-off timer value”
+ * A join with the establishment of the PDU session, of a session that starts later than the operator's limit, is rejected in the ACCEPT
+ * as the join with a modification is (the cause 3, the MBS service area and the back-off timer); the UE has not joined and the PDU session
+ * has no QoS flow dedicated for multicast (case 67d57131fd52). */
+static void test_67d57131fd52_join_before_start_at_the_establishment(void)
+{
+    static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x01 };
+    join_fixture_t f;
+    uint8_t container[MBS_JOIN_ENTRY_LEN], received[64];
+    cJSON *json = cJSON_Parse(area_1_text);
+    OpenAPI_mbs_service_area_t *api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+    int length;
+
+    cJSON_Delete(json);
+    smf_mbs_timer_init();
+    CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, EARLY_BACK_OFF));
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    establishment_ready(f.sess);
+    qosflow_session_arp(f.sess);
+    qosflow_add(f.mbs_a, 1, 9);
+    CHECK(smf_mbs_service_area_from_openapi(api_area, &f.mbs_a->mbs_service_area));
+    if (f.mbs_a->start_time) ogs_free(f.mbs_a->start_time);
+    f.mbs_a->start_time = ogs_strdup(EARLY_START_FAR);
+    establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == 9 + (int)sizeof(area_octets) + 1);
+    if (length == 9 + (int)sizeof(area_octets) + 1) {
+        CHECK(received[0] == EARLY_DECISION_WITH_AREA && received[1] == EARLY_MTI_BACK_OFF);
+        CHECK(memcmp(received + 9, area_octets, sizeof(area_octets)) == 0);
+        CHECK(received[9 + sizeof(area_octets)] == EARLY_BACK_OFF_OCTET);
+    }
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(smf_mbs_assoc_flows_count(f.sess, SMF_MBS_ASSOC_FLOW_TO_CREATE) == 0);
+    smf_mbs_timer_early_join_reset();
+    join_fixture_final(&f);
+    OpenAPI_mbs_service_area_free(api_area);
+}
+
 /* TS 24.501 V19.9.0 clause 6.4.1.3: “5) When the flow description operation is "Create new QoS flow description", and the UE determines that there is a QoS flow description of a GBR QoS flow (as described in 3GPP TS 23.501 [8] table 5.7.4-1) which lacks at least one of the mandatory parameters (i.e. GFBR uplink, GFBR downlink, MFBR uplink and MFBR downlink).”
  * TS 23.247 V19.3.0 clause 7.2.1.3: “The SMF uses the same QoS in the received MBS QoS Flow QoS information for the associated QoS Flow in the unicast PDU session.”
  * TS 23.247 V19.3.0 clause 6.6: “For multicast MBS sessions, the handling of QoS rule and QoS Flow level QoS parameters of the associated QoS Flow(s) is the same as for other QoS Flow without UL in a PDU Session.”
@@ -15012,6 +15169,30 @@ static void test_context_status_consumer_join(void)
     CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REMOVE);
     CHECK(!smf_mbs_ctx_cons_has_joined_ue(cons, sess1->id) && smf_mbs_ctx_cons_has_joined_ue(cons, sess2->id));
     CHECK(smf_mbs_ctx_cons_find_by_tmgi(&tmgi) == cons && cons_unsub.count == 0);
+
+    /* the operator's limit: the session starts at CONS_START_TIME, later than the limit, so the join of the PDU session that has not
+     * joined is rejected with the cause "multicast MBS session has not started or will not start soon" and the back-off timer, with
+     * the establishment as well; the session of the other MB-SMF has no MBS service area in the context, so none goes with it */
+    CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, EARLY_BACK_OFF));
+    rv = join_request(sess1, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
+    CHECK(rv == OGS_OK && join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    length = cons_command_container(received, sizeof(received));
+    CHECK(length == 9 + 1);
+    if (length == 9 + 1)
+        CHECK(received[0] == ((3 << 5) | 0x3) && received[1] == EARLY_MTI_BACK_OFF && received[9] == EARLY_BACK_OFF_OCTET);
+    CHECK(!smf_mbs_ctx_cons_has_joined_ue(cons, sess1->id));
+    {
+        smf_sess_t *sess3 = cons_session(smf_ue, 3);
+
+        establishment_ready(sess3);
+        establishment_take(sess3, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+        length = establishment_accept_received_container(sess3, received, sizeof(received));
+        CHECK(length == 9 + 1);
+        if (length == 9 + 1)
+            CHECK(received[0] == ((3 << 5) | 0x3) && received[1] == EARLY_MTI_BACK_OFF && received[9] == EARLY_BACK_OFF_OCTET);
+        CHECK(!smf_mbs_ctx_cons_has_joined_ue(cons, sess3->id));
+    }
+    smf_mbs_timer_early_join_reset();
 
     /* a session that no MB-SMF reported (the context could not be got) is refused as before: cause 5 */
     make_tmgi_for_test(&unknown, MBS_JOIN_TMGI_UNKNOWN);
@@ -18322,6 +18503,8 @@ int main(void)
     test_context_status_consumer_renewal();
     test_context_update_consumer_9227ba0db24f();
     test_join_gives_the_service_area();
+    test_67d57131fd52_join_before_start_is_refused_with_a_back_off_timer();
+    test_67d57131fd52_join_before_start_at_the_establishment();
     test_join_more_mbs_sessions_than_a_pdu_session_takes();
     test_join_of_a_broadcast_session_is_rejected();
     test_individual_delivery_of_a_context_of_another_mb_smf_574be963b2a3();

@@ -18,6 +18,7 @@
  */
 
 #include "gsm-handler.h"
+#include "mbs-timer.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-build.h"
@@ -92,6 +93,15 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
                         "another MB-SMF)", smf_ue->supi, sess->psi);
                 continue;
             }
+            /* the session starts later than the operator's limit: refused, with the back-off timer if there is one.
+             * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+            if (!smf_mbs_ctx_cons_has_joined_ue(cons, sess->id) &&
+                    smf_mbs_timer_early_join_rejected(cons->start_time, &info->has_back_off, &info->back_off)) {
+                info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+                ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, the session of another MB-SMF starts at %s",
+                        smf_ue->supi, sess->psi, cons->start_time);
+                continue;
+            }
             smf_mbs_ctx_cons_add_joined_ue(cons, sess->id);
             /* with a QoS flow dedicated for multicast for each of its QoS flows. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
             smf_mbs_assoc_flows_join_cons(sess, &info->tmgi, &cons->flow_list);
@@ -119,6 +129,18 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
             info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
             ogs_warn("[%s:%d] MBS Session[%d]: join with the PDU session establishment REJECTED, not authorized",
                     smf_ue->supi, sess->psi, mbs_sess->index);
+            continue;
+        }
+
+        /* the session starts later than the operator's limit: refused, with the MBS service area and the back-off timer if there is one.
+         * Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
+        if (!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) &&
+                smf_mbs_timer_early_join_rejected(mbs_sess->start_time, &info->has_back_off, &info->back_off)) {
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+            if (!mbs_sess->location_dependent)
+                info->service_area = mbs_sess->mbs_service_area;
+            ogs_warn("[%s:%d] MBS Session[%d]: join with the PDU session establishment REJECTED, the session starts at %s",
+                    smf_ue->supi, sess->psi, mbs_sess->index, mbs_sess->start_time);
             continue;
         }
 
@@ -976,6 +998,12 @@ int gsm_handle_pdu_session_modification_request(
                             mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES;
                             ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, the PDU session has joined %d MBS "
                                     "sessions", smf_ue->supi, sess->psi, NGAP_maxnoofMBSSessions);
+                        } else if (authorized && !joined && smf_mbs_timer_early_join_rejected(cons->start_time,
+                                    &mbs_nas_session_info->has_back_off, &mbs_nas_session_info->back_off)) {
+                            /* it starts later than the operator's limit: the UE is told, with the back-off timer if there is one */
+                            mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+                            ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, the session starts at %s",
+                                    smf_ue->supi, sess->psi, cons->start_time);
                         } else if (authorized) {
                             if (!joined)
                                 num_joined++;
@@ -1101,6 +1129,16 @@ int gsm_handle_pdu_session_modification_request(
                                 "PDU session has joined %d MBS sessions",
                                 smf_ue->supi, sess->psi, mbs_sess->index,
                                 NGAP_maxnoofMBSSessions);
+                    } else if (authorized && !joined && smf_mbs_timer_early_join_rejected(mbs_sess->start_time,
+                                &mbs_nas_session_info->has_back_off, &mbs_nas_session_info->back_off)) {
+                        /* The session starts later than the operator's limit: the UE is told so, with the MBS service area (it knows
+                         * where to join once the session has started) and the back-off timer if there is one. The UE that is not
+                         * authorized is not told the area. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+                        mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+                        if (!mbs_sess->location_dependent)
+                            mbs_nas_session_info->service_area = mbs_sess->mbs_service_area;
+                        ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the session starts at %s",
+                                smf_ue->supi, sess->psi, mbs_sess->index, mbs_sess->start_time);
                     } else if (authorized) {
                         if (!joined)
                             num_joined++;

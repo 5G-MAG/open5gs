@@ -49,6 +49,8 @@ typedef enum {
 #define SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES 0x1
 /* "User is not authorized to use MBS service" */
 #define SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED 0x2
+/* "multicast MBS session has not started or will not start soon" */
+#define SMF_MBS_NAS_CAUSE_NOT_STARTED 0x3
 /* "User is outside of local MBS service area" */
 #define SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA 0x4
 
@@ -93,6 +95,11 @@ typedef struct smf_mbs_nas_session_info_s {
      * clause 9.11.4.31; 0: none, the join is accepted). */
     uint8_t rejection_cause;
 
+    /* Set by the caller with the cause SMF_MBS_NAS_CAUSE_NOT_STARTED: the MBS back-off timer value of the Received MBS information, the
+     * octet of the GPRS timer 3 (TS 24.501 V19.9.0 clause 9.11.4.31; it sets the MBS timer indication and follows the MBS service area). */
+    bool has_back_off;
+    uint8_t back_off;
+
     /* Set by the caller's own correlation step (gsm_handle_pdu_session_
      * modification_request(), src/smf/gsm-handler.c), NOT by
      * smf_mbs_nas_parse_requested_mbs_container() itself -- this parser has
@@ -113,8 +120,8 @@ typedef struct smf_mbs_nas_session_info_s {
      * PDU session joined. Applied only once the request is accepted, and the
      * only entries the N2 SM information names. */
     bool accepted;
-    /* Set by the caller for an accepted join: the MBS service area given to
-     * the UE (NULL: none). */
+    /* Set by the caller for an accepted join, and for one that is rejected because the session has not started: the MBS service area
+     * given to the UE (NULL: none). */
     const ogs_mbs_service_area_t *service_area;
     /* Set by the caller for an entry of a location dependent MBS session:
      * the Area Session ID of the part the UE joins or leaves. */

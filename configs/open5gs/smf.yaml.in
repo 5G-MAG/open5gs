@@ -27,6 +27,14 @@ smf:
 #  # and has the MB-UPF report the next downlink data, which activates it again. Absent: the MB-SMF does not provision it and
 #  # the AF alone deactivates the session. No default.
 #  mbsUserPlaneInactivityTimer: 300
+#  # A UE that joins a multicast MBS session before its start time (TS 23.247 clause 7.2.1.3): the SMF accepts the join and tells the UE
+#  # the start time (the default), or rejects it. With rejectEarlierThan (seconds), a join that comes more than that before the start time
+#  # is rejected with the cause "multicast MBS session has not started or will not start soon" (0: every join before the start time),
+#  # with the MBS service area of the session if it has one; backOffTimer (seconds, optional) is the MBS back-off timer value that the UE
+#  # waits before it joins the session again (a multiple of 2 seconds up to 62, of 30 seconds up to 930, and so on; T3587 of TS 24.501).
+#  mbsJoinBeforeStart:
+#    rejectEarlierThan: 3600
+#    backOffTimer: 300
 #  # 5GC Individual MBS traffic delivery (TS 29.244 clause 5.34.3.2): when a multicast MBS session is deactivated, true keeps the UPF
 #  # receiving its data over N19mb (the DL PDRs of the PDU sessions drop it until the session is activated again); false (the
 #  # default) removes the DL PDRs, and the UPF stops receiving the data when no PDU session is left.

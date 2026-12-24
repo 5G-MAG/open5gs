@@ -17,9 +17,13 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include <ctype.h>
+#include <limits.h>
+
 #include "mbs-timer.h"
 #include "mbs-nas.h"
 #include "mbs-ctxcons.h"
+#include "ogs-nas-common.h"
 
 /* the two digits of \p value, the first digit in the low half of the octet (semi-octet representation) */
 static uint8_t semi_octet(int value)
@@ -52,6 +56,65 @@ bool smf_mbs_timer_start_time_encode(const char *date_time, uint8_t octets[SMF_M
     octets[3] = semi_octet(tm.tm_hour);
     octets[4] = semi_octet(tm.tm_min);
     octets[5] = semi_octet(tm.tm_sec);
+    return true;
+}
+
+static struct {
+    bool configured;
+    ogs_time_t limit;       /* a join earlier than this before the start time is rejected */
+    bool has_back_off;
+    uint8_t back_off;       /* the GPRS timer 3 octet */
+} early_join;
+
+/* the whole number of seconds that \p text is, 0 to \p max */
+static bool seconds_parse(const char *text, long max, long *seconds)
+{
+    char *end = NULL;
+
+    if (!text || !*text || !isdigit((unsigned char)*text))
+        return false;
+    *seconds = strtol(text, &end, 10);
+    return !*end && *seconds >= 0 && *seconds <= max;
+}
+
+bool smf_mbs_timer_early_join_configure(const char *reject_earlier_than, const char *back_off)
+{
+    long limit = 0, timer = 0;
+    ogs_nas_gprs_timer_t coded;
+
+    memset(&early_join, 0, sizeof(early_join));
+    if (!seconds_parse(reject_earlier_than, INT_MAX, &limit))
+        return false;
+    if (back_off) {
+        /* the timer is the GPRS timer 3 of the octet 3 of the MBS back-off timer. Basis: 3GPP TS 24.501 V19.9.0, clause 9.11.4.31. */
+        if (!seconds_parse(back_off, INT_MAX, &timer) || timer == 0 || ogs_nas_gprs_timer_3_from_sec(&coded, timer) != OGS_OK)
+            return false;
+        memcpy(&early_join.back_off, &coded, sizeof(early_join.back_off));
+        early_join.has_back_off = true;
+    }
+    early_join.limit = ogs_time_from_sec(limit);
+    early_join.configured = true;
+    return true;
+}
+
+void smf_mbs_timer_early_join_reset(void)
+{
+    memset(&early_join, 0, sizeof(early_join));
+}
+
+bool smf_mbs_timer_early_join_rejected(const char *start_time, bool *has_back_off, uint8_t *back_off)
+{
+    ogs_time_t start;
+
+    ogs_assert(has_back_off);
+    ogs_assert(back_off);
+
+    if (!early_join.configured || !start_time || !ogs_sbi_time_from_string(&start, (char *)start_time))
+        return false;
+    if (start <= ogs_time_now() || start - ogs_time_now() <= early_join.limit)
+        return false;
+    *has_back_off = early_join.has_back_off;
+    *back_off = early_join.back_off;
     return true;
 }
 

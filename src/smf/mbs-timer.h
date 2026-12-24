@@ -38,6 +38,24 @@ extern "C" {
  * \p octets untouched, when \p date_time is no date-time or its year is not in 2000 to 2099. */
 bool smf_mbs_timer_start_time_encode(const char *date_time, uint8_t octets[SMF_MBS_TIMER_START_TIME_LEN]);
 
+/*
+ * A join of a multicast MBS session that has not started: the SMF accepts it and tells the UE the start time, or rejects it with the
+ * cause "multicast MBS session has not started or will not start soon" and, if it wants, an MBS back-off timer value. It accepts, unless
+ * the operator configures the limit (smf.mbsJoinBeforeStart.rejectEarlierThan, seconds): a join that comes more than the limit before the
+ * start time of the session is rejected (0: every join before the start time). The back-off timer (smf.mbsJoinBeforeStart.backOffTimer,
+ * seconds) is optional; both must be coded in a GPRS timer 3 for the timer, in multiples of 2 seconds up to 62, of 30 seconds up to 930
+ * seconds, of a minute, 10 minutes, an hour, 10 hours or 320 hours.
+ * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3; 3GPP TS 24.501 V19.9.0, clause 6.3.2.2.
+ */
+bool smf_mbs_timer_early_join_configure(const char *reject_earlier_than, const char *back_off);
+
+/* No limit: every join is accepted (the default) */
+void smf_mbs_timer_early_join_reset(void);
+
+/* Whether the join of a session that starts at \p start_time (NULL: no start time known) is rejected as one that comes too early; when it is,
+ * \p *has_back_off says whether a back-off timer goes with the rejection and \p *back_off is its octet (the GPRS timer 3 coding). */
+bool smf_mbs_timer_early_join_rejected(const char *start_time, bool *has_back_off, uint8_t *back_off);
+
 /* Has the Received MBS containers built from now on tell the start time of a session to the UEs that join it before it starts.
  * Called where the first start time of a session is stored; calling it again does nothing more. */
 void smf_mbs_timer_init(void);

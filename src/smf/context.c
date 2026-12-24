@@ -34,6 +34,7 @@
 #include "mbs-ctxsubsc.h"
 #include "mbs-ctxcons.h"
 #include "mbs-activity.h"
+#include "mbs-timer.h"
 #include "mbs-indiv.h"
 #include "mbs-removal.h"
 #include "mbs-qosflow.h"
@@ -1390,6 +1391,32 @@ int smf_context_parse_config(void)
                     if (!smf_mbs_up_inactivity_configure(value ? value : "")) {
                         ogs_error("`smf.mbsUserPlaneInactivityTimer` [%s] is not a positive number of seconds (at most "
                                 "4294967295)", value ? value : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsJoinBeforeStart")) {
+                    /* The SMF may accept a join before the start time of the session or reject it, and no clause names what decides
+                     * it (rule 12): it is the operator's. With none configured the join is accepted and the UE told the start time.
+                     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3; 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
+                    ogs_yaml_iter_t join_iter;
+                    const char *reject_earlier_than = NULL, *back_off_timer = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &join_iter);
+                    while (ogs_yaml_iter_next(&join_iter)) {
+                        const char *join_key = ogs_yaml_iter_key(&join_iter);
+
+                        ogs_assert(join_key);
+                        if (!strcmp(join_key, "rejectEarlierThan"))
+                            reject_earlier_than = ogs_yaml_iter_value(&join_iter);
+                        else if (!strcmp(join_key, "backOffTimer"))
+                            back_off_timer = ogs_yaml_iter_value(&join_iter);
+                        else
+                            ogs_warn("unknown key `smf.mbsJoinBeforeStart.%s`", join_key);
+                    }
+                    if (!smf_mbs_timer_early_join_configure(reject_earlier_than, back_off_timer)) {
+                        ogs_error("`smf.mbsJoinBeforeStart` [rejectEarlierThan: %s, backOffTimer: %s] needs `rejectEarlierThan`, a number "
+                                "of seconds, and for `backOffTimer` a positive number of seconds that a GPRS timer 3 can code (a multiple "
+                                "of 2 seconds up to 62, of 30 seconds up to 930, and so on)",
+                                reject_earlier_than ? reject_earlier_than : "", back_off_timer ? back_off_timer : "none");
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsIndividualKeepOnDeactivation")) {
