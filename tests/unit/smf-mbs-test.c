@@ -8128,6 +8128,56 @@ static void test_mb_upf_triggers_activity(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.2.3: “For the active MBS session, to release radio resources as early as possible, the MB-SMF may trigger
+ * Multicast Session Deactivation towards the NG-RAN as specified in steps 5-9 of clause 7.2.5.3, prior to or in parallel with triggering
+ * MBS Session Release to the SMF.” */
+static void test_release_of_an_active_multicast_session_deactivates_at_the_ng_ran(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+
+    /* active, or with no status (a session created without one counts as active): the AMFs are sent the deactivation */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(smf_mbs_sess_deactivation_at_release(mbs_sess));
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_NULL;
+    CHECK(smf_mbs_sess_deactivation_at_release(mbs_sess));
+
+    /* inactive: there are no radio resources of the session to release */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(!smf_mbs_sess_deactivation_at_release(mbs_sess));
+
+    /* a broadcast session has no activity status; its AMFs are told by the release of the broadcast contexts */
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("BROADCAST");
+    CHECK(!smf_mbs_sess_deactivation_at_release(mbs_sess));
+    smf_mbs_sess_release(mbs_sess);
+
+    /* the release of the session asks for it once, before the UEs are removed, and for nothing else of the activity */
+    smf_mbs_activity_set_effects(capture_activity);
+    activity_captures = 0;
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) {
+        smf_mbs_activity_set_effects(NULL);
+        return;
+    }
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    mbs_sess->pfcp_node = NULL;
+    mbs_sess->release_triggered = true;
+    smf_nmbsmf_mbs_session_release_continue(mbs_sess, NULL);
+    CHECK(activity_captures == 1 && activity_captured[0].n2_deactivation && !activity_captured[0].activated &&
+            !activity_captured[0].deactivated && !activity_captured[0].stop_forwarding &&
+            !activity_captured[0].resume_forwarding);
+    smf_mbs_activity_set_effects(NULL);
+}
+
 /* TS 29.244 V18.10.0 clause 5.34.2.5: with MBS charging "the MB-SMF shall provision URR(s) ... no charging quotas ... Only
  * volume-based measurement"; the MB-UPF "shall set the MBSCH feature flag"; the URR is as src/upf/mbs-charging.c checks it
  * (Measurement Method volume 0x02, Reporting Triggers octet 5 PERIO 0x01 and VOLTH 0x02, Measurement Period, Volume
@@ -17221,6 +17271,7 @@ int main(void)
     test_node_report_several_peers();
     test_session_report_request();
     test_mb_upf_triggers_activity();
+    test_release_of_an_active_multicast_session_deactivates_at_the_ng_ran();
     test_mbs_charging_urr();
     test_usage_reports();
     test_query_all_urrs();

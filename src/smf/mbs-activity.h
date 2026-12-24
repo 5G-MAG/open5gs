@@ -66,6 +66,7 @@ typedef struct smf_mbs_activity_change_s {
     bool deactivated;           /* the session became inactive: the same */
     bool stop_forwarding;       /* the MB-UPF is told to stop forwarding (clause 7.2.5.3 step 2) */
     bool resume_forwarding;     /* the MB-UPF is told to forward again, with the timer (clause 7.2.5.2 step 15) */
+    bool n2_deactivation;       /* only the AMFs are sent the deactivation: the release of an active session (clause 7.2.2.3) */
 } smf_mbs_activity_change_t;
 
 /* Tells the MB-UPF, the AMFs, the subscribers of the multicast context and the PDU sessions that receive the session
@@ -89,6 +90,13 @@ bool smf_mbs_sess_dl_data_reported(smf_mbs_sess_t *mbs_sess, uint16_t pdr_id);
  * inactive and the procedure runs, with the FARs buffering with NOCP so that the next DL data is reported. Returns true
  * when it was deactivated; the report for a session that is not an active multicast session is logged and ignored. */
 bool smf_mbs_sess_up_inactivity_reported(smf_mbs_sess_t *mbs_sess);
+
+/* The release of an MBS session: for a multicast MBS session that is active, "to release radio resources as early as possible, the
+ * MB-SMF may trigger Multicast Session Deactivation towards the NG-RAN as specified in steps 5-9 of clause 7.2.5.3, prior to or in
+ * parallel with triggering MBS Session Release to the SMF" (TS 23.247 V19.3.0 clause 7.2.2.3): the AMFs of the NG-RAN nodes that have a
+ * shared tunnel are sent the deactivation. Returns true when the session is one that this applies to (an inactive one has no radio
+ * resources to release, and a broadcast one has no activity status). */
+bool smf_mbs_sess_deactivation_at_release(smf_mbs_sess_t *mbs_sess);
 
 /* The function that carries out the change (smf_mbs_sess_activity_changed() by default); NULL puts the default back.
  * For the tests. */

@@ -1572,6 +1572,9 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
     /* The subscribers to the multicast context are told of the release (SESSION_RELEASE).
      * Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.11.1. */
     smf_mbs_ctx_report_release(mbs_sess);
+    /* The NG-RAN nodes of an active multicast MBS session are told to deactivate it, before the UEs are removed from it.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3. */
+    smf_mbs_sess_deactivation_at_release(mbs_sess);
     /* The UEs that joined the multicast MBS session are removed from it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.3. */
     smf_mbs_removal_tell_released(mbs_sess);
 

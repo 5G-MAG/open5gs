@@ -116,7 +116,7 @@ void smf_mbs_sess_activity_changed(smf_mbs_sess_t *mbs_sess, const smf_mbs_activ
      * MB-SMF sends Namf_MBSCommunication_N2MessageTransfer Request (TMGI, N2 SM information (Deactivation, TMGI)) to the
      * AMFs." Steps 3 and 4, the notification of the SMFs for 5GC individual MBS traffic delivery, are the SMF's own
      * work here (smf_mbs_indiv_session_changed()). */
-    if (change->deactivated)
+    if (change->deactivated || change->n2_deactivation)
         smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, false, NULL);
     /* clause 7.2.5.2 step 15: "The MB-SMF sends N4mb Session Modification Request to the MB-UPF to forward the
      * received MBS packets." Sent without waiting for the AMFs (NOTE 6 leaves it to the implementation): at the
@@ -214,6 +214,23 @@ bool smf_mbs_sess_up_inactivity_reported(smf_mbs_sess_t *mbs_sess)
     memset(&change, 0, sizeof(change));
     change.deactivated = true;
     change.stop_forwarding = true;
+    effects(mbs_sess, &change);
+    return true;
+}
+
+bool smf_mbs_sess_deactivation_at_release(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_activity_change_t change;
+
+    ogs_assert(mbs_sess);
+
+    if (!is_multicast(mbs_sess) || smf_mbs_sess_forwarding_stopped(mbs_sess))
+        return false;
+
+    /* TS 23.247 V19.3.0 clause 7.2.5.3 step 5: the AMFs are sent the deactivation (smf_mbs_sess_activity_changed()). The
+     * session is released: it has no status to change, and the subscribers and the PDU sessions are told of the release. */
+    memset(&change, 0, sizeof(change));
+    change.n2_deactivation = true;
     effects(mbs_sess, &change);
     return true;
 }
