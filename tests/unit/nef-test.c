@@ -2057,6 +2057,104 @@ static void test_groupmsg_external_area_create_6cf1317690b2(void)
 }
 
 /*
+ * Case 2b2e6a4aa637: the response to a modification of a delivery tells the AF the part of the service area it asked for that has no
+ * MBS capability, which is the part of it that the MBSF does not retain in the reduced MBS service area the MB-SMF accepted.
+ * TS 29.522 V19.7.0 clause 5.29.5.2.3: “Contains the service area without MBS capability. This attribute may be present only in MBS Group Message Delivery creation/modification responses.”
+ * TS 29.580 V19.6.0 clause 6.2.6.2.2: “Contains the MBS Distribution Session(s) for which the provided MBS Service Area was only partially accepted by the MB-SMF and the corresponding retained (reduced) MBS Service Area.”
+ */
+#define GM_T1 "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}"
+#define GM_T2 "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000002\"}"
+#define GM_T3 "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000003\"}"
+#define GM_CELL(id) "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"nrCellId\":\"" id "\"}"
+
+static void test_groupmsg_area_without_mbs_2b2e6a4aa637(void)
+{
+    cJSON *area = NULL, *kept = NULL, *got = NULL, *rep = NULL;
+    char *text = NULL, *stored = NULL, answer[512];
+    cJSON *af = cJSON_Parse(gm_request);
+
+    /* what of an area the retained area does not have: tracking areas, and cells of a tracking area that is not retained whole */
+    area = cJSON_Parse("{\"taiList\":[" GM_T1 "," GM_T2 "," GM_T3 "]}");
+    kept = cJSON_Parse("{\"taiList\":[" GM_T2 "]}");
+    got = nef_area_subtract(area, kept);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 2);
+    CHECK(got && cJSON_GetObjectItemCaseSensitive(got, "ncgiList") == NULL);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+    cJSON_Delete(kept);
+
+    area = cJSON_Parse("{\"ncgiList\":[{\"tai\":" GM_T1 ",\"cellList\":[" GM_CELL("00000001A") "," GM_CELL("00000001B") "]},"
+            "{\"tai\":" GM_T2 ",\"cellList\":[" GM_CELL("00000002A") "]}]}");
+    kept = cJSON_Parse("{\"ncgiList\":[{\"tai\":" GM_T1 ",\"cellList\":[" GM_CELL("00000001A") "]}],\"taiList\":[" GM_T2 "]}");
+    got = nef_area_subtract(area, kept);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "ncgiList")) == 1);
+    CHECK(got && cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(got, "ncgiList"), 0),
+                "cellList")) == 1);
+    CHECK_STR("00000001B", got ? cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(
+                    cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(got, "ncgiList"), 0), "cellList"), 0), "nrCellId")->valuestring : NULL);
+    cJSON_Delete(got);
+    cJSON_Delete(area);
+    cJSON_Delete(kept);
+
+    /* all of it retained: nothing is without MBS capability */
+    area = cJSON_Parse("{\"taiList\":[" GM_T1 "]}");
+    kept = cJSON_Parse("{\"taiList\":[" GM_T1 "," GM_T2 "]}");
+    CHECK(nef_area_subtract(area, kept) == NULL);
+    cJSON_Delete(area);
+    cJSON_Delete(kept);
+
+    /* the area of the modification, with the reduced area the MBSF answers for the distribution session of the delivery */
+    snprintf(answer, sizeof(answer), "{\"redMbsServAreaInfo\":{\"%s\":{\"reducedMbsServArea\":{\"taiList\":[" GM_T1 "]}}}}",
+            nef_gm_dist_key());
+    text = nef_gm_area_without_mbs("{\"mbsServArea\":{\"taiList\":[" GM_T1 "," GM_T2 "]}}", answer);
+    CHECK(text != NULL);
+    if (text) {
+        got = cJSON_Parse(text);
+        CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 1);
+        CHECK_STR("000002", cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(got, "taiList"), 0), "tac") ?
+                cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(got, "taiList"), 0), "tac")->valuestring : NULL);
+        cJSON_Delete(got);
+        cJSON_free(text);
+    }
+    /* an area of the modification in the external form is the translation */
+    text = nef_gm_area_without_mbs("{\"mbsServArea\":{\"civicAddressList\":[{\"country\":\"CH\",\"A1\":\"GE\"},{\"country\":\"CH\",\"A1\":\"VD\"}]}}",
+            answer);
+    CHECK(text != NULL);
+    if (text) {
+        got = cJSON_Parse(text);
+        CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(got, "taiList")) == 1);
+        cJSON_Delete(got);
+        cJSON_free(text);
+    }
+    /* the additional reduced areas are retained too */
+    snprintf(answer, sizeof(answer), "{\"redMbsServAreaInfo\":{\"%s\":{\"reducedMbsServArea\":{\"taiList\":[" GM_T1 "]},"
+            "\"reducedMbsServAreas\":[{\"taiList\":[" GM_T2 "]}]}}}", nef_gm_dist_key());
+    CHECK(nef_gm_area_without_mbs("{\"mbsServArea\":{\"taiList\":[" GM_T1 "," GM_T2 "]}}", answer) == NULL);
+
+    /* no reduced area for the distribution session, one for another session, no area in the modification: nothing */
+    CHECK(nef_gm_area_without_mbs("{\"mbsServArea\":{\"taiList\":[" GM_T1 "]}}", "{\"mbsUserServId\":\"x\"}") == NULL);
+    CHECK(nef_gm_area_without_mbs("{\"mbsServArea\":{\"taiList\":[" GM_T1 "]}}",
+                "{\"redMbsServAreaInfo\":{\"other\":{\"reducedMbsServArea\":{\"taiList\":[" GM_T2 "]}}}}") == NULL);
+    CHECK(nef_gm_area_without_mbs("{\"endTime\":\"2030-01-01T00:00:00Z\"}", answer) == NULL);
+    CHECK(nef_gm_area_without_mbs("{\"mbsServArea\":{\"taiList\":[" GM_T1 "]}}", NULL) == NULL);
+
+    /* the response to the AF has it, and the representation of a GET does not */
+    stored = nef_gm_stored(af);
+    text = nef_gm_af_representation_with(stored, NULL, "{\"taiList\":[" GM_T2 "]}");
+    rep = cJSON_Parse(text);
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(rep, "servAreaWithoutMbs"), "taiList")) == 1);
+    cJSON_Delete(rep);
+    cJSON_free(text);
+    text = nef_gm_af_representation(stored, NULL);
+    rep = cJSON_Parse(text);
+    CHECK(cJSON_GetObjectItemCaseSensitive(rep, "servAreaWithoutMbs") == NULL);
+    cJSON_Delete(rep);
+    cJSON_free(text);
+    cJSON_free(stored);
+    cJSON_Delete(af);
+}
+
+/*
  * A modification that gives an external service area is translated before the MBSF gets it, and an area replaces the former as a
  * whole, whatever the form of either.
  * TS 29.522 V19.7.0 clause 4.4.29.7.3: “if the AF provides an updated MBS Service Area and it is in the form of geographical area(s) or civic address(es), the NEF shall translate this information into a list of TAI(s) and/or a list of cell ID(s) before sending the updated MBS Service Area information as part of MBS User Data Ingest Session modification towards the MBSF.”
@@ -3397,6 +3495,7 @@ int main(void)
     test_groupmsg_announcement_a1c71ecc3b38();
     test_area_table_6cf1317690b2();
     test_groupmsg_external_area_create_6cf1317690b2();
+    test_groupmsg_area_without_mbs_2b2e6a4aa637();
     test_groupmsg_external_area_update_39fdac2b6ff2();
     test_groupmsg_status();
     test_location_segment();

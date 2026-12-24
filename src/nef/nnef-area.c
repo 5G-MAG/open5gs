@@ -823,6 +823,80 @@ char *nef_area_problem(nef_area_cover_e cover, cJSON *reduced)
     return text;
 }
 
+/* Whether \p list (an array, or NULL) has an item that is the same as \p entry */
+static bool list_has(cJSON *list, cJSON *entry)
+{
+    cJSON *have = NULL;
+
+    cJSON_ArrayForEach(have, list) {
+        if (cJSON_Compare(have, entry, 1))
+            return true;
+    }
+
+    return false;
+}
+
+/* Whether \p retained has the \p cell of the tracking area \p tai (in a list of cells of it, or as the tracking area itself) */
+static bool cell_retained(cJSON *retained, cJSON *tai, cJSON *cell)
+{
+    cJSON *have = NULL;
+
+    if (list_has(item(retained, "taiList"), tai))
+        return true;
+    cJSON_ArrayForEach(have, item(retained, "ncgiList")) {
+        if (cJSON_Compare(item(have, "tai"), tai, 1) && list_has(item(have, "cellList"), cell))
+            return true;
+    }
+
+    return false;
+}
+
+cJSON *nef_area_subtract(cJSON *area, cJSON *retained)
+{
+    cJSON *out = cJSON_CreateObject(), *tais = NULL, *cells = NULL, *entry = NULL, *cell = NULL;
+
+    ogs_assert(out);
+    cJSON_ArrayForEach(entry, item(area, "taiList")) {
+        if (list_has(item(retained, "taiList"), entry))
+            continue;
+        if (!tais) {
+            tais = cJSON_CreateArray();
+            ogs_assert(tais);
+            cJSON_AddItemToObject(out, "taiList", tais);
+        }
+        cJSON_AddItemToArray(tais, cJSON_Duplicate(entry, 1));
+    }
+    cJSON_ArrayForEach(entry, item(area, "ncgiList")) {
+        cJSON *tai = item(entry, "tai"), *left = NULL;
+
+        cJSON_ArrayForEach(cell, item(entry, "cellList")) {
+            if (cell_retained(retained, tai, cell))
+                continue;
+            if (!left) {
+                left = cJSON_CreateObject();
+                ogs_assert(left);
+                cJSON_AddItemToObject(left, "tai", cJSON_Duplicate(tai, 1));
+                cJSON_AddItemToObject(left, "cellList", cJSON_CreateArray());
+            }
+            cJSON_AddItemToArray(item(left, "cellList"), cJSON_Duplicate(cell, 1));
+        }
+        if (left) {
+            if (!cells) {
+                cells = cJSON_CreateArray();
+                ogs_assert(cells);
+                cJSON_AddItemToObject(out, "ncgiList", cells);
+            }
+            cJSON_AddItemToArray(cells, left);
+        }
+    }
+    if (!tais && !cells) {
+        cJSON_Delete(out);
+        return NULL;
+    }
+
+    return out;
+}
+
 bool nef_area_first_tai(cJSON *area, ogs_5gs_tai_t *tai)
 {
     cJSON *internal = NULL, *x = NULL;

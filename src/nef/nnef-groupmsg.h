@@ -59,6 +59,14 @@ char *nef_gm_stored_patched(const char *stored_text, cJSON *patch);
 char *nef_gm_stored(cJSON *af);
 /* The MbsGroupMsgDel for the AF from the representation \p stored_text and what the MBSF answered to the ingest session (may be NULL) */
 char *nef_gm_af_representation(const char *stored_text, const char *ingest_text);
+/* The same with the service area without MBS capability \p unserved_text (JSON text of an MbsServArea, NULL for none) of a creation or modification response */
+char *nef_gm_af_representation_with(const char *stored_text, const char *ingest_text, const char *unserved_text);
+/*
+ * The part of the MBS service area of the modification \p patch_text (the area of a creation, if it is the representation) that the
+ * MBSF did not retain in the answer \p mbsf_answer (the reduced area of the distribution session of the delivery), as the JSON text of
+ * an MbsServiceArea; NULL if the patch has no area, the MBSF reduced none or everything was retained.
+ */
+char *nef_gm_area_without_mbs(const char *patch_text, const char *mbsf_answer);
 
 /* The MBSUserService for the MBSF for the group \p ext_group_id, from the configuration \p conf */
 char *nef_gm_build_user_service(const nef_group_msg_conf_t *conf, const char *ext_group_id);

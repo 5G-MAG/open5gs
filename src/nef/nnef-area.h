@@ -75,6 +75,13 @@ typedef enum {
 nef_area_cover_e nef_area_select_mb_smf(cJSON *area, ogs_sbi_nf_instance_t *const *candidates, int num, int *selected,
         cJSON **reduced);
 
+/*
+ * What of the internal MbsServiceArea \p area the internal area \p retained does not have, as a new MbsServiceArea: the tracking
+ * areas it does not list, and the cells of a tracking area that \p retained does not list as a whole and does not have them of;
+ * NULL if nothing is left.
+ */
+cJSON *nef_area_subtract(cJSON *area, cJSON *retained);
+
 /* The first TAI of \p area (in either form, an external one translated); false if it has none */
 bool nef_area_first_tai(cJSON *area, ogs_5gs_tai_t *tai);
 

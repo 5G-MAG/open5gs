@@ -258,21 +258,73 @@ char *nef_gm_stored(cJSON *af)
 }
 
 /*
- * The representation of the created resource carries the announcement of the MBS User Service when the MBSF returned one.
+ * The representation of the created resource carries the announcement of the MBS User Service when the MBSF returned one, and the
+ * response to a creation or a modification the service area without MBS capability when there is some.
  * Basis: 3GPP TS 29.522 V19.7.0, clause 5.29.5.2.3.
  */
-char *nef_gm_af_representation(const char *stored_text, const char *ingest_text)
+char *nef_gm_af_representation_with(const char *stored_text, const char *ingest_text, const char *unserved_text)
 {
-    cJSON *doc = cJSON_Parse(stored_text), *ingest = ingest_text ? cJSON_Parse(ingest_text) : NULL, *anmt = NULL;
+    cJSON *doc = cJSON_Parse(stored_text), *ingest = ingest_text ? cJSON_Parse(ingest_text) : NULL, *anmt = NULL, *unserved = NULL;
     char *text = NULL;
 
     ogs_assert(doc);
     anmt = item(ingest, "mbsUserServiceAnmt");
     if (cJSON_IsObject(anmt))
         cJSON_AddItemToObject(doc, "mbsUserServAnmt", cJSON_Duplicate(anmt, 1));
+    unserved = unserved_text ? cJSON_Parse(unserved_text) : NULL;
+    if (cJSON_IsObject(unserved))
+        cJSON_AddItemToObject(doc, "servAreaWithoutMbs", unserved);
+    else
+        cJSON_Delete(unserved);
     text = print(doc);
     cJSON_Delete(doc);
     cJSON_Delete(ingest);
+
+    return text;
+}
+
+char *nef_gm_af_representation(const char *stored_text, const char *ingest_text)
+{
+    return nef_gm_af_representation_with(stored_text, ingest_text, NULL);
+}
+
+/*
+ * The service area without MBS capability is what of the area the AF asked for the MBSF did not retain: the MB-SMF accepted the
+ * area only in part and the MBSF answered the reduced area it retained for the distribution session of the delivery. The
+ * specification gives no other way to derive it.
+ * Basis: 3GPP TS 29.522 V19.7.0, clause 5.29.5.2.3.
+ */
+char *nef_gm_area_without_mbs(const char *patch_text, const char *mbsf_answer)
+{
+    cJSON *patch = patch_text ? cJSON_Parse(patch_text) : NULL, *answer = mbsf_answer ? cJSON_Parse(mbsf_answer) : NULL;
+    cJSON *reduced = item(item(answer, "redMbsServAreaInfo"), DIST_KEY), *without = NULL, *part = NULL, *left = NULL;
+    char *text = NULL;
+
+    if (cJSON_IsObject(reduced) && item(patch, "mbsServArea"))
+        without = nef_area_internal(item(patch, "mbsServArea"));
+    if (without && !cJSON_IsObject(item(reduced, "reducedMbsServArea")) && !cJSON_IsArray(item(reduced, "reducedMbsServAreas"))) {
+        /* the answer names no area that was retained */
+        cJSON_Delete(without);
+        without = NULL;
+    }
+    if (without) {
+        left = nef_area_subtract(without, item(reduced, "reducedMbsServArea"));
+        cJSON_Delete(without);
+        without = left;
+        cJSON_ArrayForEach(part, item(reduced, "reducedMbsServAreas")) {
+            if (!without)
+                break;
+            left = nef_area_subtract(without, part);
+            cJSON_Delete(without);
+            without = left;
+        }
+    }
+    if (without) {
+        text = print(without);
+        cJSON_Delete(without);
+    }
+    cJSON_Delete(patch);
+    cJSON_Delete(answer);
 
     return text;
 }
@@ -711,9 +763,9 @@ static void set_string(char **dst, const char *value)
     *dst = value ? ogs_strdup(value) : NULL;
 }
 
-static void send_representation(ogs_sbi_stream_t *stream, int status, nef_res_t *res, const char *location)
+static void send_representation(ogs_sbi_stream_t *stream, int status, nef_res_t *res, const char *location, const char *unserved)
 {
-    char *text = nef_gm_af_representation(res->body, res->ing_text);
+    char *text = nef_gm_af_representation_with(res->body, res->ing_text, unserved);
 
     nef_relay_send(stream, status, NULL, location, text);
     cJSON_free(text);
@@ -811,10 +863,10 @@ static void handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, 
 }
 
 /* The changes of the AF are applied to the representation of the delivery, and the AF is answered with it */
-static void apply_update(nef_res_t *res, ogs_sbi_stream_t *stream)
+static void apply_update(nef_res_t *res, ogs_sbi_stream_t *stream, const char *mbsf_answer)
 {
     cJSON *patch = cJSON_Parse(res->pending_body), *uri = item(patch, "notifUri");
-    char *text = NULL;
+    char *text = NULL, *unserved = mbsf_answer ? nef_gm_area_without_mbs(res->pending_body, mbsf_answer) : NULL;
 
     ogs_assert(patch);
     if (cJSON_IsString(uri))
@@ -825,7 +877,9 @@ static void apply_update(nef_res_t *res, ogs_sbi_stream_t *stream)
     cJSON_Delete(patch);
     set_string(&res->pending_body, NULL);
     res->phase = GM_NONE;
-    send_representation(stream, OGS_SBI_HTTP_STATUS_OK, res, NULL);
+    send_representation(stream, OGS_SBI_HTTP_STATUS_OK, res, NULL, unserved);
+    if (unserved)
+        cJSON_free(unserved);
 }
 
 static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_sbi_request_t *request)
@@ -870,7 +924,7 @@ static void handle_update(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_mess
         return;
     }
 
-    apply_update(res, stream);
+    apply_update(res, stream, NULL);
 }
 
 static void collection_get(ogs_sbi_stream_t *stream)
@@ -922,7 +976,7 @@ void nef_groupmsg_handle_request(ogs_sbi_stream_t *stream, ogs_sbi_message_t *me
         } else if (!nef_af_is_authorized(res->af_id)) {
             send_error(stream, message, OGS_SBI_HTTP_STATUS_FORBIDDEN, "AF not authorized", NULL, NULL);
         } else if (!strcmp(method, OGS_SBI_HTTP_METHOD_GET)) {
-            send_representation(stream, OGS_SBI_HTTP_STATUS_OK, res, NULL);
+            send_representation(stream, OGS_SBI_HTTP_STATUS_OK, res, NULL, NULL);
         } else if (res->phase != GM_NONE) {
             /* one operation at a time on a delivery */
             send_error(stream, message, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, "An operation on the delivery is in progress", NULL,
@@ -977,11 +1031,13 @@ static bool created(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t
 /* The delivery is provisioned at the MBSF: the AF is answered with its representation */
 static void finish_creation(nef_res_t *res, ogs_sbi_stream_t *stream)
 {
-    char *location = nef_uri_of(stream, res->res_id);
+    char *location = nef_uri_of(stream, res->res_id), *unserved = nef_gm_area_without_mbs(res->body, res->ing_text);
 
     res->phase = GM_NONE;
-    send_representation(stream, OGS_SBI_HTTP_STATUS_CREATED, res, location);
+    send_representation(stream, OGS_SBI_HTTP_STATUS_CREATED, res, location, unserved);
     ogs_free(location);
+    if (unserved)
+        cJSON_free(unserved);
 }
 
 void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
@@ -1077,7 +1133,7 @@ void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
             nef_relay_producer_error(stream, response);
             break;
         }
-        /* the announcement the MBSF returned may be in the answer to the AF */
+        /* the announcement the MBSF returned may be in the answer to the AF, and the area it reduced */
         {
             char *merged = nef_gm_with_announcement(res->ing_text, content);
 
@@ -1086,7 +1142,7 @@ void nef_groupmsg_handle_response(nef_res_t *res, ogs_sbi_stream_t *stream, ogs_
                 cJSON_free(merged);
             }
         }
-        apply_update(res, stream);
+        apply_update(res, stream, content);
         break;
 
     case GM_DELETE_ING:
