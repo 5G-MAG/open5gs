@@ -139,6 +139,13 @@ typedef struct amf_context_s {
      * unless configured: the failures are notified. */
     bool            mbs_n2_failure_list_in_response;
 
+    /* amf.mbs.gnb_ids_without_mbs: the gNB IDs of the NG-RAN nodes that do not support MBS, by configuration. A multicast
+     * session reaches the UEs that these nodes serve by a Paging message for each UE instead of a Multicast Group Paging
+     * (TS 23.247 V19.3.0, clause 7.2.5.2). NG Setup does not say whether a node supports MBS, so none unless configured. */
+#define AMF_MAX_NUM_OF_GNB_WITHOUT_MBS 256
+    uint32_t        mbs_gnb_id_without_mbs[AMF_MAX_NUM_OF_GNB_WITHOUT_MBS];
+    int             mbs_num_of_gnb_without_mbs;
+
     /* Generator for unique identification */
     uint64_t        amf_ue_ngap_id; /* amf_ue_ngap_id generator */
 
@@ -1526,6 +1533,8 @@ int amf_find_served_tai(ogs_5gs_tai_t *nr_tai);
  * that the Registration Accept gives. At most \p max are written to \p out; returns their number, -1 when no served TAI
  * holds \p nr_tai. */
 int amf_registration_area_tais(const ogs_5gs_tai_t *nr_tai, ogs_5gs_tai_t *out, int max);
+/* Whether \p gnb is one of the NG-RAN nodes that the configuration says do not support MBS (amf.mbs.gnb_ids_without_mbs) */
+bool amf_gnb_without_mbs(const amf_gnb_t *gnb);
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai);
 

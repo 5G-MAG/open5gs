@@ -640,7 +640,34 @@ int amf_context_parse_config(void)
                             self.mbs_report_ng_ran_failure = ogs_yaml_iter_bool(&mbs_iter);
                         else if (!strcmp(mbs_key, "n2_failure_list_in_response"))
                             self.mbs_n2_failure_list_in_response = ogs_yaml_iter_bool(&mbs_iter);
-                        else if (!strcmp(mbs_key, "restoration")) {
+                        else if (!strcmp(mbs_key, "gnb_ids_without_mbs")) {
+                            ogs_yaml_iter_t id_array;
+
+                            ogs_yaml_iter_recurse(&mbs_iter, &id_array);
+                            do {
+                                const char *v = NULL;
+                                char *end = NULL;
+                                unsigned long id;
+
+                                if (ogs_yaml_iter_type(&id_array) == YAML_SEQUENCE_NODE) {
+                                    if (!ogs_yaml_iter_next(&id_array))
+                                        break;
+                                }
+                                v = ogs_yaml_iter_value(&id_array);
+                                id = (v && *v && *v != '-') ? strtoul(v, &end, 0) : 0;
+                                if (!v || !*v || *v == '-' || *end || id > UINT32_MAX) {
+                                    ogs_error("Invalid amf.mbs.gnb_ids_without_mbs entry `%s` in '%s': a gNB ID",
+                                            v ? v : "", ogs_app()->file);
+                                    return OGS_ERROR;
+                                }
+                                if (self.mbs_num_of_gnb_without_mbs >= AMF_MAX_NUM_OF_GNB_WITHOUT_MBS) {
+                                    ogs_error("amf.mbs.gnb_ids_without_mbs in '%s' has more than %d entries",
+                                            ogs_app()->file, AMF_MAX_NUM_OF_GNB_WITHOUT_MBS);
+                                    return OGS_ERROR;
+                                }
+                                self.mbs_gnb_id_without_mbs[self.mbs_num_of_gnb_without_mbs++] = (uint32_t)id;
+                            } while (ogs_yaml_iter_type(&id_array) == YAML_SEQUENCE_NODE);
+                        } else if (!strcmp(mbs_key, "restoration")) {
                             const char *v = ogs_yaml_iter_value(&mbs_iter);
 
                             if (v && !strcmp(v, "amf"))
@@ -3228,6 +3255,18 @@ int amf_find_served_tai(ogs_5gs_tai_t *nr_tai)
     return -1;
 }
 
+bool amf_gnb_without_mbs(const amf_gnb_t *gnb)
+{
+    int i;
+
+    ogs_assert(gnb);
+
+    for (i = 0; i < self.mbs_num_of_gnb_without_mbs; i++)
+        if (self.mbs_gnb_id_without_mbs[i] == gnb->gnb_id)
+            return true;
+    return false;
+}
+
 int amf_registration_area_tais(const ogs_5gs_tai_t *nr_tai, ogs_5gs_tai_t *out, int max)
 {
     ogs_5gs_tai_t tai;
@@ -4143,7 +4182,7 @@ bool amf_mbs_context_area_sessions_taken(const amf_mbs_context_t *amf_mbs_contex
     ogs_assert(items);
 
     ogs_list_for_each(&self.amf_mbs_context_list, other) {
-        if (other == amf_mbs_context || other->standby ||
+        if (other == amf_mbs_context ||
                 !amf_mbs_session_id_same(&other->tmgi, other->nid, &amf_mbs_context->tmgi, amf_mbs_context->nid))
             continue;
         ogs_list_for_each(items, item) {

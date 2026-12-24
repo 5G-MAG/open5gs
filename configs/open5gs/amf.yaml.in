@@ -323,9 +323,15 @@ amf:
 #    of the list of the MB-SMF that it cannot reach, an NG-RAN node that answered with a failure before the first success)
 #    are the failureList of that answer instead of a Notify request (TS 29.518 clause 5.7.2.2 allows either). A failure
 #    that comes after the answer is always notified. Default: false (the failures are notified).
+#
+#  o Multicast MBS sessions: the gNB IDs of the NG-RAN nodes that do not support MBS. NG Setup does not say whether a node does,
+#    so the AMF goes by this list (TS 23.247 clause 7.2.5.2): a node on it gets a Paging message for each CM-IDLE UE of
+#    the session that it serves (TS 23.502 clause 4.2.3.3) instead of the Multicast Group Paging. Numbers, decimal or
+#    0x hexadecimal. Default: none (every node gets the Multicast Group Paging).
 #  mbs:
 #    report_required_release: true
 #    restoration: amf
 #    reestablish_after: 60    # an example, not a default
 #    report_ng_ran_failure: true
 #    n2_failure_list_in_response: true
+#    gnb_ids_without_mbs: [ 1, 0x2a ]    # an example, not a default

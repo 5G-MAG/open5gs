@@ -5533,15 +5533,47 @@ static bool gnb_serves_one_of(const amf_gnb_t *gnb, const ogs_5gs_tai_t *tais, i
 }
 
 /*
- * The Multicast Group Paging goes to the NG-RAN nodes that declared a TA of the paging area at NG Setup, PLMN and TAC together,
- * which is how ngap_send_paging() resolves the paging area of a single UE. OGS_NOTFOUND when no gNB is in it.
+ * The Paging of one UE to \p gnb, a node that does not support MBS: the TAIs of the paging area of the UE are its TAI list.
+ * Basis: 3GPP TS 23.502 V19.10.0, clause 4.2.3.3.
+ */
+static bool page_ue_of_node_without_mbs(amf_gnb_t *gnb, const amf_mt_paging_t *paging, const struct amf_mt_paging_ue_s *record)
+{
+    ogs_5gs_tai_t tais[NGAP_maxnoofTAIforPaging];
+    amf_ue_t *amf_ue = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    int i, num_of_tai = 0;
+
+    amf_ue = amf_ue_find_by_id(record->amf_ue_id);
+    if (!amf_ue)
+        return false;
+
+    for (i = 0; i < record->ue.num_of_tai_index && num_of_tai < NGAP_maxnoofTAIforPaging; i++)
+        tais[num_of_tai++] = paging->tai[record->tai_index[i]];
+    if (!gnb_serves_one_of(gnb, tais, num_of_tai))
+        return false;
+
+    pkbuf = ngap_build_paging_to_tais(amf_ue, tais, num_of_tai);
+    if (!pkbuf) {
+        ogs_error("ngap_build_paging_to_tais() failed");
+        return false;
+    }
+    amf_metrics_inst_global_inc(AMF_METR_GLOB_CTR_MM_PAGING_5G_REQ);
+    if (mbs_comm_ngap_sender(gnb, pkbuf) != OGS_OK) {
+        ogs_error("Multicast Group Paging: the Paging of [%s] could not be sent to the gNB [%d]", amf_ue->supi, gnb->gnb_id);
+        return false;
+    }
+    return true;
+}
+
+/*
+ * A node of the paging area gets the Multicast Group Paging, or a Paging of each UE if the configuration says it has no MBS.
  * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.5.2.
  */
 int amf_namf_mt_page(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging)
 {
     ogs_pkbuf_t *group = NULL;
     amf_gnb_t *gnb = NULL;
-    int sent = 0;
+    int sent = 0, i;
 
     ogs_assert(tmgi);
     ogs_assert(paging);
@@ -5557,6 +5589,16 @@ int amf_namf_mt_page(const ogs_tmgi_t *tmgi, const amf_mt_paging_t *paging)
 
         if (!gnb_serves_one_of(gnb, paging->tai, paging->num))
             continue;
+
+        if (amf_gnb_without_mbs(gnb)) {
+            bool paged = false;
+
+            for (i = 0; i < paging->num_of_ue; i++)
+                paged |= page_ue_of_node_without_mbs(gnb, paging, &paging->ues[i]);
+            if (paged)
+                sent++;
+            continue;
+        }
 
         /* the sender takes the buffer it is given, so each gNB needs its own copy; the message itself is freed once */
         copy = ogs_pkbuf_copy(group);

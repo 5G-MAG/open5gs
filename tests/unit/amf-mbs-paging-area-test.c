@@ -4,8 +4,8 @@
  * area when the request has one.
  *
  * Cases of board 84: 39471c6a373a (the paging area covers all the registration areas of the CM-IDLE UEs and is restricted to
- * the MBS service area; the message gives the UE list and the MBS service area), 3c701f1a66af (mbsServiceArea), 4e66f3395c59
- * (mbsServiceAreaInfoList).
+ * the MBS service area; the message gives the UE list and the MBS service area; a node without MBS is paged for each UE),
+ * 3c701f1a66af (mbsServiceArea), 4e66f3395c59 (mbsServiceAreaInfoList).
  *
  * Self-contained (its own main): `meson test amf-mbs-paging-area`.
  */
@@ -39,6 +39,8 @@ static const char *test_config =
     "  max:\n"
     "    ue: 64\n"
     "amf:\n"
+    "  mbs:\n"
+    "    gnb_ids_without_mbs: [ 7, 0x10 ]\n"
     "  sbi:\n"
     "    server:\n"
     "      - address: 127.0.0.5\n"
@@ -541,6 +543,147 @@ static void test_39471c6a373a_the_group_paging_gives_the_mbs_service_area(void)
     remove_gnb(gnb);
 }
 
+/* A registered UE with the 5G-TMSI \p m_tmsi, last seen in the TA with the TAC \p tac, on an NG connection of \p gnb */
+static amf_ue_t *add_ue(amf_gnb_t *gnb, uint64_t ran_ue_ngap_id, uint32_t m_tmsi, uint32_t tac)
+{
+    ran_ue_t *ran_ue = ran_ue_add(gnb, ran_ue_ngap_id);
+    amf_ue_t *amf_ue = NULL;
+
+    ogs_assert(ran_ue);
+    amf_ue = amf_ue_add(ran_ue);
+    ogs_assert(amf_ue);
+    amf_ue->current.guti.m_tmsi = m_tmsi;
+    amf_ue->nr_tai = make_tai(tac);
+    return amf_ue;
+}
+
+static void remove_ue(amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+    amf_ue_remove(amf_ue);
+    if (ran_ue)
+        ran_ue_remove(ran_ue);
+}
+
+/* The procedure code of the NGAP message \p pkbuf, -1 if it is not an initiating message; the TACs of the TAI list of a Paging */
+static int paging_procedure(ogs_pkbuf_t *pkbuf, int *num_of_tai, uint32_t *m_tmsi)
+{
+    NGAP_NGAP_PDU_t pdu;
+    int procedure = -1, i;
+
+    memset(&pdu, 0, sizeof(pdu));
+    if (ogs_ngap_decode(&pdu, pkbuf) != OGS_OK)
+        return -1;
+    if (pdu.present == NGAP_NGAP_PDU_PR_initiatingMessage) {
+        procedure = pdu.choice.initiatingMessage->procedureCode;
+        if (procedure == NGAP_ProcedureCode_id_Paging) {
+            NGAP_Paging_t *paging = pdu.choice.initiatingMessage->value.choice.Paging;
+
+            for (i = 0; i < OGS_ASN_LIST_COUNT(paging->protocolIEs); i++) {
+                NGAP_PagingIEs_t *ie = OGS_ASN_LIST_GET(paging->protocolIEs, i);
+
+                if (ie->id == NGAP_ProtocolIE_ID_id_TAIListForPaging)
+                    *num_of_tai = ie->value.choice.TAIListForPaging->list.count;
+                else if (ie->id == NGAP_ProtocolIE_ID_id_UEPagingIdentity)
+                    ogs_asn_OCTET_STRING_to_uint32(
+                            &ie->value.choice.UEPagingIdentity->choice.fiveG_S_TMSI->fiveG_TMSI, m_tmsi);
+            }
+        }
+    }
+    ogs_ngap_free(&pdu);
+    return procedure;
+}
+
+/*
+ * TS 23.247 V19.3.0 clause 7.2.5.2: "If the AMF knows that the NG-RAN node(s) do not support MBS based on configuration, the AMF sends
+ * Paging message(s) to the NG-RAN node(s) per UE as described in step 4b in clause 4.2.3.3 of TS 23.502 [6]."
+ *
+ * TS 23.502 V19.10.0 clause 4.2.3.3: "the AMF sends a Paging message (NAS ID for paging, Registration Area list, Paging DRX length,
+ * Paging Priority, access associated to the PDU Session, Enhanced Coverage Restricted information, WUS Assistance Information) to
+ * (R)AN node(s) belonging to the Registration Area(s) in which the UE is registered"
+ */
+static void test_39471c6a373a_a_node_without_mbs_is_paged_for_each_ue(void)
+{
+    static const uint32_t tacs_mbs[] = { 1, 2, 3, 10 }, tacs_plain[] = { 3, 10 };
+    ogs_tmgi_t tmgi;
+    OpenAPI_enable_group_reachability_req_data_t *request = request_from(NULL);
+    amf_mt_paging_t *paging = amf_namf_mt_paging_create(request, 1024);
+    amf_gnb_t *with_mbs = add_gnb(1, 4, tacs_mbs), *without = add_gnb(7, 2, tacs_plain), *without_hex = add_gnb(0x10, 1, tacs_plain);
+    ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
+    amf_gnb_t *ue_gnb = NULL;
+    amf_ue_t *a, *b;
+    ogs_5gs_tai_t tai;
+    int i, to_without = 0, to_without_hex = 0, to_with = 0, groups = 0, groups_to_plain = 0, pagings = 0;
+    int num_of_tai[8];
+    uint32_t m_tmsi[8];
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"000001";
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+
+    /* the UEs are on the connection of a node that serves no TA of the paging */
+    addr->ogs_sa_family = AF_INET;
+    addr->ogs_sin_port = htobe16(1001);
+    ue_gnb = amf_gnb_add(ogs_sock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), addr);
+    ogs_assert(ue_gnb);
+    ue_gnb->max_num_of_ostreams = 2;
+    a = add_ue(ue_gnb, 1, 0x1111, 2);
+    b = add_ue(ue_gnb, 2, 0x2222, 10);
+
+    CHECK(!amf_gnb_without_mbs(with_mbs) && amf_gnb_without_mbs(without) && amf_gnb_without_mbs(without_hex));
+
+    tai = make_tai(2);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &tai, a->current.guti.m_tmsi, a->id));
+    tai = make_tai(10);
+    CHECK(amf_namf_mt_paging_add_ue(paging, &tai, b->current.guti.m_tmsi, b->id));
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+    CHECK(amf_namf_mt_page(&tmgi, paging) == OGS_OK);
+
+    /* a node that supports MBS gets the Multicast Group Paging, the nodes that do not get a Paging for each UE of their TAs */
+    for (i = 0; i < num_sent; i++) {
+        int n = 0;
+        uint32_t t = 0;
+        int procedure = paging_procedure(sent[i].pkbuf, &n, &t);
+
+        if (procedure == NGAP_ProcedureCode_id_MulticastGroupPaging) {
+            if (sent[i].gnb == with_mbs)
+                groups++;
+            else
+                groups_to_plain++;
+        } else if (procedure == NGAP_ProcedureCode_id_Paging) {
+            if (sent[i].gnb == without)
+                to_without++;
+            else if (sent[i].gnb == without_hex)
+                to_without_hex++;
+            else if (sent[i].gnb == with_mbs)
+                to_with++;
+            if (pagings < 8) {
+                num_of_tai[pagings] = n;
+                m_tmsi[pagings] = t;
+            }
+            pagings++;
+        }
+    }
+    CHECK(groups == 1 && groups_to_plain == 0 && to_with == 0);
+    /* the node of TACs 3 and 10 has both UEs, the node of TAC 3 the one that is registered in TACs 1, 2 and 3 */
+    CHECK(to_without == 2 && to_without_hex == 1 && pagings == 3);
+    /* the Registration Area list of the Paging of a UE: TACs 1, 2 and 3 for the UE last seen in 2, TAC 10 for the other */
+    CHECK(pagings == 3 && m_tmsi[0] == 0x1111 && num_of_tai[0] == 3 && m_tmsi[1] == 0x2222 && num_of_tai[1] == 1 &&
+            m_tmsi[2] == 0x1111 && num_of_tai[2] == 3);
+    forget_sent();
+
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    amf_namf_mt_paging_free(paging);
+    OpenAPI_enable_group_reachability_req_data_free(request);
+    remove_ue(a);
+    remove_ue(b);
+    amf_gnb_remove(ue_gnb);
+    remove_gnb(with_mbs);
+    remove_gnb(without);
+    remove_gnb(without_hex);
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -553,6 +696,7 @@ int main(void)
     test_4e66f3395c59_paging_area_is_inside_the_areas_of_the_list();
     test_39471c6a373a_the_group_paging_lists_the_ues_of_each_paging_area();
     test_39471c6a373a_the_group_paging_gives_the_mbs_service_area();
+    test_39471c6a373a_a_node_without_mbs_is_paged_for_each_ue();
 
     amf_context_final();
     ogs_sbi_context_final();

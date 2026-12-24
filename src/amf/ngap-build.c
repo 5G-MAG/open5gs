@@ -2506,6 +2506,12 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_release_command(
 
 ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue)
 {
+    ogs_assert(amf_ue);
+    return ngap_build_paging_to_tais(amf_ue, &amf_ue->nr_tai, 1);
+}
+
+ogs_pkbuf_t *ngap_build_paging_to_tais(amf_ue_t *amf_ue, ogs_5gs_tai_t *tais, int num_of_tai)
+{
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
     NGAP_Paging_t *Paging = NULL;
@@ -2520,8 +2526,11 @@ ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue)
     NGAP_TAIListForPaging_t *TAIList = NULL;
     NGAP_TAIListForPagingItem_t *TAIItem = NULL;
     NGAP_TAI_t *tAI = NULL;
+    int i;
 
     ogs_assert(amf_ue);
+    ogs_assert(tais);
+    ogs_assert(num_of_tai > 0);
     ogs_debug("Paging");
 
     memset(&pdu, 0, sizeof (NGAP_NGAP_PDU_t));
@@ -2580,13 +2589,17 @@ ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue)
     ogs_assert(TAIList);
     ie->value.choice.TAIListForPaging = TAIList;
 
-    TAIItem = CALLOC(1, sizeof(NGAP_TAIListForPagingItem_t));
-    ASN_SEQUENCE_ADD(&TAIList->list, TAIItem);
+    /* at most maxnoofTAIforPaging TAIs (TS 38.413 V19.4.0 cl. 9.2.4.1), the first ones of the registration area */
+    for (i = 0; i < num_of_tai && i < NGAP_maxnoofTAIforPaging; i++) {
+        TAIItem = CALLOC(1, sizeof(NGAP_TAIListForPagingItem_t));
+        ogs_assert(TAIItem);
+        ASN_SEQUENCE_ADD(&TAIList->list, TAIItem);
 
-    tAI = CALLOC(1, sizeof(*tAI));
-    ogs_assert(tAI);
-    TAIItem->tAI = tAI;
-    ogs_ngap_5gs_tai_to_ASN(&amf_ue->nr_tai, tAI);
+        tAI = CALLOC(1, sizeof(*tAI));
+        ogs_assert(tAI);
+        TAIItem->tAI = tAI;
+        ogs_ngap_5gs_tai_to_ASN(&tais[i], tAI);
+    }
 
     return ogs_ngap_encode(&pdu);
 }
