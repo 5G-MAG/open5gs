@@ -21,6 +21,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-build.h"
+#include "namf-handler.h"
 #include "mbs-nas.h"
 #include "mbs-join.h"
 
@@ -647,6 +648,59 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
     smf_mbs_nas_session_info_list_free(mbs_list);
 }
 
+/* Whether the SMF accepted a join or a leave of the container, which the NG-RAN is then to be told */
+static bool mbs_joins_or_leaves_accepted(ogs_list_t *mbs_list)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    ogs_list_for_each(mbs_list, info) {
+        if (info->accepted)
+            return true;
+    }
+
+    return false;
+}
+
+/* [Implementation-defined] Jaime (UPV): a UE that joins an active MBS session without user plane gets it now: the NG-RAN takes
+ * the joined MBS sessions of a PDU session with its user plane, and no clause activates it after a join (TS 23.247 V19.3.0
+ * clause 7.2.5.2 is for the activation of the MBS session) */
+static void activate_user_plane_for_joined(smf_sess_t *sess)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED)
+        return;
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        if (mbs_sess->activity_status == OpenAPI_mbs_session_activity_status_ACTIVE &&
+                smf_mbs_sess_has_joined_ue(mbs_sess, sess->id)) {
+            smf_namf_comm_activate_user_plane(sess);
+            return;
+        }
+    }
+}
+
+/* N2 SM information (NULL: none) only goes to an NG-RAN that holds the PDU session: TS 38.413 V19.4.0 clause 8.2.3.4: "If the
+ * NG-RAN node receives a PDU SESSION RESOURCE MODIFY REQUEST message containing some PDU Session ID IEs (in the PDU Session
+ * Resource Modify Request List IE) that the NG-RAN node does not recognize, the NG-RAN node shall report the corresponding
+ * invalid PDU sessions as failed in the PDU SESSION RESOURCE MODIFY RESPONSE message with an appropriate cause value." */
+void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *n1smbuf,
+        ogs_pkbuf_t *n2smbuf, ogs_list_t *mbs_list)
+{
+    ogs_assert(sess);
+    ogs_assert(stream);
+    ogs_assert(n1smbuf);
+
+    if (n2smbuf && sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED) {
+        ogs_pkbuf_free(n2smbuf);
+        n2smbuf = NULL;
+    }
+    smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream, n1smbuf,
+            n2smbuf ? OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ : OpenAPI_n2_sm_info_type_NULL, n2smbuf);
+
+    gsm_mbs_joins_and_leaves_apply(sess, mbs_list, true);
+    activate_user_plane_for_joined(sess);
+}
+
 int gsm_handle_pdu_session_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_nas_5gs_pdu_session_modification_request_t *
@@ -980,7 +1034,7 @@ int gsm_handle_pdu_session_modification_request(
          * [Implementation-defined] Jaime (UPV): step 4 rejects the join of an MBS session with a PDU Session
          * Modification Reject, which answers the whole request, and does not say what happens to the other MBS
          * sessions of it: one join that is not authorized rejects them all. */
-        ogs_pkbuf_t *n2smbuf;
+        ogs_pkbuf_t *n2smbuf = NULL;
 
         if (any_join_unauthorized) {
             n1smbuf = gsm_build_pdu_session_modification_reject(sess,
@@ -1020,15 +1074,11 @@ int gsm_handle_pdu_session_modification_request(
                 sess, &mbs_nas_session_info_list);
         ogs_assert(n1smbuf);
 
-        n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(
-                &mbs_nas_session_info_list);
-        ogs_assert(n2smbuf);
-
-        smf_sbi_send_sm_context_updated_data_n1_n2_message(
-                sess, stream, n1smbuf,
-                OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
-
-        gsm_mbs_joins_and_leaves_apply(sess, mbs_list, true);
+        if (mbs_joins_or_leaves_accepted(mbs_list)) {
+            n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(mbs_list);
+            ogs_assert(n2smbuf);
+        }
+        gsm_send_pdu_session_modification_command(sess, stream, n1smbuf, n2smbuf, mbs_list);
 
         return OGS_OK;
     }

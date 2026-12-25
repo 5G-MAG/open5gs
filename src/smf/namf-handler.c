@@ -982,7 +982,9 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
             return;
         }
 
-        param.n2smbuf = joined_mbs_session_modify_transfer(mbs_sess);
+        /* the NG-RAN holds no PDU session without user plane */
+        if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED)
+            param.n2smbuf = joined_mbs_session_modify_transfer(mbs_sess);
 
         ogs_info("[%d] MBS service area update: PDU Session Modification sent", sess->psi);
         smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);

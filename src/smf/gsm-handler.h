@@ -52,6 +52,10 @@ int gsm_handle_pdu_session_modification_request(
  * (mbs-nas.h), or only the leaves (joins false); the container is freed */
 void gsm_mbs_joins_and_leaves_apply(
         smf_sess_t *sess, ogs_list_t *mbs_list, bool joins);
+/* Answers a PDU SESSION MODIFICATION REQUEST with the PDU SESSION MODIFICATION COMMAND \p n1smbuf and the PDU Session Resource
+ * Modify Request Transfer \p n2smbuf (NULL: none), and applies the joins and the leaves of \p mbs_list, which is freed */
+void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *n1smbuf,
+        ogs_pkbuf_t *n2smbuf, ogs_list_t *mbs_list);
 
 #ifdef __cplusplus
 }

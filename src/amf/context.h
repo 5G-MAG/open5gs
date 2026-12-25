@@ -977,7 +977,7 @@ typedef struct amf_sess_s {
         } \
         (__sESS)->gsm_message.n2buf = __n2Buf; \
         \
-        ogs_assert((__sESS)->gsm_message.n2buf); \
+        ogs_assert((__sESS)->gsm_message.n1buf || (__sESS)->gsm_message.n2buf); \
         \
         (__sESS)->gsm_message.type = __tYPE; \
     } while(0);

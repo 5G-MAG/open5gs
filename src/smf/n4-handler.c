@@ -1063,11 +1063,6 @@ void smf_5gc_n4_handle_session_modification_response(
                         &sess->mbs_request_list);
             ogs_assert(n2smbuf);
 
-            smf_sbi_send_sm_context_updated_data_n1_n2_message(
-                        sess, stream, n1smbuf,
-                        OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
-            gsm_mbs_joins_and_leaves_apply(sess, &sess->mbs_request_list, true);
-
             ogs_list_for_each_entry_safe(&sess->qos_flow_to_modify_list,
                     next, qos_flow, to_modify_node) {
                 smf_sess_t *sess = smf_sess_find_by_id(qos_flow->sess_id);
@@ -1079,6 +1074,8 @@ void smf_5gc_n4_handle_session_modification_response(
                         SMF_METR_GAUGE_SM_QOSFLOWNBR, -1);
                 smf_bearer_remove(qos_flow);
             }
+
+            gsm_send_pdu_session_modification_command(sess, stream, n1smbuf, n2smbuf, &sess->mbs_request_list);
 
         } else {
             ogs_fatal("Unknown flags [0x%llx]", (long long)flags);
@@ -1189,9 +1186,7 @@ void smf_5gc_n4_handle_session_modification_response(
                     &sess->mbs_request_list);
             ogs_assert(n2smbuf);
 
-            smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream,
-                    n1smbuf, OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ, n2smbuf);
-            gsm_mbs_joins_and_leaves_apply(sess, &sess->mbs_request_list, true);
+            gsm_send_pdu_session_modification_command(sess, stream, n1smbuf, n2smbuf, &sess->mbs_request_list);
         } else {
             ogs_fatal("Unknown flags [0x%llx]", (long long)flags);
             ogs_assert_if_reached();
