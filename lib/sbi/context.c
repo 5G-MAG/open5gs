@@ -70,6 +70,13 @@ void ogs_sbi_context_init(OpenAPI_nf_type_e nf_type)
     ogs_sbi_nf_instance_set_id(self.nf_instance, nf_instance_id);
     ogs_sbi_nf_instance_set_type(self.nf_instance, nf_type);
 
+    /*
+     * Why: the NF registers when it was (re)started, so that a consumer can tell that the resources it created in the NF before that
+     * time are lost.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.2.
+     */
+    self.nf_instance->recovery_time = ogs_sbi_localtime_string(ogs_time_now());
+
     /* Add NRF NF-Instance */
     if (nf_type != OpenAPI_nf_type_NRF) {
         self.nrf_instance = ogs_sbi_nf_instance_add();
@@ -1507,6 +1514,10 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
     for (i = 0; i < nf_instance->num_of_ipv6; i++) {
         if (nf_instance->ipv6[i])
             ogs_freeaddrinfo(nf_instance->ipv6[i]);
+    if (nf_instance->recovery_time)
+        ogs_free(nf_instance->recovery_time);
+    nf_instance->recovery_time = NULL;
+
     }
     nf_instance->num_of_ipv6 = 0;
 

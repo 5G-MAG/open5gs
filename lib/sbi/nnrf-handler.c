@@ -119,6 +119,9 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     if (NFProfile->locality)
         nf_instance->locality = ogs_strdup(NFProfile->locality);
 
+    if (NFProfile->recovery_time)
+        nf_instance->recovery_time = ogs_strdup(NFProfile->recovery_time);
+
     if (NFProfile->is_priority == true)
         nf_instance->priority = NFProfile->priority;
     if (NFProfile->is_capacity == true)
@@ -1427,11 +1430,19 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
         return false;
     }
 
+    /*
+     * Why: a change of the profile that comes with the whole profile is taken as a registration is: the profile that the NF
+     * instance has here is replaced by it (the other forms of NF_PROFILE_CHANGED, with the changes only, are not supported).
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.1.6.2.17.
+     */
     if (NotificationData->event ==
-            OpenAPI_notification_event_type_NF_REGISTERED) {
+            OpenAPI_notification_event_type_NF_REGISTERED ||
+        NotificationData->event ==
+            OpenAPI_notification_event_type_NF_PROFILE_CHANGED) {
 
         OpenAPI_nf_profile_t *NFProfile = NULL;
         bool nf_instance_created = false;
+        char *old_recovery_time = NULL;
 
         NFProfile = NotificationData->nf_profile;
         if (!NFProfile) {
@@ -1506,7 +1517,12 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
             }
         }
 
+        if (nf_instance->recovery_time)
+            old_recovery_time = ogs_strdup(nf_instance->recovery_time);
+
         if (ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile) == false) {
+            if (old_recovery_time)
+                ogs_free(old_recovery_time);
             ogs_error("[%s] (NRF-notify) Invalid NFProfile [type:%s]",
                     NFProfile->nf_instance_id,
                     OpenAPI_nf_type_ToString(NFProfile->nf_type));
@@ -1535,6 +1551,15 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
         ogs_info("[%s] (NRF-notify) NF Profile updated [type:%s]",
                     nf_instance->id,
                     OpenAPI_nf_type_ToString(nf_instance->nf_type));
+
+        /* A NF that has restarted may have lost what this NF created in it (the recovery time of the profile moved on). */
+        if (old_recovery_time && nf_instance->recovery_time &&
+                strcmp(old_recovery_time, nf_instance->recovery_time) != 0)
+            ogs_warn("[%s] (NRF-notify) NF restarted [recoveryTime:%s -> %s]",
+                    nf_instance->id, old_recovery_time,
+                    nf_instance->recovery_time);
+        if (old_recovery_time)
+            ogs_free(old_recovery_time);
 
         ogs_sbi_client_associate(nf_instance);
 

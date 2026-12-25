@@ -182,6 +182,7 @@ typedef struct ogs_sbi_nf_instance_s {
 
     char *fqdn;
     char *locality;     /* the operator defined location of the NF instance (locality) */
+    char *recovery_time;    /* when the NF was (re)started (recoveryTime), the text of the DateTime */
     char *hnrf_uri; /* NRF Only */
 
 #define OGS_SBI_MAX_NUM_OF_IP_ADDRESS 8
