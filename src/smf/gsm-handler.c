@@ -1383,8 +1383,8 @@ int gsm_handle_pdu_session_modification_request(
 
         /* A join that is rejected has no N2 SM information. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.1.3. */
         if (smf_mbs_nas_names_session_to_ngran(&mbs_nas_session_info_list)) {
-            n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(
-                    sess, false, &mbs_nas_session_info_list);
+            n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos(
+                    sess, &mbs_nas_session_info_list);
             ogs_assert(n2smbuf);
         }
 

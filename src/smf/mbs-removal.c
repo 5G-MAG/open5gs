@@ -139,7 +139,7 @@ static bool release_flows(smf_sess_t *sess, bool ngran)
     param.state = SMF_MBS_QOS_FLOW_RELEASE;
     param.n1smbuf = build_network_command(sess, &list);
     if (param.n1smbuf && ngran)
-        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &list);
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos(sess, &list);
     if (param.n1smbuf)
         sender(sess, &param);
     smf_mbs_assoc_flows_confirm(sess);
@@ -169,7 +169,7 @@ static bool tell_flows_updated(smf_sess_t *sess)
         return false;
     }
     if (sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATED)
-        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &list);
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos(sess, &list);
     sender(sess, &param);
     smf_mbs_assoc_flows_confirm(sess);
     return true;
@@ -289,7 +289,7 @@ static ogs_pkbuf_t *build_n2(smf_sess_t *sess, const ogs_tmgi_t *tmgi)
 
     ogs_list_init(&list);
     ogs_list_add(&list, &info.lnode);
-    return ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &list);
+    return ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos(sess, &list);
 }
 
 static bool send_command(smf_sess_t *sess, const ogs_tmgi_t *tmgi, uint8_t cause)

@@ -21328,6 +21328,64 @@ static smf_mbs_sess_t *joined_session(smf_sess_t **sess, int n)
     return mbs_sess;
 }
 
+/* Whether a PDU Session Resource Modify Request Transfer has QoS flows to add or modify; true when it cannot be decoded */
+static bool modify_transfer_has_qos_flows(ogs_pkbuf_t *pkbuf)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    bool found = false;
+    int i;
+
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+                &message, sizeof(message), pkbuf) != OGS_OK)
+        return true;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+        if (ie->id == NGAP_ProtocolIE_ID_id_QosFlowAddOrModifyRequestList)
+            found = true;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    return found;
+}
+
+/* TS 38.413 V19.4.0 clause 8.2.3.4: "for a GBR QoS flow but the GBR QoS Flow Information IE is not present, the NG-RAN node
+ * shall report the addition or modification of the corresponding QoS flow as failed". The modifications that the SMF starts for
+ * a multicast MBS session name no QoS flow, whatever the last modification of QoS flows left in the PDU session, which a QoS
+ * flow leaves when it is removed. */
+static void test_mbs_modifications_name_no_qos_flow(void)
+{
+    smf_ue_t *ue = smf_ue_add_by_supi((char *)"imsi-001011234567815");
+    smf_sess_t *sess = ue ? smf_sess_add_by_psi(ue, 5) : NULL;
+    smf_bearer_t *flow = NULL;
+    smf_mbs_sess_t *mbs_sess;
+
+    CHECK(sess != NULL);
+    if (!sess) return;
+    setup_transfer_ready(sess);
+    flow = ogs_list_first(&sess->bearer_list);
+    flow->qos.index = 1;        /* GBR */
+    flow->qos.arp.priority_level = 8;
+    ogs_list_init(&sess->qos_flow_to_modify_list);
+    ogs_list_add(&sess->qos_flow_to_modify_list, &flow->to_modify_node);
+    sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    mbs_sess = joined_session(&sess, 1);
+
+    n1n2_sent_reset();
+    smf_mbs_send_service_area_update(mbs_sess);
+    CHECK(n1n2_sent.count == 1 && modify_transfer_names_mbs_session(n1n2_sent.n2));
+    CHECK(!modify_transfer_has_qos_flows(n1n2_sent.n2));
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+    CHECK(n1n2_sent.count == 2 && modify_transfer_releases_mbs_session(n1n2_sent.n2));
+    CHECK(!modify_transfer_has_qos_flows(n1n2_sent.n2));
+
+    smf_bearer_remove(flow);
+    CHECK(ogs_list_empty(&sess->qos_flow_to_modify_list));
+    ogs_list_init(&sess->qos_flow_to_modify_list);
+
+    n1n2_sent_reset();
+    smf_ue_remove(ue);
+}
+
 #define UP_ACTIVATION_STREAM_ID 1
 
 /* The UPF accepts the last PFCP Session Modification Request of the PDU session */
@@ -26584,6 +26642,7 @@ int main(void)
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();
     test_user_plane_activated_for_an_mbs_session();
+    test_mbs_modifications_name_no_qos_flow();
     test_activation_reaches_only_the_deactivated_user_planes();
     test_join_with_qos_operations_is_answered_with_them();
     test_reachability_goes_to_the_amf_of_each_ue();

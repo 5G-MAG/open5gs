@@ -1084,9 +1084,15 @@ static int assoc_flows_to_release(smf_sess_t *sess)
     return count;
 }
 
-ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
+/*
+ * \p last_modification: the QoS flows of the last modification of the PDU session (sess->qos_flow_to_modify_list, the modified flows of a
+ * home-routed session) are named in the transfer. What the SMF starts for an MBS session names none of them: the list keeps what the last
+ * modification left, and a GBR flow would go without its GBR QoS information, which makes the NG-RAN report the modification as failed.
+ * Basis: 3GPP TS 38.413 V19.4.0, clause 8.2.3.4.
+ */
+static ogs_pkbuf_t *build_pdu_session_resource_modify_request_transfer(
         smf_sess_t *sess, bool include_gbr,
-        ogs_list_t *mbs_nas_session_info_list)
+        ogs_list_t *mbs_nas_session_info_list, bool last_modification)
 {
     NGAP_PDUSessionResourceModifyRequestTransfer_t message;
 
@@ -1107,11 +1113,10 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
 
     /*
      * TS 38.413 V19.4.0 clause 9.4.5 (the ASN.1 of this transfer): QosFlowAddOrModifyRequestList is "SIZE(1..maxnoofQosFlows)", so
-     * once the IE is present it has at least one item, and the IE itself is optional. A call that only carries MBS content (no QoS
-     * flow modified) therefore builds no QoS IE; every other caller reaches this function with a QoS flow to report.
+     * once the IE is present it has at least one item, and the IE itself is optional.
      */
-    if (HOME_ROUTED_ROAMING_IN_VSMF(sess) ||
-            !ogs_list_empty(&sess->qos_flow_to_modify_list)) {
+    if (last_modification && (HOME_ROUTED_ROAMING_IN_VSMF(sess) ||
+            !ogs_list_empty(&sess->qos_flow_to_modify_list))) {
         ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
         ogs_assert(ie);
         ASN_SEQUENCE_ADD(message.protocolIEs, ie);
@@ -1330,6 +1335,21 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+}
+
+ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
+        smf_sess_t *sess, bool include_gbr,
+        ogs_list_t *mbs_nas_session_info_list)
+{
+    return build_pdu_session_resource_modify_request_transfer(sess, include_gbr, mbs_nas_session_info_list, true);
+}
+
+ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos(
+        smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list)
+{
+    ogs_assert(mbs_nas_session_info_list);
+
+    return build_pdu_session_resource_modify_request_transfer(sess, false, mbs_nas_session_info_list, false);
 }
 
 /* A PDU Session Resource Modify Request Transfer that has only the MBS sessions that a Requested MBS container joins and leaves, for the PDU

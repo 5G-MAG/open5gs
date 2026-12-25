@@ -108,8 +108,7 @@ ogs_pkbuf_t *test_only_mbs_join_decide(
     ogs_list_init(&mbs_list);
     ogs_list_add(&mbs_list, &info.lnode);
 
-    n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(
-            sess, false, &mbs_list);
+    n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(sess, &mbs_list);
     ogs_assert(n2smbuf);
 
     return n2smbuf;

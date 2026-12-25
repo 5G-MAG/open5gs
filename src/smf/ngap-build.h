@@ -37,6 +37,10 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
                                                 * MBS join/leave content */);
 ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer_mbs(
         smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list);
+/* The same transfer with the QoS flows dedicated for multicast of the PDU session to add, modify or release, and none of the QoS flows of the
+ * last modification of the PDU session (sess->qos_flow_to_modify_list), which are no part of what the SMF starts for an MBS session */
+ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos(
+        smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list);
 ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
         smf_sess_t *sess, NGAP_Cause_PR group, long cause,
         ogs_list_t *mbs_nas_session_info_list /* or NULL */);

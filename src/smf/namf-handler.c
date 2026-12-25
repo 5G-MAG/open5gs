@@ -1006,7 +1006,7 @@ static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *se
         return;
     }
 
-    /* The fields ngap_build_pdu_session_resource_modify_request_transfer() gates the MBS
+    /* The fields ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos() gates the MBS
      * Session Setup or Modify Request List on, set here from established facts rather than
      * from a parsed NAS container: this SUPI is on this session's joined list, so the join is
      * recognised and its session found by construction. */
@@ -1024,9 +1024,7 @@ static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *se
     ogs_list_add(&mbs_list, &info.lnode);
 
     param.state = SMF_MBS_SESSION_ACTIVATION;
-    param.n2smbuf =
-        ngap_build_pdu_session_resource_modify_request_transfer(
-                sess, false, &mbs_list);
+    param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos(sess, &mbs_list);
 
     if (!param.n2smbuf) {
         ogs_error("[%s:%d] MBS activation transfer: build failed",
@@ -1079,7 +1077,7 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
         smf_mbs_nas_session_info_remember_nid(&info, mbs_sess->mbs_session_id.nid);
         ogs_list_init(&mbs_list);
         ogs_list_add(&mbs_list, &info.lnode);
-        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &mbs_list);
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos(sess, &mbs_list);
         ogs_assert(param.n2smbuf);
 
         ogs_info("[%d] MBS service area update: PDU Session Modification sent", sess->psi);

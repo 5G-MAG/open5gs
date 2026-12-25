@@ -179,7 +179,7 @@ void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess)
 
     memset(&param, 0, sizeof(param));
     param.state = SMF_MBS_SESSION_ACTIVATION;
-    param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &list);
+    param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs_qos(sess, &list);
     if (param.n2smbuf) {
         ogs_info("[%s:%d] Path switch from an NG-RAN node without MBS support: N2 SM information of the joined MBS sessions sent",
                 smf_ue && smf_ue->supi ? smf_ue->supi : "-", sess->psi);
