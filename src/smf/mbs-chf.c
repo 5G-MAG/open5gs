@@ -639,7 +639,7 @@ static void default_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
     if (!stream) {
         ogs_error("MBS session mbsSessionRef[%s]: the MBS Session Create request is no longer there",
                 mbs_sess->mbs_session_ref);
-        smf_mbs_sess_release(mbs_sess);
+        smf_nmbsmf_mbs_session_close(mbs_sess);
         return;
     }
     smf_nmbsmf_mbs_session_charged_continue(mbs_sess, stream);
@@ -684,7 +684,7 @@ static void create_failed(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, in
         ogs_sbi_server_send_error(stream, status, NULL, status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT ?
                 "Cannot reach the CHF" : "Internal Server Error", "MBS Session Create failed, the charging of the MBS "
                 "session was not accepted", cause);
-    smf_mbs_sess_release(mbs_sess);
+    smf_nmbsmf_mbs_session_close(mbs_sess);
 }
 
 static void apply_failure_handling(struct smf_mbs_chf_s *chf, OpenAPI_invocation_result_t *result)
@@ -862,7 +862,7 @@ static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL, "Internal Server Error",
                     "MBS Session Create failed, the CHF did not authorize the start of the MBS session",
                     NMBSMF_MBSSESSION_SYSTEM_FAILURE);
-        smf_mbs_sess_release(mbs_sess);
+        smf_nmbsmf_mbs_session_close(mbs_sess);
         return;
     }
 

@@ -1165,6 +1165,7 @@ typedef struct smf_mbs_sess_s {
      * the consumer's request it answers, the timer that bounds it, and the counter of the exchanges. */
     char *pcf_policy_id;
     int pcf_pending;
+    bool pcf_closing;           /* the association is deleted because the session ended without a Release request */
     ogs_pool_id_t pcf_stream_id;
     ogs_timer_t *pcf_timer;
     int pcf_serial;

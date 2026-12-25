@@ -28,6 +28,7 @@
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
+#include "nmbsmf-handler.h"
 #include "mbs-n3mb.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
@@ -117,7 +118,7 @@ static void _abandon_failed_establishment(smf_mbs_sess_t *mbs_sess,
         ogs_error("Cannot delete the unused MB-UPF session");
     }
 
-    smf_mbs_chf_release_session(mbs_sess);
+    smf_nmbsmf_mbs_session_close(mbs_sess);
 }
 
 bool smf_n4mb_handle_session_establishment_failure(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
@@ -133,7 +134,7 @@ bool smf_n4mb_handle_session_establishment_failure(smf_mbs_sess_t *mbs_sess, ogs
         ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
                     "Unable to establish MBS session", "No answer from the MB-UPF to the N4mb Session Establishment",
                     "SYSTEM_FAILURE"));
-    smf_mbs_sess_release(mbs_sess);
+    smf_nmbsmf_mbs_session_close(mbs_sess);
     return true;
 }
 
@@ -538,10 +539,7 @@ uint8_t smf_n4mb_handle_session_deletion_response(
 
     /* TS 32.279 V19.0.0 clause 5.2.2.2.3: step "7ch-a" follows the steps "1 to 7" of TS 23.247 (the release of the MB-UPF,
      * whose answer holds the final usage): the session is kept until the CHF has answered the Termination */
-    if (smf_mbs_chf_release_send(mbs_sess))
-        return cause_value;
-
-    smf_mbs_sess_release(mbs_sess);
+    smf_nmbsmf_mbs_session_close(mbs_sess);
 
     return cause_value;
 }

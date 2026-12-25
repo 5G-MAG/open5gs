@@ -83,6 +83,11 @@ bool smf_mbs_pcf_create_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
  * answered, the caller goes on with the release. */
 bool smf_mbs_pcf_delete_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
 
+/* Deletes the MBS Policy Association of a session that ends without a Release request, and gives up the exchange with the PCF
+ * that is under way. Returns true when the session is kept until the PCF has answered (or not, in time), false when there
+ * is nothing to wait for. */
+bool smf_mbs_pcf_close(smf_mbs_sess_t *mbs_sess);
+
 /* The answer of the PCF to the request in flight of the session (the SBI response event) */
 void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_message_t *recvmsg);
 
