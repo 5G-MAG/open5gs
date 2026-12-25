@@ -69,6 +69,9 @@ bool smf_mbs_fsa_id_configure(const char *id);
  * any. */
 bool smf_mbs_sess_select_fsa_ids(smf_mbs_sess_t *mbs_sess);
 
+/* Whether the JSON Pointer \p path of a patch item names one of the \p num \p attributes, or something inside it */
+bool smf_mbs_path_is_in(const char *path, const char *const *attributes, size_t num);
+
 /* Whether the patch path names an attribute smf_mbs_sess_update() applies: the first segment is mbsServiceArea,
  * mbsServInfo, mbsFsaIdList, contactPcfInd or nrRedCapUeInfo. */
 bool smf_mbs_update_path_is_modifiable(const char *path);

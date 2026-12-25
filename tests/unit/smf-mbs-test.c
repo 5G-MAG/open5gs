@@ -2536,6 +2536,42 @@ static void test_create_refuses_an_area_it_cannot_serve(void)
 #undef CREATE_REQUEST
 }
 
+/* TS 29.532 V19.3.0 clause 5.3.2.3.1 lists what an Update may modify: any other attribute of the MBS session, and what is
+ * inside it, is answered 403 MODIFICATION_NOT_ALLOWED, and an attribute that does not exist 400 */
+static void test_update_of_a_fixed_attribute_is_forbidden(void)
+{
+    static const struct {
+        const char *path;
+        int status;
+    } cases[] = {
+        { "/mbsSessionId/ssm", OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "/mbsSessionId/tmgi/plmnId/mcc", OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "/ingressTunAddrReq", OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "/ingressTunAddr/0", OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "/redMbsServArea", OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "/activationTime", OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "/associatedSessionId", OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "/areaSessionPolicyId", OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "/mbsSessionSubsc/mbsSessionId/ssm", OGS_SBI_HTTP_STATUS_FORBIDDEN },
+        { "/ingressTunReqAddr", OGS_SBI_HTTP_STATUS_BAD_REQUEST },
+        { "/tmgiX", OGS_SBI_HTTP_STATUS_BAD_REQUEST },
+    };
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    size_t i;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        OpenAPI_list_t *items = OpenAPI_list_create();
+
+        OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, cases[i].path, NULL, "true"));
+        CHECK(patch_answer_status(mbs_sess, items) == cases[i].status);
+        CHECK(strstr(tmgi_answer_body, cases[i].status == OGS_SBI_HTTP_STATUS_FORBIDDEN ?
+                    "MODIFICATION_NOT_ALLOWED" : "INVALID_MSG_FORMAT") != NULL);
+    }
+    smf_mbs_sess_release(mbs_sess);
+}
+
 static void test_create_without_an_mbupf_is_refused(void)
 {
     ogs_list_t peers = ogs_pfcp_self()->pfcp_peer_list;
@@ -12521,6 +12557,7 @@ int main(void)
     test_update_reduced_area();
     test_update_refuses_an_area_it_cannot_serve();
     test_create_refuses_an_area_it_cannot_serve();
+    test_update_of_a_fixed_attribute_is_forbidden();
     test_create_without_an_mbupf_is_refused();
     test_area_of_cells_has_no_tai_list();
     test_amf_entries();
