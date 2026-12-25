@@ -260,6 +260,36 @@ static bool gnb_id_length_from_global_gnb_id(
     return true;
 }
 
+void ngap_handle_association_lost(amf_gnb_t *gnb)
+{
+    ogs_assert(gnb);
+
+    amf_sbi_send_deactivate_all_ue_in_gnb(gnb, AMF_REMOVE_S1_CONTEXT_BY_LO_CONNREFUSED);
+    amf_namf_handle_mbs_broadcast_gnb_lost(gnb);
+    amf_namf_mbs_comm_gnb_lost(gnb);
+    amf_gnb_remove(gnb);
+}
+
+/* Closes the associations that the gNB had before the one of \p gnb, on which it has done the NG Setup. TS 38.413 V19.4.0
+ * clause 8.7.1.1: "This procedure erases any existing application level configuration data in the two nodes, replaces it by
+ * the one received and clears AMF overload state information at the NG-RAN node." */
+static void close_earlier_associations(amf_gnb_t *gnb)
+{
+    amf_gnb_t *other = NULL, *next = NULL;
+    char buf[OGS_ADDRSTRLEN];
+
+    ogs_list_for_each_safe(&amf_self()->gnb_list, next, other) {
+        if (other == gnb || !other->state.ng_setup_success ||
+                other->gnb_id_bit_length != gnb->gnb_id_bit_length ||
+                memcmp(other->gnb_id_buf, gnb->gnb_id_buf, sizeof(gnb->gnb_id_buf)) != 0 ||
+                memcmp(&other->plmn_id, &gnb->plmn_id, sizeof(gnb->plmn_id)) != 0)
+            continue;
+        ogs_warn("gNB-N2[%s] is closed: the gNB 0x%x has connected anew (every gNB needs its own gNB ID)",
+                OGS_ADDR(other->sctp.addr, buf), gnb->gnb_id);
+        ngap_handle_association_lost(other);
+    }
+}
+
 void ngap_handle_ng_setup_request(amf_gnb_t *gnb, ogs_ngap_message_t *message)
 {
     char buf[OGS_ADDRSTRLEN];
@@ -648,6 +678,8 @@ void ngap_handle_ng_setup_request(amf_gnb_t *gnb, ogs_ngap_message_t *message)
             gnb->gnb_id_bit_length = 0;
         }
     }
+
+    close_earlier_associations(gnb);
 
     gnb->state.ng_setup_success = true;
     r = ngap_send_ng_setup_response(gnb);

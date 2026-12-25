@@ -3087,6 +3087,122 @@ static void test_an_ng_ran_asks_for_the_release_of_a_session_this_amf_has_no_con
     CHECK(num_notified == 0);
 }
 
+#define ADD_SETUP_IE(MESSAGE, ID, FIELD, CRITICALITY) ({ \
+        NGAP_ ## MESSAGE ## IEs_t *ie = ogs_calloc(1, sizeof(*ie)); \
+        ogs_assert(ie); \
+        ASN_SEQUENCE_ADD(message->protocolIEs, ie); \
+        ie->id = NGAP_ProtocolIE_ID_id_ ## ID; \
+        ie->criticality = NGAP_Criticality_ ## CRITICALITY; \
+        ie->value.present = NGAP_ ## MESSAGE ## IEs__value_PR_ ## FIELD; \
+        ie->value.choice.FIELD = ogs_calloc(1, sizeof(*ie->value.choice.FIELD)); \
+        ogs_assert(ie->value.choice.FIELD); \
+        ie->value.choice.FIELD; \
+    })
+
+/* One TA of the PLMN 999-70, with the slice of the AMF */
+static void add_supported_ta(NGAP_SupportedTAList_t *list, uint32_t tac)
+{
+    NGAP_SupportedTAItem_t *ta = ogs_calloc(1, sizeof(*ta));
+    NGAP_BroadcastPLMNItem_t *plmn = ogs_calloc(1, sizeof(*plmn));
+    NGAP_SliceSupportItem_t *slice = ogs_calloc(1, sizeof(*slice));
+    ogs_plmn_id_t plmn_id;
+    ogs_uint24_t tac24;
+
+    ogs_assert(ta && plmn && slice);
+    tac24.v = tac;
+    ogs_asn_uint24_to_OCTET_STRING(tac24, &ta->tAC);
+    ogs_plmn_id_build(&plmn_id, 999, 70, 2);
+    ogs_asn_buffer_to_OCTET_STRING(&plmn_id, OGS_PLMN_ID_LEN, &plmn->pLMNIdentity);
+    slice->s_NSSAI = ogs_calloc(1, sizeof(*slice->s_NSSAI));
+    ogs_assert(slice->s_NSSAI);
+    ogs_asn_uint8_to_OCTET_STRING(1, &slice->s_NSSAI->sST);
+    plmn->tAISliceSupportList = ogs_calloc(1, sizeof(*plmn->tAISliceSupportList));
+    ta->broadcastPLMNList = ogs_calloc(1, sizeof(*ta->broadcastPLMNList));
+    ogs_assert(plmn->tAISliceSupportList && ta->broadcastPLMNList);
+    ASN_SEQUENCE_ADD(&plmn->tAISliceSupportList->list, slice);
+    ASN_SEQUENCE_ADD(&ta->broadcastPLMNList->list, plmn);
+    ASN_SEQUENCE_ADD(&list->list, ta);
+}
+
+/* The AMF receives an NG SETUP REQUEST of the gNB \p gnb_id, of 22 bits, that serves \p tac */
+static void gnb_sends_ng_setup_request(amf_gnb_t *gnb, uint32_t gnb_id, uint32_t tac)
+{
+    ogs_ngap_message_t pdu;
+    NGAP_NGSetupRequest_t *message;
+    NGAP_GlobalRANNodeID_t *node;
+    NGAP_GlobalGNB_ID_t *id = ogs_calloc(1, sizeof(*id));
+    ogs_plmn_id_t plmn_id;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = ogs_calloc(1, sizeof(*pdu.choice.initiatingMessage));
+    pdu.choice.initiatingMessage->procedureCode = NGAP_ProcedureCode_id_NGSetup;
+    pdu.choice.initiatingMessage->criticality = NGAP_Criticality_reject;
+    pdu.choice.initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_NGSetupRequest;
+    message = ogs_calloc(1, sizeof(*message));
+    pdu.choice.initiatingMessage->value.choice.NGSetupRequest = message;
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_NGSetupRequest);
+
+    ogs_plmn_id_build(&plmn_id, 999, 70, 2);
+    ogs_asn_buffer_to_OCTET_STRING(&plmn_id, OGS_PLMN_ID_LEN, &id->pLMNIdentity);
+    id->gNB_ID = ogs_calloc(1, sizeof(*id->gNB_ID));
+    ogs_ngap_uint32_to_GNB_ID(gnb_id, 22, id->gNB_ID);
+    node = ADD_SETUP_IE(NGSetupRequest, GlobalRANNodeID, GlobalRANNodeID, reject);
+    node->present = NGAP_GlobalRANNodeID_PR_globalGNB_ID;
+    node->choice.globalGNB_ID = id;
+    add_supported_ta(ADD_SETUP_IE(NGSetupRequest, SupportedTAList, SupportedTAList, reject), tac);
+    ADD_SETUP_IE(NGSetupRequest, DefaultPagingDRX, PagingDRX, ignore);
+
+    deliver(&pdu, gnb, ngap_handle_ng_setup_request);
+}
+
+/* The gNB ID finds the last association that took it, also when an earlier one goes or takes another ID. No clause governs
+ * the table of gNB IDs of the AMF. */
+static void test_the_gnb_id_finds_the_last_association_that_took_it(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a = add_gnb(&tac_a, 1), *b = add_gnb(&tac_a, 1), *c = add_gnb(&tac_a, 1);
+
+    CHECK(amf_gnb_set_gnb_id(a, 0x700, 22) == OGS_OK && amf_gnb_set_gnb_id(b, 0x700, 22) == OGS_OK);
+    CHECK(amf_gnb_set_gnb_id(c, 0x700, 22) == OGS_OK);
+    amf_gnb_remove(a);
+    CHECK(amf_gnb_find_by_gnb_id(0x700) == c);
+    CHECK(amf_gnb_set_gnb_id(b, 0x701, 22) == OGS_OK);
+    CHECK(amf_gnb_find_by_gnb_id(0x700) == c && amf_gnb_find_by_gnb_id(0x701) == b);
+    amf_gnb_remove(c);
+    amf_gnb_remove(b);
+    CHECK(!amf_gnb_find_by_gnb_id(0x700) && !amf_gnb_find_by_gnb_id(0x701));
+}
+
+/*
+ * TS 38.413 V19.4.0 clause 8.7.1.1: “This procedure erases any existing application level configuration data in the two nodes, replaces it by the one received and clears AMF overload state information at the NG-RAN node.”
+ *
+ * A gNB that connects anew before the loss of its association is noticed: the old association goes first (it is not in the
+ * table of the addresses any more), the table of gNB IDs gives the new one, and another gNB is left alone.
+ */
+static void test_a_gnb_that_connects_anew_closes_its_earlier_association(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *old = add_gnb(&tac_a, 1), *other = add_gnb(&tac_a, 1), *anew = add_gnb(&tac_a, 1);
+    ogs_sockaddr_t old_addr = *old->sctp.addr;
+    int count;
+
+    CHECK(amf_gnb_set_gnb_id(old, 0x710, 22) == OGS_OK && amf_gnb_set_gnb_id(other, 0x711, 22) == OGS_OK);
+    old->gnb_id_buf[0] = (uint8_t)(((uint32_t)0x710 << 2) >> 16);
+    old->gnb_id_buf[1] = (uint8_t)(((uint32_t)0x710 << 2) >> 8);
+    old->gnb_id_buf[2] = (uint8_t)((uint32_t)0x710 << 2);
+    anew->state.ng_setup_success = false;
+    count = ogs_list_count(&amf_self()->gnb_list);
+
+    gnb_sends_ng_setup_request(anew, 0x710, tac_a);
+    CHECK(anew->state.ng_setup_success);
+    CHECK(amf_gnb_find_by_addr(&old_addr) == NULL && ogs_list_count(&amf_self()->gnb_list) == count - 1);
+    CHECK(amf_gnb_find_by_gnb_id(0x710) == anew && amf_gnb_find_by_gnb_id(0x711) == other);
+
+    amf_gnb_remove(anew);
+    amf_gnb_remove(other);
+}
+
 /*
  * The Broadcast Session Release Response Transfer of an NG-RAN node as it is encoded: with the MBS Session TNL Information NG-RAN
  * (the Shared NG-U Unicast TNL Information of the node, a GTP tunnel) when \p unicast, which is the DL tunnel that unicast
@@ -5116,6 +5232,8 @@ int main(void)
     test_02e13196869e_0588fca88203_7282cdc159a6_507ba391f5ac_2a524c2c464b_later_answers_are_notified_with_their_ran_id_and_the_completion();
     test_aa7e821f6c50_1cdfa9ba723b_cc9094e3ec9f_a_release_required_by_every_ng_ran_releases_the_context_and_says_so();
     test_an_ng_ran_asks_for_the_release_of_a_session_this_amf_has_no_context_of();
+    test_the_gnb_id_finds_the_last_association_that_took_it();
+    test_a_gnb_that_connects_anew_closes_its_earlier_association();
     test_a83a6b522de9_6540ac8f096b_64c1a056cc6c_600d4fc4139c_release_response_transfer_goes_to_the_mb_smf_with_the_ran_id();
     test_82ca8df72131_a_context_release_does_not_send_the_release_response_transfer_to_the_mb_smf();
     test_82ca8df72131_a_service_area_change_does_not_send_the_release_response_transfer_to_the_mb_smf();

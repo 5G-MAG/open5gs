@@ -1079,11 +1079,7 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
         gnb = amf_gnb_find_by_addr(addr);
         if (gnb) {
             ogs_info("gNB-N2[%s] connection refused!!!", OGS_ADDR(addr, buf));
-            amf_sbi_send_deactivate_all_ue_in_gnb(
-                    gnb, AMF_REMOVE_S1_CONTEXT_BY_LO_CONNREFUSED);
-            amf_namf_handle_mbs_broadcast_gnb_lost(gnb);
-            amf_namf_mbs_comm_gnb_lost(gnb);
-            amf_gnb_remove(gnb);
+            ngap_handle_association_lost(gnb);
         } else {
             ogs_warn("gNB-N2[%s] connection refused, Already Removed!",
                     OGS_ADDR(addr, buf));
@@ -1100,9 +1096,15 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
         ogs_assert(pkbuf);
 
         gnb = amf_gnb_find_by_addr(addr);
+        if (!gnb) {
+            /* of an association that the AMF has closed since the message came */
+            ogs_warn("gNB-N2[%s] NGAP message of a removed association, ignored", OGS_ADDR(addr, buf));
+            ogs_free(addr);
+            ogs_pkbuf_free(pkbuf);
+            break;
+        }
         ogs_free(addr);
 
-        ogs_assert(gnb);
         ogs_assert(OGS_FSM_STATE(&gnb->sm));
 
         rc = ogs_ngap_decode(&ngap_message, pkbuf);
