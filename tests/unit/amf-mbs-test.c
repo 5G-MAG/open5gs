@@ -994,6 +994,7 @@ static void free_involved(amf_mbs_context_t *ctx)
 
     ogs_list_for_each_safe(&ctx->involved_gnb_list, next, involved) {
         ogs_list_remove(&ctx->involved_gnb_list, involved);
+        amf_mbs_gnb_forget_requests(involved);
         ogs_free(involved);
     }
 }
@@ -1547,44 +1548,42 @@ static void test_area_apply_undo(void)
     ogs_mbs_service_area_free(ctx.mbs_service_area);
 }
 
-/* The answers a lost gNB still owes: a gNB that has a request outstanding owes the answer to it, and the operation that
- * waits for it must go on without it. */
-static void test_gnb_owes(void)
+/* NGAP has no identifier of a procedure of the session: an answer of a gNB is for the oldest request of its procedure, and
+ * an operation is complete when no gNB has a request of it left. */
+static void test_gnb_requests(void)
 {
-    amf_gnb_t *gnb = make_gnb(0x100, 22);
+    amf_gnb_t *a = make_gnb(0x100, 22), *b = make_gnb(0x200, 22);
     amf_mbs_context_t ctx = make_context();
-    amf_mbs_gnb_t *rec;
+    amf_mbs_gnb_t *ra, *rb;
+    uint32_t operation = 99;
 
     ogs_list_init(&ctx.involved_gnb_list);
-    gnb->id = 1;
-    amf_mbs_context_involve_gnb(&ctx, gnb);
-    rec = amf_mbs_context_find_involved_gnb(&ctx, gnb);
-    CHECK(rec != NULL);
-    if (rec) {
-        /* the Setup Request of a ContextCreate */
-        CHECK(amf_mbs_gnb_owes(rec) == AMF_MBS_OWES_SETUP_RESPONSE);
-        /* a Modification Request */
-        rec->awaiting_modification = true;
-        CHECK(amf_mbs_gnb_owes(rec) == AMF_MBS_OWES_UPDATE_RESPONSE);
-        /* a Setup Request of a ContextUpdate */
-        rec->awaiting_modification = false;
-        rec->update_setup = true;
-        CHECK(amf_mbs_gnb_owes(rec) == AMF_MBS_OWES_UPDATE_RESPONSE);
-        /* the Setup Request that restores the session */
-        rec->update_setup = false;
-        rec->restoring = true;
-        CHECK(amf_mbs_gnb_owes(rec) == AMF_MBS_OWES_RESTORATION_RESPONSE);
-        /* answered: nothing owed; a new request clears what the earlier one was */
-        rec->restoring = false;
-        rec->awaiting = false;
-        CHECK(amf_mbs_gnb_owes(rec) == AMF_MBS_OWES_NOTHING);
-        rec->awaiting_modification = true;
-        amf_mbs_context_involve_gnb(&ctx, gnb);
-        CHECK(amf_mbs_gnb_owes(rec) == AMF_MBS_OWES_SETUP_RESPONSE);
-    }
+    a->id = 1; b->id = 2;
+    ra = amf_mbs_context_involve_gnb(&ctx, a);
+    rb = amf_mbs_context_involve_gnb(&ctx, b);
+    CHECK(ra && rb && ra != rb && amf_mbs_context_involve_gnb(&ctx, a) == ra);
+    CHECK(!amf_mbs_gnb_take_answer(ra, AMF_MBS_REQUEST_SETUP, &operation) && operation == 99);
+
+    amf_mbs_gnb_add_request(ra, AMF_MBS_REQUEST_SETUP, AMF_MBS_OPERATION_CREATE);
+    amf_mbs_gnb_add_request(rb, AMF_MBS_REQUEST_SETUP, AMF_MBS_OPERATION_CREATE);
+    amf_mbs_gnb_add_request(ra, AMF_MBS_REQUEST_MODIFICATION, 2);
+    amf_mbs_gnb_add_request(ra, AMF_MBS_REQUEST_SETUP, AMF_MBS_OPERATION_RESTORATION);
+    amf_mbs_gnb_add_request(ra, AMF_MBS_REQUEST_MODIFICATION, 3);
+
+    CHECK(amf_mbs_gnb_take_answer(ra, AMF_MBS_REQUEST_MODIFICATION, &operation) && operation == 2);
+    CHECK(amf_mbs_context_operation_is_complete(&ctx, 2) && !amf_mbs_context_operation_is_complete(&ctx, 3));
+    CHECK(amf_mbs_gnb_take_answer(ra, AMF_MBS_REQUEST_SETUP, &operation) && operation == AMF_MBS_OPERATION_CREATE);
+    CHECK(!amf_mbs_context_operation_is_complete(&ctx, AMF_MBS_OPERATION_CREATE));
+    CHECK(amf_mbs_gnb_take_answer(rb, AMF_MBS_REQUEST_SETUP, &operation) && operation == AMF_MBS_OPERATION_CREATE);
+    CHECK(amf_mbs_context_operation_is_complete(&ctx, AMF_MBS_OPERATION_CREATE));
+    CHECK(amf_mbs_gnb_take_answer(ra, AMF_MBS_REQUEST_SETUP, &operation) && operation == AMF_MBS_OPERATION_RESTORATION);
+    CHECK(!amf_mbs_gnb_take_answer(ra, AMF_MBS_REQUEST_SETUP, &operation));
+    amf_mbs_gnb_forget_requests(ra);
+    CHECK(amf_mbs_context_operation_is_complete(&ctx, 3));
 
     free_involved(&ctx);
-    ogs_free(gnb);
+    ogs_free(a);
+    ogs_free(b);
 }
 
 /* TS 29.571 R17 TS29571_CommonData.yaml, Tmgi: "mbsServiceId" "pattern: '^[A-Fa-f0-9]{6}$'", "required: - mbsServiceId - plmnId"; a
@@ -2514,7 +2513,7 @@ int main(int argc, const char *argv[])
     test_notify_uri_is_valid();
     test_context_update_req_kind();
     test_area_apply_replaces_state();
-    test_gnb_owes();
+    test_gnb_requests();
     test_tmgi_is_valid();
     test_area_info_list_is_valid();
     test_ngap_arm_several_areas();

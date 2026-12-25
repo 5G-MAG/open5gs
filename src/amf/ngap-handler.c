@@ -5739,7 +5739,7 @@ void ngap_handle_broadcast_session_setup_response(
     mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
-                false, true, OpenAPI_ngap_ie_type_MBS_SES_RSP, transfer);
+                AMF_MBS_REQUEST_SETUP, true, OpenAPI_ngap_ie_type_MBS_SES_RSP, transfer);
     else
         ogs_warn("BROADCAST SESSION SETUP RESPONSE: no MBS context found for the given TMGI");
 
@@ -5813,7 +5813,7 @@ void ngap_handle_broadcast_session_setup_failure(
     mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
-                false, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, transfer);
+                AMF_MBS_REQUEST_SETUP, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, transfer);
     else
         ogs_warn("BROADCAST SESSION SETUP FAILURE: no MBS context found for the given TMGI");
 
@@ -5879,7 +5879,7 @@ void ngap_handle_broadcast_session_modification_response(
     mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
-                true, true, OpenAPI_ngap_ie_type_MBS_SES_RSP, transfer);
+                AMF_MBS_REQUEST_MODIFICATION, true, OpenAPI_ngap_ie_type_MBS_SES_RSP, transfer);
     else
         ogs_warn("BROADCAST SESSION MODIFICATION RESPONSE: no MBS context found for the given TMGI");
 
@@ -5953,7 +5953,7 @@ void ngap_handle_broadcast_session_modification_failure(
     mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb,
-                true, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, transfer);
+                AMF_MBS_REQUEST_MODIFICATION, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, transfer);
     else
         ogs_warn("BROADCAST SESSION MODIFICATION FAILURE: no MBS context found for the given TMGI");
 

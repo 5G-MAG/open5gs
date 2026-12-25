@@ -167,7 +167,7 @@ bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_
 bool amf_namf_handle_mbs_broadcast_required_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
         const OCTET_STRING_t *transfer);
 void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
-        bool update, bool success, OpenAPI_ngap_ie_type_e ngap_ie_type, const OCTET_STRING_t *transfer);
+        amf_mbs_request_e type, bool success, OpenAPI_ngap_ie_type_e ngap_ie_type, const OCTET_STRING_t *transfer);
 /* The maximum response time of a ContextCreate or ContextUpdate has elapsed (AMF_EVENT_MBS_TIMER) */
 void amf_namf_handle_mbs_broadcast_response_timeout(uint32_t mbs_context_index);
 void amf_namf_handle_mbs_broadcast_reestablish_timeout(uint32_t mbs_context_index);

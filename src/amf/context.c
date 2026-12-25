@@ -83,35 +83,28 @@ amf_mbs_n2_info_t *amf_mbs_n2_info_create(amf_gnb_t *gnb,
     return n2_info;
 }
 
-/* Records that \p gnb has been sent a Broadcast Session Setup or Modification Request of the context, which it has not
- * answered yet (the record is made once) */
-void amf_mbs_context_involve_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb)
+/* The record of \p gnb, which is sent a request of the session; it is made once */
+amf_mbs_gnb_t *amf_mbs_context_involve_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb)
 {
     amf_mbs_gnb_t *involved = NULL;
 
     ogs_assert(amf_mbs_context);
     ogs_assert(gnb);
 
-    ogs_list_for_each(&amf_mbs_context->involved_gnb_list, involved) {
-        if (involved->gnb_id == gnb->id) {
-            involved->awaiting = true;
-            involved->update_setup = false;
-            involved->awaiting_modification = false;
-            return;
-        }
-    }
+    involved = amf_mbs_context_find_involved_gnb(amf_mbs_context, gnb);
+    if (involved)
+        return involved;
 
     involved = ogs_calloc(1, sizeof(*involved));
-    if (!involved) {
-        ogs_error("ogs_calloc() failed");
-        return;
-    }
+    ogs_assert(involved);
+    ogs_list_init(&involved->request_list);
     involved->gnb_id = gnb->id;
-    involved->awaiting = true;
     involved->ran_plmn_id = gnb->plmn_id;
     memcpy(involved->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(involved->ran_gnb_id_buf));
     involved->ran_gnb_id_bit_length = gnb->gnb_id_bit_length;
     ogs_list_add(&amf_mbs_context->involved_gnb_list, involved);
+
+    return involved;
 }
 
 /* The record of \p gnb in the context, NULL if the gNB has not been sent a request of the session */
@@ -149,18 +142,63 @@ ogs_time_t amf_mbs_context_earliest_reestablish(amf_mbs_context_t *amf_mbs_conte
     return earliest;
 }
 
-/* What the gNB of the record \p involved still owes the AMF */
-amf_mbs_owes_e amf_mbs_gnb_owes(const amf_mbs_gnb_t *involved)
+void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t operation)
 {
+    amf_mbs_gnb_request_t *request = NULL;
+
     ogs_assert(involved);
 
-    if (!involved->awaiting)
-        return AMF_MBS_OWES_NOTHING;
-    if (involved->restoring)
-        return AMF_MBS_OWES_RESTORATION_RESPONSE;
-    if (involved->awaiting_modification || involved->update_setup)
-        return AMF_MBS_OWES_UPDATE_RESPONSE;
-    return AMF_MBS_OWES_SETUP_RESPONSE;
+    request = ogs_calloc(1, sizeof(*request));
+    ogs_assert(request);
+    request->type = type;
+    request->operation = operation;
+    ogs_list_add(&involved->request_list, request);
+}
+
+bool amf_mbs_gnb_take_answer(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t *operation)
+{
+    amf_mbs_gnb_request_t *request = NULL;
+
+    ogs_assert(involved);
+    ogs_assert(operation);
+
+    ogs_list_for_each(&involved->request_list, request) {
+        if (request->type != type)
+            continue;
+        *operation = request->operation;
+        ogs_list_remove(&involved->request_list, request);
+        ogs_free(request);
+        return true;
+    }
+
+    return false;
+}
+
+void amf_mbs_gnb_forget_requests(amf_mbs_gnb_t *involved)
+{
+    amf_mbs_gnb_request_t *request = NULL, *next = NULL;
+
+    ogs_assert(involved);
+
+    ogs_list_for_each_safe(&involved->request_list, next, request) {
+        ogs_list_remove(&involved->request_list, request);
+        ogs_free(request);
+    }
+}
+
+bool amf_mbs_context_operation_is_complete(amf_mbs_context_t *amf_mbs_context, uint32_t operation)
+{
+    amf_mbs_gnb_t *involved = NULL;
+    amf_mbs_gnb_request_t *request = NULL;
+
+    ogs_assert(amf_mbs_context);
+
+    ogs_list_for_each(&amf_mbs_context->involved_gnb_list, involved)
+        ogs_list_for_each(&involved->request_list, request)
+            if (request->operation == operation)
+                return false;
+
+    return true;
 }
 
 bool amf_mbs_context_release_answered(amf_mbs_context_t *amf_mbs_context, amf_mbs_gnb_t *involved, bool *first, bool *last)
@@ -3874,6 +3912,7 @@ void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context)
 
         ogs_list_for_each_safe(&amf_mbs_context->involved_gnb_list, next, involved) {
             ogs_list_remove(&amf_mbs_context->involved_gnb_list, involved);
+            amf_mbs_gnb_forget_requests(involved);
             ogs_free(involved);
         }
     }

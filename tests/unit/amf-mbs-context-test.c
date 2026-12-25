@@ -1800,6 +1800,105 @@ static void test_context_create_is_answered_by_the_first_success(void)
     amf_gnb_remove(b);
 }
 
+/* TS 29.518 V19.8.0 clause 5.6.2.3: "If the AMF received the NG-RAN responses from all involved NG-RAN(s), the AMF shall
+ * include an indication of completion of the operation in all NG-RANs." The responses are those to the operation: a node
+ * that answers the Setup of the ContextCreate when the ContextUpdate has already been sent does not answer the update. What
+ * it reports still goes to the MB-SMF (clause 5.6.2.2), with the completion of the start. */
+static void test_late_setup_response_is_not_the_answer_to_the_update(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 1);
+
+    bc_start();
+    CHECK(bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001"))) == 0);
+    CHECK(num_bc_sent == 2 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionSetup) &&
+            bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED && !bc_reply[0].operation_status[0]);
+
+    /* B still owes the answer to its Setup */
+    num_bc_sent = 0;
+    CHECK(bc_request(1, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE, "") == 0);
+    CHECK(num_bc_sent == 2 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionModification) &&
+            bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionModification));
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[1].status == 0);
+    CHECK(num_bc_notified == 1 && bc_notified[0].containers == 1 &&
+            bc_notified[0].operation_status == OpenAPI_operation_status_MBS_SESSION_START_COMPLETE);
+
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_OK && !bc_reply[1].operation_status[0]);
+    bc_answer(b, BC_MODIFICATION_RESPONSE);
+    CHECK(num_bc_notified == 2 && bc_notified[1].containers == 1 &&
+            bc_notified[1].operation_status == OpenAPI_operation_status_MBS_SESSION_UPDATE_COMPLETE);
+    /* a second answer of a node is the answer to nothing */
+    bc_answer(b, BC_MODIFICATION_RESPONSE);
+    CHECK(num_bc_notified == 2);
+
+    CHECK(bc_request(2, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[0].ref, NULL, NULL) == 0);
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    bc_answer(b, BC_RELEASE_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list));
+
+    bc_recording = false;
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+/* TS 23.247 V19.3.0 clause 7.3.2: "The AMF sends Namf_MBSBroadcast_ContextRelease response (TMGI) to the MB-SMF." It follows the
+ * release in the NG-RAN: the late answer of a node to an earlier Setup, or its failure, does not end the ContextRelease. */
+static void test_late_setup_response_is_not_the_answer_to_the_release(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 1);
+    bc_answer_e late;
+
+    for (late = BC_SETUP_RESPONSE; late <= BC_SETUP_FAILURE; late++) {
+        bc_start();
+        bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001")));
+        bc_answer(a, BC_SETUP_RESPONSE);
+        CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+
+        num_bc_sent = 0;
+        CHECK(bc_request(1, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[0].ref, NULL, NULL) == 0);
+        CHECK(num_bc_sent == 2 && bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+        bc_answer(b, late);
+        CHECK(bc_reply[1].status == 0 && num_bc_notified == 0);
+        CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1);
+        bc_answer(b, BC_RELEASE_RESPONSE);
+        CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        bc_answer(a, BC_RELEASE_RESPONSE);
+        CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list));
+    }
+
+    bc_recording = false;
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+/* The answers of a node that is lost do not come: every operation that waits for one goes on, each as if the node had
+ * refused its request (TS 29.518 V19.8.0 clauses 5.6.2.2 and 5.6.2.3 end when the AMF has the response of all NG-RANs) */
+static void test_lost_node_completes_every_operation(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 1);
+
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE, "");
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_OK && !bc_reply[1].operation_status[0] && num_bc_notified == 0);
+
+    amf_namf_handle_mbs_broadcast_gnb_lost(b);
+    CHECK(num_bc_notified == 2);
+    CHECK(bc_notified[0].operation_status == OpenAPI_operation_status_MBS_SESSION_START_COMPLETE);
+    CHECK(bc_notified[1].operation_status == OpenAPI_operation_status_MBS_SESSION_UPDATE_COMPLETE);
+
+    bc_recording = false;
+    amf_mbs_context_remove(ogs_list_first(&amf_self()->amf_mbs_context_list));
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
 /* The shutdown of the AMF removes every context, with what each holds. */
 static void test_final_frees_contexts(void)
 {
@@ -1839,6 +1938,9 @@ int main(void)
     test_n2_message_transfer_response_waits_for_the_ran();
     test_method_not_taken_by_an_mbs_broadcast_resource();
     test_context_create_is_answered_by_the_first_success();
+    test_late_setup_response_is_not_the_answer_to_the_update();
+    test_late_setup_response_is_not_the_answer_to_the_release();
+    test_lost_node_completes_every_operation();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();
