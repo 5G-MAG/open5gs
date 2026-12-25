@@ -1298,6 +1298,8 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
             amf_namf_handle_mbs_broadcast_reestablish_timeout(e->mbs_context_index);
         else if (e->h.timer_id == AMF_TIMER_MBS_PAGING)
             amf_namf_mt_paging_retry_expire(e->mbs_context_index);
+        else if (e->h.timer_id == AMF_TIMER_MBS_TRANSFER)
+            amf_namf_mbs_comm_transfer_timeout(e->mbs_comm_transfer_id);
         else
             amf_namf_handle_mbs_broadcast_response_timeout(e->mbs_context_index);
         break;
