@@ -117,6 +117,16 @@ upf:
 #      - dev: ens3
 #        advertise: upf1.5gc.mnc001.mcc001.3gppnetwork.org
 #
+#  o CN-TL function of the TSN (TS 23.501 Annex M, TS 29.585): the End Station interfaces that the SMF configures through
+#    the TL-Container IE. vlan_tag_capable (default false): the interfaces add and remove the C-TAG of the network.
+#    buffer_ms: the buffer capability of a Talker, not given when absent. Off when absent.
+#  tsn:
+#    interface:
+#      - mac: 02:00:00:00:00:01
+#        name: es0
+#    vlan_tag_capable: true
+#    buffer_ms: 10
+#
 #  o User Plane IP Resource information
 #  gtpu:
 #    server:

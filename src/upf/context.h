@@ -156,6 +156,13 @@ typedef struct upf_sess_s {
     char            *gx_sid;            /* Gx Session ID */
     ogs_pfcp_node_t *pfcp_node;
 
+    /* The CN-TL function (src/upf/tsn-tl.c): the TN streams that the SMF/CUC configured, and the TL-Container of the last response */
+#define UPF_TSN_MAX_STREAM 8
+    ogs_pfcp_tl_stream_t tn_stream[UPF_TSN_MAX_STREAM];
+    bool            tn_stream_used[UPF_TSN_MAX_STREAM];
+    uint8_t         tl_response[512];
+    int             tl_response_len;
+
     /* Accounting: */
     upf_sess_urr_acc_t urr_acc[OGS_MAX_NUM_OF_URR]; /* FIXME: This probably needs to be mved to a hashtable or alike */
     char            *apn_dnn;            /* APN/DNN Item */
@@ -303,6 +310,7 @@ void upf_sess_urr_acc_timers_setup(upf_sess_t *sess, ogs_pfcp_urr_t *urr);
 
 upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid);
 bool upf_mbs_sess_set_smf_n4mb_f_seid(upf_mbs_sess_t *mbs_sess, ogs_pfcp_f_seid_t *f_seid);
+bool upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, ogs_pfcp_f_seid_t *f_seid);
 upf_mbs_sess_t *upf_mbs_sess_find_by_seid(uint64_t seid);
 upf_mbs_sess_t *upf_mbs_sess_add_by_message(ogs_pfcp_message_t *message);
 upf_mbs_sess_t *upf_mbs_sess_find_by_ipv4(uint32_t addr);
@@ -310,7 +318,6 @@ upf_mbs_sess_t *upf_mbs_sess_find_by_ipv6(uint32_t *addr6);
 void upf_mbs_sess_set_ssm(upf_mbs_sess_t *mbs_sess);
 bool upf_mbs_sess_same_group(const upf_mbs_sess_t *mbs_sess, int ip_version, const uint8_t *dst);
 void upf_mbs_sess_set_llssm(upf_mbs_sess_t *mbs_sess);
-bool upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, ogs_pfcp_f_seid_t *f_seid);
 void upf_mbs_sess_remove(upf_mbs_sess_t *upf_mbs_sess);
 
 #ifdef __cplusplus

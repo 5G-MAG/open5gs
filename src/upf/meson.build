@@ -67,6 +67,7 @@ libupf_sources = files('''
     mbs-n19mb.h
     ip-multicast.h
     smf-set.h
+    tsn-tl.h
     sbi-path.h
 
     rule-match.c
@@ -93,6 +94,7 @@ libupf_sources = files('''
     mbs-n19mb.c
     ip-multicast.c
     smf-set.c
+    tsn-tl.c
     sbi-path.c
 '''.split())
 

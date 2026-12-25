@@ -1469,6 +1469,9 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
+                } else if (!strcmp(smf_key, "tsnCuc")) {
+                    /* this SMF is a CUC (Centralized User Configuration) for the TSN in the transport network: TS 23.501 clause 5.28a and Annex M; default false */
+                    self.tsn_cuc = ogs_yaml_iter_bool(&smf_iter);
                 } else if (!strcmp(smf_key, "hrSbo")) {
                     /* this SMF supports HR-SBO (TS 29.502 V19.8.0 clauses 6.1.6.2.72 and 6.1.6.2.73); default false */
                     self.hr_sbo = ogs_yaml_iter_bool(&smf_iter);

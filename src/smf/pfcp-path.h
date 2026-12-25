@@ -58,6 +58,9 @@ int smf_5gc_pfcp_send_s_nssai_update_request(smf_sess_t *sess);
 #define SMF_PFCP_MODIFY_CHARGING_PAUSE ((uint64_t)1<<61)
 int smf_5gc_pfcp_send_charging_pause_request(smf_sess_t *sess);
 
+/* The TL-Container of the SMF/CUC for the CN-TL goes in a Session Modification Request of its own (sess->tsn.request) */
+#define SMF_PFCP_MODIFY_TL_CONTAINER ((uint64_t)1<<60)
+int smf_5gc_pfcp_send_tl_container_request(smf_sess_t *sess);
 int smf_5gc_pfcp_send_qos_monitoring_request(smf_sess_t *sess, smf_bearer_t *qos_flow);
 int smf_5gc_pfcp_send_l4s_request(smf_sess_t *sess, smf_bearer_t *qos_flow);
 int smf_5gc_pfcp_send_iptv_request(smf_sess_t *sess);

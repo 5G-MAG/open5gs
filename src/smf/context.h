@@ -229,6 +229,9 @@ typedef struct smf_context_s {
     bool hr_sbo;
     bool hr_sbo_authorize;
 
+    /* This SMF is a CUC for the TSN in the transport network (smf.yaml `tsnCuc`): it talks to the CN-TL of the UPF; default false */
+    bool tsn_cuc;
+
     /* The MBS FSA IDs the MB-SMF selects for a broadcast MBS session whose Create request has none (smf.yaml
      * `mbsFsaIds`, smf_mbs_fsa_id_t entries); empty when not configured, and then it selects none. */
     ogs_list_t mbs_fsa_id_list;
@@ -357,6 +360,7 @@ typedef struct smf_sess_s smf_sess_t;
 #include "vn-group.h"
 #include "charging-pause.h"
 #include "hr-sbo.h"
+#include "tsn-cuc.h"
 
 typedef struct smf_pf_s {
     ogs_lnode_t     lnode;
@@ -835,6 +839,7 @@ typedef struct smf_sess_s {
     bool            hrsbo_allowed;      /* V-SMF: the AMF says that the breakout for the HR session in the VPLMN is allowed */
     bool            hrsbo_auth_requested;   /* H-SMF: the V-SMF requested the authorization of the breakout */
     bool            hr_sbo_mode;        /* V-SMF: the H-SMF authorized the breakout, the PDU session works in HR-SBO mode */
+    smf_tsn_sess_t  tsn;                /* the SMF/CUC of the TSN in the transport network: the CN-TL of the PDU session (src/smf/tsn-cuc.c) */
 
     /* Paging */
     struct {

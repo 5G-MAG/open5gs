@@ -252,6 +252,9 @@ uint8_t smf_5gc_n4_handle_session_establishment_response(
     ogs_assert(up_f_seid);
     sess->upf_n4_seid = be64toh(up_f_seid->seid);
 
+    /* the Get Response of the CN-TL to the Get Request of the SMF/CUC */
+    smf_tsn_cuc_handle_get_response(sess, &rsp->tl_container);
+
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
@@ -357,6 +360,13 @@ void smf_5gc_n4_handle_session_modification_response(
         ogs_pfcp_xact_commit(xact);
         if (rsp->cause.presence && rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
             ogs_warn("PFCP Cause [%d] : ECN marking for L4S not accepted", rsp->cause.u8);
+        return;
+    }
+
+    /* A Set Request of the SMF/CUC for the CN-TL: the TL-Container of the answer has the Set Response */
+    if (flags & SMF_PFCP_MODIFY_TL_CONTAINER) {
+        ogs_pfcp_xact_commit(xact);
+        smf_tsn_cuc_handle_set_response(sess, &rsp->tl_container);
         return;
     }
 

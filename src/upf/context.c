@@ -19,6 +19,7 @@
 #include <inttypes.h>
 
 #include "context.h"
+#include "tsn-tl.h"
 #include "path-management.h"
 #include "mbs-charging.h"
 #include "mbs-n19mb.h"
@@ -138,6 +139,7 @@ void upf_context_final(void)
     upf_gtpu_path_final();
     upf_sess_remove_all();
     upf_ipmc_final();
+    upf_tsn_final();
     upf_n19mb_final();
     upf_mbs_sess_remove_all();
 
@@ -531,6 +533,10 @@ int upf_context_parse_config(void)
                         if (!ogs_pfcp_predefined_pdr_add(name, ip_protocol, icmp_type, num_of_icmp_type))
                             return OGS_ERROR;
                     } while (ogs_yaml_iter_type(&predefined_array) == YAML_SEQUENCE_NODE);
+                } else if (!strcmp(upf_key, "tsn")) {
+                    /* the CN-TL function of the UPF: the End Station interfaces that the SMF/CUC configures (src/upf/tsn-tl.c) */
+                    if (upf_tsn_parse_config(&upf_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(upf_key, "mbs")) {
                     ogs_yaml_iter_t upf_mbs_iter;
                     ogs_yaml_iter_recurse(&upf_iter, &upf_mbs_iter);
@@ -1846,12 +1852,6 @@ bool upf_mbs_sess_set_smf_n4mb_f_seid(upf_mbs_sess_t *mbs_sess, ogs_pfcp_f_seid_
     return true;
 }
 
-upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid)
-{
-    struct {
-        uint64_t seid;
-        ogs_ip_t ip;
-    } key;
 /*
  * The (MB-)SMF that takes the PFCP session over gives its CP F-SEID: the keys the session is found by follow. False, with the session as it
  * was, when the F-SEID has no address or is the one of another session.
@@ -1890,6 +1890,12 @@ bool upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, ogs_pfcp_f_seid_t *f_seid)
     return true;
 }
 
+upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid)
+{
+    struct {
+        uint64_t seid;
+        ogs_ip_t ip;
+    } key;
 
     ogs_assert(f_seid);
     ogs_assert(OGS_OK == ogs_pfcp_f_seid_to_ip(f_seid, &key.ip));

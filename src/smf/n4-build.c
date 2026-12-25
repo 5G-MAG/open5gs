@@ -166,6 +166,13 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
         req->s_nssai.data = &s_nssai;
     }
 
+    /* the Get Request of the SMF/CUC for the End Station parameters of the CN-TL. Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1. */
+    if (sess->tsn.get_requested && sess->tsn.request_len > 0) {
+        req->tl_container.presence = 1;
+        req->tl_container.data = sess->tsn.request;
+        req->tl_container.len = sess->tsn.request_len;
+    }
+
     /* Restoration Indication, and the HR-SBO mode of the PDU session */
     if ((xact->create_flags & OGS_PFCP_CREATE_RESTORATION_INDICATION) || sess->hr_sbo_mode) {
         ogs_pfcp_sereq_flags_t sereq_flags;
@@ -780,6 +787,35 @@ ogs_pkbuf_t *smf_n4_build_charging_pause_request(
 }
 
 /*
+ * A TL-Container IE with the Set Request that the SMF/CUC has pending for the CN-TL.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1.
+ */
+ogs_pkbuf_t *smf_n4_build_tl_container_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+    ogs_assert(sess->tsn.request_len > 0);
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    req->tl_container.presence = 1;
+    req->tl_container.data = sess->tsn.request;
+    req->tl_container.len = sess->tsn.request_len;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    ogs_free(pfcp_message);
 
     return pkbuf;
 }

@@ -23,6 +23,7 @@
 #include "qos-monitoring.h"
 #include "mbs-n19mb.h"
 #include "smf-set.h"
+#include "tsn-tl.h"
 #include "n4-handler.h"
 
 /* Create SRR and Update SRR: start or change the QoS monitoring of a QoS flow (TS 29.244 V19.6.0 clause 5.39.2) */
@@ -256,6 +257,10 @@ void upf_n4_handle_session_establishment_request(
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
 
+    /* the Get Request of the SMF/CUC for the End Station parameters of the CN-TL.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1. */
+    upf_tsn_handle_container(sess, &req->tl_container);
+
     /* Send Buffered Packet to gNB/SGW */
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
         if (pdr->src_if == OGS_PFCP_INTERFACE_CORE) { /* Downlink */
@@ -422,6 +427,9 @@ void upf_n4_handle_session_modification_request(
         else if (smreq_flags.resume_of_usage_measurement_to_un_pause_of_charging)
             upf_n4_pause_charging(sess, false);
     }
+
+    /* the Set Request of the SMF/CUC for a TN stream of the CN-TL. Basis: 3GPP TS 29.244 V19.6.0, clause 5.26A.1. */
+    upf_tsn_handle_container(sess, &req->tl_container);
 
     if (req->remove_srr.presence && req->remove_srr.srr_id.len >= 1) {
         uint8_t srr_id = ((uint8_t *)req->remove_srr.srr_id.data)[0];

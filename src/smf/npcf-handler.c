@@ -1077,6 +1077,9 @@ bool smf_npcf_smpolicycontrol_handle_create(
     /* A PDU session of a 5G VN group: its traffic for the group goes to the UPF internal interface and comes from it for this UE */
     smf_vn_provision(sess, qos_flow);
 
+    /* The SMF/CUC asks the CN-TL of the UPF for its End Station parameters */
+    smf_tsn_cuc_prepare_establishment(sess);
+
     ogs_assert(OGS_OK ==
             smf_5gc_pfcp_send_session_establishment_request(sess, stream, 0));
 

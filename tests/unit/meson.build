@@ -448,6 +448,15 @@ smf_hr_sbo_unit_exe = executable('smf-hr-sbo',
 
 test('smf-hr-sbo', smf_hr_sbo_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_tsn_cuc_unit_exe = executable('smf-tsn-cuc',
+    sources : files('smf-tsn-cuc-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=smf_5gc_pfcp_send_tl_container_request'],
+    dependencies : libsmf_dep)
+
+test('smf-tsn-cuc', smf_tsn_cuc_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_iptv_unit_exe = executable('smf-iptv',
     sources : files('smf-iptv-test.c'),
     include_directories : include_directories('../../src/smf'),
@@ -682,6 +691,13 @@ pfcp_ip_multicast_report_unit_exe = executable('pfcp-ip-multicast-report',
     dependencies : libpfcp_dep)
 
 test('pfcp-ip-multicast-report', pfcp_ip_multicast_report_unit_exe, is_parallel : false, suite: 'unit')
+
+pfcp_tl_container_unit_exe = executable('pfcp-tl-container',
+    sources : files('pfcp-tl-container-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : libpfcp_dep)
+
+test('pfcp-tl-container', pfcp_tl_container_unit_exe, is_parallel : false, suite: 'unit')
 
 pfcp_smf_set_unit_exe = executable('pfcp-smf-set',
     sources : files('pfcp-smf-set-test.c'),

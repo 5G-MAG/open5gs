@@ -88,6 +88,12 @@ smf:
 #    # MPAS feature, in the PFCP association messages. A (MB-)UPF then lets any (MB-)SMF of the set take over the PFCP sessions of
 #    # another. SSET (one association for the set) is not supported. Off when absent.
 #    smf_set_id: mbsmfset1.example.org
+#    # Alternative SMF IP Address (TS 29.244 clause 5.22.3): the other PFCP entities of this SMF, sent in the PFCP association messages
+#    # for the UPF to move the PFCP sessions to when this entity does not answer. preferred true sets the PPE flag: the UPF selects
+#    # that address first. preferred defaults to false. At most 8. Off when absent.
+#    alternative_smf:
+#      - address: 127.0.0.24
+#        preferred: true
     client:
       upf:
         - address: 127.0.0.7
@@ -102,6 +108,9 @@ smf:
 #  # hrSboAuthorize (default false) as its policy. hrSbo defaults to false.
 #  hrSbo: true
 #  hrSboAuthorize: true
+#  # TSN CUC (TS 23.501 clause 5.28a and Annex M): this SMF configures the TN streams of the UPF with the CN-TL function through
+#  # the TL-Container IE (TS 29.244 clause 5.26A.1, TS 29.585), as the CUC for the transport network. Default false.
+#  tsnCuc: true
 #  # 5G VN groups (TS 29.244 clauses 5.23.1 and 5.23.2, TS 23.501 clause 5.8.2.13), without N6-based forwarding: the PDU sessions
 #  # of the dnn (and of the s_nssai, when it is given) are the members of the group. The UDM and the UDR hold no 5G VN group data,
 #  # so the groups are given here. The SMF gives the UPF that has the GCOM feature, for each member, the PDRs and FARs that send the
