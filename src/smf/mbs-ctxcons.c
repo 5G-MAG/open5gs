@@ -1527,6 +1527,17 @@ restart:
     }
 }
 
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next_joined_by(ogs_pool_id_t sess_id, const smf_mbs_ctx_cons_t *prev)
+{
+    smf_mbs_ctx_cons_t *cons = prev ? ogs_list_next((smf_mbs_ctx_cons_t *)prev) : ogs_list_first(&cons_list);
+
+    for (; cons; cons = ogs_list_next(cons))
+        if (!cons->parent_id && smf_mbs_ctx_cons_has_joined_ue(cons, sess_id))
+            return cons;
+
+    return NULL;
+}
+
 unsigned int smf_mbs_ctx_cons_num_joined_by(ogs_pool_id_t sess_id)
 {
     smf_mbs_ctx_cons_t *cons = NULL;

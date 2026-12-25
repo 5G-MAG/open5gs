@@ -24,6 +24,9 @@
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
 #include "mbs-join.h"
+#include "mbs-ctxcons.h"
+#include "mbs-aoi.h"
+#include "mbs-removal.h"
 #include "mbs-qosflow.h"
 #include "mbs-nas.h"
 #include "ngap-build.h"
@@ -1085,6 +1088,53 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
 
         ogs_info("[%d] MBS service area update: PDU Session Modification sent", sess->psi);
         smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+    }
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.3: "When the SMF decides to remove a UE from an MBS session:" "based on a request from the
+ * UDM (subscription change)". The UE is told in the PDU SESSION MODIFICATION COMMAND with the Rejection cause "User is not
+ * authorized to use MBS service", and the NG-RAN in the N2 SM information, as for the release of the MBS session
+ * (mbs-removal.h); a UE without user plane is told with the next one. The subscription to its location for the session ends
+ * with the join. */
+void smf_mbs_remove_unauthorized_ue(smf_ue_t *smf_ue)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_ctx_cons_t *cons = NULL;
+    smf_sess_t *sess = NULL;
+
+    ogs_assert(smf_ue);
+
+    ogs_list_for_each(&smf_ue->sess_list, sess) {
+        ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+            if (!mbs_sess->tmgi || !smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) ||
+                    smf_ue_mbs_join_authorized(smf_ue, mbs_sess->tmgi, mbs_sess->ssm, mbs_sess->any_ue_ind))
+                continue;
+            ogs_warn("[%s:%d] MBS Session[%d]: removed, the subscription no longer authorizes it", smf_ue->supi, sess->psi,
+                    mbs_sess->index);
+            if (!smf_mbs_removal_tell_ue_removed(sess, mbs_sess->tmgi, SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED))
+                continue;
+            smf_mbs_aoi_left(sess, mbs_sess->tmgi);
+            smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+        }
+
+        /* and from those of another MB-SMF, of which the SMF is the consumer of the context */
+        cons = smf_mbs_ctx_cons_next_joined_by(sess->id, NULL);
+        while (cons) {
+            if (smf_ue_mbs_join_authorized(smf_ue, &cons->tmgi, NULL, cons->has_any_ue_ind && cons->any_ue_ind)) {
+                cons = smf_mbs_ctx_cons_next_joined_by(sess->id, cons);
+                continue;
+            }
+            ogs_warn("[%s:%d] MBS Session of another MB-SMF: removed, the subscription no longer authorizes it", smf_ue->supi,
+                    sess->psi);
+            if (!smf_mbs_removal_tell_ue_removed(sess, &cons->tmgi, SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED)) {
+                cons = smf_mbs_ctx_cons_next_joined_by(sess->id, cons);
+                continue;
+            }
+            smf_mbs_aoi_left(sess, &cons->tmgi);
+            smf_mbs_ctx_cons_remove_joined_ue(cons, sess->id);
+            /* the context, and those of its areas, may be gone */
+            cons = smf_mbs_ctx_cons_next_joined_by(sess->id, NULL);
+        }
     }
 }
 

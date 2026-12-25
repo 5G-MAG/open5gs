@@ -220,6 +220,9 @@ bool smf_mbs_ctx_cons_has_joined_ue(const smf_mbs_ctx_cons_t *cons, ogs_pool_id_
 bool smf_mbs_ctx_cons_remove_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id);
 /* The PDU session goes: it leaves every session it joined */
 void smf_mbs_ctx_cons_remove_joined_ue_everywhere(ogs_pool_id_t sess_id);
+/* The next context of a multicast MBS session of another MB-SMF that the PDU session joined, after \p prev (NULL: the first); the
+ * contexts of the areas of a session are not given. A context that the PDU session leaves may go with it: start again from NULL. */
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next_joined_by(ogs_pool_id_t sess_id, const smf_mbs_ctx_cons_t *prev);
 /* The number of sessions of other MB-SMFs that the PDU session joined */
 unsigned int smf_mbs_ctx_cons_num_joined_by(ogs_pool_id_t sess_id);
 

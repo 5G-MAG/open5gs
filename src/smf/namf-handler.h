@@ -67,6 +67,9 @@ void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess);
 /* PDU Session Modification of every UE joined to a multicast MBS session whose MBS service area was updated (TS 23.247
  * V19.3.0 clause 7.2.6 step 12) */
 void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess);
+/* Removes the UE from the MBS sessions that its subscription data no longer authorizes (TS 23.247 V19.3.0 clause 7.2.2.3), and
+ * informs it and the NG-RAN in the way of the release of an MBS session (mbs-removal.h) */
+void smf_mbs_remove_unauthorized_ue(smf_ue_t *smf_ue);
 
 /* Namf_MT UEReachabilityInfoNotify, served by this SMF (TS 29.518 cl.5.4.2.5.1) */
 void smf_namf_mt_handle_ue_reachability_info_notify(
