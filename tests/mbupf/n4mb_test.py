@@ -3155,6 +3155,17 @@ def starts(extra):
 
 
 @test
+def t_multicast_router_interface_names_are_checked():
+    """A Linux interface name has 15 characters at most: a longer one is a configuration error; an empty one is as if the
+    key were not there."""
+    for key in ('input_interface', 'output_interface'):
+        block = '    multicast_router:\n      %s: %s\n'
+        assert refuses_to_start(block % (key, 'a' * 16), 'is longer than an interface name'), '%s of 16 accepted' % key
+        assert starts(block % (key, 'a' * 15)), '%s of 15 characters refused' % key
+        assert starts(block % (key, '')), 'empty %s refused' % key
+
+
+@test
 def t_gtpu_path_configuration_is_checked():
     """cl. 7.2.1: "an Echo Request shall not be sent more often than every 60 s on each path"; cl. 12.2: no value for T3-RESPONSE."""
     assert refuses_to_start("    gtpu_path:\n      echo_interval: 30\n      t3_response: 1\n", 'not less than 60'), 'echo_interval 30 accepted'

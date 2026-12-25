@@ -48,6 +48,7 @@ static void upf_mbs_sess_remove_all(void);
 static unsigned long long _ull_from_string(const char *str, unsigned long long min_value, unsigned long long max_value,
                                            char **error_string);
 static uint16_t _uint16_from_string(const char *str, uint16_t min_value, uint16_t max_value, char **error_string);
+static bool _take_interface_name(char name[IFNAMSIZ], const char *value, const char *key);
 
 void upf_context_init(void)
 {
@@ -791,13 +792,17 @@ int upf_context_parse_config(void)
                                 if (!strcmp(upf_mbs_multicastrouter_key, "input_interface")) {
                                     ogs_yaml_iter_t upf_mbs_multicastrouter_address_iter;
                                     ogs_yaml_iter_recurse(&upf_mbs_multicastrouter_iter, &upf_mbs_multicastrouter_address_iter);
-                                    const char *input_interface = ogs_yaml_iter_value(&upf_mbs_multicastrouter_address_iter);
-                                    strcpy(self.mbs_multicastrouter_input_interface , input_interface);
+                                    if (!_take_interface_name(self.mbs_multicastrouter_input_interface,
+                                                ogs_yaml_iter_value(&upf_mbs_multicastrouter_address_iter),
+                                                upf_mbs_multicastrouter_key))
+                                        return OGS_ERROR;
                                 }else if (!strcmp(upf_mbs_multicastrouter_key, "output_interface")) {
                                     ogs_yaml_iter_t upf_mbs_multicastrouter_address_iter;
                                     ogs_yaml_iter_recurse(&upf_mbs_multicastrouter_iter, &upf_mbs_multicastrouter_address_iter);
-                                    const char *output_interface = ogs_yaml_iter_value(&upf_mbs_multicastrouter_address_iter);
-                                    strcpy(self.mbs_multicastrouter_output_interface , output_interface);
+                                    if (!_take_interface_name(self.mbs_multicastrouter_output_interface,
+                                                ogs_yaml_iter_value(&upf_mbs_multicastrouter_address_iter),
+                                                upf_mbs_multicastrouter_key))
+                                        return OGS_ERROR;
                                 }else if (!strcmp(upf_mbs_multicastrouter_key, "activate")) {
                                     ogs_yaml_iter_t upf_mbs_multicastrouter_address_iter;
                                     ogs_yaml_iter_recurse(&upf_mbs_multicastrouter_iter, &upf_mbs_multicastrouter_address_iter);
@@ -2067,4 +2072,16 @@ static unsigned long long _ull_from_string(const char *str, unsigned long long m
 static uint16_t _uint16_from_string(const char *str, uint16_t min_value, uint16_t max_value, char **error_string)
 {
     return (uint16_t)_ull_from_string(str, (unsigned long long)min_value, (unsigned long long)max_value, error_string);
+}
+
+/* An interface of the multicast router. Left empty, it is chosen as if the key were not there. */
+static bool _take_interface_name(char name[IFNAMSIZ], const char *value, const char *key)
+{
+    if (strlen(value) >= IFNAMSIZ) {
+        ogs_error("upf.mbs.multicast_router.%s [%s] is longer than an interface name, %d characters", key, value,
+                IFNAMSIZ - 1);
+        return false;
+    }
+    strcpy(name, value);
+    return true;
 }
