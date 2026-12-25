@@ -8054,11 +8054,12 @@ bool smf_mbs_service_area_reduce(
     if (!any_uncovered) return false;
 
     *reduced = ogs_calloc(1, sizeof(**reduced));
-    (*reduced)->tai_list = ogs_calloc(1, sizeof(*(*reduced)->tai_list));
     if (requested->tai_list)
         ogs_list_for_each(requested->tai_list, req_tai) {
             if (tai_in_coverage(req_tai, own)) {
                 ogs_tai_t *copy = ogs_calloc(1, sizeof(*copy));
+                if (!(*reduced)->tai_list)
+                    (*reduced)->tai_list = ogs_calloc(1, sizeof(*(*reduced)->tai_list));
                 copy->plmn_id = req_tai->plmn_id;
                 copy->tac = ogs_strdup(req_tai->tac);
                 if (req_tai->nid) copy->nid = ogs_strdup(req_tai->nid);
@@ -8102,6 +8103,55 @@ bool smf_mbs_service_area_reduce(
         }
     }
     return true;
+}
+
+smf_mbs_service_area_result_e smf_mbs_service_area_complete(ogs_mbs_service_area_t **area, bool in_request,
+        const char *service_type, bool location_dependent, const char **detail)
+{
+    ogs_mbs_service_area_t *reduced = NULL;
+
+    ogs_assert(area);
+    ogs_assert(service_type);
+    ogs_assert(detail);
+
+    if (in_request) {
+        /* TS 29.571 V19.8.0 clause 5.9.4.4 NOTE 1: “At least one of the ncgiList IE and taiList IE shall be present.” */
+        if (smf_mbs_service_area_is_empty(*area)) {
+            *detail = "[mbsServiceArea] has neither a TAI nor a cell";
+            return SMF_MBS_SERVICE_AREA_ERRONEOUS;
+        }
+        /* [Implementation-defined] Jaime (UPV): an area entirely outside the MB-SMF service area is refused.
+         * TS 29.532 V19.3.0 clause 5.3.2.2.1 and clause 5.3.2.3.1 only have the area reduced, and nothing is left of it. */
+        if (smf_mbs_service_area_reduce(*area, &reduced)) {
+            bool nothing_left = smf_mbs_service_area_is_empty(reduced);
+
+            ogs_mbs_service_area_free(reduced);
+            if (nothing_left) {
+                *detail = "[mbsServiceArea] is outside the MB-SMF service area";
+                return SMF_MBS_SERVICE_AREA_DENIED;
+            }
+        }
+        return SMF_MBS_SERVICE_AREA_OK;
+    }
+
+    if (location_dependent) {
+        *detail = "a location dependent MBS session needs [mbsServiceArea]";
+        return SMF_MBS_SERVICE_AREA_ERRONEOUS;
+    }
+
+    /* TS 29.518 V18.14.0 table 6.5.6.2.2-1 NOTE 1: "Either the mbsServiceAreaInfoList IE or the mbsServiceArea IE shall
+     * be present." The MBS service area is requested for a location dependent or a local MBS service (TS 29.532 V18.6.0
+     * cl. 5.3.2.2.1); a broadcast session requested without one is delivered in the MB-SMF service area, and an MB-SMF
+     * that has none configured cannot deliver it (Table 6.2.7.3-1, MBS_POLICY_CONTEXT_DENIED: "rejected due to operator
+     * policies and/or local configuration"). */
+    if (ogs_strcasecmp(service_type, "BROADCAST") == 0) {
+        *area = smf_mbs_own_service_area();
+        if (!*area) {
+            *detail = "no MBS service area requested and none configured in the MB-SMF";
+            return SMF_MBS_SERVICE_AREA_DENIED;
+        }
+    }
+    return SMF_MBS_SERVICE_AREA_OK;
 }
 
 /* The address of a PFCP peer, one entry of its address list (the one in use, else the first), as a standalone value */

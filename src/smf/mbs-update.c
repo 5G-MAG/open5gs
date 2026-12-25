@@ -568,6 +568,26 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         }
         area_json = cJSON_PrintUnformatted(member);
     }
+    if (update->area_in_request) {
+        const char *fault = NULL;
+
+        switch (smf_mbs_service_area_complete(&area, has_area, mbs_sess->service_type, mbs_sess->location_dependent,
+                    &fault)) {
+        case SMF_MBS_SERVICE_AREA_OK:
+            break;
+        case SMF_MBS_SERVICE_AREA_ERRONEOUS:
+            result = SMF_MBS_UPDATE_ERROR_INPUT_PARAMETERS;
+            break;
+        case SMF_MBS_SERVICE_AREA_DENIED:
+            result = SMF_MBS_UPDATE_POLICY_CONTEXT_DENIED;
+            break;
+        }
+        if (result != SMF_MBS_UPDATE_OK) {
+            if (detail)
+                *detail = fault;
+            goto done;
+        }
+    }
 
     /* the MBS service information: valid, and the flows it gives fit the session */
     member = cJSON_GetObjectItemCaseSensitive(doc, "mbsServInfo");
@@ -751,7 +771,6 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         /* the MBS service area of a location dependent session is in the profile at the NRF */
         smf_mbs_nrf_session_changed(mbs_sess);
     }
-    (void)has_area;
     if (update->service_info_changed) {
         if (mbs_sess->mbs_serv_info_json)
             ogs_free(mbs_sess->mbs_serv_info_json);
