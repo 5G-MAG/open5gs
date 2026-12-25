@@ -34,6 +34,11 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
 bool smf_namf_comm_handle_n1_n2_message_transfer_failure_notify(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
+/* Network triggered activation of the user plane of a PDU session: from here to the answer of the NG-RAN it is ACTIVATING */
+void smf_namf_comm_activate_user_plane(smf_sess_t *sess);
+/* The NG-RAN was not asked for it: the user plane that was being activated is deactivated */
+void smf_namf_comm_user_plane_activation_failed(smf_sess_t *sess);
+
 /* Namf_MBSBroadcast Service API */
 
 bool smf_namf_handle_mbs_broadcast_context_create_response(

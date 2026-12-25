@@ -21287,6 +21287,217 @@ static void test_activation_sets_up_a_deactivated_user_plane(void)
     smf_ue_remove(ue);
 }
 
+/* Whether the last N1 SM container sent is a network-requested PDU SESSION MODIFICATION COMMAND of the PDU session that
+ * removes the UE from one multicast MBS session, which is released */
+static bool n1_sent_removes_from_released_session(uint8_t psi)
+{
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+    bool ok = false;
+
+    if (!n1n2_sent.n1 || n1n2_sent.psi != psi || n1n2_sent.state != SMF_MBS_UE_REMOVAL)
+        return false;
+    copy = ogs_pkbuf_copy(n1n2_sent.n1);
+    memset(&nas, 0, sizeof(nas));
+    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
+            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+            nas.gsm.h.pdu_session_identity == psi &&
+            nas.gsm.h.procedure_transaction_identity == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED &&
+            nas.gsm.pdu_session_modification_command.received_mbs_container.length == 9) {
+        const uint8_t *container = nas.gsm.pdu_session_modification_command.received_mbs_container.buffer;
+
+        /* Rejection cause 110 (multicast MBS session is released), MBS decision 100 (Remove UE from multicast MBS session) */
+        ok = container[0] == ((0x6 << 5) | 0x4);
+    }
+    ogs_pkbuf_free(copy);
+    return ok;
+}
+
+/* A multicast MBS session joined by \p sess[0] to \p sess[n - 1], ready to be released */
+static smf_mbs_sess_t *joined_session(smf_sess_t **sess, int n)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    int i;
+
+    ogs_assert(mbs_sess);
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->pfcp_node = NULL;
+    for (i = 0; i < n; i++)
+        smf_mbs_sess_add_joined_ue(mbs_sess, sess[i]->id);
+    return mbs_sess;
+}
+
+#define UP_ACTIVATION_STREAM_ID 1
+
+/* The UPF accepts the last PFCP Session Modification Request of the PDU session */
+static void answer_pfcp_modification(smf_sess_t *sess)
+{
+    ogs_pfcp_session_modification_response_t rsp;
+    ogs_pfcp_xact_t *xact, *answered = NULL;
+    ogs_pfcp_header_t h;
+
+    xact = ogs_list_last(&sess->pfcp_node->local_list);
+    ogs_assert(xact);
+    memset(&h, 0, sizeof(h));
+    h.type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
+    h.sqn = OGS_PFCP_XID_TO_SQN(xact->xid);
+    ogs_assert(ogs_pfcp_xact_receive(sess->pfcp_node, &h, &answered) == OGS_OK && answered == xact);
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    smf_5gc_n4_handle_session_modification_response(sess, answered, &rsp);
+}
+
+/* The PDU Session Resource Setup Response Transfer of an NG-RAN that set up the QoS flow \p qfi */
+static ogs_pkbuf_t *setup_response_transfer(uint8_t qfi)
+{
+    NGAP_PDUSessionResourceSetupResponseTransfer_t message;
+    NGAP_QosFlowPerTNLInformation_t *per_tnl = CALLOC(1, sizeof(*per_tnl));
+    NGAP_AssociatedQosFlowItem_t *item = CALLOC(1, sizeof(*item));
+    NGAP_GTPTunnel_t *tunnel = CALLOC(1, sizeof(*tunnel));
+    ogs_ip_t ip;
+
+    memset(&message, 0, sizeof(message));
+    memset(&ip, 0, sizeof(ip));
+    ogs_assert(per_tnl && item && tunnel);
+    ip.ipv4 = 1;
+    ip.len = OGS_IPV4_LEN;
+    ip.addr = inet_addr("127.0.0.9");
+    message.dLQosFlowPerTNLInformation = per_tnl;
+    per_tnl->uPTransportLayerInformation = CALLOC(1, sizeof(*per_tnl->uPTransportLayerInformation));
+    per_tnl->associatedQosFlowList = CALLOC(1, sizeof(*per_tnl->associatedQosFlowList));
+    ogs_assert(per_tnl->uPTransportLayerInformation && per_tnl->associatedQosFlowList);
+    per_tnl->uPTransportLayerInformation->present = NGAP_UPTransportLayerInformation_PR_gTPTunnel;
+    per_tnl->uPTransportLayerInformation->choice.gTPTunnel = tunnel;
+    ogs_asn_ip_to_BIT_STRING(&ip, &tunnel->transportLayerAddress);
+    ogs_asn_uint32_to_OCTET_STRING(1, &tunnel->gTP_TEID);
+    item->qosFlowIdentifier = qfi;
+    ASN_SEQUENCE_ADD(&per_tnl->associatedQosFlowList->list, item);
+    return ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceSetupResponseTransfer, &message);
+}
+
+static ogs_pkbuf_t *setup_unsuccessful_transfer(void)
+{
+    NGAP_PDUSessionResourceSetupUnsuccessfulTransfer_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.cause = CALLOC(1, sizeof(*message.cause));
+    ogs_assert(message.cause);
+    message.cause->present = NGAP_Cause_PR_radioNetwork;
+    message.cause->choice.radioNetwork = NGAP_CauseRadioNetwork_radio_resources_not_available;
+    return ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceSetupUnsuccessfulTransfer, &message);
+}
+
+/* TS 29.502 V19.8.0 clause 5.2.2.3.2.2: "update the UPF with the 5G-AN's F-TEID(s) and set the upCnxState attribute to
+ * ACTIVATED, if the 5G-AN succeeded in establishing resources for the PDU sessions" and "consider that the activation of the
+ * User Plane connection has failed and set the upCnxState attribute to DEACTIVATED" otherwise.
+ *
+ * The user plane that the SMF activates for a multicast MBS session is ACTIVATED once the NG-RAN has set it up: the next
+ * activation of the MBS session sends nothing, and its release is told to the UE and to the NG-RAN at once. It is
+ * DEACTIVATED, so that it can be activated again, when the NG-RAN did not set it up, when the AMF refuses the transfer, does
+ * not answer it or could not reach the UE. */
+static void test_user_plane_activated_for_an_mbs_session(void)
+{
+    static const char *const location = "http://127.0.0.5:7777/namf-comm/v1/ue-contexts/imsi-001011234567814/n1-n2-messages/5";
+    smf_ue_t *ue = smf_ue_add_by_supi((char *)"imsi-001011234567814");
+    smf_sess_t *sess = ue ? smf_sess_add_by_psi(ue, 5) : NULL;
+    OpenAPI_list_t *supi_list = OpenAPI_list_create();
+    OpenAPI_n1_n2_msg_txfr_failure_notification_t failure;
+    ogs_sbi_message_t message;
+    smf_n1_n2_message_transfer_param_t param;
+    ogs_sbi_xact_t *xact;
+    smf_mbs_sess_t *mbs_sess;
+    ogs_pfcp_node_t *node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+    ogs_pkbuf_t *pkbuf;
+    smf_event_t e;
+    ogs_fsm_t fsm;
+
+    CHECK(sess && supi_list && node);
+    if (!sess || !supi_list || !node) return;
+    OpenAPI_list_add(supi_list, (char *)"imsi-001011234567814");
+    sess->pfcp_node = node;
+    if (!sess->amf_nf_id)
+        sess->amf_nf_id = ogs_strdup("amf-of-the-ue");
+    setup_transfer_ready(sess);
+    mbs_sess = joined_session(&sess, 1);
+    ogs_pfcp_xact_init();
+    join_stream_init();
+    join_stream.common.id = UP_ACTIVATION_STREAM_ID;
+    n1n2_sent_reset();
+
+    /* the NG-RAN sets it up */
+    sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.state == SMF_NETWORK_TRIGGERED_SERVICE_REQUEST);
+    CHECK(sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATING);
+    pkbuf = setup_response_transfer(((smf_bearer_t *)ogs_list_first(&sess->bearer_list))->qfi);
+    CHECK(ngap_handle_pdu_session_resource_setup_response_transfer(sess, (ogs_sbi_stream_t *)&join_stream, pkbuf) == OGS_OK);
+    ogs_pkbuf_free(pkbuf);
+    answer_pfcp_modification(sess);
+    CHECK(join_answer.count == 1 && sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATED);
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 1);
+    smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+    CHECK(n1n2_sent.count == 2 && n1_sent_removes_from_released_session(5));
+    CHECK(modify_transfer_releases_mbs_session(n1n2_sent.n2));
+
+    /* the NG-RAN does not */
+    mbs_sess = joined_session(&sess, 1);
+    sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    n1n2_sent_reset();
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    pkbuf = setup_unsuccessful_transfer();
+    CHECK(ngap_handle_pdu_session_resource_setup_unsuccessful_transfer(
+                sess, (ogs_sbi_stream_t *)&join_stream, pkbuf) == OGS_OK);
+    ogs_pkbuf_free(pkbuf);
+    answer_pfcp_modification(sess);
+    CHECK(join_answer.count == 2 && sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED);
+
+    /* the AMF refuses the transfer */
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 2 && sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATING);
+    memset(&message, 0, sizeof(message));
+    message.res_status = OGS_SBI_HTTP_STATUS_CONFLICT;
+    smf_namf_comm_handle_n1_n2_message_transfer(sess, NULL, SMF_NETWORK_TRIGGERED_SERVICE_REQUEST, &message);
+    CHECK(sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED);
+
+    /* the UE did not answer the paging */
+    smf_mbs_send_activation_n2_transfer(mbs_sess, supi_list);
+    CHECK(n1n2_sent.count == 3 && sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATING);
+    smf_sess_set_paging_n1n2message_location(sess, (char *)location);
+    memset(&message, 0, sizeof(message));
+    memset(&failure, 0, sizeof(failure));
+    failure.cause = OpenAPI_n1_n2_message_transfer_cause_UE_NOT_RESPONDING;
+    failure.n1n2_msg_data_uri = (char *)location;
+    message.N1N2MsgTxfrFailureNotification = &failure;
+    CHECK(smf_namf_comm_handle_n1_n2_message_transfer_failure_notify((ogs_sbi_stream_t *)&join_stream, &message));
+    CHECK(sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED);
+
+    /* the AMF does not answer */
+    sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATING;
+    memset(&param, 0, sizeof(param));
+    param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
+    param.n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    xact = smf_namf_comm_create_n1_n2_message_xact(sess, NULL, &param);
+    ogs_assert(xact);
+    memset(&e, 0, sizeof(e));
+    memset(&fsm, 0, sizeof(fsm));
+    e.h.id = OGS_EVENT_SBI_TIMER;
+    e.h.timer_id = OGS_TIMER_SBI_CLIENT_WAIT;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(xact->id);
+    smf_state_operational(&fsm, &e);
+    CHECK(sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED);
+
+    n1n2_sent_reset();
+    join_answer_reset();
+    OpenAPI_list_free(supi_list);
+    smf_mbs_sess_release(mbs_sess);
+    ogs_pfcp_xact_delete_all(node);
+    ogs_pfcp_xact_final();
+    smf_ue_remove(ue);
+}
+
 /* A registered AMF that offers Namf_MT at \p address */
 static ogs_sbi_nf_instance_t *add_amf_mt_instance(const char *id, const char *address)
 {
@@ -25862,6 +26073,8 @@ void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
 {
     if (mixed_stream_found && id == MIXED_STREAM_ID)
         return &join_stream;
+    if (id == UP_ACTIVATION_STREAM_ID && join_stream.common.id == id)
+        return &join_stream;
     return __real_ogs_sbi_stream_find_by_id(id);
 }
 
@@ -26370,6 +26583,7 @@ int main(void)
     test_release_by_the_pcf_is_told_to_the_ue();
     test_activation_goes_once_to_each_joined_pdu_session();
     test_activation_sets_up_a_deactivated_user_plane();
+    test_user_plane_activated_for_an_mbs_session();
     test_activation_reaches_only_the_deactivated_user_planes();
     test_join_with_qos_operations_is_answered_with_them();
     test_reachability_goes_to_the_amf_of_each_ue();

@@ -32,6 +32,7 @@
 #include "gsm-handler.h"
 #include "mbs-nas.h"
 #include "mbs-qosflow.h"
+#include "namf-handler.h"
 
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
 {
@@ -1046,6 +1047,7 @@ void smf_5gc_n4_handle_session_modification_response(
 
             smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
         } else {
+            sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
             smf_sbi_send_sm_context_updated_data_up_cnx_state(
                     sess, stream, OpenAPI_up_cnx_state_DEACTIVATED);
         }
@@ -1864,7 +1866,6 @@ uint8_t smf_n4_handle_session_report_request(
         ogs_pfcp_downlink_data_service_information_t *info = NULL;
         uint8_t paging_policy_indication_value = 0;
         uint8_t qfi = 0;
-        smf_n1_n2_message_transfer_param_t param;
 
         if (pfcp_req->downlink_data_report.presence) {
             if (pfcp_req->downlink_data_report.
@@ -1948,15 +1949,7 @@ uint8_t smf_n4_handle_session_report_request(
              * Basis: 3GPP TS 23.502 V19.9.0, clause 4.4.4. */
             smf_charging_pause_start(sess);
 
-            memset(&param, 0, sizeof(param));
-            param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
-            param.n2smbuf =
-                ngap_build_pdu_session_resource_setup_request_transfer(sess);
-            ogs_assert(param.n2smbuf);
-
-            param.n1n2_failure_txf_notif_uri = true;
-
-            smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+            smf_namf_comm_activate_user_plane(sess);
             break;
         case OpenAPI_up_cnx_state_SUSPENDED:
             ogs_error("[%s:%s] PDU Session had been SUSPENDED",

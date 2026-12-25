@@ -41,6 +41,11 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
     ogs_assert(state);
     ogs_assert(recvmsg);
 
+    if (state == SMF_NETWORK_TRIGGERED_SERVICE_REQUEST &&
+        recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK &&
+        recvmsg->res_status != OGS_SBI_HTTP_STATUS_ACCEPTED)
+        smf_namf_comm_user_plane_activation_failed(sess);
+
     switch (state) {
     case SMF_UE_REQUESTED_PDU_SESSION_ESTABLISHMENT:
         if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_OK) {
@@ -207,18 +212,7 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
         } else if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_OK) {
             if (N1N2MessageTransferRspData->cause ==
                 OpenAPI_n1_n2_message_transfer_cause_N1_MSG_NOT_TRANSFERRED) {
-                smf_n1_n2_message_transfer_param_t param;
-
-                memset(&param, 0, sizeof(param));
-                param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
-                param.n2smbuf =
-                    ngap_build_pdu_session_resource_setup_request_transfer(
-                            sess);
-                ogs_assert(param.n2smbuf);
-
-                param.n1n2_failure_txf_notif_uri = true;
-
-                smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+                smf_namf_comm_activate_user_plane(sess);
             } else if (N1N2MessageTransferRspData->cause ==
                 OpenAPI_n1_n2_message_transfer_cause_N1_N2_TRANSFER_INITIATED) {
                 if (stream) {
@@ -311,9 +305,37 @@ bool smf_namf_comm_handle_n1_n2_message_transfer_failure_notify(
      *
      * Procedure for pause of charging at SMF is specified in clause 4.4.4.
      */
+    smf_namf_comm_user_plane_activation_failed(sess);
 
     ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
     return true;
+}
+
+void smf_namf_comm_activate_user_plane(smf_sess_t *sess)
+{
+    smf_n1_n2_message_transfer_param_t param;
+
+    ogs_assert(sess);
+
+    memset(&param, 0, sizeof(param));
+    param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
+    param.n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    if (!param.n2smbuf) {
+        ogs_error("[%d] User plane activation: no PDU Session Resource Setup Request Transfer", sess->psi);
+        return;
+    }
+    param.n1n2_failure_txf_notif_uri = true;
+
+    sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATING;
+    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+}
+
+void smf_namf_comm_user_plane_activation_failed(smf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    if (sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATING)
+        sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
 }
 
 /* Namf_MBSBroadcast Service API */
@@ -979,32 +1001,33 @@ static void send_activation_n2_transfer(smf_mbs_sess_t *mbs_sess, smf_sess_t *se
          * V19.10.0 clause 4.2.3.3: "The SMF needs to setup N3 tunnel to deliver downlink packet to the UE for a PDU Session
          * and the UE is in CM-CONNECTED state: Step 3a contains an N2 message and Step 4a (UP reactivation) is performed."
          * Its PDU Session Resource Setup Request Transfer names the joined MBS sessions. */
-        param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
-        param.n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
-        param.n1n2_failure_txf_notif_uri = true;
-    } else {
-        /* The fields ngap_build_pdu_session_resource_modify_request_transfer() gates the MBS
-         * Session Setup or Modify Request List on, set here from established facts rather than
-         * from a parsed NAS container: this SUPI is on this session's joined list, so the join is
-         * recognised and its session found by construction. */
-        memset(&info, 0, sizeof(info));
-        info.recognized = true;
-        info.operation = SMF_MBS_NAS_OPERATION_JOIN;
-        info.mbs_sess_found = true;
-        info.accepted = true;
-        info.tmgi = *mbs_sess->tmgi;
-        info.has_area_session_id = mbs_sess->location_dependent;
-        info.area_session_id = mbs_sess->area_session_id;
-        smf_mbs_nas_session_info_remember_nid(&info, mbs_sess->mbs_session_id.nid);
-
-        ogs_list_init(&mbs_list);
-        ogs_list_add(&mbs_list, &info.lnode);
-
-        param.state = SMF_MBS_SESSION_ACTIVATION;
-        param.n2smbuf =
-            ngap_build_pdu_session_resource_modify_request_transfer(
-                    sess, false, &mbs_list);
+        ogs_info("[%s:%d] MBS activation: N2 SM information sent", smf_ue->supi, sess->psi);
+        smf_namf_comm_activate_user_plane(sess);
+        return;
     }
+
+    /* The fields ngap_build_pdu_session_resource_modify_request_transfer() gates the MBS
+     * Session Setup or Modify Request List on, set here from established facts rather than
+     * from a parsed NAS container: this SUPI is on this session's joined list, so the join is
+     * recognised and its session found by construction. */
+    memset(&info, 0, sizeof(info));
+    info.recognized = true;
+    info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+    info.mbs_sess_found = true;
+    info.accepted = true;
+    info.tmgi = *mbs_sess->tmgi;
+    info.has_area_session_id = mbs_sess->location_dependent;
+    info.area_session_id = mbs_sess->area_session_id;
+    smf_mbs_nas_session_info_remember_nid(&info, mbs_sess->mbs_session_id.nid);
+
+    ogs_list_init(&mbs_list);
+    ogs_list_add(&mbs_list, &info.lnode);
+
+    param.state = SMF_MBS_SESSION_ACTIVATION;
+    param.n2smbuf =
+        ngap_build_pdu_session_resource_modify_request_transfer(
+                sess, false, &mbs_list);
+
     if (!param.n2smbuf) {
         ogs_error("[%s:%d] MBS activation transfer: build failed",
                 smf_ue->supi, sess->psi);
