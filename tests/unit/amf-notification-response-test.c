@@ -139,6 +139,27 @@ static void record_ma_release_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess)
     num_ma_released++;
 }
 
+/* The notices to the SMF that the resources of an MA PDU session over non-3GPP access were released */
+static int ma_released_non_3gpp_psi[16], num_ma_released_non_3gpp;
+
+static void record_ma_release_non_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess)
+{
+    (void)ran_ue;
+    if (num_ma_released_non_3gpp < 16)
+        ma_released_non_3gpp_psi[num_ma_released_non_3gpp] = sess->psi;
+    num_ma_released_non_3gpp++;
+}
+
+static bool was_ma_released_non_3gpp(int psi)
+{
+    int i;
+
+    for (i = 0; i < num_ma_released_non_3gpp && i < 16; i++)
+        if (ma_released_non_3gpp_psi[i] == psi)
+            return true;
+    return false;
+}
+
 static bool was_ma_released(int psi)
 {
     int i;
@@ -313,6 +334,7 @@ static void teardown(amf_gnb_t *gnb, ran_ue_t *ran_ue, amf_ue_t *amf_ue)
 {
     amf_gmm_set_release_session(NULL);
     amf_gmm_set_ma_release_3gpp(NULL);
+    amf_gmm_set_ma_release_non_3gpp(NULL);
     amf_ue_remove(amf_ue);
     ran_ue_remove(ran_ue);
     amf_gnb_remove(gnb);
@@ -385,8 +407,10 @@ static void test_e11bb7612587_registration_over_non_3gpp_access_releases_the_res
     add_ma_sessions(amf_ue, s);
     amf_gmm_set_release_session(record_release);
     amf_gmm_set_ma_release_3gpp(record_ma_release_3gpp);
+    amf_gmm_set_ma_release_non_3gpp(record_ma_release_non_3gpp);
     num_released = 0;
     num_ma_released = 0;
+    num_ma_released_non_3gpp = 0;
 
     /* the UE marks the MA PDU session 5 over non-3GPP access (the AMF has none there) and no other */
     CHECK(gmm_ma_pdu_session_status(ran_ue, amf_ue, OGS_ACCESS_TYPE_NON_3GPP, 1 << 5,
@@ -400,6 +424,8 @@ static void test_e11bb7612587_registration_over_non_3gpp_access_releases_the_res
     CHECK(s[0]->ma.up_3gpp);
     CHECK(num_released == 1);
     CHECK(num_ma_released == 0);
+    /* the clause of the REGISTRATION REQUEST has the AMF release locally, it does not ask the SMF to */
+    CHECK(num_ma_released_non_3gpp == 0);
 
     teardown(gnb, ran_ue, amf_ue);
 }
@@ -538,9 +564,22 @@ static void test_bcdba931542b_1030b45613b5_service_request_releases_the_ma_pdu_s
     teardown(gnb, ran_ue, amf_ue);
 }
 
-/* The same clause for a SERVICE REQUEST over non-3GPP access (the second access is simulated by the test): the resources over non-3GPP
- * access go, and the SMF is not told for the MA PDU session that has resources on both accesses, since the SMF considers the UE removed
- * only for 3GPP access. */
+/* The notice to the SMF about the resources over non-3GPP access, as the real one makes it (a transaction of the state of the notice) */
+static void record_ma_release_non_3gpp_with_xact(ran_ue_t *ran_ue, amf_sess_t *sess)
+{
+    ogs_sbi_xact_t *xact = ogs_sbi_xact_add(sess->id, &sess->sbi, OpenAPI_service_name_nsmf_pdusession, NULL, NULL, sess, NULL);
+
+    ogs_assert(xact);
+    xact->state = AMF_UPDATE_SM_CONTEXT_MA_RELEASED;
+    record_ma_release_non_3gpp(ran_ue, sess);
+}
+
+/* Case 1030b45613b5, the half over non-3GPP access, from this clause:
+ * TS 24.501 V19.9.0 clause 5.6.1.4.1: "ii) request the SMF to perform a local release of user plane resources of all those PDU sessions on the access type the SERVICE REQUEST message is sent over. If the SERVICE REQUEST message is sent over 3GPP access and the MA PDU session is associated with one or more multicast MBS sessions, the SMF shall consider the UE as removed from the associated multicast MBS sessions."
+ * A SERVICE REQUEST over non-3GPP access (the second access is simulated by the test): the resources over non-3GPP access go, and the AMF
+ * requests the SMF to release them locally for each MA PDU session that has resources on both accesses (the SMF removes the UE from the
+ * multicast MBS sessions only for 3GPP access, so the request names the access), as it does over 3GPP access; the SERVICE ACCEPT does not
+ * wait for it. */
 static void test_1030b45613b5_service_request_over_non_3gpp_access_releases_the_resources_of_that_access(void)
 {
     amf_gnb_t *gnb;
@@ -552,8 +591,10 @@ static void test_1030b45613b5_service_request_over_non_3gpp_access_releases_the_
     amf_ue->nas.access_type = OGS_ACCESS_TYPE_NON_3GPP;
     amf_gmm_set_release_session(record_release);
     amf_gmm_set_ma_release_3gpp(record_ma_release_3gpp_with_xact);
+    amf_gmm_set_ma_release_non_3gpp(record_ma_release_non_3gpp_with_xact);
     num_released = 0;
     num_ma_released = 0;
+    num_ma_released_non_3gpp = 0;
     service_accepts = 0;
 
     /* the UE marks the MA PDU session 5 over non-3GPP access (the AMF has none there) and no other */
@@ -566,6 +607,8 @@ static void test_1030b45613b5_service_request_over_non_3gpp_access_releases_the_
     CHECK(s[1]->ma.up_3gpp && !s[1]->ma.up_non_3gpp);
     CHECK(s[3]->ma.up_3gpp && !s[3]->ma.up_non_3gpp);
     CHECK(num_released == 1 && num_ma_released == 0);
+    /* the SMF is asked to release the resources over non-3GPP access of the MA PDU sessions 6 and 8, which have resources on both */
+    CHECK(num_ma_released_non_3gpp == 2 && was_ma_released_non_3gpp(6) && was_ma_released_non_3gpp(8));
     CHECK(service_accepts == 1);
 
     teardown(gnb, ran_ue, amf_ue);

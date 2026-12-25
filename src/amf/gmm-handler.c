@@ -1959,6 +1959,13 @@ void amf_gmm_set_ma_release_3gpp(void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess))
     ma_release_3gpp = fn ? fn : amf_sbi_send_ma_release_3gpp;
 }
 
+static void (*ma_release_non_3gpp)(ran_ue_t *ran_ue, amf_sess_t *sess) = amf_sbi_send_ma_release_non_3gpp;
+
+void amf_gmm_set_ma_release_non_3gpp(void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess))
+{
+    ma_release_non_3gpp = fn ? fn : amf_sbi_send_ma_release_non_3gpp;
+}
+
 int gmm_ma_pdu_session_status(ran_ue_t *ran_ue, amf_ue_t *amf_ue, uint8_t access_type, uint16_t psimask, int release_state)
 {
     amf_sess_t *sess = NULL;
@@ -1998,10 +2005,12 @@ int gmm_ma_pdu_session_status(ran_ue_t *ran_ue, amf_ue_t *amf_ue, uint8_t access
             sess->ma.up_3gpp = false;
             ma_release_3gpp(ran_ue, sess);
         } else {
-            /* On both accesses, the message over non-3GPP access: only the resources of that access are released
-             * locally, the UE stays in the multicast MBS sessions.
-             * Basis: 3GPP TS 24.501 V19.9.0, clause 5.5.1.3.4. */
+            /* On both accesses, the message over non-3GPP access: only the resources of that access are released, and a SERVICE
+             * REQUEST has the SMF asked to release them too, the UE stays in the multicast MBS sessions.
+             * Basis: 3GPP TS 24.501 V19.9.0, clauses 5.5.1.3.4 and 5.6.1.4.1. */
             sess->ma.up_non_3gpp = false;
+            if (release_state == AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT)
+                ma_release_non_3gpp(ran_ue, sess);
         }
         released++;
     }

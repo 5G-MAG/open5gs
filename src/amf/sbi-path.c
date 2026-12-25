@@ -771,6 +771,26 @@ void amf_sbi_send_ma_release_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess)
     ogs_assert(r != OGS_ERROR);
 }
 
+void amf_sbi_send_ma_release_non_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess)
+{
+    amf_nsmf_pdusession_sm_context_param_t param;
+    int r;
+
+    ogs_assert(sess);
+
+    memset(&param, 0, sizeof(param));
+    param.ma_release_ind = OpenAPI_ma_release_indication_REL_MAPDU_OVER_N3GPP;
+    param.ue_location = true;
+    param.ue_timezone = true;
+
+    r = amf_sess_sbi_discover_and_send(
+            OpenAPI_service_name_nsmf_pdusession, NULL,
+            amf_nsmf_pdusession_build_update_sm_context,
+            ran_ue, sess, AMF_UPDATE_SM_CONTEXT_MA_RELEASED, &param);
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+}
+
 void amf_sbi_send_deactivate_all_sessions(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue, int state, int group, int cause)
 {

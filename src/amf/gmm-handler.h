@@ -79,6 +79,8 @@ void amf_gmm_set_release_session(
 
 /* The notice to the SMF that the resources of an MA PDU session over 3GPP access are released is amf_sbi_send_ma_release_3gpp() */
 void amf_gmm_set_ma_release_3gpp(void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess));
+/* The same for the resources over non-3GPP access, which a SERVICE REQUEST over non-3GPP access has released: amf_sbi_send_ma_release_non_3gpp() */
+void amf_gmm_set_ma_release_non_3gpp(void (*fn)(ran_ue_t *ran_ue, amf_sess_t *sess));
 
 #ifdef __cplusplus
 }

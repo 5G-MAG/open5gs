@@ -117,6 +117,8 @@ void amf_sbi_send_deactivate_session(
         ran_ue_t *ran_ue, amf_sess_t *sess, int state, int group, int cause);
 /* The SMF is told that the user plane resources of an MA PDU session over 3GPP access were released locally */
 void amf_sbi_send_ma_release_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess);
+/* The same for the resources over non-3GPP access: the SMF is asked to release them locally (maReleaseInd REL_MAPDU_OVER_N3GPP) */
+void amf_sbi_send_ma_release_non_3gpp(ran_ue_t *ran_ue, amf_sess_t *sess);
 void amf_sbi_send_deactivate_all_sessions(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue, int state, int group, int cause);
 void amf_sbi_send_deactivate_all_ue_in_gnb(amf_gnb_t *gnb, int state);
