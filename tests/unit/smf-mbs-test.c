@@ -8996,7 +8996,10 @@ static int join_command_decision(int index, uint8_t *octet4)
 
 #define JOIN_DECISION_ACCEPTED 0x2
 #define JOIN_DECISION_REMOVE 0x4
+#define JOIN_DECISION_REJECTED_NOT_AUTHORIZED ((2 << 5) | 0x3)
 #define JOIN_DECISION_REJECTED_NO_CONTEXT ((5 << 5) | 0x3)
+
+static void join_n2_mbs_items(int *setup, int *release);
 
 static void join_fixture_init(join_fixture_t *f, const char *data, bool with_b)
 {
@@ -9053,26 +9056,40 @@ static void test_refused_join_keeps_the_pdu_session(void)
     join_fixture_final(&f);
 }
 
-/* One request with a TMGI the UE may join and one it may not: the form of the answer is a labelled choice of the SMF (the text is
- * silent, S109), the whole request is refused; none is joined and the PDU session stays. One with a TMGI the SMF holds no MBS
- * Session for next to a refused one is refused the same way. */
+/* TS 24.501 V19.8.0 clause 6.3.2.2: the PDU SESSION MODIFICATION COMMAND "shall include the TMGI for multicast MBS session IDs
+ * that the UE is rejected to join, if any, in the Received MBS container IE, shall set the MBS decision to "MBS join is
+ * rejected" for each of those Received MBS information". A request with a TMGI that the UE may join and one that it may not:
+ * the first is joined and given to the NG-RAN, the second is refused. With no TMGI to join, two that the subscription does not
+ * have are refused with a REJECT, and one of them next to one without MBS session with the cause of each. */
 static void test_refused_join_in_a_request_of_several_tmgis(void)
 {
     join_fixture_t f;
-    int rv;
+    uint8_t octet4 = 0;
+    int rv, setup = 0, release = 0;
 
     join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(join_command_decision(1, &octet4) && octet4 == JOIN_DECISION_REJECTED_NOT_AUTHORIZED);
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 1 && release == 0);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
+    join_check_session_kept(&f);
+    join_fixture_final(&f);
+
+    join_fixture_init(&f, JOIN_DATA_REVOKED, true);
     rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B);
     join_check_refusal(rv);
     join_check_session_kept(&f);
-    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));      /* nor the TMGI that alone would be accepted */
-    CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
-    join_fixture_final(&f);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list) && ogs_list_empty(&f.mbs_b->joined_sess_list));
 
-    join_fixture_init(&f, JOIN_DATA_REVOKED, false);
-    rv = join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_UNKNOWN);
-    join_check_refusal(rv);
-    join_check_session_kept(&f);
+    join_answer_reset();
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_UNKNOWN) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK && !join_answer.has_n2);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REJECTED_NOT_AUTHORIZED);
+    CHECK(join_command_decision(1, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_CONTEXT);
     CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
     join_fixture_final(&f);
 }
@@ -9789,8 +9806,8 @@ static int mixed_request(smf_sess_t *sess, const char *join_id, const char *leav
  * message was sent with the Requested MBS container IE included and the MBS operation set to "Leave MBS session", and the UE
  * receives a PDU SESSION MODIFICATION REJECT message, then the UE shall locally leave the multicast MBS session(s)
  * corresponding to the TMGI(s) in the Requested MBS container IE of the PDU SESSION MODIFICATION REQUEST message." A request
- * is decided before its joins and leaves are applied: after a REJECT, for its QoS, for a rate or for a join that the UE may
- * not make, the PDU session has not joined and has left. */
+ * is decided before its joins and leaves are applied: after a REJECT, for its QoS or for a rate, the PDU session has not joined
+ * and has left. A join that the UE may not make does not reject the leave that comes with it. */
 static void test_rejected_request_applies_the_leaves_and_no_join(void)
 {
     /* a delete of a QoS rule of a QoS flow that the PDU session does not have: REJECT #83 */
@@ -9798,7 +9815,8 @@ static void test_rejected_request_applies_the_leaves_and_no_join(void)
     /* a rate above the range of the N2 interface: REJECT #37 */
     static const uint8_t unit_26[] = { 0x3F, 0x20, 0x41, 0x05, 0x03, 0x1A, 0x00, 0x0A };
     join_fixture_t f;
-    int rv;
+    uint8_t octet4 = 0;
+    int rv, setup = 0, release = 0;
 
     /* the join of A and the leave of B, with a QoS operation that is rejected */
     join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
@@ -9820,11 +9838,14 @@ static void test_rejected_request_applies_the_leaves_and_no_join(void)
     CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
     join_fixture_final(&f);
 
-    /* the join of B, which the UE may not make, and the leave of A: REJECT #29 */
+    /* the join of B, which the UE may not make, and the leave of A */
     join_fixture_init(&f, JOIN_DATA_A_ONLY, true);
     smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
-    rv = mixed_request(f.sess, MBS_JOIN_TMGI_B, MBS_JOIN_TMGI_A, NULL, 0, NULL, 0);
-    join_check_refusal(rv);
+    CHECK(mixed_request(f.sess, MBS_JOIN_TMGI_B, MBS_JOIN_TMGI_A, NULL, 0, NULL, 0) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REJECTED_NOT_AUTHORIZED);
+    CHECK(join_command_decision(1, &octet4) && (octet4 & 0x07) == JOIN_DECISION_REMOVE);
+    join_n2_mbs_items(&setup, &release);
+    CHECK(setup == 0 && release == 1);
     CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
     CHECK(ogs_list_empty(&f.mbs_b->joined_sess_list));
     join_fixture_final(&f);

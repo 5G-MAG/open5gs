@@ -650,6 +650,23 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
     smf_mbs_nas_session_info_list_free(mbs_list);
 }
 
+/* Whether the container asks for nothing but joins that the subscription of the UE does not authorize */
+static bool only_unauthorized_joins(ogs_list_t *mbs_list)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+    bool found = false;
+
+    ogs_list_for_each(mbs_list, info) {
+        if (!info->recognized)
+            continue;
+        if (info->operation != SMF_MBS_NAS_OPERATION_JOIN || info->rejection_cause != SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED)
+            return false;
+        found = true;
+    }
+
+    return found;
+}
+
 /* Whether the SMF accepted a join or a leave of the container, which the NG-RAN is then to be told */
 static bool mbs_joins_or_leaves_accepted(ogs_list_t *mbs_list)
 {
@@ -733,14 +750,6 @@ int gsm_handle_pdu_session_modification_request(
     /* the Requested MBS container, NULL without one */
     ogs_list_t *mbs_list = NULL;
 
-    /* Set when any recognized, correlated JOIN entry in this same Requested
-     * MBS container fails TS 23.247 V18.8.0 cl.7.2.1.3 step 4's own
-     * authorization check (smf_ue_mbs_join_authorized(), mbs-join.h) --
-     * consulted by the MBS-only response branch below to decide whether to
-     * reject the whole PDU Session Modification Request. See that branch's
-     * own comment for why a whole-message reject was chosen over a
-     * per-entry silent drop. */
-    bool any_join_unauthorized = false;
     /* MBS sessions the PDU session has joined, and those it joins */
     unsigned int num_joined = 0;
 
@@ -964,11 +973,6 @@ int gsm_handle_pdu_session_modification_request(
                             mbs_nas_session_info->service_area =
                                 mbs_sess->mbs_service_area;
                     } else {
-                        /* Do not add this UE as joined. Whether the whole
-                         * PDU Session Modification Request is rejected (not
-                         * just this one entry) is decided at the MBS-only
-                         * response branch below -- see its own comment. */
-                        any_join_unauthorized = true;
                         mbs_nas_session_info->rejection_cause =
                             SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
                         ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, "
@@ -1034,43 +1038,21 @@ int gsm_handle_pdu_session_modification_request(
         /* Joins and leaves alone, without QoS rules or QoS flow descriptions: the path below wants one QoS flow to
          * modify and would refuse the request. The answer goes with the N2 SM information that lists the MBS sessions
          * (TS 23.247 V18.8.0 clause 7.2.1.3 step 5).
-         *
-         * [Implementation-defined] Jaime (UPV): step 4 rejects the join of an MBS session with a PDU Session
-         * Modification Reject, which answers the whole request, and does not say what happens to the other MBS
-         * sessions of it: one join that is not authorized rejects them all. */
+         * TS 24.501 V19.8.0 clause 6.3.2.2: the COMMAND answers each TMGI, the joined ones and "multicast MBS session
+         * IDs that the UE is rejected to join", so that a refused join does not take the others with it. */
         ogs_pkbuf_t *n2smbuf = NULL;
 
-        if (any_join_unauthorized) {
+        /* TS 23.247 V19.3.0 clause 7.2.1.3 step 5: "If the join request is rejected", with a REJECT. The PDU session
+         * stays: any other return value ends it. */
+        if (only_unauthorized_joins(mbs_list)) {
+            smf_mbs_nas_session_info_list_free(mbs_list);
+
             n1smbuf = gsm_build_pdu_session_modification_reject(sess,
                 OGS_5GSM_CAUSE_USER_AUTHENTICATION_OR_AUTHORIZATION_FAILED);
             ogs_assert(n1smbuf);
-
-            gsm_mbs_joins_and_leaves_apply(sess, mbs_list, false);
-
-            /* TS 29.502's own SmContextUpdateError does not carry a 5GSM-
-             * cause-specific status code table this SMF's reading found;
-             * OGS_SBI_HTTP_STATUS_FORBIDDEN is used here (403), not the
-             * existing cleanup: label's 400 BAD_REQUEST (that one is for
-             * structurally invalid NAS content, a different failure kind)
-             * -- matching this same SMF's own existing convention for a
-             * subscription-based denial: smf_nudm_sdm_handle_get()'s own
-             * DNN-not-allowed rejection (src/smf/nudm-handler.c) also uses
-             * 403, not 400. */
             smf_sbi_send_sm_context_update_error_n1_n2_message(
                     stream, OGS_SBI_HTTP_STATUS_FORBIDDEN,
                     n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
-
-            /* The request is answered and the PDU session is left as it is.
-             * Any other return value makes the state machine (SMF_EVT_5GSM_
-             * MESSAGE in gsm-sm.c) enter smf_gsm_state_exception, which
-             * clears the PDU session without a PDU SESSION RELEASE COMMAND,
-             * so that the UE (which keeps its PDU session after a PDU
-             * SESSION MODIFICATION REJECT) and the SMF no longer agree.
-             * The other refusal of a request in this function (below, no
-             * QoS flow of the request exists) returns OGS_OK for the same
-             * reason. No clause of TS 24.501 V19.8.0, TS 23.247 V18.8.0 or
-             * TS 23.502 V19.9.0 says what a refused join does to the PDU
-             * session: labelled choice, not a clause. */
             return OGS_OK;
         }
 
