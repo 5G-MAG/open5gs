@@ -3622,6 +3622,8 @@ int smf_bearer_remove(smf_bearer_t *bearer)
     ogs_assert(sess);
 
     ogs_list_remove(&sess->bearer_list, bearer);
+    if (ogs_list_exists(&sess->qos_flow_to_modify_list, &bearer->to_modify_node))
+        ogs_list_remove(&sess->qos_flow_to_modify_list, &bearer->to_modify_node);
 
     ogs_assert(bearer->dl_pdr);
     ogs_pfcp_pdr_remove(bearer->dl_pdr);

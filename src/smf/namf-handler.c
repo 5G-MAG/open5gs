@@ -943,7 +943,7 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
         info.area_session_id = mbs_sess->area_session_id;
         ogs_list_init(&mbs_list);
         ogs_list_add(&mbs_list, &info.lnode);
-        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &mbs_list);
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(&mbs_list);
         ogs_assert(param.n2smbuf);
 
         ogs_info("[%d] MBS service area update: PDU Session Modification sent", sess->psi);
@@ -1006,7 +1006,7 @@ void smf_mbs_send_removals(smf_sess_t *sess)
         if (info->accepted)
             ran_informed = true;
     if (ran_informed) {
-        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(sess, false, &sess->mbs_removal_list);
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(&sess->mbs_removal_list);
         ogs_assert(param.n2smbuf);
     }
 

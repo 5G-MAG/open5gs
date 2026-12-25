@@ -1006,8 +1006,8 @@ int gsm_handle_pdu_session_modification_request(
                 sess, &mbs_nas_session_info_list);
         ogs_assert(n1smbuf);
 
-        n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer(
-                sess, false, &mbs_nas_session_info_list);
+        n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(
+                &mbs_nas_session_info_list);
         ogs_assert(n2smbuf);
 
         smf_sbi_send_sm_context_updated_data_n1_n2_message(

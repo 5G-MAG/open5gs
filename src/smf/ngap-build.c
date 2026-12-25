@@ -870,8 +870,7 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
 
     /*
      * TS 38.413 V19.4.0 clause 9.4.5 (the ASN.1 of this transfer): QosFlowAddOrModifyRequestList is "SIZE(1..maxnoofQosFlows)", so
-     * once the IE is present it has at least one item, and the IE itself is optional. A call that only carries MBS content (no QoS
-     * flow modified) therefore builds no QoS IE; every other caller reaches this function with a QoS flow to report.
+     * once the IE is present it has at least one item, and the IE itself is optional.
      */
     if (HOME_ROUTED_ROAMING_IN_VSMF(sess) ||
             !ogs_list_empty(&sess->qos_flow_to_modify_list)) {
@@ -1006,6 +1005,22 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
             }
         }
     }
+
+    mbs_session_lists_add(&message, mbs_nas_session_info_list);
+
+    return ogs_asn_encode(
+            &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+}
+
+ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer_mbs(
+        ogs_list_t *mbs_nas_session_info_list)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.protocolIEs = ogs_asn_calloc_protocol_ies(
+            &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer);
+    ogs_assert(message.protocolIEs);
 
     mbs_session_lists_add(&message, mbs_nas_session_info_list);
 
