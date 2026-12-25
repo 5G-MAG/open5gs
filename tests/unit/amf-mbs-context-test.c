@@ -1674,6 +1674,7 @@ void *__real_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 
 static bool bc_recording;
+static const amf_gnb_t *bc_unreachable;     /* what is sent to it fails */
 
 /* The events of NG-RAN nodes that the MB-SMF was told, for how many Setup Requests had been sent before each */
 static struct {
@@ -1702,6 +1703,10 @@ int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_
 
     if (!bc_recording)
         return __real_ngap_send_to_gnb(gnb, pkbuf, stream_no);
+    if (gnb == bc_unreachable) {
+        ogs_pkbuf_free(pkbuf);
+        return OGS_ERROR;
+    }
 
     memset(&message, 0, sizeof(message));
     CHECK(ogs_ngap_decode(&message, pkbuf) == OGS_OK && message.present == NGAP_NGAP_PDU_PR_initiatingMessage);
@@ -2190,6 +2195,42 @@ static void test_context_update_is_answered_by_the_first_success(void)
     amf_gnb_remove(late);
 }
 
+/* TS 23.247 V19.3.0 clause 7.3.3: "Depending on the change of the MBS service area, the AMF may send MBS Session Resource
+ * Setup to some NG-RANs in new MBS service area (see clause 7.3.1) and MBS Session Resource Release to some other NG-RANs
+ * in old MBS service area." An update that is refused leaves the session where it was. */
+static void test_refused_update_does_not_release_the_node_that_leaves(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2);
+
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001") "," BC_TAI("000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+
+    num_bc_sent = 0;
+    bc_unreachable = b;
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE, BC_AREA(BC_TAI("000002")));
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(num_bc_sent == 0);
+
+    /* the same update once B can be reached: A is released after B has been sent its request */
+    bc_unreachable = NULL;
+    CHECK(bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            BC_AREA(BC_TAI("000002"))) == 0);
+    CHECK(num_bc_sent == 2 && bc_sent[0].gnb == b &&
+            bc_sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionModification);
+    CHECK(num_bc_sent == 2 && bc_sent[1].gnb == a &&
+            bc_sent[1].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    bc_answer(b, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
 /* TS 23.247 V19.3.0 clause 7.3.2: "The AMF sends Namf_MBSBroadcast_ContextRelease response (TMGI) to the MB-SMF." It follows the
  * release in the NG-RAN: the late answer of a node to an earlier Setup, or its failure, does not end the ContextRelease. */
 static void test_late_setup_response_is_not_the_answer_to_the_release(void)
@@ -2443,6 +2484,7 @@ int main(void)
     test_area_without_tai_list();
     test_late_setup_response_is_not_the_answer_to_the_update();
     test_context_update_is_answered_by_the_first_success();
+    test_refused_update_does_not_release_the_node_that_leaves();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_lost_node_completes_every_operation();
     test_n2_message_transfer_refuses_an_area_session_id_out_of_range();

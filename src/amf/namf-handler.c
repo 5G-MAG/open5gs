@@ -3210,6 +3210,38 @@ static void amf_mbs_update_accept(amf_mbs_context_t *mbs_context, amf_mbs_area_u
         amf_namf_set_mbs_context_notify_client(mbs_context, notify_uri, "ContextUpdate");
 }
 
+/*
+ * Releases the session in the nodes that leave the service area with the update \p plan. Nothing waits for their answers,
+ * which go to the MB-SMF in a ContextStatusNotify request (amf_namf_handle_mbs_broadcast_area_release_response()).
+ */
+static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, const amf_mbs_update_plan_t *plan)
+{
+    amf_gnb_t *gnb = NULL;
+    ogs_pkbuf_t *n2releasereq = ngap_build_broadcast_session_release_request(mbs_context);
+
+    ogs_list_for_each(&amf_self()->gnb_list, gnb) {
+        amf_mbs_gnb_t *leaving = NULL;
+        ogs_pkbuf_t *n2msgreq_copy = NULL;
+
+        if (amf_namf_mbs_update_action(mbs_context, gnb, plan) != AMF_MBS_UPDATE_RELEASE)
+            continue;
+
+        n2msgreq_copy = n2releasereq ? ogs_pkbuf_copy(n2releasereq) : NULL;
+        if (!n2msgreq_copy || ngap_send_to_gnb(gnb, n2msgreq_copy, NGAP_NON_UE_SIGNALLING) != OGS_OK) {
+            ogs_error("MBS Broadcast ContextUpdate: the Broadcast Session Release Request could not be sent to gNB %i",
+                    gnb->gnb_id);
+            amf_mbs_context_gnb_not_reached(mbs_context, gnb);
+            continue;
+        }
+        leaving = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
+        ogs_assert(leaving);
+        leaving->area_released = true;
+        leaving->area_release_pending = true;
+    }
+    if (n2releasereq)
+        ogs_pkbuf_free(n2releasereq);
+}
+
 int amf_namf_handle_mbs_broadcast_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -3222,8 +3254,6 @@ int amf_namf_handle_mbs_broadcast_context_update(
     ogs_pkbuf_t *n2mbssmbuf = NULL;
     ogs_pkbuf_t *n2msgreq = NULL;       /* the Modification Request, sent to the nodes that hold the session */
     ogs_pkbuf_t *n2setupreq = NULL;     /* the Setup Request, sent to the nodes that are to get the session */
-    ogs_pkbuf_t *n2releasereq = NULL;   /* the Release Request, sent to the nodes that left the service area */
-    int released = 0;
     amf_gnb_t *gnb = NULL;
     amf_mbs_update_plan_t plan;
     ogs_mbs_service_area_t *new_area = NULL;    /* the service area of the request, applied once it is accepted */
@@ -3232,6 +3262,7 @@ int amf_namf_handle_mbs_broadcast_context_update(
     bool has_service_area = false;
     amf_mbs_update_req_kind_e req_kind;
     int unaffected = 0;
+    int leaving = 0;                            /* the nodes that hold the session and leave the service area */
     int requested = 0;
     uint32_t operation;
     bool send_failed = false;
@@ -3448,7 +3479,8 @@ int amf_namf_handle_mbs_broadcast_context_update(
         goto cleanup;
     }
 
-        // Each gNB gets its own copy, for the ownership reason given in ContextCreate's send loop.
+        // Each gNB gets its own copy, for the ownership reason given in ContextCreate's send loop. Those that leave the
+        // service area are released last (amf_mbs_context_release_leaving()), once the update is known to go on.
     ogs_list_for_each(&amf_self()->gnb_list, gnb) {
         amf_mbs_update_action_e action = amf_namf_mbs_update_action(mbs_context, gnb, &plan);
         ogs_pkbuf_t *n2msgreq_copy = NULL;
@@ -3458,25 +3490,7 @@ int amf_namf_handle_mbs_broadcast_context_update(
         if (action == AMF_MBS_UPDATE_SKIP || action == AMF_MBS_UPDATE_UNAFFECTED)
             continue;
         if (action == AMF_MBS_UPDATE_RELEASE) {
-            // A node that left the service area is released; nothing waits for its answer, which goes to the MB-SMF in
-            // a ContextStatusNotify request (amf_namf_handle_mbs_broadcast_area_release_response()).
-            amf_mbs_gnb_t *leaving = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
-
-            if (!n2releasereq)
-                n2releasereq = ngap_build_broadcast_session_release_request(mbs_context);
-            n2msgreq_copy = n2releasereq ? ogs_pkbuf_copy(n2releasereq) : NULL;
-            if (!n2msgreq_copy || ngap_send_to_gnb(gnb, n2msgreq_copy, NGAP_NON_UE_SIGNALLING) != OGS_OK) {
-                ogs_error("MBS Broadcast ContextUpdate: the Broadcast Session Release Request could not be sent to gNB %i",
-                        gnb->gnb_id);
-                send_failed = true;
-                amf_mbs_context_gnb_not_reached(mbs_context, gnb);
-                continue;
-            }
-            if (leaving) {
-                leaving->area_released = true;
-                leaving->area_release_pending = true;
-            }
-            released++;
+            leaving++;
             continue;
         }
         // The Setup Request carries the container of the request, or else the last one received (TS 23.527 V18.6.0
@@ -3526,14 +3540,24 @@ int amf_namf_handle_mbs_broadcast_context_update(
         ogs_pkbuf_free(n2msgreq);
     if (n2setupreq)
         ogs_pkbuf_free(n2setupreq);
-    if (n2releasereq)
-        ogs_pkbuf_free(n2releasereq);
+
+    if (requested == 0 && (send_failed || unaffected + leaving == 0)) {
+        ogs_error("MBS Broadcast ContextUpdate: the Broadcast Session Modification Request reached no NG-RAN");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+            recvmsg, "Internal Server Error",
+            "Requested MBS Broadcast ContextUpdate failed, no NG-RAN reachable", "UNSPECIFIED_NF_FAILURE");
+        rv = OGS_ERROR;
+        goto cleanup;
+    }
+
+    if (leaving)
+        amf_mbs_context_release_leaving(mbs_context, &plan);
 
     // Every node that takes the session was left out as not affected by the change (n2MbsInfoChangeInd false), or has
     // been released as it left the service area: there is nothing to wait for, and "the AMF does not need to contact
     // NG-RAN nodes unaffected by the MBS service area change" (TS 29.518 V18.14.0 cl. 5.6.2.3). 204 No Content: no
     // additional information is to be returned (step 2b).
-    if (requested == 0 && unaffected + released > 0 && !send_failed) {
+    if (requested == 0) {
         ogs_sbi_message_t sendmsg;
         ogs_sbi_response_t *response = NULL;
 
@@ -3542,15 +3566,6 @@ int amf_namf_handle_mbs_broadcast_context_update(
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
-        goto cleanup;
-    }
-
-    if (requested == 0) {
-        ogs_error("MBS Broadcast ContextUpdate: the Broadcast Session Modification Request reached no NG-RAN");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-            recvmsg, "Internal Server Error",
-            "Requested MBS Broadcast ContextUpdate failed, no NG-RAN reachable", "UNSPECIFIED_NF_FAILURE");
-        rv = OGS_ERROR;
         goto cleanup;
     }
 
