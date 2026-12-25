@@ -53,7 +53,7 @@ static void delivery_outside_changed(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess,
         /* the flows of a session of another MB-SMF are those that its MB-SMF reported (the stand-in session holds none) */
         smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(mbs_sess->tmgi);
 
-        if (cons && smf_mbs_ctx_cons_stand_in(cons) == mbs_sess)
+        if (cons && smf_mbs_ctx_cons_joined_stand_in(cons, sess->id) == mbs_sess)
             smf_mbs_assoc_flows_join_cons(sess, mbs_sess->tmgi, &cons->flow_list);
         else
             smf_mbs_assoc_flows_join(sess, mbs_sess->tmgi, &mbs_sess->mbs_qos_flow_list);

@@ -466,7 +466,7 @@ static smf_mbs_sess_t *aoi_joined_session(const smf_sess_t *sess, const smf_mbs_
     if (aoi->context) {
         smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&tmgi);
 
-        return cons && smf_mbs_ctx_cons_has_joined_ue(cons, sess->id) ? smf_mbs_ctx_cons_stand_in(cons) : NULL;
+        return cons ? smf_mbs_ctx_cons_joined_stand_in(cons, sess->id) : NULL;
     }
     return smf_mbs_sess_find_joined_by_tmgi(&tmgi, sess->id);
 }
@@ -520,9 +520,24 @@ static void aoi_area_switch(smf_sess_t *sess, smf_mbs_aoi_t *aoi, int in_area)
 {
     smf_mbs_sess_t *from, *to;
 
-    /* The context of a session of another MB-SMF has one join for all areas of the session: there is no part to move the join to. */
-    if (aoi->context)
+    if (aoi->context) {
+        /* The context of a session of another MB-SMF has a context of its own for each area (a stand-in session each, which the UPF's
+         * ingress termination of the area is asked of the MB-SMF for with the Area Session ID); the join moves to that of the new area.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.2.3. */
+        ogs_tmgi_t tmgi;
+        smf_mbs_ctx_cons_t *cons = NULL;
+
+        aoi_tmgi(aoi, &tmgi);
+        cons = smf_mbs_ctx_cons_find_by_tmgi(&tmgi);
+        from = to = NULL;
+        if (!cons || !smf_mbs_ctx_cons_move_joined_ue(cons, sess->id, aoi->area[in_area].area_session_id, &from, &to) || !to)
+            return;
+        ogs_info("[%d] MBS context of the TMGI [%s]: the UE moved to the area %d", (int)sess->psi, tmgi.mbs_service_id,
+                (int)aoi->area[in_area].area_session_id);
+        if (from && aoi_ops && aoi_ops->area_changed)
+            aoi_ops->area_changed(sess, from, to);
         return;
+    }
 
     from = aoi_joined_session(sess, aoi);
     to = aoi_part(aoi, in_area);
@@ -625,7 +640,7 @@ static void aoi_restart(smf_sess_t *sess, const ogs_tmgi_t *tmgi, smf_mbs_sess_t
     if (!aoi)
         return;
     if (cons)
-        joined = smf_mbs_ctx_cons_stand_in(cons);
+        joined = smf_mbs_ctx_cons_joined_stand_in(cons, sess->id);
     aoi_remove(sess, aoi);
     if (cons)
         smf_mbs_aoi_joined_context(sess, cons);

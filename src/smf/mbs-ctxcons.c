@@ -43,9 +43,10 @@ void smf_mbs_ctx_cons_init(void)
 
 void smf_mbs_ctx_cons_final(void)
 {
-    smf_mbs_ctx_cons_t *cons = NULL, *next = NULL;
+    smf_mbs_ctx_cons_t *cons = NULL;
 
-    ogs_list_for_each_safe(&cons_list, next, cons) {
+    /* a context takes the contexts of its areas with it */
+    while ((cons = ogs_list_first(&cons_list)) != NULL) {
         cons->released = true;      /* the SMF ends: nothing is told to the MB-SMF */
         smf_mbs_ctx_cons_remove(cons);
     }
@@ -64,7 +65,7 @@ smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_find_by_key(const char *key)
     if (!key)
         return NULL;
     ogs_list_for_each(&cons_list, cons)
-        if (strcmp(cons->key, key) == 0)
+        if (cons->key && strcmp(cons->key, key) == 0)
             return cons;
     return NULL;
 }
@@ -76,7 +77,7 @@ smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_find_by_tmgi(const ogs_tmgi_t *tmgi)
     if (!tmgi || !tmgi->mbs_service_id)
         return NULL;
     ogs_list_for_each(&cons_list, cons)
-        if (ogs_strcasecmp(cons->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
+        if (!cons->parent_id && ogs_strcasecmp(cons->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
                 memcmp(&cons->tmgi.plmn_id, &tmgi->plmn_id, OGS_PLMN_ID_LEN) == 0)
             return cons;
     return NULL;
@@ -145,28 +146,35 @@ static void flow_list_clear(ogs_list_t *list)
 static void stand_in_refresh(smf_mbs_ctx_cons_t *cons)
 {
     smf_mbs_sess_t *stand_in = cons->stand_in;
+    /* what the MB-SMF reported of the session is held by the context of the subscription, whose is that of every area of it */
+    const smf_mbs_ctx_cons_t *source = cons->parent_id ? smf_mbs_ctx_cons_find_by_id(cons->parent_id) : cons;
     smf_mbs_cons_flow_t *flow = NULL;
     smf_mbs_qos_flow_t *item = NULL, *next = NULL;
 
     if (!stand_in)
         return;
+    if (!source)
+        source = cons;
 
     stand_in->mbs_session_id.is_tmgi = true;
     stand_in->mbs_session_id.tmgi = &cons->tmgi;
     stand_in->tmgi = &cons->tmgi;
-    stand_in->activity_status = cons->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE ?
+    /* the stand-in of an area is the part of the session of that Area Session ID, as a session of this SMF has them */
+    stand_in->location_dependent = cons->has_area_session_id;
+    stand_in->area_session_id = cons->has_area_session_id ? cons->area_session_id : 0;
+    stand_in->activity_status = source->activity_status == OpenAPI_mbs_session_activity_status_INACTIVE ?
         OpenAPI_mbs_session_activity_status_INACTIVE : OpenAPI_mbs_session_activity_status_ACTIVE;
     memset(&stand_in->ll_ssm, 0, sizeof(stand_in->ll_ssm));
     if (cons->has_ll_ssm)
         stand_in->ll_ssm = cons->ll_ssm;
     stand_in->c_teid = cons->has_c_teid ? cons->c_teid : 0;
-    stand_in->release_triggered = cons->released;
+    stand_in->release_triggered = source->released;
 
     ogs_list_for_each_safe(&stand_in->mbs_qos_flow_list, next, item) {
         ogs_list_remove(&stand_in->mbs_qos_flow_list, item);
         ogs_free(item);
     }
-    ogs_list_for_each(&cons->flow_list, flow) {
+    ogs_list_for_each(&source->flow_list, flow) {
         item = ogs_calloc(1, sizeof(*item));
         ogs_assert(item);
         item->qfi = flow->qfi;
@@ -185,9 +193,21 @@ static void stand_in_refresh(smf_mbs_ctx_cons_t *cons)
 /* What the MB-SMF reported has changed: the individual delivery of the PDU sessions that joined is looked at again */
 static void changed(smf_mbs_ctx_cons_t *cons)
 {
+    smf_mbs_ctx_cons_t *area = NULL;
+
     stand_in_refresh(cons);
     if (cons->stand_in)
         smf_mbs_indiv_session_changed(cons->stand_in);
+    /* the contexts of its areas have the same QoS flows, status and release */
+    if (!cons->parent_id) {
+        ogs_list_for_each(&cons_list, area) {
+            if (area->parent_id != cons->id)
+                continue;
+            stand_in_refresh(area);
+            if (area->stand_in)
+                smf_mbs_indiv_session_changed(area->stand_in);
+        }
+    }
 }
 
 smf_mbs_sess_t *smf_mbs_ctx_cons_stand_in(const smf_mbs_ctx_cons_t *cons)
@@ -196,15 +216,35 @@ smf_mbs_sess_t *smf_mbs_ctx_cons_stand_in(const smf_mbs_ctx_cons_t *cons)
     return cons->stand_in;
 }
 
-smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_first(void)
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_first_any(void)
 {
     return ogs_list_first(&cons_list);
 }
 
-smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next(const smf_mbs_ctx_cons_t *cons)
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next_any(const smf_mbs_ctx_cons_t *cons)
 {
     ogs_assert(cons);
     return ogs_list_next((void *)cons);
+}
+
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_first(void)
+{
+    smf_mbs_ctx_cons_t *cons = ogs_list_first(&cons_list);
+
+    while (cons && cons->parent_id)
+        cons = ogs_list_next(cons);
+    return cons;
+}
+
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next(const smf_mbs_ctx_cons_t *cons)
+{
+    smf_mbs_ctx_cons_t *next = NULL;
+
+    ogs_assert(cons);
+    next = ogs_list_next((void *)cons);
+    while (next && next->parent_id)
+        next = ogs_list_next(next);
+    return next;
 }
 
 /* The tunnels that this SMF gave the MB-SMF are taken back, the PDU sessions that are still in the stand-in leave it (their DL PDRs go),
@@ -269,6 +309,17 @@ void smf_mbs_ctx_cons_remove(smf_mbs_ctx_cons_t *cons)
     smf_mbs_cons_parked_t *parked = NULL, *next_parked = NULL;
 
     ogs_assert(cons);
+
+    /* the contexts of the areas of a session go with it (each ends the data that its UPFs were sent) */
+    if (!cons->parent_id) {
+        smf_mbs_ctx_cons_t *area = NULL, *next_area = NULL;
+
+        ogs_list_for_each_safe(&cons_list, next_area, area)
+            if (area->parent_id == cons->id) {
+                area->released = cons->released;
+                smf_mbs_ctx_cons_remove(area);
+            }
+    }
 
     stand_in_release(cons);
     ogs_list_remove(&cons_list, cons);
@@ -497,10 +548,10 @@ ogs_sbi_request_t *smf_mbs_ctx_cons_build_context_update(smf_mbs_ctx_cons_t *con
         }
     }
 
-    /* The SMF names itself, the MBS session and the action; the Area Session ID is not given, as the context of a location
-     * dependent session is not kept by area session here. Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
+    /* The SMF names itself, the MBS session and the action, and for a location dependent session the Area Session ID of the part of it
+     * that the context is of (the ContextUpdate is performed per MBS service area). Basis: 3GPP TS 29.532 V19.3.0, clause 5.3.2.5.1. */
     ReqData = OpenAPI_nmbsmf_context_update_req_data_create(ogs_strdup(ogs_sbi_self()->nf_instance->id),
-            OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(&cons->tmgi), NULL, NULL), false, 0,
+            OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(&cons->tmgi), NULL, NULL), cons->has_area_session_id, cons->area_session_id,
             start ? OpenAPI_context_update_action_START : OpenAPI_context_update_action_TERMINATE, dl_tunnel_info, NULL, NULL, false, 0);
 
     memset(&message, 0, sizeof(message));
@@ -939,13 +990,19 @@ void smf_mbs_ctx_cons_apply_report(smf_mbs_ctx_cons_t *cons, const OpenAPI_conte
     }
     case OpenAPI_context_status_event_type_MULT_TRANS_ADD_CHANGE:
         if (report->multicast_trans_add_info) {
-            apply_transport(cons, report->multicast_trans_add_info->ll_ssm, true,
-                    report->multicast_trans_add_info->c_teid);
-            /* the UPFs of the PDU sessions that receive the session individually join the new tree.
-             * Basis: 3GPP TS 23.527 V19.3.0, clause 8.2.3. */
-            if (cons->stand_in) {
-                stand_in_refresh(cons);
-                smf_mbs_indiv_transport_changed(cons->stand_in);
+            /* the address of an area of a location dependent session is that of the context of the area */
+            smf_mbs_ctx_cons_t *target = report->multicast_trans_add_info->is_area_session_id ?
+                smf_mbs_ctx_cons_area_find(cons, (uint16_t)report->multicast_trans_add_info->area_session_id) : cons;
+
+            if (target) {
+                apply_transport(target, report->multicast_trans_add_info->ll_ssm, true,
+                        report->multicast_trans_add_info->c_teid);
+                /* the UPFs of the PDU sessions that receive the session individually join the new tree.
+                 * Basis: 3GPP TS 23.527 V19.3.0, clause 8.2.3. */
+                if (target->stand_in) {
+                    stand_in_refresh(target);
+                    smf_mbs_indiv_transport_changed(target->stand_in);
+                }
             }
         }
         break;
@@ -1192,6 +1249,88 @@ void smf_mbs_ctx_cons_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t 
     }
 }
 
+/* The contexts of the areas of a location dependent session */
+
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_area_find(const smf_mbs_ctx_cons_t *cons, uint16_t area_session_id)
+{
+    smf_mbs_ctx_cons_t *area = NULL;
+
+    ogs_assert(cons);
+    ogs_list_for_each(&cons_list, area)
+        if (area->parent_id == cons->id && area->has_area_session_id && area->area_session_id == area_session_id)
+            return area;
+    return NULL;
+}
+
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_area_get(smf_mbs_ctx_cons_t *cons, uint16_t area_session_id)
+{
+    smf_mbs_ctx_cons_t *area = smf_mbs_ctx_cons_area_find(cons, area_session_id);
+
+    ogs_assert(cons);
+    ogs_assert(!cons->parent_id);
+    if (area)
+        return area;
+
+    ogs_pool_id_calloc(&cons_pool, &area);
+    if (!area) {
+        ogs_error("Maximum number of MBS context subscriptions reached");
+        return NULL;
+    }
+    area->tmgi.mbs_service_id = ogs_strdup(cons->tmgi.mbs_service_id);
+    ogs_assert(area->tmgi.mbs_service_id);
+    area->tmgi.plmn_id = cons->tmgi.plmn_id;
+    area->parent_id = cons->id;
+    area->has_area_session_id = true;
+    area->area_session_id = area_session_id;
+    area->state = cons->state;
+    area->client = cons->client;        /* the ContextUpdate of the area goes to the MB-SMF of the session */
+    ogs_list_init(&area->flow_list);
+    ogs_list_init(&area->join_list);
+    ogs_list_init(&area->waiter_list);
+    ogs_list_init(&area->parked_list);
+    ogs_list_add(&cons_list, area);
+
+    return area;
+}
+
+bool smf_mbs_ctx_cons_area_of_location(const smf_mbs_ctx_cons_t *cons, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi,
+        uint16_t *area_session_id)
+{
+    cJSON *json = NULL, *item = NULL;
+    bool found = false;
+
+    ogs_assert(cons);
+    ogs_assert(area_session_id);
+
+    /* TAC 0 is no TAC of a tracking area: the AMF gave no location */
+    if (!cons->service_area_json || !tai || tai->tac.v == 0)
+        return false;
+    json = cJSON_Parse(cons->service_area_json);
+    if (!cJSON_IsArray(json)) {
+        cJSON_Delete(json);
+        return false;
+    }
+    cJSON_ArrayForEach(item, json) {
+        OpenAPI_mbs_service_area_info_t *info = OpenAPI_mbs_service_area_info_parseFromJSON(item);
+        ogs_mbs_service_area_t *area = NULL;
+
+        if (info && info->mbs_service_area && smf_mbs_service_area_from_openapi(info->mbs_service_area, &area) && area &&
+                smf_mbs_service_area_covers(area, tai, cgi)) {
+            *area_session_id = (uint16_t)info->area_session_id;
+            found = true;
+        }
+        if (area)
+            ogs_mbs_service_area_free(area);
+        if (info)
+            OpenAPI_mbs_service_area_info_free(info);
+        if (found)
+            break;
+    }
+    cJSON_Delete(json);
+
+    return found;
+}
+
 /* The PDU sessions that joined */
 
 bool smf_mbs_ctx_cons_has_joined_ue(const smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id)
@@ -1204,9 +1343,80 @@ bool smf_mbs_ctx_cons_has_joined_ue(const smf_mbs_ctx_cons_t *cons, ogs_pool_id_
     return false;
 }
 
+/* The context of the area that the PDU session is in, or NULL */
+static smf_mbs_ctx_cons_t *joined_area(const smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id)
+{
+    smf_mbs_ctx_cons_t *area = NULL;
+
+    ogs_list_for_each(&cons_list, area)
+        if (area->parent_id == cons->id && smf_mbs_ctx_cons_has_joined_ue(area, sess_id))
+            return area;
+    return NULL;
+}
+
+smf_mbs_sess_t *smf_mbs_ctx_cons_joined_stand_in(const smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id)
+{
+    smf_mbs_ctx_cons_t *area = NULL;
+
+    ogs_assert(cons);
+    if (!smf_mbs_ctx_cons_has_joined_ue(cons, sess_id))
+        return NULL;
+    area = joined_area(cons, sess_id);
+    return area ? area->stand_in : cons->stand_in;
+}
+
+bool smf_mbs_ctx_cons_joined_area(const ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id, uint16_t *area_session_id)
+{
+    smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(tmgi), *area = NULL;
+
+    ogs_assert(area_session_id);
+    area = cons ? joined_area(cons, sess_id) : NULL;
+    if (!area)
+        return false;
+    *area_session_id = area->area_session_id;
+    return true;
+}
+
+/* The PDU session is one of those that the individual delivery looks after, for the NG-RAN node that does not support MBS: it joins the
+ * stand-in session of the context \p target */
+static void stand_in_join(smf_mbs_ctx_cons_t *target, ogs_pool_id_t sess_id)
+{
+    smf_mbs_cons_join_t *join = ogs_calloc(1, sizeof(*join));
+
+    ogs_assert(join);
+    join->sess_id = sess_id;
+    ogs_list_add(&target->join_list, join);
+    if (!target->stand_in)
+        target->stand_in = smf_mbs_sess_stand_in_add(target->id);
+    if (target->stand_in) {
+        stand_in_refresh(target);
+        smf_mbs_sess_add_joined_ue(target->stand_in, sess_id);
+        smf_mbs_indiv_session_changed(target->stand_in);
+    }
+}
+
+static void stand_in_leave(smf_mbs_ctx_cons_t *from, ogs_pool_id_t sess_id)
+{
+    smf_mbs_cons_join_t *join = NULL;
+
+    ogs_list_for_each(&from->join_list, join)
+        if (join->sess_id == sess_id)
+            break;
+    if (!join)
+        return;
+    ogs_list_remove(&from->join_list, join);
+    ogs_free(join);
+    /* the DL PDRs of the data of the session come out of its PFCP session */
+    if (from->stand_in)
+        smf_mbs_sess_remove_joined_ue(from->stand_in, sess_id);
+}
+
 bool smf_mbs_ctx_cons_add_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id)
 {
     smf_mbs_cons_join_t *join = NULL;
+    smf_mbs_ctx_cons_t *target = cons;
+    smf_sess_t *sess = smf_sess_find_by_id(sess_id);
+    uint16_t area_session_id = 0;
 
     ogs_assert(cons);
     if (smf_mbs_ctx_cons_has_joined_ue(cons, sess_id))
@@ -1215,6 +1425,22 @@ bool smf_mbs_ctx_cons_add_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess
     ogs_assert(join);
     join->sess_id = sess_id;
     ogs_list_add(&cons->join_list, join);
+
+    /*
+     * Why: for a location dependent session the UE is served from the MBS service area it resides in, whose data the UPF is sent over
+     * an ingress termination of that area, asked of the MB-SMF with the Area Session ID.
+     * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.2.1.
+     */
+    if (sess && !cons->parent_id && smf_mbs_ctx_cons_area_of_location(cons, &sess->nr_tai, &sess->nr_cgi, &area_session_id)) {
+        smf_mbs_ctx_cons_t *area = smf_mbs_ctx_cons_area_get(cons, area_session_id);
+
+        if (area)
+            target = area;
+    }
+    if (target != cons) {
+        stand_in_join(target, sess_id);
+        return true;
+    }
 
     /* the PDU session is one of those that the individual delivery looks after, for the NG-RAN node that does not support MBS */
     if (!cons->stand_in)
@@ -1227,9 +1453,41 @@ bool smf_mbs_ctx_cons_add_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess
     return true;
 }
 
+bool smf_mbs_ctx_cons_move_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id, uint16_t area_session_id,
+        smf_mbs_sess_t **from, smf_mbs_sess_t **to)
+{
+    smf_mbs_ctx_cons_t *old_area = NULL, *new_area = NULL;
+    smf_mbs_sess_t *old_stand_in = NULL;
+
+    ogs_assert(cons);
+    ogs_assert(!cons->parent_id);
+    if (!smf_mbs_ctx_cons_has_joined_ue(cons, sess_id))
+        return false;
+    old_area = joined_area(cons, sess_id);
+    if (old_area && old_area->area_session_id == area_session_id)
+        return false;
+    new_area = smf_mbs_ctx_cons_area_get(cons, area_session_id);
+    if (!new_area)
+        return false;
+
+    /* the stand-in session of the context takes the join when the UE had joined no area: it is no area's */
+    old_stand_in = old_area ? old_area->stand_in : cons->stand_in;
+    if (old_area)
+        stand_in_leave(old_area, sess_id);
+    else if (cons->stand_in)
+        smf_mbs_sess_remove_joined_ue(cons->stand_in, sess_id);
+    stand_in_join(new_area, sess_id);
+    if (from)
+        *from = old_stand_in;
+    if (to)
+        *to = new_area->stand_in;
+    return true;
+}
+
 bool smf_mbs_ctx_cons_remove_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id)
 {
     smf_mbs_cons_join_t *join = NULL;
+    smf_mbs_ctx_cons_t *area = NULL;
 
     ogs_assert(cons);
     ogs_list_for_each(&cons->join_list, join)
@@ -1242,10 +1500,13 @@ bool smf_mbs_ctx_cons_remove_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t s
     /* the DL PDRs of the data of the session come out of its PFCP session */
     if (cons->stand_in)
         smf_mbs_sess_remove_joined_ue(cons->stand_in, sess_id);
+    area = cons->parent_id ? NULL : joined_area(cons, sess_id);
+    if (area)
+        stand_in_leave(area, sess_id);
 
     /* The SMF unsubscribes when the last UE it serves has left, and the MB-SMF stops notifying it.
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.2.2. */
-    if (ogs_list_empty(&cons->join_list) && cons->state == SMF_MBS_CONS_READY) {
+    if (!cons->parent_id && ogs_list_empty(&cons->join_list) && cons->state == SMF_MBS_CONS_READY) {
         if (cons->client && cons->subscription_uri)
             send_unsubscribe(cons->client, cons->subscription_uri);
         smf_mbs_ctx_cons_remove(cons);
@@ -1255,11 +1516,15 @@ bool smf_mbs_ctx_cons_remove_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t s
 
 void smf_mbs_ctx_cons_remove_joined_ue_everywhere(ogs_pool_id_t sess_id)
 {
-    smf_mbs_ctx_cons_t *cons = NULL, *next = NULL;
+    smf_mbs_ctx_cons_t *cons = NULL;
 
-    ogs_list_for_each_safe(&cons_list, next, cons)
-        if (smf_mbs_ctx_cons_has_joined_ue(cons, sess_id))
-            smf_mbs_ctx_cons_remove_joined_ue(cons, sess_id);
+restart:
+    ogs_list_for_each(&cons_list, cons) {
+        if (cons->parent_id || !smf_mbs_ctx_cons_has_joined_ue(cons, sess_id))
+            continue;
+        smf_mbs_ctx_cons_remove_joined_ue(cons, sess_id);
+        goto restart;       /* the context, and those of its areas, may be gone */
+    }
 }
 
 unsigned int smf_mbs_ctx_cons_num_joined_by(ogs_pool_id_t sess_id)
@@ -1268,7 +1533,7 @@ unsigned int smf_mbs_ctx_cons_num_joined_by(ogs_pool_id_t sess_id)
     unsigned int n = 0;
 
     ogs_list_for_each(&cons_list, cons)
-        if (smf_mbs_ctx_cons_has_joined_ue(cons, sess_id))
+        if (!cons->parent_id && smf_mbs_ctx_cons_has_joined_ue(cons, sess_id))
             n++;
 
     return n;

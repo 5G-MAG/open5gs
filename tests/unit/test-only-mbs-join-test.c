@@ -75,6 +75,10 @@ smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next(const smf_mbs_ctx_cons_t *cons)
 {
     return NULL;
 }
+bool smf_mbs_ctx_cons_joined_area(const ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id, uint16_t *area_session_id)
+{
+    return false;
+}
 bool smf_mbs_ctx_cons_is_ready(const smf_mbs_ctx_cons_t *cons)
 {
     return false;

@@ -302,7 +302,7 @@ static smf_mbs_sess_t *find_session(const uint8_t *id, int id_len, bool area_pre
     }
 
     /* the stand-ins of the contexts of other MB-SMFs */
-    for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons)) {
+    for (cons = smf_mbs_ctx_cons_first_any(); cons; cons = smf_mbs_ctx_cons_next_any(cons)) {
         uint8_t octets[OGS_PFCP_MAX_MBS_SESSION_ID_LEN];
         int len;
 
@@ -646,7 +646,7 @@ void smf_mbs_indiv_sync(smf_sess_t *sess)
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess)
         sync_join(sess, mbs_sess);
-    for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons)) {
+    for (cons = smf_mbs_ctx_cons_first_any(); cons; cons = smf_mbs_ctx_cons_next_any(cons)) {
         mbs_sess = smf_mbs_ctx_cons_stand_in(cons);
         if (mbs_sess)
             sync_join(sess, mbs_sess);

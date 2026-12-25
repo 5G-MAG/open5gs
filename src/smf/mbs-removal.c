@@ -208,9 +208,11 @@ int smf_mbs_removal_tell_context_qos_updated(smf_mbs_ctx_cons_t *cons)
 
     ogs_assert(cons);
 
-    stand_in = smf_mbs_ctx_cons_stand_in(cons);
     ogs_list_for_each(&cons->join_list, join) {
         smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+
+        /* the stand-in session that the PDU session joined: that of its area, for a location dependent session */
+        stand_in = smf_mbs_ctx_cons_joined_stand_in(cons, join->sess_id);
 
         if (!sess || !smf_mbs_assoc_flows_update_cons(sess, &cons->tmgi, &cons->flow_list))
             continue;

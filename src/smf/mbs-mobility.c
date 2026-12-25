@@ -164,6 +164,8 @@ void smf_mbs_mobility_path_switch_acknowledged(smf_sess_t *sess)
         info->mbs_sess_found = true;
         info->accepted = true;
         info->tmgi = cons->tmgi;
+        /* the Area Session ID of the area of the UE, for a location dependent session of another MB-SMF */
+        info->has_area_session_id = smf_mbs_ctx_cons_joined_area(&cons->tmgi, sess->id, &info->area_session_id);
         ogs_list_add(&list, &info->lnode);
     }
 

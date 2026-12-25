@@ -80,7 +80,16 @@ typedef struct smf_mbs_ctx_cons_s {
     ogs_sbi_object_t sbi;
     ogs_pool_id_t id;
 
-    char *key;                      /* last segment of the notification URI: tells which context a notification is of */
+    /* The context of one MBS service area of a location dependent session of another MB-SMF (an Area Session ID): it has the transport
+     * address that the MB-SMF gives for the area, the stand-in session of the area (the UPF's N19mb tunnel of the area, which the
+     * ContextUpdate of the area asks the MB-SMF to send the data to) and the PDU sessions that are in the area. The subscription, what the
+     * MB-SMF reported of the session and the list of all PDU sessions that joined are those of the context it belongs to (parent_id), which
+     * is the one that smf_mbs_ctx_cons_find_by_tmgi() finds. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.4.2.1. */
+    ogs_pool_id_t parent_id;        /* 0 for the context that holds the subscription */
+    bool has_area_session_id;
+    uint16_t area_session_id;
+
+    char *key;                      /* last segment of the notification URI: tells which context a notification is of (NULL for an area) */
     ogs_tmgi_t tmgi;                /* the multicast MBS session */
     bool has_tai;
     ogs_5gs_tai_t tai;              /* the TAI where the UE was that made the SMF discover the MB-SMF, when the SMF held one */
@@ -159,8 +168,29 @@ void smf_mbs_ctx_cons_context_update_answered(ogs_pool_id_t cons_id, ogs_sbi_mes
 
 /* The stand-in session of the context that the individual delivery works on (NULL while no PDU session has joined), and the contexts */
 smf_mbs_sess_t *smf_mbs_ctx_cons_stand_in(const smf_mbs_ctx_cons_t *cons);
+/* The contexts of sessions (the ones that hold a subscription), and the same with the contexts of the MBS service areas among them */
 smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_first(void);
 smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next(const smf_mbs_ctx_cons_t *cons);
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_first_any(void);
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_next_any(const smf_mbs_ctx_cons_t *cons);
+
+/* The context of the MBS service area \p area_session_id of the location dependent session of \p cons (the one that holds the subscription):
+ * the one there is (find), or a new one (get); NULL if it cannot be made. */
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_area_find(const smf_mbs_ctx_cons_t *cons, uint16_t area_session_id);
+smf_mbs_ctx_cons_t *smf_mbs_ctx_cons_area_get(smf_mbs_ctx_cons_t *cons, uint16_t area_session_id);
+/* The Area Session ID of the area of the session (the service areas \p cons reported, listed by Area Session ID) that the location \p tai
+ * and \p cgi (NULL for none) is in; false when the session is not location dependent, the location is none or in no area. */
+bool smf_mbs_ctx_cons_area_of_location(const smf_mbs_ctx_cons_t *cons, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi,
+        uint16_t *area_session_id);
+/* The stand-in session that the PDU session \p sess_id joined for the session of \p cons: the one of its area, or the one of the context
+ * when the session is not location dependent or the area of the UE was not known; NULL if it has not joined */
+smf_mbs_sess_t *smf_mbs_ctx_cons_joined_stand_in(const smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id);
+/* The Area Session ID of the area that the PDU session joined; false when it joined no area */
+bool smf_mbs_ctx_cons_joined_area(const ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id, uint16_t *area_session_id);
+/* The join of the PDU session moves to the area \p area_session_id (the UE moved to it): it leaves the stand-in session that it was in and
+ * joins that of the new area, which are given in \p from and \p to. False when it has not joined, or is in that area already. */
+bool smf_mbs_ctx_cons_move_joined_ue(smf_mbs_ctx_cons_t *cons, ogs_pool_id_t sess_id, uint16_t area_session_id,
+        smf_mbs_sess_t **from, smf_mbs_sess_t **to);
 /* The multicast transport address of the context is known, or the MB-SMF is asked for it (once); false while it is not known */
 bool smf_mbs_ctx_cons_transport_known(smf_mbs_ctx_cons_t *cons);
 

@@ -447,6 +447,7 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
     smf_mbs_sess_t *mbs_sess = NULL;
     smf_mbs_ctx_cons_t *cons = NULL;
     smf_mbs_assoc_flow_t *flow = NULL;
+    uint16_t area_session_id = 0;
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
         NGAP_MBSSessionSetupRequestItem_t *item = NULL;
@@ -570,6 +571,13 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
         ogs_assert(item->mBS_SessionID);
         smf_mbs_assistance_to_setup_item(item, sess, &cons->tmgi);
         ogs_ngap_5gs_tmgi_to_ASN(&cons->tmgi, &item->mBS_SessionID->tMGI);
+
+        /* MBS Area Session ID (O, TS 38.413 V19.4.0 clause 9.3.1.211) of the area that the UE is in, for a location dependent session */
+        if (smf_mbs_ctx_cons_joined_area(&cons->tmgi, sess->id, &area_session_id)) {
+            item->mBS_AreaSessionID = CALLOC(1, sizeof(*item->mBS_AreaSessionID));
+            ogs_assert(item->mBS_AreaSessionID);
+            *item->mBS_AreaSessionID = area_session_id;
+        }
     }
 }
 

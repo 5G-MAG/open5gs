@@ -15423,6 +15423,8 @@ static struct {
     bool start;
     char *dl_tunnel_info;
     bool has_action;
+    int area_session_id;            /* of the request, -1 when it names none */
+    smf_mbs_ctx_cons_t *cons;       /* the context the request is of */
 } ci_sent;
 
 static void ci_forget(void)
@@ -15430,6 +15432,7 @@ static void ci_forget(void)
     if (ci_sent.dl_tunnel_info)
         ogs_free(ci_sent.dl_tunnel_info);
     memset(&ci_sent, 0, sizeof(ci_sent));
+    ci_sent.area_session_id = -1;
 }
 
 /* the ContextUpdate request of the SMF, as the test sees it instead of the MB-SMF */
@@ -15442,6 +15445,9 @@ static bool ci_sender(smf_mbs_ctx_cons_t *cons, ogs_sbi_request_t *request, bool
         ogs_free(ci_sent.dl_tunnel_info);
     ci_sent.dl_tunnel_info = (tunnel && cJSON_IsString(tunnel)) ? ogs_strdup(tunnel->valuestring) : NULL;
     ci_sent.has_action = json && cJSON_GetObjectItemCaseSensitive(json, "requestedAction") != NULL;
+    ci_sent.area_session_id = json && cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(json, "areaSessionId")) ?
+        cJSON_GetObjectItemCaseSensitive(json, "areaSessionId")->valueint : -1;
+    ci_sent.cons = cons;
     ci_sent.start = start;
     ci_sent.count++;
     if (json)
@@ -19267,6 +19273,154 @@ static void aoi_cons_join_or_leave(const ci_fixture_t *f, smf_mbs_nas_operation_
     gsm_mbs_joins_and_leaves_apply(f->sess, &list, true);
 }
 
+#define B7_AREAS "[{\"areaSessionId\":1,\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}}," \
+    "{\"areaSessionId\":2,\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}}]"
+
+/* Case b7a992f8c53b: the ContextUpdate of a location dependent multicast MBS session of another MB-SMF is of an area.
+ *
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “NOTE: For a location dependent multicast MBS service, the ContextUpdate service operation is performed per MBS service area of the MBS session.”
+ * TS 29.532 V19.3.0 clause 5.3.2.5.1: “- Area Session ID, for a location dependent MBS session;”
+ * TS 23.247 V19.3.0 clause 7.2.4.2.1: “The SMF configures separate ingress terminations at the UPF for each service area and interacts separately for each service area (providing MBS Session ID and Area Session ID) with the MB-SMF to request or terminate the distribution of data for the MBS session and service area towards the UPF.”
+ *
+ * A PDU session that joins such a session joins the context of the area its location is in (a context of the area is made, next to the one
+ * that holds the subscription: its stand-in session is the part of the session of the Area Session ID, and the ContextUpdate that asks the MB-SMF to
+ * send the data to the UPF of the UE names it); one whose location is in no area, or unknown, is in the context of the session as before. The
+ * move to another area moves the join; the last UE that leaves takes the contexts of all areas with it. */
+static void test_b7a992f8c53b_the_context_update_of_a_location_dependent_session_names_the_area(void)
+{
+    ci_fixture_t f;
+    smf_mbs_ctx_cons_t *area1 = NULL, *area2 = NULL;
+    smf_mbs_sess_t *from = NULL, *to = NULL;
+    uint16_t id = 0;
+
+    ci_init(&f);
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.cons->service_area_json = ogs_strdup(B7_AREAS);
+    f.sess->nr_tai.tac.v = 2;
+    CHECK(smf_mbs_ctx_cons_area_of_location(f.cons, &f.sess->nr_tai, &f.sess->nr_cgi, &id) && id == 2);
+    f.sess->nr_tai.tac.v = 9;
+    CHECK(!smf_mbs_ctx_cons_area_of_location(f.cons, &f.sess->nr_tai, &f.sess->nr_cgi, &id));
+    f.sess->nr_tai.tac.v = 2;
+
+    /* the UE is in the area 2: it joins the context of that area */
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+    area2 = smf_mbs_ctx_cons_area_find(f.cons, 2);
+    CHECK(area2 != NULL && area2->parent_id == f.cons->id && area2->has_area_session_id && area2->area_session_id == 2);
+    CHECK(smf_mbs_ctx_cons_area_find(f.cons, 1) == NULL && smf_mbs_ctx_cons_find_by_tmgi(&f.tmgi) == f.cons);
+    CHECK(area2 && smf_mbs_ctx_cons_is_ready(area2) && smf_mbs_ctx_cons_has_joined_ue(area2, f.sess->id));
+    CHECK(smf_mbs_ctx_cons_has_joined_ue(f.cons, f.sess->id) && smf_mbs_ctx_cons_num_joined_by(f.sess->id) == 1);
+    CHECK(smf_mbs_ctx_cons_stand_in(f.cons) == NULL && area2 && area2->stand_in != NULL);
+    CHECK(area2 && area2->stand_in && area2->stand_in->location_dependent && area2->stand_in->area_session_id == 2 &&
+            area2->stand_in->cons_id == area2->id && smf_mbs_sess_has_joined_ue(area2->stand_in, f.sess->id));
+    CHECK(area2 && smf_mbs_ctx_cons_joined_stand_in(f.cons, f.sess->id) == area2->stand_in);
+    CHECK(area2 && smf_mbs_ctx_cons_joined_area(&f.tmgi, f.sess->id, &id) && id == 2);
+
+    /* the ContextUpdate of the area names the area, the one of the session does not */
+    ci_forget();
+    CHECK(area2 && smf_mbs_ctx_cons_send_context_update(area2, true, NULL, 0));
+    CHECK(ci_sent.count == 1 && ci_sent.cons == area2 && ci_sent.area_session_id == 2);
+    CHECK(smf_mbs_ctx_cons_send_context_update(f.cons, true, NULL, 0));
+    CHECK(ci_sent.count == 2 && ci_sent.cons == f.cons && ci_sent.area_session_id == -1);
+
+    /* the UE moves to the area 1: its join, and the stand-in session it is in, move */
+    CHECK(area2 && smf_mbs_ctx_cons_move_joined_ue(f.cons, f.sess->id, 1, &from, &to));
+    area1 = smf_mbs_ctx_cons_area_find(f.cons, 1);
+    CHECK(area1 != NULL && area1->stand_in != NULL && to == area1->stand_in && area2 && from == area2->stand_in);
+    CHECK(area1 && smf_mbs_ctx_cons_has_joined_ue(area1, f.sess->id) && area2 && !smf_mbs_ctx_cons_has_joined_ue(area2, f.sess->id));
+    CHECK(area1 && smf_mbs_ctx_cons_joined_stand_in(f.cons, f.sess->id) == area1->stand_in && smf_mbs_ctx_cons_joined_area(&f.tmgi, f.sess->id, &id) && id == 1);
+    CHECK(smf_mbs_ctx_cons_has_joined_ue(f.cons, f.sess->id) && smf_mbs_ctx_cons_num_joined_by(f.sess->id) == 1);
+    CHECK(!smf_mbs_ctx_cons_move_joined_ue(f.cons, f.sess->id, 1, &from, &to));        /* it is there */
+
+    /* the contexts of the areas are not sessions of the SMF: the iteration of the sessions has the one context */
+    {
+        smf_mbs_ctx_cons_t *cons = NULL;
+        int sessions = 0, contexts = 0;
+
+        for (cons = smf_mbs_ctx_cons_first(); cons; cons = smf_mbs_ctx_cons_next(cons))
+            sessions++;
+        for (cons = smf_mbs_ctx_cons_first_any(); cons; cons = smf_mbs_ctx_cons_next_any(cons))
+            contexts++;
+        CHECK(sessions == 1 && contexts == 3);
+    }
+
+    /* the last UE leaves: the contexts of the areas go with the context, and end the data of their UPFs */
+    CHECK(smf_mbs_ctx_cons_remove_joined_ue(f.cons, f.sess->id));
+    CHECK(smf_mbs_ctx_cons_find_by_tmgi(&f.tmgi) == NULL && smf_mbs_ctx_cons_first_any() == NULL);
+    f.cons = NULL;
+
+    /* a UE whose location is in no area is in the context of the session */
+    f.cons = smf_mbs_ctx_cons_add(&f.tmgi);
+    CHECK(f.cons != NULL);
+    if (f.cons) {
+        f.cons->state = SMF_MBS_CONS_READY;
+        f.cons->service_area_json = ogs_strdup(B7_AREAS);
+        f.sess->nr_tai.tac.v = 9;
+        CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+        CHECK(smf_mbs_ctx_cons_stand_in(f.cons) != NULL && smf_mbs_ctx_cons_first_any() == f.cons && smf_mbs_ctx_cons_next_any(f.cons) == NULL);
+        CHECK(smf_mbs_ctx_cons_joined_stand_in(f.cons, f.sess->id) == smf_mbs_ctx_cons_stand_in(f.cons));
+        CHECK(!smf_mbs_ctx_cons_joined_area(&f.tmgi, f.sess->id, &id));
+    }
+    ci_final(&f);
+}
+
+/* Case b7a992f8c53b: the UE of a location dependent session of another MB-SMF that the AMF reports in another area (or that the SMF finds in
+ * another area from the location it holds) moves to the context of that area; the delivery is told.
+ * TS 23.247 V19.3.0 clause 7.2.4.2.3: “The SMF updates the Area Session ID in the locally stored the UE MBS Session Context with the corresponding Area Session ID if the Area Session ID is changed.” */
+static void test_b7a992f8c53b_a_ue_that_moves_to_another_area_moves_to_the_context_of_it(void)
+{
+    ci_fixture_t f;
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_xact_t *xact;
+    ogs_sbi_nf_instance_t *amf;
+    smf_mbs_ctx_cons_t *area1, *area2;
+    smf_mbs_sess_t *stand2 = NULL;
+    const char *pra[2] = { "1", "2" };
+    OpenAPI_presence_state_e presence[2];
+
+    ci_init(&f);
+    amf = add_events_amf_instance();
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    aoi_delivery_reset(true);
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.cons->service_area_json = ogs_strdup(B7_AREAS);
+    f.sess->nr_tai.tac.v = 2;
+    CHECK(smf_mbs_ctx_cons_add_joined_ue(f.cons, f.sess->id));
+    aoi_cons_join_or_leave(&f, SMF_MBS_NAS_OPERATION_JOIN);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi);
+    xact = aoi_subscribe_xact(f.sess);
+    CHECK(aoi != NULL && xact != NULL);
+    if (aoi && xact) {
+        presence[0] = OpenAPI_presence_state_OUT_OF_AREA;
+        presence[1] = OpenAPI_presence_state_IN_AREA;
+        aoi_amf_created(f.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-m", 2, pra, presence);
+        area2 = smf_mbs_ctx_cons_area_find(f.cons, 2);
+        CHECK(area2 != NULL && area2->stand_in != NULL && smf_mbs_ctx_cons_has_joined_ue(area2, f.sess->id));
+        stand2 = area2 ? area2->stand_in : NULL;
+
+        /* the UE is in the area 1 now */
+        f.sess->nr_tai.tac.v = 1;
+        smf_mbs_aoi_location_changed(f.sess);
+        area1 = smf_mbs_ctx_cons_area_find(f.cons, 1);
+        CHECK(area1 != NULL && smf_mbs_ctx_cons_has_joined_ue(area1, f.sess->id) && !smf_mbs_ctx_cons_has_joined_ue(area2, f.sess->id));
+        CHECK(aoi_delivery.area_calls == 1 && aoi_delivery.from == stand2 && area1 && aoi_delivery.to == area1->stand_in);
+        CHECK(!aoi->outside && smf_mbs_ctx_cons_has_joined_ue(f.cons, f.sess->id));
+
+        /* the same location again moves nothing */
+        smf_mbs_aoi_location_changed(f.sess);
+        CHECK(aoi_delivery.area_calls == 1);
+
+        /* the leave ends the subscription and the contexts */
+        aoi_unsubscribed.count = 0;
+        aoi_cons_join_or_leave(&f, SMF_MBS_NAS_OPERATION_LEAVE);
+        CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi) == NULL && aoi_unsubscribed.count == 1);
+        CHECK(smf_mbs_ctx_cons_find_by_tmgi(&f.tmgi) == NULL && smf_mbs_ctx_cons_first_any() == NULL);
+    }
+    f.cons = smf_mbs_ctx_cons_find_by_tmgi(&f.tmgi);
+    smf_mbs_aoi_set_ops(NULL);
+    ogs_sbi_nf_instance_remove(amf);
+    ci_final(&f);
+}
+
 /* Cases 935f09030f9e, 553684edf290, 9667a8e870c4, 53d6ccf59810, 796bb3472840, 07db5b309610 and 839e599f4fa3 (the location part), for a session of
  * another MB-SMF, from these clauses:
  * TS 23.247 V19.3.0 clause 7.2.4.3.5: "When the SMF receives a notification about a UE location change or is becoming aware of a UE location change (e.g. during handover, Mobility Registration Update and Service Request procedures), the SMF checks whether the new UE location is inside or outside the MBS service area of the MBS session."
@@ -19318,7 +19472,7 @@ static void test_935f09030f9e_a_ue_of_a_session_of_another_mb_smf_that_left_the_
         presence[0] = round ? OpenAPI_presence_state_OUT_OF_AREA : OpenAPI_presence_state_IN_AREA;
         presence[1] = OpenAPI_presence_state_IN_AREA;
         aoi_amf_created(f.sess, xact, "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-c", num, pra, presence);
-        stand_in = smf_mbs_ctx_cons_stand_in(f.cons);
+        stand_in = smf_mbs_ctx_cons_joined_stand_in(f.cons, f.sess->id);
         CHECK(stand_in != NULL && !aoi->outside && aoi_delivery.outside_calls == 0);
 
         /* outside the areas: the delivery is told of the stand-in session, and the grace period runs */
@@ -21381,6 +21535,8 @@ int main(void)
     test_bcef8dcd9ec0_individual_delivery_stops_for_a_ue_outside_all_areas();
     test_839e599f4fa3_the_associated_qos_flow_goes_and_comes_back_with_the_ue();
     test_935f09030f9e_a_ue_of_a_session_of_another_mb_smf_that_left_the_area_is_removed_after_the_grace_period();
+    test_b7a992f8c53b_the_context_update_of_a_location_dependent_session_names_the_area();
+    test_b7a992f8c53b_a_ue_that_moves_to_another_area_moves_to_the_context_of_it();
     test_839e599f4fa3_the_flows_of_a_session_of_another_mb_smf_go_and_come_back_with_the_ue();
     test_68fb0ceafe23_individual_delivery_follows_the_ue_to_the_new_area();
     test_multicast_qos_update_goes_to_the_amfs();
