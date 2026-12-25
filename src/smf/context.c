@@ -1469,6 +1469,13 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
+                } else if (!strcmp(smf_key, "hrSbo")) {
+                    /* this SMF supports HR-SBO (TS 29.502 V19.8.0 clauses 6.1.6.2.72 and 6.1.6.2.73); default false */
+                    self.hr_sbo = ogs_yaml_iter_bool(&smf_iter);
+                } else if (!strcmp(smf_key, "hrSboAuthorize")) {
+                    /* the policy of an H-SMF that supports HR-SBO to authorize the breakout that a V-SMF requests: TS 29.502 gives the
+                     * H-SMF the decision and no rule for it; default false */
+                    self.hr_sbo_authorize = ogs_yaml_iter_bool(&smf_iter);
                 } else if (!strcmp(smf_key, "pauseOfCharging")) {
                     /* TS 23.502 V19.9.0 clause 4.4.4 leaves the trigger of the SMF Pause of Charging to the operator's policy: the SMF
                      * pauses when downlink data arrives for a PDU session that has no N3 tunnel, if this is true; default false. */

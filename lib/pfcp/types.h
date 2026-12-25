@@ -1181,13 +1181,17 @@ ED3(uint8_t     spare:6;,
  *   and all UPF N19mb DL F-TEIDs which were provisioned
  *   in Add MBS Unicast Parameters IEs for the MBS session
  *   (see clause 5.34.2.4).
- * - Bit 7 to 8 – Spare, for future use, shall be set to "0" by the sender
+ * - Bit 7 – HRSBOM (HR-SBO Mode): if this bit is set to "1"
+ *   at the V-UPF acting as Local PSA in the VPLMN,
+ *   it indicates that the PDU session is working in HR-SBO mode.
+ * - Bit 8 – Spare, for future use, shall be set to "0" by the sender
  *   and discarded by the receiver.
  */
 typedef struct ogs_pfcp_smreq_flags_s {
     union {
         struct {
-ED7(uint8_t     spare:2;,
+ED8(uint8_t     spare:1;,
+    uint8_t     hr_sbo_mode:1;,
     uint8_t     delete_all_dl_n3mb_and_or_n19mb_f_teids:1;,
     uint8_t     resume_of_usage_measurement_to_un_pause_of_charging:1;,
     uint8_t     stop_of_usage_measurement_to_pause_charging:1;,
@@ -1832,11 +1836,17 @@ typedef uint8_t ogs_pfcp_3gpp_interface_type_t;
  * - Bit 2 – SUMPC (Stop of Usage Measurement to Pause Charging):
  *   if this bit is set to "1", it indicates that the UP function shall
  *   stop the usage measurement for all URRs with the "ASPOC" flag set to "1".
+ * - Bit 3 – HRSBOM (HR-SBO Mode): if this bit is set to "1" at the
+ *   V-UPF acting as Local PSA in the VPLMN, it indicates that the PDU
+ *   session is working in HR-SBO mode.
+ * - Bit 4 – EPRI (Exclude PFCP session from Restoration Indication).
  */
 typedef struct ogs_pfcp_sereq_flags_s {
     union {
         struct {
-ED3(uint8_t     spare:6;,
+ED5(uint8_t     spare:4;,
+    uint8_t     exclude_from_restoration_indication:1;,
+    uint8_t     hr_sbo_mode:1;,
     uint8_t     stop_of_usage_measurement_to_pause_charging:1;,
     uint8_t     restoration_indication:1;)
         };

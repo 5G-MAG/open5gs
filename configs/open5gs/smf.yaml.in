@@ -96,6 +96,12 @@ smf:
 #  # the SUMPC flag, to stop the usage measurement of the URRs for charging, and with the RUMUC flag to resume it when the SMF
 #  # receives an UpdateSMContext request. Default false.
 #  pauseOfCharging: true
+#  # HR-SBO (TS 29.502 clauses 6.1.6.2.72 and 6.1.6.2.73): this SMF supports the Session Breakout for a Home Routed PDU session in the
+#  # VPLMN. As a V-SMF it asks the H-SMF to authorize the breakout when the AMF allows it, and tells the V-UPF acting as Local PSA, with
+#  # the HRSBOM flag, that the PDU session works in HR-SBO mode when the H-SMF authorized it. As an H-SMF it answers the request, with
+#  # hrSboAuthorize (default false) as its policy. hrSbo defaults to false.
+#  hrSbo: true
+#  hrSboAuthorize: true
 #  # 5G VN groups (TS 29.244 clauses 5.23.1 and 5.23.2, TS 23.501 clause 5.8.2.13), without N6-based forwarding: the PDU sessions
 #  # of the dnn (and of the s_nssai, when it is given) are the members of the group. The UDM and the UDR hold no 5G VN group data,
 #  # so the groups are given here. The SMF gives the UPF that has the GCOM feature, for each member, the PDRs and FARs that send the

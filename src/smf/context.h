@@ -224,6 +224,11 @@ typedef struct smf_context_s {
      * `pauseOfCharging`); false when not configured. */
     bool pause_of_charging;
 
+    /* This SMF supports HR-SBO (smf.yaml `hrSbo`): as a V-SMF it asks the H-SMF to authorize the breakout, as an H-SMF it answers the request;
+     * hr_sbo_authorize (`hrSboAuthorize`) is the H-SMF's policy to authorize (default false). */
+    bool hr_sbo;
+    bool hr_sbo_authorize;
+
     /* The MBS FSA IDs the MB-SMF selects for a broadcast MBS session whose Create request has none (smf.yaml
      * `mbsFsaIds`, smf_mbs_fsa_id_t entries); empty when not configured, and then it selects none. */
     ogs_list_t mbs_fsa_id_list;
@@ -351,6 +356,7 @@ typedef struct smf_sess_s smf_sess_t;
 #include "iptv.h"
 #include "vn-group.h"
 #include "charging-pause.h"
+#include "hr-sbo.h"
 
 typedef struct smf_pf_s {
     ogs_lnode_t     lnode;
@@ -826,6 +832,9 @@ typedef struct smf_sess_s {
     smf_iptv_sess_t iptv;       /* the IPTV service of the PDU session (src/smf/iptv.c) */
     smf_vn_sess_t   vn;         /* the 5G VN group communication of the PDU session (src/smf/vn-group.c) */
     bool            charging_paused;    /* the charging of the PDU session is paused: the UP function stopped its usage measurement */
+    bool            hrsbo_allowed;      /* V-SMF: the AMF says that the breakout for the HR session in the VPLMN is allowed */
+    bool            hrsbo_auth_requested;   /* H-SMF: the V-SMF requested the authorization of the breakout */
+    bool            hr_sbo_mode;        /* V-SMF: the H-SMF authorized the breakout, the PDU session works in HR-SBO mode */
 
     /* Paging */
     struct {

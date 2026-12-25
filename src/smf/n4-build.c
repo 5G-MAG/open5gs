@@ -166,12 +166,17 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
         req->s_nssai.data = &s_nssai;
     }
 
-    /* Restoration Indication */
-    if (xact->create_flags & OGS_PFCP_CREATE_RESTORATION_INDICATION) {
+    /* Restoration Indication, and the HR-SBO mode of the PDU session */
+    if ((xact->create_flags & OGS_PFCP_CREATE_RESTORATION_INDICATION) || sess->hr_sbo_mode) {
         ogs_pfcp_sereq_flags_t sereq_flags;
         sereq_flags.value = 0;
 
-        sereq_flags.restoration_indication = 1;
+        if (xact->create_flags & OGS_PFCP_CREATE_RESTORATION_INDICATION)
+            sereq_flags.restoration_indication = 1;
+        /* the V-SMF tells the V-UPF acting as Local PSA that the PDU session works in HR-SBO mode.
+         * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.2.1. */
+        if (sess->hr_sbo_mode)
+            sereq_flags.hr_sbo_mode = 1;
         req->pfcpsereq_flags.presence = 1;
         req->pfcpsereq_flags.u8 = sereq_flags.value;
     }
@@ -184,6 +189,23 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     ogs_free(pfcp_message);
 
     return pkbuf;
+}
+
+/*
+ * The V-SMF tells the V-UPF acting as Local PSA in the VPLMN that the PDU session works in HR-SBO mode, in the PFCPSMReq-Flags.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+static void set_hr_sbo_mode(smf_sess_t *sess, ogs_pfcp_tlv_pfcpsmreq_flags_t *ie)
+{
+    ogs_pfcp_smreq_flags_t flags;
+
+    if (!sess->hr_sbo_mode)
+        return;
+
+    flags.value = ie->presence ? ie->u8 : 0;
+    flags.hr_sbo_mode = 1;
+    ie->presence = 1;
+    ie->u8 = flags.value;
 }
 
 ogs_pkbuf_t *smf_n4_build_pdr_to_modify_list(
@@ -344,6 +366,7 @@ ogs_pkbuf_t *smf_n4_build_pdr_to_modify_list(
             num_of_create_far + num_of_update_pdr + num_of_update_far +
             num_of_update_qer + num_of_update_urr);
 
+    set_hr_sbo_mode(sess, &req->pfcpsmreq_flags);
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
@@ -662,6 +685,7 @@ ogs_pkbuf_t *smf_n4_build_qos_flow_to_modify_list(
             num_of_create_qer + num_of_create_urr + num_of_update_pdr +
             num_of_update_far + num_of_update_qer + num_of_update_urr);
 
+    set_hr_sbo_mode(sess, &req->pfcpsmreq_flags);
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);

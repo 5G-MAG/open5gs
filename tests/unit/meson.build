@@ -440,6 +440,14 @@ smf_charging_pause_unit_exe = executable('smf-charging-pause',
 
 test('smf-charging-pause', smf_charging_pause_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_hr_sbo_unit_exe = executable('smf-hr-sbo',
+    sources : files('smf-hr-sbo-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-hr-sbo', smf_hr_sbo_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_iptv_unit_exe = executable('smf-iptv',
     sources : files('smf-iptv-test.c'),
     include_directories : include_directories('../../src/smf'),

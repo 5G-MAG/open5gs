@@ -271,6 +271,7 @@ bool smf_nsmf_handle_create_sm_context(
     }
 
     sess->request_type = SmContextCreateData->request_type;
+    sess->hrsbo_allowed = SmContextCreateData->is_hrsbo_allowed_ind && SmContextCreateData->hrsbo_allowed_ind;
 
     ogs_sbi_parse_plmn_id_nid(&sess->serving_plmn_id, servingNetwork);
     memcpy(&sess->home_plmn_id, &sess->serving_plmn_id, OGS_PLMN_ID_LEN);
@@ -1308,6 +1309,9 @@ bool smf_nsmf_handle_create_data_in_hsmf(
         return false;
     }
 
+    /* the V-SMF may ask for the authorization of the breakout for the HR session in the VPLMN */
+    smf_hrsbo_handle_request(sess, PduSessionCreateData->hrsbo_info);
+
     n1SmInfoFromUe = PduSessionCreateData->n1_sm_info_from_ue;
     if (!n1SmInfoFromUe || !n1SmInfoFromUe->content_id) {
         ogs_error("[%s:%d] No n1SmInfoFromUe", smf_ue->supi, sess->psi);
@@ -1758,6 +1762,9 @@ bool smf_nsmf_handle_created_data_in_vsmf(
         ogs_assert(ogs_list_next(qos_flow) == NULL);
 
         PduSessionCreatedData = recvmsg->PduSessionCreatedData;
+
+        /* the H-SMF authorizes the breakout or does not: the PDU session works in HR-SBO mode or not */
+        smf_hrsbo_handle_answer(sess, PduSessionCreatedData->hrsbo_info);
 
         n1SmInfoToUe = PduSessionCreatedData->n1_sm_info_to_ue;
         if (!n1SmInfoToUe || !n1SmInfoToUe->content_id) {

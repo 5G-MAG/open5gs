@@ -814,6 +814,9 @@ void smf_sbi_send_pdu_session_created_data(
     sendmsg.http.location = ogs_sbi_server_uri(server, &header);
     ogs_assert(sendmsg.http.location);
 
+    /* the answer to the request of the V-SMF for the authorization of the breakout for the HR session in the VPLMN */
+    PduSessionCreatedData.hrsbo_info = smf_hrsbo_answer_info(sess);
+
     sendmsg.PduSessionCreatedData = &PduSessionCreatedData;
 
     response = ogs_sbi_build_response(&sendmsg,
@@ -842,6 +845,8 @@ end:
         ogs_free(PduSessionCreatedData.ue_ipv4_address);
     if (PduSessionCreatedData.ue_ipv6_prefix)
         ogs_free(PduSessionCreatedData.ue_ipv6_prefix);
+    if (PduSessionCreatedData.hrsbo_info)
+        OpenAPI_hrsbo_info_from_hplmn_free(PduSessionCreatedData.hrsbo_info);
 }
 
 void smf_sbi_send_sm_context_updated_data(
