@@ -1007,6 +1007,7 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
                     gnb, AMF_REMOVE_S1_CONTEXT_BY_LO_CONNREFUSED);
             amf_namf_handle_mbs_broadcast_gnb_lost(gnb);
             amf_namf_mbs_comm_gnb_lost(gnb);
+            amf_mbs_multicast_gnb_context_node_lost(gnb);
             amf_gnb_remove(gnb);
         } else {
             ogs_warn("gNB-N2[%s] connection refused, Already Removed!",

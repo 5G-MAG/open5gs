@@ -723,6 +723,85 @@ static void receive_discovery_of_no_mb_smf(int n)
     OpenAPI_list_free(result.nf_instances);
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.2.4: "If it is the last RAN node controlled by the AMF serving the multicast MBS session
+ * identified by the MBS Session ID or both the MBS Session ID and Area Session ID (if exists), the leave indication is
+ * included." A node whose association is lost serves the session no more. */
+static void test_lost_node_leaves_the_shared_delivery(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
+    amf_gnb_t *a = add_gnb(0x100, 1001), *b = add_gnb(0x200, 1002);
+    ogs_sbi_nf_instance_t *instance;
+    amf_mbs_multicast_gnb_context_t *ctx;
+
+    instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    instance->nf_type = OpenAPI_nf_type_AMF;
+    ogs_sbi_self()->nf_instance = instance;
+    with_xacts = true;
+    num_updated = num_released = num_setup_failures = num_setup_responses = 0;
+
+    /* A and B serve session 1, B is lost: A is the last one */
+    amf_mbs_multicast_gnb_context_create(&t1, false, 0, a)->established = true;
+    amf_mbs_multicast_gnb_context_create(&t1, false, 0, b)->established = true;
+    amf_mbs_multicast_gnb_context_node_lost(b);
+    CHECK(num_updated == 0 && num_released == 0);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_multicast_gnb_context_list) == 1);
+    receive_distribution_release_request(a, &t1, false, 0);
+    ctx = amf_mbs_multicast_gnb_context_find(&t1, false, 0, a);
+    CHECK(num_updated == 1 && ctx && ctx->leaving);
+    receive_context_update_answer(0, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_released == 1 && released_to[0] == a);
+
+    /* the last node of session 1 is lost, and the setup of session 2 in it is under way: the MB-SMF is told of both */
+    num_updated = num_released = 0;
+    amf_mbs_multicast_gnb_context_create(&t1, false, 0, a)->established = true;
+    receive_distribution_setup_request(a, &t2);
+    CHECK(num_updated == 1);
+    amf_mbs_multicast_gnb_context_node_lost(a);
+    ctx = amf_mbs_multicast_gnb_context_find(&t1, false, 0, a);
+    CHECK(num_updated == 2 && ctx && updated[1] == ctx && ctx->leaving);
+    amf_gnb_remove(a);
+    receive_context_update_answer(0, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(num_updated == 3 && updated[2] && updated[2]->leaving);
+    receive_context_update_answer(1, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    receive_context_update_answer(2, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_released == 0 && num_setup_responses == 0 && num_setup_failures == 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+
+    /* the MB-SMF did not accept the setup of a node that was lost: it has nothing to be told */
+    num_updated = 0;
+    receive_distribution_setup_request(b, &t1);
+    amf_mbs_multicast_gnb_context_node_lost(b);
+    receive_context_update_answer(0, OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(num_updated == 1);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+
+    with_xacts = false;
+    amf_gnb_remove(b);
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
+}
+
+/* Every MBS session can have shared delivery in every gNB */
+static void test_shared_delivery_of_every_session_in_several_nodes(void)
+{
+    amf_gnb_t *a = add_gnb(0x100, 1001), *b = add_gnb(0x200, 1002);
+    char service_id[7];
+    int i;
+
+    for (i = 1; i <= (int)ogs_global_conf()->max.mbs.mbs_sessions; i++) {
+        ogs_tmgi_t tmgi;
+
+        ogs_snprintf(service_id, sizeof(service_id), "%06x", i);
+        tmgi = make_tmgi(service_id);
+        CHECK(amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, a) != NULL);
+        CHECK(amf_mbs_multicast_gnb_context_create(&tmgi, false, 0, b) != NULL);
+    }
+    remove_shared_delivery();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
 /* TS 38.413 V19.4.0 clause 8.18.2.2: "the AMF shall send the DISTRIBUTION RELEASE RESPONSE message after successfully
  * removing the corresponding NG-U resource for the MBS session." The one that is being set up is removed once the MB-SMF,
  * or its discovery, has answered: a DISTRIBUTION RELEASE REQUEST that comes before waits for it, and a repeated
@@ -2062,6 +2141,8 @@ int main(void)
     test_multicast_release_removes_the_node();
     test_release_of_the_last_node_waits_for_the_mb_smf();
     test_release_during_the_setup_waits_for_the_mb_smf();
+    test_lost_node_leaves_the_shared_delivery();
+    test_shared_delivery_of_every_session_in_several_nodes();
     test_distribution_release_response_carries_the_area();
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();

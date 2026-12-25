@@ -42,10 +42,12 @@ void amf_nmbsmf_mbs_session_handle_context_update(
 
     gnb = amf_gnb_find_by_id(mc_ctx->gnb_id);
     if (!gnb) {
-        ogs_warn("MBS Multicast gNB Context[%s]: gNB already gone, "
-                "no Distribution Setup Response/Failure sent",
-                mc_ctx->tmgi.mbs_service_id);
-        amf_mbs_multicast_gnb_context_remove(mc_ctx);
+        ogs_warn("MBS Multicast gNB Context[%s]: the gNB was lost during the setup", mc_ctx->tmgi.mbs_service_id);
+        /* the MB-SMF has stored the AMF if it accepted the setup */
+        if (message->res_status == OGS_SBI_HTTP_STATUS_OK)
+            amf_mbs_multicast_gnb_context_leave(mc_ctx);
+        else
+            amf_mbs_multicast_gnb_context_remove(mc_ctx);
         return;
     }
 

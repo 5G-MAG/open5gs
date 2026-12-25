@@ -1621,6 +1621,8 @@ void amf_mbs_multicast_gnb_context_update(amf_mbs_multicast_gnb_context_t *ctx);
 /* The node of the entry releases the shared delivery (TS 23.247 V19.3.0 clause 7.2.2.4), once its setup, if it is under
  * way, has ended. The entry may be gone on return. */
 void amf_mbs_multicast_gnb_context_leave(amf_mbs_multicast_gnb_context_t *ctx);
+/* The association of \p gnb is lost: the shared delivery of each session it served ends */
+void amf_mbs_multicast_gnb_context_node_lost(const amf_gnb_t *gnb);
 /* Whether no other entry of the AMF, but those leaving, is for the session (and area) of \p ctx */
 bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t *ctx);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
