@@ -24108,6 +24108,165 @@ static void test_no_n2_without_something_for_the_ran(void)
     join_fixture_final(&f);
 }
 
+/* The answer of the NG-RAN to the N2 SM information of a PDU session, as the AMF gives it */
+static void n2_from_the_ran(smf_sess_t *sess, OpenAPI_n2_sm_info_type_e type, ogs_pkbuf_t *n2)
+{
+    smf_event_t e;
+
+    memset(&e, 0, sizeof(e));
+    e.h.id = SMF_EVT_NGAP_MESSAGE;
+    join_stream.common.id = UP_ACTIVATION_STREAM_ID;
+    e.h.sbi.data = OGS_UINT_TO_POINTER(UP_ACTIVATION_STREAM_ID);
+    e.sess_id = sess->id;
+    e.pkbuf = n2;
+    e.ngap.type = type;
+    ogs_fsm_dispatch(&sess->sm, &e);
+    ogs_pkbuf_free(n2);
+}
+
+static ogs_pkbuf_t *modify_unsuccessful_transfer(void)
+{
+    NGAP_PDUSessionResourceModifyUnsuccessfulTransfer_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.cause = CALLOC(1, sizeof(*message.cause));
+    ogs_assert(message.cause);
+    message.cause->present = NGAP_Cause_PR_radioNetwork;
+    message.cause->choice.radioNetwork = NGAP_CauseRadioNetwork_radio_resources_not_available;
+    return ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceModifyUnsuccessfulTransfer, &message);
+}
+
+/* A PDU Session Resource Modify Response Transfer whose MBS Session Failed to Setup or Modify List has \p tmgi, NULL: no list */
+static ogs_pkbuf_t *modify_response_transfer(ogs_tmgi_t *tmgi)
+{
+    NGAP_PDUSessionResourceModifyResponseTransfer_t message;
+
+    memset(&message, 0, sizeof(message));
+    if (tmgi) {
+        NGAP_PDUSessionResourceModifyResponseTransfer_ExtIEs_t *ie = CALLOC(1, sizeof(*ie));
+        NGAP_MBSSessionFailedtoSetupItem_t *item = CALLOC(1, sizeof(*item));
+        NGAP_ProtocolExtensionContainer_14713P291_t *list = CALLOC(1, sizeof(*list));
+
+        ogs_assert(ie && item && list);
+        item->mBS_SessionID = CALLOC(1, sizeof(*item->mBS_SessionID));
+        item->cause = CALLOC(1, sizeof(*item->cause));
+        ogs_assert(item->mBS_SessionID && item->cause);
+        ogs_ngap_5gs_tmgi_to_ASN(tmgi, &item->mBS_SessionID->tMGI);
+        item->cause->present = NGAP_Cause_PR_radioNetwork;
+        item->cause->choice.radioNetwork = NGAP_CauseRadioNetwork_radio_resources_not_available;
+        ie->id = NGAP_ProtocolIE_ID_id_MBSSessionFailedtoSetuporModifyList;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->extensionValue.present =
+            NGAP_PDUSessionResourceModifyResponseTransfer_ExtIEs__extensionValue_PR_MBSSessionFailedtoSetupList;
+        ie->extensionValue.choice.MBSSessionFailedtoSetupList =
+            CALLOC(1, sizeof(*ie->extensionValue.choice.MBSSessionFailedtoSetupList));
+        ogs_assert(ie->extensionValue.choice.MBSSessionFailedtoSetupList);
+        ASN_SEQUENCE_ADD(&ie->extensionValue.choice.MBSSessionFailedtoSetupList->list, item);
+        ASN_SEQUENCE_ADD(&list->list, ie);
+        message.iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)list;
+    }
+    return ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceModifyResponseTransfer, &message);
+}
+
+/* TS 23.502 V19.10.0 clause 4.3.3.2: "If the N2 SM information indicates failure of whole N2 SM request (i.e. no part of the N2
+ * SM request is successful in (R)AN), the SMF assumes that the NAS PDU, if provided in step 3, was not forwarded by NG-RAN to
+ * UE, as described in TS 38.413 [10]. In this case, if the PDU Session modification is UE triggered the SMF shall reject the
+ * PDU session modification by including a N1 SM container with a PDU Session Modification Reject message (see clause 8.3.3 of
+ * TS 24.501 [25]) in the Nsmf_PDUSession_UpdateSMContext Response in step 7b." The join that the NG-RAN did not take is undone
+ * and the UE told; the one it took stays, with a later modification that fails and with an MBS session it could not set up. */
+static void test_join_that_the_ran_refuses(void)
+{
+    join_fixture_t f;
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_answer.has_n2 && smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_answer_reset();
+    f.sess->pti = OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED;    /* a network-requested procedure in between */
+    n2_from_the_ran(f.sess, OpenAPI_n2_sm_info_type_PDU_RES_MOD_FAIL, modify_unsuccessful_transfer());
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK && !join_answer.has_n2);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(join_answer.n1 != NULL);
+    if (join_answer.n1) {
+        copy = ogs_pkbuf_copy(join_answer.n1);
+        memset(&nas, 0, sizeof(nas));
+        CHECK(ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+        CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REJECT);
+        CHECK(nas.gsm.h.procedure_transaction_identity == MBS_JOIN_PTI);
+        ogs_pkbuf_free(copy);
+    }
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    join_answer_reset();
+    n2_from_the_ran(f.sess, OpenAPI_n2_sm_info_type_PDU_RES_MOD_RSP, modify_response_transfer(&f.tmgi_a));
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+
+    /* the failure of a modification that the network requested */
+    n2_from_the_ran(f.sess, OpenAPI_n2_sm_info_type_PDU_RES_MOD_FAIL, modify_unsuccessful_transfer());
+    CHECK(join_answer.count == 2 && join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(f.sess->sm.state == (ogs_fsm_handler_t)smf_gsm_state_operational);
+
+    join_fixture_final(&f);
+}
+
+
+/* TS 23.247 V19.3.0 clause 7.2.4.3.2: "If the Join Request from the UE is accepted, the SMF subscribes to the UE mobility event
+ * notification from the AMF (e.g. UE moving into or out of Area Of Interest, which is set by MBS service area), by invoking
+ * Namf_EventExposure_Subscribe service operation as specified in clause 5.2.2.3.2 of TS 23.502 [6]."
+ *
+ * A join that the NG-RAN refuses is undone, and the subscription to the location of the UE that went with it ends. A join that no N2
+ * SM information went with (the PDU session has no user plane) waits for no answer of the NG-RAN, and the failure of another
+ * modification does not undo it. */
+static void test_a_join_that_the_ran_refuses_ends_its_area_subscription(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_join_t *join;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, false, &result);
+    CHECK(f.mbs_a != NULL);
+    if (!f.mbs_a) {
+        ogs_sbi_nf_instance_remove(amf);
+        join_fixture_final(&f);
+        return;
+    }
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    join = smf_mbs_sess_find_join(f.mbs_a, f.sess->id);
+    CHECK(join_answer.has_n2 && join && join->awaits_ran);
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) != NULL);
+    join_answer_reset();
+    n2_from_the_ran(f.sess, OpenAPI_n2_sm_info_type_PDU_RES_MOD_FAIL, modify_unsuccessful_transfer());
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL);
+
+    /* no user plane, no N2 SM information: nothing is awaited */
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    join_answer_reset();
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    join = smf_mbs_sess_find_join(f.mbs_a, f.sess->id);
+    CHECK(!join_answer.has_n2 && join && !join->awaits_ran);
+    join_answer_reset();
+    n2_from_the_ran(f.sess, OpenAPI_n2_sm_info_type_PDU_RES_MOD_FAIL, modify_unsuccessful_transfer());
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) != NULL);
+
+    ogs_sbi_nf_instance_remove(amf);
+    join_fixture_final(&f);
+}
+
 /* TS 24.501 V19.8.0 clause 6.3.2.2: "If the network-requested PDU session modification procedure is triggered by a
  * UE-requested PDU session modification procedure and the UE has included the Requested MBS container IE in the PDU SESSION
  * MODIFICATION REQUEST message with the MBS operation set to "Join multicast MBS session", the SMF:" includes the TMGIs that
@@ -26703,6 +26862,8 @@ int main(void)
     test_mbs_modifications_name_no_qos_flow();
     test_activation_reaches_only_the_deactivated_user_planes();
     test_no_n2_without_something_for_the_ran();
+    test_join_that_the_ran_refuses();
+    test_a_join_that_the_ran_refuses_ends_its_area_subscription();
     test_join_with_qos_operations_is_answered_with_them();
     test_reachability_goes_to_the_amf_of_each_ue();
     test_9291d67a1b94_ab6cd3bfadf4_the_reachability_request_gives_the_mbs_service_area();

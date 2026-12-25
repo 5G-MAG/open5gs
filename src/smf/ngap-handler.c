@@ -19,6 +19,9 @@
 
 #include "ngap-handler.h"
 #include "mbs-qosflow.h"
+#include "mbs-join.h"
+#include "mbs-aoi.h"
+#include "namf-handler.h"
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-path.h"
@@ -104,6 +107,55 @@ static void handle_l4s_status_ext(smf_sess_t *sess, struct NGAP_ProtocolExtensio
     }
     ogs_list_for_each(&sess->bearer_list, qos_flow)
         qos_flow->l4s.stop = false;
+}
+
+/* The NG-RAN set up or modified the PDU session: what waited for its answer took place.
+ *
+ * [Implementation-defined] Jaime (UPV): the UE stays joined to an MBS session of the MBS Session Failed to Setup or Modify List.
+ * TS 23.247 does not say what the SMF does with it, the UE has the acceptance of its join, and the NG-RAN gets the MBS session
+ * again with the next user plane activation or handover. */
+static void handle_modification_taken(smf_sess_t *sess, struct NGAP_ProtocolExtensionContainer *ext, bool setup)
+{
+    NGAP_MBSSessionFailedtoSetupList_t *failed = NULL;
+    int i;
+
+    sess->pti_awaiting_ran = OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED;
+    smf_mbs_joins_answered_by_ran(sess->id, true);
+
+    if (ext && setup) {
+        NGAP_ProtocolExtensionContainer_14713P315_t *list = (NGAP_ProtocolExtensionContainer_14713P315_t *)ext;
+
+        for (i = 0; i < list->list.count; i++) {
+            NGAP_PDUSessionResourceSetupResponseTransfer_ExtIEs_t *ie = list->list.array[i];
+
+            if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBSSessionFailedtoSetupList)
+                failed = ie->extensionValue.choice.MBSSessionFailedtoSetupList;
+        }
+    } else if (ext) {
+        NGAP_ProtocolExtensionContainer_14713P291_t *list = (NGAP_ProtocolExtensionContainer_14713P291_t *)ext;
+
+        for (i = 0; i < list->list.count; i++) {
+            NGAP_PDUSessionResourceModifyResponseTransfer_ExtIEs_t *ie = list->list.array[i];
+
+            if (ie && ie->id == NGAP_ProtocolIE_ID_id_MBSSessionFailedtoSetuporModifyList)
+                failed = ie->extensionValue.choice.MBSSessionFailedtoSetupList;
+        }
+    }
+
+    for (i = 0; failed && i < failed->list.count; i++) {
+        NGAP_MBSSessionFailedtoSetupItem_t *item = failed->list.array[i];
+        smf_mbs_sess_t *mbs_sess = NULL;
+        ogs_tmgi_t tmgi;
+
+        if (!item || !item->mBS_SessionID || !item->cause)
+            continue;
+        ogs_ngap_ASN_to_5gs_tmgi(&item->mBS_SessionID->tMGI, &tmgi);
+        mbs_sess = smf_mbs_sess_find_joined_by_tmgi(&tmgi, sess->id);
+        ogs_warn("[PSI:%d] The NG-RAN did not set up the MBS Session[%d] of TMGI[%s]: Cause[Group:%d Cause:%d]", sess->psi,
+                mbs_sess ? mbs_sess->index : 0, tmgi.mbs_service_id, item->cause->present,
+                (int)item->cause->choice.radioNetwork);
+        ogs_free(tmgi.mbs_service_id);
+    }
 }
 
 /*
@@ -297,6 +349,7 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
     assoc_released = release_rejected_assoc_flows(sess, message.qosFlowFailedToSetupList);
     smf_mbs_indiv_ngran_support_level(sess, smf_mbs_ngran_support_level_in_extensions(
                 message.iE_Extensions, SMF_MBS_SUPPORT_SETUP_RESPONSE));
+    handle_modification_taken(sess, message.iE_Extensions, true);
 
     rv = OGS_ERROR;
 
@@ -790,6 +843,63 @@ cleanup:
     return rv;
 }
 
+/* TS 23.502 V19.10.0 clause 4.3.3.2: "If the N2 SM information indicates failure of whole N2 SM request (i.e. no part of the N2
+ * SM request is successful in (R)AN), the SMF assumes that the NAS PDU, if provided in step 3, was not forwarded by NG-RAN to
+ * UE" and "if the PDU Session modification is UE triggered the SMF shall reject the PDU session modification". A join that went
+ * with it did not take place either. */
+int ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *pkbuf)
+{
+    smf_ue_t *smf_ue = NULL;
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_pkbuf_t *n1smbuf = NULL;
+    int rv;
+
+    NGAP_PDUSessionResourceModifyUnsuccessfulTransfer_t message;
+
+    ogs_assert(pkbuf);
+    ogs_assert(stream);
+    ogs_assert(sess);
+    smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    ogs_assert(smf_ue);
+
+    rv = ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyUnsuccessfulTransfer, &message, sizeof(message), pkbuf);
+    if (rv != OGS_OK || !message.cause) {
+        ogs_error("[%s:%d] Cannot decode NGAP message", smf_ue->supi, sess->psi);
+        smf_sbi_send_sm_context_update_error_log(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                "Cannot decode the unsuccessful modification", smf_ue->supi);
+        rv = OGS_ERROR;
+        goto cleanup;
+    }
+
+    ogs_warn("[%s:%d] The NG-RAN did not modify the PDU session: Cause[Group:%d Cause:%d]", smf_ue->supi, sess->psi,
+            message.cause->present, (int)message.cause->choice.radioNetwork);
+
+    /* the UE did not get the acceptance of those joins: the subscription to its location for the session goes with the join */
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        smf_mbs_join_t *join = smf_mbs_sess_find_join(mbs_sess, sess->id);
+
+        if (join && join->awaits_ran && mbs_sess->tmgi)
+            smf_mbs_aoi_left(sess, mbs_sess->tmgi);
+    }
+    smf_mbs_joins_answered_by_ran(sess->id, false);
+
+    if (sess->pti_awaiting_ran == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED) {
+        ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+        goto cleanup;
+    }
+
+    sess->pti = sess->pti_awaiting_ran;
+    sess->pti_awaiting_ran = OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED;
+    n1smbuf = gsm_build_pdu_session_modification_reject(sess, OGS_5GSM_CAUSE_REQUEST_REJECTED_UNSPECIFIED);
+    ogs_assert(n1smbuf);
+    smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream, n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
+
+cleanup:
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyUnsuccessfulTransfer, &message);
+    return rv;
+}
+
 int ngap_handle_pdu_session_resource_modify_response_transfer(
         smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *pkbuf)
 {
@@ -830,6 +940,7 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
     assoc_released = release_rejected_assoc_flows(sess, message.qosFlowFailedToAddOrModifyList);
     smf_mbs_indiv_ngran_support_level(sess, smf_mbs_ngran_support_level_in_extensions(
                 message.iE_Extensions, SMF_MBS_SUPPORT_MODIFY_RESPONSE));
+    handle_modification_taken(sess, message.iE_Extensions, false);
 
     rv = OGS_ERROR;
 

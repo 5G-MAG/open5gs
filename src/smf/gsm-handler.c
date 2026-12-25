@@ -894,10 +894,14 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
         smf_mbs_nas_session_info_remember_nid(info, mbs_sess->mbs_session_id.nid);
         if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
             /* the charging of the PDU session is told of the join by smf_mbs_sess_add_joined_ue() (mbs-join.c) */
+            bool already_joined = smf_mbs_sess_has_joined_ue(mbs_sess, sess->id);
+
             smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
             /* the SMF subscribes at the AMF to the UE moving in or out of the MBS service area(s) of the session.
              * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
             smf_mbs_aoi_joined(sess, mbs_sess);
+            if (!already_joined)
+                smf_mbs_sess_join_awaits_ran(mbs_sess, sess->id);
             ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
                     smf_ue->supi, sess->psi, mbs_sess->index);
         } else {
@@ -977,6 +981,8 @@ void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_
         ogs_pkbuf_free(n2smbuf);
         n2smbuf = NULL;
     }
+    if (n2smbuf)
+        sess->pti_awaiting_ran = sess->pti;
     smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream, n1smbuf,
             n2smbuf ? OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ : OpenAPI_n2_sm_info_type_NULL, n2smbuf);
 
@@ -984,6 +990,10 @@ void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_
     smf_mbs_assoc_flows_confirm(sess);
 
     gsm_mbs_joins_and_leaves_apply(sess, mbs_list, true);
+
+    /* no N2 SM information went: the NG-RAN has no answer to give for these joins */
+    if (!n2smbuf)
+        smf_mbs_joins_answered_by_ran(sess->id, true);
 }
 
 int gsm_handle_pdu_session_modification_request(

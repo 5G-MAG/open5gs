@@ -2640,6 +2640,7 @@ void ngap_handle_pdu_session_resource_modify_response(
     NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
     NGAP_PDUSessionResourceModifyListModRes_t *PDUSessionList = NULL;
     NGAP_PDUSessionResourceModifyItemModRes_t *PDUSessionItem = NULL;
+    NGAP_PDUSessionResourceFailedToModifyListModRes_t *FailedList = NULL;
     OCTET_STRING_t *transfer = NULL;
 
     ogs_assert(gnb);
@@ -2665,6 +2666,9 @@ void ngap_handle_pdu_session_resource_modify_response(
             break;
         case NGAP_ProtocolIE_ID_id_PDUSessionResourceModifyListModRes:
             PDUSessionList = ie->value.choice.PDUSessionResourceModifyListModRes;
+            break;
+        case NGAP_ProtocolIE_ID_id_PDUSessionResourceFailedToModifyListModRes:
+            FailedList = ie->value.choice.PDUSessionResourceFailedToModifyListModRes;
             break;
         default:
             break;
@@ -2704,7 +2708,7 @@ void ngap_handle_pdu_session_resource_modify_response(
         return;
     }
 
-    if (!PDUSessionList) {
+    if (!PDUSessionList && !FailedList) {
         ogs_error("No PDUSessionResourceModifyListModRes");
         r = ngap_send_error_indication2(ran_ue,
                 NGAP_Cause_PR_protocol, NGAP_CauseProtocol_semantic_error);
@@ -2713,7 +2717,7 @@ void ngap_handle_pdu_session_resource_modify_response(
         return;
     }
 
-    for (i = 0; i < OGS_ASN_LIST_COUNT(PDUSessionList); i++) {
+    for (i = 0; PDUSessionList && i < OGS_ASN_LIST_COUNT(PDUSessionList); i++) {
         amf_sess_t *sess = NULL;
         PDUSessionItem = (NGAP_PDUSessionResourceModifyItemModRes_t *)
             OGS_ASN_LIST_GET(PDUSessionList, i);
@@ -2780,6 +2784,38 @@ void ngap_handle_pdu_session_resource_modify_response(
                 OpenAPI_service_name_nsmf_pdusession, NULL,
                 amf_nsmf_pdusession_build_update_sm_context,
                 ran_ue, sess, AMF_UPDATE_SM_CONTEXT_MODIFIED, &param);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+
+        ogs_pkbuf_free(param.n2smbuf);
+    }
+
+    /* TS 38.413 V19.4.0 clause 8.2.3.2: "the AMF shall, for each PDU session indicated in the PDU Session ID IE, transfer
+     * transparently the PDU Session Resource Modify Response Transfer IE or PDU Session Resource Modify Unsuccessful Transfer
+     * IE to each SMF associated with the concerned PDU session" */
+    for (i = 0; FailedList && i < OGS_ASN_LIST_COUNT(FailedList); i++) {
+        NGAP_PDUSessionResourceFailedToModifyItemModRes_t *item = OGS_ASN_LIST_GET(FailedList, i);
+        amf_sess_t *sess = item ? amf_sess_find_by_psi(amf_ue, item->pDUSessionID) : NULL;
+
+        if (!sess || !SESSION_CONTEXT_IN_SMF(sess)) {
+            ogs_error("[%s] Failed modification of the unknown PDU session [%d]", amf_ue->supi,
+                    item ? (int)item->pDUSessionID : 0);
+            r = ngap_send_error_indication2(ran_ue,
+                    NGAP_Cause_PR_radioNetwork, NGAP_CauseRadioNetwork_unknown_PDU_session_ID);
+            ogs_expect(r == OGS_OK);
+            ogs_assert(r != OGS_ERROR);
+            return;
+        }
+
+        transfer = &item->pDUSessionResourceModifyUnsuccessfulTransfer;
+        memset(&param, 0, sizeof(param));
+        param.n2smbuf = ogs_pkbuf_alloc(NULL, OGS_MAX_SDU_LEN);
+        ogs_assert(param.n2smbuf);
+        param.n2SmInfoType = OpenAPI_n2_sm_info_type_PDU_RES_MOD_FAIL;
+        ogs_pkbuf_put_data(param.n2smbuf, transfer->buf, transfer->size);
+
+        r = amf_sess_sbi_discover_and_send(OpenAPI_service_name_nsmf_pdusession, NULL,
+                amf_nsmf_pdusession_build_update_sm_context, ran_ue, sess, AMF_UPDATE_SM_CONTEXT_MODIFIED, &param);
         ogs_expect(r == OGS_OK);
         ogs_assert(r != OGS_ERROR);
 
