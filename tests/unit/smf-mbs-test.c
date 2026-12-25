@@ -9233,6 +9233,19 @@ static void test_repeated_tmgi_leaves_no_memory(void)
     join_fixture_final(&f);
 }
 
+/* TS 24.501 V19.8.0 clause 6.3.3.2: "the SMF shall consider the UE as removed from the associated multicast MBS sessions" */
+static void test_released_pdu_session_leaves_its_mbs_sessions(void)
+{
+    join_fixture_t f;
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_B) == OGS_OK);
+    CHECK(smf_mbs_sess_num_joined_ues(f.mbs_a) == 1 && smf_mbs_sess_num_joined_ues(f.mbs_b) == 1);
+    smf_sess_remove(f.sess);
+    CHECK(smf_mbs_sess_num_joined_ues(f.mbs_a) == 0 && smf_mbs_sess_num_joined_ues(f.mbs_b) == 0);
+    join_fixture_final(&f);
+}
+
 /* What the PDU Session Resource Setup Request Transfer of \p sess needs: its type, the N3 address of the UPF and a QoS flow */
 static void setup_transfer_ready(smf_sess_t *sess)
 {
@@ -13543,6 +13556,7 @@ int main(void)
     test_refused_join_keeps_the_pdu_session();
     test_refused_join_in_a_request_of_several_tmgis();
     test_repeated_tmgi_leaves_no_memory();
+    test_released_pdu_session_leaves_its_mbs_sessions();
     test_pdu_session_is_used_after_a_refused_join();
     test_join_gives_the_service_area();
     test_join_from_outside_the_service_area_is_rejected();

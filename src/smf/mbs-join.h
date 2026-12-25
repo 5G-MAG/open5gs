@@ -26,22 +26,8 @@
 extern "C" {
 #endif
 
-/* One UE PDU session recorded as joined to an smf_mbs_sess_t (TS 23.247 cl.7.2.1.3).
- *
- * Identifies the UE PDU session by smf_sess_t's own stable pool id (sess->id,
- * looked up again via smf_sess_find_by_id()), not by a raw smf_sess_t*. A
- * joined UE's PDU session (smf_sess_t) and the MBS Session it joined
- * (smf_mbs_sess_t) live in two independent pools with independent lifetimes --
- * nothing removes a UE's join-list entry when that UE's own PDU session is
- * released elsewhere, so a raw pointer here could dangle. ogs_pool_id_free()
- * (lib/core/ogs-pool.h) clears the owning pool's id_hash entry to NULL on
- * free, so a stale id here safely resolves to NULL via smf_sess_find_by_id()
- * rather than dereferencing freed memory -- the same pattern already used by
- * smf_bearer_t.sess_id (src/smf/context.h) to reference its own smf_sess_t.
- *
- * The release of a PDU session without a leave does not take its node out:
- * it stays in joined_sess_list, with a sess_id that resolves to NULL, until
- * the MBS session ends, and smf_mbs_sess_num_joined_ues() counts it. */
+/* A PDU session that joined an MBS session (TS 23.247 clause 7.2.1.3), by the id of its smf_sess_t. It leaves the
+ * joined_sess_list with its leave, with the release of either session, or when the SMF removes the UE. */
 typedef struct smf_mbs_join_s {
     ogs_lnode_t lnode;
     ogs_pool_id_t sess_id;
@@ -57,6 +43,8 @@ bool smf_mbs_sess_has_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
 void smf_mbs_sess_join_awaits_ran(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
 /* The NG-RAN answered: the joins of the PDU session sess_id that waited for it stay when \p taken, and are undone if not */
 void smf_mbs_joins_answered_by_ran(ogs_pool_id_t sess_id, bool taken);
+/* The PDU session sess_id is released: it leaves its MBS sessions */
+void smf_mbs_leave_all(ogs_pool_id_t sess_id);
 /* The number of MBS sessions that the PDU session sess_id has joined */
 unsigned int smf_mbs_num_sessions_joined_by(ogs_pool_id_t sess_id);
 

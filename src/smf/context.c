@@ -2608,6 +2608,8 @@ void smf_sess_remove(smf_sess_t *sess)
 
     OGS_NAS_CLEAR_DATA(&sess->nas.ue_epco);
 
+    /* TS 24.501 V19.8.0 clause 6.3.3.2: "the SMF shall consider the UE as removed from the associated multicast MBS sessions" */
+    smf_mbs_leave_all(sess->id);
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
 
