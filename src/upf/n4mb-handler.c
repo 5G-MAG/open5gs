@@ -64,11 +64,8 @@ static int _open_udp_tunnel(upf_mbs_sess_t *mbs_sess, ogs_sockaddr_t *bind_addre
     *offending_ie_value = OGS_PFCP_LOCAL_INGRESS_TUNNEL_TYPE;
 
     mbs_sess->udp_tunnel = ogs_sock_socket(family, SOCK_DGRAM, IPPROTO_UDP);
-    // ogs_sock_socket() and ogs_sock_bind() are checked, and a failure fails the whole
-    // session establishment (rule 12). Unchecked, a socket() failure feeds a NULL
-    // mbs_sess->udp_tunnel into ogs_sock_bind() and getsockname(), and a bind() failure
-    // leaves the session apparently established on a tunnel never bound to the address and
-    // port reported to the SMF and CU-UP.
+    /* Without the socket the establishment is refused: the address and port of the tunnel are reported to the MB-SMF.
+     */
     if (!mbs_sess->udp_tunnel) {
         ogs_error("ogs_sock_socket() failed for MBS UDP tunnel");
         *cause_value = OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE;
@@ -2015,14 +2012,7 @@ reject:
                 OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE, cause_value, offending_ie_value);
 }
 
-/*
- * BUG FIX: this handler did not exist before -- pfcp-sm.c's Session Deletion Request dispatch had no
- * MBS-aware branch at all (see the matching fix there), so an MBS session's N4mb Session Deletion Request
- * was never routed anywhere sensible. Mirrors the non-MBS upf_n4_handle_session_deletion_request(): reply
- * then free the local session. This is what actually frees the entry in the fixed-size MBS session pool
- * (OGS_MAX_NUM_OF_MBS_SESSIONS=20) that was observed exhausting after repeated test session
- * creation/deletion cycles this session ("Maximum number of MBS Sessions[20] reached").
- */
+/* The answer has the last usage reports of the session, which is freed after it. */
 void upf_n4mb_handle_session_deletion_request(
         upf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_deletion_request_t *req)

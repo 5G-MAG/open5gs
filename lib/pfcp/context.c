@@ -2844,21 +2844,8 @@ ogs_ssm_t *ogs_pfcp_llssm_add(void)
     if (!ll_ssm)
         return NULL;
 
-    /*
-     * BUG FIX: this used to derive the offset from ogs_list_count(&self.llssm_list), i.e. the
-     * *current live count*, not a stable per-entry counter. Out-of-order teardown (e.g. session B
-     * at offset 1 released while sessions A at offset 0 and C at offset 2 remain active) meant the
-     * next session created got offset = ogs_list_count(...) = 2, already in use by C -- two live
-     * sessions then shared the same N3mb multicast group address.
-     *
-     * Fix: use the LL-SSM pool's own allocation-slot index (ogs_pool_index()) as the offset instead.
-     * A plain incrementing counter wrapped modulo the pool size would only reduce the odds of
-     * collision, not eliminate them (a long-lived session's offset can still be revisited by the
-     * counter while cycling through short-lived neighbours, before that long-lived session is ever
-     * freed). The pool-slot index, by construction of ogs_pool_alloc()/ogs_pool_free(), can never be
-     * held by two simultaneously-allocated entries -- the same mechanism already relied on elsewhere
-     * in this codebase for collision-free per-entry indices (e.g. smf_mbs_sess->index).
-     */
+    /* The slot of the entry in the pool, which no two live entries share: a number of entries would repeat the group
+     * of a live session after one is freed. */
     offset = ogs_pool_index(&ogs_pfcp_llssm_pool, ll_ssm) - 1;
 
     // N3mb address: the base plus the slot, within 232.0.0.0/8

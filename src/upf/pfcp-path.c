@@ -332,12 +332,6 @@ int upf_pfcp_send_session_deletion_response(ogs_pfcp_xact_t *xact,
     return rv;
 }
 
-/*
- * BUG FIX: this send function did not exist before -- mirrors upf_pfcp_n4mb_send_session_establishment_response()
- * above and the non-MBS upf_pfcp_send_session_deletion_response(). Needed so
- * upf_n4mb_handle_session_deletion_request() (n4mb-handler.c) can actually respond to the SMF and let the
- * MBS session pool entry be freed at runtime instead of only at process shutdown.
- */
 static void mbs_report_timeout(ogs_pfcp_xact_t *xact, void *data)
 {
     ogs_error("No PFCP Session Report Response of the CP function (MBS session)");
