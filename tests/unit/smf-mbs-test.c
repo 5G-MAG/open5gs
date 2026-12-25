@@ -5072,9 +5072,17 @@ static void test_amf_answer(void)
         OpenAPI_n2_mbs_sm_info_free(node->data);
     OpenAPI_list_free(list);
 
-    /* a failure of the NG-RAN takes its tunnel away; its release too */
+    /* an NG-RAN that fails to modify the session serves it as it was (TS 38.413 V19.4.0 clause 8.17.2.3): its tunnel stays;
+     * its release takes it away */
     list = OpenAPI_list_create();
     OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_FAIL, "n2-fail", ran_a_text));
+    changes = smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_NULL, list, &answer, &ch);
+    CHECK(changes == 0 && ch.count == 0 && smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_a) != NULL);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+    list = OpenAPI_list_create();
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_REL_RSP, NULL, ran_a_text));
     changes = smf_mbs_sess_take_amf_answer(mbs_sess, amf1, OpenAPI_operation_status_NULL, list, &answer, &ch);
     CHECK(changes == 1 && ogs_list_empty(&mbs_sess->dl_tunnel_list));
     CHECK(ch.count == 1 && !ch.change[0].has_add && ch.change[0].has_remove && ch.change[0].remove_id == 1);
@@ -19587,7 +19595,7 @@ static void test_mbs_chf_wiring(void)
     ogs_sbi_message_t answer;
     OpenAPI_list_t *list;
     OpenAPI_lnode_t *node;
-    ogs_pkbuf_t *rsp_a, *fail;
+    ogs_pkbuf_t *rsp_a;
     ogs_pfcp_node_t pnode;
     ogs_pfcp_user_plane_report_t report;
     ogs_pfcp_message_t *msg;
@@ -19612,15 +19620,12 @@ static void test_mbs_chf_wiring(void)
     amf = smf_mbs_sess_amf_add(mbs_sess);
     amf->mbs_context_ref = ogs_strdup("1");
     rsp_a = encode_response_transfer(true, "10.20.30.40", 0xabcd0001);
-    fail = encode_failure_transfer(NGAP_CauseRadioNetwork_unspecified);
-    CHECK(rsp_a && fail);
-    if (!rsp_a || !fail) return;
+    CHECK(rsp_a);
+    if (!rsp_a) return;
     memset(&answer, 0, sizeof(answer));
     answer.part[0].pkbuf = rsp_a;
     answer.part[0].content_id = (char *)"n2-a";
-    answer.part[1].pkbuf = fail;
-    answer.part[1].content_id = (char *)"n2-fail";
-    answer.num_of_part = 2;
+    answer.num_of_part = 1;
 
     /* the tunnel of an NG-RAN node: an Update with the trigger and the node */
     list = OpenAPI_list_create();
@@ -19639,9 +19644,9 @@ static void test_mbs_chf_wiring(void)
         OpenAPI_n2_mbs_sm_info_free(node->data);
     OpenAPI_list_free(list);
 
-    /* its failure takes the tunnel away: the connection is released */
+    /* its release takes the tunnel away: the connection is released */
     list = OpenAPI_list_create();
-    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_FAIL, "n2-fail", ran_a_text));
+    OpenAPI_list_add(list, n2_info(OpenAPI_ngap_ie_type_MBS_SES_REL_RSP, NULL, ran_a_text));
     CHECK(smf_mbs_sess_take_amf_answer(mbs_sess, amf, OpenAPI_operation_status_NULL, list, &answer, &ch) == 1);
     CHECK(chf_test.sends == 3 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
     trig = cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0);
@@ -19704,7 +19709,6 @@ static void test_mbs_chf_wiring(void)
     CHECK(smf_mbs_chf_release_send(mbs_sess));
     chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_RELEASE, 204, NULL, NULL, NULL, NULL);
     ogs_pkbuf_free(rsp_a);
-    ogs_pkbuf_free(fail);
     smf_mbs_chf_set_sender(NULL);
     smf_mbs_chf_set_continue(NULL);
 }
