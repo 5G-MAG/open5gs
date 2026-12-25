@@ -1841,6 +1841,32 @@ static void test_media_component_takes_its_qos_from_mbs_qos_req(void)
     CHECK(!service_info_is_valid(two_ways, &detail) && detail && strstr(detail, "more than one") != NULL);
 }
 
+/* mbsMediaComps is a map, whose keys are unique (TS 29.501 V19.5.0 clause 5.2.4.2). With a repeated one two QoS flows would
+ * share the rules of the MB-UPF, which the next Update would then release twice. */
+static void test_media_component_key_is_not_repeated(void)
+{
+    static const char *const repeated =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":8}}}}";
+    static const char *const two =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":8}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+
+    CHECK(service_info_is_valid(two, &detail));
+    CHECK(!service_info_is_valid(repeated, &detail) && detail && strstr(detail, "[mbsMediaComps]") != NULL);
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace, "/mbsServInfo", repeated) ==
+            SMF_MBS_UPDATE_INVALID_MBS_SERVICE_INFO);
+    CHECK(count_flows(mbs_sess) == 2);
+    CHECK(ogs_list_count(&mbs_sess->pfcp.pdr_list) == 2);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 static void test_requested_flow_bit_rates(void)
 {
     static const char *const gbr_and_non_gbr =
@@ -11780,6 +11806,7 @@ int main(void)
     test_requested_arp();
     test_requested_flow_bit_rates();
     test_media_component_takes_its_qos_from_mbs_qos_req();
+    test_media_component_key_is_not_repeated();
     test_enforced_bit_rates();
     test_json_patch();
     test_update();
