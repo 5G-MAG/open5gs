@@ -4877,7 +4877,6 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
 
     ogs_tmgi_t tmgi;
 
-
     ogs_assert(stream);
     ogs_assert(recvmsg);
 
@@ -4898,6 +4897,16 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             recvmsg, "Bad Request",
             "Requested N2MessageTransfer failed, no mbsSessionId", NULL);
+        return OGS_ERROR;
+    }
+
+    /* AreaSessionId is a Uint16 (TS 29.571 V19.8.0 clause 5.9.2) */
+    if (MbsN2MessageTransferReqData->is_area_session_id &&
+            (MbsN2MessageTransferReqData->area_session_id < 0 || MbsN2MessageTransferReqData->area_session_id > UINT16_MAX)) {
+        ogs_error("N2MessageTransfer: areaSessionId [%d] is not a Uint16", MbsN2MessageTransferReqData->area_session_id);
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            recvmsg, "Bad Request",
+            "Requested N2MessageTransfer failed, areaSessionId is not between 0 and 65535", "OPTIONAL_IE_INCORRECT");
         return OGS_ERROR;
     }
 

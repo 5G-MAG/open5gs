@@ -1618,11 +1618,29 @@ static bool bc_was_sent(const amf_gnb_t *gnb, long procedure)
     return false;
 }
 
+/* The stream of request \p n, on a server that records its response */
+static ogs_sbi_stream_t *bc_stream_of(int n)
+{
+    static ogs_sockaddr_t addr;
+
+    addr.ogs_sa_family = AF_INET;
+    addr.ogs_sin_port = htobe16(7777);
+    addr.sin.sin_addr.s_addr = htobe32(0x7f000005);
+    memset(&bc_server_actions, 0, sizeof(bc_server_actions));
+    bc_server_actions.send_response = bc_reply_to_stream;
+    memset(&bc_server, 0, sizeof(bc_server));
+    bc_server.actions = &bc_server_actions;
+    bc_server.scheme = OpenAPI_uri_scheme_http;
+    bc_server.node.addr = &addr;
+    bc_streams[n].id = BC_FIRST_STREAM + n;
+    bc_streams[n].server = &bc_server;
+    return (ogs_sbi_stream_t *)&bc_streams[n];
+}
+
 /* Request n of the MB-SMF on /mbs-contexts for the session "000001": \p body holds the attributes that the request has
  * besides the N2 MBS SM information, as JSON members */
 static int bc_request(int n, const char *method, const char *ref, const char *operation, const char *body)
 {
-    static ogs_sockaddr_t addr;
     ogs_sbi_message_t message;
     char text[2000];
     cJSON *json = NULL;
@@ -1653,19 +1671,7 @@ static int bc_request(int n, const char *method, const char *ref, const char *op
         message.num_of_part = 1;
     }
 
-    addr.ogs_sa_family = AF_INET;
-    addr.ogs_sin_port = htobe16(7777);
-    addr.sin.sin_addr.s_addr = htobe32(0x7f000005);
-    memset(&bc_server_actions, 0, sizeof(bc_server_actions));
-    bc_server_actions.send_response = bc_reply_to_stream;
-    memset(&bc_server, 0, sizeof(bc_server));
-    bc_server.actions = &bc_server_actions;
-    bc_server.scheme = OpenAPI_uri_scheme_http;
-    bc_server.node.addr = &addr;
-    bc_streams[n].id = BC_FIRST_STREAM + n;
-    bc_streams[n].server = &bc_server;
-
-    amf_namf_handle_mbs_broadcast_request((ogs_sbi_stream_t *)&bc_streams[n], &message);
+    amf_namf_handle_mbs_broadcast_request(bc_stream_of(n), &message);
 
     if (message.ContextUpdateReqData)
         OpenAPI_context_update_req_data_free(message.ContextUpdateReqData);
@@ -1948,6 +1954,38 @@ static void test_lost_node_completes_every_operation(void)
     amf_gnb_remove(b);
 }
 
+/* TS 29.571 V19.8.0 clause 5.9.2: AreaSessionId is a Uint16. A value out of its range is refused, not taken for the one that
+ * its 16 lower bits make. */
+static void test_n2_message_transfer_refuses_an_area_session_id_out_of_range(void)
+{
+    static const struct { int area_session_id; int status; } cases[] = {
+        { 65536 + 5, OGS_SBI_HTTP_STATUS_BAD_REQUEST },
+        { -1, OGS_SBI_HTTP_STATUS_BAD_REQUEST },
+        { 65535, OGS_SBI_HTTP_STATUS_NOT_FOUND },       /* taken: no node of the session is known */
+    };
+    int i;
+
+    bc_start();
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(cases); i++) {
+        ogs_sbi_message_t message;
+
+        memset(&message, 0, sizeof(message));
+        message.MbsN2MessageTransferReqData = n2_message_transfer_request("1", NULL);
+        message.MbsN2MessageTransferReqData->n2_mbs_sm_info->ngap_ie_type = OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
+        message.MbsN2MessageTransferReqData->is_area_session_id = true;
+        message.MbsN2MessageTransferReqData->area_session_id = cases[i].area_session_id;
+        message.part[0].content_id = (char *)"c";
+        message.part[0].pkbuf = ogs_pkbuf_alloc(NULL, 4);
+        ogs_pkbuf_put_data(message.part[0].pkbuf, "\x01\x02\x03\x04", 4);
+        message.num_of_part = 1;
+        amf_namf_mbs_comm_handle_n2_message_transfer(bc_stream_of(i), &message);
+        CHECK(bc_reply[i].status == cases[i].status);
+        ogs_pkbuf_free(message.part[0].pkbuf);
+        OpenAPI_mbs_n2_message_transfer_req_data_free(message.MbsN2MessageTransferReqData);
+    }
+    bc_recording = false;
+}
+
 /* The shutdown of the AMF removes every context, with what each holds. */
 static void test_final_frees_contexts(void)
 {
@@ -1991,6 +2029,7 @@ int main(void)
     test_late_setup_response_is_not_the_answer_to_the_update();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_lost_node_completes_every_operation();
+    test_n2_message_transfer_refuses_an_area_session_id_out_of_range();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();
