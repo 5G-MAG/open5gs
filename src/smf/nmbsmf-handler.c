@@ -1950,6 +1950,7 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
         if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
             ogs_error("MBS Session Update: the MB-UPF could not be told of the change of the QoS flows "
                     "(mbsSessionRef[%s])", mbs_sess->mbs_session_ref);
+        smf_mbs_sess_send_tunnels_to_added_flows(mbs_sess, &update.flow_change);
         /* the Create FAR of a new flow forwards: in an inactive session it drops */
         if (update.flow_change.num_added && smf_mbs_sess_forwarding_stopped(mbs_sess))
             smf_mbs_sess_send_apply_action(mbs_sess);

@@ -48,6 +48,60 @@ bool smf_n4mb_nid_to_octets(const char *nid, uint8_t octets[6])
     return true;
 }
 
+/* What the Add MBS Unicast Parameters of a Create FAR point to until the message is built */
+typedef struct unicast_params_s {
+    ogs_pfcp_outer_header_creation_t ohc[SMF_N4MB_MAX_UNICAST_PARAMS];
+    uint8_t id[SMF_N4MB_MAX_UNICAST_PARAMS][2];
+} unicast_params_t;
+
+bool smf_n4mb_tunnel_for_create_far(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel)
+{
+    if (tunnel->mb_upf != smf_mbs_sess_mb_upf_in_hand(mbs_sess))
+        return false;   /* the tunnel of another MB-UPF is that MB-UPF's */
+    /* a tunnel that several NG-RAN nodes gave is given once, TS 23.247 clause 7.3.1 step 8 */
+    return !smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, tunnel);
+}
+
+/* The DL tunnels of the session in a Create FAR, as many as it holds; the rest is given by the modification that follows */
+static void build_add_mbs_unicast_parameters(
+        ogs_pfcp_tlv_create_far_t *create_far, smf_mbs_sess_t *mbs_sess, unicast_params_t *params)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    int n = 0;
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+        ogs_pfcp_tlv_add_mbs_unicast_parameters_t *add = NULL;
+
+        if (!smf_n4mb_tunnel_for_create_far(mbs_sess, tunnel))
+            continue;
+        if (n >= SMF_N4MB_MAX_UNICAST_PARAMS)
+            break;
+        add = &create_far->add_mbs_unicast_parameters[n];
+        memset(&params->ohc[n], 0, sizeof(params->ohc[n]));
+        params->ohc[n].teid = htobe32(tunnel->teid);
+        params->id[n][0] = (tunnel->unicast_params_id >> 8) & 0xff;
+        params->id[n][1] = tunnel->unicast_params_id & 0xff;
+        if (tunnel->addr.ipv4) {
+            params->ohc[n].gtpu4 = 1;
+            params->ohc[n].addr = tunnel->addr.addr;
+            add->outer_header_creation.len = 2 + 4 + OGS_IPV4_LEN;
+        } else {
+            params->ohc[n].gtpu6 = 1;
+            memcpy(params->ohc[n].addr6, tunnel->addr.addr6, OGS_IPV6_LEN);
+            add->outer_header_creation.len = 2 + 4 + OGS_IPV6_LEN;
+        }
+        add->presence = 1;
+        add->destination_interface.presence = 1;
+        add->destination_interface.u8 = OGS_PFCP_INTERFACE_ACCESS;
+        add->mbs_unicast_parameters_id.presence = 1;
+        add->mbs_unicast_parameters_id.data = params->id[n];
+        add->mbs_unicast_parameters_id.len = sizeof(params->id[n]);
+        add->outer_header_creation.presence = 1;
+        add->outer_header_creation.data = &params->ohc[n];
+        n++;
+    }
+}
+
 ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact)
 {
@@ -71,8 +125,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     ogs_pfcp_local_ingress_tunnel_t local_ingress_tunnel;
     ogs_pfcp_multicast_transport_information_t multicast_transport_information;
     uint8_t multicast_transport_information_buf[sizeof(ogs_pfcp_multicast_transport_information_t)];
-    ogs_pfcp_outer_header_creation_t unicast_ohc[SMF_N4MB_MAX_UNICAST_PARAMS];
-    uint8_t unicast_ids[SMF_N4MB_MAX_UNICAST_PARAMS][2];
+    unicast_params_t unicast_params;
     uint8_t qer_indications = 0x01;    /* IQFISN */
     uint8_t traffic_endpoint_id = 1;
     uint8_t area_session_id[2];
@@ -132,46 +185,9 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
          * Add MBS Unicast Parameters ... if unicast transport is used over N3mb or N19mb and N3mb/N19mb DL F-TEIDs
          * are already known, e.g. during an MBS restoration for MB-UPF failure with or without restart procedure" */
         if ((mbs_sess->restoring || mbs_sess->relocating) && (far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
-            smf_mbs_dl_tunnel_t *tunnel = NULL;
-            int n = 0;
-
             /* the new MB-UPF is given the stored tunnels: none is left to provision at the activation */
             mbs_sess->dl_fteids_deleted = false;
-
-            ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
-                if (tunnel->mb_upf != smf_mbs_sess_mb_upf_in_hand(mbs_sess))
-                    continue;   /* the tunnel of another MB-UPF is that MB-UPF's */
-                if (smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, tunnel))
-                    continue;   /* a tunnel that several NG-RAN nodes gave is given once, TS 23.247 clause 7.3.1 step 8 */
-                if (n >= SMF_N4MB_MAX_UNICAST_PARAMS)
-                    break;     /* the rest is given by the modification that follows the restoration */
-                memset(&unicast_ohc[n], 0, sizeof(unicast_ohc[n]));
-                unicast_ohc[n].teid = htobe32(tunnel->teid);
-                unicast_ids[n][0] = (tunnel->unicast_params_id >> 8) & 0xff;
-                unicast_ids[n][1] = tunnel->unicast_params_id & 0xff;
-                if (tunnel->addr.ipv4) {
-                    unicast_ohc[n].gtpu4 = 1;
-                    unicast_ohc[n].addr = tunnel->addr.addr;
-                    req->create_far[i].add_mbs_unicast_parameters[n].outer_header_creation.len =
-                            2 + 4 + OGS_IPV4_LEN;
-                } else {
-                    unicast_ohc[n].gtpu6 = 1;
-                    memcpy(unicast_ohc[n].addr6, tunnel->addr.addr6, OGS_IPV6_LEN);
-                    req->create_far[i].add_mbs_unicast_parameters[n].outer_header_creation.len =
-                            2 + 4 + OGS_IPV6_LEN;
-                }
-                req->create_far[i].add_mbs_unicast_parameters[n].presence = 1;
-                req->create_far[i].add_mbs_unicast_parameters[n].destination_interface.presence = 1;
-                req->create_far[i].add_mbs_unicast_parameters[n].destination_interface.u8 =
-                        OGS_PFCP_INTERFACE_ACCESS;
-                req->create_far[i].add_mbs_unicast_parameters[n].mbs_unicast_parameters_id.presence = 1;
-                req->create_far[i].add_mbs_unicast_parameters[n].mbs_unicast_parameters_id.data = unicast_ids[n];
-                req->create_far[i].add_mbs_unicast_parameters[n].mbs_unicast_parameters_id.len =
-                        sizeof(unicast_ids[n]);
-                req->create_far[i].add_mbs_unicast_parameters[n].outer_header_creation.presence = 1;
-                req->create_far[i].add_mbs_unicast_parameters[n].outer_header_creation.data = &unicast_ohc[n];
-                n++;
-            }
+            build_add_mbs_unicast_parameters(&req->create_far[i], mbs_sess, &unicast_params);
         }
         i++;
     }
@@ -383,6 +399,16 @@ ogs_pkbuf_t *smf_n4mb_build_session_deletion_request(
     return pkbuf;
 }
 
+static bool far_is_of_added_flow(const ogs_pfcp_far_t *far, const smf_mbs_flow_change_t *flows)
+{
+    int i;
+
+    for (i = 0; i < flows->num_added; i++)
+        if (flows->added[i]->far == far)
+            return true;
+    return false;
+}
+
 /*
  * TS 29.244 V18.10.0 cl. 5.34.2.2: "for each MBS QoS flow: a Create PDR ..., a Create QER ..., a Create FAR ...",
  * table 7.5.4.1-1 (PFCP Session Modification Request, the N4mb column): Create PDR "This IE shall be present if the
@@ -395,6 +421,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         smf_mbs_sess_t *mbs_sess, const smf_n4mb_modification_t *mod)
 {
     const smf_mbs_flow_change_t *flows = mod->flows;
+    unicast_params_t unicast_params;
     ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_outer_header_creation_t outer_header_creation;
     ogs_pfcp_outer_header_creation_t unicast_ohc[SMF_N4MB_MAX_UNICAST_PARAMS];
@@ -461,6 +488,9 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
             if (i >= OGS_MAX_NUM_OF_FAR)
                 break;
+            /* the tunnels of the new flows alone: the FARs of the others have them */
+            if (mod->tunnel_flows && !far_is_of_added_flow(far, mod->tunnel_flows))
+                continue;
             req->update_far[i].presence = 1;
             req->update_far[i].far_id.presence = 1;
             req->update_far[i].far_id.u32 = far->id;
@@ -584,6 +614,9 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
             req->create_pdr[i].pdi.traffic_endpoint_id.len = sizeof(traffic_endpoint_id);
         }
         ogs_pfcp_build_create_far(&req->create_far[i], i, pdr->far);
+        /* the flow goes to the DL tunnels the session already has. Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.2.2. */
+        if (pdr->far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)
+            build_add_mbs_unicast_parameters(&req->create_far[i], mbs_sess, &unicast_params);
         ogs_pfcp_build_create_qer(&req->create_qer[i], i, pdr->qer);
         /* cl. 5.34.2.2: the IQFISN flag in the Create QER IE "shall be set to "1"" */
         req->create_qer[i].qer_indications.presence = 1;

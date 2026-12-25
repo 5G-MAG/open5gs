@@ -33,6 +33,9 @@ bool smf_n4mb_nid_to_octets(const char *nid, uint8_t octets[6]);
  * beyond them are given by the modification that follows the restoration */
 #define SMF_N4MB_MAX_UNICAST_PARAMS 8
 
+/* Whether the tunnel is one that a Create FAR of the MB-UPF in hand is given (the others are another MB-UPF's, or repeat an ID) */
+bool smf_n4mb_tunnel_for_create_far(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel);
+
 ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact);
 
@@ -44,6 +47,7 @@ typedef struct smf_n4mb_modification_s {
     const smf_mbs_flow_change_t *flows;         /* Create/Remove PDR, FAR, QER of the flows that came and went */
     const smf_mbs_tunnel_change_t *tunnel;      /* Update FAR: Add and Remove MBS Unicast Parameters */
     bool takeover;                              /* this MB-SMF takes over the PFCP session: its Node ID and its CP F-SEID */
+    const smf_mbs_flow_change_t *tunnel_flows;  /* not NULL: the Update FARs of a provision of tunnels are those of the flows added there */
     bool update_apply_action;                   /* the Update FARs carry the Apply Action (with a tunnel change or alone) */
     bool provision_inactivity_timer;            /* the User Plane Inactivity Timer (TS 29.244 clause 5.34.2.4: at the (re)activation) */
     bool query_all_urrs;                        /* the QAURR flag of the PFCPSMReq-Flags: the MB-UPF reports the usage of every URR */

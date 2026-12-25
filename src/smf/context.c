@@ -7251,7 +7251,7 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
         smf_mbs_sess_t *mbs_sess, const smf_mbs_qos_flow_t *flow, uint32_t ordinal)
 {
     ogs_pfcp_pdr_t *dl_pdr = NULL;
-    ogs_pfcp_far_t *dl_far = NULL;
+    ogs_pfcp_far_t *dl_far = NULL, *other_far = NULL;
     ogs_pfcp_qer_t *dl_qer = NULL;
     int i;
 
@@ -7322,6 +7322,7 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
     }
 
     /* FAR */
+    other_far = ogs_list_first(&mbs_sess->pfcp.far_list);
     dl_far = ogs_pfcp_far_add(&mbs_sess->pfcp);
     ogs_assert(dl_far);
     dl_far->dst_if = OGS_PFCP_INTERFACE_ACCESS;
@@ -7330,6 +7331,10 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
     // NOTE (borieher): This flag should be DROP if PLLSSM is set?
     dl_far->apply_action = OGS_PFCP_APPLY_ACTION_FSSM;
     //dl_far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
+    /* every flow of a session is forwarded in the same way: a flow that comes later, as the ones there are (the Apply Action of each
+     * MB-UPF of a session of several is its own, and is sent to it as it is) */
+    if (other_far && ogs_list_empty(&mbs_sess->leg_list))
+        dl_far->apply_action = other_far->apply_action;
 
     // NOTE (borieher): When using PLLSSM the MB-UPF selects the lower layer SSM and the C-TEID
     memset(&dl_far->outer_header_creation, 0, sizeof(ogs_pfcp_outer_header_creation_t));

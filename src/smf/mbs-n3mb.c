@@ -827,6 +827,38 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
     return failures;
 }
 
+void smf_mbs_sess_send_tunnels_to_added_flows(smf_mbs_sess_t *mbs_sess, const smf_mbs_flow_change_t *flows)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    int eligible = 0, skip;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(flows);
+
+    if (!flows->num_added)
+        return;
+    /* a session of several MB-UPFs keeps the forwarding of its flows as it was */
+    if (!ogs_list_empty(&mbs_sess->leg_list))
+        return;
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (smf_n4mb_tunnel_for_create_far(mbs_sess, tunnel))
+            eligible++;
+
+    /* the Create FAR of a new flow holds the first SMF_N4MB_MAX_UNICAST_PARAMS tunnels: the others follow in an Update FAR of the FARs of the
+     * new flows alone, as the MB-UPF refuses an identifier that a FAR has */
+    for (skip = SMF_N4MB_MAX_UNICAST_PARAMS; skip < eligible; skip += SMF_N4MB_MAX_UNICAST_PARAMS) {
+        smf_n4mb_modification_t mod;
+
+        memset(&mod, 0, sizeof(mod));
+        mod.provision_dl_tunnels = true;
+        mod.tunnels_skip = skip;
+        mod.tunnel_flows = flows;
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+            ogs_error("The MB-UPF could not be told of the N3mb DL tunnels for the new flows of mbsSessionRef[%s]",
+                    mbs_sess->mbs_session_ref);
+    }
+}
+
 bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_sess_t *mbs_sess)
 {
     ogs_pfcp_far_t *far = NULL;
