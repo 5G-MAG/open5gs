@@ -12654,6 +12654,34 @@ static void test_no_n2_without_something_for_the_ran(void)
     join_fixture_final(&f);
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.2.2: "In the N2 SM information, the MBS Session ID and the leave indication are included for
+ * informing the NG-RAN to remove the UE from this MBS session". The leave of A in a request whose QoS operation is rejected:
+ * the REJECT has no N2 SM information, so that the NG-RAN is told apart, of A only and not of the join of B. */
+static void test_leave_of_a_rejected_request_goes_to_the_ran(void)
+{
+    static const uint8_t no_such_flow[] = { 0x3F, 0x00, 0x01, 0x40 };
+    join_fixture_t f;
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
+    n1n2_sent_reset();
+    CHECK(mixed_request(f.sess, MBS_JOIN_TMGI_B, MBS_JOIN_TMGI_A, no_such_flow, sizeof(no_such_flow), NULL, 0) == OGS_OK);
+    CHECK(join_answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && !join_answer.has_n2);
+    CHECK(n1n2_sent.count == 1 && !n1n2_sent.n1 && modify_transfer_releases_mbs_session(n1n2_sent.n2));
+    CHECK(!modify_transfer_names_mbs_session(n1n2_sent.n2));
+
+    /* nothing to tell without a leave, nor without user plane */
+    n1n2_sent_reset();
+    CHECK(mixed_request(f.sess, MBS_JOIN_TMGI_B, NULL, no_such_flow, sizeof(no_such_flow), NULL, 0) == OGS_OK);
+    smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    CHECK(mixed_request(f.sess, NULL, MBS_JOIN_TMGI_A, no_such_flow, sizeof(no_such_flow), NULL, 0) == OGS_OK);
+    CHECK(n1n2_sent.count == 0 && ogs_list_empty(&f.mbs_a->joined_sess_list));
+
+    join_fixture_final(&f);
+}
+
 /* The answer of the NG-RAN to the N2 SM information of a PDU session, as the AMF gives it */
 static void n2_from_the_ran(smf_sess_t *sess, OpenAPI_n2_sm_info_type_e type, ogs_pkbuf_t *n2)
 {
@@ -13370,6 +13398,7 @@ int main(void)
     test_reachability_goes_to_the_amf_of_each_ue();
     test_location_dependent_join_takes_the_part_of_the_ue();
     test_no_n2_without_something_for_the_ran();
+    test_leave_of_a_rejected_request_goes_to_the_ran();
     test_join_that_the_ran_refuses();
     test_subscription_change_removes_the_ue();
     test_location_dependent_join_follows_the_ue();
