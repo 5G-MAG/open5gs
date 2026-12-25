@@ -9213,6 +9213,26 @@ static void test_join_of_a_broadcast_session_is_rejected(void)
     join_fixture_final(&f);
 }
 
+/* A TMGI named again in the Requested MBS container is skipped: a UE that repeats the request leaves nothing allocated behind */
+static void test_repeated_tmgi_leaves_no_memory(void)
+{
+    join_fixture_t f;
+    size_t blocks;
+    int i;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_A) == OGS_OK);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_answer_reset();
+    blocks = talloc_total_blocks(__ogs_talloc_core);
+    for (i = 0; i < 3; i++) {
+        CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_A) == OGS_OK);
+        join_answer_reset();
+    }
+    CHECK(talloc_total_blocks(__ogs_talloc_core) == blocks);
+    join_fixture_final(&f);
+}
+
 /* What the PDU Session Resource Setup Request Transfer of \p sess needs: its type, the N3 address of the UPF and a QoS flow */
 static void setup_transfer_ready(smf_sess_t *sess)
 {
@@ -13522,6 +13542,7 @@ int main(void)
     test_mbs_data_subscription_goes_with_the_last_session();
     test_refused_join_keeps_the_pdu_session();
     test_refused_join_in_a_request_of_several_tmgis();
+    test_repeated_tmgi_leaves_no_memory();
     test_pdu_session_is_used_after_a_refused_join();
     test_join_gives_the_service_area();
     test_join_from_outside_the_service_area_is_rejected();
