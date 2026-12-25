@@ -102,34 +102,27 @@ char *smf_mbs_subsc_uri(ogs_sbi_server_t *server, const smf_mbs_subsc_t *subsc)
     return ogs_sbi_server_uri(server, &header);
 }
 
-/* The MBS session a subscription request names: by TMGI, and for a location dependent session by its Area Session
+/* The MBS session a subscription request names, and for a location dependent session the part of its Area Session
  * ID. TS 29.532 V18.6.0 table 6.2.3.4.3.1-3, 404: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not found
  * in the MB-SMF." and "UNKNOWN_MBS_SERVICE_AREA, if the requested MBS Area Session ID is not found for a location
  * dependent MBS session." */
 static smf_mbs_sess_t *find_session(OpenAPI_mbs_session_subscription_t *request, const char **cause,
         const char **detail)
 {
-    ogs_tmgi_t tmgi;
-    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_mbs_session_id(request->mbs_session_id,
+            request->is_area_session_id, (uint16_t)request->area_session_id);
 
-    memset(&tmgi, 0, sizeof(tmgi));
-    if (request->mbs_session_id && request->mbs_session_id->tmgi)
-        ogs_sbi_parse_tmgi(&tmgi, request->mbs_session_id->tmgi);
-
-    if (tmgi.mbs_service_id) {
-        mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi,
-                request->is_area_session_id, (uint16_t)request->area_session_id);
-        if (!mbs_sess && request->is_area_session_id && smf_mbs_sess_find_by_tmgi(&tmgi)) {
-            *cause = "UNKNOWN_MBS_SERVICE_AREA";
-            *detail = "the Area Session ID is not that of a part of the MBS session";
-            return NULL;
-        }
+    if (!mbs_sess && request->is_area_session_id &&
+            smf_mbs_sess_find_by_mbs_session_id(request->mbs_session_id, false, 0)) {
+        *cause = "UNKNOWN_MBS_SERVICE_AREA";
+        *detail = "the Area Session ID is not that of a part of the MBS session";
+        return NULL;
     }
     if (mbs_sess && mbs_sess->release_triggered)
         mbs_sess = NULL;
     if (!mbs_sess) {
         *cause = NMBSMF_MBSESSION_UNKNOWN_MBS_SESSION;
-        *detail = "the MBS session is not known (a subscription is made by the TMGI)";
+        *detail = "the MBS session is not known";
     }
 
     return mbs_sess;

@@ -5217,6 +5217,34 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(
     return NULL;
 }
 
+smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_id(
+        OpenAPI_mbs_session_id_t *mbs_session_id, bool has_area_session_id, uint16_t area_session_id)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    ogs_ssm_t ssm;
+
+    ogs_assert(mbs_session_id);
+
+    if (mbs_session_id->tmgi) {
+        ogs_tmgi_t tmgi;
+
+        memset(&tmgi, 0, sizeof(tmgi));
+        ogs_sbi_parse_tmgi(&tmgi, mbs_session_id->tmgi);
+        return tmgi.mbs_service_id ?
+            smf_mbs_sess_find_by_tmgi_and_area(&tmgi, has_area_session_id, area_session_id) : NULL;
+    }
+
+    if (!mbs_session_id->ssm || !ogs_sbi_parse_ssm(&ssm, mbs_session_id->ssm))
+        return NULL;
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
+        if (mbs_sess->ssm && ogs_ssm_equal(mbs_sess->ssm, &ssm) &&
+                !(has_area_session_id && mbs_sess->location_dependent && mbs_sess->area_session_id != area_session_id))
+            return mbs_sess;
+    }
+
+    return NULL;
+}
+
 static bool mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi)
 {
     return mbs_sess->tmgi && strcasecmp(mbs_sess->tmgi->mbs_service_id, tmgi->mbs_service_id) == 0 &&

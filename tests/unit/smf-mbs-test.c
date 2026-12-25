@@ -2720,20 +2720,21 @@ static void test_shared_delivery_of_a_multicast_session(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
-/* The answer of the MB-SMF to a ContextUpdate of the AMF "amf-1" for NG-RAN node 000001, of the MBS session of TMGI
- * C0DE01, with the Area Session ID \p area_session_id (none when negative) and the leave indication if \p leave */
-static void context_update_for_area(int area_session_id, bool leave)
+/* The answer of the MB-SMF to a ContextUpdate of the AMF "amf-1" for NG-RAN node 000001, of the MBS session of the
+ * mbsSessionId \p session_id, with the Area Session ID \p area_session_id (none when negative) and the leave indication
+ * if \p leave */
+static void context_update_for(const char *session_id, int area_session_id, bool leave)
 {
-    char text[512], area[32] = "";
+    char text[640], area[32] = "";
     cJSON *json;
     ogs_sbi_message_t message;
 
     if (area_session_id >= 0)
         snprintf(area, sizeof(area), ",\"areaSessionId\":%d", area_session_id);
     snprintf(text, sizeof(text),
-            "{\"nfcInstanceId\":\"amf-1\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"C0DE01\","
-            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},\"ranNodeId\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
-            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}%s%s}", area, leave ? ",\"leaveInd\":true" : "");
+            "{\"nfcInstanceId\":\"amf-1\",\"mbsSessionId\":%s,\"ranNodeId\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}%s%s}", session_id, area,
+            leave ? ",\"leaveInd\":true" : "");
     json = cJSON_Parse(text);
     memset(&message, 0, sizeof(message));
     message.NmbsmfContextUpdateReqData = json ? OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(json) : NULL;
@@ -2752,6 +2753,12 @@ static void context_update_for_area(int area_session_id, bool leave)
         smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&tmgi_stream, &message);
         OpenAPI_nmbsmf_context_update_req_data_free(message.NmbsmfContextUpdateReqData);
     }
+}
+
+static void context_update_for_area(int area_session_id, bool leave)
+{
+    context_update_for("{\"tmgi\":{\"mbsServiceId\":\"C0DE01\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}",
+            area_session_id, leave);
 }
 
 /* TS 29.532 V19.3.0 clause 5.3.2.5.1: "The ContextUpdate service operation shall be used to start or terminate MBS data
@@ -3482,10 +3489,9 @@ static void test_mbs_session_found_by_its_ssm(void)
 
 /* TS 29.571 V19.8.0 table 5.9.4.7-1: “It shall be present for a location dependent MBS session, except for an MBS session subscription request that is sent within an MBS session creation request” */
 
-static int subscribe_to(smf_mbs_sess_t *mbs_sess, bool with_area_session_id, uint16_t area_session_id)
+static int subscribe_to_id(OpenAPI_mbs_session_id_t *id, bool with_area_session_id, int area_session_id)
 {
     OpenAPI_list_t *events = OpenAPI_list_create();
-    OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, NULL);
     OpenAPI_mbs_session_subscription_t *subscription;
     ogs_sbi_message_t message;
     ogs_sockaddr_t *addr = NULL;
@@ -3514,6 +3520,12 @@ static int subscribe_to(smf_mbs_sess_t *mbs_sess, bool with_area_session_id, uin
     return tmgi_answer_status;
 }
 
+static int subscribe_to(smf_mbs_sess_t *mbs_sess, bool with_area_session_id, int area_session_id)
+{
+    return subscribe_to_id(OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, NULL),
+            with_area_session_id, area_session_id);
+}
+
 static void test_status_subscription_to_a_location_dependent_session_names_its_area(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
@@ -3530,6 +3542,57 @@ static void test_status_subscription_to_a_location_dependent_session_names_its_a
 
     CHECK(subscribe_to(mbs_sess, true, 3) == OGS_SBI_HTTP_STATUS_CREATED);
     CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before + 1);
+}
+
+/* TS 29.571 V19.8.0 clause 5.9.4.1: an mbsSessionId names the MBS session by its TMGI or by its SSM. TS 29.532 V19.3.0
+ * clauses 5.3.2.6.2 and 5.3.2.5.1: a StatusSubscribe and a ContextUpdate carry either. Two parts of one location dependent
+ * session and a session of another SSM. */
+static void test_session_is_found_by_its_ssm(void)
+{
+    static const char *const known = "{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.1.1.1\"},"
+        "\"destIpAddr\":{\"ipv4Addr\":\"232.7.7.7\"}}}";
+    static const char *const unknown = "{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"10.1.1.1\"},"
+        "\"destIpAddr\":{\"ipv4Addr\":\"232.7.7.8\"}}}";
+    static const struct {
+        bool known;
+        int area;
+        int status;
+        const char *cause;
+    } cases[] = {
+        { true, 2, OGS_SBI_HTTP_STATUS_CREATED, NULL },
+        { true, 3, OGS_SBI_HTTP_STATUS_NOT_FOUND, "UNKNOWN_MBS_SERVICE_AREA" },
+        { false, 2, OGS_SBI_HTTP_STATUS_NOT_FOUND, "UNKNOWN_MBS_SESSION" },
+    };
+    smf_mbs_sess_t *other = session_with_ssm("232.7.7.9", "10.1.1.1");
+    smf_mbs_sess_t *part[2] = { session_with_ssm("232.7.7.7", "10.1.1.1"), session_with_ssm("232.7.7.7", "10.1.1.1") };
+    int before = ogs_list_count(&smf_self()->smf_mbs_subsc_list);
+    size_t i;
+
+    CHECK(other && part[0] && part[1]);
+    if (!other || !part[0] || !part[1]) return;
+    for (i = 0; i < 2; i++) {
+        part[i]->location_dependent = true;
+        part[i]->area_session_id = i + 1;
+        ogs_free(part[i]->service_type);
+        part[i]->service_type = ogs_strdup("MULTICAST");
+    }
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        cJSON *json = cJSON_Parse(cases[i].known ? known : unknown);
+
+        CHECK(subscribe_to_id(OpenAPI_mbs_session_id_parseFromJSON(json), true, cases[i].area) == cases[i].status);
+        CHECK(!cases[i].cause || strstr(tmgi_answer_body, cases[i].cause) != NULL);
+        cJSON_Delete(json);
+        context_update_for(cases[i].known ? known : unknown, cases[i].area, true);
+        CHECK(tmgi_answer_status == (cases[i].cause ? cases[i].status : OGS_SBI_HTTP_STATUS_NO_CONTENT));
+        CHECK(!cases[i].cause || strstr(tmgi_answer_body, cases[i].cause) != NULL);
+    }
+    CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before + 1);
+    CHECK(((smf_mbs_subsc_t *)ogs_list_last(&smf_self()->smf_mbs_subsc_list))->mbs_sess_id == part[1]->id);
+
+    smf_mbs_sess_release(part[0]);
+    smf_mbs_sess_release(part[1]);
+    smf_mbs_sess_release(other);
 }
 
 static void test_status_subscription(void)
@@ -12277,6 +12340,7 @@ int main(void)
     test_create_with_an_ssm_prefix_is_refused();
     test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused();
     test_status_subscription_to_a_location_dependent_session_names_its_area();
+    test_session_is_found_by_its_ssm();
     test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
     test_flow_description_restrictions();
