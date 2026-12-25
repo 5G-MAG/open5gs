@@ -5244,6 +5244,21 @@ static bool mbs_service_area_covers(const ogs_mbs_service_area_t *area, const og
     return false;
 }
 
+bool smf_mbs_sess_serves_location(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi)
+{
+    const ogs_mbs_service_area_t *area = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(tai);
+    ogs_assert(cgi);
+
+    area = mbs_sess->mbs_service_area;
+    if (!area || ((!area->tai_list || ogs_list_empty(area->tai_list)) &&
+                (!area->ncgi_tai_list || ogs_list_empty(area->ncgi_tai_list))))
+        return true;
+    return mbs_service_area_covers(area, tai, cgi);
+}
+
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
         const ogs_nr_cgi_t *cgi)
 {

@@ -9117,6 +9117,8 @@ static void test_join_gives_the_service_area(void)
     join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
     CHECK(smf_mbs_service_area_from_openapi(api_area, &f.mbs_a->mbs_service_area));
     OpenAPI_mbs_service_area_free(api_area);
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
 
     CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
     length = join_command_container(container, sizeof(container));
@@ -9125,13 +9127,43 @@ static void test_join_gives_the_service_area(void)
     CHECK(length == 9 + (int)sizeof(area_octets) && memcmp(container + 9, area_octets, sizeof(area_octets)) == 0);
 
     f.mbs_a->location_dependent = true;
-    /* the UE is in the area of the part */
-    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
-    f.sess->nr_tai.tac.v = 1;
     CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
     length = join_command_container(container, sizeof(container));
     CHECK(length == 9 && container[0] == JOIN_DECISION_ACCEPTED);
     f.mbs_a->location_dependent = false;
+
+    join_fixture_final(&f);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.3.2: "If the SMF detects that the UE is outside the MBS service area, the SMF rejects the
+ * multicast session join, so sends a Join Reject to the UE indicating that the MBS join is rejected. The Joint Reject includes
+ * the reject reason (outside of local service area) and the MBS service area (i.e. Cell ID list or TAI list)." A UE in TAC 2 is
+ * not joined to a session of TAC 1, and gets its area; back in TAC 1 it joins. */
+static void test_join_from_outside_the_service_area_is_rejected(void)
+{
+    static const uint8_t area_octets[] = { 0x07, 0x40, 0x00, 0xf1, 0x10, 0x00, 0x00, 0x01 };
+    join_fixture_t f;
+    uint8_t container[64], octet4 = 0;
+    int length;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    f.mbs_a->mbs_service_area = area_of_tacs("1", NULL);
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 2;
+
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    length = join_command_container(container, sizeof(container));
+    CHECK(length == 9 + (int)sizeof(area_octets));
+    CHECK(length > 0 && container[0] ==
+            ((SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA << 5) | (0x1 << 3) | (JOIN_DECISION_REJECTED_NO_CONTEXT & 0x7)));
+    CHECK(length == 9 + (int)sizeof(area_octets) && memcmp(container + 9, area_octets, sizeof(area_octets)) == 0);
+    CHECK(ogs_list_empty(&f.mbs_a->joined_sess_list));
+
+    f.sess->nr_tai.tac.v = 1;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
 
     join_fixture_final(&f);
 }
@@ -13147,6 +13179,7 @@ int main(void)
     test_refused_join_in_a_request_of_several_tmgis();
     test_pdu_session_is_used_after_a_refused_join();
     test_join_gives_the_service_area();
+    test_join_from_outside_the_service_area_is_rejected();
     test_join_more_mbs_sessions_than_a_pdu_session_takes();
     test_join_of_a_broadcast_session_is_rejected();
     test_setup_transfer_names_the_joined_mbs_sessions();

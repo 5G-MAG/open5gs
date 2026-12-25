@@ -89,8 +89,8 @@ typedef struct smf_mbs_nas_session_info_s {
      * the removal of the UE from a session: the Rejection cause of its Received
      * MBS information (0: none). */
     uint8_t rejection_cause;
-    /* Set by the caller for an accepted join: the MBS service area given to
-     * the UE (NULL: none). */
+    /* Set by the caller for an accepted join, or one rejected because the UE is
+     * outside of it: the MBS service area given to the UE (NULL: none). */
     const ogs_mbs_service_area_t *service_area;
     /* Set by the caller for an entry of a location dependent MBS session:
      * the Area Session ID of the part the UE joins or leaves. */
@@ -124,6 +124,8 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
  * Received MBS information per recognized entry of `list`, in its order:
  *   - a join of an MBS Session this SMF holds (mbs_sess_found):
  *     "MBS join is accepted", with the service_area of the entry, if any;
+ *   - a join that the caller rejects (rejection_cause): "MBS join is rejected"
+ *     with that cause, and the service_area of the entry, if any;
  *   - a join of a TMGI it holds no MBS Session for: "MBS join is rejected"
  *     with the Rejection cause "Session context not found";
  *   - a leave: "Remove UE from multicast MBS session".

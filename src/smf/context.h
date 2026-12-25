@@ -1456,6 +1456,8 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_id(
         OpenAPI_mbs_session_id_t *mbs_session_id, bool has_area_session_id, int area_session_id);
 /* Whether the areaSessionId of a request is a Uint16 (TS 29.571 V19.8.0 clause 5.9.2) */
 bool smf_mbs_area_session_id_is_valid(int area_session_id);
+/* Whether the MBS session is provided at the TAI \p tai or the NR cell \p cgi: one without an MBS service area is everywhere */
+bool smf_mbs_sess_serves_location(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi);
 /* The part of a location dependent MBS session of \p tmgi whose MBS service area covers the TAI \p tai or the NR cell
  * \p cgi (TS 23.247 V19.3.0 clause 7.2.4.2.1); NULL when none does */
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
