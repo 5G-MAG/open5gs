@@ -10819,6 +10819,151 @@ static void answer_modification(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
     smf_n4mb_handle_session_modification_response(mbs_sess, answered, &rsp);
 }
 
+/* The MB-UPF answers the N4mb Session Establishment Request \p xact of a restoration, with \p seid in its UP F-SEID */
+static void answer_restoration(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact, uint8_t cause, uint64_t seid)
+{
+    ogs_pfcp_session_establishment_response_t rsp;
+    ogs_pfcp_xact_t *answered = NULL;
+    ogs_pfcp_f_seid_t up_f_seid;
+    ogs_pfcp_header_t h;
+
+    memset(&h, 0, sizeof(h));
+    h.type = OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE;
+    h.sqn = OGS_PFCP_XID_TO_SQN(xact->xid);
+    CHECK(ogs_pfcp_xact_receive(mbs_sess->pfcp_node, &h, &answered) == OGS_OK && answered == xact);
+    if (answered != xact)
+        return;
+    memset(&rsp, 0, sizeof(rsp));
+    memset(&up_f_seid, 0, sizeof(up_f_seid));
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = cause;
+    up_f_seid.ipv4 = 1;
+    up_f_seid.seid = htobe64(seid);
+    rsp.up_f_seid.presence = cause == OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    rsp.up_f_seid.data = &up_f_seid;
+    rsp.up_f_seid.len = sizeof(up_f_seid);
+    smf_n4mb_handle_session_restoration_response(mbs_sess, answered, &rsp);
+}
+
+/* The last request of \p type that is waiting for the answer of the MB-UPF, and how many there are */
+static ogs_pfcp_xact_t *n4mb_request(ogs_pfcp_node_t *node, uint8_t type, int *count)
+{
+    ogs_pfcp_xact_t *xact, *last = NULL;
+
+    *count = 0;
+    ogs_list_for_each(&node->local_list, xact) {
+        if (xact->seq[0].type != type)
+            continue;
+        (*count)++;
+        last = xact;
+    }
+    return last;
+}
+
+static void test_release_during_a_restoration_deletes_the_restored_session(void)
+{
+    ogs_pfcp_session_deletion_response_t deleted;
+    ogs_pfcp_xact_t *xact, *deletion;
+    ogs_pfcp_node_t pnode;
+    smf_mbs_sess_t *mbs_sess;
+    ogs_pool_id_t id;
+    int n, i;
+
+    ogs_pfcp_xact_init();
+    for (i = 0; i < 3; i++) {
+        mbs_sess = new_broadcast_session();
+        CHECK(mbs_sess != NULL);
+        if (!mbs_sess) return;
+        id = mbs_sess->id;
+        pnode = *mbs_sess->pfcp_node;
+        ogs_list_init(&pnode.local_list);
+        ogs_list_init(&pnode.remote_list);
+        mbs_sess->pfcp_node = &pnode;
+        mbs_sess->upf_n4mb_seid = 0x1111;
+        CHECK(smf_mbs_sess_restore_n4mb(mbs_sess) == OGS_OK);
+        xact = n4mb_request(&pnode, OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE, &n);
+        CHECK(xact != NULL && n == 1);
+        if (!xact) return;
+
+        /* the UP F-SEID is not known yet: the MB-UPF cannot be told */
+        smf_nmbsmf_mbs_session_release_start(mbs_sess, NULL);
+        n4mb_request(&pnode, OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, &n);
+        CHECK(n == 0 && smf_mbs_sess_find_by_id(id) == mbs_sess);
+        if (n != 0) return;
+
+        if (i == 0) {
+            answer_restoration(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x2233);
+            CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess);
+            deletion = n4mb_request(&pnode, OGS_PFCP_SESSION_DELETION_REQUEST_TYPE, &n);
+            CHECK(deletion != NULL && n == 1);
+            if (!deletion) return;
+            CHECK(be64toh(((ogs_pfcp_header_t *)deletion->seq[0].pkbuf->data)->seid) == 0x2233);
+            memset(&deleted, 0, sizeof(deleted));
+            deleted.cause.presence = 1;
+            deleted.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+            {
+                ogs_pfcp_xact_t *answered = NULL;
+                ogs_pfcp_header_t h;
+
+                memset(&h, 0, sizeof(h));
+                h.type = OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE;
+                h.sqn = OGS_PFCP_XID_TO_SQN(deletion->xid);
+                CHECK(ogs_pfcp_xact_receive(&pnode, &h, &answered) == OGS_OK && answered == deletion);
+                smf_n4mb_handle_session_deletion_response(mbs_sess, answered, &deleted);
+            }
+        } else if (i == 1) {
+            answer_restoration(mbs_sess, xact, OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE, 0);
+        } else {
+            CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess, NULL));
+        }
+        CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+        ogs_pfcp_xact_delete_all(&pnode);
+    }
+    ogs_pfcp_xact_final();
+}
+
+/* A Create waits for the answer of the MB-UPF: a restart or a failure of the MB-UPF does not start another establishment,
+ * whose answer would leave the consumer without one */
+static void test_create_goes_on_through_a_restart_of_the_mbupf(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+    ogs_pfcp_node_t pnode, other;
+    ogs_fsm_t sm;
+    smf_event_t e;
+    int n;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_pfcp_xact_init();
+    pnode = *mbs_sess->pfcp_node;
+    ogs_list_init(&pnode.local_list);
+    ogs_list_init(&pnode.remote_list);
+    pnode.t_no_heartbeat = ogs_timer_add(ogs_app()->timer_mgr, NULL, NULL);
+    mbs_sess->pfcp_node = &pnode;
+    CHECK(smf_5gc_pfcp_n4mb_send_session_establishment_request(mbs_sess, 0, NULL) == OGS_OK);
+
+    memset(&sm, 0, sizeof(sm));
+    memset(&e, 0, sizeof(e));
+    e.h.id = OGS_FSM_ENTRY_SIG;
+    e.pfcp_node = &pnode;
+    pnode.restoration_required = true;
+    smf_pfcp_state_associated(&sm, &e);
+    n4mb_request(&pnode, OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE, &n);
+    CHECK(n == 1 && !mbs_sess->restoring);
+
+    memset(&other, 0, sizeof(other));
+    other.sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+    ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &other);
+    CHECK(smf_mbs_node_failed(&pnode) == 0 && mbs_sess->pfcp_node == &pnode && !mbs_sess->relocating);
+    ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &other);
+
+    ogs_timer_delete(pnode.t_no_heartbeat);
+    ogs_pfcp_xact_delete_all(&pnode);
+    ogs_pfcp_xact_final();
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 32.279 V19.0.0 table 5.2.1.2-1, the default triggers of the session itself: a change of the activity status is reported
  * at once, the update of its context and the connection with the UPF with the next Charging Data Request. With a URR at the
  * MB-UPF the usage is queried before the MB-UPF is told of the change. */
@@ -12251,6 +12396,7 @@ static void test_tmgi_expiry_releases_its_sessions(void)
     shared_sess_id = shared->id;
     live_sess_id = live->id;
     own->pfcp_node = shared->pfcp_node = live->pfcp_node = NULL;
+    own->upf_n4mb_seid = shared->upf_n4mb_seid = live->upf_n4mb_seid = 1;
 
     CHECK(smf_mbs_subsc_add(own, SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_MBS_REL_TMGI_EXPIRY) |
                 SMF_MBS_EVENT(OpenAPI_mbs_session_event_type_BROADCAST_DELIVERY_STATUS),
@@ -12278,7 +12424,7 @@ static void test_tmgi_expiry_releases_its_sessions(void)
     CHECK(smf_mbs_sess_find_by_id(live_sess_id) == live && smf_tmgi_find_by_tmgi(&live_id) == live->tmgi);
     CHECK(smf_tmgi_expiry_scheduled());
 
-    /* a session whose PCF exchange is going on is released once it is over */
+    /* a session whose PCF exchange is going on, or that the MB-UPF has not established yet, is released once it is over */
     waiting = make_session(NULL, NULL);
     CHECK(waiting != NULL);
     if (waiting) {
@@ -12292,6 +12438,10 @@ static void test_tmgi_expiry_releases_its_sessions(void)
         CHECK(smf_mbs_sess_find_by_id(waiting_id) == waiting && !waiting->release_triggered);
         CHECK(smf_tmgi_expiry_scheduled());
         waiting->pcf_pending = 0;
+        smf_tmgi_expiry_expired();
+        CHECK(smf_mbs_sess_find_by_id(waiting_id) == waiting && !waiting->release_triggered);
+        CHECK(smf_tmgi_expiry_scheduled());
+        waiting->upf_n4mb_seid = 1;
         smf_tmgi_expiry_expired();
         CHECK(smf_mbs_sess_find_by_id(waiting_id) == NULL);
     }
@@ -12379,6 +12529,8 @@ int main(void)
     test_activity_status_is_taken_with_the_update();
     test_multicast_session_created_without_activity_status_is_active();
     test_added_flow_goes_to_the_known_dl_tunnels();
+    test_release_during_a_restoration_deletes_the_restored_session();
+    test_create_goes_on_through_a_restart_of_the_mbupf();
     test_refused_apply_action_is_sent_once_more();
     test_multicast_area_update_goes_to_the_joined_ues();
     test_release_of_a_multicast_session_removes_its_ues();

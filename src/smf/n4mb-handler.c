@@ -113,20 +113,32 @@ static void _abandon_failed_establishment(smf_mbs_sess_t *mbs_sess,
         ogs_pfcp_f_seid_t *up_f_seid = rsp->up_f_seid.data;
         ogs_assert(up_f_seid);
         mbs_sess->upf_n4mb_seid = be64toh(up_f_seid->seid);
-        if (smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess) == OGS_OK)
-            return;
-        ogs_error("Cannot delete the unused MB-UPF session");
     }
 
-    smf_nmbsmf_mbs_session_close(mbs_sess);
+    mbs_sess->release_triggered = true;
+    smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
+}
+
+/* The MBS session was released while it was being restored: the release goes on with what the MB-UPF answered, unless
+ * it is still at the PCF, whose answer goes on with it */
+static void restoration_of_released(smf_mbs_sess_t *mbs_sess)
+{
+    mbs_sess->restoring = false;
+    mbs_sess->relocating = false;
+    if (!mbs_sess->pcf_pending)
+        smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
 }
 
 bool smf_n4mb_handle_session_establishment_failure(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
 {
     ogs_assert(mbs_sess);
 
-    if (mbs_sess->restoring || mbs_sess->relocating)
-        return false;
+    if (mbs_sess->restoring || mbs_sess->relocating) {
+        if (!mbs_sess->release_triggered)
+            return false;
+        restoration_of_released(mbs_sess);
+        return true;
+    }
 
     ogs_error("MBS session mbsSessionRef[%s]: no answer to the N4mb Session Establishment Request",
             mbs_sess->mbs_session_ref ? mbs_sess->mbs_session_ref : "");
@@ -676,9 +688,17 @@ uint8_t smf_n4mb_handle_session_restoration_response(
 
     if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         ogs_pfcp_f_seid_t *up_f_seid = rsp->up_f_seid.data;
-        ogs_pfcp_pdr_t *pdr = NULL;
 
         mbs_sess->upf_n4mb_seid = be64toh(up_f_seid->seid);
+    }
+
+    if (mbs_sess->release_triggered) {
+        restoration_of_released(mbs_sess);
+        return cause_value;
+    }
+
+    if (cause_value == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        ogs_pfcp_pdr_t *pdr = NULL;
 
         for (i = 0; i < OGS_MAX_NUM_OF_PDR; i++) {
             pdr = ogs_pfcp_handle_created_pdr(&mbs_sess->pfcp, &rsp->created_pdr[i], &cause_value,

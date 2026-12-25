@@ -1543,6 +1543,16 @@ void smf_nmbsmf_mbs_session_charged_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
         smf_n4mb_handle_session_establishment_failure(mbs_sess, stream);
 }
 
+void smf_nmbsmf_mbs_session_release_n4mb(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    if (mbs_sess->pfcp_node && mbs_sess->upf_n4mb_seid &&
+            smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess) == OGS_OK)
+        return;
+    smf_nmbsmf_mbs_session_close(mbs_sess);
+}
+
 /* The release of an MBS session once the MBS Policy Association is deleted (or none was made): the AMFs, the MB-UPF,
  * and the answer to the consumer on \p stream (NULL when it is gone) */
 void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
@@ -1573,18 +1583,10 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
     // AMF(s) that has been involved in the MBS Session."
     smf_sbi_send_mbs_broadcast_context_delete_all(mbs_sess);
 
-    // Release the UPF-side N4mb PFCP session. If no PFCP peer was ever associated (e.g. the session
-    // never got far enough to be established), there is nothing to tell the UPF -- release local state
-    // directly instead of waiting for a response that will never come.
-    if (mbs_sess->pfcp_node) {
-        int r = smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess);
-        if (r != OGS_OK) {
-            ogs_error("Failed to send N4mb Session Deletion Request, releasing local state anyway");
-            smf_mbs_chf_release_session(mbs_sess);
-        }
-    } else {
-        smf_mbs_chf_release_session(mbs_sess);
-    }
+    /* while the session is being restored the MB-UPF has not given the UP F-SEID to delete it with: the answer to the
+     * restoration goes on with the release */
+    if (!mbs_sess->restoring && !mbs_sess->relocating)
+        smf_nmbsmf_mbs_session_release_n4mb(mbs_sess);
 
     /*********************************************************************
      * Send HTTP_STATUS_NO_CONTENT (/nmbsmf-mbssession/v1/mbs-sessions) to the consumer NF

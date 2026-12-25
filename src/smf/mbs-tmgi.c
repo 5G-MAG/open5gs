@@ -109,10 +109,11 @@ void smf_tmgi_expiry_expired(void)
 }
 
 /* TS 23.247 V19.3.0 clause 9.1.3.1: "(between MBSF/NEF/AF and MB-SMF) MBS session release due to TMGI expiry;".
- * Returns false when the release has to wait for the answer of the PCF. */
+ * Returns false when the release has to wait: for the answer of the PCF, or for the MB-UPF to give the UP F-SEID of the
+ * N4mb session, which is deleted with it. */
 static bool release_for_expiry(smf_mbs_sess_t *mbs_sess)
 {
-    if (mbs_sess->pcf_pending)
+    if (mbs_sess->pcf_pending || !mbs_sess->upf_n4mb_seid)
         return false;
 
     ogs_info("MBS session mbsSessionRef[%s]: its TMGI [%s] expired, the session is released",

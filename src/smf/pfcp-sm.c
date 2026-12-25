@@ -647,6 +647,11 @@ static void pfcp_mbs_restoration(ogs_pfcp_node_t *node)
             continue;
         }
 
+        /* an N4mb Session Establishment Request in flight is sent again until this MB-UPF answers it, and a Create that
+         * waits for the PCF or the CHF has not sent it yet: there is nothing to restore */
+        if (!mbs_sess->upf_n4mb_seid)
+            continue;
+
         /* TS 23.527 V18.6.0 clause 8.2.2: the broadcast MBS sessions are restored at the MB-UPF. The multicast ones
          * and a restoration that cannot be started are released, as before: nothing is left to tell the UPF (no
          * valid N4mb session exists there), and the TMGI/SSM become free again. */

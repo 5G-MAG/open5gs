@@ -830,8 +830,9 @@ int smf_mbs_node_failed(ogs_pfcp_node_t *failed)
     ogs_assert(failed);
 
     ogs_list_for_each_safe(&smf_self()->smf_mbs_sess_list, next, mbs_sess) {
-        if (mbs_sess->pfcp_node != failed || mbs_sess->release_triggered || mbs_sess->restoring ||
-                mbs_sess->relocating)
+        /* without a UP F-SEID the Create or the restoration of the session is under way: it ends with the answer to its
+         * N4mb Session Establishment Request, or for want of one */
+        if (mbs_sess->pfcp_node != failed || mbs_sess->release_triggered || !mbs_sess->upf_n4mb_seid)
             continue;
         if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") != 0)
             continue;
