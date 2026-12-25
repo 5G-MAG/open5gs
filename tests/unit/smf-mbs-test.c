@@ -1196,7 +1196,7 @@ static void test_create_with_an_ssm_prefix_is_refused(void)
 
 /* TS 29.571 V19.8.0 table 5.9.4.1-1: “At least one of the tmgi IE and ssm IE shall be present.” */
 
-static void check_create_is_refused_as_erroneous(const char *body)
+static void check_create_is_refused(const char *body, int status, const char *cause)
 {
     cJSON *json = cJSON_Parse(body);
     OpenAPI_create_req_data_t *req = OpenAPI_create_req_data_parseFromJSON(json);
@@ -1219,11 +1219,16 @@ static void check_create_is_refused_as_erroneous(const char *body)
     message.CreateReqData = req;
 
     smf_nmbsmf_handle_mbs_session_create((ogs_sbi_stream_t *)&tmgi_stream, &message);
-    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
-    CHECK(strstr(tmgi_answer_body, "ERROR_INPUT_PARAMETERS") != NULL);
+    CHECK(tmgi_answer_status == status);
+    CHECK(strstr(tmgi_answer_body, cause) != NULL);
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == sessions);
     CHECK(smf_tmgi_count() == tmgis);
     OpenAPI_create_req_data_free(req);
+}
+
+static void check_create_is_refused_as_erroneous(const char *body)
+{
+    check_create_is_refused(body, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "ERROR_INPUT_PARAMETERS");
 }
 
 static void test_create_with_an_mbs_session_id_without_tmgi_nor_ssm_is_refused(void)
@@ -1552,6 +1557,8 @@ static void test_json_patch(void)
     CHECK(patch_one(doc, OpenAPI_patch_operation_add, "a/q", NULL, "1", &out) != NULL);
     ogs_free(out);
 }
+
+static int patch_answer_status(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *items);
 
 static const char *const area_1_text =
     "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}";
@@ -2440,10 +2447,125 @@ static void test_update_reduced_area(void)
         CHECK(update.area_changed && !update.area_reduced && !mbs_sess->service_area_reduced);
         CHECK(count_tais(mbs_sess) == 1);
 
-        /* no area any more */
+        /* no area any more: a broadcast session has the one of the MB-SMF, as when it is created without one */
         CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove, "/mbsServiceArea",
                 NULL) == SMF_MBS_UPDATE_OK);
-        CHECK(update.area_changed && mbs_sess->mbs_service_area == NULL && mbs_sess->mbs_service_area_json == NULL);
+        CHECK(update.area_changed && count_tais(mbs_sess) == 2 && mbs_sess->mbs_service_area_json == NULL);
+        smf_mbs_sess_release(mbs_sess);
+    }
+    smf_self()->mbs_service_area = saved;
+    ogs_mbs_service_area_free(coverage);
+}
+
+/* An Update does not leave a session with an area the MB-SMF cannot serve, and changes nothing when it is refused: an area
+ * without TAI nor cell (TS 29.571 V19.8.0 clause 5.9.4.4 NOTE 1) or outside the MB-SMF service area, a location dependent
+ * session without area, a broadcast session without area and none configured. */
+static void test_update_refuses_an_area_it_cannot_serve(void)
+{
+    static const char *const outside = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"9\"}]}";
+    static const char *const only_flow_1 =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}";
+    ogs_mbs_service_area_t *saved = smf_self()->mbs_service_area;
+    ogs_mbs_service_area_t *coverage = area_of_tacs("1", "2");
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    OpenAPI_list_t *items;
+
+    smf_self()->mbs_service_area = coverage;
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (mbs_sess) {
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace, "/mbsServiceArea", outside) ==
+                SMF_MBS_UPDATE_POLICY_CONTEXT_DENIED);
+        CHECK(detail && strstr(detail, "[mbsServiceArea]") != NULL);
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove, "/mbsServiceArea/taiList/0",
+                NULL) == SMF_MBS_UPDATE_ERROR_INPUT_PARAMETERS);
+        CHECK(count_tais(mbs_sess) == 1 && !mbs_sess->service_area_reduced);
+
+        /* nor is the rest of the request applied */
+        items = OpenAPI_list_create();
+        OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, only_flow_1));
+        OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServiceArea", NULL, outside));
+        CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+        CHECK(strstr(tmgi_answer_body, "MBS_POLICY_CONTEXT_DENIED") != NULL);
+        CHECK(count_flows(mbs_sess) == 2);
+
+        smf_self()->mbs_service_area = NULL;
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove, "/mbsServiceArea", NULL) ==
+                SMF_MBS_UPDATE_POLICY_CONTEXT_DENIED);
+        smf_self()->mbs_service_area = coverage;
+
+        mbs_sess->location_dependent = true;
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove, "/mbsServiceArea", NULL) ==
+                SMF_MBS_UPDATE_ERROR_INPUT_PARAMETERS);
+        CHECK(count_tais(mbs_sess) == 1);
+        mbs_sess->location_dependent = false;
+        smf_mbs_sess_release(mbs_sess);
+    }
+    smf_self()->mbs_service_area = saved;
+    ogs_mbs_service_area_free(coverage);
+}
+
+/* The same for a Create. extMbsServiceArea is not for this interface (TS 29.571 V19.8.0 table 5.9.4.6-1): alone, the area
+ * it asks for would be ignored. */
+static void test_create_refuses_an_area_it_cannot_serve(void)
+{
+#define CREATE_REQUEST(service_type, more) \
+    "{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"" service_type "\",\"snssai\":{\"sst\":1}" more "}}"
+#define AREA_OF_TAC(tac) \
+    ",\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"" tac "\"}]}"
+    ogs_mbs_service_area_t *saved = smf_self()->mbs_service_area;
+    ogs_mbs_service_area_t *coverage = area_of_tacs("1", "2");
+
+    smf_self()->mbs_service_area = coverage;
+    check_create_is_refused(CREATE_REQUEST("BROADCAST", AREA_OF_TAC("9")),
+            OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_POLICY_CONTEXT_DENIED");
+    check_create_is_refused(CREATE_REQUEST("MULTICAST", AREA_OF_TAC("9")),
+            OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_POLICY_CONTEXT_DENIED");
+    check_create_is_refused_as_erroneous(CREATE_REQUEST("BROADCAST", ",\"mbsServiceArea\":{\"taiList\":[]}"));
+    check_create_is_refused_as_erroneous(CREATE_REQUEST("BROADCAST", ",\"locationDependent\":true"));
+    check_create_is_refused_as_erroneous(CREATE_REQUEST("BROADCAST",
+                ",\"extMbsServiceArea\":{\"civicAddressList\":[{\"country\":\"ES\"}]}"));
+    smf_self()->mbs_service_area = NULL;
+    check_create_is_refused(CREATE_REQUEST("BROADCAST", ""),
+            OGS_SBI_HTTP_STATUS_FORBIDDEN, "MBS_POLICY_CONTEXT_DENIED");
+    smf_self()->mbs_service_area = saved;
+    ogs_mbs_service_area_free(coverage);
+#undef AREA_OF_TAC
+#undef CREATE_REQUEST
+}
+
+/* An area of cells alone goes to the AMF without taiList, which has at least one TAI when present (TS 29.571 V19.8.0
+ * table 5.9.4.4-1), also after its reduction. */
+static void test_area_of_cells_has_no_tai_list(void)
+{
+    static const char *const cells =
+        "{\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+        "\"cellList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"000000010\"}]},"
+        "{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"9\"},"
+        "\"cellList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"000000090\"}]}]}";
+    ogs_mbs_service_area_t *saved = smf_self()->mbs_service_area;
+    ogs_mbs_service_area_t *coverage = area_of_tacs("1", "2");
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    smf_mbs_update_t update;
+    const char *detail = NULL;
+    ogs_sbi_request_t *request;
+
+    CHECK(mbs_sess != NULL);
+    smf_self()->mbs_service_area = coverage;
+    if (mbs_sess) {
+        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace, "/mbsServiceArea", cells) ==
+                SMF_MBS_UPDATE_OK);
+        CHECK(update.area_reduced && count_tais(mbs_sess) == 0);
+        request = smf_namf_build_mbs_broadcast_context_create_request(mbs_sess, NULL);
+        CHECK(request != NULL);
+        if (request) {
+            CHECK(request->http.content && strstr(request->http.content, "\"000000010\"") != NULL);
+            CHECK(request->http.content && strstr(request->http.content, "\"000000090\"") == NULL);
+            CHECK(request->http.content && strstr(request->http.content, "taiList") == NULL);
+            ogs_sbi_request_free(request);
+        }
         smf_mbs_sess_release(mbs_sess);
     }
     smf_self()->mbs_service_area = saved;
@@ -11832,6 +11954,9 @@ int main(void)
     test_flow_sdf_filters();
     test_representation_leaves_out_write_only_attributes();
     test_update_reduced_area();
+    test_update_refuses_an_area_it_cannot_serve();
+    test_create_refuses_an_area_it_cannot_serve();
+    test_area_of_cells_has_no_tai_list();
     test_amf_entries();
     test_status_subscription();
     test_tmgi_expiry_releases_its_sessions();

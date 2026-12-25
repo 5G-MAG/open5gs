@@ -224,9 +224,10 @@ static void smf_namf_build_mbs_service_area(smf_mbs_sess_t *mbs_sess, const char
     // smf_nmbsmf_handle_mbs_session_create() from the request's own tai_list/ncgi_list) instead of a
     // synthetic single-entry list: a fabricated area does not reflect what was requested and would
     // send the broadcast to the wrong TAIs/cells.
-    tai_list = OpenAPI_list_create();
     if (mbs_sess->mbs_service_area && mbs_sess->mbs_service_area->tai_list) {
         ogs_tai_t *tai = NULL;
+
+        tai_list = OpenAPI_list_create();
         ogs_list_for_each(mbs_sess->mbs_service_area->tai_list, tai) {
             plmn_id_copy = OpenAPI_plmn_id_create(
                     ogs_plmn_id_mcc_string(&tai->plmn_id),
@@ -262,10 +263,8 @@ static void smf_namf_build_mbs_service_area(smf_mbs_sess_t *mbs_sess, const char
         }
     }
 
-    if (!tai_list->count && !ncgi_list) {
-        ogs_error("MBS Broadcast %s: no TAI or NCGI in this session's own MBS Service Area; "
-                "sending an empty TAI list", operation);
-    }
+    if (!tai_list && !ncgi_list)
+        ogs_error("MBS Broadcast %s: no TAI or NCGI in this session's own MBS Service Area", operation);
 
     /* The NR NTN Intended Service Areas are transferred as they came (TS 29.571 V19.8.0 clause 5.9.4.4, NOTE 2). A
      * location dependent MBS service over NR NTN is not supported (TS 23.247 V19.3.0 clause 6.21, NOTE 3), so the

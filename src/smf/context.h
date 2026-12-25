@@ -1508,6 +1508,17 @@ ogs_mbs_service_area_t *smf_mbs_own_service_area(void);
 bool smf_mbs_service_area_reduce(
         ogs_mbs_service_area_t *requested, ogs_mbs_service_area_t **reduced);
 
+typedef enum smf_mbs_service_area_result_e {
+    SMF_MBS_SERVICE_AREA_OK = 0,
+    SMF_MBS_SERVICE_AREA_ERRONEOUS,     /* 400 ERROR_INPUT_PARAMETERS */
+    SMF_MBS_SERVICE_AREA_DENIED,        /* 403 MBS_POLICY_CONTEXT_DENIED */
+} smf_mbs_service_area_result_e;
+
+/* Whether an MBS session can have the MBS service area \p *area a request gives it (\p in_request: the request has the
+ * attribute), else why not in \p detail. A broadcast session without one is given the MB-SMF service area. */
+smf_mbs_service_area_result_e smf_mbs_service_area_complete(ogs_mbs_service_area_t **area, bool in_request,
+        const char *service_type, bool location_dependent, const char **detail);
+
 #ifdef __cplusplus
 }
 #endif
