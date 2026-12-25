@@ -70,6 +70,7 @@ class Upf:
         self.proc = None
         self.sock = None
         self.seq = 100
+        self.recovery = 3900000000
         self.pre_net()
         self.start()
 
@@ -177,7 +178,7 @@ upf:
             while True:
                 d, addr = self.sock.recvfrom(65535)
                 if d[1] == 1:  # heartbeat request: answer, keep the association
-                    self.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', 3900000000))), addr)
+                    self.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', self.recovery))), addr)
                     continue
                 out.append(d)
                 break  # one response per request
@@ -186,7 +187,7 @@ upf:
         return out
 
     def associate(self):
-        body = ie(T_NODE_ID, b'\x00' + socket.inet_aton('127.0.0.77')) + ie(96, struct.pack('>I', 3900000000))
+        body = ie(T_NODE_ID, b'\x00' + socket.inet_aton('127.0.0.77')) + ie(96, struct.pack('>I', self.recovery))
         r = self.xchg(msg(5, self.nextseq(), body))
         assert r, 'no association response'
         self.assoc_rsp = r[0]
@@ -979,6 +980,26 @@ def t_U04_2_U04_3_U04_6_join_leave_ipv4():
         r = U.establish(replace_ie(mc_request(0xb005, b'\x02' + V4G, b'\x02' + V4S, flags=0x03), T_CREATE_FAR, far(apply=0x0008, params=False)))
         assert r and cause(r) != CAUSE_ACCEPTED
         assert '232.1.1.1' not in igmp_groups(), 'joined by a rejected request'
+    finally:
+        U.restart()
+
+
+@test
+def t_restart_of_the_mbsmf_deletes_its_mbs_sessions():
+    """TS 23.527 V19.5.0 clause 4.4.2.1, which clause 8.1A applies to N4mb: the MB-UPF detects the restart of the MB-SMF by the
+    Recovery Time Stamp of its Heartbeat Request, and deletes the MBS sessions with the channels they joined."""
+    U.restart('0', ROUTER)
+    try:
+        s = accepted(U.establish(mc_request(0xb00a, b'\x02' + V4G, b'\x02' + V4S, flags=0x03)), 'before the restart')
+        assert '232.1.1.1' in igmp_groups()
+        # the same time stamp: nothing happens
+        U.xchg(msg(1, U.nextseq(), ie(96, struct.pack('>I', U.recovery))))
+        assert '232.1.1.1' in igmp_groups(), 'deleted without a restart'
+        U.recovery += 1
+        U.xchg(msg(1, U.nextseq(), ie(96, struct.pack('>I', U.recovery))))
+        assert settled(lambda: '232.1.1.1' not in igmp_groups()), 'channel kept after the restart of the MB-SMF'
+        r = U.delete(s)
+        assert r and cause(r) == CAUSE_CONTEXT_NOT_FOUND, 'cause %s' % (cause(r) if r else None)
     finally:
         U.restart()
 
@@ -2162,7 +2183,7 @@ def t_empty_grouped_ie_is_a_message_with_its_members_missing():
     finally:
         U.delete(s)
     # a node related message: an empty optional grouped IE (UE IP Address Pool Information, 233) does not stop the association
-    r = U.request(5, [ie(T_NODE_ID, b'\x00' + socket.inet_aton('127.0.0.77')), ie(96, struct.pack('>I', 3900000000)), empty(233)])
+    r = U.request(5, [ie(T_NODE_ID, b'\x00' + socket.inet_aton('127.0.0.77')), ie(96, struct.pack('>I', U.recovery)), empty(233)])
     assert r is not None and r['type'] == 6, 'Association Setup Request with an empty grouped IE: no response'
 
 
@@ -2849,7 +2870,7 @@ def node_report(timeout):
             except socket.timeout:
                 continue
             if d[1] == 1:       # Heartbeat Request
-                U.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', 3900000000))), addr)
+                U.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', U.recovery))), addr)
                 continue
             if d[1] != 12:
                 continue
@@ -3223,7 +3244,7 @@ def session_report(upf_seid_, timeout):
             except socket.timeout:
                 continue
             if d[1] == 1:       # Heartbeat Request
-                U.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', 3900000000))), addr)
+                U.sock.sendto(msg(2, int.from_bytes(d[4:7], 'big'), ie(96, struct.pack('>I', U.recovery))), addr)
                 continue
             if d[1] != 56:
                 continue

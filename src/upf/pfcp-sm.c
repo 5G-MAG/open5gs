@@ -25,6 +25,7 @@
 #include "pfcp-path.h"
 #include "n4-handler.h"
 #include "n4mb-handler.h"
+#include "path-management.h"
 
 static void pfcp_restoration(ogs_pfcp_node_t *node);
 static void node_timeout(ogs_pfcp_xact_t *xact, void *data);
@@ -406,6 +407,8 @@ void upf_pfcp_state_exception(ogs_fsm_t *s, upf_event_t *e)
 static void pfcp_restoration(ogs_pfcp_node_t *node)
 {
     upf_sess_t *sess = NULL, *next = NULL;
+    upf_mbs_sess_t *mbs_sess = NULL, *next_mbs_sess = NULL;
+    bool mbs_sess_removed = false;
     char buf1[OGS_ADDRSTRLEN];
     char buf2[OGS_ADDRSTRLEN];
 
@@ -418,6 +421,17 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
             upf_sess_remove(sess);
         }
     }
+
+    ogs_list_for_each_safe(&upf_self()->upf_mbs_sess_list, next_mbs_sess, mbs_sess) {
+        if (node == mbs_sess->pfcp_node) {
+            ogs_info("DELETION: MBS F-SEID[UP:0x%lx CP:0x%lx]",
+                (long)mbs_sess->upf_n4mb_seid, (long)mbs_sess->smf_n4mb_f_seid.seid);
+            upf_mbs_sess_remove(mbs_sess);
+            mbs_sess_removed = true;
+        }
+    }
+    if (mbs_sess_removed)
+        upf_gtpu_path_sync();
 }
 
 static void node_timeout(ogs_pfcp_xact_t *xact, void *data)
