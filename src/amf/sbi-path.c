@@ -1163,49 +1163,51 @@ bool amf_sess_have_session_release_pending(amf_sess_t *sess)
     return false;
 }
 
-/*
- * Sends UEReachabilityInfoNotify for every multicast MBS session this UE was being paged for, then
- * clears them, since once reported the UE is no longer pending for that session.
- *
- * TS 23.247 V18.8.0 cl.7.2.5.2 step 6: "Based on the received UE reachability Notification Address in
- * step 3, the AMF identifies and notifies the related SMF of the UE(s), which are reachable now and
- * the Location Information, by using the Namf_MT_UEReachabilityInfoNotify message."
- *
- * Called when the Service Request or the registration of the UE is accepted (nas-path.c).
- */
-void amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue)
+static void send_ue_reachability_info_notify(
+        ogs_sbi_client_t *client, char *notify_uri, char *reachable_supi, OpenAPI_list_t *unreachable_ue_list)
 {
-    amf_mbs_reachability_t *reachability = NULL, *next = NULL;
+    ogs_sbi_request_t *request = NULL;
 
-    ogs_assert(amf_ue);
-
-    if (!amf_ue->supi) {
-        ogs_error("UEReachabilityInfoNotify: UE has no SUPI, not sent");
-        amf_ue_remove_all_mbs_reachability(amf_ue);
+    if (!notify_uri)
+        return;
+    if (!client) {
+        ogs_error("UEReachabilityInfoNotify: no client for [%s], not sent", notify_uri);
         return;
     }
 
-    ogs_list_for_each_safe(&amf_ue->mbs_reachability_list, next, reachability) {
-        ogs_sbi_request_t *request = NULL;
-
-        if (!reachability->client) {
-            ogs_error("UEReachabilityInfoNotify: no client for [%s], not sent",
-                    reachability->notify_uri);
-            continue;
-        }
-
-        request = amf_namf_mt_build_ue_reachability_info_notify(
-                reachability, amf_ue->supi);
-        if (!request) {
-            ogs_error("amf_namf_mt_build_ue_reachability_info_notify() failed");
-            continue;
-        }
-
-        ogs_expect(true == ogs_sbi_send_request_to_client(
-                    reachability->client, client_notify_cb, request, NULL));
-
-        ogs_sbi_request_free(request);
+    request = amf_namf_mt_build_ue_reachability_info_notify(notify_uri, reachable_supi, unreachable_ue_list);
+    if (!request) {
+        ogs_error("amf_namf_mt_build_ue_reachability_info_notify() failed");
+        return;
     }
 
+    ogs_expect(true == ogs_sbi_send_request_to_client(client, client_notify_cb, request, NULL));
+    ogs_sbi_request_free(request);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2: "Based on the received UE reachability Notification Address in step 3, the AMF
+ * identifies and notifies the related SMF of the UE(s), which are reachable now and the Location Information, by using
+ * the Namf_MT_UEReachabilityInfoNotify message." One notification for each MBS session the UE was paged for, which
+ * ends the paging of the UE. */
+void amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue)
+{
+    amf_mbs_reachability_t *reachability = NULL;
+
+    ogs_assert(amf_ue);
+
+    if (!amf_ue->supi)
+        ogs_error("UEReachabilityInfoNotify: UE has no SUPI, not sent");
+    else
+        ogs_list_for_each(&amf_ue->mbs_reachability_list, reachability)
+            send_ue_reachability_info_notify(reachability->client, reachability->notify_uri, amf_ue->supi, NULL);
+
     amf_ue_remove_all_mbs_reachability(amf_ue);
+}
+
+void amf_sbi_send_ue_unreachability_info_notify(const amf_mbs_group_paging_t *paging, OpenAPI_list_t *unreachable_ue_list)
+{
+    ogs_assert(paging);
+    ogs_assert(unreachable_ue_list);
+
+    send_ue_reachability_info_notify(paging->client, paging->notify_uri, NULL, unreachable_ue_list);
 }

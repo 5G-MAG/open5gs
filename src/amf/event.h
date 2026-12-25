@@ -81,6 +81,7 @@ typedef struct amf_event_s {
     ogs_pool_id_t amf_ue_id;
     ogs_pool_id_t sess_id;
     uint32_t mbs_context_index;
+    uint32_t mbs_group_paging_id;
 
     ogs_timer_t *timer;
 } amf_event_t;

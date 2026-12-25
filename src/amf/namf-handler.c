@@ -5118,32 +5118,87 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
                 NGAP_CauseTransport_transport_resource_unavailable);
 }
 
-/*
- * Namf_MT Service - EnableGroupReachability service operation, invoked by the MB-SMF to make the UEs of
- * a multicast MBS session reachable (TS 29.518 V18.14.0 cl.5.4.2.4.1).
+/* Pages the UEs of \p paging that are still in CM-IDLE, TS 23.247 V19.3.0 clause 7.2.5.2 step 5. False when nobody was
+ * paged and somebody was to be.
  *
- * The response is a partition of the requested SUPIs by CM state, stated there as two cases. With at
- * least one CM-CONNECTED, 200 carrying those SUPIs in ueConnectedList. With none:
- *
- * TS 29.518 V18.14.0 cl.5.4.2.4.1: "If all the UEs in the list of UEs included in
- * EnableGroupReachabilityReqData are in CM-IDLE state, the AMF shall respond with "200 OK" status code."
- *
- * That is a 200 with no body, not an error: a fully CM-IDLE group is the normal case for a session
- * activating after a quiet period.
- *
- * A requested SUPI this AMF has no UE context for is neither CM-CONNECTED nor CM-IDLE here; it is logged
- * and left out of ueConnectedList, which is the same treatment cl.5.4.2.4.1's second case gives a UE this
- * AMF cannot reach.
- *
- * The UEs left out of ueConnectedList are paged, per TS 23.247 V18.8.0 cl.7.2.5.2 step 5, after the
- * response is sent: the SMF's request is answered first so a slow NGAP write cannot delay it, and the
- * clause orders the response (step 4a) before the paging (step 5) in any case.
- *
- * When the request carries a reachabilityNotifyUri, each CM-IDLE UE also gets a pending record of it
- * (amf_ue_add_mbs_reachability(), context.c), which amf_ue_associate_ran_ue() acts on the moment that
- * UE stops being CM-IDLE. Without the URI nothing is recorded: the attribute is optional, and an AMF
- * with nowhere to report to has nothing to remember.
- */
+ * Known limitation: the clause has the paging area cover the registration areas of the UEs. This AMF keeps the last TAI of
+ * each UE only, so a UE that moved within its registration area since it went to CM-IDLE may not be paged. */
+static bool group_paging_send(amf_mbs_group_paging_t *paging)
+{
+    /* what a MULTICAST GROUP PAGING can carry, TS 38.413 V19.4.0 clause 9.2.4.2 */
+    const int max_num_of_tai = NGAP_maxnoofPagingAreas * NGAP_maxnoofTAIforPaging;
+    ogs_5gs_tai_t *tai = NULL;
+    int i, num_of_tai = 0;
+    amf_ue_t *amf_ue = NULL;
+    bool sent = true;
+
+    tai = ogs_calloc(max_num_of_tai, sizeof(*tai));
+    ogs_assert(tai);
+
+    while ((amf_ue = amf_mbs_group_paging_next_idle_ue(paging, amf_ue))) {
+        for (i = 0; i < num_of_tai; i++)
+            if (memcmp(&tai[i], &amf_ue->nr_tai, sizeof(tai[i])) == 0)
+                break;
+        if (i < num_of_tai)
+            continue;
+        if (num_of_tai == max_num_of_tai) {
+            ogs_error("Multicast Group Paging: more than %d TAIs, UE [%s] not paged", max_num_of_tai, amf_ue->supi);
+            continue;
+        }
+        memcpy(&tai[num_of_tai++], &amf_ue->nr_tai, sizeof(tai[0]));
+    }
+
+    if (num_of_tai)
+        sent = ngap_send_multicast_group_paging(&paging->tmgi, tai, num_of_tai) == OGS_OK;
+
+    ogs_free(tai);
+    return sent;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 8a: "For UE(s) that do not respond to paging, the AMF informs the SMF of the paging
+ * failure in Namf_MT_UEReachabilityInfoNotify." They keep their record: "When later UE is reachable, the UE reachability
+ * Notification Address is used by the AMF to identify and notify the related SMF." (step 3). A UE that is in CM-CONNECTED
+ * did respond, and is reported when its Service Request is accepted. */
+static void group_paging_end(amf_mbs_group_paging_t *paging)
+{
+    OpenAPI_list_t *unreachable_ue_list = OpenAPI_list_create();
+    OpenAPI_lnode_t *node = NULL;
+    amf_ue_t *amf_ue = NULL;
+
+    ogs_assert(unreachable_ue_list);
+    while ((amf_ue = amf_mbs_group_paging_next_idle_ue(paging, amf_ue)))
+        OpenAPI_list_add(unreachable_ue_list, ogs_strdup(amf_ue->supi));
+
+    if (unreachable_ue_list->count) {
+        ogs_warn("Multicast Group Paging: %ld UEs did not respond", unreachable_ue_list->count);
+        amf_sbi_send_ue_unreachability_info_notify(paging, unreachable_ue_list);
+    }
+
+    OpenAPI_list_for_each(unreachable_ue_list, node)
+        ogs_free(node->data);
+    OpenAPI_list_free(unreachable_ue_list);
+    amf_mbs_group_paging_remove(paging);
+}
+
+void amf_namf_mt_handle_group_paging_timeout(uint32_t mbs_group_paging_id)
+{
+    amf_mbs_group_paging_t *paging = amf_mbs_group_paging_find_by_id(mbs_group_paging_id);
+
+    if (!paging)
+        return;
+
+    if (paging->retry_count < amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->max_count && group_paging_send(paging)) {
+        paging->retry_count++;
+        ogs_timer_start(paging->timer, amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->duration);
+        return;
+    }
+    group_paging_end(paging);
+}
+
+/* Namf_MT_EnableGroupReachability (TS 29.518 V19.8.0 clause 5.4.2.4), with which the SMF has the AMF reach the UEs of a
+ * multicast MBS session that is activated. The response names the UEs in CM-CONNECTED (without a body when there is none)
+ * and is sent before the others are paged, steps 4a and 5 of TS 23.247 V19.3.0 clause 7.2.5.2. A UE the AMF has no context
+ * for is in neither group and is only logged. */
 int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -5151,18 +5206,10 @@ int amf_namf_mt_handle_enable_group_reachability(
     OpenAPI_enable_group_reachability_rsp_data_t EnableGroupReachabilityRspData;
     OpenAPI_lnode_t *node = NULL, *supi_node = NULL;
     OpenAPI_list_t *ue_connected_list = NULL;
-
+    amf_mbs_group_paging_t *paging = NULL;
     ogs_sbi_message_t sendmsg;
     ogs_sbi_response_t *response = NULL;
-
     ogs_tmgi_t tmgi;
-    ogs_5gs_tai_t *idle_tai = NULL;
-    int num_of_idle_tai = 0;
-
-    /* The paging area cannot carry more TAIs than the NGAP message can: TS 38.413 cl.9.2.4.2's range
-     * bounds cap the Multicast Group Paging Area List at maxnoofPagingAreas items of
-     * maxnoofTAIforPaging TAIs each. */
-    const int max_idle_tai = NGAP_maxnoofPagingAreas * NGAP_maxnoofTAIforPaging;
 
     ogs_assert(stream);
     ogs_assert(recvmsg);
@@ -5187,11 +5234,12 @@ int amf_namf_mt_handle_enable_group_reachability(
         return OGS_ERROR;
     }
 
+    /* its strings are those of the request */
+    memset(&tmgi, 0, sizeof(tmgi));
+    ogs_sbi_parse_tmgi(&tmgi, EnableGroupReachabilityReqData->tmgi);
+
     ue_connected_list = OpenAPI_list_create();
     ogs_assert(ue_connected_list);
-
-    idle_tai = ogs_calloc(max_idle_tai, sizeof(ogs_5gs_tai_t));
-    ogs_assert(idle_tai);
 
     OpenAPI_list_for_each(EnableGroupReachabilityReqData->ue_info_list, node) {
         OpenAPI_ue_info_t *ue_info = node->data;
@@ -5217,51 +5265,9 @@ int amf_namf_mt_handle_enable_group_reachability(
                 continue;
             }
 
-            /* Remember where to report this UE coming back, if the consumer asked to be told.
-             * Recorded per UE rather than per paging area: the notification names the UE, and the
-             * UE is what the AMF observes becoming reachable. */
-            if (EnableGroupReachabilityReqData->reachability_notify_uri) {
-                ogs_tmgi_t pending_tmgi;
-
-                memset(&pending_tmgi, 0, sizeof(pending_tmgi));
-                ogs_sbi_parse_tmgi(&pending_tmgi,
-                        EnableGroupReachabilityReqData->tmgi);
-                amf_ue_add_mbs_reachability(amf_ue, &pending_tmgi,
-                        EnableGroupReachabilityReqData->reachability_notify_uri);
-            }
-
-            /* CM-IDLE: its last known TAI joins the paging area. One entry per distinct TAI, since
-             * the area is a set of TAIs and not a list of UEs.
-             *
-             * Known limitation. TS 23.247 cl.7.2.5.2 step 5 puts the paging area at the union of the
-             * registration areas of the CM-IDLE UEs. This AMF keeps no registration area per UE,
-             * only nr_tai, so the area built here is narrower: a UE that moved within its
-             * registration area since going idle may not be paged. */
-            {
-                int t;
-                bool already = false;
-
-                for (t = 0; t < num_of_idle_tai; t++) {
-                    if (memcmp(&idle_tai[t], &amf_ue->nr_tai,
-                                sizeof(ogs_5gs_tai_t)) == 0) {
-                        already = true;
-                        break;
-                    }
-                }
-                if (already)
-                    continue;
-
-                if (num_of_idle_tai >= max_idle_tai) {
-                    ogs_error("EnableGroupReachability: paging area already "
-                            "holds %d TAIs, UE [%s] not paged",
-                            max_idle_tai, supi);
-                    continue;
-                }
-
-                memcpy(&idle_tai[num_of_idle_tai], &amf_ue->nr_tai,
-                        sizeof(ogs_5gs_tai_t));
-                num_of_idle_tai++;
-            }
+            if (!paging)
+                paging = amf_mbs_group_paging_add(&tmgi, EnableGroupReachabilityReqData->reachability_notify_uri);
+            amf_ue_add_mbs_reachability(amf_ue, paging);
         }
     }
 
@@ -5282,21 +5288,12 @@ int amf_namf_mt_handle_enable_group_reachability(
         ogs_free(node->data);
     OpenAPI_list_free(ue_connected_list);
 
-    if (num_of_idle_tai) {
-        /* ogs_sbi_parse_tmgi() aliases the request's strings rather than copying them, and recvmsg
-         * outlives this call, so tmgi stays valid for the send below and owns nothing to free. */
-        memset(&tmgi, 0, sizeof(tmgi));
-        ogs_sbi_parse_tmgi(&tmgi, EnableGroupReachabilityReqData->tmgi);
-
-        /* OGS_NOTFOUND here means no gNB declared a TA in the area, which is a deployment fact
-         * rather than a failure of this handler; ngap_send_multicast_group_paging() has already
-         * warned. Either way the response above has been sent and stands. */
-        if (ngap_send_multicast_group_paging(
-                    &tmgi, idle_tai, num_of_idle_tai) == OGS_ERROR)
-            ogs_error("ngap_send_multicast_group_paging() failed");
+    if (paging) {
+        if (group_paging_send(paging))
+            ogs_timer_start(paging->timer, amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->duration);
+        else
+            group_paging_end(paging);
     }
-
-    ogs_free(idle_tai);
 
     return OGS_OK;
 }

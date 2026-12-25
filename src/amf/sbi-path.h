@@ -153,8 +153,10 @@ bool amf_sbi_send_mbs_broadcast_transport_request(
 bool amf_ue_have_session_release_pending(amf_ue_t *amf_ue);
 bool amf_sess_have_session_release_pending(amf_sess_t *sess);
 
-/* UEReachabilityInfoNotify for a UE that has just become CM-CONNECTED (TS 23.247 cl.7.2.5.2 step 6) */
+/* Namf_MT UEReachabilityInfoNotify (TS 29.518 V19.8.0 clause 5.4.2.5) for a UE that is reachable, and for the SUPIs that did
+ * not respond to \p paging */
 void amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue);
+void amf_sbi_send_ue_unreachability_info_notify(const amf_mbs_group_paging_t *paging, OpenAPI_list_t *unreachable_ue_list);
 
 #ifdef __cplusplus
 }

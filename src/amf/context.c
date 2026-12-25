@@ -463,6 +463,7 @@ static void amf_mbs_context_remove_all(void);
 static void amf_mbs_multicast_gnb_context_remove_all(void);
 static void amf_mbs_comm_pending_remove_all(void);
 static void amf_mbs_comm_transfer_remove_all(void);
+static void amf_mbs_group_paging_remove_all(void);
 
 void amf_context_init(void)
 {
@@ -498,6 +499,7 @@ void amf_context_init(void)
     ogs_list_init(&self.amf_mbs_multicast_gnb_context_list);
     ogs_list_init(&self.amf_mbs_comm_pending_list);
     ogs_list_init(&self.amf_mbs_comm_transfer_list);
+    ogs_list_init(&self.amf_mbs_group_paging_list);
 
 #if 0 /* For debugging : Verify whether there are duplicates of M_TMSI. */
     ogs_pool_assert_if_has_duplicate(&m_tmsi_pool);
@@ -530,6 +532,7 @@ void amf_context_final(void)
     amf_mbs_multicast_gnb_context_remove_all();
     amf_mbs_comm_pending_remove_all();
     amf_mbs_comm_transfer_remove_all();
+    amf_mbs_group_paging_remove_all();
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -2864,61 +2867,43 @@ OpenAPI_rat_type_e amf_ue_rat_type(amf_ue_t *amf_ue)
     return gnb->rat_type;
 }
 
-void amf_ue_add_mbs_reachability(
-        amf_ue_t *amf_ue, ogs_tmgi_t *tmgi, char *notify_uri)
+static bool is_same_tmgi(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
 {
-    amf_mbs_reachability_t *reachability = NULL;
+    return a->mbs_service_id && b->mbs_service_id && strcmp(a->mbs_service_id, b->mbs_service_id) == 0 &&
+        memcmp(&a->plmn_id, &b->plmn_id, sizeof(a->plmn_id)) == 0;
+}
 
-    bool uri_rc;
-    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
-    char *fqdn = NULL;
-    uint16_t fqdn_port = 0;
-    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+static void mbs_reachability_remove(amf_ue_t *amf_ue, amf_mbs_reachability_t *reachability)
+{
+    ogs_list_remove(&amf_ue->mbs_reachability_list, reachability);
+    if (reachability->tmgi.mbs_service_id)
+        ogs_free(reachability->tmgi.mbs_service_id);
+    if (reachability->notify_uri)
+        ogs_free(reachability->notify_uri);
+    ogs_free(reachability);
+}
+
+void amf_ue_add_mbs_reachability(amf_ue_t *amf_ue, const amf_mbs_group_paging_t *paging)
+{
+    amf_mbs_reachability_t *reachability = NULL, *next = NULL;
 
     ogs_assert(amf_ue);
-    ogs_assert(tmgi);
-    ogs_assert(notify_uri);
+    ogs_assert(paging);
 
-    /* Already recorded for this session: a repeated activation must not queue a second notification
-     * for the same UE. Compared on the wire encoding, which is the whole PLMN, plus the service id. */
-    ogs_list_for_each(&amf_ue->mbs_reachability_list, reachability) {
-        if (memcmp(&reachability->tmgi.plmn_id, &tmgi->plmn_id,
-                    OGS_PLMN_ID_LEN) == 0 &&
-            reachability->tmgi.mbs_service_id && tmgi->mbs_service_id &&
-            strcmp(reachability->tmgi.mbs_service_id,
-                    tmgi->mbs_service_id) == 0)
-            return;
-    }
+    /* a repeated activation does not have the UE reported twice */
+    ogs_list_for_each_safe(&amf_ue->mbs_reachability_list, next, reachability)
+        if (is_same_tmgi(&reachability->tmgi, &paging->tmgi))
+            mbs_reachability_remove(amf_ue, reachability);
 
     reachability = ogs_calloc(1, sizeof(*reachability));
     ogs_assert(reachability);
-
-    reachability->tmgi.plmn_id = tmgi->plmn_id;
-    if (tmgi->mbs_service_id)
-        reachability->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
-    reachability->notify_uri = ogs_strdup(notify_uri);
-
-    /* The consumer named this URI, so it is not an NF this AMF can reach through NRF discovery; the
-     * client is resolved from the URI itself, as the Namf_MBSBroadcast notifyUri is. */
-    uri_rc = ogs_sbi_getaddr_from_uri(
-            &scheme, &fqdn, &fqdn_port, &addr, &addr6, notify_uri);
-    if (uri_rc == false || scheme == OpenAPI_uri_scheme_NULL) {
-        ogs_error("EnableGroupReachability: invalid reachabilityNotifyUri [%s]",
-                notify_uri);
-    } else {
-        reachability->client =
-            ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
-        if (!reachability->client)
-            reachability->client =
-                ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
-        if (!reachability->client)
-            ogs_error("EnableGroupReachability: ogs_sbi_client_add() failed "
-                    "for reachabilityNotifyUri");
-    }
-    ogs_free(fqdn);
-    ogs_freeaddrinfo(addr);
-    ogs_freeaddrinfo(addr6);
-
+    reachability->paging_id = paging->id;
+    reachability->tmgi.plmn_id = paging->tmgi.plmn_id;
+    if (paging->tmgi.mbs_service_id)
+        reachability->tmgi.mbs_service_id = ogs_strdup(paging->tmgi.mbs_service_id);
+    if (paging->notify_uri)
+        reachability->notify_uri = ogs_strdup(paging->notify_uri);
+    reachability->client = paging->client;
     ogs_list_add(&amf_ue->mbs_reachability_list, reachability);
 }
 
@@ -2928,14 +2913,8 @@ void amf_ue_remove_all_mbs_reachability(amf_ue_t *amf_ue)
 
     ogs_assert(amf_ue);
 
-    ogs_list_for_each_safe(&amf_ue->mbs_reachability_list, next, reachability) {
-        ogs_list_remove(&amf_ue->mbs_reachability_list, reachability);
-        if (reachability->tmgi.mbs_service_id)
-            ogs_free(reachability->tmgi.mbs_service_id);
-        if (reachability->notify_uri)
-            ogs_free(reachability->notify_uri);
-        ogs_free(reachability);
-    }
+    ogs_list_for_each_safe(&amf_ue->mbs_reachability_list, next, reachability)
+        mbs_reachability_remove(amf_ue, reachability);
 }
 
 void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
@@ -4276,9 +4255,7 @@ static bool pending_is_node(const amf_mbs_comm_pending_t *pending, const amf_gnb
 
 static bool pending_is_session(const amf_mbs_comm_pending_t *pending, const ogs_tmgi_t *tmgi)
 {
-    return pending->tmgi.mbs_service_id && tmgi->mbs_service_id &&
-        strcmp(pending->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
-        memcmp(&pending->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0;
+    return is_same_tmgi(&pending->tmgi, tmgi);
 }
 
 void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending)
@@ -4392,4 +4369,97 @@ static void amf_mbs_comm_transfer_remove_all(void)
 
     ogs_list_for_each_safe(&self.amf_mbs_comm_transfer_list, next, transfer)
         amf_mbs_comm_transfer_remove(transfer);
+}
+
+/* The client of a URI that the consumer gave, which is not of an NF to discover in the NRF; NULL when it has none */
+static ogs_sbi_client_t *client_of_uri(char *uri)
+{
+    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+    ogs_sbi_client_t *client = NULL;
+    char *fqdn = NULL;
+    uint16_t fqdn_port = 0;
+    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+
+    if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, uri) || scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("Invalid URI [%s]", uri);
+    } else {
+        client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!client)
+            client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+        if (!client)
+            ogs_error("ogs_sbi_client_add() failed for [%s]", uri);
+    }
+    ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+    return client;
+}
+
+amf_mbs_group_paging_t *amf_mbs_group_paging_add(const ogs_tmgi_t *tmgi, char *notify_uri)
+{
+    static uint32_t last_id;
+    amf_mbs_group_paging_t *paging = NULL;
+
+    ogs_assert(tmgi);
+
+    paging = ogs_calloc(1, sizeof(*paging));
+    ogs_assert(paging);
+    paging->id = ++last_id;
+    paging->tmgi.plmn_id = tmgi->plmn_id;
+    if (tmgi->mbs_service_id)
+        paging->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    if (notify_uri) {
+        paging->notify_uri = ogs_strdup(notify_uri);
+        paging->client = client_of_uri(notify_uri);
+    }
+    paging->timer = ogs_timer_add(
+            ogs_app()->timer_mgr, amf_timer_mbs_group_paging_expire, OGS_UINT_TO_POINTER(paging->id));
+    ogs_assert(paging->timer);
+    ogs_list_add(&self.amf_mbs_group_paging_list, paging);
+    return paging;
+}
+
+amf_mbs_group_paging_t *amf_mbs_group_paging_find_by_id(uint32_t id)
+{
+    amf_mbs_group_paging_t *paging = NULL;
+
+    ogs_list_for_each(&self.amf_mbs_group_paging_list, paging)
+        if (paging->id == id)
+            return paging;
+    return NULL;
+}
+
+void amf_mbs_group_paging_remove(amf_mbs_group_paging_t *paging)
+{
+    ogs_assert(paging);
+
+    ogs_list_remove(&self.amf_mbs_group_paging_list, paging);
+    ogs_timer_delete(paging->timer);
+    if (paging->tmgi.mbs_service_id)
+        ogs_free(paging->tmgi.mbs_service_id);
+    if (paging->notify_uri)
+        ogs_free(paging->notify_uri);
+    ogs_free(paging);
+}
+
+static void amf_mbs_group_paging_remove_all(void)
+{
+    amf_mbs_group_paging_t *paging = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&self.amf_mbs_group_paging_list, next, paging)
+        amf_mbs_group_paging_remove(paging);
+}
+
+amf_ue_t *amf_mbs_group_paging_next_idle_ue(const amf_mbs_group_paging_t *paging, amf_ue_t *amf_ue)
+{
+    amf_mbs_reachability_t *reachability = NULL;
+
+    ogs_assert(paging);
+
+    for (amf_ue = amf_ue ? ogs_list_next(amf_ue) : ogs_list_first(&self.amf_ue_list); amf_ue; amf_ue = ogs_list_next(amf_ue))
+        if (CM_IDLE(amf_ue))
+            ogs_list_for_each(&amf_ue->mbs_reachability_list, reachability)
+                if (reachability->paging_id == paging->id)
+                    return amf_ue;
+    return NULL;
 }

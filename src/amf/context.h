@@ -161,15 +161,30 @@ typedef struct amf_context_s {
     ogs_list_t      amf_mbs_multicast_gnb_context_list;
     ogs_list_t      amf_mbs_comm_pending_list;  /* amf_mbs_comm_pending_t */
     ogs_list_t      amf_mbs_comm_transfer_list; /* amf_mbs_comm_transfer_t */
+    ogs_list_t      amf_mbs_group_paging_list;  /* amf_mbs_group_paging_t */
 
 } amf_context_t;
 
-/* A pending UE reachability notification: which MBS session, and where to report it. */
+/* The multicast group paging of an EnableGroupReachability (TS 23.247 V19.3.0 clause 7.2.5.2 step 5), until its UEs answer
+ * or it is given up */
+typedef struct amf_mbs_group_paging_s {
+    ogs_lnode_t         lnode;
+
+    uint32_t            id;             /* of no other paging of this AMF */
+    ogs_tmgi_t          tmgi;           /* mbs_service_id is owned here */
+    char                *notify_uri;    /* NULL: the consumer gave none */
+    ogs_sbi_client_t    *client;        /* of notify_uri; NULL: it cannot be reached */
+    ogs_timer_t         *timer;
+    int                 retry_count;
+} amf_mbs_group_paging_t;
+
+/* A UE in CM-IDLE paged for an MBS session: where to report it once it is reachable */
 typedef struct amf_mbs_reachability_s {
     ogs_lnode_t         lnode;
 
-    ogs_tmgi_t          tmgi;       /* mbs_service_id is owned here */
-    char                *notify_uri;
+    uint32_t            paging_id;      /* the amf_mbs_group_paging_t, which may have ended */
+    ogs_tmgi_t          tmgi;           /* mbs_service_id is owned here */
+    char                *notify_uri;    /* NULL: the consumer gave none */
     ogs_sbi_client_t    *client;
 } amf_mbs_reachability_t;
 
@@ -1456,9 +1471,8 @@ OpenAPI_rat_type_e amf_ue_rat_type(amf_ue_t *amf_ue);
 void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue);
 void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue);
 
-/* Pending UE reachability notifications (TS 23.247 cl.7.2.5.2 steps 5 to 6) */
-void amf_ue_add_mbs_reachability(
-        amf_ue_t *amf_ue, ogs_tmgi_t *tmgi, char *notify_uri);
+/* The UE is one of those \p paging is for; it replaces an earlier paging of the UE for the same MBS session */
+void amf_ue_add_mbs_reachability(amf_ue_t *amf_ue, const amf_mbs_group_paging_t *paging);
 void amf_ue_remove_all_mbs_reachability(amf_ue_t *amf_ue);
 void source_ue_associate_target_ue(ran_ue_t *source_ue, ran_ue_t *target_ue);
 void source_ue_deassociate_target_ue(ran_ue_t *ran_ue);
@@ -1628,6 +1642,13 @@ void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending);
 amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
         ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
 void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer);
+
+/* \p notify_uri is NULL when the consumer gave none */
+amf_mbs_group_paging_t *amf_mbs_group_paging_add(const ogs_tmgi_t *tmgi, char *notify_uri);
+amf_mbs_group_paging_t *amf_mbs_group_paging_find_by_id(uint32_t id);
+void amf_mbs_group_paging_remove(amf_mbs_group_paging_t *paging);
+/* The next UE after \p amf_ue (NULL: the first) that \p paging is for and is still in CM-IDLE */
+amf_ue_t *amf_mbs_group_paging_next_idle_ue(const amf_mbs_group_paging_t *paging, amf_ue_t *amf_ue);
 
 #ifdef __cplusplus
 }

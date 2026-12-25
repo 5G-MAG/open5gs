@@ -1015,13 +1015,13 @@ int ngap_send_multicast_group_paging(
         ogs_pkbuf_t *ngapbuf_copy = ogs_pkbuf_copy(ngapbuf);
         if (!ngapbuf_copy) {
             ogs_error("ogs_pkbuf_copy() failed");
-            break;
+            continue;
         }
 
         if (ngap_send_to_gnb(gnb, ngapbuf_copy, NGAP_NON_UE_SIGNALLING) !=
                 OGS_OK) {
             ogs_error("ngap_send_to_gnb() failed");
-            break;
+            continue;
         }
         sent++;
     }
@@ -1029,7 +1029,7 @@ int ngap_send_multicast_group_paging(
     ogs_pkbuf_free(ngapbuf);
 
     if (!sent) {
-        ogs_warn("Multicast Group Paging: no gNB in the paging area");
+        ogs_warn("Multicast Group Paging: sent to no gNB in the paging area");
         return OGS_NOTFOUND;
     }
 

@@ -1,6 +1,7 @@
 /*
  * Unit tests of the AMF (src/amf) for one UE joined to a multicast MBS session: the N2 SM information the SMF sends it
- * at the activation of the session. The NGAP messages the AMF sends are read back from the write queue of the gNB.
+ * at the activation of the session, and the group paging that reaches it in CM-IDLE. The NGAP messages the AMF sends
+ * are read back from the write queue of the gNB.
  * Runs on its own with `meson test amf-mbs-ue`.
  */
 
@@ -260,14 +261,112 @@ static void test_n2_only_modification_is_taken(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
-/* The UEReachabilityInfoNotify of a UE: how many times it was sent */
-static int reachability_notified;
+#define TEST_NOTIFY_URI "http://127.0.0.4:7777/namf-mt/v1/ue-reachability-info-notify/1"
+#define REACHABLE "{\"reachableUeList\":[{\"ueList\":[\"" TEST_SUPI "\"]}]}"
+#define UNREACHABLE "{\"unreachableUeList\":[\"" TEST_SUPI "\"]}"
 
-void __wrap_amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue);
-void __wrap_amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue)
+/* The notifications sent: how many, and the URI and the body, without its blanks, of the last one */
+static int num_notified;
+static char notified_uri[256], notified[256];
+
+bool __wrap_ogs_sbi_send_request_to_client(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data);
+bool __wrap_ogs_sbi_send_request_to_client(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data)
 {
-    reachability_notified++;
-    amf_ue_remove_all_mbs_reachability(amf_ue);
+    const char *c;
+    size_t len = 0;
+
+    num_notified++;
+    ogs_cpystrn(notified_uri, request->h.uri, sizeof(notified_uri));
+    for (c = request->http.content; c && *c && len < sizeof(notified) - 1; c++)
+        if (!strchr(" \t\n", *c))
+            notified[len++] = *c;
+    notified[len] = '\0';
+    return true;
+}
+
+/* An EnableGroupReachability for the UE */
+static void enable_group_reachability(void)
+{
+    OpenAPI_enable_group_reachability_req_data_t data;
+    OpenAPI_ue_info_t ue_info;
+    OpenAPI_tmgi_t tmgi;
+    OpenAPI_plmn_id_t plmn_id;
+    ogs_sbi_message_t message;
+
+    memset(&plmn_id, 0, sizeof(plmn_id));
+    plmn_id.mcc = (char *)"999";
+    plmn_id.mnc = (char *)"70";
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = (char *)"000001";
+    tmgi.plmn_id = &plmn_id;
+    memset(&ue_info, 0, sizeof(ue_info));
+    ue_info.ue_list = OpenAPI_list_create();
+    OpenAPI_list_add(ue_info.ue_list, (char *)TEST_SUPI);
+    memset(&data, 0, sizeof(data));
+    data.ue_info_list = OpenAPI_list_create();
+    OpenAPI_list_add(data.ue_info_list, &ue_info);
+    data.tmgi = &tmgi;
+    data.reachability_notify_uri = (char *)TEST_NOTIFY_URI;
+    memset(&message, 0, sizeof(message));
+    message.EnableGroupReachabilityReqData = &data;
+
+    CHECK(amf_namf_mt_handle_enable_group_reachability(test_stream_init(), &message) == OGS_OK);
+    CHECK(test_status == OGS_SBI_HTTP_STATUS_OK);
+
+    OpenAPI_list_free(ue_info.ue_list);
+    OpenAPI_list_free(data.ue_info_list);
+}
+
+/* The time to answer the group paging that is under way ends */
+static void group_paging_times_out(void)
+{
+    amf_mbs_group_paging_t *paging = ogs_list_first(&amf_self()->amf_mbs_group_paging_list);
+
+    CHECK(paging != NULL);
+    if (paging)
+        amf_namf_mt_handle_group_paging_timeout(paging->id);
+}
+
+/* How many MULTICAST GROUP PAGING the gNB was sent since the last call */
+static int group_pagings_sent_to(amf_gnb_t *gnb)
+{
+    int n = 0;
+    ogs_pkbuf_t *pkbuf;
+
+    while ((pkbuf = sent_to_gnb(gnb)) != NULL) {
+        ogs_ngap_message_t pdu;
+
+        if (ogs_ngap_decode(&pdu, pkbuf) == OGS_OK && pdu.present == NGAP_NGAP_PDU_PR_initiatingMessage &&
+                pdu.choice.initiatingMessage->procedureCode == NGAP_ProcedureCode_id_MulticastGroupPaging)
+            n++;
+        ogs_ngap_free(&pdu);
+        ogs_pkbuf_free(pkbuf);
+    }
+    return n;
+}
+
+static void set_tac(amf_gnb_t *gnb, uint32_t tac)
+{
+    gnb->num_of_supported_ta_list = 1;
+    gnb->supported_ta_list[0].tac.v = tac;
+    gnb->supported_ta_list[0].num_of_bplmn_list = 1;
+    ogs_plmn_id_build(&gnb->supported_ta_list[0].bplmn_list[0].plmn_id, 999, 70, 2);
+}
+
+/* The UE, in CM-IDLE, last seen in TAC 1 */
+static amf_ue_t *add_idle_ue(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 2);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+    amf_ue_deassociate_ran_ue(amf_ue, ran_ue);
+    ran_ue_remove(ran_ue);
+    ogs_plmn_id_build(&amf_ue->nr_tai.plmn_id, 999, 70, 2);
+    amf_ue->nr_tai.tac.v = 1;
+    num_notified = 0;
+    return amf_ue;
 }
 
 /* TS 23.247 V19.3.0 clause 7.2.5.2: "Based on the received UE reachability Notification Address in step 3, the AMF
@@ -279,62 +378,159 @@ void __wrap_amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue)
  * when an NG connection names it, before its Service Request is checked, but when the Service Request is accepted. */
 static void test_reachability_is_notified_at_the_service_accept(amf_gnb_t *gnb)
 {
-    amf_ue_t *amf_ue = add_ue(gnb, 2);
-    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
-    ogs_tmgi_t tmgi;
+    amf_ue_t *amf_ue = add_idle_ue(gnb);
+    ran_ue_t *ran_ue = NULL;
     ogs_pkbuf_t *pkbuf;
 
-    /* CM-IDLE, paged for the MBS session */
-    amf_ue_deassociate_ran_ue(amf_ue, ran_ue);
-    ran_ue_remove(ran_ue);
-    memset(&tmgi, 0, sizeof(tmgi));
-    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
-    tmgi.mbs_service_id = (char *)"000001";
-    amf_ue_add_mbs_reachability(amf_ue, &tmgi, (char *)"http://127.0.0.4:7777/namf-mt/v1/ue-reachability-info-notify/1");
-    reachability_notified = 0;
+    enable_group_reachability();
 
     /* an NG connection names the UE */
     ran_ue = ran_ue_add(gnb, 3);
     ogs_assert(ran_ue);
     amf_ue_associate_ran_ue(amf_ue, ran_ue);
-    CHECK(reachability_notified == 0);
+    CHECK(num_notified == 0);
     CHECK(ogs_list_count(&amf_ue->mbs_reachability_list) == 1);
 
     /* its Service Request is accepted */
     CHECK(nas_5gs_send_service_accept(amf_ue) == OGS_OK);
-    CHECK(reachability_notified == 1);
+    CHECK(num_notified == 1);
+    CHECK(!strcmp(notified_uri, TEST_NOTIFY_URI) && !strcmp(notified, REACHABLE));
     while ((pkbuf = sent_to_gnb(gnb)) != NULL)
         ogs_pkbuf_free(pkbuf);
 
-    /* nothing pending: nothing sent */
+    /* nothing pending: nothing sent, nor paged */
     CHECK(nas_5gs_send_service_accept(amf_ue) == OGS_OK);
-    CHECK(reachability_notified == 1);
+    while ((pkbuf = sent_to_gnb(gnb)) != NULL)
+        ogs_pkbuf_free(pkbuf);
+    while (ogs_list_first(&amf_self()->amf_mbs_group_paging_list))
+        group_paging_times_out();
+    CHECK(group_pagings_sent_to(gnb) == 0);
+    CHECK(num_notified == 1);
+
+    remove_ue(amf_ue);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.5.2 step 8a: "For UE(s) that do not respond to paging, the AMF informs the SMF of the paging
+ * failure in Namf_MT_UEReachabilityInfoNotify." and step 3: "When later UE is reachable, the UE reachability Notification
+ * Address is used by the AMF to identify and notify the related SMF." */
+static void test_ue_that_does_not_answer_the_group_paging_is_reported(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_idle_ue(gnb);
+    ran_ue_t *ran_ue = NULL;
+    ogs_pkbuf_t *pkbuf;
+
+    enable_group_reachability();
+    CHECK(group_pagings_sent_to(gnb) == 1);
+
+    /* paged twice more */
+    group_paging_times_out();
+    CHECK(group_pagings_sent_to(gnb) == 1);
+    group_paging_times_out();
+    CHECK(group_pagings_sent_to(gnb) == 1);
+    CHECK(num_notified == 0);
+
+    /* given up */
+    group_paging_times_out();
+    CHECK(group_pagings_sent_to(gnb) == 0);
+    CHECK(num_notified == 1);
+    CHECK(!strcmp(notified_uri, TEST_NOTIFY_URI) && !strcmp(notified, UNREACHABLE));
+    CHECK(ogs_list_first(&amf_self()->amf_mbs_group_paging_list) == NULL);
+
+    /* it comes later for another reason */
+    ran_ue = ran_ue_add(gnb, 3);
+    ogs_assert(ran_ue);
+    amf_ue_associate_ran_ue(amf_ue, ran_ue);
+    CHECK(nas_5gs_send_service_accept(amf_ue) == OGS_OK);
+    CHECK(num_notified == 2);
+    CHECK(!strcmp(notified, REACHABLE));
     while ((pkbuf = sent_to_gnb(gnb)) != NULL)
         ogs_pkbuf_free(pkbuf);
 
     remove_ue(amf_ue);
 }
 
+/* A UE that responded to the paging is not reported unreachable while its Service Request is under way, and one that is
+ * paged again for a new request is reported for that one only. */
+static void test_ue_that_answers_the_group_paging_is_not_reported_unreachable(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_idle_ue(gnb);
+    ran_ue_t *ran_ue = NULL;
+    int i;
+
+    enable_group_reachability();
+    enable_group_reachability();
+    CHECK(ogs_list_count(&amf_ue->mbs_reachability_list) == 1);
+
+    ran_ue = ran_ue_add(gnb, 3);
+    ogs_assert(ran_ue);
+    amf_ue_associate_ran_ue(amf_ue, ran_ue);
+    CHECK(group_pagings_sent_to(gnb) == 2);
+    for (i = 0; i < 6; i++)
+        group_paging_times_out();
+    CHECK(group_pagings_sent_to(gnb) == 0);
+    CHECK(num_notified == 0);
+    CHECK(ogs_list_first(&amf_self()->amf_mbs_group_paging_list) == NULL);
+
+    remove_ue(amf_ue);
+}
+
+/* A UE that no NG-RAN node can page is reported at once, and a node that cannot be sent the paging does not keep the
+ * others from it. */
+static void test_group_paging_without_a_node(amf_gnb_t *gnb, amf_gnb_t *other)
+{
+    amf_ue_t *amf_ue = add_idle_ue(gnb);
+    int fd = gnb->sctp.sock->fd;
+
+    amf_ue->nr_tai.tac.v = 9;
+    enable_group_reachability();
+    CHECK(group_pagings_sent_to(gnb) == 0 && group_pagings_sent_to(other) == 0);
+    CHECK(num_notified == 1);
+    CHECK(!strcmp(notified, UNREACHABLE));
+    CHECK(ogs_list_first(&amf_self()->amf_mbs_group_paging_list) == NULL);
+
+    amf_ue->nr_tai.tac.v = 1;
+    gnb->sctp.sock->fd = INVALID_SOCKET;
+    enable_group_reachability();
+    CHECK(group_pagings_sent_to(other) == 1);
+    CHECK(num_notified == 1);
+    gnb->sctp.sock->fd = fd;
+
+    remove_ue(amf_ue);
+}
+
+static amf_gnb_t *add_gnb(uint16_t port)
+{
+    ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
+    amf_gnb_t *gnb = NULL;
+
+    ogs_assert(addr);
+    addr->ogs_sa_family = AF_INET;
+    addr->ogs_sin_port = htobe16(port);
+    gnb = amf_gnb_add(ogs_sock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), addr);
+    ogs_assert(gnb);
+    gnb->max_num_of_ostreams = 2;
+    set_tac(gnb, 1);
+    return gnb;
+}
+
 int main(void)
 {
-    amf_gnb_t *gnb = NULL;
-    ogs_sockaddr_t *addr = NULL;
+    amf_gnb_t *gnb = NULL, *other = NULL;
 
     if (amf_context_setup() != OGS_OK) {
         fprintf(stderr, "FAIL: cannot set up the AMF context\n");
         return 2;
     }
 
-    addr = ogs_calloc(1, sizeof(*addr));
-    addr->ogs_sa_family = AF_INET;
-    addr->ogs_sin_port = htobe16(1001);
-    gnb = amf_gnb_add(ogs_sock_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP), addr);
-    ogs_assert(gnb);
-    gnb->max_num_of_ostreams = 2;
-
+    gnb = add_gnb(1001);
     test_n2_only_modification_is_taken(gnb);
     test_reachability_is_notified_at_the_service_accept(gnb);
+    test_ue_that_does_not_answer_the_group_paging_is_reported(gnb);
+    test_ue_that_answers_the_group_paging_is_not_reported_unreachable(gnb);
+    other = add_gnb(1002);
+    test_group_paging_without_a_node(gnb, other);
 
+    amf_gnb_remove(other);
     amf_gnb_remove(gnb);
     amf_context_final();
     ogs_sbi_context_final();

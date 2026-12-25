@@ -471,59 +471,51 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
     return request;
 }
 
-/*
- * Namf_MT UEReachabilityInfoNotify (TS 29.518 V18.14.0 cl.5.4.2.5.1). Builds the POST for one UE that
- * has just become reachable; the caller (amf_sbi_send_ue_reachability_info_notify(), sbi-path.c) sends
- * it to \p reachability->client.
+/* TS 29.518 V19.8.0 clause 5.4.2.5.1: "The UEReachabilityInfoNotify service operation shall be invoked by the AMF to send a
+ * notification towards the notification URI for the UE(s) which are reachable or do not respond to paging." The body names
+ * no MBS session (table 6.3.6.2.10-1): the consumer knows it by the URI it gave.
  *
- * One UE per request, and per pending session, because the URI differs per session: the notification
- * body carries no MBS session identifier at all (table 6.3.6.2.10-1 has only the two UE lists), so the
- * consumer distinguishes sessions by the reachabilityNotifyUri it gave, and a request can therefore
- * only speak for the one session that URI belongs to.
- *
- * userLocation is not built. It is conditional in table 6.3.6.2.11-1, and this AMF has no
- * UserLocation to put there at this point: the association that makes the UE reachable carries the
- * NG-RAN side, not the encoded UserLocation structure the type wants.
- */
+ * userLocation, conditional in table 6.3.6.2.11-1, is not built. */
 ogs_sbi_request_t *amf_namf_mt_build_ue_reachability_info_notify(
-        amf_mbs_reachability_t *reachability, char *supi)
+        char *notify_uri, char *reachable_supi, OpenAPI_list_t *unreachable_ue_list)
 {
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = NULL;
-
     OpenAPI_reachability_notification_data_t ReachabilityNotificationData;
     OpenAPI_reachable_ue_info_t *reachable_ue_info = NULL;
     OpenAPI_list_t *reachable_ue_list = NULL;
-    OpenAPI_list_t *ue_list = NULL;
 
-    ogs_assert(reachability);
-    ogs_assert(supi);
+    ogs_assert(notify_uri);
+    ogs_assert(reachable_supi || unreachable_ue_list);
 
-    ue_list = OpenAPI_list_create();
-    ogs_assert(ue_list);
-    OpenAPI_list_add(ue_list, ogs_strdup(supi));
+    if (reachable_supi) {
+        OpenAPI_list_t *ue_list = OpenAPI_list_create();
 
-    reachable_ue_info = OpenAPI_reachable_ue_info_create(ue_list, NULL);
-    ogs_assert(reachable_ue_info);
-
-    reachable_ue_list = OpenAPI_list_create();
-    ogs_assert(reachable_ue_list);
-    OpenAPI_list_add(reachable_ue_list, reachable_ue_info);
+        ogs_assert(ue_list);
+        OpenAPI_list_add(ue_list, ogs_strdup(reachable_supi));
+        reachable_ue_info = OpenAPI_reachable_ue_info_create(ue_list, NULL);
+        ogs_assert(reachable_ue_info);
+        reachable_ue_list = OpenAPI_list_create();
+        ogs_assert(reachable_ue_list);
+        OpenAPI_list_add(reachable_ue_list, reachable_ue_info);
+    }
 
     memset(&ReachabilityNotificationData, 0, sizeof(ReachabilityNotificationData));
     ReachabilityNotificationData.reachable_ue_list = reachable_ue_list;
+    ReachabilityNotificationData.unreachable_ue_list = unreachable_ue_list;
 
     memset(&message, 0, sizeof(message));
     message.h.method = (char *) OGS_SBI_HTTP_METHOD_POST;
-    message.h.uri = reachability->notify_uri;
+    message.h.uri = notify_uri;
     message.ReachabilityNotificationData = &ReachabilityNotificationData;
 
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);
 
-    /* One item, held in reachable_ue_info; freeing it also frees ue_list, which it owns. */
-    OpenAPI_reachable_ue_info_free(reachable_ue_info);
-    OpenAPI_list_free(reachable_ue_list);
+    if (reachable_supi) {
+        OpenAPI_reachable_ue_info_free(reachable_ue_info);      /* with its ue_list */
+        OpenAPI_list_free(reachable_ue_list);
+    }
 
     return request;
 }

@@ -251,6 +251,7 @@ void amf_namf_mbs_comm_set_transfer_responder(void (*responder)(ogs_pool_id_t st
 void amf_namf_mbs_comm_gnb_lost(amf_gnb_t *gnb);
 
 /* Namf_MT Service - EnableGroupReachability service operation (TS 29.518 cl.5.4.2.4.1) */
+void amf_namf_mt_handle_group_paging_timeout(uint32_t mbs_group_paging_id);
 int amf_namf_mt_handle_enable_group_reachability(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
