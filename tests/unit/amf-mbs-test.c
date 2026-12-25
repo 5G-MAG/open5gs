@@ -1409,6 +1409,55 @@ static void test_update_action_info_unchanged(void)
     ogs_free(c);
 }
 
+/* TS 29.518 V19.8.0 clause 5.6.2.3: the nodes "unaffected by the MBS service area change" need not be contacted. One that
+ * serves a tracking area of which the area gets or loses cells, or that is taken whole or in part, is affected. */
+static void test_update_action_cells_change_within_a_tai(void)
+{
+    static const uint32_t t1[] = { 1 }, t2[] = { 2 }, t12[] = { 1, 2 };
+    amf_gnb_t *a = make_gnb(0x100, 22), *b = make_gnb(0x200, 22);
+    amf_mbs_context_t ctx = make_context();
+    amf_mbs_update_plan_t plan;
+    ogs_mbs_service_area_t *one = area_of_cells(2, t12), *two = area_of_cells(2, t12), *whole = area_of(1, t1);
+    ogs_ncgi_tai_t *of_tac_1 = ogs_list_first(two->ncgi_tai_list);
+    ogs_ncgi_t *cell = ogs_calloc(1, sizeof(*cell));
+
+    ogs_plmn_id_build(&cell->plmn_id, 999, 70, 2);
+    cell->nr_cell_id = ogs_strdup("0004000ff");
+    ogs_list_add(&of_tac_1->cell_list, cell);
+
+    ogs_list_init(&ctx.involved_gnb_list);
+    a->id = 1; b->id = 2;
+    gnb_serves(a, 1, t1);
+    gnb_serves(b, 1, t2);
+    memset(&plan, 0, sizeof(plan));
+    plan.n2_info_unchanged = true;
+
+    /* TAC 1 gets a cell more, then loses it; TAC 2 stays */
+    plan.old_area = one;
+    ctx.mbs_service_area = two;
+    CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_MODIFY);
+    CHECK(amf_namf_mbs_update_action(&ctx, b, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
+    plan.old_area = two;
+    ctx.mbs_service_area = one;
+    CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_MODIFY);
+    CHECK(amf_namf_mbs_update_action(&ctx, b, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
+
+    /* some cells of TAC 1 and then the whole of it */
+    ctx.mbs_service_area = whole;
+    CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_MODIFY);
+
+    /* the same cells */
+    plan.old_area = two;
+    ctx.mbs_service_area = two;
+    CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
+
+    ogs_mbs_service_area_free(one);
+    ogs_mbs_service_area_free(two);
+    ogs_mbs_service_area_free(whole);
+    ogs_free(a);
+    ogs_free(b);
+}
+
 /* TS 23.527 V18.6.0 cl. 8.3.2.2 step 3: "The AMF detects that the NG-RAN has restarted (e.g. upon receiving NG Setup
  * Request message) and that it serves at least one TAI or one cell being part of the MBS service area of an existing MBS
  * session". The gNB that connects anew is the one the session was sent to when its Global RAN Node ID is the same. */
@@ -2602,6 +2651,7 @@ int main(int argc, const char *argv[])
     test_ncgi_tai_selects_nodes();
     test_update_action_leaves_area();
     test_update_action_info_unchanged();
+    test_update_action_cells_change_within_a_tai();
     test_context_update_req_data_no_ngap_signalling_ind();
 
     ogs_sbi_message_final();
