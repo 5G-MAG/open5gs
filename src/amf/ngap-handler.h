@@ -26,6 +26,8 @@
 extern "C" {
 #endif
 
+/* The NG association of the gNB is lost, or is to be closed: what depends on it ends and \p gnb is freed */
+void ngap_handle_association_lost(amf_gnb_t *gnb);
 void ngap_handle_ng_setup_request(
         amf_gnb_t *gnb, ogs_ngap_message_t *message);
 void ngap_handle_initial_ue_message(

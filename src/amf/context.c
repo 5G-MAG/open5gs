@@ -1762,6 +1762,13 @@ amf_gnb_t *amf_gnb_add(ogs_sock_t *sock, ogs_sockaddr_t *addr)
     return gnb;
 }
 
+/* The entry may be of another association by now: that of the same gNB connected anew, or of a gNB with the same ID */
+static void gnb_id_hash_remove(amf_gnb_t *gnb)
+{
+    if (gnb->gnb_id_presence == true && amf_gnb_find_by_gnb_id(gnb->gnb_id) == gnb)
+        ogs_hash_set(self.gnb_id_hash, &gnb->gnb_id, sizeof(gnb->gnb_id), NULL);
+}
+
 void amf_gnb_remove(amf_gnb_t *gnb)
 {
     amf_event_t e;
@@ -1777,8 +1784,7 @@ void amf_gnb_remove(amf_gnb_t *gnb)
 
     ogs_hash_set(self.gnb_addr_hash,
             gnb->sctp.addr, sizeof(ogs_sockaddr_t), NULL);
-    if (gnb->gnb_id_presence == true)
-        ogs_hash_set(self.gnb_id_hash, &gnb->gnb_id, sizeof(gnb->gnb_id), NULL);
+    gnb_id_hash_remove(gnb);
 
     ogs_sctp_flush_and_destroy(&gnb->sctp);
 
@@ -1819,8 +1825,7 @@ int amf_gnb_set_gnb_id(amf_gnb_t *gnb, uint32_t gnb_id, uint8_t gnb_id_length)
         return OGS_ERROR;
     }
 
-    if (gnb->gnb_id_presence == true)
-        ogs_hash_set(self.gnb_id_hash, &gnb->gnb_id, sizeof(gnb->gnb_id), NULL);
+    gnb_id_hash_remove(gnb);
 
     gnb->gnb_id = gnb_id;
     gnb->gnb_id_length = gnb_id_length;

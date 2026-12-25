@@ -1622,6 +1622,27 @@ void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 
 static bool bc_recording;
 
+/* The events of NG-RAN nodes that the MB-SMF was told, for how many Setup Requests had been sent before each */
+static struct {
+    const amf_gnb_t *gnb;
+    OpenAPI_ngran_failure_indication_e indication;
+    int num_bc_sent;
+} bc_events[4];
+static int num_bc_events;
+
+bool __wrap_amf_sbi_send_mbs_broadcast_ngran_event(
+        amf_mbs_context_t *mbs_context, const amf_gnb_t *gnb, OpenAPI_ngran_failure_indication_e indication);
+bool __wrap_amf_sbi_send_mbs_broadcast_ngran_event(
+        amf_mbs_context_t *mbs_context, const amf_gnb_t *gnb, OpenAPI_ngran_failure_indication_e indication)
+{
+    if (num_bc_events < (int)OGS_ARRAY_SIZE(bc_events)) {
+        bc_events[num_bc_events].gnb = gnb;
+        bc_events[num_bc_events].indication = indication;
+        bc_events[num_bc_events++].num_bc_sent = num_bc_sent;
+    }
+    return true;
+}
+
 int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_no)
 {
     ogs_ngap_message_t message;
@@ -1776,6 +1797,76 @@ static amf_gnb_t *add_serving_gnb(uint32_t gnb_id, uint16_t port, uint32_t tac)
     gnb->supported_ta_list[0].num_of_bplmn_list = 1;
     ogs_plmn_id_build(&gnb->supported_ta_list[0].bplmn_list[0].plmn_id, 999, 70, 2);
     return gnb;
+}
+
+#define ADD_IE(MESSAGE, ID, FIELD, CRITICALITY) ({ \
+        NGAP_ ## MESSAGE ## IEs_t *ie = CALLOC(1, sizeof(*ie)); \
+        ogs_assert(ie); \
+        ASN_SEQUENCE_ADD(message->protocolIEs, ie); \
+        ie->id = NGAP_ProtocolIE_ID_id_ ## ID; \
+        ie->criticality = NGAP_Criticality_ ## CRITICALITY; \
+        ie->value.present = NGAP_ ## MESSAGE ## IEs__value_PR_ ## FIELD; \
+        ie->value.choice.FIELD = CALLOC(1, sizeof(*ie->value.choice.FIELD)); \
+        ogs_assert(ie->value.choice.FIELD); \
+        ie->value.choice.FIELD; \
+    })
+
+/* One TA of the PLMN 999-70, with the slice of the AMF */
+static void add_supported_ta(NGAP_SupportedTAList_t *list, uint32_t tac)
+{
+    NGAP_SupportedTAItem_t *ta = CALLOC(1, sizeof(*ta));
+    NGAP_BroadcastPLMNItem_t *plmn = CALLOC(1, sizeof(*plmn));
+    NGAP_SliceSupportItem_t *slice = CALLOC(1, sizeof(*slice));
+    ogs_plmn_id_t plmn_id;
+    ogs_uint24_t tac24;
+
+    ogs_assert(ta && plmn && slice);
+    tac24.v = tac;
+    ogs_asn_uint24_to_OCTET_STRING(tac24, &ta->tAC);
+    ogs_plmn_id_build(&plmn_id, 999, 70, 2);
+    ogs_asn_buffer_to_OCTET_STRING(&plmn_id, OGS_PLMN_ID_LEN, &plmn->pLMNIdentity);
+    slice->s_NSSAI = CALLOC(1, sizeof(*slice->s_NSSAI));
+    ogs_assert(slice->s_NSSAI);
+    ogs_asn_uint8_to_OCTET_STRING(1, &slice->s_NSSAI->sST);
+    plmn->tAISliceSupportList = CALLOC(1, sizeof(*plmn->tAISliceSupportList));
+    ta->broadcastPLMNList = CALLOC(1, sizeof(*ta->broadcastPLMNList));
+    ogs_assert(plmn->tAISliceSupportList && ta->broadcastPLMNList);
+    ASN_SEQUENCE_ADD(&plmn->tAISliceSupportList->list, slice);
+    ASN_SEQUENCE_ADD(&ta->broadcastPLMNList->list, plmn);
+    ASN_SEQUENCE_ADD(&list->list, ta);
+}
+
+/* The AMF receives an NG SETUP REQUEST of the gNB \p gnb_id, of 22 bits, that serves \p tac */
+static void receive_ng_setup_request(amf_gnb_t *gnb, uint32_t gnb_id, uint32_t tac)
+{
+    ogs_ngap_message_t pdu;
+    NGAP_NGSetupRequest_t *message;
+    NGAP_GlobalRANNodeID_t *node;
+    NGAP_GlobalGNB_ID_t *id = CALLOC(1, sizeof(*id));
+    ogs_plmn_id_t plmn_id;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(*pdu.choice.initiatingMessage));
+    pdu.choice.initiatingMessage->procedureCode = NGAP_ProcedureCode_id_NGSetup;
+    pdu.choice.initiatingMessage->criticality = NGAP_Criticality_reject;
+    pdu.choice.initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_NGSetupRequest;
+    message = CALLOC(1, sizeof(*message));
+    pdu.choice.initiatingMessage->value.choice.NGSetupRequest = message;
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_NGSetupRequest);
+
+    ogs_plmn_id_build(&plmn_id, 999, 70, 2);
+    ogs_asn_buffer_to_OCTET_STRING(&plmn_id, OGS_PLMN_ID_LEN, &id->pLMNIdentity);
+    id->gNB_ID = CALLOC(1, sizeof(*id->gNB_ID));
+    ogs_ngap_uint32_to_GNB_ID(gnb_id, 22, id->gNB_ID);
+    node = ADD_IE(NGSetupRequest, GlobalRANNodeID, GlobalRANNodeID, reject);
+    node->present = NGAP_GlobalRANNodeID_PR_globalGNB_ID;
+    node->choice.globalGNB_ID = id;
+    add_supported_ta(ADD_IE(NGSetupRequest, SupportedTAList, SupportedTAList, reject), tac);
+    ADD_IE(NGSetupRequest, DefaultPagingDRX, PagingDRX, ignore);
+
+    ngap_handle_ng_setup_request(gnb, &pdu);
+    ogs_ngap_free(&pdu);
 }
 
 static void remove_broadcast_contexts(void)
@@ -2076,6 +2167,62 @@ static void test_lost_node_completes_every_operation(void)
     amf_gnb_remove(b);
 }
 
+/* The gNB ID finds the last association that took it, also when an earlier one goes or takes another ID */
+static void test_gnb_id_finds_the_last_association(void)
+{
+    amf_gnb_t *a = add_gnb(0x100, 1001), *b = add_gnb(0x100, 1002), *c = add_gnb(0x100, 1003);
+
+    CHECK(amf_gnb_set_gnb_id(a, 0x100, 22) == OGS_OK && amf_gnb_set_gnb_id(b, 0x100, 22) == OGS_OK);
+    CHECK(amf_gnb_set_gnb_id(c, 0x100, 22) == OGS_OK);
+    amf_gnb_remove(a);
+    CHECK(amf_gnb_find_by_gnb_id(0x100) == c);
+    CHECK(amf_gnb_set_gnb_id(b, 0x200, 22) == OGS_OK);
+    CHECK(amf_gnb_find_by_gnb_id(0x100) == c && amf_gnb_find_by_gnb_id(0x200) == b);
+    amf_gnb_remove(c);
+    amf_gnb_remove(b);
+    CHECK(!amf_gnb_find_by_gnb_id(0x100) && !amf_gnb_find_by_gnb_id(0x200));
+}
+
+/* TS 38.413 V19.4.0 clause 8.7.1.1: "This procedure erases any existing application level configuration data in the two
+ * nodes, replaces it by the one received and clears AMF overload state information at the NG-RAN node." A gNB that connects
+ * anew before the loss of its association is noticed: the old association goes first, then the session is restored. */
+static void test_gnb_connects_anew_before_its_loss_is_noticed(void)
+{
+    amf_gnb_t *old = add_gnb(0x100, 1001), *other = add_gnb(0x200, 1002), *anew = NULL;
+    ogs_sockaddr_t old_addr = *old->sctp.addr;
+    amf_mbs_context_t *ctx;
+
+    amf_self()->mbs_report_ng_ran_failure = true;
+    amf_self()->mbs_restoration = AMF_MBS_RESTORATION_BY_AMF;
+    bc_start();
+    num_bc_events = 0;
+    receive_ng_setup_request(old, 0x100, 1);
+    receive_ng_setup_request(other, 0x200, 1);
+    CHECK(old->state.ng_setup_success && other->state.ng_setup_success);
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001")));
+    bc_answer(old, BC_SETUP_RESPONSE);
+    bc_answer(other, BC_SETUP_RESPONSE);
+
+    anew = add_gnb(0x100, 1003);
+    num_bc_sent = 0;
+    receive_ng_setup_request(anew, 0x100, 1);
+    CHECK(anew->state.ng_setup_success);
+    CHECK(amf_gnb_find_by_addr(&old_addr) == NULL && ogs_list_count(&amf_self()->gnb_list) == 2);
+    CHECK(amf_gnb_find_by_gnb_id(0x100) == anew && amf_gnb_find_by_gnb_id(0x200) == other);
+    CHECK(num_bc_events == 1 && bc_events[0].gnb == old && bc_events[0].num_bc_sent == 0 &&
+            bc_events[0].indication == OpenAPI_ngran_failure_indication_NG_RAN_FAILURE_WITHOUT_RESTART);
+    CHECK(num_bc_sent == 1 && bc_was_sent(anew, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    ctx = ogs_list_first(&amf_self()->amf_mbs_context_list);
+    CHECK(ctx && ogs_list_count(&ctx->involved_gnb_list) == 2);
+
+    bc_recording = false;
+    amf_self()->mbs_report_ng_ran_failure = false;
+    amf_self()->mbs_restoration = AMF_MBS_RESTORATION_NONE;
+    remove_broadcast_contexts();
+    amf_gnb_remove(anew);
+    amf_gnb_remove(other);
+}
+
 /* TS 29.571 V19.8.0 clause 5.9.2: AreaSessionId is a Uint16. A value out of its range is refused, not taken for the one that
  * its 16 lower bits make. */
 static void test_n2_message_transfer_refuses_an_area_session_id_out_of_range(void)
@@ -2155,6 +2302,8 @@ int main(void)
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_lost_node_completes_every_operation();
     test_n2_message_transfer_refuses_an_area_session_id_out_of_range();
+    test_gnb_id_finds_the_last_association();
+    test_gnb_connects_anew_before_its_loss_is_noticed();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();

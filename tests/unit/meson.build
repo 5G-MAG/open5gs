@@ -85,6 +85,7 @@ amf_mbs_context_unit_exe = executable('amf-mbs-context',
                  '-Wl,--wrap=ngap_send_distribution_setup_response',
                  '-Wl,--wrap=ngap_send_to_gnb',
                  '-Wl,--wrap=amf_sbi_send_mbs_broadcast_context_status_notify',
+                 '-Wl,--wrap=amf_sbi_send_mbs_broadcast_ngran_event',
                  '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
     dependencies : libamf_dep)
 
