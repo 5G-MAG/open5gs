@@ -2274,6 +2274,30 @@ static void test_final_frees_contexts(void)
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list));
 }
 
+/* TS 29.518 V19.8.0 clause 6.5.3.3.4.2.1: "This {mbsContextRef} identifies the individual broadcast MBS session context to be
+ * updated." The one that the MB-SMF has from before a restart of the AMF is not that of a session created after it. */
+static void test_context_ref_of_before_a_restart(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
+    amf_mbs_context_t *ctx;
+    char ref[64];
+
+    amf_context_init();
+    ctx = amf_mbs_context_create(&t1);
+    ogs_cpystrn(ref, ctx->mbs_context_ref, sizeof(ref));
+    amf_context_final();
+
+    amf_context_init();
+    ctx = amf_mbs_context_create(&t2);
+    CHECK(ctx && strcmp(ctx->mbs_context_ref, ref) != 0);
+    bc_start();
+    CHECK(bc_request(0, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE, "") == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(bc_request(1, OGS_SBI_HTTP_METHOD_DELETE, ref, NULL, NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1);
+    bc_recording = false;
+    amf_context_final();
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -2305,6 +2329,7 @@ int main(void)
     test_gnb_id_finds_the_last_association();
     test_gnb_connects_anew_before_its_loss_is_noticed();
     test_final_frees_contexts();
+    test_context_ref_of_before_a_restart();
 
     ogs_sbi_context_final();
     amf_metrics_final();

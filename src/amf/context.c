@@ -3845,6 +3845,8 @@ void amf_ue_save_to_release_session_list(amf_ue_t *amf_ue)
 static amf_mbs_context_t *amf_mbs_context_add(void)
 {
     amf_mbs_context_t *amf_mbs_context = NULL;
+    ogs_uuid_t uuid;
+    char ref[OGS_UUID_FORMATTED_LENGTH + 1];
 
     ogs_pool_alloc(&amf_mbs_context_pool, &amf_mbs_context);
     if (!amf_mbs_context) {
@@ -3857,8 +3859,11 @@ static amf_mbs_context_t *amf_mbs_context_add(void)
     amf_mbs_context->index = ogs_pool_index(&amf_mbs_context_pool, amf_mbs_context);
     ogs_assert(amf_mbs_context->index > 0 && amf_mbs_context->index <= ogs_global_conf()->max.mbs.mbs_sessions);
 
-    // Set mbsContextRef
-    amf_mbs_context->mbs_context_ref = ogs_msprintf("%d", amf_mbs_context->index);
+    /* TS 29.518 V19.8.0 clause 6.5.3.3.4.2.1: "This {mbsContextRef} identifies the individual broadcast MBS session context to
+     * be updated." It is one that no other context has, nor had before a restart of the AMF: the MB-SMF may still use it. */
+    ogs_uuid_get(&uuid);
+    ogs_uuid_format(ref, &uuid);
+    amf_mbs_context->mbs_context_ref = ogs_strdup(ref);
     ogs_assert(amf_mbs_context->mbs_context_ref);
 
     ogs_list_add(&self.amf_mbs_context_list, amf_mbs_context);
