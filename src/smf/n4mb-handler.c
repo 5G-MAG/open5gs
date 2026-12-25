@@ -328,6 +328,9 @@ uint8_t smf_n4mb_handle_session_establishment_response(
         }
     }
 
+    /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection established with UPF" */
+    smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED);
+
     /* TS 29.244 V18.10.0 clause 5.34.2.2: the MB-UPF gave no low layer SSM, so only unicast transport can be used and
      * its DL F-TEIDs are not known yet: the FARs drop until a tunnel is given. A session created inactive drops too. */
     if (smf_mbs_sess_drop_until_dl_tunnels(mbs_sess) || smf_mbs_sess_forwarding_stopped(mbs_sess))

@@ -21,6 +21,7 @@
 #include "mbs-pcc.h"
 #include "mbs-charging.h"
 #include "mbs-http.h"
+#include "pfcp-path.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -1013,6 +1014,8 @@ static const char *problem_cause(ogs_sbi_message_t *recvmsg)
     return recvmsg->ProblemDetails ? recvmsg->ProblemDetails->cause : NULL;
 }
 
+static void chargeable_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e trigger, const char *ran_id,
+        bool query_follows);
 static void send_next(smf_mbs_sess_t *mbs_sess);
 static bool termination_send(smf_mbs_sess_t *mbs_sess);
 
@@ -1371,9 +1374,32 @@ static void send_next(smf_mbs_sess_t *mbs_sess)
 
 void smf_mbs_chf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, const char *ran_id, bool query_follows)
 {
+    chargeable_event(mbs_sess, established ? SMF_MBS_CHF_TRIGGER_NGRAN_ESTABLISHED : SMF_MBS_CHF_TRIGGER_NGRAN_RELEASED,
+            established ? ran_id : NULL, query_follows);
+}
+
+void smf_mbs_chf_session_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e trigger)
+{
+    smf_n4mb_modification_t mod;
+    bool query_follows = false;
+
+    if (!mbs_sess->chf || !mbs_sess->chf->active || !mbs_sess->chf->trig[trigger].enabled)
+        return;
+
+    /* a PFCP session just established has no usage yet */
+    if (trigger != SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED && mbs_sess->upf_n4mb_seid &&
+            smf_mbs_sess_has_charging_urr(mbs_sess)) {
+        memset(&mod, 0, sizeof(mod));
+        mod.query_all_urrs = true;
+        query_follows = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) == OGS_OK;
+    }
+    chargeable_event(mbs_sess, trigger, NULL, query_follows);
+}
+
+static void chargeable_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e trigger, const char *ran_id,
+        bool query_follows)
+{
     struct smf_mbs_chf_s *chf = mbs_sess->chf;
-    smf_mbs_chf_trigger_e trigger = established ? SMF_MBS_CHF_TRIGGER_NGRAN_ESTABLISHED :
-        SMF_MBS_CHF_TRIGGER_NGRAN_RELEASED;
 
     if (!chf || !chf->active || !chf->trig[trigger].enabled)
         return;
@@ -1384,11 +1410,11 @@ void smf_mbs_chf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, co
         ogs_assert(ev);
         ev->trigger = trigger;
         ev->timestamp = ogs_time_now();
-        ev->ran_id = (established && ran_id) ? ogs_strdup(ran_id) : NULL;
+        ev->ran_id = ran_id ? ogs_strdup(ran_id) : NULL;
         ogs_list_add(&chf->events, ev);
         return;
     }
-    close_event(mbs_sess, trigger, ogs_time_now(), established ? ran_id : NULL);
+    close_event(mbs_sess, trigger, ogs_time_now(), ran_id);
     send_next(mbs_sess);
 }
 
@@ -1405,10 +1431,8 @@ void smf_mbs_chf_activity_changed(smf_mbs_sess_t *mbs_sess)
         trigger = SMF_MBS_CHF_TRIGGER_ACTIVITY_INACTIVE;
     else
         return;
-    if (!chf->trig[trigger].enabled)
-        return;
-    close_event(mbs_sess, trigger, ogs_time_now(), NULL);
-    send_next(mbs_sess);
+    /* with a URR at the MB-UPF its usage is queried before the MB-UPF is told of the change */
+    smf_mbs_chf_session_event(mbs_sess, trigger);
 }
 
 void smf_mbs_chf_reports_taken(smf_mbs_sess_t *mbs_sess)

@@ -1965,6 +1965,10 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
             OpenAPI_update_rsp_data_free(UpdateRspData);
     }
 
+    /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Session Context Update" */
+    if (update.area_changed || update.service_info_changed || update.contact_pcf_ind_changed || update.n2_info_changed)
+        smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_CONTEXT_UPDATE);
+
     /* TS 23.247 V18.8.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
      * created, or existing MBS QoS Flow is to be deleted." */
     if (update.flow_change.num_added || update.flow_change.num_removed || update.flow_change.num_updated) {

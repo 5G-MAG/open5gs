@@ -829,6 +829,7 @@ int smf_mbs_sess_restore_n4mb(smf_mbs_sess_t *mbs_sess)
     smf_mbs_retained_clear(mbs_sess, mbs_sess->smf_n4mb_seid);
     mbs_sess->restoring = true;
     mbs_sess->upf_n4mb_seid = 0;
+    smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_UPF_RELEASED);
     ogs_info("MBS Session mbsSessionRef[%s]: restoring its PFCP session at the MB-UPF", mbs_sess->mbs_session_ref);
 
     if (smf_5gc_pfcp_n4mb_send_session_establishment_request(mbs_sess, 0, NULL) != OGS_OK) {
@@ -847,6 +848,7 @@ bool smf_mbs_sess_restoration_response(smf_mbs_sess_t *mbs_sess, uint8_t cause)
 
     if (cause == OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
         ogs_info("MBS Session mbsSessionRef[%s] restored at the MB-UPF", mbs_sess->mbs_session_ref);
+        smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED);
         return true;
     }
 
@@ -890,6 +892,7 @@ int smf_mbs_sess_relocate_n4mb(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *altern
         mbs_sess->upf_n3mb_addr6 = NULL;
     }
     mbs_sess->upf_n4mb_seid = 0;
+    smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_UPF_RELEASED);
     OGS_SETUP_PFCP_NODE(mbs_sess, alternative);
     /* the N3mb address of the session is the address of its MB-UPF, as at the creation */
     {
