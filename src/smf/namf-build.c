@@ -105,19 +105,8 @@ ogs_sbi_request_t *smf_namf_comm_build_n1_n2_message_transfer(
             break;
         case SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION:
         case SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION:
-        /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). Missed
-         * when this state was added: namf-build.h's own doc comment on
-         * SMF_TEST_ONLY_MBS_JOIN_TRIGGER states it is handled identically to
-         * SMF_NETWORK_REQUESTED_QOS_FLOW_MODIFICATION, but that was only ever
-         * true of the *response* handler (smf_namf_comm_handle_n1_n2_message_
-         * transfer(), namf-handler.c); this *request builder* had no case for
-         * it at all, so every real trigger (a genuine PDUSessionResourceModify
-         * RequestTransfer, logged immediately above this switch by
-         * ngap-build.c) hit the default branch's ogs_assert_if_reached() and
-         * aborted the whole SMF process. Observed live: "FATAL: Unexpected
-         * state [7]" / "should not be reached", right after "TEST-ONLY,
-         * NON-STANDARD TRIGGER: synthetic multicast join fired". code-derived,
-         * no spec claim (this whole trigger is outside any 3GPP procedure). */
+        /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h): a PDU Session Resource Modify Request
+         * Transfer, as a requested QoS flow modification */
         case SMF_TEST_ONLY_MBS_JOIN_TRIGGER:
             n2InfoContent.ngap_ie_type = OpenAPI_ngap_ie_type_PDU_RES_MOD_REQ;
             break;
@@ -438,15 +427,7 @@ cleanup:
     return request;
 }
 
-/*
- * 3GPP TS 29.518 - Release 17.11.0
- * 5G System; Access and Mobility Management Services; Stage 3
- * Ch. 5.6.2.3 - Namf_MBSBroadcast Service API - MBS Broadcast ContextRelease service operation
- *
- * BUG FIX: this builder did not exist before -- only the ContextCreate builder above did, which is why
- * a broadcast session's AMF/NGAP-side state (and, transitively, the DU's MCCH content and MAC/scheduler
- * resources) was never released. Mirrors the ContextCreate builder's header/request-building pattern.
- */
+/* TS 29.518 V17.11.0 clause 5.6.2.3, Namf_MBSBroadcast ContextRelease */
 ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_delete_request(
         smf_mbs_sess_t *mbs_sess, void *data)
 {

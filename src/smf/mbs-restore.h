@@ -193,9 +193,8 @@ int smf_mbs_sess_restore_n4mb(smf_mbs_sess_t *mbs_sess);
 /* The MB-UPF answered the restoration request. Clause 8.2.2: "If multicast transport is used on N3mb ... and the
  * MB-UPF cannot accept the requested ... LL SSM address ... the MB-UPF shall reject the PFCP Session Establishment
  * Request with the cause "PFCP session restoration failure due to requested resource not available". The MB-SMF may
- * then proceed as specified for the restoration procedure for MB-UPF failure without restart". That procedure
- * (clause 8.2.3, an alternative MB-UPF) is not implemented: the session is then released, as when no restoration
- * is attempted. Returns true when the session was restored. */
+ * then proceed as specified for the restoration procedure for MB-UPF failure without restart". It does not: the
+ * session is released. Returns true when the session was restored. */
 bool smf_mbs_sess_restoration_response(smf_mbs_sess_t *mbs_sess, uint8_t cause);
 
 /* The MB-UPF \p failed without restart (no PFCP heartbeat answer, TS 23.527 V18.6.0 clause 8.1A: "an MB-SMF and

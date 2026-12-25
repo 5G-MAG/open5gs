@@ -1581,18 +1581,10 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
 
     smf_mbs_remove_joined_ues(mbs_sess);
 
-        // Fires both real release triggers, to the AMF and the UPF, while mbs_sess is still valid; releasing
-        // the local smf_mbs_sess_t here instead would make the release chain local bookkeeping only and fill
-        // the UPF's fixed-size MBS session pool (OGS_MAX_NUM_OF_MBS_SESSIONS) across create and delete cycles.
-        // This mirrors the create path, where smf_n4mb_handle_session_establishment_response() answers its
-        // northbound caller before its own follow-on Namf_MBSBroadcast create completes. The local
-        // smf_mbs_sess_t is freed only once the UPF's N4mb Session Deletion Response arrives, in
-        // smf_n4mb_handle_session_deletion_response() (n4mb-handler.c).
-
-    // Release the AMF/NGAP broadcast contexts that were actually created for this session (a Multicast session,
-    // or a Broadcast session that never got far enough to receive a mbsContextRef, has nothing to release here).
-    // TS 23.247 V18.8.0 cl. 7.3.2 step 3: "MB-SMF sends Namf_MBSBroadcast_ContextRelease request (TMGI) to the
-    // AMF(s) that has been involved in the MBS Session."
+    /* The AMFs and the MB-UPF are told while the session is still there, and it is freed when the MB-UPF has answered
+     * the deletion (smf_n4mb_handle_session_deletion_response()). A multicast session, or a broadcast one that got no
+     * mbsContextRef, has no context to release at an AMF. TS 23.247 V18.8.0 clause 7.3.2 step 3: "MB-SMF sends
+     * Namf_MBSBroadcast_ContextRelease request (TMGI) to the AMF(s) that has been involved in the MBS Session." */
     smf_sbi_send_mbs_broadcast_context_delete_all(mbs_sess);
 
     /* while the session is being restored the MB-UPF has not given the UP F-SEID to delete it with: the answer to the
@@ -2224,26 +2216,13 @@ static smf_mbs_sess_t *context_update_session(OpenAPI_nmbsmf_context_update_req_
     return mbs_sess;
 }
 
-/*
- * TS 29.532 V18.6.0, Nmbsmf_MBSSession ContextUpdate: TS 23.247 cl.7.2.1.4 steps 3-6 (the AMF invokes this
- * once it receives an NG-RAN node's own Distribution Setup request; this MB-SMF selects/verifies the
- * session, would establish the shared NG-U tunnel to MB-UPF if not already up, and responds).
+/* Nmbsmf_MBSSession ContextUpdate (TS 29.532 V19.3.0 clause 5.3.2.5): an AMF asks for the shared delivery towards an
+ * NG-RAN node, TS 23.247 V19.3.0 clause 7.2.1.4 steps 3 to 6, or leaves it. Step 6: "If the MB-SMF did not receive
+ * unicast DL tunnel Info in step 3, it provides the multicast DL tunnel info that includes transport multicast address
+ * (e.g. a LL SSM) and a GTP tunnel endpoint for multicast transport of the shared delivery." They are the LL SSM and
+ * the C-TEID that the MB-UPF gave at the establishment of the N4mb session.
  *
- * cl.7.2.1.4 step 6: "If the MB-SMF did not receive unicast DL tunnel Info in step 3, it provides the
- * multicast DL tunnel info that includes transport multicast address (e.g. a LL SSM) and a GTP tunnel
- * endpoint for multicast transport of the shared delivery." This AMF's own client (ca5d7b09c) never sends
- * dlTunnelInfo (deliberately deferred there), so every request this handler receives falls in that branch
- * -- and this MB-SMF already has exactly that multicast address and tunnel endpoint on hand:
- * mbs_sess->ll_ssm/c_teid are populated at MBS Session Create time from MB-UPF's own PFCP Session
- * Establishment Response (n4mb-handler.c), the identical fields Broadcast's own NGAP builder
- * (src/smf/ngap-build.c:620-624) already relays to the gNB for the same purpose. No new PFCP work is
- * needed for this branch -- the shared multicast tunnel was already established when the session was
- * created; this response only needs to relay what MB-UPF already told this MB-SMF.
- *
- * The unicast-DL-tunnel-Info branch (cl.7.2.1.4 step 4, "the MB-SMF only establishes the shared tunnel
- * towards the DL GTP tunnel endpoint...") is genuinely not built -- this AMF never sends that IE yet, so
- * nothing exercises it; tracked as its own follow-up, not guessed at here.
- */
+ * [Not implemented] Jaime (UPV): the unicast DL tunnel info of step 4, answered 501: the AMF does not send it. */
 bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
@@ -2309,8 +2288,6 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     }
 
     if (ContextUpdateReqData->dl_tunnel_info) {
-        // Genuine follow-up, not reachable today: no caller in this stack sends unicast DL tunnel info
-        // yet (checked, not assumed -- this AMF's own builder never populates it).
         ogs_error("ContextUpdate: unicast dlTunnelInfo handling is not implemented");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
                 message, "Not Implemented",
@@ -2319,9 +2296,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     }
 
     if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
-        // The session exists but this MB-SMF never received a populated LL-SSM from MB-UPF for it (e.g.
-        // MB-UPF's own PFCP establishment for this session is still pending, or failed silently upstream
-        // of this handler) -- honestly reported, not fabricated.
+        /* the MB-UPF has not answered the establishment of the session, or gave no LL SSM */
         ogs_warn("ContextUpdate: session found, but no multicast transport address established yet");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
                 message, "Service Unavailable",

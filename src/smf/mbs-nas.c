@@ -133,7 +133,7 @@ int smf_mbs_nas_parse_requested_mbs_container(
              * from its "Type of multicast MBS session ID" value; a reserved
              * type has no defined entry length, so there is no way to know
              * how many octets to skip to reach a next entry. Stop scanning
-             * rather than guess (rule 12: a bound needs a source). */
+             * rather than guess. */
             ogs_error("Requested MBS container: reserved multicast MBS "
                     "session ID type, cannot determine entry length, "
                     "stopping [remaining octets:%u]", (unsigned int)remain);
@@ -153,7 +153,7 @@ int smf_mbs_nas_parse_requested_mbs_container(
             /* The length octet of the TMGI (TS 24.008 figure 10.5.154,
              * octet 2): 3 for the MBMS Service ID, 6 with the MCC and MNC.
              * Any other value gives no entry length, so stop scanning
-             * rather than guess (rule 12: a bound needs a source). */
+             * rather than guess. */
             tmgi_len = buf[1];
             if (tmgi_len != SMF_MBS_NAS_TMGI_CONTENT_LEN_NO_PLMN &&
                 tmgi_len != SMF_MBS_NAS_TMGI_CONTENT_LEN_WITH_PLMN) {

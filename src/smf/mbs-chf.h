@@ -72,9 +72,9 @@ typedef enum smf_mbs_chf_trigger_e {
 
 /* The configuration smf.mbsCharging.chf: \p selection is the text of its key (a comma separated list of nrf and local
  * in the order of priority), \p uri the apiRoot of the CHF (required with local), \p rating_group a positive number,
- * \p failure_handling TERMINATE, CONTINUE or RETRY_AND_TERMINATE. All of them are required: no clause names a value
- * (rule 12) and TS 32.279 does not say where the rating group comes from. Returns false, changing nothing, when they
- * are not acceptable. */
+ * \p failure_handling TERMINATE, CONTINUE or RETRY_AND_TERMINATE. All of them are required: no clause gives a default,
+ * and TS 32.279 does not say where the rating group comes from. Returns false, changing nothing, when they are not
+ * acceptable. */
 bool smf_mbs_chf_configure(const char *selection, const char *uri, const char *rating_group,
         const char *failure_handling);
 

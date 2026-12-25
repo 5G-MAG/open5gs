@@ -338,10 +338,8 @@ uint8_t smf_n4mb_handle_session_establishment_response(
         }
     }
 
-    // TS 29.532 V18.6.0 cl.5.3.2.2.1 step 2b: if this session's own requested MBS service area is
-    // not entirely covered by this MB-SMF's own configured coverage (smf.yaml mbsServiceArea,
-    // unconfigured means no restriction -- rule 12), report the reduced area back in
-    // redMbsServArea. See smf_mbs_service_area_reduce()'s own scope note (TAI-list coverage only).
+    /* TS 29.532 V18.6.0 clause 5.3.2.2.1 step 2b: the area requested is not within the service area of this MB-SMF,
+     * and the part of it that is goes in redMbsServArea */
     OpenAPI_mbs_service_area_t *Red_mbs_service_area = NULL;
     if (mbs_sess->service_area_reduced && mbs_sess->mbs_service_area)
         Red_mbs_service_area = ogs_sbi_build_mbs_service_area(mbs_sess->mbs_service_area);
@@ -381,11 +379,9 @@ uint8_t smf_n4mb_handle_session_establishment_response(
     if (sendmsg.http.location)
         ogs_free(sendmsg.http.location);
 
-
-        // Gated on service_type. Namf_MBSBroadcast is a Broadcast-only service (TS 23.247 cl.7.3.1 step 2 sends
-        // it "if the service type is broadcast service"); a Multicast session has no TMGI-centric broadcast
-        // context to create here and instead uses Namf_MBSCommunication at UE-join time, a separate procedure
-        // that is NOT IMPLEMENTED.
+    /* Namf_MBSBroadcast is for broadcast sessions only (TS 23.247 clause 7.3.1 step 2: "if the service type is
+     * broadcast service"). The AMFs of a multicast session come to it, with ContextUpdate, when the shared delivery is
+     * established. */
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0) {
         r = smf_mbs_create_first_context(mbs_sess);
         ogs_expect(r == OGS_OK);
@@ -500,14 +496,7 @@ uint8_t smf_n4mb_handle_session_modification_response(
     return cause_value;
 }
 
-/*
- * BUG FIX: this response handler did not exist before -- no N4mb Session Deletion Request was ever sent
- * (see smf_5gc_pfcp_n4mb_send_session_deletion_request() in pfcp-path.c), so there was nothing to
- * respond to. This is what actually completes the release chain: it releases the local smf_mbs_sess_t
- * (freeing the local PFCP bookkeeping via smf_mbs_sess_release()) only once the UPF has genuinely
- * acknowledged (or rejected) tearing down its own session, instead of the caller
- * (smf_nmbsmf_handle_mbs_session_release()) freeing it eagerly before the UPF was ever told.
- */
+/* The end of the release of an MBS session: it is freed when the MB-UPF has answered, whatever the answer is. */
 uint8_t smf_n4mb_handle_session_deletion_response(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_deletion_response_t *rsp)
@@ -543,9 +532,7 @@ uint8_t smf_n4mb_handle_session_deletion_response(
     }
 
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
-        // An UPF-side rejection (or malformed response) shouldn't leak the SMF's own bookkeeping
-        // forever -- there is no northbound caller left waiting; the 204 response was already sent by
-        // smf_nmbsmf_handle_mbs_session_release() before this request was even dispatched.
+        /* the session is freed all the same: nobody waits for this answer */
         ogs_error("MBS Session N4mb deletion rejected by UPF, releasing local state anyway");
     }
 
@@ -843,8 +830,8 @@ uint8_t smf_n4mb_handle_session_report_request(
     }
 
     if (type.user_plane_inactivity_report)
-        ogs_warn("MBS Session mbsSessionRef[%s]: the MB-UPF reports user plane inactivity; no action (the MB-SMF "
-                "deactivates only multicast MBS sessions, which this MB-SMF does not handle)",
+        ogs_warn("MBS Session mbsSessionRef[%s]: the MB-UPF reports user plane inactivity; no action, the report was not "
+                "asked for",
                 mbs_sess->mbs_session_ref);
 
     if (!type.downlink_data_report && !type.user_plane_inactivity_report && !type.usage_report)

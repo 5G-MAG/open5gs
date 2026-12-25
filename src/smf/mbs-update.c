@@ -513,9 +513,8 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
     }
 
     if (ogs_list_empty(flows)) {
-        /* No clause, configuration option or documented default names what a single QoS flow should be when
-         * the AF supplies none at all (rule 12): 5QI 9 is TS 23.501 table 5.7.4-1's standardised non-GBR
-         * default, a stated engineering choice, not claimed as spec-derived. */
+        /* [Implementation-defined] Jaime (UPV): no clause says what QoS flow has a session whose service information has
+         * no QoS requirement: one of 5QI 9, non-GBR (TS 23.501 table 5.7.4-1). */
         smf_mbs_qos_flow_t *flow = ogs_calloc(1, sizeof(*flow));
 
         ogs_assert(flow);

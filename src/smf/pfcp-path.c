@@ -1291,13 +1291,6 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
     }
 }
 
-/*
- * BUG FIX: this send function did not exist before -- mbs_sess_5gc_timeout() above already had a
- * complete OGS_PFCP_SESSION_DELETION_REQUEST_TYPE branch (including the smf_mbs_sess_release() call on
- * timeout), anticipating that a deletion request would eventually be sent, but nothing ever called it.
- * Mirrors smf_5gc_pfcp_n4mb_send_session_establishment_request() below and the non-MBS
- * smf_5gc_pfcp_send_session_deletion_request().
- */
 int smf_5gc_pfcp_n4mb_send_session_deletion_request(smf_mbs_sess_t *mbs_sess)
 {
     int rv;
@@ -1401,14 +1394,7 @@ int smf_5gc_pfcp_n4mb_send_session_establishment_request(
 
     ogs_assert(mbs_sess);
 
-    /*
-     * BUG FIX: this used to pass the raw smf_mbs_sess_t* pointer directly as the timeout callback's
-     * `data` argument. The shared callback mbs_sess_5gc_timeout() unconditionally treats `data` as a
-     * boxed pool ID (OGS_POINTER_TO_UINT(data) then smf_mbs_sess_find_by_id()), matching every other
-     * call site in this file (including smf_5gc_pfcp_n4mb_send_session_deletion_request() below). A
-     * raw pointer here would either fail the pool-ID range ogs_assert() (abort) or, if the truncated
-     * bits happened to fall in-range, misattribute the timeout to a completely unrelated MBS session.
-     */
+    /* The timeout has the pool ID of the session, never a pointer: the session may be gone by then. */
     xact = ogs_pfcp_xact_local_create(
             mbs_sess->pfcp_node, mbs_sess_5gc_timeout, OGS_UINT_TO_POINTER(mbs_sess->id));
     if (!xact) {

@@ -191,11 +191,8 @@ typedef struct smf_context_s {
     ogs_list_t      smf_mbs_subsc_list; /* list of smf_mbs_subsc_t, the status subscriptions of MBS sessions */
     uint32_t        next_mbs_subsc_id;
 
-    /* This MB-SMF instance's own configured coverage (smf.yaml mbs.serviceArea.taiList), TAI-list
-     * only -- see smf_mbs_service_area_reduce()'s own scope note. NULL (the default) means
-     * unconfigured: no coverage restriction, matching behaviour before this option existed. No
-     * clause, config option or documented default exists for what an unconfigured MB-SMF's own
-     * coverage should be (rule 12), so none is invented here. */
+    /* The service area of this MB-SMF (smf.mbsServiceArea.taiList), a list of TAIs. NULL when it is not configured: no
+     * clause gives a default, and nothing is restricted (smf_mbs_service_area_reduce()). */
     ogs_mbs_service_area_t *mbs_service_area;
 
     /* NID of the SNPN this MB-SMF belongs to (smf.yaml `nid`, 11 hexadecimal digits); NULL for a PLMN,
@@ -288,9 +285,8 @@ typedef struct smf_ue_s {
      * and the UDM holds no MBS subscription at all for this SUPI" -- the
      * latter is not representable by this OpenAPI type on its own (an empty
      * body and a genuine "not allowed" response are not obviously
-     * distinguishable from mbsAllowed=false alone), so this slice does not
-     * attempt that distinction: any successfully-parsed response, however
-     * unfavourable its content, sets this true. See
+     * distinguishable from mbsAllowed=false alone), so any response that
+     * parses, whatever its content, sets this true. See
      * smf_nudm_sdm_handle_mbs_data(), src/smf/nudm-handler.c. */
     OpenAPI_mbs_subscription_data_t *mbs_subscription_data;
     bool mbs_subscription_data_valid;
@@ -1219,14 +1215,8 @@ typedef struct smf_mbs_sess_s {
      * subscription data. */
     bool any_ue_ind;
 
-    /* BUG FIX: confirmed live this session -- MBSF's own delete-cascade sends up to three duplicate
-     * Nmbsmf_MBSSession Release requests for the exact same distribution session (same URL,
-     * same timestamp), which made smf_nmbsmf_handle_mbs_session_release() fire the AMF/UPF release
-     * requests below multiple times concurrently for the same still-live session object, and appears to
-     * have caused SMF to segfault (confirmed via dmesg). This flag makes that handler idempotent: once
-     * the real release chain has been triggered once for a session, any further duplicate release
-     * request is a safe no-op instead of re-entering the release logic on a session that may already be
-     * mid-teardown (or already freed, by the time a duplicate call is dispatched). */
+    /* The release of the session has begun. A consumer can send the same Release request more than once at the same
+     * time: the first one releases the session and the others are answered without touching it. */
     bool release_triggered;
 
     /* What the usage reports of the MB-UPF added up to (TS 29.244 clause 5.34.2.5): the reports taken in and the
@@ -1408,7 +1398,6 @@ char *smf_tmgi_pick_mbs_service_id(
         ogs_list_t *tmgi_list, const ogs_plmn_id_t *plmn_id, uint32_t start);
 int smf_tmgi_reclaim_expired(void);
 void smf_tmgi_deallocate(ogs_tmgi_t *tmgi);
-void smf_tmgi_deallocate_all(void);
 ogs_tmgi_t *smf_tmgi_find_by_tmgi(ogs_tmgi_t *tmgi_to_find);
 bool smf_tmgi_is_expired(ogs_tmgi_t *tmgi);
 

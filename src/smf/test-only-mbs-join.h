@@ -20,34 +20,12 @@
 #ifndef SMF_TEST_ONLY_MBS_JOIN_H
 #define SMF_TEST_ONLY_MBS_JOIN_H
 
-/* TEST-ONLY, NON-STANDARD BRIDGE. NOT part of any 3GPP-defined mechanism. NOT
- * an implementation of TS 23.247 cl.7.2.1.3 step 1's UE-originated multicast
- * join NAS message. MUST NOT be used outside test/development.
+/* TEST-ONLY, NON-STANDARD BRIDGE. NOT part of any 3GPP-defined mechanism. MUST NOT be used outside test/development.
  *
- * Raised by: Standards2Deployments/projects/rt-mbs/
- * MULTICAST-IMPLEMENTATION-PLAN-2026-08-24.md, "4. Item 10 scope and
- * non-goals", item (e): "a test-only, honestly-labelled synthetic trigger,
- * since no UE in this project can send the real NAS message this item's own
- * step 1 needs". Mirrors, not duplicates, srsRAN_Project_mbs's own
- * test_only_multicast_g_rnti bridge (lib/cu_cp/routines/
- * test_only_multicast_g_rnti_bridge.{h,cpp},
- * test_only_multicast_g_rnti_join_reconfig.{h,cpp}): a config-driven,
- * clearly test_only_-prefixed, default-off substitute for the one input a
- * real chain cannot currently produce (there: an F1AP RNTI-delivery gap;
- * here: a real UE-originated NAS join), with every step downstream of the
- * substitution left as real, standards-compliant code.
- *
- * This file exists purely to let an operator-configured TMGI
- * (smf.test_only_mbs_join.tmgi, smf_context_t.test_only_mbs_join_tmgi,
- * src/smf/context.h) drive the already-real, already-built pipeline slices
- * 1-5 of this item constructed (smf_mbs_sess_find_by_tmgi() correlation,
- * smf_ue_mbs_join_authorized() UDM-based authorization,
- * smf_mbs_sess_add_joined_ue() join-state tracking,
- * ngap_build_pdu_session_resource_modify_request_transfer() N2 content), so
- * a live test run (real gNB + AMF/SMF, no UE-side multicast support needed)
- * can exercise that pipeline end to end without the real NAS trigger this
- * project's own UE fork (srsRAN_4G_mbs) cannot yet send.
- */
+ * Stands in for the join request of a UE (TS 23.247 clause 7.2.1.3 step 1) when there is no UE that sends it: a PDU
+ * session joins the MBS session of the TMGI of the configuration (smf.test_only_mbs_join.tmgi) once it is established.
+ * What follows the join is what follows a real one: the authorization with the subscription data of the UDM, the
+ * joined UE in the MBS session and the N2 SM information to the NG-RAN. Off unless it is configured. */
 
 #include "context.h"
 #include "mbs-nas.h"

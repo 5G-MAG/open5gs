@@ -35,7 +35,7 @@ extern "C" {
 
 /* The configuration smf.mbsCharging: \p enabled, \p volume_threshold (octets) and \p period (seconds) are the texts of
  * its keys (NULL when absent). Returns false, changing nothing, when they are not acceptable: enabled is "true" or
- * "false"; with true both values are positive numbers: no clause gives a default (rule 12). */
+ * "false"; with true both values are positive numbers: no clause gives a default. */
 bool smf_mbs_charging_configure(const char *enabled, const char *volume_threshold, const char *period);
 
 /* Whether the MB-SMF requests MBS charging; the volume threshold and the period of the URR are then the operator's */

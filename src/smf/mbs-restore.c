@@ -761,8 +761,7 @@ bool smf_mbs_sess_restoration_response(smf_mbs_sess_t *mbs_sess, uint8_t cause)
 
     if (cause == OGS_PFCP_CAUSE_RESTORATION_FAILURE_RESOURCE_NOT_AVAILABLE)
         ogs_error("MBS Session mbsSessionRef[%s]: the MB-UPF cannot restore it, the requested resource is not "
-                "available (the restoration for MB-UPF failure without restart is not implemented)",
-                mbs_sess->mbs_session_ref);
+                "available", mbs_sess->mbs_session_ref);
     else
         ogs_error("MBS Session mbsSessionRef[%s]: restoration at the MB-UPF refused, cause [%d]",
                 mbs_sess->mbs_session_ref, cause);

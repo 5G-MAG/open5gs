@@ -211,13 +211,6 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
 
         if (node->restoration_required == true) {
             pfcp_restoration(node);
-            /*
-             * BUG FIX: pfcp_restoration() only ever walked smf_ue_list/smf_sess_t (regular PDU
-             * sessions). smf_mbs_sess_t entries tied to this node had no restoration handling at all,
-             * so they lived on forever in smf_mbs_sessions_by_tmgi/smf_mbs_sessions_by_ssm after a UPF
-             * restart, causing a subsequent Create with the same TMGI/SSM to be rejected as
-             * already-existing. See pfcp_mbs_restoration() below.
-             */
             pfcp_mbs_restoration(node);
             node->restoration_required = false;
             ogs_error("PFCP restoration");
@@ -617,21 +610,10 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
     }
 }
 
-/*
- * BUG FIX: pfcp_restoration() above only re-establishes regular smf_sess_t PDU sessions tied to the
- * restarted node; it had no knowledge whatsoever of smf_mbs_sess_t (N4mb / MBS sessions). Root cause
- * (audit ~2026-08): when a UPF restarts, its own smf_mbs_sess pool and PFCP state are wiped, but the
- * SMF-side smf_mbs_sess_t (and its smf_mbs_sessions_by_tmgi / smf_mbs_sessions_by_ssm
- * collision-tracking hash entries) were never released, since the only path that releases them is an
- * explicit, successful Nmbsmf_MBSSession Release from the MBSF/AF. This meant a subsequent Create
- * reusing the same TMGI/SSM (e.g. after test churn or a real UPF restart) was rejected as
- * already-existing, surfacing upstream as a recurring 502.
- *
- * A broadcast MBS session is restored at the MB-UPF (TS 23.527 V18.6.0 clause 8.2.2, smf_mbs_sess_restore_n4mb()).
- * One that cannot be restored, and a multicast one, is released locally (smf_mbs_sess_release_lost()): the
- * subscribers are told that the broadcast MBS session has ended, every AMF that holds a context of it is told, and
- * the TMGI/SSM become free again. There is nothing left to tell the UPF (no valid N4mb session exists there).
- */
+/* The MBS sessions of an MB-UPF that has restarted and has lost them. A broadcast MBS session is restored at the
+ * MB-UPF (TS 23.527 V18.6.0 clause 8.2.2, smf_mbs_sess_restore_n4mb()). One that cannot be restored, and a multicast
+ * one, is released locally (smf_mbs_sess_release_lost()): the subscribers are told that the broadcast MBS session has
+ * ended, every AMF that holds a context of it is told, and the TMGI/SSM become free again. */
 static void pfcp_mbs_restoration(ogs_pfcp_node_t *node)
 {
     smf_mbs_sess_t *mbs_sess = NULL, *next_mbs_sess = NULL;

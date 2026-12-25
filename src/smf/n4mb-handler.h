@@ -25,17 +25,7 @@
 extern "C" {
 #endif
 
-/*
- * TS 29.500 table 5.2.7.2-1 application-error cause, reused here from the same table
- * nmbsmf-handler.h's NMBSMF_TMGI_* constants already cite in this project.
- *
- * BUG FIX: smf_n4mb_handle_session_establishment_response()'s "No UP F-TEID" path used to send the
- * literal string "Unknown" as the ProblemDetails cause. CONTEXT_NOT_FOUND matches the
- * OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND value already returned there. The sibling "PFCP cause not
- * accepted" path had the same defect, independently fixed upstream (see _pfcp_cause_to_problem_cause()
- * in n4mb-handler.c) with a per-cause mapping more precise than a single blanket value -- kept in
- * preference to a second constant here once the two fixes collided in the same rebase.
- */
+/* Application error of TS 29.500 table 5.2.7.2-1, for an establishment that gives no UP F-TEID */
 #define N4MB_CAUSE_CONTEXT_NOT_FOUND   "CONTEXT_NOT_FOUND"
 
 uint8_t smf_n4mb_handle_session_establishment_response(
@@ -72,14 +62,14 @@ bool smf_n4mb_local_ingress_tunnel_is_valid(const ogs_tlv_octet_t *ie);
  * when the IE is malformed. */
 bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs_tlv_octet_t *octet);
 
-/* A PFCP Session Report Request of the MB-UPF for the MBS session \p mbs_sess (TS 29.244 V18.10.0 clause 5.34.2.3:
- * a Downlink Data Report, report type DLDR, "identifying the PDR(s) for which downlink packets have been received",
- * and "User plane inactivity detection and reporting for an MBS session shall be supported as specified in clause
- * 5.11", report type UPIR). Returns the cause of the Session Report Response; *offending_ie is set with a refusal.
- * Both reports serve the activation and deactivation of a multicast MBS session (clause 5.34.2.4, TS 23.247
- * clauses 7.2.5.2 and 7.2.5.3), which this MB-SMF does not implement; a broadcast session is never given a
- * User Plane Inactivity Timer or a FAR that buffers and notifies, so there is nothing to act on: the report is
- * answered and logged. */
+/* A PFCP Session Report Request of the MB-UPF for the MBS session \p mbs_sess (TS 29.244 V18.10.0 clause 5.34.2.3: a
+ * Downlink Data Report, report type DLDR, "identifying the PDR(s) for which downlink packets have been received", and
+ * "User plane inactivity detection and reporting for an MBS session shall be supported as specified in clause 5.11",
+ * report type UPIR). Returns the cause of the Session Report Response; *offending_ie is set with a refusal.
+ *
+ * [Not implemented] Jaime (UPV): the activation and the deactivation of a multicast MBS session by what the MB-UPF
+ * reports (TS 23.247 V19.3.0 clauses 7.2.5.2 and 7.2.5.3), only by the activityStatus of an Update. The MB-UPF gets no
+ * User Plane Inactivity Timer and no FAR that buffers and notifies, so both reports are answered and logged. */
 uint8_t smf_n4mb_handle_session_report_request(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie);
 

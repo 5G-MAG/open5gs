@@ -1426,11 +1426,8 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
         ogs_assert(mBS_SessionFSAIDList);
         ie->value.choice.MBS_SessionFSAIDList = mBS_SessionFSAIDList;
 
-        // 38413-h30.asn: "MBS-SessionFSAIDList ::= SEQUENCE (SIZE(1.. maxnoofMBSFSAs)) OF
-        // MBS-SessionFSAID", and "maxnoofMBSFSAs INTEGER ::= 64" -- a real, quoted bound (rule 12),
-        // not invented here. The AF-supplied list is otherwise unbounded (nothing at parse time in
-        // smf_nmbsmf_handle_mbs_session_create() enforces this either); logging and clamping rather
-        // than silently truncating or asserting mid-encode.
+        /* TS 38.413: MBS-SessionFSAIDList has 1..maxnoofMBSFSAs (64). The list of the consumer has no upper bound of
+         * its own: what does not fit is left out and logged. */
         {
             int count = 0;
             const int kMaxNgapFsaIds = 64;
@@ -1775,11 +1772,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
     ogs_assert(mbs_sess);
     ogs_assert(mbs_sess->tmgi);
 
-    // 38413-h30.asn: "MBS-QoSFlowsToBeSetupList ::= SEQUENCE (SIZE(1.. maxnoofMBSQoSFlows)) OF
-    // MBS-QoSFlowsToBeSetupItem" -- a floor of 1, not merely a ceiling. A session reaching this
-    // transfer with no QoS flow ever recorded (e.g. the AF's own Create request carried no
-    // mbsMediaComps[*].mbsQoSReq) cannot be legally encoded; fail loudly instead of emitting a
-    // list this codec's own lower bound forbids (rule 12).
+    /* TS 38.413: MBS-QoSFlowsToBeSetupList has at least one item, so a session without QoS flows cannot be encoded. */
     if (ogs_list_count(&mbs_sess->mbs_qos_flow_list) == 0) {
         ogs_error("MBS Distribution Setup Response Transfer: mbsSessionRef[%s] has no QoS flow to "
                 "report, cannot encode MBS-QoSFlowsToBeSetupList (SIZE(1..) per 38413-h30.asn)",

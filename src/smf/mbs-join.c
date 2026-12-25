@@ -66,12 +66,8 @@ bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_
 
     join = smf_mbs_join_find(mbs_sess, sess_id);
     if (!join) {
-        /* TS 23.247 cl.7.2.1.3's own leave procedure does not require a
-         * prior join to have been recorded by this SMF (e.g. a leave
-         * re-sent after this SMF already removed it, or a leave for a UE
-         * this SMF never saw join) -- a real, spec-legal ordering, not a
-         * bug. Log and return false; the caller does not treat this as
-         * fatal (rule 12: no fabricated state to paper over it). */
+        /* A leave of a UE that this SMF does not have as joined, e.g. one sent again: TS 23.247 clause 7.2.2.2 does
+         * not ask for a join before it, and the caller goes on. */
         ogs_warn("MBS Session[%d]: PDU session[%d] not recorded as joined, "
                 "ignoring leave", mbs_sess->index, sess_id);
         return false;
@@ -172,11 +168,7 @@ bool smf_ue_mbs_join_authorized(
     ogs_assert(smf_ue);
     ogs_assert(tmgi);
 
-    /* No cached UDM subscription data -- reject, do not silently allow.
-     * See this function's own header comment (mbs-join.h) and
-     * MULTICAST-IMPLEMENTATION-PLAN-2026-08-24.md's own item-10 "Slice 4
-     * scope" paragraph: the on-demand/async fetch cl.6.4.2 also permits is
-     * out of scope for this slice. */
+    /* No subscription data of the UE: rejected (see mbs-join.h) */
     if (!smf_ue->mbs_subscription_data_valid || !smf_ue->mbs_subscription_data)
         return false;
 

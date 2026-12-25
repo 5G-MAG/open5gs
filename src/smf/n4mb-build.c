@@ -174,7 +174,6 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         i++;
     }
 
-    // NOTE (borieher): For now QER is not being used
     /* Create QER */
     i = 0;
     ogs_list_for_each(&mbs_sess->pfcp.qer_list, qer) {
@@ -263,8 +262,6 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
             req->create_pdr[i].pdi.traffic_endpoint_id.len = sizeof(traffic_endpoint_id);
         }
     }
-
-    // NOTE (borieher): (O), user_plane_inactivity_timer
 
     /* MBS Session N4mb Control Information */
     req->mbs_session_n4mb_control_information.presence = 1;
@@ -411,14 +408,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     return pkbuf;
 }
 
-/*
- * BUG FIX: no N4mb Session Deletion Request builder existed at all -- this is why the UPF's MBS session
- * pool (OGS_MAX_NUM_OF_MBS_SESSIONS=20) filled up after repeated test session creation/deletion cycles
- * and never drained until process restart. The N4mb Session Deletion Request carries no mandatory IEs of
- * its own (ogs_pfcp_session_deletion_request_t is empty, same as the non-MBS
- * smf_n4_build_session_deletion_request() this mirrors) -- the SEID in the PFCP header alone identifies
- * which UPF-side session to release.
- */
+/* The PFCP Session Deletion Request has no IEs of its own: the SEID of its header names the session. */
 ogs_pkbuf_t *smf_n4mb_build_session_deletion_request(
         uint8_t type, smf_mbs_sess_t *mbs_sess)
 {

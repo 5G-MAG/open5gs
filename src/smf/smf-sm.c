@@ -888,9 +888,12 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
         case OpenAPI_service_name_nmbsmf_mbssession:
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSIONS)
-                // TS 29.532 ContextUpdate: POST /mbs-sessions/contexts/update, a fixed sub-resource of
-                // /mbs-sessions, not a session ref -- checked before the SWITCH below, which otherwise
-                // treats any non-NULL component[1] as an unknown session's own mbsSessionRef.
+                /* TS 29.532 V19.3.0 clause 6.2.3.1: /mbs-sessions/contexts/update, where "contexts" is not an
+                 * mbsSessionRef.
+                 *
+                 * [Not implemented] Jaime (UPV): ContextStatusSubscribe, ContextStatusUnsubscribe and
+                 * ContextStatusNotify, under /mbs-sessions/contexts/subscriptions: the SMF of a UE that joins reads
+                 * the MBS session context of this MB-SMF itself, and another SMF is not served. */
                 if (sbi_message.h.resource.component[1] &&
                         ogs_strcasecmp(sbi_message.h.resource.component[1],
                             OGS_SBI_RESOURCE_NAME_CONTEXTS) == 0) {
@@ -1608,10 +1611,6 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 break;
             }
 
-            /* BUG FIX: sbi_object_id (== mbs_sess->id, set by smf_sbi_old_discover_and_send() via
-             * ogs_sbi_xact_add(mbs_sess->id, ...)) was never used to look the session back up here, so
-             * the response handlers had no way to record anything against it (e.g. the mbsContextRef
-             * needed later to release the context). Mirrors the NUDM_UECM case above. */
             mbs_sess = smf_mbs_sess_find_by_id(sbi_xact->sbi_object_id);
 
             /* the AMF entry of the request is in the transaction's state (smf_sbi_old_discover_and_send()) */

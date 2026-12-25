@@ -102,9 +102,7 @@ int gsm_handle_pdu_session_establishment_request(
 
     /* TS 23.247 V18.8.0 cl.6.4.2's own proactive ("during") fetch of MBS
      * subscription data, cached on smf_ue_t for smf_ue_mbs_join_authorized()
-     * (mbs-join.h) to consult synchronously at a later join request -- see
-     * that function's own comment for the full citation and this slice's
-     * recorded scope.
+     * (mbs-join.h) to consult synchronously at a later join request.
      *
      * Fired independently of the SM Data call above and bound to NO stream
      * (NULL below): its answer is only cached and never replies on `stream`,
@@ -861,11 +859,7 @@ int gsm_handle_pdu_session_modification_request(
                 } else if (mbs_nas_session_info->operation ==
                         SMF_MBS_NAS_OPERATION_JOIN) {
                     /* TS 23.247 V18.8.0 cl.7.2.1.3 step 4's own
-                     * authorization check -- see
-                     * smf_ue_mbs_join_authorized()'s own comment (mbs-
-                     * join.h) for the verbatim citation, what it checks,
-                     * and this slice's own recorded scope (the proactive
-                     * UDM fetch only, no on-demand retry). */
+                     * authorization check */
                     bool authorized = smf_ue_mbs_join_authorized(smf_ue,
                                 &mbs_nas_session_info->tmgi, mbs_sess->ssm,
                                 mbs_sess->any_ue_ind);
@@ -965,43 +959,13 @@ int gsm_handle_pdu_session_modification_request(
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_RULES_PRESENT) &&
         !(pdu_session_modification_request->presencemask &
             OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_QOS_FLOW_DESCRIPTIONS_PRESENT)) {
-        /* MBS-only request: the Requested MBS container was present and
-         * carried no QoS rules/flow descriptions at all. The existing
-         * QoS/PFCP path below requires exactly one qos_flow_to_modify_list
-         * entry (its own `!= 1` guard further down) and would wrongly reject
-         * this as a malformed request, since no QoS flow was ever modified --
-         * this branch exists to avoid that, and to send a real N2 SM info
-         * transfer carrying the MBS Session Setup or Modify Request List IE
-         * back to the AMF on this same already-open SM context transaction
-         * (TS 23.247 V18.8.0 cl.7.2.1.3 step 5; not re-quoted here -- see
-         * MULTICAST-IMPLEMENTATION-PLAN-2026-08-24.md's own item-10 entry
-         * for the verbatim citation this was scoped against).
+        /* Joins and leaves alone, without QoS rules or QoS flow descriptions: the path below wants one QoS flow to
+         * modify and would refuse the request. The answer goes with the N2 SM information that lists the MBS sessions
+         * (TS 23.247 V18.8.0 clause 7.2.1.3 step 5).
          *
-         * NOT covered here (S12, a separate later item): a Requested MBS
-         * container combined with QoS rules/flow descriptions in the same
-         * message. That case falls through to the existing QoS/PFCP path
-         * unchanged below -- the MBS join/leave state above is still
-         * tracked, but no MBS content is relayed to the gNB for it in this
-         * pass.
-         *
-         * TS 23.247 cl.7.2.1.3 step 4 describes rejecting a single MBS
-         * Session ID's own join, via a PDU Session Modification Reject --
-         * a whole-transaction response, not a per-entry one. The primary
-         * text does not explicitly say what happens when one NAS message
-         * carries several session IDs and only one fails authorization.
-         * Design choice made here, not derived from a clause: if ANY
-         * recognized, correlated JOIN entry in this message is
-         * unauthorized, this whole PDU Session Modification Request is
-         * rejected -- no entry in it is accepted, even one that
-         * individually authorized successfully -- rather than silently
-         * dropping just the unauthorized entry and accepting the rest.
-         * This matches the existing structure immediately below, which
-         * already builds exactly one response for the whole message (a
-         * single N1/N2 pair), and avoids inventing a partial-accept shape
-         * this branch did not have before. A per-entry silent drop is
-         * equally defensible and was not chosen only because the existing
-         * code has no notion of "accept some entries, drop others" to
-         * extend. */
+         * [Implementation-defined] Jaime (UPV): step 4 rejects the join of an MBS session with a PDU Session
+         * Modification Reject, which answers the whole request, and does not say what happens to the other MBS
+         * sessions of it: one join that is not authorized rejects them all. */
         ogs_pkbuf_t *n2smbuf;
 
         if (any_join_unauthorized) {

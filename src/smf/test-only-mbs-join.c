@@ -86,18 +86,8 @@ ogs_pkbuf_t *test_only_mbs_join_decide(
     ogs_free(mcc);
     ogs_free(mnc);
 
-    /* One synthetic "multicast MBS session information" entry
-     * (smf_mbs_nas_session_info_t, mbs-nas.h -- the real struct a parsed NAS
-     * message would also produce, reused here rather than inventing a
-     * parallel one), fed to the same real NGAP transfer builder slices 3/5
-     * of this item already built and already exercise via
-     * mbs-join-relay-test.c. recognized/mbs_sess_found are both set true
-     * directly (not via smf_mbs_nas_parse_requested_mbs_container()'s own
-     * parsing, and not via gsm-handler.c's own correlation loop) because
-     * this function has already done, above, exactly what those two steps
-     * establish for a real message: a syntactically-valid TMGI+JOIN
-     * (recognized) naming a TMGI this SMF holds a live MBS Session Context
-     * for (mbs_sess_found). */
+    /* What a join request that names this TMGI gives once it is parsed and correlated with the MBS session, which the
+     * code above has done here */
     memset(&info, 0, sizeof(info));
     info.recognized = true;
     info.operation = SMF_MBS_NAS_OPERATION_JOIN;
@@ -142,24 +132,9 @@ void test_only_mbs_join_trigger(smf_sess_t *sess)
     if (!n2smbuf)
         return; /* Already logged inside test_only_mbs_join_decide() why. */
 
-    /* Same minimal N1 content slice 3 already chose for the real MBS-only
-     * join relay (gsm-handler.c's own MBS-only response branch): a PDU
-     * Session Modification Command with no QoS rule/flow description
-     * changes at all. Reasoning on whether this is appropriate to send to
-     * whatever real UE this PDU session belongs to (this file's own header
-     * requires this be stated explicitly, not silently assumed): yes --
-     * this content carries zero MBS-specific NAS IEs (all MBS content for
-     * this item lives in the N2/NGAP layer, not N1/NAS), so it is
-     * byte-for-byte the same content the real, standards-compliant MBS-only
-     * join-relay path already sends for a genuine join. A UE with no
-     * multicast join support at all (every UE in this project, today) sees
-     * an ordinary, content-free PDU Session Modification Command it already
-     * knows how to ACK -- unlike srsRAN_Project_mbs's own
-     * test_only_multicast_g_rnti bridge, which does deliver a non-standard
-     * value inside otherwise-real RRC signalling (relying on the UE simply
-     * not acting on RRC fields it does not recognise), this trigger sends
-     * nothing to the UE beyond what production code already sends for a
-     * real join. */
+    /* The PDU Session Modification Command of a join has no QoS rules or QoS flow descriptions, and here no Received
+     * MBS container either: the UE has not asked for a join. It gets a command that changes nothing, which it can
+     * acknowledge. */
     n1smbuf = gsm_build_pdu_session_modification_command(sess, 0, 0);
     ogs_assert(n1smbuf);
 

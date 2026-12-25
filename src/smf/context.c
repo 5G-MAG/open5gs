@@ -1171,9 +1171,9 @@ int smf_context_parse_config(void)
                     self.nid = ogs_strdup(nid);
                     ogs_assert(self.nid);
                 } else if (!strcmp(smf_key, "maxResponseTime")) {
-                    /* The maximum response time of a Namf_MBSBroadcast ContextCreate, which the MB-SMF "may
-                     * include" (TS 29.518 V18.14.0 cl. 5.6.2.2). No clause or documented default names a
-                     * value (rule 12), so it is the operator's: seconds, DurationSec of TS 29.571. */
+                    /* The maximum response time of a Namf_MBSBroadcast ContextCreate, which the MB-SMF "may include"
+                     * (TS 29.518 V18.14.0 clause 5.6.2.2). No clause gives a default: it is the operator's, in seconds
+                     * (DurationSec of TS 29.571). */
                     const char *value = ogs_yaml_iter_value(&smf_iter);
                     char *end = NULL;
                     long seconds = value ? strtol(value, &end, 10) : 0;
@@ -1233,9 +1233,8 @@ int smf_context_parse_config(void)
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsPolicyControl")) {
-                    /* TS 23.247 V18.8.0 cl. 7.1.1.3: "Deployment of dynamic PCC is optional." Off unless
-                     * `enabled: true`; `failureAction` (reject or allow) is required with it, no clause names a
-                     * default (rule 12). */
+                    /* TS 23.247 V18.8.0 clause 7.1.1.3: "Deployment of dynamic PCC is optional." Off unless enabled is
+                     * true; failureAction (reject or allow) is required with it, no clause gives a default. */
                     ogs_yaml_iter_t pcf_iter;
                     const char *enabled = NULL, *failure_action = NULL;
 
@@ -1259,9 +1258,9 @@ int smf_context_parse_config(void)
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsCharging")) {
-                    /* TS 29.244 V18.10.0 cl. 5.34.2.5: MBS charging is optional ("the MB-SMF may request"). Off
-                     * unless `enabled: true`; the volume threshold (octets) and the period (seconds) of the URR
-                     * are the operator's and required with it: no clause names a value (rule 12). */
+                    /* TS 29.244 V18.10.0 clause 5.34.2.5: MBS charging is optional ("the MB-SMF may request"). Off
+                     * unless enabled is true; the volume threshold (octets) and the period (seconds) of the URR are
+                     * the operator's and required with it: no clause gives a value. */
                     ogs_yaml_iter_t charging_iter;
                     const char *enabled = NULL, *volume = NULL, *period = NULL;
                     /* TS 32.279 V19.0.0 clause 5.2.1.1: "Converged charging may be performed by the MB-SMF interacting with
@@ -1326,10 +1325,9 @@ int smf_context_parse_config(void)
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "ngranRestoreDelay")) {
-                    /* TS 29.518 V18.14.0 cl. 5.6.2.5: on a report of the release required by NG-RANs "the MB-SMF
+                    /* TS 29.518 V18.14.0 clause 5.6.2.5: on a report of the release required by NG-RANs "the MB-SMF
                      * may attempt to re-establish the MBS session after some operator configurable time in these
-                     * NG-RANs". No clause or documented default names the time (rule 12): it is the operator's, in
-                     * seconds, and with none configured the MB-SMF does not re-establish the session. */
+                     * NG-RANs". In seconds; with none configured the MB-SMF does not re-establish the session. */
                     const char *value = ogs_yaml_iter_value(&smf_iter);
                     char *end = NULL;
                     long seconds = value ? strtol(value, &end, 10) : 0;
@@ -1342,10 +1340,10 @@ int smf_context_parse_config(void)
                     self.has_mbs_ngran_restore_delay = true;
                     self.mbs_ngran_restore_delay = (int)seconds;
                 } else if (!strcmp(smf_key, "mbsContextRetryDelay")) {
-                    /* TS 29.518 V18.14.0 cl. 5.6.2.2 defines no failure code for a ContextCreate that finds no NG-RAN
-                     * to carry it, so the AMF answers with the mandatory 500 (TS 29.500 table 5.2.7.1-1). When the MB-SMF
-                     * creates a context again after the AMF of the session was lost, it asks again after this time. No
-                     * clause or documented default names it (rule 12): it is the operator's, in seconds. */
+                    /* TS 29.518 V18.14.0 clause 5.6.2.2 defines no failure code for a ContextCreate that finds no
+                     * NG-RAN to carry it, so the AMF answers with the mandatory 500 (TS 29.500 table 5.2.7.1-1). When
+                     * the MB-SMF creates a context again after the AMF of the session was lost, it asks again after
+                     * this time, in seconds: no clause gives a default. */
                     const char *value = ogs_yaml_iter_value(&smf_iter);
                     char *end = NULL;
                     long seconds = value ? strtol(value, &end, 10) : 0;
@@ -1358,12 +1356,9 @@ int smf_context_parse_config(void)
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
                 } else if (!strcmp(smf_key, "mbsServiceArea")) {
-                    /* TS 29.532 V18.6.0 cl.5.3.2.2.1/5.3.2.3.1 step 2b: this MB-SMF instance's own
-                     * configured coverage, used by smf_mbs_service_area_reduce(). No clause,
-                     * config option or documented default exists for this (rule 12); this key
-                     * itself is what defines it. TAI list only, mirroring the AMF's own tai config
-                     * shape (plmn_id/mcc,mnc + tac), not the compact tai0/1/2 range encoding that
-                     * config uses -- this is a plain coverage declaration, not a NAS TAI list IE. */
+                    /* The service area of this MB-SMF (TS 29.532 V18.6.0 clauses 5.3.2.2.1 and 5.3.2.3.1 step 2b,
+                     * smf_mbs_service_area_reduce()): a list of TAIs, with plmn_id and tac as the tai of the AMF,
+                     * without its ranges */
                     ogs_yaml_iter_t area_iter;
                     ogs_yaml_iter_recurse(&smf_iter, &area_iter);
                     while (ogs_yaml_iter_next(&area_iter)) {
@@ -1510,26 +1505,8 @@ int smf_context_parse_config(void)
                                             plmn_id,
                                         atoi(mcc), atoi(mnc), strlen(mnc));
 
-                                /* UNCOMMITTED, TEST-ONLY: pre-register this
-                                 * configured TMGI in tmgi_list, exactly as a
-                                 * real Nmbsmf_TMGI Allocate would (see
-                                 * smf_tmgi_add()/smf_tmgi_allocate() below).
-                                 * Without this, no AF can ever create a real
-                                 * smf_mbs_sess_t carrying this exact,
-                                 * config-fixed TMGI: nmbsmf-handler.c's own
-                                 * "already allocated" Create path requires
-                                 * the TMGI to already be in tmgi_list via
-                                 * smf_tmgi_find_by_tmgi(), which nothing
-                                 * populates for a value fixed in config
-                                 * before this process starts, and Create's
-                                 * other path (tmgi_alloc_req=true) always
-                                 * allocates a fresh *random* value
-                                 * (smf_tmgi_gen_random_mbs_service_id(),
-                                 * ogs_random32()) that can never match a
-                                 * value chosen in advance. Found live while
-                                 * attempting an end-to-end run of this same
-                                 * test-only bridge; reported, not committed,
-                                 * per this project's own rule 5/9. */
+                                /* The TMGI is allocated here: a Create only takes a TMGI that Nmbsmf_TMGI has
+                                 * allocated, and that service picks its own. */
                                 {
                                     ogs_tmgi_t *test_only_tmgi =
                                         smf_tmgi_add();
@@ -4829,35 +4806,12 @@ void smf_tmgi_deallocate(ogs_tmgi_t *tmgi) {
     smf_tmgi_remove(tmgi);
 }
 
-// Deallocates every TMGI not currently referenced by a live MBS session, skipping rather than freeing any
-// that are; see smf_mbs_sess_find_by_tmgi() for why that check matters. Mirrors smf_tmgi_remove_all() above
-// with that one guard added.
-//
-// NOTE: currently uncalled. TS 29.532's table marks tmgi-list Mandatory for the Deallocate operation, and
-// the prose does not license omitting it, so "deallocate all" there means enumerating every TMGI in the
-// list rather than sending none. Kept rather than removed (rule 14): it is a correct primitive for a real
-// concept, a genuine "deallocate every TMGI I hold" operation such as an admin or reset path, just not one
-// reachable through that SBI operation.
-void smf_tmgi_deallocate_all(void)
-{
-    ogs_tmgi_t *tmgi = NULL, *next = NULL;
-
-    ogs_list_for_each_safe(&self.tmgi_list, next, tmgi) {
-        if (smf_mbs_sess_find_by_tmgi(tmgi)) {
-            ogs_warn("TMGI Deallocate (all): skipping TMGI still in use by an MBS session");
-            continue;
-        }
-        smf_tmgi_remove(tmgi);
-    }
-}
-
 // An expired TMGI is not a live allocation. TS 29.532 V18.6.0, clause 6.1.7.3, table 6.1.7.3-1,
 // row UNKNOWN_TMGI: "The requested TMGI Allocate or TMGI Deallocate service operation failed,
 // because requested TMGI expired or cannot be found." The expiration time generated here, returned
 // to the consumer and carried over N4mb was otherwise never read back, so nothing in this SMF could
 // tell an expired TMGI from a live one and every allocation was held for the process's lifetime.
-// Skips any TMGI a live MBS session still references, for the reason smf_tmgi_deallocate_all()
-// gives. Returns the number reclaimed.
+// Skips any TMGI a live MBS session still references. Returns the number reclaimed.
 int smf_tmgi_reclaim_expired(void)
 {
     ogs_tmgi_t *tmgi = NULL, *next = NULL;
@@ -6555,26 +6509,19 @@ static bool smf_mbs_sess_service_areas_overlap(smf_mbs_sess_t *a, smf_mbs_sess_t
     return false;
 }
 
-/* TS 29.532 V18.6.0 clause 5.3.2.2.1 (Create) and clause 5.3.2.3.1 (Update), step 2b, quoted without
- * elision: "If the MBS service area received in the request cannot be entirely covered by the MB-SMF
- * service area, the MB-SMF shall reduce the MBS service area to be within the MB-SMF service area and
- * continue the Update service operation using the reduced MBS service area."  The reduced area is then
- * reported in the redMbsServArea attribute.  The MB-SMF service area is this MB-SMF
- * instance's own configured coverage (smf.yaml mbs.serviceArea, self.mbs_service_area below) -- no
- * clause, config option or documented default names what an unconfigured MB-SMF's own coverage is
- * (rule 12), so absent configuration means no restriction: every requested TAI is accepted
- * unreduced, exactly as before this option existed.
+/* TS 29.532 V18.6.0 clause 5.3.2.2.1 (Create) and clause 5.3.2.3.1 (Update), step 2b: "If the MBS service area
+ * received in the request cannot be entirely covered by the MB-SMF service area, the MB-SMF shall reduce the MBS
+ * service area to be within the MB-SMF service area and continue the Update service operation using the reduced MBS
+ * service area." The reduced area is reported in redMbsServArea. The MB-SMF service area is the one of the
+ * configuration (smf.mbsServiceArea.taiList); without one, nothing is restricted.
  *
- * Coverage is a TAI list (smf.yaml mbsServiceArea.taiList): no configuration of cells exists. An NcgiTai of the
- * requested area (TS 29.571 NcgiTai: "tai" and "cellList") names the TAI its cells belong to, so a cell list is within
- * the coverage when its TAI is: an NcgiTai whose TAI is outside is left out with its cells, one whose TAI is inside
- * keeps all its cells. A coverage with no tai_list, or none configured, restricts nothing.
+ * It is a TAI list. An NcgiTai of the requested area (TS 29.571 NcgiTai: "tai" and "cellList") names the TAI its cells
+ * belong to, so a cell list is within the service area when its TAI is: an NcgiTai whose TAI is outside is left out
+ * with its cells, one whose TAI is inside keeps all its cells.
  *
- * Returns true only if `requested` carries at least one TAI, or one NcgiTai, outside the configured coverage, and in
- * that case allocates *reduced (caller frees with ogs_mbs_service_area_free()) containing exactly the requested TAIs
- * and NcgiTai that are within it. Returns false, leaving *reduced untouched, if unconfigured, if `requested` has
- * neither list, or if all of it is already covered.
- */
+ * Returns true only if \p requested has a TAI, or an NcgiTai, outside the service area, and then allocates \p reduced
+ * (ogs_mbs_service_area_free()) with exactly the TAIs and NcgiTai that are within it. Otherwise \p reduced is not
+ * touched. */
 bool smf_mbs_service_area_is_empty(const ogs_mbs_service_area_t *area)
 {
     return !area || ((!area->tai_list || ogs_list_count(area->tai_list) == 0) &&
