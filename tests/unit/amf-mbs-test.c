@@ -969,6 +969,38 @@ static void test_store_n2_container(void)
     ogs_pkbuf_free(b);
 }
 
+/* A service area of TAIs of PLMN 999/70 with the given TACs (up to 4) */
+static ogs_mbs_service_area_t *area_of(int n, const uint32_t *tacs)
+{
+    ogs_mbs_service_area_t *area = ogs_calloc(1, sizeof(*area));
+    int i;
+
+    area->tai_list = ogs_calloc(1, sizeof(*area->tai_list));
+    ogs_list_init(area->tai_list);
+    for (i = 0; i < n; i++) {
+        ogs_tai_t *tai = ogs_calloc(1, sizeof(*tai));
+
+        ogs_plmn_id_build(&tai->plmn_id, 999, 70, 2);
+        tai->tac = ogs_msprintf("%06x", tacs[i]);
+        ogs_list_add(area->tai_list, tai);
+    }
+    return area;
+}
+
+/* a gNB that completed NG Setup and serves the given TACs of PLMN 999/70 */
+static void gnb_serves(amf_gnb_t *gnb, int n, const uint32_t *tacs)
+{
+    int i;
+
+    gnb->state.ng_setup_success = true;
+    gnb->num_of_supported_ta_list = n;
+    for (i = 0; i < n; i++) {
+        gnb->supported_ta_list[i].tac.v = tacs[i];
+        gnb->supported_ta_list[i].num_of_bplmn_list = 1;
+        ogs_plmn_id_build(&gnb->supported_ta_list[i].bplmn_list[0].plmn_id, 999, 70, 2);
+    }
+}
+
 /* The GlobalRanNodeId item of a gNB, as a ranIdList carries it */
 static OpenAPI_global_ran_node_id_t *ran_id_of(const char *gnb_value, int bit_length)
 {
@@ -1007,17 +1039,22 @@ static void free_involved(amf_mbs_context_t *ctx)
 static void test_update_action_ran_id_list(void)
 {
     amf_gnb_t *gnb1 = make_gnb(0x100, 22), *gnb2 = make_gnb(0x200, 22), *down = make_gnb(0x300, 22);
+    static const uint32_t t1[] = { 1 };
     amf_mbs_context_t ctx = make_context();
     amf_mbs_update_plan_t plan;
     OpenAPI_list_t *list = OpenAPI_list_create();
 
     ogs_list_init(&ctx.involved_gnb_list);
     gnb1->id = 1; gnb2->id = 2; down->id = 3;
-    gnb1->state.ng_setup_success = true;
-    gnb2->state.ng_setup_success = true;
+    gnb_serves(gnb1, 1, t1);
+    gnb_serves(gnb2, 1, t1);
+    gnb_serves(down, 1, t1);
+    down->state.ng_setup_success = false;
+    ctx.mbs_service_area = area_of(1, t1);
 
     /* no ranIdList: every node that takes the session is modified; one that has not completed NG Setup is not reached */
     memset(&plan, 0, sizeof(plan));
+    plan.old_area = ctx.mbs_service_area;
     CHECK(amf_namf_mbs_update_action(&ctx, gnb1, &plan) == AMF_MBS_UPDATE_MODIFY);
     CHECK(amf_namf_mbs_update_action(&ctx, gnb2, &plan) == AMF_MBS_UPDATE_MODIFY);
     CHECK(amf_namf_mbs_update_action(&ctx, down, &plan) == AMF_MBS_UPDATE_SKIP);
@@ -1048,6 +1085,7 @@ static void test_update_action_ran_id_list(void)
 
     free_ran_id_list(list);
     free_involved(&ctx);
+    ogs_mbs_service_area_free(ctx.mbs_service_area);
     ogs_free(gnb1);
     ogs_free(gnb2);
     ogs_free(down);
@@ -1101,38 +1139,6 @@ static void test_context_update_req_data_no_ngap_signalling_ind(void)
     cJSON_Delete(json);
     CHECK(parsed == NULL);
     if (parsed) OpenAPI_context_update_req_data_free(parsed);
-}
-
-/* A service area of TAIs of PLMN 999/70 with the given TACs (up to 4) */
-static ogs_mbs_service_area_t *area_of(int n, const uint32_t *tacs)
-{
-    ogs_mbs_service_area_t *area = ogs_calloc(1, sizeof(*area));
-    int i;
-
-    area->tai_list = ogs_calloc(1, sizeof(*area->tai_list));
-    ogs_list_init(area->tai_list);
-    for (i = 0; i < n; i++) {
-        ogs_tai_t *tai = ogs_calloc(1, sizeof(*tai));
-
-        ogs_plmn_id_build(&tai->plmn_id, 999, 70, 2);
-        tai->tac = ogs_msprintf("%06x", tacs[i]);
-        ogs_list_add(area->tai_list, tai);
-    }
-    return area;
-}
-
-/* a gNB that completed NG Setup and serves the given TACs of PLMN 999/70 */
-static void gnb_serves(amf_gnb_t *gnb, int n, const uint32_t *tacs)
-{
-    int i;
-
-    gnb->state.ng_setup_success = true;
-    gnb->num_of_supported_ta_list = n;
-    for (i = 0; i < n; i++) {
-        gnb->supported_ta_list[i].tac.v = tacs[i];
-        gnb->supported_ta_list[i].num_of_bplmn_list = 1;
-        ogs_plmn_id_build(&gnb->supported_ta_list[i].bplmn_list[0].plmn_id, 999, 70, 2);
-    }
 }
 
 /* A service area of cells only: one NCGI TAI per given TAC (PLMN 999/70), each with one cell */
@@ -1224,10 +1230,6 @@ static void test_update_action_enters_area(void)
     /* an update that does not change the area: nobody enters */
     plan.old_area = new_area;
     plan.n2_info_unchanged = false;
-    CHECK(amf_namf_mbs_update_action(&ctx, b, &plan) == AMF_MBS_UPDATE_MODIFY);
-
-    /* an old area that cannot be told by TAI (none): nobody is taken to enter */
-    plan.old_area = NULL;
     CHECK(amf_namf_mbs_update_action(&ctx, b, &plan) == AMF_MBS_UPDATE_MODIFY);
 
     ctx.mbs_service_area = NULL;
@@ -1333,12 +1335,6 @@ static void test_update_action_info_unchanged(void)
     plan.old_area = new_area;
     CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
     CHECK(amf_namf_mbs_update_action(&ctx, c, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
-
-    /* an area that cannot be told by TAI (no TAI list): every node that takes the session is affected */
-    ctx.mbs_service_area = ogs_calloc(1, sizeof(*ctx.mbs_service_area));
-    plan.old_area = old_area;
-    CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_MODIFY);
-    ogs_free(ctx.mbs_service_area);
 
     ctx.mbs_service_area = NULL;
     ogs_mbs_service_area_free(new_area);
@@ -2434,7 +2430,8 @@ static void test_service_area_bounds(void)
     memset(&tai_b, 0, sizeof(tai_b));
     memset(&info, 0, sizeof(info));
     CHECK(amf_namf_service_area_is_valid(NULL));
-    CHECK(amf_namf_service_area_is_valid(&area));
+    /* TS 29.571 V19.8.0 clause 5.9.4.4: "At least one of the ncgiList IE and taiList IE shall be present." */
+    CHECK(!amf_namf_service_area_is_valid(&area));
 
     for (i = 0; i < 1024; i++)
         OpenAPI_list_add(tais, &dummy);

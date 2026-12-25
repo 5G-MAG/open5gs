@@ -2293,7 +2293,7 @@ static bool amf_namf_area_names_tais(const ogs_mbs_service_area_t *area)
 }
 
 /*
- * Whether \p gnb serves one of the TAIs of \p area, or \p area does not narrow the choice (none given). The TAIs are those
+ * Whether \p gnb serves one of the TAIs of \p area. The TAIs are those
  * of the TAI list and those that come with the cells of the NCGI TAI list: TS 23.247 V19.3.0 clause 6.21, NOTE 2: "the MB-SMF
  * selects the AMF based on TAIs, and the AMF also selects NG-RAN nodes in the same manner. (Cell IDs are provided together with
  * related TAIs to enable this selection)."
@@ -2303,8 +2303,8 @@ static bool amf_namf_gnb_serves_tai_list(const amf_gnb_t *gnb, const ogs_mbs_ser
     ogs_tai_t *tai = NULL;
     ogs_ncgi_tai_t *ncgi_tai = NULL;
 
-    if (!amf_namf_area_names_tais(area))
-        return true;
+    if (!area)
+        return false;
 
     if (area->tai_list) {
         ogs_list_for_each(area->tai_list, tai) {
@@ -2402,10 +2402,10 @@ static bool amf_namf_gnb_affected_by_area_change(const amf_gnb_t *gnb,
 /*
  * Whether an MBS session's setup or modification goes to \p gnb. TS 23.247 V18.8.0 cl. 7.3.1 step 3: "The AMF transfers
  * the MBS Session Resource Setup Request message ... to all NG-RANs which support MBS in the MBS service area."
- * A gNB that has not completed NG Setup is not reachable for non-UE signalling. When the stored service area carries
- * TAIs (in its TAI list or with the cells of its NCGI TAI list), the gNB must serve one of them. A service area without
- * TAIs does not narrow the choice here. NOT IMPLEMENTED: whether the gNB supports MBS (no NGAP indication of it is held),
- * matching of the cells themselves.
+ * A gNB that has not completed NG Setup is not reachable for non-UE signalling. The others must serve one of the TAIs of
+ * the service area (in its TAI list or with the cells of its NCGI TAI list). One that serves the TAI of a cell and does not
+ * have the cell answers with a failure (TS 38.413 V19.4.0 clause 8.17.1.3).
+ * NOT IMPLEMENTED: whether the gNB supports MBS (no NGAP indication of it is held).
  */
 static bool amf_gnb_takes_mbs_session(amf_gnb_t *gnb, amf_mbs_context_t *mbs_context)
 {
@@ -2564,7 +2564,9 @@ void amf_namf_handle_mbs_broadcast_response_timeout(uint32_t mbs_context_index)
  * 0..<maxnoofCellsforMBS>" with "maxnoofCellsforMBS | Maximum no. of cells allowed within one MBS Service Area. Value is 8192."
  * and "MBS Service Area TAI List ... 0..<maxnoofTAIforMBS>" with "maxnoofTAIforMBS | Maximum no. of TAs allowed within one MBS
  * Service Area. Value is 1024." (the ASN.1 types are SEQUENCE (SIZE(1.. maxnoofCellsforMBS)) OF NR-CGI and
- * SEQUENCE (SIZE(1.. maxnoofTAIforMBS)) OF TAI). An area that does not is refused, not left to the encoder.
+ * SEQUENCE (SIZE(1.. maxnoofTAIforMBS)) OF TAI). An area that does not is refused, not left to the encoder. So is one that
+ * names no place, with which no NG-RAN node can be chosen (TS 29.571 V19.8.0 clause 5.9.4.4: "At least one of the ncgiList IE
+ * and taiList IE shall be present.").
  */
 bool amf_namf_service_area_is_valid(const OpenAPI_mbs_service_area_t *area)
 {
@@ -2586,7 +2588,7 @@ bool amf_namf_service_area_is_valid(const OpenAPI_mbs_service_area_t *area)
         }
     }
 
-    return cells <= 8192;
+    return cells <= 8192 && (cells > 0 || (area->tai_list && area->tai_list->count > 0));
 }
 
 /*
@@ -2798,10 +2800,10 @@ int amf_namf_handle_mbs_broadcast_context_create(
     }
 
     if (!amf_namf_service_area_is_valid(ContextCreateReqData->mbs_service_area)) {
-        ogs_error("MBS Broadcast ContextCreate: mbsServiceArea has more than 1024 TAIs or 8192 cells");
+        ogs_error("MBS Broadcast ContextCreate: mbsServiceArea has no TAI nor cell, or more than 1024 TAIs or 8192 cells");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             recvmsg, "Bad Request",
-            "Requested MBS Broadcast ContextCreate failed, [mbsServiceArea] holds more than 1024 TAIs or 8192 cells", NULL);
+            "Requested MBS Broadcast ContextCreate failed, [mbsServiceArea] must hold 1 to 1024 TAIs or 1 to 8192 cells", NULL);
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -2811,7 +2813,8 @@ int amf_namf_handle_mbs_broadcast_context_create(
         ogs_error("MBS Broadcast ContextCreate: mbsServiceAreaInfoList is not valid");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             recvmsg, "Bad Request",
-            "Requested MBS Broadcast ContextCreate failed, [mbsServiceAreaInfoList] must hold 1 to 256 entries with distinct Area Session IDs", NULL);
+            "Requested MBS Broadcast ContextCreate failed, [mbsServiceAreaInfoList] must hold 1 to 256 entries with distinct "
+            "Area Session IDs and an area each", NULL);
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -2884,9 +2887,6 @@ int amf_namf_handle_mbs_broadcast_context_create(
 
     if (ContextCreateReqData->mbs_service_area) {
         amf_namf_parse_mbs_service_area(&mbs_context->mbs_service_area, ContextCreateReqData->mbs_service_area);
-        if (!mbs_context->mbs_service_area)
-            ogs_warn("MBS Broadcast ContextCreate: mbsServiceArea carried neither a TAI nor an NCGI; "
-                    "NGAP will fall back to all connected gNBs");
     } else if (ContextCreateReqData->mbs_service_area_info_list) {
                 // TS 29.518 V18.14.0 cl. 5.6.2.2 lists, among the content of the POST request, "list of Area Session ID and
                 // related MBS service area, for a Location dependent broadcast MBS service". Every entry is kept (the
@@ -3277,10 +3277,10 @@ int amf_namf_handle_mbs_broadcast_context_update(
         goto cleanup;
     }
     if (!amf_namf_service_area_is_valid(ContextUpdateReqData->mbs_service_area)) {
-        ogs_error("MBS Broadcast ContextUpdate: mbsServiceArea has more than 1024 TAIs or 8192 cells");
+        ogs_error("MBS Broadcast ContextUpdate: mbsServiceArea has no TAI nor cell, or more than 1024 TAIs or 8192 cells");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             recvmsg, "Bad Request",
-            "Requested MBS Broadcast ContextUpdate failed, [mbsServiceArea] holds more than 1024 TAIs or 8192 cells", NULL);
+            "Requested MBS Broadcast ContextUpdate failed, [mbsServiceArea] must hold 1 to 1024 TAIs or 1 to 8192 cells", NULL);
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -3290,7 +3290,8 @@ int amf_namf_handle_mbs_broadcast_context_update(
         ogs_error("MBS Broadcast ContextUpdate: mbsServiceAreaInfoList is not valid");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             recvmsg, "Bad Request",
-            "Requested MBS Broadcast ContextUpdate failed, [mbsServiceAreaInfoList] must hold 1 to 256 entries with distinct Area Session IDs", NULL);
+            "Requested MBS Broadcast ContextUpdate failed, [mbsServiceAreaInfoList] must hold 1 to 256 entries with distinct "
+            "Area Session IDs and an area each", NULL);
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -3305,26 +3306,14 @@ int amf_namf_handle_mbs_broadcast_context_update(
         ContextUpdateReqData->mbs_service_area_info_list;
 
         // The service area this Update carries is parsed here and applied only once the request has been accepted
-        // (see the apply below): an update that is refused leaves the service area as it was. Without it
-        // ngap_build_broadcast_session_modification_request() has nothing real to send and falls back to every
-        // connected gNB's own TAI. This Update's mbsServiceArea replaces whatever ContextCreate stored, being
-        // this update's authoritative value.
+        // (see the apply below): an update that is refused leaves the service area as it was.
     if (ContextUpdateReqData->mbs_service_area) {
         amf_namf_parse_mbs_service_area(&new_area, ContextUpdateReqData->mbs_service_area);
-        if (!new_area)
-            ogs_warn("MBS Broadcast ContextUpdate: mbsServiceArea carried neither a TAI nor an NCGI; "
-                    "the service area becomes one that names none");
-    } else if (has_service_area && ContextUpdateReqData->mbs_service_area_info_list &&
-            ContextUpdateReqData->mbs_service_area_info_list->count > 0) {
+    } else if (ContextUpdateReqData->mbs_service_area_info_list) {
                 // mbsServiceAreaInfoList replaces the Area Session IDs and their areas (TS 29.518 V18.14.0 cl. 5.6.2.3:
                 // "updated list of Area Session ID and related MBS service area, for a Location dependent broadcast MBS
                 // session."), as ContextCreate takes the list; it was validated above.
         amf_namf_parse_area_info_list(ContextUpdateReqData->mbs_service_area_info_list, &new_items, &new_area);
-    } else if (has_service_area) {
-        // mbsServiceAreaInfoList present but empty -- genuinely nothing to apply, distinct from the
-        // real forwarding case just above.
-        ogs_warn("MBS Broadcast ContextUpdate: request's mbsServiceAreaInfoList carried no entries; "
-                "NGAP will use whatever service area was previously stored, or fall back further");
     }
 
     // n2MbsSmInfo (O): grab the transfer IE from the multipart message, same lookup as ContextCreate's own.

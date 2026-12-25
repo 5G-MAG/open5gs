@@ -1693,6 +1693,14 @@ static amf_gnb_t *add_serving_gnb(uint32_t gnb_id, uint16_t port, uint32_t tac)
     return gnb;
 }
 
+static void remove_broadcast_contexts(void)
+{
+    amf_mbs_context_t *ctx, *next;
+
+    ogs_list_for_each_safe(&amf_self()->amf_mbs_context_list, next, ctx)
+        amf_mbs_context_remove(ctx);
+}
+
 typedef enum {
     BC_SETUP_RESPONSE, BC_SETUP_FAILURE, BC_MODIFICATION_RESPONSE, BC_MODIFICATION_FAILURE, BC_RELEASE_RESPONSE,
 } bc_answer_e;
@@ -1800,6 +1808,47 @@ static void test_context_create_is_answered_by_the_first_success(void)
     amf_gnb_remove(b);
 }
 
+/* TS 29.571 V19.8.0 clause 5.9.4.4: "At least one of the ncgiList IE and taiList IE shall be present." An area of cells alone
+ * is for the NG-RAN nodes that serve the TAI of one of them (clause 5.9.4.5: "These cells pertain to the TAI indicated in the
+ * tai IE."), and one that names no place for none, not for every node. */
+static void test_area_without_tai_list(void)
+{
+    static const char *const no_place[] = {
+        "\"mbsServiceArea\":{}",
+        "\"mbsServiceArea\":{\"taiList\":[]}",
+        "\"mbsServiceArea\":{\"ncgiList\":[]}",
+        "\"mbsServiceArea\":{\"intendedServAreaList\":[\"AAAA\"]}",
+        "\"mbsServiceAreaInfoList\":[{\"areaSessionId\":1,\"mbsServiceArea\":{}}]",
+    };
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2);
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(no_place); i++) {
+        bc_start();
+        CHECK(bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, no_place[i]) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+        CHECK(num_bc_sent == 0 && ogs_list_empty(&amf_self()->amf_mbs_context_list));
+    }
+
+    bc_start();
+    CHECK(bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL,
+                "\"mbsServiceArea\":{\"ncgiList\":[{\"tai\":" BC_TAI("000002") ",\"cellList\":["
+                "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"nrCellId\":\"000800001\"}]}]}") == 0);
+    CHECK(num_bc_sent == 1 && bc_sent[0].gnb == b);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+
+    num_bc_sent = 0;
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(no_place); i++)
+        CHECK(bc_request(i + 1, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE, no_place[i]) ==
+                OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(num_bc_sent == 0);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
 /* TS 29.518 V19.8.0 clause 5.6.2.3: "If the AMF received the NG-RAN responses from all involved NG-RAN(s), the AMF shall
  * include an indication of completion of the operation in all NG-RANs." The responses are those to the operation: a node
  * that answers the Setup of the ContextCreate when the ContextUpdate has already been sent does not answer the update. What
@@ -1894,7 +1943,7 @@ static void test_lost_node_completes_every_operation(void)
     CHECK(bc_notified[1].operation_status == OpenAPI_operation_status_MBS_SESSION_UPDATE_COMPLETE);
 
     bc_recording = false;
-    amf_mbs_context_remove(ogs_list_first(&amf_self()->amf_mbs_context_list));
+    remove_broadcast_contexts();
     amf_gnb_remove(a);
     amf_gnb_remove(b);
 }
@@ -1938,6 +1987,7 @@ int main(void)
     test_n2_message_transfer_response_waits_for_the_ran();
     test_method_not_taken_by_an_mbs_broadcast_resource();
     test_context_create_is_answered_by_the_first_success();
+    test_area_without_tai_list();
     test_late_setup_response_is_not_the_answer_to_the_update();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_lost_node_completes_every_operation();
