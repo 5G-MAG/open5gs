@@ -629,6 +629,11 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
         if (!mbs_sess)
             continue;
         if (info->operation == SMF_MBS_NAS_OPERATION_JOIN) {
+            smf_mbs_sess_t *joined = smf_mbs_sess_find_joined_by_tmgi(&info->tmgi, sess->id);
+
+            /* one part of a location dependent MBS session at a time */
+            if (joined && joined != mbs_sess)
+                smf_mbs_sess_remove_joined_ue(joined, sess->id);
             smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
             ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
                     smf_ue->supi, sess->psi, mbs_sess->index);

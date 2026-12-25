@@ -64,6 +64,8 @@ void smf_mbs_send_activation_n2_transfer(
 /* The joined UEs of a multicast MBS session that is activated: step 3 for those with a deactivated user plane (TS
  * 23.247 V19.3.0 clause 7.2.5.2) */
 void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess);
+/* After a handover, tells the NG-RAN the new Area Session ID of the MBS sessions of \p sess, if any changed */
+void smf_mbs_send_area_session_changes(smf_sess_t *sess);
 /* PDU Session Modification of every UE joined to a multicast MBS session whose MBS service area was updated (TS 23.247
  * V19.3.0 clause 7.2.6 step 12) */
 void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess);

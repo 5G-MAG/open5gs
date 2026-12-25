@@ -1137,6 +1137,7 @@ int ngap_handle_path_switch_request_transfer(
 
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
+            smf_mbs_send_area_session_changes(sess);
         }
     }
 

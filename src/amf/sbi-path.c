@@ -674,6 +674,7 @@ void amf_sbi_send_activating_session(
 
     memset(&param, 0, sizeof(param));
     param.upCnxState = OpenAPI_up_cnx_state_ACTIVATING;
+    param.ue_location = true;
 
     r = amf_sess_sbi_discover_and_send(
             OpenAPI_service_name_nsmf_pdusession, NULL,
@@ -1160,7 +1161,7 @@ bool amf_sess_have_session_release_pending(amf_sess_t *sess)
 }
 
 static void send_ue_reachability_info_notify(
-        ogs_sbi_client_t *client, char *notify_uri, char *reachable_supi, OpenAPI_list_t *unreachable_ue_list)
+        ogs_sbi_client_t *client, char *notify_uri, amf_ue_t *reachable_ue, OpenAPI_list_t *unreachable_ue_list)
 {
     ogs_sbi_request_t *request = NULL;
 
@@ -1171,7 +1172,7 @@ static void send_ue_reachability_info_notify(
         return;
     }
 
-    request = amf_namf_mt_build_ue_reachability_info_notify(notify_uri, reachable_supi, unreachable_ue_list);
+    request = amf_namf_mt_build_ue_reachability_info_notify(notify_uri, reachable_ue, unreachable_ue_list);
     if (!request) {
         ogs_error("amf_namf_mt_build_ue_reachability_info_notify() failed");
         return;
@@ -1195,7 +1196,7 @@ void amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue)
         ogs_error("UEReachabilityInfoNotify: UE has no SUPI, not sent");
     else
         ogs_list_for_each(&amf_ue->mbs_reachability_list, reachability)
-            send_ue_reachability_info_notify(reachability->client, reachability->notify_uri, amf_ue->supi, NULL);
+            send_ue_reachability_info_notify(reachability->client, reachability->notify_uri, amf_ue, NULL);
 
     amf_ue_remove_all_mbs_reachability(amf_ue);
 }

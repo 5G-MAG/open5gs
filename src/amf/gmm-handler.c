@@ -1693,6 +1693,8 @@ int gmm_handle_ul_nas_transport(ran_ue_t *ran_ue, amf_ue_t *amf_ue,
                 memset(&param, 0, sizeof(param));
                 param.n1smbuf = sess->payload_container;
 
+                param.ue_location = true;
+
                 r = amf_sess_sbi_discover_and_send(
                         OpenAPI_service_name_nsmf_pdusession, NULL,
                         amf_nsmf_pdusession_build_update_sm_context,

@@ -904,6 +904,57 @@ void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess)
         ogs_expect(smf_sbi_send_enable_group_reachability(mbs_sess) == 0);
 }
 
+/* The PDU Session Resource Modify Request Transfer that names an MBS session that the UE already joined */
+static ogs_pkbuf_t *joined_mbs_session_modify_transfer(const smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_nas_session_info_t info;
+    ogs_list_t mbs_list;
+    ogs_pkbuf_t *n2smbuf = NULL;
+
+    memset(&info, 0, sizeof(info));
+    info.recognized = true;
+    info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+    info.mbs_sess_found = true;
+    info.accepted = true;
+    info.tmgi = *mbs_sess->tmgi;
+    info.has_area_session_id = mbs_sess->location_dependent;
+    info.area_session_id = mbs_sess->area_session_id;
+    ogs_list_init(&mbs_list);
+    ogs_list_add(&mbs_list, &info.lnode);
+
+    n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(&mbs_list);
+    ogs_assert(n2smbuf);
+    return n2smbuf;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.3: "If the target NG-RAN node support MBS after the completion of the handover procedure,
+ * the SMF provides the MBS session related information including the new Area session ID to NG-RAN via the PDU Session
+ * Modification procedure." A node without MBS ignores it. */
+void smf_mbs_send_area_session_changes(smf_sess_t *sess)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(sess);
+
+    if (!sess->mbs_area_session_changed)
+        return;
+    sess->mbs_area_session_changed = false;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        smf_n1_n2_message_transfer_param_t param;
+
+        if (!mbs_sess->location_dependent || !mbs_sess->tmgi || !smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
+            continue;
+
+        memset(&param, 0, sizeof(param));
+        param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
+        param.n2smbuf = joined_mbs_session_modify_transfer(mbs_sess);
+        ogs_info("[%d] MBS Session[%d]: Area Session ID [%d] sent after the handover", sess->psi, mbs_sess->index,
+                mbs_sess->area_session_id);
+        smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+    }
+}
+
 /* For step 12, TS 23.247 V19.3.0 clause 7.2.6: "Towards the UE, the SMF provides the MBS service area in N1 SM
  * container to the UE." The N2 SM information names the multicast MBS session: the MBS Session Setup or Modify Request
  * Item has no area (TS 38.413 V19.4.0 clause 9.3.1.212), which the NG-RAN has from steps 3 to 7. The UEs stay joined
@@ -917,8 +968,6 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
 
     ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
         smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
-        smf_mbs_nas_session_info_t info;
-        ogs_list_t mbs_list;
         smf_n1_n2_message_transfer_param_t param;
 
         if (!sess)
@@ -933,18 +982,7 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
             return;
         }
 
-        memset(&info, 0, sizeof(info));
-        info.recognized = true;
-        info.operation = SMF_MBS_NAS_OPERATION_JOIN;
-        info.mbs_sess_found = true;
-        info.accepted = true;
-        info.tmgi = *mbs_sess->tmgi;
-        info.has_area_session_id = mbs_sess->location_dependent;
-        info.area_session_id = mbs_sess->area_session_id;
-        ogs_list_init(&mbs_list);
-        ogs_list_add(&mbs_list, &info.lnode);
-        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(&mbs_list);
-        ogs_assert(param.n2smbuf);
+        param.n2smbuf = joined_mbs_session_modify_transfer(mbs_sess);
 
         ogs_info("[%d] MBS service area update: PDU Session Modification sent", sess->psi);
         smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
@@ -1042,6 +1080,32 @@ void smf_namf_mt_handle_enable_group_reachability_response(
     }
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.4.2.4: "SMF checks whether the UE is in or out of the MBS service area based on the change
+ * notification or UE location information included in Nsmf_PDUSession_UpdateSMContext Request or
+ * Namf_MT_UEReachabilityInfoNotify message." A UE that came back in another part of the MBS session is activated in it. */
+static void activate_reachable_ues(smf_mbs_sess_t *mbs_sess, OpenAPI_reachable_ue_info_t *info)
+{
+    OpenAPI_nr_location_t *NrLocation = info->user_location ? info->user_location->nr_location : NULL;
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(info->ue_list, node) {
+        smf_ue_t *smf_ue = node->data ? smf_ue_find_by_supi(node->data) : NULL;
+        smf_sess_t *sess = NULL;
+        smf_mbs_sess_t *part = NULL;
+
+        if (!smf_ue || !NrLocation)
+            continue;
+        ogs_list_for_each(&smf_ue->sess_list, sess) {
+            smf_sess_set_location(sess, NrLocation);
+            if (mbs_sess->tmgi)
+                part = smf_mbs_sess_find_joined_by_tmgi(mbs_sess->tmgi, sess->id);
+            if (part && part != mbs_sess)
+                smf_mbs_send_activation_n2_transfer(part, info->ue_list);
+        }
+    }
+    smf_mbs_send_activation_n2_transfer(mbs_sess, info->ue_list);
+}
+
 /*
  * Namf_MT UEReachabilityInfoNotify, this SMF's own callback.
  *
@@ -1118,10 +1182,9 @@ void smf_namf_mt_handle_ue_reachability_info_notify(
                 ReachabilityNotificationData->reachable_ue_list, info_node) {
             OpenAPI_reachable_ue_info_t *info = info_node->data;
 
-            /* userLocation is read but not used: nothing in this SMF's N2 SM information depends on
-             * where the UE came back, and clause 7.2.5.2 gives it no role at step 8b. */
-            if (info && info->ue_list)
-                smf_mbs_send_activation_n2_transfer(mbs_sess, info->ue_list);
+            if (!info || !info->ue_list)
+                continue;
+            activate_reachable_ues(mbs_sess, info);
         }
     }
 

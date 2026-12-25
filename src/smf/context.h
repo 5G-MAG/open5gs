@@ -864,6 +864,8 @@ typedef struct smf_sess_s {
     ogs_list_t      mbs_request_list;
     /* the released MBS sessions (mbs-nas.h) that the UE is still to be informed of */
     ogs_list_t      mbs_removal_list;
+    /* a joined MBS session is now the one of another Area Session ID, which the NG-RAN of the active user plane was not told */
+    bool            mbs_area_session_changed;
     bool            binding_install_deferred; /* a decision that removed and created flows: the creations follow the removal */
 
     ogs_gtp_node_t  *gnode;
@@ -1460,6 +1462,9 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const o
         const ogs_nr_cgi_t *cgi);
 /* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
+/* The location that the AMF gives of the UE of \p sess, if complete. Its joins go to the parts of the location dependent MBS
+ * sessions that cover it. */
+void smf_sess_set_location(smf_sess_t *sess, OpenAPI_nr_location_t *NrLocation);
 /* Returns false when no MB-UPF is configured */
 bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
 

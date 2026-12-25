@@ -12375,6 +12375,242 @@ static void test_location_dependent_join_takes_the_part_of_the_ue(void)
     join_fixture_final(&f);
 }
 
+static ogs_pkbuf_t *path_switch_request_transfer(uint8_t qfi)
+{
+    NGAP_PathSwitchRequestTransfer_t message;
+    NGAP_QosFlowAcceptedItem_t *item = CALLOC(1, sizeof(*item));
+    NGAP_GTPTunnel_t *tunnel = CALLOC(1, sizeof(*tunnel));
+    ogs_ip_t ip;
+
+    memset(&message, 0, sizeof(message));
+    memset(&ip, 0, sizeof(ip));
+    ogs_assert(item && tunnel);
+    ip.ipv4 = 1;
+    ip.len = OGS_IPV4_LEN;
+    ip.addr = inet_addr("127.0.0.10");
+    message.dL_NGU_UP_TNLInformation = CALLOC(1, sizeof(*message.dL_NGU_UP_TNLInformation));
+    message.qosFlowAcceptedList = CALLOC(1, sizeof(*message.qosFlowAcceptedList));
+    ogs_assert(message.dL_NGU_UP_TNLInformation && message.qosFlowAcceptedList);
+    message.dL_NGU_UP_TNLInformation->present = NGAP_UPTransportLayerInformation_PR_gTPTunnel;
+    message.dL_NGU_UP_TNLInformation->choice.gTPTunnel = tunnel;
+    ogs_asn_ip_to_BIT_STRING(&ip, &tunnel->transportLayerAddress);
+    ogs_asn_uint32_to_OCTET_STRING(2, &tunnel->gTP_TEID);
+    item->qosFlowIdentifier = qfi;
+    ASN_SEQUENCE_ADD(&message.qosFlowAcceptedList->list, item);
+    return ogs_asn_encode(&asn_DEF_NGAP_PathSwitchRequestTransfer, &message);
+}
+
+/* The Nsmf_PDUSession_UpdateSMContext that \p data makes, with the location of the UE in the TAC \p tac */
+static void update_sm_context_at(smf_sess_t *sess, const char *tac, OpenAPI_sm_context_update_data_t *data, ogs_pkbuf_t *n2)
+{
+    OpenAPI_plmn_id_t plmn_id = { (char *)"001", (char *)"01" };
+    OpenAPI_tai_t tai;
+    OpenAPI_ncgi_t ncgi;
+    OpenAPI_nr_location_t nr_location;
+    OpenAPI_user_location_t user_location;
+    OpenAPI_ref_to_binary_data_t n2_info;
+    ogs_sbi_message_t message;
+
+    memset(&tai, 0, sizeof(tai));
+    memset(&ncgi, 0, sizeof(ncgi));
+    memset(&nr_location, 0, sizeof(nr_location));
+    memset(&user_location, 0, sizeof(user_location));
+    memset(&n2_info, 0, sizeof(n2_info));
+    memset(&message, 0, sizeof(message));
+    tai.plmn_id = ncgi.plmn_id = &plmn_id;
+    tai.tac = (char *)tac;
+    ncgi.nr_cell_id = (char *)"000000010";
+    nr_location.tai = &tai;
+    nr_location.ncgi = &ncgi;
+    user_location.nr_location = &nr_location;
+    data->ue_location = &user_location;
+    message.SmContextUpdateData = data;
+    if (n2) {
+        n2_info.content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
+        data->n2_sm_info = &n2_info;
+        message.part[0].content_id = n2_info.content_id;
+        message.part[0].pkbuf = n2;
+        message.num_of_part = 1;
+    }
+    smf_nsmf_handle_update_sm_context(sess, (ogs_sbi_stream_t *)&join_stream, &message);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.3: "The SMF updates the Area Session ID in the locally stored the UE MBS Session Context
+ * with the corresponding Area Session ID if the Area Session ID is changed." and "If the target NG-RAN node support MBS after
+ * the completion of the handover procedure, the SMF provides the MBS session related information including the new Area
+ * session ID to NG-RAN via the PDU Session Modification procedure."
+ *
+ * A TMGI with parts in TAC 1 and TAC 2, joined in TAC 1. The user plane activated in TAC 2 names the part of TAC 2; the N2
+ * handover to TAC 1 and the Xn handover to TAC 2, once completed, tell the NG-RAN the part of the new TAC, and a handover
+ * within the part tells it nothing. Out of both parts the UE stays joined. */
+static void test_location_dependent_join_follows_the_ue(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    ogs_pfcp_node_t *node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+    OpenAPI_sm_context_update_data_t data;
+    smf_bearer_t *flow = NULL;
+    ogs_queue_t *app_queue = ogs_app()->queue, *queue = ogs_queue_create(1);
+    smf_event_t *e = NULL;
+    ogs_pkbuf_t *n2;
+
+    ogs_assert(queue);
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_stream.common.id = UP_ACTIVATION_STREAM_ID;
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    part[0] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result);
+    part[1] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("2", NULL), NULL, true, &result);
+    CHECK(part[0] && part[1] && node);
+    ogs_assert(part[0] && part[1] && node);
+    f.sess->pfcp_node = node;
+    setup_transfer_ready(f.sess);
+    flow = ogs_list_first(&f.sess->bearer_list);
+    ogs_assert(flow);
+    ogs_pfcp_xact_init();
+    smf_mbs_sess_add_joined_ue(part[0], f.sess->id);
+    n1n2_sent_reset();
+    join_answer_reset();
+
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    memset(&data, 0, sizeof(data));
+    data.up_cnx_state = OpenAPI_up_cnx_state_ACTIVATING;
+    update_sm_context_at(f.sess, "2", &data, NULL);
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK && join_answer.has_n2);
+    CHECK(!smf_mbs_sess_has_joined_ue(part[0], f.sess->id) && smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    CHECK(setup_transfer_area_session_id(f.sess) == part[1]->area_session_id);
+    CHECK(n1n2_sent.count == 0);
+
+    /* N2 handover */
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    f.sess->handover.prepared = true;
+    f.sess->handover.remote_dl_ip.ipv4 = 1;
+    f.sess->handover.remote_dl_ip.len = OGS_IPV4_LEN;
+    f.sess->handover.remote_dl_ip.addr = inet_addr("127.0.0.9");
+    f.sess->handover.remote_dl_teid = 1;
+    flow->dl_far->handover.prepared = true;
+    memset(&data, 0, sizeof(data));
+    data.ho_state = OpenAPI_ho_state_COMPLETED;
+    update_sm_context_at(f.sess, "1", &data, NULL);
+    CHECK(n1n2_sent.count == 0);        /* not before the UPF took the tunnel of the target */
+    answer_pfcp_modification(f.sess);
+    CHECK(join_answer.count == 2 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(smf_mbs_sess_has_joined_ue(part[0], f.sess->id) && !smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.psi == f.sess->psi && !n1n2_sent.n1);
+    CHECK(modify_transfer_area_session_id(n1n2_sent.n2) == part[0]->area_session_id);
+
+    /* Xn handover */
+    memset(&data, 0, sizeof(data));
+    data.n2_sm_info_type = OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ;
+    n2 = path_switch_request_transfer(flow->qfi);
+    ogs_app()->queue = queue;
+    update_sm_context_at(f.sess, "2", &data, n2);
+    ogs_app()->queue = app_queue;
+    ogs_pkbuf_free(n2);
+    CHECK(ogs_queue_trypop(queue, (void **)&e) == OGS_OK);
+    ogs_assert(e);
+    CHECK(ngap_handle_path_switch_request_transfer(f.sess, (ogs_sbi_stream_t *)&join_stream, e->pkbuf) == OGS_OK);
+    ogs_pkbuf_free(e->pkbuf);
+    ogs_event_free(e);
+    ogs_queue_destroy(queue);
+    answer_pfcp_modification(f.sess);
+    CHECK(join_answer.count == 3 && join_answer.status == OGS_SBI_HTTP_STATUS_OK && join_answer.has_n2);
+    CHECK(n1n2_sent.count == 2 && !n1n2_sent.n1);
+    CHECK(modify_transfer_area_session_id(n1n2_sent.n2) == part[1]->area_session_id);
+
+    /* within the part */
+    f.sess->handover.prepared = true;
+    f.sess->handover.remote_dl_teid = 3;
+    flow->dl_far->handover.prepared = true;
+    memset(&data, 0, sizeof(data));
+    data.ho_state = OpenAPI_ho_state_COMPLETED;
+    update_sm_context_at(f.sess, "2", &data, NULL);
+    answer_pfcp_modification(f.sess);
+    CHECK(join_answer.count == 4 && n1n2_sent.count == 2);
+
+    /* out of both */
+    memset(&data, 0, sizeof(data));
+    data.up_cnx_state = OpenAPI_up_cnx_state_ACTIVATING;
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    update_sm_context_at(f.sess, "3", &data, NULL);
+    CHECK(smf_mbs_sess_has_joined_ue(part[1], f.sess->id) && n1n2_sent.count == 2);
+
+    n1n2_sent_reset();
+    join_mbs_session_release(part[1]);
+    join_mbs_session_release(part[0]);
+    join_fixture_final(&f);
+    ogs_pfcp_xact_final();
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.4: "SMF checks whether the UE is in or out of the MBS service area based on the change
+ * notification or UE location information included in Nsmf_PDUSession_UpdateSMContext Request or
+ * Namf_MT_UEReachabilityInfoNotify message." A UE of the part of TAC 1 that answers the paging in TAC 2 is activated in the
+ * part of TAC 2. */
+static void test_activation_takes_the_part_where_the_ue_is(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    char ref[16];
+    OpenAPI_plmn_id_t plmn_id = { (char *)"001", (char *)"01" };
+    OpenAPI_tai_t tai;
+    OpenAPI_ncgi_t ncgi;
+    OpenAPI_nr_location_t nr_location;
+    OpenAPI_user_location_t user_location;
+    OpenAPI_reachable_ue_info_t info;
+    OpenAPI_reachability_notification_data_t notification;
+    ogs_sbi_message_t message;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    part[0] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result);
+    part[1] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("2", NULL), NULL, true, &result);
+    ogs_assert(part[0] && part[1]);
+    setup_transfer_ready(f.sess);
+    smf_mbs_sess_add_joined_ue(part[0], f.sess->id);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    n1n2_sent_reset();
+    join_answer_reset();
+
+    memset(&tai, 0, sizeof(tai));
+    memset(&ncgi, 0, sizeof(ncgi));
+    memset(&nr_location, 0, sizeof(nr_location));
+    memset(&user_location, 0, sizeof(user_location));
+    memset(&info, 0, sizeof(info));
+    memset(&notification, 0, sizeof(notification));
+    memset(&message, 0, sizeof(message));
+    tai.plmn_id = ncgi.plmn_id = &plmn_id;
+    tai.tac = (char *)"2";
+    ncgi.nr_cell_id = (char *)"000000010";
+    nr_location.tai = &tai;
+    nr_location.ncgi = &ncgi;
+    user_location.nr_location = &nr_location;
+    info.ue_list = OpenAPI_list_create();
+    OpenAPI_list_add(info.ue_list, f.smf_ue->supi);
+    info.user_location = &user_location;
+    notification.reachable_ue_list = OpenAPI_list_create();
+    OpenAPI_list_add(notification.reachable_ue_list, &info);
+    message.ReachabilityNotificationData = &notification;
+    ogs_snprintf(ref, sizeof(ref), "%d", part[0]->id);
+    message.h.resource.component[1] = ref;
+    smf_namf_mt_handle_ue_reachability_info_notify((ogs_sbi_stream_t *)&join_stream, &message);
+
+    CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_mbs_sess_has_joined_ue(part[1], f.sess->id));
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.psi == f.sess->psi);
+    CHECK(f.sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATING);
+    CHECK(setup_transfer_area_session_id(f.sess) == part[1]->area_session_id);
+
+    OpenAPI_list_free(info.ue_list);
+    OpenAPI_list_free(notification.reachable_ue_list);
+    n1n2_sent_reset();
+    join_mbs_session_release(part[1]);
+    join_mbs_session_release(part[0]);
+    join_fixture_final(&f);
+}
+
 /* The PFCP modification of the QoS operations of a UE request */
 static struct {
     int count;
@@ -12854,6 +13090,8 @@ int main(void)
     test_join_with_qos_operations_is_answered_with_them();
     test_reachability_goes_to_the_amf_of_each_ue();
     test_location_dependent_join_takes_the_part_of_the_ue();
+    test_location_dependent_join_follows_the_ue();
+    test_activation_takes_the_part_where_the_ue_is();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
     test_local_ingress_tunnel_choose();

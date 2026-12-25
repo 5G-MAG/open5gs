@@ -625,24 +625,7 @@ bool smf_nsmf_handle_update_sm_context(
 
     if (SmContextUpdateData->ue_location &&
         SmContextUpdateData->ue_location->nr_location) {
-        OpenAPI_nr_location_t *NrLocation =
-            SmContextUpdateData->ue_location->nr_location;
-        if (NrLocation->tai &&
-            NrLocation->tai->plmn_id && NrLocation->tai->tac &&
-            NrLocation->ncgi &&
-            NrLocation->ncgi->plmn_id && NrLocation->ncgi->nr_cell_id) {
-
-            ogs_sbi_parse_nr_location(&sess->nr_tai, &sess->nr_cgi, NrLocation);
-            if (NrLocation->ue_location_timestamp)
-                ogs_sbi_time_from_string(&sess->ue_location_timestamp,
-                        NrLocation->ue_location_timestamp);
-
-            ogs_debug("    TAI[PLMN_ID:%06x,TAC:%d]",
-                ogs_plmn_id_hexdump(&sess->nr_tai.plmn_id), sess->nr_tai.tac.v);
-            ogs_debug("    NR_CGI[PLMN_ID:%06x,CELL_ID:0x%llx]",
-                ogs_plmn_id_hexdump(&sess->nr_cgi.plmn_id),
-                (long long)sess->nr_cgi.cell_id);
-        }
+        smf_sess_set_location(sess, SmContextUpdateData->ue_location->nr_location);
 
         sess->nsmf_param.ue_location = true;
         sess->nsmf_param.ue_timezone = true;

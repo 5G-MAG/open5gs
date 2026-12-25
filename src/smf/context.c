@@ -5276,6 +5276,61 @@ smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t
     return NULL;
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.4.2.3: "The SMF updates the Area Session ID in the locally stored the UE MBS Session Context
+ * with the corresponding Area Session ID if the Area Session ID is changed."
+ *
+ * [Implementation-defined] Jaime (UPV): a UE that no part covers stays joined, in the part where it was: the clause leaves
+ * its removal to the policy of the operator.
+ * [Not implemented] Jaime (UPV): the optional subscription to the location of the UE at the AMF (Namf_EventExposure, clause
+ * 7.2.4.2.1): the SMF follows the location that comes with the handover, the user plane activation and the return of a UE. */
+static bool mbs_sess_joins_follow_location(smf_sess_t *sess)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    bool moved = false;
+
+    ogs_assert(sess);
+
+    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
+        smf_mbs_sess_t *part = NULL;
+
+        if (!mbs_sess->location_dependent || !mbs_sess->tmgi || !smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) ||
+                mbs_service_area_covers(mbs_sess->mbs_service_area, &sess->nr_tai, &sess->nr_cgi))
+            continue;
+        part = smf_mbs_sess_find_by_tmgi_and_location(mbs_sess->tmgi, &sess->nr_tai, &sess->nr_cgi);
+        if (!part)
+            continue;
+
+        ogs_info("[%d] MBS Session[%d]: the UE is in the area of the Area Session ID [%d], no longer in that of [%d]",
+                sess->psi, mbs_sess->index, part->area_session_id, mbs_sess->area_session_id);
+        smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+        smf_mbs_sess_add_joined_ue(part, sess->id);
+        moved = true;
+    }
+
+    return moved;
+}
+
+void smf_sess_set_location(smf_sess_t *sess, OpenAPI_nr_location_t *NrLocation)
+{
+    ogs_assert(sess);
+    ogs_assert(NrLocation);
+
+    if (!NrLocation->tai || !NrLocation->tai->plmn_id || !NrLocation->tai->tac ||
+            !NrLocation->ncgi || !NrLocation->ncgi->plmn_id || !NrLocation->ncgi->nr_cell_id)
+        return;
+
+    ogs_sbi_parse_nr_location(&sess->nr_tai, &sess->nr_cgi, NrLocation);
+    if (NrLocation->ue_location_timestamp)
+        ogs_sbi_time_from_string(&sess->ue_location_timestamp, NrLocation->ue_location_timestamp);
+
+    ogs_debug("    TAI[PLMN_ID:%06x,TAC:%d]", ogs_plmn_id_hexdump(&sess->nr_tai.plmn_id), sess->nr_tai.tac.v);
+    ogs_debug("    NR_CGI[PLMN_ID:%06x,CELL_ID:0x%llx]",
+            ogs_plmn_id_hexdump(&sess->nr_cgi.plmn_id), (long long)sess->nr_cgi.cell_id);
+
+    if (mbs_sess_joins_follow_location(sess) && sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATED)
+        sess->mbs_area_session_changed = true;
+}
+
 static smf_mbs_sess_t *smf_mbs_sess_add(void)
 {
     smf_mbs_sess_t *smf_mbs_sess = NULL;

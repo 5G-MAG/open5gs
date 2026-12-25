@@ -73,7 +73,7 @@ void amf_namf_free_n2_mbs_sm_info_list(OpenAPI_list_t *list);
 /* Namf_MT UEReachabilityInfoNotify (TS 29.518 V19.8.0 clause 5.4.2.5.1) for a UE that is reachable, or for a list of SUPIs
  * that did not respond to paging; NULL for the other */
 ogs_sbi_request_t *amf_namf_mt_build_ue_reachability_info_notify(
-        char *notify_uri, char *reachable_supi, OpenAPI_list_t *unreachable_ue_list);
+        char *notify_uri, amf_ue_t *reachable_ue, OpenAPI_list_t *unreachable_ue_list);
 
 #ifdef __cplusplus
 }

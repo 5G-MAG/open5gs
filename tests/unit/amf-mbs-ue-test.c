@@ -13,6 +13,9 @@
 #include "context.h"
 #include "namf-handler.h"
 #include "nas-path.h"
+#include "sbi-path.h"
+#include "ngap-handler.h"
+#include "gmm-handler.h"
 #include "metrics.h"
 
 static int checks, failures;
@@ -262,12 +265,14 @@ static void test_n2_only_modification_is_taken(amf_gnb_t *gnb)
 }
 
 #define TEST_NOTIFY_URI "http://127.0.0.4:7777/namf-mt/v1/ue-reachability-info-notify/1"
-#define REACHABLE "{\"reachableUeList\":[{\"ueList\":[\"" TEST_SUPI "\"]}]}"
+/* with the location of the UE */
+#define REACHABLE "{\"reachableUeList\":[{\"ueList\":[\"" TEST_SUPI "\"],\"userLocation\":{\"nrLocation\":{\"tai\":" \
+    "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"},"
 #define UNREACHABLE "{\"unreachableUeList\":[\"" TEST_SUPI "\"]}"
 
 /* The notifications sent: how many, and the URI and the body, without its blanks, of the last one */
 static int num_notified;
-static char notified_uri[256], notified[256];
+static char notified_uri[256], notified[512];
 
 bool __wrap_ogs_sbi_send_request_to_client(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data);
@@ -394,7 +399,7 @@ static void test_reachability_is_notified_at_the_service_accept(amf_gnb_t *gnb)
     /* its Service Request is accepted */
     CHECK(nas_5gs_send_service_accept(amf_ue) == OGS_OK);
     CHECK(num_notified == 1);
-    CHECK(!strcmp(notified_uri, TEST_NOTIFY_URI) && !strcmp(notified, REACHABLE));
+    CHECK(!strcmp(notified_uri, TEST_NOTIFY_URI) && !strncmp(notified, REACHABLE, strlen(REACHABLE)));
     while ((pkbuf = sent_to_gnb(gnb)) != NULL)
         ogs_pkbuf_free(pkbuf);
 
@@ -442,7 +447,7 @@ static void test_ue_that_does_not_answer_the_group_paging_is_reported(amf_gnb_t 
     amf_ue_associate_ran_ue(amf_ue, ran_ue);
     CHECK(nas_5gs_send_service_accept(amf_ue) == OGS_OK);
     CHECK(num_notified == 2);
-    CHECK(!strcmp(notified, REACHABLE));
+    CHECK(!strncmp(notified, REACHABLE, strlen(REACHABLE)));
     while ((pkbuf = sent_to_gnb(gnb)) != NULL)
         ogs_pkbuf_free(pkbuf);
 
@@ -498,6 +503,217 @@ static void test_group_paging_without_a_node(amf_gnb_t *gnb, amf_gnb_t *other)
     remove_ue(amf_ue);
 }
 
+/* The SMF of the PDU session has its context */
+static void store_session_context(amf_sess_t *sess)
+{
+    ogs_sockaddr_t *addr = NULL;
+
+    ogs_assert(OGS_OK == ogs_getaddrinfo(&addr, AF_UNSPEC, "127.0.0.4", 7777, 0));
+    if (!ogs_sbi_client_find(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL))
+        ogs_assert(ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 7777, addr, NULL));
+    ogs_freeaddrinfo(addr);
+    STORE_SESSION_CONTEXT(sess, "http://127.0.0.4:7777/nsmf-pdusession/v1/sm-contexts/1", "1");
+}
+
+/* The user location information of the NR cell \p cell_id, in TAC 1 */
+static NGAP_UserLocationInformation_t *user_location(uint64_t cell_id)
+{
+    NGAP_UserLocationInformation_t *location = CALLOC(1, sizeof(*location));
+    NGAP_UserLocationInformationNR_t *nr = CALLOC(1, sizeof(*nr));
+    ogs_nr_cgi_t nr_cgi;
+    ogs_5gs_tai_t tai;
+
+    ogs_assert(location && nr);
+    nr->nR_CGI = CALLOC(1, sizeof(*nr->nR_CGI));
+    nr->tAI = CALLOC(1, sizeof(*nr->tAI));
+    ogs_assert(nr->nR_CGI && nr->tAI);
+    memset(&nr_cgi, 0, sizeof(nr_cgi));
+    memset(&tai, 0, sizeof(tai));
+    ogs_plmn_id_build(&nr_cgi.plmn_id, 999, 70, 2);
+    ogs_plmn_id_build(&tai.plmn_id, 999, 70, 2);
+    nr_cgi.cell_id = cell_id;
+    tai.tac.v = 1;
+    ogs_ngap_nr_cgi_to_ASN(&nr_cgi, nr->nR_CGI);
+    ogs_ngap_5gs_tai_to_ASN(&tai, nr->tAI);
+    location->present = NGAP_UserLocationInformation_PR_userLocationInformationNR;
+    location->choice.userLocationInformationNR = nr;
+    return location;
+}
+
+/* The HANDOVER NOTIFY of the NG connection \p target, from the NR cell \p cell_id */
+static void handover_notify(amf_gnb_t *gnb, ran_ue_t *target, uint64_t cell_id)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_HandoverNotify_t *notify = CALLOC(1, sizeof(*notify));
+    NGAP_HandoverNotifyIEs_t *ie[3];
+    int i;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(*pdu.choice.initiatingMessage));
+    ogs_assert(notify && pdu.choice.initiatingMessage);
+    pdu.choice.initiatingMessage->procedureCode = NGAP_ProcedureCode_id_HandoverNotification;
+    pdu.choice.initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_HandoverNotify;
+    pdu.choice.initiatingMessage->value.choice.HandoverNotify = notify;
+    notify->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_HandoverNotify);
+    ogs_assert(notify->protocolIEs);
+    for (i = 0; i < 3; i++) {
+        ie[i] = CALLOC(1, sizeof(*ie[i]));
+        ogs_assert(ie[i]);
+        ASN_SEQUENCE_ADD(notify->protocolIEs, ie[i]);
+    }
+    ie[0]->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie[0]->value.present = NGAP_HandoverNotifyIEs__value_PR_AMF_UE_NGAP_ID;
+    ie[0]->value.choice.AMF_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_AMF_UE_NGAP_ID_t));
+    ogs_assert(ie[0]->value.choice.AMF_UE_NGAP_ID);
+    asn_uint642INTEGER(ie[0]->value.choice.AMF_UE_NGAP_ID, target->amf_ue_ngap_id);
+    ie[1]->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie[1]->value.present = NGAP_HandoverNotifyIEs__value_PR_RAN_UE_NGAP_ID;
+    ie[1]->value.choice.RAN_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_RAN_UE_NGAP_ID_t));
+    ogs_assert(ie[1]->value.choice.RAN_UE_NGAP_ID);
+    *ie[1]->value.choice.RAN_UE_NGAP_ID = target->ran_ue_ngap_id;
+    ie[2]->id = NGAP_ProtocolIE_ID_id_UserLocationInformation;
+    ie[2]->value.present = NGAP_HandoverNotifyIEs__value_PR_UserLocationInformation;
+    ie[2]->value.choice.UserLocationInformation = user_location(cell_id);
+
+    ngap_handle_handover_notification(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+static void set_algorithms(BIT_STRING_t *algorithms)
+{
+    algorithms->size = 2;
+    algorithms->buf = CALLOC(1, algorithms->size);
+    ogs_assert(algorithms->buf);
+}
+
+/* The PATH SWITCH REQUEST of the PDU session TEST_PSI, from the NR cell \p cell_id */
+static void path_switch_request(amf_gnb_t *gnb, ran_ue_t *ran_ue, uint64_t cell_id)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_PathSwitchRequest_t *request = CALLOC(1, sizeof(*request));
+    NGAP_PathSwitchRequestIEs_t *ie[5];
+    NGAP_UESecurityCapabilities_t *capabilities = CALLOC(1, sizeof(*capabilities));
+    NGAP_PDUSessionResourceToBeSwitchedDLList_t *list = CALLOC(1, sizeof(*list));
+    NGAP_PDUSessionResourceToBeSwitchedDLItem_t *item = CALLOC(1, sizeof(*item));
+    int i;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(*pdu.choice.initiatingMessage));
+    ogs_assert(request && capabilities && list && item && pdu.choice.initiatingMessage);
+    pdu.choice.initiatingMessage->procedureCode = NGAP_ProcedureCode_id_PathSwitchRequest;
+    pdu.choice.initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_PathSwitchRequest;
+    pdu.choice.initiatingMessage->value.choice.PathSwitchRequest = request;
+    request->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_PathSwitchRequest);
+    ogs_assert(request->protocolIEs);
+    for (i = 0; i < 5; i++) {
+        ie[i] = CALLOC(1, sizeof(*ie[i]));
+        ogs_assert(ie[i]);
+        ASN_SEQUENCE_ADD(request->protocolIEs, ie[i]);
+    }
+    ie[0]->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie[0]->value.present = NGAP_PathSwitchRequestIEs__value_PR_RAN_UE_NGAP_ID;
+    ie[0]->value.choice.RAN_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_RAN_UE_NGAP_ID_t));
+    ogs_assert(ie[0]->value.choice.RAN_UE_NGAP_ID);
+    *ie[0]->value.choice.RAN_UE_NGAP_ID = ran_ue->ran_ue_ngap_id;
+    ie[1]->id = NGAP_ProtocolIE_ID_id_SourceAMF_UE_NGAP_ID;
+    ie[1]->value.present = NGAP_PathSwitchRequestIEs__value_PR_AMF_UE_NGAP_ID;
+    ie[1]->value.choice.AMF_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_AMF_UE_NGAP_ID_t));
+    ogs_assert(ie[1]->value.choice.AMF_UE_NGAP_ID);
+    asn_uint642INTEGER(ie[1]->value.choice.AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+    ie[2]->id = NGAP_ProtocolIE_ID_id_UserLocationInformation;
+    ie[2]->value.present = NGAP_PathSwitchRequestIEs__value_PR_UserLocationInformation;
+    ie[2]->value.choice.UserLocationInformation = user_location(cell_id);
+    set_algorithms(&capabilities->nRencryptionAlgorithms);
+    set_algorithms(&capabilities->nRintegrityProtectionAlgorithms);
+    set_algorithms(&capabilities->eUTRAencryptionAlgorithms);
+    set_algorithms(&capabilities->eUTRAintegrityProtectionAlgorithms);
+    ie[3]->id = NGAP_ProtocolIE_ID_id_UESecurityCapabilities;
+    ie[3]->value.present = NGAP_PathSwitchRequestIEs__value_PR_UESecurityCapabilities;
+    ie[3]->value.choice.UESecurityCapabilities = capabilities;
+    item->pDUSessionID = TEST_PSI;
+    ogs_assert(OCTET_STRING_fromBuf(&item->pathSwitchRequestTransfer,
+                (const char *)test_transfer, sizeof(test_transfer)) == 0);
+    ASN_SEQUENCE_ADD(&list->list, item);
+    ie[4]->id = NGAP_ProtocolIE_ID_id_PDUSessionResourceToBeSwitchedDLList;
+    ie[4]->value.present = NGAP_PathSwitchRequestIEs__value_PR_PDUSessionResourceToBeSwitchedDLList;
+    ie[4]->value.choice.PDUSessionResourceToBeSwitchedDLList = list;
+
+    ngap_handle_path_switch_request(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+/* Whether the last request for the SMF, of \p count that the PDU session has under way, says that the UE is in the cell */
+static bool update_tells_the_cell(amf_sess_t *sess, int count, const char *cell_id)
+{
+    ogs_sbi_xact_t *xact = ogs_list_last(&sess->sbi.xact_list);
+    char text[64];
+
+    if (!xact || !xact->request || !xact->request->http.content || ogs_list_count(&sess->sbi.xact_list) != count)
+        return false;
+    snprintf(text, sizeof(text), "\"%s\"", cell_id);
+    return memmem(xact->request->http.content, xact->request->http.content_length, "\"ueLocation\"", 12) &&
+        memmem(xact->request->http.content, xact->request->http.content_length, text, strlen(text));
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.3: "When the AMF receives the User Location Information from target RAN node via the Path
+ * Switch Request message or Handover Notify message, the AMF provide it to the SMF." and clause 7.2.4.2.1: "The SMF check
+ * whether the UE is inside MBS service areas of the location dependent MBS session by comparing the User Location Information
+ * of the UE provided by the AMF with the MBS service areas received from the NRF." The AMF tells the SMF where the UE is when
+ * it sends a PDU SESSION MODIFICATION REQUEST, asks for its user plane and completes a handover. */
+static void test_smf_is_told_where_the_ue_is(amf_gnb_t *gnb)
+{
+    uint8_t gsm[] = { OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM, TEST_PSI, 1,
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST };
+    amf_ue_t *amf_ue = add_ue(gnb, 1);
+    amf_sess_t *sess = amf_sess_find_by_psi(amf_ue, TEST_PSI);
+    ran_ue_t *source = ran_ue_find_by_id(amf_ue->ran_ue_id), *target = NULL;
+    ogs_nas_5gs_ul_nas_transport_t transport;
+    ogs_pkbuf_t *pkbuf;
+
+    store_session_context(sess);
+    ogs_plmn_id_build(&amf_ue->nr_tai.plmn_id, 999, 70, 2);
+    amf_ue->nr_tai.tac.v = 1;
+    ogs_plmn_id_build(&amf_ue->nr_cgi.plmn_id, 999, 70, 2);
+
+    /* a PDU SESSION MODIFICATION REQUEST */
+    amf_ue->nr_cgi.cell_id = 0x11;
+    memset(&transport, 0, sizeof(transport));
+    transport.payload_container_type.value = OGS_NAS_PAYLOAD_CONTAINER_N1_SM_INFORMATION;
+    transport.payload_container.length = sizeof(gsm);
+    transport.payload_container.buffer = gsm;
+    transport.presencemask = OGS_NAS_5GS_UL_NAS_TRANSPORT_PDU_SESSION_ID_PRESENT;
+    transport.pdu_session_id = TEST_PSI;
+    CHECK(gmm_handle_ul_nas_transport(source, amf_ue, &transport) == OGS_OK);
+    CHECK(update_tells_the_cell(sess, 1, "000000011"));
+
+    /* a Service Request */
+    amf_ue->nr_cgi.cell_id = 0x12;
+    amf_sbi_send_activating_session(source, sess, AMF_UPDATE_SM_CONTEXT_ACTIVATED);
+    CHECK(update_tells_the_cell(sess, 2, "000000012"));
+
+    /* an N2 handover */
+    target = ran_ue_add(gnb, 2);
+    ogs_assert(target);
+    target->source_ue_id = source->id;
+    target->amf_ue_id = amf_ue->id;
+    handover_notify(gnb, target, 0x13);
+    CHECK(update_tells_the_cell(sess, 3, "000000013"));
+
+    /* an Xn handover */
+    amf_ue->security_context_available = 1;
+    amf_ue->mac_failed = 0;
+    amf_ue->nas.ue.ksi = 1;
+    path_switch_request(gnb, target, 0x14);
+    CHECK(update_tells_the_cell(sess, 4, "000000014"));
+
+    while ((pkbuf = sent_to_gnb(gnb)) != NULL)
+        ogs_pkbuf_free(pkbuf);
+    ran_ue_remove(source);
+    remove_ue(amf_ue);
+}
+
 static amf_gnb_t *add_gnb(uint16_t port)
 {
     ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
@@ -524,6 +740,7 @@ int main(void)
 
     gnb = add_gnb(1001);
     test_n2_only_modification_is_taken(gnb);
+    test_smf_is_told_where_the_ue_is(gnb);
     test_reachability_is_notified_at_the_service_accept(gnb);
     test_ue_that_does_not_answer_the_group_paging_is_reported(gnb);
     test_ue_that_answers_the_group_paging_is_not_reported_unreachable(gnb);

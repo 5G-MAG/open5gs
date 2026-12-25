@@ -473,11 +473,9 @@ ogs_sbi_request_t *amf_namf_build_mbs_broadcast_context_status_notify_event(
 
 /* TS 29.518 V19.8.0 clause 5.4.2.5.1: "The UEReachabilityInfoNotify service operation shall be invoked by the AMF to send a
  * notification towards the notification URI for the UE(s) which are reachable or do not respond to paging." The body names
- * no MBS session (table 6.3.6.2.10-1): the consumer knows it by the URI it gave.
- *
- * userLocation, conditional in table 6.3.6.2.11-1, is not built. */
+ * no MBS session (table 6.3.6.2.10-1): the consumer knows it by the URI it gave. */
 ogs_sbi_request_t *amf_namf_mt_build_ue_reachability_info_notify(
-        char *notify_uri, char *reachable_supi, OpenAPI_list_t *unreachable_ue_list)
+        char *notify_uri, amf_ue_t *reachable_ue, OpenAPI_list_t *unreachable_ue_list)
 {
     ogs_sbi_message_t message;
     ogs_sbi_request_t *request = NULL;
@@ -486,14 +484,20 @@ ogs_sbi_request_t *amf_namf_mt_build_ue_reachability_info_notify(
     OpenAPI_list_t *reachable_ue_list = NULL;
 
     ogs_assert(notify_uri);
-    ogs_assert(reachable_supi || unreachable_ue_list);
+    ogs_assert(reachable_ue || unreachable_ue_list);
 
-    if (reachable_supi) {
+    if (reachable_ue) {
         OpenAPI_list_t *ue_list = OpenAPI_list_create();
+        OpenAPI_user_location_t *user_location = ogs_calloc(1, sizeof(*user_location));
 
         ogs_assert(ue_list);
-        OpenAPI_list_add(ue_list, ogs_strdup(reachable_supi));
-        reachable_ue_info = OpenAPI_reachable_ue_info_create(ue_list, NULL);
+        OpenAPI_list_add(ue_list, ogs_strdup(reachable_ue->supi));
+        ogs_assert(user_location);
+        user_location->nr_location = ogs_sbi_build_nr_location(&reachable_ue->nr_tai, &reachable_ue->nr_cgi);
+        ogs_assert(user_location->nr_location);
+        if (reachable_ue->ue_location_timestamp)
+            user_location->nr_location->ue_location_timestamp = ogs_sbi_gmtime_string(reachable_ue->ue_location_timestamp);
+        reachable_ue_info = OpenAPI_reachable_ue_info_create(ue_list, user_location);
         ogs_assert(reachable_ue_info);
         reachable_ue_list = OpenAPI_list_create();
         ogs_assert(reachable_ue_list);
@@ -512,8 +516,8 @@ ogs_sbi_request_t *amf_namf_mt_build_ue_reachability_info_notify(
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);
 
-    if (reachable_supi) {
-        OpenAPI_reachable_ue_info_free(reachable_ue_info);      /* with its ue_list */
+    if (reachable_ue) {
+        OpenAPI_reachable_ue_info_free(reachable_ue_info);      /* with its ue_list and user_location */
         OpenAPI_list_free(reachable_ue_list);
     }
 
