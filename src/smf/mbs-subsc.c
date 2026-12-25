@@ -332,29 +332,15 @@ bool smf_nmbsmf_handle_status_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_messag
 static bool subsc_path_is_modifiable(const char *path)
 {
     static const char *const attributes[] = { "/eventList", "/notifyUri", "/notifyCorrelationId", "/expiryTime" };
-    size_t i;
 
-    for (i = 0; i < OGS_ARRAY_SIZE(attributes); i++) {
-        size_t len = strlen(attributes[i]);
-
-        if (strncmp(path, attributes[i], len) == 0 && (path[len] == '\0' || path[len] == '/'))
-            return true;
-    }
-    return false;
+    return smf_mbs_path_is_in(path, attributes, OGS_ARRAY_SIZE(attributes));
 }
 
 static bool subsc_path_is_fixed(const char *path)
 {
     static const char *const attributes[] = { "/mbsSessionId", "/areaSessionId", "/nfcInstanceId", "/mbsSessionSubscUri" };
-    size_t i;
 
-    for (i = 0; i < OGS_ARRAY_SIZE(attributes); i++) {
-        size_t len = strlen(attributes[i]);
-
-        if (strncmp(path, attributes[i], len) == 0 && (path[len] == '\0' || path[len] == '/'))
-            return true;
-    }
-    return false;
+    return smf_mbs_path_is_in(path, attributes, OGS_ARRAY_SIZE(attributes));
 }
 
 bool smf_nmbsmf_handle_status_subscribe_patch(

@@ -2045,6 +2045,20 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
     return true;
 }
 
+/* The attributes of the MBS session that no Update modifies: those of TS 29.571 V19.8.0 clause 5.9.4.6 and of TS 29.532
+ * V19.3.0 clause 6.2.6.2.4 that clause 5.3.2.3.1 of the latter does not list. TS 29.500 V19.6.0 clause 5.2.7.2,
+ * MODIFICATION_NOT_ALLOWED: "The request is rejected because the contained modification instructions attempt to modify IE
+ * which is not allowed to be modified." */
+static bool path_is_fixed(const char *path)
+{
+    static const char *const attributes[] = { "/mbsSessionId", "/tmgiAllocReq", "/tmgi", "/expirationTime", "/serviceType",
+        "/locationDependent", "/areaSessionId", "/ingressTunAddrReq", "/ingressTunAddr", "/ssm", "/redMbsServArea",
+        "/extRedMbsServArea", "/dnn", "/snssai", "/activationTime", "/startTime", "/terminationTime", "/mbsSessionSubsc",
+        "/anyUeInd", "/associatedSessionId", "/areaSessionPolicyId" };
+
+    return smf_mbs_path_is_in(path, attributes, OGS_ARRAY_SIZE(attributes));
+}
+
 /*
  * 3GPP TS 29.532 - Release 17.4.0
  * 5G System; 5G Multicast-Broadcast Session Management Services; Stage 3
@@ -2124,6 +2138,12 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
             has_modifications = true;
             continue;
         }
+        if (path_is_fixed(patch_item->path)) {
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, message, "Update forbidden",
+                    "Requested MBS Session Update failed, update not allowed for one or more field paths",
+                    "MODIFICATION_NOT_ALLOWED");
+            return false;
+        }
         SWITCH(patch_item->path)
         CASE("/activityStatus")
             if (strcmp(mbs_sess->service_type, "MULTICAST")) {
@@ -2142,68 +2162,6 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
                 return false;
             }
             break;
-        CASE("/mbsSessionId")
-        CASE("/mbsSessionId/tmgi")
-        CASE("/mbsSessionId/tmgi/mbsServiceId")
-        CASE("/mbsSessionId/tmgi/plmnId")
-        CASE("/mbsSessionId/tmgi/plmnId/mcc")
-        CASE("/mbsSessionId/tmgi/plmnId/mnc")
-        CASE("/mbsSessionId/ssm/sourceIpAddr")
-        CASE("/mbsSessionId/ssm/sourceIpAddr/ipv4Addr")
-        CASE("/mbsSessionId/ssm/sourceIpAddr/ipv6Addr")
-        CASE("/mbsSessionId/ssm/sourceIpAddr/ipv6Prefix")
-        CASE("/mbsSessionId/ssm/destIpAddr")
-        CASE("/mbsSessionId/ssm/destIpAddr/ipv4Addr")
-        CASE("/mbsSessionId/ssm/destIpAddr/ipv6Addr")
-        CASE("/mbsSessionId/ssm/destIpAddr/ipv6Prefix")
-        CASE("/mbsSessionId/nid")
-        CASE("/tmgiAllocReq")
-        CASE("/tmgi")
-        CASE("/tmgi/mbsServiceId")
-        CASE("/tmgi/plmnId")
-        CASE("/tmgi/plmnId/mcc")
-        CASE("/tmgi/plmnId/mnc")
-        CASE("/expirationTime")
-        CASE("/serviceType")
-        CASE("/locationDependent")
-        CASE("/areaSessionId")
-        CASE("/ingressTunReqAddr")
-        CASE("/ingressTunAddr")
-        CASE("/ssm")
-        CASE("/ssm/sourceIpAddr")
-        CASE("/ssm/sourceIpAddr/ipv4Addr")
-        CASE("/ssm/sourceIpAddr/ipv6Addr")
-        CASE("/ssm/sourceIpAddr/ipv6Prefix")
-        CASE("/ssm/destIpAddr")
-        CASE("/ssm/destIpAddr/ipv4Addr")
-        CASE("/ssm/destIpAddr/ipv6Addr")
-        CASE("/ssm/destIpAddr/ipv6Prefix")
-        CASE("/dnn")
-        CASE("/snssai")
-        CASE("/snssai/sst")
-        CASE("/snssai/sd")
-        CASE("/startTime")
-        CASE("/terminationTime")
-        CASE("/mbsSessionSubsc")
-        CASE("/mbsSessionSubsc/mbsSessionId")
-        CASE("/mbsSessionSubsc/mbsSessionId/tmgi")
-        CASE("/mbsSessionSubsc/mbsSessionId/tmgi/mbsServiceId")
-        CASE("/mbsSessionSubsc/mbsSessionId/tmgi/plmnId")
-        CASE("/mbsSessionSubsc/mbsSessionId/tmgi/plmnId/mcc")
-        CASE("/mbsSessionSubsc/mbsSessionId/tmgi/plmnId/mnc")
-        CASE("/mbsSessionSubsc/mbsSessionId/ssm/sourceIpAddr")
-        CASE("/mbsSessionSubsc/mbsSessionId/ssm/sourceIpAddr/ipv4Addr")
-        CASE("/mbsSessionSubsc/mbsSessionId/ssm/sourceIpAddr/ipv6Addr")
-        CASE("/mbsSessionSubsc/mbsSessionId/ssm/sourceIpAddr/ipv6Prefix")
-        CASE("/mbsSessionSubsc/mbsSessionId/ssm/destIpAddr")
-        CASE("/mbsSessionSubsc/mbsSessionId/ssm/destIpAddr/ipv4Addr")
-        CASE("/mbsSessionSubsc/mbsSessionId/ssm/destIpAddr/ipv6Addr")
-        CASE("/mbsSessionSubsc/mbsSessionId/ssm/destIpAddr/ipv6Prefix")
-        CASE("/anyUeInd")
-            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, message, "Update forbidden",
-                    "Requested MBS Session Update failed, update not allowed for one or more field paths",
-                    "MODIFICATION_NOT_ALLOWED");
-            return false;
         CASE("/extMbsServiceArea")
         CASE("/extMbsServiceArea/geographicAreaList")
         CASE("/extMbsServiceArea/civicAddressList")

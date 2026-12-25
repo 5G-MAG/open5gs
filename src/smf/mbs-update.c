@@ -428,11 +428,17 @@ bool smf_mbs_update_path_is_modifiable(const char *path)
 {
     static const char *const attributes[] = { "/mbsServiceArea", "/mbsServInfo", "/mbsFsaIdList", "/contactPcfInd",
         "/nrRedCapUeInfo", "/mbsSecurityContext" };
+
+    return smf_mbs_path_is_in(path, attributes, OGS_ARRAY_SIZE(attributes));
+}
+
+bool smf_mbs_path_is_in(const char *path, const char *const *attributes, size_t num)
+{
     size_t i;
 
     if (!path)
         return false;
-    for (i = 0; i < OGS_ARRAY_SIZE(attributes); i++) {
+    for (i = 0; i < num; i++) {
         size_t len = strlen(attributes[i]);
 
         if (strncmp(path, attributes[i], len) == 0 && (path[len] == '\0' || path[len] == '/'))
