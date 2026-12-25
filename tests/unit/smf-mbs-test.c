@@ -10756,6 +10756,116 @@ static void answer_modification(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
     smf_n4mb_handle_session_modification_response(mbs_sess, answered, &rsp);
 }
 
+/* TS 32.279 V19.0.0 table 5.2.1.2-1, the default triggers of the session itself: a change of the activity status is reported
+ * at once, the update of its context and the connection with the UPF with the next Charging Data Request. With a URR at the
+ * MB-UPF the usage is queried before the MB-UPF is told of the change. */
+static void test_mbs_chf_session_events(void)
+{
+    static const char *const context_update = "[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]";
+    smf_mbs_sess_t *mbs_sess;
+    ogs_pfcp_node_t *node, pnode;
+    ogs_pfcp_xact_t *xact;
+    ogs_pfcp_message_t *msg;
+    ogs_pkbuf_t *pkbuf;
+    OpenAPI_list_t *items;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+    mbs_sess = chf_test_open("400000", NULL);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    node = mbs_sess->pfcp_node;
+    mbs_sess->pfcp_node = NULL;
+
+    /* the activity status: one Charging Data Request [Update] for each change, none for the value it has */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+    CHECK_STR("MBS_SESSION_ACTIVITY_STATUS_CHANGE_TO_INACTIVE",
+            jget(cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0), "triggerType") ?
+            jget(cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0), "triggerType")->valuestring : NULL);
+    if (smf_mbs_chf_pending(mbs_sess) == SMF_MBS_CHF_OP_UPDATE)
+        chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_UPDATE, 200, NULL, NULL, NULL, NULL);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"INACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(chf_test.sends == 2);
+
+    /* the update of the context and the connection with the UPF: counts closed for the next request */
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_add, "/mbsServiceArea", NULL,
+                "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}"));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(chf_test.sends == 2 && smf_mbs_chf_containers_waiting(mbs_sess) == 1);
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServiceArea/taiList", NULL, context_update));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(smf_mbs_chf_containers_waiting(mbs_sess) == 2);
+    mbs_sess->restoring = true;
+    CHECK(smf_mbs_sess_restoration_response(mbs_sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED));
+    CHECK(chf_test.sends == 2 && smf_mbs_chf_containers_waiting(mbs_sess) == 3);
+
+    /* with a URR at the MB-UPF: the query goes first, the change after it, and the Update with the answer to the query */
+    pnode = *node;
+    ogs_list_init(&pnode.local_list);
+    ogs_list_init(&pnode.remote_list);
+    pnode.up_function_features.mbsch = 1;
+    mbs_sess->pfcp_node = &pnode;
+    mbs_sess->upf_n4mb_seid = 0x1234;
+    CHECK(smf_mbs_charging_configure("true", "1000", "60"));
+    CHECK(smf_mbs_sess_charging_urr(mbs_sess) != NULL);
+    ogs_pfcp_xact_init();
+    items = OpenAPI_list_create();
+    OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/activityStatus", NULL, "\"ACTIVE\""));
+    CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_list_count(&pnode.local_list) == 2 && chf_test.sends == 2);
+    xact = ogs_list_first(&pnode.local_list);
+    pkbuf = xact ? ogs_pkbuf_copy(xact->seq[0].pkbuf) : NULL;
+    msg = pkbuf ? ogs_pfcp_parse_msg(pkbuf) : NULL;
+    CHECK(msg != NULL);
+    if (msg) {
+        ogs_pfcp_smreq_flags_t flags;
+
+        flags.value = msg->pfcp_session_modification_request.pfcpsmreq_flags.u8;
+        CHECK(msg->pfcp_session_modification_request.pfcpsmreq_flags.presence && flags.query_all_urrs);
+        CHECK(!msg->pfcp_session_modification_request.update_far[0].presence);
+        ogs_pfcp_message_free(msg);
+    }
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+    if (xact)
+        answer_modification(mbs_sess, xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(chf_test.sends == 3 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+    CHECK_STR("MBS_SESSION_ACTIVITY_STATUS_CHANGE_TO_ACTIVE",
+            jget(cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0), "triggerType") ?
+            jget(cJSON_GetArrayItem(jget(chf_test.body, "triggers"), 0), "triggerType")->valuestring : NULL);
+    {
+        static const char *const expected[] = { "MBS_SESSION_CONTEXT_UPDATE", "MBS_SESSION_CONTEXT_UPDATE",
+            "MBS_CONNECTION_ESTABLISHED_WITH_UPF", "MBS_SESSION_ACTIVITY_STATUS_CHANGE_TO_ACTIVE" };
+        int i;
+
+        for (i = 0; i < 4; i++) {
+            cJSON *trigger = cJSON_GetArrayItem(jget(chf_test_container(i), "triggers"), 0);
+
+            CHECK_STR(expected[i], jget(trigger, "triggerType") ? jget(trigger, "triggerType")->valuestring : NULL);
+        }
+    }
+
+    ogs_pfcp_xact_delete_all(&pnode);
+    ogs_pfcp_xact_final();
+    mbs_sess->upf_n4mb_seid = 0;
+    mbs_sess->pfcp_node = NULL;
+    CHECK(smf_mbs_charging_configure("false", NULL, NULL));
+    smf_mbs_chf_set_sender(NULL);
+    smf_mbs_chf_set_continue(NULL);
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* TS 29.244 V19.6.0 clause 6.3.3.3: an MB-UPF that refuses a PFCP Session Modification continues "as if the PFCP Session
  * Modification Request had not been received". The Apply Action of an activation or deactivation that the MB-UPF refuses
  * is sent once more, as the session has it then; a second refusal, "Session context not found" and a refused change of
@@ -12174,6 +12284,7 @@ int main(void)
     test_mbs_chf_charging_id();
     test_mbs_chf_abort_and_release();
     test_mbs_chf_wiring();
+    test_mbs_chf_session_events();
     test_mbs_chf_off();
 
     smf_metrics_final();

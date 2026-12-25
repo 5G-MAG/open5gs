@@ -33,8 +33,9 @@ extern "C" {
  * smf.mbsCharging.chf is configured (the whole of MBS charging is optional, TS 29.244 clause 5.34.2.5).
  *
  * Scope: session charging without quota management (the MB-SMF "may support quota management for duration", clause
- * 5.1.2), with the chargeable events of an MBS Broadcast session that this MB-SMF sees: start, end, connection
- * established with and released from an NG-RAN. */
+ * 5.1.2), with the chargeable events of table 5.2.1.2-1 that need neither a quota nor a limit: start, end, connection
+ * established with and released from an NG-RAN and the UPF, change of the activity status, session context update.
+ * [Not implemented] Jaime (UPV): Tariff Time Change, no tariff time is configured or received. */
 
 typedef enum smf_mbs_chf_op_e {
     SMF_MBS_CHF_OP_NONE = 0,
@@ -127,6 +128,10 @@ void smf_mbs_chf_take_volume(smf_mbs_sess_t *mbs_sess, uint64_t downlink_volume)
  * is established (\p established) or released. With a Query URR sent (\p query_follows) the counts are closed when its
  * usage report is in (smf_mbs_chf_reports_taken()), else at once. */
 void smf_mbs_chf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, const char *ran_id, bool query_follows);
+
+/* A chargeable event of the session itself: the connection with the UPF, the activity status, the update of its context.
+ * To be called before the MB-UPF is told of the change: with a URR there the usage is queried first. */
+void smf_mbs_chf_session_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e trigger);
 
 /* The usage reports of a Session Modification Response are in: the counts of the events that waited for them close */
 void smf_mbs_chf_reports_taken(smf_mbs_sess_t *mbs_sess);
