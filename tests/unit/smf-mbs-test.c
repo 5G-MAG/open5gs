@@ -715,6 +715,40 @@ static void test_tmgi_validity(void)
     CHECK(smf_mbs_tmgi_validity() == 600);
 }
 
+/* TS 29.532 V19.3.0 tables 6.1.6.2.2-1 and 6.1.3.2.3.2-1: tmgiList and tmgi-list have 1..N TMGIs. One without any names
+ * nothing to refresh or to deallocate. */
+static void test_tmgi_list_without_a_tmgi_is_refused(void)
+{
+    cJSON *json = cJSON_Parse("{\"tmgiList\":[]}");
+    ogs_sbi_message_t message;
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+
+    memset(&message, 0, sizeof(message));
+    message.TmgiAllocate = OpenAPI_tmgi_allocate_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(message.TmgiAllocate != NULL);
+    if (!message.TmgiAllocate) return;
+    tmgi_answer_status = 0;
+    CHECK(!smf_nmbsmf_handle_tmgi_allocate((ogs_sbi_stream_t *)&tmgi_stream, &message));
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
+    OpenAPI_tmgi_allocate_free(message.TmgiAllocate);
+
+    memset(&message, 0, sizeof(message));
+    message.param.tmgi_list = OpenAPI_list_create();
+    tmgi_answer_status = 0;
+    CHECK(!smf_nmbsmf_handle_tmgi_deallocate((ogs_sbi_stream_t *)&tmgi_stream, &message));
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "MANDATORY_QUERY_PARAM_INCORRECT") != NULL);
+    OpenAPI_list_free(message.param.tmgi_list);
+}
+
 static ogs_mbs_service_area_t *area_of_tacs(const char *tac1, const char *tac2)
 {
     ogs_mbs_service_area_t *area = ogs_calloc(1, sizeof(*area));
@@ -25540,6 +25574,7 @@ int main(void)
     test_tmgi_index_after_refresh();
     test_tmgi_kept_after_release();
     test_tmgi_validity();
+    test_tmgi_list_without_a_tmgi_is_refused();
     test_create_outcomes();
     test_area_session_id_range();
     test_ee006c1217ed_location_dependent_parts_use_different_ssm();
