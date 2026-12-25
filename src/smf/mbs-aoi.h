@@ -94,6 +94,20 @@ bool smf_mbs_sess_is_local(const smf_mbs_sess_t *mbs_sess);
 /* Whether the TAI \p tai or the NR cell \p cgi of the UE is in the MBS service area of the MBS session */
 bool smf_mbs_sess_covers_location(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi);
 
+/* Where the UE is against the MBS service area(s) that the MB-SMF reported for a session of which this SMF holds the context */
+typedef enum {
+    SMF_MBS_CONS_PLACE_ANYWHERE = 0,    /* no area was reported: the session is available everywhere */
+    SMF_MBS_CONS_PLACE_INSIDE,          /* the UE is in the area (of a local session) or in one of the areas (of a location dependent one) */
+    SMF_MBS_CONS_PLACE_OUTSIDE,         /* the UE is outside the area, or outside all areas */
+} smf_mbs_cons_place_e;
+
+/* The place of the UE at \p tai and \p cgi against the area(s) of the context \p cons, by comparing the User Location Information with what the
+ * MB-SMF reported. For a UE inside an area of a location dependent session *\p has_area_session_id is set and *\p area_session_id is the Area
+ * Session ID of that area; for a local session *\p local_area is a copy of its area (the caller frees it), whatever the place, NULL for any
+ * other. Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+smf_mbs_cons_place_e smf_mbs_cons_locate_ue(const smf_mbs_ctx_cons_t *cons, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi,
+        bool *has_area_session_id, uint16_t *area_session_id, ogs_mbs_service_area_t **local_area);
+
 /* The PDU session \p sess has joined the multicast MBS session \p mbs_sess (an accepted join): the Area Of Interest of the TMGI is
  * recorded, and the SMF subscribes at the AMF to the UE moving in or out of it. A session that is neither local nor location
  * dependent has no Area Of Interest. Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */

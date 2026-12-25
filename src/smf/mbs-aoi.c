@@ -369,6 +369,66 @@ static bool aoi_context_area_add(smf_mbs_aoi_t *aoi, int area_session_id, OpenAP
     return true;
 }
 
+smf_mbs_cons_place_e smf_mbs_cons_locate_ue(const smf_mbs_ctx_cons_t *cons, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi,
+        bool *has_area_session_id, uint16_t *area_session_id, ogs_mbs_service_area_t **local_area)
+{
+    smf_mbs_cons_place_e place = SMF_MBS_CONS_PLACE_ANYWHERE;
+    cJSON *json = NULL, *item = NULL;
+
+    ogs_assert(cons);
+    ogs_assert(tai);
+    ogs_assert(cgi);
+    ogs_assert(has_area_session_id);
+    ogs_assert(area_session_id);
+    ogs_assert(local_area);
+
+    *local_area = NULL;
+    if (!cons->service_area_json)
+        return place;
+    json = cJSON_Parse(cons->service_area_json);
+    if (!json)
+        return place;
+
+    if (cJSON_IsArray(json)) {
+        /* a location dependent session: the UE is inside when it is in one of the areas of the list */
+        cJSON_ArrayForEach(item, json) {
+            OpenAPI_mbs_service_area_info_t *info = OpenAPI_mbs_service_area_info_parseFromJSON(item);
+            ogs_mbs_service_area_t *area = NULL;
+
+            if (info && info->mbs_service_area && smf_mbs_service_area_from_openapi(info->mbs_service_area, &area) && area &&
+                    !smf_mbs_service_area_is_empty(area)) {
+                if (place == SMF_MBS_CONS_PLACE_ANYWHERE)
+                    place = SMF_MBS_CONS_PLACE_OUTSIDE;
+                if (place != SMF_MBS_CONS_PLACE_INSIDE && smf_mbs_service_area_covers(area, tai, cgi)) {
+                    place = SMF_MBS_CONS_PLACE_INSIDE;
+                    *has_area_session_id = true;
+                    *area_session_id = (uint16_t)info->area_session_id;
+                }
+            }
+            if (area)
+                ogs_mbs_service_area_free(area);
+            if (info)
+                OpenAPI_mbs_service_area_info_free(info);
+        }
+    } else {
+        OpenAPI_mbs_service_area_t *api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+        ogs_mbs_service_area_t *area = NULL;
+
+        if (api_area && smf_mbs_service_area_from_openapi(api_area, &area) && area && !smf_mbs_service_area_is_empty(area)) {
+            place = smf_mbs_service_area_covers(area, tai, cgi) ? SMF_MBS_CONS_PLACE_INSIDE : SMF_MBS_CONS_PLACE_OUTSIDE;
+            *local_area = area;
+            area = NULL;
+        }
+        if (area)
+            ogs_mbs_service_area_free(area);
+        if (api_area)
+            OpenAPI_mbs_service_area_free(api_area);
+    }
+    cJSON_Delete(json);
+
+    return place;
+}
+
 void smf_mbs_aoi_joined_context(smf_sess_t *sess, smf_mbs_ctx_cons_t *cons)
 {
     smf_mbs_aoi_t *aoi = NULL;

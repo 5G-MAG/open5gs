@@ -123,6 +123,9 @@ typedef struct smf_mbs_nas_session_info_s {
     /* Set by the caller for an accepted join, and for one that is rejected because the session has not started: the MBS service area
      * given to the UE (NULL: none). */
     const ogs_mbs_service_area_t *service_area;
+    /* Set by the caller for a session of another MB-SMF, whose MBS service area it holds as the text that the MB-SMF reported: the area that
+     * \p service_area names, which the entry owns (freed with the list). */
+    ogs_mbs_service_area_t *service_area_copy;
     /* Set by the caller for an entry of a location dependent MBS session:
      * the Area Session ID of the part the UE joins or leaves. */
     bool has_area_session_id;

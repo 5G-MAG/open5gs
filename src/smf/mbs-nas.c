@@ -615,6 +615,9 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list)
         if (info->recognized && info->tmgi.mbs_service_id)
             ogs_free(info->tmgi.mbs_service_id);
 
+        if (info->service_area_copy)
+            ogs_mbs_service_area_free(info->service_area_copy);
+
         if (info->security_container) {
             /* the keys do not stay in the freed memory */
             memset(info->security_container, 0, info->security_container_len);

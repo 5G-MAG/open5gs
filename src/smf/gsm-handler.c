@@ -87,8 +87,19 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
         if (!mbs_sess && smf_mbs_ctx_cons_is_ready(smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi))) {
             /* The session is one of another MB-SMF, of which the SMF holds the context it subscribed to. */
             smf_mbs_ctx_cons_t *cons = smf_mbs_ctx_cons_find_by_tmgi(&info->tmgi);
+            /* a UE outside the area(s) that the MB-SMF reported is refused, as for a session of this SMF.
+             * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+            smf_mbs_cons_place_e place = smf_mbs_cons_locate_ue(cons, &sess->nr_tai, &sess->nr_cgi, &info->has_area_session_id,
+                    &info->area_session_id, &info->service_area_copy);
 
             info->mbs_sess_found = true;
+            if (place == SMF_MBS_CONS_PLACE_OUTSIDE) {
+                info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                info->service_area = info->service_area_copy;
+                ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, the UE is outside of the MBS service area(s) "
+                        "(the context of another MB-SMF)", smf_ue->supi, sess->psi);
+                continue;
+            }
             if (!smf_ue_mbs_join_authorized(smf_ue, &info->tmgi, NULL, cons->has_any_ue_ind && cons->any_ue_ind)) {
                 info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
                 ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, not authorized (the context of "
@@ -100,11 +111,16 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
             if (!smf_mbs_ctx_cons_has_joined_ue(cons, sess->id) &&
                     smf_mbs_timer_early_join_rejected(cons->start_time, &info->has_back_off, &info->back_off)) {
                 info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+                info->service_area = info->service_area_copy;
                 ogs_warn("[%s:%d] MBS join with the PDU session establishment REJECTED, the session of another MB-SMF starts at %s",
                         smf_ue->supi, sess->psi, cons->start_time);
                 continue;
             }
             smf_mbs_ctx_cons_add_joined_ue(cons, sess->id);
+            info->service_area = info->service_area_copy;
+            /* the accepted join subscribes the Area Of Interest at the AMF, as for a session of this SMF.
+             * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+            smf_mbs_aoi_joined_context(sess, cons);
             /* with a QoS flow dedicated for multicast for each of its QoS flows. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
             smf_mbs_assoc_flows_join_cons(sess, &info->tmgi, &cons->flow_list);
             ogs_info("[%s:%d] MBS join with the PDU session establishment (authorized, the context of another MB-SMF)",
@@ -122,6 +138,29 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
 
         if (mbs_sess->release_triggered) {
             info->rejection_cause = SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
+            continue;
+        }
+
+        /* the join takes the part that covers the UE and is refused outside all parts, and outside the area of a local session.
+         * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+        if (mbs_sess->location_dependent) {
+            smf_mbs_sess_t *part = smf_mbs_sess_find_by_tmgi_and_location(&info->tmgi, &sess->nr_tai, &sess->nr_cgi);
+
+            if (!part) {
+                info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                ogs_warn("[%s:%d] MBS Session[%d]: join with the PDU session establishment REJECTED, the UE is outside of all its MBS "
+                        "service areas", smf_ue->supi, sess->psi, mbs_sess->index);
+                continue;
+            }
+            mbs_sess = part;
+            info->has_area_session_id = true;
+            info->area_session_id = part->area_session_id;
+        }
+        if (smf_mbs_sess_is_local(mbs_sess) && !smf_mbs_sess_covers_location(mbs_sess, &sess->nr_tai, &sess->nr_cgi)) {
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+            info->service_area = mbs_sess->mbs_service_area;
+            ogs_warn("[%s:%d] MBS Session[%d]: join with the PDU session establishment REJECTED, the UE is outside of its MBS service "
+                    "area", smf_ue->supi, sess->psi, mbs_sess->index);
             continue;
         }
 
@@ -149,6 +188,11 @@ void gsm_decide_pdu_session_establishment_mbs_joins(smf_sess_t *sess)
         smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
         /* with a QoS flow dedicated for multicast for each of its QoS flows. Basis: 3GPP TS 24.501 V19.9.0, clause 6.4.1.3. */
         smf_mbs_assoc_flows_join(sess, &info->tmgi, &mbs_sess->mbs_qos_flow_list);
+        /* the Join Accept names the area of a session that has one, and the accepted join subscribes the Area Of Interest at the AMF.
+         * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+        if (!mbs_sess->location_dependent)
+            info->service_area = mbs_sess->mbs_service_area;
+        smf_mbs_aoi_joined(sess, mbs_sess);
         ogs_info("[%s:%d] MBS Session[%d]: joined with the PDU session establishment (authorized)",
                 smf_ue->supi, sess->psi, mbs_sess->index);
     }
@@ -1010,8 +1054,18 @@ int gsm_handle_pdu_session_modification_request(
                         bool authorized = smf_ue_mbs_join_authorized(smf_ue, &mbs_nas_session_info->tmgi, NULL,
                                 cons->has_any_ue_ind && cons->any_ue_ind);
                         bool joined = smf_mbs_ctx_cons_has_joined_ue(cons, sess->id);
+                        /* a UE outside the area(s) that the MB-SMF reported is refused, as for a session of this SMF.
+                         * Basis: 3GPP TS 23.247 V19.3.0, clauses 7.2.4.2.1 and 7.2.4.3.2. */
+                        smf_mbs_cons_place_e place = smf_mbs_cons_locate_ue(cons, &sess->nr_tai, &sess->nr_cgi,
+                                &mbs_nas_session_info->has_area_session_id, &mbs_nas_session_info->area_session_id,
+                                &mbs_nas_session_info->service_area_copy);
 
-                        if (authorized && !joined && num_joined >= NGAP_maxnoofMBSSessions) {
+                        if (place == SMF_MBS_CONS_PLACE_OUTSIDE) {
+                            mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                            mbs_nas_session_info->service_area = mbs_nas_session_info->service_area_copy;
+                            ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, the UE is outside of its MBS service area(s)",
+                                    smf_ue->supi, sess->psi);
+                        } else if (authorized && !joined && num_joined >= NGAP_maxnoofMBSSessions) {
                             mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES;
                             ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, the PDU session has joined %d MBS "
                                     "sessions", smf_ue->supi, sess->psi, NGAP_maxnoofMBSSessions);
@@ -1019,12 +1073,14 @@ int gsm_handle_pdu_session_modification_request(
                                     &mbs_nas_session_info->has_back_off, &mbs_nas_session_info->back_off)) {
                             /* it starts later than the operator's limit: the UE is told, with the back-off timer if there is one */
                             mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+                            mbs_nas_session_info->service_area = mbs_nas_session_info->service_area_copy;
                             ogs_warn("[%s:%d] MBS Session of another MB-SMF: join REJECTED, the session starts at %s",
                                     smf_ue->supi, sess->psi, cons->start_time);
                         } else if (authorized) {
                             if (!joined)
                                 num_joined++;
                             mbs_nas_session_info->accepted = true;
+                            mbs_nas_session_info->service_area = mbs_nas_session_info->service_area_copy;
                             if (mbs_only)
                                 smf_mbs_assoc_flows_join_cons(sess, &mbs_nas_session_info->tmgi, &cons->flow_list);
                         } else {

@@ -9865,6 +9865,10 @@ static int join_command_decision(int index, uint8_t *octet4)
 }
 
 #define JOIN_DECISION_ACCEPTED 0x2
+/* A Received MBS information that carries the MBS TAI list of one TAI: the MSAI bit of octet 4 and the list, which is one octet of length,
+ * one of type and number of elements, the PLMN and the TAC */
+#define JOIN_MSAI_TAI_LIST (0x1 << 3)
+#define JOIN_AREA_ONE_TAI_LEN 8
 #define JOIN_DECISION_REMOVE 0x4
 #define JOIN_DECISION_REJECTED_NO_CONTEXT ((5 << 5) | 0x3)
 #define JOIN_DECISION_REJECTED_NOT_AUTHORIZED ((2 << 5) | 0x3)
@@ -14065,6 +14069,9 @@ static void test_67d57131fd52_join_before_start_at_the_establishment(void)
     smf_mbs_timer_init();
     CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, EARLY_BACK_OFF));
     join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    /* the UE is in the area of the session (the TAI of TAC 1), which a UE outside of it is refused the join for */
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
     establishment_ready(f.sess);
     qosflow_session_arp(f.sess);
     qosflow_add(f.mbs_a, 1, 9);
@@ -15748,11 +15755,20 @@ static int cons_command_container(uint8_t *out, int max)
     return length;
 }
 
+/* The PDU session is where the MBS service area of the stand-in session is (the TAI of TAC 1): a UE outside the area of a session is refused
+ * the join, so the tests of the context that join with a session of an area are in it */
+static void cons_in_the_area(smf_sess_t *sess)
+{
+    ogs_plmn_id_build(&sess->nr_tai.plmn_id, 1, 1, 2);
+    sess->nr_tai.tac.v = 1;
+}
+
 static smf_sess_t *cons_session(smf_ue_t *smf_ue, uint8_t psi)
 {
     smf_sess_t *sess = smf_sess_add_by_psi(smf_ue, psi);
 
     ogs_assert(sess);
+    cons_in_the_area(sess);
     sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_operational;
     sess->session.name = ogs_strdup("internet");
     sess->s_nssai.sst = 1;
@@ -15805,6 +15821,7 @@ static void test_context_status_consumer_join(void)
     CHECK(smf_mbs_sess_find_by_tmgi(&tmgi) == NULL && smf_mbs_ctx_cons_is_ready(cons));
 
     sess1 = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    cons_in_the_area(sess1);
     smf_ue = smf_ue_find_by_id(sess1->smf_ue_id);
     sess2 = cons_session(smf_ue, 2);
 
@@ -15819,13 +15836,13 @@ static void test_context_status_consumer_join(void)
     rv = join_request(sess1, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
     CHECK(rv == OGS_OK);
     CHECK(join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK && join_answer.has_n2);
-    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_ACCEPTED);
+    CHECK(join_command_decision(0, &octet4) && octet4 == (JOIN_DECISION_ACCEPTED | JOIN_MSAI_TAI_LIST));
     CHECK(smf_mbs_ctx_cons_has_joined_ue(cons, sess1->id) && ogs_list_count(&cons->join_list) == 1);
     length = cons_command_container(received, sizeof(received));
-    CHECK(length == 9 + (int)sizeof(t2099) + (int)sizeof(keys));
-    if (length == 9 + (int)sizeof(t2099) + (int)sizeof(keys)) {
-        CHECK(memcmp(received + 9, t2099, sizeof(t2099)) == 0);
-        CHECK(memcmp(received + 9 + sizeof(t2099), keys, sizeof(keys)) == 0);
+    CHECK(length == 9 + JOIN_AREA_ONE_TAI_LEN + (int)sizeof(t2099) + (int)sizeof(keys));
+    if (length == 9 + JOIN_AREA_ONE_TAI_LEN + (int)sizeof(t2099) + (int)sizeof(keys)) {
+        CHECK(memcmp(received + 9 + JOIN_AREA_ONE_TAI_LEN, t2099, sizeof(t2099)) == 0);
+        CHECK(memcmp(received + 9 + JOIN_AREA_ONE_TAI_LEN + sizeof(t2099), keys, sizeof(keys)) == 0);
     }
 
     /* the PDU session that is established with the join: accepted in the ACCEPT, with the same information */
@@ -15833,7 +15850,7 @@ static void test_context_status_consumer_join(void)
     establishment_take(sess2, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
     CHECK(sess2->mbs_cons_wait == 0);       /* the context is there: nothing to wait for */
     length = establishment_accept_received_container(sess2, received, sizeof(received));
-    CHECK(length == 9 + (int)sizeof(t2099) + (int)sizeof(keys) && received[0] == JOIN_DECISION_ACCEPTED);
+    CHECK(length == 9 + JOIN_AREA_ONE_TAI_LEN + (int)sizeof(t2099) + (int)sizeof(keys) && received[0] == (JOIN_DECISION_ACCEPTED | JOIN_MSAI_TAI_LIST));
     CHECK(smf_mbs_ctx_cons_has_joined_ue(cons, sess2->id) && ogs_list_count(&cons->join_list) == 2);
 
     /* the first leaves: the context stays for the other one, nothing is unsubscribed */
@@ -15845,14 +15862,15 @@ static void test_context_status_consumer_join(void)
 
     /* the operator's limit: the session starts at CONS_START_TIME, later than the limit, so the join of the PDU session that has not
      * joined is rejected with the cause "multicast MBS session has not started or will not start soon" and the back-off timer, with
-     * the establishment as well; the session of the other MB-SMF has no MBS service area in the context, so none goes with it */
+     * the establishment as well; the MBS service area of the context goes with the rejection */
     CHECK(smf_mbs_timer_early_join_configure(EARLY_LIMIT, EARLY_BACK_OFF));
     rv = join_request(sess1, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL);
     CHECK(rv == OGS_OK && join_answer.count == 1 && join_answer.status == OGS_SBI_HTTP_STATUS_OK);
     length = cons_command_container(received, sizeof(received));
-    CHECK(length == 9 + 1);
-    if (length == 9 + 1)
-        CHECK(received[0] == ((3 << 5) | 0x3) && received[1] == EARLY_MTI_BACK_OFF && received[9] == EARLY_BACK_OFF_OCTET);
+    CHECK(length == 9 + JOIN_AREA_ONE_TAI_LEN + 1);
+    if (length == 9 + JOIN_AREA_ONE_TAI_LEN + 1)
+        CHECK(received[0] == ((3 << 5) | JOIN_MSAI_TAI_LIST | 0x3) && received[1] == EARLY_MTI_BACK_OFF &&
+                received[9 + JOIN_AREA_ONE_TAI_LEN] == EARLY_BACK_OFF_OCTET);
     CHECK(!smf_mbs_ctx_cons_has_joined_ue(cons, sess1->id));
     {
         smf_sess_t *sess3 = cons_session(smf_ue, 3);
@@ -15860,9 +15878,10 @@ static void test_context_status_consumer_join(void)
         establishment_ready(sess3);
         establishment_take(sess3, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
         length = establishment_accept_received_container(sess3, received, sizeof(received));
-        CHECK(length == 9 + 1);
-        if (length == 9 + 1)
-            CHECK(received[0] == ((3 << 5) | 0x3) && received[1] == EARLY_MTI_BACK_OFF && received[9] == EARLY_BACK_OFF_OCTET);
+        CHECK(length == 9 + JOIN_AREA_ONE_TAI_LEN + 1);
+        if (length == 9 + JOIN_AREA_ONE_TAI_LEN + 1)
+            CHECK(received[0] == ((3 << 5) | JOIN_MSAI_TAI_LIST | 0x3) && received[1] == EARLY_MTI_BACK_OFF &&
+                    received[9 + JOIN_AREA_ONE_TAI_LEN] == EARLY_BACK_OFF_OCTET);
         CHECK(!smf_mbs_ctx_cons_has_joined_ue(cons, sess3->id));
     }
     smf_mbs_timer_early_join_reset();
@@ -15937,6 +15956,7 @@ static void test_context_status_consumer_waits(void)
     }
 
     sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    cons_in_the_area(sess);
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
     join_cache_subscription(sess, JOIN_DATA_A_ONLY);
 
@@ -15981,7 +16001,7 @@ static void test_context_status_consumer_waits(void)
 
     /* the ACCEPT that goes out then answers the join: accepted, with the start time and the keys */
     length = establishment_accept_received_container(sess, received, sizeof(received));
-    CHECK(length > 9 && received[0] == JOIN_DECISION_ACCEPTED);
+    CHECK(length > 9 && received[0] == (JOIN_DECISION_ACCEPTED | JOIN_MSAI_TAI_LIST));
     CHECK(smf_mbs_ctx_cons_has_joined_ue(cons, sess->id));
     smf_ue_remove(smf_ue);
     CHECK(cons_unsub.count == 1);
@@ -19736,6 +19756,193 @@ static void test_f4d8ba2a6783_the_modify_bearer_request_of_the_sgw_removes_the_u
     ci_final(&c);
 }
 
+/* The MBS service area(s) of a session of another MB-SMF as the MB-SMF reports them: one area (a local session), or a list of areas with their
+ * Area Session IDs (a location dependent session) */
+#define CONS_AREA_LOCAL_TAC1 "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}"
+#define CONS_AREAS_TAC1_TAC2 \
+    "[{\"areaSessionId\":1,\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}}," \
+    "{\"areaSessionId\":2,\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"}]}}]"
+
+/* The join of the PDU session \p sess (ready for its ACCEPT, with the establishment) to the session of another MB-SMF with the PDU SESSION
+ * MODIFICATION REQUEST (\p establishment false) or with the PDU SESSION ESTABLISHMENT REQUEST: the first octet of the Received MBS information (the length of the container in \p length); -1
+ * when there is none */
+static int cons_join_with(smf_sess_t *sess, bool establishment, int *length)
+{
+    uint8_t container[MBS_JOIN_ENTRY_LEN], received[64], octet4 = 0;
+
+    if (establishment) {
+        establishment_take(sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+        *length = establishment_accept_received_container(sess, received, sizeof(received));
+        return *length >= 9 ? received[0] : -1;
+    }
+    CHECK(join_request(sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    *length = cons_command_container(received, sizeof(received));
+    return join_command_decision(0, &octet4) ? octet4 : -1;
+}
+
+/* Cases bcef8dcd9ec0, 6179cbcf8a36 and df7fdd4acc3f, for a session of another MB-SMF (the ledger has no separate row for it), from these clauses:
+ * TS 23.247 V19.3.0 clause 7.2.4.3.2: "The SMF determines whether the UE is inside the MBS service area by comparing the User Location Information of the UE received from the AMF with the MBS service area received from the MB-SMF."
+ * TS 23.247 V19.3.0 clause 7.2.4.3.2: "The Joint Reject includes the reject reason (outside of local service area) and the MBS service area (i.e. Cell ID list or TAI list)."
+ * TS 23.247 V19.3.0 clause 7.2.4.3.2: "The Joint Accept includes the MBS service area (i.e. Cell ID list or TAI list)."
+ * TS 23.247 V19.3.0 clause 7.2.4.2.1: "If the UE is out of all MBS service area of the location dependent MBS session, the SMF reject the multicast session join request."
+ * The SMF holds the context of a multicast MBS session of another MB-SMF, with the area that the MB-SMF reported. A join of it, with the PDU
+ * SESSION MODIFICATION REQUEST and with the PDU SESSION ESTABLISHMENT REQUEST, is refused with the cause of a UE outside of the local MBS service area
+ * when the UE is outside the area, and the Join Reject names the area of a local session (a location dependent session has its areas by
+ * the service announcement); the UE inside the area is accepted, the Join Accept names the area of a local session, and the Area Of Interest is
+ * subscribed at the AMF. A session that reported no area is available everywhere. */
+static void test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_session_of_another_mb_smf_is_refused_the_join(void)
+{
+    ogs_sbi_nf_instance_t *amf;
+    int round, path;
+
+    amf = add_events_amf_instance();
+    for (round = 0; round < 3; round++) {
+        for (path = 0; path < 2; path++) {
+            /* round 0: a local session, the area of TAC 1; round 1: a location dependent one, the areas of TAC 1 and TAC 2; round 2: no area */
+            const bool establishment = path == 1;
+            const int inside_tac = round == 1 ? 2 : 1;
+            ci_fixture_t c;
+            smf_sess_t *sess;
+            int outside_length, inside_length, outside, inside;
+
+            ci_init(&c);
+            join_stream_init();
+            join_cache_subscription(c.sess, JOIN_DATA_A_ONLY);
+            /* the PDU session that is established with the join is another one of the UE than the one that modifies */
+            sess = establishment ? cons_session(c.smf_ue, 2) : c.sess;
+            if (establishment)
+                establishment_ready(sess);
+            ogs_plmn_id_build(&sess->nr_tai.plmn_id, 1, 1, 2);
+            if (round == 0)
+                c.cons->service_area_json = ogs_strdup(CONS_AREA_LOCAL_TAC1);
+            else if (round == 1)
+                c.cons->service_area_json = ogs_strdup(CONS_AREAS_TAC1_TAC2);
+
+            /* in TAC 3: outside of every area */
+            sess->nr_tai.tac.v = 3;
+            outside = cons_join_with(sess, establishment, &outside_length);
+            if (round == 2) {
+                /* a session of no area has no Area Of Interest */
+                CHECK(outside == JOIN_DECISION_ACCEPTED);
+                CHECK(smf_mbs_ctx_cons_has_joined_ue(c.cons, sess->id) && smf_mbs_aoi_find(sess, &c.tmgi) == NULL);
+                ci_final(&c);
+                continue;
+            }
+            CHECK(outside == ((SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA << 5) | (round == 0 ? (0x1 << 3) : 0) | 0x3));
+            CHECK(!smf_mbs_ctx_cons_has_joined_ue(c.cons, sess->id));
+            CHECK(smf_mbs_aoi_find(sess, &c.tmgi) == NULL);
+            /* the Join Reject of a local session names the area, that of a location dependent session none */
+            CHECK(round == 0 ? outside_length > 9 : outside_length == 9);
+
+            /* in the area: accepted, with the area of a local session, and the Area Of Interest is subscribed */
+            sess->nr_tai.tac.v = inside_tac;
+            inside = cons_join_with(sess, establishment, &inside_length);
+            CHECK((inside & 0x07) == JOIN_DECISION_ACCEPTED);
+            CHECK(smf_mbs_ctx_cons_has_joined_ue(c.cons, sess->id));
+            CHECK(round == 0 ? inside_length == outside_length : inside_length >= 9);
+            CHECK(smf_mbs_aoi_find(sess, &c.tmgi) != NULL && aoi_subscribe_xact(sess) != NULL);
+            smf_mbs_ctx_cons_remove_joined_ue_everywhere(sess->id);
+            c.cons = NULL;
+            smf_mbs_aoi_sess_removed(sess);
+            ci_final(&c);
+        }
+    }
+    ogs_sbi_nf_instance_remove(amf);
+}
+
+/* Cases bcef8dcd9ec0, 6179cbcf8a36 and df7fdd4acc3f, for the PDU session established with the join, from these clauses:
+ * TS 23.247 V19.3.0 clause 7.2.1.3: "if the UE has no appropriate PDU session established with the DNN and S-NSSAI for the multicast MBS session, the UE joins the multicast MBS session by sending PDU Session Establishment Request for associated PDU session together with one or several MBS Session ID(s) and join request."
+ * TS 23.247 V19.3.0 clause 7.2.4.3.2: "If the Join Request from the UE is accepted, the SMF subscribes to the UE mobility event notification from the AMF (e.g. UE moving into or out of Area Of Interest, which is set by MBS service area), by invoking Namf_EventExposure_Subscribe service operation as specified in clause 5.2.2.3.2 of TS 23.502 [6]."
+ * TS 23.247 V19.3.0 clause 7.2.4.2.1: “If the Join Request from the UE is accepted, the SMF may subscribe at the AMF using the Namf_EventExposure service to notifications about the "UE moving in or out of a subscribed "Area Of Interest"" event.”
+ * TS 23.247 V19.3.0 clause 7.2.4.2.1: "If the UE is out of all MBS service area of the location dependent MBS session, the SMF reject the multicast session join request."
+ * The join with the PDU SESSION ESTABLISHMENT REQUEST is the join of the PDU SESSION MODIFICATION REQUEST (the same clause 7.2.1.3): for a
+ * local multicast MBS session of this SMF the UE outside the area is refused (the cause of a UE outside of the local MBS service area, with the area), the PDU
+ * session is established; the UE in the area is accepted with the area, and its Area Of Interest is subscribed; for a location dependent session
+ * the UE joins the part that covers it (the N2 SM information names the Area Session ID of that part), or is refused outside all parts, and
+ * all areas are the Area Of Interest. */
+static void test_6179cbcf8a36_the_join_with_the_establishment_of_a_local_or_location_dependent_session_follows_the_location(void)
+{
+    join_fixture_t f;
+    smf_mbs_sess_create_result_e result;
+    smf_mbs_sess_t *part[2];
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+    uint8_t container[MBS_JOIN_ENTRY_LEN], received[64];
+    int length, local_length;
+
+    /* a local session, the area of TAC 1 */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, false, &result);
+    CHECK(f.mbs_a != NULL && result == SMF_MBS_SESS_CREATE_OK);
+    if (!f.mbs_a) {
+        join_fixture_final(&f);
+        ogs_sbi_nf_instance_remove(amf);
+        return;
+    }
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    establishment_ready(f.sess);
+
+    /* in TAC 3: refused with the area, not joined, no Area Of Interest; the PDU session is established */
+    f.sess->nr_tai.tac.v = 3;
+    establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+    local_length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(local_length > 9 && received[0] == ((SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA << 5) | (0x1 << 3) | 0x3));
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL);
+
+    /* in TAC 1: accepted with the area, and the Area Of Interest is subscribed at the AMF */
+    f.sess->nr_tai.tac.v = 1;
+    establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == local_length && (received[0] & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && aoi->num_area == 1 && aoi_subscribe_xacts(f.sess) == 1);
+    smf_mbs_aoi_sess_removed(f.sess);
+    join_fixture_final(&f);
+
+    /* a location dependent session: the parts of TAC 1 and of TAC 2 */
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    part[0] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("1", NULL), NULL, true, &result);
+    part[1] = smf_mbs_sess_create(&f.tmgi_a, false, NULL, "MULTICAST", area_of_tacs("2", NULL), NULL, true, &result);
+    CHECK(part[0] && part[1]);
+    if (!part[0] || !part[1]) {
+        join_mbs_session_release(part[0]);
+        join_fixture_final(&f);
+        ogs_sbi_nf_instance_remove(amf);
+        return;
+    }
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    establishment_ready(f.sess);
+
+    /* in TAC 3: outside all parts, refused (no area is given for a location dependent session) */
+    f.sess->nr_tai.tac.v = 3;
+    establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length == 9 && received[0] == ((SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA << 5) | 0x3));
+    CHECK(ogs_list_empty(&part[0]->joined_sess_list) && ogs_list_empty(&part[1]->joined_sess_list));
+    CHECK(smf_mbs_aoi_find(f.sess, &f.tmgi_a) == NULL);
+
+    /* in TAC 2: the part of TAC 2, with its Area Session ID in the N2 SM information, and all areas are the Area Of Interest */
+    f.sess->nr_tai.tac.v = 2;
+    establishment_take(f.sess, container, join_entry(container, MBS_JOIN_TMGI_A, MBS_JOIN_OPERATION_JOIN));
+    length = establishment_accept_received_container(f.sess, received, sizeof(received));
+    CHECK(length >= 9 && (received[0] & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(smf_mbs_sess_has_joined_ue(part[1], f.sess->id) && !smf_mbs_sess_has_joined_ue(part[0], f.sess->id));
+    CHECK(setup_transfer_area_session_id(f.sess) == part[1]->area_session_id);
+    aoi = smf_mbs_aoi_find(f.sess, &f.tmgi_a);
+    CHECK(aoi != NULL && aoi->num_area == 2 && aoi_subscribe_xacts(f.sess) == 1);
+    smf_mbs_aoi_sess_removed(f.sess);
+
+    join_mbs_session_release(part[1]);
+    join_mbs_session_release(part[0]);
+    join_fixture_final(&f);
+    ogs_sbi_nf_instance_remove(amf);
+}
+
 /* Case 839e599f4fa3 (the QoS flow of the UE that moved out of the areas and came back), from these clauses:
  * TS 23.247 V19.3.0 clause 7.2.4.2.6: "If RAN node does not support MBS, the SMF delete the associated QoS flow from the RAN node and the UPF."
  * TS 23.247 V19.3.0 clause 7.2.4.2.5: "If the UE is still in the multicast MBS session, the SMF adds the associated QoS flow at NG-RAN and UPF."
@@ -21689,6 +21896,8 @@ int main(void)
     test_839e599f4fa3_the_flows_of_a_session_of_another_mb_smf_go_and_come_back_with_the_ue();
     test_aoi_ends_with_the_release_of_the_session();
     test_f4d8ba2a6783_the_modify_bearer_request_of_the_sgw_removes_the_ue_from_the_multicast_sessions();
+    test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_session_of_another_mb_smf_is_refused_the_join();
+    test_6179cbcf8a36_the_join_with_the_establishment_of_a_local_or_location_dependent_session_follows_the_location();
     test_68fb0ceafe23_individual_delivery_follows_the_ue_to_the_new_area();
     test_multicast_qos_update_goes_to_the_amfs();
     test_mbs_comm_notification();
