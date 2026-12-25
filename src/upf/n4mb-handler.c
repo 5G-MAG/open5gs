@@ -547,7 +547,7 @@ static bool _apply_action_valid(uint16_t apply_action)
  * MBS Multicast Parameters (TS 29.244 Table 7.5.2.3-5): Destination Interface "M" ("This IE shall identify the destination
  * interface of the outgoing packet.") and Outer Header Creation "M" ("This IE shall instruct the MB-UPF to create a GTP-U header
  * using the Low Layer SSM and the C-TEID allocated to the MBS session."). A missing mandatory member is answered with cause 66
- * and its type (cl. 7.6.6). The Outer Header Creation is also refused if it is empty, which the FAR handler would not survive.
+ * and its type (cl. 7.6.6), an empty Outer Header Creation with "Invalid length".
  */
 static int _check_mbs_multicast_parameters(const ogs_pfcp_tlv_mbs_multicast_parameters_t *mp,
         uint8_t *cause_value, uint16_t *offending_ie_value)
