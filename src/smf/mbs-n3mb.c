@@ -312,9 +312,8 @@ int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
                         ran_id, group, value);
             else
                 ogs_error("NG-RAN [%s] could not set up or modify the MBS session", ran_id);
-            tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
-            if (tunnel)
-                changes += remove_dl_tunnel(mbs_sess, tunnel, tunnel_changes);
+            /* A node that holds a DL tunnel failed to modify its session (TS 38.413 V19.4.0 clause 8.17.2.3), and serves
+             * it as it was: the tunnel stays until the session is released there. */
             break;
         }
         case OpenAPI_ngap_ie_type_MBS_SES_REL_RSP: {
