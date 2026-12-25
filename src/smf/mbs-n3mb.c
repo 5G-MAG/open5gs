@@ -581,6 +581,36 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
     return failures;
 }
 
+void smf_mbs_sess_send_tunnels_to_added_flows(smf_mbs_sess_t *mbs_sess, const smf_mbs_flow_change_t *flows)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    int n = 0;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(flows);
+
+    if (!flows->num_added)
+        return;
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+        smf_mbs_tunnel_change_t change;
+        smf_n4mb_modification_t mod;
+
+        if (n++ < SMF_N4MB_MAX_UNICAST_PARAMS)
+            continue;
+        memset(&change, 0, sizeof(change));
+        change.has_add = true;
+        change.add_addr = tunnel->addr;
+        change.add_teid = tunnel->teid;
+        change.add_id = tunnel->unicast_params_id;
+        memset(&mod, 0, sizeof(mod));
+        mod.tunnel = &change;
+        mod.tunnel_flows = flows;
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+            ogs_error("The MB-UPF could not be told of the N3mb DL tunnel of NG-RAN [%s] for the new flows of "
+                    "mbsSessionRef[%s]", tunnel->ran_id, mbs_sess->mbs_session_ref);
+    }
+}
+
 bool smf_mbs_sess_drop_until_dl_tunnels(smf_mbs_sess_t *mbs_sess)
 {
     ogs_pfcp_far_t *far = NULL;

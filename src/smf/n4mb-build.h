@@ -29,8 +29,8 @@ extern "C" {
  * digits. Returns false for anything else. */
 bool smf_n4mb_nid_to_octets(const char *nid, uint8_t octets[6]);
 
-/* Add MBS Unicast Parameters the Create FAR of a restoration holds: the size of the array in lib/pfcp; the tunnels
- * beyond them are given by the modification that follows the restoration */
+/* Add MBS Unicast Parameters a Create FAR holds: the size of the array in lib/pfcp; the tunnels beyond them are given
+ * by the modification that follows */
 #define SMF_N4MB_MAX_UNICAST_PARAMS 8
 
 ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
@@ -43,6 +43,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
 typedef struct smf_n4mb_modification_s {
     const smf_mbs_flow_change_t *flows;         /* Create/Remove PDR, FAR, QER of the flows that came and went */
     const smf_mbs_tunnel_change_t *tunnel;      /* Update FAR: Add and Remove MBS Unicast Parameters */
+    const smf_mbs_flow_change_t *tunnel_flows;  /* not NULL: tunnel is only for the FARs of the flows added there */
     bool update_apply_action;                   /* the Update FARs carry the Apply Action (with a tunnel change or alone) */
     bool query_all_urrs;                        /* the QAURR flag of the PFCPSMReq-Flags: the MB-UPF reports the usage of every URR */
     uint64_t modify_flags;                      /* OGS_PFCP_MODIFY_MBS_*: kept in the PFCP transaction for the answer */

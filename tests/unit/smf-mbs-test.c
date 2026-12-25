@@ -10623,6 +10623,116 @@ static uint16_t apply_action_sent(ogs_pfcp_xact_t *xact)
     return apply_action;
 }
 
+/* TS 29.244 V19.6.0 clause 5.34.2.2: a flow that an Update adds is forwarded as those the session has: with the Apply Action of
+ * their FARs and, with MBSU, to the DL tunnels known, which a Create FAR holds up to 8 of. The others follow, for the FAR of
+ * the new flow alone. */
+static void test_added_flow_goes_to_the_known_dl_tunnels(void)
+{
+    static const char *const three_flows =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":5}},\"3\":{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":8}}}}";
+    static const char *const two_flows =
+        "{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}},"
+        "\"2\":{\"mbsMedCompNum\":2,\"mbsQoSReq\":{\"5qi\":5}}}}";
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+    ogs_pfcp_node_t *node = mbs_sess ? mbs_sess->pfcp_node : NULL;
+    int tunnels[] = { 1, 9 };
+    int k, i;
+
+    CHECK(mbs_sess != NULL && node != NULL);
+    if (!mbs_sess || !node)
+        return;
+    mbs_sess->upf_n4mb_seid = 0x1234;
+    ogs_pfcp_xact_init();
+    for (k = 0; k < 2; k++) {
+        ogs_pfcp_xact_t *xact;
+        ogs_pkbuf_t *pkbuf = NULL;
+        ogs_pfcp_message_t *msg;
+        ogs_pfcp_far_t *far;
+        OpenAPI_list_t *items;
+        uint32_t new_far_id = 0;
+
+        for (i = ogs_list_count(&mbs_sess->dl_tunnel_list); i < tunnels[k]; i++) {
+            char ran_id[16];
+            ogs_ip_t addr;
+            bool changed = false;
+
+            snprintf(ran_id, sizeof(ran_id), "ran-%d", i);
+            memset(&addr, 0, sizeof(addr));
+            addr.ipv4 = 1;
+            addr.len = OGS_IPV4_LEN;
+            addr.addr = htonl(0x0a141e28 + i);
+            smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_id, &addr, 0x100 + i, &changed);
+        }
+        /* no low layer SSM: unicast transport alone */
+        ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
+            far->apply_action = OGS_PFCP_APPLY_ACTION_MBSU;
+
+        items = OpenAPI_list_create();
+        OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, three_flows));
+        CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        CHECK(ogs_list_count(&node->local_list) == 1 + (tunnels[k] > 8));
+
+        xact = ogs_list_first(&node->local_list);
+        pkbuf = xact ? ogs_pkbuf_copy(xact->seq[0].pkbuf) : NULL;
+        msg = pkbuf ? ogs_pfcp_parse_msg(pkbuf) : NULL;
+        CHECK(msg != NULL);
+        if (msg) {
+            ogs_pfcp_tlv_create_far_t *create = &msg->pfcp_session_modification_request.create_far[0];
+
+            CHECK(create->presence && create->apply_action.u16 == OGS_PFCP_APPLY_ACTION_MBSU);
+            CHECK(!msg->pfcp_session_modification_request.create_far[1].presence);
+            new_far_id = create->far_id.u32;
+            for (i = 0; i < 8; i++) {
+                ogs_pfcp_tlv_add_mbs_unicast_parameters_t *add = &create->add_mbs_unicast_parameters[i];
+                uint8_t ohc[10] = { 0x01, 0x00, 0x00, 0x00, 0x01, i, 10, 20, 30, 40 + i };
+                uint8_t id[2] = { 0, i + 1 };
+
+                CHECK(add->presence == (i < tunnels[k]));
+                if (!add->presence)
+                    continue;
+                CHECK(add->destination_interface.u8 == OGS_PFCP_INTERFACE_ACCESS);
+                CHECK(add->mbs_unicast_parameters_id.len == 2 &&
+                        memcmp(add->mbs_unicast_parameters_id.data, id, 2) == 0);
+                CHECK(add->outer_header_creation.len == 10 &&
+                        memcmp(add->outer_header_creation.data, ohc, 10) == 0);
+            }
+            ogs_pfcp_message_free(msg);
+        }
+        if (pkbuf)
+            ogs_pkbuf_free(pkbuf);
+
+        if (tunnels[k] > 8) {
+            xact = ogs_list_last(&node->local_list);
+            pkbuf = xact ? ogs_pkbuf_copy(xact->seq[0].pkbuf) : NULL;
+            msg = pkbuf ? ogs_pfcp_parse_msg(pkbuf) : NULL;
+            CHECK(msg != NULL);
+            if (msg) {
+                ogs_pfcp_tlv_update_far_t *u = msg->pfcp_session_modification_request.update_far;
+                static const uint8_t ninth[2] = { 0, 9 };
+
+                CHECK(u[0].presence && u[0].far_id.u32 == new_far_id && !u[1].presence);
+                CHECK(u[0].add_mbs_unicast_parameters[0].presence &&
+                        memcmp(u[0].add_mbs_unicast_parameters[0].mbs_unicast_parameters_id.data, ninth, 2) == 0);
+                CHECK(!u[0].add_mbs_unicast_parameters[1].presence);
+                ogs_pfcp_message_free(msg);
+            }
+            if (pkbuf)
+                ogs_pkbuf_free(pkbuf);
+        }
+
+        /* back to the two flows for the next case */
+        items = OpenAPI_list_create();
+        OpenAPI_list_add(items, patch_item(OpenAPI_patch_operation_replace, "/mbsServInfo", NULL, two_flows));
+        CHECK(patch_answer_status(mbs_sess, items) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_pfcp_xact_delete_all(node);
+    }
+    ogs_pfcp_xact_final();
+    mbs_sess->upf_n4mb_seid = 0;
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
 /* The MB-UPF answers the N4mb Session Modification Request of xact with cause, as the PFCP path hands it on */
 static void answer_modification(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact, uint8_t cause)
 {
@@ -11977,6 +12087,7 @@ int main(void)
     test_multicast_area_update_goes_to_the_amfs();
     test_activity_status_is_taken_with_the_update();
     test_multicast_session_created_without_activity_status_is_active();
+    test_added_flow_goes_to_the_known_dl_tunnels();
     test_refused_apply_action_is_sent_once_more();
     test_multicast_area_update_goes_to_the_joined_ues();
     test_release_of_a_multicast_session_removes_its_ues();
