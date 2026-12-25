@@ -18393,6 +18393,52 @@ static void test_rejected_request_applies_the_leaves_and_no_join(void)
     join_fixture_final(&f);
 }
 
+/* TS 24.501 V19.8.0 clause 6.3.2.2: "If the UE is removed from multicast MBS session due to the MBS session release, the SMF
+ * shall set the Rejection cause to "multicast MBS session is released"." The MBS session of a join that waits for the UPF
+ * changes its area: the UE gets the new one. It is released: the join is rejected with that cause and does not go to the
+ * NG-RAN. */
+static void test_mbs_session_changes_before_the_request_is_answered(void)
+{
+    smf_mbs_nas_session_info_t info;
+    ogs_list_t list;
+    ogs_mbs_service_area_t *old_area, *new_area;
+    join_fixture_t f;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    memset(&info, 0, sizeof(info));
+    info.recognized = true;
+    info.mbs_sess_found = true;
+    info.accepted = true;
+    info.operation = SMF_MBS_NAS_OPERATION_JOIN;
+    info.tmgi = *f.mbs_a->tmgi;
+    f.mbs_a->mbs_service_area = old_area = area_of_tacs("1", NULL);
+    info.service_area = old_area;
+    ogs_list_init(&list);
+    ogs_list_add(&list, &info.lnode);
+
+    new_area = area_of_tacs("1", "2");
+    f.mbs_a->mbs_service_area = new_area;
+    gsm_mbs_joins_and_leaves_refresh(&list);
+    CHECK(info.accepted && info.rejection_cause == 0 && info.service_area == new_area);
+    ogs_mbs_service_area_free(old_area);
+
+    ogs_mbs_service_area_free(new_area);
+    f.mbs_a->mbs_service_area = NULL;
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    gsm_mbs_joins_and_leaves_refresh(&list);
+    CHECK(!info.accepted && info.rejection_cause == SMF_MBS_NAS_CAUSE_SESSION_RELEASED && info.service_area == NULL);
+
+    /* a leave is not given a rejection cause */
+    info.accepted = true;
+    info.rejection_cause = 0;
+    info.operation = SMF_MBS_NAS_OPERATION_LEAVE;
+    gsm_mbs_joins_and_leaves_refresh(&list);
+    CHECK(!info.accepted && info.rejection_cause == 0);
+
+    join_fixture_final(&f);
+}
+
 /* TS 32.279 V19.0.0 clause 5.1.5 (the CHF selection, "in the order of the operator's policy"), TS 32.290 V19.5.0 clause 5.5.1.1
  * (the failure handling "may be locally configured") and the rating group: smf.mbsCharging.chf holds what these leave to the
  * operator, and all of it is required. */
@@ -25256,6 +25302,7 @@ int main(void)
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
     test_rejected_request_applies_the_leaves_and_no_join();
+    test_mbs_session_changes_before_the_request_is_answered();
     test_leave_of_a_rejected_request_goes_to_the_ran();
     test_mbs_chf_config();
     test_mbs_chf_classify();

@@ -1135,6 +1135,7 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(stream);
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
+            gsm_mbs_joins_and_leaves_refresh(&sess->mbs_request_list);
             n1smbuf = gsm_build_pdu_session_modification_command_with_mbs(
                     sess,
                     OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE,
@@ -1264,6 +1265,7 @@ void smf_5gc_n4_handle_session_modification_response(
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
 
+            gsm_mbs_joins_and_leaves_refresh(&sess->mbs_request_list);
             /* The UPF has taken the QoS operations: the PDU session is given the QoS flows dedicated for multicast of its joins and
              * loses those of its leaves, and the one message has them with the decisions. Basis: 3GPP TS 24.501 V19.9.0, clause 6.3.2.2. */
             gsm_mbs_assoc_flows_apply(sess, &sess->mbs_request_list);
