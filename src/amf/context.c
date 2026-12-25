@@ -2916,9 +2916,10 @@ OpenAPI_rat_type_e amf_ue_rat_type(amf_ue_t *amf_ue)
     return gnb->rat_type;
 }
 
+/* The hexadecimal digits of an MBS Service ID have either case: TS 29.571 V19.8.0 clause 5.9.4.2 */
 static bool is_same_tmgi(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
 {
-    return a->mbs_service_id && b->mbs_service_id && strcmp(a->mbs_service_id, b->mbs_service_id) == 0 &&
+    return a->mbs_service_id && b->mbs_service_id && ogs_strcasecmp(a->mbs_service_id, b->mbs_service_id) == 0 &&
         memcmp(&a->plmn_id, &b->plmn_id, sizeof(a->plmn_id)) == 0;
 }
 
@@ -4073,7 +4074,7 @@ static bool __multicast_gnb_context_is_session(
         const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
 {
     if (!ctx->tmgi.mbs_service_id) return false;
-    if (strcmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
+    if (ogs_strcasecmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
     if (memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0) return false;
     if (ctx->has_area_session_id != has_area_session_id) return false;
     if (has_area_session_id && ctx->area_session_id != area_session_id) return false;

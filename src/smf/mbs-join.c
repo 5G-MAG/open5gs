@@ -132,12 +132,8 @@ unsigned int smf_mbs_num_sessions_joined_by(ogs_pool_id_t sess_id)
     return n;
 }
 
-/* Whether the list names the MBS session by its TMGI or by its SSM (ssm NULL:
- * a session without one). The TMGI is matched as smf_mbs_sess_find_by_tmgi()
- * does: MBS Service ID string, then MCC/MNC as strings -- the
- * OpenAPI_tmgi_t's own plmn_id is already {mcc, mnc} strings (no
- * ogs_plmn_id_mcc_string()-style conversion needed on that side), unlike the
- * native ogs_tmgi_t's binary-encoded ogs_plmn_id_t. */
+/* Whether the list names the MBS session by its TMGI or by its SSM (ssm NULL: a session without one). TS 29.571 V19.8.0 clause
+ * 5.9.4.2, of the MBS Service ID: "Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F"" */
 static bool session_id_list_has_session(OpenAPI_list_t *mbs_session_id_list,
         ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm)
 {
@@ -172,7 +168,7 @@ static bool session_id_list_has_session(OpenAPI_list_t *mbs_session_id_list,
                 !session_id->tmgi->mbs_service_id || !session_id->tmgi->plmn_id)
             continue;
 
-        if (strcmp(session_id->tmgi->mbs_service_id,
+        if (ogs_strcasecmp(session_id->tmgi->mbs_service_id,
                     tmgi->mbs_service_id) == 0 &&
                 strcmp(session_id->tmgi->plmn_id->mcc, mcc) == 0 &&
                 strcmp(session_id->tmgi->plmn_id->mnc, mnc) == 0) {

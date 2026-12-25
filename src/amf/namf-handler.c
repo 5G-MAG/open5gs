@@ -4621,7 +4621,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
 
     ogs_list_for_each(&amf_self()->amf_mbs_multicast_gnb_context_list, ctx) {
         if (!ctx->established || !ctx->tmgi.mbs_service_id || !tmgi->mbs_service_id ||
-                strcmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
+                ogs_strcasecmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
                 memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0 ||
                 ctx->has_area_session_id != has_area_session_id ||
                 (has_area_session_id && ctx->area_session_id != area_session_id))
@@ -4821,7 +4821,7 @@ static amf_mbs_comm_transfer_t *transfer_awaiting(
 
     ogs_list_for_each(&amf_self()->amf_mbs_comm_transfer_list, transfer) {
         if (transfer->ngap_ie_type != ngap_ie_type || !tmgi->mbs_service_id ||
-                strcmp(transfer->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
+                ogs_strcasecmp(transfer->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
                 memcmp(&transfer->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0)
             continue;
         for (i = 0; i < transfer->num_of_awaited; i++)

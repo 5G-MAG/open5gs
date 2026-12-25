@@ -242,6 +242,21 @@ static void mbs_join_test7_authorized_tmgi_in_list(abts_case *tc, void *data)
     free_smf_ue(smf_ue);
 }
 
+/* TS 29.571 V19.8.0 clause 5.9.4.2: "Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F"":
+ * the subscription data and the UE may write the same MBS Service ID with digits of different case */
+static void mbs_join_test13_authorized_whatever_the_case(abts_case *tc, void *data)
+{
+    smf_ue_t *smf_ue = make_smf_ue();
+    ogs_tmgi_t tmgi = make_tmgi("00ABCD");
+
+    smf_ue->mbs_subscription_data = make_subscription_data(true, "00abcd");
+    smf_ue->mbs_subscription_data_valid = true;
+
+    ABTS_TRUE(tc, smf_ue_mbs_join_authorized(smf_ue, &tmgi, NULL, false));
+
+    free_smf_ue(smf_ue);
+}
+
 /* (b) mbsAllowed + TMGI NOT in the allowed list + no Any UE indication ->
  * not authorized. */
 static void mbs_join_test8_not_authorized_tmgi_not_in_list(
@@ -365,6 +380,7 @@ abts_suite *test_mbs_join(abts_suite *suite)
     abts_run_test(suite, mbs_join_test10_not_authorized_mbs_not_allowed, NULL);
     abts_run_test(suite, mbs_join_test11_not_authorized_no_cached_data, NULL);
     abts_run_test(suite, mbs_join_test12_authorized_ssm_in_list, NULL);
+    abts_run_test(suite, mbs_join_test13_authorized_whatever_the_case, NULL);
 
     return suite;
 }

@@ -2448,6 +2448,48 @@ static void test_gnb_that_adds_a_tracking_area_gets_the_session(void)
     amf_gnb_remove(b);
 }
 
+/* TS 29.571 V19.8.0 clause 5.9.4.2: "Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F"".
+ * The SMF writes the MBS Service ID with small letters, NGAP gives it with capital ones: the N2MessageTransfer goes to the node
+ * that established the shared delivery, and the answer of the node is that of the transfer. */
+static void test_multicast_session_whatever_the_case_of_the_service_id(void)
+{
+    ogs_tmgi_t of_ngap = make_tmgi("00001A"), of_the_smf = make_tmgi("00001a");
+    amf_gnb_t *gnb = make_gnb(0x100);
+    amf_mbs_multicast_gnb_context_t *ctx;
+    OpenAPI_mbs_n2_message_transfer_req_data_t *request = n2_message_transfer_request("1", NULL);
+    ogs_pkbuf_t *pdu = ogs_pkbuf_alloc(NULL, 8);
+
+    ogs_assert(request && pdu);
+    ogs_pkbuf_put_data(pdu, "\x01\x02\x03\x04", 4);
+    amf_namf_mbs_comm_set_ngap_sender(record_sender);
+    amf_namf_mbs_comm_set_transfer_responder(record_responder);
+    ogs_list_add(&amf_self()->gnb_list, gnb);
+    gnb->sctp.sock = ogs_calloc(1, sizeof(ogs_sock_t));
+    gnb->sctp.sock->fd = INVALID_SOCKET;
+    ctx = amf_mbs_multicast_gnb_context_create(&of_ngap, false, 0, gnb);
+    ogs_assert(ctx);
+    ctx->established = true;
+    CHECK(amf_mbs_multicast_gnb_context_find(&of_the_smf, false, 0, gnb) == ctx);
+
+    num_sent_to = 0;
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(21, request, &of_the_smf, pdu);
+    CHECK(was_sent_to(gnb) && num_responses == 0);
+    amf_namf_mbs_comm_ran_answered(gnb, &of_ngap, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
+    CHECK(num_responses == 1 && response_stream[0] == 21 && response_status[0] == OGS_SBI_HTTP_STATUS_OK);
+
+    while (!ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list))
+        amf_mbs_comm_transfer_remove(ogs_list_first(&amf_self()->amf_mbs_comm_transfer_list));
+    amf_mbs_multicast_gnb_context_remove(ctx);
+    ogs_list_remove(&amf_self()->gnb_list, gnb);
+    ogs_free(gnb->sctp.sock);
+    ogs_free(gnb);
+    ogs_pkbuf_free(pdu);
+    OpenAPI_mbs_n2_message_transfer_req_data_free(request);
+    amf_namf_mbs_comm_set_ngap_sender(NULL);
+    amf_namf_mbs_comm_set_transfer_responder(NULL);
+}
+
 /* TS 29.571 V19.8.0 clause 5.9.2: AreaSessionId is a Uint16. A value out of its range is refused, not taken for the one that
  * its 16 lower bits make. */
 static void test_n2_message_transfer_refuses_an_area_session_id_out_of_range(void)
@@ -2552,6 +2594,7 @@ int main(void)
     test_repeated_context_create_takes_the_nodes_of_the_replaced_one();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_lost_node_completes_every_operation();
+    test_multicast_session_whatever_the_case_of_the_service_id();
     test_n2_message_transfer_refuses_an_area_session_id_out_of_range();
     test_gnb_id_finds_the_last_association();
     test_gnb_connects_anew_before_its_loss_is_noticed();
