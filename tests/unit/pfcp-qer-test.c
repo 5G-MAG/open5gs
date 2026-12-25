@@ -177,6 +177,42 @@ static void pfcp_pdr_invalid_flow_description(abts_case *tc, void *data)
 }
 
 /*
+ * A Create FAR whose MBS Multicast Parameters have an empty Outer Header Creation is refused with "Invalid length" (TS 29.244
+ * V19.6.0 clause 7.6.7). The handler of a PFCP session that is not of an MBS session gets it unchecked.
+ */
+static void pfcp_far_empty_mbs_outer_header_creation(abts_case *tc, void *data)
+{
+    ogs_pfcp_tlv_create_far_t create;
+    ogs_pfcp_pdr_t *pdr = NULL;
+    ogs_pfcp_far_t *far = NULL;
+    uint8_t cause = 0;
+    uint16_t offending = 0;
+
+    qer_indications_setup();
+    pdr = ogs_pfcp_pdr_add(&sess);
+    ABTS_PTR_NOTNULL(tc, pdr);
+    far = ogs_pfcp_far_add(&sess);
+    ABTS_PTR_NOTNULL(tc, far);
+    ogs_pfcp_pdr_associate_far(pdr, far);
+
+    memset(&create, 0, sizeof(create));
+    create.presence = 1;
+    create.far_id.presence = 1;
+    create.far_id.u32 = far->id;
+    create.apply_action.presence = 1;
+    create.apply_action.u16 = OGS_PFCP_APPLY_ACTION_FSSM;
+    create.mbs_multicast_parameters.presence = 1;
+    create.mbs_multicast_parameters.destination_interface.presence = 1;
+    create.mbs_multicast_parameters.destination_interface.u8 = OGS_PFCP_INTERFACE_ACCESS;
+    create.mbs_multicast_parameters.outer_header_creation.presence = 1;
+    ABTS_PTR_EQUAL(tc, NULL, ogs_pfcp_handle_create_far(&sess, &create, &cause, &offending));
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_INVALID_LENGTH, cause);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_OUTER_HEADER_CREATION_TYPE, offending);
+
+    qer_indications_teardown();
+}
+
+/*
  * QoS flow identifier of an Update QER (TS 29.244 V19.6.0 table 7.5.4.5-1: "This IE shall be present if it needs to be
  * modified."): present, it is the new QFI of the QER; absent, the QFI stays.
  */
@@ -445,6 +481,7 @@ abts_suite *test_pfcp_qer(abts_suite *suite)
     abts_run_test(suite, pfcp_qer_burst_update, NULL);
     abts_run_test(suite, pfcp_qer_update_qfi, NULL);
     abts_run_test(suite, pfcp_pdr_invalid_flow_description, NULL);
+    abts_run_test(suite, pfcp_far_empty_mbs_outer_header_creation, NULL);
     abts_run_test(suite, pfcp_qer_mbs_qfi_sn_kept, NULL);
     abts_run_test(suite, pfcp_qer_rate_parse, NULL);
     abts_run_test(suite, pfcp_qer_bitrate_length, NULL);
