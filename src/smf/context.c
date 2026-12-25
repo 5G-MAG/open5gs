@@ -169,7 +169,9 @@ void smf_context_init(void)
             ogs_app()->pool.bearer * OGS_MAX_NUM_OF_FLOW_IN_BEARER);
 
     ogs_pool_init(&smf_sess_pool, ogs_app()->pool.sess);
-    ogs_pool_init(&smf_n4_seid_pool, ogs_app()->pool.sess);
+    /* the MBS sessions take their CP F-SEID from the same pool, one for the session and one for each MB-UPF that serves a part of it */
+    ogs_pool_init(&smf_n4_seid_pool,
+            (ogs_app()->pool.sess + ogs_global_conf()->max.mbs.mbs_sessions * SMF_MBS_MAX_UPF_PARTS));
     ogs_pool_random_id_generate(&smf_n4_seid_pool);
 
     /* TS 23.003 V18.8.0 clause 30.2: "MBS Service ID consists of a 6-digit fixed-length hexadecimal number

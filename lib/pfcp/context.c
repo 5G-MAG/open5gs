@@ -45,6 +45,8 @@ static OGS_POOL(ogs_pfcp_llssm_pool, ogs_ssm_t);
 void ogs_pfcp_context_init(void)
 {
     int i;
+    uint64_t num_of_sess;
+
     ogs_assert(context_initialized == 0);
 
     /* Initialize SMF context */
@@ -60,17 +62,20 @@ void ogs_pfcp_context_init(void)
 
     ogs_pool_init(&ogs_pfcp_node_pool, ogs_app()->pool.nf);
 
+    /* the PDU sessions and the MBS sessions, which have rules of their own */
+    num_of_sess = ogs_app()->pool.sess + ogs_global_conf()->max.mbs.mbs_sessions;
+
     ogs_pool_init(&ogs_pfcp_far_pool,
-            ogs_app()->pool.sess * OGS_MAX_NUM_OF_FAR);
+            num_of_sess * OGS_MAX_NUM_OF_FAR);
     ogs_pool_init(&ogs_pfcp_urr_pool,
-            ogs_app()->pool.sess * OGS_MAX_NUM_OF_URR);
+            num_of_sess * OGS_MAX_NUM_OF_URR);
     ogs_pool_init(&ogs_pfcp_qer_pool,
-            ogs_app()->pool.sess * OGS_MAX_NUM_OF_QER);
+            num_of_sess * OGS_MAX_NUM_OF_QER);
     ogs_pool_init(&ogs_pfcp_bar_pool,
-            ogs_app()->pool.sess * OGS_MAX_NUM_OF_BAR);
+            num_of_sess * OGS_MAX_NUM_OF_BAR);
 
     ogs_pool_init(&ogs_pfcp_pdr_pool,
-            ogs_app()->pool.sess * OGS_MAX_NUM_OF_PDR);
+            num_of_sess * OGS_MAX_NUM_OF_PDR);
     ogs_pool_init(&ogs_pfcp_pdr_teid_pool, ogs_pfcp_pdr_pool.size);
     ogs_pool_random_id_generate(&ogs_pfcp_pdr_teid_pool);
 
@@ -81,7 +86,7 @@ void ogs_pfcp_context_init(void)
         pdr_random_to_index[ogs_pfcp_pdr_teid_pool.array[i]] = i;
 
     ogs_pool_init(&ogs_pfcp_rule_pool,
-            ogs_app()->pool.sess *
+            num_of_sess *
             OGS_MAX_NUM_OF_PDR * OGS_MAX_NUM_OF_FLOW_IN_PDR);
 
     ogs_pool_init(&ogs_pfcp_dev_pool, OGS_MAX_NUM_OF_DEV);

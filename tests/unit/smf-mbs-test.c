@@ -10964,6 +10964,59 @@ static smf_sess_t *new_unicast_session(ogs_fsm_handler_t state)
     return sess;
 }
 
+/* The MBS sessions have a limit of their own: with every PDU session in use one is still created. */
+static void test_mbs_session_with_every_pdu_session_in_use(void)
+{
+    smf_sess_t *sess = new_unicast_session(smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_sess_t *mbs_sess;
+    int n = 1;
+
+    while ((sess = smf_sess_add_by_psi(smf_ue, 1))) {
+        sess->sm.state = smf_gsm_state_operational;
+        n++;
+    }
+    CHECK(n == ogs_app()->pool.sess);
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (mbs_sess) smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(smf_ue);
+}
+
+/* The N4 SEIDs that the MB-UPFs of the parts of an MBS session take come from the pool of the PDU sessions as well: the
+ * limit of the MBS sessions, each with the parts that a session can have, is the one that applies. */
+static void test_n4_seids_of_the_parts_of_every_mbs_session_have_room(void)
+{
+    smf_sess_t *sess = new_unicast_session(smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_sess_t *mbs_sess;
+    uint64_t max = ogs_global_conf()->max.mbs.mbs_sessions * SMF_MBS_MAX_UPF_PARTS - 1;
+    ogs_pool_id_t **nodes = ogs_calloc(max, sizeof(*nodes));
+    uint64_t *keys = ogs_calloc(max, sizeof(*keys));
+    uint64_t i;
+    int n = 1;
+
+    ogs_assert(nodes && keys);
+    while ((sess = smf_sess_add_by_psi(smf_ue, 1))) {
+        sess->sm.state = smf_gsm_state_operational;
+        n++;
+    }
+    CHECK(n == ogs_app()->pool.sess);
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (mbs_sess) {
+        /* the session has its own SEID: the rest of the room is for the parts, and an SEID more would end the SMF */
+        for (i = 0; i < max; i++)
+            smf_mbs_sess_seid_new(mbs_sess, &nodes[i], &keys[i]);
+        for (i = 0; i < max; i++)
+            smf_mbs_sess_seid_free(nodes[i], keys[i]);
+        smf_mbs_sess_release(mbs_sess);
+    }
+    ogs_free(nodes);
+    ogs_free(keys);
+    smf_ue_remove(smf_ue);
+}
+
 static void mbs_data_answer_in_state(ogs_fsm_handler_t state)
 {
     smf_sess_t *sess = new_unicast_session(state);
@@ -25186,6 +25239,8 @@ int main(void)
     /* the metrics of the SMF: the UE and the PDU session of the tests below count in them */
     smf_metrics_init();
 
+    /* first, with no session of an earlier test holding an SEID */
+    test_n4_seids_of_the_parts_of_every_mbs_session_have_room();
     test_pick_mbs_service_id();
     test_tmgi_pool_default_holds_a_maximal_request();
     test_tmgi_plmn();
@@ -25250,6 +25305,7 @@ int main(void)
     test_transport_request_bound();
     test_release_response_transfer();
     test_f0afd6b1ecc8_1c9a3c08412c_4ac9dbca4e7d_58040ef1e93c_cbd578ed65d7_26e09d4650f8_b79804439d94_037a05d728a4_unicast_tunnel_modification();
+    test_mbs_session_with_every_pdu_session_in_use();
     test_8632d3b0fc34_drop_until_dl_tunnels();
     test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_13df8cc1b82d_c0567f25b731_54c8f40b3bea_7fa58eb3d015_deactivation_stops_forwarding();
     test_98d31e9d77ec_64d18c7eeda2_context_update_request();
