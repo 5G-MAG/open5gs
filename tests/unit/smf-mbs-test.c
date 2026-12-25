@@ -12924,6 +12924,8 @@ static struct {
     uint64_t flags;
 } qos_pfcp_sent;
 
+int __real_smf_5gc_pfcp_send_qos_flow_list_modification_request(
+        smf_sess_t *sess, ogs_sbi_stream_t *stream, uint64_t flags, ogs_time_t duration);
 int __wrap_smf_5gc_pfcp_send_qos_flow_list_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream, uint64_t flags, ogs_time_t duration);
 int __wrap_smf_5gc_pfcp_send_qos_flow_list_modification_request(
@@ -13029,6 +13031,69 @@ static void test_join_with_qos_operations_is_answered_with_them(void)
 
     ogs_list_init(&f.sess->qos_flow_to_modify_list);
     join_fixture_final(&f);
+}
+
+/* The UPF takes the QoS operations of the last request of the PDU session, which is then answered */
+static void answer_mixed_request(smf_sess_t *sess)
+{
+    CHECK(__real_smf_5gc_pfcp_send_qos_flow_list_modification_request(sess, (ogs_sbi_stream_t *)&join_stream,
+                qos_pfcp_sent.flags, 0) == OGS_OK);
+    answer_pfcp_modification(sess);
+    ogs_list_init(&sess->qos_flow_to_modify_list);
+}
+
+/* TS 24.501 V19.8.0 clause 6.3.2.2: "If the UE is removed from multicast MBS session due to the MBS session release, the SMF
+ * shall set the Rejection cause to "multicast MBS session is released"." The MBS session of a join that waits for the UPF
+ * changes its area: the UE gets the new one. It is released: the join is rejected with that cause and does not go to the
+ * NG-RAN. */
+static void test_mbs_session_changes_before_the_answer_of_the_upf(void)
+{
+    static const uint8_t tac_2[] = { 0x00, 0x00, 0x02 };
+    ogs_pfcp_node_t *node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+    ogs_mbs_service_area_t *old_area = NULL;
+    uint8_t descriptions[8] = { 0, OGS_NAS_MODIFY_NEW_QOS_FLOW_DESCRIPTION << 5, 0x41, 0x04, 3, 0x06, 0x00, 0x0A };
+    uint8_t container[64], octet4 = 0;
+    int length;
+    join_fixture_t f;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    CHECK(node != NULL);
+    ogs_assert(node);
+    f.sess->pfcp_node = node;
+    setup_transfer_ready(f.sess);
+    descriptions[0] = ((smf_bearer_t *)ogs_list_first(&f.sess->bearer_list))->qfi;
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    ogs_plmn_id_build(&f.sess->nr_tai.plmn_id, 1, 1, 2);
+    f.sess->nr_tai.tac.v = 1;
+    join_stream.common.id = UP_ACTIVATION_STREAM_ID;
+    ogs_pfcp_xact_init();
+    memset(&qos_pfcp_sent, 0, sizeof(qos_pfcp_sent));
+
+    f.mbs_a->mbs_service_area = old_area = area_of_tacs("1", NULL);
+    CHECK(mixed_request(f.sess, MBS_JOIN_TMGI_A, NULL, NULL, 0, descriptions, sizeof(descriptions)) == OGS_OK);
+    CHECK(qos_pfcp_sent.count == 1 && join_answer.count == 0);
+    f.mbs_a->mbs_service_area = area_of_tacs("1", "2");
+    answer_mixed_request(f.sess);
+    CHECK(join_answer.count == 1 && join_answer.has_n2);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_ACCEPTED);
+    length = join_command_container(container, sizeof(container));
+    CHECK(length > 9 && memmem(container + 9, length - 9, tac_2, sizeof(tac_2)));
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    ogs_mbs_service_area_free(old_area);
+
+    smf_mbs_sess_remove_joined_ue(f.mbs_a, f.sess->id);
+    ogs_mbs_service_area_free(f.mbs_a->mbs_service_area);
+    f.mbs_a->mbs_service_area = NULL;
+    CHECK(mixed_request(f.sess, MBS_JOIN_TMGI_A, NULL, NULL, 0, descriptions, sizeof(descriptions)) == OGS_OK);
+    CHECK(qos_pfcp_sent.count == 2 && join_answer.count == 0);
+    join_mbs_session_release(f.mbs_a);
+    f.mbs_a = NULL;
+    answer_mixed_request(f.sess);
+    CHECK(join_answer.count == 1 && join_answer.has_n2 && !modify_transfer_names_mbs_session(join_answer.n2));
+    CHECK(join_command_decision(0, &octet4) && octet4 == ((SMF_MBS_NAS_CAUSE_SESSION_RELEASED << 5) | 0x3));
+
+    join_fixture_final(&f);
+    ogs_pfcp_xact_final();
 }
 
 /* What a Multicast Session Update Request Transfer carries: the TMGI, whether it has an MBS Service Area, the MBS QoS
@@ -13395,6 +13460,7 @@ int main(void)
     test_mbs_modifications_name_no_qos_flow();
     test_activation_reaches_only_the_deactivated_user_planes();
     test_join_with_qos_operations_is_answered_with_them();
+    test_mbs_session_changes_before_the_answer_of_the_upf();
     test_reachability_goes_to_the_amf_of_each_ue();
     test_location_dependent_join_takes_the_part_of_the_ue();
     test_no_n2_without_something_for_the_ran();

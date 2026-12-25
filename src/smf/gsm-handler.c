@@ -604,6 +604,31 @@ static bool mbs_sess_named_before(ogs_list_t *list,
     return false;
 }
 
+/* The MBS sessions may change or end while the UPF takes the QoS operations that come with the joins and the leaves: the area
+ * given with a join is the one of now, and a join of an MBS session that is released meanwhile is rejected */
+void gsm_mbs_joins_and_leaves_refresh(ogs_list_t *mbs_list)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    ogs_list_for_each(mbs_list, info) {
+        smf_mbs_sess_t *mbs_sess;
+
+        if (!info->recognized || !info->mbs_sess_found)
+            continue;
+        mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&info->tmgi,
+                info->has_area_session_id, info->area_session_id);
+        if (mbs_sess && !mbs_sess->release_triggered) {
+            if (info->service_area)
+                info->service_area = mbs_sess->mbs_service_area;
+            continue;
+        }
+        info->service_area = NULL;
+        if (info->accepted && info->operation == SMF_MBS_NAS_OPERATION_JOIN)
+            info->rejection_cause = SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
+        info->accepted = false;
+    }
+}
+
 /* The joins and the leaves that the SMF accepted in a Requested MBS container, applied once the request is decided; the
  * container is freed. After a PDU SESSION MODIFICATION REJECT (\p joins false), only the leaves: TS 24.501 V19.8.0 clause
  * 6.4.2.4.1: "If the PDU SESSION MODIFICATION REQUEST message was sent with the Requested MBS container IE included and

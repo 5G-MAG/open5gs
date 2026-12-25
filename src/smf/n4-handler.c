@@ -1050,6 +1050,7 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(stream);
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
+            gsm_mbs_joins_and_leaves_refresh(&sess->mbs_request_list);
             n1smbuf = gsm_build_pdu_session_modification_command_with_mbs(
                     sess,
                     OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE,
@@ -1175,6 +1176,7 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_assert(stream);
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
+            gsm_mbs_joins_and_leaves_refresh(&sess->mbs_request_list);
             n1smbuf = gsm_build_pdu_session_modification_command_with_mbs(
                     sess, qos_rule_code, qos_flow_description_code,
                     &sess->mbs_request_list);
