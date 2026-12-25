@@ -37,17 +37,6 @@ extern "C" {
 /* the number of redirections that one request follows; a limit to end a loop of redirections (no clause gives it) */
 #define SMF_MBS_REDIRECT_MAX_HOPS 3
 
-/*
- * The URI that a request is to be sent to again after its answer: \p status is 307 or 308; \p location is the Location header
- * of the answer (NULL for none); \p body, of \p body_len octets, is its body (NULL for none); \p request_uri is the URI that was
- * asked. A RedirectResponse in the body with the cause "SCP_REDIRECTION" (or "SEPP_REDIRECTION") gives the apiRoot of the SCP
- * (or SEPP) and the Location header is then ignored; the path of the request goes on it. Otherwise the Location header is
- * the URI (a reference that starts with "/" goes on the scheme and authority of \p request_uri). *permanent is set to
- * whether the redirection is permanent (308 without an SCP or SEPP). Returns NULL, with nothing to resend, when there is no
- * usable URI. The result is to be freed with ogs_free().
- */
-char *smf_mbs_redirect_target_uri(const char *request_uri, int status, const char *location, const char *body,
-        size_t body_len, bool *permanent);
 
 /*
  * As a server the MB-SMF can answer a request of the Nmbsmf_MBSSession and Nmbsmf_TMGI services with 307 or 308 to the other
@@ -77,8 +66,6 @@ void smf_mbs_redirect_begin(const ogs_sbi_request_t *request);
  */
 bool smf_mbs_redirect_answer(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, bool resource_known);
 
-/* The client for the origin of \p uri (found, or added), NULL when it is not an http or https URI */
-ogs_sbi_client_t *smf_mbs_redirect_client(const char *uri);
 
 /* A request as \p request is, for \p uri instead of its own: the method, the headers, the parameters and the content are the
  * same. To be freed with ogs_sbi_request_free(). */

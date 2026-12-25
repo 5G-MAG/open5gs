@@ -175,6 +175,7 @@
 
 #include "sbi/server.h"
 #include "sbi/client.h"
+#include "sbi/redirect.h"
 #include "sbi/context.h"
 
 #include "sbi/nf-sm.h"

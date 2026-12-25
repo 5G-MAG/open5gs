@@ -1171,13 +1171,13 @@ static bool mbs_status_notify_redirect(mbs_notify_t *notify, ogs_sbi_response_t 
     /* Why: the subscriber redirects the notification to another endpoint, which is sent the same notification.
      * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.5.2.3.1. */
     location = response->http.headers ? ogs_sbi_header_get(response->http.headers, OGS_SBI_LOCATION) : NULL;
-    target = smf_mbs_redirect_target_uri(notify->request->h.uri, response->status, location, response->http.content,
+    target = ogs_sbi_redirect_target(notify->request->h.uri, response->status, location, response->http.content,
             response->http.content_length, &permanent);
     if (!target) {
         ogs_error("MBS Session StatusNotify redirected [%d] without a usable Location", response->status);
         return false;
     }
-    client = smf_mbs_redirect_client(target);
+    client = ogs_sbi_client_find_or_add_by_uri(target);
     request = client ? smf_mbs_redirect_clone_request(notify->request, target) : NULL;
     if (!request) {
         ogs_error("MBS Session StatusNotify cannot be sent to the redirection [%s]", target);

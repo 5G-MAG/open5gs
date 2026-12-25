@@ -19,13 +19,6 @@
 
 #include "nnef-redirect.h"
 
-/* \p uri without a trailing "/" and an absolute http or https URI with a host */
-static bool is_absolute_http_uri(const char *uri)
-{
-    return (!strncmp(uri, "http://", 7) && uri[7] && uri[7] != '/') ||
-           (!strncmp(uri, "https://", 8) && uri[8] && uri[8] != '/');
-}
-
 static struct {
     bool enabled;
     char *uri;                  /* the apiRoot, without a trailing "/" */
@@ -90,7 +83,7 @@ bool nef_redirect_configure(const char *uri, const char *nf_instance_id, const c
     bool always = false;
     const char *authority;
 
-    if (!uri || !is_absolute_http_uri(uri))
+    if (!uri || !ogs_sbi_uri_is_absolute_http(uri))
         return false;
     len = strlen(uri);
     while (len && uri[len - 1] == '/')

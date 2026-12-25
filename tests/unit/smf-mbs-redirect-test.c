@@ -335,32 +335,44 @@ static void test_target_uri(void)
     char *target;
     const char *scp = "{\"cause\":\"SCP_REDIRECTION\",\"targetScp\":\"http://scp2.example:7777/\"}";
 
-    target = smf_mbs_redirect_target_uri(NOTIFY_URI, 307, "http://127.0.91.51:9100/moved", NULL, 0, &permanent);
+    target = ogs_sbi_redirect_target(NOTIFY_URI, 307, "http://127.0.91.51:9100/moved", NULL, 0, &permanent);
     CHECK_STR("http://127.0.91.51:9100/moved", target);
     CHECK(!permanent);
     ogs_free(target);
 
-    target = smf_mbs_redirect_target_uri(NOTIFY_URI, 308, "http://127.0.91.51:9100/moved", NULL, 0, &permanent);
+    target = ogs_sbi_redirect_target(NOTIFY_URI, 308, "http://127.0.91.51:9100/moved", NULL, 0, &permanent);
     CHECK_STR("http://127.0.91.51:9100/moved", target);
     CHECK(permanent);
     ogs_free(target);
 
     /* a reference to a path stays on the origin of the request */
-    target = smf_mbs_redirect_target_uri(NOTIFY_URI, 307, "/other", NULL, 0, &permanent);
+    target = ogs_sbi_redirect_target(NOTIFY_URI, 307, "/other", NULL, 0, &permanent);
     CHECK_STR("http://127.0.91.50:9000/other", target);
     ogs_free(target);
 
     /* the SCP redirection: the apiRoot of the SCP, the path and the query of the request, the Location ignored, never permanent */
-    target = smf_mbs_redirect_target_uri(NOTIFY_URI "/x?y=1", 308, "http://ignored.example/z", scp, strlen(scp), &permanent);
+    target = ogs_sbi_redirect_target(NOTIFY_URI "/x?y=1", 308, "http://ignored.example/z", scp, strlen(scp), &permanent);
     CHECK_STR("http://scp2.example:7777/notify/x?y=1", target);
     CHECK(!permanent);
     ogs_free(target);
 
     /* no answer to follow */
-    CHECK(smf_mbs_redirect_target_uri(NOTIFY_URI, 204, "http://127.0.91.51:9100/moved", NULL, 0, &permanent) == NULL);
-    CHECK(smf_mbs_redirect_target_uri(NOTIFY_URI, 307, NULL, NULL, 0, &permanent) == NULL);
-    CHECK(smf_mbs_redirect_target_uri(NOTIFY_URI, 307, "ftp://127.0.91.51/moved", NULL, 0, &permanent) == NULL);
-    CHECK(smf_mbs_redirect_target_uri(NOTIFY_URI, 307, "//other.example/moved", NULL, 0, &permanent) == NULL);
+    CHECK(ogs_sbi_redirect_target(NOTIFY_URI, 204, "http://127.0.91.51:9100/moved", NULL, 0, &permanent) == NULL);
+    CHECK(ogs_sbi_redirect_target(NOTIFY_URI, 307, NULL, NULL, 0, &permanent) == NULL);
+    CHECK(ogs_sbi_redirect_target(NOTIFY_URI, 307, "ftp://127.0.91.51/moved", NULL, 0, &permanent) == NULL);
+    CHECK(ogs_sbi_redirect_target(NOTIFY_URI, 307, "//other.example/moved", NULL, 0, &permanent) == NULL);
+
+    /* the URIs that a redirection can name, and the client for one (the helpers that the SMF and the PCF share in lib/sbi) */
+    CHECK(ogs_sbi_uri_is_absolute_http("http://127.0.91.51:9100/moved") && ogs_sbi_uri_is_absolute_http("https://nf.example"));
+    CHECK(!ogs_sbi_uri_is_absolute_http("ftp://nf.example") && !ogs_sbi_uri_is_absolute_http("http:///x") &&
+            !ogs_sbi_uri_is_absolute_http("/path") && !ogs_sbi_uri_is_absolute_http(NULL));
+    {
+        ogs_sbi_client_t *first = ogs_sbi_client_find_or_add_by_uri("http://127.0.91.52:9101/a");
+
+        CHECK(first != NULL);
+        CHECK(ogs_sbi_client_find_or_add_by_uri("http://127.0.91.52:9101/b") == first);
+        CHECK(ogs_sbi_client_find_or_add_by_uri("not a uri") == NULL);
+    }
 }
 
 /* The MB-SMF notifies the subscription of \p mbs_sess, and the first request is left in sent[0] */

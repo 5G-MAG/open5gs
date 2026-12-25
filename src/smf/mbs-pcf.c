@@ -983,13 +983,13 @@ static bool pcf_redirected(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
 
     /* Why: the PCF that serves the MBS session is another one, and the MB-SMF repeats the request towards it.
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.1.1.3. */
-    target = smf_mbs_redirect_target_uri("", recvmsg->res_status, recvmsg->http.location, NULL, 0, &permanent);
+    target = ogs_sbi_redirect_target("", recvmsg->res_status, recvmsg->http.location, NULL, 0, &permanent);
     if (!target) {
         ogs_error("MBS session mbsSessionRef[%s]: the PCF redirected the request [%d] without a usable Location",
                 mbs_sess->mbs_session_ref, recvmsg->res_status);
         return false;
     }
-    client = smf_mbs_redirect_client(target);
+    client = ogs_sbi_client_find_or_add_by_uri(target);
     xact = client ? ogs_sbi_xact_add(mbs_sess->id, &mbs_sess->sbi, OpenAPI_service_name_npcf_mbspolicycontrol, NULL,
             (ogs_sbi_build_f)mbs_sess->pcf_build, mbs_sess, NULL) : NULL;
     if (!xact) {

@@ -491,55 +491,6 @@ static void ex_deregister(const char *base_key)
 
 /* The answers */
 
-/* \p uri is an absolute http or https URI with a host */
-static bool is_absolute_http_uri(const char *uri)
-{
-    return (!strncmp(uri, "http://", 7) && uri[7] && uri[7] != '/') ||
-           (!strncmp(uri, "https://", 8) && uri[8] && uri[8] != '/');
-}
-
-/* The URI that a 307 or 308 answer sends the request to: the apiRoot of the SCP or the SEPP that a RedirectResponse names, with the
- * path of the request, else the Location (a path on the origin of the request URI is taken too). NULL when none can be used. */
-static char *redirect_target(const char *request_uri, const char *location, const char *body, size_t body_len)
-{
-    OpenAPI_redirect_response_t *redirect = NULL;
-    const char *other_proxy = NULL;
-    const char *path;
-    char *target = NULL;
-
-    if (body && body_len) {
-        cJSON *json = cJSON_ParseWithLength(body, body_len);
-
-        if (json) {
-            redirect = OpenAPI_redirect_response_parseFromJSON(json);
-            cJSON_Delete(json);
-        }
-        if (redirect && redirect->cause) {
-            if (!strcmp(redirect->cause, "SCP_REDIRECTION")) other_proxy = redirect->target_scp;
-            else if (!strcmp(redirect->cause, "SEPP_REDIRECTION")) other_proxy = redirect->target_sepp;
-        }
-    }
-
-    if (other_proxy) {
-        size_t len = strlen(other_proxy);
-
-        while (len && other_proxy[len - 1] == '/') len--;
-        path = strstr(request_uri, "://");
-        path = path ? strchr(path + 3, '/') : NULL;
-        if (len && is_absolute_http_uri(other_proxy))
-            target = ogs_msprintf("%.*s%s", (int)len, other_proxy, path ? path : "");
-    } else if (location && is_absolute_http_uri(location)) {
-        target = ogs_strdup(location);
-    } else if (location && location[0] == '/' && location[1] != '/' && is_absolute_http_uri(request_uri)) {
-        const char *authority = strstr(request_uri, "://") + 3;
-        const char *end = strchr(authority, '/');
-
-        target = ogs_msprintf("%.*s%s", (int)(end ? end - request_uri : (long)strlen(request_uri)), request_uri, location);
-    }
-    if (redirect) OpenAPI_redirect_response_free(redirect);
-    return target;
-}
-
 /* The seconds of a Retry-After that is a number of seconds, within [1, PCF_MBS_BSF_RETRY_MAX_SECONDS]; the default for one that is
  * missing or that is a date (a date needs a clock that agrees with the BSF, and no clause asks for it) */
 static int retry_after_seconds(const char *retry_after)
@@ -579,7 +530,11 @@ pcf_mbs_bsf_delete_action_e pcf_mbs_bsf_delete_decide(int status, const char *re
     case OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT:
     case OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT:
         if (redirects >= PCF_MBS_BSF_REDIRECT_MAX_HOPS) return PCF_MBS_BSF_DELETE_FAILED;
-        *target = redirect_target(request_uri, location, body, body_len);
+        {
+            bool permanent;
+
+            *target = ogs_sbi_redirect_target(request_uri, status, location, body, body_len, &permanent);
+        }
         return *target ? PCF_MBS_BSF_DELETE_REDIRECT : PCF_MBS_BSF_DELETE_FAILED;
     case OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS:
     case OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE:
@@ -594,26 +549,11 @@ pcf_mbs_bsf_delete_action_e pcf_mbs_bsf_delete_decide(int status, const char *re
 /* The client for a URI that the BSF gave (the binding, or the BSF that a redirection names); one is added when there is none */
 static bool client_ensure(const char *uri)
 {
-    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
-    char *fqdn = NULL;
-    uint16_t fqdn_port = 0;
-    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
-    bool ok = true;
-
-    if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)uri) ||
-            scheme == OpenAPI_uri_scheme_NULL) {
-        ogs_error("[%s] is not a URI", uri);
+    if (!ogs_sbi_client_find_or_add_by_uri(uri)) {
+        ogs_error("The client of the BSF could not be found or added [%s]", uri);
         return false;
     }
-    if (!ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6) &&
-            !ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6)) {
-        ogs_error("The client of the BSF could not be added [%s]", uri);
-        ok = false;
-    }
-    if (fqdn) ogs_free(fqdn);
-    ogs_freeaddrinfo(addr);
-    ogs_freeaddrinfo(addr6);
-    return ok;
+    return true;
 }
 
 /* The binding that the BSF created: its Location is the resource to remove later, and the client of the BSF is kept for it */

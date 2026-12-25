@@ -33,6 +33,7 @@ libsbi_sources = files('''
     server.c
 
     client.c
+    redirect.c
     context.c
 
     nnrf-build.c
