@@ -5553,6 +5553,7 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
         return OGS_ERROR;
     }
 
+    memset(&tmgi, 0, sizeof(tmgi));
     ogs_sbi_parse_tmgi(&tmgi, MbsN2MessageTransferReqData->mbs_session_id->tmgi);
     nid = MbsN2MessageTransferReqData->mbs_session_id->nid;
 
