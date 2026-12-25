@@ -267,6 +267,11 @@ int nef_context_parse_config(void)
                 } else if (!strcmp(nef_key, "request")) {
                     if (nef_request_parse_config(&nef_iter) != OGS_OK)
                         return OGS_ERROR;
+                } else if (!strcmp(nef_key, "unavailable")) {
+                    /* Silent sentence: the causes say that the NF or its service is unavailable, and no sentence says when an NEF that
+                     * still answers is, so the operator says it. Off when absent. */
+                    if (nef_request_parse_unavailable(ogs_yaml_iter_value(&nef_iter)) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(nef_key, "mbs_policy_authorization")) {
                     const char *v = ogs_yaml_iter_value(&nef_iter);
 

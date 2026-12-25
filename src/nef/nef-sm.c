@@ -627,7 +627,7 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
                 ogs_assert(true ==
                     ogs_sbi_server_send_error(stream,
                         OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
-                        "Cannot receive SBI message", NULL, NULL));
+                        "Cannot receive SBI message", NULL, "TIMED_OUT_REQUEST"));
             }
             break;
 

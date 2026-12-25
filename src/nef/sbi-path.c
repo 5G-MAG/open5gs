@@ -130,7 +130,7 @@ static int discover_and_send(
             ogs_assert(true ==
                 ogs_sbi_server_send_error(stream,
                     OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
-                    "Cannot discover", NULL, NULL));
+                    "Cannot discover", NULL, "TARGET_NF_NOT_REACHABLE"));
         return OGS_ERROR;
     }
 
@@ -156,7 +156,7 @@ static int discover_and_send(
             ogs_assert(true ==
                 ogs_sbi_server_send_error(stream,
                     OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, NULL,
-                    "Cannot discover", NULL, NULL));
+                    "Cannot discover", NULL, "TARGET_NF_NOT_REACHABLE"));
         return r;
     }
 

@@ -21,6 +21,12 @@ extern "C" {
  */
 int nef_request_parse_config(ogs_yaml_iter_t *iter);
 void nef_request_set(bool content_length_required, int max_requests_per_second);
+/*
+ * nef.unavailable: "nf", or the names of the northbound APIs, separated by commas or blanks, that are out of service: a request of
+ * the NEF, or of that API, is answered 500 with the cause NF_FAILOVER, or NF_SERVICE_FAILOVER. OGS_ERROR for a name that is neither.
+ */
+int nef_request_parse_unavailable(const char *value);
+void nef_request_set_unavailable(bool nf, unsigned apis);
 bool nef_request_content_length_required(void);
 int nef_request_max_per_second(void);
 

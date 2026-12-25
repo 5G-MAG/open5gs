@@ -408,7 +408,7 @@ char *nef_json_pointer_of_name(const char *name)
  * Why: the protocol and application errors of the table apply to the status codes that the NEF answers, so a 429, a 500, a 502 and a
  * 503 carry the cause that tells what the NEF could not do: the traffic that may lead to an overload, a failure of the NEF, the answer
  * of a server that the NEF asked, and the congestion of the NEF service (the limits of the NEF on its resources and on the requests
- * that it serves at the same time).
+ * that it serves at the same time); a 504 carries the cause of a target NF that cannot be reached.
  * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
  */
 const char *nef_error_cause_default(int status)
@@ -422,6 +422,8 @@ const char *nef_error_cause_default(int status)
         return "INBOUND_SERVER_ERROR";
     case OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE:
         return "NF_SERVICE_CONGESTION";
+    case OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT:
+        return "TARGET_NF_NOT_REACHABLE";
     default:
         return NULL;
     }
@@ -432,14 +434,18 @@ const char *nef_error_cause_default(int status)
  * name of the data type of the body.
  * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
  */
+const char *nef_relay_error_cause(int status, const char *cause)
+{
+    return cause ? cause : nef_error_cause_default(status);
+}
+
 bool nef_relay_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message, const char *title,
         const char *detail, const char *cause)
 {
     char *pointer = NULL;
     bool done;
 
-    if (!cause)
-        cause = nef_error_cause_default(status);
+    cause = nef_relay_error_cause(status, cause);
 
     /* A resource this NEF does not hold is for the alternative NEF when nef.redirect names one; an error of the path is not that.
      * Basis: 3GPP TS 29.522 V19.7.0, clause 5.20.2.3.3.3. */

@@ -35,6 +35,12 @@ nef:
   #  content_length_required: true
   #  max_requests_per_second: 100
 
+  # The NEF, or the northbound APIs of the NEF, that this NEF has out of service, for instance for maintenance or while it is drained:
+  # "nf" answers every request of the NEF with 500 and the cause NF_FAILOVER; the names of the APIs (3gpp-mbs-us, 3gpp-mbs-ud-ingest,
+  # 3gpp-mbs-tmgi, 3gpp-mbs-session, 3gpp-mbs-group-msg), separated by commas or blanks, answer the requests of those APIs with 500 and
+  # the cause NF_SERVICE_FAILOVER and serve the others. The requester may select another NF or another NF service at once. Off when absent.
+  #unavailable: 3gpp-mbs-session
+
   # With mbs_policy_authorization on, a request of 3gpp-mbs-session that carries MBS service information (mbsServInfo)
   # is authorised at the PCF the NEF discovers at the NRF (Npcf_MBSPolicyAuthorization) before the MB-SMF is asked, and
   # the NEF allocates the TMGI first when the AF names none and asks for one. Off by default.

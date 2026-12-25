@@ -3700,9 +3700,20 @@ static void test_error_causes_06fc8968b79c_ec1645ba2297(void)
     CHECK(!strcmp(nef_error_cause_default(500), "UNSPECIFIED_NF_FAILURE"));
     CHECK(!strcmp(nef_error_cause_default(502), "INBOUND_SERVER_ERROR"));
     CHECK(!strcmp(nef_error_cause_default(503), "NF_SERVICE_CONGESTION"));
+    CHECK(!strcmp(nef_error_cause_default(504), "TARGET_NF_NOT_REACHABLE"));
     CHECK(nef_error_cause_default(400) == NULL);
     CHECK(nef_error_cause_default(404) == NULL);
     CHECK(nef_error_cause_default(411) == NULL);
+
+    /* the cause that nef_relay_send_error() puts in the answer: the one its caller gives, else the default of the status code */
+    CHECK(!strcmp(nef_relay_error_cause(500, NULL), "UNSPECIFIED_NF_FAILURE"));
+    CHECK(!strcmp(nef_relay_error_cause(502, NULL), "INBOUND_SERVER_ERROR"));
+    CHECK(!strcmp(nef_relay_error_cause(503, NULL), "NF_SERVICE_CONGESTION"));
+    CHECK(!strcmp(nef_relay_error_cause(504, NULL), "TARGET_NF_NOT_REACHABLE"));
+    CHECK(!strcmp(nef_relay_error_cause(500, "NF_FAILOVER"), "NF_FAILOVER"));
+    CHECK(!strcmp(nef_relay_error_cause(504, "TIMED_OUT_REQUEST"), "TIMED_OUT_REQUEST"));
+    CHECK(nef_relay_error_cause(404, NULL) == NULL);
+    CHECK(!strcmp(nef_relay_error_cause(404, "MBS_SESSION_CONTEXT_NOT_FOUND"), "MBS_SESSION_CONTEXT_NOT_FOUND"));
 
     /* the 429 of the rate limit has the cause in its ProblemDetails */
     nef_request_set(true, 1);
@@ -3719,6 +3730,88 @@ static void test_error_causes_06fc8968b79c_ec1645ba2297(void)
     if (response)
         ogs_sbi_response_free(response);
     nef_request_set(true, 0);
+}
+
+/* The answer of nef_request_check() to a request of an API as the status and the cause; 0 and NULL for no answer */
+static int unavailable_answer(const char *uri, char **cause)
+{
+    ogs_sbi_request_t *request = af_request("GET", NULL, NULL, NULL);
+    ogs_sbi_response_t *response;
+    int status = 0;
+
+    ogs_free(request->h.uri);
+    request->h.uri = ogs_strdup(uri);
+    if (*cause)
+        ogs_free(*cause);
+    *cause = NULL;
+    response = nef_request_check(request, 7000);
+    ogs_sbi_request_free(request);
+    if (response) {
+        cJSON *json = response->http.content ? cJSON_Parse(response->http.content) : NULL;
+        cJSON *item = json ? cJSON_GetObjectItemCaseSensitive(json, "cause") : NULL;
+
+        status = response->status;
+        if (item && cJSON_IsString(item))
+            *cause = ogs_strdup(item->valuestring);
+        if (json)
+            cJSON_Delete(json);
+        ogs_sbi_response_free(response);
+    }
+    return status;
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to the unavailability of the NF, and the requester may trigger an immediate re-selection of an alternative NF based on this information.”
+ * TS 29.500 V19.7.1 clause 5.2.7.2: “The request is rejected due to the unavailability of the NF service, and the requester may trigger an immediate re-selection of an alternative NF service based on this information.”
+ * An NEF that the operator has put out of service answers every request of its APIs with 500 and NF_FAILOVER; one of its APIs, with 500
+ * and NF_SERVICE_FAILOVER, and the other APIs are served. The NF comes before the service, and nothing is out of service by default.
+ */
+static void test_unavailable_c589b1b78d9e(void)
+{
+    char *cause = NULL;
+
+    nef_request_set(true, 0);
+    CHECK(unavailable_answer("/3gpp-mbs-session/v1/mbs-sessions", &cause) == 0);
+
+    CHECK(nef_request_parse_unavailable("3gpp-mbs-session") == OGS_OK);
+    CHECK(unavailable_answer("/3gpp-mbs-session/v1/mbs-sessions", &cause) == 500);
+    CHECK_STR("NF_SERVICE_FAILOVER", cause);
+    CHECK(unavailable_answer("/3gpp-mbs-tmgi/v1/tmgi-allocate", &cause) == 0);
+    CHECK(unavailable_answer("/3gpp-mbs-us/v1/mbs-user-services", &cause) == 0);
+
+    /* several, separated by a comma or blanks */
+    CHECK(nef_request_parse_unavailable("3gpp-mbs-tmgi, 3gpp-mbs-us 3gpp-mbs-group-msg") == OGS_OK);
+    CHECK(unavailable_answer("/3gpp-mbs-tmgi/v1/tmgi-allocate", &cause) == 500);
+    CHECK_STR("NF_SERVICE_FAILOVER", cause);
+    CHECK(unavailable_answer("/3gpp-mbs-us/v1/mbs-user-services", &cause) == 500);
+    CHECK(unavailable_answer("/3gpp-mbs-group-msg/v1/deliveries", &cause) == 500);
+    CHECK(unavailable_answer("/3gpp-mbs-session/v1/mbs-sessions", &cause) == 0);
+    CHECK(unavailable_answer("/3gpp-mbs-ud-ingest/v1/sessions", &cause) == 0);
+
+    /* the NF: every API, and before the service */
+    CHECK(nef_request_parse_unavailable("3gpp-mbs-session nf") == OGS_OK);
+    CHECK(unavailable_answer("/3gpp-mbs-session/v1/mbs-sessions", &cause) == 500);
+    CHECK_STR("NF_FAILOVER", cause);
+    CHECK(unavailable_answer("/3gpp-mbs-tmgi/v1/tmgi-allocate", &cause) == 500);
+    CHECK_STR("NF_FAILOVER", cause);
+
+    /* a name that is neither the NF nor an API of the NEF is refused, and what was set stays */
+    CHECK(nef_request_parse_unavailable("nmbsmf-mbssession") == OGS_ERROR);
+    CHECK(nef_request_parse_unavailable("") == OGS_ERROR);
+    CHECK(unavailable_answer("/3gpp-mbs-tmgi/v1/tmgi-allocate", &cause) == 500);
+
+    /* the request is answered before the limit counts it */
+    nef_request_set_unavailable(false, 0);
+    nef_request_set(true, 1);
+    CHECK(unavailable_answer("/3gpp-mbs-session/v1/mbs-sessions", &cause) == 0);
+    CHECK(nef_request_parse_unavailable("nf") == OGS_OK);
+    CHECK(unavailable_answer("/3gpp-mbs-session/v1/mbs-sessions", &cause) == 500);
+    CHECK(unavailable_answer("/3gpp-mbs-session/v1/mbs-sessions", &cause) == 500);
+    nef_request_set_unavailable(false, 0);
+    nef_request_set(true, 0);
+    CHECK(unavailable_answer("/3gpp-mbs-session/v1/mbs-sessions", &cause) == 0);
+    if (cause)
+        ogs_free(cause);
 }
 
 int main(void)
@@ -3765,6 +3858,7 @@ int main(void)
     test_malformed_body_06fc8968b79c();
     test_request_checks_06fc8968b79c();
     test_error_causes_06fc8968b79c_ec1645ba2297();
+    test_unavailable_c589b1b78d9e();
     test_groupmsg_route();
     test_groupmsg_checks();
     test_groupmsg_representation();

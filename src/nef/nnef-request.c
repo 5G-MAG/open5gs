@@ -6,12 +6,63 @@
 #include "nnef-request.h"
 #include "relay.h"
 
+/* The northbound APIs of the NEF, as the names that nef.unavailable takes after "nf" */
+static const char *const api_names[] = {
+    NEF_API_NAME_MBS_US, NEF_API_NAME_MBS_UD_INGEST, NEF_API_NAME_MBS_TMGI, NEF_API_NAME_MBS_SESSION, NEF_API_NAME_MBS_GROUP_MSG
+};
+
 static struct {
     bool content_length_required;
     int max_requests_per_second;
     int64_t window;         /* the second that is counted */
     int count;              /* the requests of that second */
-} self = { true, 0, 0, 0 };
+    bool unavailable_nf;    /* the NEF is out of service */
+    unsigned unavailable_apis;  /* the bits of api_names[] that are out of service */
+} self = { true, 0, 0, 0, false, 0 };
+
+/*
+ * The NF, or the NEF APIs, that the operator has put out of service, as the value of nef.unavailable: "nf", or the names of the APIs
+ * separated by commas or blanks. A name that is neither is an error.
+ */
+int nef_request_parse_unavailable(const char *value)
+{
+    char *copy, *saveptr = NULL, *name;
+    bool nf = false;
+    unsigned apis = 0;
+    int i;
+
+    if (!value || !*value) {
+        ogs_error("`nef.unavailable` names `nf` or the NEF APIs that are out of service");
+        return OGS_ERROR;
+    }
+    copy = ogs_strdup(value);
+    ogs_assert(copy);
+    for (name = strtok_r(copy, ", \t", &saveptr); name; name = strtok_r(NULL, ", \t", &saveptr)) {
+        if (!strcmp(name, "nf")) {
+            nf = true;
+            continue;
+        }
+        for (i = 0; i < (int)OGS_ARRAY_SIZE(api_names); i++)
+            if (!strcmp(name, api_names[i]))
+                break;
+        if (i == (int)OGS_ARRAY_SIZE(api_names)) {
+            ogs_error("`nef.unavailable` has `%s`, which is neither `nf` nor a northbound API of the NEF", name);
+            ogs_free(copy);
+            return OGS_ERROR;
+        }
+        apis |= 1u << i;
+    }
+    ogs_free(copy);
+    nef_request_set_unavailable(nf, apis);
+
+    return OGS_OK;
+}
+
+void nef_request_set_unavailable(bool nf, unsigned apis)
+{
+    self.unavailable_nf = nf;
+    self.unavailable_apis = apis;
+}
 
 void nef_request_set(bool content_length_required, int max_requests_per_second)
 {
@@ -152,6 +203,23 @@ ogs_sbi_response_t *nef_request_check(const ogs_sbi_request_t *request, int64_t 
     method = request->h.method;
     if (!method)
         return NULL;
+
+    /*
+     * Why: an NEF that the operator has taken out of service, or one of its APIs, answers 500 with the cause that tells the requester
+     * to select another NF or another NF service at once; the request is not counted by the limits below.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 5.2.7.2.
+     */
+    if (self.unavailable_nf)
+        return problem_response(OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "Internal Server Error", "The NEF is not available",
+                "NF_FAILOVER");
+    if (self.unavailable_apis) {
+        int i;
+
+        for (i = 0; i < (int)OGS_ARRAY_SIZE(api_names); i++)
+            if ((self.unavailable_apis & (1u << i)) && nef_uri_is_service(request->h.uri, api_names[i]))
+                return problem_response(OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "Internal Server Error",
+                        "The NEF service is not available", "NF_SERVICE_FAILOVER");
+    }
 
     /*
      * Excessive traffic that may lead to an overload: the requests over the limit of a second are refused and the client is told to wait.

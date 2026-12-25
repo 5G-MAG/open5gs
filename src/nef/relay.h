@@ -79,6 +79,8 @@ char *nef_json_pointer_of_name(const char *name);
  * 429, UNSPECIFIED_NF_FAILURE for 500, INBOUND_SERVER_ERROR for 502 and NF_SERVICE_CONGESTION for 503; NULL for the other statuses.
  */
 const char *nef_error_cause_default(int status);
+/* The cause that an answer of the NEF carries: the one its caller gave, else the default of its status code */
+const char *nef_relay_error_cause(int status, const char *cause);
 /*
  * The error answer to the AF, which for the causes whose note asks for it (the IE or the query parameter that is missing or incorrect)
  * names the IE in invalidParams: \p detail is its name as nef_json_pointer_of_name() takes it.
