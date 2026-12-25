@@ -90,7 +90,8 @@ bool smf_nmbsmf_handle_tmgi_allocate(
         goto cleanup;
     }
 
-    if (!TmgiAllocate->is_tmgi_number && !TmgiAllocate->tmgi_list) {
+    /* TS 29.532 V19.3.0 clause 6.1.6.2.2: tmgiList is an array(Tmgi) of 1..N */
+    if (!TmgiAllocate->is_tmgi_number && (!TmgiAllocate->tmgi_list || !TmgiAllocate->tmgi_list->count)) {
         ogs_error("TMGI Allocate: no tmgi_number or tmgi_list present");
         // tmgi_number or tmgi_list should be present, send error (400 + MANDATORY_IE_MISSING)
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
@@ -301,6 +302,14 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             message, "Bad Request", "Requested TMGI Deallocate failed, no tmgi-list",
             NMBSMF_TMGI_MANDATORY_QUERY_PARAM_MISSING);
+        return false;
+    }
+    /* the same table: 1..N TMGIs */
+    if (!tmgi_list->count) {
+        ogs_error("TMGI Deallocate: the tmgi-list query parameter has no TMGI");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+            message, "Bad Request", "Requested TMGI Deallocate failed, no TMGI in tmgi-list",
+            NMBSMF_TMGI_MANDATORY_QUERY_PARAM_INCORRECT);
         return false;
     }
 

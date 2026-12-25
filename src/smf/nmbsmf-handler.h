@@ -46,6 +46,7 @@ extern "C" {
  * one application error for this operation, UNKNOWN_TMGI with 404, and none for a malformed
  * request, so the common table above is where this case is answered from. */
 #define NMBSMF_TMGI_MANDATORY_QUERY_PARAM_MISSING "MANDATORY_QUERY_PARAM_MISSING"
+#define NMBSMF_TMGI_MANDATORY_QUERY_PARAM_INCORRECT "MANDATORY_QUERY_PARAM_INCORRECT"
 /* There is deliberately no cause here for deallocating a TMGI that is still referenced. TS 29.532
  * V18.6.0 table 6.1.3.2.3.2-3 defines one application error for this operation, UNKNOWN_TMGI with
  * 404, and no 403 row; the generic 403 causes in TS 29.500 V18.10.0 table 5.2.7.2-1 describe
