@@ -5136,6 +5136,9 @@ void ngap_handle_ran_configuration_update(
         ogs_debug("    PagingDRX[%ld]", *PagingDRX);
 
     ogs_expect(OGS_OK == ngap_send_ran_configuration_update_ack(gnb));
+
+    if (SupportedTAList)
+        amf_namf_handle_mbs_broadcast_supported_ta_change(gnb);
 }
 
 void ngap_handle_ng_reset(

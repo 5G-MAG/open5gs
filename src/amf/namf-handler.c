@@ -3914,7 +3914,9 @@ static void amf_mbs_context_restoration_response(amf_mbs_context_t *mbs_context,
     amf_mbs_n2_info_remove_all(&n2_info_list);
 }
 
-void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
+/* Restores in \p gnb, or has the MB-SMF restore, the sessions of its tracking areas: with \p entering, only those it has not
+ * been given yet or was taken out of when it left their service area */
+static void restore_sessions_in_gnb(amf_gnb_t *gnb, bool entering)
 {
     amf_mbs_context_t *mbs_context = NULL;
 
@@ -3926,7 +3928,11 @@ void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
     // TS 23.527 V18.6.0 cl. 8.3.2.2 step 3: the NG-RAN "serves at least one TAI or one cell being part of the MBS service
     // area of an existing MBS session". A session that is being released is not restored.
     ogs_list_for_each(&amf_self()->amf_mbs_context_list, mbs_context) {
+        const amf_mbs_gnb_t *involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
+
         if (mbs_context->release_pending || !amf_gnb_takes_mbs_session(gnb, mbs_context))
+            continue;
+        if (entering && involved && !involved->area_released)
             continue;
 
         if (amf_self()->mbs_restoration == AMF_MBS_RESTORATION_BY_AMF)
@@ -3941,6 +3947,19 @@ void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
             amf_sbi_send_mbs_broadcast_ngran_event(mbs_context, gnb, OpenAPI_ngran_failure_indication_NG_RAN_RESTART_OR_START);
         }
     }
+}
+
+void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb)
+{
+    restore_sessions_in_gnb(gnb, false);
+}
+
+/* TS 23.527 V19.5.0 clause 8.3.2.2 NOTE 2: "This procedure can also be used in other scenarios where an existing MBS session
+ * needs to be started in a new NG-RAN, e.g. an NG-RAN that is reconfigured by OAM to support a new TA that is part of the
+ * MBS service area of an existing MBS session." */
+void amf_namf_handle_mbs_broadcast_supported_ta_change(amf_gnb_t *gnb)
+{
+    restore_sessions_in_gnb(gnb, true);
 }
 
 /*

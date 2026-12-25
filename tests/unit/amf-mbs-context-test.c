@@ -1922,6 +1922,30 @@ static void receive_ng_setup_request(amf_gnb_t *gnb, uint32_t gnb_id, uint32_t t
     ogs_ngap_free(&pdu);
 }
 
+/* The AMF receives a RAN CONFIGURATION UPDATE of the gNB, which now serves the TAC 1 and \p tac */
+static void receive_ran_configuration_update(amf_gnb_t *gnb, uint32_t tac)
+{
+    ogs_ngap_message_t pdu;
+    NGAP_RANConfigurationUpdate_t *message;
+    NGAP_SupportedTAList_t *list;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(*pdu.choice.initiatingMessage));
+    pdu.choice.initiatingMessage->procedureCode = NGAP_ProcedureCode_id_RANConfigurationUpdate;
+    pdu.choice.initiatingMessage->criticality = NGAP_Criticality_reject;
+    pdu.choice.initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_RANConfigurationUpdate;
+    message = CALLOC(1, sizeof(*message));
+    pdu.choice.initiatingMessage->value.choice.RANConfigurationUpdate = message;
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_RANConfigurationUpdate);
+    list = ADD_IE(RANConfigurationUpdate, SupportedTAList, SupportedTAList, reject);
+    add_supported_ta(list, 1);
+    add_supported_ta(list, tac);
+
+    ngap_handle_ran_configuration_update(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
 static void remove_broadcast_contexts(void)
 {
     amf_mbs_context_t *ctx, *next;
@@ -2276,6 +2300,49 @@ static void test_gnb_connects_anew_before_its_loss_is_noticed(void)
     amf_gnb_remove(other);
 }
 
+/* TS 23.527 V19.5.0 clause 8.3.2.2 NOTE 2: "This procedure can also be used in other scenarios where an existing MBS session
+ * needs to be started in a new NG-RAN, e.g. an NG-RAN that is reconfigured by OAM to support a new TA that is part of the
+ * MBS service area of an existing MBS session." */
+static void test_gnb_that_adds_a_tracking_area_gets_the_session(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2);
+
+    bc_start();
+    num_bc_events = 0;
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000002")));
+    CHECK(num_bc_sent == 1 && bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    bc_answer(b, BC_SETUP_RESPONSE);
+
+    /* a TA out of the service area; and one in it when nobody restores the sessions */
+    num_bc_sent = 0;
+    amf_self()->mbs_restoration = AMF_MBS_RESTORATION_BY_AMF;
+    receive_ran_configuration_update(a, 3);
+    amf_self()->mbs_restoration = AMF_MBS_RESTORATION_NONE;
+    receive_ran_configuration_update(a, 2);
+    CHECK(a->num_of_supported_ta_list == 2 && a->supported_ta_list[1].tac.v == 2);
+    CHECK(num_bc_sent == 0 && num_bc_events == 0);
+
+    amf_self()->mbs_restoration = AMF_MBS_RESTORATION_BY_MBSMF;
+    receive_ran_configuration_update(a, 2);
+    CHECK(num_bc_sent == 0 && num_bc_events == 1 && bc_events[0].gnb == a &&
+            bc_events[0].indication == OpenAPI_ngran_failure_indication_NG_RAN_RESTART_OR_START);
+
+    /* it gets the session once, and B, which has it, does not get it again */
+    amf_self()->mbs_restoration = AMF_MBS_RESTORATION_BY_AMF;
+    receive_ran_configuration_update(a, 2);
+    CHECK(num_bc_sent == 1 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    receive_ran_configuration_update(a, 2);
+    receive_ran_configuration_update(b, 2);
+    CHECK(num_bc_sent == 1 && num_bc_events == 1);
+
+    bc_recording = false;
+    amf_self()->mbs_restoration = AMF_MBS_RESTORATION_NONE;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
 /* TS 29.571 V19.8.0 clause 5.9.2: AreaSessionId is a Uint16. A value out of its range is refused, not taken for the one that
  * its 16 lower bits make. */
 static void test_n2_message_transfer_refuses_an_area_session_id_out_of_range(void)
@@ -2381,6 +2448,7 @@ int main(void)
     test_n2_message_transfer_refuses_an_area_session_id_out_of_range();
     test_gnb_id_finds_the_last_association();
     test_gnb_connects_anew_before_its_loss_is_noticed();
+    test_gnb_that_adds_a_tracking_area_gets_the_session();
     test_final_frees_contexts();
     test_context_ref_of_before_a_restart();
 

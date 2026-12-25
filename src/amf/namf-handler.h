@@ -154,6 +154,7 @@ int amf_namf_mbs_transport_answers(const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
  * option is not set.
  */
 void amf_namf_handle_mbs_broadcast_ng_setup(amf_gnb_t *gnb);
+void amf_namf_handle_mbs_broadcast_supported_ta_change(amf_gnb_t *gnb);
 
 /*
  * The association with NG-RAN node \p gnb is lost (it is about to be removed): the answers it still owes to a ContextCreate
