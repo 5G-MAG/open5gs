@@ -164,7 +164,6 @@ static void fill(amf_mbs_context_t *ctx, amf_gnb_t *gnb)
     CHECK(rec != NULL);
     if (rec) {
         rec->reestablish_at = ogs_get_monotonic_time() + ogs_time_from_sec(60);
-        rec->restoring = true;
         rec->release_sent = true;
     }
     ogs_timer_start(ctx->t_reestablish, ogs_time_from_sec(60));
@@ -1444,7 +1443,6 @@ static void test_n2_message_transfer_response_waits_for_the_ran(void)
     ogs_free(b);
 }
 
-/* The shutdown of the AMF removes every context, with what each holds. */
 /* A request on /mbs-contexts, answered on a recorded stream */
 static struct {
     ogs_sbi_stream_common_t common;
@@ -1512,6 +1510,297 @@ static void test_method_not_taken_by_an_mbs_broadcast_resource(void)
     CHECK(bc_allow[0] == 0);
 }
 
+/* === Broadcast operations: the MB-SMF asks on recorded streams, the NG-RAN nodes answer in NGAP === */
+
+#define BC_FIRST_STREAM 100
+static ogs_sbi_stream_common_t bc_streams[8];       /* the stream of request n has the id BC_FIRST_STREAM + n */
+static struct {
+    int status;                                     /* 0 while the request is not answered */
+    char operation_status[32];
+    char ref[64];                                   /* the mbsContextRef of the Location header */
+} bc_reply[8];
+
+static struct {
+    amf_gnb_t *gnb;
+    long procedure;
+} bc_sent[16];
+static int num_bc_sent;
+
+static struct {
+    OpenAPI_operation_status_e operation_status;
+    int containers;
+    bool released_ind;
+} bc_notified[8];
+static int num_bc_notified;
+
+int __real_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_no);
+int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_no);
+bool __wrap_amf_sbi_send_mbs_broadcast_context_status_notify(
+        amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
+        bool released_ind, const amf_gnb_t *required_release_gnb);
+void *__real_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
+
+static bool bc_recording;
+
+int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_no)
+{
+    ogs_ngap_message_t message;
+
+    if (!bc_recording)
+        return __real_ngap_send_to_gnb(gnb, pkbuf, stream_no);
+
+    memset(&message, 0, sizeof(message));
+    CHECK(ogs_ngap_decode(&message, pkbuf) == OGS_OK && message.present == NGAP_NGAP_PDU_PR_initiatingMessage);
+    if (num_bc_sent < (int)OGS_ARRAY_SIZE(bc_sent)) {
+        bc_sent[num_bc_sent].gnb = gnb;
+        bc_sent[num_bc_sent++].procedure = message.choice.initiatingMessage->procedureCode;
+    }
+    ogs_ngap_free(&message);
+    ogs_pkbuf_free(pkbuf);
+    return OGS_OK;
+}
+
+bool __wrap_amf_sbi_send_mbs_broadcast_context_status_notify(
+        amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,
+        bool released_ind, const amf_gnb_t *required_release_gnb)
+{
+    if (num_bc_notified < (int)OGS_ARRAY_SIZE(bc_notified)) {
+        bc_notified[num_bc_notified].operation_status = operation_status;
+        bc_notified[num_bc_notified].containers = ogs_list_count(n2_info_list);
+        bc_notified[num_bc_notified++].released_ind = released_ind;
+    }
+    return true;
+}
+
+void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
+{
+    int n = (int)id - BC_FIRST_STREAM;
+
+    /* a stream that has been answered is gone */
+    if (n >= 0 && n < (int)OGS_ARRAY_SIZE(bc_streams))
+        return bc_streams[n].id && !bc_reply[n].status ? &bc_streams[n] : NULL;
+    return __real_ogs_sbi_stream_find_by_id(id);
+}
+
+static bool bc_reply_to_stream(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    int n = (int)ogs_sbi_id_from_stream(stream) - BC_FIRST_STREAM;
+    const char *location = ogs_sbi_header_get(response->http.headers, "Location");
+    const char *status = response->http.content ? strstr(response->http.content, "MBS_SESSION_") : NULL;
+
+    CHECK(bc_reply[n].status == 0);
+    bc_reply[n].status = response->status;
+    if (location)
+        ogs_cpystrn(bc_reply[n].ref, strrchr(location, '/') + 1, sizeof(bc_reply[n].ref));
+    if (status)
+        ogs_cpystrn(bc_reply[n].operation_status, status,
+                ogs_min(strcspn(status, "\"") + 1, sizeof(bc_reply[n].operation_status)));
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static void bc_start(void)
+{
+    memset(bc_streams, 0, sizeof(bc_streams));
+    memset(bc_reply, 0, sizeof(bc_reply));
+    num_bc_sent = num_bc_notified = 0;
+    bc_recording = true;
+}
+
+static bool bc_was_sent(const amf_gnb_t *gnb, long procedure)
+{
+    int i;
+
+    for (i = 0; i < num_bc_sent; i++)
+        if (bc_sent[i].gnb == gnb && bc_sent[i].procedure == procedure)
+            return true;
+    return false;
+}
+
+/* Request n of the MB-SMF on /mbs-contexts for the session "000001": \p body holds the attributes that the request has
+ * besides the N2 MBS SM information, as JSON members */
+static int bc_request(int n, const char *method, const char *ref, const char *operation, const char *body)
+{
+    static ogs_sockaddr_t addr;
+    ogs_sbi_message_t message;
+    char text[2000];
+    cJSON *json = NULL;
+
+    memset(&message, 0, sizeof(message));
+    message.h.service.name = (char *)OGS_SBI_SERVICE_NAME_NAMF_MBS_BC;
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.method = (char *)method;
+    message.h.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_MBS_CONTEXTS;
+    message.h.resource.component[1] = (char *)ref;
+    message.h.resource.component[2] = (char *)operation;
+
+    if (body) {
+        snprintf(text, sizeof(text), "{%s%s\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_REQ\",\"ngapData\":{\"contentId\":\"n2\"}}%s%s}",
+                ref ? "" : "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},",
+                ref ? "" : "\"notifyUri\":\"http://127.0.0.30:9999/notify\",\"snssai\":{\"sst\":1},",
+                body[0] ? "," : "", body);
+        json = cJSON_Parse(text);
+        CHECK(json != NULL);
+        if (ref)
+            message.ContextUpdateReqData = OpenAPI_context_update_req_data_parseFromJSON(json);
+        else
+            message.ContextCreateReqData = OpenAPI_context_create_req_data_parseFromJSON(json);
+        CHECK(message.ContextUpdateReqData || message.ContextCreateReqData);
+        message.part[0].content_id = (char *)"n2";
+        message.part[0].pkbuf = ogs_pkbuf_alloc(NULL, 4);
+        ogs_pkbuf_put_data(message.part[0].pkbuf, "\x01\x02\x03\x04", 4);
+        message.num_of_part = 1;
+    }
+
+    addr.ogs_sa_family = AF_INET;
+    addr.ogs_sin_port = htobe16(7777);
+    addr.sin.sin_addr.s_addr = htobe32(0x7f000005);
+    memset(&bc_server_actions, 0, sizeof(bc_server_actions));
+    bc_server_actions.send_response = bc_reply_to_stream;
+    memset(&bc_server, 0, sizeof(bc_server));
+    bc_server.actions = &bc_server_actions;
+    bc_server.scheme = OpenAPI_uri_scheme_http;
+    bc_server.node.addr = &addr;
+    bc_streams[n].id = BC_FIRST_STREAM + n;
+    bc_streams[n].server = &bc_server;
+
+    amf_namf_handle_mbs_broadcast_request((ogs_sbi_stream_t *)&bc_streams[n], &message);
+
+    if (message.ContextUpdateReqData)
+        OpenAPI_context_update_req_data_free(message.ContextUpdateReqData);
+    if (message.ContextCreateReqData)
+        OpenAPI_context_create_req_data_free(message.ContextCreateReqData);
+    if (json)
+        cJSON_Delete(json);
+    if (message.num_of_part)
+        ogs_pkbuf_free(message.part[0].pkbuf);
+    return bc_reply[n].status;
+}
+
+#define BC_TAI(tac) "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"" tac "\"}"
+#define BC_AREA(tais) "\"mbsServiceArea\":{\"taiList\":[" tais "]}"
+
+static amf_gnb_t *add_serving_gnb(uint32_t gnb_id, uint16_t port, uint32_t tac)
+{
+    amf_gnb_t *gnb = add_gnb(gnb_id, port);
+
+    gnb->state.ng_setup_success = true;
+    gnb->num_of_supported_ta_list = 1;
+    gnb->supported_ta_list[0].tac.v = tac;
+    gnb->supported_ta_list[0].num_of_bplmn_list = 1;
+    ogs_plmn_id_build(&gnb->supported_ta_list[0].bplmn_list[0].plmn_id, 999, 70, 2);
+    return gnb;
+}
+
+typedef enum {
+    BC_SETUP_RESPONSE, BC_SETUP_FAILURE, BC_MODIFICATION_RESPONSE, BC_MODIFICATION_FAILURE, BC_RELEASE_RESPONSE,
+} bc_answer_e;
+
+/* The answer of \p gnb about the session "000001", with its transfer IE, as the AMF receives it (encoded and decoded) */
+#define BC_ANSWER(OUTCOME, FIELD, PDU_PR, PROCEDURE, MESSAGE, TRANSFER_ID, TRANSFER, HANDLER) do { \
+        NGAP_ ## MESSAGE ## IEs_t *ie; \
+        NGAP_ ## MESSAGE ## _t *answer = ogs_calloc(1, sizeof(*answer)); \
+        pdu.present = PDU_PR; \
+        pdu.choice.FIELD = ogs_calloc(1, sizeof(*pdu.choice.FIELD)); \
+        pdu.choice.FIELD->procedureCode = NGAP_ProcedureCode_id_ ## PROCEDURE; \
+        pdu.choice.FIELD->criticality = NGAP_Criticality_reject; \
+        pdu.choice.FIELD->value.present = NGAP_ ## OUTCOME ## __value_PR_ ## MESSAGE; \
+        pdu.choice.FIELD->value.choice.MESSAGE = answer; \
+        answer->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_ ## MESSAGE); \
+        ie = ogs_calloc(1, sizeof(*ie)); \
+        ASN_SEQUENCE_ADD(answer->protocolIEs, ie); \
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID; \
+        ie->criticality = NGAP_Criticality_reject; \
+        ie->value.present = NGAP_ ## MESSAGE ## IEs__value_PR_MBS_SessionID; \
+        ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t)); \
+        ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &ie->value.choice.MBS_SessionID->tMGI); \
+        ie = ogs_calloc(1, sizeof(*ie)); \
+        ASN_SEQUENCE_ADD(answer->protocolIEs, ie); \
+        ie->id = NGAP_ProtocolIE_ID_id_ ## TRANSFER_ID; \
+        ie->criticality = NGAP_Criticality_ignore; \
+        ie->value.present = NGAP_ ## MESSAGE ## IEs__value_PR_OCTET_STRING_CONTAINING_ ## TRANSFER; \
+        OCTET_STRING_fromBuf(&ie->value.choice.OCTET_STRING_CONTAINING_ ## TRANSFER, "\x05\x06", 2); \
+        handler = HANDLER; \
+    } while (0)
+
+static void bc_answer(amf_gnb_t *gnb, bc_answer_e kind)
+{
+    ogs_ngap_message_t pdu, decoded;
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    ogs_pkbuf_t *pkbuf;
+    void (*handler)(amf_gnb_t *, ogs_ngap_message_t *) = NULL;
+
+    memset(&pdu, 0, sizeof(pdu));
+    switch (kind) {
+    case BC_SETUP_RESPONSE:
+        BC_ANSWER(SuccessfulOutcome, successfulOutcome, NGAP_NGAP_PDU_PR_successfulOutcome, BroadcastSessionSetup,
+                BroadcastSessionSetupResponse, MBSSessionSetupResponseTransfer,
+                MBSSessionSetupOrModResponseTransfer_, ngap_handle_broadcast_session_setup_response);
+        break;
+    case BC_SETUP_FAILURE:
+        BC_ANSWER(UnsuccessfulOutcome, unsuccessfulOutcome, NGAP_NGAP_PDU_PR_unsuccessfulOutcome, BroadcastSessionSetup,
+                BroadcastSessionSetupFailure, MBSSessionSetupFailureTransfer,
+                MBSSessionSetupOrModFailureTransfer_, ngap_handle_broadcast_session_setup_failure);
+        break;
+    case BC_MODIFICATION_RESPONSE:
+        BC_ANSWER(SuccessfulOutcome, successfulOutcome, NGAP_NGAP_PDU_PR_successfulOutcome, BroadcastSessionModification,
+                BroadcastSessionModificationResponse, MBSSessionModificationResponseTransfer,
+                MBSSessionSetupOrModResponseTransfer_, ngap_handle_broadcast_session_modification_response);
+        break;
+    case BC_MODIFICATION_FAILURE:
+        BC_ANSWER(UnsuccessfulOutcome, unsuccessfulOutcome, NGAP_NGAP_PDU_PR_unsuccessfulOutcome,
+                BroadcastSessionModification, BroadcastSessionModificationFailure, MBSSessionModificationFailureTransfer,
+                MBSSessionSetupOrModFailureTransfer_, ngap_handle_broadcast_session_modification_failure);
+        break;
+    case BC_RELEASE_RESPONSE:
+        BC_ANSWER(SuccessfulOutcome, successfulOutcome, NGAP_NGAP_PDU_PR_successfulOutcome, BroadcastSessionRelease,
+                BroadcastSessionReleaseResponse, MBSSessionReleaseResponseTransfer,
+                MBSSessionReleaseResponseTransfer_, ngap_handle_broadcast_session_release_response);
+        break;
+    }
+
+    pkbuf = ogs_ngap_encode(&pdu);
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return;
+    memset(&decoded, 0, sizeof(decoded));
+    CHECK(ogs_ngap_decode(&decoded, pkbuf) == OGS_OK);
+    ogs_pkbuf_free(pkbuf);
+    handler(gnb, &decoded);
+    ogs_ngap_free(&decoded);
+}
+
+/* TS 29.518 V19.8.0 clause 5.6.2.2: "The AMF should respond success when it receives the first successful response from the
+ * NG-RAN(s)." The response names the context and, when every NG-RAN has answered, says that the start is complete. */
+static void test_context_create_is_answered_by_the_first_success(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 1);
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    amf_mbs_context_t *ctx;
+
+    bc_start();
+    CHECK(bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001"))) == 0);
+    CHECK(num_bc_sent == 2 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionSetup) &&
+            bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    ctx = amf_mbs_context_find_by_tmgi(&tmgi);
+    CHECK(ctx && !ctx->tmgi.expiration_time);
+
+    bc_answer(a, BC_SETUP_FAILURE);
+    CHECK(bc_reply[0].status == 0);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(strcmp(bc_reply[0].operation_status, "MBS_SESSION_START_COMPLETE") == 0);
+    CHECK(ctx && amf_mbs_context_find_by_ref(bc_reply[0].ref) == ctx);
+
+    bc_recording = false;
+    if (ctx)
+        amf_mbs_context_remove(ctx);
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+/* The shutdown of the AMF removes every context, with what each holds. */
 static void test_final_frees_contexts(void)
 {
     ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
@@ -1549,6 +1838,7 @@ int main(void)
     test_notify_of_a_failure_of_the_ran_node();
     test_n2_message_transfer_response_waits_for_the_ran();
     test_method_not_taken_by_an_mbs_broadcast_resource();
+    test_context_create_is_answered_by_the_first_success();
     test_final_frees_contexts();
 
     ogs_sbi_context_final();

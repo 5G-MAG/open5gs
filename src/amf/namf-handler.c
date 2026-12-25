@@ -2813,6 +2813,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
         goto cleanup;
     }
 
+    memset(&tmgi, 0, sizeof(tmgi));
     ogs_sbi_parse_tmgi(&tmgi, ContextCreateReqData->mbs_session_id->tmgi);
 
         // Remove any stale context for this TMGI first, so a retried or duplicate ContextCreate does not
@@ -4918,6 +4919,7 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
         return OGS_ERROR;
     }
 
+    memset(&tmgi, 0, sizeof(tmgi));
     ogs_sbi_parse_tmgi(&tmgi, MbsN2MessageTransferReqData->mbs_session_id->tmgi);
 
     switch (MbsN2MessageTransferReqData->n2_mbs_sm_info->ngap_ie_type) {
