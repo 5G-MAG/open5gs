@@ -6026,7 +6026,7 @@ void smf_mbs_sess_context_released(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
 /* The MBS session of a TMGI that a notification names: for a location dependent MBS session the part with
  * the Area Session ID of the notification, otherwise the session of the TMGI. */
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(
-        ogs_tmgi_t *tmgi_to_find, bool has_area_session_id, uint16_t area_session_id)
+        ogs_tmgi_t *tmgi_to_find, bool has_area_session_id, int area_session_id)
 {
     smf_mbs_sess_t *mbs_sess = NULL;
 
@@ -6047,6 +6047,11 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(
     }
 
     return NULL;
+}
+
+bool smf_mbs_area_session_id_is_valid(int area_session_id)
+{
+    return area_session_id >= 0 && area_session_id <= UINT16_MAX;
 }
 
 bool smf_mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi)

@@ -717,7 +717,7 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
      * dependent broadcast MBS service." It names the part of the MBS session the notification is about. */
     mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi,
             ContextStatusNotification->is_area_session_id,
-            (uint16_t)ContextStatusNotification->area_session_id);
+            ContextStatusNotification->area_session_id);
     if (!mbs_sess) {
         ogs_warn("MBS Broadcast ContextStatusNotify: no MBS session found for the given TMGI and Area Session ID");
         /* TS 29.518 defines no specific error cause for this case; a genuine race (e.g. very late
@@ -1244,7 +1244,7 @@ int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notificati
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_sbi_parse_tmgi(&tmgi, notification->mbs_session_id->tmgi);
     mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi, notification->is_area_session_id,
-            (uint16_t)notification->area_session_id);
+            notification->area_session_id);
     if (!mbs_sess)
         return -1;
 
