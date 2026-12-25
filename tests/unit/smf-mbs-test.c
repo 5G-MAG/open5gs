@@ -11897,6 +11897,26 @@ static void test_refused_join_in_a_request_of_several_tmgis(void)
     join_fixture_final(&f);
 }
 
+/* A TMGI named again in the Requested MBS container is skipped: a UE that repeats the request leaves nothing allocated behind */
+static void test_repeated_tmgi_leaves_no_memory(void)
+{
+    join_fixture_t f;
+    size_t blocks;
+    int i;
+
+    join_fixture_init(&f, JOIN_DATA_A_ONLY, false);
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_A) == OGS_OK);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    join_answer_reset();
+    blocks = talloc_total_blocks(__ogs_talloc_core);
+    for (i = 0; i < 3; i++) {
+        CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, MBS_JOIN_TMGI_A) == OGS_OK);
+        join_answer_reset();
+    }
+    CHECK(talloc_total_blocks(__ogs_talloc_core) == blocks);
+    join_fixture_final(&f);
+}
+
 /* The MBS sessions that the N2 SM information of the answer (a PDU Session Resource Modify Request Transfer) names: the MBS Service
  * IDs of the items of its MBS Session Setup or Modify Request List go to ids[0..max-1] and their number is returned, -1 when the
  * answer has no N2 SM information or it does not decode; *released is the number of items of its MBS Session To Release List */
@@ -24934,6 +24954,7 @@ int main(void)
     test_mbs_data_subscription_goes_with_the_last_session();
     test_refused_join_keeps_the_pdu_session();
     test_refused_join_in_a_request_of_several_tmgis();
+    test_repeated_tmgi_leaves_no_memory();
     test_67d57131fd52_refused_join_has_its_own_decision_in_the_command();
     test_7fe02c3008a6_pdu_session_is_used_after_a_refused_join();
     test_1f5e83ae5430_a_join_of_an_inactive_session_is_accepted_when_the_ue_may_join_it();

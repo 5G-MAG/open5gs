@@ -612,7 +612,7 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list)
     ogs_list_for_each_safe(list, next, info) {
         ogs_list_remove(list, info);
 
-        if (info->recognized && info->tmgi.mbs_service_id)
+        if (info->tmgi.mbs_service_id)
             ogs_free(info->tmgi.mbs_service_id);
 
         if (info->service_area_copy)
