@@ -2532,10 +2532,32 @@ static OpenAPI_operation_status_e amf_mbs_context_operation_status(
     return OpenAPI_operation_status_NULL;
 }
 
+/* Answers the ContextCreate or ContextUpdate that waits for the NG-RANs with an error */
+static void amf_mbs_context_answer_failure(amf_mbs_context_t *mbs_context, const char *title, const char *detail)
+{
+    ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(mbs_context->stream_id);
+
+    mbs_context->stream_id = OGS_INVALID_POOL_ID;
+    if (stream)
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL, title, detail, NULL);
+    else
+        ogs_warn("MBS Broadcast [%s]: the consumer has gone, response not sent [%s]", mbs_context->mbs_context_ref, title);
+}
+
+static void amf_mbs_context_release(amf_mbs_context_t *mbs_context);
+static void amf_mbs_update_taken(amf_mbs_context_t *mbs_context);
+static void amf_namf_send_mbs_broadcast_context_update_response(amf_mbs_context_t *mbs_context,
+        ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status);
+
 /*
  * The maximum response time has elapsed (event AMF_EVENT_MBS_TIMER): if not every NG-RAN has answered, one
  * ContextStatusNotify request says that the establishment or the update is incomplete. The context may have been
  * released or replaced since the timer was armed.
+ *
+ * [Implementation-defined] Jaime (UPV): the request itself, when no NG-RAN has succeeded yet, is answered now too, as nothing
+ * else may answer it and a ContextUpdate would be refused until then. No clause says with what. A ContextUpdate is a success
+ * with what the NG-RANs have reported: the update stays, for those that have yet to answer. A ContextCreate is a failure,
+ * as success is for the first NG-RAN that succeeds (TS 29.518 V19.8.0 clause 5.6.2.2), and its context is released.
  */
 void amf_namf_handle_mbs_broadcast_response_timeout(uint32_t mbs_context_index)
 {
@@ -2567,6 +2589,20 @@ void amf_namf_handle_mbs_broadcast_response_timeout(uint32_t mbs_context_index)
 
     ogs_list_init(&n2_info_list);
     amf_sbi_send_mbs_broadcast_context_status_notify(mbs_context, &n2_info_list, operation_status, false, NULL);
+
+    if (mbs_context->stream_id == OGS_INVALID_POOL_ID || mbs_context->response_operation != mbs_context->operation)
+        return;
+
+    if (mbs_context->operation != AMF_MBS_OPERATION_CREATE) {
+        amf_mbs_update_taken(mbs_context);
+        amf_namf_send_mbs_broadcast_context_update_response(
+                mbs_context, &mbs_context->pending_n2_info_list, operation_status);
+        return;
+    }
+
+    amf_mbs_context_answer_failure(mbs_context, "Requested MBS Broadcast ContextCreate failed",
+            "No NG-RAN has set the session up in the maximum response time");
+    amf_mbs_context_release(mbs_context);
 }
 
 /*
@@ -2715,8 +2751,6 @@ static void amf_mbs_gnb_add_setup(amf_mbs_gnb_t *involved, uint32_t operation)
 }
 
 static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, const amf_mbs_update_plan_t *plan);
-static void amf_mbs_context_release(amf_mbs_context_t *mbs_context);
-static void amf_mbs_update_taken(amf_mbs_context_t *mbs_context);
 
 /* Namf_MBSBroadcast_ContextCreate (TS 29.518 V19.8.0 clause 5.6.2.2): POST on /mbs-contexts */
 int amf_namf_handle_mbs_broadcast_context_create(
@@ -3253,7 +3287,7 @@ static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, cons
         ogs_pkbuf_free(n2releasereq);
 }
 
-/* An NG-RAN has taken the ContextUpdate in progress, if there is one: the nodes that leave its service area are released */
+/* An NG-RAN has taken the ContextUpdate in progress, or it stays without that, if there is one: the nodes that leave its service area are released */
 static void amf_mbs_update_taken(amf_mbs_context_t *mbs_context)
 {
     if (mbs_context->update_undo.leaving) {
@@ -3818,20 +3852,9 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
 
     // Every NG-RAN that the ContextCreate or ContextUpdate reached has failed.
     // No clause names the failure status; a ProblemDetails cannot carry the container.
-    {
-        ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(mbs_context->stream_id);
-        mbs_context->stream_id = OGS_INVALID_POOL_ID;
-
-        if (stream) {
-            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
-                    update ? "Requested MBS Broadcast ContextUpdate failed" :
-                             "Requested MBS Broadcast ContextCreate failed",
-                    update ? "Every NG-RAN reported a failure" :
-                             "NG-RAN reported a Broadcast Session Setup Failure", NULL);
-        } else {
-            ogs_warn("%s: stream no longer exists, response not sent", operation_name);
-        }
-    }
+    amf_mbs_context_answer_failure(mbs_context, update ? "Requested MBS Broadcast ContextUpdate failed" :
+            "Requested MBS Broadcast ContextCreate failed", update ? "Every NG-RAN reported a failure" :
+            "NG-RAN reported a Broadcast Session Setup Failure");
 
     if (n2_info)
         amf_mbs_n2_info_free(n2_info);

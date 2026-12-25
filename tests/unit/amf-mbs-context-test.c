@@ -2289,6 +2289,66 @@ static void test_update_that_every_node_refuses_changes_nothing(void)
     amf_gnb_remove(c);
 }
 
+static void response_time_ends(amf_mbs_context_t *ctx)
+{
+    CHECK(ctx->response_deadline > 0);
+    ctx->response_deadline = 1;
+    amf_namf_handle_mbs_broadcast_response_timeout(ctx->index);
+}
+
+/* TS 29.518 V19.8.0 clause 5.6.2.3: "If the AMF does not receive responses from all NG-RAN nodes before the maximum response
+ * time elapses since the reception of the Namf_MBSBroadcast_ContextUpdate Request, then the AMF should send one
+ * Namf_MBSBroadcast_ContextStatusNotify request indicating the incompletion of the Broadcast MBS session update." The request
+ * is answered too, if no NG-RAN has succeeded yet: the next one can be taken. */
+static void test_request_is_answered_when_its_response_time_ends(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 1);
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    amf_mbs_context_t *ctx;
+
+    /* the start fails, and its context goes */
+    bc_start();
+    CHECK(bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, "\"maxResponseTime\":5," BC_AREA(BC_TAI("000001"))) == 0);
+    bc_answer(a, BC_SETUP_FAILURE);
+    CHECK(bc_reply[0].status == 0);
+    num_bc_sent = 0;
+    ctx = amf_mbs_context_find_by_tmgi(&tmgi);
+    ogs_assert(ctx);
+    response_time_ends(ctx);
+    CHECK(num_bc_notified == 1 &&
+            bc_notified[0].operation_status == OpenAPI_operation_status_MBS_SESSION_START_INCOMPLETE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(num_bc_sent == 1 && bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list));
+    remove_broadcast_contexts();
+
+    /* the update stays, for the node that has yet to answer */
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(bc_request(1, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            "\"maxResponseTime\":5," BC_AREA(BC_TAI("000001") "," BC_TAI("000002"))) == 0);
+    bc_answer(a, BC_MODIFICATION_FAILURE);
+    num_bc_notified = 0;
+    ctx = amf_mbs_context_find_by_tmgi(&tmgi);
+    ogs_assert(ctx);
+    response_time_ends(ctx);
+    CHECK(num_bc_notified == 1 &&
+            bc_notified[0].operation_status == OpenAPI_operation_status_MBS_SESSION_UPDATE_INCOMPLETE);
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_OK &&
+            strcmp(bc_reply[1].operation_status, "MBS_SESSION_UPDATE_INCOMPLETE") == 0);
+    CHECK(bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE, "") == 0);
+    bc_answer(b, BC_MODIFICATION_FAILURE);
+    CHECK(ogs_list_count(ctx->mbs_service_area->tai_list) == 2);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
 /* A ContextCreate of a session that has a context replaces it: the nodes out of the new service area are released, and the
  * answers to the requests of the replaced context are not answers to this one */
 static void test_repeated_context_create_takes_the_nodes_of_the_replaced_one(void)
@@ -2650,6 +2710,7 @@ int main(void)
     test_context_update_is_answered_by_the_first_success();
     test_refused_update_does_not_release_the_node_that_leaves();
     test_update_that_every_node_refuses_changes_nothing();
+    test_request_is_answered_when_its_response_time_ends();
     test_repeated_context_create_takes_the_nodes_of_the_replaced_one();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_lost_node_completes_every_operation();
