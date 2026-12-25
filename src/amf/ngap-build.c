@@ -4781,15 +4781,9 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
  * Only if the split needs more than maxnoofPagingAreas items are the remaining TAIs dropped, which is
  * logged as an error rather than passed over, since it means part of the area is not paged.
  *
- * The UE Paging List IE is deliberately not built. Its UE Identity Index Value is defined in cl.9.3.3.23
- * only by reference to TS 38.304, a document this work does not hold, so no encoding of it
- * can be claimed correct here. The IE is optional, and the message stays conformant without it:
- *
- * TS 38.413 V18.10.0 cl.8.5.2.2: "If absent, the NG-RAN node shall perform multicast group paging of
- * the MBS session in all paging occasions within at least one default paging cycle, as specified in
- * TS 38.304 [12]."
- *
- * That is a wider page than a UE list would give, not a missed one.
+ * [Not implemented] Jaime (UPV): the UE Paging List IE, which is optional and only narrows the paging occasions.
+ * TS 38.413 V19.4.0 clause 8.5.2.2: "If absent, the NG-RAN node shall perform multicast group paging of the MBS session
+ * in all paging occasions within at least one default paging cycle, as specified in TS 38.304 [12]."
  */
 ogs_pkbuf_t *ngap_build_multicast_group_paging(
         ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai)

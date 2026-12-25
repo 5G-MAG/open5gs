@@ -60,7 +60,7 @@ void amf_namf_handle_mbs_broadcast_request(ogs_sbi_stream_t *stream, ogs_sbi_mes
 int amf_namf_handle_mbs_broadcast_context_delete(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 
-/* Item B-3: Namf_MBSBroadcast Service - MBS Broadcast ContextUpdate service operation (TS 29.518 cl.5.6.2.3) */
+/* Namf_MBSBroadcast Service - MBS Broadcast ContextUpdate service operation (TS 29.518 cl.5.6.2.3) */
 int amf_namf_handle_mbs_broadcast_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg);
 

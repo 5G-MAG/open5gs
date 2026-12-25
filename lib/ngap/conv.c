@@ -195,10 +195,8 @@ void ogs_ngap_5gs_tmgi_to_ASN(ogs_tmgi_t *tmgi, NGAP_TMGI_t *tMGI)
 
 // Inverse of ogs_ngap_5gs_tmgi_to_ASN(), used to correlate an incoming NGAP BROADCAST SESSION SETUP
 // RESPONSE's mandatory MBS-SessionID IE back to the AMF's pending amf_mbs_context_t (see
-// ngap_handle_broadcast_session_setup_response()).  ogs_hex_to_ascii() (lib/core/ogs-conv.c) produces
-// lowercase hex, uppercased here to match this deployment's generator, which uses "%06X":
-// amf_mbs_context_find_by_tmgi() compares with a case-sensitive strcmp(), so the decoded string must match
-// the stored case, not merely be hex-equivalent.
+// ngap_handle_broadcast_session_setup_response()). The MBS Service ID is written in upper case, as "%06X" does; the
+// contexts are looked up without regard to case.
 void ogs_ngap_ASN_to_5gs_tmgi(NGAP_TMGI_t *tMGI, ogs_tmgi_t *tmgi)
 {
     OCTET_STRING_t *octet_string = NULL;

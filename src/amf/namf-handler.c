@@ -2067,18 +2067,6 @@ int amf_namf_comm_handle_registration_status_update_response(
 /* Namf_MBSBroadcast Service API */
 
 /*
- * 3GPP TS 29.518 - Release 17.11.0
- * 5G System; Access and Mobility Management Services; Stage 3
- * Ch. 5.6.2.2 - Namf_MBSBroadcast Service API - MBS Broadcast ContextCreate service operation
- */
-/*
- * Sets mbs_context->notify_client from a caller-supplied notifyUri (ContextCreateReqData's own,
- * ContextUpdateReqData's own re-set) -- notifyUri is a caller-supplied URI, not a discovered NF, so this
- * cannot go through NRF discovery; same idiom as sess->paging.client for N1N2MessageTransfer. Factored out
- * of amf_namf_handle_mbs_broadcast_context_create() (item B-3 needs the identical logic a second time, in
- * amf_namf_handle_mbs_broadcast_context_update(), below).
- */
-/*
  * Whether \p notify_uri can be the target of the notifications: a URI with a scheme and an address. TS 29.518 V18.14.0
  * Table 6.5.6.2.2-1: "notifyUri | Uri | M | 1 | This IE shall contain the notification URI where to be notified about the
  * status change of the broadcast MBS session context." A session whose consumer cannot be notified is not created.
@@ -2728,6 +2716,7 @@ static void amf_mbs_gnb_add_setup(amf_mbs_gnb_t *involved, uint32_t operation)
 static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, const amf_mbs_update_plan_t *plan);
 static void amf_mbs_context_release(amf_mbs_context_t *mbs_context);
 
+/* Namf_MBSBroadcast_ContextCreate (TS 29.518 V19.8.0 clause 5.6.2.2): POST on /mbs-contexts */
 int amf_namf_handle_mbs_broadcast_context_create(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -3213,21 +3202,6 @@ amf_mbs_update_req_kind_e amf_namf_mbs_update_req_kind(bool has_service_area, bo
 }
 
 /*
- * 3GPP TS 29.518 V18.14.0 cl.5.6.2.3 - Namf_MBSBroadcast Service API - ContextUpdate service operation
- * (item B-3). "The ContextUpdate service operation shall be used by the NF Service Consumer (e.g. MB-SMF)
- * to request the AMF to update a broadcast MBS session context ... by using the HTTP POST method"
- * targeting the individual resource (POST /namf-mbs-bc/v1/mbs-contexts/{mbsContextRef}).
- *
- * Scope, deliberately bounded (see ngap_build_broadcast_session_modification_request()'s own comment):
- * this handler forwards whichever of mbsServiceArea/mbsServiceAreaInfoList and n2MbsSmInfo the request
- * carries to NG-RAN; ranIdList/noNgapSignallingInd (restoration-procedure fields, TS 23.527 cl.8.3.2.3/
- * 8.3.2.4) and maxResponseTime/n2MbsInfoChangeInd are read off the request but not yet acted on -- no
- * restoration procedure exists anywhere in this AMF to react to ranIdList/noNgapSignallingInd, and
- * maxResponseTime's own timeout-driven "incomplete" ContextStatusNotify (cl.5.6.2.3's own text) needs a
- * timer this handler does not yet start (same TODO as ContextCreate's own "start timer to wait for
- * reception").
- */
-/*
  * The ContextUpdate is accepted: its service area stays, the container it carries becomes the last one received (TS 23.527
  * V18.6.0 cl. 8.3.2.2 step 1: "The AMF stores the last N2 MBS SM container ... received from the MB-SMF during the
  * establishment of the broadcast MBS session or during a broadcast MBS session update."), and the notification URI it
@@ -3276,6 +3250,7 @@ static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, cons
         ogs_pkbuf_free(n2releasereq);
 }
 
+/* Namf_MBSBroadcast_ContextUpdate (TS 29.518 V19.8.0 clause 5.6.2.3): POST on /mbs-contexts/{mbsContextRef}/update */
 int amf_namf_handle_mbs_broadcast_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -4411,19 +4386,6 @@ bool amf_namf_handle_mbs_broadcast_required_release_response(amf_mbs_context_t *
     return true;
 }
 
-/*
- * 3GPP TS 29.518 - Release 17.11.0
- * 5G System; Access and Mobility Management Services; Stage 3
- * Ch. 5.6.2.4 - Namf_MBSBroadcast Service API - MBS Broadcast ContextRelease service operation
- * (this operation is named ContextRelease per the TS 29.518 table of contents -- 5.6.2.3 is
- * ContextUpdate, item B-3, implemented above; this DELETE-triggered handler's behaviour was already
- * correct, only the cited clause number and operation name were wrong)
- *
- * BUG FIX: this handler did not exist before -- the SBI dispatcher (amf-sm.c) had no DELETE case at all,
- * so nothing ever called this. Without it, a broadcast session's AMF-side context lived forever and no
- * NGAP BroadcastSessionRelease was ever sent, leaving the gNB's MCCH content and MAC/scheduler resources
- * permanently allocated for a session the SMF believes has been released.
- */
 /* A request on /mbs-contexts of Namf_MBSBroadcast, routed by its target resource and method. TS 29.518 V19.8.0
  * table 6.5.3.1-1: POST on /mbs-contexts (ContextCreate), POST on /mbs-contexts/{mbsContextRef}/update
  * (ContextUpdate), DELETE on /mbs-contexts/{mbsContextRef} (ContextRelease). Another method is answered as
@@ -4469,6 +4431,7 @@ void amf_namf_handle_mbs_broadcast_request(ogs_sbi_stream_t *stream, ogs_sbi_mes
     ogs_assert(true == ogs_sbi_server_send_method_not_allowed(stream, message, allow));
 }
 
+/* Namf_MBSBroadcast_ContextRelease (TS 29.518 V19.8.0 clause 5.6.2.4): DELETE on /mbs-contexts/{mbsContextRef} */
 int amf_namf_handle_mbs_broadcast_context_delete(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {

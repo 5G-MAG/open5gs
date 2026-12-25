@@ -77,9 +77,8 @@ int amf_sbi_open(void)
     }
 
     /* Build NF service information. It will be transmitted to NRF.
-     * Namf_MT carries EnableGroupReachability (TS 29.518 cl.5.4.2.4.1; the handler in namf-handler.c
-     * carries the reading). Its consumer is the MB-SMF, so the AMF has to advertise namf-mt for the
-     * MB-SMF's NF discovery to resolve it. */
+     * Namf_MT carries EnableGroupReachability (TS 29.518 V19.8.0 clause 5.4.2.4), which the SMF invokes: it has to
+     * find namf-mt in the NF profile of the AMF. */
     if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_namf_mt)) {
         service = ogs_sbi_nf_service_build_default(
                     nf_instance, OpenAPI_service_name_namf_mt);
@@ -876,13 +875,10 @@ bool amf_sbi_send_n1_n2_failure_notify(
 }
 
 /*
- * B-2: Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 V18.14.0 cl.5.6.2.5). Sends to
- * mbs_context->notify_client -- see its own comment (context.h) for how that client is set up (the same
- * caller-supplied-URI idiom as sess->paging.client above), and amf_namf_build_mbs_broadcast_context_status_notify()
- * (namf-build.c) for what the request carries. Reuses client_notify_cb: cl.5.6.2.5 2a says the NF Service
- * Consumer returns "204 No Content" on success in the common case (no Broadcast Session Transport Request
- * Transfer IE in the notification, which this fork never sends), the same response client_notify_cb
- * already expects for N1N2MessageTransferFailureNotify.
+ * Sends a Namf_MBSBroadcast_ContextStatusNotify request (TS 29.518 V19.8.0 clause 5.6.2.5) to the notify_client of the
+ * context; amf_namf_build_mbs_broadcast_context_status_notify_event() (namf-build.c) has what it carries. client_notify_cb
+ * serves for its answer, a 204: the notification with a Broadcast Session Transport Request Transfer, which is answered
+ * with a 200, is sent by amf_sbi_send_mbs_broadcast_transport_request().
  */
 static bool send_mbs_broadcast_context_status_notify(
         amf_mbs_context_t *mbs_context, ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status,

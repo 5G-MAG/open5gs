@@ -5997,18 +5997,9 @@ void ngap_handle_broadcast_session_modification_failure(
 }
 
 /*
- * TS 38.413 V18.10.0 cl.8.18.1 (Distribution Setup): NG-RAN-initiated, non-UE-associated. Realizes
- * TS 23.247 V18.8.0 cl.7.2.1.4 steps 2/7 ("the NG-RAN sends an N2 MBS Session request message ... towards
- * the AMF" / "the AMF sends an N2 MBS Session response message ... to the NG-RAN node"), confirmed against
- * primary text while scoping this item (srsRAN_Project_mbs.md's own "Which NGAP procedure is 'Distribution
- * Setup/Release', resolved" entry, 2026-08-24).
- *
- * This AMF has no Nmbsmf_MBSSession_ContextUpdate client yet (cl.7.2.1.4 step 3, the SBI call this handler
- * would need to make to MB-SMF to actually establish the shared tunnel) -- an absent feature, not a defect
- * (RULES.md S11), so this handler parses the request correctly and responds with an honest
- * DistributionSetupFailure rather than fabricating a success or silently dropping the request (this NGAP
- * procedure previously fell to ngap-sm.c's own "Not implemented" default case, which never replies at all,
- * leaving the gNB to time out instead of receiving a real answer).
+ * DISTRIBUTION SETUP REQUEST (TS 38.413 V19.4.0 clause 8.18.1): the node asks for the shared delivery of a multicast
+ * session, step 2 of TS 23.247 V19.3.0 clause 7.2.1.4. The AMF goes on with a Nmbsmf_MBSSession_ContextUpdate request to
+ * the MB-SMF, whose answer brings the DISTRIBUTION SETUP RESPONSE, or the FAILURE.
  */
 void ngap_handle_distribution_setup_request(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
@@ -6046,8 +6037,8 @@ void ngap_handle_distribution_setup_request(
             MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
             break;
         case NGAP_DistributionSetupRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_:
-            /* Shared NG-U Unicast TNL Info / TAI MBS Support List (cl.8.18.1.2) -- not yet consumed:
-             * nothing downstream of this handler can act on it until the MB-SMF client above exists. */
+            /* [Not implemented] Jaime (UPV): the transfer is not passed on to the MB-SMF, so no unicast shared NG-U
+             * transport is established. */
             transfer = &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_;
             break;
         default:
