@@ -1595,6 +1595,26 @@ bool smf_mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
 
+/*
+ * The MB-UPFs that together serve the MBS service area of the session, where no single one does: each part is an MB-UPF (a PFCP node) and
+ * the tracking areas of the area that it is to serve. Every tracking area of the area (the TAIs, and the TAI of each cell list) is in at most
+ * one part, because an AMF of an AMF set must receive one MBS Session Information Request Transfer only; a tracking area that no MB-UPF serves
+ * is in no part (\p uncovered counts them). A node that has neither TACs nor NR cells in its configuration serves any tracking area.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6, NOTE 2.
+ */
+#define SMF_MBS_MAX_UPF_PARTS 16
+typedef struct smf_mbs_upf_part_s {
+    ogs_pfcp_node_t *node;
+    int num_unit;           /* the tracking areas of the part */
+    const ogs_tai_t **tai;  /* the TAI of each, valid as long as the service area is */
+} smf_mbs_upf_part_t;
+
+/* Fills \p parts (at most \p max) and returns their number: the MB-UPF that serves the most of the tracking areas that no part has, again and
+ * again (among those that serve the DNN of the session, when some do); so 1 when a single MB-UPF serves the whole area, 0 when the
+ * session has no service area or no node serves any of it. Free the parts with smf_mbs_upf_parts_free(). */
+int smf_mbs_sess_select_upf_cover(const smf_mbs_sess_t *mbs_sess, smf_mbs_upf_part_t *parts, int max, int *uncovered);
+void smf_mbs_upf_parts_free(smf_mbs_upf_part_t *parts, int num);
+
 smf_mbs_subsc_t *smf_mbs_subsc_add(smf_mbs_sess_t *mbs_sess, uint32_t events, const char *notify_uri,
         const char *notify_correlation_id, const char *expiry_time, const char *nf_instance_id);
 smf_mbs_subsc_t *smf_mbs_subsc_find_by_id(const char *id);

@@ -7628,6 +7628,102 @@ static void test_7ba40fb27217_mb_upf_selection_by_service_area(void)
     smf_mbs_sess_release(s);
 }
 
+/*
+ * Case 7ba40fb27217, the second part: the MB-UPFs that together serve the MBS service area.
+ * TS 29.571 V19.8.0 clause 5.9.4.6: “In a scenario where an MB-UPF covers a small service area (i.e. a list of TAIs that is a subset of the MBS service area), the MB-SMF needs to find other MB-UPF(s) to cover the whole MBS service area for the MBS session.”
+ *
+ * The MB-UPF that serves the most of the tracking areas that no part has is taken again and again; a tracking area is in one part only; a
+ * tracking area that no UPF serves is counted and in no part; the UPFs that serve the DNN are the ones taken when there are some.
+ */
+static void test_7ba40fb27217_the_mb_upfs_that_serve_the_whole_area(void)
+{
+    static const char *area_1_2_3 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"},{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}]}";
+    static const char *area_1_3_5 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+        "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"},{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"5\"}]}";
+    static const char *area_cell = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}],"
+        "\"ncgiList\":[{\"tai\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"8\"},"
+        "\"cellList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"nrCellId\":\"000000020\"}]}]}";
+    ogs_pfcp_node_t n[3];
+    smf_mbs_upf_part_t parts[SMF_MBS_MAX_UPF_PARTS];
+    smf_mbs_sess_t *s = new_broadcast_session();
+    char *dnn_x = (char *)"mbs-x";
+    int i, num, uncovered;
+
+    CHECK(s != NULL);
+    if (!s) return;
+    memset(n, 0, sizeof(n));
+    for (i = 0; i < 3; i++) {
+        n[i].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+        ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    }
+    /* the first serves TAC 1 and 2, the second TAC 3, the third has no TAC */
+    n[0].num_of_tac = 2; n[0].tac[0] = 1; n[0].tac[1] = 2;
+    n[1].num_of_tac = 1; n[1].tac[0] = 3;
+
+    /* no area, no part */
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 0 && uncovered == 0);
+
+    /* TAC 1, 2 and 3: the first serves two of them, the second the other; the one that serves any is taken for none */
+    select_area_set(s, area_1_2_3);
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 1 && uncovered == 0);          /* the third serves all three, as it has no TAC */
+    CHECK(num == 1 && parts[0].node == &n[2] && parts[0].num_unit == 3);
+    smf_mbs_upf_parts_free(parts, num);
+
+    /* the third serves TAC 9 only: now two parts, the first with two tracking areas and the second with one */
+    n[2].num_of_tac = 1; n[2].tac[0] = 9;
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 2 && uncovered == 0);
+    CHECK(num == 2 && parts[0].node == &n[0] && parts[0].num_unit == 2 && parts[1].node == &n[1] && parts[1].num_unit == 1);
+    CHECK(num == 2 && parts[0].tai[0]->tac && strcmp(parts[0].tai[0]->tac, "1") == 0 && strcmp(parts[0].tai[1]->tac, "2") == 0 &&
+            strcmp(parts[1].tai[0]->tac, "3") == 0);
+    smf_mbs_upf_parts_free(parts, num);
+
+    /* TAC 1, 3 and 5: nobody serves 5, which is counted; one tracking area for each of the first two nodes */
+    select_area_set(s, area_1_3_5);
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 2 && uncovered == 1);
+    CHECK(num == 2 && parts[0].node == &n[0] && parts[0].num_unit == 1 && parts[1].node == &n[1] && parts[1].num_unit == 1);
+    smf_mbs_upf_parts_free(parts, num);
+
+    /* the part count is limited: the rest is not covered */
+    select_area_set(s, area_1_2_3);
+    num = smf_mbs_sess_select_upf_cover(s, parts, 1, &uncovered);
+    CHECK(num == 1 && parts[0].node == &n[0] && uncovered == 1);
+    smf_mbs_upf_parts_free(parts, num);
+
+    /* a cell list: the cells of a TAI that no UPF has the TAC of are served by the UPF that has them */
+    n[2].num_of_tac = 0; n[2].num_of_nr_cell_id = 1; n[2].nr_cell_id[0] = 0x20;
+    select_area_set(s, area_cell);
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 2 && uncovered == 0);
+    CHECK(num == 2 && parts[0].node == &n[1] && parts[0].num_unit == 1 && parts[1].node == &n[2] && parts[1].num_unit == 1);
+    smf_mbs_upf_parts_free(parts, num);
+    n[2].num_of_nr_cell_id = 0;
+    n[2].num_of_tac = 1; n[2].tac[0] = 9;
+
+    /* a node that is not associated is not taken; the UPFs that serve the DNN are the candidates */
+    n[0].sm.state = NULL;
+    select_area_set(s, area_1_2_3);
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 1 && parts[0].node == &n[1] && parts[0].num_unit == 1 && uncovered == 2);
+    smf_mbs_upf_parts_free(parts, num);
+    n[0].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+    n[1].num_of_dnn = 1; n[1].dnn[0] = dnn_x;
+    if (s->dnn) ogs_free(s->dnn);
+    s->dnn = ogs_strdup("mbs-x");
+    num = smf_mbs_sess_select_upf_cover(s, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    CHECK(num == 1 && parts[0].node == &n[1] && parts[0].num_unit == 1 && uncovered == 2);
+    smf_mbs_upf_parts_free(parts, num);
+
+    for (i = 0; i < 3; i++)
+        ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
+    s->pfcp_node = NULL;
+    smf_mbs_sess_release(s);
+}
+
 /* TS 23.247 V18.8.0 cl. 7.1.1.3: "Deployment of dynamic PCC is optional." The MB-SMF contacts a PCF only when the
  * operator enables it, and the action for MBS_POLICY_CONTEXT_DENIED has no default (TS 29.537 cl. 5.2.2.2.2: "based
  * on the internally configured failure actions"). */
@@ -13697,6 +13793,7 @@ int main(void)
     test_mb_upf_selection();
     test_50541ee9eb58_mb_upf_is_selected_by_the_service_area();
     test_7ba40fb27217_mb_upf_selection_by_service_area();
+    test_7ba40fb27217_the_mb_upfs_that_serve_the_whole_area();
     test_mbs_policy_control_config();
     test_npcf_mbspolicycontrol_messages();
     test_mbs_pcf_classify();

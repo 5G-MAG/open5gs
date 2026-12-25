@@ -6380,6 +6380,149 @@ void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
     ogs_pfcp_self()->pfcp_node = selected_mbs_upf_node(ogs_pfcp_self()->pfcp_node, mbs_sess);
     ogs_assert(ogs_pfcp_self()->pfcp_node);
     OGS_SETUP_PFCP_NODE(mbs_sess, ogs_pfcp_self()->pfcp_node);
+
+    /*
+     * Why: a session has one MB-UPF here; when that one does not serve the whole MBS service area the operator is told which MB-UPFs would.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+     */
+    if (mbs_sess->mbs_service_area && !mbs_upf_node_serves_area(ogs_pfcp_self()->pfcp_node, mbs_sess)) {
+        smf_mbs_upf_part_t parts[SMF_MBS_MAX_UPF_PARTS];
+        int num, uncovered = 0;
+
+        num = smf_mbs_sess_select_upf_cover(mbs_sess, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+        ogs_warn("MBS Session[%d]: the MB-UPF selected does not serve the whole MBS service area; %d MB-UPF(s) together serve it, "
+                "and %d of its tracking area(s) are served by none", mbs_sess->index, num, uncovered);
+        smf_mbs_upf_parts_free(parts, num);
+    }
+}
+
+/* A tracking area of the MBS service area and whether a node serves it: its TAC is one of the node's, or every cell of its cell list is one of
+ * the node's NR cells, or the node has neither (it serves any) */
+typedef struct cover_unit_s {
+    const ogs_tai_t *tai;
+    const ogs_ncgi_tai_t *cells;    /* NULL for a TAI of the list of TAIs */
+    int part;                       /* the part that has it, -1 for none yet */
+} cover_unit_t;
+
+static bool node_serves_unit(const ogs_pfcp_node_t *node, const cover_unit_t *unit)
+{
+    if (node->num_of_tac == 0 && node->num_of_nr_cell_id == 0)
+        return true;
+    return mbs_upf_node_serves_tai(node, unit->tai) || (unit->cells && mbs_upf_node_serves_cells(node, unit->cells));
+}
+
+int smf_mbs_sess_select_upf_cover(const smf_mbs_sess_t *mbs_sess, smf_mbs_upf_part_t *parts, int max, int *uncovered)
+{
+    const ogs_mbs_service_area_t *area = NULL;
+    cover_unit_t *units = NULL;
+    ogs_tai_t *tai = NULL;
+    ogs_ncgi_tai_t *ncgi_tai = NULL;
+    ogs_pfcp_node_t *node = NULL;
+    int num_units = 0, num_parts = 0, left, i;
+    bool dnn_nodes = false;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(parts);
+    ogs_assert(uncovered);
+
+    *uncovered = 0;
+    area = mbs_sess->mbs_service_area;
+    if (!area || max < 1)
+        return 0;
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, tai)
+            num_units++;
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai)
+            num_units++;
+    if (num_units == 0)
+        return 0;
+
+    units = ogs_calloc(num_units, sizeof(*units));
+    ogs_assert(units);
+    i = 0;
+    if (area->tai_list)
+        ogs_list_for_each(area->tai_list, tai) {
+            units[i].tai = tai;
+            units[i++].part = -1;
+        }
+    if (area->ncgi_tai_list)
+        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai) {
+            units[i].tai = &ncgi_tai->tai;
+            units[i].cells = ncgi_tai;
+            units[i++].part = -1;
+        }
+    left = num_units;
+
+    /* the nodes that serve the DNN of the session are the candidates, when there are some */
+    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+        if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && mbs_upf_node_serves_dnn(node, mbs_sess))
+            dnn_nodes = true;
+
+    /*
+     * Why: an MB-UPF may serve a small part of the MBS service area, and the MB-SMF then takes others so that all of the area is served:
+     * the one that serves the most of the tracking areas that no part has yet, again and again; of two that serve as many, the one that has
+     * TACs or cells of the area in its configuration before the one that serves any.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+     */
+    while (left > 0 && num_parts < max) {
+        ogs_pfcp_node_t *best = NULL;
+        int best_count = 0;
+        bool best_configured = false;
+
+        ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node) {
+            bool configured = node->num_of_tac || node->num_of_nr_cell_id;
+            bool taken = false;
+            int count = 0;
+
+            if (!OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) || (dnn_nodes && !mbs_upf_node_serves_dnn(node, mbs_sess)))
+                continue;
+            for (i = 0; i < num_parts; i++)
+                if (parts[i].node == node)
+                    taken = true;
+            if (taken)
+                continue;
+            for (i = 0; i < num_units; i++)
+                if (units[i].part < 0 && node_serves_unit(node, &units[i]))
+                    count++;
+            if (count > best_count || (count == best_count && count > 0 && configured && !best_configured)) {
+                best = node;
+                best_count = count;
+                best_configured = configured;
+            }
+        }
+        if (!best)
+            break;
+
+        memset(&parts[num_parts], 0, sizeof(parts[num_parts]));
+        parts[num_parts].node = best;
+        parts[num_parts].tai = ogs_calloc(best_count, sizeof(*parts[num_parts].tai));
+        ogs_assert(parts[num_parts].tai);
+        for (i = 0; i < num_units; i++) {
+            if (units[i].part < 0 && node_serves_unit(best, &units[i])) {
+                units[i].part = num_parts;
+                parts[num_parts].tai[parts[num_parts].num_unit++] = units[i].tai;
+                left--;
+            }
+        }
+        num_parts++;
+    }
+    *uncovered = left;
+    ogs_free(units);
+
+    return num_parts;
+}
+
+void smf_mbs_upf_parts_free(smf_mbs_upf_part_t *parts, int num)
+{
+    int i;
+
+    ogs_assert(parts);
+    for (i = 0; i < num; i++) {
+        if (parts[i].tai)
+            ogs_free(parts[i].tai);
+        memset(&parts[i], 0, sizeof(parts[i]));
+    }
 }
 
 void smf_mbs_qos_flows_set_session_ambr(ogs_list_t *flows, uint64_t ambr)
