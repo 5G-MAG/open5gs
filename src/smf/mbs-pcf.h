@@ -111,6 +111,11 @@ bool smf_mbs_pcf_qos_reference_unresolved(const smf_mbs_sess_t *mbs_sess);
 void smf_mbs_pcf_report_queue(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_error_report_t *report);
 void smf_mbs_pcf_report_flush(smf_mbs_sess_t *mbs_sess);
 
+/* Deletes the MBS Policy Association of a session that ends without a Release request, and gives up the exchange with the PCF
+ * that is under way. Returns true when the session is kept until the PCF has answered (or not, in time), false when there
+ * is nothing to wait for. */
+bool smf_mbs_pcf_close(smf_mbs_sess_t *mbs_sess);
+
 /* The answer of the PCF to the request in flight of the session (the SBI response event) */
 void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_message_t *recvmsg);
 

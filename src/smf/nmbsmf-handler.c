@@ -1645,7 +1645,7 @@ void smf_nmbsmf_mbs_session_create_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_st
         }
         if (!go_on) {
             /* the consumer has been answered */
-            smf_mbs_sess_release(mbs_sess);
+            smf_nmbsmf_mbs_session_close(mbs_sess);
             return;
         }
     }
@@ -1793,6 +1793,15 @@ void smf_nmbsmf_mbs_session_release_start(smf_mbs_sess_t *mbs_sess, ogs_sbi_stre
         return;
 
     smf_nmbsmf_mbs_session_release_continue(mbs_sess, stream);
+}
+
+void smf_nmbsmf_mbs_session_close(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    mbs_sess->release_triggered = true;
+    if (!smf_mbs_pcf_close(mbs_sess))
+        smf_mbs_chf_release_session(mbs_sess);
 }
 
 /* Answers the consumer when the result of an Update is not acceptable; returns whether it did. */

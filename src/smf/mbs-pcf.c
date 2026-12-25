@@ -23,6 +23,7 @@
 #include "mbs-http.h"
 #include "n4mb-build.h"
 #include "pfcp-path.h"
+#include "mbs-chf.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -612,7 +613,7 @@ static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
         /* the consumer is gone: nothing is waiting for the session */
         ogs_error("MBS session mbsSessionRef[%s]: the MBS Session Create request is no longer there",
                 mbs_sess->mbs_session_ref);
-        smf_mbs_sess_release(mbs_sess);
+        smf_nmbsmf_mbs_session_close(mbs_sess);
         return;
     }
 
@@ -941,6 +942,38 @@ bool smf_mbs_pcf_delete_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
     return pcf_send(mbs_sess, SMF_MBS_PCF_OP_DELETE, stream, smf_npcf_mbspolicycontrol_build_delete, NULL);
 }
 
+bool smf_mbs_pcf_close(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    if (mbs_sess->pcf_closing)
+        return true;
+    if (mbs_sess->pcf_pending) {
+        /* a request of the consumer waits for an answer of the PCF that has no session to go to any more */
+        ogs_sbi_stream_t *stream = pcf_take_stream(mbs_sess);
+
+        if (stream)
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL, "Internal Server Error",
+                    "The MBS session ended while the PCF was asked", NMBSMF_MBSSESSION_SYSTEM_FAILURE);
+    }
+    if (!mbs_sess->pcf_policy_id)
+        return false;
+
+    mbs_sess->pcf_closing = true;
+    return smf_mbs_pcf_delete_send(mbs_sess, NULL);
+}
+
+/* The MBS Policy Association is gone, or left to the PCF: what made it be deleted goes on */
+static void deleted_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
+{
+    ogs_free(mbs_sess->pcf_policy_id);
+    mbs_sess->pcf_policy_id = NULL;
+    if (mbs_sess->pcf_closing)
+        smf_mbs_chf_release_session(mbs_sess);
+    else
+        smf_nmbsmf_mbs_session_release_continue(mbs_sess, stream);
+}
+
 static void delete_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
 {
     smf_mbs_pcf_answer_t answer;
@@ -953,9 +986,7 @@ static void delete_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
                 "the MBS session is released", mbs_sess->mbs_session_ref, recvmsg->res_status,
                 problem_cause(recvmsg) ? problem_cause(recvmsg) : "");
 
-    ogs_free(mbs_sess->pcf_policy_id);
-    mbs_sess->pcf_policy_id = NULL;
-    smf_nmbsmf_mbs_session_release_continue(mbs_sess, stream);
+    deleted_continue(mbs_sess, stream);
 }
 
 /* The PCF that does not handle the MBS session answers 307 or 308 and gives the other PCF in the Location: the request is sent again, the
@@ -1157,10 +1188,7 @@ void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
         /* not repeated: the policy is retrieved again with the next exchange that times out */
         break;
     case SMF_MBS_PCF_OP_DELETE:
-        /* no answer: the MBS session is released, the association is left to the PCF */
-        ogs_free(mbs_sess->pcf_policy_id);
-        mbs_sess->pcf_policy_id = NULL;
-        smf_nmbsmf_mbs_session_release_continue(mbs_sess, stream);
+        deleted_continue(mbs_sess, stream);
         break;
     default:
         break;

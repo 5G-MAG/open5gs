@@ -140,6 +140,10 @@ void smf_nmbsmf_mbs_session_charged_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
  * Association, then the AMFs and the MB-UPF; the consumer is answered on \p stream (NULL: none). */
 void smf_nmbsmf_mbs_session_release_start(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);
 
+/* The end of an MBS session the MB-UPF no longer has, or never had: the MBS Policy Association is deleted and the charging
+ * session terminated, if the session has them, and then it is freed. */
+void smf_nmbsmf_mbs_session_close(smf_mbs_sess_t *mbs_sess);
+
 /* The release of an MBS session once the MBS Policy Association is deleted (or none was made): the AMFs, the MB-UPF, and
  * the answer to the consumer on \p stream, which is NULL when the consumer is gone. */
 void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream);

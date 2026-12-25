@@ -29,6 +29,7 @@
 #include "event.h"
 #include "mbs-subsc.h"
 #include "mbs-chf.h"
+#include "nmbsmf-handler.h"
 #include "pfcp-path.h"
 #include "smf-sm.h"
 
@@ -787,7 +788,7 @@ void smf_mbs_sess_release_lost(smf_mbs_sess_t *mbs_sess)
     smf_mbs_removal_tell_released(mbs_sess);
 
     smf_sbi_send_mbs_broadcast_context_delete_all(mbs_sess);
-    smf_mbs_chf_release_session(mbs_sess);
+    smf_nmbsmf_mbs_session_close(mbs_sess);
 }
 
 int smf_mbs_sess_restore_n4mb(smf_mbs_sess_t *mbs_sess)

@@ -19186,6 +19186,119 @@ static void test_mbs_chf_abort_and_release(void)
     CHECK(smf_mbs_sess_find_by_id(id) == NULL);
 }
 
+/* The requests of the MB-SMF to the PCF; those to the other NFs take their way */
+static struct {
+    bool capture;
+    bool unreachable;
+    int count;
+    int state;
+    char method[16];
+    char uri[256];
+} pcf_sent;
+
+int __real_smf_sbi_old_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
+        int state, void *data);
+int __wrap_smf_sbi_old_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
+        int state, void *data);
+int __wrap_smf_sbi_old_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
+        int state, void *data)
+{
+    ogs_sbi_request_t *request;
+
+    if (!pcf_sent.capture || service_name != OpenAPI_service_name_npcf_mbspolicycontrol)
+        return __real_smf_sbi_old_discover_and_send(service_name, discovery_option, build, mbs_sess, stream, state, data);
+
+    pcf_sent.count++;
+    pcf_sent.state = state;
+    request = build(mbs_sess, data);
+    CHECK(request != NULL);
+    if (!request) return OGS_ERROR;
+    ogs_snprintf(pcf_sent.method, sizeof(pcf_sent.method), "%s", request->h.method);
+    ogs_snprintf(pcf_sent.uri, sizeof(pcf_sent.uri), "%s/%s", request->h.resource.component[0],
+            request->h.resource.component[1] ? request->h.resource.component[1] : "");
+    ogs_sbi_request_free(request);
+    return pcf_sent.unreachable ? OGS_ERROR : OGS_OK;
+}
+
+static void pcf_test_deleted(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_sbi_message_t msg;
+
+    CHECK(pcf_sent.count == 1 && pcf_sent.state == SMF_MBS_PCF_OP_DELETE);
+    CHECK_STR("DELETE", pcf_sent.method);
+    CHECK_STR(OGS_SBI_RESOURCE_NAME_MBS_POLICIES "/42", pcf_sent.uri);
+    memset(&msg, 0, sizeof(msg));
+    msg.res_status = OGS_SBI_HTTP_STATUS_NO_CONTENT;
+    smf_mbs_pcf_handle_response(mbs_sess, SMF_MBS_PCF_OP_DELETE, &msg);
+}
+
+/* TS 23.247 V19.3.0 clause 7.1.1.5: the MBS Policy Association is deleted with the MBS session, whatever ends it */
+static void test_policy_association_ends_with_the_session(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    ogs_pool_id_t id;
+    bool go_on = false;
+
+    memset(&pcf_sent, 0, sizeof(pcf_sent));
+    pcf_sent.capture = true;
+
+    /* the MB-UPF does not establish the session */
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    mbs_sess->pcf_policy_id = ogs_strdup("42");
+    CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess, NULL));
+    CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess);
+    pcf_test_deleted(mbs_sess);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+
+    /* the MB-UPF loses it, with an Update of it waiting for the PCF */
+    pcf_sent.count = 0;
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    mbs_sess->pcf_policy_id = ogs_strdup("42");
+    mbs_sess->pcf_pending = SMF_MBS_PCF_OP_UPDATE;
+    smf_mbs_sess_release_lost(mbs_sess);
+    CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess);
+    pcf_test_deleted(mbs_sess);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+
+    /* the CHF does not authorize it */
+    pcf_sent.count = 0;
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    mbs_sess->pcf_policy_id = ogs_strdup("42");
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on) && go_on);
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 403, NULL, NULL, NULL, "END_USER_REQUEST_DENIED");
+    CHECK(smf_mbs_sess_find_by_id(id) == mbs_sess);
+    pcf_test_deleted(mbs_sess);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+    smf_mbs_chf_set_sender(NULL);
+
+    /* no PCF can be reached: nothing to wait for */
+    pcf_sent.count = 0;
+    pcf_sent.unreachable = true;
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    mbs_sess->pcf_policy_id = ogs_strdup("42");
+    CHECK(smf_n4mb_handle_session_establishment_failure(mbs_sess, NULL));
+    CHECK(pcf_sent.count == 1 && smf_mbs_sess_find_by_id(id) == NULL);
+
+    memset(&pcf_sent, 0, sizeof(pcf_sent));
+}
+
 static void test_mbs_chf_off(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
@@ -24888,6 +25001,7 @@ int main(void)
     test_b29913f2e49c_the_ran_nodes_of_the_session_are_in_the_service_area();
     test_mbs_chf_abort_and_release();
     test_mbs_chf_wiring();
+    test_policy_association_ends_with_the_session();
     test_mbs_chf_off();
     /* last: it turns the charging of the PDU sessions on, and there is no way to turn it off */
     test_030dc5898d3e_the_move_between_ng_ran_nodes_is_reported_to_the_chf();
