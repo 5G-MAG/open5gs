@@ -12740,6 +12740,67 @@ static void test_join_that_the_ran_refuses(void)
     join_fixture_final(&f);
 }
 
+/* The UDM notifies that the MBS subscription data of the UE is now \p data */
+static void subscription_changes_to(smf_ue_t *smf_ue, const char *data)
+{
+    char *path = ogs_msprintf("/nsmf-callback/v1/sdmsubscription-notify/%s/5mbs-data", smf_ue->supi);
+    char *text = ogs_msprintf("{\"notifyItems\":[{\"resourceId\":\"/%s/5mbs-data\",\"changes\":[{\"op\":\"REPLACE\","
+            "\"path\":\"\",\"newValue\":%s}]}]}", smf_ue->supi, data);
+
+    ogs_assert(path && text);
+    smf_ue->mbs_data_subscription.pending = true;
+    CHECK(deliver_notification(path, text) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    smf_ue->mbs_data_subscription.pending = false;
+    ogs_free(path);
+    ogs_free(text);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.3: "When the SMF decides to remove a UE from an MBS session:" "based on a request from the
+ * UDM (subscription change)"; TS 24.501 V19.8.0 clause 6.3.2.2: "The SMF shall include the Rejection cause for each of the
+ * Received MBS information, if any, and set its value with the reason of removing the UE from multicast MBS session". The UE
+ * leaves the MBS session that its subscription no longer has, and only that one; without user plane it is told when it has
+ * one. */
+static void test_subscription_change_removes_the_ue(void)
+{
+    join_fixture_t f;
+    ogs_nas_5gs_message_t nas;
+    ogs_pkbuf_t *copy;
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
+    smf_mbs_sess_add_joined_ue(f.mbs_b, f.sess->id);
+    n1n2_sent_reset();
+
+    subscription_changes_to(f.smf_ue, JOIN_DATA_A_AND_B);
+    CHECK(n1n2_sent.count == 0 && smf_mbs_num_sessions_joined_by(f.sess->id) == 2);
+
+    subscription_changes_to(f.smf_ue, JOIN_DATA_A_ONLY);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id) && !smf_mbs_sess_has_joined_ue(f.mbs_b, f.sess->id));
+    CHECK(n1n2_sent.count == 1 && modify_transfer_releases_mbs_session(n1n2_sent.n2));
+    CHECK(n1n2_sent.n1 != NULL);
+    if (n1n2_sent.n1) {
+        copy = ogs_pkbuf_copy(n1n2_sent.n1);
+        memset(&nas, 0, sizeof(nas));
+        CHECK(ogs_nas_5gsm_decode(&nas, copy) == OGS_OK);
+        CHECK(nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND &&
+                nas.gsm.pdu_session_modification_command.received_mbs_container.length == 9);
+        /* Rejection cause 010 (User is not authorized to use MBS service), MBS decision 100 (Remove UE from multicast MBS
+         * session) */
+        CHECK(nas.gsm.pdu_session_modification_command.received_mbs_container.length &&
+                *(uint8_t *)nas.gsm.pdu_session_modification_command.received_mbs_container.buffer == ((0x2 << 5) | 0x4));
+        ogs_pkbuf_free(copy);
+    }
+
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    subscription_changes_to(f.smf_ue, JOIN_DATA_REVOKED);
+    CHECK(!smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(n1n2_sent.count == 1 && ogs_list_count(&f.sess->mbs_removal_list) == 1);
+
+    n1n2_sent_reset();
+    join_fixture_final(&f);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.4.2.4: "SMF checks whether the UE is in or out of the MBS service area based on the change
  * notification or UE location information included in Nsmf_PDUSession_UpdateSMContext Request or
  * Namf_MT_UEReachabilityInfoNotify message." A UE of the part of TAC 1 that answers the paging in TAC 2 is activated in the
@@ -13289,6 +13350,7 @@ int main(void)
     test_location_dependent_join_takes_the_part_of_the_ue();
     test_no_n2_without_something_for_the_ran();
     test_join_that_the_ran_refuses();
+    test_subscription_change_removes_the_ue();
     test_location_dependent_join_follows_the_ue();
     test_activation_takes_the_part_where_the_ue_is();
     test_multicast_qos_update_goes_to_the_amfs();

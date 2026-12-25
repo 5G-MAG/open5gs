@@ -991,6 +991,33 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
     }
 }
 
+/* Step 2 and step 3 of TS 23.247 V19.3.0 clause 7.2.2.3 for the MBS sessions of the PDU session that wait for them */
+static void send_removals_now_or_with_the_user_plane(smf_sess_t *sess)
+{
+    /* [Implementation-defined] Jaime (UPV): of the two options of step 2 for a UE without user plane, the one that does not
+     * page it: "the SMF marks that the UE is to be informed of the MBS Session release" */
+    if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED &&
+            sess->up_cnx_state != OpenAPI_up_cnx_state_ACTIVATING)
+        smf_mbs_send_removals(sess);
+}
+
+/* Takes the PDU session out of the MBS session; the UE and the NG-RAN are still to be told */
+static void remove_joined_ue(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess, uint8_t cause)
+{
+    smf_mbs_nas_session_info_t *info = ogs_calloc(1, sizeof(*info));
+
+    ogs_assert(info);
+    smf_mbs_nas_session_info_set_tmgi(info, mbs_sess->tmgi);
+    info->operation = SMF_MBS_NAS_OPERATION_LEAVE;
+    info->mbs_sess_found = true;
+    info->rejection_cause = cause;
+    /* without user plane the NG-RAN does not hold the PDU session, nor its MBS sessions */
+    info->accepted = sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED;
+    ogs_list_add(&sess->mbs_removal_list, &info->lnode);
+
+    smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.2.3: "The SMF checks all joined UEs and perform step 2 to step 9 for each UE." */
 void smf_mbs_remove_joined_ues(smf_mbs_sess_t *mbs_sess)
 {
@@ -1002,24 +1029,37 @@ void smf_mbs_remove_joined_ues(smf_mbs_sess_t *mbs_sess)
         smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
 
         if (sess) {
-            smf_mbs_nas_session_info_t *info = ogs_calloc(1, sizeof(*info));
-
-            ogs_assert(info);
-            smf_mbs_nas_session_info_set_tmgi(info, mbs_sess->tmgi);
-            info->operation = SMF_MBS_NAS_OPERATION_LEAVE;
-            info->mbs_sess_found = true;
-            info->rejection_cause = SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
-            /* without user plane the NG-RAN does not hold the PDU session, nor its MBS sessions */
-            info->accepted = sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED;
-            ogs_list_add(&sess->mbs_removal_list, &info->lnode);
-
-            /* [Implementation-defined] Jaime (UPV): of the two options of step 2 for a UE without user plane, the one
-             * that does not page it: "the SMF marks that the UE is to be informed of the MBS Session release" */
-            if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED &&
-                    sess->up_cnx_state != OpenAPI_up_cnx_state_ACTIVATING)
-                smf_mbs_send_removals(sess);
+            remove_joined_ue(mbs_sess, sess, SMF_MBS_NAS_CAUSE_SESSION_RELEASED);
+            send_removals_now_or_with_the_user_plane(sess);
+        } else {
+            smf_mbs_sess_remove_joined_ue(mbs_sess, join->sess_id);
         }
-        smf_mbs_sess_remove_joined_ue(mbs_sess, join->sess_id);
+    }
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.3: "When the SMF decides to remove a UE from an MBS session:" "based on a request from the
+ * UDM (subscription change)" */
+void smf_mbs_remove_unauthorized_ue(smf_ue_t *smf_ue)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+    smf_sess_t *sess = NULL;
+
+    ogs_assert(smf_ue);
+
+    ogs_list_for_each(&smf_ue->sess_list, sess) {
+        bool removed = false;
+
+        ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+            if (!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) ||
+                    smf_ue_mbs_join_authorized(smf_ue, mbs_sess->tmgi, mbs_sess->ssm, mbs_sess->any_ue_ind))
+                continue;
+            ogs_warn("[%s:%d] MBS Session[%d]: removed, the subscription no longer authorizes it", smf_ue->supi, sess->psi,
+                    mbs_sess->index);
+            remove_joined_ue(mbs_sess, sess, SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED);
+            removed = true;
+        }
+        if (removed)
+            send_removals_now_or_with_the_user_plane(sess);
     }
 }
 
@@ -1050,7 +1090,7 @@ void smf_mbs_send_removals(smf_sess_t *sess)
         ogs_assert(param.n2smbuf);
     }
 
-    ogs_info("[%d] MBS session release: PDU Session Modification sent", sess->psi);
+    ogs_info("[%d] Removal from MBS sessions: PDU Session Modification sent", sess->psi);
     smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
 
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);

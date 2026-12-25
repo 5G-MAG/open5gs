@@ -18,6 +18,7 @@
  */
 
 #include "nudm-handler.h"
+#include "namf-handler.h"
 #include "sbi-path.h"
 #include "mbs-update.h"
 
@@ -436,6 +437,9 @@ bool smf_nudm_sdm_handle_mbs_data(smf_sess_t *sess, ogs_sbi_message_t *recvmsg)
                 smf_ue->mbs_subscription_data->mbs_allowed,
             (int)(smf_ue->mbs_subscription_data->mbs_session_id_list ?
                 smf_ue->mbs_subscription_data->mbs_session_id_list->count : 0));
+
+    /* the data may be fetched again after a change that could not be applied */
+    smf_mbs_remove_unauthorized_ue(smf_ue);
 
     /* TS 23.247 V18.8.0 clause 7.2.1.2 step 4: the SMF retrieves the data "and subscribes to be notified when this
      * subscription data is modified". Once the data is held. */
@@ -882,9 +886,7 @@ int smf_nudm_sdm_handle_mbs_data_change(smf_ue_t *smf_ue,
         return OGS_SBI_HTTP_STATUS_NOT_FOUND;
     }
 
-    /* TS 23.502 V19.9.0 clause 4.5.2: "Then the SMF modifies the session management subscriber data in the UE SM context." The
-     * effect on a UE that has joined is not given for the MBS subscription data (the "appropriate action" of the clause is
-     * "e.g."): none is taken; a later join is decided on the changed data. */
+    /* TS 23.502 V19.10.0 clause 4.5.2: "Then the SMF modifies the session management subscriber data in the UE SM context." */
     data = mbs_data_apply_changes(smf_ue, item->changes);
     if (data) {
         if (smf_ue->mbs_subscription_data)
@@ -898,6 +900,7 @@ int smf_nudm_sdm_handle_mbs_data_change(smf_ue_t *smf_ue,
                 data->is_mbs_allowed && data->mbs_allowed,
                 (int)(data->mbs_session_id_list ?
                     data->mbs_session_id_list->count : 0));
+        smf_mbs_remove_unauthorized_ue(smf_ue);
         return OGS_SBI_HTTP_STATUS_NO_CONTENT;
     }
 
