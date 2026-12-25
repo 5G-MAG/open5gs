@@ -1255,14 +1255,32 @@ typedef struct amf_mbs_n2_info_s {
     uint8_t ran_gnb_id_bit_length;
 } amf_mbs_n2_info_t;
 
+/* The NGAP procedure of a request to a gNB: the only thing that tells which request its answer is for, besides the order */
+typedef enum {
+    AMF_MBS_REQUEST_SETUP,
+    AMF_MBS_REQUEST_MODIFICATION,
+} amf_mbs_request_e;
+
+/* What a request was sent for: amf_mbs_context_t.operation of the ContextCreate or of the ContextUpdate, or the
+ * restoration of the session, whose answer neither of them waits for (TS 23.527 V18.6.0 cl. 8.3.2.2 step 4) */
+#define AMF_MBS_OPERATION_RESTORATION   0
+#define AMF_MBS_OPERATION_CREATE        1
+
+/* A Broadcast Session Setup or Modification Request that the gNB has not answered */
+typedef struct amf_mbs_gnb_request_s {
+    ogs_lnode_t lnode;
+    amf_mbs_request_e type;
+    uint32_t operation;
+} amf_mbs_gnb_request_t;
+
 /* A gNB that a Broadcast Session Setup or Modification Request of a context has been sent to */
 typedef struct amf_mbs_gnb_s {
     ogs_lnode_t lnode;
 
     ogs_pool_id_t gnb_id;   /* amf_gnb_t.id; the gNB may have disconnected since */
 
-    /* A Setup or Modification Request has been sent to the gNB and it has not answered it yet. */
-    bool awaiting;
+    /* The requests that the gNB has not answered, amf_mbs_gnb_request_t, the oldest first */
+    ogs_list_t request_list;
     /* The gNB answered the last Setup Request with a failure and no later request succeeded: it does not serve the
      * session. */
     bool setup_failed;
@@ -1271,20 +1289,12 @@ typedef struct amf_mbs_gnb_s {
      * sent). */
     bool release_required;
     bool released;
-    /* The request outstanding is a Broadcast Session Setup Request sent as part of a ContextUpdate (TS 23.527
-     * V18.6.0 cl. 8.3.2.3 step 7), not of the ContextCreate: its response completes the update. */
-    bool update_setup;
-    /* The request outstanding is a Broadcast Session Modification Request (not a Setup Request) */
-    bool awaiting_modification;
     /* The AMF has released the session in the gNB because it left the MBS service area (TS 23.247 V18.8.0 cl. 7.3.3
      * step 3), and area_release_pending is set until the gNB has answered that release. The gNB holds no session. */
     bool area_released;
     bool area_release_pending;
     /* The ContextRelease of the context has sent the gNB a Broadcast Session Release Request that it has not answered */
     bool release_sent;
-    /* The outstanding Setup Request restores the session in a gNB that restarted (TS 23.527 V18.6.0 cl. 8.3.2.2 step
-     * 4): its response is not one of the responses of a ContextCreate or ContextUpdate. */
-    bool restoring;
 
     /* The monotonic time at which the session is set up again in the gNB after it asked for the release, 0 for none
      * (amf.mbs.reestablish_after) */
@@ -1360,12 +1370,19 @@ typedef struct amf_mbs_context_s {
      *
      * notify_client is the NF Service Consumer's own caller-supplied notify_uri (ContextCreateReqData,
      * not a discovered NF), set up the same way sess->paging.client is for N1N2MessageTransfer
-     * (namf-handler.c). gnb_request_count/gnb_response_count track completion: once
-     * gnb_response_count reaches gnb_request_count, the ContextStatusNotify carries operationStatus =
-     * COMPLETED.
+     * (namf-handler.c).
      */
     ogs_sbi_client_t *notify_client;
     char *notify_uri;       /* the consumer's notifyUri: the target of every ContextStatusNotify request */
+
+    /*
+     * The last operation of the consumer that sent requests to the NG-RANs: AMF_MBS_OPERATION_CREATE, and one more with
+     * each ContextUpdate. An operation is complete when no gNB has a request of it left to answer; it can be answered to
+     * the consumer, and be followed by the next one, before that.
+     */
+    uint32_t operation;
+
+    /* The Release Requests that the ContextRelease sent, and their answers */
     uint32_t gnb_request_count;
     uint32_t gnb_response_count;
 
@@ -1412,15 +1429,15 @@ typedef struct amf_mbs_context_s {
     size_t associated_session_id_len;
 
     /*
-     * The maximum response time of the ContextCreate or ContextUpdate in progress (TS 29.518 V18.14.0 cl. 5.6.2.2:
-     * "since the reception of the Namf_MBSBroadcast_ContextCreate Request"): armed only when the request carried
-     * maxResponseTime. response_deadline guards against an event of a timer that was stopped or of a context
-     * that has been replaced since.
+     * The maximum response time of the last ContextCreate or ContextUpdate that carried maxResponseTime, the operation
+     * response_operation (TS 29.518 V18.14.0 cl. 5.6.2.2: "since the reception of the Namf_MBSBroadcast_ContextCreate
+     * Request"). response_deadline guards against an event of a timer that was stopped or of a context that has been
+     * replaced since.
      */
     ogs_timer_t *t_response;
     ogs_timer_t *t_reestablish;     /* armed for the earliest amf_mbs_gnb_t.reestablish_at */
     ogs_time_t response_deadline;
-    bool response_window_is_update;
+    uint32_t response_operation;
 
     /*
      * The AMF set (TS 23.527 V19.5.0 cl. 8.3.2.4): the AMF that holds the context keeps a copy of it in the other AMFs
@@ -1789,17 +1806,15 @@ void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context);
 
 amf_mbs_n2_info_t *amf_mbs_n2_info_create(amf_gnb_t *gnb,
         OpenAPI_ngap_ie_type_e ngap_ie_type, const uint8_t *transfer, size_t transfer_len);
-void amf_mbs_context_involve_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb);
+amf_mbs_gnb_t *amf_mbs_context_involve_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb);
 amf_mbs_gnb_t *amf_mbs_context_find_involved_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb);
 ogs_time_t amf_mbs_context_earliest_reestablish(amf_mbs_context_t *amf_mbs_context);
-/* What a gNB still owes: the response to the request outstanding at the gNB of the record */
-typedef enum {
-    AMF_MBS_OWES_NOTHING,
-    AMF_MBS_OWES_SETUP_RESPONSE,        /* to the Setup Request of the ContextCreate */
-    AMF_MBS_OWES_UPDATE_RESPONSE,       /* to a Modification Request, or to a Setup Request of a ContextUpdate */
-    AMF_MBS_OWES_RESTORATION_RESPONSE,  /* to the Setup Request that restores the session */
-} amf_mbs_owes_e;
-amf_mbs_owes_e amf_mbs_gnb_owes(const amf_mbs_gnb_t *involved);
+void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t operation);
+/* The answer to the oldest request of \p type has come: takes the request out and gives its operation in \p operation.
+ * False when the gNB owes no such answer. */
+bool amf_mbs_gnb_take_answer(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t *operation);
+void amf_mbs_gnb_forget_requests(amf_mbs_gnb_t *involved);
+bool amf_mbs_context_operation_is_complete(amf_mbs_context_t *amf_mbs_context, uint32_t operation);
 /*
  * The release the ContextRelease sent to the gNB of \p involved has been answered (or the gNB is lost): counts it.
  * Returns false when no release was waiting for it. \p first is set when it is the first answer, \p last when every

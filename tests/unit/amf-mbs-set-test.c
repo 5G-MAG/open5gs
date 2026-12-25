@@ -1034,7 +1034,7 @@ static void test_7854025f054a_the_selected_amf_reports_the_amf_change_when_the_o
     /* the context is one of the NG-RAN procedures now, and the node that serves its area holds the session */
     CHECK(procedures_find("000021", gnb) == copy);
     involved = copy ? amf_mbs_context_find_involved_gnb(copy, gnb) : NULL;
-    CHECK(involved != NULL && !involved->awaiting);
+    CHECK(involved != NULL && ogs_list_empty(&involved->request_list));
     CHECK(queued(gnb) == 0);
     /* and the other AMFs of the set have the copy of it, with this AMF as its owner */
     CHECK(sent_to(high, OGS_SBI_HTTP_METHOD_PUT) == 1);

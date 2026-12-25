@@ -675,7 +675,7 @@ void amf_mbs_context_take_over(amf_mbs_context_t *ctx, bool report)
         amf_mbs_context_involve_gnb(ctx, gnb);
         involved = amf_mbs_context_find_involved_gnb(ctx, gnb);
         if (involved)
-            involved->awaiting = false;
+            amf_mbs_gnb_forget_requests(involved);
     }
 
     if (report && own)

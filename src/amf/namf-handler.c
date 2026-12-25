@@ -2881,8 +2881,7 @@ amf_mbs_update_action_e amf_namf_mbs_update_action(
  * names no default (Table 6.5.6.2.3-1, NOTE, case (b): "the AMF has not received the maximum response timer in the
  * request from the MB-SMF").
  */
-static void amf_mbs_context_start_response_window(
-        amf_mbs_context_t *mbs_context, int max_response_time, bool update)
+static void amf_mbs_context_start_response_window(amf_mbs_context_t *mbs_context, int max_response_time)
 {
     ogs_time_t duration = ogs_time_from_sec(max_response_time);
 
@@ -2893,9 +2892,27 @@ static void amf_mbs_context_start_response_window(
     if (duration < 1)
         duration = 1;
 
-    mbs_context->response_window_is_update = update;
+    mbs_context->response_operation = mbs_context->operation;
     mbs_context->response_deadline = ogs_get_monotonic_time() + duration;
     ogs_timer_start(mbs_context->t_response, duration);
+}
+
+/*
+ * What a ContextStatusNotify or a response says of \p operation, a ContextCreate or a ContextUpdate that is \p complete, or
+ * whose maximum response time has elapsed.
+ * [Implementation-defined] Jaime (UPV): the completion of a ContextUpdate that another one has followed is not reported, as
+ * nothing in the notification says which update it is of and the MB-SMF would take it for that of the last.
+ */
+static OpenAPI_operation_status_e amf_mbs_context_operation_status(
+        const amf_mbs_context_t *mbs_context, uint32_t operation, bool complete)
+{
+    if (operation == AMF_MBS_OPERATION_CREATE)
+        return complete ? OpenAPI_operation_status_MBS_SESSION_START_COMPLETE :
+            OpenAPI_operation_status_MBS_SESSION_START_INCOMPLETE;
+    if (operation == mbs_context->operation)
+        return complete ? OpenAPI_operation_status_MBS_SESSION_UPDATE_COMPLETE :
+            OpenAPI_operation_status_MBS_SESSION_UPDATE_INCOMPLETE;
+    return OpenAPI_operation_status_NULL;
 }
 
 /*
@@ -2906,6 +2923,7 @@ static void amf_mbs_context_start_response_window(
 void amf_namf_handle_mbs_broadcast_response_timeout(uint32_t mbs_context_index)
 {
     amf_mbs_context_t *mbs_context = amf_mbs_context_find_by_index(mbs_context_index);
+    OpenAPI_operation_status_e operation_status;
     ogs_list_t n2_info_list;
 
     if (!mbs_context) {
@@ -2920,18 +2938,18 @@ void amf_namf_handle_mbs_broadcast_response_timeout(uint32_t mbs_context_index)
         return;
     }
 
-    if (mbs_context->gnb_response_count >= mbs_context->gnb_request_count)
+    if (amf_mbs_context_operation_is_complete(mbs_context, mbs_context->response_operation))
         return;
 
-    ogs_warn("MBS Broadcast [%s]: %d of %d NG-RANs have answered when the maximum response time elapsed",
-            mbs_context->mbs_context_ref, (int)mbs_context->gnb_response_count,
-            (int)mbs_context->gnb_request_count);
+    operation_status = amf_mbs_context_operation_status(mbs_context, mbs_context->response_operation, false);
+    if (operation_status == OpenAPI_operation_status_NULL)
+        return;
+
+    ogs_warn("MBS Broadcast [%s]: not every NG-RAN has answered when the maximum response time elapsed",
+            mbs_context->mbs_context_ref);
 
     ogs_list_init(&n2_info_list);
-    amf_sbi_send_mbs_broadcast_context_status_notify(mbs_context, &n2_info_list,
-            mbs_context->response_window_is_update ?
-                OpenAPI_operation_status_MBS_SESSION_UPDATE_INCOMPLETE :
-                OpenAPI_operation_status_MBS_SESSION_START_INCOMPLETE, false, NULL);
+    amf_sbi_send_mbs_broadcast_context_status_notify(mbs_context, &n2_info_list, operation_status, false, NULL);
 }
 
 /*
@@ -3128,6 +3146,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
 
     int rv = OGS_OK;
     int gnb_rv = OGS_OK;
+    int requested = 0;
 
     ContextCreateReqData = recvmsg->ContextCreateReqData;
 
@@ -3307,8 +3326,9 @@ int amf_namf_handle_mbs_broadcast_context_create(
         goto cleanup;
     }
 
-    // B-2: Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 V18.14.0 cl.5.6.2.5) posts to this same
+    // Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 V18.14.0 cl.5.6.2.5) posts to this same
     // notify_uri for any gNB response after the first.
+    mbs_context->operation = AMF_MBS_OPERATION_CREATE;
     amf_namf_set_mbs_context_notify_client(mbs_context, ContextCreateReqData->notify_uri, "ContextCreate");
 
         // The MBS Session ID is the TMGI and, for an MBS session in an SNPN, the NID: it names the session in the NGAP
@@ -3403,15 +3423,14 @@ int amf_namf_handle_mbs_broadcast_context_create(
             continue;
         } else {
             ogs_debug("Sent to gnb [%i]", gnb->gnb_id);
-            // B-2: how many gNBs the request actually reached, so ngap_handle_broadcast_session_setup_response()
-            // can tell when every one of them has responded (ContextStatusNotify's operationStatus).
-            mbs_context->gnb_request_count++;
-            amf_mbs_context_involve_gnb(mbs_context, gnb);
+            requested++;
+            amf_mbs_gnb_add_request(amf_mbs_context_involve_gnb(mbs_context, gnb),
+                    AMF_MBS_REQUEST_SETUP, mbs_context->operation);
         }
     }
     ogs_pkbuf_free(n2msgreq);
 
-    if (mbs_context->gnb_request_count == 0) {
+    if (requested == 0) {
         ogs_error("MBS Broadcast ContextCreate: the Broadcast Session Setup Request reached no NG-RAN");
         amf_mbs_context_remove(mbs_context);
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
@@ -3422,7 +3441,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
     }
 
     if (ContextCreateReqData->is_max_response_time)
-        amf_mbs_context_start_response_window(mbs_context, ContextCreateReqData->max_response_time, false);
+        amf_mbs_context_start_response_window(mbs_context, ContextCreateReqData->max_response_time);
 
         // The response is deferred onto mbs_context->stream_id rather than sent as soon as the NGAP request is
         // broadcast. TS 29.518 V18.14.0 clause 5.6.2.2 step 2a: "The AMF should respond success when it
@@ -3660,6 +3679,8 @@ int amf_namf_handle_mbs_broadcast_context_update(
     bool has_service_area = false;
     amf_mbs_update_req_kind_e req_kind;
     int unaffected = 0;
+    int requested = 0;
+    uint32_t operation;
     bool send_failed = false;
 
     int rv = OGS_OK;
@@ -3695,8 +3716,8 @@ int amf_namf_handle_mbs_broadcast_context_update(
     if (mbs_context->standby)
         amf_mbs_context_take_over(mbs_context, false);
 
-        // One deferred response per context: the stream, the request count and the response count are shared by
-        // ContextCreate, ContextUpdate and ContextRelease. An update that arrived now would take the stream of the
+        // One deferred response per context: the stream is shared by ContextCreate, ContextUpdate and ContextRelease.
+        // An update that arrived now would take the stream of the
         // operation in progress and leave it unanswered. No clause names the status; UNSPECIFIED_NF_FAILURE is
         // TS 29.500 Table 5.2.7.2-1's generic 500 cause.
     if (ogs_sbi_stream_find_by_id(mbs_context->stream_id) || mbs_context->release_pending) {
@@ -3887,14 +3908,9 @@ int amf_namf_handle_mbs_broadcast_context_update(
         goto cleanup;
     }
 
-    // Reset B-2's completion-tracking counters: ContextCreate's own use of them has already finished by
-    // the time an Update can happen (this AMF creates exactly one context per TMGI, and ContextCreate
-    // always completes -- successfully or not -- before an SMF would send it an Update for the same
-    // context), so reusing them here for this Update's own completion tracking is safe.
-    mbs_context->gnb_request_count = 0;
-    mbs_context->gnb_response_count = 0;
-    amf_mbs_n2_info_remove_all(&mbs_context->pending_n2_info_list);
-    ogs_timer_stop(mbs_context->t_response);
+    // An earlier operation, answered to the consumer with the first success, can have NG-RANs left to answer: what they
+    // answer stays apart from the answers to this one.
+    operation = mbs_context->operation + 1;
 
     if (!plan.ran_id_list || plan.n2_info_changed)
         n2msgreq = ngap_build_broadcast_session_modification_request(mbs_context, has_service_area, n2mbssmbuf);
@@ -3971,21 +3987,18 @@ int amf_namf_handle_mbs_broadcast_context_update(
             amf_mbs_context_gnb_not_reached(mbs_context, gnb);
             continue;
         } else {
-            amf_mbs_gnb_t *involved = NULL;
+            amf_mbs_gnb_t *involved = amf_mbs_context_involve_gnb(mbs_context, gnb);
 
-            mbs_context->gnb_request_count++;
-            amf_mbs_context_involve_gnb(mbs_context, gnb);
-            involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
-            if (involved && action == AMF_MBS_UPDATE_MODIFY)
-                involved->awaiting_modification = true;
-            if (involved && action == AMF_MBS_UPDATE_SETUP) {
-                // The session is set up in the node again: it serves it, whatever it asked for or failed before.
-                involved->update_setup = true;
+            requested++;
+            amf_mbs_gnb_add_request(involved, action == AMF_MBS_UPDATE_SETUP ?
+                    AMF_MBS_REQUEST_SETUP : AMF_MBS_REQUEST_MODIFICATION, operation);
+            if (action == AMF_MBS_UPDATE_SETUP) {
+                // The session is set up in the node again: it serves it, whatever it asked for or failed before. An
+                // answer it owes to the release of when it left the area still comes, before the one to this Setup.
                 involved->release_required = false;
                 involved->released = false;
                 involved->setup_failed = false;
                 involved->area_released = false;
-                involved->area_release_pending = false;
             }
         }
     }
@@ -4000,7 +4013,7 @@ int amf_namf_handle_mbs_broadcast_context_update(
     // been released as it left the service area: there is nothing to wait for, and "the AMF does not need to contact
     // NG-RAN nodes unaffected by the MBS service area change" (TS 29.518 V18.14.0 cl. 5.6.2.3). 204 No Content: no
     // additional information is to be returned (step 2b).
-    if (mbs_context->gnb_request_count == 0 && unaffected + released > 0 && !send_failed) {
+    if (requested == 0 && unaffected + released > 0 && !send_failed) {
         ogs_sbi_message_t sendmsg;
         ogs_sbi_response_t *response = NULL;
 
@@ -4012,7 +4025,7 @@ int amf_namf_handle_mbs_broadcast_context_update(
         goto cleanup;
     }
 
-    if (mbs_context->gnb_request_count == 0) {
+    if (requested == 0) {
         ogs_error("MBS Broadcast ContextUpdate: the Broadcast Session Modification Request reached no NG-RAN");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
             recvmsg, "Internal Server Error",
@@ -4024,9 +4037,10 @@ int amf_namf_handle_mbs_broadcast_context_update(
     // What has changed for the listed NG-RANs only is not what another one is set up with later
     amf_mbs_update_accept(mbs_context, &area_undo, plan.ran_id_list && plan.n2_info_changed ? NULL : n2mbssmbuf,
             ContextUpdateReqData->notify_uri);
+    mbs_context->operation = operation;
 
     if (ContextUpdateReqData->is_max_response_time)
-        amf_mbs_context_start_response_window(mbs_context, ContextUpdateReqData->max_response_time, true);
+        amf_mbs_context_start_response_window(mbs_context, ContextUpdateReqData->max_response_time);
 
     // Defer the SBI response the same way ContextCreate does -- cl.5.6.2.3 step 2a/2b: "On success, '200
     // OK' shall be returned if additional information needs to be returned ... '204 No Content' shall be
@@ -4109,10 +4123,11 @@ static void amf_namf_send_mbs_broadcast_context_update_response(amf_mbs_context_
 }
 
 /*
- * Handles one NG-RAN node's response to a Broadcast Session Setup (\p update false) or Modification (\p update true)
- * Request: a BROADCAST SESSION SETUP or MODIFICATION RESPONSE (\p success) or FAILURE, with the MBS Session Setup or
- * Modification Response or Failure Transfer IE \p transfer if the node sent one (\p ngap_ie_type tells which). Decides
- * what goes to the MB-SMF, TS 29.518 cl. 5.6.2.2 and 5.6.2.3:
+ * Handles one NG-RAN node's response to a Broadcast Session Setup or Modification Request (\p type): a BROADCAST SESSION
+ * SETUP or MODIFICATION RESPONSE (\p success) or FAILURE, with the MBS Session Setup or Modification Response or Failure
+ * Transfer IE \p transfer if the node sent one (\p ngap_ie_type tells which). It is the answer to the oldest request of
+ * that type that the node has not answered, and counts for the ContextCreate or ContextUpdate that sent it, which may not be
+ * the last one. Decides what goes to the MB-SMF, TS 29.518 cl. 5.6.2.2 and 5.6.2.3:
  *
  *   - the deferred ContextCreate or ContextUpdate response, on the first successful response; it carries the
  *     containers received so far and, when every NG-RAN has responded, the indication of completion;
@@ -4122,70 +4137,62 @@ static void amf_namf_send_mbs_broadcast_context_update_response(amf_mbs_context_
  *     ContextUpdate is a failure.
  */
 void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
-        bool update, bool success, OpenAPI_ngap_ie_type_e ngap_ie_type, const OCTET_STRING_t *transfer)
+        amf_mbs_request_e type, bool success, OpenAPI_ngap_ie_type_e ngap_ie_type, const OCTET_STRING_t *transfer)
 {
-    const char *operation = update ? "ContextUpdate" : "ContextCreate";
+    const char *operation_name = NULL;
     OpenAPI_operation_status_e operation_status = OpenAPI_operation_status_NULL;
+    amf_mbs_gnb_t *involved = NULL;
     amf_mbs_n2_info_t *n2_info = NULL;
-    bool completed;
-    bool update_setup = false;
+    uint32_t operation;
+    bool completed, update;
 
     ogs_assert(mbs_context);
     ogs_assert(gnb);
 
-    {
-        amf_mbs_gnb_t *involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
-
-        // Each gNB counts once per request: a response from a gNB that was not sent the request, or a second
-        // response to the same request, is not one of the responses the consumer waits for.
-        if (!involved || !involved->awaiting) {
-            ogs_warn("%s: response from gNB %i, which has no request outstanding, ignored", operation, gnb->gnb_id);
-            return;
-        }
-        involved->awaiting = false;
-        update_setup = involved->update_setup;
-
-        // The answer to the Setup Request that restores the session in a gNB that restarted is not one of the answers a
-        // ContextCreate or ContextUpdate waits for.
-        if (involved->restoring) {
-            involved->restoring = false;
-            amf_mbs_context_restoration_response(mbs_context, gnb, success, transfer);
-            return;
-        }
-
-        // A failed Setup means the node does not serve the session (it is then not one of "all the NG-RANs serving
-        // the Broadcast MBS session", TS 29.518 cl. 5.6.2.5); any success, or a failure of a Modification, leaves
-        // it as it was.
-        if (involved && success)
-            involved->setup_failed = false;
-        else if (involved && !update)
-            involved->setup_failed = true;
+    // A response from a gNB that was not sent such a request, or a second response to the same request, is not one of
+    // the responses the consumer waits for.
+    involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
+    if (!involved || !amf_mbs_gnb_take_answer(involved, type, &operation)) {
+        ogs_warn("MBS Broadcast [%s]: gNB %i answers a Broadcast Session %s Request that it has not outstanding, ignored",
+                mbs_context->mbs_context_ref, gnb->gnb_id, type == AMF_MBS_REQUEST_SETUP ? "Setup" : "Modification");
+        return;
     }
 
-    // The response of a node to the Setup Request that a ContextUpdate sent it (ranIdList) completes that update.
-    if (update_setup) {
-        update = true;
-        operation = "ContextUpdate";
+    // The answer to the Setup Request that restores the session in a gNB that restarted is not one of the answers a
+    // ContextCreate or ContextUpdate waits for.
+    if (operation == AMF_MBS_OPERATION_RESTORATION) {
+        amf_mbs_context_restoration_response(mbs_context, gnb, success, transfer);
+        return;
+    }
+    update = operation != AMF_MBS_OPERATION_CREATE;
+    operation_name = update ? "ContextUpdate" : "ContextCreate";
+
+    // A failed Setup means the node does not serve the session (it is then not one of "all the NG-RANs serving
+    // the Broadcast MBS session", TS 29.518 cl. 5.6.2.5); any success, or a failure of a Modification, leaves
+    // it as it was.
+    if (success)
+        involved->setup_failed = false;
+    else if (type == AMF_MBS_REQUEST_SETUP)
+        involved->setup_failed = true;
+
+    completed = amf_mbs_context_operation_is_complete(mbs_context, operation);
+    if (completed) {
+        if (operation == mbs_context->response_operation)
+            ogs_timer_stop(mbs_context->t_response);
+        operation_status = amf_mbs_context_operation_status(mbs_context, operation, true);
     }
 
-    mbs_context->gnb_response_count++;
-    completed = mbs_context->gnb_response_count >= mbs_context->gnb_request_count;
-    if (completed)
-        ogs_timer_stop(mbs_context->t_response);
-    if (completed)
-        operation_status = update ?
-            OpenAPI_operation_status_MBS_SESSION_UPDATE_COMPLETE : OpenAPI_operation_status_MBS_SESSION_START_COMPLETE;
-
-    if (transfer && transfer->size > 0)
+    // The DL tunnel of a node that is being released since the request is of no use to the MB-SMF.
+    if (transfer && transfer->size > 0 && !involved->release_required && !involved->area_released)
         n2_info = amf_mbs_n2_info_create(gnb, ngap_ie_type, transfer->buf, transfer->size);
 
-    if (mbs_context->stream_id == OGS_INVALID_POOL_ID) {
+    if (mbs_context->stream_id == OGS_INVALID_POOL_ID || operation != mbs_context->operation) {
         // The ContextCreate or ContextUpdate response has been sent: what this node reports goes in a
         // ContextStatusNotify request, if it has a container or completes the set of responses.
         ogs_list_t n2_info_list;
 
-        if (!n2_info && !completed) {
-            ogs_debug("%s: additional response carries nothing to notify, ignored", operation);
+        if (!n2_info && operation_status == OpenAPI_operation_status_NULL) {
+            ogs_debug("%s: additional response carries nothing to notify, ignored", operation_name);
             return;
         }
 
@@ -4213,8 +4220,8 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
         // No NG-RAN has succeeded yet and another may still: the ContextCreate is answered by that success (cl.
         // 5.6.2.2: "The AMF should respond success when it receives the first successful response from the
         // NG-RAN(s)."). This node's Failure Transfer goes in that response.
-        // One container for each NG-RAN node that answered, so no more than the nodes the request was sent to
-        // (gnb_request_count); the response carries up to OGS_SBI_MAX_NUM_OF_N2_MBS_SM_INFO of them and the
+        // One container for each NG-RAN node that answered, so no more than the nodes the request was sent to;
+        // the response carries up to OGS_SBI_MAX_NUM_OF_N2_MBS_SM_INFO of them and the
         // notifications that follow it the rest.
         if (n2_info)
             ogs_list_add(&mbs_context->pending_n2_info_list, n2_info);
@@ -4234,7 +4241,7 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
                     update ? "NG-RAN reported a Broadcast Session Modification Failure" :
                              "NG-RAN reported a Broadcast Session Setup Failure", NULL);
         } else {
-            ogs_warn("%s: stream no longer exists, response not sent", operation);
+            ogs_warn("%s: stream no longer exists, response not sent", operation_name);
         }
     }
 
@@ -4266,6 +4273,8 @@ void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb)
     // The context may be removed while it is handled (a ContextCreate whose every NG-RAN has failed).
     ogs_list_for_each_safe(&amf_self()->amf_mbs_context_list, next, mbs_context) {
         amf_mbs_gnb_t *involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
+        amf_mbs_gnb_request_t *request = NULL;
+        uint32_t index = mbs_context->index;
 
         if (!involved)
             continue;
@@ -4287,19 +4296,14 @@ void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb)
             amf_namf_send_mbs_broadcast_context_release_response(mbs_context, gnb);
             continue;
         }
-        switch (amf_mbs_gnb_owes(involved)) {
-        case AMF_MBS_OWES_SETUP_RESPONSE:
-            amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb, false, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, NULL);
-            break;
-        case AMF_MBS_OWES_UPDATE_RESPONSE:
-            amf_namf_handle_mbs_broadcast_ran_response(mbs_context, gnb, true, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, NULL);
-            break;
-        case AMF_MBS_OWES_RESTORATION_RESPONSE:
-            involved->awaiting = false;
-            involved->restoring = false;
-            break;
-        default:
-            break;
+        while (amf_mbs_context_find_by_index(index) && (request = ogs_list_first(&involved->request_list)) != NULL) {
+            uint32_t operation;
+
+            if (request->operation == AMF_MBS_OPERATION_RESTORATION)
+                amf_mbs_gnb_take_answer(involved, request->type, &operation);
+            else
+                amf_namf_handle_mbs_broadcast_ran_response(
+                        mbs_context, gnb, request->type, false, OpenAPI_ngap_ie_type_MBS_SES_FAIL, NULL);
         }
     }
 }
@@ -4338,22 +4342,16 @@ static bool amf_mbs_context_restore_in_gnb(amf_mbs_context_t *mbs_context, amf_g
 
     // The same gNB, connected anew, keeps its record; a gNB the session has not been sent to gets one.
     involved = amf_mbs_context_find_stale_involved_gnb(mbs_context, gnb);
-    if (involved) {
+    if (involved)
         involved->gnb_id = gnb->id;
-        involved->awaiting = true;
-    } else {
-        amf_mbs_context_involve_gnb(mbs_context, gnb);
-        involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
-    }
-    if (involved) {
-        involved->restoring = true;
-        involved->update_setup = false;
-        involved->release_required = false;
-        involved->released = false;
-        involved->setup_failed = false;
-        involved->area_released = false;
-        involved->area_release_pending = false;
-    }
+    else
+        involved = amf_mbs_context_involve_gnb(mbs_context, gnb);
+    amf_mbs_gnb_add_request(involved, AMF_MBS_REQUEST_SETUP, AMF_MBS_OPERATION_RESTORATION);
+    involved->release_required = false;
+    involved->released = false;
+    involved->setup_failed = false;
+    involved->area_released = false;
+    involved->area_release_pending = false;
 
     ogs_info("MBS Broadcast [%s]: the session is restored in gNB %i", mbs_context->mbs_context_ref, gnb->gnb_id);
     return true;
@@ -4524,6 +4522,9 @@ static int amf_mbs_context_send_release(amf_mbs_context_t *mbs_context)
         // reason given in amf_namf_handle_mbs_broadcast_context_create()'s send loop above.
     ogs_list_for_each(&mbs_context->involved_gnb_list, involved) {
         ogs_pkbuf_t *n2msgreq_copy = NULL;
+
+        // What the gNB still has to answer of an earlier operation is of no use to a consumer that releases the session
+        amf_mbs_gnb_forget_requests(involved);
 
         gnb = amf_gnb_find_by_id(involved->gnb_id);
         if (!gnb) {
