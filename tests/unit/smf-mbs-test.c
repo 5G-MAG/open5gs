@@ -7596,6 +7596,25 @@ static smf_sess_t *new_unicast_session(ogs_fsm_handler_t state)
     return sess;
 }
 
+/* The MBS sessions have a limit of their own: with every PDU session in use one is still created. */
+static void test_mbs_session_with_every_pdu_session_in_use(void)
+{
+    smf_sess_t *sess = new_unicast_session(smf_gsm_state_operational);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_sess_t *mbs_sess;
+    int n = 1;
+
+    while ((sess = smf_sess_add_by_psi(smf_ue, 1))) {
+        sess->sm.state = smf_gsm_state_operational;
+        n++;
+    }
+    CHECK(n == ogs_app()->pool.sess);
+    mbs_sess = make_session(serv_info_2_text, area_1_text);
+    CHECK(mbs_sess != NULL);
+    if (mbs_sess) smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(smf_ue);
+}
+
 static void mbs_data_answer_in_state(ogs_fsm_handler_t state)
 {
     smf_sess_t *sess = new_unicast_session(state);
@@ -11821,6 +11840,7 @@ int main(void)
     test_transport_request_bound();
     test_release_response_transfer();
     test_unicast_tunnel_modification();
+    test_mbs_session_with_every_pdu_session_in_use();
     test_drop_until_dl_tunnels();
     test_deactivation_stops_forwarding();
     test_context_update_request();

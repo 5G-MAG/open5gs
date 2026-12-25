@@ -73,7 +73,7 @@ class Upf:
         self.pre_net()
         self.start()
 
-    def write_config(self, port_yaml, extra_upf='', gtpu_port=None, gtpu6=None, gtpu_only6=False, gtpu_wild=False, tunnel_addr='127.0.0.31', no_ipv4=False, max_peer=None):
+    def write_config(self, port_yaml, extra_upf='', gtpu_port=None, gtpu6=None, gtpu_only6=False, gtpu_wild=False, tunnel_addr='127.0.0.31', no_ipv4=False, max_peer=None, max_ue=None, max_mbs_sessions=None):
         text = ("""logger:
   level: debug
   file:
@@ -95,17 +95,21 @@ upf:
       address: %s
       port: %s
 %s""" % (self.log, '        port: %d\n' % gtpu_port if gtpu_port else '', '      - address: %s\n' % gtpu6 if gtpu6 else '', tunnel_addr, port_yaml, extra_upf))
-        if max_peer:
-            text = text.replace('global:\n', 'global:\n  max:\n    peer: %d\n' % max_peer, 1)
+        limits = ''.join('    %s: %d\n' % (key, value) for key, value in (('peer', max_peer), ('ue', max_ue)) if value)
+        if max_mbs_sessions:
+            limits += '    mbs:\n      mbs_sessions: %d\n' % max_mbs_sessions
+        if limits:
+            text = text.replace('global:\n', 'global:\n  max:\n' + limits, 1)
         if gtpu_wild:
             text = text.replace('  gtpu:\n    server:\n      - address: 127.0.0.31\n', '  gtpu:\n    server:\n      - address: 0.0.0.0\n')
         if gtpu_only6:
             text = text.replace('  gtpu:\n    server:\n      - address: 127.0.0.31\n', '  gtpu:\n    server:\n      - address: fd00::31\n')
         open(self.cfg, 'w').write(text)
 
-    def restart(self, port_yaml='0', extra_upf='', gtpu_port=None, gtpu6=None, gtpu_only6=False, gtpu_wild=False, max_peer=None):
+    def restart(self, port_yaml='0', extra_upf='', gtpu_port=None, gtpu6=None, gtpu_only6=False, gtpu_wild=False, max_peer=None, max_ue=None, max_mbs_sessions=None):
         self.stop()
-        self.write_config(port_yaml, extra_upf, gtpu_port, gtpu6, gtpu_only6, gtpu_wild, max_peer=max_peer)
+        self.write_config(port_yaml, extra_upf, gtpu_port, gtpu6, gtpu_only6, gtpu_wild, max_peer=max_peer, max_ue=max_ue,
+                          max_mbs_sessions=max_mbs_sessions)
         self.start()
 
     def start(self):
@@ -386,6 +390,19 @@ def t_U01_1_pool_exhausted_is_not_a_missing_ie():
         for sid in seids:
             U.delete(sid)
     accepted_and_deleted(U.establish(good(cp_seid=0x2200)), 'after the sessions were deleted')
+
+
+@test
+def t_mbs_sessions_do_not_depend_on_the_room_for_pdu_sessions():
+    """The MBS sessions have a limit of their own: with more of them than the PDU sessions there is room for (4 for each
+    UE) they are all accepted, and the one above the limit is refused."""
+    U.restart(max_ue=8, max_mbs_sessions=34)
+    try:
+        answers = [U.establish(good(cp_seid=0xf000 + i)) for i in range(35)]
+        causes = [cause(r) if r else None for r in answers]
+        assert causes == [CAUSE_ACCEPTED] * 34 + [CAUSE_NO_RESOURCES], 'causes %s' % causes
+    finally:
+        U.restart()
 
 
 @test

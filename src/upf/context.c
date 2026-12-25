@@ -75,7 +75,8 @@ void upf_context_init(void)
 
     ogs_list_init(&self.sess_list);
     ogs_pool_init(&upf_sess_pool, ogs_app()->pool.sess);
-    ogs_pool_init(&upf_n4_seid_pool, ogs_app()->pool.sess);
+    /* the MBS sessions take their UP F-SEID from the same pool */
+    ogs_pool_init(&upf_n4_seid_pool, (ogs_app()->pool.sess + ogs_global_conf()->max.mbs.mbs_sessions));
     ogs_pool_random_id_generate(&upf_n4_seid_pool);
 
     ogs_pool_init(&upf_mbs_sess_pool, ogs_global_conf()->max.mbs.mbs_sessions);
