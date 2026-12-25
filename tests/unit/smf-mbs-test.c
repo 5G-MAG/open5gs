@@ -24050,6 +24050,64 @@ int __wrap_smf_5gc_pfcp_send_qos_flow_list_modification_request(
     return OGS_OK;
 }
 
+/* TS 38.413 V19.4.0 clause 8.2.3.4: "If the NG-RAN node receives a PDU SESSION RESOURCE MODIFY REQUEST message containing some
+ * PDU Session ID IEs (in the PDU Session Resource Modify Request List IE) that the NG-RAN node does not recognize, the NG-RAN
+ * node shall report the corresponding invalid PDU sessions as failed" and TS 23.247 V19.3.0 clause 7.2.1.3: "If the join
+ * request is rejected, the SMF responds to the AMF through Nsmf_PDUSession_UpdateSMContext response (N1 SM container (PDU
+ * Session Modification Reject)) and the message will not contain any MBS Session Context or the N2 SM information for the
+ * associated PDU session." The answer has N2 SM information only when an MBS session is joined or left in a PDU session that
+ * the NG-RAN holds. A join of an MBS session without user plane does not activate it, and the area update of a joined PDU
+ * session without user plane is for the UE alone. */
+static void test_no_n2_without_something_for_the_ran(void)
+{
+    join_fixture_t f;
+    char ids[2][7];
+    uint8_t octet4 = 0;
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    setup_transfer_ready(f.sess);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    n1n2_sent_reset();
+
+    /* every join rejected */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, "B0ADCA", NULL) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && octet4 == JOIN_DECISION_REJECTED_NO_CONTEXT);
+    CHECK(!join_answer.has_n2);
+
+    /* a leave of an MBS session that the PDU session did not join */
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_LEAVE, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_REMOVE);
+    CHECK(!join_answer.has_n2);
+    CHECK(n1n2_sent.count == 0);
+
+    /* no user plane, and an MBS session that is not active */
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    f.mbs_a->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_A, NULL) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(!join_answer.has_n2);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_a, f.sess->id));
+    CHECK(n1n2_sent.count == 0 && f.sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED);
+
+    /* its area changes */
+    f.mbs_a->mbs_service_area = area_of_tacs("1", NULL);
+    smf_mbs_send_service_area_update(f.mbs_a);
+    CHECK(n1n2_sent.count == 1 && n1n2_sent.n1 && !n1n2_sent.n2);
+
+    /* and one that is active: the joined session goes to the NG-RAN with the Service Request of the UE, TS 23.247 V19.3.0 clause
+     * 7.2.8, and the SMF does not activate the user plane because of the join */
+    n1n2_sent_reset();
+    f.mbs_b->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    CHECK(join_request(f.sess, MBS_JOIN_OPERATION_JOIN, MBS_JOIN_TMGI_B, NULL) == OGS_OK);
+    CHECK(join_command_decision(0, &octet4) && (octet4 & 0x07) == JOIN_DECISION_ACCEPTED);
+    CHECK(!join_answer.has_n2);
+    CHECK(n1n2_sent.count == 0 && f.sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED);
+    CHECK(smf_mbs_sess_has_joined_ue(f.mbs_b, f.sess->id));
+
+    n1n2_sent_reset();
+    join_fixture_final(&f);
+}
+
 /* TS 24.501 V19.8.0 clause 6.3.2.2: "If the network-requested PDU session modification procedure is triggered by a
  * UE-requested PDU session modification procedure and the UE has included the Requested MBS container IE in the PDU SESSION
  * MODIFICATION REQUEST message with the MBS operation set to "Join multicast MBS session", the SMF:" includes the TMGIs that
@@ -26644,6 +26702,7 @@ int main(void)
     test_user_plane_activated_for_an_mbs_session();
     test_mbs_modifications_name_no_qos_flow();
     test_activation_reaches_only_the_deactivated_user_planes();
+    test_no_n2_without_something_for_the_ran();
     test_join_with_qos_operations_is_answered_with_them();
     test_reachability_goes_to_the_amf_of_each_ue();
     test_9291d67a1b94_ab6cd3bfadf4_the_reachability_request_gives_the_mbs_service_area();

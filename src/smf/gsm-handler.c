@@ -961,6 +961,31 @@ void gsm_mbs_assoc_flows_apply(smf_sess_t *sess, ogs_list_t *mbs_list)
     }
 }
 
+
+/* N2 SM information (NULL: none) only goes to an NG-RAN that holds the PDU session: TS 38.413 V19.4.0 clause 8.2.3.4: "If the
+ * NG-RAN node receives a PDU SESSION RESOURCE MODIFY REQUEST message containing some PDU Session ID IEs (in the PDU Session
+ * Resource Modify Request List IE) that the NG-RAN node does not recognize, the NG-RAN node shall report the corresponding
+ * invalid PDU sessions as failed in the PDU SESSION RESOURCE MODIFY RESPONSE message with an appropriate cause value." */
+void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *n1smbuf,
+        ogs_pkbuf_t *n2smbuf, ogs_list_t *mbs_list)
+{
+    ogs_assert(sess);
+    ogs_assert(stream);
+    ogs_assert(n1smbuf);
+
+    if (n2smbuf && sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED) {
+        ogs_pkbuf_free(n2smbuf);
+        n2smbuf = NULL;
+    }
+    smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream, n1smbuf,
+            n2smbuf ? OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ : OpenAPI_n2_sm_info_type_NULL, n2smbuf);
+
+    /* the UE and the NG-RAN node have the QoS flows dedicated for multicast that the messages give, and have lost those they take */
+    smf_mbs_assoc_flows_confirm(sess);
+
+    gsm_mbs_joins_and_leaves_apply(sess, mbs_list, true);
+}
+
 int gsm_handle_pdu_session_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_nas_5gs_pdu_session_modification_request_t *
@@ -1387,15 +1412,7 @@ int gsm_handle_pdu_session_modification_request(
                     sess, &mbs_nas_session_info_list);
             ogs_assert(n2smbuf);
         }
-
-        smf_sbi_send_sm_context_updated_data_n1_n2_message(
-                sess, stream, n1smbuf,
-                n2smbuf ? OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ : OpenAPI_n2_sm_info_type_NULL, n2smbuf);
-
-        /* the UE and the NG-RAN node have the QoS flows dedicated for multicast that the messages give, and have lost those they take */
-        smf_mbs_assoc_flows_confirm(sess);
-
-        gsm_mbs_joins_and_leaves_apply(sess, mbs_list, true);
+        gsm_send_pdu_session_modification_command(sess, stream, n1smbuf, n2smbuf, mbs_list);
 
         return OGS_OK;
     }

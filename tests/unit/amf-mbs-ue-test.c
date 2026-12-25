@@ -268,6 +268,117 @@ static void test_n2_only_modification_is_taken(amf_gnb_t *gnb)
 }
 
 /* The UEReachabilityInfoNotify of a UE: how many times it was sent */
+/* The header of a PDU SESSION MODIFICATION COMMAND of the PDU session TEST_PSI */
+static ogs_pkbuf_t *modification_command(void)
+{
+    static const uint8_t gsm[] = { OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM, TEST_PSI, 0,
+        OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND };
+    ogs_pkbuf_t *pkbuf = ogs_pkbuf_alloc(NULL, sizeof(gsm));
+
+    ogs_assert(pkbuf);
+    ogs_pkbuf_put_data(pkbuf, gsm, sizeof(gsm));
+    return pkbuf;
+}
+
+/* Whether the AMF sent the gNB one DOWNLINK NAS TRANSPORT and nothing else since the last call */
+static bool sent_one_downlink_nas_transport(amf_gnb_t *gnb)
+{
+    ogs_pkbuf_t *pkbuf;
+    int total = 0, transports = 0;
+
+    while ((pkbuf = sent_to_gnb(gnb)) != NULL) {
+        ogs_ngap_message_t pdu;
+
+        total++;
+        if (ogs_ngap_decode(&pdu, pkbuf) == OGS_OK && pdu.present == NGAP_NGAP_PDU_PR_initiatingMessage &&
+                pdu.choice.initiatingMessage->procedureCode == NGAP_ProcedureCode_id_DownlinkNASTransport)
+            transports++;
+        ogs_ngap_free(&pdu);
+        ogs_pkbuf_free(pkbuf);
+    }
+    return total == 1 && transports == 1;
+}
+
+/* An N1N2MessageTransfer of the PDU session TEST_PSI with a PDU SESSION MODIFICATION COMMAND alone */
+static int n1_only_modification(void)
+{
+    ogs_sbi_message_t message;
+    OpenAPI_n1_n2_message_transfer_req_data_t req;
+    OpenAPI_n1_message_container_t container;
+    OpenAPI_ref_to_binary_data_t content;
+    int rv;
+
+    memset(&content, 0, sizeof(content));
+    content.content_id = (char *)OGS_SBI_CONTENT_5GNAS_SM_ID;
+    memset(&container, 0, sizeof(container));
+    container.n1_message_class = OpenAPI_n1_message_class_SM;
+    container.n1_message_content = &content;
+    memset(&req, 0, sizeof(req));
+    req.is_pdu_session_id = true;
+    req.pdu_session_id = TEST_PSI;
+    req.n1_message_container = &container;
+
+    memset(&message, 0, sizeof(message));
+    message.h.resource.component[1] = (char *)TEST_SUPI;
+    message.N1N2MessageTransferReqData = &req;
+    message.part[0].content_id = content.content_id;
+    message.part[0].pkbuf = modification_command();
+    message.num_of_part = 1;
+
+    rv = amf_namf_comm_handle_n1_n2_message_transfer(test_stream_init(), &message);
+    ogs_pkbuf_free(message.part[0].pkbuf);
+    return rv;
+}
+
+/* TS 23.502 V19.10.0 clause 4.3.3.2: "or if only N1 SM container is received in step 4 from AMF, RAN transports only the N1 SM
+ * container to the UE." A PDU SESSION MODIFICATION COMMAND without N2 SM information, in the answer of the SMF or in a transfer
+ * of its own, goes to the UE in a DOWNLINK NAS TRANSPORT, and the PDU session stays. */
+static void test_n1_only_modification_is_taken(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 1);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    OpenAPI_sm_context_updated_data_t updated;
+    OpenAPI_ref_to_binary_data_t n1;
+    ogs_sbi_message_t message;
+    amf_sess_t *sess;
+
+    ran_ue->initial_context_setup_response_received = true;
+    CHECK(n1_only_modification() == OGS_OK);
+    CHECK(test_status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(sent_one_downlink_nas_transport(gnb));
+    sess = amf_sess_find_by_psi(amf_ue, TEST_PSI);
+    CHECK(sess != NULL);
+    if (!sess)
+        sess = amf_sess_add(amf_ue, TEST_PSI);
+
+    memset(&n1, 0, sizeof(n1));
+    n1.content_id = (char *)OGS_SBI_CONTENT_5GNAS_SM_ID;
+    memset(&updated, 0, sizeof(updated));
+    updated.n1_sm_msg = &n1;
+    memset(&message, 0, sizeof(message));
+    message.res_status = OGS_SBI_HTTP_STATUS_OK;
+    message.SmContextUpdatedData = &updated;
+    message.part[0].content_id = n1.content_id;
+    message.part[0].pkbuf = modification_command();
+    message.num_of_part = 1;
+    CHECK(amf_nsmf_pdusession_handle_update_sm_context(amf_ue, ran_ue, sess, AMF_UPDATE_SM_CONTEXT_MODIFIED, &message) ==
+            OGS_OK);
+    CHECK(sent_one_downlink_nas_transport(gnb));
+    ogs_pkbuf_free(message.part[0].pkbuf);
+
+    /* the context of the UE is not set up yet: kept */
+    ran_ue->initial_context_setup_response_received = false;
+    CHECK(n1_only_modification() == OGS_OK);
+    sess = amf_sess_find_by_psi(amf_ue, TEST_PSI);
+    CHECK(sess && sess->gsm_message.type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND && sess->gsm_message.n1buf &&
+            !sess->gsm_message.n2buf);
+    CHECK(sent_to_gnb(gnb) == NULL);
+    if (sess)
+        AMF_SESS_CLEAR_5GSM_MESSAGE(sess);
+
+    remove_ue(amf_ue);
+}
+
 static int reachability_notified;
 
 void __wrap_amf_sbi_send_ue_reachability_info_notify(amf_ue_t *amf_ue);
@@ -505,6 +616,7 @@ int main(void)
     gnb->max_num_of_ostreams = 2;
 
     test_n2_only_modification_is_taken(gnb);
+    test_n1_only_modification_is_taken(gnb);
     test_reachability_is_notified_at_the_service_accept(gnb);
     test_sessions_that_the_ue_does_not_have_are_released(gnb);
     test_ue_context_is_released_without_the_deactivation(gnb);

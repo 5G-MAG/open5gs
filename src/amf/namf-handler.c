@@ -173,6 +173,11 @@ int amf_namf_comm_handle_n1_n2_message_transfer(
 
     sendmsg.N1N2MessageTransferRspData = &N1N2MessageTransferRspData;
 
+    /* The SMF modifies a PDU session without user plane with N1 SM information alone */
+    if (!n2buf && n1buf && n1buf->len >= sizeof(ogs_nas_5gsm_header_t) &&
+            ((ogs_nas_5gsm_header_t *)n1buf->data)->message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND)
+        ngapIeType = OpenAPI_ngap_ie_type_PDU_RES_MOD_REQ;
+
     switch (ngapIeType) {
     case OpenAPI_ngap_ie_type_PDU_RES_SETUP_REQ:
         if (!n2buf) {
@@ -339,12 +344,7 @@ int amf_namf_comm_handle_n1_n2_message_transfer(
         break;
 
     case OpenAPI_ngap_ie_type_PDU_RES_MOD_REQ:
-        /* N1 SM information is optional: TS 23.247 V19.3.0 clause 7.2.5.2 step 4b sends N2 SM information only */
-        if (!n2buf) {
-            ogs_error("[%s] No N2 SM Content", amf_ue->supi);
-            return OGS_ERROR;
-        }
-
+        /* One of the two is optional: TS 23.247 V19.3.0 clause 7.2.5.2 step 4b sends N2 SM information only */
         if (CM_IDLE(amf_ue)) {
             ogs_sbi_server_t *server = NULL;
             ogs_sbi_header_t header;
@@ -480,7 +480,8 @@ int amf_namf_comm_handle_n1_n2_message_transfer(
 
     case OpenAPI_ngap_ie_type_NULL:
         /*
-         * No n2InfoContainer. According to TS23.502, this means that SMF has
+         * No n2InfoContainer, nor a PDU SESSION MODIFICATION COMMAND.
+         * According to TS23.502, this means that SMF has
          * encountered an error and is rejecting the session.
          *
          * TS23.502

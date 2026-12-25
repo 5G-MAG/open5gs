@@ -73,6 +73,10 @@ void gsm_mbs_joins_and_leaves_apply(
 /* The QoS flows dedicated for multicast of the joins and the leaves that the SMF accepted in a Requested MBS container that came
  * with QoS operations: made when the UPF has taken the QoS operations, before the answer is built (the list stays) */
 void gsm_mbs_assoc_flows_apply(smf_sess_t *sess, ogs_list_t *mbs_list);
+/* Answers a PDU SESSION MODIFICATION REQUEST with the PDU SESSION MODIFICATION COMMAND \p n1smbuf and the PDU Session Resource
+ * Modify Request Transfer \p n2smbuf (NULL: none), and applies the joins and the leaves of \p mbs_list, which is freed */
+void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *n1smbuf,
+        ogs_pkbuf_t *n2smbuf, ogs_list_t *mbs_list);
 
 #ifdef __cplusplus
 }

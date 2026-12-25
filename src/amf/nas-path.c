@@ -746,16 +746,21 @@ int nas_send_pdu_session_modification_command(amf_sess_t *sess,
     if (!amf_ue) {
         ogs_error("UE(amf-ue) context has already been removed");
         if (n1smbuf) ogs_pkbuf_free(n1smbuf);
-        ogs_pkbuf_free(n2smbuf);
+        if (n2smbuf) ogs_pkbuf_free(n2smbuf);
         return OGS_NOTFOUND;
     }
     ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
     if (!ran_ue) {
         ogs_error("[%s] NG context has already been removed", amf_ue->supi);
         if (n1smbuf) ogs_pkbuf_free(n1smbuf);
-        ogs_pkbuf_free(n2smbuf);
+        if (n2smbuf) ogs_pkbuf_free(n2smbuf);
         return OGS_NOTFOUND;
     }
+
+    /* TS 23.502 V19.10.0 clause 4.3.3.2: "or if only N1 SM container is received in step 4 from AMF, RAN transports only the N1
+     * SM container to the UE." */
+    if (!n2smbuf)
+        return nas_5gs_send_dl_nas_transport(ran_ue, sess, OGS_NAS_PAYLOAD_CONTAINER_N1_SM_INFORMATION, n1smbuf, 0, 0);
 
     if (n1smbuf) {
         gmmbuf = gmm_build_dl_nas_transport(sess,

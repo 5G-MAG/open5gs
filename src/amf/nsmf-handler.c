@@ -549,6 +549,18 @@ int amf_nsmf_pdusession_handle_update_sm_context(
         } else {
             SmContextUpdatedData = recvmsg->SmContextUpdatedData;
 
+            /* N1 SM information alone: the SMF has nothing for the NG-RAN */
+            n1SmMsg = SmContextUpdatedData ? SmContextUpdatedData->n1_sm_msg : NULL;
+            if (n1SmMsg && n1SmMsg->content_id)
+                n1smbuf = ogs_sbi_find_part_by_content_id(recvmsg, n1SmMsg->content_id);
+            if (n1smbuf && ran_ue) {
+                n1smbuf = ogs_pkbuf_copy(n1smbuf);
+                ogs_assert(n1smbuf);
+                r = nas_5gs_send_dl_nas_transport(ran_ue, sess, OGS_NAS_PAYLOAD_CONTAINER_N1_SM_INFORMATION, n1smbuf, 0, 0);
+                ogs_expect(r == OGS_OK);
+                ogs_assert(r != OGS_ERROR);
+            }
+
             if (state == AMF_UPDATE_SM_CONTEXT_ACTIVATED) {
                 /*
                  * 1. PDUSessionResourceSetupResponse
