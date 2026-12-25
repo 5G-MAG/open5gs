@@ -809,6 +809,15 @@ bool ogs_sbi_client_send_request(
     }
 
     /*
+     * An NF that has a key and a certificate for client credentials sends an assertion with a request to the NRF or to the
+     * API of a service (nothing changes without "oauth2.client_credentials_key").
+     * Basis: 3GPP TS 33.501 V19.7.0, clause 13.3.8.2.
+     */
+    if (ogs_sbi_oauth2_config()->client_credentials_key)
+        ogs_sbi_oauth2_cca_add_header(request,
+                ogs_sbi_oauth2_cca_audience(request), (int64_t)time(NULL));
+
+    /*
      * An NF that is set to use access tokens obtains one before it sends a
      * request to the API of a service (nothing changes without
      * "oauth2.use_token").

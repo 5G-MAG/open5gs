@@ -40,6 +40,14 @@ oauth2_consumer_unit_exe = executable('oauth2-consumer',
 
 test('oauth2-consumer', oauth2_consumer_unit_exe, is_parallel : false, suite: 'unit')
 
+# The Client Credentials Assertion (TS 33.501 clause 13.3.8, TS 29.500 clause 6.7.5.2): built, verified, and refused with its four causes
+oauth2_cca_unit_exe = executable('oauth2-cca',
+    sources : files('oauth2-cca-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('oauth2-cca', oauth2_cca_unit_exe, is_parallel : false, suite: 'unit')
+
 # The configuration parser of every NF with an sbi section leaves the "oauth2" section to the sbi library (no "unknown key" warning)
 oauth2_nf_keys_unit_exe = executable('oauth2-nf-keys',
     sources : files('oauth2-nf-keys-test.c'))

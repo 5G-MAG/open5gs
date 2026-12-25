@@ -20,6 +20,7 @@
 #include <openssl/evp.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 struct ogs_sbi_oauth2_key_s {
     EVP_PKEY *pkey;
@@ -270,10 +271,9 @@ static unsigned char *ecdsa_raw_to_der(const uint8_t *raw, int *der_len)
     return der;
 }
 
-char *ogs_sbi_oauth2_jws_sign(
-        ogs_sbi_oauth2_key_t *private_key, const char *kid, const char *payload)
+/* The compact serialization of the payload under the header that is given (the object is freed here) */
+static char *jws_sign_header(ogs_sbi_oauth2_key_t *private_key, cJSON *header, const char *payload)
 {
-    cJSON *header;
     char *header_json, *header_b64, *payload_b64, *signing_input, *sig_b64, *token;
     EVP_MD_CTX *ctx;
     size_t der_len = 0;
@@ -281,13 +281,9 @@ char *ogs_sbi_oauth2_jws_sign(
     uint8_t raw[ES256_RAW_LEN];
 
     ogs_assert(private_key);
+    ogs_assert(header);
     ogs_assert(payload);
 
-    header = cJSON_CreateObject();
-    ogs_assert(header);
-    cJSON_AddStringToObject(header, "alg", "ES256");
-    cJSON_AddStringToObject(header, "typ", "JWT");
-    if (kid) cJSON_AddStringToObject(header, "kid", kid);
     header_json = cJSON_PrintUnformatted(header);
     cJSON_Delete(header);
     ogs_assert(header_json);
@@ -331,6 +327,18 @@ char *ogs_sbi_oauth2_jws_sign(
     ogs_free(signing_input);
     ogs_free(sig_b64);
     return token;
+}
+
+char *ogs_sbi_oauth2_jws_sign(
+        ogs_sbi_oauth2_key_t *private_key, const char *kid, const char *payload)
+{
+    cJSON *header = cJSON_CreateObject();
+
+    ogs_assert(header);
+    cJSON_AddStringToObject(header, "alg", "ES256");
+    cJSON_AddStringToObject(header, "typ", "JWT");
+    if (kid) cJSON_AddStringToObject(header, "kid", kid);
+    return jws_sign_header(private_key, header, payload);
 }
 
 int ogs_sbi_oauth2_jws_verify(
@@ -511,6 +519,8 @@ char *ogs_sbi_oauth2_claims_build(const ogs_sbi_oauth2_claims_t *claims)
                 json_snssai_list(claims->producer_snssai, claims->num_of_producer_snssai));
     if (claims->producer_nf_set_id)
         cJSON_AddStringToObject(item, "producerNfSetId", claims->producer_nf_set_id);
+    if (claims->source_nf_instance_id)
+        cJSON_AddStringToObject(item, "sourceNfInstanceId", claims->source_nf_instance_id);
 
     json = cJSON_PrintUnformatted(item);
     cJSON_Delete(item);
@@ -571,6 +581,8 @@ int ogs_sbi_oauth2_claims_parse(const char *payload, ogs_sbi_oauth2_claims_t *cl
     }
     v = cJSON_GetObjectItemCaseSensitive(item, "producerNfSetId");
     if (v) { if (!cJSON_IsString(v)) goto done; claims->producer_nf_set_id = ogs_strdup(v->valuestring); }
+    v = cJSON_GetObjectItemCaseSensitive(item, "sourceNfInstanceId");
+    if (v) { if (!cJSON_IsString(v)) goto done; claims->source_nf_instance_id = ogs_strdup(v->valuestring); }
 
     rv = OGS_OK;
 done:
@@ -611,6 +623,7 @@ void ogs_sbi_oauth2_claims_clear(ogs_sbi_oauth2_claims_t *claims)
     if (claims->producer_mcc) ogs_free(claims->producer_mcc);
     if (claims->producer_mnc) ogs_free(claims->producer_mnc);
     if (claims->producer_nf_set_id) ogs_free(claims->producer_nf_set_id);
+    if (claims->source_nf_instance_id) ogs_free(claims->source_nf_instance_id);
     memset(claims, 0, sizeof(*claims));
 }
 
@@ -1115,11 +1128,22 @@ int ogs_sbi_oauth2_parse_config(ogs_yaml_iter_t *oauth2_iter)
             config.use_token = ogs_yaml_iter_bool(oauth2_iter);
         } else if (!strcmp(key, "token_per_instance")) {
             config.token_per_instance = ogs_yaml_iter_bool(oauth2_iter);
+        } else if (!strcmp(key, "client_credentials_key")) {
+            config.client_credentials_key = ogs_yaml_iter_value(oauth2_iter);
+        } else if (!strcmp(key, "client_credentials_cert")) {
+            config.client_credentials_cert = ogs_yaml_iter_value(oauth2_iter);
+        } else if (!strcmp(key, "client_credentials_lifetime")) {
+            const char *v = ogs_yaml_iter_value(oauth2_iter);
+            if (v) config.client_credentials_lifetime = atoi(v);
+        } else if (!strcmp(key, "client_credentials_trust_anchors")) {
+            config.client_credentials_trust_anchors = ogs_yaml_iter_value(oauth2_iter);
         } else {
             ogs_warn("unknown oauth2 key `%s`", key);
         }
     }
     if (config.token_lifetime <= 0) config.token_lifetime = OGS_SBI_OAUTH2_DEFAULT_LIFETIME;
+    if (config.client_credentials_lifetime <= 0)
+        config.client_credentials_lifetime = OGS_SBI_OAUTH2_CCA_DEFAULT_LIFETIME;
     return OGS_OK;
 }
 
@@ -1142,10 +1166,12 @@ ogs_sbi_oauth2_key_t *ogs_sbi_oauth2_issuer_key(void)
 }
 
 static void consumer_final(void);
+static void cca_final(void);
 
 void ogs_sbi_oauth2_final(void)
 {
     consumer_final();
+    cca_final();
     ogs_sbi_oauth2_key_free(signing_key);
     ogs_sbi_oauth2_key_free(issuer_key);
     signing_key = issuer_key = NULL;
@@ -1606,6 +1632,462 @@ bool ogs_sbi_oauth2_server_reject(ogs_sbi_request_t *request, void *data)
     return true;
 }
 
+/* ---------------------------------------------------------------- Client Credentials Assertion */
+
+#define CCA_NF_INSTANCE_URN_PREFIX "urn:uuid:"
+#define CCA_CACHE_SIZE 16
+
+typedef struct cca_cache_entry_s {
+    OpenAPI_nf_type_e audience;
+    char *cca;
+    int64_t exp;
+} cca_cache_entry_t;
+
+static cca_cache_entry_t cca_cache[CCA_CACHE_SIZE];
+static ogs_sbi_oauth2_key_t *cca_key;
+static bool cca_key_tried;
+static char *cca_x5c;                   /* the JSON text of the x5c array of the chain of this NF */
+static bool cca_x5c_tried;
+
+static void cca_final(void)
+{
+    int i;
+
+    for (i = 0; i < CCA_CACHE_SIZE; i++) {
+        if (cca_cache[i].cca) ogs_free(cca_cache[i].cca);
+        memset(&cca_cache[i], 0, sizeof(cca_cache[i]));
+    }
+    ogs_sbi_oauth2_key_free(cca_key);
+    cca_key = NULL;
+    cca_key_tried = false;
+    if (cca_x5c) ogs_free(cca_x5c);
+    cca_x5c = NULL;
+    cca_x5c_tried = false;
+}
+
+/* The certificates of a PEM file, in the order of the file, as the base64 (not base64url) of their DER, for the x5c of the header */
+static char *cca_chain_from_file(const char *pem_file)
+{
+    BIO *bio = BIO_new_file(pem_file, "r");
+    cJSON *array;
+    X509 *x509;
+    char *text;
+
+    if (!bio) {
+        ogs_error("Cannot open the certificate of the client credentials [%s]", pem_file);
+        return NULL;
+    }
+    array = cJSON_CreateArray();
+    ogs_assert(array);
+    while ((x509 = PEM_read_bio_X509(bio, NULL, NULL, NULL)) != NULL) {
+        unsigned char *der = NULL;
+        int len = i2d_X509(x509, &der);
+
+        if (len > 0) {
+            char *b64 = base64_encode(der, (size_t)len, false);
+
+            if (b64) {
+                cJSON_AddItemToArray(array, cJSON_CreateString(b64));
+                ogs_free(b64);
+            }
+            OPENSSL_free(der);
+        }
+        X509_free(x509);
+    }
+    BIO_free(bio);
+    ERR_clear_error();
+    if (cJSON_GetArraySize(array) == 0) {
+        ogs_error("No certificate in [%s]", pem_file);
+        cJSON_Delete(array);
+        return NULL;
+    }
+    text = cJSON_PrintUnformatted(array);
+    cJSON_Delete(array);
+    return text;
+}
+
+/*
+ * Why: the consumer proves who it is to the NRF and to the NF service producer with an assertion that it signs with its own key,
+ * which carries its NF instance ID as the subject, the time it was made and when it expires, and the NF type of its receiver.
+ * Basis: 3GPP TS 33.501 V19.7.0, clause 13.3.8.2.
+ */
+char *ogs_sbi_oauth2_cca_build(OpenAPI_nf_type_e audience, int64_t now)
+{
+    ogs_sbi_oauth2_config_t *cfg = ogs_sbi_oauth2_config();
+    ogs_sbi_nf_instance_t *self = ogs_sbi_self()->nf_instance;
+    cca_cache_entry_t *entry = NULL;
+    cJSON *header, *payload, *x5c;
+    char *payload_text, *cca;
+    int i;
+
+    if (!cfg->client_credentials_key || !cfg->client_credentials_cert || !audience || !self || !self->id)
+        return NULL;
+
+    for (i = 0; i < CCA_CACHE_SIZE; i++) {
+        if (cca_cache[i].cca && cca_cache[i].audience == audience) {
+            if (now + OGS_SBI_OAUTH2_RENEW_MARGIN < cca_cache[i].exp)
+                return ogs_strdup(cca_cache[i].cca);
+            entry = &cca_cache[i];
+            break;
+        }
+        if (!entry && !cca_cache[i].cca) entry = &cca_cache[i];
+    }
+
+    if (!cca_key && !cca_key_tried) {
+        cca_key_tried = true;
+        cca_key = ogs_sbi_oauth2_key_load_private(cfg->client_credentials_key);
+    }
+    if (!cca_x5c && !cca_x5c_tried) {
+        cca_x5c_tried = true;
+        cca_x5c = cca_chain_from_file(cfg->client_credentials_cert);
+    }
+    if (!cca_key || !cca_x5c) return NULL;
+
+    header = cJSON_CreateObject();
+    ogs_assert(header);
+    cJSON_AddStringToObject(header, "alg", "ES256");
+    cJSON_AddStringToObject(header, "typ", "JWT");
+    x5c = cJSON_Parse(cca_x5c);
+    ogs_assert(x5c);
+    cJSON_AddItemToObject(header, "x5c", x5c);
+
+    payload = cJSON_CreateObject();
+    ogs_assert(payload);
+    cJSON_AddStringToObject(payload, "sub", self->id);
+    cJSON_AddNumberToObject(payload, "iat", (double)now);
+    cJSON_AddNumberToObject(payload, "exp", (double)(now + cfg->client_credentials_lifetime));
+    cJSON_AddStringToObject(payload, "aud", OpenAPI_nf_type_ToString(audience));
+    payload_text = cJSON_PrintUnformatted(payload);
+    cJSON_Delete(payload);
+    ogs_assert(payload_text);
+
+    cca = jws_sign_header(cca_key, header, payload_text);
+    ogs_free(payload_text);
+    if (!cca) return NULL;
+
+    if (entry) {
+        if (entry->cca) ogs_free(entry->cca);
+        entry->audience = audience;
+        entry->cca = ogs_strdup(cca);
+        entry->exp = now + cfg->client_credentials_lifetime;
+    }
+    return cca;
+}
+
+OpenAPI_nf_type_e ogs_sbi_oauth2_cca_audience(const ogs_sbi_request_t *request)
+{
+    OpenAPI_nf_type_e target = OpenAPI_nf_type_NULL;
+    char scope[64];
+    const char *path;
+
+    ogs_assert(request);
+    if (ogs_sbi_oauth2_request_needs_token(request, &target, scope, sizeof(scope)))
+        return target;
+    if (!request->h.uri) return OpenAPI_nf_type_NULL;
+    path = request->h.uri;
+    if (path[0] != '/') {
+        path = strstr(path, "://");
+        if (!path) return OpenAPI_nf_type_NULL;
+        path = strchr(path + 3, '/');
+        if (!path) return OpenAPI_nf_type_NULL;
+    }
+    /* the services and the endpoints of the NRF */
+    if (!strncmp(path, "/nnrf-", 6) || !strncmp(path, "/oauth2/", 8)) return OpenAPI_nf_type_NRF;
+    return OpenAPI_nf_type_NULL;
+}
+
+void ogs_sbi_oauth2_cca_add_header(ogs_sbi_request_t *request, OpenAPI_nf_type_e audience, int64_t now)
+{
+    char *cca;
+
+    ogs_assert(request);
+    if (!audience) return;
+    if (ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS)) return;
+    cca = ogs_sbi_oauth2_cca_build(audience, now);
+    if (!cca) return;
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS, cca);
+    ogs_free(cca);
+}
+
+/* The NF instance ID that the subjectAltName of the certificate has as a URI-ID, as the URN of TS 33.310; NULL if it has none */
+static bool cca_subject_matches_certificate(X509 *cert, const char *subject)
+{
+    GENERAL_NAMES *names = X509_get_ext_d2i(cert, NID_subject_alt_name, NULL, NULL);
+    bool match = false;
+    int i;
+
+    if (!names) return false;
+    for (i = 0; i < sk_GENERAL_NAME_num(names) && !match; i++) {
+        const GENERAL_NAME *name = sk_GENERAL_NAME_value(names, i);
+        const unsigned char *uri;
+        size_t length, prefix = strlen(CCA_NF_INSTANCE_URN_PREFIX);
+
+        if (name->type != GEN_URI) continue;
+        uri = ASN1_STRING_get0_data(name->d.uniformResourceIdentifier);
+        length = (size_t)ASN1_STRING_length(name->d.uniformResourceIdentifier);
+        if (length > prefix && strncasecmp((const char *)uri, CCA_NF_INSTANCE_URN_PREFIX, prefix) == 0) {
+            uri += prefix;
+            length -= prefix;
+        }
+        if (length == strlen(subject) && strncasecmp((const char *)uri, subject, length) == 0)
+            match = true;
+    }
+    GENERAL_NAMES_free(names);
+    return match;
+}
+
+/* The x5c of the header of a JWS as certificates, the first one the one that signed; NULL when there is none or one cannot be read */
+static STACK_OF(X509) *cca_certificates(const char *cca)
+{
+    const char *dot = strchr(cca, '.');
+    char *header_b64;
+    uint8_t *header_raw;
+    size_t header_len = 0;
+    cJSON *header, *x5c, *item;
+    STACK_OF(X509) *chain = NULL;
+
+    if (!dot) return NULL;
+    header_b64 = ogs_strndup(cca, (size_t)(dot - cca));
+    header_raw = base64_decode(header_b64, &header_len, true);
+    ogs_free(header_b64);
+    if (!header_raw) return NULL;
+    header = cJSON_Parse((const char *)header_raw);
+    ogs_free(header_raw);
+    if (!header) return NULL;
+    x5c = cJSON_GetObjectItemCaseSensitive(header, "x5c");
+    if (!cJSON_IsArray(x5c) || cJSON_GetArraySize(x5c) < 1) {
+        cJSON_Delete(header);
+        return NULL;
+    }
+    chain = sk_X509_new_null();
+    cJSON_ArrayForEach(item, x5c) {
+        size_t length = 0;
+        uint8_t *der;
+        const unsigned char *p;
+        X509 *x509;
+
+        if (!cJSON_IsString(item)) goto fail;
+        der = base64_decode(item->valuestring, &length, false);
+        if (!der) goto fail;
+        p = der;
+        x509 = d2i_X509(NULL, &p, (long)length);
+        ogs_free(der);
+        if (!x509) goto fail;
+        sk_X509_push(chain, x509);
+    }
+    cJSON_Delete(header);
+    return chain;
+fail:
+    cJSON_Delete(header);
+    sk_X509_pop_free(chain, X509_free);
+    ERR_clear_error();
+    return NULL;
+}
+
+int ogs_sbi_oauth2_cca_verify(
+        const char *cca, const char *trust_anchors_file, OpenAPI_nf_type_e own_nf_type, int64_t now, char **subject)
+{
+    STACK_OF(X509) *chain = NULL, *untrusted = NULL;
+    X509_STORE *store = NULL;
+    X509_STORE_CTX *ctx = NULL;
+    X509 *leaf;
+    ogs_sbi_oauth2_key_t *key = NULL;
+    char *payload = NULL;
+    cJSON *claims = NULL, *sub, *exp, *aud;
+    bool aud_ok = false;
+    int rv = OGS_ERROR, i;
+
+    ogs_assert(cca);
+    ogs_assert(subject);
+    *subject = NULL;
+
+    /*
+     * Why: a receiver that cannot check an assertion does not accept it. The trust anchors are those of the file that the
+     * operator names; TS 33.501 refers to the certificate profile of TS 33.310 and to no store of them.
+     * Basis: 3GPP TS 33.501 V19.7.0, clause 13.3.8.3.
+     */
+    if (!trust_anchors_file) return OGS_ERROR;
+
+    chain = cca_certificates(cca);
+    if (!chain) return OGS_ERROR;
+    leaf = sk_X509_value(chain, 0);
+
+    /* the certificate that signed leads to a trust anchor, at the time of the check */
+    store = X509_STORE_new();
+    ctx = X509_STORE_CTX_new();
+    untrusted = sk_X509_new_null();
+    ogs_assert(store && ctx && untrusted);
+    for (i = 1; i < sk_X509_num(chain); i++)
+        sk_X509_push(untrusted, sk_X509_value(chain, i));
+    if (X509_STORE_load_locations(store, trust_anchors_file, NULL) != 1) {
+        ogs_error("Cannot read the trust anchors [%s]", trust_anchors_file);
+        goto done;
+    }
+    if (X509_STORE_CTX_init(ctx, store, leaf, untrusted) != 1) goto done;
+    X509_STORE_CTX_set_time(ctx, 0, (time_t)now);
+    if (X509_verify_cert(ctx) != 1) {
+        ogs_warn("The certificate of the assertion does not verify [%s]",
+                X509_verify_cert_error_string(X509_STORE_CTX_get_error(ctx)));
+        goto done;
+    }
+
+    /* the signature of the JWS verifies with the key of that certificate */
+    key = key_wrap(X509_get_pubkey(leaf), NULL);
+    if (!key) goto done;
+    if (ogs_sbi_oauth2_jws_verify(key, NULL, cca, &payload, NULL) != OGS_OK) goto done;
+
+    claims = cJSON_Parse(payload);
+    if (!claims || !cJSON_IsObject(claims)) goto done;
+    sub = cJSON_GetObjectItemCaseSensitive(claims, "sub");
+    exp = cJSON_GetObjectItemCaseSensitive(claims, "exp");
+    aud = cJSON_GetObjectItemCaseSensitive(claims, "aud");
+    if (!cJSON_IsString(sub) || !cJSON_IsNumber(exp)) goto done;
+
+    /* it has not expired, the timestamp (iat) is not validated, and the audience is the NF type of the receiver */
+    if (now >= (int64_t)exp->valuedouble) goto done;
+    if (cJSON_IsString(aud)) {
+        aud_ok = OpenAPI_nf_type_FromString(aud->valuestring) == own_nf_type;
+    } else if (cJSON_IsArray(aud)) {
+        cJSON *item;
+
+        cJSON_ArrayForEach(item, aud)
+            if (cJSON_IsString(item) && OpenAPI_nf_type_FromString(item->valuestring) == own_nf_type)
+                aud_ok = true;
+    }
+    if (!aud_ok) goto done;
+
+    /* the NF instance ID of the subject is the one of the certificate */
+    if (!cca_subject_matches_certificate(leaf, sub->valuestring)) goto done;
+
+    *subject = ogs_strdup(sub->valuestring);
+    rv = OGS_OK;
+done:
+    if (claims) cJSON_Delete(claims);
+    if (payload) ogs_free(payload);
+    ogs_sbi_oauth2_key_free(key);
+    if (ctx) X509_STORE_CTX_free(ctx);
+    if (store) X509_STORE_free(store);
+    if (untrusted) sk_X509_free(untrusted);
+    sk_X509_pop_free(chain, X509_free);
+    ERR_clear_error();
+    return rv;
+}
+
+static ogs_sbi_response_t *cca_rejection(const char *cause, const char *detail)
+{
+    ogs_sbi_response_t *response = ogs_sbi_response_new();
+    cJSON *problem = cJSON_CreateObject();
+
+    ogs_assert(response);
+    ogs_assert(problem);
+    response->status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
+    cJSON_AddStringToObject(problem, "title", "Client credentials assertion");
+    cJSON_AddNumberToObject(problem, "status", OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    cJSON_AddStringToObject(problem, "detail", detail);
+    cJSON_AddStringToObject(problem, "cause", cause);
+    response->http.content = cJSON_PrintUnformatted(problem);
+    ogs_assert(response->http.content);
+    response->http.content_length = strlen(response->http.content);
+    cJSON_Delete(problem);
+    ogs_sbi_header_set(response->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_PROBLEM_TYPE);
+    return response;
+}
+
+/*
+ * Why: the receiver verifies the assertion that comes with a request, and the one of the source NF that an SCP adds; a request whose
+ * assertion fails is refused with 403 and the cause that tells which, and the subject of an access token has to be the one of
+ * the assertion (and its sourceNfInstanceId the one of the source NF).
+ * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.5.2.
+ */
+ogs_sbi_response_t *ogs_sbi_oauth2_cca_check(
+        const ogs_sbi_request_t *request, OpenAPI_nf_type_e own_nf_type, int64_t now)
+{
+    ogs_sbi_oauth2_config_t *cfg = ogs_sbi_oauth2_config();
+    const char *cca, *source_cca, *authorization;
+    char *cca_subject = NULL, *source_subject = NULL;
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(request);
+    cca = ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS);
+    source_cca = ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CUSTOM_SOURCE_NF_CLIENT_CREDENTIALS);
+    if (!cca && !source_cca) return NULL;
+
+    /* a notification: the assertion is for the NF service producer, and the consumer of a notification is not one */
+    if (ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CUSTOM_CALLBACK)) return NULL;
+
+    if (cca && ogs_sbi_oauth2_cca_verify(cca, cfg->client_credentials_trust_anchors, own_nf_type, now, &cca_subject) != OGS_OK)
+        return cca_rejection("CCA_VERIFICATION_FAILURE", "The client credentials assertion cannot be verified");
+    if (source_cca && ogs_sbi_oauth2_cca_verify(
+                source_cca, cfg->client_credentials_trust_anchors, own_nf_type, now, &source_subject) != OGS_OK) {
+        response = cca_rejection("SOURCE_NF_CCA_VERIFICATION_FAILURE",
+                "The client credentials assertion of the source NF cannot be verified");
+        goto done;
+    }
+
+    /* the claims of the access token are read only from a token that verifies with the key of its issuer */
+    authorization = ogs_sbi_oauth2_header_get(request->http.headers, "Authorization");
+    if (authorization && ogs_strncasecmp(authorization, "Bearer ", 7) == 0 && ogs_sbi_oauth2_issuer_key()) {
+        const char *token = authorization + 7;
+        char *payload = NULL;
+        ogs_sbi_oauth2_claims_t claims;
+
+        while (*token == ' ') token++;
+        if (ogs_sbi_oauth2_jws_verify(ogs_sbi_oauth2_issuer_key(), NULL, token, &payload, NULL) == OGS_OK) {
+            if (ogs_sbi_oauth2_claims_parse(payload, &claims) == OGS_OK) {
+                if (cca_subject && claims.sub && strcasecmp(claims.sub, cca_subject) != 0)
+                    response = cca_rejection("TOKEN_CCA_MISMATCH",
+                            "The subject of the access token is not the one of the client credentials assertion");
+                else if (source_subject && claims.source_nf_instance_id &&
+                        strcasecmp(claims.source_nf_instance_id, source_subject) != 0)
+                    response = cca_rejection("TOKEN_SOURCE_NF_CCA_MISMATCH",
+                            "The source NF of the access token is not the one of the client credentials assertion of the source NF");
+                ogs_sbi_oauth2_claims_clear(&claims);
+            }
+            ogs_free(payload);
+        }
+    }
+
+done:
+    if (cca_subject) ogs_free(cca_subject);
+    if (source_subject) ogs_free(source_subject);
+    return response;
+}
+
+bool ogs_sbi_oauth2_cca_reject(ogs_sbi_request_t *request, void *data)
+{
+    ogs_sbi_stream_t *stream;
+    ogs_sbi_response_t *response;
+    char service[64], version[16];
+    const char *own_nf_instance_id = NULL;
+    OpenAPI_nf_type_e own_nf_type = OpenAPI_nf_type_NULL;
+
+    ogs_assert(request);
+    ogs_assert(data);
+    if (!ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS) &&
+            !ogs_sbi_oauth2_header_get(request->http.headers, OGS_SBI_CUSTOM_SOURCE_NF_CLIENT_CREDENTIALS))
+        return false;
+
+    /* the NF type of the receiver: the one that offers the service of the request (an MB-SMF in an SMF process), else the NF itself */
+    if (ogs_sbi_oauth2_request_service(request, service, sizeof(service), version, sizeof(version)))
+        ogs_sbi_oauth2_own_identity(service, &own_nf_instance_id, &own_nf_type);
+    if (!own_nf_type && ogs_sbi_self()->nf_instance)
+        own_nf_type = ogs_sbi_self()->nf_instance->nf_type;
+
+    response = ogs_sbi_oauth2_cca_check(request, own_nf_type, (int64_t)time(NULL));
+    if (!response) return false;
+
+    stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
+    if (!stream) {
+        ogs_error("STREAM has already been removed [%d]", (int)OGS_POINTER_TO_UINT(data));
+        ogs_sbi_response_free(response);
+        return false;
+    }
+    ogs_warn("Client credentials assertion rejected [%d]", response->status);
+    if (!ogs_sbi_server_send_response(stream, response))
+        ogs_error("Cannot send the rejection of a request");
+    return true;
+}
+
 /* ---------------------------------------------------------------- the token cache of the NF service consumer */
 
 typedef struct token_entry_s {
@@ -1771,6 +2253,9 @@ static ogs_sbi_request_t *build_token_request(
     request->http.content_length = strlen(request->http.content);
     ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, "application/x-www-form-urlencoded");
     ogs_sbi_header_set(request->http.headers, OGS_SBI_ACCEPT, OGS_SBI_CONTENT_JSON_TYPE);
+    /* the request to the NRF carries the assertion of this NF as well, when it has one */
+    if (config.client_credentials_key)
+        ogs_sbi_oauth2_cca_add_header(request, OpenAPI_nf_type_NRF, (int64_t)time(NULL));
     if (mcc) ogs_free(mcc);
     if (mnc) ogs_free(mnc);
     return request;

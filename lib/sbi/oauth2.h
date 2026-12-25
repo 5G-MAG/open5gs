@@ -37,6 +37,7 @@ extern "C" {
 #define OGS_SBI_OAUTH2_WWW_AUTHENTICATE     "WWW-Authenticate"
 
 #define OGS_SBI_OAUTH2_DEFAULT_LIFETIME     3600
+#define OGS_SBI_OAUTH2_CCA_DEFAULT_LIFETIME 300
 /* A cached token is renewed this many seconds before its expiry */
 #define OGS_SBI_OAUTH2_RENEW_MARGIN         10
 #define OGS_SBI_OAUTH2_MAX_AUDIENCE         8
@@ -91,6 +92,7 @@ typedef struct ogs_sbi_oauth2_claims_s {
     int num_of_producer_snssai;           /* producerSnssaiList, optional */
     ogs_s_nssai_t producer_snssai[OGS_SBI_OAUTH2_MAX_SNSSAI];
     char *producer_nf_set_id;             /* producerNfSetId, optional */
+    char *source_nf_instance_id;          /* sourceNfInstanceId, optional: the NF instance of the source NF when an SCP asked */
 } ogs_sbi_oauth2_claims_t;
 
 char *ogs_sbi_oauth2_claims_build(const ogs_sbi_oauth2_claims_t *claims);
@@ -187,6 +189,11 @@ typedef struct ogs_sbi_oauth2_config_s {
     /* <nf>.oauth2: the client */
     bool use_token;                 /* obtain a token before a request to another NF */
     bool token_per_instance;        /* ask for the token of the producer instance of a request, not of its NF type */
+    /* <nf>.oauth2: the Client Credentials Assertion (TS 33.501 clause 13.3.8) */
+    const char *client_credentials_key;     /* PEM file of the private key (P-256) that signs the assertions of this NF */
+    const char *client_credentials_cert;    /* PEM file with its certificate and then the chain up to (not with) the trust anchor */
+    int client_credentials_lifetime;        /* seconds an assertion is valid, OGS_SBI_OAUTH2_CCA_DEFAULT_LIFETIME if absent */
+    const char *client_credentials_trust_anchors;   /* PEM file with the certificates of the trust anchors of the assertions received */
 } ogs_sbi_oauth2_config_t;
 
 ogs_sbi_oauth2_config_t *ogs_sbi_oauth2_config(void);
@@ -255,6 +262,37 @@ ogs_sbi_response_t *ogs_sbi_oauth2_server_check(
  * its stream (data is the stream id handed to the server callback) and returns true, so the request is not queued.
  */
 bool ogs_sbi_oauth2_server_reject(ogs_sbi_request_t *request, void *data);
+
+/* ---------------------------------------------------------------- Client Credentials Assertion (TS 33.501 clause 13.3.8) */
+
+/*
+ * The assertion of this NF for a receiver of the NF type: a JWS (ES256) with the claims sub (the NF instance ID of this NF), iat, exp
+ * and aud (the NF type), whose header carries the certificate chain in x5c. NULL when the NF has no key and certificate for it
+ * (oauth2.client_credentials_key and oauth2.client_credentials_cert). An assertion is made again when it is about to expire.
+ */
+char *ogs_sbi_oauth2_cca_build(OpenAPI_nf_type_e audience, int64_t now);
+/* Adds 3gpp-Sbi-Client-Credentials to a request that the NF sends, when the NF has an assertion to give; the audience is the NF type of its receiver */
+void ogs_sbi_oauth2_cca_add_header(ogs_sbi_request_t *request, OpenAPI_nf_type_e audience, int64_t now);
+/* The NF type of the receiver of a request: the NF type of the service of its URI, or NRF for the endpoints of the NRF; NULL when unknown */
+OpenAPI_nf_type_e ogs_sbi_oauth2_cca_audience(const ogs_sbi_request_t *request);
+/*
+ * OGS_OK when the assertion verifies: its certificate chain (x5c) leads to a trust anchor of the file, the signature of the JWS
+ * verifies with the key of the certificate, the expiration time has not passed, the audience is the NF type of the receiver, and the
+ * subject is the NF instance ID that the subjectAltName of the certificate has as a URI-ID. *subject is the subject then (to be freed).
+ * A receiver without a file of trust anchors verifies nothing: OGS_ERROR.
+ */
+int ogs_sbi_oauth2_cca_verify(
+        const char *cca, const char *trust_anchors_file, OpenAPI_nf_type_e own_nf_type, int64_t now, char **subject);
+/*
+ * The check of the Client Credentials Assertions of a request at its receiver: NULL when the request has none, or all verify
+ * and match the claims of its access token; otherwise the 403 response with the cause CCA_VERIFICATION_FAILURE,
+ * SOURCE_NF_CCA_VERIFICATION_FAILURE, TOKEN_CCA_MISMATCH or TOKEN_SOURCE_NF_CCA_MISMATCH. A notification is not touched (the
+ * consumer of a notification is not the NF service producer the assertion is for).
+ */
+ogs_sbi_response_t *ogs_sbi_oauth2_cca_check(
+        const ogs_sbi_request_t *request, OpenAPI_nf_type_e own_nf_type, int64_t now);
+/* Called by ogs_sbi_server_handler() for each request: answers the request that the check rejects on its stream and returns true */
+bool ogs_sbi_oauth2_cca_reject(ogs_sbi_request_t *request, void *data);
 
 /* ---------------------------------------------------------------- the NF service consumer */
 

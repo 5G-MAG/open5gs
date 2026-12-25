@@ -36,6 +36,14 @@ int ogs_sbi_server_handler(ogs_sbi_request_t *request, void *data)
     ogs_assert(data);
 
     /*
+     * A request that carries a Client Credentials Assertion is answered 403 by the NF itself when the assertion does not hold (or does
+     * not match the access token), before the request reaches the state machine.
+     * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.5.2.
+     */
+    if (ogs_sbi_oauth2_cca_reject(request, data))
+        return OGS_OK;
+
+    /*
      * An NF that is set to require an access token answers a request that has none, or an invalid one, itself: 401 or 403 with
      * the challenge, before the request reaches the state machine (nothing changes without "oauth2.require_token").
      * Basis: 3GPP TS 29.500 V19.7.1, clause 6.7.3.
