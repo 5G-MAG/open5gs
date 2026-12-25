@@ -2185,8 +2185,17 @@ static smf_mbs_sess_t *context_update_session(OpenAPI_nmbsmf_context_update_req_
         *detail = "Requested ContextUpdate failed, no [areaSessionId] for a location dependent MBS session";
         return NULL;
     }
+    /* TS 29.500 V19.6.0 clause 5.2.7.2, MANDATORY_IE_INCORRECT: "A mandatory IE (within the JSON body or within a variable
+     * part of an "apiSpecificResourceUriPart" or within an HTTP header), or conditional IE but mandatory required, for an
+     * HTTP method was received with a semantically incorrect value." */
+    if (request->is_area_session_id && !smf_mbs_area_session_id_is_valid(request->area_session_id)) {
+        *status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+        *cause = NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT;
+        *detail = "Requested ContextUpdate failed, [areaSessionId] is not in the range 0..65535";
+        return NULL;
+    }
     mbs_sess = smf_mbs_sess_find_by_mbs_session_id(request->mbs_session_id, request->is_area_session_id,
-            (uint16_t)request->area_session_id);
+            request->area_session_id);
     if (!mbs_sess) {
         *status = OGS_SBI_HTTP_STATUS_NOT_FOUND;
         *cause = "UNKNOWN_MBS_SERVICE_AREA";

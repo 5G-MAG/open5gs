@@ -2864,6 +2864,12 @@ static void test_context_update_takes_the_part_of_its_area_session_id(void)
     CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
     CHECK(strstr(tmgi_answer_body, "UNKNOWN_MBS_SERVICE_AREA") != NULL);
 
+    /* AreaSessionId is a Uint16: 65537 is not the Area Session ID 1 */
+    context_update_for_area(65537, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_INCORRECT") != NULL);
+    CHECK(smf_mbs_sess_find_by_tmgi_and_area(&tmgi, true, 65537) == NULL);
+
     context_update_for_area(-1, false);
     CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
     CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
@@ -3588,6 +3594,8 @@ static void test_status_subscription_to_a_location_dependent_session_names_its_a
 
     CHECK(subscribe_to(mbs_sess, false, 0) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
     CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
+    CHECK(subscribe_to(mbs_sess, true, 65536 + 3) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_INCORRECT") != NULL);
     CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before);
 
     CHECK(subscribe_to(mbs_sess, true, 3) == OGS_SBI_HTTP_STATUS_CREATED);

@@ -110,7 +110,7 @@ static smf_mbs_sess_t *find_session(OpenAPI_mbs_session_subscription_t *request,
         const char **detail)
 {
     smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_mbs_session_id(request->mbs_session_id,
-            request->is_area_session_id, (uint16_t)request->area_session_id);
+            request->is_area_session_id, request->area_session_id);
 
     if (!mbs_sess && request->is_area_session_id &&
             smf_mbs_sess_find_by_mbs_session_id(request->mbs_session_id, false, 0)) {
@@ -174,6 +174,16 @@ bool smf_nmbsmf_handle_status_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_messag
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Error input parameters",
                 "Requested MBS Session StatusSubscribe failed, [expiryTime] is not a date-time",
                 NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+        return false;
+    }
+
+    /* TS 29.500 V19.6.0 clause 5.2.7.2, MANDATORY_IE_INCORRECT: "A mandatory IE (within the JSON body or within a variable
+     * part of an "apiSpecificResourceUriPart" or within an HTTP header), or conditional IE but mandatory required, for an
+     * HTTP method was received with a semantically incorrect value." */
+    if (request->is_area_session_id && !smf_mbs_area_session_id_is_valid(request->area_session_id)) {
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
+                "Requested MBS Session StatusSubscribe failed, [areaSessionId] is not in the range 0..65535",
+                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
         return false;
     }
 
