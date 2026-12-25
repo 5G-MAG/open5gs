@@ -1084,6 +1084,8 @@ typedef enum {
  * restoration of the session, whose answer neither of them waits for (TS 23.527 V18.6.0 cl. 8.3.2.2 step 4) */
 #define AMF_MBS_OPERATION_RESTORATION   0
 #define AMF_MBS_OPERATION_CREATE        1
+/* Any operation of a context that a ContextCreate of the same session has replaced: nobody waits for its answers */
+#define AMF_MBS_OPERATION_REPLACED      UINT32_MAX
 
 /* A Broadcast Session Setup or Modification Request that the gNB has not answered */
 typedef struct amf_mbs_gnb_request_s {
@@ -1571,6 +1573,8 @@ void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, ui
  * False when the gNB owes no such answer. */
 bool amf_mbs_gnb_take_answer(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t *operation);
 void amf_mbs_gnb_forget_requests(amf_mbs_gnb_t *involved);
+void amf_mbs_gnb_remove_all(ogs_list_t *gnb_list);
+void amf_mbs_context_take_gnbs(amf_mbs_context_t *amf_mbs_context, ogs_list_t *gnb_list);
 bool amf_mbs_context_operation_is_complete(amf_mbs_context_t *amf_mbs_context, uint32_t operation);
 /*
  * The release the ContextRelease sent to the gNB of \p involved has been answered (or the gNB is lost): counts it.

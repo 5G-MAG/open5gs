@@ -244,6 +244,47 @@ bool amf_mbs_context_release_answered(amf_mbs_context_t *amf_mbs_context, amf_mb
     return true;
 }
 
+void amf_mbs_gnb_remove_all(ogs_list_t *gnb_list)
+{
+    amf_mbs_gnb_t *involved = NULL, *next = NULL;
+
+    ogs_assert(gnb_list);
+
+    ogs_list_for_each_safe(gnb_list, next, involved) {
+        ogs_list_remove(gnb_list, involved);
+        amf_mbs_gnb_forget_requests(involved);
+        ogs_free(involved);
+    }
+}
+
+/*
+ * Moves to \p gnb_list the records of \p amf_mbs_context, for the context that replaces it: the gNBs go on holding the
+ * session, or releasing it, and still owe the answers to the requests that they were sent.
+ */
+void amf_mbs_context_take_gnbs(amf_mbs_context_t *amf_mbs_context, ogs_list_t *gnb_list)
+{
+    amf_mbs_gnb_t *involved = NULL;
+
+    ogs_assert(amf_mbs_context);
+    ogs_assert(gnb_list);
+
+    ogs_list_for_each(&amf_mbs_context->involved_gnb_list, involved) {
+        amf_mbs_gnb_request_t *request = NULL;
+
+        ogs_list_for_each(&involved->request_list, request)
+            request->operation = AMF_MBS_OPERATION_REPLACED;
+        if (involved->release_sent) {
+            involved->release_sent = false;
+            involved->area_released = true;
+            involved->area_release_pending = true;
+        }
+        involved->reestablish_at = 0;
+    }
+
+    ogs_list_copy(gnb_list, &amf_mbs_context->involved_gnb_list);
+    ogs_list_init(&amf_mbs_context->involved_gnb_list);
+}
+
 /*
  * Whether the gNB of the record \p involved holds the session: it did not fail its Setup, did not ask for the release
  * and was not released for leaving the service area.
@@ -3899,15 +3940,7 @@ void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context)
         ogs_pkbuf_free(amf_mbs_context->n2_mbs_sm_request);
     if (amf_mbs_context->associated_session_id)
         ogs_free(amf_mbs_context->associated_session_id);
-    {
-        amf_mbs_gnb_t *involved = NULL, *next = NULL;
-
-        ogs_list_for_each_safe(&amf_mbs_context->involved_gnb_list, next, involved) {
-            ogs_list_remove(&amf_mbs_context->involved_gnb_list, involved);
-            amf_mbs_gnb_forget_requests(involved);
-            ogs_free(involved);
-        }
-    }
+    amf_mbs_gnb_remove_all(&amf_mbs_context->involved_gnb_list);
     if (amf_mbs_context->notify_uri)
         ogs_free(amf_mbs_context->notify_uri);
     if (amf_mbs_context->t_response)

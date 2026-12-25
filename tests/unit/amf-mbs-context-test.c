@@ -2231,6 +2231,70 @@ static void test_refused_update_does_not_release_the_node_that_leaves(void)
     amf_gnb_remove(b);
 }
 
+/* A ContextCreate of a session that has a context replaces it: the nodes out of the new service area are released, and the
+ * answers to the requests of the replaced context are not answers to this one */
+static void test_repeated_context_create_takes_the_nodes_of_the_replaced_one(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2);
+    amf_gnb_t *c = add_serving_gnb(0x300, 1003, 2);
+
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001") "," BC_TAI("000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+
+    num_bc_sent = num_bc_notified = 0;
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000002")));
+    CHECK(num_bc_sent == 3 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease) &&
+            bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionSetup) &&
+            bc_was_sent(c, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1);
+
+    /* C answers the request of the replaced context first */
+    bc_answer(c, BC_SETUP_FAILURE);
+    CHECK(bc_reply[1].status == 0 && num_bc_notified == 0);
+    bc_answer(c, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_CREATED && !bc_reply[1].operation_status[0]);
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(num_bc_notified >= 1 && bc_notified[num_bc_notified - 1].operation_status ==
+            OpenAPI_operation_status_MBS_SESSION_START_COMPLETE);
+
+    /* one that fails ends the session, also in the nodes that it did not have to reach */
+    num_bc_sent = 0;
+    bc_unreachable = a;
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001")));
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(num_bc_sent == 2 && bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionRelease) &&
+            bc_was_sent(c, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list));
+    bc_unreachable = NULL;
+
+    /* a node that the ContextRelease of the replaced context was releasing is not sent the release twice */
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001") "," BC_TAI("000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    bc_answer(c, BC_SETUP_RESPONSE);
+    bc_request(1, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[0].ref, NULL, NULL);
+    CHECK(num_bc_sent == 6);
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000002")));
+    CHECK(num_bc_sent == 2 && bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionSetup) &&
+            bc_was_sent(c, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    bc_answer(b, BC_RELEASE_RESPONSE);
+    CHECK(bc_reply[2].status == 0);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_CREATED);
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+    amf_gnb_remove(c);
+}
+
 /* TS 23.247 V19.3.0 clause 7.3.2: "The AMF sends Namf_MBSBroadcast_ContextRelease response (TMGI) to the MB-SMF." It follows the
  * release in the NG-RAN: the late answer of a node to an earlier Setup, or its failure, does not end the ContextRelease. */
 static void test_late_setup_response_is_not_the_answer_to_the_release(void)
@@ -2485,6 +2549,7 @@ int main(void)
     test_late_setup_response_is_not_the_answer_to_the_update();
     test_context_update_is_answered_by_the_first_success();
     test_refused_update_does_not_release_the_node_that_leaves();
+    test_repeated_context_create_takes_the_nodes_of_the_replaced_one();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_lost_node_completes_every_operation();
     test_n2_message_transfer_refuses_an_area_session_id_out_of_range();
