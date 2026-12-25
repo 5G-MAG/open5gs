@@ -1957,6 +1957,9 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 break;
             }
 
+            service_name_id = sbi_xact->service_name;
+            state = sbi_xact->state;
+
             ogs_sbi_xact_remove(sbi_xact);
 
             sess = smf_sess_find_by_id(sbi_object_id);
@@ -1969,6 +1972,9 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
             ogs_error("[%s:%d] Cannot receive SBI message",
                     smf_ue->supi, sess->psi);
+            if (service_name_id == OpenAPI_service_name_namf_comm &&
+                state == SMF_NETWORK_TRIGGERED_SERVICE_REQUEST)
+                smf_namf_comm_user_plane_activation_failed(sess);
             if (stream) {
                 ogs_assert(true ==
                     ogs_sbi_server_send_error(stream,

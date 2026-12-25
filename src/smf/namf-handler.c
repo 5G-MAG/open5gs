@@ -40,6 +40,11 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
     ogs_assert(state);
     ogs_assert(recvmsg);
 
+    if (state == SMF_NETWORK_TRIGGERED_SERVICE_REQUEST &&
+        recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK &&
+        recvmsg->res_status != OGS_SBI_HTTP_STATUS_ACCEPTED)
+        smf_namf_comm_user_plane_activation_failed(sess);
+
     switch (state) {
     case SMF_UE_REQUESTED_PDU_SESSION_ESTABLISHMENT:
         if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_OK) {
@@ -193,18 +198,7 @@ bool smf_namf_comm_handle_n1_n2_message_transfer(
         } else if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_OK) {
             if (N1N2MessageTransferRspData->cause ==
                 OpenAPI_n1_n2_message_transfer_cause_N1_MSG_NOT_TRANSFERRED) {
-                smf_n1_n2_message_transfer_param_t param;
-
-                memset(&param, 0, sizeof(param));
-                param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
-                param.n2smbuf =
-                    ngap_build_pdu_session_resource_setup_request_transfer(
-                            sess);
-                ogs_assert(param.n2smbuf);
-
-                param.n1n2_failure_txf_notif_uri = true;
-
-                smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+                smf_namf_comm_activate_user_plane(sess);
             } else if (N1N2MessageTransferRspData->cause ==
                 OpenAPI_n1_n2_message_transfer_cause_N1_N2_TRANSFER_INITIATED) {
                 if (stream) {
@@ -297,9 +291,37 @@ bool smf_namf_comm_handle_n1_n2_message_transfer_failure_notify(
      *
      * Procedure for pause of charging at SMF is specified in clause 4.4.4.
      */
+    smf_namf_comm_user_plane_activation_failed(sess);
 
     ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
     return true;
+}
+
+void smf_namf_comm_activate_user_plane(smf_sess_t *sess)
+{
+    smf_n1_n2_message_transfer_param_t param;
+
+    ogs_assert(sess);
+
+    memset(&param, 0, sizeof(param));
+    param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
+    param.n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    if (!param.n2smbuf) {
+        ogs_error("[%d] User plane activation: no PDU Session Resource Setup Request Transfer", sess->psi);
+        return;
+    }
+    param.n1n2_failure_txf_notif_uri = true;
+
+    sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATING;
+    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+}
+
+void smf_namf_comm_user_plane_activation_failed(smf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    if (sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATING)
+        sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
 }
 
 /* Namf_MBSBroadcast Service API */
@@ -773,8 +795,6 @@ bool smf_namf_handle_mbs_broadcast_context_status_notify(
     return true;
 }
 
-static void activate_user_plane(smf_sess_t *sess);
-
 /*
  * Namf_MT EnableGroupReachability response (TS 29.518 V18.14.0 cl.5.4.2.4.1).
  *
@@ -848,8 +868,13 @@ void smf_mbs_send_activation_n2_transfer(
 
             if (strcmp(smf_ue->supi, supi) != 0) continue;
 
-            if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED)
-                activate_user_plane(sess);
+            /* TS 23.502 V19.10.0 clause 4.2.3.3: "The SMF needs to setup N3 tunnel to deliver downlink packet to the UE
+             * for a PDU Session and the UE is in CM-CONNECTED state: Step 3a contains an N2 message and Step 4a (UP
+             * reactivation) is performed." */
+            if (sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED) {
+                ogs_info("[%s:%d] MBS activation: N2 SM information sent", smf_ue->supi, sess->psi);
+                smf_namf_comm_activate_user_plane(sess);
+            }
         }
     }
 }
@@ -877,30 +902,6 @@ void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess)
 
     if (reach)
         ogs_expect(smf_sbi_send_enable_group_reachability(mbs_sess) == 0);
-}
-
-/* The N2 SM information of step 4b or 8b for a joined PDU session whose user plane is deactivated, TS 23.502 V19.10.0
- * clause 4.2.3.3: "The SMF needs to setup N3 tunnel to deliver downlink packet to the UE for a PDU Session and the UE is in
- * CM-CONNECTED state: Step 3a contains an N2 message and Step 4a (UP reactivation) is performed." Its PDU Session Resource
- * Setup Request Transfer names the joined MBS sessions. */
-static void activate_user_plane(smf_sess_t *sess)
-{
-    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
-    smf_n1_n2_message_transfer_param_t param;
-
-    memset(&param, 0, sizeof(param));
-    param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
-    param.n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
-    param.n1n2_failure_txf_notif_uri = true;
-    if (!param.n2smbuf) {
-        ogs_error("[%s:%d] MBS activation transfer: build failed",
-                smf_ue->supi, sess->psi);
-        return;
-    }
-
-    ogs_info("[%s:%d] MBS activation: N2 SM information sent",
-            smf_ue->supi, sess->psi);
-    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
 }
 
 /* For step 12, TS 23.247 V19.3.0 clause 7.2.6: "Towards the UE, the SMF provides the MBS service area in N1 SM

@@ -1739,6 +1739,8 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
      * 8.  V*: smf_sbi_send_sm_context_updated_data_up_cnx_state(
      *           OpenAPI_up_cnx_state_DEACTIVATED)
      */
+                            sess->up_cnx_state =
+                                OpenAPI_up_cnx_state_DEACTIVATED;
                             smf_sbi_send_sm_context_updated_data_up_cnx_state(
                                     sess, stream,
                                     OpenAPI_up_cnx_state_DEACTIVATED);
@@ -2155,20 +2157,9 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
             } else if (ngap_state ==
                     SMF_NGAP_STATE_ERROR_INDICATION_RECEIVED_FROM_5G_AN) {
-                smf_n1_n2_message_transfer_param_t param;
-
                 ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
 
-                memset(&param, 0, sizeof(param));
-                param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
-                param.n2smbuf =
-                    ngap_build_pdu_session_resource_setup_request_transfer(
-                            sess);
-                ogs_assert(param.n2smbuf);
-
-                param.n1n2_failure_txf_notif_uri = true;
-
-                smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+                smf_namf_comm_activate_user_plane(sess);
             } else {
                 ogs_fatal("Invalid state [%d]", ngap_state);
                 ogs_assert_if_reached();
