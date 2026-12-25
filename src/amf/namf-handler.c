@@ -2285,13 +2285,6 @@ static bool amf_namf_gnb_serves_tai(const amf_gnb_t *gnb, const ogs_tai_t *tai)
     return false;
 }
 
-/* Whether \p area names at least one TAI: in its TAI list or, with a cell, in its NCGI TAI list */
-static bool amf_namf_area_names_tais(const ogs_mbs_service_area_t *area)
-{
-    return area && ((area->tai_list && ogs_list_count(area->tai_list) > 0) ||
-            (area->ncgi_tai_list && ogs_list_count(area->ncgi_tai_list) > 0));
-}
-
 /*
  * Whether \p gnb serves one of the TAIs of \p area. The TAIs are those
  * of the TAI list and those that come with the cells of the NCGI TAI list: TS 23.247 V19.3.0 clause 6.21, NOTE 2: "the MB-SMF
@@ -2329,11 +2322,9 @@ static bool amf_namf_tai_equal(const ogs_tai_t *a, const ogs_tai_t *b)
             memcmp(&a->plmn_id, &b->plmn_id, sizeof(ogs_plmn_id_t)) == 0;
 }
 
-/* Whether \p tai is one of the TAIs of \p area: in its TAI list or with a cell of its NCGI TAI list */
-static bool amf_namf_area_has_tai(const ogs_mbs_service_area_t *area, const ogs_tai_t *tai)
+static bool amf_namf_area_lists_tai(const ogs_mbs_service_area_t *area, const ogs_tai_t *tai)
 {
     ogs_tai_t *other = NULL;
-    ogs_ncgi_tai_t *ncgi_tai = NULL;
 
     if (area->tai_list) {
         ogs_list_for_each(area->tai_list, other) {
@@ -2341,58 +2332,87 @@ static bool amf_namf_area_has_tai(const ogs_mbs_service_area_t *area, const ogs_
                 return true;
         }
     }
-    if (area->ncgi_tai_list) {
-        ogs_list_for_each(area->ncgi_tai_list, ncgi_tai) {
-            if (amf_namf_tai_equal(&ncgi_tai->tai, tai))
-                return true;
-        }
-    }
 
     return false;
 }
 
+static bool amf_namf_ncgi_equal(const ogs_ncgi_t *a, const ogs_ncgi_t *b)
+{
+    return a->nr_cell_id && b->nr_cell_id && ogs_strcasecmp(a->nr_cell_id, b->nr_cell_id) == 0 &&
+            memcmp(&a->plmn_id, &b->plmn_id, sizeof(ogs_plmn_id_t)) == 0;
+}
+
+/* Whether \p area has every cell that \p other lists for the TAI \p tai */
+static bool amf_namf_area_has_cells_of(
+        const ogs_mbs_service_area_t *area, const ogs_mbs_service_area_t *other, const ogs_tai_t *tai)
+{
+    ogs_ncgi_tai_t *wanted = NULL, *held = NULL;
+    ogs_ncgi_t *cell = NULL, *candidate = NULL;
+
+    if (!other->ncgi_tai_list)
+        return true;
+
+    ogs_list_for_each(other->ncgi_tai_list, wanted) {
+        if (!amf_namf_tai_equal(&wanted->tai, tai))
+            continue;
+        ogs_list_for_each(&wanted->cell_list, cell) {
+            bool found = false;
+
+            if (area->ncgi_tai_list) {
+                ogs_list_for_each(area->ncgi_tai_list, held)
+                    ogs_list_for_each(&held->cell_list, candidate)
+                        if (amf_namf_ncgi_equal(candidate, cell))
+                            found = true;
+            }
+            if (!found)
+                return false;
+        }
+    }
+
+    return true;
+}
+
+/* Whether the part of the tracking area \p tai in \p a is the one in \p b: the whole of it, when the TAI list has it, or
+ * the cells given with it */
+static bool amf_namf_areas_agree_on_tai(
+        const ogs_mbs_service_area_t *a, const ogs_mbs_service_area_t *b, const ogs_tai_t *tai)
+{
+    if (amf_namf_area_lists_tai(a, tai) || amf_namf_area_lists_tai(b, tai))
+        return amf_namf_area_lists_tai(a, tai) && amf_namf_area_lists_tai(b, tai);
+
+    return amf_namf_area_has_cells_of(a, b, tai) && amf_namf_area_has_cells_of(b, a, tai);
+}
+
 /*
- * Whether the change of the MBS service area from \p old_area to \p new_area affects \p gnb: it serves a TAI that is in
- * one of them and not in the other (TAIs of the TAI list and of the NCGI TAI list alike). When either area names no TAI
- * the change cannot be told by TAI and every node is taken to be affected: matching of the cells themselves is not
- * implemented.
+ * Whether the change of the MBS service area from \p old_area to \p new_area affects \p gnb: the part of a tracking area
+ * that it serves is not the same in both. The AMF does not look at which gNB has each cell.
  */
 static bool amf_namf_gnb_affected_by_area_change(const amf_gnb_t *gnb,
         const ogs_mbs_service_area_t *old_area, const ogs_mbs_service_area_t *new_area)
 {
+    const ogs_mbs_service_area_t *areas[] = { old_area, new_area };
     ogs_tai_t *tai = NULL;
     ogs_ncgi_tai_t *ncgi_tai = NULL;
+    int i;
 
     /* A change of the NR NTN Intended Service Areas is for every NG-RAN node that takes the session (TS 38.413 V19.4.0
      * clause 8.17.2.2: "the NG-RAN node shall, if supported, update the intended service area information") */
     if (!ogs_mbs_service_area_intended_equal(old_area, new_area))
         return true;
 
-    if (!amf_namf_area_names_tais(old_area) || !amf_namf_area_names_tais(new_area))
-        return true;
-
-    if (new_area->tai_list) {
-        ogs_list_for_each(new_area->tai_list, tai) {
-            if (!amf_namf_area_has_tai(old_area, tai) && amf_namf_gnb_serves_tai(gnb, tai))
-                return true;
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(areas); i++) {
+        if (areas[i]->tai_list) {
+            ogs_list_for_each(areas[i]->tai_list, tai) {
+                if (amf_namf_gnb_serves_tai(gnb, tai) && !amf_namf_areas_agree_on_tai(old_area, new_area, tai))
+                    return true;
+            }
         }
-    }
-    if (new_area->ncgi_tai_list) {
-        ogs_list_for_each(new_area->ncgi_tai_list, ncgi_tai) {
-            if (!amf_namf_area_has_tai(old_area, &ncgi_tai->tai) && amf_namf_gnb_serves_tai(gnb, &ncgi_tai->tai))
-                return true;
-        }
-    }
-    if (old_area->tai_list) {
-        ogs_list_for_each(old_area->tai_list, tai) {
-            if (!amf_namf_area_has_tai(new_area, tai) && amf_namf_gnb_serves_tai(gnb, tai))
-                return true;
-        }
-    }
-    if (old_area->ncgi_tai_list) {
-        ogs_list_for_each(old_area->ncgi_tai_list, ncgi_tai) {
-            if (!amf_namf_area_has_tai(new_area, &ncgi_tai->tai) && amf_namf_gnb_serves_tai(gnb, &ncgi_tai->tai))
-                return true;
+        if (areas[i]->ncgi_tai_list) {
+            ogs_list_for_each(areas[i]->ncgi_tai_list, ncgi_tai) {
+                if (amf_namf_gnb_serves_tai(gnb, &ncgi_tai->tai) &&
+                        !amf_namf_areas_agree_on_tai(old_area, new_area, &ncgi_tai->tai))
+                    return true;
+            }
         }
     }
 
