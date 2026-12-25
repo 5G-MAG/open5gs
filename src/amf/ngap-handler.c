@@ -22,7 +22,6 @@
 #include "sbi-path.h"
 #include "nas-path.h"
 #include "namf-handler.h"
-#include "nmbsmf-build.h"
 
 static bool maximum_number_of_gnbs_is_reached(void)
 {
@@ -6041,11 +6040,11 @@ void ngap_handle_distribution_setup_request(
         if (!mc_ctx) {
             ngap_send_distribution_setup_failure(
                     gnb, &tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+        } else if (mc_ctx->updating) {
+            /* A repeated request: the setup under way answers it */
+            ogs_warn("DISTRIBUTION SETUP REQUEST: the setup of the node is under way");
         } else {
-            int rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
-                    OpenAPI_service_name_nmbsmf_mbssession, NULL,
-                    amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL);
-            ogs_expect(rv == OGS_OK);
+            amf_mbs_multicast_gnb_context_update(mc_ctx);
         }
     }
 
@@ -6114,35 +6113,18 @@ void ngap_handle_distribution_release_request(
 
     mc_ctx = amf_mbs_multicast_gnb_context_find(&tmgi,
             MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, gnb);
-    if (mc_ctx && mc_ctx->leaving) {
+    if (!mc_ctx) {
+        ngap_send_distribution_release_response(gnb, &tmgi,
+                MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0);
+    } else if (mc_ctx->leaving || mc_ctx->release_requested) {
         ogs_warn("DISTRIBUTION RELEASE REQUEST: the release of the node is under way");
-        ogs_free(tmgi.mbs_service_id);
-        return;
-    }
-    if (mc_ctx && mc_ctx->established && amf_mbs_multicast_gnb_context_is_last(mc_ctx)) {
-        /* Step 3, TS 23.247 V19.3.0 clause 7.2.2.4: "If it is the last RAN node controlled by the AMF serving the
-         * multicast MBS session identified by the MBS Session ID or both the MBS Session ID and Area Session ID (if
-         * exists), the leave indication is included." The node is answered after the MB-SMF (steps 5 to 7). */
-        int rv;
-
-        mc_ctx->leaving = true;
+    } else {
+        /* TS 38.413 V19.4.0 clause 8.18.2.2: "the AMF shall send the DISTRIBUTION RELEASE RESPONSE message after
+         * successfully removing the corresponding NG-U resource for the MBS session." The NG-U resource is the
+         * information of the node in the context of the session (TS 23.247 V19.3.0 clause 7.2.2.4 step 6). */
         mc_ctx->gnb_id = gnb->id;
-        rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
-                OpenAPI_service_name_nmbsmf_mbssession, NULL,
-                amf_nmbsmf_mbs_session_build_context_update, mc_ctx, NULL);
-        ogs_expect(rv == OGS_OK);
-        ogs_free(tmgi.mbs_service_id);
-        return;
+        amf_mbs_multicast_gnb_context_leave(mc_ctx);
     }
-
-    /* TS 38.413 V19.4.0 clause 8.18.2.2: "the AMF shall send the DISTRIBUTION RELEASE RESPONSE message after successfully
-     * removing the corresponding NG-U resource for the MBS session." The NG-U resource is the information of the
-     * node in the context of the session (TS 23.247 V19.3.0 clause 7.2.2.4 step 6). */
-    amf_mbs_multicast_gnb_context_release(&tmgi,
-            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, gnb);
-
-    ngap_send_distribution_release_response(gnb, &tmgi,
-            MBS_AreaSessionID ? true : false, MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0);
 
     ogs_free(tmgi.mbs_service_id);
 }

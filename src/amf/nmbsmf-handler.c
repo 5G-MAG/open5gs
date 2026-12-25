@@ -28,6 +28,8 @@ void amf_nmbsmf_mbs_session_handle_context_update(
     ogs_assert(mc_ctx);
     ogs_assert(message);
 
+    mc_ctx->updating = false;
+
     if (mc_ctx->leaving) {
         /* TS 23.247 V19.3.0 clause 7.2.2.4 steps 5 to 7; the release has no failure message to the node */
         if (message->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT &&
@@ -70,9 +72,7 @@ void amf_nmbsmf_mbs_session_handle_context_update(
             ogs_error("MBS Multicast gNB Context[%s]: ContextUpdate response has no n2MbsSmInfo, "
                     "cannot send a conformant DISTRIBUTION SETUP RESPONSE (transfer IE is "
                     "mandatory, TS 38.413 V18.10.0 table 9.2.17.2)", mc_ctx->tmgi.mbs_service_id);
-            ngap_send_distribution_setup_failure(
-                    gnb, &mc_ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
-            amf_mbs_multicast_gnb_context_remove(mc_ctx);
+            amf_mbs_multicast_gnb_context_fail_update(mc_ctx);
             return;
         }
 
@@ -82,9 +82,7 @@ void amf_nmbsmf_mbs_session_handle_context_update(
             ogs_error("MBS Multicast gNB Context[%s]: n2MbsSmInfo present but its content-id[%s] "
                     "was not found in the multipart response", mc_ctx->tmgi.mbs_service_id,
                     n2_mbs_sm_info->ngap_data->content_id);
-            ngap_send_distribution_setup_failure(
-                    gnb, &mc_ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
-            amf_mbs_multicast_gnb_context_remove(mc_ctx);
+            amf_mbs_multicast_gnb_context_fail_update(mc_ctx);
             return;
         }
 
@@ -94,11 +92,14 @@ void amf_nmbsmf_mbs_session_handle_context_update(
         ngap_send_distribution_setup_response(
                 gnb, &mc_ctx->tmgi,
                 mc_ctx->has_area_session_id, mc_ctx->area_session_id, transfer_pkbuf);
+
+        if (mc_ctx->release_requested) {
+            mc_ctx->release_requested = false;
+            amf_mbs_multicast_gnb_context_leave(mc_ctx);
+        }
     } else {
         ogs_error("MBS Multicast gNB Context[%s]: ContextUpdate failed [%d]",
                 mc_ctx->tmgi.mbs_service_id, message->res_status);
-        ngap_send_distribution_setup_failure(
-                gnb, &mc_ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
-        amf_mbs_multicast_gnb_context_remove(mc_ctx);
+        amf_mbs_multicast_gnb_context_fail_update(mc_ctx);
     }
 }

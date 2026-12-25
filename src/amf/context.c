@@ -19,6 +19,7 @@
 #include <inttypes.h>
 
 #include "ngap-path.h"
+#include "nmbsmf-build.h"
 #include "sbi-path.h"
 
 static amf_context_t self;
@@ -4057,7 +4058,7 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     // Setup Request for the same (session, gNB, area) must not leak a second pool slot. The node that connects
     // anew sets the session up again over its new association.
     ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb);
-    if (ctx && ctx->leaving) {
+    if (ctx && (ctx->leaving || ctx->release_requested)) {
         ogs_error("MBS Multicast gNB Context[%s]: the node is still leaving the shared delivery",
                 tmgi->mbs_service_id);
         return NULL;
@@ -4094,22 +4095,35 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     return ctx;
 }
 
-bool amf_mbs_multicast_gnb_context_release(
-        const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, const amf_gnb_t *gnb)
+void amf_mbs_multicast_gnb_context_update(amf_mbs_multicast_gnb_context_t *ctx)
 {
-    amf_mbs_multicast_gnb_context_t *ctx = NULL;
+    int rv;
 
-    ogs_assert(tmgi);
-    ogs_assert(gnb);
+    ogs_assert(ctx);
 
-    if (!tmgi->mbs_service_id)
-        return false;
-    ctx = amf_mbs_multicast_gnb_context_find(tmgi, has_area_session_id, area_session_id, gnb);
-    if (!ctx)
-        return false;
+    ctx->updating = true;
+    rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
+            OpenAPI_service_name_nmbsmf_mbssession, NULL,
+            amf_nmbsmf_mbs_session_build_context_update, ctx, NULL);
+    ogs_expect(rv == OGS_OK);
+}
 
-    amf_mbs_multicast_gnb_context_remove(ctx);
-    return true;
+void amf_mbs_multicast_gnb_context_leave(amf_mbs_multicast_gnb_context_t *ctx)
+{
+    ogs_assert(ctx);
+
+    if (ctx->updating) {
+        ctx->release_requested = true;
+        return;
+    }
+
+    if (amf_mbs_multicast_gnb_context_is_last(ctx)) {
+        ctx->leaving = true;
+        amf_mbs_multicast_gnb_context_update(ctx);
+        return;
+    }
+
+    amf_mbs_multicast_gnb_context_end_release(ctx);
 }
 
 /* TS 23.247 V19.3.0 clause 7.2.2.4: "If it is the last RAN node controlled by the AMF serving the multicast MBS session
@@ -4136,7 +4150,8 @@ bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t
  * The setup of the shared delivery of a Multicast session cannot go on (no Nmbsmf_MBSSession producer, no answer):
  * the gNB that asked is told with a DISTRIBUTION SETUP FAILURE, TS 38.413 clause 8.18.1.3 ("the AMF shall respond with
  * the DISTRIBUTION SETUP FAILURE message to the NG-RAN node with an appropriate cause value."), and the record goes.
- * A release has no failure message (TS 38.413 V19.4.0 clause 8.18.2.3: "Not applicable."): it is answered all the same.
+ * A release has no failure message (TS 38.413 V19.4.0 clause 8.18.2.3: "Not applicable."): it is answered all the same,
+ * also the one that waited for the setup.
  */
 void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *ctx)
 {
@@ -4156,7 +4171,10 @@ void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *
     else
         ogs_warn("MBS Multicast gNB Context: gNB already gone, no Distribution Setup Failure sent");
 
-    amf_mbs_multicast_gnb_context_remove(ctx);
+    if (ctx->release_requested)
+        amf_mbs_multicast_gnb_context_end_release(ctx);
+    else
+        amf_mbs_multicast_gnb_context_remove(ctx);
 }
 
 /* The AMF removes the information of the RAN node and answers it (steps 6 and 7 of TS 23.247 V19.3.0 clause 7.2.2.4) */
@@ -4192,10 +4210,8 @@ void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx)
     if (ctx->tmgi.expiration_time)
         ogs_free(ctx->tmgi.expiration_time);
 
-    // Same pattern as amf_sess_remove()'s own "Free SBI object memory" step.
-    if (ogs_list_count(&ctx->sbi.xact_list))
-        ogs_error("MBS Multicast gNB Context transaction [%d]",
-                ogs_list_count(&ctx->sbi.xact_list));
+    /* An answer to a transaction of the entry has nothing to act on any more */
+    ogs_sbi_xact_remove_all(&ctx->sbi);
     ogs_sbi_object_free(&ctx->sbi);
 
     ogs_pool_id_free(&amf_mbs_multicast_gnb_context_pool, ctx);
