@@ -1852,6 +1852,44 @@ upf_mbs_sess_t *upf_mbs_sess_find_by_smf_n4mb_f_seid(ogs_pfcp_f_seid_t *f_seid)
         uint64_t seid;
         ogs_ip_t ip;
     } key;
+/*
+ * The (MB-)SMF that takes the PFCP session over gives its CP F-SEID: the keys the session is found by follow. False, with the session as it
+ * was, when the F-SEID has no address or is the one of another session.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+bool upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, ogs_pfcp_f_seid_t *f_seid)
+{
+    struct {
+        uint64_t seid;
+        ogs_ip_t ip;
+    } key;
+    void *other;
+
+    ogs_assert(sess);
+    ogs_assert(f_seid);
+
+    memset(&key, 0, sizeof(key));
+    key.seid = f_seid->seid;
+    if (ogs_pfcp_f_seid_to_ip(f_seid, &key.ip) != OGS_OK)
+        return false;
+
+    other = ogs_hash_get(self.smf_n4_f_seid_hash, &key, sizeof(key));
+    if (other && other != sess)
+        return false;
+
+    ogs_hash_set(self.smf_n4_seid_hash, &sess->smf_n4_f_seid.seid, sizeof(sess->smf_n4_f_seid.seid), NULL);
+    ogs_hash_set(self.smf_n4_f_seid_hash, &sess->smf_n4_f_seid, sizeof(sess->smf_n4_f_seid), NULL);
+
+    memset(&sess->smf_n4_f_seid, 0, sizeof(sess->smf_n4_f_seid));
+    sess->smf_n4_f_seid.seid = key.seid;
+    sess->smf_n4_f_seid.ip = key.ip;
+
+    ogs_hash_set(self.smf_n4_f_seid_hash, &sess->smf_n4_f_seid, sizeof(sess->smf_n4_f_seid), sess);
+    ogs_hash_set(self.smf_n4_seid_hash, &sess->smf_n4_f_seid.seid, sizeof(sess->smf_n4_f_seid.seid), sess);
+
+    return true;
+}
+
 
     ogs_assert(f_seid);
     ogs_assert(OGS_OK == ogs_pfcp_f_seid_to_ip(f_seid, &key.ip));

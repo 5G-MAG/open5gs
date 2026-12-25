@@ -34,6 +34,17 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
 ogs_pkbuf_t *ogs_pfcp_up_build_association_setup_request(uint8_t type);
 ogs_pkbuf_t *ogs_pfcp_up_build_association_setup_response(uint8_t type,
         uint8_t cause);
+ogs_pkbuf_t *ogs_pfcp_up_build_association_update_response(uint8_t type,
+        uint8_t cause);
+ogs_pkbuf_t *ogs_pfcp_up_build_association_release_response(uint8_t type,
+        uint8_t cause);
+
+/*
+ * The Session Report Request that moves a PFCP session to another (MB-)SMF of the SMF set: the Report Type UISR, the CP F-SEID that the
+ * previous SMF assigned, and the SMF Change Reason (0: none; the bits MPSNR 1, MPSSF 2, MPSAI 4 of the IE).
+ */
+ogs_pkbuf_t *ogs_pfcp_up_build_session_report_request_move(uint8_t type,
+        const ogs_pfcp_f_seid_t *old_cp_f_seid, uint8_t smf_change_reason);
 
 void ogs_pfcp_pdrbuf_init(void);
 void ogs_pfcp_pdrbuf_clear(void);

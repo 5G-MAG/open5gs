@@ -38,7 +38,11 @@ static const char *test_config =
     "    client:\n"
     "      upf:\n"
     "        - address: 127.0.0.7\n"
-    "    smf_set_id: mbsmfset1.example.org\n";
+    "    smf_set_id: mbsmfset1.example.org\n"
+    "    alternative_smf:\n"
+    "      - address: 127.0.0.5\n"
+    "        preferred: true\n"
+    "      - address: 127.0.0.6\n";
 
 static int setup(void)
 {
@@ -172,6 +176,33 @@ static void test_f4e4819d6d48_an_mb_smf_in_no_set_gives_no_smf_set_id_and_no_mpa
     ogs_pfcp_self()->cp_function_features.octet5 = saved_features;
 }
 
+/*
+ * The (MB-)SMF gives the alternative PFCP entities of its set in the association messages, one Alternative SMF IP Address IE for each, and the PPE
+ * flag (bit 3 of the octet 5) of a preferred one (the configuration, pfcp.alternative_smf).
+ *
+ * TS 29.244 V19.6.0 clause 5.22.3: “The SMF may also provide a list of alternative IP addresses of PFCP entities pertaining to the same SMF in the Alternative SMF IP Address IE in the PFCP Association Setup Request message and in the subsequent PFCP Association Update Request messages.”
+ */
+static void test_f4e4819d6d48_the_alternative_pfcp_entities_are_given_in_the_association_request(void)
+{
+    ogs_pfcp_message_t *request;
+
+    CHECK(ogs_pfcp_self()->num_of_alternative_smf == 2);
+
+    request = parsed(ogs_pfcp_cp_build_association_setup_request(OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE),
+            OGS_PFCP_ASSOCIATION_SETUP_REQUEST_TYPE);
+    CHECK(request != NULL);
+    if (request) {
+        const ogs_pfcp_tlv_alternative_smf_ip_address_t *alt = request->pfcp_association_setup_request.alternative_smf_ip_address;
+        const uint8_t first[] = { 0x06, 127, 0, 0, 5 };         /* PPE and V4 */
+        const uint8_t second[] = { 0x02, 127, 0, 0, 6 };        /* V4 */
+
+        CHECK(alt[0].presence && alt[0].len == sizeof(first) && memcmp(alt[0].data, first, sizeof(first)) == 0);
+        CHECK(alt[1].presence && alt[1].len == sizeof(second) && memcmp(alt[1].data, second, sizeof(second)) == 0);
+        CHECK(!alt[2].presence);
+        ogs_pfcp_message_free(request);
+    }
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -182,6 +213,7 @@ int main(void)
     test_f4e4819d6d48_an_mb_smf_in_a_set_gives_its_smf_set_id_and_the_mpas_feature();
     test_4363529bb324_a_combined_smf_mb_smf_in_a_set_gives_it_in_the_association_response_too();
     test_f4e4819d6d48_an_mb_smf_in_no_set_gives_no_smf_set_id_and_no_mpas();
+    test_f4e4819d6d48_the_alternative_pfcp_entities_are_given_in_the_association_request();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

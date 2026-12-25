@@ -148,6 +148,18 @@ bool ogs_pfcp_cp_handle_association_setup_response(
  * The association keeps what the CP function says of the (MB-)SMF set it is in, to find the other associations of the set.
  * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
  */
+static void store_smf_set_id(ogs_pfcp_node_t *node, const ogs_pfcp_tlv_smf_set_id_t *smf_set_id)
+{
+    memset(node->smf_set_id, 0, sizeof(node->smf_set_id));
+    if (smf_set_id->presence && smf_set_id->data &&
+            smf_set_id->len > 1 &&              /* a spare octet, then the FQDN */
+            smf_set_id->len - 1 < sizeof(node->smf_set_id)) {
+        if (ogs_fqdn_parse(node->smf_set_id,
+                (const char *)smf_set_id->data + 1, smf_set_id->len - 1) < 0)
+            memset(node->smf_set_id, 0, sizeof(node->smf_set_id));
+    }
+}
+
 static void store_cp_function_set(ogs_pfcp_node_t *node,
         const ogs_pfcp_tlv_cp_function_features_t *features,
         const ogs_pfcp_tlv_smf_set_id_t *smf_set_id)
@@ -158,13 +170,51 @@ static void store_cp_function_set(ogs_pfcp_node_t *node,
     if (features->presence)
         node->cp_function_features.octet5 = features->u8;
 
-    memset(node->smf_set_id, 0, sizeof(node->smf_set_id));
-    if (smf_set_id->presence && smf_set_id->data &&
-            smf_set_id->len > 1 &&              /* a spare octet, then the FQDN */
-            smf_set_id->len - 1 < sizeof(node->smf_set_id)) {
-        if (ogs_fqdn_parse(node->smf_set_id,
-                (const char *)smf_set_id->data + 1, smf_set_id->len - 1) < 0)
-            memset(node->smf_set_id, 0, sizeof(node->smf_set_id));
+    store_smf_set_id(node, smf_set_id);
+}
+
+/*
+ * The association keeps the alternative PFCP entities of the (MB-)SMF: each Alternative SMF IP Address IE has an IPv4 and/or an IPv6 address
+ * and the PPE flag (a preferred entity) for both. The list that the CP function gives replaces the one it gave before.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.129.
+ */
+static void store_alternative_smf(ogs_pfcp_node_t *node,
+        const ogs_pfcp_tlv_alternative_smf_ip_address_t *ies, int num)
+{
+    int i;
+
+    ogs_assert(node);
+
+    node->num_of_alt_smf = 0;
+    for (i = 0; i < num; i++) {
+        const uint8_t *d = ies[i].data;
+        bool v6, v4, ppe;
+        int pos = 1;
+
+        if (!ies[i].presence || !d || ies[i].len < 1)
+            continue;
+        v6 = d[0] & 0x01;
+        v4 = d[0] & 0x02;
+        ppe = d[0] & 0x04;
+
+        if (v4 && ies[i].len >= pos + OGS_IPV4_LEN && node->num_of_alt_smf < OGS_PFCP_MAX_ALT_SMF) {
+            memset(&node->alt_smf[node->num_of_alt_smf], 0, sizeof(node->alt_smf[0]));
+            node->alt_smf[node->num_of_alt_smf].ip.ipv4 = 1;
+            node->alt_smf[node->num_of_alt_smf].ip.len = OGS_IPV4_LEN;
+            memcpy(&node->alt_smf[node->num_of_alt_smf].ip.addr, d + pos, OGS_IPV4_LEN);
+            node->alt_smf[node->num_of_alt_smf].ppe = ppe;
+            node->num_of_alt_smf++;
+        }
+        if (v4)
+            pos += OGS_IPV4_LEN;
+        if (v6 && ies[i].len >= pos + OGS_IPV6_LEN && node->num_of_alt_smf < OGS_PFCP_MAX_ALT_SMF) {
+            memset(&node->alt_smf[node->num_of_alt_smf], 0, sizeof(node->alt_smf[0]));
+            node->alt_smf[node->num_of_alt_smf].ip.ipv6 = 1;
+            node->alt_smf[node->num_of_alt_smf].ip.len = OGS_IPV6_LEN;
+            memcpy(node->alt_smf[node->num_of_alt_smf].ip.addr6, d + pos, OGS_IPV6_LEN);
+            node->alt_smf[node->num_of_alt_smf].ppe = ppe;
+            node->num_of_alt_smf++;
+        }
     }
 }
 
@@ -177,6 +227,7 @@ bool ogs_pfcp_up_handle_association_setup_request(
             xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
 
     store_cp_function_set(node, &req->cp_function_features, &req->smf_set_id);
+    store_alternative_smf(node, req->alternative_smf_ip_address, OGS_ARRAY_SIZE(req->alternative_smf_ip_address));
 
     if (req->cp_function_features.presence) {
         ogs_pfcp_self()->cp_function_features.octet5 =
@@ -194,12 +245,45 @@ bool ogs_pfcp_up_handle_association_setup_response(
     ogs_pfcp_xact_commit(xact);
 
     store_cp_function_set(node, &rsp->cp_function_features, &rsp->smf_set_id);
+    store_alternative_smf(node, &rsp->alternative_smf_ip_address, 1);
 
     if (rsp->cp_function_features.presence) {
         ogs_pfcp_self()->cp_function_features.octet5 =
             rsp->cp_function_features.u8;
     }
 
+    return true;
+}
+
+/*
+ * An SMF of a set moves its SMF Set ID, or gives its alternative PFCP entities, in a PFCP Association Update Request: the PFCP sessions it
+ * serves stay, and the new SMF Set ID is the one that the UP function uses from then on to reselect an SMF for them. What the request
+ * does not give is kept as it was.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+bool ogs_pfcp_up_handle_association_update_request(
+        ogs_pfcp_node_t *node, ogs_pfcp_xact_t *xact,
+        ogs_pfcp_association_update_request_t *req)
+{
+    int i;
+    bool has_alternatives = false;
+
+    ogs_assert(node);
+    ogs_assert(xact);
+
+    if (req->cp_function_features.presence)
+        node->cp_function_features.octet5 = req->cp_function_features.u8;
+
+    if (req->smf_set_id.presence)
+        store_smf_set_id(node, &req->smf_set_id);
+
+    for (i = 0; i < OGS_ARRAY_SIZE(req->alternative_smf_ip_address); i++)
+        if (req->alternative_smf_ip_address[i].presence)
+            has_alternatives = true;
+    if (has_alternatives)
+        store_alternative_smf(node, req->alternative_smf_ip_address, OGS_ARRAY_SIZE(req->alternative_smf_ip_address));
+
+    ogs_pfcp_up_send_association_update_response(xact, OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
     return true;
 }
 

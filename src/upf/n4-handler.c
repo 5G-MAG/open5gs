@@ -22,6 +22,7 @@
 #include "gtp-path.h"
 #include "qos-monitoring.h"
 #include "mbs-n19mb.h"
+#include "smf-set.h"
 #include "n4-handler.h"
 
 /* Create SRR and Update SRR: start or change the QoS monitoring of a QoS flow (TS 29.244 V19.6.0 clause 5.39.2) */
@@ -618,5 +619,8 @@ void upf_n4_handle_session_report_response(
     } else {
         upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_SM_N4SESSIONREPORTSUCC);
     }
+
+    /* the (MB-)SMF that took the PFCP session over from another one of its set gives the CP F-SEID it assigned: the session is controlled by it */
+    upf_smf_set_session_taken_over(sess, xact->node, rsp);
 
 }

@@ -64,6 +64,12 @@ typedef struct ogs_pfcp_context_s {
     ogs_pfcp_cp_function_features_t cp_function_features;
     /* FQDN of the (MB-)SMF set this CP function belongs to; empty when it is in no set */
     char            smf_set_id[OGS_MAX_FQDN_LEN];
+    /* The alternative PFCP entities of this CP function (pfcp.alternative_smf of the configuration), given in its association messages */
+    struct {
+        ogs_ip_t    ip;
+        bool        ppe;
+    } alternative_smf[8];
+    int             num_of_alternative_smf;
     /* UP Function Features */
     ogs_pfcp_up_function_features_t up_function_features;
     int up_function_features_len;
@@ -135,6 +141,14 @@ typedef struct ogs_pfcp_node_s {
     /* What the peer CP function said in its association messages (TS 29.244 clause 5.22) */
     ogs_pfcp_cp_function_features_t cp_function_features;
     char            smf_set_id[OGS_MAX_FQDN_LEN];   /* empty: none given */
+
+    /* The alternative SMFs (PFCP entities) the CP function gave in the Alternative SMF IP Address IEs of its association messages */
+#define OGS_PFCP_MAX_ALT_SMF 8
+    struct {
+        ogs_ip_t    ip;
+        bool        ppe;                        /* Preferred PFCP Entity */
+    } alt_smf[OGS_PFCP_MAX_ALT_SMF];
+    int             num_of_alt_smf;
 } ogs_pfcp_node_t;
 
 typedef enum {

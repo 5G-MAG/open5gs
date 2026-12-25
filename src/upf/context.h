@@ -310,6 +310,7 @@ upf_mbs_sess_t *upf_mbs_sess_find_by_ipv6(uint32_t *addr6);
 void upf_mbs_sess_set_ssm(upf_mbs_sess_t *mbs_sess);
 bool upf_mbs_sess_same_group(const upf_mbs_sess_t *mbs_sess, int ip_version, const uint8_t *dst);
 void upf_mbs_sess_set_llssm(upf_mbs_sess_t *mbs_sess);
+bool upf_sess_set_smf_n4_f_seid(upf_sess_t *sess, ogs_pfcp_f_seid_t *f_seid);
 void upf_mbs_sess_remove(upf_mbs_sess_t *upf_mbs_sess);
 
 #ifdef __cplusplus

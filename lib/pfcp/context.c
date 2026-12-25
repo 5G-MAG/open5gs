@@ -775,6 +775,49 @@ int ogs_pfcp_context_parse_config(const char *local, const char *remote)
                                     sizeof(self.smf_set_id));
                             /* the SMFs of a set have an association each */
                             self.cp_function_features.mpas = 1;
+                        } else if (!strcmp(pfcp_key, "alternative_smf")) {
+                            /* a list of the alternative PFCP entities of this (MB-)SMF: address, and preferred (the PPE flag) */
+                            ogs_yaml_iter_t alt_array, alt_iter;
+
+                            ogs_yaml_iter_recurse(&pfcp_iter, &alt_array);
+                            do {
+                                const char *address = NULL;
+                                bool preferred = false;
+                                ogs_sockaddr_t *addr = NULL;
+
+                                OGS_YAML_ARRAY_NEXT(&alt_array, &alt_iter);
+                                while (ogs_yaml_iter_next(&alt_iter)) {
+                                    const char *k = ogs_yaml_iter_key(&alt_iter);
+
+                                    ogs_assert(k);
+                                    if (!strcmp(k, "address"))
+                                        address = ogs_yaml_iter_value(&alt_iter);
+                                    else if (!strcmp(k, "preferred"))
+                                        preferred = ogs_yaml_iter_bool(&alt_iter);
+                                    else
+                                        ogs_warn("unknown key `%s` in pfcp.alternative_smf", k);
+                                }
+                                if (!address ||
+                                        self.num_of_alternative_smf >= OGS_ARRAY_SIZE(self.alternative_smf) ||
+                                        ogs_getaddrinfo(&addr, AF_UNSPEC, address, 0, 0) != OGS_OK) {
+                                    ogs_error("Invalid pfcp.alternative_smf");
+                                    return OGS_ERROR;
+                                }
+                                memset(&self.alternative_smf[self.num_of_alternative_smf], 0, sizeof(self.alternative_smf[0]));
+                                if (addr->ogs_sa_family == AF_INET) {
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.ipv4 = 1;
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.len = OGS_IPV4_LEN;
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.addr = addr->sin.sin_addr.s_addr;
+                                } else {
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.ipv6 = 1;
+                                    self.alternative_smf[self.num_of_alternative_smf].ip.len = OGS_IPV6_LEN;
+                                    memcpy(self.alternative_smf[self.num_of_alternative_smf].ip.addr6,
+                                            &addr->sin6.sin6_addr, OGS_IPV6_LEN);
+                                }
+                                self.alternative_smf[self.num_of_alternative_smf].ppe = preferred;
+                                self.num_of_alternative_smf++;
+                                ogs_freeaddrinfo(addr);
+                            } while (ogs_yaml_iter_type(&alt_array) == YAML_SEQUENCE_NODE);
                         } else
                             ogs_warn("unknown key `%s`", pfcp_key);
                     }

@@ -92,6 +92,30 @@ static void build_smf_set_id(ogs_pfcp_tlv_smf_set_id_t *ie, uint8_t *buf)
     ie->len = 1 + ogs_fqdn_build((char *)&buf[1], fqdn, strlen(fqdn));
 }
 
+/*
+ * The alternative PFCP entities of the (MB-)SMF, one Alternative SMF IP Address IE each, with the PPE flag of a preferred one.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.22.3.
+ */
+static void build_alternative_smf(ogs_pfcp_tlv_alternative_smf_ip_address_t *ies, int max, uint8_t buf[][1 + OGS_IPV6_LEN])
+{
+    int i;
+
+    for (i = 0; i < ogs_pfcp_self()->num_of_alternative_smf && i < max; i++) {
+        const ogs_ip_t *ip = &ogs_pfcp_self()->alternative_smf[i].ip;
+
+        buf[i][0] = (ogs_pfcp_self()->alternative_smf[i].ppe ? 0x04 : 0) | (ip->ipv4 ? 0x02 : 0x01);
+        if (ip->ipv4) {
+            memcpy(&buf[i][1], &ip->addr, OGS_IPV4_LEN);
+            ies[i].len = 1 + OGS_IPV4_LEN;
+        } else {
+            memcpy(&buf[i][1], ip->addr6, OGS_IPV6_LEN);
+            ies[i].len = 1 + OGS_IPV6_LEN;
+        }
+        ies[i].presence = 1;
+        ies[i].data = buf[i];
+    }
+}
+
 ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
 {
     ogs_pfcp_message_t *pfcp_message = NULL;
@@ -100,6 +124,7 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
 
     ogs_pfcp_node_id_t node_id;
     uint8_t smf_set_id[OGS_MAX_FQDN_LEN + 1];
+    uint8_t alternative_smf[8][1 + OGS_IPV6_LEN];
     int node_id_len = 0, rv;
 
     ogs_debug("Association Setup Request");
@@ -128,6 +153,7 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_request(uint8_t type)
     req->cp_function_features.presence = 1;
     req->cp_function_features.u8 = ogs_pfcp_self()->cp_function_features.octet5;
 
+    build_alternative_smf(req->alternative_smf_ip_address, OGS_ARRAY_SIZE(req->alternative_smf_ip_address), alternative_smf);
     build_smf_set_id(&req->smf_set_id, smf_set_id);
 
     pfcp_message->h.type = type;
@@ -148,6 +174,7 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
 
     ogs_pfcp_node_id_t node_id;
     uint8_t smf_set_id[OGS_MAX_FQDN_LEN + 1];
+    uint8_t alternative_smf[1][1 + OGS_IPV6_LEN];
     int node_id_len = 0, rv;
 
     ogs_debug("Association Setup Response");
@@ -179,12 +206,164 @@ ogs_pkbuf_t *ogs_pfcp_cp_build_association_setup_response(uint8_t type,
     rsp->cp_function_features.presence = 1;
     rsp->cp_function_features.u8 = ogs_pfcp_self()->cp_function_features.octet5;
 
+    /* the response of the Association Setup Response has the room for one of them */
+    build_alternative_smf(&rsp->alternative_smf_ip_address, 1, alternative_smf);
     build_smf_set_id(&rsp->smf_set_id, smf_set_id);
 
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
 
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+ogs_pkbuf_t *ogs_pfcp_up_build_association_update_response(uint8_t type,
+        uint8_t cause)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_association_update_response_t *rsp = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_pfcp_node_id_t node_id;
+    int node_id_len = 0, rv;
+
+    ogs_debug("Association Update Response");
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+
+    rsp = &pfcp_message->pfcp_association_update_response;
+
+    rv = ogs_pfcp_sockaddr_to_node_id(&node_id, &node_id_len);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_pfcp_sockaddr_to_node_id() failed");
+        ogs_free(pfcp_message);
+        return NULL;
+    }
+    rsp->node_id.presence = 1;
+    rsp->node_id.data = &node_id;
+    rsp->node_id.len = node_id_len;
+
+    rsp->cause.presence = 1;
+    rsp->cause.u8 = cause;
+
+    ogs_assert(ogs_pfcp_self()->up_function_features_len);
+    rsp->up_function_features.presence = 1;
+    rsp->up_function_features.data = &ogs_pfcp_self()->up_function_features;
+    rsp->up_function_features.len = ogs_pfcp_self()->up_function_features_len;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+ogs_pkbuf_t *ogs_pfcp_up_build_association_release_response(uint8_t type,
+        uint8_t cause)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_association_release_response_t *rsp = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_pfcp_node_id_t node_id;
+    int node_id_len = 0, rv;
+
+    ogs_debug("Association Release Response");
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+
+    rsp = &pfcp_message->pfcp_association_release_response;
+
+    rv = ogs_pfcp_sockaddr_to_node_id(&node_id, &node_id_len);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_pfcp_sockaddr_to_node_id() failed");
+        ogs_free(pfcp_message);
+        return NULL;
+    }
+    rsp->node_id.presence = 1;
+    rsp->node_id.data = &node_id;
+    rsp->node_id.len = node_id_len;
+
+    rsp->cause.presence = 1;
+    rsp->cause.u8 = cause;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+ogs_pkbuf_t *ogs_pfcp_up_build_session_report_request_move(uint8_t type,
+        const ogs_pfcp_f_seid_t *old_cp_f_seid, uint8_t smf_change_reason)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_report_request_t *req = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_pfcp_report_type_t report_type;
+    ogs_pfcp_f_seid_t f_seid;
+    int f_seid_len = 0;
+
+    ogs_assert(old_cp_f_seid);
+
+    ogs_debug("PFCP session report request that moves the session");
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_report_request;
+
+    /* UISR, as nothing else is reported with the move */
+    report_type.value = 0;
+    report_type.up_initiated_session_request = 1;
+    req->report_type.presence = 1;
+    req->report_type.u8 = report_type.value;
+
+    memset(&f_seid, 0, sizeof(f_seid));
+    f_seid.ipv4 = old_cp_f_seid->ipv4;
+    f_seid.ipv6 = old_cp_f_seid->ipv6;
+    f_seid.seid = htobe64(old_cp_f_seid->seid);
+    f_seid_len = 1 + sizeof(f_seid.seid);
+    if (f_seid.ipv4 && f_seid.ipv6) {
+        f_seid.both.addr = old_cp_f_seid->both.addr;
+        memcpy(f_seid.both.addr6, old_cp_f_seid->both.addr6, OGS_IPV6_LEN);
+        f_seid_len += OGS_IPV4_LEN + OGS_IPV6_LEN;
+    } else if (f_seid.ipv4) {
+        f_seid.addr = old_cp_f_seid->addr;
+        f_seid_len += OGS_IPV4_LEN;
+    } else if (f_seid.ipv6) {
+        memcpy(f_seid.addr6, old_cp_f_seid->addr6, OGS_IPV6_LEN);
+        f_seid_len += OGS_IPV6_LEN;
+    }
+    req->old_cp_f_seid.presence = 1;
+    req->old_cp_f_seid.data = &f_seid;
+    req->old_cp_f_seid.len = f_seid_len;
+
+    if (smf_change_reason) {
+        req->smf_change_reason.presence = 1;
+        req->smf_change_reason.data = &smf_change_reason;
+        req->smf_change_reason.len = 1;
+    }
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
     ogs_free(pfcp_message);
 
     return pkbuf;
