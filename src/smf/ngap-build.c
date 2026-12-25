@@ -1323,6 +1323,24 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
 }
 
+/* A PDU Session Resource Modify Request Transfer that has only the MBS sessions that a Requested MBS container joins and leaves, for the PDU
+ * session \p sess, with none of the QoS flows of the PDU session */
+ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer_mbs(smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+
+    ogs_assert(sess);
+    ogs_assert(mbs_nas_session_info_list);
+
+    memset(&message, 0, sizeof(NGAP_PDUSessionResourceModifyRequestTransfer_t));
+    message.protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer);
+    ogs_assert(message.protocolIEs);
+
+    mbs_session_lists_add(&message, sess, mbs_nas_session_info_list);
+
+    return ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+}
+
 ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
         smf_sess_t *sess, NGAP_Cause_PR group, long cause,
         ogs_list_t *mbs_nas_session_info_list)

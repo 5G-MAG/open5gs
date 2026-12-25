@@ -20275,6 +20275,55 @@ static bool modify_transfer_names_mbs_session(ogs_pkbuf_t *pkbuf)
     return found;
 }
 
+/* Whether a PDU Session Resource Modify Request Transfer names one MBS session in its MBS Session To Release List */
+static bool modify_transfer_releases_mbs_session(ogs_pkbuf_t *pkbuf)
+{
+    NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+    bool found = false;
+    int i;
+
+    if (!pkbuf || ogs_asn_decode(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer,
+                &message, sizeof(message), pkbuf) != OGS_OK)
+        return false;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(message.protocolIEs); i++) {
+        NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = OGS_ASN_LIST_GET(message.protocolIEs, i);
+
+        if (ie->id == NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList && ie->value.choice.MBSSessionToReleaseList &&
+                ie->value.choice.MBSSessionToReleaseList->list.count == 1)
+            found = true;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
+    return found;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.2: "In the N2 SM information, the MBS Session ID and the leave indication are included for
+ * informing the NG-RAN to remove the UE from this MBS session". The leave of A in a request whose QoS operation is rejected:
+ * the REJECT has no N2 SM information, so that the NG-RAN is told apart, of A only and not of the join of B. */
+static void test_leave_of_a_rejected_request_goes_to_the_ran(void)
+{
+    static const uint8_t no_such_flow[] = { 0x3F, 0x00, 0x01, 0x40 };
+    join_fixture_t f;
+
+    join_fixture_init(&f, JOIN_DATA_A_AND_B, true);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
+    smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
+    n1n2_sent_reset();
+    CHECK(mixed_request(f.sess, MBS_JOIN_TMGI_B, MBS_JOIN_TMGI_A, no_such_flow, sizeof(no_such_flow), NULL, 0) == OGS_OK);
+    CHECK(join_answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && !join_answer.has_n2);
+    CHECK(n1n2_sent.count == 1 && !n1n2_sent.n1 && modify_transfer_releases_mbs_session(n1n2_sent.n2));
+    CHECK(!modify_transfer_names_mbs_session(n1n2_sent.n2));
+
+    /* nothing to tell without a leave, nor without user plane */
+    n1n2_sent_reset();
+    CHECK(mixed_request(f.sess, MBS_JOIN_TMGI_B, NULL, no_such_flow, sizeof(no_such_flow), NULL, 0) == OGS_OK);
+    smf_mbs_sess_add_joined_ue(f.mbs_a, f.sess->id);
+    f.sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+    CHECK(mixed_request(f.sess, NULL, MBS_JOIN_TMGI_A, no_such_flow, sizeof(no_such_flow), NULL, 0) == OGS_OK);
+    CHECK(n1n2_sent.count == 0 && ogs_list_empty(&f.mbs_a->joined_sess_list));
+
+    join_fixture_final(&f);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.6, step 12: "For MBS Service Area update, the SMF triggers the PDU Session Modification
  * procedure as defined in TS 23.502 [6] with the following enhancement:" and "Towards the UE, the SMF provides the MBS
  * service area in N1 SM container to the UE."; TS 24.501 V19.8.0 clause 6.3.2.2: "If the SMF wants to update the MBS
@@ -25207,6 +25256,7 @@ int main(void)
     test_syntactically_incorrect_qos_rules_are_treated_as_not_present();
     test_syntactically_incorrect_qos_flow_descriptions_are_treated_as_not_present();
     test_rejected_request_applies_the_leaves_and_no_join();
+    test_leave_of_a_rejected_request_goes_to_the_ran();
     test_mbs_chf_config();
     test_mbs_chf_classify();
     test_2fe696366072_32a08739cb0f_6e8c0ea8475a_7c57cc2607c0_c304b8820fd4_d349ce2aeb3a_d77816e2d1a1_mbs_chf_create_release();

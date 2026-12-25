@@ -815,11 +815,14 @@ static bool mbs_sess_named_before(ogs_list_t *list,
  * 6.4.2.4.1: "If the PDU SESSION MODIFICATION REQUEST message was sent with the Requested MBS container IE included and
  * the MBS operation set to "Leave MBS session", and the UE receives a PDU SESSION MODIFICATION REJECT message, then the UE
  * shall locally leave the multicast MBS session(s) corresponding to the TMGI(s) in the Requested MBS container IE of the
- * PDU SESSION MODIFICATION REQUEST message." */
+ * PDU SESSION MODIFICATION REQUEST message." The REJECT goes without N2 SM information, and the NG-RAN is told apart: TS 23.247
+ * V19.3.0 clause 7.2.2.2: "In the N2 SM information, the MBS Session ID and the leave indication are included for informing the
+ * NG-RAN to remove the UE from this MBS session" */
 void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool joins)
 {
     smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
     smf_mbs_nas_session_info_t *info = NULL;
+    bool left = false;
 
     if (!mbs_list)
         return;
@@ -829,8 +832,10 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
 
         if (!info->accepted)
             continue;
-        if (info->operation == SMF_MBS_NAS_OPERATION_JOIN && !joins)
+        if (info->operation == SMF_MBS_NAS_OPERATION_JOIN && !joins) {
+            info->accepted = false;
             continue;
+        }
         mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&info->tmgi,
                 info->has_area_session_id, info->area_session_id);
         if (!mbs_sess) {
@@ -865,9 +870,20 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
             /* the charging of the PDU session is told of the leave by smf_mbs_sess_remove_joined_ue() (mbs-join.c) */
             smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
             smf_mbs_aoi_left(sess, mbs_sess->tmgi);
+            left = true;
             ogs_info("[%s:%d] MBS Session[%d]: left",
                     smf_ue->supi, sess->psi, mbs_sess->index);
         }
+    }
+
+    if (left && !joins && sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED) {
+        smf_n1_n2_message_transfer_param_t param;
+
+        memset(&param, 0, sizeof(param));
+        param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(sess, mbs_list);
+        ogs_assert(param.n2smbuf);
+        smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
     }
 
     smf_mbs_nas_session_info_list_free(mbs_list);
