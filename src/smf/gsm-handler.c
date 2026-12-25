@@ -636,6 +636,8 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
             if (joined && joined != mbs_sess)
                 smf_mbs_sess_remove_joined_ue(joined, sess->id);
             smf_mbs_sess_add_joined_ue(mbs_sess, sess->id);
+            if (joined != mbs_sess)
+                smf_mbs_sess_join_awaits_ran(mbs_sess, sess->id);
             ogs_info("[%s:%d] MBS Session[%d]: joined (authorized)",
                     smf_ue->supi, sess->psi, mbs_sess->index);
         } else {
@@ -694,6 +696,8 @@ void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_
         ogs_pkbuf_free(n2smbuf);
         n2smbuf = NULL;
     }
+    if (n2smbuf)
+        sess->pti_awaiting_ran = sess->pti;
     smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream, n1smbuf,
             n2smbuf ? OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ : OpenAPI_n2_sm_info_type_NULL, n2smbuf);
 

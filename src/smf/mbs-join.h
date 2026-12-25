@@ -45,12 +45,18 @@ extern "C" {
 typedef struct smf_mbs_join_s {
     ogs_lnode_t lnode;
     ogs_pool_id_t sess_id;
+    /* The NG-RAN has not answered the N2 SM information that goes with the acceptance of the join */
+    bool awaits_ran;
 } smf_mbs_join_t;
 
 bool smf_mbs_sess_add_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
 bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
 unsigned int smf_mbs_sess_num_joined_ues(smf_mbs_sess_t *mbs_sess);
 bool smf_mbs_sess_has_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
+/* The join of the PDU session sess_id waits for the answer of the NG-RAN */
+void smf_mbs_sess_join_awaits_ran(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id);
+/* The NG-RAN answered: the joins of the PDU session sess_id that waited for it stay when \p taken, and are undone if not */
+void smf_mbs_joins_answered_by_ran(ogs_pool_id_t sess_id, bool taken);
 /* The number of MBS sessions that the PDU session sess_id has joined */
 unsigned int smf_mbs_num_sessions_joined_by(ogs_pool_id_t sess_id);
 

@@ -503,6 +503,8 @@ typedef struct smf_sess_s {
 
     uint8_t         psi; /* PDU session identity */
     uint8_t         pti; /* 5GS-NAS : Procedure transaction identity */
+    /* That of the UE-requested modification whose N2 SM information the NG-RAN has not answered, 0 without one */
+    uint8_t         pti_awaiting_ran;
     uint8_t         request_type;   /* Request type */
 
     char            *sm_context_ref; /* smContextRef */

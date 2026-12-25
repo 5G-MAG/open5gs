@@ -93,6 +93,32 @@ bool smf_mbs_sess_has_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
     return smf_mbs_join_find(mbs_sess, sess_id) != NULL;
 }
 
+void smf_mbs_sess_join_awaits_ran(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
+{
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+
+    join = smf_mbs_join_find(mbs_sess, sess_id);
+    if (join)
+        join->awaits_ran = true;
+}
+
+void smf_mbs_joins_answered_by_ran(ogs_pool_id_t sess_id, bool taken)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
+        smf_mbs_join_t *join = smf_mbs_join_find(mbs_sess, sess_id);
+
+        if (!join || !join->awaits_ran)
+            continue;
+        join->awaits_ran = false;
+        if (!taken)
+            smf_mbs_sess_remove_joined_ue(mbs_sess, sess_id);
+    }
+}
+
 unsigned int smf_mbs_num_sessions_joined_by(ogs_pool_id_t sess_id)
 {
     smf_mbs_sess_t *mbs_sess = NULL;

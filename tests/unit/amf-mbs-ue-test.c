@@ -826,6 +826,71 @@ static void test_smf_is_told_where_the_ue_is(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* A PDU SESSION RESOURCE MODIFY RESPONSE that has the PDU session TEST_PSI in the Failed to Modify List, and nothing else */
+static void modification_failed(amf_gnb_t *gnb, ran_ue_t *ran_ue)
+{
+    static const uint8_t transfer[] = { 0x00, 0x00 };
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_PDUSessionResourceModifyResponse_t *response = CALLOC(1, sizeof(*response));
+    NGAP_PDUSessionResourceModifyResponseIEs_t *ie[3];
+    NGAP_PDUSessionResourceFailedToModifyListModRes_t *list = CALLOC(1, sizeof(*list));
+    NGAP_PDUSessionResourceFailedToModifyItemModRes_t *item = CALLOC(1, sizeof(*item));
+    int i;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+    pdu.choice.successfulOutcome = CALLOC(1, sizeof(*pdu.choice.successfulOutcome));
+    ogs_assert(response && list && item && pdu.choice.successfulOutcome);
+    pdu.choice.successfulOutcome->procedureCode = NGAP_ProcedureCode_id_PDUSessionResourceModify;
+    pdu.choice.successfulOutcome->value.present = NGAP_SuccessfulOutcome__value_PR_PDUSessionResourceModifyResponse;
+    pdu.choice.successfulOutcome->value.choice.PDUSessionResourceModifyResponse = response;
+    response->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_PDUSessionResourceModifyResponse);
+    ogs_assert(response->protocolIEs);
+    for (i = 0; i < 3; i++) {
+        ie[i] = CALLOC(1, sizeof(*ie[i]));
+        ogs_assert(ie[i]);
+        ASN_SEQUENCE_ADD(response->protocolIEs, ie[i]);
+    }
+    ie[0]->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie[0]->value.present = NGAP_PDUSessionResourceModifyResponseIEs__value_PR_AMF_UE_NGAP_ID;
+    ie[0]->value.choice.AMF_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_AMF_UE_NGAP_ID_t));
+    ogs_assert(ie[0]->value.choice.AMF_UE_NGAP_ID);
+    asn_uint642INTEGER(ie[0]->value.choice.AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+    ie[1]->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie[1]->value.present = NGAP_PDUSessionResourceModifyResponseIEs__value_PR_RAN_UE_NGAP_ID;
+    ie[1]->value.choice.RAN_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_RAN_UE_NGAP_ID_t));
+    ogs_assert(ie[1]->value.choice.RAN_UE_NGAP_ID);
+    *ie[1]->value.choice.RAN_UE_NGAP_ID = ran_ue->ran_ue_ngap_id;
+    item->pDUSessionID = TEST_PSI;
+    OCTET_STRING_fromBuf(&item->pDUSessionResourceModifyUnsuccessfulTransfer, (const char *)transfer, sizeof(transfer));
+    ASN_SEQUENCE_ADD(&list->list, item);
+    ie[2]->id = NGAP_ProtocolIE_ID_id_PDUSessionResourceFailedToModifyListModRes;
+    ie[2]->value.present = NGAP_PDUSessionResourceModifyResponseIEs__value_PR_PDUSessionResourceFailedToModifyListModRes;
+    ie[2]->value.choice.PDUSessionResourceFailedToModifyListModRes = list;
+
+    ngap_handle_pdu_session_resource_modify_response(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+/* TS 38.413 V19.4.0 clause 8.2.3.2: "Upon reception of the PDU SESSION RESOURCE MODIFY RESPONSE message the AMF shall, for each
+ * PDU session indicated in the PDU Session ID IE, transfer transparently the PDU Session Resource Modify Response Transfer IE
+ * or PDU Session Resource Modify Unsuccessful Transfer IE to each SMF associated with the concerned PDU session." */
+static void test_failed_modification_goes_to_the_smf(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 1);
+    amf_sess_t *sess = amf_sess_find_by_psi(amf_ue, TEST_PSI);
+    ogs_sbi_xact_t *xact;
+
+    store_session_context(sess);
+    modification_failed(gnb, ran_ue_find_by_id(amf_ue->ran_ue_id));
+    CHECK(sent_to_gnb(gnb) == NULL);
+    xact = ogs_list_last(&sess->sbi.xact_list);
+    CHECK(xact && ogs_list_count(&sess->sbi.xact_list) == 1);
+    CHECK(xact && xact->request && xact->request->http.content &&
+            memmem(xact->request->http.content, xact->request->http.content_length, "\"PDU_RES_MOD_FAIL\"", 18));
+    remove_ue(amf_ue);
+}
+
 static amf_gnb_t *add_gnb(uint16_t port)
 {
     ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
@@ -853,6 +918,7 @@ int main(void)
     gnb = add_gnb(1001);
     test_n2_only_modification_is_taken(gnb);
     test_n1_only_modification_is_taken(gnb);
+    test_failed_modification_goes_to_the_smf(gnb);
     test_smf_is_told_where_the_ue_is(gnb);
     test_reachability_is_notified_at_the_service_accept(gnb);
     test_ue_that_does_not_answer_the_group_paging_is_reported(gnb);
