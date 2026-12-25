@@ -249,6 +249,8 @@ void amf_namf_mbs_comm_set_transfer_responder(void (*responder)(ogs_pool_id_t st
 
 /* The association of \p gnb is gone: the N2MessageTransfer requests waiting for it count it as failed */
 void amf_namf_mbs_comm_gnb_lost(amf_gnb_t *gnb);
+/* The time to answer the transfer is over: the nodes that have not answered count as failed */
+void amf_namf_mbs_comm_transfer_timeout(uint32_t mbs_comm_transfer_id);
 
 /* Namf_MT Service - EnableGroupReachability service operation (TS 29.518 cl.5.4.2.4.1) */
 void amf_namf_mt_handle_group_paging_timeout(uint32_t mbs_group_paging_id);

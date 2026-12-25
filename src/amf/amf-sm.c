@@ -1216,6 +1216,8 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
             amf_namf_handle_mbs_broadcast_reestablish_timeout(e->mbs_context_index);
         else if (e->h.timer_id == AMF_TIMER_MBS_GROUP_PAGING)
             amf_namf_mt_handle_group_paging_timeout(e->mbs_group_paging_id);
+        else if (e->h.timer_id == AMF_TIMER_MBS_TRANSFER)
+            amf_namf_mbs_comm_transfer_timeout(e->mbs_comm_transfer_id);
         else
             amf_namf_handle_mbs_broadcast_response_timeout(e->mbs_context_index);
         break;

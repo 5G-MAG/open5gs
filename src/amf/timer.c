@@ -53,6 +53,11 @@ static amf_timer_cfg_t g_amf_timer_cfg[MAX_NUM_OF_AMF_TIMER] = {
      * most) and of the access of the UE, before the UEs that did not answer are reported. */
     [AMF_TIMER_MBS_GROUP_PAGING] =
         { .have = true, .max_count = 2, .duration = ogs_time_from_sec(5) },
+
+    /* N2 message of an N2MessageTransfer sent. [Implementation-defined] Jaime (UPV): no clause gives the NG-RAN nodes a
+     * time to answer it; this one ends before the consumer stops waiting for the response. */
+    [AMF_TIMER_MBS_TRANSFER] =
+        { .have = true, .duration = ogs_time_from_sec(5) },
 };
 
 amf_timer_cfg_t *amf_timer_cfg(amf_timer_e id)
@@ -90,6 +95,8 @@ const char *amf_timer_get_name(int timer_id)
         return "AMF_TIMER_MBS_REESTABLISH";
     case AMF_TIMER_MBS_GROUP_PAGING:
         return "AMF_TIMER_MBS_GROUP_PAGING";
+    case AMF_TIMER_MBS_TRANSFER:
+        return "AMF_TIMER_MBS_TRANSFER";
     case AMF_TIMER_T3513:
         return "AMF_TIMER_T3513";
     case AMF_TIMER_T3522:
@@ -265,6 +272,26 @@ void amf_timer_mbs_group_paging_expire(void *data)
 
     e->h.timer_id = AMF_TIMER_MBS_GROUP_PAGING;
     e->mbs_group_paging_id = OGS_POINTER_TO_UINT(data);
+
+    rv = ogs_queue_push(ogs_app()->queue, e);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_queue_push() failed:%d", (int)rv);
+        ogs_event_free(e);
+    }
+}
+
+/* The NG-RAN nodes had their time to answer an N2MessageTransfer. \p data is the id of the transfer, which may be gone by
+ * the time the event is handled. */
+void amf_timer_mbs_transfer_expire(void *data)
+{
+    int rv;
+    amf_event_t *e = NULL;
+
+    e = amf_event_new(AMF_EVENT_MBS_TIMER);
+    ogs_assert(e);
+
+    e->h.timer_id = AMF_TIMER_MBS_TRANSFER;
+    e->mbs_comm_transfer_id = OGS_POINTER_TO_UINT(data);
 
     rv = ogs_queue_push(ogs_app()->queue, e);
     if (rv != OGS_OK) {

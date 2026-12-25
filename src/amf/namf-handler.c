@@ -4620,24 +4620,20 @@ void amf_namf_mbs_comm_set_notify_sender(int (*sender)(const char *notify_uri, o
     mbs_comm_notify_sender = sender ? sender : send_notify_to_uri;
 }
 
-static amf_mbs_comm_transfer_t *transfer_awaiting(
-        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
-static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t gnb_id, bool success);
+static void answer_transfers(
+        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type, bool success);
 
 bool amf_namf_mbs_comm_ran_answered(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
         OpenAPI_mbs_ngap_ie_type_e ngap_ie_type, const NGAP_Cause_t *cause)
 {
     amf_mbs_comm_pending_t *pending = NULL;
-    amf_mbs_comm_transfer_t *transfer = NULL;
     ogs_sbi_request_t *request = NULL;
     bool sent = false;
 
     ogs_assert(gnb);
     ogs_assert(tmgi);
 
-    transfer = transfer_awaiting(gnb, tmgi, ngap_ie_type);
-    if (transfer)
-        transfer_answered(transfer, gnb->id, cause == NULL);
+    answer_transfers(gnb, tmgi, ngap_ie_type, cause == NULL);
 
     pending = amf_mbs_comm_pending_find(tmgi, gnb);
     if (!pending)
@@ -4759,7 +4755,8 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
     ogs_assert(request->n2_mbs_sm_info);
     ogs_assert(tmgi);
 
-    transfer = amf_mbs_comm_transfer_add(stream_id, tmgi, request->n2_mbs_sm_info->ngap_ie_type);
+    transfer = amf_mbs_comm_transfer_add(stream_id, tmgi, request->is_area_session_id,
+            (uint16_t)request->area_session_id, request->n2_mbs_sm_info->ngap_ie_type);
     transfer->features = distribute_request(request, tmgi, pdu, &result, transfer);
     transfer->result = amf_namf_mbs_comm_result_code(&result);
 
@@ -4782,7 +4779,9 @@ void amf_namf_mbs_comm_transfer(ogs_pool_id_t stream_id, const OpenAPI_mbs_n2_me
         mbs_comm_transfer_responder(stream_id, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
                 OpenAPI_n2_information_transfer_result_NULL, transfer->features);
         amf_mbs_comm_transfer_remove(transfer);
+        return;
     }
+    ogs_timer_start(transfer->timer, amf_timer_cfg(AMF_TIMER_MBS_TRANSFER)->duration);
 }
 
 /* The oldest transfer of the session for \p ngap_ie_type that waits for \p gnb, NULL for none */
@@ -4836,6 +4835,42 @@ static void transfer_answered(amf_mbs_comm_transfer_t *transfer, ogs_pool_id_t g
                 OpenAPI_n2_information_transfer_result_NULL, transfer->features);
     }
     amf_mbs_comm_transfer_remove(transfer);
+}
+
+/* An answer of \p gnb, which names the MBS session only: it goes to the oldest transfer that waits for it. When the node
+ * says that the session is active, or inactive, the later requests for the same are answered too: the node may have left
+ * the oldest one without an answer. */
+static void answer_transfers(
+        const amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type, bool success)
+{
+    amf_mbs_comm_transfer_t *transfer = transfer_awaiting(gnb, tmgi, ngap_ie_type);
+    bool has_area_session_id;
+    uint16_t area_session_id;
+
+    if (!transfer)
+        return;
+
+    has_area_session_id = transfer->has_area_session_id;
+    area_session_id = transfer->area_session_id;
+    do
+        transfer_answered(transfer, gnb->id, success);
+    while (success && ngap_ie_type != OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ &&
+            (transfer = transfer_awaiting(gnb, tmgi, ngap_ie_type)) != NULL &&
+            transfer->has_area_session_id == has_area_session_id && transfer->area_session_id == area_session_id);
+}
+
+void amf_namf_mbs_comm_transfer_timeout(uint32_t mbs_comm_transfer_id)
+{
+    amf_mbs_comm_transfer_t *transfer = amf_mbs_comm_transfer_find_by_id(mbs_comm_transfer_id);
+
+    if (!transfer)
+        return;
+
+    ogs_warn("N2MessageTransfer: MBS session TMGI[%s]: %d NG-RAN nodes did not answer the N2 message",
+            transfer->tmgi.mbs_service_id, transfer->num_of_awaited);
+    do      /* the last one removes the transfer */
+        transfer_answered(transfer, transfer->awaited[0], false);
+    while (amf_mbs_comm_transfer_find_by_id(mbs_comm_transfer_id));
 }
 
 void amf_namf_mbs_comm_gnb_lost(amf_gnb_t *gnb)

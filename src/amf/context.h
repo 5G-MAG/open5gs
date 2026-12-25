@@ -1358,8 +1358,13 @@ typedef struct amf_mbs_comm_pending_s {
 typedef struct amf_mbs_comm_transfer_s {
     ogs_lnode_t lnode;
 
+    uint32_t id;                /* of no other transfer of this AMF */
+    ogs_timer_t *timer;         /* the time the nodes have to answer */
+
     ogs_pool_id_t stream_id;
     ogs_tmgi_t tmgi;
+    bool has_area_session_id;
+    uint16_t area_session_id;
     OpenAPI_mbs_ngap_ie_type_e ngap_ie_type;    /* the N2 message the answers are to */
 
     /* what the response says once it is sent */
@@ -1640,8 +1645,9 @@ void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, 
 amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const amf_gnb_t *gnb);
 void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending);
 /* A transfer for the request on \p stream_id that can wait for each NG-RAN node connected now */
-amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
-        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi,
+        bool has_area_session_id, uint16_t area_session_id, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type);
+amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_find_by_id(uint32_t id);
 void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer);
 
 /* \p notify_uri is NULL when the consumer gave none */

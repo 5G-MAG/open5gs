@@ -1401,6 +1401,16 @@ static void record_responder(ogs_pool_id_t stream_id, int status, OpenAPI_n2_inf
     num_responses++;
 }
 
+/* The time to answer the only transfer under way ends */
+static void transfer_times_out(void)
+{
+    amf_mbs_comm_transfer_t *transfer = ogs_list_first(&amf_self()->amf_mbs_comm_transfer_list);
+
+    CHECK(transfer && ogs_list_count(&amf_self()->amf_mbs_comm_transfer_list) == 1);
+    if (transfer)
+        amf_namf_mbs_comm_transfer_timeout(transfer->id);
+}
+
 /* TS 29.518 V19.8.0 clause 5.7.2.2: "The AMF should respond success when it receives the first successful response from
  * the NG-RAN(s)." and TS 23.247 V19.3.0 clause 7.2.5.2: "14. AMF to MB-SMF: Namf_MBSCommunication_N2MessageTransfer
  * Response ()." after the NG-RAN responses of step 13. */
@@ -1449,17 +1459,60 @@ static void test_n2_message_transfer_response_waits_for_the_ran(void)
     CHECK(num_responses == 1);
     CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
 
-    /* two requests in flight: each answer of a node goes to the oldest request waiting for it */
+    /* two updates in flight: each answer of a node goes to the oldest one waiting for it */
     num_responses = 0;
+    request->n2_mbs_sm_info->ngap_ie_type = OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
     amf_namf_mbs_comm_transfer(13, request, &t1, pdu);
     amf_namf_mbs_comm_transfer(14, request, &t1, pdu);
-    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    amf_namf_mbs_comm_ran_answered(a, &t1, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, NULL);
     CHECK(num_responses == 1 && response_stream[0] == 13);
-    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    amf_namf_mbs_comm_ran_answered(a, &t1, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, NULL);
     CHECK(num_responses == 2 && response_stream[1] == 14);
-    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    amf_namf_mbs_comm_ran_answered(b, &t1, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, NULL);
+    amf_namf_mbs_comm_ran_answered(b, &t1, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, NULL);
+    CHECK(num_responses == 2 && ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    request->n2_mbs_sm_info->ngap_ie_type = OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ;
+
+    /* two activations in flight, the first of which A did not answer: its answer says that the session is active, which
+     * answers both; a failure is of the first */
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(21, request, &t1, pdu);
+    amf_namf_mbs_comm_transfer(22, request, &t1, pdu);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 2 && response_stream[0] == 21 && response_stream[1] == 22 &&
+            response_status[0] == OGS_SBI_HTTP_STATUS_OK && response_status[1] == OGS_SBI_HTTP_STATUS_OK);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_FAILURE, NGAP_CauseRadioNetwork_unspecified);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_comm_transfer_list) == 1);
     receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
     CHECK(num_responses == 2 && ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+
+    /* the activations of two parts of a location dependent session are not the same one */
+    num_responses = 0;
+    request->is_area_session_id = true;
+    request->area_session_id = 1;
+    amf_namf_mbs_comm_transfer(23, request, &t1, pdu);
+    request->area_session_id = 2;
+    amf_namf_mbs_comm_transfer(24, request, &t1, pdu);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 1 && response_stream[0] == 23);
+    receive_answer(a, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(num_responses == 2 && response_stream[1] == 24);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
+    request->is_area_session_id = false;
+
+    /* the nodes that do not answer in time count as failed */
+    num_responses = 0;
+    amf_namf_mbs_comm_transfer(25, request, &t1, pdu);
+    transfer_times_out();
+    CHECK(num_responses == 1 && response_stream[0] == 25 &&
+            response_status[0] == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    amf_namf_mbs_comm_transfer(26, request, &t1, pdu);
+    receive_answer(b, &t1, ANSWER_ACTIVATION_RESPONSE, 0);
+    transfer_times_out();
+    CHECK(num_responses == 2 && response_stream[1] == 26 && response_status[1] == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_comm_transfer_list));
 
     /* every node failed: one failure response */
     num_responses = 0;

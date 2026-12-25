@@ -4360,9 +4360,10 @@ amf_mbs_comm_pending_t *amf_mbs_comm_pending_find(const ogs_tmgi_t *tmgi, const 
     return found;
 }
 
-amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
-        ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
+amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(ogs_pool_id_t stream_id, const ogs_tmgi_t *tmgi,
+        bool has_area_session_id, uint16_t area_session_id, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type)
 {
+    static uint32_t last_id;
     amf_mbs_comm_transfer_t *transfer = NULL;
 
     ogs_assert(tmgi);
@@ -4370,7 +4371,13 @@ amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
 
     transfer = ogs_calloc(1, sizeof(*transfer));
     ogs_assert(transfer);
+    transfer->id = ++last_id;
+    transfer->timer = ogs_timer_add(
+            ogs_app()->timer_mgr, amf_timer_mbs_transfer_expire, OGS_UINT_TO_POINTER(transfer->id));
+    ogs_assert(transfer->timer);
     transfer->stream_id = stream_id;
+    transfer->has_area_session_id = has_area_session_id;
+    transfer->area_session_id = area_session_id;
     transfer->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
     ogs_assert(transfer->tmgi.mbs_service_id);
     transfer->tmgi.plmn_id = tmgi->plmn_id;
@@ -4384,11 +4391,22 @@ amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(
     return transfer;
 }
 
+amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_find_by_id(uint32_t id)
+{
+    amf_mbs_comm_transfer_t *transfer = NULL;
+
+    ogs_list_for_each(&self.amf_mbs_comm_transfer_list, transfer)
+        if (transfer->id == id)
+            return transfer;
+    return NULL;
+}
+
 void amf_mbs_comm_transfer_remove(amf_mbs_comm_transfer_t *transfer)
 {
     ogs_assert(transfer);
 
     ogs_list_remove(&self.amf_mbs_comm_transfer_list, transfer);
+    ogs_timer_delete(transfer->timer);
     ogs_free(transfer->tmgi.mbs_service_id);
     if (transfer->awaited)
         ogs_free(transfer->awaited);
