@@ -825,7 +825,7 @@ bool ogs_sbi_discovery_option_is_backup_amf_matched(
         ogs_sbi_discovery_option_t *discovery_option);
 
 /*
- * The preferences of a discovery query (preferred-nf-instances, preferred-tai, preferred-locality, preferred-pgw-ind): the ones the
+ * The preferences of a discovery query (preferred-nf-instances, preferred-tai, preferred-locality, preferred-pgw-ind, preferred-collocated-nf-types): the ones the
  * query has, and the ones an NF instance meets. The NRF returns the NFs that meet the preferences of the query that some matching NF
  * meets, and the others when none does.
  */
@@ -833,13 +833,17 @@ bool ogs_sbi_discovery_option_is_backup_amf_matched(
 #define OGS_SBI_PREFERENCE_TAI          (1 << 1)
 #define OGS_SBI_PREFERENCE_LOCALITY     (1 << 2)
 #define OGS_SBI_PREFERENCE_PGW          (1 << 3)
+#define OGS_SBI_PREFERENCE_COLLOCATED   (1 << 4)
 uint32_t ogs_sbi_discovery_option_preferences(
         ogs_sbi_discovery_option_t *discovery_option);
 uint32_t ogs_sbi_discovery_option_preferences_met(
         ogs_sbi_nf_instance_t *nf_instance,
         ogs_sbi_discovery_option_t *discovery_option);
 
-/* The preferences of the query that some NF that matches it meets: only those can be asked of the NFs that are returned */
+/*
+ * The preferences of the query that the NFs that are returned have to meet: those that some NF that matches the query meets, when
+ * some NF meets all of them together; 0 otherwise, so that the NFs that match the query without the preferences are returned.
+ */
 uint32_t ogs_sbi_discovery_required_preferences(
         OpenAPI_nf_type_e target_nf_type,
         OpenAPI_nf_type_e requester_nf_type,

@@ -963,6 +963,12 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
                     discovery_option->preferred_nf_instances);
         if (discovery_option->preferred_locality)
             ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_LOCALITY, discovery_option->preferred_locality);
+        if (discovery_option->num_of_preferred_collocated_nf_types) {
+            char *v = ogs_sbi_discovery_option_build_preferred_collocated_nf_types(discovery_option);
+
+            ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES, v);
+            ogs_free(v);
+        }
         if (discovery_option->pgw_ind_presence)
             ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_PGW_IND, discovery_option->pgw_ind ? "true" : "false");
         if (discovery_option->preferred_pgw_ind_presence)
@@ -1687,6 +1693,15 @@ int ogs_sbi_parse_request(
             char *v = ogs_hash_this_val(hi);
             if (v && !discovery_option->preferred_locality) {
                 ogs_sbi_discovery_option_set_preferred_locality(discovery_option, v);
+                discovery_option_presence = true;
+            }
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES)) {
+            char *v = ogs_hash_this_val(hi);
+            if (v) {
+                if (ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(discovery_option, v) != OGS_OK) {
+                    ogs_sbi_discovery_option_free(discovery_option);
+                    return OGS_ERROR;
+                }
                 discovery_option_presence = true;
             }
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_PGW_IND) ||
@@ -6007,6 +6022,64 @@ void ogs_sbi_discovery_option_set_preferred_locality(ogs_sbi_discovery_option_t 
         ogs_free(discovery_option->preferred_locality);
     discovery_option->preferred_locality = ogs_strdup(locality);
     ogs_assert(discovery_option->preferred_locality);
+}
+
+void ogs_sbi_discovery_option_add_preferred_collocated_nf_type(
+        ogs_sbi_discovery_option_t *discovery_option, OpenAPI_collocated_nf_type_e type)
+{
+    int i;
+
+    ogs_assert(discovery_option);
+    ogs_assert(type);
+
+    for (i = 0; i < discovery_option->num_of_preferred_collocated_nf_types; i++)
+        if (discovery_option->preferred_collocated_nf_types[i] == type)
+            return;
+    if (discovery_option->num_of_preferred_collocated_nf_types >= (int)OGS_ARRAY_SIZE(discovery_option->preferred_collocated_nf_types)) {
+        ogs_error("OVERFLOW preferred-collocated-nf-types");
+        return;
+    }
+    discovery_option->preferred_collocated_nf_types[discovery_option->num_of_preferred_collocated_nf_types++] = type;
+}
+
+int ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(ogs_sbi_discovery_option_t *discovery_option, const char *text)
+{
+    char *copy, *saveptr = NULL, *name;
+    int rv = OGS_OK;
+
+    ogs_assert(discovery_option);
+    if (!text || !*text)
+        return OGS_ERROR;
+    copy = ogs_strdup(text);
+    ogs_assert(copy);
+    for (name = strtok_r(copy, ",", &saveptr); name; name = strtok_r(NULL, ",", &saveptr)) {
+        OpenAPI_collocated_nf_type_e type = OpenAPI_collocated_nf_type_FromString(name);
+
+        if (!type) {
+            ogs_error("Invalid preferred-collocated-nf-types [%s]", text);
+            rv = OGS_ERROR;
+            break;
+        }
+        ogs_sbi_discovery_option_add_preferred_collocated_nf_type(discovery_option, type);
+    }
+    ogs_free(copy);
+    return rv;
+}
+
+char *ogs_sbi_discovery_option_build_preferred_collocated_nf_types(ogs_sbi_discovery_option_t *discovery_option)
+{
+    char *text = NULL, *next;
+    int i;
+
+    ogs_assert(discovery_option);
+    for (i = 0; i < discovery_option->num_of_preferred_collocated_nf_types; i++) {
+        const char *name = OpenAPI_collocated_nf_type_ToString(discovery_option->preferred_collocated_nf_types[i]);
+
+        next = text ? ogs_msprintf("%s,%s", text, name) : ogs_strdup(name);
+        if (text) ogs_free(text);
+        text = next;
+    }
+    return text;
 }
 
 void ogs_sbi_discovery_option_set_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool pgw_ind)

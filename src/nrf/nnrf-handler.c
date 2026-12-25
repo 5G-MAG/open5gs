@@ -1303,7 +1303,7 @@ bool nrf_nnrf_handle_nf_discover(
     SearchResult->nf_instances = OpenAPI_list_create();
     ogs_assert(SearchResult->nf_instances);
 
-    /* the preferences of the query that some NF that matches it meets */
+    /* the preferences of the query that the NFs returned have to meet: those that some NF meets, when some NF meets all of them */
     required = discovery_option ?
         ogs_sbi_discovery_required_preferences(
                 recvmsg->param.target_nf_type,
@@ -1371,12 +1371,6 @@ again:
         OpenAPI_list_add(SearchResult->nf_instances, NFProfile);
 
         i++;
-    }
-
-    /* no NF meets all the preferences together: the NFs that match the query without them are returned */
-    if (pass == 0 && i == 0 && required) {
-        required = 0;
-        goto again;
     }
 
     /*

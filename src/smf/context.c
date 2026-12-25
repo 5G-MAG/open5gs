@@ -1082,6 +1082,16 @@ int smf_context_parse_config(void)
                                 smf_info->num_of_nr_tai = num_of_nr_tai;
                                 smf_info->num_of_nr_tai_range =
                                     num_of_nr_tai_range;
+                            } else if (!strcmp(info_key, "pgw_fqdn")) {
+                                /* The FQDN of the PGW-C of a combined SMF/PGW-C, registered as the pgwFqdn of the SmfInfo; a
+                                 * silent sentence: the specification does not say where the NF learns it. */
+                                const char *pgw_fqdn = ogs_yaml_iter_value(&info_iter);
+
+                                if (pgw_fqdn && *pgw_fqdn) {
+                                    if (smf_info->pgw_fqdn)
+                                        ogs_free(smf_info->pgw_fqdn);
+                                    smf_info->pgw_fqdn = ogs_strdup(pgw_fqdn);
+                                }
                             } else
                                 ogs_warn("unknown key `%s`", info_key);
                         }

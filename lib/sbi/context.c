@@ -627,6 +627,15 @@ int ogs_sbi_context_parse_config(
                                     }
                                 }
                             }
+                        } else if (!strcmp(sbi_key, "locality")) {
+                            /* Silent sentence: the specification does not say where an NF learns its own location. */
+                            const char *locality = ogs_yaml_iter_value(&sbi_iter);
+
+                            if (locality && *locality) {
+                                if (ogs_sbi_self()->nf_instance->locality)
+                                    ogs_free(ogs_sbi_self()->nf_instance->locality);
+                                ogs_sbi_self()->nf_instance->locality = ogs_strdup(locality);
+                            }
                         } else
                             ogs_warn("unknown key `%s`", sbi_key);
                     }
@@ -1505,6 +1514,10 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
         ogs_free(nf_instance->locality);
     nf_instance->locality = NULL;
 
+    if (nf_instance->recovery_time)
+        ogs_free(nf_instance->recovery_time);
+    nf_instance->recovery_time = NULL;
+
     for (i = 0; i < nf_instance->num_of_ipv4; i++) {
         if (nf_instance->ipv4[i])
             ogs_freeaddrinfo(nf_instance->ipv4[i]);
@@ -1514,10 +1527,6 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
     for (i = 0; i < nf_instance->num_of_ipv6; i++) {
         if (nf_instance->ipv6[i])
             ogs_freeaddrinfo(nf_instance->ipv6[i]);
-    if (nf_instance->recovery_time)
-        ogs_free(nf_instance->recovery_time);
-    nf_instance->recovery_time = NULL;
-
     }
     nf_instance->num_of_ipv6 = 0;
 
@@ -3005,6 +3014,8 @@ uint32_t ogs_sbi_discovery_option_preferences(
         preferences |= OGS_SBI_PREFERENCE_LOCALITY;
     if (discovery_option->preferred_pgw_ind_presence)
         preferences |= OGS_SBI_PREFERENCE_PGW;
+    if (discovery_option->num_of_preferred_collocated_nf_types)
+        preferences |= OGS_SBI_PREFERENCE_COLLOCATED;
 
     return preferences;
 }
@@ -3038,6 +3049,18 @@ uint32_t ogs_sbi_discovery_option_preferences_met(
                 discovery_option->preferred_locality) == 0)
         met |= OGS_SBI_PREFERENCE_LOCALITY;
 
+    /* the collocated NF types that the NF is collocated with, one of those asked for */
+    if (discovery_option->num_of_preferred_collocated_nf_types) {
+        int i;
+
+        for (i = 0; i < discovery_option->num_of_preferred_collocated_nf_types; i++)
+            if (ogs_sbi_nf_instance_is_collocated_nf_type(
+                        nf_instance, discovery_option->preferred_collocated_nf_types[i])) {
+                met |= OGS_SBI_PREFERENCE_COLLOCATED;
+                break;
+            }
+    }
+
     /* the preference for a combined SMF/PGW-C or a standalone SMF is for SMFs only */
     if (discovery_option->preferred_pgw_ind_presence &&
             (nf_instance->nf_type != OpenAPI_nf_type_SMF ||
@@ -3058,7 +3081,8 @@ uint32_t ogs_sbi_discovery_required_preferences(
         ogs_sbi_discovery_option_t *discovery_option)
 {
     ogs_sbi_nf_instance_t *nf_instance = NULL;
-    uint32_t wanted, met = 0;
+    uint32_t wanted, met = 0, required;
+    bool all_met = false;
 
     ogs_assert(discovery_option);
 
@@ -3066,6 +3090,7 @@ uint32_t ogs_sbi_discovery_required_preferences(
     if (!wanted)
         return 0;
 
+    /* the preferences that some NF that matches the query meets */
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
         if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
             continue;
@@ -3081,8 +3106,35 @@ uint32_t ogs_sbi_discovery_required_preferences(
         met |= ogs_sbi_discovery_option_preferences_met(
                 nf_instance, discovery_option);
     }
+    required = wanted & met;
+    if (!required)
+        return 0;
 
-    return wanted & met;
+    /*
+     * Why: when no NF meets all those preferences together, the NFs that match the query without them are returned, as when no
+     * NF meets a preference at all.
+     * Basis: 3GPP TS 29.510 V19.8.0, clause 6.2.3.2.3.1.
+     */
+    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
+        if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
+            continue;
+        if (nf_instance->nf_type != target_nf_type)
+            continue;
+        if (ogs_sbi_nf_instance_is_allowed_nf_type(
+                nf_instance, requester_nf_type) == false)
+            continue;
+        if (ogs_sbi_discovery_option_is_matched(
+                nf_instance, requester_nf_type, discovery_option) == false)
+            continue;
+
+        if ((required & ~ogs_sbi_discovery_option_preferences_met(
+                        nf_instance, discovery_option)) == 0) {
+            all_met = true;
+            break;
+        }
+    }
+
+    return all_met ? required : 0;
 }
 
 bool ogs_sbi_discovery_option_is_matched(

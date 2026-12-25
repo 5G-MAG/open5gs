@@ -405,6 +405,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_NF_INSTANCES
 #define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_LOCALITY  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_LOCALITY
+#define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_COLLOCATED_NF_TYPES  \
+    OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES
 #define OGS_SBI_CUSTOM_DISCOVERY_PGW_IND  \
     OGS_SBI_CUSTOM_DISCOVERY_COMMON OGS_SBI_PARAM_PGW_IND
 #define OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_PGW_IND  \
@@ -474,6 +476,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_PREFERRED_TAI                 "preferred-tai"
 #define OGS_SBI_PARAM_PREFERRED_NF_INSTANCES        "preferred-nf-instances"
 #define OGS_SBI_PARAM_PREFERRED_LOCALITY            "preferred-locality"
+#define OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES "preferred-collocated-nf-types"
 #define OGS_SBI_PARAM_PGW_IND                       "pgw-ind"
 #define OGS_SBI_PARAM_PREFERRED_PGW_IND             "preferred-pgw-ind"
 #define OGS_SBI_PARAM_SNSSAIS                       "snssais"
@@ -635,6 +638,9 @@ typedef struct ogs_sbi_discovery_option_s {
     ogs_5gs_tai_t preferred_tai;
     char *preferred_nf_instances;
     char *preferred_locality;
+    /* the collocated NF types the candidates should preferentially support (preferred-collocated-nf-types) */
+    int num_of_preferred_collocated_nf_types;
+    OpenAPI_collocated_nf_type_e preferred_collocated_nf_types[4];
 
     /* a combined SMF/PGW-C (true) or a standalone SMF (false) is to be discovered (pgw-ind), or is preferred (preferred-pgw-ind) */
     bool pgw_ind_presence;
@@ -1067,6 +1073,11 @@ int ogs_sbi_discovery_option_parse_preferred_tai(ogs_sbi_discovery_option_t *dis
 void ogs_sbi_discovery_option_set_preferred_nf_instances(ogs_sbi_discovery_option_t *discovery_option, const char *ids);
 bool ogs_sbi_discovery_option_is_preferred_nf_instance(ogs_sbi_discovery_option_t *discovery_option, const char *nf_instance_id);
 void ogs_sbi_discovery_option_set_preferred_locality(ogs_sbi_discovery_option_t *discovery_option, const char *locality);
+/* The collocated NF types, as the text of the query parameter (the names separated by commas): a text with a name that is not one is refused */
+int ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(ogs_sbi_discovery_option_t *discovery_option, const char *text);
+void ogs_sbi_discovery_option_add_preferred_collocated_nf_type(
+        ogs_sbi_discovery_option_t *discovery_option, OpenAPI_collocated_nf_type_e type);
+char *ogs_sbi_discovery_option_build_preferred_collocated_nf_types(ogs_sbi_discovery_option_t *discovery_option);
 void ogs_sbi_discovery_option_set_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool pgw_ind);
 void ogs_sbi_discovery_option_set_preferred_pgw_ind(ogs_sbi_discovery_option_t *discovery_option, bool preferred_pgw_ind);
 /* the value of a query parameter that is a boolean: "true" or "false" */

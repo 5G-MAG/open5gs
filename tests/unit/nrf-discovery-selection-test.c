@@ -40,6 +40,7 @@ static const char *test_config =
     "    ue: 1024\n"
     "nef:\n"
     "  sbi:\n"
+    "    locality: dc-9\n"
     "    server:\n"
     "      - address: 127.0.0.16\n"
     "        port: 7777\n"
@@ -1127,14 +1128,28 @@ static void test_bcd1f5dbe768_the_nrf_prefers_the_nfs_that_meet_the_preferences(
     CHECK(ogs_sbi_discovery_option_preferences_met(smf3, option) == 0);
     ogs_sbi_discovery_option_free(option);
 
-    /* two preferences: the ones some NF meets are all required, and the handler falls back when no NF meets them together */
+    /* two preferences that one NF meets together: both are required */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_set_preferred_tai(option, &tai2);
+    ogs_sbi_discovery_option_set_preferred_locality(option, "dc-2");
+    required = ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option);
+    CHECK(required == (OGS_SBI_PREFERENCE_TAI | OGS_SBI_PREFERENCE_LOCALITY));
+    CHECK((required & ~ogs_sbi_discovery_option_preferences_met(smf2, option)) == 0);
+    CHECK((required & ~ogs_sbi_discovery_option_preferences_met(smf1, option)) != 0);
+    ogs_sbi_discovery_option_free(option);
+
+    /*
+     * two preferences that some NF meets each, and no NF meets together: the NFs that match the query are returned without
+     * them, so nothing is required
+     *
+     * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “The NRF may return additional NFs in the response not matching the preferred target NF location, e.g. if no NF profile is found matching the preferred target NF location.”
+     */
     option = ogs_sbi_discovery_option_new();
     ogs_sbi_discovery_option_set_preferred_tai(option, &tai2);
     ogs_sbi_discovery_option_set_preferred_locality(option, "dc-1");
-    required = ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option);
-    CHECK(required == (OGS_SBI_PREFERENCE_TAI | OGS_SBI_PREFERENCE_LOCALITY));
-    CHECK((required & ~ogs_sbi_discovery_option_preferences_met(smf1, option)) != 0);
-    CHECK((required & ~ogs_sbi_discovery_option_preferences_met(smf2, option)) != 0);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf1, option) == OGS_SBI_PREFERENCE_LOCALITY);
+    CHECK(ogs_sbi_discovery_option_preferences_met(smf2, option) == OGS_SBI_PREFERENCE_TAI);
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == 0);
     ogs_sbi_discovery_option_free(option);
 
     ogs_sbi_nf_instance_remove_all();
@@ -1396,6 +1411,87 @@ static void test_88abee9def38_the_priority_of_the_service_has_precedence(void)
     ogs_sbi_nf_instance_remove_all();
 }
 
+/*
+ * The preferred-collocated-nf-types are the names of the CollocatedNfType separated by commas (form style, no explode), and the
+ * NRF prefers the NFs that are collocated with one of them.
+ *
+ * TS 29.510 V19.8.0 clause 6.2.3.2.3.1: “If the NRF supports the "Collocated-NF-Selection" feature and the NF service consumer has included the "preferred-collocated-nf-types" attribute, the NRF shall return a list of candidates NFs (for the target-nf-type) matching the discovery query parameters and preferentially supporting CollocatedNfType(s) as indicated in the preferred-collocated-nf-types.”
+ */
+static void test_bcd1f5dbe768_the_nrf_prefers_the_nfs_collocated_with_the_types(void)
+{
+    ogs_sbi_nf_instance_t *with_upf = new_smf("bcd1f5db-0000-0000-0000-000000000031", 1, NULL, NULL);
+    ogs_sbi_nf_instance_t *with_mb_smf = new_smf("bcd1f5db-0000-0000-0000-000000000032", 1, NULL, NULL);
+    ogs_sbi_nf_instance_t *alone = new_smf("bcd1f5db-0000-0000-0000-000000000033", 1, NULL, NULL);
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new();
+    ogs_sbi_request_t *request;
+    ogs_sbi_message_t parsed;
+    char *text;
+
+    ogs_list_add(&with_upf->collocated_nf_list,
+            ogs_collocated_nf_instance_create("bcd1f5db-0000-0000-0000-0000000000a1", OpenAPI_collocated_nf_type_UPF));
+    ogs_list_add(&with_mb_smf->collocated_nf_list,
+            ogs_collocated_nf_instance_create("bcd1f5db-0000-0000-0000-0000000000a2", OpenAPI_collocated_nf_type_MB_SMF));
+
+    CHECK(ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(option, "UPF,MB_SMF") == OGS_OK);
+    CHECK(option->num_of_preferred_collocated_nf_types == 2);
+    text = ogs_sbi_discovery_option_build_preferred_collocated_nf_types(option);
+    CHECK_STR("UPF,MB_SMF", text);
+    if (text)
+        ogs_free(text);
+    /* a type twice is one, and a name that is not a type is refused */
+    CHECK(ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(option, "UPF") == OGS_OK);
+    CHECK(option->num_of_preferred_collocated_nf_types == 2);
+    CHECK(ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(option, "UPF,AMF") == OGS_ERROR);
+    CHECK(ogs_sbi_discovery_option_parse_preferred_collocated_nf_types(option, "") == OGS_ERROR);
+
+    CHECK(ogs_sbi_discovery_option_preferences(option) == OGS_SBI_PREFERENCE_COLLOCATED);
+    CHECK(ogs_sbi_discovery_option_preferences_met(with_upf, option) == OGS_SBI_PREFERENCE_COLLOCATED);
+    CHECK(ogs_sbi_discovery_option_preferences_met(with_mb_smf, option) == OGS_SBI_PREFERENCE_COLLOCATED);
+    CHECK(ogs_sbi_discovery_option_preferences_met(alone, option) == 0);
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == OGS_SBI_PREFERENCE_COLLOCATED);
+    /* it is not a filter */
+    CHECK(smf_matched_by(alone, option) == true);
+
+    /* the request carries it and the NRF reads it */
+    request = ogs_nnrf_disc_build_discover(OpenAPI_nf_type_AMF, OpenAPI_nf_type_SMF, option);
+    CHECK(request != NULL);
+    if (request) {
+        CHECK_STR("UPF,MB_SMF", ogs_sbi_header_get(request->http.params, OGS_SBI_PARAM_PREFERRED_COLLOCATED_NF_TYPES));
+        CHECK(parse_at_the_nrf(request, &parsed) == OGS_OK);
+        CHECK(parsed.param.discovery_option != NULL && parsed.param.discovery_option->num_of_preferred_collocated_nf_types == 2);
+        ogs_sbi_message_free(&parsed);
+        ogs_sbi_request_free(request);
+    }
+    ogs_sbi_discovery_option_free(option);
+
+    /* nothing is required when no NF is collocated with the types */
+    option = ogs_sbi_discovery_option_new();
+    ogs_sbi_discovery_option_add_preferred_collocated_nf_type(option, OpenAPI_collocated_nf_type_SMF);
+    CHECK(ogs_sbi_discovery_required_preferences(OpenAPI_nf_type_SMF, OpenAPI_nf_type_AMF, option) == 0);
+    ogs_sbi_discovery_option_free(option);
+
+    ogs_sbi_nf_instance_remove_all();
+}
+
+/*
+ * The NF registers its own location, from the configuration (sbi.locality), and the time it started.
+ *
+ * TS 29.510 V19.8.0 clause 6.1.6.2.2: “Operator defined information about the location of the NF instance (e.g. geographic location, data center)”
+ */
+static void test_bcd1f5dbe768_the_nf_has_its_own_locality_from_the_configuration(void)
+{
+    ogs_sbi_nf_instance_t *self = ogs_sbi_self()->nf_instance;
+    OpenAPI_nf_profile_t *profile = ogs_nnrf_nfm_build_nf_profile(self, OpenAPI_service_name_NULL, NULL, false);
+
+    CHECK_STR("dc-9", self->locality);
+    CHECK(profile != NULL);
+    if (profile) {
+        CHECK_STR("dc-9", profile->locality);
+        CHECK(profile->recovery_time != NULL);
+        ogs_nnrf_nfm_free_nf_profile(profile);
+    }
+}
+
 int main(void)
 {
     if (setup() != OGS_OK) {
@@ -1403,6 +1499,8 @@ int main(void)
         return 2;
     }
 
+    /* first: the tests that follow remove all the NF instances, the one of the NF itself too */
+    test_bcd1f5dbe768_the_nf_has_its_own_locality_from_the_configuration();
     test_ce03f27d926b_the_request_carries_the_tai_list();
     test_ce03f27d926b_the_tai_list_is_an_array_of_tai();
     test_ce03f27d926b_the_nrf_returns_the_nfs_that_support_all_the_tais();
@@ -1420,6 +1518,7 @@ int main(void)
     test_bcd1f5dbe768_the_nrf_prefers_the_nfs_that_meet_the_preferences();
     test_bcd1f5dbe768_the_nrf_tells_the_combined_smf_pgw_from_the_standalone_smf();
     test_bcd1f5dbe768_the_locality_and_the_pgw_fqdn_are_kept();
+    test_bcd1f5dbe768_the_nrf_prefers_the_nfs_collocated_with_the_types();
     test_88abee9def38_the_nf_is_selected_by_priority_and_weight();
     test_88abee9def38_the_priority_of_the_service_has_precedence();
 

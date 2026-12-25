@@ -618,6 +618,13 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
                 ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_LOCALITY,
                         discovery_option->preferred_locality);
 
+            if (discovery_option && discovery_option->num_of_preferred_collocated_nf_types) {
+                char *v = ogs_sbi_discovery_option_build_preferred_collocated_nf_types(discovery_option);
+
+                ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PREFERRED_COLLOCATED_NF_TYPES, v);
+                ogs_free(v);
+            }
+
             if (discovery_option && discovery_option->pgw_ind_presence)
                 ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_PGW_IND,
                         discovery_option->pgw_ind ? "true" : "false");
