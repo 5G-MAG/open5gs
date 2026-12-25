@@ -2716,6 +2716,7 @@ static void amf_mbs_gnb_add_setup(amf_mbs_gnb_t *involved, uint32_t operation)
 
 static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, const amf_mbs_update_plan_t *plan);
 static void amf_mbs_context_release(amf_mbs_context_t *mbs_context);
+static void amf_mbs_update_taken(amf_mbs_context_t *mbs_context);
 
 /* Namf_MBSBroadcast_ContextCreate (TS 29.518 V19.8.0 clause 5.6.2.2): POST on /mbs-contexts */
 int amf_namf_handle_mbs_broadcast_context_create(
@@ -2886,6 +2887,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
                 ogs_sbi_server_send_error(pending, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
                         "MBS Broadcast context replaced",
                         "The Broadcast MBS session context has been replaced by a ContextCreate of the same MBS session", NULL);
+            amf_mbs_update_taken(stale_mbs_context);
             amf_mbs_context_take_gnbs(stale_mbs_context, &replaced_gnb_list);
             replaced_area = stale_mbs_context->mbs_service_area;
             stale_mbs_context->mbs_service_area = NULL;
@@ -3251,6 +3253,38 @@ static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, cons
         ogs_pkbuf_free(n2releasereq);
 }
 
+/* An NG-RAN has taken the ContextUpdate in progress, if there is one: the nodes that leave its service area are released */
+static void amf_mbs_update_taken(amf_mbs_context_t *mbs_context)
+{
+    if (mbs_context->update_undo.leaving) {
+        amf_mbs_update_plan_t plan;
+
+        memset(&plan, 0, sizeof(plan));
+        plan.old_area = mbs_context->update_undo.area.old_area;
+        amf_mbs_context_release_leaving(mbs_context, &plan);
+    }
+    amf_mbs_context_keep_update(mbs_context);
+}
+
+/*
+ * Every NG-RAN that was sent the ContextUpdate in progress has refused it: the context is as it was again, and so is the
+ * session in the nodes. The MB-SMF is told that the update has failed, and can send it again.
+ */
+static void amf_mbs_update_refused(amf_mbs_context_t *mbs_context)
+{
+    amf_mbs_update_undo_t *undo = &mbs_context->update_undo;
+
+    if (!undo->area.applied)
+        return;
+
+    amf_mbs_context_undo_area(mbs_context, &undo->area);
+    if (undo->n2_mbs_sm_request)
+        amf_mbs_context_store_n2_container(mbs_context, undo->n2_mbs_sm_request);
+    if (undo->notify_uri)
+        amf_namf_set_mbs_context_notify_client(mbs_context, undo->notify_uri, "ContextUpdate");
+    amf_mbs_context_keep_update(mbs_context);
+}
+
 /* Namf_MBSBroadcast_ContextUpdate (TS 29.518 V19.8.0 clause 5.6.2.3): POST on /mbs-contexts/{mbsContextRef}/update */
 int amf_namf_handle_mbs_broadcast_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -3445,6 +3479,9 @@ int amf_namf_handle_mbs_broadcast_context_update(
         goto cleanup;
     }
 
+    // The consumer has gone without the answer to an earlier update that no NG-RAN has taken: this one builds on it
+    amf_mbs_update_taken(mbs_context);
+
     // The request is valid: its service area is applied. Until amf_mbs_update_accept() keeps it, every exit that
     // refuses the update puts the earlier service area back (all or none).
     amf_mbs_context_apply_area(mbs_context, has_service_area, new_area, &new_items, &area_undo);
@@ -3490,7 +3527,7 @@ int amf_namf_handle_mbs_broadcast_context_update(
     }
 
         // Each gNB gets its own copy, for the ownership reason given in ContextCreate's send loop. Those that leave the
-        // service area are released last (amf_mbs_context_release_leaving()), once the update is known to go on.
+        // service area are released once a gNB takes the update (amf_mbs_update_taken()).
     ogs_list_for_each(&amf_self()->gnb_list, gnb) {
         amf_mbs_update_action_e action = amf_namf_mbs_update_action(mbs_context, gnb, &plan);
         ogs_pkbuf_t *n2msgreq_copy = NULL;
@@ -3554,9 +3591,6 @@ int amf_namf_handle_mbs_broadcast_context_update(
         goto cleanup;
     }
 
-    if (leaving)
-        amf_mbs_context_release_leaving(mbs_context, &plan);
-
     // Every node that takes the session was left out as not affected by the change (n2MbsInfoChangeInd false), or has
     // been released as it left the service area: there is nothing to wait for, and "the AMF does not need to contact
     // NG-RAN nodes unaffected by the MBS service area change" (TS 29.518 V18.14.0 cl. 5.6.2.3). 204 No Content: no
@@ -3565,6 +3599,8 @@ int amf_namf_handle_mbs_broadcast_context_update(
         ogs_sbi_message_t sendmsg;
         ogs_sbi_response_t *response = NULL;
 
+        if (leaving)
+            amf_mbs_context_release_leaving(mbs_context, &plan);
         amf_mbs_update_accept(mbs_context, &area_undo, n2mbssmbuf, ContextUpdateReqData->notify_uri);
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
@@ -3573,6 +3609,7 @@ int amf_namf_handle_mbs_broadcast_context_update(
         goto cleanup;
     }
 
+    amf_mbs_context_start_update(mbs_context, &area_undo, leaving > 0);
     amf_mbs_update_accept(mbs_context, &area_undo, n2mbssmbuf, ContextUpdateReqData->notify_uri);
     mbs_context->operation = operation;
 
@@ -3722,6 +3759,14 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
         if (operation == mbs_context->response_operation)
             ogs_timer_stop(mbs_context->t_response);
         operation_status = amf_mbs_context_operation_status(mbs_context, operation, true);
+    }
+
+    // The answers to an earlier operation decide nothing of the update in progress
+    if (operation == mbs_context->operation) {
+        if (success)
+            amf_mbs_update_taken(mbs_context);
+        else if (completed)
+            amf_mbs_update_refused(mbs_context);
     }
 
     // The DL tunnel of a node that is being released since the request is of no use to the MB-SMF.

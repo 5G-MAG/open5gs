@@ -1674,6 +1674,7 @@ void *__real_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 
 static bool bc_recording;
+static const char *bc_container = "\x01\x02\x03\x04";     /* the N2 MBS SM container of the requests */
 static const amf_gnb_t *bc_unreachable;     /* what is sent to it fails */
 
 /* The events of NG-RAN nodes that the MB-SMF was told, for how many Setup Requests had been sent before each */
@@ -1825,7 +1826,7 @@ static int bc_request(int n, const char *method, const char *ref, const char *op
         CHECK(message.ContextUpdateReqData || message.ContextCreateReqData);
         message.part[0].content_id = (char *)"n2";
         message.part[0].pkbuf = ogs_pkbuf_alloc(NULL, 4);
-        ogs_pkbuf_put_data(message.part[0].pkbuf, "\x01\x02\x03\x04", 4);
+        ogs_pkbuf_put_data(message.part[0].pkbuf, bc_container, 4);
         message.num_of_part = 1;
     }
 
@@ -2214,21 +2215,78 @@ static void test_refused_update_does_not_release_the_node_that_leaves(void)
     CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
     CHECK(num_bc_sent == 0);
 
-    /* the same update once B can be reached: A is released after B has been sent its request */
+    /* the same update once B can be reached: A is released after B has taken it */
     bc_unreachable = NULL;
     CHECK(bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
             BC_AREA(BC_TAI("000002"))) == 0);
-    CHECK(num_bc_sent == 2 && bc_sent[0].gnb == b &&
+    CHECK(num_bc_sent == 1 && bc_sent[0].gnb == b &&
             bc_sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionModification);
-    CHECK(num_bc_sent == 2 && bc_sent[1].gnb == a &&
-            bc_sent[1].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
     bc_answer(b, BC_MODIFICATION_RESPONSE);
     CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(num_bc_sent == 2 && bc_sent[1].gnb == a &&
+            bc_sent[1].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
 
     bc_recording = false;
     remove_broadcast_contexts();
     amf_gnb_remove(a);
     amf_gnb_remove(b);
+}
+
+static bool area_is_tac(const amf_mbs_context_t *ctx, const char *tac)
+{
+    const ogs_mbs_service_area_t *area = ctx->mbs_service_area;
+
+    return area && area->tai_list && ogs_list_count(area->tai_list) == 1 &&
+        strcmp(((ogs_tai_t *)ogs_list_first(area->tai_list))->tac, tac) == 0;
+}
+
+/* An update that every node refuses leaves the context as it was: the service area, the container for the restoration, the
+ * notification URI and the session in the node that would have left. The MB-SMF can send the update again. */
+static void test_update_that_every_node_refuses_changes_nothing(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2), *c = add_serving_gnb(0x300, 1003, 2);
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    amf_mbs_context_t *ctx;
+
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+    ctx = amf_mbs_context_find_by_tmgi(&tmgi);
+    ogs_assert(ctx);
+
+    num_bc_sent = 0;
+    bc_container = "\x05\x06\x07\x08";
+    CHECK(bc_request(1, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            "\"notifyUri\":\"http://127.0.0.30:9999/other\"," BC_AREA(BC_TAI("000002"))) == 0);
+    bc_answer(b, BC_SETUP_FAILURE);
+    CHECK(bc_reply[1].status == 0);
+    bc_answer(c, BC_SETUP_FAILURE);
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(!bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    CHECK(area_is_tac(ctx, "000001"));
+    CHECK(ctx->n2_mbs_sm_request->len == 4 && memcmp(ctx->n2_mbs_sm_request->data, "\x01\x02\x03\x04", 4) == 0);
+    CHECK(strcmp(ctx->notify_uri, "http://127.0.0.30:9999/notify") == 0);
+
+    /* the update again: a node takes it, and A leaves */
+    num_bc_sent = 0;
+    CHECK(bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            "\"n2MbsInfoChangeInd\":false," BC_AREA(BC_TAI("000002"))) == 0);
+    CHECK(num_bc_sent == 2 && bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionSetup) &&
+            bc_was_sent(c, NGAP_ProcedureCode_id_BroadcastSessionSetup));
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(num_bc_sent == 3 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    bc_answer(c, BC_SETUP_FAILURE);
+    CHECK(area_is_tac(ctx, "000002"));
+    CHECK(memcmp(ctx->n2_mbs_sm_request->data, "\x05\x06\x07\x08", 4) == 0);
+
+    bc_container = "\x01\x02\x03\x04";
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+    amf_gnb_remove(c);
 }
 
 /* A ContextCreate of a session that has a context replaces it: the nodes out of the new service area are released, and the
@@ -2591,6 +2649,7 @@ int main(void)
     test_late_setup_response_is_not_the_answer_to_the_update();
     test_context_update_is_answered_by_the_first_success();
     test_refused_update_does_not_release_the_node_that_leaves();
+    test_update_that_every_node_refuses_changes_nothing();
     test_repeated_context_create_takes_the_nodes_of_the_replaced_one();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_lost_node_completes_every_operation();

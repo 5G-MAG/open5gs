@@ -403,6 +403,34 @@ void amf_mbs_context_keep_area(amf_mbs_area_undo_t *undo)
     memset(undo, 0, sizeof(*undo));
 }
 
+/* A ContextUpdate has been sent to the NG-RANs: the context as it was (amf_mbs_update_undo_t) is held until one takes it. The
+ * container and the notification URI of the update are stored after this. */
+void amf_mbs_context_start_update(amf_mbs_context_t *amf_mbs_context, amf_mbs_area_undo_t *area, bool leaving)
+{
+    amf_mbs_update_undo_t *undo = &amf_mbs_context->update_undo;
+
+    undo->area = *area;
+    memset(area, 0, sizeof(*area));
+    if (amf_mbs_context->n2_mbs_sm_request)
+        undo->n2_mbs_sm_request = ogs_pkbuf_copy(amf_mbs_context->n2_mbs_sm_request);
+    if (amf_mbs_context->notify_uri)
+        undo->notify_uri = ogs_strdup(amf_mbs_context->notify_uri);
+    undo->leaving = leaving;
+}
+
+/* The ContextUpdate stays: what it replaced is freed */
+void amf_mbs_context_keep_update(amf_mbs_context_t *amf_mbs_context)
+{
+    amf_mbs_update_undo_t *undo = &amf_mbs_context->update_undo;
+
+    amf_mbs_context_keep_area(&undo->area);
+    if (undo->n2_mbs_sm_request)
+        ogs_pkbuf_free(undo->n2_mbs_sm_request);
+    if (undo->notify_uri)
+        ogs_free(undo->notify_uri);
+    memset(undo, 0, sizeof(*undo));
+}
+
 /*
  * Keeps a copy of \p container as the last N2 MBS SM container of the context (TS 23.527 V18.6.0 cl. 8.3.2.2 step 1),
  * replacing the one held. Returns false, and keeps the one held, when the copy cannot be made.
@@ -3936,6 +3964,7 @@ void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context)
     if (amf_mbs_context->mbs_service_area)
         ogs_mbs_service_area_free(amf_mbs_context->mbs_service_area);
     amf_mbs_area_items_free(&amf_mbs_context->area_items);
+    amf_mbs_context_keep_update(amf_mbs_context);
     amf_mbs_n2_info_remove_all(&amf_mbs_context->pending_n2_info_list);
     if (amf_mbs_context->n2_mbs_sm_request)
         ogs_pkbuf_free(amf_mbs_context->n2_mbs_sm_request);

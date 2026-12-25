@@ -1127,6 +1127,31 @@ typedef struct amf_mbs_gnb_s {
     uint8_t ran_gnb_id_bit_length;
 } amf_mbs_gnb_t;
 
+/*
+ * The service area of a context as an update applies it, with what is needed to put the earlier one back: an update that
+ * is refused after the area was replaced must leave the area as it was (all or none).
+ */
+typedef struct amf_mbs_area_undo_s {
+    bool applied;                       /* amf_mbs_context_apply_area() has been called, and not undone or kept */
+    ogs_mbs_service_area_t *old_area;   /* the area replaced, owned here; NULL if none was replaced */
+    bool replaced;                      /* the area was replaced */
+    ogs_list_t old_items;               /* the items replaced, owned here */
+    bool items_replaced;
+    bool old_location_dependent;
+    uint16_t old_area_session_id;
+} amf_mbs_area_undo_t;
+
+/*
+ * The context before a ContextUpdate that no NG-RAN has taken yet: it is put back if every NG-RAN that was sent the update
+ * refuses it. area.applied is set while there is such an update.
+ */
+typedef struct amf_mbs_update_undo_s {
+    amf_mbs_area_undo_t area;
+    ogs_pkbuf_t *n2_mbs_sm_request;
+    char *notify_uri;
+    bool leaving;       /* nodes leave the service area: they are released once an NG-RAN takes the update */
+} amf_mbs_update_undo_t;
+
 typedef struct amf_mbs_context_s {
     ogs_lnode_t lnode;      /* A node of list_t */
 
@@ -1225,6 +1250,7 @@ typedef struct amf_mbs_context_s {
      * or during a broadcast MBS session update." NULL until one has been stored.
      */
     ogs_pkbuf_t *n2_mbs_sm_request;
+    amf_mbs_update_undo_t update_undo;
 
     /*
      * The Associated Session ID of the ContextCreate (TS 29.518 V18.14.0 cl. 5.6.2.2: "The NF Service Consumer may also
@@ -1571,19 +1597,6 @@ bool amf_mbs_gnb_has_ran_id(const amf_mbs_gnb_t *involved, const amf_gnb_t *gnb)
 bool amf_mbs_context_store_n2_container(amf_mbs_context_t *amf_mbs_context, const ogs_pkbuf_t *container);
 bool amf_mbs_context_set_associated_session_id(
         amf_mbs_context_t *amf_mbs_context, OpenAPI_associated_session_id_t *associated_session_id);
-/*
- * The service area of a context as an update applies it, with what is needed to put the earlier one back: an update that
- * is refused after the area was replaced must leave the area as it was (all or none).
- */
-typedef struct amf_mbs_area_undo_s {
-    bool applied;                       /* amf_mbs_context_apply_area() has been called, and not undone or kept */
-    ogs_mbs_service_area_t *old_area;   /* the area replaced, owned here; NULL if none was replaced */
-    bool replaced;                      /* the area was replaced */
-    ogs_list_t old_items;               /* the items replaced, owned here */
-    bool items_replaced;
-    bool old_location_dependent;
-    uint16_t old_area_session_id;
-} amf_mbs_area_undo_t;
 
 /* One Area Session ID of a location dependent session and its MBS service area (NULL when the request gave none) */
 typedef struct amf_mbs_area_item_s {
@@ -1597,6 +1610,8 @@ void amf_mbs_context_apply_area(amf_mbs_context_t *amf_mbs_context, bool carries
         ogs_list_t *new_items, amf_mbs_area_undo_t *undo);
 void amf_mbs_context_undo_area(amf_mbs_context_t *amf_mbs_context, amf_mbs_area_undo_t *undo);
 void amf_mbs_context_keep_area(amf_mbs_area_undo_t *undo);
+void amf_mbs_context_start_update(amf_mbs_context_t *amf_mbs_context, amf_mbs_area_undo_t *area, bool leaving);
+void amf_mbs_context_keep_update(amf_mbs_context_t *amf_mbs_context);
 void amf_mbs_n2_info_free(amf_mbs_n2_info_t *n2_info);
 void amf_mbs_n2_info_remove_all(ogs_list_t *n2_info_list);
 /* Moves the items of \p n2_info_list after its first \p keep to \p rest, in order (\p rest is appended to) */
