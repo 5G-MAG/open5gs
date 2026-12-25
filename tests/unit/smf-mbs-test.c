@@ -12948,6 +12948,192 @@ static void test_6179cbcf8a36_the_join_of_a_location_dependent_session_subscribe
     join_fixture_final(&f);
 }
 
+/* The PATCH of the subscription of the Area Of Interest that the SMF sent to the AMF, as the test sees it instead of the AMF */
+static struct {
+    int count;
+    ogs_pool_id_t sess_id;
+    char method[16];
+    char uri[256];
+    char content_type[64];
+    cJSON *body;
+} aoi_updated;
+
+static void aoi_updated_reset(void)
+{
+    if (aoi_updated.body)
+        cJSON_Delete(aoi_updated.body);
+    memset(&aoi_updated, 0, sizeof(aoi_updated));
+}
+
+bool __wrap_smf_sbi_send_amf_event_update(smf_sess_t *sess, smf_mbs_aoi_t *aoi);
+bool __wrap_smf_sbi_send_amf_event_update(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
+{
+    ogs_sbi_request_t *request = smf_namf_evts_build_update(aoi->resource_uri, aoi);
+    const char *content_type = NULL;
+
+    if (!request)
+        return false;
+    content_type = request->http.headers ? ogs_hash_get(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_HASH_KEY_STRING) : NULL;
+    aoi_updated.count++;
+    aoi_updated.sess_id = sess->id;
+    snprintf(aoi_updated.method, sizeof(aoi_updated.method), "%s", request->h.method ? request->h.method : "");
+    snprintf(aoi_updated.uri, sizeof(aoi_updated.uri), "%s", request->h.uri ? request->h.uri : "");
+    snprintf(aoi_updated.content_type, sizeof(aoi_updated.content_type), "%s", content_type ? content_type : "");
+    if (aoi_updated.body)
+        cJSON_Delete(aoi_updated.body);
+    aoi_updated.body = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+    ogs_sbi_request_free(request);
+    return true;
+}
+
+/* The answer of the AMF to the PATCH of the subscription: \p status, with the presence \p state of the area \p pra_id (NULL: no report) */
+static void aoi_amf_updated(smf_sess_t *sess, smf_mbs_aoi_t *aoi, int status, const char *pra_id, OpenAPI_presence_state_e state)
+{
+    ogs_sbi_message_t message;
+    OpenAPI_amf_updated_event_subscription_t updated;
+
+    memset(&message, 0, sizeof(message));
+    memset(&updated, 0, sizeof(updated));
+    message.res_status = status;
+    if (pra_id) {
+        updated.report_list = aoi_reports(1, &pra_id, &state);
+        message.AmfUpdatedEventSubscription = &updated;
+    }
+    smf_mbs_aoi_update_answered(sess->id, aoi->serial, &message);
+    if (pra_id)
+        aoi_reports_free(updated.report_list);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.6: “[Conditional] For an MBS Service Area update, if the SMF previously subscribed at the AMF to notifications about the UE moving in or out of a subscribed "Area Of Interest", the SMF updates the subscription with the new MBS Service Area as area of interest.”
+ * TS 29.518 V19.8.0 clause 5.3.2.2.3: "The NF Service Consumer shall modify the subscription by using HTTP method PATCH with the URI of the individual subscription resource (see clauses 6.2.3.3 and 6.2.3.5) to be modified."
+ * TS 29.518 V19.8.0 clause 5.3.2.2.3: "On success, the request is accepted, the AMF shall return the representation of the modified subscription resource or its sub-resource together with the status code 200 OK."
+ *
+ * Cases 6179cbcf8a36, df7fdd4acc3f and 9667a8e870c4, the part of the update of the MBS service area (the ledger has no row of its own for
+ * step 10 of clause 7.2.6). A UE that joined a local multicast MBS session has its Area Of Interest subscribed at the AMF; when the MB-SMF
+ * updates the MBS service area of the session, the SMF replaces the event of the subscription (PATCH of the individual subscription, op
+ * "replace" of "/eventList/0", the Presence-In-AOI-Report event with the new area and the immediate report), takes the presence of the UE in the
+ * new area from its location, and applies the report of the AMF. A session that has no area any more has no Area Of Interest and the
+ * subscription is ended; a session that gets an area subscribes the UEs that joined it; an update made while the Create of the subscription is
+ * still out is sent when the AMF has created it; a subscription that the AMF no longer has is created again. */
+static void test_6179cbcf8a36_the_service_area_update_updates_the_subscription_of_the_area_of_interest(void)
+{
+    static const char *const uri = "http://127.0.0.20:7777/namf-evts/v1/subscriptions/aoi-u1";
+    smf_mbs_sess_t *mbs_sess = make_session(NULL, area_1_text);
+    smf_sess_t *sess = new_session_with_slice((ogs_fsm_handler_t)smf_gsm_state_operational);
+    smf_ue_t *smf_ue = sess ? smf_ue_find_by_id(sess->smf_ue_id) : NULL;
+    ogs_sbi_nf_instance_t *amf = add_events_amf_instance();
+    const char *pra[1] = { "0" };
+    OpenAPI_presence_state_e presence[1] = { OpenAPI_presence_state_IN_AREA };
+    smf_mbs_aoi_t *aoi;
+    ogs_sbi_xact_t *xact;
+    cJSON *item, *event, *areas;
+
+    CHECK(mbs_sess && sess && smf_ue);
+    if (!mbs_sess || !sess || !smf_ue) {
+        ogs_sbi_nf_instance_remove(amf);
+        return;
+    }
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    smf_mbs_sess_shared_node_set(mbs_sess, "amf-1", ran_a_text);
+    join_stream_init();
+    aoi_updated_reset();
+    memset(&aoi_unsubscribed, 0, sizeof(aoi_unsubscribed));
+    ogs_plmn_id_build(&sess->nr_tai.plmn_id, 1, 1, 2);
+    sess->nr_tai.tac.v = 1;
+
+    /* the UE joined in the area of TAC 1, the AMF created the subscription */
+    CHECK(smf_mbs_sess_add_joined_ue(mbs_sess, sess->id));
+    smf_mbs_aoi_joined(sess, mbs_sess);
+    xact = aoi_subscribe_xact(sess);
+    aoi = smf_mbs_aoi_find(sess, mbs_sess->tmgi);
+    CHECK(xact != NULL && aoi != NULL && aoi->num_area == 1);
+    if (!xact || !aoi)
+        goto out;
+    aoi_amf_created(sess, xact, uri, 1, pra, presence);
+    CHECK(aoi->resource_uri && strcmp(aoi->resource_uri, uri) == 0 && !aoi->outside);
+
+    /* the MBS service area is updated to TAC 2: the subscription is updated with it, and the UE (in TAC 1) is outside */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(aoi_updated.count == 1 && aoi_updated.sess_id == sess->id);
+    CHECK_STR("PATCH", aoi_updated.method);
+    CHECK_STR(uri, aoi_updated.uri);
+    CHECK_STR("application/json-patch+json", aoi_updated.content_type);
+    CHECK(cJSON_IsArray(aoi_updated.body) && cJSON_GetArraySize(aoi_updated.body) == 1);
+    item = aoi_updated.body ? cJSON_GetArrayItem(aoi_updated.body, 0) : NULL;
+    CHECK(item && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(item, "op")) &&
+            strcmp(cJSON_GetObjectItemCaseSensitive(item, "op")->valuestring, "replace") == 0);
+    CHECK(item && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(item, "path")) &&
+            strcmp(cJSON_GetObjectItemCaseSensitive(item, "path")->valuestring, "/eventList/0") == 0);
+    event = item ? cJSON_GetObjectItemCaseSensitive(item, "value") : NULL;
+    CHECK(event && cJSON_IsString(cJSON_GetObjectItemCaseSensitive(event, "type")) &&
+            strcmp(cJSON_GetObjectItemCaseSensitive(event, "type")->valuestring, "PRESENCE_IN_AOI_REPORT") == 0);
+    CHECK(event && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(event, "immediateFlag")));
+    areas = event ? cJSON_GetObjectItemCaseSensitive(event, "areaList") : NULL;
+    CHECK(cJSON_IsArray(areas) && cJSON_GetArraySize(areas) == 1);
+    item = areas ? cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(areas, 0), "presenceInfo"),
+            "trackingAreaList") : NULL;
+    CHECK(cJSON_IsArray(item) && cJSON_GetArraySize(item) == 1 &&
+            strcmp(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(item, 0), "tac")->valuestring, "2") == 0);
+    CHECK(aoi->outside && aoi->area[0].presence == SMF_MBS_AOI_PRESENCE_OUT_OF_AREA);
+
+    /* the AMF answers 200 with the current presence: the UE is in the new area (its location was not up to date) */
+    aoi_amf_updated(sess, aoi, OGS_SBI_HTTP_STATUS_OK, "0", OpenAPI_presence_state_IN_AREA);
+    CHECK(!aoi->outside && aoi->area[0].presence == SMF_MBS_AOI_PRESENCE_IN_AREA);
+
+    /* the same area: nothing is sent */
+    CHECK(patch_area(mbs_sess, "2"));
+    CHECK(aoi_updated.count == 1);
+
+    /* the AMF does not have the subscription (404): the SMF creates it again with the areas it has */
+    CHECK(patch_area(mbs_sess, "3"));
+    CHECK(aoi_updated.count == 2);
+    aoi_amf_updated(sess, aoi, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL, OpenAPI_presence_state_NULL);
+    xact = aoi_subscribe_xact(sess);
+    CHECK(xact != NULL && aoi->pending && aoi->resource_uri == NULL);
+    if (xact)
+        aoi_amf_created(sess, xact, uri, 1, pra, presence);
+    CHECK(aoi->resource_uri && strcmp(aoi->resource_uri, uri) == 0 && !aoi->pending);
+
+    /* an update while the Create is out: it is sent when the AMF has created the subscription */
+    smf_mbs_aoi_left(sess, mbs_sess->tmgi);
+    aoi_unsubscribed.count = 0;
+    aoi_updated_reset();
+    smf_mbs_aoi_joined(sess, mbs_sess);
+    xact = aoi_subscribe_xact(sess);
+    aoi = smf_mbs_aoi_find(sess, mbs_sess->tmgi);
+    CHECK(xact != NULL && aoi != NULL && aoi->pending);
+    if (!xact || !aoi)
+        goto out;
+    CHECK(patch_area(mbs_sess, "4"));
+    CHECK(aoi_updated.count == 0);
+    aoi_amf_created(sess, xact, uri, 1, pra, presence);
+    CHECK(aoi_updated.count == 1 && strcmp(aoi_updated.uri, uri) == 0);
+
+    /* the session has no area any more: available everywhere, the subscription is ended */
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = NULL;
+    smf_mbs_aoi_service_area_updated(mbs_sess);
+    CHECK(smf_mbs_aoi_find(sess, mbs_sess->tmgi) == NULL);
+    CHECK(aoi_unsubscribed.count == 1 && strcmp(aoi_unsubscribed.uri[0], uri) == 0);
+
+    /* and one that gets an area subscribes the UE that joined it */
+    mbs_sess->mbs_service_area = area_of_tacs("1", NULL);
+    smf_mbs_aoi_service_area_updated(mbs_sess);
+    aoi = smf_mbs_aoi_find(sess, mbs_sess->tmgi);
+    CHECK(aoi != NULL && aoi->num_area == 1 && aoi_subscribe_xact(sess) != NULL);
+
+out:
+    smf_mbs_aoi_sess_removed(sess);
+    n1n2_sent_reset();
+    join_answer_reset();
+    aoi_updated_reset();
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+    smf_ue_remove(smf_ue);
+    ogs_sbi_nf_instance_remove(amf);
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.4.3.2: "If the Join Request from the UE is accepted, the SMF subscribes to the UE mobility event
  * notification from the AMF (e.g. UE moving into or out of Area Of Interest, which is set by MBS service area), by invoking
  * Namf_EventExposure_Subscribe service operation as specified in clause 5.2.2.3.2 of TS 23.502 [6]."
@@ -13750,6 +13936,7 @@ int main(void)
     test_bcef8dcd9ec0_a_ue_outside_the_area_of_a_local_session_is_refused_the_join();
     test_6179cbcf8a36_the_join_of_a_location_dependent_session_subscribes_all_its_areas();
     test_6179cbcf8a36_the_join_of_a_local_session_subscribes_its_area();
+    test_6179cbcf8a36_the_service_area_update_updates_the_subscription_of_the_area_of_interest();
     test_935f09030f9e_a_ue_that_left_all_areas_is_removed_after_the_grace_period();
     test_935f09030f9e_a_ue_that_left_the_area_of_a_local_session_is_removed_after_the_grace_period();
     test_multicast_qos_update_goes_to_the_amfs();

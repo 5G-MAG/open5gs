@@ -1354,6 +1354,59 @@ bool smf_sbi_send_amf_event_unsubscribe(ogs_sbi_client_t *client, const char *re
     return rc;
 }
 
+static int amf_event_update_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    uint64_t key = (uint64_t)(uintptr_t)data;
+    ogs_sbi_message_t message;
+
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "amf_event_update_cb() failed [%d]", status);
+        return OGS_ERROR;
+    }
+
+    ogs_assert(response);
+
+    memset(&message, 0, sizeof(message));
+    if (response->status == OGS_SBI_HTTP_STATUS_OK && ogs_sbi_parse_response(&message, response) != OGS_OK) {
+        ogs_error("Namf_EventExposure_Subscribe: the answer to the update of the subscription cannot be read");
+        ogs_sbi_message_free(&message);
+        memset(&message, 0, sizeof(message));
+    }
+    message.res_status = response->status;
+    smf_mbs_aoi_update_answered((ogs_pool_id_t)(key >> 32), (uint32_t)key, &message);
+
+    ogs_sbi_message_free(&message);
+    ogs_sbi_response_free(response);
+    return OGS_OK;
+}
+
+bool smf_sbi_send_amf_event_update(smf_sess_t *sess, smf_mbs_aoi_t *aoi)
+{
+    bool rc;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(aoi);
+
+    if (!aoi->client || !aoi->resource_uri)
+        return false;
+
+    request = smf_namf_evts_build_update(aoi->resource_uri, aoi);
+    if (!request) {
+        ogs_error("smf_namf_evts_build_update() failed");
+        return false;
+    }
+
+    rc = ogs_sbi_send_request_to_client(aoi->client, amf_event_update_cb, request,
+            (void *)(uintptr_t)(((uint64_t)sess->id << 32) | aoi->serial));
+    ogs_expect(rc == true);
+
+    ogs_sbi_request_free(request);
+
+    return rc;
+}
+
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request)
 {
     bool rc;

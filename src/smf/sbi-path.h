@@ -324,6 +324,9 @@ bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *r
 bool smf_sbi_send_amf_event_subscribe(smf_sess_t *sess, smf_mbs_aoi_t *aoi);
 /* The Namf_EventExposure_Unsubscribe of the subscription at \p resource_uri, sent to the AMF through \p client */
 bool smf_sbi_send_amf_event_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri);
+/* The PATCH of the subscription of the Area Of Interest \p aoi of the PDU session \p sess (the AMF created it: it has its URI and client) with
+ * the areas it has now; the answer goes to smf_mbs_aoi_update_answered(). Basis: 3GPP TS 29.518 V19.8.0, clause 5.3.2.2.3. */
+bool smf_sbi_send_amf_event_update(smf_sess_t *sess, smf_mbs_aoi_t *aoi);
 
 /* Namf_MBSBroadcast ContextUpdate towards every AMF that has a context of the MBS session: with the updated MBS
  * service area if service_area, and telling whether the N2 information changed. Returns the number of requests that

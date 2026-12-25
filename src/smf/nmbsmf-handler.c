@@ -29,6 +29,7 @@
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
 #include "mbs-update.h"
+#include "mbs-aoi.h"
 #include "mbs-session-id.h"
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
@@ -1881,6 +1882,10 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
                     area, flows ? &update.flow_change : NULL);
         if (area)
             smf_mbs_send_service_area_update(mbs_sess);
+        /* the Area Of Interest of the UEs that joined follows the new area, or ends with it.
+         * Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+        if (update.area_changed)
+            smf_mbs_aoi_service_area_updated(mbs_sess);
     }
 
     ogs_assert(response);

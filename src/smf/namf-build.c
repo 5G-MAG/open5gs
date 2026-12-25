@@ -974,6 +974,61 @@ ogs_sbi_request_t *smf_namf_evts_build_subscribe(smf_sess_t *sess, void *data)
     return request;
 }
 
+ogs_sbi_request_t *smf_namf_evts_build_update(const char *resource_uri, smf_mbs_aoi_t *aoi)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    OpenAPI_amf_event_t Event;
+    OpenAPI_list_t *area_list = NULL, *patch_list = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    cJSON *event_json = NULL;
+
+    ogs_assert(resource_uri);
+    ogs_assert(aoi);
+
+    area_list = smf_mbs_aoi_event_area_list(aoi);
+    if (!area_list) {
+        ogs_error("Namf_EventExposure_Subscribe: no MBS service area to update the subscription with");
+        return NULL;
+    }
+
+    /* the event is the one the Create gave, with the new areas: a replace of its member of the event list */
+    memset(&Event, 0, sizeof(Event));
+    Event.type = OpenAPI_amf_event_type_PRESENCE_IN_AOI_REPORT;
+    Event.is_immediate_flag = true;
+    Event.immediate_flag = true;
+    Event.area_list = area_list;
+    event_json = OpenAPI_amf_event_convertToJSON(&Event);
+    OpenAPI_list_for_each(area_list, node)
+        OpenAPI_amf_event_area_free(node->data);
+    OpenAPI_list_free(area_list);
+    if (!event_json) {
+        ogs_error("Namf_EventExposure_Subscribe: the event of the subscription cannot be coded");
+        return NULL;
+    }
+
+    patch_list = OpenAPI_list_create();
+    ogs_assert(patch_list);
+    OpenAPI_list_add(patch_list, OpenAPI_patch_item_create(OpenAPI_patch_operation_replace, ogs_strdup("/eventList/0"), NULL, false,
+                OpenAPI_any_type_create(event_json)));
+    cJSON_Delete(event_json);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_PATCH;
+    message.h.uri = (char *)resource_uri;
+    message.PatchItemList = patch_list;
+    message.http.content_type = (char *)OGS_SBI_CONTENT_PATCH_TYPE;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    OpenAPI_list_for_each(patch_list, node)
+        OpenAPI_patch_item_free(node->data);
+    OpenAPI_list_free(patch_list);
+
+    return request;
+}
+
 ogs_sbi_request_t *smf_namf_evts_build_unsubscribe(const char *resource_uri)
 {
     ogs_sbi_message_t message;

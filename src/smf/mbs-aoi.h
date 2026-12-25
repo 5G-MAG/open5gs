@@ -51,6 +51,7 @@ struct smf_mbs_aoi_s {
     char *resource_uri;         /* the subscription at the AMF; NULL until the AMF created it */
     ogs_sbi_client_t *client;   /* of the AMF that holds it */
     bool pending;               /* the Create of the subscription is out */
+    bool update_due;            /* the areas changed while the Create was out: the subscription is updated when the AMF has created it */
     bool outside;               /* the UE is outside all the MBS service areas of the MBS session */
     ogs_timer_t *grace_timer;   /* the time since the UE left them, when the SMF removes the UE after a grace period */
     int num_area;
@@ -89,6 +90,17 @@ bool smf_mbs_sess_is_local(const smf_mbs_sess_t *mbs_sess);
 
 /* Whether the TAI \p tai or the NR cell \p cgi of the UE is in the MBS service area of the MBS session */
 bool smf_mbs_sess_covers_location(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi);
+
+/* The MBS service area of the multicast MBS session \p mbs_sess changed: the Area Of Interest of each PDU session that joined the session
+ * (any part of its TMGI) takes the areas that the session has now, the presence of the UE in them is taken from its location, and the
+ * subscription at the AMF is updated with them; a session that has no area any more has no Area Of Interest, one that gets an area has it for
+ * the PDU sessions that joined it. Basis: 3GPP TS 23.247 V19.3.0, clause 7.2.6. */
+void smf_mbs_aoi_service_area_updated(smf_mbs_sess_t *mbs_sess);
+
+/* The answer of the AMF to the update of the subscription of the Area Of Interest \p serial of the PDU session \p sess_id: the current presence
+ * of the UE that it reports is applied, a subscription that it does not have any more is made again.
+ * Basis: 3GPP TS 29.518 V19.8.0, clause 5.3.2.2.3. */
+void smf_mbs_aoi_update_answered(ogs_pool_id_t sess_id, uint32_t serial, ogs_sbi_message_t *recvmsg);
 
 /* The PDU session \p sess has joined the multicast MBS session \p mbs_sess (an accepted join): the Area Of Interest of the TMGI is
  * recorded, and the SMF subscribes at the AMF to the UE moving in or out of it. A session that is neither local nor location
