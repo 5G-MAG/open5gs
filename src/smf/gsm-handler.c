@@ -779,13 +779,6 @@ int gsm_handle_pdu_session_modification_request(
     smf_ue_t *smf_ue = NULL;
     ogs_pkbuf_t *n1smbuf = NULL;
 
-    /* Requested MBS container (TS 24.501 cl.9.11.4.30) state, kept at
-     * function scope (not scoped to the presence-check block below) because
-     * the MBS-only response branch further down needs it to still be alive
-     * after the recognized-entries loop that follows -- see that branch's
-     * own comment for why. `has_mbs_container` records whether the presence
-     * bit was set at all, since the ogs_list_t itself is only meaningfully
-     * initialized in that case. */
     bool has_mbs_container = false;
     ogs_list_t mbs_nas_session_info_list;
     /* the Requested MBS container, NULL without one */
@@ -903,15 +896,8 @@ int gsm_handle_pdu_session_modification_request(
                     mbs_nas_session_info->recognized = false;
                     continue;
                 }
-                if (mbs_sess) {
-                    /* Recorded so a downstream NGAP-transfer builder
-                     * (ngap_build_pdu_session_resource_modify_request_
-                     * transfer(), src/smf/ngap-build.c) can tell a
-                     * successfully-correlated entry apart from one this SMF
-                     * merely parsed but holds no MBS Session Context for --
-                     * see mbs_sess_found's own doc comment, mbs-nas.h. */
+                if (mbs_sess)
                     mbs_nas_session_info->mbs_sess_found = true;
-                }
                 /* TS 23.247 V19.3.0 clause 7.2.4.2.1: "The SMF check
                  * whether the UE is inside MBS service areas of the location
                  * dependent MBS session by comparing the User Location
@@ -959,13 +945,9 @@ int gsm_handle_pdu_session_modification_request(
                     continue;
                 }
                 if (!mbs_sess) {
-                    /* TS 23.247 V18.8.0 cl.7.2.1.3 step 2's own "[Conditional]"
-                     * MB-SMF-discovery path is not implemented by this SMF
-                     * (out of this item's scope, see the plan document) --
-                     * this SMF only recognises a join/leave for an MBS
-                     * Session Context it already holds. A real, spec-legal
-                     * outcome (the MBS Session may not exist yet in this
-                     * 5GC, or was never created here), not a fault. */
+                    /* [Not implemented] Jaime (UPV): the discovery of the MB-SMF of a TMGI that the SMF has no MBS session
+                     * for (TS 23.247 V19.3.0 clause 7.2.1.3 step 2): the join is rejected as one of an unknown MBS
+                     * session. */
                     ogs_warn("[%s:%d] Requested MBS container: no MBS "
                             "Session Context found for this TMGI in this "
                             "SMF, ignoring entry",
@@ -980,8 +962,6 @@ int gsm_handle_pdu_session_modification_request(
                             smf_ue->supi, sess->psi, mbs_sess->index);
                 } else if (mbs_nas_session_info->operation ==
                         SMF_MBS_NAS_OPERATION_JOIN) {
-                    /* TS 23.247 V18.8.0 cl.7.2.1.3 step 4's own
-                     * authorization check */
                     bool authorized = smf_ue_mbs_join_authorized(smf_ue,
                                 &mbs_nas_session_info->tmgi, mbs_sess->ssm,
                                 mbs_sess->any_ue_ind);
@@ -1033,10 +1013,6 @@ int gsm_handle_pdu_session_modification_request(
                         smf_ue->supi, sess->psi);
             }
         }
-
-        /* mbs_nas_session_info_list is freed below, once it is known whether
-         * the MBS-only response branch needs it first -- not here, since
-         * that branch (immediately following this block) still reads it. */
     }
 
     /* The joins and the leaves of the Requested MBS container are applied

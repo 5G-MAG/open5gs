@@ -34,47 +34,15 @@
 extern "C" {
 #endif
 
-/* Decide whether the test-only synthetic join trigger would fire for
- * `tmgi`, and if so, build the real N2 SM info content
- * (ngap_build_pdu_session_resource_modify_request_transfer()) it would
- * carry -- correlate, authorize (for real, via smf_ue_mbs_join_authorized(),
- * never bypassed), and track the join (smf_mbs_sess_add_joined_ue()).
- *
- * Factored out of test_only_mbs_join_trigger() so this decision-and-build
- * logic is unit-testable without a live SBI/PFCP stack
- * (tests/unit/test-only-mbs-join-test.c): unlike test_only_mbs_join_trigger(),
- * this function does not resolve `mbs_sess` itself (the caller has already
- * called smf_mbs_sess_find_by_tmgi(), or passed NULL for "not found") and
- * does not send anything -- only test_only_mbs_join_trigger() does.
- *
- * `mbs_sess`: the live MBS Session Context matching `tmgi`, or NULL if none
- * was found -- a real, expected outcome (this SMF may not hold an MBS
- * Session Context for the configured TMGI), not a fault.
- *
- * Returns NULL, having done nothing else, if `mbs_sess` is NULL or if
- * smf_ue_mbs_join_authorized() rejects the join (both cases logged at
- * ogs_warn). On success: adds the join for real, logs the TEST-ONLY
- * activation at ogs_warn (matching srsRAN_Project_mbs's own
- * test_only_multicast_g_rnti bridge posture of warning loudly whenever the
- * non-standard path actually activates), and returns a real N2 SM info
- * transfer the caller owns (ogs_pkbuf_free(), or hand it to
- * smf_namf_comm_send_n1_n2_message_transfer(), which takes ownership). */
+/* The join of the MBS session \p mbs_sess (NULL: none has the TMGI): the N2 SM information that tells the NG-RAN of it, that
+ * the caller owns, or NULL if there is no MBS session or the subscription of the UE does not authorize it. Unlike a real join,
+ * it does not look at the service type of the MBS session, at its service area nor at a release under way. */
 ogs_pkbuf_t *test_only_mbs_join_decide(
         smf_sess_t *sess, smf_ue_t *smf_ue,
         ogs_tmgi_t *tmgi, smf_mbs_sess_t *mbs_sess);
 
-/* TEST-ONLY, NON-STANDARD BRIDGE (see this file's own top-of-file comment):
- * substitutes for the real UE-originated NAS join request no UE in this
- * project can currently send (TS 23.247 cl.7.2.1.3 step 1), driving the real
- * pipeline (see test_only_mbs_join_decide()) from smf_self()->
- * test_only_mbs_join_tmgi instead of a parsed NAS message. No-ops if that
- * config key is unset (the default, smf_context_t.test_only_mbs_join_tmgi
- * NULL) -- behaviour unchanged from before this bridge existed.
- *
- * MUST be called at most once per PDU session -- see
- * smf_sess_t.test_only_mbs_join_fired and its one call site,
- * smf_gsm_state_wait_pfcp_establishment() (src/smf/gsm-sm.c), for why and
- * where the once-per-session guard lives. */
+/* Joins the PDU session to the MBS session of smf.test_only_mbs_join.tmgi and tells the NG-RAN; nothing without that key.
+ * Once per PDU session, when it is established (smf_sess_t.test_only_mbs_join_fired) */
 void test_only_mbs_join_trigger(smf_sess_t *sess);
 
 #ifdef __cplusplus

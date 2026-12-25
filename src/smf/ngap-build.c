@@ -775,16 +775,10 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
         }
     }
 
-    /* MBS Session To Release List -- TS 38.413 cl.9.3.4.3 (O), cl.9.3.1.215:
-     * both MBS Session ID and Cause are mandatory on the item (no optional
-     * fields). Cause: this SMF has no MBS-specific cause source (none exists
-     * in TS 38.413's own Cause CHOICE for this); NGAP_Cause_PR_nas /
-     * NGAP_CauseNas_normal_release is used as the closest existing,
-     * standardized cause for an expected, UE-initiated release, not a
-     * failure -- the same reasoning already used for this SMF's own
-     * 5GSM-cause choice on the analogous "no MBS-specific value exists" join-
-     * authorization-reject case (smf_ue_mbs_join_authorized() call site,
-     * gsm-handler.c). */
+    /* MBS Session To Release List, TS 38.413 clause 9.3.1.215.
+     *
+     * [Implementation-defined] Jaime (UPV): its mandatory Cause is "Normal release" for a leave and for a removal by the SMF:
+     * the values that the Cause IE has for MBS are of failures. */
     if (mbs_nas_session_info_list) {
         NGAP_PDUSessionResourceModifyRequestTransferIEs_t *mbs_release_ie = NULL;
         NGAP_MBSSessionToReleaseList_t *MBSSessionToReleaseList = NULL;
@@ -792,10 +786,6 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
         smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
 
         ogs_list_for_each(mbs_nas_session_info_list, mbs_nas_session_info) {
-            /* The same gate as the JOIN block above, for LEAVE:
-             * recognized, LEAVE, and correlated to a live MBS Session
-             * Context this SMF actually holds; and of a session the PDU
-             * session joined (accepted). */
             if (!mbs_nas_session_info->recognized ||
                 mbs_nas_session_info->operation != SMF_MBS_NAS_OPERATION_LEAVE ||
                 !mbs_nas_session_info->mbs_sess_found ||
@@ -809,10 +799,6 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
                 ASN_SEQUENCE_ADD(message->protocolIEs, mbs_release_ie);
 
                 mbs_release_ie->id = NGAP_ProtocolIE_ID_id_MBSSessionToReleaseList;
-                /* 38413-h30.asn: "{ ID id-MBSSessionToReleaseList
-                 * CRITICALITY ignore TYPE MBSSessionToReleaseList
-                 * PRESENCE optional }" -- confirmed independently of the
-                 * JOIN IE above, not assumed to match it. */
                 mbs_release_ie->criticality = NGAP_Criticality_ignore;
                 mbs_release_ie->value.present =
                     NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_MBSSessionToReleaseList;
@@ -837,7 +823,6 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
             ogs_ngap_5gs_tmgi_to_ASN(&mbs_nas_session_info->tmgi,
                     &MBSSessionToReleaseItem->mBS_SessionID->tMGI);
 
-            /* Cause (M) -- see this block's own comment above. */
             MBSSessionToReleaseItem->cause = CALLOC(1, sizeof(*MBSSessionToReleaseItem->cause));
             ogs_assert(MBSSessionToReleaseItem->cause);
             MBSSessionToReleaseItem->cause->present = NGAP_Cause_PR_nas;

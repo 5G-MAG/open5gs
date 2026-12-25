@@ -38,9 +38,7 @@ bool smf_mbs_sess_add_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
 
     ogs_assert(mbs_sess);
 
-    /* A UE re-sending the identical join request must not double-count --
-     * detected by the same sess_id already present in this MBS session's
-     * own joined_sess_list. */
+    /* a UE that sends the join again counts once */
     join = smf_mbs_join_find(mbs_sess, sess_id);
     if (join) {
         ogs_warn("MBS Session[%d]: PDU session[%d] already joined, "

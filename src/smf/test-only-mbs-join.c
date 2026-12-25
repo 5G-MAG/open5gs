@@ -17,8 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* See this file's own header (test-only-mbs-join.h) for what this is, why it
- * exists, and why it MUST NOT be used outside test/development. */
+/* TEST-ONLY: see test-only-mbs-join.h */
 
 #include "test-only-mbs-join.h"
 #include "mbs-join.h"
@@ -40,26 +39,12 @@ ogs_pkbuf_t *test_only_mbs_join_decide(
     ogs_assert(tmgi);
 
     if (!mbs_sess) {
-        /* TS 23.247 cl.7.2.1.3 step 2's own MB-SMF-discovery path is not
-         * implemented by this SMF (matching gsm-handler.c's own identical
-         * "no MBS Session Context found" outcome for a real join) -- a
-         * real, expected outcome if the configured test-only TMGI does not
-         * match any MBS Session Context this SMF currently holds, not a
-         * fault. */
         ogs_warn("[%s:%d] TEST-ONLY multicast join trigger: no MBS Session "
                 "Context found for TMGI [MBS Service ID:%s], not firing",
                 smf_ue->supi, sess->psi, tmgi->mbs_service_id);
         return NULL;
     }
 
-    /* TS 23.247 V18.8.0 cl.7.2.1.3 step 4's own authorization check, run for
-     * real -- never bypassed. See smf_ue_mbs_join_authorized()'s own comment
-     * (mbs-join.h) for the verbatim citation and this authorization path's
-     * own recorded scope (proactive UDM fetch only). A rejection here is a
-     * real, expected outcome (e.g. no UDM subscription data was ever cached
-     * for this UE), not a fault -- there is no real join request to reject a
-     * response to, so nothing is sent back, matching this file's own header
-     * comment. */
     if (!smf_ue_mbs_join_authorized(smf_ue, tmgi, mbs_sess->ssm, mbs_sess->any_ue_ind)) {
         ogs_warn("[%s:%d] TEST-ONLY multicast join trigger: MBS Session[%d] "
                 "join REJECTED, not authorized (TS 23.247 cl.7.2.1.3 step 4)",
@@ -71,16 +56,9 @@ ogs_pkbuf_t *test_only_mbs_join_decide(
 
     mcc = ogs_plmn_id_mcc_string(&tmgi->plmn_id);
     mnc = ogs_plmn_id_mnc_string(&tmgi->plmn_id);
-    /* ogs_warn, matching srsRAN_Project_mbs's own test_only_multicast_g_rnti
-     * bridge posture (test_only_multicast_g_rnti_bridge.cpp,
-     * test_only_multicast_g_rnti_join_reconfig.cpp): warn loudly whenever
-     * the non-standard path actually activates, not merely at config-parse
-     * time. */
     ogs_warn("[%s:%d] TEST-ONLY, NON-STANDARD TRIGGER: synthetic multicast "
-            "join fired for TMGI [MBS Service ID:%s,MCC:%s,MNC:%s], MBS "
-            "Session[%d] -- substitutes for a real UE-originated NAS join "
-            "request (TS 23.247 cl.7.2.1.3 step 1) this project cannot yet "
-            "send; see this file's own header for what this is",
+            "join of TMGI [MBS Service ID:%s,MCC:%s,MNC:%s], MBS "
+            "Session[%d], without a request of the UE",
             smf_ue->supi, sess->psi, tmgi->mbs_service_id, mcc, mnc,
             mbs_sess->index);
     ogs_free(mcc);
@@ -114,22 +92,17 @@ void test_only_mbs_join_trigger(smf_sess_t *sess)
     ogs_assert(sess);
 
     if (!smf_self()->test_only_mbs_join_tmgi)
-        return; /* Unconfigured (the default): no-op, behaviour unchanged
-                  * from before this bridge existed. */
+        return;
 
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
     ogs_assert(smf_ue);
 
-    /* TS 23.247 cl.7.2.1.3 step 2's own real correlation
-     * (smf_mbs_sess_find_by_tmgi(), src/smf/context.c) -- identical lookup
-     * gsm-handler.c's own correlation loop already uses for a real parsed
-     * join, run here against the configured test-only TMGI instead. */
     mbs_sess = smf_mbs_sess_find_by_tmgi(smf_self()->test_only_mbs_join_tmgi);
 
     n2smbuf = test_only_mbs_join_decide(
             sess, smf_ue, smf_self()->test_only_mbs_join_tmgi, mbs_sess);
     if (!n2smbuf)
-        return; /* Already logged inside test_only_mbs_join_decide() why. */
+        return;
 
     /* The PDU Session Modification Command of a join has no QoS rules or QoS flow descriptions, and here no Received
      * MBS container either: the UE has not asked for a join. It gets a command that changes nothing, which it can
