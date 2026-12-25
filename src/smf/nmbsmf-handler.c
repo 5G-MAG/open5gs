@@ -450,7 +450,18 @@ bool smf_nmbsmf_mbs_service_info_is_valid(
     OpenAPI_list_for_each(mbs_serv_info->mbs_media_comps, node) {
         OpenAPI_map_t *pair = (OpenAPI_map_t *)node->data;
         OpenAPI_mbs_media_comp_rm_t *media_comp = pair ? (OpenAPI_mbs_media_comp_rm_t *)pair->value : NULL;
+        OpenAPI_lnode_t *other;
 
+        /* the key identifies the component, and its QoS flow in a later Update */
+        for (other = node->next; pair && pair->key && other; other = other->next) {
+            OpenAPI_map_t *other_pair = (OpenAPI_map_t *)other->data;
+
+            if (other_pair && other_pair->key && strcmp(pair->key, other_pair->key) == 0) {
+                if (detail)
+                    *detail = "[mbsMediaComps] has the same key more than once";
+                return false;
+            }
+        }
         if (!media_comp)
             continue;
         /* TS 29.571 table 5.9.4.17-1 NOTE 1: one of mbsMediaInfo, qosRef and mbsQoSReq at most. */
