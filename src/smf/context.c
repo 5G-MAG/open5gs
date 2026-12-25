@@ -7013,9 +7013,12 @@ static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_
  * (MbUpfInfo), so the TACs and the NR cells of the node are taken, as for the UPF of a PDU session. A service area that no single MB-UPF
  * serves is given to the node that the other criteria pick.
  */
-void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
+bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess);
+
+    if (ogs_list_empty(&ogs_pfcp_self()->pfcp_peer_list))
+        return false;
 
     /*
      * When used for the first time, if last node is set,
@@ -7044,6 +7047,7 @@ void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
                 "and %d of its tracking area(s) are served by none", mbs_sess->index, num, uncovered);
         smf_mbs_upf_parts_free(parts, num);
     }
+    return true;
 }
 
 /* A tracking area of the MBS service area and whether a node serves it: its TAC is one of the node's, or every cell of its cell list is one of
@@ -7468,14 +7472,17 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
 
     ogs_assert(mbs_sess);
 
+    if (!smf_mbs_sess_select_upf(mbs_sess)) {
+        ogs_error("No MB-UPF is configured");
+        return false;
+    }
+
     if (smf_mbs_qos_flows_num_qers(&mbs_sess->mbs_qos_flow_list) > OGS_MAX_NUM_OF_QER) {
         ogs_error("%d MBS QoS flows need %d QERs, more than the %d QERs of a PFCP session",
                 ogs_list_count(&mbs_sess->mbs_qos_flow_list), smf_mbs_qos_flows_num_qers(&mbs_sess->mbs_qos_flow_list),
                 OGS_MAX_NUM_OF_QER);
         return false;
     }
-
-    smf_mbs_sess_select_upf(mbs_sess);
 
     /* the MB-UPFs that serve the rest of the MBS service area, when the one selected serves a part of it */
     smf_mbs_sess_legs_setup(mbs_sess);

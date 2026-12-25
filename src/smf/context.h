@@ -1838,7 +1838,8 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const o
 bool smf_mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tai, const ogs_nr_cgi_t *cgi);
 /* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
-void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
+/* Returns false when no MB-UPF is configured */
+bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
 
 /*
  * The MB-UPFs that together serve the MBS service area of the session, where no single one does: each part is an MB-UPF (a PFCP node) and
@@ -1887,7 +1888,8 @@ bool smf_mbs_ctx_subsc_is_about(const smf_mbs_ctx_subsc_t *subsc, const smf_mbs_
 /* The MBS session of the SSM \p ssm (the first part of it for a location dependent one), NULL when none */
 smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm);
 /* Provisions the user plane of the session: a PDR, a FAR and a QER for each MBS QoS flow. Returns false, with
- * nothing provisioned, when there are more flows than the QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
+ * nothing provisioned, when no MB-UPF is configured (the session has no pfcp_node then) or there are more flows than the
+ * QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess);
 
 /* Gives the MBS Session-AMBR \p ambr to the non-GBR flows of \p flows, for the MB-UPF to enforce: on the QER of the flow
