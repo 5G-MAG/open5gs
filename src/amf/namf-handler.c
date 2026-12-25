@@ -2439,14 +2439,14 @@ static bool amf_gnb_takes_mbs_session(amf_gnb_t *gnb, amf_mbs_context_t *mbs_con
 }
 
 /*
- * What a ContextUpdate of \p mbs_context does at \p gnb. Without a ranIdList: the NG-RAN nodes that take the session
- * get a Broadcast Session Modification Request, except one that released it at its own request. With a ranIdList (TS 29.518
+ * What a ContextUpdate of \p mbs_context does at \p gnb. Without a ranIdList: of the NG-RAN nodes that take the session,
+ * those that hold it get a Broadcast Session Modification Request and the others a Broadcast Session Setup Request, except
+ * one that released it at its own request. With a ranIdList (TS 29.518
  * V18.14.0 cl. 5.6.2.3: "the MB-SMF may include one or more ranIds attibutes to request the AMF to setup the Broadcast MBS
  * session in a list of NG-RANs as identified by the NG-RAN ID(s), as specified in clause 8.3.2.3 of TS 23.527"): the listed
  * NG-RAN nodes get a Broadcast Session Setup Request and no other node gets anything (TS 23.527 V18.6.0 cl. 8.3.2.3 step 7:
  * "The AMF sends the N2 MBS Session Setup Request message to the NG-RAN node(s) including the MBS Session Setup or
- * Modification Request Transfer IE."). A node that enters the service area (serves the new one and did not serve the old
- * one) gets a Setup Request, not a Modification Request, and a node that holds the session and leaves it gets a Release
+ * Modification Request Transfer IE."). A node that holds the session and leaves the service area gets a Release
  * Request. With n2MbsInfoChangeInd false (plan->n2_info_unchanged) the nodes that the change
  * of the service area does not affect get nothing. With noNgapSignallingInd true (TS 29.518 V18.14.0 Table 6.5.6.2.5-1: "true: the AMF
  * may consider to not trigger a NGAP signaling message to any NG-RAN."; TS 23.527 V18.6.0 cl. 8.3.2.4 step 8: "The AMF
@@ -2484,19 +2484,20 @@ amf_mbs_update_action_e amf_namf_mbs_update_action(
     if (involved && involved->release_required)
         return AMF_MBS_UPDATE_SKIP;
 
-    // TS 23.247 V18.8.0 cl. 7.3.3 step 3: "Depending on the change of the MBS service area, the AMF may send MBS Session
-    // Resource Setup to some NG-RANs in new MBS service area (see clause 7.3.1)": a node that serves the new service area
-    // and did not serve the old one holds no session, so it gets a Setup Request, not a Modification Request.
-    if (!amf_namf_gnb_serves_tai_list(gnb, plan->old_area))
-        return AMF_MBS_UPDATE_SETUP;
-
     // TS 29.518 V18.14.0 cl. 5.6.2.3: "If the n2MbsInfoChangeInd IE is present in the request and set to "false", the AMF
     // does not need to contact NG-RAN nodes unaffected by the MBS service area change."
     if (plan->n2_info_unchanged &&
             !amf_namf_gnb_affected_by_area_change(gnb, plan->old_area, mbs_context->mbs_service_area))
         return AMF_MBS_UPDATE_UNAFFECTED;
 
-    return AMF_MBS_UPDATE_MODIFY;
+    // TS 38.413 V19.4.0 clause 8.17.2.1: "The purpose of the Broadcast Session Modification procedure is to request the
+    // NG-RAN node to update the MBS session resources or the area related to a previously established broadcast MBS session."
+    // and TS 23.247 V19.3.0 clause 7.3.3: "Depending on the change of the MBS service area, the AMF may send MBS Session
+    // Resource Setup to some NG-RANs in new MBS service area (see clause 7.3.1) and MBS Session Resource Release to some
+    // other NG-RANs in old MBS service area."
+    // [Implementation-defined] Jaime (UPV): a node that was already in the service area and holds no session, as it failed
+    // its Setup or connected later, gets a Setup Request too, whatever amf.mbs.restoration says.
+    return involved && amf_mbs_gnb_holds_session(involved) ? AMF_MBS_UPDATE_MODIFY : AMF_MBS_UPDATE_SETUP;
 }
 
 /*
@@ -3650,8 +3651,7 @@ static void amf_namf_send_mbs_broadcast_context_update_response(amf_mbs_context_
  *     containers received so far and, when every NG-RAN has responded, the indication of completion;
  *   - a ContextStatusNotify request for each later response that has a container, and for the one that completes the
  *     set of responses, which carries the indication of completion;
- *   - a failure status when every NG-RAN a ContextCreate was sent to failed, or when the first response to a
- *     ContextUpdate is a failure.
+ *   - a failure status when every NG-RAN that the ContextCreate or ContextUpdate was sent to failed.
  */
 void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
         amf_mbs_request_e type, bool success, OpenAPI_ngap_ie_type_e ngap_ie_type, const OCTET_STRING_t *transfer)
@@ -3733,10 +3733,11 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
         return;
     }
 
-    if (!update && !completed) {
-        // No NG-RAN has succeeded yet and another may still: the ContextCreate is answered by that success (cl.
+    if (!completed) {
+        // No NG-RAN has succeeded yet and another may still: the consumer is answered by that success (cl.
         // 5.6.2.2: "The AMF should respond success when it receives the first successful response from the
-        // NG-RAN(s)."). This node's Failure Transfer goes in that response.
+        // NG-RAN(s)."). This node's Failure Transfer goes in that response, which clause 5.6.2.3 allows in the one to a
+        // ContextUpdate too.
         // One container for each NG-RAN node that answered, so no more than the nodes the request was sent to;
         // the response carries up to OGS_SBI_MAX_NUM_OF_N2_MBS_SM_INFO of them and the
         // notifications that follow it the rest.
@@ -3745,7 +3746,7 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
         return;
     }
 
-    // A ContextCreate that every NG-RAN it reached has failed, or a ContextUpdate whose first response is a failure.
+    // Every NG-RAN that the ContextCreate or ContextUpdate reached has failed.
     // No clause names the failure status; a ProblemDetails cannot carry the container.
     {
         ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(mbs_context->stream_id);
@@ -3755,7 +3756,7 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
                     update ? "Requested MBS Broadcast ContextUpdate failed" :
                              "Requested MBS Broadcast ContextCreate failed",
-                    update ? "NG-RAN reported a Broadcast Session Modification Failure" :
+                    update ? "Every NG-RAN reported a failure" :
                              "NG-RAN reported a Broadcast Session Setup Failure", NULL);
         } else {
             ogs_warn("%s: stream no longer exists, response not sent", operation_name);
@@ -3857,12 +3858,7 @@ static bool amf_mbs_context_restore_in_gnb(amf_mbs_context_t *mbs_context, amf_g
         return false;
     }
 
-    // The same gNB, connected anew, keeps its record; a gNB the session has not been sent to gets one.
-    involved = amf_mbs_context_find_stale_involved_gnb(mbs_context, gnb);
-    if (involved)
-        involved->gnb_id = gnb->id;
-    else
-        involved = amf_mbs_context_involve_gnb(mbs_context, gnb);
+    involved = amf_mbs_context_involve_gnb(mbs_context, gnb);
     amf_mbs_gnb_add_request(involved, AMF_MBS_REQUEST_SETUP, AMF_MBS_OPERATION_RESTORATION);
     involved->release_required = false;
     involved->released = false;

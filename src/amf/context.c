@@ -83,7 +83,26 @@ amf_mbs_n2_info_t *amf_mbs_n2_info_create(amf_gnb_t *gnb,
     return n2_info;
 }
 
-/* The record of \p gnb, which is sent a request of the session; it is made once */
+/*
+ * The record of a gNB that was involved in the context, is not connected any more, and has the Global RAN Node ID of
+ * \p gnb: the same gNB, connected anew. NULL if there is none.
+ */
+static amf_mbs_gnb_t *find_stale_involved_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb)
+{
+    amf_mbs_gnb_t *involved = NULL;
+
+    ogs_assert(amf_mbs_context);
+    ogs_assert(gnb);
+
+    ogs_list_for_each(&amf_mbs_context->involved_gnb_list, involved) {
+        if (amf_mbs_gnb_has_ran_id(involved, gnb) && !amf_gnb_find_by_id(involved->gnb_id))
+            return involved;
+    }
+
+    return NULL;
+}
+
+/* The record of \p gnb, which is sent a request of the session; it is made once, and kept for a gNB that connects anew */
 amf_mbs_gnb_t *amf_mbs_context_involve_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb)
 {
     amf_mbs_gnb_t *involved = NULL;
@@ -94,6 +113,12 @@ amf_mbs_gnb_t *amf_mbs_context_involve_gnb(amf_mbs_context_t *amf_mbs_context, a
     involved = amf_mbs_context_find_involved_gnb(amf_mbs_context, gnb);
     if (involved)
         return involved;
+
+    involved = find_stale_involved_gnb(amf_mbs_context, gnb);
+    if (involved) {
+        involved->gnb_id = gnb->id;
+        return involved;
+    }
 
     involved = ogs_calloc(1, sizeof(*involved));
     ogs_assert(involved);
@@ -239,27 +264,6 @@ bool amf_mbs_gnb_has_ran_id(const amf_mbs_gnb_t *involved, const amf_gnb_t *gnb)
     return involved->ran_gnb_id_bit_length == gnb->gnb_id_bit_length &&
         memcmp(&involved->ran_plmn_id, &gnb->plmn_id, sizeof(ogs_plmn_id_t)) == 0 &&
         memcmp(involved->ran_gnb_id_buf, gnb->gnb_id_buf, sizeof(gnb->gnb_id_buf)) == 0;
-}
-
-/*
- * The record of a gNB that was involved in the context, is not connected any more, and has the Global RAN Node ID of
- * \p gnb: the same gNB, connected anew. NULL if there is none.
- */
-amf_mbs_gnb_t *amf_mbs_context_find_stale_involved_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb)
-{
-    amf_mbs_gnb_t *involved = NULL;
-
-    ogs_assert(amf_mbs_context);
-    ogs_assert(gnb);
-
-    ogs_list_for_each(&amf_mbs_context->involved_gnb_list, involved) {
-        if (amf_gnb_find_by_id(involved->gnb_id))
-            continue;
-        if (amf_mbs_gnb_has_ran_id(involved, gnb))
-            return involved;
-    }
-
-    return NULL;
 }
 
 /* Frees the items of \p items and empties it */

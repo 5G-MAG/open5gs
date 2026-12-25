@@ -1575,7 +1575,6 @@ bool amf_mbs_context_operation_is_complete(amf_mbs_context_t *amf_mbs_context, u
 bool amf_mbs_context_release_answered(amf_mbs_context_t *amf_mbs_context, amf_mbs_gnb_t *involved, bool *first, bool *last);
 bool amf_mbs_gnb_holds_session(const amf_mbs_gnb_t *involved);
 bool amf_mbs_gnb_has_ran_id(const amf_mbs_gnb_t *involved, const amf_gnb_t *gnb);
-amf_mbs_gnb_t *amf_mbs_context_find_stale_involved_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb);
 bool amf_mbs_context_store_n2_container(amf_mbs_context_t *amf_mbs_context, const ogs_pkbuf_t *container);
 bool amf_mbs_context_set_associated_session_id(
         amf_mbs_context_t *amf_mbs_context, OpenAPI_associated_session_id_t *associated_session_id);

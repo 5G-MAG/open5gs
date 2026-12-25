@@ -1051,8 +1051,10 @@ static void test_update_action_ran_id_list(void)
     gnb_serves(down, 1, t1);
     down->state.ng_setup_success = false;
     ctx.mbs_service_area = area_of(1, t1);
+    amf_mbs_context_involve_gnb(&ctx, gnb1);
+    amf_mbs_context_involve_gnb(&ctx, gnb2);
 
-    /* no ranIdList: every node that takes the session is modified; one that has not completed NG Setup is not reached */
+    /* no ranIdList: every node that holds the session is modified; one that has not completed NG Setup is not reached */
     memset(&plan, 0, sizeof(plan));
     plan.old_area = ctx.mbs_service_area;
     CHECK(amf_namf_mbs_update_action(&ctx, gnb1, &plan) == AMF_MBS_UPDATE_MODIFY);
@@ -1060,7 +1062,6 @@ static void test_update_action_ran_id_list(void)
     CHECK(amf_namf_mbs_update_action(&ctx, down, &plan) == AMF_MBS_UPDATE_SKIP);
 
     /* a node that released the session at its own request has nothing to modify */
-    amf_mbs_context_involve_gnb(&ctx, gnb2);
     amf_mbs_context_find_involved_gnb(&ctx, gnb2)->release_required = true;
     CHECK(amf_namf_mbs_update_action(&ctx, gnb2, &plan) == AMF_MBS_UPDATE_SKIP);
 
@@ -1183,6 +1184,7 @@ static void test_ncgi_tai_selects_nodes(void)
 
     /* cells of TAC 1 only: the node that serves TAC 2 only does not take the session, the node that serves TAC 1 does */
     ctx.mbs_service_area = old_area;
+    amf_mbs_context_involve_gnb(&ctx, a);
     memset(&plan, 0, sizeof(plan));
     plan.old_area = old_area;
     CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_MODIFY);
@@ -1193,6 +1195,7 @@ static void test_ncgi_tai_selects_nodes(void)
     CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_MODIFY);
     CHECK(amf_namf_mbs_update_action(&ctx, b, &plan) == AMF_MBS_UPDATE_SETUP);
 
+    free_involved(&ctx);
     ctx.mbs_service_area = NULL;
     ogs_mbs_service_area_free(new_area);
     ogs_mbs_service_area_free(old_area);
@@ -1216,6 +1219,8 @@ static void test_update_action_enters_area(void)
     gnb_serves(a, 1, t1);
     gnb_serves(b, 1, t2);
     gnb_serves(c, 2, t12);
+    amf_mbs_context_involve_gnb(&ctx, a);
+    amf_mbs_context_involve_gnb(&ctx, c);
 
     /* {1} to {1,2}: only a node that serves 2 and did not serve 1 enters, whatever n2MbsInfoChangeInd says */
     ctx.mbs_service_area = new_area;
@@ -1228,16 +1233,53 @@ static void test_update_action_enters_area(void)
     CHECK(amf_namf_mbs_update_action(&ctx, b, &plan) == AMF_MBS_UPDATE_SETUP);
 
     /* an update that does not change the area: nobody enters */
+    amf_mbs_context_involve_gnb(&ctx, b);
     plan.old_area = new_area;
     plan.n2_info_unchanged = false;
     CHECK(amf_namf_mbs_update_action(&ctx, b, &plan) == AMF_MBS_UPDATE_MODIFY);
 
+    free_involved(&ctx);
     ctx.mbs_service_area = NULL;
     ogs_mbs_service_area_free(new_area);
     ogs_mbs_service_area_free(old_area);
     ogs_free(a);
     ogs_free(b);
     ogs_free(c);
+}
+
+/* TS 38.413 V19.4.0 clause 8.17.2.1: "The purpose of the Broadcast Session Modification procedure is to request the NG-RAN
+ * node to update the MBS session resources or the area related to a previously established broadcast MBS session." A node
+ * of the service area that holds no session, as it was never sent one or failed its Setup, gets a Setup Request. */
+static void test_update_action_without_the_session(void)
+{
+    static const uint32_t t1[] = { 1 };
+    amf_gnb_t *a = make_gnb(0x100, 22), *b = make_gnb(0x200, 22);
+    amf_mbs_context_t ctx = make_context();
+    amf_mbs_update_plan_t plan;
+    amf_mbs_gnb_t *failed;
+
+    ogs_list_init(&ctx.involved_gnb_list);
+    a->id = 1; b->id = 2;
+    gnb_serves(a, 1, t1);
+    gnb_serves(b, 1, t1);
+    ctx.mbs_service_area = area_of(1, t1);
+    memset(&plan, 0, sizeof(plan));
+    plan.old_area = ctx.mbs_service_area;
+    failed = amf_mbs_context_involve_gnb(&ctx, a);
+
+    failed->setup_failed = true;
+    CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_SETUP);
+    CHECK(amf_namf_mbs_update_action(&ctx, b, &plan) == AMF_MBS_UPDATE_SETUP);
+
+    /* the MB-SMF says that nothing changes for them */
+    plan.n2_info_unchanged = true;
+    CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
+    CHECK(amf_namf_mbs_update_action(&ctx, b, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
+
+    free_involved(&ctx);
+    ogs_mbs_service_area_free(ctx.mbs_service_area);
+    ogs_free(a);
+    ogs_free(b);
 }
 
 /* TS 23.247 V18.8.0 cl. 7.3.3 step 3: "the AMF may send MBS Session Resource Setup to some NG-RANs in new MBS service
@@ -1316,6 +1358,8 @@ static void test_update_action_info_unchanged(void)
     gnb_serves(a, 1, t1);
     gnb_serves(b, 1, t2);
     gnb_serves(c, 2, t12);
+    amf_mbs_context_involve_gnb(&ctx, a);
+    amf_mbs_context_involve_gnb(&ctx, c);
 
     /* the service area grows from {1} to {1,2}; the container is unchanged */
     ctx.mbs_service_area = new_area;
@@ -1336,6 +1380,7 @@ static void test_update_action_info_unchanged(void)
     CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
     CHECK(amf_namf_mbs_update_action(&ctx, c, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
 
+    free_involved(&ctx);
     ctx.mbs_service_area = NULL;
     ogs_mbs_service_area_free(new_area);
     ogs_mbs_service_area_free(old_area);
@@ -1364,6 +1409,8 @@ static void test_update_action_cells_change_within_a_tai(void)
     a->id = 1; b->id = 2;
     gnb_serves(a, 1, t1);
     gnb_serves(b, 1, t2);
+    amf_mbs_context_involve_gnb(&ctx, a);
+    amf_mbs_context_involve_gnb(&ctx, b);
     memset(&plan, 0, sizeof(plan));
     plan.n2_info_unchanged = true;
 
@@ -1386,6 +1433,7 @@ static void test_update_action_cells_change_within_a_tai(void)
     ctx.mbs_service_area = two;
     CHECK(amf_namf_mbs_update_action(&ctx, a, &plan) == AMF_MBS_UPDATE_UNAFFECTED);
 
+    free_involved(&ctx);
     ogs_mbs_service_area_free(one);
     ogs_mbs_service_area_free(two);
     ogs_mbs_service_area_free(whole);
@@ -2571,6 +2619,7 @@ int main(int argc, const char *argv[])
     test_intended_service_area();
     test_notify_response_any_uri();
     test_update_action_enters_area();
+    test_update_action_without_the_session();
     test_ncgi_tai_selects_nodes();
     test_update_action_leaves_area();
     test_update_action_info_unchanged();
