@@ -51,6 +51,7 @@ libsmf_sources = files('''
     n4-build.h
     iptv.h
     vn-group.h
+    charging-pause.h
     n4-handler.h
     binding.h
     nnrf-handler.h
@@ -117,6 +118,7 @@ libsmf_sources = files('''
     n4-build.c
     iptv.c
     vn-group.c
+    charging-pause.c
     n4-handler.c
     binding.c
     nnrf-handler.c

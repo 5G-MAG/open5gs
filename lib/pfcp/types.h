@@ -1549,7 +1549,9 @@ ED7(uint8_t spare:2;,
 typedef struct ogs_pfcp_measurement_information_s {
     union {
         struct {
-ED6(uint8_t spare:3;,
+ED8(uint8_t ciam:1;,
+    uint8_t aspoc:1;,
+    uint8_t sspoc:1;,
     uint8_t mnop:1;,
     uint8_t istm:1;,
     uint8_t radi:1;,

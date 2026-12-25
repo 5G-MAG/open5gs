@@ -360,6 +360,14 @@ void smf_5gc_n4_handle_session_modification_response(
         return;
     }
 
+    /* The pause of the charging: nothing to read in the answer */
+    if (flags & SMF_PFCP_MODIFY_CHARGING_PAUSE) {
+        ogs_pfcp_xact_commit(xact);
+        if (rsp->cause.presence && rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+            ogs_warn("PFCP Cause [%d] : the pause of charging not accepted", rsp->cause.u8);
+        return;
+    }
+
     /* The S-NSSAI of the session: nothing to read in the answer */
     if (flags & SMF_PFCP_MODIFY_S_NSSAI) {
         ogs_pfcp_xact_commit(xact);
@@ -1845,6 +1853,10 @@ uint8_t smf_n4_handle_session_report_request(
             break;
 #endif
         case OpenAPI_up_cnx_state_DEACTIVATED:
+            /* the downlink data for a PDU session that has no N3 tunnel triggers the pause of the charging, by the operator's policy.
+             * Basis: 3GPP TS 23.502 V19.9.0, clause 4.4.4. */
+            smf_charging_pause_start(sess);
+
             memset(&param, 0, sizeof(param));
             param.state = SMF_NETWORK_TRIGGERED_SERVICE_REQUEST;
             param.n2smbuf =

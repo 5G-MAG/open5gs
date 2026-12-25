@@ -1469,6 +1469,10 @@ int smf_context_parse_config(void)
                     }
                     self.has_mbs_context_retry_delay = true;
                     self.mbs_context_retry_delay = (int)seconds;
+                } else if (!strcmp(smf_key, "pauseOfCharging")) {
+                    /* TS 23.502 V19.9.0 clause 4.4.4 leaves the trigger of the SMF Pause of Charging to the operator's policy: the SMF
+                     * pauses when downlink data arrives for a PDU session that has no N3 tunnel, if this is true; default false. */
+                    self.pause_of_charging = ogs_yaml_iter_bool(&smf_iter);
                 } else if (!strcmp(smf_key, "iptv")) {
                     /* the IPTV service of the PDU sessions of a 5G-RG (src/smf/iptv.c) */
                     if (smf_iptv_parse_config(&smf_iter) != OGS_OK)

@@ -42,6 +42,8 @@ ogs_pkbuf_t *smf_n4_build_usage_monitoring_request(
         uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact);
 ogs_pkbuf_t *smf_n4_build_s_nssai_update_request(
         uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact);
+ogs_pkbuf_t *smf_n4_build_charging_pause_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact);
 ogs_pkbuf_t *smf_n4_build_session_deletion_request(
         uint8_t type, smf_sess_t *sess);
 

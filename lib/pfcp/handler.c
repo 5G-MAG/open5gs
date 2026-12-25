@@ -2507,6 +2507,9 @@ ogs_pfcp_urr_t *ogs_pfcp_handle_create_urr(ogs_pfcp_sess_t *sess,
     if (message->measurement_information.presence &&
         message->measurement_information.len >= 1) {
         urr->meas_info.octet5 = *((unsigned char *)message->measurement_information.data);
+        /* a URR with ASPOC measures from the start unless CIAM and INAM are both set; INAM pauses any other URR.
+         * Basis: 3GPP TS 29.244 V19.6.0, clauses 5.30 and 8.2.68. */
+        urr->inactive = urr->meas_info.inam && (!urr->meas_info.aspoc || urr->meas_info.ciam);
     }
 
     return urr;
@@ -2620,6 +2623,10 @@ ogs_pfcp_urr_t *ogs_pfcp_handle_update_urr(ogs_pfcp_sess_t *sess,
     if (message->measurement_information.presence &&
         message->measurement_information.len >= 1) {
         urr->meas_info.octet5 = *((unsigned char *)message->measurement_information.data);
+        /* INAM of an ASPOC URR is read only with CIAM; the one of any other URR always is.
+         * Basis: 3GPP TS 29.244 V19.6.0, clauses 5.30 and 8.2.68. */
+        if (!urr->meas_info.aspoc || urr->meas_info.ciam)
+            urr->inactive = urr->meas_info.inam;
     }
 
     return urr;

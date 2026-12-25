@@ -49,6 +49,9 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     ogs_assert(smf_ue);
     ogs_assert(xact);
 
+    /* a UP function with NSPOC gets the URRs that are for charging marked with ASPOC */
+    smf_charging_pause_mark_urrs(sess);
+
     pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
     if (!pfcp_message) {
         ogs_error("ogs_calloc() failed");
@@ -710,6 +713,49 @@ ogs_pkbuf_t *smf_n4_build_s_nssai_update_request(
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
     ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
+ * The pause of charging starts (SUMPC) or stops (RUMUC): a request that has the PFCPSMReq-Flags IE alone.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 7.5.4.1.
+ */
+ogs_pkbuf_t *smf_n4_build_charging_pause_request(
+        uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
+{
+    ogs_pfcp_message_t *pfcp_message = NULL;
+    ogs_pfcp_session_modification_request_t *req = NULL;
+    ogs_pfcp_smreq_flags_t smreq_flags;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    ogs_assert(sess);
+    ogs_assert(xact);
+
+    pfcp_message = ogs_calloc(1, sizeof(*pfcp_message));
+    if (!pfcp_message) {
+        ogs_error("ogs_calloc() failed");
+        return NULL;
+    }
+    req = &pfcp_message->pfcp_session_modification_request;
+
+    smreq_flags.value = 0;
+    if (sess->charging_paused)
+        smreq_flags.stop_of_usage_measurement_to_pause_charging = 1;
+    else
+        smreq_flags.resume_of_usage_measurement_to_un_pause_of_charging = 1;
+    req->pfcpsmreq_flags.presence = 1;
+    req->pfcpsmreq_flags.u8 = smreq_flags.value;
+
+    pfcp_message->h.type = type;
+    pkbuf = ogs_pfcp_build_msg(pfcp_message);
+    ogs_expect(pkbuf);
+    ogs_free(pfcp_message);
+
+    return pkbuf;
+}
+
+/*
 
     return pkbuf;
 }

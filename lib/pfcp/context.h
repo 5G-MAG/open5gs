@@ -420,6 +420,9 @@ typedef struct ogs_pfcp_urr_s {
     ogs_pfcp_measurement_information_t meas_info;
     ogs_pfcp_measurement_period_t meas_period;
 
+    /* The UP function does not measure the usage of the URR now (Inactive Measurement, or the pause of charging of an ASPOC URR) */
+    bool                    inactive;
+
     ogs_pfcp_volume_threshold_t vol_threshold;
     ogs_pfcp_volume_quota_t vol_quota;
 

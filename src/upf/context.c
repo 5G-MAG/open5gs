@@ -82,6 +82,9 @@ void upf_context_init(void)
     /* The UPF forwards the traffic of a 5G VN group by its internal interface, locally between the PDU sessions of the group.
      * Basis: 3GPP TS 29.244 V19.6.0, clause 5.23.1. */
     ogs_pfcp_self()->up_function_features.gcom = 1;
+    /* The CP function stops and resumes the usage measurement of the URRs with ASPOC with the SUMPC and RUMUC flags.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.30. */
+    ogs_pfcp_self()->up_function_features.nspoc = 1;
     /* The UPF activates and deactivates pre-defined PDRs on request of the SMF (octet 7).
      * Basis: 3GPP TS 29.244 V19.6.0, clause 5.19. */
     ogs_pfcp_self()->up_function_features.adpdp = 1;
@@ -1376,6 +1379,11 @@ void upf_sess_urr_acc_add(upf_sess_t *sess, ogs_pfcp_urr_t *urr, size_t size, bo
 {
     upf_sess_urr_acc_t *urr_acc = NULL;
     uint64_t vol;
+
+    /* A URR whose measurement is stopped counts nothing.
+     * Basis: 3GPP TS 29.244 V19.6.0, clause 5.30. */
+    if (urr->inactive)
+        return;
 
     ogs_assert(urr->id > 0 && urr->id <= OGS_MAX_NUM_OF_URR);
     urr_acc = &sess->urr_acc[urr->id-1];

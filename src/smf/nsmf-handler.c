@@ -644,6 +644,10 @@ bool smf_nsmf_handle_update_sm_context(
 
     memset(&sess->nsmf_param, 0, sizeof(sess->nsmf_param));
 
+    /* a charging that was paused is unpaused when the SMF receives an UpdateSMContext request.
+     * Basis: 3GPP TS 23.502 V19.9.0, clause 4.4.4. */
+    smf_charging_pause_stop(sess);
+
     /* Remove N1 SM Message From UE */
     if (sess->n1SmBufFromUe) {
         ogs_pkbuf_free(sess->n1SmBufFromUe);

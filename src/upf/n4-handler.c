@@ -55,6 +55,19 @@ static void upf_n4_handle_create_urr(upf_sess_t *sess, ogs_pfcp_tlv_create_urr_t
     }
 }
 
+/*
+ * SUMPC stops, RUMUC resumes, the usage measurement of all the URRs with ASPOC, whatever stopped it before.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.30.
+ */
+static void upf_n4_pause_charging(upf_sess_t *sess, bool pause)
+{
+    ogs_pfcp_urr_t *urr = NULL;
+
+    ogs_list_for_each(&sess->pfcp.urr_list, urr)
+        if (urr->meas_info.aspoc)
+            urr->inactive = pause;
+}
+
 void upf_n4_handle_session_establishment_request(
         upf_sess_t *sess, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_establishment_request_t *req)
@@ -115,6 +128,9 @@ void upf_n4_handle_session_establishment_request(
     upf_n4_handle_create_urr(sess, &req->create_urr[0], &cause_value, &offending_ie_value);
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
+
+    if (sereq_flags.stop_of_usage_measurement_to_pause_charging)
+        upf_n4_pause_charging(sess, true);
 
     if (req->create_srr.presence) {
         upf_n4_handle_srr(sess, true, &req->create_srr.srr_id,
@@ -387,6 +403,24 @@ void upf_n4_handle_session_modification_request(
     }
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
         goto cleanup;
+
+    /* SUMPC and RUMUC come in the PFCPSMReq-Flags, which do not have both set. Basis: 3GPP TS 29.244 V19.6.0, clause 8.2.31. */
+    if (req->pfcpsmreq_flags.presence) {
+        ogs_pfcp_smreq_flags_t smreq_flags;
+
+        smreq_flags.value = req->pfcpsmreq_flags.u8;
+        if (smreq_flags.stop_of_usage_measurement_to_pause_charging &&
+                smreq_flags.resume_of_usage_measurement_to_un_pause_of_charging) {
+            ogs_error("PFCPSMReq-Flags have SUMPC and RUMUC both set");
+            cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+            offending_ie_value = OGS_PFCP_PFCPSMREQ_FLAGS_TYPE;
+            goto cleanup;
+        }
+        if (smreq_flags.stop_of_usage_measurement_to_pause_charging)
+            upf_n4_pause_charging(sess, true);
+        else if (smreq_flags.resume_of_usage_measurement_to_un_pause_of_charging)
+            upf_n4_pause_charging(sess, false);
+    }
 
     if (req->remove_srr.presence && req->remove_srr.srr_id.len >= 1) {
         uint8_t srr_id = ((uint8_t *)req->remove_srr.srr_id.data)[0];

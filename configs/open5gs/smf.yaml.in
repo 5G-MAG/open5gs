@@ -91,6 +91,11 @@ smf:
     client:
       upf:
         - address: 127.0.0.7
+#  # SMF Pause of Charging (TS 23.502 clause 4.4.4, TS 29.244 clause 5.30): the operator's policy to pause the charging of a PDU
+#  # session when downlink data arrives for it and it has no N3 tunnel. The SMF then tells the UPF that has the NSPOC feature, with
+#  # the SUMPC flag, to stop the usage measurement of the URRs for charging, and with the RUMUC flag to resume it when the SMF
+#  # receives an UpdateSMContext request. Default false.
+#  pauseOfCharging: true
 #  # 5G VN groups (TS 29.244 clauses 5.23.1 and 5.23.2, TS 23.501 clause 5.8.2.13), without N6-based forwarding: the PDU sessions
 #  # of the dnn (and of the s_nssai, when it is given) are the members of the group. The UDM and the UDR hold no 5G VN group data,
 #  # so the groups are given here. The SMF gives the UPF that has the GCOM feature, for each member, the PDRs and FARs that send the
