@@ -2536,6 +2536,20 @@ static void test_create_refuses_an_area_it_cannot_serve(void)
 #undef CREATE_REQUEST
 }
 
+static void test_create_without_an_mbupf_is_refused(void)
+{
+    ogs_list_t peers = ogs_pfcp_self()->pfcp_peer_list;
+    ogs_pfcp_node_t *node = ogs_pfcp_self()->pfcp_node;
+
+    ogs_list_init(&ogs_pfcp_self()->pfcp_peer_list);
+    ogs_pfcp_self()->pfcp_node = NULL;
+    check_create_is_refused("{\"mbsSession\":{\"tmgiAllocReq\":true,\"serviceType\":\"BROADCAST\",\"snssai\":{\"sst\":1},"
+            "\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"}]}}}",
+            OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, "INSUFFICIENT_RESOURCES");
+    ogs_pfcp_self()->pfcp_peer_list = peers;
+    ogs_pfcp_self()->pfcp_node = node;
+}
+
 /* An area of cells alone goes to the AMF without taiList, which has at least one TAI when present (TS 29.571 V19.8.0
  * table 5.9.4.4-1), also after its reduction. */
 static void test_area_of_cells_has_no_tai_list(void)
@@ -12507,6 +12521,7 @@ int main(void)
     test_update_reduced_area();
     test_update_refuses_an_area_it_cannot_serve();
     test_create_refuses_an_area_it_cannot_serve();
+    test_create_without_an_mbupf_is_refused();
     test_area_of_cells_has_no_tai_list();
     test_amf_entries();
     test_status_subscription();

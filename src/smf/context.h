@@ -1468,7 +1468,8 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const o
         const ogs_nr_cgi_t *cgi);
 /* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
-void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
+/* Returns false when no MB-UPF is configured */
+bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess);
 
 smf_mbs_subsc_t *smf_mbs_subsc_add(smf_mbs_sess_t *mbs_sess, uint32_t events, const char *notify_uri,
         const char *notify_correlation_id, const char *expiry_time, const char *nf_instance_id);
@@ -1480,7 +1481,8 @@ bool smf_mbs_subsc_is_expired(const smf_mbs_subsc_t *subsc);
 /* Sets the notification URI (and its client); false if it is not a URI a client can be made for */
 bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri);
 /* Provisions the user plane of the session: a PDR, a FAR and a QER for each MBS QoS flow. Returns false, with
- * nothing provisioned, when there are more flows than the QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
+ * nothing provisioned, when no MB-UPF is configured (the session has no pfcp_node then) or there are more flows than the
+ * QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess);
 
 /* What the replacement of the QoS flows of an MBS session did to its user plane rules: the PDRs created (their

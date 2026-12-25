@@ -5948,9 +5948,12 @@ static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_
  * The service area is not used: the UPF configuration holds cells and TACs for NG-RAN cells of a PDU session, and
  * no clause says how an MBS service area maps onto them.
  */
-void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
+bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
 {
     ogs_assert(mbs_sess);
+
+    if (ogs_list_empty(&ogs_pfcp_self()->pfcp_peer_list))
+        return false;
 
     /*
      * When used for the first time, if last node is set,
@@ -5965,6 +5968,7 @@ void smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
     ogs_pfcp_self()->pfcp_node = selected_mbs_upf_node(ogs_pfcp_self()->pfcp_node, mbs_sess);
     ogs_assert(ogs_pfcp_self()->pfcp_node);
     OGS_SETUP_PFCP_NODE(mbs_sess, ogs_pfcp_self()->pfcp_node);
+    return true;
 }
 
 /* The bit rates the MB-UPF enforces on a flow: the MFBR and GFBR of a GBR flow, the MBS Session-AMBR of the only
@@ -6100,13 +6104,16 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
 
     ogs_assert(mbs_sess);
 
+    if (!smf_mbs_sess_select_upf(mbs_sess)) {
+        ogs_error("No MB-UPF is configured");
+        return false;
+    }
+
     if (ogs_list_count(&mbs_sess->mbs_qos_flow_list) > OGS_MAX_NUM_OF_QER) {
         ogs_error("%d MBS QoS flows exceed the %d QERs of a PFCP session", ogs_list_count(&mbs_sess->mbs_qos_flow_list),
                 OGS_MAX_NUM_OF_QER);
         return false;
     }
-
-    smf_mbs_sess_select_upf(mbs_sess);
 
     // Check the selected UPF is associated with SMF
     ogs_assert(mbs_sess->pfcp_node);
