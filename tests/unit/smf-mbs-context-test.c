@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The notifications of the MB-SMF */
+/* The multicast MBS session context: ContextStatusSubscribe, Unsubscribe and Notify of the MB-SMF */
 
 #include "smf-mbs-harness.h"
 #include "mbs-subsc.h"
@@ -37,7 +37,17 @@ static const char *test_config =
     "  info:\n    - s_nssai:\n        - sst: 1\n          dnn:\n            - internet\n";
 
 #define MBS_SESSIONS "/nmbsmf-mbssession/v1/mbs-sessions"
+#define SUBSCRIPTIONS MBS_SESSIONS "/contexts/subscriptions"
 #define NOTIFY_PATH "/smf-1/context-events"
+
+#define ALL_EVENTS "{\"eventType\":\"QOS_INFO\",\"immediateReportInd\":true,\"reportingMode\":\"CONTINUOUS\"}," \
+    "{\"eventType\":\"STATUS_INFO\",\"immediateReportInd\":true,\"reportingMode\":\"CONTINUOUS\"}," \
+    "{\"eventType\":\"SERVICE_AREA_INFO\",\"immediateReportInd\":true,\"reportingMode\":\"CONTINUOUS\"}," \
+    "{\"eventType\":\"SESSION_RELEASE\",\"immediateReportInd\":true,\"reportingMode\":\"CONTINUOUS\"}," \
+    "{\"eventType\":\"MULT_TRANS_ADD_CHANGE\",\"immediateReportInd\":true,\"reportingMode\":\"CONTINUOUS\"}," \
+    "{\"eventType\":\"SECURITY_INFO\",\"immediateReportInd\":true,\"reportingMode\":\"CONTINUOUS\"}"
+
+#define TAI(tac) "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"" tac "\"}"
 
 typedef struct test_session_s {
     char service_id[8];     /* of its TMGI */
@@ -83,8 +93,320 @@ static void release_session(const test_session_t *session)
     mb_upf_accept_all();
 }
 
-/* TS 29.500 V19.6.0 clause 6.10.9.1: the StatusNotify of the delivery status of a broadcast session goes to the Location of the
- * redirection */
+/* Subscribes to \p events of a session; the subscription resource is left in \p uri. \p more has other attributes. */
+static int subscribe(const char *service_id, const char *events, const char *more, char *uri, size_t size)
+{
+    char body[2048];
+
+    ogs_snprintf(body, sizeof(body), "{\"subscription\":{\"nfcInstanceId\":\"12345678-1234-41ef-8000-000000000001\","
+            "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},"
+            "\"eventList\":[%s],\"notifyUri\":\"http://127.0.0.5:7777" NOTIFY_PATH "\"%s}}", service_id, events, more);
+    receive_request("POST", SUBSCRIPTIONS, body, NULL);
+    if (answer.location && uri)
+        ogs_cpystrn(uri, strstr(answer.location, SUBSCRIPTIONS), size);
+    return answer.status;
+}
+
+static int patch(const char *uri, const char *items)
+{
+    int status = receive_request("PATCH", uri, items, OGS_SBI_CONTENT_PATCH_TYPE);
+
+    mb_upf_accept_all();
+    return status;
+}
+
+/* The notifications sent, and the only report of the only one */
+static int num_of_notifications(void)
+{
+    int i, n = 0;
+
+    for (i = 0; i < num_of_sent; i++)
+        if (strstr(sent[i].uri, NOTIFY_PATH))
+            n++;
+    return n;
+}
+
+static cJSON *take_notification(void)
+{
+    sent_request_t *request = find_sent("POST", NOTIFY_PATH);
+    cJSON *json = num_of_notifications() == 1 ? sent_json(request) : NULL;
+
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    forget_sent();
+    return json;
+}
+
+static void test_subscription_gives_the_context(void)
+{
+    test_session_t session = create_session("MULTICAST", "000001", NULL);
+    char uri[128] = "";
+    cJSON *json = NULL;
+
+    CHECK(subscribe(session.service_id, ALL_EVENTS, ",\"notifyCorrelationId\":\"c-1\"", uri, sizeof(uri)) ==
+            OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(strlen(uri) > strlen(SUBSCRIPTIONS "/"));
+    json = answer_json();
+    CHECK(cJSON_GetArraySize(jpath(json, "subscription.eventList")) == 6);
+    CHECK(jstr_is(json, "subscription.notifyCorrelationId", "c-1"));
+
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList")) == 3);
+    CHECK(jstr_is(json, "reportList.0.eventType", "QOS_INFO"));
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList.0.qosInfo.qosFlowsAddModRequestList")) == 2);
+    CHECK(jnum_is(json, "reportList.0.qosInfo.qosFlowsAddModRequestList.0.qfi", 1));
+    CHECK(jnum_is(json, "reportList.0.qosInfo.qosFlowsAddModRequestList.0.qosFlowProfile.5qi", 9));
+    CHECK(jnum_is(json, "reportList.0.qosInfo.qosFlowsAddModRequestList.1.qosFlowProfile.5qi", 5));
+    CHECK(jpath(json, "reportList.0.qosInfo.qosFlowsRelRequestList") == NULL);
+    CHECK(jstr_is(json, "reportList.1.eventType", "STATUS_INFO") && jstr_is(json, "reportList.1.statusInfo", "ACTIVE"));
+    CHECK(jstr_is(json, "reportList.2.eventType", "SERVICE_AREA_INFO"));
+    CHECK(jstr_is(json, "reportList.2.mbsServiceArea.taiList.0.tac", "000001"));
+
+    CHECK(jstr_is(json, "mbsContextInfo.startTime", "2030-01-01T10:00:00Z"));
+    CHECK(cJSON_IsTrue(jpath(json, "mbsContextInfo.anyUeInd")));
+    CHECK(jnum_is(json, "mbsContextInfo.cTeid", mb_upf_c_teid));
+    CHECK(jstr_is(json, "mbsContextInfo.llSsm.sourceIpAddr.ipv4Addr", "127.0.0.7"));
+    CHECK(jstr_is(json, "mbsContextInfo.mbsServiceArea.taiList.0.tac", "000001"));
+    cJSON_Delete(json);
+
+    release_session(&session);
+    forget_sent();
+}
+
+static void test_events_are_notified(void)
+{
+    test_session_t session = create_session("MULTICAST", "000001", NULL);
+    char uri[128] = "";
+    cJSON *json = NULL;
+
+    CHECK(subscribe(session.service_id, ALL_EVENTS, ",\"notifyCorrelationId\":\"c-1\"", uri, sizeof(uri)) ==
+            OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(num_of_notifications() == 0);
+
+    CHECK(patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    json = take_notification();
+    CHECK(jstr_is(json, "notifyCorrelationId", "c-1"));
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList")) == 1);
+    CHECK(jstr_is(json, "reportList.0.eventType", "STATUS_INFO") && jstr_is(json, "reportList.0.statusInfo", "INACTIVE"));
+    CHECK(cJSON_IsString(jpath(json, "reportList.0.timeStamp")));
+    cJSON_Delete(json);
+    /* no change, no event */
+    patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]");
+    CHECK(num_of_notifications() == 0);
+    forget_sent();
+
+    /* a flow is modified, one is removed and one is added, and the area is another one: one notification */
+    CHECK(patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsQoSReq/5qi\",\"value\":8},"
+                "{\"op\":\"remove\",\"path\":\"/mbsServInfo/mbsMediaComps/2\"},"
+                "{\"op\":\"add\",\"path\":\"/mbsServInfo/mbsMediaComps/3\",\"value\":{\"mbsMedCompNum\":3,"
+                "\"mbsQoSReq\":{\"5qi\":7}}},"
+                "{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":{\"taiList\":[" TAI("000002") "]}}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    json = take_notification();
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList")) == 2);
+    CHECK(jstr_is(json, "reportList.0.eventType", "QOS_INFO"));
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList.0.qosInfo.qosFlowsAddModRequestList")) == 2);
+    CHECK(jnum_is(json, "reportList.0.qosInfo.qosFlowsAddModRequestList.0.qosFlowProfile.5qi", 8));
+    CHECK(jnum_is(json, "reportList.0.qosInfo.qosFlowsAddModRequestList.1.qosFlowProfile.5qi", 7));
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList.0.qosInfo.qosFlowsRelRequestList")) == 1);
+    CHECK(jnum_is(json, "reportList.0.qosInfo.qosFlowsRelRequestList.0", 2));
+    CHECK(jstr_is(json, "reportList.1.eventType", "SERVICE_AREA_INFO"));
+    CHECK(jstr_is(json, "reportList.1.mbsServiceArea.taiList.0.tac", "000002"));
+    cJSON_Delete(json);
+
+    release_session(&session);
+    json = take_notification();
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList")) == 1 && jstr_is(json, "reportList.0.eventType", "SESSION_RELEASE"));
+    cJSON_Delete(json);
+    CHECK(receive_request("DELETE", uri, NULL, NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.9.2: "If the NF Service Consumer has requested One-time Reporting and if the MB-SMF has
+ * included the current status of the events subscribed in the response, then the MB-SMF shall not do any subsequent event
+ * notification for the subscribed events." */
+static void test_one_time_reporting(void)
+{
+    test_session_t session = create_session("MULTICAST", "000001", NULL);
+    const char *inactive = "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]";
+    const char *active = "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]";
+
+    CHECK(subscribe(session.service_id, "{\"eventType\":\"STATUS_INFO\",\"immediateReportInd\":true,"
+                "\"reportingMode\":\"ONE_TIME\"}", "", NULL, 0) == OGS_SBI_HTTP_STATUS_CREATED);
+    patch(session.uri, inactive);
+    CHECK(num_of_notifications() == 0);
+
+    CHECK(subscribe(session.service_id, "{\"eventType\":\"STATUS_INFO\",\"reportingMode\":\"ONE_TIME\"}", "", NULL, 0) ==
+            OGS_SBI_HTTP_STATUS_CREATED);
+    patch(session.uri, active);
+    CHECK(num_of_notifications() == 1);
+    patch(session.uri, inactive);
+    CHECK(num_of_notifications() == 1);
+
+    release_session(&session);
+    forget_sent();
+}
+
+static void test_subscriptions_that_are_refused(void)
+{
+    test_session_t session = create_session("MULTICAST", "000001", NULL);
+    test_session_t broadcast = create_session("BROADCAST", "000001", NULL);
+    cJSON *json = NULL;
+
+    CHECK(subscribe("ffffff", ALL_EVENTS, "", NULL, 0) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    json = answer_json();
+    CHECK(jstr_is(json, "cause", "UNKNOWN_MBS_SESSION"));
+    cJSON_Delete(json);
+    CHECK(subscribe(broadcast.service_id, ALL_EVENTS, "", NULL, 0) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(subscribe(session.service_id, "", "", NULL, 0) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(subscribe(session.service_id, "{\"eventType\":\"SOMETHING_ELSE\"}", "", NULL, 0) ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(subscribe(session.service_id, ALL_EVENTS, ",\"expiryTime\":\"tomorrow\"", NULL, 0) ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    /* "If the NF Service Consumer has included more than one event in the subscription creation request and some of the
+     * events cannot be subscribed, the MB-SMF shall accept the request" */
+    CHECK(subscribe(session.service_id, "{\"eventType\":\"SOMETHING_ELSE\"},{\"eventType\":\"SESSION_RELEASE\"}", "",
+                NULL, 0) == OGS_SBI_HTTP_STATUS_CREATED);
+    json = answer_json();
+    CHECK(cJSON_GetArraySize(jpath(json, "subscription.eventList")) == 1);
+    CHECK(jstr_is(json, "subscription.eventList.0.eventType", "SESSION_RELEASE"));
+    CHECK(jpath(json, "reportList") == NULL);
+    cJSON_Delete(json);
+
+    release_session(&session);
+    release_session(&broadcast);
+    forget_sent();
+}
+
+static void test_subscription_is_modified_and_deleted(void)
+{
+    test_session_t session = create_session("MULTICAST", "000001", NULL);
+    char uri[128] = "";
+    cJSON *json = NULL;
+
+    CHECK(subscribe(session.service_id, ALL_EVENTS, "", uri, sizeof(uri)) == OGS_SBI_HTTP_STATUS_CREATED);
+
+    /* another SMF of the set takes it over */
+    CHECK(patch(uri, "[{\"op\":\"replace\",\"path\":\"/nfcInstanceId\",\"value\":"
+                "\"12345678-1234-41ef-8000-000000000002\"},{\"op\":\"replace\",\"path\":\"/notifyUri\",\"value\":"
+                "\"http://127.0.0.6:7777/smf-2\"},{\"op\":\"replace\",\"path\":\"/eventList\",\"value\":"
+                "[{\"eventType\":\"STATUS_INFO\"}]},"
+                "{\"op\":\"add\",\"path\":\"/expiryTime\",\"value\":\"2099-01-01T00:00:00Z\"}]") == OGS_SBI_HTTP_STATUS_OK);
+    json = answer_json();
+    CHECK(jstr_is(json, "nfcInstanceId", "12345678-1234-41ef-8000-000000000002"));
+    CHECK(jstr_is(json, "expiryTime", "2099-01-01T00:00:00Z") && cJSON_GetArraySize(jpath(json, "eventList")) == 1);
+    cJSON_Delete(json);
+    patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]");
+    CHECK(num_of_notifications() == 0 && find_sent("POST", "http://127.0.0.6:7777/smf-2") != NULL);
+    forget_sent();
+
+    CHECK(patch(uri, "[{\"op\":\"remove\",\"path\":\"/mbsSessionId\"}]") == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(patch(uri, "[{\"op\":\"remove\",\"path\":\"/notifyUri\"}]") == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(patch(uri, "[{\"op\":\"replace\",\"path\":\"/expiryTime\",\"value\":\"soon\"}]") ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    CHECK(receive_request("DELETE", uri, NULL, NULL) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(receive_request("DELETE", uri, NULL, NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    json = answer_json();
+    CHECK(jstr_is(json, "cause", "SUBSCRIPTION_NOT_FOUND"));
+    cJSON_Delete(json);
+
+    release_session(&session);
+    CHECK(find_sent("POST", "smf-2") == NULL);
+    forget_sent();
+}
+
+static void test_subscription_expires(void)
+{
+    test_session_t session = create_session("MULTICAST", "000001", NULL);
+    char uri[128] = "";
+
+    CHECK(subscribe(session.service_id, ALL_EVENTS, ",\"expiryTime\":\"2020-01-01T00:00:00Z\"", uri, sizeof(uri)) ==
+            OGS_SBI_HTTP_STATUS_CREATED);
+    release_session(&session);
+    CHECK(num_of_notifications() == 0);
+    forget_sent();
+}
+
+/* "For a location dependent MBS service, the ContextStatusSubscribe service operation is performed per MBS session." */
+static void test_location_dependent_session(void)
+{
+    test_session_t parts[2];
+    char uri[128] = "", service_id[8] = "";
+    cJSON *json = NULL;
+
+    CHECK(receive_request("POST", "/nmbsmf-tmgi/v1/tmgi", "{\"tmgiNumber\":1}", NULL) == OGS_SBI_HTTP_STATUS_OK);
+    json = answer_json();
+    if (jpath(json, "tmgiList.0.mbsServiceId"))
+        ogs_cpystrn(service_id, jpath(json, "tmgiList.0.mbsServiceId")->valuestring, sizeof(service_id));
+    cJSON_Delete(json);
+    parts[0] = create_session("MULTICAST", "000001", service_id);
+    CHECK(subscribe(service_id, ALL_EVENTS, "", uri, sizeof(uri)) == OGS_SBI_HTTP_STATUS_CREATED);
+    json = answer_json();
+    CHECK(cJSON_GetArraySize(jpath(json, "mbsContextInfo.mbsServiceAreaInfoList")) == 1);
+    CHECK(jpath(json, "mbsContextInfo.mbsServiceArea") == NULL);
+    CHECK(jnum_is(json, "reportList.2.mbsServiceAreaInfoList.1.areaSessionId", 1));
+    cJSON_Delete(json);
+
+    {
+        /* the notification of the new part is among what the creation sends */
+        char body[1024];
+
+        ogs_snprintf(body, sizeof(body), "{\"mbsSession\":{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\","
+                "\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},\"serviceType\":\"MULTICAST\",\"locationDependent\":true,"
+                "\"mbsServiceArea\":{\"taiList\":[" TAI("000002") "]}}}", service_id);
+        receive_request("POST", MBS_SESSIONS, body, NULL);
+        mb_upf_accept_all();
+        CHECK(answer.status == OGS_SBI_HTTP_STATUS_CREATED && answer.location);
+        ogs_cpystrn(parts[1].uri, strstr(answer.location, MBS_SESSIONS), sizeof(parts[1].uri));
+    }
+    json = take_notification();
+    CHECK(jstr_is(json, "reportList.0.eventType", "SERVICE_AREA_INFO"));
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList.0.mbsServiceAreaInfoList")) == 2);
+    CHECK(jstr_is(json, "reportList.0.mbsServiceAreaInfoList.2.mbsServiceArea.taiList.0.tac", "000002"));
+    cJSON_Delete(json);
+
+    /* the subscription outlives the part it was made with */
+    release_session(&parts[0]);
+    json = take_notification();
+    CHECK(jstr_is(json, "reportList.0.eventType", "SERVICE_AREA_INFO"));
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList.0.mbsServiceAreaInfoList")) == 1);
+    CHECK(jpath(json, "reportList.0.mbsServiceAreaInfoList.2") != NULL);
+    cJSON_Delete(json);
+    release_session(&parts[1]);
+    json = take_notification();
+    CHECK(jstr_is(json, "reportList.0.eventType", "SESSION_RELEASE"));
+    cJSON_Delete(json);
+    CHECK(receive_request("DELETE", uri, NULL, NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+}
+
+/* TS 29.500 V19.6.0 clause 6.10.9.1: the notification goes to the Location of the redirection. That of a 308 Permanent
+ * Redirect is the notification URI from then on. */
+static void test_the_consumer_redirects(void)
+{
+    test_session_t session = create_session("MULTICAST", "000001", NULL);
+
+    CHECK(subscribe(session.service_id, "{\"eventType\":\"STATUS_INFO\"}", "", NULL, 0) == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    answer_sent(find_sent("POST", "127.0.0.5:7777" NOTIFY_PATH), OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT,
+            "http://127.0.0.6:7777" NOTIFY_PATH, NULL);
+    CHECK(num_of_notifications() == 2 && strcmp(sent[num_of_sent - 1].uri, "http://127.0.0.6:7777" NOTIFY_PATH) == 0);
+    answer_sent(&sent[num_of_sent - 1], OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    forget_sent();
+    CHECK(patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"ACTIVE\"}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    answer_sent(find_sent("POST", "127.0.0.5:7777" NOTIFY_PATH), OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT,
+            "http://127.0.0.7:7777/moved", NULL);
+    answer_sent(find_sent("POST", "http://127.0.0.7:7777/moved"), OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    forget_sent();
+    patch(session.uri, "[{\"op\":\"replace\",\"path\":\"/activityStatus\",\"value\":\"INACTIVE\"}]");
+    CHECK(num_of_sent == 1 && find_sent("POST", "http://127.0.0.7:7777/moved"));
+    release_session(&session);
+    forget_sent();
+}
+
+/* The same of the StatusNotify that tells the delivery status of a broadcast session */
 static void test_a_status_subscriber_redirects(void)
 {
     test_session_t session = create_session("BROADCAST", "000001", NULL);
@@ -114,6 +436,14 @@ int main(void)
         return 2;
     }
 
+    test_subscription_gives_the_context();
+    test_events_are_notified();
+    test_one_time_reporting();
+    test_subscriptions_that_are_refused();
+    test_subscription_is_modified_and_deleted();
+    test_subscription_expires();
+    test_location_dependent_session();
+    test_the_consumer_redirects();
     test_a_status_subscriber_redirects();
 
     printf("smf-mbs-context: %d checks, %d failed\n", checks, failures);

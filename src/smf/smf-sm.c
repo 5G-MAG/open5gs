@@ -35,6 +35,7 @@
 #include "binding.h"
 #include "nmbsmf-handler.h"
 #include "mbs-subsc.h"
+#include "mbs-subsc-context.h"
 #include "mbs-sbi.h"
 #include "mbs-restore.h"
 #include "mbs-tmgi.h"
@@ -894,14 +895,16 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             SWITCH(sbi_message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSIONS)
                 /* TS 29.532 V19.3.0 clause 6.2.3.1: /mbs-sessions/contexts/update, where "contexts" is not an
-                 * mbsSessionRef.
-                 *
-                 * [Not implemented] Jaime (UPV): ContextStatusSubscribe, ContextStatusUnsubscribe and
-                 * ContextStatusNotify, under /mbs-sessions/contexts/subscriptions: the SMF of a UE that joins reads
-                 * the MBS session context of this MB-SMF itself, and another SMF is not served. */
+                 * mbsSessionRef, and the context subscriptions of clauses 6.2.3.6 and 6.2.3.7 */
                 if (sbi_message.h.resource.component[1] &&
                         ogs_strcasecmp(sbi_message.h.resource.component[1],
                             OGS_SBI_RESOURCE_NAME_CONTEXTS) == 0) {
+                    if (sbi_message.h.resource.component[2] &&
+                            ogs_strcasecmp(sbi_message.h.resource.component[2],
+                                OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS) == 0) {
+                        smf_nmbsmf_handle_context_status_subscriptions(stream, &sbi_message);
+                        break;
+                    }
                     SWITCH(sbi_message.h.method)
                     CASE(OGS_SBI_HTTP_METHOD_POST)
                         smf_nmbsmf_handle_mbs_session_context_update(stream, &sbi_message);

@@ -744,6 +744,11 @@ typedef struct ogs_sbi_message_s {
      * see 384da394e's own account of the two colliding under one generated identifier. */
     OpenAPI_nmbsmf_context_update_req_data_t *NmbsmfContextUpdateReqData;
     OpenAPI_nmbsmf_context_update_rsp_data_t *NmbsmfContextUpdateRspData;
+    /* ContextStatusSubscribe and ContextStatusNotify of the same service */
+    OpenAPI_context_status_subscribe_req_data_t *ContextStatusSubscribeReqData;
+    OpenAPI_context_status_subscribe_rsp_data_t *ContextStatusSubscribeRspData;
+    OpenAPI_context_status_subscription_t *ContextStatusSubscription;
+    OpenAPI_context_status_notify_req_data_t *ContextStatusNotifyReqData;
     OpenAPI_mbs_n2_message_transfer_req_data_t *MbsN2MessageTransferReqData;
     OpenAPI_mbs_n2_message_transfer_rsp_data_t *MbsN2MessageTransferRspData;
     /* Namf_MBSCommunication_Notify (TS 29.518 V19.8.0 clause 5.7.2.3), the body of a POST to the notifyUri */

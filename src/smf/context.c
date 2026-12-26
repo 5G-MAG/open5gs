@@ -32,6 +32,7 @@
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "mbs-nrf.h"
+#include "mbs-subsc-context.h"
 
 static smf_context_t self;
 static ogs_diam_config_t g_diam_conf;
@@ -5529,6 +5530,7 @@ static void smf_mbs_sess_remove(smf_mbs_sess_t *smf_mbs_sess)
     ogs_assert(smf_mbs_sess);
 
     served = smf_mbs_sess->served;
+    smf_mbs_context_subsc_session_removed(smf_mbs_sess);
 
     ogs_list_remove(&self.smf_mbs_sess_list, smf_mbs_sess);
     ogs_pfcp_sess_clear(&smf_mbs_sess->pfcp);

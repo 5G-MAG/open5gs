@@ -942,6 +942,19 @@ typedef struct smf_mbs_qos_flow_s {
     uint64_t gfbr;
     /* The MBS Session-AMBR in bit/s when this is the only non-GBR flow of the session, else 0 */
     uint64_t session_ambr;
+    /* The 5QI Priority Level (0 for none), the Averaging Window in ms and the Maximum Data Burst Volume in octets that
+     * the PCF gave for the flow */
+    uint8_t priority_level;
+    bool aver_window_present;
+    uint16_t aver_window;
+    bool max_data_burst_vol_present;
+    uint32_t max_data_burst_vol;
+    /* A 5QI the PCF assigned dynamically, and its QoS characteristics (TS 29.537 MbsQosChar) */
+    bool dynamic_5qi;
+    bool delay_critical;
+    uint16_t packet_delay_budget;               /* ms */
+    uint8_t packet_error_scalar;
+    uint8_t packet_error_exponent;
     /* The key of the media component in mbsMediaComps (the mbsMedCompNum attribute) that gave the flow, NULL
      * for the default flow of a session without MBS service information. An update keeps the QFI and the user
      * plane rules of the flow with the same key. */

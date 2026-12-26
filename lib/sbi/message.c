@@ -288,6 +288,14 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_context_update_req_data_free(message->ContextUpdateReqData);
     if (message->ContextUpdateRspData)
         OpenAPI_context_update_rsp_data_free(message->ContextUpdateRspData);
+    if (message->ContextStatusSubscribeReqData)
+        OpenAPI_context_status_subscribe_req_data_free(message->ContextStatusSubscribeReqData);
+    if (message->ContextStatusSubscribeRspData)
+        OpenAPI_context_status_subscribe_rsp_data_free(message->ContextStatusSubscribeRspData);
+    if (message->ContextStatusSubscription)
+        OpenAPI_context_status_subscription_free(message->ContextStatusSubscription);
+    if (message->ContextStatusNotifyReqData)
+        OpenAPI_context_status_notify_req_data_free(message->ContextStatusNotifyReqData);
     if (message->NmbsmfContextUpdateReqData)
         OpenAPI_nmbsmf_context_update_req_data_free(message->NmbsmfContextUpdateReqData);
     if (message->NmbsmfContextUpdateRspData)
@@ -1996,6 +2004,22 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_context_update_rsp_data_convertToJSON(
                 message->ContextUpdateRspData);
         ogs_assert(item);
+    } else if (message->ContextStatusSubscribeReqData) {
+        item = OpenAPI_context_status_subscribe_req_data_convertToJSON(
+                message->ContextStatusSubscribeReqData);
+        ogs_assert(item);
+    } else if (message->ContextStatusSubscribeRspData) {
+        item = OpenAPI_context_status_subscribe_rsp_data_convertToJSON(
+                message->ContextStatusSubscribeRspData);
+        ogs_assert(item);
+    } else if (message->ContextStatusSubscription) {
+        item = OpenAPI_context_status_subscription_convertToJSON(
+                message->ContextStatusSubscription);
+        ogs_assert(item);
+    } else if (message->ContextStatusNotifyReqData) {
+        item = OpenAPI_context_status_notify_req_data_convertToJSON(
+                message->ContextStatusNotifyReqData);
+        ogs_assert(item);
     } else if (message->NmbsmfContextUpdateReqData) {
         item = OpenAPI_nmbsmf_context_update_req_data_convertToJSON(
                 message->NmbsmfContextUpdateReqData);
@@ -3559,6 +3583,38 @@ static int parse_json(ogs_sbi_message_t *message,
                 if (message->h.resource.component[1] &&
                         !strcmp(message->h.resource.component[1],
                             OGS_SBI_RESOURCE_NAME_CONTEXTS)) {
+                    /* The context subscriptions (TS 29.532 V19.3.0 clauses 6.2.3.6 and 6.2.3.7): POST
+                     * /mbs-sessions/contexts/subscriptions, and PATCH .../{subscriptionId}, whose patch is parsed above */
+                    if (message->h.resource.component[2] &&
+                            !strcmp(message->h.resource.component[2],
+                                OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS)) {
+                        if (!strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
+                            if (message->res_status == 0) {
+                                message->ContextStatusSubscribeReqData =
+                                    OpenAPI_context_status_subscribe_req_data_parseFromJSON(item);
+                                if (!message->ContextStatusSubscribeReqData) {
+                                    rv = OGS_ERROR;
+                                    ogs_error("JSON parse error");
+                                }
+                            } else if (message->res_status == OGS_SBI_HTTP_STATUS_CREATED) {
+                                message->ContextStatusSubscribeRspData =
+                                    OpenAPI_context_status_subscribe_rsp_data_parseFromJSON(item);
+                                if (!message->ContextStatusSubscribeRspData) {
+                                    rv = OGS_ERROR;
+                                    ogs_error("JSON parse error");
+                                }
+                            }
+                        } else if (!strcmp(message->h.method, OGS_SBI_HTTP_METHOD_PATCH) &&
+                                message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                            message->ContextStatusSubscription =
+                                OpenAPI_context_status_subscription_parseFromJSON(item);
+                            if (!message->ContextStatusSubscription) {
+                                rv = OGS_ERROR;
+                                ogs_error("JSON parse error");
+                            }
+                        }
+                        break;
+                    }
                     if (!strcmp(message->h.method, OGS_SBI_HTTP_METHOD_POST)) {
                         if (message->res_status == 0) {
                             message->NmbsmfContextUpdateReqData =
@@ -3657,6 +3713,18 @@ static int parse_json(ogs_sbi_message_t *message,
                     rv = OGS_ERROR;
                     ogs_error("Unknown method [%s]", message->h.method);
                 END
+                break;
+
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY)
+                /* ContextStatusNotify (TS 29.532 V19.3.0 clause 5.3.2.11), sent to the notifyUri of the SMF */
+                if (message->res_status == 0) {
+                    message->ContextStatusNotifyReqData =
+                        OpenAPI_context_status_notify_req_data_parseFromJSON(item);
+                    if (!message->ContextStatusNotifyReqData) {
+                        rv = OGS_ERROR;
+                        ogs_error("JSON parse error");
+                    }
+                }
                 break;
 
             DEFAULT

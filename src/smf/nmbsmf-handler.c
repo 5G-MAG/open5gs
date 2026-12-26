@@ -30,6 +30,7 @@
 #include "mbs-chf.h"
 #include "mbs-update.h"
 #include "mbs-subsc.h"
+#include "mbs-subsc-context.h"
 #include "mbs-n3mb.h"
 #include "mbs-tmgi.h"
 #include "namf-handler.h"
@@ -1664,6 +1665,10 @@ void smf_nmbsmf_mbs_session_release_start(smf_mbs_sess_t *mbs_sess, ogs_sbi_stre
 
     mbs_sess->release_triggered = true;
 
+    /* TS 23.247 V19.3.0 clause 7.2.2.3: "the MB-SMF notifies the SMF of multicast session release, and the SMF initiates
+     * procedures to remove all joined UEs from the MBS session." */
+    smf_mbs_context_report_release(mbs_sess);
+
     /* TS 23.247 V18.8.0 clause 7.1.1.5 (MBS Session Deletion with PCC): "The MB-SMF sends the Npcf_MBSPolicyControl_Delete
      * Request to request the deletion of the SM Policy Association with the PCF.", then steps "Same as steps 5-14 in
      * Figure 7.1.1.4-1": the release of the AMFs and the MB-UPF, and the answer to the consumer. The release goes on
@@ -1752,6 +1757,11 @@ static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patc
                 SMF_MBS_CHF_TRIGGER_ACTIVITY_ACTIVE : SMF_MBS_CHF_TRIGGER_ACTIVITY_INACTIVE);
     mbs_sess->activity_status = status;
 
+    /* TS 23.247 V19.3.0 clause 7.2.5.2: “MB-SMF sends Nmbsmf_MBSSession_ContextStatusNotify (MBS Session ID, multicast
+     * session state = Active) to SMF(s).” (step 2), and clause 7.2.5.3 step 3 for the deactivation */
+    if (status != was)
+        smf_mbs_context_report(mbs_sess, SMF_MBS_CONTEXT_EVENT(STATUS_INFO), NULL);
+
     /* Only the transition into ACTIVE starts the activation procedure, not every PATCH
      * naming activityStatus. TS 23.247 V18.8.0 clause 7.2.5.1 describes it as the state
      * change: "The multicast session state transits from Inactive to Active after MBS
@@ -1794,6 +1804,58 @@ static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patc
 }
 
 /* The Update applied to the session, the user plane and the AMFs, and the answer to the consumer on \p stream */
+/* What an update of the session changed goes to the CHF, the MB-UPF, the AMFs, the NG-RAN nodes and the SMFs */
+static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
+{
+    /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Session Context Update" */
+    if (update->area_changed || update->service_info_changed || update->contact_pcf_ind_changed || update->n2_info_changed)
+        smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_CONTEXT_UPDATE);
+
+    /* TS 23.247 V18.8.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
+     * created, or existing MBS QoS Flow is to be deleted." */
+    if (update->flow_change.num_added || update->flow_change.num_removed || update->flow_change.num_updated) {
+        smf_n4mb_modification_t mod;
+
+        memset(&mod, 0, sizeof(mod));
+        mod.flows = &update->flow_change;
+        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
+            ogs_error("MBS Session Update: the MB-UPF could not be told of the change of the QoS flows "
+                    "(mbsSessionRef[%s])", mbs_sess->mbs_session_ref);
+        smf_mbs_sess_send_tunnels_to_added_flows(mbs_sess, &update->flow_change);
+        /* the Create FAR of a new flow forwards: in an inactive session it drops */
+        if (update->flow_change.num_added && smf_mbs_sess_forwarding_stopped(mbs_sess))
+            smf_mbs_sess_send_apply_action(mbs_sess);
+    }
+
+    /* TS 23.247 V18.8.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
+     * ContextUpdate Request (TMGI, N2 SM information (...), [updated MBS service area]) to the AMFs." The updated
+     * area is sent when the area changed; the N2 information says whether it changed. */
+    if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0 &&
+            (update->area_changed || update->n2_info_changed))
+        smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, update->area_changed, update->n2_info_changed);
+
+    /* TS 23.247 V19.3.0 clause 7.2.6: "For QoS updates steps 3 to 7 are performed." and "For MBS Service Area update
+     * steps 3 to 7 may be performed to allow NG-RAN to terminate data transmission in the area which is no longer in the
+     * MBS Service Area." One update carries both. */
+    if (ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") == 0) {
+        bool area = update->area_changed && mbs_sess->mbs_service_area;
+        bool flows = update->flow_change.num_added || update->flow_change.num_removed ||
+            update->flow_change.num_modified;
+
+        if (area || flows)
+            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ,
+                    area, flows ? &update->flow_change : NULL);
+        if (area)
+            smf_mbs_send_service_area_update(mbs_sess);
+        /* TS 23.247 V19.3.0 clause 7.2.6: “The MB-SMF sends Nmbsmf_MBSSession_ContextStatusNotify request (MBS Session
+         * ID, [QoS profiles for multicast for MBS session], [MBS Service Area], [Area Session ID], [updated multicast
+         * session security context]) to the SMFs.” (step 8) */
+        if (area || flows)
+            smf_mbs_context_report(mbs_sess, (area ? SMF_MBS_CONTEXT_EVENT(SERVICE_AREA_INFO) : 0) |
+                    (flows ? SMF_MBS_CONTEXT_EVENT(QOS_INFO) : 0), &update->flow_change);
+    }
+}
+
 bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *message, OpenAPI_list_t *patch_items, bool has_modifications)
 {
@@ -1839,47 +1901,7 @@ bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream
             OpenAPI_update_rsp_data_free(UpdateRspData);
     }
 
-    /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Session Context Update" */
-    if (update.area_changed || update.service_info_changed || update.contact_pcf_ind_changed || update.n2_info_changed)
-        smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_CONTEXT_UPDATE);
-
-    /* TS 23.247 V18.8.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
-     * created, or existing MBS QoS Flow is to be deleted." */
-    if (update.flow_change.num_added || update.flow_change.num_removed || update.flow_change.num_updated) {
-        smf_n4mb_modification_t mod;
-
-        memset(&mod, 0, sizeof(mod));
-        mod.flows = &update.flow_change;
-        if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
-            ogs_error("MBS Session Update: the MB-UPF could not be told of the change of the QoS flows "
-                    "(mbsSessionRef[%s])", mbs_sess->mbs_session_ref);
-        smf_mbs_sess_send_tunnels_to_added_flows(mbs_sess, &update.flow_change);
-        /* the Create FAR of a new flow forwards: in an inactive session it drops */
-        if (update.flow_change.num_added && smf_mbs_sess_forwarding_stopped(mbs_sess))
-            smf_mbs_sess_send_apply_action(mbs_sess);
-    }
-
-    /* TS 23.247 V18.8.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
-     * ContextUpdate Request (TMGI, N2 SM information (...), [updated MBS service area]) to the AMFs." The updated
-     * area is sent when the area changed; the N2 information says whether it changed. */
-    if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0 &&
-            (update.area_changed || update.n2_info_changed))
-        smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, update.area_changed, update.n2_info_changed);
-
-    /* TS 23.247 V19.3.0 clause 7.2.6: "For QoS updates steps 3 to 7 are performed." and "For MBS Service Area update
-     * steps 3 to 7 may be performed to allow NG-RAN to terminate data transmission in the area which is no longer in the
-     * MBS Service Area." One update carries both. */
-    if (ogs_strcasecmp(mbs_sess->service_type, "MULTICAST") == 0) {
-        bool area = update.area_changed && mbs_sess->mbs_service_area;
-        bool flows = update.flow_change.num_added || update.flow_change.num_removed ||
-            update.flow_change.num_modified;
-
-        if (area || flows)
-            smf_sbi_send_mbs_multicast_n2_message_transfer(mbs_sess, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ,
-                    area, flows ? &update.flow_change : NULL);
-        if (area)
-            smf_mbs_send_service_area_update(mbs_sess);
-    }
+    update_propagate(mbs_sess, &update);
 
     ogs_assert(response);
 
