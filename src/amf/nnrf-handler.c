@@ -21,6 +21,7 @@
 #include "nas-path.h"
 #include "ngap-path.h"
 #include "nnrf-handler.h"
+#include "nsmf-handler.h"
 
 
 static bool amf_nnrf_try_old_amf_discovery_fallback(
@@ -64,13 +65,18 @@ static bool amf_nnrf_try_old_amf_discovery_fallback(
 }
 
 static void amf_nnrf_send_session_failure_to_ran(
-        amf_ue_t *amf_ue, amf_sess_t *sess, ogs_pool_id_t ran_ue_id)
+        amf_ue_t *amf_ue, amf_sess_t *sess, ogs_pool_id_t ran_ue_id, int state)
 {
     int r;
     ran_ue_t *ran_ue = NULL;
 
     ogs_assert(amf_ue);
     ogs_assert(sess);
+
+    if (ran_ue_id >= OGS_MIN_POOL_ID && ran_ue_id <= OGS_MAX_POOL_ID)
+        ran_ue = ran_ue_find_by_id(ran_ue_id);
+    if (amf_nsmf_pdusession_handle_no_answer(amf_ue, ran_ue, sess, state))
+        return;
 
     if (ran_ue_id < OGS_MIN_POOL_ID || ran_ue_id > OGS_MAX_POOL_ID) {
         ogs_error("[%s:%s:%d:%d] No assoc RAN-UE id [%d]",
@@ -79,7 +85,6 @@ static void amf_nnrf_send_session_failure_to_ran(
         return;
     }
 
-    ran_ue = ran_ue_find_by_id(ran_ue_id);
     if (!ran_ue) {
         ogs_error("[%s:%s:%d:%d] NG Context has already been removed",
                 amf_ue->supi, amf_ue->suci, sess->psi, sess->pti);
@@ -135,6 +140,7 @@ void amf_nnrf_handle_nf_discover(
     amf_mbs_multicast_gnb_context_t *mc_ctx = NULL;
 
     ogs_pool_id_t ran_ue_id = OGS_INVALID_POOL_ID;
+    int state;
 
     OpenAPI_search_result_t *SearchResult = NULL;
 
@@ -154,6 +160,7 @@ void amf_nnrf_handle_nf_discover(
             sbi_object_id <= OGS_MAX_POOL_ID);
 
     discovery_option = xact->discovery_option;
+    state = xact->state;
 
     SearchResult = recvmsg->SearchResult;
     if (!SearchResult) {
@@ -240,7 +247,7 @@ void amf_nnrf_handle_nf_discover(
             ogs_warn("[%d:%d] (NF discover) No [%s]", sess->psi, sess->pti,
                         OpenAPI_service_name_ToString(service_name));
 
-            amf_nnrf_send_session_failure_to_ran(amf_ue, sess, ran_ue_id);
+            amf_nnrf_send_session_failure_to_ran(amf_ue, sess, ran_ue_id, state);
             break;
         case OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE:
             ogs_error("MBS Multicast gNB Context[%s] (NF discover) No [%s]",
@@ -277,6 +284,7 @@ void amf_nnrf_handle_failed_amf_discovery(
     ogs_sbi_object_t *sbi_object = NULL;
     ogs_pool_id_t sbi_object_id = OGS_INVALID_POOL_ID;
     ogs_pool_id_t ran_ue_id = OGS_INVALID_POOL_ID;
+    int state;
 
     amf_ue_t *amf_ue = NULL;
     amf_sess_t *sess = NULL;
@@ -299,6 +307,7 @@ void amf_nnrf_handle_failed_amf_discovery(
      * what the fallback needs from it first.
      */
     discovery_option = sbi_xact->discovery_option;
+    state = sbi_xact->state;
     guami_presence = discovery_option && discovery_option->guami_presence;
 
     if (sbi_xact->user_data) {
@@ -359,7 +368,7 @@ void amf_nnrf_handle_failed_amf_discovery(
         ogs_error("[%s:%s:%d:%d] Cannot receive SBI message",
                 amf_ue->supi, amf_ue->suci, sess->psi, sess->pti);
 
-        amf_nnrf_send_session_failure_to_ran(amf_ue, sess, ran_ue_id);
+        amf_nnrf_send_session_failure_to_ran(amf_ue, sess, ran_ue_id, state);
         break;
 
     case OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE:

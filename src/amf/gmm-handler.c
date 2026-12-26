@@ -382,6 +382,32 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_request(amf_ue_t *amf_ue,
     return OGS_5GMM_CAUSE_REQUEST_ACCEPTED;
 }
 
+/*
+ * TS 24.501 V19.8.0 clause 5.6.1.4.1: "perform a local release of all those PDU sessions which are not in 5GSM state PDU SESSION
+ * INACTIVE on the AMF side associated with the access type the SERVICE REQUEST message is sent over, but are indicated by the UE
+ * as being in 5GSM state PDU SESSION INACTIVE", and clause 5.5.1.3.4 for the REGISTRATION REQUEST. \p psimask has those that
+ * the UE has. The SMF is told why: TS 29.502 V19.8.0 clause 6.1.6.3.8, "Release due to mismatch of PDU Session status between
+ * UE and AMF." The PDU sessions that are MA PDU sessions are left to gmm_ma_pdu_session_status().
+ */
+static void release_sessions_the_ue_does_not_have(ran_ue_t *ran_ue, amf_ue_t *amf_ue, uint16_t psimask, int state,
+        void (*release)(ran_ue_t *ran_ue, amf_sess_t *sess, int state, void *data))
+{
+    amf_nsmf_pdusession_sm_context_param_t param;
+    amf_sess_t *sess = NULL;
+
+    memset(&param, 0, sizeof(param));
+    param.cause = OpenAPI_cause_PDU_SESSION_STATUS_MISMATCH;
+    param.ue_location = true;
+    param.ue_timezone = true;
+
+    ogs_list_for_each(&amf_ue->sess_list, sess) {
+        if (sess->ma.is_ma)
+            continue;
+        if ((psimask & (1 << sess->psi)) == 0 && SESSION_CONTEXT_IN_SMF(sess))
+            release(ran_ue, sess, state, &param);
+    }
+}
+
 ogs_nas_5gmm_cause_t gmm_handle_registration_update(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue,
         ogs_nas_5gs_registration_request_t *registration_request)
@@ -508,7 +534,9 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
         amf_ue->nas.present.allowed_pdu_session_status = 0;
     } else {
         amf_ue->nas.present.allowed_pdu_session_status = 1;
-        ogs_error("Not implemented for Allowed PDU Session Status IE");
+        /* [Not implemented] Jaime (UPV): the PDU sessions of the non-3GPP access that the UE lets move to the 3GPP access. This
+         * AMF has no non-3GPP access, so that it never pages for it and holds none of them. */
+        ogs_warn("[%s] Allowed PDU Session Status IE ignored: the AMF has no non-3GPP access", amf_ue->supi);
     }
 
     if ((registration_request->presencemask &
@@ -521,23 +549,8 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
         psimask |= pdu_session_status->psi << 8;
         psimask |= pdu_session_status->psi >> 8;
 
-        ogs_list_for_each(&amf_ue->sess_list, sess) {
-            if (sess->ma.is_ma)
-                continue;
-            if ((psimask & (1 << sess->psi)) == 0) {
-                if (SESSION_CONTEXT_IN_SMF(sess)) {
-                    amf_nsmf_pdusession_sm_context_param_t param;
-
-                    memset(&param, 0, sizeof(param));
-                    param.ue_location = true;
-                    param.ue_timezone = true;
-
-                    amf_sbi_send_release_session(
-                        ran_ue, sess,
-                        AMF_RELEASE_SM_CONTEXT_REGISTRATION_ACCEPT, &param);
-                }
-            }
-        }
+        release_sessions_the_ue_does_not_have(ran_ue, amf_ue, psimask,
+                AMF_RELEASE_SM_CONTEXT_REGISTRATION_ACCEPT, amf_sbi_send_release_session);
 
         gmm_ma_pdu_session_status(ran_ue, amf_ue, amf_ue->nas.access_type,
                 psimask, AMF_RELEASE_SM_CONTEXT_REGISTRATION_ACCEPT);
@@ -856,23 +869,8 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
         psimask |= pdu_session_status->psi << 8;
         psimask |= pdu_session_status->psi >> 8;
 
-        ogs_list_for_each(&amf_ue->sess_list, sess) {
-            if (sess->ma.is_ma)
-                continue;
-            if ((psimask & (1 << sess->psi)) == 0) {
-                if (SESSION_CONTEXT_IN_SMF(sess)) {
-                    amf_nsmf_pdusession_sm_context_param_t param;
-
-                    memset(&param, 0, sizeof(param));
-                    param.ue_location = true;
-                    param.ue_timezone = true;
-
-                    release_session(
-                        ran_ue, sess,
-                        AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT, &param);
-                }
-            }
-        }
+        release_sessions_the_ue_does_not_have(ran_ue, amf_ue, psimask,
+                AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT, release_session);
 
         /* An MA PDU session that the UE does not mark has no user plane resources there: the AMF releases the PDU session, or the
          * resources on the access of the message, and the SMF considers the UE as removed from the multicast MBS sessions.
@@ -886,7 +884,9 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
         amf_ue->nas.present.allowed_pdu_session_status = 0;
     } else {
         amf_ue->nas.present.allowed_pdu_session_status = 1;
-        ogs_error("Not implemented for Allowed PDU Session Status IE");
+        /* [Not implemented] Jaime (UPV): the PDU sessions of the non-3GPP access that the UE lets move to the 3GPP access. This
+         * AMF has no non-3GPP access, so that it never pages for it and holds none of them. */
+        ogs_warn("[%s] Allowed PDU Session Status IE ignored: the AMF has no non-3GPP access", amf_ue->supi);
     }
 
     if ((service_request->presencemask &

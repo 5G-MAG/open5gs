@@ -1159,6 +1159,20 @@ int amf_nsmf_pdusession_handle_update_sm_context(
     return OGS_OK;
 }
 
+bool amf_nsmf_pdusession_handle_no_answer(
+        amf_ue_t *amf_ue, ran_ue_t *ran_ue, amf_sess_t *sess, int state)
+{
+    switch (state) {
+    case AMF_RELEASE_SM_CONTEXT_REGISTRATION_ACCEPT:
+    case AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT:
+        /* the AMF has released the session, whatever becomes of it in the SMF */
+        amf_nsmf_pdusession_handle_release_sm_context(amf_ue, ran_ue, sess, state);
+        return true;
+    default:
+        return false;
+    }
+}
+
 int amf_nsmf_pdusession_handle_release_sm_context(
         amf_ue_t *amf_ue, ran_ue_t *ran_ue, amf_sess_t *sess, int state)
 {
