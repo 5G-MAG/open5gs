@@ -65,6 +65,9 @@ uint32_t smf_mbs_join_back_off(const smf_mbs_sess_t *mbs_sess);
 bool smf_ue_mbs_join_authorized(
         smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm,
         bool any_ue_ind);
+/* The MBS assistance information of the UE has the MBS session: the UE is preferred to be kept in RRC_CONNECTED while it is
+ * active (TS 23.247 V19.3.0 clause 6.17) */
+bool smf_ue_has_mbs_assistance_info(smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm);
 
 #ifdef __cplusplus
 }

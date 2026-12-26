@@ -494,6 +494,7 @@ typedef struct n2_content_s {
     bool decoded;
     qfi_set_t added, mapping, released, released_mbs;
     int mbs_sessions, released_mbs_sessions;
+    int assistance_info;    /* the MBS sessions with the MBS Assistance Information */
 } n2_content_t;
 
 static void take_qos(qfi_set_t *set, long qfi, NGAP_QosFlowLevelQosParameters_t *qos)
@@ -547,7 +548,14 @@ static n2_content_t read_n2_modify(ogs_pkbuf_t *pkbuf)
             content.mbs_sessions = list->list.count;
             for (j = 0; j < list->list.count; j++) {
                 NGAP_MBSSessionSetuporModifyRequestItem_t *item = list->list.array[j];
+                NGAP_ProtocolExtensionContainer_14713P218_t *extensions =
+                    (NGAP_ProtocolExtensionContainer_14713P218_t *)item->iE_Extensions;
 
+                if (extensions && extensions->list.count == 1 &&
+                        extensions->list.array[0]->id == NGAP_ProtocolIE_ID_id_MBS_AssistanceInformation &&
+                        *extensions->list.array[0]->extensionValue.choice.MBS_AssistanceInformation ==
+                            NGAP_MBS_AssistanceInformation_true)
+                    content.assistance_info++;
                 for (k = 0; item->associatedMBSQosFlowSetuporModifyRequestList &&
                         k < item->associatedMBSQosFlowSetuporModifyRequestList->list.count; k++) {
                     NGAP_AssociatedMBSQosFlowSetuporModifyRequestItem_t *flow =
@@ -588,7 +596,12 @@ static n2_content_t read_n2_setup(ogs_pkbuf_t *pkbuf)
             content.mbs_sessions = list->list.count;
             for (j = 0; j < list->list.count; j++) {
                 NGAP_AssociatedMBSQosFlowSetupRequestList_t *flows = list->list.array[j]->associatedMBSQosFlowSetupRequestList;
+                NGAP_ProtocolExtensionContainer_14713P217_t *extensions =
+                    (NGAP_ProtocolExtensionContainer_14713P217_t *)list->list.array[j]->iE_Extensions;
 
+                if (extensions && extensions->list.count == 1 &&
+                        extensions->list.array[0]->id == NGAP_ProtocolIE_ID_id_MBS_AssistanceInformation)
+                    content.assistance_info++;
                 for (k = 0; flows && k < flows->list.count; k++) {
                     content.mapping.mbs_qfi[content.mapping.num] = flows->list.array[k]->mBS_QosFlowIdentifier;
                     take_qos(&content.mapping, flows->list.array[k]->associatedUnicastQosFlowIdentifier, NULL);
@@ -666,12 +679,12 @@ static uint64_t bitrate_of(const ogs_nas_qos_flow_description_t *description, ui
 /* === The answers of the NG-RAN ======================================== */
 
 /* MBS Support Indicator (TS 38.413 V19.4.0 clause 9.3.1.210): a node without MBS sends none */
-typedef enum ran_e { WITHOUT_MBS, WITH_MBS } ran_e;
+typedef enum ran_e { WITHOUT_MBS, WITH_MBS, WITH_MBS_IN_RRC_INACTIVE } ran_e;
 
 #define EXTENSION(__CONTAINER, __IE, __RAN) ({ \
     __CONTAINER *__container = NULL; \
     \
-    if ((__RAN) == WITH_MBS) { \
+    if ((__RAN) != WITHOUT_MBS) { \
         __IE##_t *__ie = CALLOC(1, sizeof(*__ie)); \
         \
         ogs_assert(__ie); \
@@ -680,7 +693,9 @@ typedef enum ran_e { WITHOUT_MBS, WITH_MBS } ran_e;
         __ie->extensionValue.present = __IE##__extensionValue_PR_MBS_SupportIndicator; \
         __ie->extensionValue.choice.MBS_SupportIndicator = CALLOC(1, sizeof(NGAP_MBS_SupportIndicator_t)); \
         ogs_assert(__ie->extensionValue.choice.MBS_SupportIndicator); \
-        *__ie->extensionValue.choice.MBS_SupportIndicator = NGAP_MBS_SupportIndicator_multicast_supported; \
+        *__ie->extensionValue.choice.MBS_SupportIndicator = (__RAN) == WITH_MBS ? \
+            NGAP_MBS_SupportIndicator_multicast_supported : \
+            NGAP_MBS_SupportIndicator_multicast_supported_with_reception_in_RRC_inactive; \
         __container = CALLOC(1, sizeof(*__container)); \
         ogs_assert(__container); \
         ASN_SEQUENCE_ADD(&__container->list, __ie); \
@@ -1983,6 +1998,143 @@ static void test_join_before_the_start_time(void)
     end();
 }
 
+/* === The MBS assistance information =================================== */
+
+/* TS 23.247 V19.3.0 clause 6.17: “Per the MBS session that the UE joined, the related "MBS assistance information for the MBS session" is provided to NG-RAN by the SMF if the MBS assistance information is available in the SMF and the MBS session that the UE joined is included in the MBS assistance information.” */
+static void test_mbs_assistance_information(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID), *other = mbs_session(OTHER_SERVICE_ID);
+    cJSON *item = cJSON_Parse("{\"mbsAllowed\":true,"
+            "\"mbsSessionIdList\":[{\"tmgi\":{\"mbsServiceId\":\"" SERVICE_ID "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},"
+            "{\"tmgi\":{\"mbsServiceId\":\"" OTHER_SERVICE_ID "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}],"
+            "\"ueMbsAssistanceInfo\":[{\"tmgi\":{\"mbsServiceId\":\"" SERVICE_ID "\","
+            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}");
+    ogs_pkbuf_t *setup = NULL;
+    n2_content_t n2;
+    uint8_t qfi[4];
+
+    ogs_assert(item);
+    OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
+    smf_ue->mbs_subscription_data = OpenAPI_mbs_subscription_data_parseFromJSON(item);
+    ogs_assert(smf_ue->mbs_subscription_data);
+    cJSON_Delete(item);
+
+    requested(sess, JOIN, SERVICE_ID);
+    n2 = read_n2_modify(answer.n2);
+    CHECK(n2.mbs_sessions == 1 && n2.assistance_info == 1);
+    qfi[0] = associated_qfi(sess, mbs_sess, 1);
+    qfi[1] = associated_qfi(sess, mbs_sess, 2);
+    ran_modifies(sess, WITH_MBS, qfi, 2, NULL, 0);
+    requested(sess, JOIN, OTHER_SERVICE_ID);
+    n2 = read_n2_modify(answer.n2);
+    CHECK(n2.mbs_sessions == 1 && n2.assistance_info == 0);
+    qfi[2] = associated_qfi(sess, other, 1);
+    qfi[3] = associated_qfi(sess, other, 2);
+    ran_modifies(sess, WITH_MBS, qfi + 2, 2, NULL, 0);
+    setup = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    n2 = read_n2_setup(setup);
+    ogs_pkbuf_free(setup);
+    CHECK(n2.mbs_sessions == 2 && n2.assistance_info == 1);
+
+    /* the source of an Xn handover without reception in RRC_INACTIVE does not give it to the target with it */
+    forget_messages();
+    path_switched(sess, WITH_MBS_IN_RRC_INACTIVE, "127.0.0.22", NULL, 0);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    CHECK(n1n2.count == 1 && !n1n2.n1);
+    n2 = read_n2_modify(n1n2.n2);
+    CHECK(n2.mbs_sessions == 1 && n2.assistance_info == 1 && n2.added.num == 0);
+    ran_modifies(sess, WITH_MBS_IN_RRC_INACTIVE, NULL, 0, NULL, 0);
+    path_switched(sess, WITH_MBS_IN_RRC_INACTIVE, "127.0.0.23", NULL, 0);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    path_switched(sess, WITH_MBS, "127.0.0.22", NULL, 0);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    CHECK(n1n2.count == 1);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+#define TMGI_OF(__SERVICE_ID) \
+    "{\"tmgi\":{\"mbsServiceId\":\"" __SERVICE_ID "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}"
+
+/* A Nudm_SDM_Notification about the MBS subscription data of the UE of pdu_session(1) */
+static void udm_notifies(const char *changes)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_message_t message;
+
+    ogs_assert(request);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/nsmf-callback/v1/sdmsubscription-notify/imsi-001011234567801/5mbs-data");
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    request->http.content = ogs_msprintf("{\"notifyItems\":[{\"resourceId\":\"/imsi-001011234567801/5mbs-data\",\"changes\":[%s]}],"
+            "\"subscriptionId\":\"7\"}", changes);
+    request->http.content_length = strlen(request->http.content);
+    CHECK(ogs_sbi_parse_request(&message, request) == OGS_OK);
+    forget_messages();
+    CHECK(smf_nsmf_callback_sdm_data_change_notify_status(&message) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_sbi_message_free(&message);
+    ogs_sbi_request_free(request);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.9: the MBS assistance information that becomes available after the join.
+ *
+ * TS 29.503 V19.7.0 clause 5.2.2.5.2: “When the notification in the POST request body includes one or more arrays, the UDM shall use the complete replacement representation of the arrays, see TS 29.501 [5], Annex E.” */
+static void test_mbs_assistance_information_that_comes_after_the_join(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID), *other = mbs_session(OTHER_SERVICE_ID);
+    uint8_t qfi[4];
+    n2_content_t n2;
+
+    smf_ue->mbs_data_subscription.id = ogs_strdup("7");
+    requested(sess, JOIN, SERVICE_ID);
+    qfi[0] = associated_qfi(sess, mbs_sess, 1);
+    qfi[1] = associated_qfi(sess, mbs_sess, 2);
+    ran_modifies(sess, WITH_MBS_IN_RRC_INACTIVE, qfi, 2, NULL, 0);
+    requested(sess, JOIN, OTHER_SERVICE_ID);
+    qfi[2] = associated_qfi(sess, other, 1);
+    qfi[3] = associated_qfi(sess, other, 2);
+    ran_modifies(sess, WITH_MBS_IN_RRC_INACTIVE, qfi + 2, 2, NULL, 0);
+
+    udm_notifies("{\"op\":\"ADD\",\"path\":\"/ueMbsAssistanceInfo\",\"newValue\":[" TMGI_OF(SERVICE_ID) "]}");
+    CHECK(n1n2.count == 1 && !n1n2.n1);
+    n2 = read_n2_modify(n1n2.n2);
+    CHECK(n2.mbs_sessions == 1 && n2.assistance_info == 1 && n2.added.num == 0);
+
+    /* one more in the complete array: only that one is told */
+    udm_notifies("{\"op\":\"REPLACE\",\"path\":\"/ueMbsAssistanceInfo\",\"newValue\":["
+            TMGI_OF(SERVICE_ID) "," TMGI_OF(OTHER_SERVICE_ID) "]}");
+    CHECK(n1n2.count == 1 && !n1n2.n1);
+    n2 = read_n2_modify(n1n2.n2);
+    CHECK(n2.mbs_sessions == 1 && n2.assistance_info == 1);
+
+    /* a change of something else, and the end of the information */
+    udm_notifies("{\"op\":\"REPLACE\",\"path\":\"/mbsSessionIdList\",\"newValue\":["
+            TMGI_OF(OTHER_SERVICE_ID) "," TMGI_OF(SERVICE_ID) "]}");
+    CHECK(n1n2.count == 0 && smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    udm_notifies("{\"op\":\"REMOVE\",\"path\":\"/ueMbsAssistanceInfo\",\"origValue\":["
+            TMGI_OF(SERVICE_ID) "," TMGI_OF(OTHER_SERVICE_ID) "]}");
+    CHECK(n1n2.count == 0);
+
+    /* a node without reception in RRC_INACTIVE ignores it */
+    path_switched(sess, WITH_MBS, "127.0.0.22", NULL, 0);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    udm_notifies("{\"op\":\"ADD\",\"path\":\"/ueMbsAssistanceInfo\",\"newValue\":[" TMGI_OF(SERVICE_ID) "]}");
+    CHECK(n1n2.count == 0);
+
+    /* the complete array of the MBS sessions without one that the UE joined */
+    udm_notifies("{\"op\":\"REPLACE\",\"path\":\"/mbsSessionIdList\",\"newValue\":[" TMGI_OF(OTHER_SERVICE_ID) "]}");
+    CHECK(!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) && smf_mbs_sess_has_joined_ue(other, sess->id));
+    CHECK(n1n2.count == 1 && read_n2_modify(n1n2.n2).released_mbs_sessions == 1);
+
+    remove_pdu_session(sess);
+    end();
+}
+
 /* === Security ========================================================= */
 
 static OpenAPI_mbs_security_context_t *security_context_of(const char *key_list)
@@ -2570,6 +2722,8 @@ int main(void)
     test_establishment_refused_by_the_ran();
     test_join_before_the_start_time();
     test_keys_go_to_the_ues_that_joined();
+    test_mbs_assistance_information();
+    test_mbs_assistance_information_that_comes_after_the_join();
     test_local_mbs_session_follows_the_area_of_interest();
     test_location_dependent_mbs_session_changes_part();
     test_grace_period_out_of_the_area();

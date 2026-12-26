@@ -499,6 +499,31 @@ static void associated_qos_flows_release(NGAP_PDUSessionResourceModifyRequestTra
     }
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.1.3: “The SMF may also include the MBS assistance information for the MBS session in N2 SM Information, if the MBS subscription data from the UDM contains the MBS assistance information which includes the ID of the MBS session that the UE requests to join.” */
+static bool has_mbs_assistance_info(smf_sess_t *sess, smf_mbs_sess_t *mbs_sess)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+
+    return smf_ue && mbs_sess && mbs_sess->tmgi && smf_ue_has_mbs_assistance_info(smf_ue, mbs_sess->tmgi, mbs_sess->ssm);
+}
+
+/* The extension of an item of either list of MBS sessions with the MBS Assistance Information (TS 38.413 V19.4.0 clause
+ * 9.3.1.263) */
+#define MBS_ASSISTANCE_INFORMATION(__CONTAINER, __IE) ({ \
+    __CONTAINER *__container = CALLOC(1, sizeof(*__container)); \
+    struct __IE *__ie = CALLOC(1, sizeof(*__ie)); \
+    NGAP_MBS_AssistanceInformation_t *__info = CALLOC(1, sizeof(*__info)); \
+    \
+    ogs_assert(__container && __ie && __info); \
+    *__info = NGAP_MBS_AssistanceInformation_true; \
+    __ie->id = NGAP_ProtocolIE_ID_id_MBS_AssistanceInformation; \
+    __ie->criticality = NGAP_Criticality_ignore; \
+    __ie->extensionValue.present = __IE##__extensionValue_PR_MBS_AssistanceInformation; \
+    __ie->extensionValue.choice.MBS_AssistanceInformation = __info; \
+    ASN_SEQUENCE_ADD(&__container->list, __ie); \
+    (struct NGAP_ProtocolExtensionContainer *)__container; \
+})
+
 /* TS 23.247 V19.3.0 clause 7.2.8: "When the service request procedure is executed, the SMF provides the MBS session
  * information indicating that the UE joined the MBS session to the NG-RAN within N2 SM container for the associated PDU
  * Session." The MBS Session Setup Request List (TS 38.413 V19.4.0 clause 9.3.1.211) names the MBS sessions that the PDU
@@ -547,6 +572,10 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
             ogs_assert(item->mBS_AreaSessionID);
             *item->mBS_AreaSessionID = mbs_sess->area_session_id;
         }
+
+        if (has_mbs_assistance_info(sess, mbs_sess))
+            item->iE_Extensions = MBS_ASSISTANCE_INFORMATION(
+                    NGAP_ProtocolExtensionContainer_14713P217_t, NGAP_MBSSessionSetupRequestItem_ExtIEs);
 
         assoc = smf_mbs_assoc_find(sess, mbs_sess);
         if (assoc)
@@ -881,8 +910,7 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
      * id-MBSSessionSetuporModifyRequestList CRITICALITY ignore TYPE MBSSessionSetuporModifyRequestList PRESENCE optional }").
      * The MBS Session ID of each recognized JOIN is filled, and the MBS Area Session ID of a location dependent session (TS 23.247
      * V19.3.0 clause 7.2.4.2.1). The QoS flow mapping has the associated QoS flows that the NG-RAN node does not know yet: all
-     * of them when it does not have the MBS session. The MBS assistance information has no source in this SMF yet and stays
-     * absent.
+     * of them when it does not have the MBS session.
      */
     if (mbs_nas_session_info_list) {
         NGAP_PDUSessionResourceModifyRequestTransferIEs_t *mbs_ie = NULL;
@@ -936,6 +964,10 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
                 ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID);
                 *MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID = mbs_nas_session_info->area_session_id;
             }
+
+            if (has_mbs_assistance_info(sess, smf_mbs_sess_find_by_tmgi(&mbs_nas_session_info->tmgi)))
+                MBSSessionSetuporModifyRequestItem->iE_Extensions = MBS_ASSISTANCE_INFORMATION(
+                        NGAP_ProtocolExtensionContainer_14713P218_t, NGAP_MBSSessionSetuporModifyRequestItem_ExtIEs);
 
             assoc = smf_mbs_assoc_find_by_info(sess, mbs_nas_session_info);
             if (!assoc)

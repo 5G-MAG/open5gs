@@ -21,6 +21,7 @@
 #include "namf-handler.h"
 #include "sbi-path.h"
 #include "mbs-update.h"
+#include "mbs-individual.h"
 
 bool smf_nudm_sdm_handle_get(smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *recvmsg)
@@ -395,6 +396,7 @@ cleanup:
 bool smf_nudm_sdm_handle_mbs_data(smf_sess_t *sess, ogs_sbi_message_t *recvmsg)
 {
     smf_ue_t *smf_ue = NULL;
+    OpenAPI_mbs_subscription_data_t *data = NULL;
 
     ogs_assert(sess);
     ogs_assert(recvmsg);
@@ -413,22 +415,10 @@ bool smf_nudm_sdm_handle_mbs_data(smf_sess_t *sess, ogs_sbi_message_t *recvmsg)
         return false;
     }
 
-    if (smf_ue->mbs_subscription_data) {
-        OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
-        smf_ue->mbs_subscription_data = NULL;
-    }
-
     /* A copy: recvmsg is freed when this function returns. */
-    smf_ue->mbs_subscription_data = OpenAPI_mbs_subscription_data_copy(
-            NULL, recvmsg->MbsSubscriptionData);
-    if (!smf_ue->mbs_subscription_data) {
-        ogs_error("[%s:%d] OpenAPI_mbs_subscription_data_copy() failed",
-                smf_ue->supi, sess->psi);
-        smf_ue->mbs_subscription_data_valid = false;
-        return false;
-    }
-
-    smf_ue->mbs_subscription_data_valid = true;
+    data = OpenAPI_mbs_subscription_data_copy(NULL, recvmsg->MbsSubscriptionData);
+    ogs_assert(data);
+    smf_mbs_individual_take_subscription_data(smf_ue, data);
 
     ogs_info("[%s:%d] MBS subscription data cached: mbsAllowed=%d, "
             "%d allowed MBS Session ID(s)",
@@ -889,11 +879,7 @@ int smf_nudm_sdm_handle_mbs_data_change(smf_ue_t *smf_ue,
     /* TS 23.502 V19.10.0 clause 4.5.2: "Then the SMF modifies the session management subscriber data in the UE SM context." */
     data = mbs_data_apply_changes(smf_ue, item->changes);
     if (data) {
-        if (smf_ue->mbs_subscription_data)
-            OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
-        smf_ue->mbs_subscription_data = data;
-        smf_ue->mbs_subscription_data_valid = true;
-
+        smf_mbs_individual_take_subscription_data(smf_ue, data);
         ogs_info("[%s] MBS subscription data changed by notification: "
                 "mbsAllowed=%d, %d allowed MBS Session ID(s)",
                 smf_ue->supi,

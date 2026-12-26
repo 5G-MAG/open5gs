@@ -338,6 +338,7 @@ void smf_mbs_assoc_signalled(smf_sess_t *sess, smf_mbs_assoc_t *assoc, bool ue, 
         assoc->ran_to_answer = !assoc->ran_informed;
         assoc->ran_refused = false;
         assoc->ran_informed = true;
+        assoc->ran_lacks_assistance_info = false;
     }
     ogs_list_for_each(&assoc->flow_list, flow) {
         if (ue) {

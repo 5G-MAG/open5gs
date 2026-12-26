@@ -138,7 +138,7 @@ static bool ran_lacks_something(smf_sess_t *sess, smf_mbs_assoc_t *assoc)
 
     /* TS 23.247 V19.3.0 clause 7.2.3.2: after the handover from an NG-RAN node without MBS to one with MBS, the SMF gives the MBS
      * session information to the NG-RAN with the modification of the PDU session */
-    if (!assoc->leaving && !assoc->ran_informed && ran_supports_mbs(sess->ran_mbs_support))
+    if (!assoc->leaving && (!assoc->ran_informed || assoc->ran_lacks_assistance_info) && ran_supports_mbs(sess->ran_mbs_support))
         return true;
     ogs_list_for_each(&assoc->flow_list, flow)
         if (smf_mbs_assoc_flow_to_add_in_ran(sess, assoc, flow) || smf_mbs_assoc_flow_to_release_in_ran(sess, assoc, flow))
@@ -211,6 +211,7 @@ void smf_mbs_individual_update(smf_sess_t *sess)
             smf_mbs_assoc_flow_t *flow = NULL;
 
             assoc->ran_informed = false;
+            assoc->ran_lacks_assistance_info = false;
             assoc->in_setup_request = false;
             ogs_list_for_each(&assoc->flow_list, flow) {
                 flow->ran = SMF_MBS_FLOW_NOT_IN_RAN;
@@ -253,6 +254,50 @@ void smf_mbs_individual_session_changed(smf_mbs_sess_t *mbs_sess)
             }
         }
         smf_mbs_individual_update(sess);
+    }
+}
+
+static bool has_assistance_info(smf_sess_t *sess, smf_mbs_assoc_t *assoc)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_id(assoc->mbs_sess_id);
+
+    return smf_ue && mbs_sess && smf_ue_has_mbs_assistance_info(smf_ue, &assoc->tmgi, mbs_sess->ssm);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.9: “If the MBS Assistance Information becomes available in the UDM, the UDM performs procedure of Session Management Subscriber Data Update Notification to SMF as specified in clause 4.5.2 of TS 23.502 [6] per subscription data change notification requested by the SMF.”
+ *
+ * [Implementation-defined] Jaime (UPV): the NG-RAN is told at once, when it has multicast reception in RRC_INACTIVE: another node
+ * ignores the information. That it is no longer there is not told: the IE of TS 38.413 V19.4.0 clause 9.3.1.263 only has the
+ * value "true", and a node gets the MBS session without it at the next set up of the PDU session. */
+void smf_mbs_individual_take_subscription_data(smf_ue_t *smf_ue, OpenAPI_mbs_subscription_data_t *data)
+{
+    smf_sess_t *sess = NULL;
+    smf_mbs_assoc_t *assoc = NULL;
+
+    ogs_assert(smf_ue);
+    ogs_assert(data);
+
+    ogs_list_for_each(&smf_ue->sess_list, sess)
+        ogs_list_for_each(&sess->mbs_assoc_list, assoc)
+            if (!has_assistance_info(sess, assoc))
+                assoc->ran_lacks_assistance_info = true;
+
+    if (smf_ue->mbs_subscription_data)
+        OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
+    smf_ue->mbs_subscription_data = data;
+    smf_ue->mbs_subscription_data_valid = true;
+
+    ogs_list_for_each(&smf_ue->sess_list, sess) {
+        bool lacks = false;
+
+        ogs_list_for_each(&sess->mbs_assoc_list, assoc) {
+            if (sess->ran_mbs_support != SMF_RAN_MBS_SUPPORTED_IN_RRC_INACTIVE || !has_assistance_info(sess, assoc))
+                assoc->ran_lacks_assistance_info = false;
+            lacks |= assoc->ran_lacks_assistance_info;
+        }
+        if (lacks)
+            smf_mbs_individual_update(sess);
     }
 }
 
@@ -395,6 +440,10 @@ void smf_mbs_individual_path_switched(smf_sess_t *sess, smf_ran_mbs_support_e su
     ogs_assert(accepted);
 
     from_mbs = ran_supports_mbs(sess->ran_mbs_support);
+    /* TS 23.247 V19.3.0 clause 7.2.3.8.1: “For Xn-based handover or Connection Resume towards an target RAN node that supports MBS multicast with reception in RRC_INACTIVE state, if the source RAN does not support MBS multicast with reception in RRC_INACTIVE state, after successful handover the SMF triggers a modification of the associated PDU Session and provides the MBS Assistance Information in N2 SM Information.” */
+    if (support == SMF_RAN_MBS_SUPPORTED_IN_RRC_INACTIVE && sess->ran_mbs_support != SMF_RAN_MBS_SUPPORTED_IN_RRC_INACTIVE)
+        ogs_list_for_each(&sess->mbs_assoc_list, assoc)
+            assoc->ran_lacks_assistance_info = has_assistance_info(sess, assoc);
     sess->ran_mbs_support = support_told(support, !ogs_list_empty(&sess->mbs_assoc_list));
     sess->mbs_individual_until_ran_answers = false;
     /* between two NG-RAN nodes with MBS, the source gave the target what it had of the MBS sessions */

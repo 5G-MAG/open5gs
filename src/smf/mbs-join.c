@@ -246,3 +246,12 @@ bool smf_ue_mbs_join_authorized(
     return session_id_list_has_session(
             smf_ue->mbs_subscription_data->mbs_session_id_list, tmgi, ssm);
 }
+
+bool smf_ue_has_mbs_assistance_info(smf_ue_t *smf_ue, ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm)
+{
+    ogs_assert(smf_ue);
+    ogs_assert(tmgi);
+
+    return smf_ue->mbs_subscription_data_valid && smf_ue->mbs_subscription_data &&
+        session_id_list_has_session(smf_ue->mbs_subscription_data->ue_mbs_assistance_info, tmgi, ssm);
+}
