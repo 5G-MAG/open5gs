@@ -1130,7 +1130,7 @@ static void sbi_message_test13(abts_case *tc, void *param)
     containers = OpenAPI_list_create();
     OpenAPI_list_add(containers, OpenAPI_used_unit_container_create(
             OpenAPI_quota_management_indicator_NULL, NULL, ogs_strdup("2026-12-01T10:00:00Z"),
-            true, 60, true, 5000000000L, 2,
+            true, 60, true, 5000000000L, 2, NULL,
             OpenAPI_mbs_container_information_create(NULL, NULL, false, NULL, NULL)));
     usage = OpenAPI_list_create();
     OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create(7, NULL, containers, NULL));
@@ -1138,11 +1138,11 @@ static void sbi_message_test13(abts_case *tc, void *param)
     OpenAPI_list_add(triggers, OpenAPI_trigger_create(OpenAPI_trigger_type_MBS_CONNECTION_ESTABLISHED_WITH_NG_RAN,
             OpenAPI_trigger_category_DEFERRED_REPORT, false, 0, false, 0, false, 0, false, 0, false, 0, NULL));
 
-    req = OpenAPI_charging_data_request_create(NULL, true, 11,
+    req = OpenAPI_charging_data_request_create(NULL, NULL, true, 11,
             OpenAPI_nf_identification_create(ogs_strdup("0af6d0d8-b0b8-41ef-9bd3-4bd4f1d6c8a1"), NULL, NULL, NULL,
                 OpenAPI_node_functionality_MB_SMF, NULL),
             ogs_strdup("2026-12-01T10:00:00Z"), 2, false, 0, NULL, ogs_strdup("400000"), NULL,
-            usage, triggers,
+            usage, triggers, NULL,
             OpenAPI_mbs_session_charging_information_create(session_id, OpenAPI_mbs_service_type_BROADCAST,
                 NULL, ogs_strdup("2026-12-01T09:00:00Z"), NULL, OpenAPI_mbs_session_activity_status_NULL, NULL));
 

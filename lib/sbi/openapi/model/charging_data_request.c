@@ -5,6 +5,7 @@
 #include "charging_data_request.h"
 
 OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_create(
+    char *subscriber_identifier,
     char *tenant_identifier,
     bool is_charging_id,
     int charging_id,
@@ -18,12 +19,14 @@ OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_create(
     char *service_specification_info,
     OpenAPI_list_t *multiple_unit_usage,
     OpenAPI_list_t *triggers,
+    OpenAPI_pdu_session_charging_information_t *p_du_session_charging_information,
     OpenAPI_mbs_session_charging_information_t *m_bs_session_charging_information
 )
 {
     OpenAPI_charging_data_request_t *charging_data_request_local_var = ogs_malloc(sizeof(OpenAPI_charging_data_request_t));
     ogs_assert(charging_data_request_local_var);
 
+    charging_data_request_local_var->subscriber_identifier = subscriber_identifier;
     charging_data_request_local_var->tenant_identifier = tenant_identifier;
     charging_data_request_local_var->is_charging_id = is_charging_id;
     charging_data_request_local_var->charging_id = charging_id;
@@ -37,6 +40,7 @@ OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_create(
     charging_data_request_local_var->service_specification_info = service_specification_info;
     charging_data_request_local_var->multiple_unit_usage = multiple_unit_usage;
     charging_data_request_local_var->triggers = triggers;
+    charging_data_request_local_var->p_du_session_charging_information = p_du_session_charging_information;
     charging_data_request_local_var->m_bs_session_charging_information = m_bs_session_charging_information;
 
     return charging_data_request_local_var;
@@ -48,6 +52,10 @@ void OpenAPI_charging_data_request_free(OpenAPI_charging_data_request_t *chargin
 
     if (NULL == charging_data_request) {
         return;
+    }
+    if (charging_data_request->subscriber_identifier) {
+        ogs_free(charging_data_request->subscriber_identifier);
+        charging_data_request->subscriber_identifier = NULL;
     }
     if (charging_data_request->tenant_identifier) {
         ogs_free(charging_data_request->tenant_identifier);
@@ -87,6 +95,10 @@ void OpenAPI_charging_data_request_free(OpenAPI_charging_data_request_t *chargin
         OpenAPI_list_free(charging_data_request->triggers);
         charging_data_request->triggers = NULL;
     }
+    if (charging_data_request->p_du_session_charging_information) {
+        OpenAPI_pdu_session_charging_information_free(charging_data_request->p_du_session_charging_information);
+        charging_data_request->p_du_session_charging_information = NULL;
+    }
     if (charging_data_request->m_bs_session_charging_information) {
         OpenAPI_mbs_session_charging_information_free(charging_data_request->m_bs_session_charging_information);
         charging_data_request->m_bs_session_charging_information = NULL;
@@ -105,6 +117,13 @@ cJSON *OpenAPI_charging_data_request_convertToJSON(OpenAPI_charging_data_request
     }
 
     item = cJSON_CreateObject();
+    if (charging_data_request->subscriber_identifier) {
+    if (cJSON_AddStringToObject(item, "subscriberIdentifier", charging_data_request->subscriber_identifier) == NULL) {
+        ogs_error("OpenAPI_charging_data_request_convertToJSON() failed [subscriber_identifier]");
+        goto end;
+    }
+    }
+
     if (charging_data_request->tenant_identifier) {
     if (cJSON_AddStringToObject(item, "tenantIdentifier", charging_data_request->tenant_identifier) == NULL) {
         ogs_error("OpenAPI_charging_data_request_convertToJSON() failed [tenant_identifier]");
@@ -208,6 +227,19 @@ cJSON *OpenAPI_charging_data_request_convertToJSON(OpenAPI_charging_data_request
     }
     }
 
+    if (charging_data_request->p_du_session_charging_information) {
+    cJSON *p_du_session_charging_information_local_JSON = OpenAPI_pdu_session_charging_information_convertToJSON(charging_data_request->p_du_session_charging_information);
+    if (p_du_session_charging_information_local_JSON == NULL) {
+        ogs_error("OpenAPI_charging_data_request_convertToJSON() failed [p_du_session_charging_information]");
+        goto end;
+    }
+    cJSON_AddItemToObject(item, "pDUSessionChargingInformation", p_du_session_charging_information_local_JSON);
+    if (item->child == NULL) {
+        ogs_error("OpenAPI_charging_data_request_convertToJSON() failed [p_du_session_charging_information]");
+        goto end;
+    }
+    }
+
     if (charging_data_request->m_bs_session_charging_information) {
     cJSON *m_bs_session_charging_information_local_JSON = OpenAPI_mbs_session_charging_information_convertToJSON(charging_data_request->m_bs_session_charging_information);
     if (m_bs_session_charging_information_local_JSON == NULL) {
@@ -229,6 +261,7 @@ OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_parseFromJSON(cJS
 {
     OpenAPI_charging_data_request_t *charging_data_request_local_var = NULL;
     OpenAPI_lnode_t *node = NULL;
+    cJSON *subscriber_identifier = NULL;
     cJSON *tenant_identifier = NULL;
     cJSON *charging_id = NULL;
     cJSON *nf_consumer_identification = NULL;
@@ -243,8 +276,18 @@ OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_parseFromJSON(cJS
     OpenAPI_list_t *multiple_unit_usageList = NULL;
     cJSON *triggers = NULL;
     OpenAPI_list_t *triggersList = NULL;
+    cJSON *p_du_session_charging_information = NULL;
+    OpenAPI_pdu_session_charging_information_t *p_du_session_charging_information_local_nonprim = NULL;
     cJSON *m_bs_session_charging_information = NULL;
     OpenAPI_mbs_session_charging_information_t *m_bs_session_charging_information_local_nonprim = NULL;
+    subscriber_identifier = cJSON_GetObjectItemCaseSensitive(charging_data_requestJSON, "subscriberIdentifier");
+    if (subscriber_identifier) {
+    if (!cJSON_IsString(subscriber_identifier) && !cJSON_IsNull(subscriber_identifier)) {
+        ogs_error("OpenAPI_charging_data_request_parseFromJSON() failed [subscriber_identifier]");
+        goto end;
+    }
+    }
+
     tenant_identifier = cJSON_GetObjectItemCaseSensitive(charging_data_requestJSON, "tenantIdentifier");
     if (tenant_identifier) {
     if (!cJSON_IsString(tenant_identifier) && !cJSON_IsNull(tenant_identifier)) {
@@ -372,6 +415,15 @@ OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_parseFromJSON(cJS
         }
     }
 
+    p_du_session_charging_information = cJSON_GetObjectItemCaseSensitive(charging_data_requestJSON, "pDUSessionChargingInformation");
+    if (p_du_session_charging_information) {
+    p_du_session_charging_information_local_nonprim = OpenAPI_pdu_session_charging_information_parseFromJSON(p_du_session_charging_information);
+    if (!p_du_session_charging_information_local_nonprim) {
+        ogs_error("OpenAPI_pdu_session_charging_information_parseFromJSON failed [p_du_session_charging_information]");
+        goto end;
+    }
+    }
+
     m_bs_session_charging_information = cJSON_GetObjectItemCaseSensitive(charging_data_requestJSON, "mBSSessionChargingInformation");
     if (m_bs_session_charging_information) {
     m_bs_session_charging_information_local_nonprim = OpenAPI_mbs_session_charging_information_parseFromJSON(m_bs_session_charging_information);
@@ -382,6 +434,7 @@ OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_parseFromJSON(cJS
     }
 
     charging_data_request_local_var = OpenAPI_charging_data_request_create (
+        subscriber_identifier && !cJSON_IsNull(subscriber_identifier) ? ogs_strdup(subscriber_identifier->valuestring) : NULL,
         tenant_identifier && !cJSON_IsNull(tenant_identifier) ? ogs_strdup(tenant_identifier->valuestring) : NULL,
         charging_id ? true : false,
         charging_id ? charging_id->valuedouble : 0,
@@ -396,6 +449,7 @@ OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_parseFromJSON(cJS
         service_specification_info && !cJSON_IsNull(service_specification_info) ? ogs_strdup(service_specification_info->valuestring) : NULL,
         multiple_unit_usage ? multiple_unit_usageList : NULL,
         triggers ? triggersList : NULL,
+        p_du_session_charging_information ? p_du_session_charging_information_local_nonprim : NULL,
         m_bs_session_charging_information ? m_bs_session_charging_information_local_nonprim : NULL
     );
 
@@ -418,6 +472,10 @@ end:
         }
         OpenAPI_list_free(triggersList);
         triggersList = NULL;
+    }
+    if (p_du_session_charging_information_local_nonprim) {
+        OpenAPI_pdu_session_charging_information_free(p_du_session_charging_information_local_nonprim);
+        p_du_session_charging_information_local_nonprim = NULL;
     }
     if (m_bs_session_charging_information_local_nonprim) {
         OpenAPI_mbs_session_charging_information_free(m_bs_session_charging_information_local_nonprim);

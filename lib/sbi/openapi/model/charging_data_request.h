@@ -16,6 +16,7 @@ typedef struct OpenAPI_charging_data_request_s OpenAPI_charging_data_request_t;
 #include "mbs_session_charging_information.h"
 #include "multiple_unit_usage.h"
 #include "nf_identification.h"
+#include "pdu_session_charging_information.h"
 #include "trigger.h"
 
 #ifdef __cplusplus
@@ -23,6 +24,7 @@ extern "C" {
 #endif
 
 struct OpenAPI_charging_data_request_s {
+    char *subscriber_identifier;
     char *tenant_identifier;
     bool is_charging_id;
     int charging_id;
@@ -36,10 +38,12 @@ struct OpenAPI_charging_data_request_s {
     char *service_specification_info;
     OpenAPI_list_t *multiple_unit_usage;
     OpenAPI_list_t *triggers;
+    struct OpenAPI_pdu_session_charging_information_s *p_du_session_charging_information;
     struct OpenAPI_mbs_session_charging_information_s *m_bs_session_charging_information;
 };
 
 OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_create(
+    char *subscriber_identifier,
     char *tenant_identifier,
     bool is_charging_id,
     int charging_id,
@@ -53,6 +57,7 @@ OpenAPI_charging_data_request_t *OpenAPI_charging_data_request_create(
     char *service_specification_info,
     OpenAPI_list_t *multiple_unit_usage,
     OpenAPI_list_t *triggers,
+    OpenAPI_pdu_session_charging_information_t *p_du_session_charging_information,
     OpenAPI_mbs_session_charging_information_t *m_bs_session_charging_information
 );
 void OpenAPI_charging_data_request_free(OpenAPI_charging_data_request_t *charging_data_request);
