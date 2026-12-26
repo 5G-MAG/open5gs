@@ -761,6 +761,19 @@ int ogs_sbi_context_parse_hnet_config(ogs_yaml_iter_t *root_iter)
     return OGS_OK;
 }
 
+/*
+ * TS 29.122 V19.8.0 clause 5.2.2.1: “For T8 APIs, support of HTTP/1.1 (IETF RFC 9112 [16], IETF RFC 9110 [17], IETF RFC 9111 [20]) over TLS is mandatory and support of HTTP/2 (IETF RFC 9113 [22]) over TLS is recommended.”
+ */
+static ogs_sbi_server_t *add_server(
+        const char *interface, OpenAPI_uri_scheme_e scheme,
+        ogs_sockaddr_t *addr, ogs_sockopt_t *option)
+{
+    if (interface && !strcmp(interface, OGS_SBI_INTERFACE_NAME_NORTHBOUND))
+        return ogs_sbi_server_add_dual(interface, scheme, addr, option);
+
+    return ogs_sbi_server_add(interface, scheme, addr, option);
+}
+
 int ogs_sbi_context_parse_server_config(
         ogs_yaml_iter_t *parent, const char *interface)
 {
@@ -970,7 +983,7 @@ int ogs_sbi_context_parse_server_config(
 
         node = ogs_list_first(&list);
         if (node) {
-            server = ogs_sbi_server_add(
+            server = add_server(
                     interface, scheme, node->addr, is_option ? &option : NULL);
             ogs_assert(server);
 
@@ -1025,7 +1038,7 @@ int ogs_sbi_context_parse_server_config(
         }
         node6 = ogs_list_first(&list6);
         if (node6) {
-            server = ogs_sbi_server_add(
+            server = add_server(
                     interface, scheme, node6->addr, is_option ? &option : NULL);
             ogs_assert(server);
 

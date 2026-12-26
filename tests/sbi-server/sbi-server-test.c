@@ -38,6 +38,7 @@ extern const ogs_sbi_server_actions_t ogs_nghttp2_server_actions;
 #define TEST_H2_PORT 18077
 #define TEST_H1_PORT 18078
 #define TEST_DUAL_PORT 18079
+#define TEST_NORTHBOUND_PORT 18080
 #define TEST_NUM_OF_REQUESTS 64
 /* With 16 parallel connections some HTTP/2 requests were reset intermittently, on a single-protocol HTTP/2 server too (not investigated) */
 #define TEST_MAX_PARALLEL 4
@@ -121,9 +122,54 @@ static void answer_pending(void)
     num_of_pending = 0;
 }
 
+static volatile bool client_is_asked, client_is_answered;
+static bool client_upgrade;
+static char client_body[16];
+
+static int client_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    if (status == OGS_OK && response && response->http.content)
+        ogs_cpystrn(client_body, response->http.content, sizeof(client_body));
+    if (response)
+        ogs_sbi_response_free(response);
+    client_is_answered = true;
+    return OGS_OK;
+}
+
+/* The client of the library uses the pollset: it is called from this thread. */
+static void send_with_client(void)
+{
+    ogs_sockaddr_t *addr = NULL;
+    ogs_sbi_client_t *client = NULL;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(OGS_OK == ogs_getaddrinfo(
+                &addr, AF_INET, "127.0.0.1", TEST_NORTHBOUND_PORT, 0));
+    client = ogs_sbi_client_add(
+            OpenAPI_uri_scheme_http, NULL, 0, addr, NULL);
+    ogs_assert(client);
+    client->http_upgrade = client_upgrade;
+    ogs_freeaddrinfo(addr);
+
+    request = ogs_sbi_request_new();
+    ogs_assert(request);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_msprintf(
+            "http://127.0.0.1:%d/a/v1/b", TEST_NORTHBOUND_PORT);
+    request->http.content = ogs_strdup("{}");
+    request->http.content_length = 2;
+    ogs_assert(true ==
+            ogs_sbi_client_send_request(client, client_cb, request, NULL));
+    ogs_sbi_request_free(request);
+}
+
 static void server_main(void *data)
 {
     while (running) {
+        if (client_is_asked) {
+            client_is_asked = false;
+            send_with_client();
+        }
         ogs_pollset_poll(ogs_app()->pollset, ogs_time_from_msec(20));
         ogs_timer_mgr_expire(ogs_app()->timer_mgr);
         answer_pending();
@@ -427,6 +473,43 @@ static void sbi_server_test9(abts_case *tc, void *data)
     peer_info_of_response(tc, TEST_DUAL_PORT, true);
 }
 
+/* the servers of the northbound interface have both protocols */
+static void sbi_server_northbound_test(abts_case *tc, void *data)
+{
+    run_requests(tc, TEST_NORTHBOUND_PORT, TEST_NORTHBOUND_PORT);
+}
+
+/* a client starts with HTTP/2, or with HTTP/1.1 if the peer may not have it */
+static void sbi_server_client_upgrade_test(abts_case *tc, void *data)
+{
+    int i, wait;
+
+    for (i = 0; i < 2; i++) {
+        client_upgrade = i == 1;
+        client_is_answered = false;
+        client_body[0] = 0;
+        client_is_asked = true;
+        for (wait = 0; wait < 500 && !client_is_answered; wait++)
+            ogs_msleep(10);
+        ABTS_STR_EQUAL(tc, client_upgrade ? "h1" : "h2", client_body);
+    }
+}
+
+static void add_northbound_server(void)
+{
+    ogs_yaml_iter_t root_iter, section_iter;
+
+    ogs_yaml_iter_init(&root_iter, ogs_app()->document);
+    while (ogs_yaml_iter_next(&root_iter)) {
+        if (strcmp(ogs_yaml_iter_key(&root_iter), "northbound") != 0)
+            continue;
+        ogs_yaml_iter_recurse(&root_iter, &section_iter);
+        while (ogs_yaml_iter_next(&section_iter))
+            ogs_assert(OGS_OK == ogs_sbi_context_parse_server_config(
+                    &section_iter, OGS_SBI_INTERFACE_NAME_NORTHBOUND));
+    }
+}
+
 int main(int argc, const char *const argv[])
 {
     int rv;
@@ -446,7 +529,9 @@ int main(int argc, const char *const argv[])
     if (fd < 0) return OGS_ERROR;
     fp = fdopen(fd, "w");
     if (!fp) return OGS_ERROR;
-    fputs("logger:\n  level: error\n", fp);
+    fprintf(fp, "logger:\n  level: error\nnorthbound:\n  server:\n"
+            "    - scheme: http\n      address: 127.0.0.1\n      port: %d\n",
+            TEST_NORTHBOUND_PORT);
     fclose(fp);
 
     rv = ogs_app_initialize(NULL, NULL, argv_app);
@@ -476,6 +561,8 @@ int main(int argc, const char *const argv[])
                 "dual", OpenAPI_uri_scheme_http, addr, NULL));
     ogs_freeaddrinfo(addr);
 
+    add_northbound_server();
+
     ogs_assert(OGS_OK == ogs_sbi_server_start_all(server_cb));
 
     running = true;
@@ -492,6 +579,8 @@ int main(int argc, const char *const argv[])
     abts_run_test(suite, sbi_server_test7, NULL);
     abts_run_test(suite, sbi_server_test8, NULL);
     abts_run_test(suite, sbi_server_test9, NULL);
+    abts_run_test(suite, sbi_server_northbound_test, NULL);
+    abts_run_test(suite, sbi_server_client_upgrade_test, NULL);
 
     running = false;
     ogs_thread_destroy(thread);

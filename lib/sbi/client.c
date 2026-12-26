@@ -555,7 +555,8 @@ static connection_t *connection_add(
 
 #if 1 /* Use HTTP2 */
     curl_easy_setopt(conn->easy,
-            CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
+            CURLOPT_HTTP_VERSION, client->http_upgrade ?
+                CURL_HTTP_VERSION_2_0 : CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
 #endif
 
     ogs_list_add(&client->connection_list, conn);
