@@ -1,0 +1,5 @@
+usr/bin/open5gs-nefd
+configs/open5gs/nef.yaml etc/open5gs
+configs/open5gs/tls/nef.key etc/open5gs/tls
+configs/open5gs/tls/nef.crt etc/open5gs/tls
+configs/systemd/open5gs-nefd.service lib/systemd/system
