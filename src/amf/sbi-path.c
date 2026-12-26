@@ -837,6 +837,58 @@ void amf_sbi_send_release_all_sessions(
     }
 }
 
+void amf_sbi_send_network_initiated_deregistration(
+        amf_ue_t *amf_ue, OpenAPI_deregistration_reason_e reason, ogs_nas_5gmm_cause_t gmm_cause)
+{
+    int r, state;
+
+    ogs_assert(amf_ue);
+
+    /*
+     * - AMF_NETWORK_INITIATED_EXPLICIT_DE_REGISTERED
+     * 1. UDM_UECM_DeregistrationNotification
+     * 2. Deregistration request
+     * 3. UDM_SDM_Unsubscribe
+     * 4. UDM_UECM_Deregisration
+     * 5. PDU session release request
+     * 6. PDUSessionResourceReleaseCommand +
+     *    PDU session release command
+     * 7. PDUSessionResourceReleaseResponse
+     * 8. AM_Policy_Association_Termination
+     * 9.  Deregistration accept
+     * 10. Signalling Connecion Release
+     */
+    if (CM_CONNECTED(amf_ue)) {
+        r = nas_5gs_send_de_registration_request(amf_ue, reason, gmm_cause);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+
+        state = AMF_NETWORK_INITIATED_EXPLICIT_DE_REGISTERED;
+
+    } else {
+        ogs_error("Not implemented : Use Implicit De-registration");
+
+        state = AMF_NETWORK_INITIATED_IMPLICIT_DE_REGISTERED;
+    }
+
+    if (UDM_SDM_SUBSCRIBED(amf_ue)) {
+        r = amf_ue_sbi_discover_and_send(
+                OpenAPI_service_name_nudm_sdm, NULL,
+                amf_nudm_sdm_build_subscription_delete,
+                amf_ue, state, NULL);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+    } else if (PCF_AM_POLICY_ASSOCIATED(amf_ue)) {
+        r = amf_ue_sbi_discover_and_send(
+                OpenAPI_service_name_npcf_am_policy_control,
+                NULL,
+                amf_npcf_am_policy_control_build_delete,
+                amf_ue, state, NULL);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+    }
+}
+
 static int client_notify_cb(
         int status, ogs_sbi_response_t *response, void *data)
 {
