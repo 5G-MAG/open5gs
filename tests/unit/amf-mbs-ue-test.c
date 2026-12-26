@@ -1049,6 +1049,40 @@ static void test_ue_is_told_of_the_sessions_that_are_not_activated(amf_gnb_t *gn
     }
 }
 
+/* TS 24.501 V19.8.0 clause 6.4.1.2: "If the UE is registered to a network which does not support ATSSS, the UE shall not request
+ * to establish an MA PDU session." The message goes back to the UE that does it, and no SMF is asked. */
+static void test_ma_pdu_request_is_sent_back(amf_gnb_t *gnb)
+{
+    uint8_t gsm[] = { OGS_NAS_EXTENDED_PROTOCOL_DISCRIMINATOR_5GSM, 0, 1,
+        OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST, 0xff, 0xff };
+    amf_ue_t *amf_ue = add_ue(gnb, 1);
+    ogs_nas_5gs_ul_nas_transport_t transport;
+    ogs_pkbuf_t *pkbuf;
+    int psi;
+
+    store_session_context(amf_sess_find_by_psi(amf_ue, TEST_PSI));
+    for (psi = TEST_PSI; psi <= TEST_PSI + 1; psi++) {
+        gsm[1] = psi;
+        memset(&transport, 0, sizeof(transport));
+        transport.payload_container_type.value = OGS_NAS_PAYLOAD_CONTAINER_N1_SM_INFORMATION;
+        transport.payload_container.length = sizeof(gsm);
+        transport.payload_container.buffer = gsm;
+        transport.presencemask = OGS_NAS_5GS_UL_NAS_TRANSPORT_PDU_SESSION_ID_PRESENT |
+            OGS_NAS_5GS_UL_NAS_TRANSPORT_REQUEST_TYPE_PRESENT;
+        transport.pdu_session_id = psi;
+        transport.request_type.value = OGS_NAS_5GS_REQUEST_TYPE_MA_PDU_REQUEST;
+        CHECK(gmm_handle_ul_nas_transport(ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue, &transport) == OGS_ERROR);
+        pkbuf = sent_to_gnb(gnb);
+        CHECK(pkbuf && memmem(pkbuf->data, pkbuf->len, gsm, sizeof(gsm)));
+        if (pkbuf)
+            ogs_pkbuf_free(pkbuf);
+        CHECK(amf_sess_xact_count(amf_ue) == 0);
+    }
+    /* the PDU session that the UE has stays, and there is no other */
+    CHECK(amf_sess_find_by_psi(amf_ue, TEST_PSI) && !amf_sess_find_by_psi(amf_ue, TEST_PSI + 1));
+    remove_ue(amf_ue);
+}
+
 static amf_gnb_t *add_gnb(uint16_t port)
 {
     ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
@@ -1080,6 +1114,7 @@ int main(void)
     test_smf_is_told_where_the_ue_is(gnb);
     test_sessions_that_the_ue_does_not_have_are_released(gnb);
     test_ue_is_told_of_the_sessions_that_are_not_activated(gnb);
+    test_ma_pdu_request_is_sent_back(gnb);
     test_reachability_is_notified_at_the_service_accept(gnb);
     test_ue_that_does_not_answer_the_group_paging_is_reported(gnb);
     test_ue_that_answers_the_group_paging_is_not_reported_unreachable(gnb);

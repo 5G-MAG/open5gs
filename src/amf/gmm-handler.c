@@ -1358,6 +1358,20 @@ int gmm_handle_ul_nas_transport(ran_ue_t *ran_ue, amf_ue_t *amf_ue,
         ogs_pkbuf_put_data(sess->payload_container,
                 payload_container->buffer, payload_container->length);
 
+        if (request_type->value == OGS_NAS_5GS_REQUEST_TYPE_MA_PDU_REQUEST) {
+            /* TS 24.501 V19.8.0 clause 6.4.1.2: "If the UE is registered to a network which does not support ATSSS, the UE shall not
+             * request to establish an MA PDU session.", and this AMF does not indicate that support.
+             * [Implementation-defined] Jaime (UPV): a UE that asks for one gets its message back. The SMF, not told that the
+             * session is an MA PDU session, would make another one than that of the UE. */
+            ogs_error("[%s:%d] MA PDU request without support of ATSSS", amf_ue->supi, sess->psi);
+            r = nas_5gs_send_back_gsm_message(ran_ue, sess, OGS_5GMM_CAUSE_PAYLOAD_WAS_NOT_FORWARDED, 0);
+            ogs_expect(r == OGS_OK);
+            ogs_assert(r != OGS_ERROR);
+            if (!SESSION_CONTEXT_IN_SMF(sess))
+                AMF_SESS_CLEAR(sess);
+            return OGS_ERROR;
+        }
+
         if (gsm_header->message_type ==
                 OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST) {
 
