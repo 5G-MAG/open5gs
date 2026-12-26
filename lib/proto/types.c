@@ -967,6 +967,8 @@ void ogs_subscription_data_free(ogs_subscription_data_t *subscription_data)
         ogs_free(subscription_data->mme_realm);
     if (subscription_data->qmc_config_info)
         ogs_free(subscription_data->qmc_config_info);
+    if (subscription_data->mbsr_operation_allowed)
+        ogs_free(subscription_data->mbsr_operation_allowed);
 
     for (i = 0; i < subscription_data->num_of_slice; i++) {
         ogs_slice_data_t *slice_data = &subscription_data->slice[i];

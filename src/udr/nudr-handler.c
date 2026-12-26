@@ -497,6 +497,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
     OpenAPI_access_and_mobility_subscription_data_t
         AccessAndMobilitySubscriptionData;
     OpenAPI_qmc_config_info_t *QmcConfigInfo = NULL;
+    OpenAPI_mbsr_operation_allowed_t *MbsrOperationAllowed = NULL;
     OpenAPI_list_t *SessionManagementSubscriptionDataList = NULL;
     OpenAPI_session_management_subscription_data_t
         *SessionManagementSubscriptionData = NULL;
@@ -656,6 +657,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
         bool processUeAmbr = false;
         bool processNssai = false;
         bool processQmcConfigInfo = false;
+        bool processMbsrOperationAllowed = false;
 
         /* Apply filtering based on fields query parameter */
         if (recvmsg->param.num_of_fields) {
@@ -673,6 +675,9 @@ bool udr_nudr_dr_handle_subscription_provisioned(
                 CASE(OGS_SBI_PARAM_FIELDS_QMC_CONFIG_INFO)
                     processQmcConfigInfo = true;
                     break;
+                CASE(OGS_SBI_PARAM_FIELDS_MBSR_OPERATION_ALLOWED)
+                    processMbsrOperationAllowed = true;
+                    break;
                 DEFAULT
                     ogs_error("Unexpected field! [%s]",
                             recvmsg->param.fields[i]);
@@ -683,6 +688,7 @@ bool udr_nudr_dr_handle_subscription_provisioned(
             processUeAmbr = true;
             processNssai = true;
             processQmcConfigInfo = true;
+            processMbsrOperationAllowed = true;
         }
 
         /*
@@ -706,6 +712,19 @@ bool udr_nudr_dr_handle_subscription_provisioned(
                         "(TS 29.571 table 5.6.4.7-1): no QMC job is given",
                         supi, OGS_QMC_CONFIG_INFO_STRING);
             }
+        }
+
+        /* TS 29.503 V19.7.0 table 6.1.6.2.4-1. One that cannot be read does not authorize the UE as an MBSR. */
+        if (processMbsrOperationAllowed && subscription_data.mbsr_operation_allowed) {
+            cJSON *json = cJSON_Parse(subscription_data.mbsr_operation_allowed);
+
+            if (json) {
+                MbsrOperationAllowed = OpenAPI_mbsr_operation_allowed_parseFromJSON(json);
+                cJSON_Delete(json);
+            }
+            if (!MbsrOperationAllowed)
+                ogs_error("[%s] %s is not an MbsrOperationAllowed", supi, OGS_MBSR_OPERATION_ALLOWED_STRING);
+            AccessAndMobilitySubscriptionData.mbsr_operation_allowed = MbsrOperationAllowed;
         }
 
         if (processGpsi) {
@@ -1233,6 +1252,8 @@ bool udr_nudr_dr_handle_subscription_provisioned(
 
         if (QmcConfigInfo)
             OpenAPI_qmc_config_info_free(QmcConfigInfo);
+        if (MbsrOperationAllowed)
+            OpenAPI_mbsr_operation_allowed_free(MbsrOperationAllowed);
     }
     if (processSmfSel) {
         OpenAPI_lnode_t *node = NULL, *node2 = NULL;

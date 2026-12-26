@@ -32,6 +32,7 @@ abts_suite *test_reset(abts_suite *suite);
 abts_suite *test_multi_ue(abts_suite *suite);
 abts_suite *test_crash(abts_suite *suite);
 abts_suite *test_qmc(abts_suite *suite);
+abts_suite *test_mbsr(abts_suite *suite);
 
 const struct testlist {
     abts_suite *(*func)(abts_suite *suite);
@@ -48,6 +49,7 @@ const struct testlist {
     {test_reset},
     {test_multi_ue},
     {test_qmc},
+    {test_mbsr},
 #if 0 /* Since there is error LOG, we disabled the following test */
     {test_crash},
 #endif

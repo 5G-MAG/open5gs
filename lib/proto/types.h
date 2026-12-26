@@ -194,6 +194,7 @@ bool ogs_pdu_session_id_is_valid(int psi);
 #define OGS_MBS_ALLOWED_SESSION_ID_STRING "mbs_allowed_session_id"
 #define OGS_MBS_SERVICE_ID_STRING "mbs_service_id"
 #define OGS_QMC_CONFIG_INFO_STRING "qmc_config_info"
+#define OGS_MBSR_OPERATION_ALLOWED_STRING "mbsr_operation_allowed"
 #define OGS_MCC_STRING "mcc"
 #define OGS_MNC_STRING "mnc"
 #define OGS_SST_STRING "sst"
@@ -997,6 +998,11 @@ typedef struct ogs_subscription_data_s {
      * not defined by the specifications held.
      */
     char *qmc_config_info;
+
+    /* The JSON text of the MbsrOperationAllowed of TS 29.503 V19.7.0 clause 6.1.6.2, or NULL. [Implementation-defined]
+     * Jaime (UPV): the subscriber document has it in the key mbsr_operation_allowed, a document with the same
+     * members. */
+    char *mbsr_operation_allowed;
 
     char *imsi;
 

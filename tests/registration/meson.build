@@ -30,6 +30,7 @@ test5gc_registration_sources = files('''
     multi-ue-test.c
     crash-test.c
     qmc-test.c
+    mbsr-test.c
 '''.split())
 
 test5gc_registration_exe = executable('registration',
