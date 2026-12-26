@@ -2172,6 +2172,7 @@ bool ogs_sbi_parse_tmgi(ogs_tmgi_t *tmgi, OpenAPI_tmgi_t *Tmgi)
 
     tmgi->mbs_service_id = Tmgi->mbs_service_id;
     ogs_sbi_parse_plmn_id(&tmgi->plmn_id, Tmgi->plmn_id);
+    tmgi->nid[0] = 0;
 
     return true;
 }

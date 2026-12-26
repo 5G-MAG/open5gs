@@ -173,8 +173,7 @@ OpenAPI_mbs_session_id_t *amf_namf_build_mbs_session_id(const ogs_tmgi_t *tmgi)
 
     Tmgi = OpenAPI_tmgi_create(ogs_strdup(tmgi->mbs_service_id), plmn_id);
 
-    // TODO: fill NID when present (see the ContextCreate request builder's own identical TODO)
-    return OpenAPI_mbs_session_id_create(Tmgi, NULL, NULL);
+    return OpenAPI_mbs_session_id_create(Tmgi, NULL, tmgi->nid[0] ? ogs_strdup(tmgi->nid) : NULL);
 }
 
 /*

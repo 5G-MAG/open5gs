@@ -29,7 +29,6 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
 
     OpenAPI_nmbsmf_context_update_req_data_t ContextUpdateReqData;
     OpenAPI_mbs_session_id_t *MbsSessionId = NULL;
-    OpenAPI_tmgi_t *Tmgi = NULL;
     OpenAPI_global_ran_node_id_t *ran_node_id = NULL;
     OpenAPI_nmbsmf_n2_mbs_sm_info_t n2_mbs_sm_info;
     OpenAPI_ref_to_binary_data_t ngap_data;
@@ -47,10 +46,7 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     message.h.resource.component[1] = (char *)OGS_SBI_RESOURCE_NAME_CONTEXTS;
     message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_UPDATE;
 
-    Tmgi = ogs_sbi_build_tmgi(&mc_ctx->tmgi);
-    ogs_assert(Tmgi);
-
-    MbsSessionId = OpenAPI_mbs_session_id_create(Tmgi, NULL /* ssm */, NULL /* nid */);
+    MbsSessionId = amf_namf_build_mbs_session_id(&mc_ctx->tmgi);
     ogs_assert(MbsSessionId);
 
     memset(&ContextUpdateReqData, 0, sizeof(ContextUpdateReqData));
@@ -97,8 +93,6 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     request = ogs_sbi_build_request(&message);
     ogs_expect(request);
 
-    // OpenAPI_mbs_session_id_free() already cascades into freeing its own owned Tmgi -- a second,
-    // separate OpenAPI_tmgi_free(Tmgi) here would double-free it.
     OpenAPI_mbs_session_id_free(MbsSessionId);
     if (ran_node_id)
         OpenAPI_global_ran_node_id_free(ran_node_id);

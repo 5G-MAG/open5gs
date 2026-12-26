@@ -11,6 +11,7 @@
 #include "ogs-app.h"
 #include "ogs-sbi.h"
 #include "context.h"
+#include "namf-build.h"
 #include "namf-handler.h"
 #include "ngap-build.h"
 #include "ngap-handler.h"
@@ -283,7 +284,9 @@ static void test_multicast_context_update_carries_ran_node_id(void)
     amf_mbs_multicast_gnb_context_t *ctx;
     ogs_sbi_nf_instance_t *instance;
     ogs_sbi_request_t *request;
-    cJSON *json, *ran, *gnb_id;
+    cJSON *json, *ran, *gnb_id, *nid;
+
+    ogs_cpystrn(tmgi.nid, "123456789ab", sizeof(tmgi.nid));     /* a session of an SNPN */
 
     ogs_local_conf()->time.message.duration = ogs_time_from_sec(10);
     instance = ogs_sbi_nf_instance_add();
@@ -308,6 +311,8 @@ static void test_multicast_context_update_carries_ran_node_id(void)
             }
             CHECK(ran && strcmp(cJSON_GetObjectItemCaseSensitive(
                             cJSON_GetObjectItemCaseSensitive(ran, "plmnId"), "mcc")->valuestring, "999") == 0);
+            nid = json ? cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(json, "mbsSessionId"), "nid") : NULL;
+            CHECK(nid && strcmp(nid->valuestring, tmgi.nid) == 0);
             /* TS 29.532 V19.3.0 table 6.2.6.2.5-1, requestedAction: "This IE shall be set by an SMF." */
             CHECK(json && !cJSON_GetObjectItemCaseSensitive(json, "requestedAction"));
             if (json) cJSON_Delete(json);
@@ -1751,12 +1756,14 @@ static struct {
     int status;                                     /* 0 while the request is not answered */
     char operation_status[32];
     char ref[64];                                   /* the mbsContextRef of the Location header */
+    char nid[OGS_NID_STRLEN+1];
 } bc_reply[8];
 
 static struct {
     amf_gnb_t *gnb;
     long procedure;
     char areas[32];     /* the Area Session IDs of the MBS Service Area, in order */
+    char nid[OGS_NID_STRLEN+1];     /* the NID of the MBS Session ID */
 } bc_sent[16];
 static int num_bc_sent;
 
@@ -1776,6 +1783,7 @@ void *__real_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
 
 static bool bc_recording;
+static const char *bc_nid = "";         /* the NID of the session, in the requests and in the answers of the nodes */
 static const char *bc_container = "\x01\x02\x03\x04";     /* the N2 MBS SM container of the requests */
 static const amf_gnb_t *bc_unreachable;     /* what is sent to it fails */
 
@@ -1830,11 +1838,17 @@ static void read_areas(const NGAP_MBS_ServiceArea_t *area, char *areas, size_t s
             if (ie->id == NGAP_ProtocolIE_ID_id_MBS_ServiceArea) \
                 read_areas(ie->value.choice.MBS_ServiceArea, \
                         bc_sent[num_bc_sent].areas, sizeof(bc_sent[num_bc_sent].areas)); \
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBS_SessionID && ie->value.choice.MBS_SessionID->nID) { \
+                ogs_ngap_ASN_to_mbs_session_id(ie->value.choice.MBS_SessionID, &tmgi); \
+                ogs_cpystrn(bc_sent[num_bc_sent].nid, tmgi.nid, sizeof(bc_sent[num_bc_sent].nid)); \
+                ogs_free(tmgi.mbs_service_id); \
+            } \
         } \
     } while (0)
 
 int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_no)
 {
+    ogs_tmgi_t tmgi;
     int i;
     ogs_ngap_message_t message;
 
@@ -1850,7 +1864,7 @@ int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_
     if (num_bc_sent < (int)OGS_ARRAY_SIZE(bc_sent)) {
         bc_sent[num_bc_sent].gnb = gnb;
         bc_sent[num_bc_sent].procedure = message.choice.initiatingMessage->procedureCode;
-        bc_sent[num_bc_sent].areas[0] = 0;
+        bc_sent[num_bc_sent].areas[0] = bc_sent[num_bc_sent].nid[0] = 0;
         if (bc_sent[num_bc_sent].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup)
             READ_AREAS(BroadcastSessionSetupRequest);
         else if (bc_sent[num_bc_sent].procedure == NGAP_ProcedureCode_id_BroadcastSessionModification)
@@ -1889,11 +1903,14 @@ static bool bc_reply_to_stream(ogs_sbi_stream_t *stream, ogs_sbi_response_t *res
     int n = (int)ogs_sbi_id_from_stream(stream) - BC_FIRST_STREAM;
     const char *location = ogs_sbi_header_get(response->http.headers, "Location");
     const char *status = response->http.content ? strstr(response->http.content, "MBS_SESSION_") : NULL;
+    const char *nid = NULL;
 
     CHECK(bc_reply[n].status == 0);
     bc_reply[n].status = response->status;
     if (location)
         ogs_cpystrn(bc_reply[n].ref, strrchr(location, '/') + 1, sizeof(bc_reply[n].ref));
+    if (response->http.content && (nid = strstr(response->http.content, "\"nid\":")))
+        ogs_cpystrn(bc_reply[n].nid, strchr(nid, ':') + 1 + strcspn(strchr(nid, ':') + 1, "\"") + 1, sizeof(bc_reply[n].nid));
     if (status)
         ogs_cpystrn(bc_reply[n].operation_status, status,
                 ogs_min(strcspn(status, "\"") + 1, sizeof(bc_reply[n].operation_status)));
@@ -1943,7 +1960,7 @@ static ogs_sbi_stream_t *bc_stream_of(int n)
 static int bc_request(int n, const char *method, const char *ref, const char *operation, const char *body)
 {
     ogs_sbi_message_t message;
-    char text[2000];
+    char text[2000], id[200];
     cJSON *json = NULL;
 
     memset(&message, 0, sizeof(message));
@@ -1955,8 +1972,11 @@ static int bc_request(int n, const char *method, const char *ref, const char *op
     message.h.resource.component[2] = (char *)operation;
 
     if (body) {
+        snprintf(id, sizeof(id), "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\","
+                "\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}%s%s%s},",
+                bc_nid[0] ? ",\"nid\":\"" : "", bc_nid, bc_nid[0] ? "\"" : "");
         snprintf(text, sizeof(text), "{%s%s\"n2MbsSmInfo\":{\"ngapIeType\":\"MBS_SES_REQ\",\"ngapData\":{\"contentId\":\"n2\"}}%s%s}",
-                ref ? "" : "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"000001\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},",
+                ref ? "" : id,
                 ref ? "" : "\"notifyUri\":\"http://127.0.0.30:9999/notify\",\"snssai\":{\"sst\":1},",
                 body[0] ? "," : "", body);
         json = cJSON_Parse(text);
@@ -2123,7 +2143,7 @@ typedef enum {
         ie->criticality = NGAP_Criticality_reject; \
         ie->value.present = NGAP_ ## MESSAGE ## IEs__value_PR_MBS_SessionID; \
         ie->value.choice.MBS_SessionID = ogs_calloc(1, sizeof(NGAP_MBS_SessionID_t)); \
-        ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &ie->value.choice.MBS_SessionID->tMGI); \
+        ogs_ngap_mbs_session_id_to_ASN(&tmgi, ie->value.choice.MBS_SessionID); \
         ie = ogs_calloc(1, sizeof(*ie)); \
         ASN_SEQUENCE_ADD(answer->protocolIEs, ie); \
         ie->id = NGAP_ProtocolIE_ID_id_ ## TRANSFER_ID; \
@@ -2140,6 +2160,7 @@ static void bc_answer(amf_gnb_t *gnb, bc_answer_e kind)
     ogs_pkbuf_t *pkbuf;
     void (*handler)(amf_gnb_t *, ogs_ngap_message_t *) = NULL;
 
+    ogs_cpystrn(tmgi.nid, bc_nid, sizeof(tmgi.nid));
     memset(&pdu, 0, sizeof(pdu));
     switch (kind) {
     case BC_SETUP_RESPONSE:
@@ -2641,6 +2662,56 @@ static void test_contexts_of_a_location_dependent_session(void)
     amf_gnb_remove(b);
 }
 
+/* TS 23.247 V19.3.0 clause 6.5.2: "In SNPN (Stand-alone Non-Public Network), TMGI is used together with NID (Network
+ * Identifier) defined in TS 23.003 [12] to identify an MBS Session." The sessions with the same TMGI in two SNPNs, and that of
+ * the PLMN, are three sessions. */
+static void test_session_of_an_snpn(void)
+{
+    static const char *const nids[] = { "", "123456789ab", "00000000001" };
+    static const char *const not_valid[] = { "123456789a", "123456789abc", "123456789ag" };
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    ogs_list_t none;
+    ogs_sbi_request_t *notification;
+    amf_mbs_context_t *ctx;
+    int i;
+
+    ogs_list_init(&none);
+    bc_start();
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(nids); i++) {
+        bc_nid = nids[i];
+        bc_request(i, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001")));
+        CHECK(num_bc_sent == i + 1 && strcmp(bc_sent[i].nid, nids[i]) == 0);
+    }
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 3);
+    for (i = (int)OGS_ARRAY_SIZE(nids) - 1; i >= 0; i--) {
+        bc_nid = nids[i];
+        bc_answer(a, BC_SETUP_RESPONSE);
+        CHECK(bc_reply[i].status == OGS_SBI_HTTP_STATUS_CREATED && strcmp(bc_reply[i].nid, nids[i]) == 0);
+        CHECK(i == 0 || bc_reply[i - 1].status == 0);
+
+        ctx = amf_mbs_context_find_by_ref(bc_reply[i].ref);
+        notification = ctx ? amf_namf_build_mbs_broadcast_context_status_notify(ctx, &none,
+                OpenAPI_operation_status_MBS_SESSION_START_COMPLETE, false, NULL) : NULL;
+        CHECK(notification && !strstr(notification->http.content, "\"nid\"") == !nids[i][0]);
+        if (notification) {
+            CHECK(strstr(notification->http.content, nids[i]) != NULL);
+            ogs_sbi_request_free(notification);
+        }
+    }
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(not_valid); i++) {
+        bc_nid = not_valid[i];
+        CHECK(bc_request(4 + i, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREA(BC_TAI("000001"))) ==
+                OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    }
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 3);
+
+    bc_nid = "";
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+}
+
 /* A ContextCreate with the Area Session IDs of two contexts, or for the session as a whole, replaces both */
 static void test_context_create_replaces_every_context_with_its_areas(void)
 {
@@ -3116,6 +3187,7 @@ int main(void)
     test_repeated_context_create_takes_the_nodes_of_the_replaced_one();
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_contexts_of_a_location_dependent_session();
+    test_session_of_an_snpn();
     test_context_create_replaces_every_context_with_its_areas();
     test_node_asks_for_the_release_of_every_context();
     test_node_leaves_one_of_the_contexts();

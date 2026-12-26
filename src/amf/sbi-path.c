@@ -1171,9 +1171,7 @@ bool amf_sbi_send_mbs_broadcast_transport_request(
     data = ogs_calloc(1, sizeof(*data));
     ogs_assert(data);
     data->gnb_id = gnb->id;
-    data->tmgi.plmn_id = mbs_context->tmgi.plmn_id;
-    data->tmgi.mbs_service_id = ogs_strdup(mbs_context->tmgi.mbs_service_id);
-    ogs_assert(data->tmgi.mbs_service_id);
+    amf_copy_mbs_session_id(&data->tmgi, &mbs_context->tmgi);
 
     rc = ogs_sbi_send_request_to_client(mbs_context->notify_client, client_transport_cb, request, data);
     ogs_expect(rc == true);

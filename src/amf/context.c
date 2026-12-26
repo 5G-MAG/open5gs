@@ -3103,11 +3103,28 @@ OpenAPI_rat_type_e amf_ue_rat_type(amf_ue_t *amf_ue)
     return gnb->rat_type;
 }
 
-/* The hexadecimal digits of an MBS Service ID have either case: TS 29.571 V19.8.0 clause 5.9.4.2 */
-static bool is_same_tmgi(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
+/* Whether the MBS Session IDs are the same. The hexadecimal digits of the MBS Service ID, and those of the NID, have either
+ * case: TS 29.571 V19.8.0 clause 5.9.4.2 and table 5.4.2-1. */
+bool amf_is_same_mbs_session(const ogs_tmgi_t *a, const ogs_tmgi_t *b)
 {
+    ogs_assert(a);
+    ogs_assert(b);
+
     return a->mbs_service_id && b->mbs_service_id && ogs_strcasecmp(a->mbs_service_id, b->mbs_service_id) == 0 &&
-        memcmp(&a->plmn_id, &b->plmn_id, sizeof(a->plmn_id)) == 0;
+        memcmp(&a->plmn_id, &b->plmn_id, sizeof(a->plmn_id)) == 0 && ogs_strcasecmp(a->nid, b->nid) == 0;
+}
+
+void amf_copy_mbs_session_id(ogs_tmgi_t *to, const ogs_tmgi_t *from)
+{
+    ogs_assert(to);
+    ogs_assert(from);
+
+    if (from->mbs_service_id) {
+        to->mbs_service_id = ogs_strdup(from->mbs_service_id);
+        ogs_assert(to->mbs_service_id);
+    }
+    to->plmn_id = from->plmn_id;
+    ogs_cpystrn(to->nid, from->nid, sizeof(to->nid));
 }
 
 static void mbs_reachability_remove(amf_ue_t *amf_ue, amf_mbs_reachability_t *reachability)
@@ -3129,15 +3146,13 @@ void amf_ue_add_mbs_reachability(amf_ue_t *amf_ue, const amf_mbs_group_paging_t 
 
     /* a repeated activation does not have the UE reported twice */
     ogs_list_for_each_safe(&amf_ue->mbs_reachability_list, next, reachability)
-        if (is_same_tmgi(&reachability->tmgi, &paging->tmgi))
+        if (amf_is_same_mbs_session(&reachability->tmgi, &paging->tmgi))
             mbs_reachability_remove(amf_ue, reachability);
 
     reachability = ogs_calloc(1, sizeof(*reachability));
     ogs_assert(reachability);
     reachability->paging_id = paging->id;
-    reachability->tmgi.plmn_id = paging->tmgi.plmn_id;
-    if (paging->tmgi.mbs_service_id)
-        reachability->tmgi.mbs_service_id = ogs_strdup(paging->tmgi.mbs_service_id);
+    amf_copy_mbs_session_id(&reachability->tmgi, &paging->tmgi);
     if (paging->notify_uri)
         reachability->notify_uri = ogs_strdup(paging->notify_uri);
     reachability->client = paging->client;
@@ -4222,8 +4237,7 @@ amf_mbs_context_t *amf_mbs_context_create(ogs_tmgi_t *tmgi)
         // would leave amf_mbs_context->tmgi.mbs_service_id dangling, and the NGAP
         // BroadcastSessionReleaseRequest built from it later would carry a TMGI the gNB cannot match
         // ("Dropping ... Cause: NGAP MBS Session context does not exist").
-    amf_mbs_context->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
-    amf_mbs_context->tmgi.plmn_id = tmgi->plmn_id;
+    amf_copy_mbs_session_id(&amf_mbs_context->tmgi, tmgi);
     if (tmgi->expiration_time)
         amf_mbs_context->tmgi.expiration_time = ogs_strdup(tmgi->expiration_time);
 
@@ -4300,7 +4314,7 @@ amf_mbs_context_t *amf_mbs_context_find_next_by_tmgi(const ogs_tmgi_t *tmgi, amf
     for (amf_mbs_context = amf_mbs_context ?
                 ogs_list_next(amf_mbs_context) : ogs_list_first(&self.amf_mbs_context_list);
             amf_mbs_context; amf_mbs_context = ogs_list_next(amf_mbs_context)) {
-        if (is_same_tmgi(&amf_mbs_context->tmgi, tmgi))
+        if (amf_is_same_mbs_session(&amf_mbs_context->tmgi, tmgi))
             return amf_mbs_context;
     }
 
@@ -4408,9 +4422,7 @@ static bool __multicast_gnb_context_is_session(
         const amf_mbs_multicast_gnb_context_t *ctx,
         const ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id)
 {
-    if (!ctx->tmgi.mbs_service_id) return false;
-    if (ogs_strcasecmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0) return false;
-    if (memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0) return false;
+    if (!amf_is_same_mbs_session(&ctx->tmgi, tmgi)) return false;
     if (ctx->has_area_session_id != has_area_session_id) return false;
     if (has_area_session_id && ctx->area_session_id != area_session_id) return false;
     return true;
@@ -4478,8 +4490,7 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
     }
 
     ctx->sbi.type = OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE;
-    ctx->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
-    ctx->tmgi.plmn_id = tmgi->plmn_id;
+    amf_copy_mbs_session_id(&ctx->tmgi, tmgi);
     ctx->has_area_session_id = has_area_session_id;
     ctx->area_session_id = area_session_id;
     ctx->gnb_id = gnb->id;
@@ -4681,7 +4692,7 @@ static bool pending_is_node(const amf_mbs_comm_pending_t *pending, const amf_gnb
 
 static bool pending_is_session(const amf_mbs_comm_pending_t *pending, const ogs_tmgi_t *tmgi)
 {
-    return is_same_tmgi(&pending->tmgi, tmgi);
+    return amf_is_same_mbs_session(&pending->tmgi, tmgi);
 }
 
 void amf_mbs_comm_pending_remove(amf_mbs_comm_pending_t *pending)
@@ -4726,8 +4737,7 @@ void amf_mbs_comm_pending_set(const ogs_tmgi_t *tmgi, bool has_area_session_id, 
 
     pending = ogs_calloc(1, sizeof(*pending));
     ogs_assert(pending);
-    pending->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
-    pending->tmgi.plmn_id = tmgi->plmn_id;
+    amf_copy_mbs_session_id(&pending->tmgi, tmgi);
     pending->has_area_session_id = has_area_session_id;
     pending->area_session_id = area_session_id;
     pending->ran_plmn_id = gnb->plmn_id;
@@ -4772,9 +4782,7 @@ amf_mbs_comm_transfer_t *amf_mbs_comm_transfer_add(ogs_pool_id_t stream_id, cons
     transfer->stream_id = stream_id;
     transfer->has_area_session_id = has_area_session_id;
     transfer->area_session_id = area_session_id;
-    transfer->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
-    ogs_assert(transfer->tmgi.mbs_service_id);
-    transfer->tmgi.plmn_id = tmgi->plmn_id;
+    amf_copy_mbs_session_id(&transfer->tmgi, tmgi);
     transfer->ngap_ie_type = ngap_ie_type;
     transfer->max_num_of_awaited = ogs_list_count(&self.gnb_list);
     if (transfer->max_num_of_awaited) {
@@ -4849,9 +4857,7 @@ amf_mbs_group_paging_t *amf_mbs_group_paging_add(const ogs_tmgi_t *tmgi, char *n
     paging = ogs_calloc(1, sizeof(*paging));
     ogs_assert(paging);
     paging->id = ++last_id;
-    paging->tmgi.plmn_id = tmgi->plmn_id;
-    if (tmgi->mbs_service_id)
-        paging->tmgi.mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    amf_copy_mbs_session_id(&paging->tmgi, tmgi);
     if (notify_uri) {
         paging->notify_uri = ogs_strdup(notify_uri);
         paging->client = client_of_uri(notify_uri);

@@ -1255,11 +1255,16 @@ typedef struct ogs_port_s {
 #define OGS_MIN_MBS_SERVICE_ID      0x000000
 #define OGS_MAX_MBS_SERVICE_ID      0xFFFFFF
 
+/* The NID, 44 bits as hexadecimal digits */
+#define OGS_NID_STRLEN              11
+
 typedef struct ogs_tmgi_s {
     ogs_lnode_t lnode;      /* A node of list_t */
     char *mbs_service_id;
     ogs_plmn_id_t plmn_id;
     char *expiration_time;
+    /* The NID that identifies the MBS session together with the TMGI in an SNPN, empty in a PLMN */
+    char nid[OGS_NID_STRLEN+1];
 } ogs_tmgi_t;
 
 /**************************************************

@@ -5629,7 +5629,7 @@ void ngap_handle_broadcast_session_release_required(
         ogs_warn("BROADCAST SESSION RELEASE REQUIRED from gNB %i, no Cause IE", gnb->gnb_id);
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
 
     mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
     if (!mbs_context)
@@ -5693,7 +5693,7 @@ void ngap_handle_broadcast_session_transport_request(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
 
     amf_namf_handle_mbs_broadcast_transport_request(gnb, &tmgi, transfer->buf, transfer->size);
 
@@ -5744,7 +5744,7 @@ void ngap_handle_broadcast_session_release_response(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
 
     amf_namf_handle_mbs_broadcast_release_response(gnb, &tmgi, transfer);
 
@@ -5811,7 +5811,7 @@ void ngap_handle_broadcast_session_setup_response(
         ogs_warn("    Criticality Diagnostics present (no action is defined for it)");
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
 
     mbs_context = amf_mbs_context_find_awaiting(&tmgi, gnb, AMF_MBS_REQUEST_SETUP);
     if (mbs_context)
@@ -5885,7 +5885,7 @@ void ngap_handle_broadcast_session_setup_failure(
 
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
 
     mbs_context = amf_mbs_context_find_awaiting(&tmgi, gnb, AMF_MBS_REQUEST_SETUP);
     if (mbs_context)
@@ -5951,7 +5951,7 @@ void ngap_handle_broadcast_session_modification_response(
         ogs_warn("    Criticality Diagnostics present (no action is defined for it)");
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
 
     mbs_context = amf_mbs_context_find_awaiting(&tmgi, gnb, AMF_MBS_REQUEST_MODIFICATION);
     if (mbs_context)
@@ -6025,7 +6025,7 @@ void ngap_handle_broadcast_session_modification_failure(
 
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
 
     mbs_context = amf_mbs_context_find_awaiting(&tmgi, gnb, AMF_MBS_REQUEST_MODIFICATION);
     if (mbs_context)
@@ -6091,7 +6091,7 @@ void ngap_handle_distribution_setup_request(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
 
     if (MBS_AreaSessionID)
         ogs_debug("    MBS Area Session ID[%d]", (int)*MBS_AreaSessionID);
@@ -6177,7 +6177,7 @@ void ngap_handle_distribution_release_request(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
 
     if (MBS_AreaSessionID)
         ogs_debug("    MBS Area Session ID[%d]", (int)*MBS_AreaSessionID);
@@ -6244,7 +6244,7 @@ void ngap_handle_multicast_session_activation_response(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
     ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
     amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ, NULL);
     ogs_free(tmgi.mbs_service_id);
@@ -6291,7 +6291,7 @@ void ngap_handle_multicast_session_activation_failure(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
     if (Cause)
         ogs_warn("    TMGI[MBS_ServiceID:%s] Cause[Group:%d Cause:%d]",
                 tmgi.mbs_service_id, Cause->present, (int)Cause->choice.radioNetwork);
@@ -6335,7 +6335,7 @@ void ngap_handle_multicast_session_deactivation_response(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
     ogs_info("    TMGI[MBS_ServiceID:%s]", tmgi.mbs_service_id);
     amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ, NULL);
     ogs_free(tmgi.mbs_service_id);
@@ -6382,7 +6382,7 @@ void ngap_handle_multicast_session_update_response(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
     if (MBS_AreaSessionID)
         ogs_info("    TMGI[MBS_ServiceID:%s] AreaSessionID[%d]",
                 tmgi.mbs_service_id, (int)*MBS_AreaSessionID);
@@ -6433,7 +6433,7 @@ void ngap_handle_multicast_session_update_failure(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_ngap_ASN_to_5gs_tmgi(&MBS_SessionID->tMGI, &tmgi);
+    ogs_ngap_ASN_to_mbs_session_id(MBS_SessionID, &tmgi);
     if (Cause)
         ogs_warn("    TMGI[MBS_ServiceID:%s] Cause[Group:%d Cause:%d]",
                 tmgi.mbs_service_id, Cause->present, (int)Cause->choice.radioNetwork);

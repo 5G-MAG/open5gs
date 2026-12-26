@@ -2726,6 +2726,28 @@ bool amf_namf_tmgi_is_valid(const OpenAPI_tmgi_t *tmgi)
     return true;
 }
 
+/* As amf_namf_tmgi_is_valid(), with the NID that \p mbs_session_id may have: TS 29.571 V19.8.0 clause 5.4.2: "Pattern:
+ * '^[A-Fa-f0-9]{11}$'" */
+bool amf_namf_mbs_session_id_is_valid(const OpenAPI_mbs_session_id_t *mbs_session_id)
+{
+    const char *nid = NULL;
+
+    if (!mbs_session_id || !amf_namf_tmgi_is_valid(mbs_session_id->tmgi))
+        return false;
+
+    nid = mbs_session_id->nid;
+    return !nid || (strlen(nid) == OGS_NID_STRLEN && strspn(nid, "0123456789abcdefABCDEF") == OGS_NID_STRLEN);
+}
+
+/* TS 23.247 V19.3.0 clause 6.5.2: "In SNPN (Stand-alone Non-Public Network), TMGI is used together with NID (Network
+ * Identifier) defined in TS 23.003 [12] to identify an MBS Session." */
+static void parse_mbs_session_id(ogs_tmgi_t *tmgi, const OpenAPI_mbs_session_id_t *mbs_session_id)
+{
+    ogs_sbi_parse_tmgi(tmgi, mbs_session_id->tmgi);
+    if (mbs_session_id->nid)
+        ogs_cpystrn(tmgi->nid, mbs_session_id->nid, sizeof(tmgi->nid));
+}
+
 /*
  * A Broadcast Session Setup, Modification or Release Request could not be sent to \p gnb. TS 29.518 V18.14.0 cl. 5.6.2.2:
  * "The AMF may send one or more Namf_MBSBroadcast_ContextStatusNotify request including an operationEvents attribute to
@@ -2921,10 +2943,10 @@ int amf_namf_handle_mbs_broadcast_context_create(
         goto cleanup;
     }
 
-    if (!amf_namf_tmgi_is_valid(ContextCreateReqData->mbs_session_id->tmgi)) {
-        ogs_error("MBS Broadcast ContextCreate: mbsSessionId carries no valid TMGI");
+    if (!amf_namf_mbs_session_id_is_valid(ContextCreateReqData->mbs_session_id)) {
+        ogs_error("MBS Broadcast ContextCreate: mbsSessionId carries no valid TMGI, or a NID that is not valid");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            recvmsg, "Bad Request", "Requested MBS Broadcast ContextCreate failed, no valid TMGI in mbsSessionId", NULL);
+            recvmsg, "Bad Request", "Requested MBS Broadcast ContextCreate failed, no valid TMGI and NID in mbsSessionId", NULL);
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -2938,7 +2960,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_sbi_parse_tmgi(&tmgi, ContextCreateReqData->mbs_session_id->tmgi);
+    parse_mbs_session_id(&tmgi, ContextCreateReqData->mbs_session_id);
 
     // The contexts of the session that this one replaces, so that a retried or duplicate ContextCreate does not allocate
     // another
@@ -3156,7 +3178,6 @@ static void amf_namf_send_mbs_broadcast_context_create_response(amf_mbs_context_
         ogs_list_t *n2_info_list, OpenAPI_operation_status_e operation_status)
 {
     OpenAPI_context_create_rsp_data_t *ContextCreateRspData = NULL;
-    OpenAPI_tmgi_t *tmgi_copy = NULL;
     OpenAPI_mbs_session_id_t *mbs_session_id_copy = NULL;
     OpenAPI_list_t *n2_mbs_sm_info_list = NULL;
     OpenAPI_operation_status_e response_status;
@@ -3187,12 +3208,7 @@ static void amf_namf_send_mbs_broadcast_context_create_response(amf_mbs_context_
 
     // Build MBS Session ID / TMGI directly from the stored context (rather than the original
     // ContextCreateReqData, which is long gone by the time this runs).
-    tmgi_copy = OpenAPI_tmgi_create(
-        ogs_strdup(mbs_context->tmgi.mbs_service_id),
-        ogs_sbi_build_plmn_id(&mbs_context->tmgi.plmn_id));
-    ogs_assert(tmgi_copy);
-
-    mbs_session_id_copy = OpenAPI_mbs_session_id_create(tmgi_copy, NULL, NULL);
+    mbs_session_id_copy = amf_namf_build_mbs_session_id(&mbs_context->tmgi);
     ogs_assert(mbs_session_id_copy);
 
     ogs_list_init(&rest);
@@ -4795,9 +4811,7 @@ void amf_namf_mbs_comm_distribute(const ogs_tmgi_t *tmgi, bool has_area_session_
     }
 
     ogs_list_for_each(&amf_self()->amf_mbs_multicast_gnb_context_list, ctx) {
-        if (!ctx->established || !ctx->tmgi.mbs_service_id || !tmgi->mbs_service_id ||
-                ogs_strcasecmp(ctx->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
-                memcmp(&ctx->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0 ||
+        if (!ctx->established || !amf_is_same_mbs_session(&ctx->tmgi, tmgi) ||
                 ctx->has_area_session_id != has_area_session_id ||
                 (has_area_session_id && ctx->area_session_id != area_session_id))
             continue;
@@ -4995,9 +5009,7 @@ static amf_mbs_comm_transfer_t *transfer_awaiting(
     int i;
 
     ogs_list_for_each(&amf_self()->amf_mbs_comm_transfer_list, transfer) {
-        if (transfer->ngap_ie_type != ngap_ie_type || !tmgi->mbs_service_id ||
-                ogs_strcasecmp(transfer->tmgi.mbs_service_id, tmgi->mbs_service_id) != 0 ||
-                memcmp(&transfer->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) != 0)
+        if (transfer->ngap_ie_type != ngap_ie_type || !amf_is_same_mbs_session(&transfer->tmgi, tmgi))
             continue;
         for (i = 0; i < transfer->num_of_awaited; i++)
             if (transfer->awaited[i] == gnb->id)
@@ -5125,7 +5137,7 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
     }
 
     if (!MbsN2MessageTransferReqData->mbs_session_id ||
-            !amf_namf_tmgi_is_valid(MbsN2MessageTransferReqData->mbs_session_id->tmgi)) {
+            !amf_namf_mbs_session_id_is_valid(MbsN2MessageTransferReqData->mbs_session_id)) {
         ogs_error("N2MessageTransfer: mbsSessionId not present");
         // TS 29.518 cl.5.7.2.2 step 1: "The MbsN2MessageTransferReqData shall contain: - MBS Session ID"
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
@@ -5173,7 +5185,7 @@ int amf_namf_mbs_comm_handle_n2_message_transfer(
     }
 
     memset(&tmgi, 0, sizeof(tmgi));
-    ogs_sbi_parse_tmgi(&tmgi, MbsN2MessageTransferReqData->mbs_session_id->tmgi);
+    parse_mbs_session_id(&tmgi, MbsN2MessageTransferReqData->mbs_session_id);
 
     switch (MbsN2MessageTransferReqData->n2_mbs_sm_info->ngap_ie_type) {
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ:

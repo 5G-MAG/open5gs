@@ -91,6 +91,7 @@ bool amf_namf_area_info_list_is_valid(const OpenAPI_list_t *list);
 
 /* Whether \p tmgi is present and has an MBS Service ID of six hexadecimal digits and a PLMN of 3 + 2 or 3 digits */
 bool amf_namf_tmgi_is_valid(const OpenAPI_tmgi_t *tmgi);
+bool amf_namf_mbs_session_id_is_valid(const OpenAPI_mbs_session_id_t *mbs_session_id);
 
 /*
  * What a ContextUpdate does at one NG-RAN node (amf_namf_mbs_update_action()).

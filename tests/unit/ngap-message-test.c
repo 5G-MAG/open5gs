@@ -450,6 +450,38 @@ static void ngap_message_test6_tmgi_conv(abts_case *tc, void *data)
     ogs_free(asn_tmgi.buf);
 }
 
+/* TS 38.413 V19.4.0 clause 9.3.3.42: the NID of the MBS Session ID is a BIT STRING (SIZE(44)) */
+static void ngap_message_test7_mbs_session_id_conv(abts_case *tc, void *data)
+{
+    ogs_tmgi_t tmgi, decoded;
+    NGAP_MBS_SessionID_t id;
+
+    memset(&id, 0, sizeof(id));
+    memset(&tmgi, 0, sizeof(tmgi));
+    memset(&decoded, 0xff, sizeof(decoded));
+    tmgi.mbs_service_id = "012345";
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+
+    ogs_ngap_mbs_session_id_to_ASN(&tmgi, &id);
+    ABTS_PTR_EQUAL(tc, NULL, id.nID);
+    ogs_ngap_ASN_to_mbs_session_id(&id, &decoded);
+    ABTS_STR_EQUAL(tc, "", decoded.nid);
+    ogs_free(decoded.mbs_service_id);
+    ogs_asn_free(&asn_DEF_NGAP_MBS_SessionID, &id);
+
+    memset(&id, 0, sizeof(id));
+    strcpy(tmgi.nid, "123456789ab");
+    ogs_ngap_mbs_session_id_to_ASN(&tmgi, &id);
+    ABTS_PTR_NOTNULL(tc, id.nID);
+    ABTS_TRUE(tc, id.nID->size == 6 && id.nID->bits_unused == 4 &&
+            memcmp(id.nID->buf, "\x12\x34\x56\x78\x9a\xb0", 6) == 0);
+    ogs_ngap_ASN_to_mbs_session_id(&id, &decoded);
+    ABTS_STR_EQUAL(tc, "123456789ab", decoded.nid);
+    ABTS_STR_EQUAL(tc, "012345", decoded.mbs_service_id);
+    ogs_free(decoded.mbs_service_id);
+    ogs_asn_free(&asn_DEF_NGAP_MBS_SessionID, &id);
+}
+
 abts_suite *test_ngap_message(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -462,6 +494,7 @@ abts_suite *test_ngap_message(abts_suite *suite)
     abts_run_test(suite, ngap_message_test4, NULL);
     abts_run_test(suite, ngap_message_test5_issues2934, NULL);
     abts_run_test(suite, ngap_message_test6_tmgi_conv, NULL);
+    abts_run_test(suite, ngap_message_test7_mbs_session_id_conv, NULL);
 
     return suite;
 }
