@@ -25,6 +25,7 @@ libsbi_sources = files('''
     yuarel.c
     types.c
     conv.c
+    json-patch.c
     timer.c
     message.c
 

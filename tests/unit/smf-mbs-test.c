@@ -1517,7 +1517,7 @@ static const char *patch_one(const char *doc_text, OpenAPI_patch_operation_e op,
     const char *err;
 
     OpenAPI_list_add(items, patch_item(op, path, from, value_json));
-    err = smf_json_patch_apply(doc, items);
+    err = ogs_sbi_json_patch_apply(doc, items);
     *out = cJSON_PrintUnformatted(doc);
     cJSON_Delete(doc);
     free_patch_items(items);

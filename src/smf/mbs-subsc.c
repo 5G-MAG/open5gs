@@ -325,7 +325,7 @@ bool smf_nmbsmf_handle_status_subscribe_patch(
     if (subsc->expiry_time)
         cJSON_AddStringToObject(doc, "expiryTime", subsc->expiry_time);
 
-    err = smf_json_patch_apply(doc, modifications);
+    err = ogs_sbi_json_patch_apply(doc, modifications);
     if (err) {
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Update failed", err,
                 "INVALID_MSG_FORMAT");

@@ -88,10 +88,6 @@ smf_mbs_update_result_e smf_mbs_sess_update(smf_mbs_sess_t *mbs_sess, OpenAPI_li
 smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patch_items,
         smf_mbs_update_t *update, const char **detail, bool check_only);
 
-/* RFC 6902 on a cJSON document. Returns NULL when every operation was applied, else a description of the first
- * that was not (the document is then partly modified). */
-const char *smf_json_patch_apply(cJSON *doc, OpenAPI_list_t *patch_items);
-
 /* The MBS service area of the OpenAPI model as the session holds it. Returns false when a PLMN is malformed. */
 bool smf_mbs_service_area_from_openapi(OpenAPI_mbs_service_area_t *api_area, ogs_mbs_service_area_t **out);
 bool smf_mbs_service_area_take_intended(ogs_mbs_service_area_t **area, OpenAPI_list_t *list);
