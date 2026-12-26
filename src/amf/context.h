@@ -557,6 +557,14 @@ struct amf_ue_s {
     ogs_plmn_id_t   last_visited_plmn_id;
     ogs_nas_ue_usage_setting_t ue_usage_setting;
 
+    /* 5GS DRX parameters accepted for the UE, TS 24.501 V19.8.0 clause 9.11.3.2A */
+#define AMF_UE_HAS_DRX(__aMF) \
+    ((__aMF)->drx.value >= 1 && (__aMF)->drx.value <= 4)
+    struct {
+        bool requested;             /* in the last Registration Request */
+        uint8_t value;              /* 1 to 4: 32 to 256 radio frames; 0: none */
+    } drx;
+
     struct {
         int num_of_s_nssai;
         ogs_nas_s_nssai_ie_t s_nssai[OGS_MAX_NUM_OF_SLICE];
