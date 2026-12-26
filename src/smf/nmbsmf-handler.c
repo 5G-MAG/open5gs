@@ -25,6 +25,7 @@
 #include "pfcp-path.h"
 #include "ngap-build.h"
 #include "nmbsmf-handler.h"
+#include "mbs-context-update.h"
 #include "mbs-activity.h"
 #include "mbs-security.h"
 #include "n4mb-handler.h"
@@ -2286,41 +2287,62 @@ static void send_no_content(ogs_sbi_stream_t *stream)
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 }
 
+/* The answer to the ContextUpdate that set up \p tunnel, NULL when nobody waits for it any more */
+static void answer_tunnel_setup(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel, bool accepted)
+{
+    ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(tunnel->stream_id);
+
+    tunnel->stream_id = OGS_INVALID_POOL_ID;
+    if (!stream)
+        ogs_warn("MBS session mbsSessionRef[%s]: nobody waits for the answer of the ContextUpdate of [%s] any more",
+                mbs_sess->mbs_session_ref, tunnel->ran_id);
+    else if (!accepted)
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                NULL, "Internal Server Error",
+                "Requested ContextUpdate failed, the MB-UPF did not take the DL tunnel", NULL);
+    else if (tunnel->n19mb)
+        send_no_content(stream);
+    else
+        send_shared_delivery_answer(stream, NULL, mbs_sess, true);
+}
+
+/* The MB-UPF has answered the setup that the ContextUpdate of \p stream_id asked for: every node with that tunnel waits for it */
+static void answer_tunnel_setups(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t stream_id, bool accepted)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    uint16_t id = 0;
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (tunnel->stream_id == stream_id)
+            id = tunnel->unicast_params_id;
+    if (!id)
+        return;
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (tunnel->unicast_params_id == id && tunnel->stream_id != OGS_INVALID_POOL_ID)
+            answer_tunnel_setup(mbs_sess, tunnel, accepted);
+    if (!accepted)
+        smf_mbs_sess_forget_refused_tunnel(mbs_sess, id);
+}
+
 void smf_nmbsmf_shared_tunnel_answered(
         smf_mbs_sess_t *mbs_sess, uint64_t modify_flags, ogs_pool_id_t stream_id, bool accepted)
 {
     ogs_sbi_stream_t *stream = NULL;
-    smf_mbs_dl_tunnel_t *tunnel = NULL;
 
     ogs_assert(mbs_sess);
 
-    if (!(modify_flags & (OGS_PFCP_MODIFY_MBS_SHARED_SETUP | OGS_PFCP_MODIFY_MBS_SHARED_RELEASE)))
+    if (stream_id < OGS_MIN_POOL_ID || stream_id > OGS_MAX_POOL_ID)
         return;
-
-    if (stream_id >= OGS_MIN_POOL_ID && stream_id <= OGS_MAX_POOL_ID)
+    if (modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_SETUP) {
+        answer_tunnel_setups(mbs_sess, stream_id, accepted);
+    } else if (modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_RELEASE) {
         stream = ogs_sbi_stream_find_by_id(stream_id);
-
-    if ((modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_SETUP) && !accepted) {
-        smf_mbs_sess_forget_refused_tunnel(mbs_sess, stream_id);
         if (stream)
-            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-                    NULL, "Internal Server Error",
-                    "Requested ContextUpdate failed, the MB-UPF did not take the DL tunnel", NULL);
-        return;
+            send_no_content(stream);
+        else
+            ogs_warn("MBS session mbsSessionRef[%s]: nobody waits for the answer of its ContextUpdate any more",
+                    mbs_sess->mbs_session_ref);
     }
-
-    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
-        if (tunnel->stream_id == stream_id)
-            tunnel->stream_id = OGS_INVALID_POOL_ID;
-    if (!stream) {
-        ogs_warn("MBS session mbsSessionRef[%s]: the AMF does not wait for the answer of its ContextUpdate any more",
-                mbs_sess->mbs_session_ref);
-        return;
-    }
-    if (modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_SETUP)
-        send_shared_delivery_answer(stream, NULL, mbs_sess, true);
-    else
-        send_no_content(stream);
 }
 
 /* Tells the MB-UPF of the tunnel changes of the ContextUpdate of \p stream, whose answer waits then for the one of the
@@ -2342,35 +2364,69 @@ static bool wait_for_tunnel_changes(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *
     return waits && !*failed;
 }
 
-/* The setup of the shared delivery with the unicast tunnel of the NG-RAN node (TS 23.247 V19.3.0 clause 7.2.1.4, steps 4
- * to 6): the MB-UPF is told of it, and the AMF gets its answer when the MB-UPF has taken it.
- *
- * [Not implemented] Jaime (UPV): NG-RAN nodes that share a common user plane entity. Each node is taken to have its own
- * DL GTP tunnel endpoint, so two nodes that give the same one would get the data twice there. */
-static bool set_up_unicast_shared_delivery(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
-        ogs_sbi_message_t *message, const char *ran_id, const ogs_ip_t *addr, uint32_t teid)
+/* Whether another node set up the same tunnel and its ContextUpdate still waits for the MB-UPF */
+static bool tunnel_is_being_set_up(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel)
 {
-    smf_mbs_tunnel_changes_t changes;
-    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    smf_mbs_dl_tunnel_t *other = NULL;
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, other)
+        if (other != tunnel && other->unicast_params_id == tunnel->unicast_params_id &&
+                other->stream_id != OGS_INVALID_POOL_ID)
+            return true;
+    return false;
+}
+
+/* The MB-UPF is told of \p tunnel, taken in with \p changes, and the ContextUpdate gets its answer when the MB-UPF has taken it
+ * (TS 23.247 V19.3.0 clause 7.2.1.4 steps 4 to 6, clause 7.2.1.3 steps 11c and 11d) */
+static bool set_up_unicast_tunnel(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message,
+        smf_mbs_dl_tunnel_t *tunnel, smf_mbs_tunnel_changes_t *changes)
+{
     bool failed = false;
 
-    memset(&changes, 0, sizeof(changes));
-    smf_mbs_sess_take_shared_tunnel(mbs_sess, ran_id, addr, teid, &changes);
-    tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
     ogs_assert(tunnel);
-    if (changes.count)
+
+    if (changes->count || tunnel_is_being_set_up(mbs_sess, tunnel))
         tunnel->stream_id = ogs_sbi_id_from_stream(stream);
-    if (wait_for_tunnel_changes(mbs_sess, stream, OGS_PFCP_MODIFY_MBS_SHARED_SETUP, &changes, &failed))
+    if (!changes->count && tunnel->stream_id != OGS_INVALID_POOL_ID)
+        return true;
+    if (wait_for_tunnel_changes(mbs_sess, stream, OGS_PFCP_MODIFY_MBS_SHARED_SETUP, changes, &failed))
         return true;
     if (failed) {
-        smf_mbs_sess_forget_refused_tunnel(mbs_sess, tunnel->stream_id);
+        smf_mbs_sess_forget_refused_tunnel(mbs_sess, tunnel->unicast_params_id);
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
                 message, "Service Unavailable",
                 "Requested ContextUpdate failed, the MB-UPF cannot be told of the DL tunnel", NULL);
         return false;
     }
     tunnel->stream_id = OGS_INVALID_POOL_ID;
+    if (tunnel->n19mb) {
+        send_no_content(stream);
+        return true;
+    }
     return send_shared_delivery_answer(stream, message, mbs_sess, true);
+}
+
+bool smf_nmbsmf_change_upf_tunnel(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_sess_t *mbs_sess,
+        bool start, const ogs_ip_t *addr, uint32_t teid)
+{
+    smf_mbs_tunnel_changes_t changes;
+    bool failed = false;
+
+    ogs_assert(stream);
+    ogs_assert(mbs_sess);
+    ogs_assert(addr);
+
+    memset(&changes, 0, sizeof(changes));
+    if (start)
+        return set_up_unicast_tunnel(mbs_sess, stream, message,
+                smf_mbs_sess_take_upf_tunnel(mbs_sess, addr, teid, &changes), &changes);
+
+    if (!smf_mbs_sess_remove_upf_tunnel(mbs_sess, addr, teid, &changes))
+        ogs_warn("MBS session mbsSessionRef[%s]: no UPF has the N19mb DL tunnel TEID[0x%x] that is to end",
+                mbs_sess->mbs_session_ref, teid);
+    if (!wait_for_tunnel_changes(mbs_sess, stream, OGS_PFCP_MODIFY_MBS_SHARED_RELEASE, &changes, &failed))
+        send_no_content(stream);
+    return true;
 }
 
 /* Nmbsmf_MBSSession ContextUpdate (TS 29.532 V19.3.0 clause 5.3.2.5): an AMF asks for the shared delivery towards an
@@ -2430,15 +2486,9 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return false;
     }
 
-    /* [Not implemented] Jaime (UPV): the DL tunnel of a UPF for unicast transport over N19mb, answered 501: the SMF of this
-     * core does not send it, as it only uses multicast transport there. */
-    if (ContextUpdateReqData->dl_tunnel_info) {
-        ogs_error("ContextUpdate: unicast dlTunnelInfo handling is not implemented");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
-                message, "Not Implemented",
-                "Requested ContextUpdate failed, unicast DL tunnel establishment is not implemented", NULL);
-        return false;
-    }
+    if (ContextUpdateReqData->dl_tunnel_info ||
+            ContextUpdateReqData->requested_action != OpenAPI_context_update_action_NULL)
+        return smf_nmbsmf_handle_context_update_of_smf(stream, message, mbs_sess);
 
     memset(&addr, 0, sizeof(addr));
     memset(&changes, 0, sizeof(changes));
@@ -2470,7 +2520,8 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
         ran_id = smf_mbs_ran_id_text(ContextUpdateReqData->ran_node_id);
         ogs_assert(ran_id);
-        ok = set_up_unicast_shared_delivery(mbs_sess, stream, message, ran_id, &addr, teid);
+        smf_mbs_sess_take_shared_tunnel(mbs_sess, ran_id, &addr, teid, &changes);
+        ok = set_up_unicast_tunnel(mbs_sess, stream, message, smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id), &changes);
         ogs_free(ran_id);
         return ok;
     }

@@ -11397,6 +11397,58 @@ static void test_release_of_the_unicast_shared_delivery(void)
     remove_multicast_session_at_mb_upf(mbs_sess);
 }
 
+/* NG-RAN nodes that share a common user plane entity give the same DL GTP tunnel endpoint. TS 23.247 V19.3.0 clause 7.2.1.4
+ * step 4: "the MB-SMF only establishes the shared tunnel towards the DL GTP tunnel endpoint if the shared tunnel has not yet
+ * been established"; clause 7.2.2.4 step 4: it "checks whether the DL GTP tunnel is in use by other NG-RAN nodes" */
+static void test_tunnel_shared_by_ng_ran_nodes(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_multicast_session_at_mb_upf();
+    ogs_pfcp_node_t *node;
+    tunnel_modification_t mod;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    node = mbs_sess->pfcp_node;
+
+    /* the second node asks while the MB-UPF has not answered yet: it is answered with the first */
+    setup_with_tunnel(mbs_sess, "000001", 0x11);
+    setup_with_tunnel(mbs_sess, "000002", 0x11);
+    CHECK(tmgi_answer_status == 0 && ogs_list_count(&node->local_list) == 1);
+    answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(ogs_list_count(&mbs_sess->dl_tunnel_list) == 2 && ogs_list_count(&mbs_sess->shared_node_list) == 2);
+    /* the third one, once the tunnel is established, is answered at once */
+    setup_with_tunnel(mbs_sess, "000003", 0x11);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK && ogs_list_empty(&node->local_list));
+
+    /* one of them takes another tunnel: the shared one stays */
+    setup_with_tunnel(mbs_sess, "000003", 0x33);
+    mod = last_modification(node);
+    CHECK(mod.add_id && mod.teid == 0x33 && mod.remove_id == 0);
+    answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    /* it is released with the last node that has it */
+    context_update_of_node(mbs_sess, "000001", "MBS_DIS_REL_REQ",
+            encode_distribution_transfer(mbs_sess->tmgi, true, "10.20.30.40", 0x11), false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NO_CONTENT && ogs_list_empty(&node->local_list));
+    context_update_of_node(mbs_sess, "000002", "MBS_DIS_REL_REQ",
+            encode_distribution_transfer(mbs_sess->tmgi, true, "10.20.30.40", 0x11), false);
+    CHECK(ogs_list_count(&node->local_list) == 1);
+    mod = last_modification(node);
+    CHECK(mod.add_id == 0 && mod.remove_id == 1 && mod.apply_action == 0);
+    answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    /* a tunnel that the MB-UPF refuses is refused to every node that waits for it */
+    setup_with_tunnel(mbs_sess, "000004", 0x44);
+    setup_with_tunnel(mbs_sess, "000005", 0x44);
+    answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(ogs_list_count(&mbs_sess->dl_tunnel_list) == 1 && ogs_list_count(&mbs_sess->shared_node_list) == 1);
+
+    remove_multicast_session_at_mb_upf(mbs_sess);
+}
+
 /* The MB-UPF answers the N4mb Session Establishment Request \p xact of a restoration, with \p seid in its UP F-SEID */
 static void answer_restoration(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact, uint8_t cause, uint64_t seid)
 {
@@ -13930,6 +13982,7 @@ int main(void)
     test_refused_tunnel_of_a_multicast_session();
     test_path_failure_of_the_unicast_shared_delivery();
     test_release_of_the_unicast_shared_delivery();
+    test_tunnel_shared_by_ng_ran_nodes();
     test_session_report_request();
     test_mbs_charging_urr();
     test_usage_reports();

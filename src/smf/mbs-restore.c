@@ -367,26 +367,6 @@ int smf_mbs_create_pending_contexts(void)
     return 0;
 }
 
-/* The DL tunnel of the NG-RAN node \p ran_id taken away, the change recorded for the MB-UPF. Returns 1 when there
- * was one. */
-static int remove_dl_tunnel_of(smf_mbs_sess_t *mbs_sess, const char *ran_id, smf_mbs_tunnel_changes_t *changes)
-{
-    smf_mbs_dl_tunnel_t *tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
-
-    if (!tunnel)
-        return 0;
-
-    if (changes && changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
-        smf_mbs_tunnel_change_t *tc = &changes->change[changes->count++];
-
-        memset(tc, 0, sizeof(*tc));
-        tc->has_remove = true;
-        tc->remove_id = tunnel->unicast_params_id;
-    }
-    smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
-    return 1;
-}
-
 /* TS 29.518 V18.14.0 table 6.5.6.2.8-1, amfId: "This IE shall be present to contain the NF Instance ID of the AMF sending
  * the Context Status Notify Request message if the operation event type indicates an AMF change event."; TS 23.527
  * V18.6.0 cl. 8.3.2.4 step 5: "The MB-SMF acknowledges the notification and will send subsequent signalling message
@@ -436,7 +416,7 @@ int smf_mbs_sess_take_ngran_failure_event(smf_mbs_sess_t *mbs_sess, const OpenAP
          * MB-SMF sends Namf_MBSBroadcast_ContextUpdate Request message to the AMF to (re)start the MBS session in
          * the related NG-RAN including the MBS Session Setup or Modification Request Transfer IE and the NG-RAN ID
          * received in the step 3." */
-        removed = remove_dl_tunnel_of(mbs_sess, ran_id, changes);
+        removed = smf_mbs_sess_take_shared_tunnel(mbs_sess, ran_id, NULL, 0, changes);
         restore->restore = true;
         restore->ran_id = ran_id;
         ran_id = NULL;
@@ -445,7 +425,7 @@ int smf_mbs_sess_take_ngran_failure_event(smf_mbs_sess_t *mbs_sess, const OpenAP
     case OpenAPI_ngran_failure_indication_NG_RAN_FAILURE_WITHOUT_RESTART:
         /* clause 8.3.3, step 5: "The MB-SMF modifies the PFCP sessions corresponding to the affected MBS sessions to
          * remove the NG-RAN DL F-TEID in case NG-RAN failure without restart for unicast transport over N3mb." */
-        removed = remove_dl_tunnel_of(mbs_sess, ran_id, changes);
+        removed = smf_mbs_sess_take_shared_tunnel(mbs_sess, ran_id, NULL, 0, changes);
         break;
 
     case OpenAPI_ngran_failure_indication_NG_RAN_REQUIRED_RELEASE:

@@ -1040,8 +1040,9 @@ typedef struct smf_mbs_dl_tunnel_s {
     uint32_t amf_id;            /* the entry of the AMF that gave the tunnel (0: not known) */
     ogs_ip_t addr;              /* transport layer address of the tunnel */
     uint32_t teid;
-    uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1 */
+    uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1: the same for the nodes with the same tunnel */
     ogs_pool_id_t stream_id;    /* the ContextUpdate of the setup of the tunnel, while it waits for the MB-UPF */
+    bool n19mb;                 /* the N19mb DL tunnel of a UPF, which ran_id names, and not one of an NG-RAN node */
 } smf_mbs_dl_tunnel_t;
 
 /* The most AMF instances of one multicast MBS session that are sent a request at once */

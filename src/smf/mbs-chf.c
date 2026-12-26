@@ -1152,6 +1152,12 @@ void smf_mbs_chf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, co
             established ? ran_id : NULL, query_follows);
 }
 
+void smf_mbs_chf_upf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, bool query_follows)
+{
+    chargeable_event(mbs_sess, established ? SMF_MBS_CHF_TRIGGER_UPF_ESTABLISHED : SMF_MBS_CHF_TRIGGER_UPF_RELEASED,
+            NULL, query_follows);
+}
+
 void smf_mbs_chf_session_event(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_trigger_e trigger)
 {
     smf_n4mb_modification_t mod;

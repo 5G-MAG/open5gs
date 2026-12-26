@@ -64,6 +64,8 @@ static void build_add_mbs_unicast_parameters(
 
         if (n >= SMF_N4MB_MAX_UNICAST_PARAMS)
             break;     /* the rest is given by the modification that follows */
+        if (smf_mbs_dl_tunnel_is_repeated(mbs_sess, tunnel))
+            continue;
         memset(&params->ohc[n], 0, sizeof(params->ohc[n]));
         params->ohc[n].teid = htobe32(tunnel->teid);
         params->id[n][0] = (tunnel->unicast_params_id >> 8) & 0xff;

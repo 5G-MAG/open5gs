@@ -128,6 +128,8 @@ void smf_mbs_chf_take_volume(smf_mbs_sess_t *mbs_sess, uint64_t downlink_volume)
  * is established (\p established) or released. With a Query URR sent (\p query_follows) the counts are closed when its
  * usage report is in (smf_mbs_chf_reports_taken()), else at once. */
 void smf_mbs_chf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, const char *ran_id, bool query_follows);
+/* The same for the N19mb tunnel of a UPF */
+void smf_mbs_chf_upf_connection_event(smf_mbs_sess_t *mbs_sess, bool established, bool query_follows);
 
 /* A chargeable event of the session itself: the connection with the UPF, the activity status, the update of its context.
  * To be called before the MB-UPF is told of the change: with a URR there the usage is queried first. */

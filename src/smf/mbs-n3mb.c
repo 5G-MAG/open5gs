@@ -218,59 +218,174 @@ bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, OpenAP
     return ok;
 }
 
-/* The N3mb DL tunnel of the NG-RAN node \p ran_id, taken in; the change for the MB-UPF is recorded in
- * \p tunnel_changes when there is room. Returns 1 when the tunnel is new or another one, else 0. */
-static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const char *ran_id, const ogs_ip_t *addr,
+/* A chargeable event of the tunnel (TS 32.279 V19.0.0 table 5.2.1.2-1). \p told: the MB-UPF is told of the change, and asked
+ * then for its usage reports; otherwise it is asked for them here. */
+static void charge_tunnel(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel, bool established, bool told)
+{
+    bool query = smf_mbs_sess_has_charging_urr(mbs_sess);
+    smf_n4mb_modification_t mod;
+
+    if (query && !told && mbs_sess->upf_n4mb_seid) {
+        memset(&mod, 0, sizeof(mod));
+        mod.query_all_urrs = true;
+        query = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) == OGS_OK;
+    }
+    if (tunnel->n19mb)
+        /* "Connection established with UPF" and "Connection released with UPF" */
+        smf_mbs_chf_upf_connection_event(mbs_sess, established, query);
+    else
+        /* "Connection established with NG-RAN" and "Connection released with NG-RAN" */
+        smf_mbs_chf_connection_event(mbs_sess, established, tunnel->ran_id, query);
+}
+
+/* Whether the MB-UPF is to stop sending to the tunnel with the ID: no node has it any more */
+static bool tunnel_id_is_unused(smf_mbs_sess_t *mbs_sess, uint16_t unicast_params_id)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (tunnel->unicast_params_id == unicast_params_id)
+            return false;
+    return true;
+}
+
+/* Another node with the same DL GTP tunnel endpoint. TS 23.247 V19.3.0 clause 7.2.1.4 step 4: "If the MB-SMF receives the
+ * unicast DL tunnel Info in step 3 in a deployment where NG-RAN nodes share a common user plane entity, the MB-SMF only
+ * establishes the shared tunnel towards the DL GTP tunnel endpoint if the shared tunnel has not yet been established" */
+static smf_mbs_dl_tunnel_t *node_with_the_same_tunnel(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel)
+{
+    smf_mbs_dl_tunnel_t *other = NULL;
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, other)
+        if (other != tunnel && other->teid == tunnel->teid && memcmp(&other->addr, &tunnel->addr, sizeof(other->addr)) == 0)
+            return other;
+    return NULL;
+}
+
+bool smf_mbs_dl_tunnel_is_repeated(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel)
+{
+    smf_mbs_dl_tunnel_t *other = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(tunnel);
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, other) {
+        if (other == tunnel)
+            return false;
+        if (other->unicast_params_id == tunnel->unicast_params_id)
+            return true;
+    }
+    return false;
+}
+
+/* The DL tunnel of the NG-RAN node \p ran_id, or for \p n19mb of the UPF that it names, taken in; the change for the MB-UPF is
+ * recorded in \p tunnel_changes when there is room. Returns 1 when the MB-UPF is to be told of a change, else 0. */
+static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const char *ran_id, bool n19mb, const ogs_ip_t *addr,
         uint32_t teid, smf_mbs_tunnel_changes_t *tunnel_changes)
 {
     smf_mbs_dl_tunnel_t *old = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
-    smf_mbs_dl_tunnel_t *tunnel = NULL;
-    smf_mbs_tunnel_change_t *tc = NULL;
+    smf_mbs_dl_tunnel_t *tunnel = NULL, *same = NULL;
+    smf_mbs_tunnel_change_t tc;
     uint16_t old_id = old ? old->unicast_params_id : 0;
     bool changed = false;
 
     tunnel = smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_id, addr, teid, &changed);
-    if (changed)
-        /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection established with NG-RAN" */
-        smf_mbs_chf_connection_event(mbs_sess, true, ran_id, smf_mbs_sess_has_charging_urr(mbs_sess));
+    tunnel->n19mb = n19mb;
     /* the AMF through which the NG-RAN node serves the session is the one a later ContextUpdate for it goes to */
     tunnel->amf_id = amf ? amf->id : 0;
-    ogs_info("NG-RAN [%s] N3mb DL tunnel TEID[0x%x]%s", ran_id, teid, changed ? "" : " (unchanged)");
+    ogs_info("%s [%s] %s DL tunnel TEID[0x%x]%s", n19mb ? "UPF" : "NG-RAN", ran_id, n19mb ? "N19mb" : "N3mb", teid,
+            changed ? "" : " (unchanged)");
     if (!changed)
         return 0;
 
-    /* another tunnel of a node that had one is a new one for the MB-UPF: it gets a new ID, and the old one is
-     * removed with it */
-    if (old)
-        tunnel->unicast_params_id = ++mbs_sess->next_dl_tunnel_id;
-    if (tunnel_changes && tunnel_changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
-        tc = &tunnel_changes->change[tunnel_changes->count++];
-        tc->has_add = true;
-        tc->add_addr = tunnel->addr;
-        tc->add_teid = tunnel->teid;
-        tc->add_id = tunnel->unicast_params_id;
-        if (old_id) {
-            tc->has_remove = true;
-            tc->remove_id = old_id;
-        }
+    memset(&tc, 0, sizeof(tc));
+    same = node_with_the_same_tunnel(mbs_sess, tunnel);
+    if (same) {
+        tunnel->unicast_params_id = same->unicast_params_id;
+    } else {
+        /* another tunnel of a node that had one is a new one for the MB-UPF: it gets a new ID */
+        if (old)
+            tunnel->unicast_params_id = ++mbs_sess->next_dl_tunnel_id;
+        tc.has_add = true;
+        tc.add_addr = tunnel->addr;
+        tc.add_teid = tunnel->teid;
+        tc.add_id = tunnel->unicast_params_id;
     }
+    if (old_id && tunnel_id_is_unused(mbs_sess, old_id)) {
+        tc.has_remove = true;
+        tc.remove_id = old_id;
+    }
+    charge_tunnel(mbs_sess, tunnel, true, tc.has_add || tc.has_remove);
+    if (!tc.has_add && !tc.has_remove)
+        return 0;
+    if (tunnel_changes && tunnel_changes->count < SMF_MBS_MAX_TUNNEL_CHANGES)
+        tunnel_changes->change[tunnel_changes->count++] = tc;
     return 1;
 }
 
-/* The DL tunnel \p tunnel is gone: removed from the session, and the change recorded for the MB-UPF. Returns 1. */
+/* The DL tunnel \p tunnel is gone: removed from the session, and the change recorded for the MB-UPF, unless other nodes
+ * have the same one. TS 23.247 V19.3.0 clause 7.2.2.4: “If the related DL GTP tunnel is not in use by other NG-RAN
+ * nodes the MB-SMF sends N4mb Session Modification to the MB-UPF to release the N3mb tunnel” (step 4). Returns 1. */
 static int remove_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunnel,
         smf_mbs_tunnel_changes_t *tunnel_changes)
 {
-    if (tunnel_changes && tunnel_changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
+    smf_mbs_dl_tunnel_t gone = *tunnel;
+    bool unused = false;
+
+    gone.ran_id = ogs_strdup(tunnel->ran_id);
+    smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
+    unused = tunnel_id_is_unused(mbs_sess, gone.unicast_params_id);
+    if (unused && tunnel_changes && tunnel_changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
         smf_mbs_tunnel_change_t *tc = &tunnel_changes->change[tunnel_changes->count++];
 
+        memset(tc, 0, sizeof(*tc));
         tc->has_remove = true;
-        tc->remove_id = tunnel->unicast_params_id;
+        tc->remove_id = gone.unicast_params_id;
     }
-    /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection released with NG-RAN" */
-    smf_mbs_chf_connection_event(mbs_sess, false, tunnel->ran_id, smf_mbs_sess_has_charging_urr(mbs_sess));
-    smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
+    charge_tunnel(mbs_sess, &gone, false, unused);
+    ogs_free(gone.ran_id);
     return 1;
+}
+
+/* The name of a UPF in the list of the DL tunnels, by its tunnel: the ContextUpdate that ends it names it so. No NG-RAN node
+ * has a name like it, theirs are JSON objects. */
+static void name_upf(char *name, size_t size, const ogs_ip_t *addr, uint32_t teid)
+{
+    char buf[INET6_ADDRSTRLEN] = "";
+
+    if (addr->ipv4)
+        inet_ntop(AF_INET, &addr->addr, buf, sizeof(buf));
+    else
+        inet_ntop(AF_INET6, addr->addr6, buf, sizeof(buf));
+    ogs_snprintf(name, size, "UPF [%s] TEID[0x%x]", buf, teid);
+}
+
+smf_mbs_dl_tunnel_t *smf_mbs_sess_take_upf_tunnel(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid,
+        smf_mbs_tunnel_changes_t *tunnel_changes)
+{
+    char name[INET6_ADDRSTRLEN + 32];
+
+    ogs_assert(mbs_sess);
+    ogs_assert(addr);
+    ogs_assert(tunnel_changes);
+
+    name_upf(name, sizeof(name), addr, teid);
+    set_dl_tunnel(mbs_sess, NULL, name, true, addr, teid, tunnel_changes);
+    return smf_mbs_sess_dl_tunnel_find(mbs_sess, name);
+}
+
+bool smf_mbs_sess_remove_upf_tunnel(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid,
+        smf_mbs_tunnel_changes_t *tunnel_changes)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    char name[INET6_ADDRSTRLEN + 32];
+
+    ogs_assert(mbs_sess);
+    ogs_assert(addr);
+
+    name_upf(name, sizeof(name), addr, teid);
+    tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, name);
+    return tunnel && remove_dl_tunnel(mbs_sess, tunnel, tunnel_changes);
 }
 
 int smf_mbs_sess_take_shared_tunnel(smf_mbs_sess_t *mbs_sess, const char *ran_id, const ogs_ip_t *addr, uint32_t teid,
@@ -283,7 +398,7 @@ int smf_mbs_sess_take_shared_tunnel(smf_mbs_sess_t *mbs_sess, const char *ran_id
     ogs_assert(tunnel_changes);
 
     if (addr)
-        return set_dl_tunnel(mbs_sess, NULL, ran_id, addr, teid, tunnel_changes);
+        return set_dl_tunnel(mbs_sess, NULL, ran_id, false, addr, teid, tunnel_changes);
 
     tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
     return tunnel ? remove_dl_tunnel(mbs_sess, tunnel, tunnel_changes) : 0;
@@ -301,6 +416,8 @@ int smf_mbs_sess_remove_tunnels_without_shared_delivery(
     ogs_list_for_each_safe(&mbs_sess->dl_tunnel_list, next, tunnel) {
         smf_mbs_shared_node_t *node = NULL;
 
+        if (tunnel->n19mb)
+            continue;
         ogs_list_for_each(&mbs_sess->shared_node_list, node)
             if (strcmp(node->ran_id, tunnel->ran_id) == 0)
                 break;
@@ -340,24 +457,25 @@ static bool clear_unicast_flag(smf_mbs_sess_t *mbs_sess)
     return changed;
 }
 
-bool smf_mbs_sess_forget_refused_tunnel(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t stream_id)
+bool smf_mbs_sess_forget_refused_tunnel(smf_mbs_sess_t *mbs_sess, uint16_t unicast_params_id)
 {
-    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    smf_mbs_dl_tunnel_t *tunnel = NULL, *next = NULL;
+    bool found = false;
 
     ogs_assert(mbs_sess);
 
-    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
-        if (stream_id == OGS_INVALID_POOL_ID || tunnel->stream_id != stream_id)
+    ogs_list_for_each_safe(&mbs_sess->dl_tunnel_list, next, tunnel) {
+        if (tunnel->unicast_params_id != unicast_params_id)
             continue;
-        ogs_error("MBS session mbsSessionRef[%s]: the MB-UPF did not take the N3mb DL tunnel of NG-RAN [%s]",
+        ogs_error("MBS session mbsSessionRef[%s]: the MB-UPF did not take the DL tunnel of [%s]",
                 mbs_sess->mbs_session_ref, tunnel->ran_id);
         smf_mbs_sess_shared_node_remove_ran(mbs_sess, tunnel->ran_id);
         remove_dl_tunnel(mbs_sess, tunnel, NULL);
-        if (ogs_list_empty(&mbs_sess->dl_tunnel_list))
-            clear_unicast_flag(mbs_sess);
-        return true;
+        found = true;
     }
-    return false;
+    if (found && ogs_list_empty(&mbs_sess->dl_tunnel_list))
+        clear_unicast_flag(mbs_sess);
+    return found;
 }
 
 int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
@@ -428,7 +546,7 @@ int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
                 ogs_debug("NG-RAN [%s] offers no N3mb unicast tunnel", ran_id);
                 break;
             }
-            changes += set_dl_tunnel(mbs_sess, amf, ran_id, &addr, teid, tunnel_changes);
+            changes += set_dl_tunnel(mbs_sess, amf, ran_id, false, &addr, teid, tunnel_changes);
             break;
         }
         case OpenAPI_ngap_ie_type_MBS_SES_FAIL: {
@@ -608,7 +726,7 @@ int smf_mbs_sess_answer_transport_requests(smf_mbs_sess_t *mbs_sess, smf_mbs_amf
              * BROADCAST SESSION TRANSPORT REQUEST message, the MB-SMF shall use the included information as the
              * downlink termination point for the shared NG-U transport." */
             if (has_tunnel)
-                set_dl_tunnel(mbs_sess, amf, ran_id, &addr, teid, tunnel_changes);
+                set_dl_tunnel(mbs_sess, amf, ran_id, false, &addr, teid, tunnel_changes);
             else
                 ogs_debug("NG-RAN [%s] offers no N3mb unicast tunnel in its Broadcast Session Transport Request",
                         ran_id);
@@ -720,7 +838,7 @@ void smf_mbs_sess_send_tunnels_to_added_flows(smf_mbs_sess_t *mbs_sess, const sm
         smf_mbs_tunnel_change_t change;
         smf_n4mb_modification_t mod;
 
-        if (n++ < SMF_N4MB_MAX_UNICAST_PARAMS)
+        if (smf_mbs_dl_tunnel_is_repeated(mbs_sess, tunnel) || n++ < SMF_N4MB_MAX_UNICAST_PARAMS)
             continue;
         memset(&change, 0, sizeof(change));
         change.has_add = true;

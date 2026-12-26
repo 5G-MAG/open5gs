@@ -182,6 +182,11 @@ smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
 void smf_nmbsmf_shared_tunnel_answered(
         smf_mbs_sess_t *mbs_sess, uint64_t modify_flags, ogs_pool_id_t stream_id, bool accepted);
 
+/* The N19mb DL tunnel of a UPF starts (\p start) or ends to receive the MBS session, and the ContextUpdate of \p stream is
+ * answered once the MB-UPF has taken it */
+bool smf_nmbsmf_change_upf_tunnel(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_sess_t *mbs_sess,
+        bool start, const ogs_ip_t *addr, uint32_t teid);
+
 /* Nmbsmf_MBSSession Service - ContextUpdate service operation (TS 29.532, TS 23.247 cl.7.2.1.4 and cl.7.2.2.4) */
 bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);

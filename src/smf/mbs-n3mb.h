@@ -63,9 +63,19 @@ int smf_mbs_sess_take_shared_tunnel(smf_mbs_sess_t *mbs_sess, const char *ran_id
 int smf_mbs_sess_remove_tunnels_without_shared_delivery(
         smf_mbs_sess_t *mbs_sess, smf_mbs_tunnel_changes_t *tunnel_changes);
 
-/* The MB-UPF did not take the DL tunnel whose ContextUpdate is \p stream_id: the tunnel and the shared delivery of its
- * NG-RAN node are forgotten. Returns false when there is none. */
-bool smf_mbs_sess_forget_refused_tunnel(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t stream_id);
+/* The N19mb DL tunnel of a UPF that delivers the multicast MBS session to its PDU sessions (TS 23.247 V19.3.0 clause 7.2.1.3
+ * step 11c), taken in or removed as those of the NG-RAN nodes. The first returns its tunnel, the second whether it was there. */
+smf_mbs_dl_tunnel_t *smf_mbs_sess_take_upf_tunnel(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid,
+        smf_mbs_tunnel_changes_t *tunnel_changes);
+bool smf_mbs_sess_remove_upf_tunnel(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid,
+        smf_mbs_tunnel_changes_t *tunnel_changes);
+
+/* Whether a node before in the list has the same DL tunnel (and MBS Unicast Parameters ID): the MB-UPF is given it once */
+bool smf_mbs_dl_tunnel_is_repeated(smf_mbs_sess_t *mbs_sess, const smf_mbs_dl_tunnel_t *tunnel);
+
+/* The MB-UPF did not take the DL tunnel with the MBS Unicast Parameters ID: the tunnel and the shared delivery of its NG-RAN
+ * nodes are forgotten. Returns false when there is none. */
+bool smf_mbs_sess_forget_refused_tunnel(smf_mbs_sess_t *mbs_sess, uint16_t unicast_params_id);
 
 /* One answer of the MB-SMF to a Broadcast Session Transport Request Transfer container of an NG-RAN node: the
  * Broadcast Session Transport Response Transfer, or the Failure Transfer (failure true); ran_id is the one of the

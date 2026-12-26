@@ -19,6 +19,7 @@
 
 #include "smf-mbs-harness.h"
 #include "mbs-join.h"
+#include "mbs-context-update.h"
 #include "nas-path.h"
 
 static const char *test_config =
@@ -466,6 +467,43 @@ static void test_location_dependent_session(void)
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == 0);
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.1.3: “the SMF invokes Nmbsmf_MBSSession_ContextUpdate request (MBS Session ID, [DL
+ * tunnel info]) towards the MB-SMF” (step 11b) */
+static void test_the_smf_asks_for_the_delivery_to_a_upf(void)
+{
+    smf_sess_t *sess = new_pdu_session("imsi-001010000000010");
+    sent_request_t *request = join_up_to_the_subscription(sess, 0xabcd09, SEARCH_RESULT("ABCD09"));
+    smf_mbs_sess_t *copy = NULL;
+    cJSON *json = NULL;
+    ogs_ip_t addr;
+
+    answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, THE_SUBSCRIPTION, CONTEXT("ABCD09"));
+    copy = copy_of("ABCD09");
+    ogs_assert(copy);
+    memset(&addr, 0, sizeof(addr));
+    addr.ipv4 = 1;
+    addr.addr = inet_addr("10.20.30.40");
+    CHECK(smf_mbs_context_update_send(copy, OpenAPI_context_update_action_START, &addr, 0x11223344));
+    request = find_sent("POST", MB_SMF_A "/nmbsmf-mbssession/v1/mbs-sessions/contexts/update");
+    CHECK(request != NULL);
+    json = sent_json(request);
+    CHECK(jstr_is(json, "requestedAction", "START") && jstr_is(json, "dlTunnelInfo", "VwAJAKkRIjNEChQeKA=="));
+    CHECK(jstr_is(json, "nfcInstanceId", ogs_sbi_self()->nf_instance->id) && !jpath(json, "areaSessionId"));
+    cJSON_Delete(json);
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+
+    /* multicast transport: its address comes in the answer */
+    CHECK(smf_mbs_context_update_send(copy, OpenAPI_context_update_action_START, NULL, 0));
+    request = find_sent("POST", "/contexts/update");
+    CHECK(request && !strstr(request->body, "dlTunnelInfo"));
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, "{\"llSsm\":" LL_SSM("232.0.0.7") ",\"cTeid\":777}");
+    CHECK(copy->c_teid == 777 && copy->ll_ssm.dest_ip_addr.addr == inet_addr("232.0.0.7"));
+    end(sess);
+    idle_time_passes();
+}
+
 /* A UE that names the session by its source specific IP multicast address: the SMF learns its TMGI */
 static void test_join_by_ssm(void)
 {
@@ -511,6 +549,7 @@ int main(void)
     test_the_mb_smf_redirects();
     test_the_subscription_is_renewed();
     test_location_dependent_session();
+    test_the_smf_asks_for_the_delivery_to_a_upf();
     test_join_by_ssm();
 
     printf("smf-mbs-copy: %d checks, %d failed\n", checks, failures);
