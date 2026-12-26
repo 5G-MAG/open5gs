@@ -609,6 +609,8 @@ void amf_context_final(void)
     amf_mbs_comm_pending_remove_all();
     amf_mbs_comm_transfer_remove_all();
     amf_mbs_group_paging_remove_all();
+    if (self.gnb_without_mbs)
+        ogs_free(self.gnb_without_mbs);
 
     ogs_assert(self.gnb_addr_hash);
     ogs_hash_destroy(self.gnb_addr_hash);
@@ -719,6 +721,77 @@ static int amf_context_validation(void)
     return OGS_OK;
 }
 
+static bool parse_uint32(const char *v, uint32_t min, uint32_t max, uint32_t *number)
+{
+    char *end = NULL;
+    unsigned long long n;
+
+    if (!v || !isdigit((unsigned char)*v))
+        return false;
+    n = strtoull(v, &end, 0);
+    if (*end || n < min || n > max)
+        return false;
+    *number = (uint32_t)n;
+    return true;
+}
+
+/* amf.mbs.gnb_without_mbs: one gNB ID or a list of them */
+static int parse_gnb_without_mbs(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t iter;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    if (ogs_yaml_iter_type(&iter) == YAML_MAPPING_NODE) {
+        ogs_error("Invalid amf.mbs.gnb_without_mbs in '%s': a list of gNB IDs", ogs_app()->file);
+        return OGS_ERROR;
+    }
+    do {
+        const char *v = NULL;
+        uint32_t gnb_id;
+
+        if (ogs_yaml_iter_type(&iter) == YAML_SEQUENCE_NODE && !ogs_yaml_iter_next(&iter))
+            break;
+        v = ogs_yaml_iter_value(&iter);
+        /* gNB ID: BIT STRING (SIZE(22..32)), TS 38.413 V19.4.0 clause 9.3.1.6 */
+        if (!parse_uint32(v, 0, UINT32_MAX, &gnb_id)) {
+            ogs_error("Invalid gNB ID `%s` in amf.mbs.gnb_without_mbs in '%s'", v ? v : "", ogs_app()->file);
+            return OGS_ERROR;
+        }
+        self.gnb_without_mbs = ogs_realloc(
+                self.gnb_without_mbs, (self.num_of_gnb_without_mbs + 1) * sizeof(*self.gnb_without_mbs));
+        ogs_assert(self.gnb_without_mbs);
+        self.gnb_without_mbs[self.num_of_gnb_without_mbs++] = gnb_id;
+    } while (ogs_yaml_iter_type(&iter) == YAML_SEQUENCE_NODE);
+
+    return OGS_OK;
+}
+
+/* amf.mbs.paging_priority: the Paging Priority level of each ARP priority level that has one */
+static int parse_mbs_paging_priority(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t iter;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    if (ogs_yaml_iter_type(&iter) != YAML_MAPPING_NODE) {
+        ogs_error("Invalid amf.mbs.paging_priority in '%s': `<ARP priority level>: <Paging Priority level>`",
+                ogs_app()->file);
+        return OGS_ERROR;
+    }
+    while (ogs_yaml_iter_next(&iter)) {
+        const char *arp = ogs_yaml_iter_key(&iter), *v = ogs_yaml_iter_value(&iter);
+        uint32_t arp_level, level;
+
+        if (!parse_uint32(arp, 1, AMF_MAX_ARP_PRIORITY_LEVEL, &arp_level) || !parse_uint32(v, 1, 8, &level)) {
+            ogs_error("Invalid amf.mbs.paging_priority `%s: %s` in '%s': an ARP priority level from 1 to %d and a Paging "
+                    "Priority level from 1 to 8", arp ? arp : "", v ? v : "", ogs_app()->file, AMF_MAX_ARP_PRIORITY_LEVEL);
+            return OGS_ERROR;
+        }
+        self.mbs_paging_priority[arp_level] = level;
+    }
+
+    return OGS_OK;
+}
+
 int amf_context_parse_config(void)
 {
     int rv;
@@ -780,6 +853,12 @@ int amf_context_parse_config(void)
                             }
                             self.mbs_reestablish = true;
                             self.mbs_reestablish_after = (uint32_t)seconds;
+                        } else if (!strcmp(mbs_key, "gnb_without_mbs")) {
+                            if (parse_gnb_without_mbs(&mbs_iter) != OGS_OK)
+                                return OGS_ERROR;
+                        } else if (!strcmp(mbs_key, "paging_priority")) {
+                            if (parse_mbs_paging_priority(&mbs_iter) != OGS_OK)
+                                return OGS_ERROR;
                         } else
                             ogs_warn("unknown key `%s`", mbs_key);
                     }
@@ -2973,7 +3052,7 @@ static void mbs_reachability_remove(amf_ue_t *amf_ue, amf_mbs_reachability_t *re
     ogs_free(reachability);
 }
 
-void amf_ue_add_mbs_reachability(amf_ue_t *amf_ue, const amf_mbs_group_paging_t *paging)
+void amf_ue_add_mbs_reachability(amf_ue_t *amf_ue, const amf_mbs_group_paging_t *paging, uint8_t psi)
 {
     amf_mbs_reachability_t *reachability = NULL, *next = NULL;
 
@@ -2994,6 +3073,7 @@ void amf_ue_add_mbs_reachability(amf_ue_t *amf_ue, const amf_mbs_group_paging_t 
     if (paging->notify_uri)
         reachability->notify_uri = ogs_strdup(paging->notify_uri);
     reachability->client = paging->client;
+    reachability->psi = psi;
     ogs_list_add(&amf_ue->mbs_reachability_list, reachability);
 }
 
@@ -4640,6 +4720,9 @@ void amf_mbs_group_paging_remove(amf_mbs_group_paging_t *paging)
         ogs_free(paging->tmgi.mbs_service_id);
     if (paging->notify_uri)
         ogs_free(paging->notify_uri);
+    if (paging->area)
+        ogs_mbs_service_area_free(paging->area);
+    amf_mbs_area_items_free(&paging->area_items);
     ogs_free(paging);
 }
 

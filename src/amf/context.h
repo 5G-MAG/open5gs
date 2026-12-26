@@ -134,6 +134,18 @@ typedef struct amf_context_s {
      * session it served (TS 23.527 V18.6.0 cl. 8.3.3, optional to support); false unless configured. */
     bool            mbs_report_ng_ran_failure;
 
+    /* amf.mbs.gnb_without_mbs: the gNB IDs of the NG-RAN nodes that do not support MBS (TS 23.247 V19.3.0 clause
+     * 7.2.5.2: "If the AMF knows that the NG-RAN node(s) do not support MBS based on configuration"); none unless
+     * configured. */
+    int             num_of_gnb_without_mbs;
+    uint32_t        *gnb_without_mbs;
+
+    /* amf.mbs.paging_priority: the Paging Priority, 1 to 8, for each ARP priority level, 1 to 15 (TS 23.502 V19.10.0
+     * clause 4.2.3.3: "The mapping of ARP values to Paging Priority level (or levels) is configured by operator policy in
+     * the AMF and in NG-RAN."); 0, no Paging Priority, unless configured. */
+#define AMF_MAX_ARP_PRIORITY_LEVEL 15
+    uint8_t         mbs_paging_priority[AMF_MAX_ARP_PRIORITY_LEVEL + 1];
+
     /* Generator for unique identification */
     uint64_t        amf_ue_ngap_id; /* amf_ue_ngap_id generator */
 
@@ -176,6 +188,10 @@ typedef struct amf_mbs_group_paging_s {
     ogs_sbi_client_t    *client;        /* of notify_uri; NULL: it cannot be reached */
     ogs_timer_t         *timer;
     int                 retry_count;
+
+    ogs_mbs_service_area_t *area;       /* all of the MBS service area; NULL: the consumer gave none */
+    ogs_list_t          area_items;     /* amf_mbs_area_item_t: that of each Area Session ID, of a location dependent session */
+    int                 priority;       /* Paging Priority, 1 to 8; 0: none */
 } amf_mbs_group_paging_t;
 
 /* A UE in CM-IDLE paged for an MBS session: where to report it once it is reachable */
@@ -186,6 +202,7 @@ typedef struct amf_mbs_reachability_s {
     ogs_tmgi_t          tmgi;           /* mbs_service_id is owned here */
     char                *notify_uri;    /* NULL: the consumer gave none */
     ogs_sbi_client_t    *client;
+    uint8_t             psi;            /* the associated PDU session; 0: the consumer gave none */
 } amf_mbs_reachability_t;
 
 typedef struct amf_gnb_s {
@@ -1510,7 +1527,7 @@ void amf_ue_associate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue);
 void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue);
 
 /* The UE is one of those \p paging is for; it replaces an earlier paging of the UE for the same MBS session */
-void amf_ue_add_mbs_reachability(amf_ue_t *amf_ue, const amf_mbs_group_paging_t *paging);
+void amf_ue_add_mbs_reachability(amf_ue_t *amf_ue, const amf_mbs_group_paging_t *paging, uint8_t psi);
 void amf_ue_remove_all_mbs_reachability(amf_ue_t *amf_ue);
 void source_ue_associate_target_ue(ran_ue_t *source_ue, ran_ue_t *target_ue);
 void source_ue_deassociate_target_ue(ran_ue_t *ran_ue);

@@ -141,9 +141,17 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
 ogs_pkbuf_t *ngap_build_distribution_release_response(
         ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
 
-/* MULTICAST GROUP PAGING (TS 38.413 cl.8.5.2); see the definition for what is and is not built. */
+/* A paging area of a MULTICAST GROUP PAGING: up to 16 TAIs, and the UEs to page in them */
+typedef struct ngap_group_paging_area_s {
+    const ogs_5gs_tai_t *tai;
+    int                 num_of_tai;
+    amf_ue_t            **ue;
+    int                 num_of_ue;
+} ngap_group_paging_area_t;
+
+/* MULTICAST GROUP PAGING (TS 38.413 V19.4.0 clause 9.2.4.2) with up to 64 paging areas */
 ogs_pkbuf_t *ngap_build_multicast_group_paging(
-    ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai);
+        const amf_mbs_group_paging_t *paging, const ngap_group_paging_area_t *area, int num_of_area);
 
 #ifdef __cplusplus
 }

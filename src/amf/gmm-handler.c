@@ -372,6 +372,25 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_request(amf_ue_t *amf_ue,
     return OGS_5GMM_CAUSE_REQUEST_ACCEPTED;
 }
 
+/* The associated PDU sessions of the multicast MBS sessions that the UE was paged for and whose consumer gave no address
+ * to report the UE to, other than those of \p psimask. TS 23.247 V19.3.0 clause 7.2.5.2: "Based on the
+ * received PDU Session ID in step 3, the AMF identifies the related SMF and invokes Nsmf_PDUSession_UpdateSMContext
+ * request." */
+static void activate_paged_sessions(ran_ue_t *ran_ue, amf_ue_t *amf_ue, uint16_t psimask, int state)
+{
+    amf_mbs_reachability_t *reachability = NULL;
+    amf_sess_t *sess = NULL;
+
+    ogs_list_for_each(&amf_ue->mbs_reachability_list, reachability) {
+        if (!reachability->psi || reachability->notify_uri || (psimask & (1 << reachability->psi)))
+            continue;
+        psimask |= 1 << reachability->psi;
+        sess = amf_sess_find_by_psi(amf_ue, reachability->psi);
+        if (sess && SESSION_CONTEXT_IN_SMF(sess))
+            amf_sbi_send_activating_session(ran_ue, sess, state);
+    }
+}
+
 ogs_nas_5gmm_cause_t gmm_handle_registration_update(
         ran_ue_t *ran_ue, amf_ue_t *amf_ue,
         ogs_nas_5gs_registration_request_t *registration_request)
@@ -534,13 +553,13 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
         }
     }
 
+    psimask = 0;
     if ((registration_request->presencemask &
         OGS_NAS_5GS_REGISTRATION_REQUEST_UPLINK_DATA_STATUS_PRESENT) == 0) {
         amf_ue->nas.present.uplink_data_status = 0;
     } else {
         amf_ue->nas.present.uplink_data_status = 1;
 
-        psimask = 0;
         psimask |= uplink_data_status->psi << 8;
         psimask |= uplink_data_status->psi >> 8;
 
@@ -553,6 +572,8 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
             }
         }
     }
+
+    activate_paged_sessions(ran_ue, amf_ue, psimask, AMF_UPDATE_SM_CONTEXT_REGISTRATION_REQUEST);
 
     if (registration_request->presencemask &
             OGS_NAS_5GS_REGISTRATION_REQUEST_5GS_UPDATE_TYPE_PRESENT) {
@@ -883,6 +904,9 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
             }
         }
     }
+
+    activate_paged_sessions(ran_ue, amf_ue,
+            amf_ue->nas.present.uplink_data_status ? psimask : 0, AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST);
 
     if (amf_sess_xact_count(amf_ue) == xact_count) {
         r = nas_5gs_send_service_accept(amf_ue);

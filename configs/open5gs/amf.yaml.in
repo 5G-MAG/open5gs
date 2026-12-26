@@ -318,8 +318,20 @@ amf:
 #    NG-RAN after this many seconds (TS 29.518 clause 5.6.2.5: "after some operator configurable time", by the
 #    procedure of TS 23.527 clause 8.3.2.2). No document gives a value: without it the AMF does not set the session up
 #    again.
+#
+#  o Multicast MBS sessions: the gNB IDs of the NG-RAN nodes that do not support MBS. At the activation of a session the
+#    AMF pages there each UE instead of the group (TS 23.247 clause 7.2.5.2: "If the AMF knows that the NG-RAN node(s) do
+#    not support MBS based on configuration"; default: none)
+#
+#  o The Paging Priority level, 1 to 8, of those pagings for each ARP priority level, 1 to 15, of the session (TS 23.502
+#    clause 4.2.3.3: "The mapping of ARP values to Paging Priority level (or levels) is configured by operator policy in
+#    the AMF and in NG-RAN."; default: no Paging Priority)
 #  mbs:
 #    report_required_release: true
 #    restoration: amf
 #    reestablish_after: 60    # an example, not a default
 #    report_ng_ran_failure: true
+#    gnb_without_mbs: [100, 101]
+#    paging_priority:
+#      1: 1
+#      2: 2

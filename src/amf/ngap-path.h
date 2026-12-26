@@ -102,10 +102,9 @@ int ngap_send_distribution_setup_response(
 int ngap_send_distribution_release_response(
         amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
 
-/* MULTICAST GROUP PAGING to every gNB whose declared TAs intersect the paging area (TS 23.247
- * cl.7.2.5.2 step 5). Returns OGS_NOTFOUND when no gNB is in it. */
-int ngap_send_multicast_group_paging(
-        ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai);
+/* Has \p gnb page the group of \p paging in the paging areas of \p area (TS 38.413 V19.4.0 clause 8.5.2) */
+int ngap_send_multicast_group_paging(amf_gnb_t *gnb, const amf_mbs_group_paging_t *paging,
+        const ngap_group_paging_area_t *area, int num_of_area);
 
 #ifdef __cplusplus
 }

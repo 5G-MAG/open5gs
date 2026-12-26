@@ -25,6 +25,7 @@
 
 #include "nas-path.h"
 #include "ngap-path.h"
+#include "group-paging.h"
 #include "sbi-path.h"
 #include "namf-build.h"
 
@@ -5245,43 +5246,6 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
                 NGAP_CauseTransport_transport_resource_unavailable);
 }
 
-/* Pages the UEs of \p paging that are still in CM-IDLE, TS 23.247 V19.3.0 clause 7.2.5.2 step 5. False when nobody was
- * paged and somebody was to be.
- *
- * Known limitation: the clause has the paging area cover the registration areas of the UEs. This AMF keeps the last TAI of
- * each UE only, so a UE that moved within its registration area since it went to CM-IDLE may not be paged. */
-static bool group_paging_send(amf_mbs_group_paging_t *paging)
-{
-    /* what a MULTICAST GROUP PAGING can carry, TS 38.413 V19.4.0 clause 9.2.4.2 */
-    const int max_num_of_tai = NGAP_maxnoofPagingAreas * NGAP_maxnoofTAIforPaging;
-    ogs_5gs_tai_t *tai = NULL;
-    int i, num_of_tai = 0;
-    amf_ue_t *amf_ue = NULL;
-    bool sent = true;
-
-    tai = ogs_calloc(max_num_of_tai, sizeof(*tai));
-    ogs_assert(tai);
-
-    while ((amf_ue = amf_mbs_group_paging_next_idle_ue(paging, amf_ue))) {
-        for (i = 0; i < num_of_tai; i++)
-            if (memcmp(&tai[i], &amf_ue->nr_tai, sizeof(tai[i])) == 0)
-                break;
-        if (i < num_of_tai)
-            continue;
-        if (num_of_tai == max_num_of_tai) {
-            ogs_error("Multicast Group Paging: more than %d TAIs, UE [%s] not paged", max_num_of_tai, amf_ue->supi);
-            continue;
-        }
-        memcpy(&tai[num_of_tai++], &amf_ue->nr_tai, sizeof(tai[0]));
-    }
-
-    if (num_of_tai)
-        sent = ngap_send_multicast_group_paging(&paging->tmgi, tai, num_of_tai) == OGS_OK;
-
-    ogs_free(tai);
-    return sent;
-}
-
 /* TS 23.247 V19.3.0 clause 7.2.5.2 step 8a: "For UE(s) that do not respond to paging, the AMF informs the SMF of the paging
  * failure in Namf_MT_UEReachabilityInfoNotify." They keep their record: "When later UE is reachable, the UE reachability
  * Notification Address is used by the AMF to identify and notify the related SMF." (step 3). A UE that is in CM-CONNECTED
@@ -5314,12 +5278,31 @@ void amf_namf_mt_handle_group_paging_timeout(uint32_t mbs_group_paging_id)
     if (!paging)
         return;
 
-    if (paging->retry_count < amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->max_count && group_paging_send(paging)) {
+    if (paging->retry_count < amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->max_count && amf_group_paging_send(paging)) {
         paging->retry_count++;
         ogs_timer_start(paging->timer, amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->duration);
         return;
     }
     group_paging_end(paging);
+}
+
+static amf_mbs_group_paging_t *group_paging_add(
+        const ogs_tmgi_t *tmgi, const OpenAPI_enable_group_reachability_req_data_t *data)
+{
+    amf_mbs_group_paging_t *paging = amf_mbs_group_paging_add(tmgi, data->reachability_notify_uri);
+
+    if (data->mbs_service_area_info_list)
+        amf_namf_parse_area_info_list(data->mbs_service_area_info_list, &paging->area_items, &paging->area);
+    else if (data->mbs_service_area)
+        amf_namf_parse_mbs_service_area(&paging->area, data->mbs_service_area);
+
+    /* TS 23.247 V19.3.0 clause 6.12: "The AMF may take the received ARP and 5QI into consideration in paging
+     * differentiation." MULTICAST GROUP PAGING has no priority: it is that of the PAGING of the nodes without MBS.
+     * [Implementation-defined] Jaime (UPV): the ARP selects the Paging Priority; the 5QI changes nothing. */
+    if (data->arp && data->arp->priority_level >= 1 && data->arp->priority_level <= AMF_MAX_ARP_PRIORITY_LEVEL)
+        paging->priority = amf_self()->mbs_paging_priority[data->arp->priority_level];
+
+    return paging;
 }
 
 /* Namf_MT_EnableGroupReachability (TS 29.518 V19.8.0 clause 5.4.2.4), with which the SMF has the AMF reach the UEs of a
@@ -5361,6 +5344,17 @@ int amf_namf_mt_handle_enable_group_reachability(
         return OGS_ERROR;
     }
 
+    if (!amf_namf_tmgi_is_valid(EnableGroupReachabilityReqData->tmgi) ||
+        !amf_namf_service_area_is_valid(EnableGroupReachabilityReqData->mbs_service_area) ||
+        (EnableGroupReachabilityReqData->mbs_service_area_info_list &&
+         !amf_namf_area_info_list_is_valid(EnableGroupReachabilityReqData->mbs_service_area_info_list))) {
+        ogs_error("Invalid tmgi or MBS service area");
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                recvmsg, "Invalid tmgi or MBS service area", NULL, NULL));
+        return OGS_ERROR;
+    }
+
     /* its strings are those of the request */
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_sbi_parse_tmgi(&tmgi, EnableGroupReachabilityReqData->tmgi);
@@ -5393,8 +5387,8 @@ int amf_namf_mt_handle_enable_group_reachability(
             }
 
             if (!paging)
-                paging = amf_mbs_group_paging_add(&tmgi, EnableGroupReachabilityReqData->reachability_notify_uri);
-            amf_ue_add_mbs_reachability(amf_ue, paging);
+                paging = group_paging_add(&tmgi, EnableGroupReachabilityReqData);
+            amf_ue_add_mbs_reachability(amf_ue, paging, ue_info->is_pdu_session_id ? ue_info->pdu_session_id : 0);
         }
     }
 
@@ -5416,7 +5410,7 @@ int amf_namf_mt_handle_enable_group_reachability(
     OpenAPI_list_free(ue_connected_list);
 
     if (paging) {
-        if (group_paging_send(paging))
+        if (amf_group_paging_send(paging))
             ogs_timer_start(paging->timer, amf_timer_cfg(AMF_TIMER_MBS_GROUP_PAGING)->duration);
         else
             group_paging_end(paging);

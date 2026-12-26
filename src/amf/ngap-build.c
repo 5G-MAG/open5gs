@@ -642,6 +642,27 @@ static uint32_t cn_assist_info_m_tmsi(amf_ue_t *amf_ue)
         amf_ue->next.guti.m_tmsi : amf_ue->current.guti.m_tmsi;
 }
 
+/* TS 38.304 V19.3.0 clause 7.1: UE_ID "5G-S-TMSI mod 1024", the least
+ * significant bits of the 5G-TMSI (TS 23.003 clause 2.11) */
+static NGAP_UEIdentityIndexValue_t *ue_identity_index_value(uint32_t m_tmsi)
+{
+    NGAP_UEIdentityIndexValue_t *value = CALLOC(1, sizeof(*value));
+    BIT_STRING_t *index = NULL;
+    uint32_t ue_id = m_tmsi % 1024;
+
+    ogs_assert(value);
+    value->present = NGAP_UEIdentityIndexValue_PR_indexLength10;
+    index = &value->choice.indexLength10;
+    index->size = 2;
+    index->buf = CALLOC(index->size, sizeof(uint8_t));
+    ogs_assert(index->buf);
+    index->bits_unused = 6;
+    index->buf[0] = ue_id >> 2;
+    index->buf[1] = (ue_id & 0x03) << 6;
+
+    return value;
+}
+
 /* The Paging DRX (TS 38.413 V19.4.0 clause 9.3.1.90) for the DRX value of the UE (TS 24.501 V19.8.0 clause 9.11.3.2A),
  * NULL if none */
 static NGAP_PagingDRX_t *paging_drx(uint8_t value)
@@ -666,11 +687,10 @@ static NGAP_CoreNetworkAssistanceInformationForInactive_t *
     cn_assist_info_for_inactive(ran_ue_t *ran_ue, amf_ue_t *amf_ue)
 {
     NGAP_CoreNetworkAssistanceInformationForInactive_t *info = NULL;
-    BIT_STRING_t *index = NULL;
     ogs_nas_gprs_timer_t t3512;
     ogs_5gs_tai_t tai[OGS_MAX_NUM_OF_TAI];
     int served_tai_index, num_of_tai = 0, i, j;
-    uint32_t m_tmsi, ue_id;
+    uint32_t m_tmsi;
 
     served_tai_index = amf_find_served_tai(&amf_ue->nr_tai);
     if (served_tai_index < 0) {
@@ -715,21 +735,8 @@ static NGAP_CoreNetworkAssistanceInformationForInactive_t *
     info = CALLOC(1, sizeof(*info));
     ogs_assert(info);
 
-    /* TS 38.304 V19.3.0 clause 7.1: UE_ID "5G-S-TMSI mod 1024", the least
-     * significant bits of the 5G-TMSI (TS 23.003 clause 2.11) */
     m_tmsi = cn_assist_info_m_tmsi(amf_ue);
-    ue_id = m_tmsi % 1024;
-    info->uEIdentityIndexValue = CALLOC(1, sizeof(*info->uEIdentityIndexValue));
-    ogs_assert(info->uEIdentityIndexValue);
-    info->uEIdentityIndexValue->present =
-        NGAP_UEIdentityIndexValue_PR_indexLength10;
-    index = &info->uEIdentityIndexValue->choice.indexLength10;
-    index->size = 2;
-    index->buf = CALLOC(index->size, sizeof(uint8_t));
-    ogs_assert(index->buf);
-    index->bits_unused = 6;
-    index->buf[0] = ue_id >> 2;
-    index->buf[1] = (ue_id & 0x03) << 6;
+    info->uEIdentityIndexValue = ue_identity_index_value(m_tmsi);
 
     /* TS 38.413 V19.4.0 clause 9.3.3.24: the coding of the GPRS Timer 3 */
     info->periodicRegistrationUpdateTimer.size = 1;
@@ -756,7 +763,7 @@ static NGAP_CoreNetworkAssistanceInformationForInactive_t *
     ran_ue->cn_assist_info_m_tmsi = m_tmsi;
 
     ogs_info("[%s] Core Network Assistance Information for RRC INACTIVE: "
-            "UE Identity Index Value %u", amf_ue->supi, ue_id);
+            "UE Identity Index Value %u", amf_ue->supi, m_tmsi % 1024);
     return info;
 }
 
@@ -3705,18 +3712,18 @@ ogs_pkbuf_t *ngap_build_downlink_ran_status_transfer(
 }
 
 /*
- * Fills the MBS Service Area IE \p mBS_ServiceArea of a Broadcast Session Setup or Modification Request from \p mbs_context.
+ * Fills the MBS Service Area IE \p mBS_ServiceArea with the areas of \p items, or with \p area when there are none.
  * A session with an mbsServiceAreaInfoList takes the "locationdependent" arm with one item for each Area Session ID and its
  * MBS service area, in the order received (TS 38.413 V18.11.0 cl. 9.3.1.208: "maxnoofMBSServiceAreaInformation ... Value is
  * 256" items; TS 23.247 V18.8.0 cl. 7.3.4: "which additionally includes the Area Session IDs and MBS service areas"); any other
  * takes "locationindependent" with the one MBS service area.
  */
-static void mbs_service_area_arm_set(NGAP_MBS_ServiceArea_t *mBS_ServiceArea, amf_mbs_context_t *mbs_context)
+static void mbs_service_area_arm_set(
+        NGAP_MBS_ServiceArea_t *mBS_ServiceArea, const ogs_mbs_service_area_t *area, const ogs_list_t *items)
 {
     ogs_assert(mBS_ServiceArea);
-    ogs_assert(mbs_context);
 
-    if (mbs_context->location_dependent && !ogs_list_empty(&mbs_context->area_items)) {
+    if (!ogs_list_empty(items)) {
         NGAP_MBS_ServiceAreaInformationList_t *service_area_info_list =
                 CALLOC(1, sizeof(NGAP_MBS_ServiceAreaInformationList_t));
         amf_mbs_area_item_t *item = NULL;
@@ -3725,7 +3732,7 @@ static void mbs_service_area_arm_set(NGAP_MBS_ServiceArea_t *mBS_ServiceArea, am
         mBS_ServiceArea->present = NGAP_MBS_ServiceArea_PR_locationdependent;
         mBS_ServiceArea->choice.locationdependent = service_area_info_list;
 
-        ogs_list_for_each(&mbs_context->area_items, item) {
+        ogs_list_for_each(items, item) {
             NGAP_MBS_ServiceAreaInformationItem_t *service_area_info_item =
                     CALLOC(1, sizeof(NGAP_MBS_ServiceAreaInformationItem_t));
 
@@ -3744,7 +3751,7 @@ static void mbs_service_area_arm_set(NGAP_MBS_ServiceArea_t *mBS_ServiceArea, am
         ogs_assert(mBS_ServiceAreaInformation);
         mBS_ServiceArea->present = NGAP_MBS_ServiceArea_PR_locationindependent;
         mBS_ServiceArea->choice.locationindependent = mBS_ServiceAreaInformation;
-        ogs_ngap_mbs_service_area_information_to_ASN(mbs_context->mbs_service_area, mBS_ServiceAreaInformation);
+        ogs_ngap_mbs_service_area_information_to_ASN(area, mBS_ServiceAreaInformation);
     }
 }
 
@@ -3860,7 +3867,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_setup_request(amf_mbs_context_t *mbs_c
 
     ie->value.choice.MBS_ServiceArea = mBS_ServiceArea;
 
-    mbs_service_area_arm_set(mBS_ServiceArea, mbs_context);
+    mbs_service_area_arm_set(mBS_ServiceArea, mbs_context->mbs_service_area, &mbs_context->area_items);
 
     // MBS Session Setup Request Transfer - OCTET STRING (SIZE(3)) (M)
     ie = CALLOC(1, sizeof(NGAP_BroadcastSessionSetupRequestIEs_t));
@@ -4068,7 +4075,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
 
         ie->value.choice.MBS_ServiceArea = mBS_ServiceArea;
 
-        mbs_service_area_arm_set(mBS_ServiceArea, mbs_context);
+        mbs_service_area_arm_set(mBS_ServiceArea, mbs_context->mbs_service_area, &mbs_context->area_items);
     }
 
     // MBS Session Modification Request Transfer - OCTET STRING (O)
@@ -4817,42 +4824,52 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response(
     return ogs_ngap_encode(&pdu);
 }
 
-/*
- * MULTICAST GROUP PAGING (TS 38.413 V18.10.0 cl.8.5.2.1): "The purpose of the Multicast Group Paging
- * procedure is to enable the AMF to notify CM-IDLE UEs which have joined a multicast MBS session about
- * its activation."
- *
- * \p tai_list carries the TAIs making up the paging area. cl.9.2.4.2's range bounds cap one Multicast
- * Group Paging Area Item at maxnoofTAIforPaging TAIs and the list at maxnoofPagingAreas items, so the TAIs are split
- * across as many items as they need rather than truncated: the paging area is the union of the items.
- * Only if the split needs more than maxnoofPagingAreas items are the remaining TAIs dropped, which is
- * logged as an error rather than passed over, since it means part of the area is not paged.
- *
- * [Not implemented] Jaime (UPV): the UE Paging List IE, which is optional and only narrows the paging occasions.
- * TS 38.413 V19.4.0 clause 8.5.2.2: "If absent, the NG-RAN node shall perform multicast group paging of the MBS session
- * in all paging occasions within at least one default paging cycle, as specified in TS 38.304 [12]."
- */
+static void group_paging_area_to_ASN(const ngap_group_paging_area_t *area, NGAP_MulticastGroupPagingAreaItem_t *item)
+{
+    NGAP_UE_PagingItem_t *ue = NULL;
+    NGAP_TAI_t *tAI = NULL;
+    int i;
+
+    item->multicastGroupPagingArea = CALLOC(1, sizeof(*item->multicastGroupPagingArea));
+    ogs_assert(item->multicastGroupPagingArea);
+    item->multicastGroupPagingArea->mBS_AreaTAIList =
+        CALLOC(1, sizeof(*item->multicastGroupPagingArea->mBS_AreaTAIList));
+    ogs_assert(item->multicastGroupPagingArea->mBS_AreaTAIList);
+    for (i = 0; i < area->num_of_tai; i++) {
+        tAI = CALLOC(1, sizeof(*tAI));
+        ogs_assert(tAI);
+        ogs_ngap_5gs_tai_to_ASN((ogs_5gs_tai_t *)&area->tai[i], tAI);
+        ASN_SEQUENCE_ADD(&item->multicastGroupPagingArea->mBS_AreaTAIList->list, tAI);
+    }
+
+    /* TS 38.413 V19.4.0 clause 8.5.2.2: "If absent, the NG-RAN node shall perform multicast group
+     * paging of the MBS session in all paging occasions within at least one default paging cycle" */
+    if (area->num_of_ue > NGAP_maxnoofUEsforPaging)
+        return;
+
+    item->uE_PagingList = CALLOC(1, sizeof(*item->uE_PagingList));
+    ogs_assert(item->uE_PagingList);
+    for (i = 0; i < area->num_of_ue; i++) {
+        ue = CALLOC(1, sizeof(*ue));
+        ogs_assert(ue);
+        ue->uEIdentityIndexValue = ue_identity_index_value(area->ue[i]->current.guti.m_tmsi);
+        ue->pagingDRX = paging_drx(area->ue[i]->drx.value);
+        ASN_SEQUENCE_ADD(&item->uE_PagingList->list, ue);
+    }
+}
+
 ogs_pkbuf_t *ngap_build_multicast_group_paging(
-        ogs_tmgi_t *tmgi, ogs_5gs_tai_t *tai_list, int num_of_tai)
+        const amf_mbs_group_paging_t *paging, const ngap_group_paging_area_t *area, int num_of_area)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
     NGAP_MulticastGroupPaging_t *MulticastGroupPaging = NULL;
-
     NGAP_MulticastGroupPagingIEs_t *ie = NULL;
-
-    NGAP_MBS_SessionID_t *mBS_SessionID = NULL;
-    NGAP_MulticastGroupPagingAreaList_t *MulticastGroupPagingAreaList = NULL;
-
     int i;
 
-    ogs_assert(tmgi);
-    ogs_assert(tai_list);
-
-    if (num_of_tai < 1) {
-        ogs_error("MulticastGroupPaging: no TAI in the paging area");
-        return NULL;
-    }
+    ogs_assert(paging);
+    ogs_assert(area);
+    ogs_assert(num_of_area > 0 && num_of_area <= NGAP_maxnoofPagingAreas);
 
     ogs_debug("MulticastGroupPaging");
 
@@ -4881,11 +4898,22 @@ ogs_pkbuf_t *ngap_build_multicast_group_paging(
     ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
     ie->criticality = NGAP_Criticality_ignore;
     ie->value.present = NGAP_MulticastGroupPagingIEs__value_PR_MBS_SessionID;
-
     ie->value.choice.MBS_SessionID = CALLOC(1, sizeof(*ie->value.choice.MBS_SessionID));
     ogs_assert(ie->value.choice.MBS_SessionID);
-    mBS_SessionID = ie->value.choice.MBS_SessionID;
-    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)&paging->tmgi, &ie->value.choice.MBS_SessionID->tMGI);
+
+    if (paging->area) {
+        ie = CALLOC(1, sizeof(NGAP_MulticastGroupPagingIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(MulticastGroupPaging->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_ServiceArea;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_MulticastGroupPagingIEs__value_PR_MBS_ServiceArea;
+        ie->value.choice.MBS_ServiceArea = CALLOC(1, sizeof(*ie->value.choice.MBS_ServiceArea));
+        ogs_assert(ie->value.choice.MBS_ServiceArea);
+        mbs_service_area_arm_set(ie->value.choice.MBS_ServiceArea, paging->area, &paging->area_items);
+    }
 
     ie = CALLOC(1, sizeof(NGAP_MulticastGroupPagingIEs_t));
     ogs_assert(ie);
@@ -4893,45 +4921,17 @@ ogs_pkbuf_t *ngap_build_multicast_group_paging(
 
     ie->id = NGAP_ProtocolIE_ID_id_MulticastGroupPagingAreaList;
     ie->criticality = NGAP_Criticality_ignore;
-    ie->value.present =
-        NGAP_MulticastGroupPagingIEs__value_PR_MulticastGroupPagingAreaList;
-
+    ie->value.present = NGAP_MulticastGroupPagingIEs__value_PR_MulticastGroupPagingAreaList;
     ie->value.choice.MulticastGroupPagingAreaList =
         CALLOC(1, sizeof(*ie->value.choice.MulticastGroupPagingAreaList));
     ogs_assert(ie->value.choice.MulticastGroupPagingAreaList);
-    MulticastGroupPagingAreaList = ie->value.choice.MulticastGroupPagingAreaList;
 
-    for (i = 0; i < num_of_tai; i++) {
-        NGAP_MulticastGroupPagingAreaItem_t *AreaItem = NULL;
-        NGAP_TAI_t *tAI = NULL;
+    for (i = 0; i < num_of_area; i++) {
+        NGAP_MulticastGroupPagingAreaItem_t *item = CALLOC(1, sizeof(*item));
 
-        if (i % NGAP_maxnoofTAIforPaging == 0) {
-            if (MulticastGroupPagingAreaList->list.count >=
-                    NGAP_maxnoofPagingAreas) {
-                ogs_error("MulticastGroupPaging: paging area needs more than "
-                        "%d items for %d TAIs, %d TAIs not paged",
-                        NGAP_maxnoofPagingAreas, num_of_tai, num_of_tai - i);
-                break;
-            }
-            AreaItem = CALLOC(1, sizeof(NGAP_MulticastGroupPagingAreaItem_t));
-            ogs_assert(AreaItem);
-            AreaItem->multicastGroupPagingArea =
-                CALLOC(1, sizeof(*AreaItem->multicastGroupPagingArea));
-            ogs_assert(AreaItem->multicastGroupPagingArea);
-            AreaItem->multicastGroupPagingArea->mBS_AreaTAIList =
-                CALLOC(1, sizeof(*AreaItem->multicastGroupPagingArea->mBS_AreaTAIList));
-            ogs_assert(AreaItem->multicastGroupPagingArea->mBS_AreaTAIList);
-            ASN_SEQUENCE_ADD(&MulticastGroupPagingAreaList->list, AreaItem);
-        }
-
-        AreaItem = MulticastGroupPagingAreaList->list.array[
-                MulticastGroupPagingAreaList->list.count - 1];
-
-        tAI = CALLOC(1, sizeof(NGAP_TAI_t));
-        ogs_assert(tAI);
-        ASN_SEQUENCE_ADD(
-                &AreaItem->multicastGroupPagingArea->mBS_AreaTAIList->list, tAI);
-        ogs_ngap_5gs_tai_to_ASN(&tai_list[i], tAI);
+        ogs_assert(item);
+        group_paging_area_to_ASN(&area[i], item);
+        ASN_SEQUENCE_ADD(&ie->value.choice.MulticastGroupPagingAreaList->list, item);
     }
 
     return ogs_ngap_encode(&pdu);
