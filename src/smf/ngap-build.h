@@ -35,9 +35,9 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
                                                 * list from mbs-nas.h, or NULL
                                                 * if this transfer carries no
                                                 * MBS join/leave content */);
-/* The same transfer for MBS sessions alone: no QoS flow is modified */
+/* The same transfer for MBS sessions alone: of the QoS flows, only the ones associated with them are in it */
 ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer_mbs(
-        ogs_list_t *mbs_nas_session_info_list);
+        smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list);
 ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
         smf_sess_t *sess, NGAP_Cause_PR group, long cause,
         ogs_list_t *mbs_nas_session_info_list /* or NULL */);

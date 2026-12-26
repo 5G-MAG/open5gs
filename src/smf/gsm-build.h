@@ -42,14 +42,18 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_with_mbs(
 
 /* A PDU SESSION MODIFICATION COMMAND, the answer to a Requested MBS container
  * that was parsed into `mbs_nas_session_info_list` (mbs-nas.h): it carries the
- * Received MBS container (TS 24.501 V19.8.0 clause 6.3.2.2) and no QoS rules
- * or QoS flow descriptions. */
+ * Received MBS container and the descriptions of the QoS flows dedicated for
+ * multicast (TS 24.501 V19.8.0 clause 6.3.2.2). */
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs(
         smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list);
 /* A network-requested PDU SESSION MODIFICATION COMMAND that removes the UE from
  * the multicast MBS sessions of `mbs_removal_list` (mbs-nas.h) */
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_removal(
         smf_sess_t *sess, ogs_list_t *mbs_removal_list);
+/* A network-requested PDU SESSION MODIFICATION COMMAND with the changes of the
+ * QoS flows dedicated for multicast of the MBS sessions of the list */
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_flows(
+        smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list);
 /* A network-requested PDU SESSION MODIFICATION COMMAND that gives the UE the
  * updated MBS service area of the multicast MBS session of `tmgi`; NULL when
  * the area cannot be given. */

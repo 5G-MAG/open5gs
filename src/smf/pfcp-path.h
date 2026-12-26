@@ -46,6 +46,8 @@ int smf_5gc_pfcp_send_qos_flow_list_modification_request(
         uint64_t flags, ogs_time_t duration);
 int smf_5gc_pfcp_send_usage_monitoring_request(smf_sess_t *sess);
 int smf_5gc_pfcp_send_qos_monitoring_request(smf_sess_t *sess, smf_bearer_t *qos_flow);
+/* The changes of the rules of the MBS sessions that the PDU session joined */
+int smf_5gc_pfcp_send_mbs_individual_request(smf_sess_t *sess);
 int smf_5gc_pfcp_send_l4s_request(smf_sess_t *sess, smf_bearer_t *qos_flow);
 int smf_5gc_pfcp_send_one_qos_flow_modification_request(
         smf_bearer_t *qos_flow, ogs_sbi_stream_t *stream,

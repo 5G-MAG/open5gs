@@ -68,6 +68,12 @@ smf_bearer_t *smf_qos_flow_find_by_qfi(smf_sess_t *sess, uint8_t qfi)
     return NULL;
 }
 
+/* Used by the associations of a PDU session with MBS sessions, which no session here has */
+smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id)
+{
+    return NULL;
+}
+
 /* Decode `pkbuf` and hand back the one IE matching `id`, or NULL if absent.
  * Asserts at most one IE of a given id is present, since the ASN.1 module
  * models each IE id as appearing at most once per transfer. */

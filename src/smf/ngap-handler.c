@@ -23,6 +23,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-path.h"
+#include "mbs-individual.h"
 
 /*
  * TS 38.413 V19.1.0 clause 9.3.1.267: the NG-RAN node tells per QoS flow whether the ECN marking or congestion information reporting
@@ -272,6 +273,36 @@ static void handle_pdu_set_indicator_handover(smf_sess_t *sess, struct NGAP_Prot
     }
 }
 
+/* The MBS Support Indicator (TS 38.413 V19.4.0 clause 9.3.1.210) among the extensions of a transfer */
+static smf_ran_mbs_support_e mbs_support(const NGAP_MBS_SupportIndicator_t *indicator)
+{
+    if (!indicator)
+        return SMF_RAN_MBS_NOT_SUPPORTED;
+    return *indicator == NGAP_MBS_SupportIndicator_multicast_supported_with_reception_in_RRC_inactive ?
+        SMF_RAN_MBS_SUPPORTED_IN_RRC_INACTIVE : SMF_RAN_MBS_SUPPORTED;
+}
+
+#define MBS_SUPPORT_OF(__CONTAINER, __IE, __EXT) ({ \
+    __CONTAINER *__list = (__CONTAINER *)(__EXT); \
+    NGAP_MBS_SupportIndicator_t *__indicator = NULL; \
+    int __i; \
+    \
+    for (__i = 0; __list && __i < __list->list.count; __i++) { \
+        struct __IE *__ie = __list->list.array[__i]; \
+        \
+        if (__ie && __ie->id == NGAP_ProtocolIE_ID_id_MBS_SupportIndicator && \
+                __ie->extensionValue.present == __IE##__extensionValue_PR_MBS_SupportIndicator) \
+            __indicator = __ie->extensionValue.choice.MBS_SupportIndicator; \
+    } \
+    mbs_support(__indicator); \
+})
+
+static void qfi_list_add(smf_mbs_qfi_list_t *list, long qfi)
+{
+    if (list->num < OGS_ARRAY_SIZE(list->qfi))
+        list->qfi[list->num++] = qfi;
+}
+
 int ngap_handle_pdu_session_resource_setup_response_transfer(
         smf_sess_t *sess, ogs_sbi_stream_t *stream, ogs_pkbuf_t *pkbuf)
 {
@@ -285,6 +316,7 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
 
     bool far_update = false;
     int num_of_qos_flow_modified = 0;
+    smf_mbs_qfi_list_t accepted_qfi = { 0 };
 
     NGAP_PDUSessionResourceSetupResponseTransfer_t message;
 
@@ -437,6 +469,7 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
             associatedQosFlowItem = OGS_ASN_LIST_GET(associatedQosFlowList, i);
 
             if (associatedQosFlowItem) {
+                qfi_list_add(&accepted_qfi, associatedQosFlowItem->qosFlowIdentifier);
                 qos_flow = smf_qos_flow_find_by_qfi(
                         sess, associatedQosFlowItem->qosFlowIdentifier);
 
@@ -465,6 +498,9 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
         /* TS 29.512 V19.7.0 clause 4.2.4.14: the rules that the PCF asked to be told about, with the alternative set that the NG-RAN fulfils */
         if (num_of_set_up)
             smf_sbi_send_smpolicycontrol_rule_report(sess, true, set_up, num_of_set_up);
+
+        smf_mbs_individual_ran_setup(sess, MBS_SUPPORT_OF(NGAP_ProtocolExtensionContainer_14713P315_t,
+                    NGAP_PDUSessionResourceSetupResponseTransfer_ExtIEs, message.iE_Extensions), &accepted_qfi);
     }
 
     /*
@@ -567,6 +603,7 @@ int ngap_handle_pdu_session_resource_setup_response_transfer(
             } else {
                 ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
             }
+            smf_mbs_individual_update(sess);
         }
 #endif
     }
@@ -846,9 +883,11 @@ int ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(
             message.cause->present, (int)message.cause->choice.radioNetwork);
 
     smf_mbs_joins_answered_by_ran(sess->id, false);
+    smf_mbs_individual_ran_refused(sess);
 
     if (sess->pti_awaiting_ran == OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED) {
         ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+        smf_mbs_individual_update(sess);
         goto cleanup;
     }
 
@@ -857,6 +896,7 @@ int ngap_handle_pdu_session_resource_modify_unsuccessful_transfer(
     n1smbuf = gsm_build_pdu_session_modification_reject(sess, OGS_5GSM_CAUSE_REQUEST_REJECTED_UNSPECIFIED);
     ogs_assert(n1smbuf);
     smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream, n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
+    smf_mbs_individual_update(sess);
 
 cleanup:
     ogs_asn_free(&asn_DEF_NGAP_PDUSessionResourceModifyUnsuccessfulTransfer, &message);
@@ -869,6 +909,7 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
     smf_ue_t *smf_ue = NULL;
     smf_bearer_t *qos_flow = NULL;
     int rv, i;
+    smf_mbs_qfi_list_t accepted_qfi = { 0 }, failed_qfi = { 0 };
 
     ogs_pfcp_far_t *dl_far = NULL;
 
@@ -930,6 +971,8 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
                     message.qosFlowFailedToAddOrModifyList, i);
 
             if (item)
+                qfi_list_add(&failed_qfi, item->qosFlowIdentifier);
+            if (item)
                 failed[num_of_failed] = smf_qos_flow_find_by_qfi(
                         sess, item->qosFlowIdentifier);
             if (item && failed[num_of_failed])
@@ -941,11 +984,21 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
     }
 
     qosFlowAddOrModifyResponseList = message.qosFlowAddOrModifyResponseList;
+    for (i = 0; qosFlowAddOrModifyResponseList && i < OGS_ASN_LIST_COUNT(qosFlowAddOrModifyResponseList); i++) {
+        NGAP_QosFlowAddOrModifyResponseItem_t *item = OGS_ASN_LIST_GET(qosFlowAddOrModifyResponseList, i);
+
+        if (item)
+            qfi_list_add(&accepted_qfi, item->qosFlowIdentifier);
+    }
+    smf_mbs_individual_ran_modified(sess, MBS_SUPPORT_OF(NGAP_ProtocolExtensionContainer_14713P291_t,
+                NGAP_PDUSessionResourceModifyResponseTransfer_ExtIEs, message.iE_Extensions), &accepted_qfi, &failed_qfi);
+
     if (!qosFlowAddOrModifyResponseList) {
         /* QosFlow Release */
         rv = OGS_OK;
 
         ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+        smf_mbs_individual_update(sess);
 
         goto cleanup;
     }
@@ -985,13 +1038,19 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
     }
 
     if (ogs_list_count(&sess->qos_flow_to_modify_list) == 0) {
+        bool associated = false;
+
+        for (i = 0; i < accepted_qfi.num; i++)
+            associated |= smf_mbs_assoc_flow_find_by_qfi(sess, accepted_qfi.qfi[i]) != NULL;
         /*
          * Late response: the QoS flows were released after the request
          * was sent, nothing is left to activate. Not an error of the session.
          */
-        ogs_warn("[%s:%d] The QoS flows of the response no longer exist",
-                smf_ue->supi, sess->psi);
+        if (!associated)
+            ogs_warn("[%s:%d] The QoS flows of the response no longer exist",
+                    smf_ue->supi, sess->psi);
         ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+        smf_mbs_individual_update(sess);
         rv = OGS_OK;
         goto cleanup;
     }
@@ -1014,6 +1073,7 @@ int ngap_handle_pdu_session_resource_modify_response_transfer(
             smf_5gc_pfcp_send_qos_flow_list_modification_request(
                 sess, stream,
                 OGS_PFCP_MODIFY_DL_ONLY|OGS_PFCP_MODIFY_ACTIVATE, 0));
+    smf_mbs_individual_update(sess);
 
     rv = OGS_OK;
 
@@ -1035,6 +1095,7 @@ int ngap_handle_path_switch_request_transfer(
 
     bool far_update = false;
     int num_of_qos_flow_modified = 0;
+    smf_mbs_qfi_list_t accepted_qfi = { 0 };
 
     NGAP_PathSwitchRequestTransfer_t message;
 
@@ -1155,6 +1216,9 @@ int ngap_handle_path_switch_request_transfer(
         for (i = 0; i < OGS_ASN_LIST_COUNT(qosFlowAcceptedList); i++) {
             acceptedQosFlowItem = OGS_ASN_LIST_GET(qosFlowAcceptedList, i);
             if (acceptedQosFlowItem) {
+                qfi_list_add(&accepted_qfi, acceptedQosFlowItem->qosFlowIdentifier);
+            }
+            if (acceptedQosFlowItem) {
                 smf_bearer_t *qos_flow = smf_qos_flow_find_by_qfi(
                         sess, acceptedQosFlowItem->qosFlowIdentifier);
 
@@ -1177,6 +1241,9 @@ int ngap_handle_path_switch_request_transfer(
             }
         }
     }
+
+    smf_mbs_individual_path_switched(sess, MBS_SUPPORT_OF(NGAP_ProtocolExtensionContainer_14713P267_t,
+                NGAP_PathSwitchRequestTransfer_ExtIEs, message.iE_Extensions), &accepted_qfi);
 
     /* See issue #4413 - same guard as in setup_response_transfer */
     if (far_update && num_of_qos_flow_modified == 0) {
@@ -1239,6 +1306,7 @@ int ngap_handle_path_switch_request_transfer(
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
             smf_mbs_send_area_session_changes(sess);
+            smf_mbs_individual_update(sess);
         }
     }
 
@@ -1307,6 +1375,7 @@ int ngap_handle_handover_request_ack(
     smf_bearer_t *qos_flow = NULL;
     int rv, i;
     ogs_ip_t remote_dl_ip;
+    smf_mbs_qfi_list_t accepted_qfi = { 0 };
 
     NGAP_HandoverRequestAcknowledgeTransfer_t message;
 
@@ -1414,6 +1483,9 @@ int ngap_handle_handover_request_ack(
             qosFlowSetupResponseItem =
                 OGS_ASN_LIST_GET(qosFlowSetupResponseList, i);
             if (qosFlowSetupResponseItem) {
+                qfi_list_add(&accepted_qfi, qosFlowSetupResponseItem->qosFlowIdentifier);
+            }
+            if (qosFlowSetupResponseItem) {
                 smf_bearer_t *qos_flow = smf_qos_flow_find_by_qfi(
                         sess, qosFlowSetupResponseItem->qosFlowIdentifier);
 
@@ -1426,6 +1498,9 @@ int ngap_handle_handover_request_ack(
             }
         }
     }
+
+    smf_mbs_individual_handover_prepared(sess, MBS_SUPPORT_OF(NGAP_ProtocolExtensionContainer_14713P144_t,
+                NGAP_HandoverRequestAcknowledgeTransfer_ExtIEs, message.iE_Extensions), &accepted_qfi);
 
     dLForwardingUP_TNLInformation = message.dLForwardingUP_TNLInformation;
     if (dLForwardingUP_TNLInformation) {

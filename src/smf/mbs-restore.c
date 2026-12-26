@@ -20,6 +20,7 @@
 #include "context.h"
 #include "mbs-restore.h"
 #include "mbs-n3mb.h"
+#include "mbs-n19mb.h"
 #include "sbi-path.h"
 #include "event.h"
 #include "mbs-subsc.h"
@@ -697,6 +698,7 @@ int smf_mbs_sess_take_error_indication(smf_mbs_sess_t *mbs_sess, const ogs_ip_t 
     ogs_warn("MBS session mbsSessionRef[%s]: GTP-U Error Indication from [%s]%s, which has no DL tunnel TEID[0x%x] any more",
             mbs_sess->mbs_session_ref, nodes[0].ran_id, count > 1 ? " and others" : "", teid);
     remove_tunnels(mbs_sess, nodes, count);
+    smf_mbs_n19mb_lost(mbs_sess, addr, teid);
 
     if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0) {
         /* TS 23.527 V19.5.0 clause 8.3.2.3: "The MB-SMF sends Namf_MBSBroadcast_ContextUpdate Request message to the AMF to

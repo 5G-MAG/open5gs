@@ -19,6 +19,7 @@
 
 #include "mbs-activity.h"
 #include "mbs-chf.h"
+#include "mbs-individual.h"
 #include "mbs-n3mb.h"
 #include "mbs-subsc-context.h"
 #include "n4mb-build.h"
@@ -106,6 +107,8 @@ void smf_mbs_sess_set_activity_status(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_sess
      * unreachable AMF cannot delay this Update response */
     if (activation_started)
         smf_mbs_activate_joined_ues(mbs_sess);
+    if (activation_started || deactivation_started)
+        smf_mbs_individual_session_changed(mbs_sess);
 }
 
 /* === By the traffic === */

@@ -23,6 +23,7 @@
 #include "mbs-chf.h"
 #include "mbs-n3mb.h"
 #include "nmbsmf-handler.h"
+#include "mbs-individual.h"
 
 /* Converts PFCP "Usage Report" "Report Trigger" bitmask to Gy "Reporting-Reason" AVP enum value.
  * PFCP: 3GPP TS 29.244 sec 8.2.41
@@ -320,6 +321,8 @@ static void sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
         /* a usage query that is not answered is reported to the PCF as no usage (TS 29.512 V19.7.0 clause 4.2.4.10.1) */
         if (xact->modify_flags & OGS_PFCP_MODIFY_USAGE_MONITORING)
             smf_um_report_unanswered_queries(sess);
+        if (xact->modify_flags & OGS_PFCP_MODIFY_MBS_INDIVIDUAL)
+            smf_mbs_individual_n4_answered(sess, xact->xid, false);
         if (stream) {
             smf_sbi_send_sm_context_update_error_log(
                 stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, strerror, NULL);
@@ -647,7 +650,9 @@ int smf_5gc_pfcp_send_all_pdr_modification_request(
 
     ogs_list_init(&sess->pdr_to_modify_list);
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr)
-        ogs_list_add(&sess->pdr_to_modify_list, &pdr->to_modify_node);
+        /* a PDR of an MBS session has the FAR of the default QoS flow */
+        if (!pdr->mbs.presence)
+            ogs_list_add(&sess->pdr_to_modify_list, &pdr->to_modify_node);
 
     rv = smf_pfcp_send_modify_list(
             sess, smf_n4_build_pdr_to_modify_list, xact, duration);
@@ -779,6 +784,44 @@ int smf_5gc_pfcp_send_l4s_request(smf_sess_t *sess, smf_bearer_t *qos_flow)
     xact->data = OGS_UINT_TO_POINTER(qos_flow->id);
 
     rv = smf_pfcp_send_modify_list(sess, smf_n4_build_l4s_request, xact, 0);
+    ogs_expect(rv == OGS_OK);
+
+    return rv;
+}
+
+int smf_5gc_pfcp_send_mbs_individual_request(smf_sess_t *sess)
+{
+    ogs_pfcp_xact_t *xact = NULL;
+    ogs_pfcp_header_t h;
+    ogs_pkbuf_t *n4buf = NULL;
+    int rv;
+
+    ogs_assert(sess);
+
+    xact = ogs_pfcp_xact_local_create(
+            sess->pfcp_node, sess_5gc_timeout, OGS_UINT_TO_POINTER(sess->id));
+    if (!xact) {
+        ogs_error("ogs_pfcp_xact_local_create() failed");
+        return OGS_ERROR;
+    }
+    xact->local_seid = sess->smf_n4_seid;
+    xact->modify_flags = OGS_PFCP_MODIFY_MBS_INDIVIDUAL;
+
+    memset(&h, 0, sizeof(ogs_pfcp_header_t));
+    h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
+    h.seid = sess->upf_n4_seid;
+    n4buf = smf_mbs_individual_build_n4_request(h.type, sess, xact);
+    if (!n4buf) {
+        /* there is nothing to ask for */
+        ogs_pfcp_xact_delete(xact);
+        return OGS_OK;
+    }
+    rv = ogs_pfcp_xact_update_tx(xact, &h, n4buf);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_pfcp_xact_update_tx() failed");
+        return OGS_ERROR;
+    }
+    rv = ogs_pfcp_xact_commit(xact);
     ogs_expect(rv == OGS_OK);
 
     return rv;

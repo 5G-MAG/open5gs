@@ -38,6 +38,7 @@
 #include "mbs-n3mb.h"
 #include "mbs-tmgi.h"
 #include "namf-handler.h"
+#include "mbs-individual.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -1832,6 +1833,9 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
         if (area || flows)
             smf_mbs_context_report(mbs_sess, (area ? SMF_MBS_CONTEXT_EVENT(SERVICE_AREA_INFO) : 0) |
                     (flows ? SMF_MBS_CONTEXT_EVENT(QOS_INFO) : 0), &update->flow_change);
+        /* the associated QoS flows of the PDU sessions have the QoS of the MBS QoS flows */
+        if (flows)
+            smf_mbs_individual_session_changed(mbs_sess);
     }
 }
 

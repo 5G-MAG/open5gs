@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "n4-build.h"
+#include "mbs-individual.h"
 
 ogs_pkbuf_t *smf_n4_build_session_establishment_request(
         uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact)
@@ -31,6 +32,7 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_qer_t *qer = NULL;
+    ogs_pfcp_mbs_n4_control_information_t mbs_control[OGS_PFCP_MAX_MBS_SESSION_N4];
     int i, rv;
 
     ogs_pfcp_node_id_t node_id;
@@ -81,6 +83,9 @@ ogs_pkbuf_t *smf_n4_build_session_establishment_request(
     req->cp_f_seid.len = len;
 
     ogs_pfcp_pdrbuf_init();
+
+    /* MBS Session N4 Control Information */
+    smf_mbs_individual_restore_n4(sess, req->mbs_session_n4_control_information, mbs_control);
 
     /* Create PDR */
     i = 0;

@@ -27,6 +27,7 @@
 #include "mbs-restore.h"
 #include "namf-build.h"
 #include "mbs-subsc.h"
+#include "mbs-n19mb.h"
 
 static void pfcp_restoration(ogs_pfcp_node_t *node);
 static void pfcp_mbs_restoration(ogs_pfcp_node_t *node);
@@ -573,6 +574,8 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
 
     char buf1[OGS_ADDRSTRLEN];
     char buf2[OGS_ADDRSTRLEN];
+
+    smf_mbs_n19mb_forget(NULL, node);
 
     ogs_list_for_each(&smf_self()->smf_ue_list, smf_ue) {
         smf_sess_t *sess = NULL;

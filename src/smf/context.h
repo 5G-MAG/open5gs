@@ -234,6 +234,10 @@ typedef struct smf_context_s {
      * MBS session the PCF denies (`failureAction`). Off unless configured. */
     bool mbs_pcf_enabled;
     smf_mbs_pcf_failure_action_e mbs_pcf_failure_action;
+    /* Whether the SMF prepares 5GC Individual MBS traffic delivery for the UEs that join a multicast MBS session, and by which
+     * transport the UPF gets the data over N19mb (smf.yaml `mbsIndividualDelivery`). Off unless configured. */
+    bool mbs_individual_delivery;
+    bool mbs_n19mb_multicast;
     /* TEST-ONLY, NON-STANDARD BRIDGE (smf.yaml test_only_mbs_join.tmgi). See
      * src/smf/test-only-mbs-join.h's own top-of-file comment for what this
      * is, why it exists, and why it MUST NOT be used outside
@@ -441,6 +445,14 @@ typedef struct smf_bearer_s {
 } smf_bearer_t;
 
 #define SMF_SESS(pfcp_sess) ogs_container_of(pfcp_sess, smf_sess_t, pfcp)
+/* What the NG-RAN node that serves a PDU session said of MBS (MBS Support Indicator, TS 38.413 V19.4.0 clause 9.3.1.210) */
+typedef enum smf_ran_mbs_support_e {
+    SMF_RAN_MBS_UNKNOWN = 0,
+    SMF_RAN_MBS_NOT_SUPPORTED,
+    SMF_RAN_MBS_SUPPORTED,
+    SMF_RAN_MBS_SUPPORTED_IN_RRC_INACTIVE,
+} smf_ran_mbs_support_e;
+
 typedef struct smf_sess_s {
     ogs_sbi_object_t sbi;
     ogs_pool_id_t id;
@@ -830,6 +842,9 @@ typedef struct smf_sess_s {
         /* what the target NG-RAN node said of PDU Set based Handling in the Handover Request Acknowledge: applied when the handover completes */
         bool pdu_set_known;
         bool pdu_set_ran_supported;
+        /* and what it said of MBS */
+        bool mbs_support_known;
+        smf_ran_mbs_support_e ran_mbs_support;
         bool data_forwarding_not_possible;
         bool indirect_data_forwarding;
 
@@ -872,6 +887,12 @@ typedef struct smf_sess_s {
     ogs_list_t      mbs_removal_list;
     /* a joined MBS session is now the one of another Area Session ID, which the NG-RAN of the active user plane was not told */
     bool            mbs_area_session_changed;
+    /* 5GC Individual MBS traffic delivery (mbs-individual.h): what the NG-RAN node that serves the PDU session said of MBS, the
+     * associated QoS flows of the MBS sessions it joined (list of smf_mbs_assoc_t), and whether the UPF goes on until the NG-RAN
+     * node answers the MBS sessions that it was sent */
+    smf_ran_mbs_support_e ran_mbs_support;
+    ogs_list_t      mbs_assoc_list;
+    bool            mbs_individual_until_ran_answers;
     bool            binding_install_deferred; /* a decision that removed and created flows: the creations follow the removal */
 
     ogs_gtp_node_t  *gnode;
@@ -1055,6 +1076,18 @@ typedef struct smf_mbs_dl_tunnel_s {
     bool n19mb;                 /* the N19mb DL tunnel of a UPF, which ran_id names, and not one of an NG-RAN node */
 } smf_mbs_dl_tunnel_t;
 
+/* The N19mb DL tunnel of a UPF that delivers a multicast MBS session to PDU sessions of this SMF (TS 29.244 V19.6.0 clause
+ * 5.34.3.2) */
+typedef struct smf_mbs_n19mb_s {
+    ogs_lnode_t lnode;
+
+    ogs_pfcp_node_t *upf;       /* only to compare */
+    ogs_pfcp_f_teid_t f_teid;   /* the TEID in host byte order */
+    int f_teid_len;
+    bool forgotten;             /* the UPF may not have it: no PDU session is given it */
+    bool told;                  /* the MB-SMF has it: without it, no PDU session is given it either */
+} smf_mbs_n19mb_t;
+
 /* The most AMF instances of one multicast MBS session that are sent a request at once */
 #define SMF_MBS_MAX_SHARED_AMFS 16
 
@@ -1146,6 +1179,9 @@ typedef struct smf_mbs_sess_s {
     /* the N3mb DL tunnels the NG-RANs gave (unicast transport between the MB-UPF and the NG-RAN) */
     ogs_list_t dl_tunnel_list;
     uint16_t next_dl_tunnel_id;
+
+    /* the N19mb DL tunnels of the UPFs of the PDU sessions (list of smf_mbs_n19mb_t, mbs-n19mb.h) */
+    ogs_list_t n19mb_list;
 
     // Multicast specific
     OpenAPI_mbs_session_activity_status_e activity_status;
@@ -1340,6 +1376,8 @@ smf_sess_t *smf_sess_find_by_ipv6(uint32_t *addr6);
 smf_sess_t *smf_sess_find_by_paging_n1n2message_location(
         char *n1n2message_location);
 
+/* Another QoS flow leaves the PDRs that a handover may need: the rules of the MBS sessions are in the same PFCP session */
+bool smf_sess_has_pdrs_for_qos_flow(smf_sess_t *sess);
 void smf_sess_create_indirect_data_forwarding(smf_sess_t *sess);
 bool smf_sess_have_indirect_data_forwarding(smf_sess_t *sess);
 void smf_sess_delete_indirect_data_forwarding(smf_sess_t *sess);
@@ -1440,6 +1478,9 @@ bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_a
 /* The configuration smf.mbsAcceptForeignTmgi: "true" or "false"; false is returned, and the setting left, for any other
  * text. */
 bool smf_mbs_foreign_tmgi_configure(const char *value);
+/* The configuration smf.mbsIndividualDelivery: \p enabled "true" or "false", \p n19mb_transport "unicast" or "multicast",
+ * either NULL when it is absent. Returns false, and the setting stays, for anything else or for a transport without enabled. */
+bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19mb_transport);
 bool smf_mbs_accepts_foreign_tmgi(void);
 bool smf_mbs_tmgi_validity_configure(const char *value);
 int smf_mbs_tmgi_validity(void);

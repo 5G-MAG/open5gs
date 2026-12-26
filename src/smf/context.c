@@ -30,6 +30,8 @@
 #include "mbs-pcf.h"
 #include "mbs-update.h"
 #include "mbs-join.h"
+#include "mbs-assoc.h"
+#include "mbs-n19mb.h"
 #include "mbs-nas.h"
 #include "mbs-nrf.h"
 #include "mbs-upf.h"
@@ -1283,6 +1285,30 @@ int smf_context_parse_config(void)
                         ogs_error("`smf.mbsPolicyControl` [enabled: %s, failureAction: %s] is not acceptable: "
                                 "enabled is true or false; with true, failureAction is reject or allow",
                                 enabled ? enabled : "", failure_action ? failure_action : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsIndividualDelivery")) {
+                    /* TS 23.247 V19.3.0 clause 7.2.1.3: “Based on operator policy, the SMF may prepare for 5GC Individual MBS traffic delivery fall-back.” */
+                    ogs_yaml_iter_t individual_iter;
+                    const char *enabled = NULL, *transport = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &individual_iter);
+                    while (ogs_yaml_iter_next(&individual_iter)) {
+                        const char *individual_key = ogs_yaml_iter_key(&individual_iter);
+                        ogs_assert(individual_key);
+                        if (!strcmp(individual_key, "enabled")) {
+                            enabled = ogs_yaml_iter_value(&individual_iter);
+                        } else if (!strcmp(individual_key, "n19mbTransport")) {
+                            transport = ogs_yaml_iter_value(&individual_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsIndividualDelivery.%s`", individual_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!smf_mbs_individual_delivery_configure(enabled, transport)) {
+                        ogs_error("`smf.mbsIndividualDelivery` [enabled: %s, n19mbTransport: %s] is not acceptable: "
+                                "enabled is true or false; with true, n19mbTransport is unicast or multicast",
+                                enabled ? enabled : "", transport ? transport : "");
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsCharging")) {
@@ -2573,6 +2599,7 @@ void smf_sess_remove(smf_sess_t *sess)
     smf_mbs_leave_all(sess->id);
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
+    smf_mbs_assoc_remove_all(sess);
 
     for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
         OGS_PCC_RULE_FREE(&sess->policy.pcc_rule[i]);
@@ -3074,6 +3101,18 @@ smf_bearer_t *smf_vcn_tunnel_add(smf_sess_t *sess)
     ogs_list_add(&sess->bearer_list, qos_flow);
 
     return qos_flow;
+}
+
+bool smf_sess_has_pdrs_for_qos_flow(smf_sess_t *sess)
+{
+    int needed = 2;
+
+    ogs_assert(sess);
+
+    /* the indirect data forwarding of a handover takes one for each QoS flow */
+    if (!smf_sess_have_indirect_data_forwarding(sess))
+        needed += ogs_list_count(&sess->bearer_list) + 1;
+    return ogs_pool_avail(&sess->pfcp.pdr_id_pool) >= needed;
 }
 
 void smf_sess_create_indirect_data_forwarding(smf_sess_t *sess)
@@ -4612,6 +4651,19 @@ ogs_tmgi_t *smf_tmgi_add_foreign(const ogs_tmgi_t *received, bool *invalid)
     return tmgi;
 }
 
+bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19mb_transport)
+{
+    bool on = enabled && !strcmp(enabled, "true");
+
+    if (enabled && !on && strcmp(enabled, "false"))
+        return false;
+    if (n19mb_transport && (!on || (strcmp(n19mb_transport, "unicast") && strcmp(n19mb_transport, "multicast"))))
+        return false;
+    self.mbs_individual_delivery = on;
+    self.mbs_n19mb_multicast = n19mb_transport && !strcmp(n19mb_transport, "multicast");
+    return true;
+}
+
 bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_action)
 {
     bool on = false;
@@ -5294,6 +5346,7 @@ static bool mbs_sess_joins_follow_location(smf_sess_t *sess)
                 sess->psi, mbs_sess->index, part->area_session_id, mbs_sess->area_session_id);
         smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
         smf_mbs_sess_add_joined_ue(part, sess->id);
+        smf_mbs_assoc_move(sess, mbs_sess, part);
         moved = true;
     }
 
@@ -5338,6 +5391,7 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
     // TS 23.247 cl.7.2.1.3 join-state tracking (mbs-join.h) -- empty until a UE joins.
     ogs_list_init(&smf_mbs_sess->joined_sess_list);
     ogs_list_init(&smf_mbs_sess->shared_node_list);
+    ogs_list_init(&smf_mbs_sess->n19mb_list);
 
     // Set mbsSessionRef
     smf_mbs_sess->mbs_session_ref = ogs_msprintf("%d", smf_mbs_sess->index);
@@ -5369,6 +5423,7 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 
     /* the subscriptions of the session end with it */
     smf_mbs_subsc_remove_all(smf_mbs_sess);
+    smf_mbs_n19mb_remove_all(smf_mbs_sess);
 
     if (smf_mbs_sess->mbs_session_ref)
         ogs_free(smf_mbs_sess->mbs_session_ref);

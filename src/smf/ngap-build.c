@@ -20,6 +20,7 @@
 #include "ngap-build.h"
 #include "mbs-nas.h"
 #include "mbs-join.h"
+#include "mbs-assoc.h"
 
 /**
  * Fill common QoS flow level parameters: 5QI, ARP, and optional GBR/MBR.
@@ -349,6 +350,155 @@ static void l4s_modify_item_ext(NGAP_QosFlowAddOrModifyRequestItem_t *item, smf_
     item->iE_Extensions = (struct NGAP_ProtocolExtensionContainer *)container;
 }
 
+static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const smf_mbs_qos_flow_t *qos_flow);
+
+/* The Associated Unicast QoS Flow Identifier of a QoS flow of an MBS session (TS 38.413 V19.4.0 clause 9.3.1.211) */
+static void associated_qos_flow_setup_add(NGAP_MBSSessionSetupRequestItem_t *item, const smf_mbs_assoc_flow_t *flow)
+{
+    NGAP_AssociatedMBSQosFlowSetupRequestItem_t *flow_item = NULL;
+
+    if (!item->associatedMBSQosFlowSetupRequestList) {
+        item->associatedMBSQosFlowSetupRequestList = CALLOC(1, sizeof(*item->associatedMBSQosFlowSetupRequestList));
+        ogs_assert(item->associatedMBSQosFlowSetupRequestList);
+    }
+    flow_item = CALLOC(1, sizeof(*flow_item));
+    ogs_assert(flow_item);
+    flow_item->mBS_QosFlowIdentifier = flow->mbs.qfi;
+    flow_item->associatedUnicastQosFlowIdentifier = flow->qfi;
+    ASN_SEQUENCE_ADD(&item->associatedMBSQosFlowSetupRequestList->list, flow_item);
+}
+
+/* The same in the clause 9.3.1.212 */
+static void associated_qos_flow_setup_or_modify_add(
+        NGAP_MBSSessionSetuporModifyRequestItem_t *item, const smf_mbs_assoc_flow_t *flow)
+{
+    NGAP_AssociatedMBSQosFlowSetuporModifyRequestItem_t *flow_item = NULL;
+
+    if (!item->associatedMBSQosFlowSetuporModifyRequestList) {
+        item->associatedMBSQosFlowSetuporModifyRequestList =
+            CALLOC(1, sizeof(*item->associatedMBSQosFlowSetuporModifyRequestList));
+        ogs_assert(item->associatedMBSQosFlowSetuporModifyRequestList);
+    }
+    flow_item = CALLOC(1, sizeof(*flow_item));
+    ogs_assert(flow_item);
+    flow_item->mBS_QosFlowIdentifier = flow->mbs.qfi;
+    flow_item->associatedUnicastQosFlowIdentifier = flow->qfi;
+    ASN_SEQUENCE_ADD(&item->associatedMBSQosFlowSetuporModifyRequestList->list, flow_item);
+}
+
+static void qos_flow_with_cause_add(NGAP_QosFlowListWithCause_t *list, uint8_t qfi)
+{
+    NGAP_QosFlowWithCauseItem_t *item = CALLOC(1, sizeof(*item));
+
+    ogs_assert(item);
+    ASN_SEQUENCE_ADD(&list->list, item);
+    item->qosFlowIdentifier = qfi;
+    item->cause = CALLOC(1, sizeof(*item->cause));
+    ogs_assert(item->cause);
+    item->cause->present = NGAP_Cause_PR_nas;
+    item->cause->choice.nas = NGAP_CauseNas_normal_release;
+}
+
+/* The associated QoS flows of the MBS sessions in the QoS Flow Setup Request List: “If the MBS is not supported by NG-RAN, the accepted
+ * unicast QoS flow is included in the N2 SM information.” (TS 23.247 V19.3.0 clause 7.2.1.3). A node with MBS allocates no
+ * resources for them. */
+static void associated_qos_flows_setup_add(NGAP_QosFlowSetupRequestList_t *list, smf_sess_t *sess)
+{
+    smf_mbs_assoc_t *assoc = NULL;
+
+    ogs_list_for_each(&sess->mbs_assoc_list, assoc) {
+        smf_mbs_assoc_flow_t *flow = NULL;
+
+        ogs_list_for_each(&assoc->flow_list, flow) {
+            NGAP_QosFlowSetupRequestItem_t *item = NULL;
+
+            if (!flow->in_setup_request)
+                continue;
+            item = CALLOC(1, sizeof(*item));
+            ogs_assert(item);
+            ASN_SEQUENCE_ADD(&list->list, item);
+            item->qosFlowIdentifier = flow->qfi;
+            item->qosFlowLevelQosParameters = mbs_qos_flow_level_qos_parameters(&flow->mbs);
+        }
+    }
+}
+
+/* Those that the MBS sessions of a list bring to the NG-RAN node, or whose QoS has changed. \p list is NULL when the message
+ * has no QoS Flow Add or Modify Request List yet. */
+static void associated_qos_flows_add_or_modify(NGAP_PDUSessionResourceModifyRequestTransfer_t *message,
+        smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list, NGAP_QosFlowAddOrModifyRequestList_t *list)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    if (!mbs_nas_session_info_list)
+        return;
+    ogs_list_for_each(mbs_nas_session_info_list, info) {
+        smf_mbs_assoc_t *assoc = smf_mbs_assoc_find_by_info(sess, info);
+        smf_mbs_assoc_flow_t *flow = NULL;
+
+        if (!assoc)
+            continue;
+        ogs_list_for_each(&assoc->flow_list, flow) {
+            NGAP_QosFlowAddOrModifyRequestItem_t *item = NULL;
+
+            if (!smf_mbs_assoc_flow_to_add_in_ran(sess, assoc, flow))
+                continue;
+            if (!list) {
+                NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = CALLOC(1, sizeof(*ie));
+
+                ogs_assert(ie);
+                ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+                ie->id = NGAP_ProtocolIE_ID_id_QosFlowAddOrModifyRequestList;
+                ie->criticality = NGAP_Criticality_reject;
+                ie->value.present = NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_QosFlowAddOrModifyRequestList;
+                list = CALLOC(1, sizeof(*list));
+                ogs_assert(list);
+                ie->value.choice.QosFlowAddOrModifyRequestList = list;
+            }
+            item = CALLOC(1, sizeof(*item));
+            ogs_assert(item);
+            ASN_SEQUENCE_ADD(&list->list, item);
+            item->qosFlowIdentifier = flow->qfi;
+            item->qosFlowLevelQosParameters = mbs_qos_flow_level_qos_parameters(&flow->mbs);
+        }
+    }
+}
+
+/* Those that the MBS sessions of a list take from the NG-RAN node. \p list is NULL when the message has no QoS Flow To Release
+ * List yet. */
+static void associated_qos_flows_release(NGAP_PDUSessionResourceModifyRequestTransfer_t *message,
+        smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list, NGAP_QosFlowListWithCause_t *list)
+{
+    smf_mbs_nas_session_info_t *info = NULL;
+
+    if (!mbs_nas_session_info_list)
+        return;
+    ogs_list_for_each(mbs_nas_session_info_list, info) {
+        smf_mbs_assoc_t *assoc = smf_mbs_assoc_find_by_info(sess, info);
+        smf_mbs_assoc_flow_t *flow = NULL;
+
+        if (!assoc)
+            continue;
+        ogs_list_for_each(&assoc->flow_list, flow) {
+            if (!smf_mbs_assoc_flow_to_release_in_ran(sess, assoc, flow))
+                continue;
+            if (!list) {
+                NGAP_PDUSessionResourceModifyRequestTransferIEs_t *ie = CALLOC(1, sizeof(*ie));
+
+                ogs_assert(ie);
+                ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+                ie->id = NGAP_ProtocolIE_ID_id_QosFlowToReleaseList;
+                ie->criticality = NGAP_Criticality_reject;
+                ie->value.present = NGAP_PDUSessionResourceModifyRequestTransferIEs__value_PR_QosFlowListWithCause;
+                list = CALLOC(1, sizeof(*list));
+                ogs_assert(list);
+                ie->value.choice.QosFlowListWithCause = list;
+            }
+            qos_flow_with_cause_add(list, flow->qfi);
+        }
+    }
+}
+
 /* TS 23.247 V19.3.0 clause 7.2.8: "When the service request procedure is executed, the SMF provides the MBS session
  * information indicating that the UE joined the MBS session to the NG-RAN within N2 SM container for the associated PDU
  * Session." The MBS Session Setup Request List (TS 38.413 V19.4.0 clause 9.3.1.211) names the MBS sessions that the PDU
@@ -361,6 +511,8 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
         NGAP_MBSSessionSetupRequestItem_t *item = NULL;
+        smf_mbs_assoc_t *assoc = NULL;
+        smf_mbs_assoc_flow_t *flow = NULL;
 
         if (!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id))
             continue;
@@ -395,6 +547,12 @@ static void joined_mbs_sessions_add(NGAP_PDUSessionResourceSetupRequestTransfer_
             ogs_assert(item->mBS_AreaSessionID);
             *item->mBS_AreaSessionID = mbs_sess->area_session_id;
         }
+
+        assoc = smf_mbs_assoc_find(sess, mbs_sess);
+        if (assoc)
+            ogs_list_for_each(&assoc->flow_list, flow)
+                if (flow->in_setup_request)
+                    associated_qos_flow_setup_add(item, flow);
     }
 }
 
@@ -703,6 +861,9 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
             qos_flow_alt_and_pdu_set(QosFlowSetupRequestItem->qosFlowLevelQosParameters, qos_flow);
             l4s_setup_item_ext(QosFlowSetupRequestItem, qos_flow);
         }
+        smf_mbs_assoc_sync(sess);
+        smf_mbs_assoc_in_setup_request(sess);
+        associated_qos_flows_setup_add(QosFlowSetupRequestList, sess);
     }
 
     joined_mbs_sessions_add(&message, sess);
@@ -713,13 +874,14 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_setup_request_transfer(
 
 /* The MBS sessions that a Requested MBS container joins and leaves, in a PDU Session Resource Modify Request Transfer */
 static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t *message,
-        ogs_list_t *mbs_nas_session_info_list)
+        smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list)
 {
     /*
      * MBS Session Setup or Modify Request List (O, TS 38.413 clause 9.3.1.212), criticality ignore in the module ("{ ID
      * id-MBSSessionSetuporModifyRequestList CRITICALITY ignore TYPE MBSSessionSetuporModifyRequestList PRESENCE optional }").
      * The MBS Session ID of each recognized JOIN is filled, and the MBS Area Session ID of a location dependent session (TS 23.247
-     * V19.3.0 clause 7.2.4.2.1); the QoS flow mapping and the MBS assistance information have no source in this SMF yet and stay
+     * V19.3.0 clause 7.2.4.2.1). The QoS flow mapping has the associated QoS flows that the NG-RAN node does not know yet: all
+     * of them when it does not have the MBS session. The MBS assistance information has no source in this SMF yet and stays
      * absent.
      */
     if (mbs_nas_session_info_list) {
@@ -727,6 +889,8 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
         NGAP_MBSSessionSetuporModifyRequestList_t *MBSSessionSetuporModifyRequestList = NULL;
         NGAP_MBSSessionSetuporModifyRequestItem_t *MBSSessionSetuporModifyRequestItem = NULL;
         smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
+        smf_mbs_assoc_t *assoc = NULL;
+        smf_mbs_assoc_flow_t *flow = NULL;
 
         ogs_list_for_each(mbs_nas_session_info_list, mbs_nas_session_info) {
             /* mbs_sess_found (mbs-nas.h) is set by the caller's correlation step only when smf_mbs_sess_find_by_tmgi() found a
@@ -771,6 +935,23 @@ static void mbs_session_lists_add(NGAP_PDUSessionResourceModifyRequestTransfer_t
                     CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID));
                 ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID);
                 *MBSSessionSetuporModifyRequestItem->mBS_AreaSessionID = mbs_nas_session_info->area_session_id;
+            }
+
+            assoc = smf_mbs_assoc_find_by_info(sess, mbs_nas_session_info);
+            if (!assoc)
+                continue;
+            ogs_list_for_each(&assoc->flow_list, flow) {
+                if (smf_mbs_assoc_flow_to_add_in_ran(sess, assoc, flow) ||
+                        (!assoc->ran_informed && smf_mbs_assoc_flow_wanted_in_ran(sess, assoc, flow))) {
+                    associated_qos_flow_setup_or_modify_add(MBSSessionSetuporModifyRequestItem, flow);
+                } else if (flow->removing && smf_mbs_assoc_flow_to_release_in_ran(sess, assoc, flow)) {
+                    if (!MBSSessionSetuporModifyRequestItem->mBS_QosFlowToReleaseList) {
+                        MBSSessionSetuporModifyRequestItem->mBS_QosFlowToReleaseList =
+                            CALLOC(1, sizeof(*MBSSessionSetuporModifyRequestItem->mBS_QosFlowToReleaseList));
+                        ogs_assert(MBSSessionSetuporModifyRequestItem->mBS_QosFlowToReleaseList);
+                    }
+                    qos_flow_with_cause_add(MBSSessionSetuporModifyRequestItem->mBS_QosFlowToReleaseList, flow->mbs.qfi);
+                }
             }
         }
     }
@@ -991,23 +1172,31 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer(
         }
     }
 
-    mbs_session_lists_add(&message, mbs_nas_session_info_list);
+    if (!HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
+        associated_qos_flows_add_or_modify(&message, sess, mbs_nas_session_info_list, QosFlowAddOrModifyRequestList);
+        associated_qos_flows_release(&message, sess, mbs_nas_session_info_list, NULL);
+    }
+    mbs_session_lists_add(&message, sess, mbs_nas_session_info_list);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
 }
 
 ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request_transfer_mbs(
-        ogs_list_t *mbs_nas_session_info_list)
+        smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list)
 {
     NGAP_PDUSessionResourceModifyRequestTransfer_t message;
+
+    ogs_assert(sess);
 
     memset(&message, 0, sizeof(message));
     message.protocolIEs = ogs_asn_calloc_protocol_ies(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer);
     ogs_assert(message.protocolIEs);
 
-    mbs_session_lists_add(&message, mbs_nas_session_info_list);
+    associated_qos_flows_add_or_modify(&message, sess, mbs_nas_session_info_list, NULL);
+    associated_qos_flows_release(&message, sess, mbs_nas_session_info_list, NULL);
+    mbs_session_lists_add(&message, sess, mbs_nas_session_info_list);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);
@@ -1035,6 +1224,9 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
     message.protocolIEs = ogs_asn_calloc_protocol_ies(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer);
     ogs_assert(message.protocolIEs);
+
+    if (!HOME_ROUTED_ROAMING_IN_VSMF(sess))
+        associated_qos_flows_add_or_modify(&message, sess, mbs_nas_session_info_list, NULL);
 
     ie = CALLOC(1, sizeof(NGAP_PDUSessionResourceModifyRequestTransferIEs_t));
     ogs_assert(ie);
@@ -1095,7 +1287,9 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_release_request_transfer(
         }
     }
 
-    mbs_session_lists_add(&message, mbs_nas_session_info_list);
+    if (!HOME_ROUTED_ROAMING_IN_VSMF(sess))
+        associated_qos_flows_release(&message, sess, mbs_nas_session_info_list, QosFlowListWithCause);
+    mbs_session_lists_add(&message, sess, mbs_nas_session_info_list);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_PDUSessionResourceModifyRequestTransfer, &message);

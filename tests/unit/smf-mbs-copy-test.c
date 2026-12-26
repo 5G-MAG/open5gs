@@ -20,6 +20,7 @@
 #include "smf-mbs-harness.h"
 #include "mbs-join.h"
 #include "mbs-context-update.h"
+#include "mbs-n19mb.h"
 #include "nas-path.h"
 
 static const char *test_config =
@@ -504,6 +505,82 @@ static void test_the_smf_asks_for_the_delivery_to_a_upf(void)
     idle_time_passes();
 }
 
+/* What a UPF answers of its N19mb DL tunnel of the MBS session; \p teid 0: the tunnel ends */
+static void upf_says(smf_mbs_sess_t *copy, ogs_pfcp_node_t *upf, uint32_t teid, bool is_new)
+{
+    ogs_pfcp_mbs_n4_information_t info;
+
+    memset(&info, 0, sizeof(info));
+    if (teid) {
+        info.n19mb_dl_tunnel.ipv4 = 1;
+        info.n19mb_dl_tunnel.addr = inet_addr("10.20.30.40");
+        info.n19mb_dl_tunnel.teid = teid;
+        info.n19mb_dl_tunnel_len = 9;
+        info.flags.new_n19mb_dl_tunnel = is_new;
+    } else {
+        info.flags.n19mb_dl_tunnel_removal = 1;
+    }
+    forget_sent();
+    smf_mbs_n19mb_take(copy, upf, &info);
+}
+
+/* The last ContextUpdate has the action, and the F-TEID of the UPF */
+static sent_request_t *context_update_sent(const char *action, const char *f_teid)
+{
+    sent_request_t *request = find_sent("POST", MB_SMF_A "/nmbsmf-mbssession/v1/mbs-sessions/contexts/update");
+    cJSON *json = request ? sent_json(request) : NULL;
+
+    CHECK(json && jstr_is(json, "requestedAction", action) && jstr_is(json, "dlTunnelInfo", f_teid));
+    cJSON_Delete(json);
+    return request;
+}
+
+/* The N19mb DL tunnels of the UPFs of the PDU sessions: TS 23.247 V19.3.0 clause 7.2.1.3 steps 11b to 11d, and clause 7.2.2.2 for
+ * their end */
+static void test_the_tunnels_of_the_upfs_go_to_the_mb_smf(void)
+{
+#define F_TEID "VwAJAKkRIjNEChQeKA=="
+#define ANOTHER_F_TEID "VwAJAKkRIjNFChQeKA=="
+    smf_sess_t *sess = new_pdu_session("imsi-001010000000011");
+    sent_request_t *request = join_up_to_the_subscription(sess, 0xabcd0a, SEARCH_RESULT("ABCD0A"));
+    ogs_pfcp_node_t *upf = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+    smf_mbs_sess_t *copy = NULL;
+
+    answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, THE_SUBSCRIPTION, CONTEXT("ABCD0A"));
+    copy = copy_of("ABCD0A");
+    ogs_assert(copy && upf);
+
+    upf_says(copy, upf, 0x11223344, true);
+    request = context_update_sent("START", F_TEID);
+    CHECK(smf_mbs_n19mb_find(copy, upf) != NULL);
+    /* the MB-SMF refuses it: the PDU sessions ask for the tunnel again, and the MB-SMF is asked again */
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL, "{\"status\":500}");
+    CHECK(smf_mbs_n19mb_find(copy, upf) == NULL);
+    upf_says(copy, upf, 0x11223344, false);
+    request = context_update_sent("START", F_TEID);
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    CHECK(smf_mbs_n19mb_find(copy, upf) != NULL);
+    /* it has it already */
+    upf_says(copy, upf, 0x11223344, false);
+    CHECK(num_of_sent == 0);
+
+    /* the UPF has another tunnel after a restart: the first one ends */
+    smf_mbs_n19mb_forget(copy, upf);
+    CHECK(smf_mbs_n19mb_find(copy, upf) == NULL);
+    upf_says(copy, upf, 0x11223345, true);
+    CHECK(num_of_sent == 2 && sent[0].body && strstr(sent[0].body, "TERMINATE") && strstr(sent[0].body, F_TEID));
+    answer_sent(&sent[0], OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    context_update_sent("START", ANOTHER_F_TEID);
+
+    /* the last PDU session of the UPF left */
+    upf_says(copy, upf, 0, false);
+    context_update_sent("TERMINATE", ANOTHER_F_TEID);
+    CHECK(smf_mbs_n19mb_find(copy, upf) == NULL);
+    end(sess);
+}
+
 /* A UE that names the session by its source specific IP multicast address: the SMF learns its TMGI */
 static void test_join_by_ssm(void)
 {
@@ -550,6 +627,7 @@ int main(void)
     test_the_subscription_is_renewed();
     test_location_dependent_session();
     test_the_smf_asks_for_the_delivery_to_a_upf();
+    test_the_tunnels_of_the_upfs_go_to_the_mb_smf();
     test_join_by_ssm();
 
     printf("smf-mbs-copy: %d checks, %d failed\n", checks, failures);

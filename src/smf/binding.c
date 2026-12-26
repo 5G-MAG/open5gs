@@ -740,6 +740,10 @@ void smf_qos_flow_binding(smf_sess_t *sess)
                             ogs_list_count(&sess->bearer_list));
                     continue;
                 }
+                if (!smf_sess_has_pdrs_for_qos_flow(sess)) {
+                    ogs_error("No PDR is left for a QoS flow, the MBS sessions of the PDU session have them");
+                    continue;
+                }
 
                 qos_flow = smf_qos_flow_add(sess);
                 ogs_assert(qos_flow);

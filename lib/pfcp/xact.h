@@ -130,6 +130,7 @@ typedef struct ogs_pfcp_xact_s {
 #define OGS_PFCP_MODIFY_MBS_APPLY_ACTION ((uint64_t)1<<40) /* N4mb: the Apply Action of an MBS session alone, sent once more if refused */
 #define OGS_PFCP_MODIFY_MBS_SHARED_SETUP ((uint64_t)1<<41) /* N4mb: the DL tunnel of an NG-RAN node whose ContextUpdate waits for the answer */
 #define OGS_PFCP_MODIFY_MBS_SHARED_RELEASE ((uint64_t)1<<42) /* N4mb: the same, a tunnel taken away */
+#define OGS_PFCP_MODIFY_MBS_INDIVIDUAL ((uint64_t)1<<43) /* the rules of the MBS sessions of a PDU session */
 #define OGS_PFCP_MODIFY_MBS_FLOWS ((uint64_t)1<<44) /* N4mb: the QoS flows of an MBS session change */
     uint64_t        modify_flags;
 

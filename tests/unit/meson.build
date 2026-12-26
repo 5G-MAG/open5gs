@@ -35,6 +35,7 @@ testunit_unit_sources = files('''
     test-only-mbs-join-test.c
     ../../src/smf/mbs-nas.c
     ../../src/smf/mbs-join.c
+    ../../src/smf/mbs-assoc.c
     ../../src/smf/ngap-build.c
     ../../src/smf/test-only-mbs-join.c
 '''.split())
@@ -260,6 +261,18 @@ smf_n4_unit_exe = executable('smf-n4',
     dependencies : libsmf_dep)
 
 test('smf-n4', smf_n4_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_individual_unit_exe = executable('smf-individual',
+    sources : files('smf-individual-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_pfcp_xact_update_tx',
+                 '-Wl,--wrap=ogs_pfcp_xact_commit',
+                 '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id'],
+    dependencies : libsmf_dep)
+
+test('smf-individual', smf_individual_unit_exe, is_parallel : false, suite: 'unit')
 
 upf_mbs_tunnel_unit_exe = executable('upf-mbs-tunnel',
     sources : files('upf-mbs-tunnel-test.c'),

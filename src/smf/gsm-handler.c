@@ -21,6 +21,7 @@
 #include "sbi-path.h"
 #include "pfcp-path.h"
 #include "ngap-build.h"
+#include "mbs-individual.h"
 #include "namf-handler.h"
 #include "mbs-nas.h"
 #include "mbs-join.h"
@@ -678,14 +679,17 @@ void gsm_mbs_joins_and_leaves_apply(smf_sess_t *sess, ogs_list_t *mbs_list, bool
         }
     }
 
+    if (left && !joins)
+        smf_mbs_individual_prepare(sess, mbs_list);
     if (left && !joins && sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED) {
         smf_n1_n2_message_transfer_param_t param;
 
         memset(&param, 0, sizeof(param));
         param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
-        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(mbs_list);
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(sess, mbs_list);
         ogs_assert(param.n2smbuf);
         smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+        smf_mbs_individual_signalled(sess, mbs_list, false, true);
     }
 
     smf_mbs_nas_session_info_list_free(mbs_list);
@@ -759,7 +763,10 @@ void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_
     smf_sbi_send_sm_context_updated_data_n1_n2_message(sess, stream, n1smbuf,
             n2smbuf ? OpenAPI_n2_sm_info_type_PDU_RES_MOD_REQ : OpenAPI_n2_sm_info_type_NULL, n2smbuf);
 
+    if (mbs_list)
+        smf_mbs_individual_signalled(sess, mbs_list, true, n2smbuf != NULL);
     gsm_mbs_joins_and_leaves_apply(sess, mbs_list, true);
+    smf_mbs_individual_update(sess);
     activate_user_plane_for_joined(sess);
 }
 
@@ -1039,6 +1046,7 @@ int gsm_handle_pdu_session_modification_request(
             smf_sbi_send_sm_context_update_error_n1_n2_message(
                     stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                     n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
+            smf_mbs_individual_update(sess);
 
             return OGS_OK;
         }
@@ -1070,12 +1078,13 @@ int gsm_handle_pdu_session_modification_request(
             return OGS_OK;
         }
 
+        smf_mbs_individual_prepare(sess, mbs_list);
         n1smbuf = gsm_build_pdu_session_modification_command_mbs(
                 sess, &mbs_nas_session_info_list);
         ogs_assert(n1smbuf);
 
         if (mbs_joins_or_leaves_accepted(mbs_list)) {
-            n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(mbs_list);
+            n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(sess, mbs_list);
             ogs_assert(n2smbuf);
         }
         gsm_send_pdu_session_modification_command(sess, stream, n1smbuf, n2smbuf, mbs_list);
@@ -1121,6 +1130,7 @@ int gsm_handle_pdu_session_modification_request(
         smf_sbi_send_sm_context_update_error_n1_n2_message(
                 stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                 n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
+        smf_mbs_individual_update(sess);
 
         return OGS_OK;
     }
@@ -1165,6 +1175,7 @@ cleanup:
     smf_sbi_send_sm_context_update_error_n1_n2_message(
             stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
             n1smbuf, OpenAPI_n2_sm_info_type_NULL, NULL);
+    smf_mbs_individual_update(sess);
 
     /* The REJECT leaves the PDU session as it is: an error return would
      * clear it without a PDU SESSION RELEASE COMMAND (TS 24.501 6.3.3.2) */

@@ -24,6 +24,7 @@
 #include "pfcp-path.h"
 #include "local-path.h"
 #include "gsm-handler.h"
+#include "mbs-individual.h"
 #include "nudm-handler.h"
 #include "nsmf-handler.h"
 
@@ -970,6 +971,7 @@ bool smf_nsmf_handle_update_sm_context(
                 sess->pdu_set_ran_supported = sess->handover.pdu_set_ran_supported;
                 smf_pdu_set_marking_update(sess);
             }
+            smf_mbs_individual_handover_completed(sess);
 
             ogs_list_for_each(&sess->bearer_list, qos_flow) {
                 ogs_pfcp_far_t *dl_far = qos_flow->dl_far;
@@ -1024,6 +1026,7 @@ bool smf_nsmf_handle_update_sm_context(
 
             sess->handover.prepared = false;
             sess->handover.pdu_set_known = false;
+            smf_mbs_individual_handover_cancelled(sess);
 
             ogs_list_for_each(&sess->bearer_list, qos_flow) {
                 ogs_pfcp_far_t *dl_far = qos_flow->dl_far;

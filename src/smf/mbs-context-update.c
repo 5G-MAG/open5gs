@@ -18,6 +18,7 @@
  */
 
 #include "mbs-context-update.h"
+#include "mbs-n19mb.h"
 #include "mbs-n3mb.h"
 #include "mbs-sbi.h"
 #include "mbs-subsc-copy.h"
@@ -176,6 +177,8 @@ static void started(uint32_t mbs_sess_index, ogs_sbi_message_t *message, const c
 
     if (!message || (message->res_status != OGS_SBI_HTTP_STATUS_OK && message->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT)) {
         ogs_error("The MB-SMF did not take the ContextUpdate of an MBS session: [%d]", message ? message->res_status : 0);
+        if (mbs_sess)
+            smf_mbs_n19mb_refused(mbs_sess);
         return;
     }
     if (mbs_sess && rsp && rsp->ll_ssm && rsp->is_c_teid && ogs_sbi_parse_ssm(&ll_ssm, rsp->ll_ssm)) {

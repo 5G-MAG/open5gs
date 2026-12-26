@@ -29,6 +29,7 @@
 #include "gsm-handler.h"
 #include "mbs-nas.h"
 #include "namf-handler.h"
+#include "mbs-individual.h"
 
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
 {
@@ -200,7 +201,9 @@ uint8_t smf_5gc_n4_handle_session_establishment_response(
         far = pdr->far;
         ogs_assert(far);
 
-        if (pdr->src_if == OGS_PFCP_INTERFACE_CORE) {
+        if (pdr->mbs.presence) {
+            /* its F-TEID is of the MBS session */
+        } else if (pdr->src_if == OGS_PFCP_INTERFACE_CORE) {
             ogs_assert(sess->pfcp_node);
             if (sess->pfcp_node->up_function_features.ftup &&
                 pdr->f_teid_len) {
@@ -252,6 +255,8 @@ uint8_t smf_5gc_n4_handle_session_establishment_response(
     up_f_seid = rsp->up_f_seid.data;
     ogs_assert(up_f_seid);
     sess->upf_n4_seid = be64toh(up_f_seid->seid);
+
+    smf_mbs_individual_take_n4_information(sess, rsp->mbs_session_n4_information);
 
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
@@ -342,6 +347,25 @@ void smf_5gc_n4_handle_session_modification_response(
         ogs_pfcp_xact_commit(xact);
         if (rsp->cause.presence && rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
             ogs_warn("PFCP Cause [%d] : ECN marking for L4S not accepted", rsp->cause.u8);
+        return;
+    }
+
+    /* The rules of the MBS sessions that the PDU session joined */
+    if (flags & OGS_PFCP_MODIFY_MBS_INDIVIDUAL) {
+        uint32_t xid = xact->xid;
+        bool accepted = rsp->cause.presence && rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+
+        ogs_pfcp_xact_commit(xact);
+        if (!sess) {
+            ogs_error("No Context");
+            return;
+        }
+        if (accepted)
+            smf_mbs_individual_take_n4_information(sess, rsp->mbs_session_n4_information);
+        else
+            ogs_error("PFCP Cause [%d] : rules of the MBS sessions not accepted", rsp->cause.presence ? rsp->cause.u8 : 0);
+        smf_mbs_individual_n4_answered(sess, xid, accepted);
+        smf_mbs_individual_update(sess);
         return;
     }
 
@@ -911,6 +935,7 @@ void smf_5gc_n4_handle_session_modification_response(
             smf_sbi_send_sm_context_updated_data_n2smbuf(sess, stream,
                 OpenAPI_n2_sm_info_type_PATH_SWITCH_REQ_ACK, n2smbuf);
             smf_mbs_send_area_session_changes(sess);
+            smf_mbs_individual_update(sess);
         } else if (flags & OGS_PFCP_MODIFY_N2_HANDOVER) {
 
             if (smf_sess_have_indirect_data_forwarding(sess) == true) {
@@ -924,6 +949,7 @@ void smf_5gc_n4_handle_session_modification_response(
             smf_sbi_send_sm_context_updated_data_ho_state(
                     sess, stream, OpenAPI_ho_state_COMPLETED);
             smf_mbs_send_area_session_changes(sess);
+            smf_mbs_individual_update(sess);
         } else {
             if (sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATING) {
                 sess->up_cnx_state = OpenAPI_up_cnx_state_ACTIVATED;
@@ -942,6 +968,7 @@ void smf_5gc_n4_handle_session_modification_response(
                 ogs_expect(r == OGS_OK);
                 ogs_assert(r != OGS_ERROR);
             }
+            smf_mbs_individual_update(sess);
         }
 
     } else if (flags & OGS_PFCP_MODIFY_DEACTIVATE) {
@@ -963,6 +990,7 @@ void smf_5gc_n4_handle_session_modification_response(
             sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
             smf_sbi_send_sm_context_updated_data_up_cnx_state(
                     sess, stream, OpenAPI_up_cnx_state_DEACTIVATED);
+            smf_mbs_individual_update(sess);
         }
     /*
      * You should not change the following order to support
@@ -1051,6 +1079,7 @@ void smf_5gc_n4_handle_session_modification_response(
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
             gsm_mbs_joins_and_leaves_refresh(&sess->mbs_request_list);
+            smf_mbs_individual_prepare(sess, &sess->mbs_request_list);
             n1smbuf = gsm_build_pdu_session_modification_command_with_mbs(
                     sess,
                     OGS_NAS_QOS_CODE_DELETE_EXISTING_QOS_RULE,
@@ -1177,6 +1206,7 @@ void smf_5gc_n4_handle_session_modification_response(
 
             ogs_assert(flags & OGS_PFCP_MODIFY_SESSION);
             gsm_mbs_joins_and_leaves_refresh(&sess->mbs_request_list);
+            smf_mbs_individual_prepare(sess, &sess->mbs_request_list);
             n1smbuf = gsm_build_pdu_session_modification_command_with_mbs(
                     sess, qos_rule_code, qos_flow_description_code,
                     &sess->mbs_request_list);
@@ -1250,6 +1280,8 @@ int smf_5gc_n4_handle_session_deletion_response(
         ogs_free(strerror);
         return status;
     }
+
+    smf_mbs_individual_take_n4_information(sess, rsp->mbs_session_n4_information);
 
     return status;
 }

@@ -26,6 +26,7 @@
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "ngap-build.h"
+#include "mbs-individual.h"
 
 bool smf_namf_comm_handle_n1_n2_message_transfer(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
@@ -899,7 +900,7 @@ void smf_mbs_activate_joined_ues(smf_mbs_sess_t *mbs_sess)
 }
 
 /* The PDU Session Resource Modify Request Transfer that names an MBS session that the UE already joined */
-static ogs_pkbuf_t *joined_mbs_session_modify_transfer(const smf_mbs_sess_t *mbs_sess)
+static ogs_pkbuf_t *joined_mbs_session_modify_transfer(smf_sess_t *sess, const smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_nas_session_info_t info;
     ogs_list_t mbs_list;
@@ -916,8 +917,9 @@ static ogs_pkbuf_t *joined_mbs_session_modify_transfer(const smf_mbs_sess_t *mbs
     ogs_list_init(&mbs_list);
     ogs_list_add(&mbs_list, &info.lnode);
 
-    n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(&mbs_list);
+    n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(sess, &mbs_list);
     ogs_assert(n2smbuf);
+    smf_mbs_individual_signalled(sess, &mbs_list, false, true);
     return n2smbuf;
 }
 
@@ -942,7 +944,7 @@ void smf_mbs_send_area_session_changes(smf_sess_t *sess)
 
         memset(&param, 0, sizeof(param));
         param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
-        param.n2smbuf = joined_mbs_session_modify_transfer(mbs_sess);
+        param.n2smbuf = joined_mbs_session_modify_transfer(sess, mbs_sess);
         ogs_info("[%d] MBS Session[%d]: Area Session ID [%d] sent after the handover", sess->psi, mbs_sess->index,
                 mbs_sess->area_session_id);
         smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
@@ -978,7 +980,7 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
 
         /* the NG-RAN holds no PDU session without user plane */
         if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED)
-            param.n2smbuf = joined_mbs_session_modify_transfer(mbs_sess);
+            param.n2smbuf = joined_mbs_session_modify_transfer(sess, mbs_sess);
 
         ogs_info("[%d] MBS service area update: PDU Session Modification sent", sess->psi);
         smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
@@ -993,6 +995,8 @@ static void send_removals_now_or_with_the_user_plane(smf_sess_t *sess)
     if (sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED &&
             sess->up_cnx_state != OpenAPI_up_cnx_state_ACTIVATING)
         smf_mbs_send_removals(sess);
+    /* the UPF is told at once */
+    smf_mbs_individual_update(sess);
 }
 
 /* Takes the PDU session out of the MBS session; the UE and the NG-RAN are still to be told */
@@ -1071,6 +1075,7 @@ void smf_mbs_send_removals(smf_sess_t *sess)
     if (ogs_list_empty(&sess->mbs_removal_list))
         return;
 
+    smf_mbs_individual_prepare(sess, &sess->mbs_removal_list);
     memset(&param, 0, sizeof(param));
     param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
     param.n1smbuf = gsm_build_pdu_session_modification_command_mbs_removal(sess, &sess->mbs_removal_list);
@@ -1080,13 +1085,14 @@ void smf_mbs_send_removals(smf_sess_t *sess)
         if (info->accepted)
             ran_informed = true;
     if (ran_informed) {
-        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(&sess->mbs_removal_list);
+        param.n2smbuf = ngap_build_pdu_session_resource_modify_request_transfer_mbs(sess, &sess->mbs_removal_list);
         ogs_assert(param.n2smbuf);
     }
 
     ogs_info("[%d] Removal from MBS sessions: PDU Session Modification sent", sess->psi);
     smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
 
+    smf_mbs_individual_signalled(sess, &sess->mbs_removal_list, true, ran_informed);
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
 }
 
