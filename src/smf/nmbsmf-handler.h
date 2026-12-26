@@ -165,6 +165,7 @@ bool smf_nmbsmf_handle_mbs_session_patch(
 typedef enum {
     SMF_MBS_SHARED_UNCHANGED,   /* nothing was stored: the request names no NG-RAN node and carries no leave indication */
     SMF_MBS_SHARED_STORED,      /* the NG-RAN node and the AMF are in the context */
+    SMF_MBS_SHARED_RELEASED,    /* the NG-RAN node is out of the context (MBS Distribution Release Request Transfer) */
     SMF_MBS_SHARED_LEFT,        /* the AMF, with its NG-RAN nodes, is out of the context (leave indication) */
 } smf_nmbsmf_shared_delivery_e;
 
@@ -176,7 +177,12 @@ typedef enum {
 smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
         smf_mbs_sess_t *mbs_sess, const OpenAPI_nmbsmf_context_update_req_data_t *request);
 
-/* Nmbsmf_MBSSession Service - ContextUpdate service operation (TS 29.532, TS 23.247 cl.7.2.1.4) */
+/* The MB-UPF has answered, or not (\p accepted), the change of the N3mb DL tunnel of an NG-RAN node: the ContextUpdate that
+ * waits for it in \p stream_id is answered. Does nothing without a OGS_PFCP_MODIFY_MBS_SHARED_ flag. */
+void smf_nmbsmf_shared_tunnel_answered(
+        smf_mbs_sess_t *mbs_sess, uint64_t modify_flags, ogs_pool_id_t stream_id, bool accepted);
+
+/* Nmbsmf_MBSSession Service - ContextUpdate service operation (TS 29.532, TS 23.247 cl.7.2.1.4 and cl.7.2.2.4) */
 bool smf_nmbsmf_handle_mbs_session_context_update(
     ogs_sbi_stream_t *stream, ogs_sbi_message_t *message);
 

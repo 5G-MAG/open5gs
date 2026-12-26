@@ -128,6 +128,8 @@ typedef struct ogs_pfcp_xact_s {
 #define OGS_PFCP_MODIFY_USAGE_MONITORING ((uint64_t)1<<36) /* usage monitoring control instances change (create, update or query URR) */
 #define OGS_PFCP_MODIFY_PDR_PROTO_DESC ((uint64_t)1<<39) /* the Protocol Description of a PDR changes */
 #define OGS_PFCP_MODIFY_MBS_APPLY_ACTION ((uint64_t)1<<40) /* N4mb: the Apply Action of an MBS session alone, sent once more if refused */
+#define OGS_PFCP_MODIFY_MBS_SHARED_SETUP ((uint64_t)1<<41) /* N4mb: the DL tunnel of an NG-RAN node whose ContextUpdate waits for the answer */
+#define OGS_PFCP_MODIFY_MBS_SHARED_RELEASE ((uint64_t)1<<42) /* N4mb: the same, a tunnel taken away */
     uint64_t        modify_flags;
 
 #define OGS_PFCP_DELETE_TRIGGER_LOCAL_INITIATED 1

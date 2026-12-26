@@ -660,6 +660,26 @@ smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_find_by_peer(smf_mbs_sess_t *mbs_ses
     return NULL;
 }
 
+/* TS 23.527 V19.5.0 clause 8.3.4: "The MB-SMF sends PFCP Session Modification Request message to request the MB-UPF
+ * to remove DL-FTEID allocated by the failed NG-RAN". The node gives another one when it sets up the shared delivery
+ * again. Returns 1 if a request was sent, 0 if not. */
+static int remove_failed_shared_tunnels(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *peer)
+{
+    smf_mbs_tunnel_changes_t changes;
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+
+    memset(&changes, 0, sizeof(changes));
+    while (changes.count < SMF_MBS_MAX_TUNNEL_CHANGES &&
+            (tunnel = smf_mbs_sess_dl_tunnel_find_by_peer(mbs_sess, peer))) {
+        ogs_warn("MBS session mbsSessionRef[%s]: N3mb path failure towards NG-RAN [%s], whose DL tunnel is removed",
+                mbs_sess->mbs_session_ref, tunnel->ran_id);
+        smf_mbs_sess_take_shared_tunnel(mbs_sess, tunnel->ran_id, NULL, 0, &changes);
+    }
+    if (!changes.count)
+        return 0;
+    return smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes) < changes.count ? 1 : 0;
+}
+
 int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer)
 {
     smf_mbs_sess_t *mbs_sess = NULL, *next = NULL;
@@ -676,6 +696,10 @@ int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer
 
         if (mbs_sess->pfcp_node != node || mbs_sess->release_triggered)
             continue;
+        if (mbs_sess->service_type && strcmp(mbs_sess->service_type, "MULTICAST") == 0) {
+            sent += remove_failed_shared_tunnels(mbs_sess, peer);
+            continue;
+        }
         tunnel = smf_mbs_sess_dl_tunnel_find_by_peer(mbs_sess, peer);
         if (!tunnel)
             continue;

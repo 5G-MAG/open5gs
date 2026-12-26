@@ -52,12 +52,11 @@ static bool tunnel_of(NGAP_UPTransportLayerInformation_t *info, bool *has_tunnel
     gtp = info->choice.gTPTunnel;
     memset(addr, 0, sizeof(*addr));
     if (ogs_asn_BIT_STRING_to_ip(&gtp->transportLayerAddress, addr) != OGS_OK) {
-        ogs_error("MBS Session Setup or Modification Response Transfer: the transport layer address cannot be read");
+        ogs_error("N3mb DL tunnel: the transport layer address cannot be read");
         return false;
     }
     if (gtp->gTP_TEID.size != 4) {
-        ogs_error("MBS Session Setup or Modification Response Transfer: the GTP-TEID has %d octets",
-                (int)gtp->gTP_TEID.size);
+        ogs_error("N3mb DL tunnel: the GTP-TEID has %d octets", (int)gtp->gTP_TEID.size);
         return false;
     }
     ogs_asn_OCTET_STRING_to_uint32(&gtp->gTP_TEID, teid);
@@ -177,6 +176,47 @@ bool smf_mbs_n3mb_parse_failure_transfer(ogs_pkbuf_t *pkbuf, int *group, long *v
     return true;
 }
 
+bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, OpenAPI_ngap_ie_type_e type,
+        bool *has_tunnel, ogs_ip_t *addr, uint32_t *teid)
+{
+    bool ok = true;
+
+    ogs_assert(pkbuf);
+    ogs_assert(has_tunnel);
+    ogs_assert(addr);
+    ogs_assert(teid);
+
+    *has_tunnel = false;
+    if (type == OpenAPI_ngap_ie_type_MBS_DIS_SETUP_REQ) {
+        NGAP_MBS_DistributionSetupRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        if (ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer, sizeof(transfer), pkbuf) !=
+                OGS_OK) {
+            ogs_error("MBS Distribution Setup Request Transfer: cannot decode");
+            return false;
+        }
+        ok = tunnel_of(transfer.sharedNGU_UnicastTNLInformation, has_tunnel, addr, teid);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer);
+    } else if (type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ) {
+        NGAP_MBS_DistributionReleaseRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        if (ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionReleaseRequestTransfer, &transfer, sizeof(transfer), pkbuf) !=
+                OGS_OK) {
+            ogs_error("MBS Distribution Release Request Transfer: cannot decode");
+            return false;
+        }
+        ok = tunnel_of(transfer.sharedNGU_UnicastTNLInformation, has_tunnel, addr, teid);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionReleaseRequestTransfer, &transfer);
+    } else {
+        ogs_error("N2 MBS Session Management container of type [%s] in a ContextUpdate",
+                OpenAPI_ngap_ie_type_ToString(type));
+        return false;
+    }
+    return ok;
+}
+
 /* The N3mb DL tunnel of the NG-RAN node \p ran_id, taken in; the change for the MB-UPF is recorded in
  * \p tunnel_changes when there is room. Returns 1 when the tunnel is new or another one, else 0. */
 static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const char *ran_id, const ogs_ip_t *addr,
@@ -230,6 +270,93 @@ static int remove_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunne
     smf_mbs_chf_connection_event(mbs_sess, false, tunnel->ran_id, smf_mbs_sess_has_charging_urr(mbs_sess));
     smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
     return 1;
+}
+
+int smf_mbs_sess_take_shared_tunnel(smf_mbs_sess_t *mbs_sess, const char *ran_id, const ogs_ip_t *addr, uint32_t teid,
+        smf_mbs_tunnel_changes_t *tunnel_changes)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(ran_id);
+    ogs_assert(tunnel_changes);
+
+    if (addr)
+        return set_dl_tunnel(mbs_sess, NULL, ran_id, addr, teid, tunnel_changes);
+
+    tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
+    return tunnel ? remove_dl_tunnel(mbs_sess, tunnel, tunnel_changes) : 0;
+}
+
+int smf_mbs_sess_remove_tunnels_without_shared_delivery(
+        smf_mbs_sess_t *mbs_sess, smf_mbs_tunnel_changes_t *tunnel_changes)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL, *next = NULL;
+    int removed = 0;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(tunnel_changes);
+
+    ogs_list_for_each_safe(&mbs_sess->dl_tunnel_list, next, tunnel) {
+        smf_mbs_shared_node_t *node = NULL;
+
+        ogs_list_for_each(&mbs_sess->shared_node_list, node)
+            if (strcmp(node->ran_id, tunnel->ran_id) == 0)
+                break;
+        if (node)
+            continue;
+        if (tunnel_changes->count >= SMF_MBS_MAX_TUNNEL_CHANGES) {
+            /* the MB-UPF is told of these ones now, and of the rest by the caller */
+            smf_mbs_tunnel_changes_t full = *tunnel_changes;
+
+            full.stream_id = OGS_INVALID_POOL_ID;
+            full.modify_flags = 0;
+            smf_mbs_sess_send_tunnel_changes(mbs_sess, &full);
+            tunnel_changes->count = 0;
+        }
+        removed += remove_dl_tunnel(mbs_sess, tunnel, tunnel_changes);
+    }
+    return removed;
+}
+
+/* No DL tunnel is left: the FARs send by unicast no more. Returns true when a FAR changed. */
+static bool clear_unicast_flag(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_pfcp_far_t *far = NULL;
+    bool changed = false;
+
+    ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
+        if (!(far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU))
+            continue;
+        far->apply_action &= ~OGS_PFCP_APPLY_ACTION_MBSU;
+        /* TS 29.244 V18.10.0 clause 5.34.2.2: the Apply Action is "DROP", "if only unicast transport is used over N3mb
+         * or N19mb and N3mb/N19mb DL F-TEIDs are not known yet": no LL SSM was assigned to the session (the MB-UPF gave
+         * none) and the last DL tunnel is gone */
+        if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6)
+            far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
+        changed = true;
+    }
+    return changed;
+}
+
+bool smf_mbs_sess_forget_refused_tunnel(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t stream_id)
+{
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+
+    ogs_assert(mbs_sess);
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+        if (stream_id == OGS_INVALID_POOL_ID || tunnel->stream_id != stream_id)
+            continue;
+        ogs_error("MBS session mbsSessionRef[%s]: the MB-UPF did not take the N3mb DL tunnel of NG-RAN [%s]",
+                mbs_sess->mbs_session_ref, tunnel->ran_id);
+        smf_mbs_sess_shared_node_remove_ran(mbs_sess, tunnel->ran_id);
+        remove_dl_tunnel(mbs_sess, tunnel, NULL);
+        if (ogs_list_empty(&mbs_sess->dl_tunnel_list))
+            clear_unicast_flag(mbs_sess);
+        return true;
+    }
+    return false;
 }
 
 int smf_mbs_sess_take_amf_answer(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf,
@@ -558,16 +685,14 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
                 else
                     far->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
                 mod.update_apply_action = true;
-            } else if (!change->has_add && !unicast && i == changes->count - 1 &&
-                    (far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
-                far->apply_action &= ~OGS_PFCP_APPLY_ACTION_MBSU;
-                /* TS 29.244 V18.10.0 clause 5.34.2.2: the Apply Action is "DROP", "if only unicast transport is used
-                 * over N3mb or N19mb and N3mb/N19mb DL F-TEIDs are not known yet": no LL SSM was assigned to the
-                 * session (the MB-UPF gave none) and the last DL tunnel is gone */
-                if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6)
-                    far->apply_action = OGS_PFCP_APPLY_ACTION_DROP;
-                mod.update_apply_action = true;
             }
+        }
+        if (!change->has_add && !unicast && i == changes->count - 1 && clear_unicast_flag(mbs_sess))
+            mod.update_apply_action = true;
+
+        if (i == changes->count - 1) {
+            mod.stream_id = changes->stream_id;
+            mod.modify_flags = changes->modify_flags;
         }
 
         if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK) {

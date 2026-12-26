@@ -1024,6 +1024,7 @@ typedef struct smf_mbs_dl_tunnel_s {
     ogs_ip_t addr;              /* transport layer address of the tunnel */
     uint32_t teid;
     uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1 */
+    ogs_pool_id_t stream_id;    /* the ContextUpdate of the setup of the tunnel, while it waits for the MB-UPF */
 } smf_mbs_dl_tunnel_t;
 
 /* The most AMF instances of one multicast MBS session that are sent a request at once */
@@ -1071,6 +1072,11 @@ typedef struct smf_mbs_tunnel_change_s {
 typedef struct smf_mbs_tunnel_changes_s {
     int count;
     smf_mbs_tunnel_change_t change[SMF_MBS_MAX_TUNNEL_CHANGES];
+
+    /* The ContextUpdate that is answered when the MB-UPF has answered the last change: its stream, and
+     * OGS_PFCP_MODIFY_MBS_SHARED_SETUP or _RELEASE. 0 for none. */
+    ogs_pool_id_t stream_id;
+    uint64_t modify_flags;
 } smf_mbs_tunnel_changes_t;
 
 typedef struct smf_mbs_sess_s {

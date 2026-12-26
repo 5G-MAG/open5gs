@@ -1253,6 +1253,7 @@ int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notificati
     ogs_tmgi_t tmgi;
     OpenAPI_lnode_t *node = NULL;
     int removed = 0;
+    smf_mbs_tunnel_changes_t changes;
 
     ogs_assert(notification);
 
@@ -1283,6 +1284,10 @@ int smf_namf_take_mbs_comm_notification(const OpenAPI_notification_t *notificati
         removed += n;
         ogs_free(ran_id);
     }
+
+    memset(&changes, 0, sizeof(changes));
+    if (removed && smf_mbs_sess_remove_tunnels_without_shared_delivery(mbs_sess, &changes))
+        smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
 
     return removed;
 }

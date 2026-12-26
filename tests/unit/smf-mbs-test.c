@@ -1737,7 +1737,7 @@ static NGAP_QosFlowLevelQosParameters_t *qos_parameters_of_flow(smf_mbs_sess_t *
     memset(&distribution, 0, sizeof(distribution));
 
     if (multicast) {
-        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess);
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess, false);
         if (!pkbuf)
             return NULL;
         CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &distribution,
@@ -3179,8 +3179,18 @@ static void test_mbs_comm_notification(void)
     CHECK(ogs_sbi_parse_request(&parsed, request) == OGS_OK);
     CHECK(parsed.MbsCommNotification != NULL);
     if (parsed.MbsCommNotification) {
-        /* the node is out of the lists of both AMFs; the others stay */
+        ogs_ip_t addr;
+        bool changed = false;
+
+        memset(&addr, 0, sizeof(addr));
+        addr.ipv4 = 1;
+        addr.len = OGS_IPV4_LEN;
+        addr.addr = htobe32(0x0a141e28);
+        smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_a_text, &addr, 0x11, &changed);
+        smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_b_text, &addr, 0x12, &changed);
+        /* the node is out of the lists of both AMFs, with its N3mb DL tunnel; the others stay */
         removed = smf_namf_take_mbs_comm_notification(parsed.MbsCommNotification);
+        CHECK(smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_a_text) && !smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_b_text));
         CHECK(removed == 2);
         CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 2);
         CHECK(smf_mbs_sess_shared_node_find(mbs_sess, "amf-1", ran_a_text) != NULL);
@@ -10835,7 +10845,7 @@ static void test_multicast_session_created_without_activity_status_is_active(voi
         mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
         mbs_sess->ll_ssm.src_ip_addr.addr = htonl(0x0a000001);
         mbs_sess->c_teid = 0x01020304;
-        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess);
+        pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess, false);
         CHECK(pkbuf != NULL);
         if (pkbuf) {
             memset(&transfer, 0, sizeof(transfer));
@@ -10996,6 +11006,364 @@ static void answer_modification(smf_mbs_sess_t *mbs_sess, ogs_pfcp_xact_t *xact,
     rsp.cause.presence = 1;
     rsp.cause.u8 = cause;
     smf_n4mb_handle_session_modification_response(mbs_sess, answered, &rsp);
+}
+
+/* The answers of the MB-SMF to the ContextUpdate below are waited for with this stream */
+#define SHARED_DELIVERY_STREAM_ID 7
+
+/* The MBS Distribution Setup or Release Request Transfer of a node, with its shared NG-U unicast tunnel at \p addr if it
+ * has one */
+static ogs_pkbuf_t *encode_distribution_transfer(ogs_tmgi_t *tmgi, bool release, const char *addr, uint32_t teid)
+{
+    NGAP_UPTransportLayerInformation_t *up = NULL;
+    NGAP_MBS_SessionID_t *session_id = CALLOC(1, sizeof(*session_id));
+
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &session_id->tMGI);
+    if (addr) {
+        ogs_ip_t ip;
+
+        memset(&ip, 0, sizeof(ip));
+        ip.ipv4 = 1;
+        ip.len = OGS_IPV4_LEN;
+        inet_pton(AF_INET, addr, &ip.addr);
+        up = CALLOC(1, sizeof(*up));
+        up->present = NGAP_UPTransportLayerInformation_PR_gTPTunnel;
+        up->choice.gTPTunnel = CALLOC(1, sizeof(*up->choice.gTPTunnel));
+        ogs_asn_ip_to_BIT_STRING(&ip, &up->choice.gTPTunnel->transportLayerAddress);
+        ogs_asn_uint32_to_OCTET_STRING(teid, &up->choice.gTPTunnel->gTP_TEID);
+    }
+    if (release) {
+        NGAP_MBS_DistributionReleaseRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        transfer.mBS_SessionID = session_id;
+        transfer.sharedNGU_UnicastTNLInformation = up;
+        transfer.cause = CALLOC(1, sizeof(*transfer.cause));
+        transfer.cause->present = NGAP_Cause_PR_radioNetwork;
+        transfer.cause->choice.radioNetwork = NGAP_CauseRadioNetwork_unspecified;
+        return ogs_asn_encode(&asn_DEF_NGAP_MBS_DistributionReleaseRequestTransfer, &transfer);
+    } else {
+        NGAP_MBS_DistributionSetupRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        transfer.mBS_SessionID = session_id;
+        transfer.sharedNGU_UnicastTNLInformation = up;
+        return ogs_asn_encode(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer);
+    }
+}
+
+/* The MB-SMF receives a ContextUpdate of the AMF "amf-1" for the NG-RAN node \p gnb, with \p transfer (freed here) in the
+ * n2MbsSmInfo of type \p type if not NULL. Its answer, if there is one already, is in tmgi_answer_status. */
+static void context_update_of_node(
+        smf_mbs_sess_t *mbs_sess, const char *gnb, const char *type, ogs_pkbuf_t *transfer, bool leave)
+{
+    char text[768], info[128] = "", *mcc, *mnc;
+    cJSON *json;
+    ogs_sbi_message_t message;
+
+    memset(&message, 0, sizeof(message));
+    if (type) {
+        snprintf(info, sizeof(info),
+                ",\"n2MbsSmInfo\":{\"ngapIeType\":\"%s\",\"ngapData\":{\"contentId\":\"transfer\"}}", type);
+        message.part[0].content_id = (char *)"transfer";
+        message.part[0].pkbuf = transfer;
+        message.num_of_part = 1;
+    }
+    mcc = ogs_plmn_id_mcc_string(&mbs_sess->tmgi->plmn_id);
+    mnc = ogs_plmn_id_mnc_string(&mbs_sess->tmgi->plmn_id);
+    snprintf(text, sizeof(text),
+            "{\"nfcInstanceId\":\"amf-1\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"%s\","
+            "\"mnc\":\"%s\"}}},\"ranNodeId\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"%s\"}}%s%s}",
+            mbs_sess->tmgi->mbs_service_id, mcc, mnc, gnb, info, leave ? ",\"leaveInd\":true" : "");
+    ogs_free(mcc);
+    ogs_free(mnc);
+    json = cJSON_Parse(text);
+    message.NmbsmfContextUpdateReqData = json ? OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(json) : NULL;
+    if (json) cJSON_Delete(json);
+    CHECK(message.NmbsmfContextUpdateReqData != NULL);
+
+    memset(&tmgi_server_actions, 0, sizeof(tmgi_server_actions));
+    tmgi_server_actions.send_response = tmgi_send_response;
+    memset(&tmgi_server, 0, sizeof(tmgi_server));
+    tmgi_server.actions = &tmgi_server_actions;
+    memset(&tmgi_stream, 0, sizeof(tmgi_stream));
+    tmgi_stream.common.server = &tmgi_server;
+    tmgi_stream.common.id = SHARED_DELIVERY_STREAM_ID;
+    tmgi_answer_status = 0;
+    tmgi_answer_body[0] = 0;
+    if (message.NmbsmfContextUpdateReqData) {
+        smf_nmbsmf_handle_mbs_session_context_update((ogs_sbi_stream_t *)&tmgi_stream, &message);
+        OpenAPI_nmbsmf_context_update_req_data_free(message.NmbsmfContextUpdateReqData);
+    }
+    if (transfer)
+        ogs_pkbuf_free(transfer);
+}
+
+static void setup_with_tunnel(smf_mbs_sess_t *mbs_sess, const char *gnb, uint32_t teid)
+{
+    context_update_of_node(mbs_sess, gnb, "MBS_DIS_SETUP_REQ",
+            encode_distribution_transfer(mbs_sess->tmgi, false, "10.20.30.40", teid), false);
+}
+
+/* What the first Update FAR of the last N4mb Session Modification Request says: the tunnel added and the one removed, by
+ * their MBS Unicast Parameters ID (0 for none), the TEID of the first and the Apply Action (0 when absent) */
+typedef struct tunnel_modification_s {
+    int add_id, remove_id;
+    uint32_t teid;
+    uint16_t apply_action;
+} tunnel_modification_t;
+
+static tunnel_modification_t last_modification(ogs_pfcp_node_t *node)
+{
+    ogs_pfcp_xact_t *xact = ogs_list_last(&node->local_list);
+    ogs_pkbuf_t *pkbuf = xact ? ogs_pkbuf_copy(xact->seq[0].pkbuf) : NULL;
+    ogs_pfcp_message_t *msg = pkbuf ? ogs_pfcp_parse_msg(pkbuf) : NULL;
+    tunnel_modification_t mod;
+
+    memset(&mod, 0, sizeof(mod));
+    if (msg) {
+        ogs_pfcp_tlv_update_far_t *far = &msg->pfcp_session_modification_request.update_far[0];
+
+        if (far->add_mbs_unicast_parameters[0].presence) {
+            const uint8_t *id = far->add_mbs_unicast_parameters[0].mbs_unicast_parameters_id.data;
+            const uint8_t *ohc = far->add_mbs_unicast_parameters[0].outer_header_creation.data;
+
+            mod.add_id = id[0] << 8 | id[1];
+            mod.teid = (uint32_t)ohc[2] << 24 | ohc[3] << 16 | ohc[4] << 8 | ohc[5];
+        }
+        if (far->remove_mbs_unicast_parameters[0].presence) {
+            const uint8_t *id = far->remove_mbs_unicast_parameters[0].mbs_unicast_parameters_id.data;
+
+            mod.remove_id = id[0] << 8 | id[1];
+        }
+        if (far->apply_action.presence)
+            mod.apply_action = far->apply_action.u16;
+        ogs_pfcp_message_free(msg);
+    }
+    if (pkbuf)
+        ogs_pkbuf_free(pkbuf);
+    return mod;
+}
+
+/* A multicast MBS session with an LL SSM and its PFCP session at an MB-UPF */
+static smf_mbs_sess_t *make_multicast_session_at_mb_upf(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_session(serv_info_2_text, area_1_text);
+
+    if (!mbs_sess || !mbs_sess->pfcp_node)
+        return NULL;
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
+    mbs_sess->upf_n4mb_seid = 0x1234;
+    mbs_sess->ll_ssm.src_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.src_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.src_ip_addr.addr = htobe32(0x0a000001);
+    mbs_sess->ll_ssm.dest_ip_addr.ipv4 = 1;
+    mbs_sess->ll_ssm.dest_ip_addr.len = OGS_IPV4_LEN;
+    mbs_sess->ll_ssm.dest_ip_addr.addr = htobe32(0xe8000001);
+    mbs_sess->c_teid = 0x101;
+    ogs_pfcp_xact_init();
+    return mbs_sess;
+}
+
+static void remove_multicast_session_at_mb_upf(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_pfcp_xact_delete_all(mbs_sess->pfcp_node);
+    ogs_pfcp_xact_final();
+    tmgi_stream.common.id = OGS_INVALID_POOL_ID;
+    mbs_sess->upf_n4mb_seid = 0;
+    mbs_sess->pfcp_node = NULL;
+    smf_mbs_sess_release(mbs_sess);
+}
+
+/* TS 38.413 V19.4.0 clause 8.18.1.2: "If the Shared NG-U Unicast TNL Information IE is included in the MBS Distribution Setup
+ * Request Transfer IE in the DISTRIBUTION SETUP REQUEST message, the MB-SMF shall use the included information as the
+ * downlink termination point for the shared NG-U transport." The answer waits for the MB-UPF, and has no multicast
+ * transport. */
+static void test_multicast_shared_delivery_by_unicast(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_multicast_session_at_mb_upf();
+    NGAP_MBS_DistributionSetupResponseTransfer_t transfer;
+    tunnel_modification_t mod;
+    ogs_pfcp_node_t *node;
+    ogs_pkbuf_t *pkbuf;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    node = mbs_sess->pfcp_node;
+
+    setup_with_tunnel(mbs_sess, "000001", 0x11223344);
+    CHECK(tmgi_answer_status == 0);
+    CHECK(ogs_list_count(&node->local_list) == 1 && ogs_list_count(&mbs_sess->shared_node_list) == 1);
+    mod = last_modification(node);
+    CHECK(mod.add_id == 1 && mod.remove_id == 0 && mod.teid == 0x11223344);
+    CHECK(mod.apply_action == (OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU));
+    answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(strstr(tmgi_answer_body, "MBS_DIS_SETUP_RSP") && !strstr(tmgi_answer_body, "llSsm") &&
+            !strstr(tmgi_answer_body, "cTeid"));
+
+    pkbuf = ngap_build_distribution_setup_response_transfer(mbs_sess, true);
+    CHECK(pkbuf != NULL);
+    if (pkbuf) {
+        memset(&transfer, 0, sizeof(transfer));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer, sizeof(transfer),
+                    pkbuf) == OGS_OK);
+        CHECK(!transfer.sharedNGU_MulticastTNLInformation && transfer.mBS_QoSFlowsToBeSetupList);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
+        ogs_pkbuf_free(pkbuf);
+    }
+
+    /* the same tunnel again: the MB-UPF has it */
+    setup_with_tunnel(mbs_sess, "000001", 0x11223344);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK && ogs_list_empty(&node->local_list));
+
+    /* another one of the node replaces it (TS 23.527 V19.5.0 clause 8.3.4 step 9) */
+    setup_with_tunnel(mbs_sess, "000001", 0x55);
+    mod = last_modification(node);
+    CHECK(mod.add_id == 2 && mod.remove_id == 1 && mod.teid == 0x55);
+    answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
+
+    /* the node goes to multicast transport */
+    context_update_of_node(mbs_sess, "000001", "MBS_DIS_SETUP_REQ",
+            encode_distribution_transfer(mbs_sess->tmgi, false, NULL, 0), false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK && strstr(tmgi_answer_body, "cTeid"));
+    mod = last_modification(node);
+    CHECK(mod.add_id == 0 && mod.remove_id == 2 && mod.apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list) && ogs_list_count(&mbs_sess->shared_node_list) == 1);
+
+    /* a container that is not one of the two */
+    pkbuf = ogs_pkbuf_alloc(NULL, 1);
+    ogs_pkbuf_put_u8(pkbuf, 0);
+    context_update_of_node(mbs_sess, "000001", "MBS_DIS_SETUP_REQ", pkbuf, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    remove_multicast_session_at_mb_upf(mbs_sess);
+}
+
+/* A tunnel that the MB-UPF does not take is not kept: the setup fails, and the next one of the node is sent again */
+static void test_refused_tunnel_of_a_multicast_session(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_multicast_session_at_mb_upf();
+    ogs_pfcp_node_t *node;
+    tunnel_modification_t mod;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    node = mbs_sess->pfcp_node;
+
+    setup_with_tunnel(mbs_sess, "000001", 0x11);
+    answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list) && ogs_list_empty(&mbs_sess->shared_node_list));
+
+    setup_with_tunnel(mbs_sess, "000001", 0x11);
+    CHECK(ogs_list_count(&node->local_list) == 1);
+    mod = last_modification(node);
+    CHECK(mod.teid == 0x11 && mod.apply_action == (OGS_PFCP_APPLY_ACTION_FSSM | OGS_PFCP_APPLY_ACTION_MBSU));
+
+    /* no PFCP session to modify */
+    ogs_pfcp_xact_delete_all(node);
+    mbs_sess->upf_n4mb_seid = 0;
+    setup_with_tunnel(mbs_sess, "000002", 0x22);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE);
+    CHECK(ogs_list_count(&mbs_sess->dl_tunnel_list) == 1 && ogs_list_count(&mbs_sess->shared_node_list) == 1);
+
+    remove_multicast_session_at_mb_upf(mbs_sess);
+}
+
+/* TS 23.527 V19.5.0 clause 8.3.4: "The MB-SMF sends PFCP Session Modification Request message to request the MB-UPF
+ * to remove DL-FTEID allocated by the failed NG-RAN" */
+static void test_path_failure_of_the_unicast_shared_delivery(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_multicast_session_at_mb_upf();
+    tunnel_modification_t mod;
+    ogs_pfcp_node_t *node;
+    ogs_ip_t peer;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    node = mbs_sess->pfcp_node;
+    setup_with_tunnel(mbs_sess, "000001", 0x11);
+    answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+
+    memset(&peer, 0, sizeof(peer));
+    peer.ipv4 = 1;
+    peer.len = OGS_IPV4_LEN;
+    peer.addr = htobe32(0x0a141e63);        /* 10.20.30.99, of no tunnel */
+    CHECK(smf_mbs_node_report_path_failure(node, &peer) == 0 && ogs_list_empty(&node->local_list));
+    peer.addr = htobe32(0x0a141e28);        /* 10.20.30.40 */
+    CHECK(smf_mbs_node_report_path_failure(node, &peer) == 1 && ogs_list_count(&node->local_list) == 1);
+    mod = last_modification(node);
+    CHECK(mod.add_id == 0 && mod.remove_id == 1 && mod.apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
+    CHECK(ogs_list_empty(&mbs_sess->dl_tunnel_list));
+
+    /* the node is back, with another tunnel */
+    setup_with_tunnel(mbs_sess, "000001", 0x12);
+    mod = last_modification(node);
+    CHECK(mod.add_id == 2 && mod.remove_id == 0 && mod.teid == 0x12);
+
+    remove_multicast_session_at_mb_upf(mbs_sess);
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.2.4: "If the related DL GTP tunnel is not in use by other NG-RAN nodes the MB-SMF sends
+ * N4mb Session Modification to the MB-UPF to release the N3mb tunnel used for the multicast MBS session" */
+static void test_release_of_the_unicast_shared_delivery(void)
+{
+    smf_mbs_sess_t *mbs_sess = make_multicast_session_at_mb_upf();
+    ogs_pfcp_node_t *node;
+    tunnel_modification_t mod;
+    int i;
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess)
+        return;
+    node = mbs_sess->pfcp_node;
+    for (i = 1; i <= 3; i++) {
+        char gnb[8];
+
+        snprintf(gnb, sizeof(gnb), "%06d", i);
+        setup_with_tunnel(mbs_sess, gnb, 0x10 + i);
+        answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    }
+
+    /* the node 2 releases, and the AMF goes on with the others */
+    context_update_of_node(mbs_sess, "000002", "MBS_DIS_REL_REQ",
+            encode_distribution_transfer(mbs_sess->tmgi, true, "10.20.30.40", 0x12), false);
+    CHECK(tmgi_answer_status == 0 && ogs_list_count(&node->local_list) == 1);
+    mod = last_modification(node);
+    CHECK(mod.add_id == 0 && mod.remove_id == 2 && mod.apply_action == 0);
+    answer_modification(mbs_sess, ogs_list_last(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 2 && ogs_list_count(&mbs_sess->dl_tunnel_list) == 2);
+
+    /* the AMF leaves: the tunnels of its nodes go with it, and the last change is the one waited for */
+    context_update_of_node(mbs_sess, "000001", NULL, NULL, true);
+    CHECK(ogs_list_empty(&mbs_sess->shared_node_list) && ogs_list_empty(&mbs_sess->dl_tunnel_list));
+    CHECK(ogs_list_count(&node->local_list) == 2);
+    mod = last_modification(node);
+    CHECK(mod.remove_id == 3 && mod.apply_action == OGS_PFCP_APPLY_ACTION_FSSM);
+    answer_modification(mbs_sess, ogs_list_first(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(tmgi_answer_status == 0);
+    answer_modification(mbs_sess, ogs_list_first(&node->local_list), OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+
+    /* a node with multicast transport: nothing to change at the MB-UPF */
+    context_update_of_node(mbs_sess, "000001", "MBS_DIS_SETUP_REQ",
+            encode_distribution_transfer(mbs_sess->tmgi, false, NULL, 0), false);
+    CHECK(ogs_list_count(&mbs_sess->shared_node_list) == 1);
+    context_update_of_node(mbs_sess, "000001", "MBS_DIS_REL_REQ",
+            encode_distribution_transfer(mbs_sess->tmgi, true, NULL, 0), false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NO_CONTENT && ogs_list_empty(&node->local_list));
+    CHECK(ogs_list_empty(&mbs_sess->shared_node_list));
+
+    remove_multicast_session_at_mb_upf(mbs_sess);
 }
 
 /* The MB-UPF answers the N4mb Session Establishment Request \p xact of a restoration, with \p seid in its UP F-SEID */
@@ -11778,6 +12146,8 @@ void *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
 {
     if (id == UP_ACTIVATION_STREAM_ID && join_stream.common.id == id)
         return &join_stream;
+    if (id == SHARED_DELIVERY_STREAM_ID && tmgi_stream.common.id == id)
+        return &tmgi_stream;
     return __real_ogs_sbi_stream_find_by_id(id);
 }
 
@@ -13523,6 +13893,10 @@ int main(void)
     test_relocation();
     test_multicast_transport_information_answer();
     test_node_report_several_peers();
+    test_multicast_shared_delivery_by_unicast();
+    test_refused_tunnel_of_a_multicast_session();
+    test_path_failure_of_the_unicast_shared_delivery();
+    test_release_of_the_unicast_shared_delivery();
     test_session_report_request();
     test_mbs_charging_urr();
     test_usage_reports();

@@ -178,7 +178,8 @@ smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_find_by_peer(smf_mbs_sess_t *mbs_ses
 
 /* Clause 8.5 step 3: for each broadcast MBS session of \p node that has a DL tunnel ending at \p peer, a
  * Namf_MBSBroadcast ContextUpdate with the NG-RAN ID of the NG-RAN and an N3mb path failure indication goes to the AMF
- * that gave the tunnel. Returns the number of requests sent. */
+ * that gave the tunnel. For a multicast one the MB-UPF is asked to remove the tunnel (clause 8.3.4 step 7). Returns the
+ * number of sessions for which a request was sent. */
 int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer);
 
 /* The restoration of the PFCP sessions of the broadcast MBS sessions of an MB-UPF that restarted (TS 23.527 V18.6.0

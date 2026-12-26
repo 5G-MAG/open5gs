@@ -21,6 +21,7 @@
 #include "pfcp-path.h"
 #include "n4mb-handler.h"
 #include "mbs-chf.h"
+#include "mbs-n3mb.h"
 #include "nmbsmf-handler.h"
 
 /* Converts PFCP "Usage Report" "Report Trigger" bitmask to Gy "Reporting-Reason" AVP enum value.
@@ -1243,6 +1244,9 @@ static void mbs_sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
         strerror = ogs_msprintf("No PFCP N4mb session modification response");
         ogs_assert(strerror);
 
+        if (xact->modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_SETUP)
+            smf_mbs_sess_forget_refused_tunnel(mbs_sess, xact->assoc_stream_id);
+
         ogs_error("%s", strerror);
         if (stream) {
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT,
@@ -1360,6 +1364,7 @@ int smf_5gc_pfcp_n4mb_send_session_modification_request(
 
     xact->local_seid = mbs_sess->smf_n4mb_seid;
     xact->modify_flags = mod->modify_flags;
+    xact->assoc_stream_id = mod->stream_id;
 
     memset(&h, 0, sizeof(ogs_pfcp_header_t));
     h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;

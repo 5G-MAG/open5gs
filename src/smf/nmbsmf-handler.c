@@ -2155,6 +2155,16 @@ smf_nmbsmf_shared_delivery_e smf_nmbsmf_take_shared_delivery(
 
     ran_id = smf_mbs_ran_id_text(request->ran_node_id);
     ogs_assert(ran_id);
+    if (request->n2_mbs_sm_info && request->n2_mbs_sm_info->ngap_ie_type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ) {
+        smf_mbs_shared_node_t *node = smf_mbs_sess_shared_node_find(mbs_sess, request->nfc_instance_id, ran_id);
+
+        if (node)
+            smf_mbs_sess_shared_node_remove(mbs_sess, node);
+        ogs_info("MBS session mbsSessionRef[%s]: NG-RAN node %s has released the shared delivery through the AMF "
+                "instance [%s]", mbs_sess->mbs_session_ref, ran_id, request->nfc_instance_id);
+        ogs_free(ran_id);
+        return SMF_MBS_SHARED_RELEASED;
+    }
     if (smf_mbs_sess_shared_node_set(mbs_sess, request->nfc_instance_id, ran_id))
         ogs_info("MBS session mbsSessionRef[%s]: NG-RAN node %s has established shared delivery through the AMF "
                 "instance [%s]", mbs_sess->mbs_session_ref, ran_id, request->nfc_instance_id);
@@ -2216,13 +2226,163 @@ static smf_mbs_sess_t *context_update_session(OpenAPI_nmbsmf_context_update_req_
     return mbs_sess;
 }
 
-/* Nmbsmf_MBSSession ContextUpdate (TS 29.532 V19.3.0 clause 5.3.2.5): an AMF asks for the shared delivery towards an
- * NG-RAN node, TS 23.247 V19.3.0 clause 7.2.1.4 steps 3 to 6, or leaves it. Step 6: "If the MB-SMF did not receive
- * unicast DL tunnel Info in step 3, it provides the multicast DL tunnel info that includes transport multicast address
- * (e.g. a LL SSM) and a GTP tunnel endpoint for multicast transport of the shared delivery." They are the LL SSM and
- * the C-TEID that the MB-UPF gave at the establishment of the N4mb session.
+/* The 200 OK to the ContextUpdate of the setup of the shared delivery, with the MBS Distribution Setup Response Transfer
+ * (TS 38.413 clause 9.3.5.8), which the AMF relays to the NG-RAN node */
+static bool send_shared_delivery_answer(
+        ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, smf_mbs_sess_t *mbs_sess, bool unicast)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+    OpenAPI_nmbsmf_context_update_rsp_data_t *ContextUpdateRspData = NULL;
+    OpenAPI_ssm_t *LlSsm = NULL;
+    OpenAPI_ref_to_binary_data_t *ngap_data = NULL;
+    OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+
+    sendmsg.part[sendmsg.num_of_part].pkbuf =
+            ngap_build_distribution_setup_response_transfer(mbs_sess, unicast);
+    if (!sendmsg.part[sendmsg.num_of_part].pkbuf) {
+        ogs_error("ContextUpdate: could not build MBS Distribution Setup Response Transfer");
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                message, "Internal Server Error",
+                "Requested ContextUpdate failed, could not build the N2 SM information", NULL);
+        return false;
+    }
+    sendmsg.part[sendmsg.num_of_part].content_id = (char *) OGS_SBI_CONTENT_NGAP_SM_ID;
+    sendmsg.part[sendmsg.num_of_part].content_type = (char *) OGS_SBI_CONTENT_NGAP_TYPE;
+    sendmsg.num_of_part++;
+
+    ngap_data = OpenAPI_ref_to_binary_data_create(ogs_strdup((char *) OGS_SBI_CONTENT_NGAP_SM_ID));
+    ogs_assert(ngap_data);
+    n2_mbs_sm_info = OpenAPI_nmbsmf_n2_mbs_sm_info_create(
+            OpenAPI_ngap_ie_type_MBS_DIS_SETUP_RSP, ngap_data);
+    ogs_assert(n2_mbs_sm_info);
+
+    if (!unicast) {
+        LlSsm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
+        ogs_assert(LlSsm);
+    }
+    ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
+            LlSsm, !unicast /* is_c_teid */, unicast ? 0 : mbs_sess->c_teid, n2_mbs_sm_info);
+    ogs_assert(ContextUpdateRspData);
+
+    sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;
+
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+    OpenAPI_nmbsmf_context_update_rsp_data_free(ContextUpdateRspData);
+
+    return true;
+}
+
+/* TS 29.532 V19.3.0 clause 5.3.2.5.1: “the MB-SMF shall return a "204 No Content" response if no additional information
+ * needs to be returned in the response” */
+static void send_no_content(ogs_sbi_stream_t *stream)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+}
+
+void smf_nmbsmf_shared_tunnel_answered(
+        smf_mbs_sess_t *mbs_sess, uint64_t modify_flags, ogs_pool_id_t stream_id, bool accepted)
+{
+    ogs_sbi_stream_t *stream = NULL;
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!(modify_flags & (OGS_PFCP_MODIFY_MBS_SHARED_SETUP | OGS_PFCP_MODIFY_MBS_SHARED_RELEASE)))
+        return;
+
+    if (stream_id >= OGS_MIN_POOL_ID && stream_id <= OGS_MAX_POOL_ID)
+        stream = ogs_sbi_stream_find_by_id(stream_id);
+
+    if ((modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_SETUP) && !accepted) {
+        smf_mbs_sess_forget_refused_tunnel(mbs_sess, stream_id);
+        if (stream)
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+                    NULL, "Internal Server Error",
+                    "Requested ContextUpdate failed, the MB-UPF did not take the DL tunnel", NULL);
+        return;
+    }
+
+    ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel)
+        if (tunnel->stream_id == stream_id)
+            tunnel->stream_id = OGS_INVALID_POOL_ID;
+    if (!stream) {
+        ogs_warn("MBS session mbsSessionRef[%s]: the AMF does not wait for the answer of its ContextUpdate any more",
+                mbs_sess->mbs_session_ref);
+        return;
+    }
+    if (modify_flags & OGS_PFCP_MODIFY_MBS_SHARED_SETUP)
+        send_shared_delivery_answer(stream, NULL, mbs_sess, true);
+    else
+        send_no_content(stream);
+}
+
+/* Tells the MB-UPF of the tunnel changes of the ContextUpdate of \p stream, whose answer waits then for the one of the
+ * MB-UPF. Returns false when nothing is waited for: no change, or no PFCP session at the MB-UPF yet, which gets the
+ * tunnels when it is restored. */
+static bool wait_for_tunnel_changes(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, uint64_t modify_flags,
+        smf_mbs_tunnel_changes_t *changes, bool *failed)
+{
+    bool waits = changes->count > 0 && !mbs_sess->restoring && !mbs_sess->relocating;
+
+    *failed = false;
+    if (!changes->count)
+        return false;
+    if (waits) {
+        changes->stream_id = ogs_sbi_id_from_stream(stream);
+        changes->modify_flags = modify_flags;
+    }
+    *failed = smf_mbs_sess_send_tunnel_changes(mbs_sess, changes) > 0;
+    return waits && !*failed;
+}
+
+/* The setup of the shared delivery with the unicast tunnel of the NG-RAN node (TS 23.247 V19.3.0 clause 7.2.1.4, steps 4
+ * to 6): the MB-UPF is told of it, and the AMF gets its answer when the MB-UPF has taken it.
  *
- * [Not implemented] Jaime (UPV): the unicast DL tunnel info of step 4, answered 501: the AMF does not send it. */
+ * [Not implemented] Jaime (UPV): NG-RAN nodes that share a common user plane entity. Each node is taken to have its own
+ * DL GTP tunnel endpoint, so two nodes that give the same one would get the data twice there. */
+static bool set_up_unicast_shared_delivery(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
+        ogs_sbi_message_t *message, const char *ran_id, const ogs_ip_t *addr, uint32_t teid)
+{
+    smf_mbs_tunnel_changes_t changes;
+    smf_mbs_dl_tunnel_t *tunnel = NULL;
+    bool failed = false;
+
+    memset(&changes, 0, sizeof(changes));
+    smf_mbs_sess_take_shared_tunnel(mbs_sess, ran_id, addr, teid, &changes);
+    tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
+    ogs_assert(tunnel);
+    if (changes.count)
+        tunnel->stream_id = ogs_sbi_id_from_stream(stream);
+    if (wait_for_tunnel_changes(mbs_sess, stream, OGS_PFCP_MODIFY_MBS_SHARED_SETUP, &changes, &failed))
+        return true;
+    if (failed) {
+        smf_mbs_sess_forget_refused_tunnel(mbs_sess, tunnel->stream_id);
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE,
+                message, "Service Unavailable",
+                "Requested ContextUpdate failed, the MB-UPF cannot be told of the DL tunnel", NULL);
+        return false;
+    }
+    tunnel->stream_id = OGS_INVALID_POOL_ID;
+    return send_shared_delivery_answer(stream, message, mbs_sess, true);
+}
+
+/* Nmbsmf_MBSSession ContextUpdate (TS 29.532 V19.3.0 clause 5.3.2.5): an AMF asks for the shared delivery towards an
+ * NG-RAN node (steps 3 to 6 of the establishment) or for its release (TS 23.247 V19.3.0 clause 7.2.2.4, steps 3 to 5).
+ * TS 23.247 V19.3.0 clause 7.2.1.4: “If the MB-SMF did not receive unicast DL tunnel Info in step 3, it provides the
+ * multicast DL tunnel info that includes transport multicast address (e.g. a LL SSM) and a GTP tunnel endpoint for
+ * multicast transport of the shared delivery.” They are the LL SSM and the C-TEID that the MB-UPF gave at the establishment of the N4mb session. */
 bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
@@ -2230,13 +2390,12 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     smf_mbs_sess_t *mbs_sess = NULL;
     int status = 0;
     const char *cause = NULL, *detail = NULL;
-
-    ogs_sbi_message_t sendmsg;
-    ogs_sbi_response_t *response = NULL;
-    OpenAPI_nmbsmf_context_update_rsp_data_t *ContextUpdateRspData = NULL;
-    OpenAPI_ssm_t *LlSsm = NULL;
-    OpenAPI_ref_to_binary_data_t *ngap_data = NULL;
     OpenAPI_nmbsmf_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
+    smf_mbs_tunnel_changes_t changes;
+    bool has_tunnel = false, release = false, failed = false, ok = false;
+    ogs_ip_t addr;
+    uint32_t teid = 0;
+    char *ran_id = NULL;
 
     ogs_assert(stream);
     ogs_assert(message);
@@ -2276,23 +2435,49 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         return false;
     }
 
-    if (ContextUpdateReqData->is_leave_ind && ContextUpdateReqData->leave_ind) {
-        /* TS 29.532 V19.3.0 clause 5.3.2.5.1, step 2b: "the MB-SMF shall return a "204 No Content" response if no additional
-         * information needs to be returned in the response" */
-        smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
-        memset(&sendmsg, 0, sizeof(sendmsg));
-        response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
-        ogs_assert(response);
-        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
-        return true;
-    }
-
+    /* [Not implemented] Jaime (UPV): the DL tunnel of a UPF for unicast transport over N19mb, answered 501: the SMF of this
+     * core does not send it, as it only uses multicast transport there. */
     if (ContextUpdateReqData->dl_tunnel_info) {
         ogs_error("ContextUpdate: unicast dlTunnelInfo handling is not implemented");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED,
                 message, "Not Implemented",
                 "Requested ContextUpdate failed, unicast DL tunnel establishment is not implemented", NULL);
         return false;
+    }
+
+    memset(&addr, 0, sizeof(addr));
+    memset(&changes, 0, sizeof(changes));
+    n2_mbs_sm_info = ContextUpdateReqData->n2_mbs_sm_info;
+    if (n2_mbs_sm_info) {
+        ogs_pkbuf_t *transfer = n2_mbs_sm_info->ngap_data && n2_mbs_sm_info->ngap_data->content_id ?
+            ogs_sbi_find_part_by_content_id(message, n2_mbs_sm_info->ngap_data->content_id) : NULL;
+
+        if (!transfer || !smf_mbs_n3mb_parse_distribution_request_transfer(
+                    transfer, n2_mbs_sm_info->ngap_ie_type, &has_tunnel, &addr, &teid)) {
+            ogs_error("ContextUpdate: [n2MbsSmInfo] cannot be read");
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    message, "Bad Request", "Requested ContextUpdate failed, [n2MbsSmInfo] cannot be read",
+                    NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+            return false;
+        }
+        release = n2_mbs_sm_info->ngap_ie_type == OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ;
+    }
+
+    if (release || (ContextUpdateReqData->is_leave_ind && ContextUpdateReqData->leave_ind)) {
+        smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
+        smf_mbs_sess_remove_tunnels_without_shared_delivery(mbs_sess, &changes);
+        if (!wait_for_tunnel_changes(mbs_sess, stream, OGS_PFCP_MODIFY_MBS_SHARED_RELEASE, &changes, &failed))
+            send_no_content(stream);
+        return true;
+    }
+
+    if (has_tunnel && ContextUpdateReqData->ran_node_id) {
+        smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
+        ran_id = smf_mbs_ran_id_text(ContextUpdateReqData->ran_node_id);
+        ogs_assert(ran_id);
+        ok = set_up_unicast_shared_delivery(mbs_sess, stream, message, ran_id, &addr, teid);
+        ogs_free(ran_id);
+        return ok;
     }
 
     if (!mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
@@ -2309,46 +2494,14 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
      * MBS session context ... to enable subsequent signalling towards that AMF." */
     smf_nmbsmf_take_shared_delivery(mbs_sess, ContextUpdateReqData);
 
-    LlSsm = ogs_sbi_build_ssm(&mbs_sess->ll_ssm);
-    ogs_assert(LlSsm);
-
-    memset(&sendmsg, 0, sizeof(sendmsg));
-
-    // MBS Distribution Setup Response Transfer (TS 38.413 cl.9.3.5.8, "transparent to the AMF") --
-    // this MB-SMF builds and ASN.1-encodes it in full; the AMF only relays the bytes verbatim into
-    // its own NGAP DISTRIBUTION SETUP RESPONSE, see ngap_build_distribution_setup_response_transfer()'s
-    // own comments for what it contains and what it deliberately omits.
-    sendmsg.part[sendmsg.num_of_part].pkbuf =
-            ngap_build_distribution_setup_response_transfer(mbs_sess);
-    if (!sendmsg.part[sendmsg.num_of_part].pkbuf) {
-        OpenAPI_ssm_free(LlSsm);
-        ogs_error("ContextUpdate: could not build MBS Distribution Setup Response Transfer");
-        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
-                message, "Internal Server Error",
-                "Requested ContextUpdate failed, could not build the N2 SM information", NULL);
-        return false;
+    /* a node that had a unicast tunnel uses multicast transport now */
+    if (ContextUpdateReqData->ran_node_id) {
+        ran_id = smf_mbs_ran_id_text(ContextUpdateReqData->ran_node_id);
+        ogs_assert(ran_id);
+        if (smf_mbs_sess_take_shared_tunnel(mbs_sess, ran_id, NULL, 0, &changes))
+            smf_mbs_sess_send_tunnel_changes(mbs_sess, &changes);
+        ogs_free(ran_id);
     }
-    sendmsg.part[sendmsg.num_of_part].content_id = (char *) OGS_SBI_CONTENT_NGAP_SM_ID;
-    sendmsg.part[sendmsg.num_of_part].content_type = (char *) OGS_SBI_CONTENT_NGAP_TYPE;
-    sendmsg.num_of_part++;
 
-    ngap_data = OpenAPI_ref_to_binary_data_create(ogs_strdup((char *) OGS_SBI_CONTENT_NGAP_SM_ID));
-    ogs_assert(ngap_data);
-    n2_mbs_sm_info = OpenAPI_nmbsmf_n2_mbs_sm_info_create(
-            OpenAPI_ngap_ie_type_MBS_DIS_SETUP_RSP, ngap_data);
-    ogs_assert(n2_mbs_sm_info);
-
-    ContextUpdateRspData = OpenAPI_nmbsmf_context_update_rsp_data_create(
-            LlSsm, true /* is_c_teid */, mbs_sess->c_teid, n2_mbs_sm_info);
-    ogs_assert(ContextUpdateRspData);
-
-    sendmsg.NmbsmfContextUpdateRspData = ContextUpdateRspData;
-
-    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
-    ogs_assert(response);
-    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
-
-    OpenAPI_nmbsmf_context_update_rsp_data_free(ContextUpdateRspData);
-
-    return true;
+    return send_shared_delivery_answer(stream, message, mbs_sess, false);
 }

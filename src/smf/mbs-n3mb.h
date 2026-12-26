@@ -47,6 +47,26 @@ bool smf_mbs_n3mb_parse_release_response_transfer(ogs_pkbuf_t *pkbuf, bool has_a
  * ("Cause | M"). Returns false when the container cannot be decoded. */
 bool smf_mbs_n3mb_parse_failure_transfer(ogs_pkbuf_t *pkbuf, int *group, long *value);
 
+/* The MBS Distribution Setup or Release Request Transfer (TS 38.413 clauses 9.3.5.7 and 9.3.5.10) of an NG-RAN node for
+ * a multicast MBS session, by \p type: the shared NG-U unicast tunnel it has, *has_tunnel false for multicast transport.
+ * Returns false when the container cannot be read. */
+bool smf_mbs_n3mb_parse_distribution_request_transfer(ogs_pkbuf_t *pkbuf, OpenAPI_ngap_ie_type_e type,
+        bool *has_tunnel, ogs_ip_t *addr, uint32_t *teid);
+
+/* The N3mb DL tunnel that the NG-RAN node \p ran_id has now for a multicast MBS session, none when \p addr is NULL. The
+ * change is recorded for the MB-UPF. Returns the number of changes (0 or 1). */
+int smf_mbs_sess_take_shared_tunnel(smf_mbs_sess_t *mbs_sess, const char *ran_id, const ogs_ip_t *addr, uint32_t teid,
+        smf_mbs_tunnel_changes_t *tunnel_changes);
+
+/* Removes the DL tunnels of the NG-RAN nodes that have no shared delivery of the multicast MBS session any more. Returns
+ * how many, recorded in \p tunnel_changes for the MB-UPF. */
+int smf_mbs_sess_remove_tunnels_without_shared_delivery(
+        smf_mbs_sess_t *mbs_sess, smf_mbs_tunnel_changes_t *tunnel_changes);
+
+/* The MB-UPF did not take the DL tunnel whose ContextUpdate is \p stream_id: the tunnel and the shared delivery of its
+ * NG-RAN node are forgotten. Returns false when there is none. */
+bool smf_mbs_sess_forget_refused_tunnel(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t stream_id);
+
 /* One answer of the MB-SMF to a Broadcast Session Transport Request Transfer container of an NG-RAN node: the
  * Broadcast Session Transport Response Transfer, or the Failure Transfer (failure true); ran_id is the one of the
  * request's entry (owned by the message), transfer is owned by the answer. TS 29.518 V18.14.0 table 6.5.6.2.4-1:
