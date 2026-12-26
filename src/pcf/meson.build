@@ -23,6 +23,7 @@ libpcf_sources = files('''
     nnrf-handler.c
     npcf-handler.c
     bdt.c
+    mbs-qos.c
 
     nudr-build.c
     nudr-handler.c

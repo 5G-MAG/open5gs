@@ -21,6 +21,7 @@
 #include "sbi-path.h"
 #include "npcf-handler.h"
 #include "bdt.h"
+#include "mbs-qos.h"
 
 static pcf_context_t self;
 
@@ -102,6 +103,7 @@ void pcf_context_final(void)
 
     pcf_qos_profile_clear();
     pcf_bdt_final();
+    pcf_mbs_config_final();
 
     ogs_assert(self.supi_am_hash);
     ogs_hash_destroy(self.supi_am_hash);
@@ -405,7 +407,7 @@ static int parse_qos_profiles_conf(ogs_yaml_iter_t *parent)
         bool has_pdb = false;
         long pdb = 0;
         const char *per = NULL;
-        uint64_t gbr_dl = 0, gbr_ul = 0;
+        uint64_t gbr_dl = 0, gbr_ul = 0, mbr_dl = 0;
 
         OGS_YAML_ARRAY_NEXT(&profile_array, &profile_iter);
         while (ogs_yaml_iter_next(&profile_iter)) {
@@ -426,6 +428,8 @@ static int parse_qos_profiles_conf(ogs_yaml_iter_t *parent)
                 per = ogs_yaml_iter_value(&profile_iter);
             } else if (!strcmp(profile_key, "gbr_downlink")) {
                 gbr_dl = strtoull(ogs_yaml_iter_value(&profile_iter), NULL, 10);
+            } else if (!strcmp(profile_key, "mbr_downlink")) {
+                mbr_dl = strtoull(ogs_yaml_iter_value(&profile_iter), NULL, 10);
             } else if (!strcmp(profile_key, "gbr_uplink")) {
                 gbr_ul = strtoull(ogs_yaml_iter_value(&profile_iter), NULL, 10);
             } else if (!strcmp(profile_key, "arp")) {
@@ -496,6 +500,7 @@ static int parse_qos_profiles_conf(ogs_yaml_iter_t *parent)
             ogs_warn("Ignore qos_profiles[%s] packet_error_rate [%s]: the form is one digit, E-, one digit", reference, per);
         self.qos_profile[self.num_of_qos_profile].alt.gbr.downlink = gbr_dl;
         self.qos_profile[self.num_of_qos_profile].alt.gbr.uplink = gbr_ul;
+        self.qos_profile[self.num_of_qos_profile].mbr_downlink = mbr_dl;
         if (has_arp && has_precedence &&
                 arp_priority >= 1 && arp_priority <= 15 &&
                 (arp_capability == OGS_5GC_PRE_EMPTION_DISABLED || arp_capability == OGS_5GC_PRE_EMPTION_ENABLED) &&
@@ -567,6 +572,12 @@ int pcf_context_parse_config(void)
                     rv = parse_qos_profiles_conf(&pcf_iter);
                     if (rv != OGS_OK) {
                         ogs_error("parse_qos_profiles_conf() failed");
+                        return rv;
+                    }
+                } else if (!strcmp(pcf_key, "mbs")) {
+                    rv = pcf_mbs_parse_config(&pcf_iter);
+                    if (rv != OGS_OK) {
+                        ogs_error("pcf_mbs_parse_config() failed");
                         return rv;
                     }
                 } else if (!strcmp(pcf_key, "bdt")) {

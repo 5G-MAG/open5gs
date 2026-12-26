@@ -95,6 +95,79 @@ pcf:
 #      - rating_group: 20
 
 ################################################################################
+# PCF policies for MBS sessions (Npcf_MBSPolicyControl and Npcf_MBSPolicyAuthorization, TS 29.537)
+################################################################################
+#
+# All the keys are optional. The PCF authorizes the MBS Service Information and derives a PCC rule for each of its media components
+# (TS 29.513 clause 7.5.2). A qosRef is the reference of one of the qos_profiles, with these keys for MBS: qos_index, arp,
+# gbr_downlink and mbr_downlink.
+#
+# bsf                  : true to register at the BSF as the PCF that serves the MBS session (TS 29.521 clause 4.2.2.4). It is for a
+#                        deployment with several PCFs; false by default.
+# udr                  : true to read the MBS Session Policy Control Data from the UDR (TS 29.519 clause 5.2.16), by the source specific
+#                        multicast address or by the AF application identifier; false by default. Without data in the UDR, that of
+#                        policy_data is used.
+# policy_data_required : true to refuse an MBS session without policy control data (MBS_POLICY_CONTEXT_DENIED); false by default.
+# default_max_bit_rate : bit/s of a media component that asks for none. By default it is not limited, or it is the guaranteed one.
+# default_arp          : the ARP of a media component that asks for none; by default, priority level 9, without pre-emption.
+# reservation_priority : the ARP of a reservation priority (mbsSdfResPrio) from 1, the lowest, to 16. One that is not in the list does
+#                        not change the ARP.
+# qos_characteristics  : the 5QIs that are not standardized and that an MBS session can use, all their keys are mandatory but
+#                        averaging_window (ms, only for a GBR resource type, 2000 by default).
+#                        resource_type is NON_GBR, NON_CRITICAL_GBR or CRITICAL_GBR.
+# policy_data          : the MBS Session Policy Control Data: the allowed 5QIs, the highest ARP priority level, the maximum
+#                        Session-AMBR and the maximum sum of the guaranteed bit rates (bit/s) for an MBS session, for the MBS sessions of
+#                        an AF application, or, in an entry with neither, for any other. What is not in an entry is not limited.
+# charging             : the rating group and the metering method (DURATION, VOLUME, DURATION_VOLUME or EVENT) of all the PCC rules, for
+#                        an MB-SMF that supports the feature 5MBS2.
+#
+#  mbs:
+#    bsf: false
+#    udr: false
+#    policy_data_required: false
+#    default_max_bit_rate: 10000000
+#    default_arp:
+#      priority_level: 9
+#      pre_emption_capability: 1     # 1: disabled, 2: enabled
+#      pre_emption_vulnerability: 1  # 1: disabled, 2: enabled
+#    reservation_priority:
+#      - priority: 16
+#        arp:
+#          priority_level: 2
+#          pre_emption_capability: 2
+#          pre_emption_vulnerability: 1
+#    qos_characteristics:
+#      - qos_index: 200
+#        resource_type: NON_CRITICAL_GBR
+#        priority_level: 30
+#        packet_delay_budget: 150    # ms
+#        packet_error_rate: 1E-4
+#        averaging_window: 1000
+#        max_data_burst_volume: 1500 # bytes
+#    policy_data:
+#      - mbs_session_id:
+#          ssm:
+#            source: 10.0.0.1
+#            destination: 232.1.1.1
+#        qos_index: [1, 2, 9]
+#        max_arp_level: 4
+#        max_session_ambr: 20000000
+#        max_gbr: 6000000
+#      - mbs_session_id:
+#          tmgi:
+#            mbs_service_id: "000001"
+#            plmn_id:
+#              mcc: "001"
+#              mnc: "01"
+#        max_gbr: 6000000
+#      - af_app_id: news
+#        max_session_ambr: 5000000
+#      - max_session_ambr: 1000000
+#    charging:
+#      rating_group: 77
+#      metering_method: VOLUME
+
+################################################################################
 # PCF Policy Configuration: UE Home PLMN and SUPI Range Based Policies
 ################################################################################
 #

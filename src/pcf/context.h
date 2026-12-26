@@ -61,6 +61,8 @@ typedef struct pcf_qos_profile_s {
         char per[OGS_QOS_ERROR_RATE_LEN];   /* "" when not configured */
         ogs_bitrate_t gbr;                  /* bit/s */
     } alt;
+
+    uint64_t mbr_downlink;                  /* bit/s, of an MBS service data flow; 0 when not configured */
 } pcf_qos_profile_t;
 
 typedef struct pcf_context_s {
