@@ -380,7 +380,9 @@ static void test_expiry_is_notified(void)
 static void test_expiry_of_two_uris_and_a_refresh(void)
 {
     char *time = strdup(time_in(60));
+    bool is_one;
     sent_t *n;
+    int i;
 
     have_tmgi("000105", "af-1", SMF_A, time, ",'notificationUri':'http://127.0.0.30:8080/one'");
     have_tmgi("000106", "af-1", SMF_A, time, ",'notificationUri':'http://127.0.0.30:8080/two'");
@@ -390,12 +392,15 @@ static void test_expiry_of_two_uris_and_a_refresh(void)
     have_tmgi("000107", "af-1", SMF_A, "2099-01-01T00:00:00Z", "");
 
     run_timers(0);
-    n = next_notification();
-    CHECK(n && !strcmp(n->uri, "http://127.0.0.30:8080/one") && has(n, "", "{'tmgis':[" TMGI("000105") "]}"));
-    af_answers(n, 204, NULL);
-    n = next_notification();
-    CHECK(n && !strcmp(n->uri, "http://127.0.0.30:8080/two") && has(n, "", "{'tmgis':[" TMGI("000106") "]}"));
-    af_answers(n, 204, NULL);
+    /* in any order: the timers of one time do not start together */
+    is_one = false;
+    for (i = 0; i < 2; i++) {
+        n = next_notification();
+        is_one = i == 0 ? n && !strcmp(n->uri, "http://127.0.0.30:8080/one") : !is_one;
+        CHECK(n && !strcmp(n->uri, is_one ? "http://127.0.0.30:8080/one" : "http://127.0.0.30:8080/two"));
+        CHECK(has(n, "", is_one ? "{'tmgis':[" TMGI("000105") "]}" : "{'tmgis':[" TMGI("000106") "]}"));
+        af_answers(n, 204, NULL);
+    }
     CHECK(!next_notification());
     deallocate("000107", "af-1");
     free(time);
