@@ -34,6 +34,9 @@ int amf_nsmf_pdusession_handle_update_sm_context(
         int state, ogs_sbi_message_t *recvmsg);
 int amf_nsmf_pdusession_handle_release_sm_context(
         amf_ue_t *amf_ue, ran_ue_t *ran_ue, amf_sess_t *sess, int state);
+/* The SMF of \p sess does not answer the request of \p state. Returns whether the UE is answered all the same. */
+bool amf_nsmf_pdusession_handle_no_answer(
+        amf_ue_t *amf_ue, ran_ue_t *ran_ue, amf_sess_t *sess, int state);
 
 #ifdef __cplusplus
 }

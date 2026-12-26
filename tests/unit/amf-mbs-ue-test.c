@@ -13,6 +13,7 @@
 #include "context.h"
 #include "namf-handler.h"
 #include "nsmf-handler.h"
+#include "nnrf-handler.h"
 #include "nas-path.h"
 #include "sbi-path.h"
 #include "ngap-handler.h"
@@ -115,6 +116,9 @@ static amf_ue_t *add_ue(amf_gnb_t *gnb, uint64_t ran_ue_ngap_id)
     ogs_assert(amf_ue);
     amf_ue_associate_ran_ue(amf_ue, ran_ue);
     amf_ue_set_supi(amf_ue, (char *)TEST_SUPI);
+    amf_ue->allowed_nssai.num_of_s_nssai = 1;
+    amf_ue->allowed_nssai.s_nssai[0].sst = 1;
+    amf_ue->allowed_nssai.s_nssai[0].sd.v = OGS_S_NSSAI_NO_SD_VALUE;
     ogs_assert(amf_sess_add(amf_ue, TEST_PSI));
     return amf_ue;
 }
@@ -891,6 +895,93 @@ static void test_failed_modification_goes_to_the_smf(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* A UE with the PDU sessions 5, 6 and 7, which the SMF has, and a \p message of it with a PDU session status of \p psimask */
+static amf_ue_t *send_session_status(amf_gnb_t *gnb, uint8_t message, uint16_t psimask)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 1);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ogs_nas_5gs_registration_request_t registration;
+    ogs_nas_5gs_service_request_t service;
+    int psi;
+
+    for (psi = 5; psi <= 7; psi++) {
+        amf_sess_t *sess = psi == TEST_PSI ? amf_sess_find_by_psi(amf_ue, psi) : amf_sess_add(amf_ue, psi);
+
+        ogs_assert(sess);
+        store_session_context(sess);
+    }
+    ogs_plmn_id_build(&amf_ue->nr_tai.plmn_id, 999, 70, 2);
+    amf_ue->nr_tai.tac.v = 1;
+    ogs_plmn_id_build(&amf_ue->nr_cgi.plmn_id, 999, 70, 2);
+    amf_ue->policy_association.id = ogs_strdup("1");        /* the PCF is not asked for the policy of the UE */
+    amf_ue->nas.message_type = message;
+
+    if (message == OGS_NAS_5GS_SERVICE_REQUEST) {
+        memset(&service, 0, sizeof(service));
+        service.presencemask = OGS_NAS_5GS_SERVICE_REQUEST_PDU_SESSION_STATUS_PRESENT;
+        service.pdu_session_status.length = 2;
+        service.pdu_session_status.psi = (uint16_t)(psimask << 8 | psimask >> 8);
+        CHECK(gmm_handle_service_update(ran_ue, amf_ue, &service) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+    } else {
+        memset(&registration, 0, sizeof(registration));
+        registration.presencemask = OGS_NAS_5GS_REGISTRATION_REQUEST_PDU_SESSION_STATUS_PRESENT;
+        registration.pdu_session_status.length = 2;
+        registration.pdu_session_status.psi = (uint16_t)(psimask << 8 | psimask >> 8);
+        CHECK(gmm_handle_registration_update(ran_ue, amf_ue, &registration) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+    }
+    return amf_ue;
+}
+
+/* Whether the AMF has sent one message for the UE, with the PDU sessions of \p psimask in its PDU session status */
+static bool sent_session_status(amf_gnb_t *gnb, uint16_t psimask)
+{
+    uint8_t ie[] = { 0x50, 2, psimask & 0xff, psimask >> 8 };
+    ogs_pkbuf_t *pkbuf = sent_to_gnb(gnb);
+    bool found;
+
+    if (!pkbuf)
+        return false;
+    found = memmem(pkbuf->data, pkbuf->len, ie, sizeof(ie)) != NULL && !ogs_list_first(&gnb->sctp.write_queue);
+    ogs_pkbuf_free(pkbuf);
+    return found;
+}
+
+/* TS 24.501 V19.8.0 clause 5.6.1.4.1: "perform a local release of all those PDU sessions which are not in 5GSM state PDU SESSION
+ * INACTIVE on the AMF side associated with the access type the SERVICE REQUEST message is sent over, but are indicated by the UE
+ * as being in 5GSM state PDU SESSION INACTIVE; and" "request the SMF to perform a local release of all those PDU sessions." The
+ * registration does it too (clause 5.5.1.3.4), and the AMF releases them also when the SMF does not answer. */
+static void test_sessions_that_the_ue_does_not_have_are_released(amf_gnb_t *gnb)
+{
+    static const uint8_t messages[] = { OGS_NAS_5GS_SERVICE_REQUEST, OGS_NAS_5GS_REGISTRATION_REQUEST };
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(messages); i++) {
+        amf_ue_t *amf_ue = send_session_status(gnb, messages[i], 1 << 6);
+        ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+        amf_sess_t *gone = amf_sess_find_by_psi(amf_ue, 5), *silent = amf_sess_find_by_psi(amf_ue, 7);
+        ogs_sbi_xact_t *xact = ogs_list_first(&gone->sbi.xact_list);
+        int state;
+
+        CHECK(amf_sess_xact_count(amf_ue) == 2 && xact && ogs_list_first(&silent->sbi.xact_list));
+        CHECK(ogs_list_empty(&amf_sess_find_by_psi(amf_ue, 6)->sbi.xact_list));
+        if (!xact)
+            continue;
+        CHECK(strstr(xact->request->h.uri, "/sm-contexts/1/release") &&
+                strstr(xact->request->http.content, "\"PDU_SESSION_STATUS_MISMATCH\""));
+        CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+
+        /* one release is answered and the other is not: then the UE is */
+        state = xact->state;
+        ogs_sbi_xact_remove(xact);
+        CHECK(amf_nsmf_pdusession_handle_release_sm_context(amf_ue, ran_ue, gone, state) == OGS_OK);
+        CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+        amf_nnrf_handle_failed_amf_discovery(ogs_list_first(&silent->sbi.xact_list));
+        CHECK(!amf_sess_find_by_psi(amf_ue, 5) && amf_sess_find_by_psi(amf_ue, 6) && !amf_sess_find_by_psi(amf_ue, 7));
+        CHECK(sent_session_status(gnb, 1 << 6));
+        remove_ue(amf_ue);
+    }
+}
+
 static amf_gnb_t *add_gnb(uint16_t port)
 {
     ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
@@ -920,6 +1011,7 @@ int main(void)
     test_n1_only_modification_is_taken(gnb);
     test_failed_modification_goes_to_the_smf(gnb);
     test_smf_is_told_where_the_ue_is(gnb);
+    test_sessions_that_the_ue_does_not_have_are_released(gnb);
     test_reachability_is_notified_at_the_service_accept(gnb);
     test_ue_that_does_not_answer_the_group_paging_is_reported(gnb);
     test_ue_that_answers_the_group_paging_is_not_reported_unreachable(gnb);
