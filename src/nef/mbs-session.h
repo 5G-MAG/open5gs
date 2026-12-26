@@ -65,6 +65,7 @@ cJSON *nef_mbs_subsc_to_upstream(const cJSON *subscription, const char *ref);
 nef_resource_t *nef_mbs_subsc_add(const char *ref, const char *af_id,
         const cJSON *subscription, const cJSON *created,
         const char *uri, const nef_resource_t *session);
+void nef_mbs_subsc_end(nef_resource_t *resource);
 void nef_mbs_session_notify(nef_resource_t *resource, const cJSON *events);
 
 #ifdef __cplusplus

@@ -969,7 +969,7 @@ static void remove_session(nef_resource_t *resource)
             NEF_RESOURCE_MBS_SESSION_SUBSCRIPTION, ref) : NULL;
 
     if (subscription)
-        nef_resource_remove(subscription);
+        nef_mbs_subsc_end(subscription);
     nef_resource_remove(resource);
 }
 

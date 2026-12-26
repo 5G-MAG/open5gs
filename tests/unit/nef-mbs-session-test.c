@@ -575,6 +575,12 @@ static void test_subscription_with_the_session(void)
     answer(r, 204, NULL, NULL);
     s = af_sends("DELETE", path, NULL);
     CHECK(status_of(s) == 404);
+    /* what the MB-SMF says of the session after its release */
+    CHECK(notify(uri, "{'eventType':'BROADCAST_DELIVERY_STATUS','broadcastDelStatus':'TERMINATED'}") == 204);
+    n = next_notification();
+    CHECK(has(n, "/eventList/eventReportList/0/broadcastDelStatus", "'TERMINATED'"));
+    af_answers(n, 204, NULL);
+    run_timers(150);
     s = af_sends("GET", own + strlen(NORTHBOUND), NULL);
     CHECK(status_of(s) == 404);
     CHECK(notify(uri, "{'eventType':'BROADCAST_DELIVERY_STATUS'}") == 404);
@@ -658,9 +664,76 @@ static void test_subscription(void)
     free(expiry);
 }
 
+/* The session is released with the first of its two subscriptions that has a notification. */
+static void test_release_of_a_session_with_two_subscriptions(void)
+{
+    ogs_pool_id_t s = create("'mbsSessionId':{'tmgi':" TMGI("000131") "},'serviceType':'BROADCAST','mbsSessionSubsc':{"
+            EVENTS ",'notifyUri':'" AF_URI "'}", "");
+    sent_t *r = next_request(), *n;
+    char *uris[2], *path;
+    int i;
+
+    uris[1] = strdup(string_at(r, "/mbsSession/mbsSessionSubsc/notifyUri"));
+    answer_from(r, SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST','mbsSessionSubsc':{" EVENTS ","
+            "'mbsSessionSubscUri':'" SMF_SUBSCRIPTION "'}}}", SMF_SESSION);
+    path = path_of(s);
+    s = af_sends("POST", SUBSCRIPTIONS, "{'afId':'af-1','subscription':{'mbsSessionId':{'tmgi':" TMGI("000131") "},"
+            EVENTS ",'notifyUri':'" AF_URI "'}}");
+    r = next_request();
+    uris[0] = strdup(string_at(r, "/subscription/notifyUri"));
+    answer(r, 201, "{'subscription':{" EVENTS "}}", SMF_SUBSCRIPTION "0");
+    CHECK(status_of(s) == 201);
+
+    for (i = 0; i < 2; i++) {
+        CHECK(notify(uris[i], "{'eventType':'MBS_REL_TMGI_EXPIRY'}") == 204);
+        n = next_notification();
+        CHECK(has(n, "/eventList/eventReportList/0/eventType", "'MBS_REL_TMGI_EXPIRY'"));
+        af_answers(n, 204, NULL);
+        s = af_sends("DELETE", path, NULL);
+        CHECK(status_of(s) == 404);
+        CHECK(notify(uris[i], "{'eventType':'BROADCAST_DELIVERY_STATUS','broadcastDelStatus':'TERMINATED'}") == 204);
+        n = next_notification();
+        CHECK(has(n, "/eventList/eventReportList/0/broadcastDelStatus", "'TERMINATED'"));
+        af_answers(n, 204, NULL);
+    }
+    CHECK(!next_request());
+    run_timers(150);
+    for (i = 0; i < 2; i++) {
+        CHECK(notify(uris[i], "{'eventType':'BROADCAST_DELIVERY_STATUS'}") == 404);
+        free(uris[i]);
+    }
+    free(path);
+}
+
+static void test_deletion_of_a_session_with_a_subscription(void)
+{
+    ogs_pool_id_t s = create("'mbsSessionId':{'tmgi':" TMGI("000132") "},'serviceType':'BROADCAST','mbsSessionSubsc':{"
+            EVENTS ",'notifyUri':'" AF_URI "'}", "");
+    sent_t *r = next_request(), *n;
+    char *uri = strdup(string_at(r, "/mbsSession/mbsSessionSubsc/notifyUri")), *path;
+
+    answer_from(r, SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST','mbsSessionSubsc':{" EVENTS ","
+            "'mbsSessionSubscUri':'" SMF_SUBSCRIPTION "'}}}", SMF_SESSION);
+    path = path_of(s);
+    s = af_sends("DELETE", path, NULL);
+    answer(next_request(), 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+
+    /* the MB-SMF notifies the end after its answer */
+    CHECK(notify(uri, "{'eventType':'BROADCAST_DELIVERY_STATUS','broadcastDelStatus':'TERMINATED'}") == 204);
+    n = next_notification();
+    CHECK(has(n, "/eventList/eventReportList/0/broadcastDelStatus", "'TERMINATED'"));
+    af_answers(n, 204, NULL);
+    run_timers(150);
+    CHECK(notify(uri, "{'eventType':'BROADCAST_DELIVERY_STATUS'}") == 404);
+    free(uri);
+    free(path);
+}
+
 int main(void)
 {
     fixture_setup(config);
+    ogs_local_conf()->time.message.duration = ogs_time_from_msec(100);
     CHECK(nef_self()->policy_authorization);
 
     test_creation();
@@ -679,6 +752,8 @@ int main(void)
 
     test_subscription_with_the_session();
     test_subscription();
+    test_release_of_a_session_with_two_subscriptions();
+    test_deletion_of_a_session_with_a_subscription();
     CHECK(num_of_unseen() == 0);
 
     fixture_teardown();

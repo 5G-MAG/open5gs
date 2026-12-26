@@ -59,6 +59,17 @@ static void subscription_expired(ogs_pool_id_t id)
         nef_resource_remove(resource);
 }
 
+/*
+ * [Implementation-defined] Jaime (UPV): after the end of its session, a subscription stays as long as a message may
+ * take, because the MB-SMF may notify the last events of the session later.
+ */
+void nef_mbs_subsc_end(nef_resource_t *resource)
+{
+    nef_resource_set_expiry(resource,
+            ogs_time_now() + ogs_local_conf()->time.message.duration,
+            subscription_expired);
+}
+
 nef_resource_t *nef_mbs_subsc_add(const char *ref, const char *af_id,
         const cJSON *subscription, const cJSON *created,
         const char *uri, const nef_resource_t *session)
@@ -289,8 +300,7 @@ void nef_handle_mbs_session_status(nef_txn_t *txn)
                     get(get(resource->body, "subscription"), "mbsSessionId"),
                     get(get(resource->body, "subscription"),
                         "areaSessionId"));
-        /* the subscription goes with its session */
-        nef_resource_remove(resource);
+        nef_mbs_subsc_end(resource);
     }
     nef_txn_remove(txn);
 
