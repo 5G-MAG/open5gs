@@ -274,6 +274,8 @@ components:
     ChargingDataRequest:
       type: object
       properties:
+        subscriberIdentifier:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/Supi'
         tenantIdentifier:
           type: string
         chargingId:
@@ -302,6 +304,8 @@ components:
           items:
             $ref: '#/components/schemas/Trigger'
           minItems: 0
+        pDUSessionChargingInformation:
+          $ref: '#/components/schemas/PDUSessionChargingInformation'
         mBSSessionChargingInformation:
           $ref: '#/components/schemas/MBSSessionChargingInformation'
       required:
@@ -481,6 +485,8 @@ components:
           format: int64
         localSequenceNumber:
           type: integer
+        pDUContainerInformation:
+          $ref: '#/components/schemas/PDUContainerInformation'
         mBSContainerInformation:
           $ref: '#/components/schemas/MBSContainerInformation'
       required:
@@ -557,6 +563,83 @@ components:
         - servingNetworkFunctionInformation
     IPFilterRule:
       type: string
+    PDUSessionChargingInformation:
+      type: object
+      properties:
+        chargingId:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/ChargingId'
+        userInformation:
+          $ref: '#/components/schemas/UserInformation'
+        pduSessionInformation:
+          $ref: '#/components/schemas/PDUSessionInformation'
+    UserInformation:
+      type: object
+      properties:
+        servedGPSI:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/Gpsi'
+        servedPEI:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/Pei'
+    PDUSessionInformation:
+      type: object
+      properties:
+        networkSlicingInfo:
+          $ref: '#/components/schemas/NetworkSlicingInfo'
+        pduSessionID:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/PduSessionId'
+        pduType:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/PduSessionType'
+        sscMode:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/SscMode'
+        hPlmnId:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/PlmnId'
+        servingNetworkFunctionID:
+          $ref: '#/components/schemas/ServingNetworkFunctionID'
+        ratType:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/RatType'
+        dnnId:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/Dnn'
+        startTime:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/DateTime'
+        stopTime:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/DateTime'
+        pduAddress:
+          $ref: '#/components/schemas/PDUAddress'
+        5GMulticastService:
+          $ref: '#/components/schemas/5GMulticastService'
+      required:
+        - pduSessionID
+        - dnnId
+    NetworkSlicingInfo:
+      type: object
+      properties:
+        sNSSAI:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/Snssai'
+      required:
+        - sNSSAI
+    PDUAddress:
+      type: object
+      properties:
+        pduIPv4Address:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/Ipv4Addr'
+        pduIPv6AddresswithPrefix:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/Ipv6Addr'
+        pduAddressprefixlength:
+          type: integer
+    5GMulticastService:
+      type: object
+      properties:
+        mBSSessionIdList:
+          type: array
+          items:
+            $ref: 'TS29571_CommonData.yaml#/components/schemas/MbsSessionId'
+          minItems: 1
+    PDUContainerInformation:
+      type: object
+      properties:
+        mBSSessionID:
+          $ref: 'TS29571_CommonData.yaml#/components/schemas/MbsSessionId'
+        mBSDeliveryMethod:
+          $ref: '#/components/schemas/MbsDeliveryMethod'
     MBSSessionChargingInformation:
       type: object
       properties:
@@ -616,6 +699,13 @@ components:
           items:
             $ref: 'TS29571_CommonData.yaml#/components/schemas/GlobalRanNodeId'
           minItems: 0
+    MbsDeliveryMethod:
+      anyOf:
+        - type: string
+          enum:
+            - SHARED
+            - INDIVIDUAL
+        - type: string
     ChargingNotificationType:
       anyOf:
         - type: string

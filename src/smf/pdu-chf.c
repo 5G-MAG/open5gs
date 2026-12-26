@@ -441,9 +441,9 @@ ogs_sbi_request_t *smf_pdu_chf_build(smf_sess_t *sess, void *data)
                     OpenAPI_trigger_category_IMMEDIATE_REPORT, false, 0, false, 0, false, 0, false, 0, false, 0, NULL));
     }
 
-    req = OpenAPI_charging_data_request_create(NULL, true, (int)sess->charging.id, build_nf_consumer(),
+    req = OpenAPI_charging_data_request_create(NULL, NULL, true, (int)sess->charging.id, build_nf_consumer(),
             ogs_sbi_gmtime_string(now()), (int)chf->invocation_seq, false, 0, NULL,
-            op == SMF_PDU_CHF_OP_CREATE ? ogs_strdup(SMF_PDU_CHF_SUPP_FEAT_5MBS_CH) : NULL, NULL, NULL, triggers, NULL);
+            op == SMF_PDU_CHF_OP_CREATE ? ogs_strdup(SMF_PDU_CHF_SUPP_FEAT_5MBS_CH) : NULL, NULL, NULL, triggers, NULL, NULL);
     ogs_assert(req);
 
     memset(&message, 0, sizeof(message));

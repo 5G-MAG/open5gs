@@ -37,12 +37,19 @@ libsbi_openapi_sources = files('''
     model/input_data.c
     model/invocation_result.c
     model/mbs_container_information.c
+    model/mbs_delivery_method.c
     model/mbs_session_charging_information.c
     model/mbsr_info.c
+    model/model_5_g_multicast_service.c
     model/multiple_unit_information.c
     model/multiple_unit_usage.c
+    model/network_slicing_info.c
     model/nf_identification.c
     model/node_functionality.c
+    model/pdu_address.c
+    model/pdu_container_information.c
+    model/pdu_session_charging_information.c
+    model/pdu_session_information.c
     model/quota_management_indicator.c
     model/reauthorization_details.c
     model/redirect_server.c
@@ -1797,6 +1804,7 @@ libsbi_openapi_sources = files('''
     model/usage_threshold.c
     model/usage_threshold_rm.c
     model/used_unit_container.c
+    model/user_information.c
     model/user_consent.c
     model/user_data_con_order_crit.c
     model/user_data_congestion_info.c

@@ -626,7 +626,7 @@ static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool
 
     return OpenAPI_used_unit_container_create(OpenAPI_quota_management_indicator_NULL, triggers,
             ogs_sbi_gmtime_string(c->timestamp), metered_time, metered_time ? (int)c->seconds : 0,
-            metered_volume && c->has_volume, metered_volume ? (long)c->downlink_volume : 0, (int)c->seq, info);
+            metered_volume && c->has_volume, metered_volume ? (long)c->downlink_volume : 0, (int)c->seq, NULL, info);
 }
 
 /* The Used Unit Containers go into the Multiple Unit Usage of the rating group (TS 32.279 table 6.1.1.2-1: "Multiple Unit
@@ -711,11 +711,11 @@ ogs_sbi_request_t *smf_nchf_convergedcharging_build(smf_mbs_sess_t *mbs_sess, vo
                     OpenAPI_trigger_category_IMMEDIATE_REPORT, false, 0, false, 0, false, 0, false, 0, false, 0, NULL));
     }
 
-    req = OpenAPI_charging_data_request_create(NULL, true, (int)chf->charging_id, build_nf_consumer(),
+    req = OpenAPI_charging_data_request_create(NULL, NULL, true, (int)chf->charging_id, build_nf_consumer(),
             ogs_sbi_gmtime_string(now), (int)chf->invocation_seq, false, 0,
             op == SMF_MBS_CHF_OP_CREATE ? build_notify_uri(mbs_sess) : NULL,
             op == SMF_MBS_CHF_OP_CREATE ? ogs_strdup(SMF_MBS_CHF_SUPP_FEAT_5MBS_CH) : NULL, NULL,
-            build_usage(chf, mbs_sess, with_mbs), triggers, with_mbs ? build_mbs_info(mbs_sess, op, now) : NULL);
+            build_usage(chf, mbs_sess, with_mbs), triggers, NULL, with_mbs ? build_mbs_info(mbs_sess, op, now) : NULL);
     ogs_assert(req);
 
     memset(&message, 0, sizeof(message));

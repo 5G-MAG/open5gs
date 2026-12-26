@@ -13,6 +13,7 @@ OpenAPI_used_unit_container_t *OpenAPI_used_unit_container_create(
     bool is_downlink_volume,
     long downlink_volume,
     int local_sequence_number,
+    OpenAPI_pdu_container_information_t *p_du_container_information,
     OpenAPI_mbs_container_information_t *m_bs_container_information
 )
 {
@@ -27,6 +28,7 @@ OpenAPI_used_unit_container_t *OpenAPI_used_unit_container_create(
     used_unit_container_local_var->is_downlink_volume = is_downlink_volume;
     used_unit_container_local_var->downlink_volume = downlink_volume;
     used_unit_container_local_var->local_sequence_number = local_sequence_number;
+    used_unit_container_local_var->p_du_container_information = p_du_container_information;
     used_unit_container_local_var->m_bs_container_information = m_bs_container_information;
 
     return used_unit_container_local_var;
@@ -49,6 +51,10 @@ void OpenAPI_used_unit_container_free(OpenAPI_used_unit_container_t *used_unit_c
     if (used_unit_container->trigger_timestamp) {
         ogs_free(used_unit_container->trigger_timestamp);
         used_unit_container->trigger_timestamp = NULL;
+    }
+    if (used_unit_container->p_du_container_information) {
+        OpenAPI_pdu_container_information_free(used_unit_container->p_du_container_information);
+        used_unit_container->p_du_container_information = NULL;
     }
     if (used_unit_container->m_bs_container_information) {
         OpenAPI_mbs_container_information_free(used_unit_container->m_bs_container_information);
@@ -117,6 +123,19 @@ cJSON *OpenAPI_used_unit_container_convertToJSON(OpenAPI_used_unit_container_t *
         goto end;
     }
 
+    if (used_unit_container->p_du_container_information) {
+    cJSON *p_du_container_information_local_JSON = OpenAPI_pdu_container_information_convertToJSON(used_unit_container->p_du_container_information);
+    if (p_du_container_information_local_JSON == NULL) {
+        ogs_error("OpenAPI_used_unit_container_convertToJSON() failed [p_du_container_information]");
+        goto end;
+    }
+    cJSON_AddItemToObject(item, "pDUContainerInformation", p_du_container_information_local_JSON);
+    if (item->child == NULL) {
+        ogs_error("OpenAPI_used_unit_container_convertToJSON() failed [p_du_container_information]");
+        goto end;
+    }
+    }
+
     if (used_unit_container->m_bs_container_information) {
     cJSON *m_bs_container_information_local_JSON = OpenAPI_mbs_container_information_convertToJSON(used_unit_container->m_bs_container_information);
     if (m_bs_container_information_local_JSON == NULL) {
@@ -146,6 +165,8 @@ OpenAPI_used_unit_container_t *OpenAPI_used_unit_container_parseFromJSON(cJSON *
     cJSON *time = NULL;
     cJSON *downlink_volume = NULL;
     cJSON *local_sequence_number = NULL;
+    cJSON *p_du_container_information = NULL;
+    OpenAPI_pdu_container_information_t *p_du_container_information_local_nonprim = NULL;
     cJSON *m_bs_container_information = NULL;
     OpenAPI_mbs_container_information_t *m_bs_container_information_local_nonprim = NULL;
     quota_management_indicator = cJSON_GetObjectItemCaseSensitive(used_unit_containerJSON, "quotaManagementIndicator");
@@ -215,6 +236,15 @@ OpenAPI_used_unit_container_t *OpenAPI_used_unit_container_parseFromJSON(cJSON *
         goto end;
     }
 
+    p_du_container_information = cJSON_GetObjectItemCaseSensitive(used_unit_containerJSON, "pDUContainerInformation");
+    if (p_du_container_information) {
+    p_du_container_information_local_nonprim = OpenAPI_pdu_container_information_parseFromJSON(p_du_container_information);
+    if (!p_du_container_information_local_nonprim) {
+        ogs_error("OpenAPI_pdu_container_information_parseFromJSON failed [p_du_container_information]");
+        goto end;
+    }
+    }
+
     m_bs_container_information = cJSON_GetObjectItemCaseSensitive(used_unit_containerJSON, "mBSContainerInformation");
     if (m_bs_container_information) {
     m_bs_container_information_local_nonprim = OpenAPI_mbs_container_information_parseFromJSON(m_bs_container_information);
@@ -234,6 +264,7 @@ OpenAPI_used_unit_container_t *OpenAPI_used_unit_container_parseFromJSON(cJSON *
         downlink_volume ? downlink_volume->valuedouble : 0,
         
         local_sequence_number->valuedouble,
+        p_du_container_information ? p_du_container_information_local_nonprim : NULL,
         m_bs_container_information ? m_bs_container_information_local_nonprim : NULL
     );
 
@@ -245,6 +276,10 @@ end:
         }
         OpenAPI_list_free(triggersList);
         triggersList = NULL;
+    }
+    if (p_du_container_information_local_nonprim) {
+        OpenAPI_pdu_container_information_free(p_du_container_information_local_nonprim);
+        p_du_container_information_local_nonprim = NULL;
     }
     if (m_bs_container_information_local_nonprim) {
         OpenAPI_mbs_container_information_free(m_bs_container_information_local_nonprim);

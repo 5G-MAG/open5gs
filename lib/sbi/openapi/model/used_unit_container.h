@@ -14,6 +14,7 @@
 #include "../include/binary.h"
 typedef struct OpenAPI_used_unit_container_s OpenAPI_used_unit_container_t;
 #include "mbs_container_information.h"
+#include "pdu_container_information.h"
 #include "quota_management_indicator.h"
 #include "trigger.h"
 
@@ -30,6 +31,7 @@ struct OpenAPI_used_unit_container_s {
     bool is_downlink_volume;
     long downlink_volume;
     int local_sequence_number;
+    struct OpenAPI_pdu_container_information_s *p_du_container_information;
     struct OpenAPI_mbs_container_information_s *m_bs_container_information;
 };
 
@@ -42,6 +44,7 @@ OpenAPI_used_unit_container_t *OpenAPI_used_unit_container_create(
     bool is_downlink_volume,
     long downlink_volume,
     int local_sequence_number,
+    OpenAPI_pdu_container_information_t *p_du_container_information,
     OpenAPI_mbs_container_information_t *m_bs_container_information
 );
 void OpenAPI_used_unit_container_free(OpenAPI_used_unit_container_t *used_unit_container);
