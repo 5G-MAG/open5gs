@@ -777,6 +777,11 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_enable_group_reachability_req_data_t *EnableGroupReachabilityReqData;
     OpenAPI_enable_group_reachability_rsp_data_t *EnableGroupReachabilityRspData;
     OpenAPI_reachability_notification_data_t *ReachabilityNotificationData;
+    /* Namf_EventExposure (TS 29.518 V19.8.0 clause 6.2.6) */
+    OpenAPI_amf_create_event_subscription_t *AmfCreateEventSubscription;
+    OpenAPI_amf_created_event_subscription_t *AmfCreatedEventSubscription;
+    OpenAPI_amf_updated_event_subscription_t *AmfUpdatedEventSubscription;
+    OpenAPI_amf_event_notification_t *AmfEventNotification;
 
     ogs_sbi_links_t *links;
 

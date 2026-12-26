@@ -1238,6 +1238,53 @@ static void sbi_message_test13(abts_case *tc, void *param)
     ogs_sbi_request_free(request);
 }
 
+/* Namf_EventExposure (TS 29.518 V19.8.0 clause 6.2.3): the subscription and its answer */
+static void sbi_message_test14(abts_case *tc, void *data)
+{
+    static const char *body = "{\"subscription\":{\"eventList\":[{\"type\":\"PRESENCE_IN_AOI_REPORT\","
+        "\"immediateFlag\":true,\"areaList\":[{\"presenceInfo\":{\"praId\":\"1\",\"trackingAreaList\":"
+        "[{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}}]}],"
+        "\"eventNotifyUri\":\"http://smf.example/notify\",\"notifyCorrelationId\":\"7\","
+        "\"nfId\":\"e8dd3f8c-0000-41f0-8f3d-000000000001\",\"supi\":\"imsi-999700000000001\","
+        "\"options\":{\"trigger\":\"CONTINUOUS\",\"maxReports\":10}},\"supportedFeatures\":\"10\"}";
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_response_t *response = NULL;
+    ogs_sbi_message_t message, parsed;
+    OpenAPI_amf_event_t *event = NULL;
+
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/namf-evts/v1/subscriptions");
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    request->http.content = ogs_strdup(body);
+    request->http.content_length = strlen(body);
+    ABTS_INT_EQUAL(tc, OGS_OK, ogs_sbi_parse_request(&parsed, request));
+    ABTS_PTR_NOTNULL(tc, parsed.AmfCreateEventSubscription);
+    event = parsed.AmfCreateEventSubscription->subscription->event_list->first->data;
+    ABTS_INT_EQUAL(tc, OpenAPI_amf_event_type_PRESENCE_IN_AOI_REPORT, event->type);
+    ABTS_INT_EQUAL(tc, 1, event->area_list->count);
+    ABTS_INT_EQUAL(tc, OpenAPI_amf_event_trigger_CONTINUOUS,
+            parsed.AmfCreateEventSubscription->subscription->options->trigger);
+
+    memset(&message, 0, sizeof(message));
+    message.AmfCreatedEventSubscription = OpenAPI_amf_created_event_subscription_create(
+            OpenAPI_amf_event_subscription_copy(NULL, parsed.AmfCreateEventSubscription->subscription),
+            ogs_strdup("http://amf.example/namf-evts/v1/subscriptions/1"), NULL, ogs_strdup("18"));
+    response = ogs_sbi_build_response(&message, OGS_SBI_HTTP_STATUS_CREATED);
+    ABTS_PTR_NOTNULL(tc, response);
+    OpenAPI_amf_created_event_subscription_free(message.AmfCreatedEventSubscription);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_request_free(request);
+    response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    response->h.uri = ogs_strdup("http://amf.example/namf-evts/v1/subscriptions");
+    ABTS_INT_EQUAL(tc, OGS_OK, ogs_sbi_parse_response(&parsed, response));
+    ABTS_PTR_NOTNULL(tc, parsed.AmfCreatedEventSubscription);
+    ABTS_STR_EQUAL(tc, "http://amf.example/namf-evts/v1/subscriptions/1",
+            parsed.AmfCreatedEventSubscription->subscription_id);
+    ABTS_STR_EQUAL(tc, "7", parsed.AmfCreatedEventSubscription->subscription->notify_correlation_id);
+    ogs_sbi_message_free(&parsed);
+    ogs_sbi_response_free(response);
+}
+
 abts_suite *test_sbi_message(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -1255,6 +1302,7 @@ abts_suite *test_sbi_message(abts_suite *suite)
     abts_run_test(suite, sbi_message_test11, NULL);
     abts_run_test(suite, sbi_message_test12, NULL);
     abts_run_test(suite, sbi_message_test13, NULL);
+    abts_run_test(suite, sbi_message_test14, NULL);
 
     return suite;
 }

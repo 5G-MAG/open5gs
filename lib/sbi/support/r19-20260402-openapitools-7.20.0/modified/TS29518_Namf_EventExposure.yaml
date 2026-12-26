@@ -1482,7 +1482,7 @@ components:
         numOfPosteriorReq:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/Uinteger'
         reasonOfFailure:
-          $ref: '#/components/schemas/FailureReason'
+          $ref: '#/components/schemas/UeSignallingFailureReason'
 
     UeStateInfo:
       description: statistics related to UE state information.
@@ -1712,7 +1712,7 @@ components:
 #      - type: string
 #
 #
-    FailureReason:
+    UeSignallingFailureReason:
       description: Reason of failed responses of UE/RAN.
 #      anyOf:
 #      - type: string
@@ -1720,7 +1720,7 @@ components:
       enum:
         - SUBSCRIPTION_REJECT
         - AUTHENTICATION_FAILURE
-        - SECURITY_MODE_REJECT"
+        - SECURITY_MODE_REJECT
         - MISSING_OR_INVALID_INFORMATION
         - CONGESTION_REJECT
         - POLICY_REJECT

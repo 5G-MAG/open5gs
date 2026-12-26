@@ -144,6 +144,10 @@
 #include "model/mbs_n2_message_transfer_req_data.h"
 #include "model/mbs_n2_message_transfer_rsp_data.h"
 #include "model/notification.h"
+#include "model/amf_create_event_subscription.h"
+#include "model/amf_created_event_subscription.h"
+#include "model/amf_updated_event_subscription.h"
+#include "model/amf_event_notification.h"
 
 #include "custom/links.h"
 

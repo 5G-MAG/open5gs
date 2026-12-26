@@ -1825,8 +1825,20 @@ libsbi_openapi_sources = files('''
     model/_mbs_contexts_post_200_response.c
     model/_mbs_contexts_post_request.c
     model/acceptable_mbs_serv_info.c
+    model/amf_create_event_subscription.c
+    model/amf_created_event_subscription.c
+    model/amf_event_notification.c
+    model/amf_event_report.c
+    model/amf_event_state.c
+    model/amf_event_subs_sync_info.c
+    model/amf_event_subscription_info.c
+    model/amf_timer_info.c
+    model/amf_update_event_option_item.c
+    model/amf_update_event_subscription_item.c
+    model/amf_updated_event_subscription.c
     model/associated_session_id.c
     model/broadcast_delivery_status.c
+    model/communication_failure.c
     model/context_create_201_response.c
     model/context_create_req_data.c
     model/context_create_request.c
@@ -1851,7 +1863,9 @@ libsbi_openapi_sources = files('''
     model/enable_group_reachability_rsp_data.c
     model/ext_mbs_session.c
     model/external_mbs_service_area.c
+    model/idle_status_indication.c
     model/ingress_tun_addr_info.c
+    model/loss_of_connectivity_reason.c
     model/mbs_comm_n2_mbs_sm_info.c
     model/mbs_context_info.c
     model/mbs_key_info.c
@@ -1915,6 +1929,30 @@ libsbi_openapi_sources = files('''
     model/mbs_qos_char.c
     model/mbs_qos_dec.c
     model/mbs_report.c
+    model/mm_transaction_location_report_item.c
+    model/mm_transaction_slice_report_item.c
+    model/model_5_gs_user_state.c
+    model/model_5_gs_user_state_info.c
+    model/modify_subscription_request.c
+    model/nf_heartbeat_info.c
+    model/nf_signalling_info.c
+    model/nf_signalling_info_per_service.c
+    model/nf_signalling_info_per_time_window.c
+    model/signalling_measurement_info.c
+    model/signalling_measurement_ue_related_info.c
+    model/snssai_tai_mapping.c
+    model/state_change_type.c
+    model/sub_termination_reason.c
+    model/supported_snssai.c
+    model/trajectory_report_reason.c
+    model/uav_alt_rpt_failure_cause.c
+    model/ue_related_info.c
+    model/ue_signalling_failure_reason.c
+    model/ue_signalling_info.c
+    model/ue_signalling_type.c
+    model/ue_state_info.c
+    model/ue_up_positioning_capabilities.c
+    model/ueid_ext.c
 '''.split())
 
 libsbi_openapi_inc = include_directories('.')
