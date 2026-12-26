@@ -207,9 +207,6 @@ bool smf_mbs_sess_restoration_response(smf_mbs_sess_t *mbs_sess, uint8_t cause);
  * is. Returns the number of sessions whose establishment at an alternative was sent. */
 int smf_mbs_node_failed(ogs_pfcp_node_t *failed);
 
-/* The alternative MB-UPF for sessions of \p failed: an associated peer other than it; NULL if there is none */
-ogs_pfcp_node_t *smf_mbs_alternative_upf(ogs_pfcp_node_t *failed);
-
 /* Sends the establishment of \p mbs_sess to \p alternative. The LL SSM, the C-TEID and the N3mb address of the failed
  * MB-UPF are forgotten: the alternative assigns new ones. */
 int smf_mbs_sess_relocate_n4mb(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *alternative);

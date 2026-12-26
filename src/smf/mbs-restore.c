@@ -28,6 +28,7 @@
 #include "namf-handler.h"
 #include "pfcp-path.h"
 #include "smf-sm.h"
+#include "mbs-upf.h"
 
 static ogs_list_t pending_restorations;
 
@@ -774,16 +775,6 @@ bool smf_mbs_sess_restoration_response(smf_mbs_sess_t *mbs_sess, uint8_t cause)
     return false;
 }
 
-ogs_pfcp_node_t *smf_mbs_alternative_upf(ogs_pfcp_node_t *failed)
-{
-    ogs_pfcp_node_t *node = NULL;
-
-    ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
-        if (node != failed && OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated))
-            return node;
-    return NULL;
-}
-
 int smf_mbs_sess_relocate_n4mb(smf_mbs_sess_t *mbs_sess, ogs_pfcp_node_t *alternative)
 {
     ogs_assert(mbs_sess);
@@ -840,7 +831,7 @@ int smf_mbs_node_failed(ogs_pfcp_node_t *failed)
         if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") != 0)
             continue;
 
-        alternative = smf_mbs_alternative_upf(failed);
+        alternative = smf_mbs_select_upf(mbs_sess, failed);
         if (!alternative) {
             ogs_warn("MBS Session mbsSessionRef[%s]: its MB-UPF failed and there is no alternative MB-UPF",
                     mbs_sess->mbs_session_ref);

@@ -32,6 +32,7 @@
 #include "mbs-subsc.h"
 #include "mbs-n3mb.h"
 #include "mbs-restore.h"
+#include "mbs-upf.h"
 #include "mbs-tmgi.h"
 #include "mbs-charging.h"
 #include "mbs-pcf.h"
@@ -223,6 +224,12 @@ static int smf_context_setup(void)
         ogs_socknode_t *node = ogs_list_first(&ogs_pfcp_self()->pfcp_list);
         if (!node) return OGS_ERROR;
         ogs_pfcp_self()->pfcp_addr = node->addr;
+    }
+    /* the MB-UPF of the configuration, associated */
+    {
+        ogs_pfcp_node_t *node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
+        if (!node) return OGS_ERROR;
+        node->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
     }
     return OGS_OK;
 }
@@ -5586,8 +5593,11 @@ static void test_relocation(void)
     memset(&other, 0, sizeof(other));
     mbs_sess->relocating = false;
     mbs_sess->pfcp_node = &failed;
-    CHECK(smf_mbs_alternative_upf(&failed) == NULL);
+    ((ogs_pfcp_node_t *)ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list))->sm.state = NULL;
+    CHECK(smf_mbs_select_upf(mbs_sess, &failed) == NULL);
     CHECK(smf_mbs_node_failed(&failed) == 0 && mbs_sess->pfcp_node == &failed && !mbs_sess->relocating);
+    ((ogs_pfcp_node_t *)ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list))->sm.state =
+        (ogs_fsm_handler_t)smf_pfcp_state_associated;
 
     /* changes that come while the session is on its way to the alternative wait */
     mbs_sess->relocating = true;
@@ -6716,6 +6726,7 @@ static void test_mb_upf_selection(void)
     n[1].num_of_dnn = 1;
     n[1].dnn[0] = dnn_b;
     ogs_pfcp_self()->pfcp_node = NULL;
+    ((ogs_pfcp_node_t *)ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list))->sm.state = NULL;
 
     /* no DNN: the peers in turn, round and round */
     for (round = 0; round < 6; round++) {
@@ -6741,6 +6752,8 @@ static void test_mb_upf_selection(void)
     for (i = 0; i < 3; i++)
         ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &n[i]);
     ogs_pfcp_self()->pfcp_node = saved;
+    ((ogs_pfcp_node_t *)ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list))->sm.state =
+        (ogs_fsm_handler_t)smf_pfcp_state_associated;
     a->pfcp_node = NULL;
     b->pfcp_node = NULL;
     smf_mbs_sess_release(a);

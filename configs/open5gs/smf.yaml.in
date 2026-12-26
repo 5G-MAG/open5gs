@@ -18,6 +18,20 @@ smf:
 #  # Seconds without MBS data after which a multicast MBS session is deactivated; the MB-UPF then buffers the data that comes,
 #  # which activates it again (TS 23.247 clause 7.2.5). When absent, only the AF activates and deactivates it.
 #  mbsInactivityTime: 60
+#  # The MB-UPFs among the peers of `pfcp.client.upf` and what each one serves, for the MB-UPF selection (TS 23.247 clause
+#  # 7.1.3). An MBS session goes to one that serves its whole MBS service area, its S-NSSAI and its DNN; a key that is absent
+#  # restricts nothing. When mbUpf is absent, any peer is used.
+#  mbUpf:
+#    - address: 127.0.0.7
+#      s_nssai:
+#        - sst: 1
+#      dnn:
+#        - internet
+#      taiList:
+#        - plmn_id:
+#            mcc: 999
+#            mnc: 70
+#          tac: 000001
 #  # What the MB-SMF registers in the NRF as its MbSmfInfo (TS 29.510 clause 6.1.6.2.85), besides its service area
 #  # (mbsServiceArea) and the multicast MBS sessions it serves. tmgiRange: the MBS Service IDs that it allocates, for
 #  # several MB-SMFs of a PLMN to allocate different ones and to be found by the TMGI; any when absent, and then no range

@@ -32,6 +32,7 @@
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "mbs-nrf.h"
+#include "mbs-upf.h"
 #include "mbs-activity.h"
 #include "mbs-subsc-context.h"
 #include "mbs-subsc-copy.h"
@@ -196,6 +197,7 @@ void smf_context_final(void)
     smf_mbs_sess_remove_all();
     smf_tmgi_remove_all();
     smf_mbs_nrf_final();
+    smf_mbs_upf_final();
 
     if (self.nid) {
         ogs_free(self.nid);
@@ -1246,6 +1248,12 @@ int smf_context_parse_config(void)
                                 value ? value : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbUpf")) {
+                    ogs_yaml_iter_t mb_upf_iter;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &mb_upf_iter);
+                    if (!smf_mbs_upf_parse_config(&mb_upf_iter))
+                        return OGS_ERROR;
                 } else if (!strcmp(smf_key, "mbsInfo")) {
                     ogs_yaml_iter_t mbs_info_iter;
 
@@ -1385,79 +1393,12 @@ int smf_context_parse_config(void)
                         const char *area_key = ogs_yaml_iter_key(&area_iter);
                         ogs_assert(area_key);
                         if (!strcmp(area_key, "taiList")) {
-                            ogs_yaml_iter_t tai_array, tai_iter;
+                            ogs_yaml_iter_t tai_array;
+
                             ogs_yaml_iter_recurse(&area_iter, &tai_array);
-                            do {
-                                const char *mcc = NULL, *mnc = NULL, *tac = NULL;
-
-                                if (ogs_yaml_iter_type(&tai_array) ==
-                                        YAML_MAPPING_NODE) {
-                                    memcpy(&tai_iter, &tai_array,
-                                            sizeof(ogs_yaml_iter_t));
-                                } else if (ogs_yaml_iter_type(&tai_array) ==
-                                        YAML_SEQUENCE_NODE) {
-                                    if (!ogs_yaml_iter_next(&tai_array))
-                                        break;
-                                    ogs_yaml_iter_recurse(&tai_array, &tai_iter);
-                                } else if (ogs_yaml_iter_type(&tai_array) ==
-                                        YAML_SCALAR_NODE) {
-                                    break;
-                                } else
-                                    ogs_assert_if_reached();
-
-                                while (ogs_yaml_iter_next(&tai_iter)) {
-                                    const char *tai_key =
-                                        ogs_yaml_iter_key(&tai_iter);
-                                    ogs_assert(tai_key);
-                                    if (!strcmp(tai_key, "plmn_id")) {
-                                        ogs_yaml_iter_t plmn_id_iter;
-                                        ogs_yaml_iter_recurse(
-                                                &tai_iter, &plmn_id_iter);
-                                        while (ogs_yaml_iter_next(
-                                                &plmn_id_iter)) {
-                                            const char *plmn_id_key =
-                                                ogs_yaml_iter_key(
-                                                        &plmn_id_iter);
-                                            ogs_assert(plmn_id_key);
-                                            if (!strcmp(plmn_id_key, "mcc"))
-                                                mcc = ogs_yaml_iter_value(
-                                                        &plmn_id_iter);
-                                            else if (!strcmp(plmn_id_key,
-                                                    "mnc"))
-                                                mnc = ogs_yaml_iter_value(
-                                                        &plmn_id_iter);
-                                        }
-                                    } else if (!strcmp(tai_key, "tac")) {
-                                        tac = ogs_yaml_iter_value(&tai_iter);
-                                    }
-                                }
-
-                                if (mcc && mnc && tac) {
-                                    ogs_tai_t *tai =
-                                        ogs_calloc(1, sizeof(*tai));
-                                    ogs_plmn_id_build(&tai->plmn_id,
-                                            atoi(mcc), atoi(mnc), strlen(mnc));
-                                    tai->tac = ogs_strdup(tac);
-                                    if (!self.mbs_service_area) {
-                                        self.mbs_service_area = ogs_calloc(
-                                                1, sizeof(*self.mbs_service_area));
-                                    }
-                                    if (!self.mbs_service_area->tai_list) {
-                                        self.mbs_service_area->tai_list =
-                                            ogs_calloc(1, sizeof(
-                                                *self.mbs_service_area->
-                                                    tai_list));
-                                    }
-                                    ogs_list_add(
-                                            self.mbs_service_area->tai_list,
-                                            tai);
-                                } else {
-                                    ogs_warn("mbsServiceArea.taiList: "
-                                            "entry missing plmn_id or tac, "
-                                            "ignored");
-                                }
-                            } while (ogs_yaml_iter_type(&tai_array) ==
-                                    YAML_SEQUENCE_NODE);
+                            if (!smf_mbs_parse_tai_list(&tai_array, "smf.mbsServiceArea.taiList",
+                                        &self.mbs_service_area))
+                                return OGS_ERROR;
                         } else
                             ogs_warn("unknown key `mbsServiceArea.%s`",
                                     area_key);
@@ -6003,79 +5944,16 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid)
     return mbs_sess;
 }
 
-/* The DNN criterion of the UPF selection of PDU sessions (compare_ue_info()): the node serves the session's DNN. A
- * session without a DNN matches no node by it. */
-static bool compare_mbs_info(ogs_pfcp_node_t *node, smf_mbs_sess_t *mbs_sess)
-{
-    int i;
-
-    ogs_assert(node);
-    ogs_assert(mbs_sess);
-
-    if (!mbs_sess->dnn)
-        return false;
-    for (i = 0; i < node->num_of_dnn; i++)
-        if (ogs_strcasecmp(node->dnn[i], mbs_sess->dnn) == 0)
-            return true;
-    return false;
-}
-
-/* The associated node after \p current, going round the list of peers: one that serves the DNN of the session, else
- * (unless parameter.no_pfcp_rr_select) the next associated one; as selected_upf_node() does for PDU sessions. */
-static ogs_pfcp_node_t *selected_mbs_upf_node(ogs_pfcp_node_t *current, smf_mbs_sess_t *mbs_sess)
-{
-    ogs_pfcp_node_t *next, *node;
-    int pass;
-
-    ogs_assert(current);
-    ogs_assert(mbs_sess);
-
-    next = ogs_list_next(current);
-    for (pass = 0; pass < 2; pass++) {
-        bool by_dnn = (pass == 0);
-
-        if (!by_dnn && ogs_global_conf()->parameter.no_pfcp_rr_select != 0)
-            break;
-        for (node = next; node; node = ogs_list_next(node))
-            if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && (!by_dnn || compare_mbs_info(node, mbs_sess)))
-                return node;
-        for (node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list); node != next; node = ogs_list_next(node))
-            if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) && (!by_dnn || compare_mbs_info(node, mbs_sess)))
-                return node;
-    }
-
-    ogs_error("No UPFs are PFCP associated that are suited to RR");
-    return ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
-}
-
-/*
- * TS 23.247 V18.8.0 clause 7.1.3: "The selection and reselection of the MB-UPF are performed by the MB-SMF by
- * considering MB-UPF deployment. For the local Broadcast/Multicast MBS session and location dependent MBS session,
- * the service area is taken into consideration for MB-UPF selection." The selection is the one of the UPF for PDU
- * sessions (smf_sess_select_upf()): the DNN of the UPF configuration and the round robin that advances the peer.
- * The service area is not used: the UPF configuration holds cells and TACs for NG-RAN cells of a PDU session, and
- * no clause says how an MBS service area maps onto them.
- */
 bool smf_mbs_sess_select_upf(smf_mbs_sess_t *mbs_sess)
 {
+    ogs_pfcp_node_t *node = NULL;
+
     ogs_assert(mbs_sess);
 
-    if (ogs_list_empty(&ogs_pfcp_self()->pfcp_peer_list))
+    node = smf_mbs_select_upf(mbs_sess, NULL);
+    if (!node)
         return false;
-
-    /*
-     * When used for the first time, if last node is set,
-     * the search is performed from the first UPF in a round-robin manner.
-     */
-    if (ogs_pfcp_self()->pfcp_node == NULL)
-        ogs_pfcp_self()->pfcp_node =
-            ogs_list_last(&ogs_pfcp_self()->pfcp_peer_list);
-
-    /* setup GTP session with selected UPF */
-    ogs_assert(ogs_pfcp_self()->pfcp_node);
-    ogs_pfcp_self()->pfcp_node = selected_mbs_upf_node(ogs_pfcp_self()->pfcp_node, mbs_sess);
-    ogs_assert(ogs_pfcp_self()->pfcp_node);
-    OGS_SETUP_PFCP_NODE(mbs_sess, ogs_pfcp_self()->pfcp_node);
+    OGS_SETUP_PFCP_NODE(mbs_sess, node);
     return true;
 }
 
