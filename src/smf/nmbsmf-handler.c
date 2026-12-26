@@ -2390,7 +2390,8 @@ smf_mbs_sess_t *smf_nmbsmf_find_context_session(OpenAPI_mbs_session_id_t *id, bo
             return NULL;
         }
         mbs_sess = smf_mbs_sess_find_by_tmgi(&tmgi);
-        if (!mbs_sess) {
+        /* the TMGI names the session together with the NID, in an SNPN */
+        if (!mbs_sess || !smf_mbs_sess_has_nid(mbs_sess, id->nid)) {
             *detail = "Requested ContextUpdate failed, unknown MBS session";
             *cause = NMBSMF_MBSSESSION_UNKNOWN_TMGI;
             return NULL;

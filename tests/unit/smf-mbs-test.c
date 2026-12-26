@@ -3510,20 +3510,25 @@ static void test_f41844233143_shared_delivery_of_a_multicast_session(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* The NID that the mbsSessionId of the next ContextUpdate or StatusSubscribe has, NULL for none */
+static const char *request_nid;
+
 /* The answer of the MB-SMF to a ContextUpdate of the AMF "amf-1" for NG-RAN node 000001, of the MBS session of TMGI
  * C0DE01, with the Area Session ID \p area_session_id (none when negative) and the leave indication if \p leave */
 static void context_update_for_area(int area_session_id, bool leave)
 {
-    char text[512], area[32] = "";
+    char text[512], area[32] = "", nid[32] = "";
     cJSON *json;
     ogs_sbi_message_t message;
 
     if (area_session_id >= 0)
         snprintf(area, sizeof(area), ",\"areaSessionId\":%d", area_session_id);
+    if (request_nid)
+        snprintf(nid, sizeof(nid), ",\"nid\":\"%s\"", request_nid);
     snprintf(text, sizeof(text),
             "{\"nfcInstanceId\":\"amf-1\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"C0DE01\","
-            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}},\"ranNodeId\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
-            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}%s%s}", area, leave ? ",\"leaveInd\":true" : "");
+            "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}%s},\"ranNodeId\":{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},"
+            "\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}%s%s}", nid, area, leave ? ",\"leaveInd\":true" : "");
     json = cJSON_Parse(text);
     memset(&message, 0, sizeof(message));
     message.NmbsmfContextUpdateReqData = json ? OpenAPI_nmbsmf_context_update_req_data_parseFromJSON(json) : NULL;
@@ -3607,6 +3612,30 @@ static void test_context_update_takes_the_part_of_its_area_session_id(void)
     CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
     CHECK(strstr(tmgi_answer_body, "MANDATORY_IE_MISSING") != NULL);
     CHECK(ogs_list_count(&part[1]->shared_node_list) == 1 && ogs_list_empty(&part[0]->shared_node_list));
+
+    /* TS 23.247 V19.3.0 clause 6.5.2: the TMGI names the MBS session together with the NID in an SNPN. Both parts are
+     * of the SNPN 0000007ed9d: a request with that NID, in either case, or with none finds the part, one with another NID does
+     * not, and neither does one with an NID find a session of a PLMN. */
+    part[0]->mbs_session_id.nid = ogs_strdup("0000007ed9d");
+    part[1]->mbs_session_id.nid = ogs_strdup("0000007ed9d");
+    request_nid = "0000007ED9D";
+    context_update_for_area(2, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
+    request_nid = "0000007ed9e";
+    context_update_for_area(2, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    CHECK(strstr(tmgi_answer_body, "UNKNOWN_TMGI") != NULL);
+    request_nid = NULL;
+    context_update_for_area(2, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_OK);
+    ogs_free(part[0]->mbs_session_id.nid);
+    part[0]->mbs_session_id.nid = NULL;
+    ogs_free(part[1]->mbs_session_id.nid);
+    part[1]->mbs_session_id.nid = NULL;
+    request_nid = "0000007ed9d";
+    context_update_for_area(2, false);
+    CHECK(tmgi_answer_status == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    request_nid = NULL;
 
     /* TS 29.532 V19.3.0 clause 6.2.3.2.4.2.2: "UNKNOWN_MBS_SESSION, if the indicated MBS session is not found in the
      * MB-SMF." A part in release, or a part that is not multicast, is answered so and its AMF is not stored; the leave
@@ -4942,7 +4971,8 @@ static void test_mbs_session_found_by_its_ssm(void)
 static int subscribe_to(smf_mbs_sess_t *mbs_sess, bool with_area_session_id, int area_session_id)
 {
     OpenAPI_list_t *events = OpenAPI_list_create();
-    OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, NULL);
+    OpenAPI_mbs_session_id_t *id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL,
+            request_nid ? ogs_strdup(request_nid) : NULL);
     OpenAPI_mbs_session_subscription_t *subscription;
     ogs_sbi_message_t message;
     ogs_sockaddr_t *addr = NULL;
@@ -4989,6 +5019,29 @@ static void test_status_subscription_to_a_location_dependent_session_names_its_a
 
     CHECK(subscribe_to(mbs_sess, true, 3) == OGS_SBI_HTTP_STATUS_CREATED);
     CHECK(ogs_list_count(&smf_self()->smf_mbs_subsc_list) == before + 1);
+}
+
+/* TS 23.247 V19.3.0 clause 6.5.2: the TMGI names the MBS session together with the NID in an SNPN. A subscription with the
+ * NID of the session, in either case, or with none finds it; one with another NID, or with one for a session of a PLMN,
+ * is answered 404. */
+static void test_status_subscription_names_the_session_of_an_snpn_with_its_nid(void)
+{
+    smf_mbs_sess_t *mbs_sess = new_broadcast_session();
+
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    mbs_sess->mbs_session_id.nid = ogs_strdup("0000007ed9d");
+    request_nid = "0000007ed9e";
+    CHECK(subscribe_to(mbs_sess, false, 0) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    request_nid = "0000007ED9D";
+    CHECK(subscribe_to(mbs_sess, false, 0) == OGS_SBI_HTTP_STATUS_CREATED);
+    request_nid = NULL;
+    CHECK(subscribe_to(mbs_sess, false, 0) == OGS_SBI_HTTP_STATUS_CREATED);
+    ogs_free(mbs_sess->mbs_session_id.nid);
+    mbs_sess->mbs_session_id.nid = NULL;
+    request_nid = "0000007ed9d";
+    CHECK(subscribe_to(mbs_sess, false, 0) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    request_nid = NULL;
 }
 
 static void test_6d3e886c0400_8ca2c08a8c1d_bd1319d5420b_d5b5ef68dbd4_f3761da97e03_status_subscription(void)
@@ -6128,6 +6181,37 @@ static void test_8632d3b0fc34_drop_until_dl_tunnels(void)
             CHECK(!req->update_far[n].remove_mbs_unicast_parameters[0].presence);
         }
         CHECK(!req->update_far[2].presence);
+    }
+}
+
+/* TS 38.413 V19.4.0 clause 9.3.1.206: “NID | O |  | 9.3.3.42”, and
+ * TS 38.413 V19.4.0 clause 9.3.3.42: “NID | M |  | BIT STRING (SIZE(44))” */
+static void test_nid_in_the_n2_information(void)
+{
+    static const uint8_t octets[] = { 0x00, 0x00, 0x00, 0x7e, 0xd9, 0xd0 };
+    ogs_tmgi_t tmgi = { .mbs_service_id = (char *)"abcdef" };
+    const char *const nids[] = { "0000007ed9d", NULL };
+    size_t i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(nids); i++) {
+        ogs_pkbuf_t *transfer = ngap_build_multicast_session_activation_request_transfer(&tmgi, nids[i]);
+        NGAP_MulticastSessionActivationRequestTransfer_t message;
+
+        CHECK(transfer != NULL);
+        if (!transfer)
+            return;
+        memset(&message, 0, sizeof(message));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &message, sizeof(message),
+                    transfer) == OGS_OK);
+        CHECK(message.mBS_SessionID && message.mBS_SessionID->tMGI.buf[0] == 0xab);
+        if (message.mBS_SessionID) {
+            const BIT_STRING_t *nid = message.mBS_SessionID->nID;
+
+            CHECK(!nid == !nids[i]);
+            CHECK(!nid || (nid->size == 6 && nid->bits_unused == 4 && memcmp(nid->buf, octets, 6) == 0));
+        }
+        ogs_asn_free(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &message);
+        ogs_pkbuf_free(transfer);
     }
 }
 
@@ -25601,6 +25685,7 @@ int main(void)
     test_9c52423ca8db_the_mb_smf_holds_800_groups();
     test_bd2f9f35ad1f_the_bit_rates_of_uhd_video_reach_the_ng_ran_and_the_mb_upf();
     test_status_subscription_to_a_location_dependent_session_names_its_area();
+    test_status_subscription_names_the_session_of_an_snpn_with_its_nid();
     test_mbs_session_found_by_its_ssm();
     test_service_info_validity();
     test_flow_description_restrictions();
@@ -25637,6 +25722,7 @@ int main(void)
     test_f0afd6b1ecc8_1c9a3c08412c_4ac9dbca4e7d_58040ef1e93c_cbd578ed65d7_26e09d4650f8_b79804439d94_037a05d728a4_unicast_tunnel_modification();
     test_mbs_session_with_every_pdu_session_in_use();
     test_8632d3b0fc34_drop_until_dl_tunnels();
+    test_nid_in_the_n2_information();
     test_4fc67beaf008_5c79932cf5a6_56bb631d557b_e0c55ae6718d_13df8cc1b82d_c0567f25b731_54c8f40b3bea_7fa58eb3d015_deactivation_stops_forwarding();
     test_98d31e9d77ec_64d18c7eeda2_context_update_request();
     test_f41844233143_shared_delivery_of_a_multicast_session();

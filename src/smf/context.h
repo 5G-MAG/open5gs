@@ -1831,6 +1831,8 @@ void smf_mbs_sess_context_released(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_area(ogs_tmgi_t *tmgi_to_find, bool has_area_session_id, int area_session_id);
 /* Whether the areaSessionId of a request is a Uint16 (TS 29.571 V19.8.0 clause 5.9.2) */
 bool smf_mbs_area_session_id_is_valid(int area_session_id);
+/* Whether the MBS session is the one of the NID of a request: always when the request has none (\p nid NULL) */
+bool smf_mbs_sess_has_nid(const smf_mbs_sess_t *mbs_sess, const char *nid);
 /* Whether the MBS session (a part of a location dependent session too) has the TMGI \p tmgi */
 bool smf_mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi);
 /* The part of a location dependent MBS session of \p tmgi whose MBS service area covers the TAI \p tai or the NR cell

@@ -6054,6 +6054,15 @@ bool smf_mbs_area_session_id_is_valid(int area_session_id)
     return area_session_id >= 0 && area_session_id <= UINT16_MAX;
 }
 
+bool smf_mbs_sess_has_nid(const smf_mbs_sess_t *mbs_sess, const char *nid)
+{
+    /* TS 23.247 V19.3.0 clause 6.5.2: "In SNPN (Stand-alone Non-Public Network), TMGI is used together with NID (Network
+     * Identifier) defined in TS 23.003 [12] to identify an MBS Session." */
+    if (!nid)
+        return true;
+    return mbs_sess->mbs_session_id.nid && ogs_strcasecmp(mbs_sess->mbs_session_id.nid, nid) == 0;
+}
+
 bool smf_mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi)
 {
     return mbs_sess->tmgi && strcasecmp(mbs_sess->tmgi->mbs_service_id, tmgi->mbs_service_id) == 0 &&

@@ -196,9 +196,15 @@ static smf_mbs_sess_t *find_session(OpenAPI_mbs_session_subscription_t *request,
         ogs_sbi_parse_tmgi(&tmgi, request->mbs_session_id->tmgi);
 
     if (tmgi.mbs_service_id) {
+        const char *nid = request->mbs_session_id->nid;
+        smf_mbs_sess_t *of_tmgi = smf_mbs_sess_find_by_tmgi(&tmgi);
+
+        /* the TMGI names the session together with the NID, in an SNPN */
         mbs_sess = smf_mbs_sess_find_by_tmgi_and_area(&tmgi,
                 request->is_area_session_id, request->area_session_id);
-        known = mbs_sess || smf_mbs_sess_find_by_tmgi(&tmgi);
+        if (mbs_sess && !smf_mbs_sess_has_nid(mbs_sess, nid))
+            mbs_sess = NULL;
+        known = mbs_sess || (of_tmgi && smf_mbs_sess_has_nid(of_tmgi, nid));
     }
 
     /* A subscription by the SSM alone finds the MBS session by it.
