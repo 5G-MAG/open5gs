@@ -2146,6 +2146,27 @@ static void test_b29913f2e49c_the_ran_nodes_of_the_session_are_in_the_service_ar
     smf_mbs_chf_set_sender(NULL);
 }
 
+/* The NF that was selected for a service of the session is kept in the session, and goes with it */
+static void test_nothing_is_left_of_a_session(void)
+{
+    size_t blocks[2];
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        smf_mbs_sess_t *mbs_sess = make_session(NULL, NULL);
+
+        CHECK(mbs_sess != NULL);
+        if (!mbs_sess) return;
+        mbs_sess->sbi.nf_type_array[OpenAPI_nf_type_PCF].nf_instance_id = ogs_strdup("pcf-instance");
+        mbs_sess->sbi.nf_type_array[OpenAPI_nf_type_CHF].nf_instance_id = ogs_strdup("chf-instance");
+        mbs_sess->sbi.service_name_array[OpenAPI_service_name_npcf_mbspolicycontrol].nf_instance_id =
+                ogs_strdup("pcf-instance");
+        smf_mbs_sess_release(mbs_sess);
+        blocks[i] = talloc_total_blocks(__ogs_talloc_core);
+    }
+    CHECK(blocks[0] == blocks[1]);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -2179,6 +2200,7 @@ int main(void)
     test_880558c85a07_the_activity_status_of_a_multicast_session_is_reported();
     test_65e038dc6079_1b0d4511ab50_the_mb_upf_is_named_in_the_usage_only();
     test_b29913f2e49c_the_ran_nodes_of_the_session_are_in_the_service_area();
+    test_nothing_is_left_of_a_session();
 
     printf("smf-mbs-pcc: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
