@@ -1097,6 +1097,8 @@ int amf_namf_comm_handle_ue_context_transfer_request(
     ogs_sbi_nf_instance_t *pcf_nf_instance = NULL;
 
     char *encoded_gmm_capability = NULL;
+    char drx_parameter[8];
+    int i;
     int status = OGS_SBI_HTTP_STATUS_OK;
     char hxkamf_string[OGS_KEYSTRLEN(OGS_SHA256_DIGEST_SIZE)];
     char *strerror = NULL;
@@ -1218,6 +1220,20 @@ int amf_namf_comm_handle_ue_context_transfer_request(
 
     UeContext.event_subscription_list = amf_evts_transferred_list(amf_ue);
 
+    if (amf_ue->num_of_internal_group_id) {
+        UeContext.group_list = OpenAPI_list_create();
+        ogs_assert(UeContext.group_list);
+        for (i = 0; i < amf_ue->num_of_internal_group_id; i++)
+            OpenAPI_list_add(UeContext.group_list, amf_ue->internal_group_id[i]);
+    }
+    /* The new AMF gets the DRX that the UE requests from its Registration Request */
+    if (AMF_UE_HAS_DRX(amf_ue)) {
+        uint8_t drx[] = { OGS_NAS_5GS_REGISTRATION_REQUEST_REQUESTED_DRX_PARAMETERS_TYPE, 1, amf_ue->drx.value };
+
+        ogs_base64_encode_from_buffer(drx_parameter, sizeof(drx_parameter), drx, sizeof(drx));
+        UeContext.drx_parameter = drx_parameter;
+    }
+
     /* TODO ueRadioCapability */
 
     response = ogs_sbi_build_response(&sendmsg, status);
@@ -1233,6 +1249,8 @@ int amf_namf_comm_handle_ue_context_transfer_request(
         OpenAPI_ambr_free(UeAmbr);
 
     amf_evts_transferred_list_free(UeContext.event_subscription_list);
+    if (UeContext.group_list)
+        OpenAPI_list_free(UeContext.group_list);
 
     if (SessionContextList) {
         OpenAPI_list_for_each(SessionContextList, node) {

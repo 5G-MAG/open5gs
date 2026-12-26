@@ -1030,6 +1030,26 @@ static void test_old_amf_goes_on_without_the_transfer(amf_gnb_t *gnb)
 
 #define GROUP "00000001-999-70-0A"
 
+/* TS 29.518 V19.8.0 table 6.1.6.2.25-1: the DRX parameters, in octets 1 to 3 of the IE of NAS, and the groups of the UE */
+static void test_transferred_context_has_the_drx_and_the_groups(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    char *context = NULL;
+    cJSON *json = NULL, *ue_context = NULL;
+
+    amf_ue->internal_group_id[amf_ue->num_of_internal_group_id++] = ogs_strdup(GROUP);
+    amf_ue->drx.value = 2;
+    context = leave(amf_ue);
+    json = cJSON_Parse(context);
+    ue_context = cJSON_GetObjectItem(json, "ueContext");
+    CHECK(is(ue_context, "drxParameter", "UQEC"));      /* 51 01 02 */
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(ue_context, "groupList")) == 1 && strcmp(GROUP,
+                cJSON_GetStringValue(cJSON_GetArrayItem(cJSON_GetObjectItem(ue_context, "groupList"), 0))) == 0);
+    cJSON_Delete(json);
+    cJSON_free(context);
+    remove_ue(amf_ue);
+}
+
 /* TS 29.518 V19.8.0 clause 5.2.2.2.1.1: the subscription to a group is created with its first UE only, and each UE has its
  * own reports left */
 static void test_subscription_of_a_group_goes_to_the_new_amf(amf_gnb_t *gnb)
@@ -1104,6 +1124,7 @@ int main(void)
     test_subscription_of_a_ue_goes_to_the_new_amf(gnb);
     test_old_amf_goes_on_without_the_transfer(gnb);
     test_subscription_of_a_group_goes_to_the_new_amf(gnb);
+    test_transferred_context_has_the_drx_and_the_groups(gnb);
 
     next_location_request(gnb);
     cJSON_Delete(answer);
