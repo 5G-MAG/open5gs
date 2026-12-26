@@ -190,6 +190,14 @@ smf_mbs_pcc_unit_exe = executable('smf-mbs-pcc',
 
 test('smf-mbs-pcc', smf_mbs_pcc_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_chf_unit_exe = executable('smf-mbs-chf',
+    sources : files('smf-mbs-chf-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-chf', smf_mbs_chf_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_restore_unit_exe = executable('smf-mbs-restore',
     sources : files('smf-mbs-restore-test.c'),
     include_directories : include_directories('../../src/smf'),

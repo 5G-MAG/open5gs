@@ -109,7 +109,8 @@ ogs_pfcp_urr_t *smf_mbs_sess_charging_urr(smf_mbs_sess_t *mbs_sess)
 uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *source, const ogs_pfcp_tlv_urr_id_t *urr_id,
         const ogs_pfcp_tlv_ur_seqn_t *seqn, const ogs_pfcp_tlv_usage_report_trigger_t *trigger,
         const ogs_pfcp_tlv_start_time_t *start, const ogs_pfcp_tlv_end_time_t *end,
-        const ogs_pfcp_tlv_volume_measurement_t *volume, uint16_t *offending_ie)
+        const ogs_pfcp_tlv_volume_measurement_t *volume, const ogs_pfcp_tlv_time_of_first_packet_t *first_packet,
+        const ogs_pfcp_tlv_time_of_last_packet_t *last_packet, uint16_t *offending_ie)
 {
     ogs_pfcp_volume_measurement_t vm;
     ogs_pfcp_urr_t *urr;
@@ -117,7 +118,7 @@ uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *sou
     bool has_volume = false;
 
     ogs_assert(mbs_sess);
-    ogs_assert(urr_id && seqn && trigger && start && end && volume);
+    ogs_assert(urr_id && seqn && trigger && start && end && volume && first_packet && last_packet);
     ogs_assert(offending_ie);
 
     *offending_ie = 0;
@@ -174,6 +175,8 @@ uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *sou
         mbs_sess->usage_downlink_volume += vm.downlink_volume;
         smf_mbs_chf_take_volume(mbs_sess, vm.downlink_volume);
     }
+    if (first_packet->presence && last_packet->presence)
+        smf_mbs_chf_take_packet_times(mbs_sess, ogs_time_from_ntp32(first_packet->u32), ogs_time_from_ntp32(last_packet->u32));
     ogs_info("MBS Session mbsSessionRef[%s]: usage report [%s] URR [%u] UR-SEQN [%u] trigger [%02x %02x %02x] "
             "start [%u] end [%u] total [%" PRIu64 "] downlink [%" PRIu64 "] octets (session so far: [%" PRIu64
             "] total, [%" PRIu64 "] downlink in [%u] reports)", mbs_sess->mbs_session_ref, source, urr_id->u32,
@@ -188,7 +191,8 @@ uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *sou
     for (i_ = 0; i_ < (int)OGS_ARRAY_SIZE(array) && (array)[i_].presence; i_++) { \
         uint8_t cause_ = smf_mbs_sess_take_usage_report((mbs_sess), (source), &(array)[i_].urr_id, \
                 &(array)[i_].ur_seqn, &(array)[i_].usage_report_trigger, &(array)[i_].start_time, \
-                &(array)[i_].end_time, &(array)[i_].volume_measurement, (offending_ie)); \
+                &(array)[i_].end_time, &(array)[i_].volume_measurement, &(array)[i_].time_of_first_packet, \
+                &(array)[i_].time_of_last_packet, (offending_ie)); \
         if (cause_ != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) \
             return cause_; \
     } \

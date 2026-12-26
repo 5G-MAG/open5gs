@@ -60,7 +60,8 @@ bool smf_mbs_sess_has_charging_urr(smf_mbs_sess_t *mbs_sess);
 uint8_t smf_mbs_sess_take_usage_report(smf_mbs_sess_t *mbs_sess, const char *source, const ogs_pfcp_tlv_urr_id_t *urr_id,
         const ogs_pfcp_tlv_ur_seqn_t *seqn, const ogs_pfcp_tlv_usage_report_trigger_t *trigger,
         const ogs_pfcp_tlv_start_time_t *start, const ogs_pfcp_tlv_end_time_t *end,
-        const ogs_pfcp_tlv_volume_measurement_t *volume, uint16_t *offending_ie);
+        const ogs_pfcp_tlv_volume_measurement_t *volume, const ogs_pfcp_tlv_time_of_first_packet_t *first_packet,
+        const ogs_pfcp_tlv_time_of_last_packet_t *last_packet, uint16_t *offending_ie);
 
 /* The usage reports of a message: the Usage Report IEs of the Session Report Request, Session Deletion Response and
  * Session Modification Response. Return the cause as smf_mbs_sess_take_usage_report() does for the first report that
