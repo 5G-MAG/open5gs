@@ -22,6 +22,7 @@ libdbi_sources = files('''
 
     ogs-mongoc.c
     subscription.c
+    document.c
     session.c
     ims.c
 '''.split())
