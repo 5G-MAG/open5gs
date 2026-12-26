@@ -613,10 +613,10 @@ int smf_mbs_sess_answer_transport_requests(smf_mbs_sess_t *mbs_sess, smf_mbs_amf
                 ogs_debug("NG-RAN [%s] offers no N3mb unicast tunnel in its Broadcast Session Transport Request",
                         ran_id);
             transport_answer_add(answers, &count, max_answers, info->ran_id,
-                    ngap_build_broadcast_transport_response_transfer(mbs_sess->tmgi), false);
+                    ngap_build_broadcast_transport_response_transfer(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid), false);
         } else {
             transport_answer_add(answers, &count, max_answers, info->ran_id,
-                    ngap_build_broadcast_transport_failure_transfer(mbs_sess->tmgi, group, cause), true);
+                    ngap_build_broadcast_transport_failure_transfer(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid, group, cause), true);
         }
 
         if (pkbuf)

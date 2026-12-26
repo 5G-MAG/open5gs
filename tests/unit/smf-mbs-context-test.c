@@ -483,6 +483,38 @@ static void test_security_of_a_location_dependent_session(void)
     forget_sent();
 }
 
+/* TS 23.247 V19.3.0 clause 6.5.2: "In SNPN (Stand-alone Non-Public Network), TMGI is used together with NID (Network Identifier)
+ * defined in TS 23.003 [12] to identify an MBS Session." */
+static void test_session_of_an_snpn(void)
+{
+#define SUBSCRIPTION_WITH_NID "{\"subscription\":{\"nfcInstanceId\":\"smf-2\",\"mbsSessionId\":{\"tmgi\":{" \
+    "\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}},\"nid\":\"%s\"},\"notifyUri\":" \
+    "\"http://127.0.0.5:7777" NOTIFY_PATH "\",\"eventList\":[{\"eventType\":\"STATUS_INFO\",\"reportingMode\":\"CONTINUOUS\"}]}}"
+    test_session_t session;
+    char body[1024];
+    cJSON *json = NULL;
+
+    smf_self()->nid = ogs_strdup("0000007ed9d");
+    session = create_session("MULTICAST", "000001", NULL);
+    ogs_snprintf(body, sizeof(body), SUBSCRIPTION_WITH_NID, session.service_id, "0000007ed9e");
+    CHECK(receive_request("POST", SUBSCRIPTIONS, body, NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    ogs_snprintf(body, sizeof(body), SUBSCRIPTION_WITH_NID, session.service_id, "0000007ED9D");
+    CHECK(receive_request("POST", SUBSCRIPTIONS, body, NULL) == OGS_SBI_HTTP_STATUS_CREATED);
+    json = answer_json();
+    CHECK(jstr_is(json, "subscription.mbsSessionId.nid", "0000007ed9d"));
+    cJSON_Delete(json);
+    release_session(&session);
+    forget_sent();
+    ogs_free(smf_self()->nid);
+    smf_self()->nid = NULL;
+
+    session = create_session("MULTICAST", "000001", NULL);
+    ogs_snprintf(body, sizeof(body), SUBSCRIPTION_WITH_NID, session.service_id, "0000007ed9d");
+    CHECK(receive_request("POST", SUBSCRIPTIONS, body, NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    release_session(&session);
+    forget_sent();
+}
+
 /* TS 29.500 V19.6.0 clause 6.10.9.1: the notification goes to the Location of the redirection. That of a 308 Permanent
  * Redirect is the notification URI from then on. */
 static void test_the_consumer_redirects(void)
@@ -548,6 +580,7 @@ int main(void)
     test_location_dependent_session();
     test_security_context();
     test_security_of_a_location_dependent_session();
+    test_session_of_an_snpn();
     test_the_consumer_redirects();
     test_a_status_subscriber_redirects();
 

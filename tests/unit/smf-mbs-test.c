@@ -4638,6 +4638,37 @@ static void test_drop_until_dl_tunnels(void)
     }
 }
 
+/* TS 38.413 V19.4.0 clause 9.3.1.206: “NID | O |  | 9.3.3.42”, and
+ * TS 38.413 V19.4.0 clause 9.3.3.42: “NID | M |  | BIT STRING (SIZE(44))” */
+static void test_nid_in_the_n2_information(void)
+{
+    static const uint8_t octets[] = { 0x00, 0x00, 0x00, 0x7e, 0xd9, 0xd0 };
+    ogs_tmgi_t tmgi = { .mbs_service_id = (char *)"abcdef" };
+    const char *const nids[] = { "0000007ed9d", NULL };
+    size_t i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(nids); i++) {
+        ogs_pkbuf_t *transfer = ngap_build_multicast_session_activation_request_transfer(&tmgi, nids[i]);
+        NGAP_MulticastSessionActivationRequestTransfer_t message;
+
+        CHECK(transfer != NULL);
+        if (!transfer)
+            return;
+        memset(&message, 0, sizeof(message));
+        CHECK(ogs_asn_decode(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &message, sizeof(message),
+                    transfer) == OGS_OK);
+        CHECK(message.mBS_SessionID && message.mBS_SessionID->tMGI.buf[0] == 0xab);
+        if (message.mBS_SessionID) {
+            const BIT_STRING_t *nid = message.mBS_SessionID->nID;
+
+            CHECK(!nid == !nids[i]);
+            CHECK(!nid || (nid->size == 6 && nid->bits_unused == 4 && memcmp(nid->buf, octets, 6) == 0));
+        }
+        ogs_asn_free(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &message);
+        ogs_pkbuf_free(transfer);
+    }
+}
+
 /* TS 29.244 V19.6.0 clause 5.34.2.4: at the deactivation of a multicast MBS session requested by the AF the MB-SMF asks the
  * MB-UPF "to change the Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
  * corresponding to the MBS session, if the deactivation is requested by the AF;", and at the (re)activation "by setting the
@@ -13839,6 +13870,7 @@ int main(void)
     test_unicast_tunnel_modification();
     test_mbs_session_with_every_pdu_session_in_use();
     test_drop_until_dl_tunnels();
+    test_nid_in_the_n2_information();
     test_deactivation_stops_forwarding();
     test_context_update_request();
     test_shared_delivery_of_a_multicast_session();

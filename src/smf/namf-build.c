@@ -724,10 +724,10 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
 
     switch (param->ngap_ie_type) {
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_ACT_REQ:
-        n2_pkbuf = ngap_build_multicast_session_activation_request_transfer(mbs_sess->tmgi);
+        n2_pkbuf = ngap_build_multicast_session_activation_request_transfer(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid);
         break;
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_DEACT_REQ:
-        n2_pkbuf = ngap_build_multicast_session_deactivation_request_transfer(mbs_sess->tmgi);
+        n2_pkbuf = ngap_build_multicast_session_deactivation_request_transfer(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid);
         break;
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ:
         n2_pkbuf = ngap_build_multicast_session_update_request_transfer(mbs_sess, param->area, param->flows);
@@ -748,7 +748,8 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
     message.h.resource.component[0] = (char *) OGS_SBI_RESOURCE_NAME_N2_MESSAGES;
     message.h.resource.component[1] = (char *) OGS_SBI_RESOURCE_NAME_TRANSFER;
 
-    mbs_session_id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL, NULL);
+    mbs_session_id = OpenAPI_mbs_session_id_create(ogs_sbi_build_tmgi(mbs_sess->tmgi), NULL,
+            mbs_sess->mbs_session_id.nid ? ogs_strdup(mbs_sess->mbs_session_id.nid) : NULL);
     ogs_assert(mbs_session_id);
     n2_mbs_sm_info = OpenAPI_mbs_comm_n2_mbs_sm_info_create(param->ngap_ie_type,
             OpenAPI_ref_to_binary_data_create(ogs_strdup((char *) OGS_SBI_CONTENT_NGAP_SM_ID)));

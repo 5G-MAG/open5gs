@@ -193,6 +193,31 @@ void ogs_ngap_5gs_tmgi_to_ASN(ogs_tmgi_t *tmgi, NGAP_TMGI_t *tMGI)
     memcpy(&octet_string->buf[3], &tmgi->plmn_id, OGS_PLMN_ID_LEN);
 }
 
+NGAP_MBS_SessionID_t *ogs_ngap_mbs_session_id_to_ASN(const ogs_tmgi_t *tmgi, const char *nid)
+{
+    NGAP_MBS_SessionID_t *mBS_SessionID = CALLOC(1, sizeof(*mBS_SessionID));
+
+    ogs_assert(tmgi);
+    ogs_assert(mBS_SessionID);
+
+    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &mBS_SessionID->tMGI);
+    /* TS 38.413 V19.4.0 clause 9.3.3.42: “NID | M |  | BIT STRING (SIZE(44))” */
+    if (nid) {
+        char padded[13];
+
+        ogs_assert(strlen(nid) == 11);
+        ogs_snprintf(padded, sizeof(padded), "%s0", nid);
+        mBS_SessionID->nID = CALLOC(1, sizeof(*mBS_SessionID->nID));
+        ogs_assert(mBS_SessionID->nID);
+        mBS_SessionID->nID->size = 6;
+        mBS_SessionID->nID->bits_unused = 4;
+        mBS_SessionID->nID->buf = CALLOC(6, sizeof(uint8_t));
+        ogs_assert(mBS_SessionID->nID->buf);
+        ogs_ascii_to_hex(padded, 12, mBS_SessionID->nID->buf, 6);
+    }
+    return mBS_SessionID;
+}
+
 // Inverse of ogs_ngap_5gs_tmgi_to_ASN(), used to correlate an incoming NGAP BROADCAST SESSION SETUP
 // RESPONSE's mandatory MBS-SessionID IE back to the AMF's pending amf_mbs_context_t (see
 // ngap_handle_broadcast_session_setup_response()). The MBS Service ID is written in upper case, as "%06X" does; the

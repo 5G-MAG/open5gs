@@ -1530,19 +1530,17 @@ ogs_pkbuf_t *ngap_build_mbs_session_modification_request_transfer(smf_mbs_sess_t
 
 /*
  * Broadcast Transport Response Transfer, TS 38.413 V18.8.0 clause 9.3.5.16: "MBS Session ID | M |  | 9.3.1.206"; the
- * MB-SMF sends it in a ContextStatusNotificationResponse (TS 29.518 V18.14.0 clause 5.6.2.5 step 2a). The NID of the
- * MBS Session ID is not set: this MB-SMF holds none.
+ * MB-SMF sends it in a ContextStatusNotificationResponse (TS 29.518 V18.14.0 clause 5.6.2.5 step 2a). \p nid is
+ * that of an SNPN.
  */
-ogs_pkbuf_t *ngap_build_broadcast_transport_response_transfer(const ogs_tmgi_t *tmgi)
+ogs_pkbuf_t *ngap_build_broadcast_transport_response_transfer(const ogs_tmgi_t *tmgi, const char *nid)
 {
     NGAP_BroadcastTransportResponseTransfer_t message;
 
     ogs_assert(tmgi);
 
     memset(&message, 0, sizeof(message));
-    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
-    ogs_assert(message.mBS_SessionID);
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &message.mBS_SessionID->tMGI);
+    message.mBS_SessionID = ogs_ngap_mbs_session_id_to_ASN(tmgi, nid);
 
     return ogs_asn_encode(&asn_DEF_NGAP_BroadcastTransportResponseTransfer, &message);
 }
@@ -1551,7 +1549,7 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_response_transfer(const ogs_tmgi_t *
  * Broadcast Transport Failure Transfer, TS 38.413 V18.8.0 clause 9.3.5.17: "MBS Session ID | M |  | 9.3.1.206",
  * "Cause | M |  | 9.3.1.2" and "Criticality Diagnostics | O |  | 9.3.1.3" (not sent).
  */
-ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *tmgi, NGAP_Cause_PR cause_group,
+ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *tmgi, const char *nid, NGAP_Cause_PR cause_group,
         long cause_value)
 {
     NGAP_BroadcastTransportFailureTransfer_t message;
@@ -1559,9 +1557,7 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *t
     ogs_assert(tmgi);
 
     memset(&message, 0, sizeof(message));
-    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
-    ogs_assert(message.mBS_SessionID);
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &message.mBS_SessionID->tMGI);
+    message.mBS_SessionID = ogs_ngap_mbs_session_id_to_ASN(tmgi, nid);
     message.cause = CALLOC(1, sizeof(*message.cause));
     ogs_assert(message.cause);
     message.cause->present = cause_group;
@@ -1579,30 +1575,26 @@ ogs_pkbuf_t *ngap_build_broadcast_transport_failure_transfer(const ogs_tmgi_t *t
     return ogs_asn_encode(&asn_DEF_NGAP_BroadcastTransportFailureTransfer, &message);
 }
 
-ogs_pkbuf_t *ngap_build_multicast_session_activation_request_transfer(const ogs_tmgi_t *tmgi)
+ogs_pkbuf_t *ngap_build_multicast_session_activation_request_transfer(const ogs_tmgi_t *tmgi, const char *nid)
 {
     NGAP_MulticastSessionActivationRequestTransfer_t message;
 
     ogs_assert(tmgi);
 
     memset(&message, 0, sizeof(message));
-    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
-    ogs_assert(message.mBS_SessionID);
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &message.mBS_SessionID->tMGI);
+    message.mBS_SessionID = ogs_ngap_mbs_session_id_to_ASN(tmgi, nid);
 
     return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionActivationRequestTransfer, &message);
 }
 
-ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const ogs_tmgi_t *tmgi)
+ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const ogs_tmgi_t *tmgi, const char *nid)
 {
     NGAP_MulticastSessionDeactivationRequestTransfer_t message;
 
     ogs_assert(tmgi);
 
     memset(&message, 0, sizeof(message));
-    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
-    ogs_assert(message.mBS_SessionID);
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &message.mBS_SessionID->tMGI);
+    message.mBS_SessionID = ogs_ngap_mbs_session_id_to_ASN(tmgi, nid);
 
     return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionDeactivationRequestTransfer, &message);
 }
@@ -1690,7 +1682,6 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
 {
     NGAP_MulticastSessionUpdateRequestTransfer_t message;
     NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = NULL;
-    NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
     NGAP_MBS_ServiceArea_t *MBS_ServiceArea = NULL;
     NGAP_MBS_ServiceAreaInformation_t *info = NULL;
 
@@ -1708,10 +1699,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
     ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
     ie->criticality = NGAP_Criticality_reject;
     ie->value.present = NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_SessionID;
-    MBS_SessionID = CALLOC(1, sizeof(*MBS_SessionID));
-    ogs_assert(MBS_SessionID);
-    ie->value.choice.MBS_SessionID = MBS_SessionID;
-    ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &MBS_SessionID->tMGI);
+    ie->value.choice.MBS_SessionID = ogs_ngap_mbs_session_id_to_ASN(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid);
 
     if (flows)
         update_request_transfer_add_flows(&message, mbs_sess, flows);
@@ -1784,9 +1772,7 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
     memset(&message, 0, sizeof(NGAP_MBS_DistributionSetupResponseTransfer_t));
 
     // MBS Session ID (M) -- 9.3.1.206
-    message.mBS_SessionID = CALLOC(1, sizeof(*message.mBS_SessionID));
-    ogs_assert(message.mBS_SessionID);
-    ogs_ngap_5gs_tmgi_to_ASN(mbs_sess->tmgi, &message.mBS_SessionID->tMGI);
+    message.mBS_SessionID = ogs_ngap_mbs_session_id_to_ASN(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid);
 
     /*
      * MBS Area Session ID (O, 9.3.1.207). TS 38.413 V19.4.0 clause 8.18.1.2: "For location dependent multicast
