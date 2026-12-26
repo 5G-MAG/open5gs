@@ -241,6 +241,41 @@ int amf_nsmf_pdusession_handle_create_sm_context(
     return OGS_OK;
 }
 
+/* The REGISTRATION ACCEPT or the SERVICE ACCEPT, once every SMF of the sessions that the UE has asked for or has no more has
+ * answered. \p state is that of the request to the SMF that ends. */
+static void accept_if_sessions_are_done(amf_ue_t *amf_ue, ran_ue_t *ran_ue, int state)
+{
+    int r;
+
+    if (!ran_ue) {
+        ogs_warn("[%s] RAN-NG Context has already been removed", amf_ue->supi);
+        return;
+    }
+
+    if (state == AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST) {
+        if (!AMF_SESSION_SYNC_DONE(amf_ue, AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT) ||
+                !AMF_SESSION_SYNC_DONE(amf_ue, AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST))
+            return;
+        r = nas_5gs_send_service_accept(amf_ue);
+    } else {
+        if (!AMF_SESSION_SYNC_DONE(amf_ue, AMF_RELEASE_SM_CONTEXT_REGISTRATION_ACCEPT) ||
+                !AMF_SESSION_SYNC_DONE(amf_ue, AMF_UPDATE_SM_CONTEXT_REGISTRATION_REQUEST))
+            return;
+        if (!PCF_AM_POLICY_ASSOCIATED(amf_ue)) {
+            r = amf_ue_sbi_discover_and_send(OpenAPI_service_name_npcf_am_policy_control, NULL,
+                    amf_npcf_am_policy_control_build_create, amf_ue, 0, NULL);
+            ogs_expect(r == OGS_OK);
+            ogs_assert(r != OGS_ERROR);
+            return;
+        }
+        CLEAR_AMF_UE_TIMER(amf_ue->t3550);
+        r = nas_5gs_send_registration_accept(amf_ue);
+    }
+    ogs_expect(r == OGS_OK);
+    ogs_assert(r != OGS_ERROR);
+    AMF_UE_CLEAR_N2_TRANSFER(amf_ue, pdu_session_resource_setup_request);
+}
+
 int amf_nsmf_pdusession_handle_update_sm_context(
         amf_ue_t *amf_ue, ran_ue_t *ran_ue, amf_sess_t *sess,
         int state, ogs_sbi_message_t *recvmsg)
@@ -671,6 +706,7 @@ int amf_nsmf_pdusession_handle_update_sm_context(
      */
                 ogs_error("[%s:%d] No N2 SM information in registration "
                         "request update", amf_ue->supi, sess->psi);
+                accept_if_sessions_are_done(amf_ue, ran_ue, state);
                 return OGS_ERROR;
 
             } else if (state == AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST) {
@@ -684,6 +720,7 @@ int amf_nsmf_pdusession_handle_update_sm_context(
      */
                 ogs_error("[%s:%d] No N2 SM information in service "
                         "request update", amf_ue->supi, sess->psi);
+                accept_if_sessions_are_done(amf_ue, ran_ue, state);
                 return OGS_ERROR;
 
             } else if (state == AMF_UPDATE_SM_CONTEXT_N2_RELEASED) {
@@ -1030,6 +1067,26 @@ int amf_nsmf_pdusession_handle_update_sm_context(
         }
 
         SmContextUpdateError = recvmsg->SmContextUpdateError;
+        ProblemDetails = SmContextUpdateError ? SmContextUpdateError->error : NULL;
+
+        if (state == AMF_UPDATE_SM_CONTEXT_REGISTRATION_REQUEST || state == AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST) {
+            /* The UE is answered, and the PDU session reactivation result tells it of this session.
+             * [Not implemented] Jaime (UPV): the PDU session reactivation result error cause. Each UE does its own with it (TS
+             * 24.501 V19.8.0 clause 5.6.1.4.1 NOTE 1), and with a UPF that is replaced it has to ask again soon. */
+            ogs_error("[%s:%d] ACTIVATING FAILED [%d:%s]", amf_ue->supi, sess->psi, recvmsg->res_status,
+                    ProblemDetails && ProblemDetails->cause ? ProblemDetails->cause : "Unknown");
+            if (recvmsg->res_status == OGS_SBI_HTTP_STATUS_NOT_FOUND) {
+                /* CONTEXT_NOT_FOUND, TS 29.502 V19.8.0 clause 6.1.6.3.8: "It is used when no context corresponding to
+                 * the request exists in the SMF." The AMF has not the session any more, and the UE is told to release
+                 * it. */
+                CLEAR_SESSION_CONTEXT(sess);
+                AMF_SESS_CLEAR(sess);
+                amf_ue->nas.present.pdu_session_status = 1;
+            }
+            accept_if_sessions_are_done(amf_ue, ran_ue, state);
+            return OGS_OK;
+        }
+
         if (!SmContextUpdateError) {
             ogs_error("[%d:%d] No SmContextUpdateError [%d]",
                     sess->psi, sess->pti, recvmsg->res_status);
@@ -1041,7 +1098,6 @@ int amf_nsmf_pdusession_handle_update_sm_context(
             return OGS_ERROR;
         }
 
-        ProblemDetails = SmContextUpdateError->error;
         if (!ProblemDetails) {
             ogs_error("[%d:%d] No ProblemDetails [%d]",
                     sess->psi, sess->pti, recvmsg->res_status);
@@ -1051,46 +1107,6 @@ int amf_nsmf_pdusession_handle_update_sm_context(
             ogs_assert(r != OGS_ERROR);
 
             return OGS_ERROR;
-        }
-
-        if (state == AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST) {
-            /*
-             * In a situation where the UPF is changed through High Availability
-             * it is implemented to send the Service-Accept to the UE
-             * even if reactivation for user-resource fails.
-             *
-             * This is because it cannot be predicted whether a UE will
-             * retransmit or leave it as it is, depending on the manufacturer,
-             * in case of including reactivation error IE
-             * such as Insufficient Resource.
-             *
-             * TS24.501
-             * 5.6 5GMM connection management procedures
-             * 5.6.1 Service request procedure
-             * 5.6.1.4 Service request procedure accepted by the network
-             * 5.6.1.4.1 UE is not using 5GS services
-             *           with control plane CIoT 5GS optimization
-             *
-             * NOTE 1: It is up to UE implementation when to re-send a request
-             * for user-plane re-establishment for the associated PDU session
-             * after receiving a PDU session reactivation result error cause IE
-             * with a 5GMM cause set to #92 "insufficient user-plane resources
-             * for the PDU session".
-             */
-            ogs_error("Service-Request: ACTIVATING FAILED [%d:%s:%s]",
-                    recvmsg->res_status,
-                    OpenAPI_up_cnx_state_ToString(
-                        SmContextUpdateError->up_cnx_state),
-                    ProblemDetails->cause ?  ProblemDetails->cause : "Unknown");
-
-            if (AMF_SESSION_SYNC_DONE(amf_ue,
-                        AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST)) {
-                r = nas_5gs_send_service_accept(amf_ue);
-                ogs_expect(r == OGS_OK);
-                ogs_assert(r != OGS_ERROR);
-            }
-
-            return OGS_OK;
         }
 
         n1SmMsg = SmContextUpdateError->n1_sm_msg;
@@ -1164,6 +1180,10 @@ bool amf_nsmf_pdusession_handle_no_answer(
     case AMF_RELEASE_SM_CONTEXT_SERVICE_ACCEPT:
         /* the AMF has released the session, whatever becomes of it in the SMF */
         amf_nsmf_pdusession_handle_release_sm_context(amf_ue, ran_ue, sess, state);
+        return true;
+    case AMF_UPDATE_SM_CONTEXT_REGISTRATION_REQUEST:
+    case AMF_UPDATE_SM_CONTEXT_SERVICE_REQUEST:
+        accept_if_sessions_are_done(amf_ue, ran_ue, state);
         return true;
     default:
         return false;
@@ -1253,6 +1273,7 @@ int amf_nsmf_pdusession_handle_release_sm_context(
                     r = nas_5gs_send_registration_accept(amf_ue);
                     ogs_expect(r == OGS_OK);
                     ogs_assert(r != OGS_ERROR);
+                    AMF_UE_CLEAR_N2_TRANSFER(amf_ue, pdu_session_resource_setup_request);
                 }
             } else {
                 ogs_warn("[%s] RAN-NG Context has already been removed",
@@ -1273,6 +1294,7 @@ int amf_nsmf_pdusession_handle_release_sm_context(
             r = nas_5gs_send_service_accept(amf_ue);
             ogs_expect(r == OGS_OK);
             ogs_assert(r != OGS_ERROR);
+            AMF_UE_CLEAR_N2_TRANSFER(amf_ue, pdu_session_resource_setup_request);
         }
 
     } else {

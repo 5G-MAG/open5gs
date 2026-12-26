@@ -576,6 +576,7 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
 
         psimask |= uplink_data_status->psi << 8;
         psimask |= uplink_data_status->psi >> 8;
+        amf_ue->nas.uplink_data_psimask = psimask;
 
         ogs_list_for_each(&amf_ue->sess_list, sess) {
             if (psimask & (1 << sess->psi)) {
@@ -897,6 +898,7 @@ ogs_nas_5gmm_cause_t gmm_handle_service_update(
         psimask = 0;
         psimask |= uplink_data_status->psi << 8;
         psimask |= uplink_data_status->psi >> 8;
+        amf_ue->nas.uplink_data_psimask = psimask;
 
         ogs_list_for_each(&amf_ue->sess_list, sess) {
             if (psimask & (1 << sess->psi)) {

@@ -414,6 +414,9 @@ struct amf_ue_s {
             uint8_t reserved:5;)
         } present;
 
+        /* The PDU sessions whose user plane the last request of the UE asks for, bit n for the PDU session ID n */
+        uint16_t uplink_data_psimask;
+
     } __attribute__ ((packed)) nas;
 
     /* UE identity */

@@ -895,9 +895,11 @@ static void test_failed_modification_goes_to_the_smf(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
-/* A UE with the PDU sessions 5, 6 and 7, which the SMF has, and a \p message of it with a PDU session status of \p psimask */
-static amf_ue_t *send_session_status(amf_gnb_t *gnb, uint8_t message, uint16_t psimask)
+/* A UE with the PDU sessions 5, 6 and 7, which the SMF has, and a \p message of it with a PDU session status of \p psimask, or
+ * with an uplink data status when it is \p uplink */
+static amf_ue_t *send_session_status(amf_gnb_t *gnb, uint8_t message, uint16_t psimask, bool uplink)
 {
+    const uint16_t psi_bits = (uint16_t)(psimask << 8 | psimask >> 8);
     amf_ue_t *amf_ue = add_ue(gnb, 1);
     ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
     ogs_nas_5gs_registration_request_t registration;
@@ -918,30 +920,35 @@ static amf_ue_t *send_session_status(amf_gnb_t *gnb, uint8_t message, uint16_t p
 
     if (message == OGS_NAS_5GS_SERVICE_REQUEST) {
         memset(&service, 0, sizeof(service));
-        service.presencemask = OGS_NAS_5GS_SERVICE_REQUEST_PDU_SESSION_STATUS_PRESENT;
-        service.pdu_session_status.length = 2;
-        service.pdu_session_status.psi = (uint16_t)(psimask << 8 | psimask >> 8);
+        service.presencemask = uplink ? OGS_NAS_5GS_SERVICE_REQUEST_UPLINK_DATA_STATUS_PRESENT :
+            OGS_NAS_5GS_SERVICE_REQUEST_PDU_SESSION_STATUS_PRESENT;
+        service.pdu_session_status.length = service.uplink_data_status.length = 2;
+        service.pdu_session_status.psi = service.uplink_data_status.psi = psi_bits;
         CHECK(gmm_handle_service_update(ran_ue, amf_ue, &service) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
     } else {
         memset(&registration, 0, sizeof(registration));
-        registration.presencemask = OGS_NAS_5GS_REGISTRATION_REQUEST_PDU_SESSION_STATUS_PRESENT;
-        registration.pdu_session_status.length = 2;
-        registration.pdu_session_status.psi = (uint16_t)(psimask << 8 | psimask >> 8);
+        registration.presencemask = uplink ? OGS_NAS_5GS_REGISTRATION_REQUEST_UPLINK_DATA_STATUS_PRESENT :
+            OGS_NAS_5GS_REGISTRATION_REQUEST_PDU_SESSION_STATUS_PRESENT;
+        registration.pdu_session_status.length = registration.uplink_data_status.length = 2;
+        registration.pdu_session_status.psi = registration.uplink_data_status.psi = psi_bits;
         CHECK(gmm_handle_registration_update(ran_ue, amf_ue, &registration) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
     }
     return amf_ue;
 }
 
-/* Whether the AMF has sent one message for the UE, with the PDU sessions of \p psimask in its PDU session status */
-static bool sent_session_status(amf_gnb_t *gnb, uint16_t psimask)
+/* Whether the AMF has sent one message for the UE, with the PDU sessions of \p psimask in its PDU session status and, unless it
+ * is 0, those of \p failed in its PDU session reactivation result */
+static bool sent_session_status(amf_gnb_t *gnb, uint16_t psimask, uint16_t failed)
 {
     uint8_t ie[] = { 0x50, 2, psimask & 0xff, psimask >> 8 };
+    uint8_t result[] = { 0x26, 2, failed & 0xff, failed >> 8 };
     ogs_pkbuf_t *pkbuf = sent_to_gnb(gnb);
     bool found;
 
     if (!pkbuf)
         return false;
-    found = memmem(pkbuf->data, pkbuf->len, ie, sizeof(ie)) != NULL && !ogs_list_first(&gnb->sctp.write_queue);
+    found = memmem(pkbuf->data, pkbuf->len, ie, sizeof(ie)) != NULL && !ogs_list_first(&gnb->sctp.write_queue) &&
+        (!failed || memmem(pkbuf->data, pkbuf->len, result, sizeof(result)));
     ogs_pkbuf_free(pkbuf);
     return found;
 }
@@ -956,7 +963,7 @@ static void test_sessions_that_the_ue_does_not_have_are_released(amf_gnb_t *gnb)
     int i;
 
     for (i = 0; i < (int)OGS_ARRAY_SIZE(messages); i++) {
-        amf_ue_t *amf_ue = send_session_status(gnb, messages[i], 1 << 6);
+        amf_ue_t *amf_ue = send_session_status(gnb, messages[i], 1 << 6, false);
         ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
         amf_sess_t *gone = amf_sess_find_by_psi(amf_ue, 5), *silent = amf_sess_find_by_psi(amf_ue, 7);
         ogs_sbi_xact_t *xact = ogs_list_first(&gone->sbi.xact_list);
@@ -977,7 +984,67 @@ static void test_sessions_that_the_ue_does_not_have_are_released(amf_gnb_t *gnb)
         CHECK(!ogs_list_first(&gnb->sctp.write_queue));
         amf_nnrf_handle_failed_amf_discovery(ogs_list_first(&silent->sbi.xact_list));
         CHECK(!amf_sess_find_by_psi(amf_ue, 5) && amf_sess_find_by_psi(amf_ue, 6) && !amf_sess_find_by_psi(amf_ue, 7));
-        CHECK(sent_session_status(gnb, 1 << 6));
+        CHECK(sent_session_status(gnb, 1 << 6, 0));
+        remove_ue(amf_ue);
+    }
+}
+
+/* The answer of the SMF, with \p status, to the request that the session has under way */
+static void smf_fails(amf_ue_t *amf_ue, amf_sess_t *sess, int status)
+{
+    ogs_sbi_xact_t *xact = ogs_list_first(&sess->sbi.xact_list);
+    ogs_sbi_message_t message;
+    int state;
+
+    CHECK(xact != NULL);
+    if (!xact)
+        return;
+    state = xact->state;
+    ogs_sbi_xact_remove(xact);
+    memset(&message, 0, sizeof(message));
+    message.res_status = status;
+    amf_nsmf_pdusession_handle_update_sm_context(
+            amf_ue, ran_ue_find_by_id(amf_ue->ran_ue_id), sess, state, &message);
+}
+
+/* TS 24.501 V19.8.0 clause 5.6.1.4.1: "If the user-plane resources cannot be established for a PDU session, the AMF shall include
+ * the PDU session reactivation result IE in the SERVICE ACCEPT message indicating that user-plane resources for the
+ * corresponding PDU session cannot be re-established". The UE asks for the PDU sessions 5, that the SMF activates, 6, that the
+ * SMF does not have, 7, that the SMF cannot activate, and 9, that the AMF does not have. */
+static void test_ue_is_told_of_the_sessions_that_are_not_activated(amf_gnb_t *gnb)
+{
+    static const uint8_t messages[] = { OGS_NAS_5GS_SERVICE_REQUEST, OGS_NAS_5GS_REGISTRATION_REQUEST };
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(messages); i++) {
+        amf_ue_t *amf_ue = send_session_status(gnb, messages[i], 1 << 5 | 1 << 6 | 1 << 7 | 1 << 9, true);
+        amf_sess_t *active = amf_sess_find_by_psi(amf_ue, 5);
+        ogs_pkbuf_t *transfer = ogs_pkbuf_alloc(NULL, 3);
+
+        ran_ue_find_by_id(amf_ue->ran_ue_id)->initial_context_setup_request_sent = true;
+        CHECK(amf_sess_xact_count(amf_ue) == 3);
+        ogs_pkbuf_put_data(transfer, test_transfer, 3);
+        AMF_SESS_STORE_N2_TRANSFER(active, pdu_session_resource_setup_request, transfer);
+        ogs_sbi_xact_remove(ogs_list_first(&active->sbi.xact_list));
+
+        smf_fails(amf_ue, amf_sess_find_by_psi(amf_ue, 6), OGS_SBI_HTTP_STATUS_NOT_FOUND);
+        CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+        smf_fails(amf_ue, amf_sess_find_by_psi(amf_ue, 7), OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT);
+        CHECK(!amf_sess_find_by_psi(amf_ue, 6) && amf_sess_find_by_psi(amf_ue, 7));
+        CHECK(sent_session_status(gnb, 1 << 5 | 1 << 7, 1 << 6 | 1 << 7 | 1 << 9));
+        CHECK(!active->transfer.pdu_session_resource_setup_request);
+        remove_ue(amf_ue);
+
+        /* no answer of any SMF */
+        amf_ue = send_session_status(gnb, messages[i], 1 << 5, true);
+        amf_ue->nas.present.pdu_session_status = 1;
+        amf_nnrf_handle_failed_amf_discovery(ogs_list_first(&amf_sess_find_by_psi(amf_ue, 5)->sbi.xact_list));
+        CHECK(sent_session_status(gnb, 1 << 5 | 1 << 6 | 1 << 7, 1 << 5));
+
+        /* a PDU session that the SMF has not created is not one of the AMF */
+        CLEAR_SESSION_CONTEXT(amf_sess_find_by_psi(amf_ue, 7));
+        CHECK(nas_5gs_send_service_accept(amf_ue) == OGS_OK);
+        CHECK(sent_session_status(gnb, 1 << 5 | 1 << 6, 1 << 5));
         remove_ue(amf_ue);
     }
 }
@@ -1012,6 +1079,7 @@ int main(void)
     test_failed_modification_goes_to_the_smf(gnb);
     test_smf_is_told_where_the_ue_is(gnb);
     test_sessions_that_the_ue_does_not_have_are_released(gnb);
+    test_ue_is_told_of_the_sessions_that_are_not_activated(gnb);
     test_reachability_is_notified_at_the_service_accept(gnb);
     test_ue_that_does_not_answer_the_group_paging_is_reported(gnb);
     test_ue_that_answers_the_group_paging_is_not_reported_unreachable(gnb);

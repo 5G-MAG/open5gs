@@ -874,7 +874,9 @@ static void test3_func(abts_case *tc, void *data)
     ABTS_INT_EQUAL(tc,
             NGAP_ProcedureCode_id_DownlinkNASTransport,
             test_ue->ngap_procedure_code);
-    ABTS_INT_EQUAL(tc, 0x0000, test_ue->pdu_session_reactivation_result);
+    /* TS 24.501 V19.8.0 clause 5.5.1.3.4: "If the user-plane resources cannot be established for a PDU session, the AMF
+     * shall include the PDU session reactivation result IE in the REGISTRATION ACCEPT message": the one just released */
+    ABTS_INT_EQUAL(tc, 0x2000, test_ue->pdu_session_reactivation_result);
 
     /* Send De-registration request */
     gmmbuf = testgmm_build_de_registration_request(test_ue, 1, true, true);

@@ -713,41 +713,44 @@ ogs_pkbuf_t *gmm_build_status(amf_ue_t *amf_ue, ogs_nas_5gmm_cause_t cause)
     return nas_5gs_security_encode(amf_ue, &message);
 }
 
+/* The bits of a PDU session status or a PDU session reactivation result (TS 24.501 V19.8.0 clauses 9.11.3.42 and 9.11.3.44)
+ * for \p psimask, where the bit n is that of the PDU session ID n */
+static uint16_t psi_bits(uint16_t psimask)
+{
+    return psimask << 8 | psimask >> 8;
+}
+
+/* TS 24.501 V19.8.0 clause 5.6.1.4.1: "which single access PDU sessions associated with the access type the SERVICE ACCEPT
+ * message is sent over are not in 5GSM state PDU SESSION INACTIVE in the AMF": those that the AMF has with an SMF */
 static uint16_t get_pdu_session_status(amf_ue_t *amf_ue)
 {
     amf_sess_t *sess = NULL;
-
     uint16_t psimask = 0;
-    uint16_t status = 0;
 
     ogs_assert(amf_ue);
 
-    ogs_list_for_each(&amf_ue->sess_list, sess) {
-        psimask |= (1 << sess->psi);
-    }
+    ogs_list_for_each(&amf_ue->sess_list, sess)
+        if (SESSION_CONTEXT_IN_SMF(sess))
+            psimask |= (1 << sess->psi);
 
-    status |= (psimask << 8);
-    status |= (psimask >> 8);
-
-    return status;
+    return psi_bits(psimask);
 }
 
+/* TS 24.501 V19.8.0 clause 5.6.1.4.1: "If the user-plane resources cannot be established for a PDU session, the AMF shall include
+ * the PDU session reactivation result IE in the SERVICE ACCEPT message indicating that user-plane resources for the
+ * corresponding PDU session cannot be re-established": those that the UE asks for and for which no SMF has given its N2 SM
+ * information, also when the AMF does not have the session */
 static uint16_t get_pdu_session_reactivation_result(amf_ue_t *amf_ue)
 {
     amf_sess_t *sess = NULL;
-
-    uint16_t psimask = 0;
-    uint16_t status = 0;
+    uint16_t psimask;
 
     ogs_assert(amf_ue);
 
-    ogs_list_for_each(&amf_ue->sess_list, sess) {
-        if (!SESSION_CONTEXT_IN_SMF(sess))
-            psimask |= (1 << sess->psi);
-    }
+    psimask = amf_ue->nas.uplink_data_psimask;
+    ogs_list_for_each(&amf_ue->sess_list, sess)
+        if (sess->transfer.pdu_session_resource_setup_request)
+            psimask &= ~(1 << sess->psi);
 
-    status |= (psimask << 8);
-    status |= (psimask >> 8);
-
-    return status;
+    return psi_bits(psimask);
 }
