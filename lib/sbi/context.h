@@ -224,6 +224,10 @@ typedef enum {
     /* AMF's own amf_mbs_multicast_gnb_context_t (TS 23.247 cl.7.2.1.4's per-(session, gNB)
      * shared-delivery tracking) -- only the AMF ever constructs an object of this type. */
     OGS_SBI_OBJ_MBS_MULTICAST_GNB_TYPE,
+    /* An MBS session of the PCF, for the Nbsf_Management, or a request that waits for the Nudr_DataRepository */
+    OGS_SBI_OBJ_MBS_POLICY_TYPE,
+    /* A request of the UDM to the Nudr_DataRepository for the MBS data of a UE or of a group */
+    OGS_SBI_OBJ_MBS_DATA_TYPE,
 
     OGS_SBI_OBJ_TOP,
 } ogs_sbi_obj_type_e;

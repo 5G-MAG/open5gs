@@ -163,6 +163,7 @@
 #include "sbi/server.h"
 #include "sbi/client.h"
 #include "sbi/context.h"
+#include "sbi/json-body.h"
 
 #include "sbi/nf-sm.h"
 

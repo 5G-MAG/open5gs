@@ -261,3 +261,10 @@ pfcp_bitrate_unit_exe = executable('pfcp-bitrate',
     dependencies : libpfcp_dep)
 
 test('pfcp-bitrate', pfcp_bitrate_unit_exe, is_parallel : false, suite: 'unit')
+
+sbi_json_body_unit_exe = executable('sbi-json-body',
+    sources : files('sbi-json-body-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('sbi-json-body', sbi_json_body_unit_exe, is_parallel : false, suite: 'unit')

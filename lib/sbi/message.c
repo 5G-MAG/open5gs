@@ -2527,6 +2527,10 @@ static int parse_json(ogs_sbi_message_t *message,
             END
             break;
 
+        case OpenAPI_service_name_nudm_pp:
+            /* TS 29.503 clause 6.5.6: the bodies (PpData, MulticastMbsGroupMemb) are read as JSON by the UDM and its consumer */
+            break;
+
         case OpenAPI_service_name_nudr_dr:
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA)
@@ -2597,6 +2601,12 @@ static int parse_json(ogs_sbi_message_t *message,
                         ogs_error("Unknown resource name [%s]",
                                 message->h.resource.component[3]);
                     END
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_PP_DATA)
+                CASE(OGS_SBI_RESOURCE_NAME_PP_PROFILE_DATA)
+                CASE(OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP)
+                    /* TS 29.505 clauses 5.2.14, 5.2.14A and 5.2.54 to 5.2.57: the bodies are read as JSON by the UDR and the UDM */
                     break;
 
                 DEFAULT
@@ -2755,6 +2765,10 @@ static int parse_json(ogs_sbi_message_t *message,
                         ogs_error("Unknown resource name [%s]",
                                 message->h.resource.component[3]);
                     END
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA)
+                    /* TS 29.519 clause 5.4.2.31: the MbsSessPolCtrlData is read as JSON by the PCF */
                     break;
 
                 DEFAULT
@@ -3274,6 +3288,10 @@ static int parse_json(ogs_sbi_message_t *message,
                     break;
                 }
 
+            CASE(OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS)
+                /* TS 29.521 clause 5.6.2: the bodies (PcfMbsBinding, PcfMbsBindingPatch) are read as JSON by the BSF and its consumer */
+                break;
+
             DEFAULT
                 rv = OGS_ERROR;
                 ogs_error("Unknown resource name [%s]",
@@ -3283,6 +3301,10 @@ static int parse_json(ogs_sbi_message_t *message,
 
         case OpenAPI_service_name_npcf_bdtpolicycontrol:
             /* TS 29.554 clause 5.3: the bodies (BdtReqData, BdtPolicy, PatchBdtPolicy, Notification) are read as JSON by the PCF and its consumer */
+            break;
+
+        case OpenAPI_service_name_npcf_mbspolicyauth:
+            /* TS 29.537 clause 6.2.6: the bodies (MbsAppSessionCtxt, MbsAppSessionCtxtPatch) are read as JSON by the PCF and its consumer */
             break;
 
         case OpenAPI_service_name_npcf_policyauthorization:
@@ -3827,15 +3849,9 @@ static int parse_json(ogs_sbi_message_t *message,
              * DELETE /mbs-policies/{mbsPolicyId}. A body of an error response is a problem details, parsed above. */
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_MBS_POLICIES)
+                /* The PCF reads the requests as JSON: a body that is not a valid one is answered with a cause of clause 6.1.7.3 */
                 if (!message->h.resource.component[1]) {
-                    if (message->res_status == 0) {
-                        message->MbsPolicyCtxtData =
-                            OpenAPI_mbs_policy_ctxt_data_parseFromJSON(item);
-                        if (!message->MbsPolicyCtxtData) {
-                            rv = OGS_ERROR;
-                            ogs_error("JSON parse error");
-                        }
-                    } else if (message->res_status ==
+                    if (message->res_status ==
                             OGS_SBI_HTTP_STATUS_CREATED) {
                         message->MbsPolicyData =
                             OpenAPI_mbs_policy_data_parseFromJSON(item);
@@ -3847,15 +3863,7 @@ static int parse_json(ogs_sbi_message_t *message,
                 } else if (message->h.resource.component[2] &&
                         !strcmp(message->h.resource.component[2],
                             OGS_SBI_RESOURCE_NAME_UPDATE)) {
-                    if (message->res_status == 0) {
-                        message->MbsPolicyCtxtDataUpdate =
-                            OpenAPI_mbs_policy_ctxt_data_update_parseFromJSON(
-                                    item);
-                        if (!message->MbsPolicyCtxtDataUpdate) {
-                            rv = OGS_ERROR;
-                            ogs_error("JSON parse error");
-                        }
-                    } else if (message->res_status ==
+                    if (message->res_status ==
                             OGS_SBI_HTTP_STATUS_OK) {
                         message->MbsPolicyData =
                             OpenAPI_mbs_policy_data_parseFromJSON(item);

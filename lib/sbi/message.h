@@ -62,6 +62,7 @@ extern "C" {
 #define OGS_SBI_HTTP_STATUS_URI_TOO_LONG            414 /* GET PUT */
 #define OGS_SBI_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE  415 /* PATCH POST
                                                            PUT OPTIONS */
+#define OGS_SBI_HTTP_STATUS_UNPROCESSABLE_CONTENT    422 /* PATCH */
 #define OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS       429 /* ALL */
 #define OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR   500 /* ALL */
 #define OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED         501 /* ALL */
@@ -98,6 +99,11 @@ extern "C" {
  * modified/TS29503_Nudm_SDM.yaml, "/{supi}/5mbs-data") -- TS 23.247 V18.8.0
  * cl.6.4.2's own "MBS subscription data in UDM". */
 #define OGS_SBI_RESOURCE_NAME_5MBS_DATA              "5mbs-data"
+#define OGS_SBI_RESOURCE_NAME_PP_DATA                "pp-data"
+#define OGS_SBI_RESOURCE_NAME_PP_PROFILE_DATA        "pp-profile-data"
+#define OGS_SBI_RESOURCE_NAME_GROUP_DATA             "group-data"
+#define OGS_SBI_RESOURCE_NAME_MBS_GROUP_MEMBERSHIP   "mbs-group-membership"
+#define OGS_SBI_RESOURCE_NAME_INTERNAL               "internal"
 #define OGS_SBI_RESOURCE_NAME_SMF_SELECT_DATA       "smf-select-data"
 #define OGS_SBI_RESOURCE_NAME_UE_CONTEXT_IN_SMF_DATA "ue-context-in-smf-data"
 #define OGS_SBI_RESOURCE_NAME_NSSAI                 "nssai"
@@ -121,6 +127,7 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_PROVISIONED_DATA      "provisioned-data"
 #define OGS_SBI_RESOURCE_NAME_POLICY_DATA           "policy-data"
 #define OGS_SBI_RESOURCE_NAME_UES                   "ues"
+#define OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA  "mbs-session-pol-data"
 #define OGS_SBI_RESOURCE_NAME_AM_DATA               "am-data"
 
 #define OGS_SBI_RESOURCE_NAME_SM_CONTEXTS           "sm-contexts"
@@ -167,6 +174,7 @@ extern "C" {
                                                     "network-slice-information"
 
 #define OGS_SBI_RESOURCE_NAME_PCF_BINDINGS          "pcfBindings"
+#define OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS      "pcf-mbs-bindings"
 
 #define OGS_SBI_RESOURCE_NAME_EXCHANGE_CAPABILITY   "exchange-capability"
 
@@ -233,6 +241,9 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_NPCF_AM_POLICY_CONTROL_DNN_REPLACEMENT_CONTROL 4
 #define OGS_SBI_NPCF_AM_POLICY_CONTROL_MULTIPLE_ACCESS_TYPES 5
 #define OGS_SBI_NPCF_AM_POLICY_CONTROL_WIRELINE_WIRELESS_CONVERGE 6
+
+#define OGS_SBI_NUDR_DR_PATCH_REPORT 7   /* TS 29.504 V19.8.0 table 6.1.8-1 */
+#define OGS_SBI_NUDM_PP_PATCH_REPORT 1   /* TS 29.503 V19.7.0 table 6.5.8-1 */
 
 #define OGS_SBI_NUDM_SDM_SHARED_DATA 1
 #define OGS_SBI_NUDM_SDM_IMMEDIATE_REPORT 2
@@ -454,6 +465,7 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_DATASET_NAME_AM                    "AM"
 #define OGS_SBI_PARAM_DATASET_NAME_SMF_SEL               "SMF_SEL"
 #define OGS_SBI_PARAM_DATASET_NAME_SM                    "SM"
+#define OGS_SBI_PARAM_DATASET_NAME_MBS                   "MBS"
 #define OGS_SBI_MAX_NUM_OF_DATASETNAMES                   8
 #define OGS_SBI_PARAM_TMGI_LIST                     "tmgi-list"
 

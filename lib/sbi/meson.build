@@ -30,6 +30,7 @@ libsbi_sources = files('''
     collocated-nf.c
     timer.c
     message.c
+    json-body.c
 
     mhd-server.c
     nghttp2-server.c
