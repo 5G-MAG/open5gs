@@ -23,6 +23,7 @@
 #include "nnrf-handler.h"
 #include "namf-build.h"
 #include "namf-handler.h"
+#include "namf-evts.h"
 
 int amf_sbi_open(void)
 {
@@ -87,6 +88,25 @@ int amf_sbi_open(void)
                     service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MB_SMF);
+    }
+
+    /* The consumers of TS 29.518 V19.8.0 table 5.1-1 */
+    if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_namf_evts)) {
+        static const OpenAPI_nf_type_e consumer[] = {
+            OpenAPI_nf_type_NEF, OpenAPI_nf_type_SMF, OpenAPI_nf_type_UDM, OpenAPI_nf_type_NWDAF,
+            OpenAPI_nf_type_LMF, OpenAPI_nf_type_GMLC, OpenAPI_nf_type_DCCF, OpenAPI_nf_type_TSCTSF,
+        };
+        int i;
+
+        service = ogs_sbi_nf_service_build_default(nf_instance, OpenAPI_service_name_namf_evts);
+        ogs_assert(service);
+        ogs_sbi_nf_service_add_version(service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
+        for (i = 0; i < OGS_ARRAY_SIZE(consumer); i++) {
+            ogs_sbi_nf_service_add_allowed_nf_type(service, consumer[i]);
+            /* the profile of the AMF already allows the SMF */
+            if (consumer[i] != OpenAPI_nf_type_SMF)
+                ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, consumer[i]);
+        }
     }
 
     /* Initialize NRF NF Instance */
@@ -959,7 +979,8 @@ static int client_mbs_comm_notify_cb(int status, ogs_sbi_response_t *response, v
     return OGS_OK;
 }
 
-bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *request)
+static bool send_to_notify_uri(const char *notify_uri, ogs_sbi_request_t *request,
+        ogs_sbi_client_cb_f cb, void *data)
 {
     bool rc = false;
     OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
@@ -975,15 +996,15 @@ bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *req
      * Broadcast context, amf_namf_set_mbs_context_notify_client()) */
     if (ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port, &addr, &addr6, (char *)notify_uri) == false ||
             scheme == OpenAPI_uri_scheme_NULL) {
-        ogs_error("Namf_MBSCommunication Notify: invalid notifyUri [%s]", notify_uri);
+        ogs_error("Notify: invalid notifyUri [%s]", notify_uri);
     } else {
         client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
         if (!client)
             client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
         if (!client)
-            ogs_error("Namf_MBSCommunication Notify: ogs_sbi_client_add() failed for [%s]", notify_uri);
+            ogs_error("Notify: ogs_sbi_client_add() failed for [%s]", notify_uri);
         else
-            rc = ogs_sbi_send_request_to_client(client, client_mbs_comm_notify_cb, request, NULL);
+            rc = ogs_sbi_send_request_to_client(client, cb, request, data);
     }
     ogs_free(fqdn);
     ogs_freeaddrinfo(addr);
@@ -991,6 +1012,47 @@ bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *req
     ogs_sbi_request_free(request);
 
     return rc;
+}
+
+bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *request)
+{
+    return send_to_notify_uri(notify_uri, request, client_mbs_comm_notify_cb, NULL);
+}
+
+/* \p data: the id of the subscription, which may be gone by now */
+static int client_event_notify_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    int rv;
+    ogs_sbi_message_t message;
+
+    if (status != OGS_OK) {
+        ogs_log_message(status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
+                "Namf_EventExposure Notify: the consumer could not be reached [%d]", status);
+        return OGS_ERROR;
+    }
+    ogs_assert(response);
+
+    rv = amf_sbi_parse_context_status_notify_response(&message, response);
+
+    /* TS 29.518 V19.8.0 clause 5.3.2.4.1: with these two "the AMF should consider the subscription is no longer valid and
+     * terminate the subscription" */
+    if (response->status == OGS_SBI_HTTP_STATUS_NOT_FOUND ||
+            (response->status == OGS_SBI_HTTP_STATUS_BAD_REQUEST && rv == OGS_OK && message.ProblemDetails &&
+             message.ProblemDetails->cause &&
+             strcmp(message.ProblemDetails->cause, "RESOURCE_CONTEXT_NOT_FOUND") == 0))
+        amf_evts_consumer_is_gone(OGS_POINTER_TO_UINT(data));
+    else if (response->status != OGS_SBI_HTTP_STATUS_NO_CONTENT && response->status != OGS_SBI_HTTP_STATUS_OK)
+        ogs_error("Namf_EventExposure Notify failed [%d]", response->status);
+
+    ogs_sbi_message_free(&message);
+    ogs_sbi_response_free(response);
+
+    return OGS_OK;
+}
+
+bool amf_sbi_send_event_notify(const char *notify_uri, ogs_sbi_request_t *request, uint32_t subscription_id)
+{
+    return send_to_notify_uri(notify_uri, request, client_event_notify_cb, OGS_UINT_TO_POINTER(subscription_id));
 }
 
 int amf_sbi_parse_context_status_notify_response(ogs_sbi_message_t *message, ogs_sbi_response_t *response)

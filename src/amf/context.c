@@ -19,6 +19,7 @@
 #include <inttypes.h>
 
 #include "ngap-path.h"
+#include "namf-evts.h"
 #include "nmbsmf-build.h"
 #include "sbi-path.h"
 
@@ -591,6 +592,8 @@ void amf_context_init(void)
     self.supi_hash = ogs_hash_make();
     ogs_assert(self.supi_hash);
 
+    amf_evts_init();
+
     context_initialized = 1;
 }
 
@@ -598,6 +601,7 @@ void amf_context_final(void)
 {
     ogs_assert(context_initialized == 1);
 
+    amf_evts_final();
     amf_gnb_remove_all();
     amf_ue_remove_all();
     amf_mbs_context_remove_all();
@@ -1991,6 +1995,9 @@ void ran_ue_remove(ran_ue_t *ran_ue)
     ogs_assert(ran_ue->t_ng_holding);
     ogs_timer_delete(ran_ue->t_ng_holding);
 
+    if (ran_ue->location_reporting)
+        ogs_free(ran_ue->location_reporting);
+
     ogs_pool_id_free(&ran_ue_pool, ran_ue);
 
     stats_remove_ran_ue();
@@ -2267,6 +2274,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
 
     ogs_list_remove(&self.amf_ue_list, amf_ue);
 
+    amf_evts_ue_removed(amf_ue, NULL);
+
     amf_ue_fsm_fini(amf_ue);
 
     /* Clear Paging Info */
@@ -2314,6 +2323,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
         ogs_assert(amf_ue->msisdn[i]);
         ogs_free(amf_ue->msisdn[i]);
     }
+    for (i = 0; i < amf_ue->num_of_internal_group_id; i++)
+        ogs_free(amf_ue->internal_group_id[i]);
 
     /* Clear SubscribedInfo */
     amf_clear_subscribed_info(amf_ue);
@@ -2854,6 +2865,7 @@ static void amf_ue_release_old_context(
     /* Phase-3 : Clear Session Context in OLD AMF-UE Context */
     memset(&old_amf_ue->sess_list, 0, sizeof(old_amf_ue->sess_list));
 
+    amf_evts_ue_removed(old_amf_ue, amf_ue);
     amf_ue_remove(old_amf_ue);
 }
 
@@ -3009,9 +3021,10 @@ void amf_ue_deassociate_ran_ue(amf_ue_t *amf_ue, ran_ue_t *ran_ue)
     ogs_assert(amf_ue);
     ogs_assert(ran_ue);
 
-    if (amf_ue->ran_ue_id == ran_ue->id)
+    if (amf_ue->ran_ue_id == ran_ue->id) {
         amf_ue->ran_ue_id = OGS_INVALID_POOL_ID;
-    else
+        amf_evts_ue_changed(amf_ue);
+    } else
         ogs_error("Cannot deassociate amf_ue->ran_ue_id[%d] != ran_ue->id[%d]",
                 amf_ue->ran_ue_id, ran_ue->id);
 }

@@ -97,6 +97,8 @@ const char *amf_timer_get_name(int timer_id)
         return "AMF_TIMER_MBS_GROUP_PAGING";
     case AMF_TIMER_MBS_TRANSFER:
         return "AMF_TIMER_MBS_TRANSFER";
+    case AMF_TIMER_EVTS:
+        return "AMF_TIMER_EVTS";
     case AMF_TIMER_T3513:
         return "AMF_TIMER_T3513";
     case AMF_TIMER_T3522:
@@ -292,6 +294,26 @@ void amf_timer_mbs_transfer_expire(void *data)
 
     e->h.timer_id = AMF_TIMER_MBS_TRANSFER;
     e->mbs_comm_transfer_id = OGS_POINTER_TO_UINT(data);
+
+    rv = ogs_queue_push(ogs_app()->queue, e);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_queue_push() failed:%d", (int)rv);
+        ogs_event_free(e);
+    }
+}
+
+/* A Namf_EventExposure subscription has something to do. \p data is its id; it may be gone by the time the event is
+ * handled. */
+void amf_timer_evts_expire(void *data)
+{
+    int rv;
+    amf_event_t *e = NULL;
+
+    e = amf_event_new(AMF_EVENT_EVTS_TIMER);
+    ogs_assert(e);
+
+    e->h.timer_id = AMF_TIMER_EVTS;
+    e->evts_subscription_id = OGS_POINTER_TO_UINT(data);
 
     rv = ogs_queue_push(ogs_app()->queue, e);
     if (rv != OGS_OK) {

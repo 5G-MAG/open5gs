@@ -128,6 +128,8 @@ bool amf_sbi_send_mbs_broadcast_context_status_notify(
 
 /* Namf_MBSCommunication_Notify (TS 29.518 V19.8.0 clause 5.7.2.3): POSTs \p request, built for \p notify_uri, to that URI and
  * answers whether it was handed to the SBI. Takes the request. */
+/* \p subscription_id: the Namf_EventExposure subscription, which ends if the consumer does not know it */
+bool amf_sbi_send_event_notify(const char *notify_uri, ogs_sbi_request_t *request, uint32_t subscription_id);
 bool amf_sbi_send_mbs_comm_notify(const char *notify_uri, ogs_sbi_request_t *request);
 
 /* A ContextStatusNotify that reports the NG-RAN \p ngran_gnb as \p indication in the operation event */

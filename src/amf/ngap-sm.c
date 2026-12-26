@@ -127,6 +127,12 @@ void ngap_state_operational(ogs_fsm_t *s, amf_event_t *e)
             case NGAP_ProcedureCode_id_ErrorIndication:
                 ngap_handle_error_indication(gnb, pdu);
                 break;
+            case NGAP_ProcedureCode_id_LocationReport:
+                ngap_handle_location_report(gnb, pdu);
+                break;
+            case NGAP_ProcedureCode_id_LocationReportingFailureIndication:
+                ngap_handle_location_reporting_failure_indication(gnb, pdu);
+                break;
             case NGAP_ProcedureCode_id_BroadcastSessionReleaseRequired:
                 ngap_handle_broadcast_session_release_required(gnb, pdu);
                 break;

@@ -45,6 +45,8 @@ libamf_sources = files('''
 
     namf-build.c
     namf-handler.c
+    namf-evts.c
+    location-reporting.c
     namf-oam.c
     sbi-path.c
 

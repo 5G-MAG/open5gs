@@ -24,6 +24,7 @@
 #include "nnrf-handler.h"
 #include "nmbsmf-handler.h"
 #include "namf-handler.h"
+#include "namf-evts.h"
 #include "namf-oam.h"
 #include "nsmf-handler.h"
 #include "nnssf-handler.h"
@@ -349,6 +350,37 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
                         OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
                         "Invalid resource name",
                         sbi_message.h.resource.component[0], NULL));
+            END
+            break;
+
+        case OpenAPI_service_name_namf_evts:
+            /* [Not implemented] Jaime (UPV): the set-subscriptions collection, of the ASETSUB feature */
+            if (!sbi_message.h.resource.component[0] ||
+                    strcmp(sbi_message.h.resource.component[0], OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS) != 0) {
+                ogs_error("Invalid resource name [%s]", sbi_message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                        "Invalid resource name",
+                        sbi_message.h.resource.component[0], NULL));
+                break;
+            }
+            SWITCH(sbi_message.h.method)
+            CASE(OGS_SBI_HTTP_METHOD_POST)
+                amf_namf_evts_handle_create(stream, &sbi_message);
+                break;
+            CASE(OGS_SBI_HTTP_METHOD_PATCH)
+                amf_namf_evts_handle_update(stream, &sbi_message);
+                break;
+            CASE(OGS_SBI_HTTP_METHOD_DELETE)
+                amf_namf_evts_handle_delete(stream, &sbi_message);
+                break;
+            DEFAULT
+                ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
+                        "Invalid HTTP method", sbi_message.h.method, NULL));
             END
             break;
 
@@ -1220,6 +1252,10 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
             amf_namf_mbs_comm_transfer_timeout(e->mbs_comm_transfer_id);
         else
             amf_namf_handle_mbs_broadcast_response_timeout(e->mbs_context_index);
+        break;
+
+    case AMF_EVENT_EVTS_TIMER:
+        amf_evts_timer_expired(e->evts_subscription_id);
         break;
 
     default:

@@ -94,6 +94,20 @@ int amf_nudm_sdm_handle_provisioned(
                 }
             }
 
+            /* TS 29.503 V19.7.0 clause 6.1.6.2.4, internalGroupIds: the groups the UE belongs to */
+            for (i = 0; i < amf_ue->num_of_internal_group_id; i++)
+                ogs_free(amf_ue->internal_group_id[i]);
+            amf_ue->num_of_internal_group_id = 0;
+            OpenAPI_list_for_each(recvmsg->AccessAndMobilitySubscriptionData->internal_group_ids, node) {
+                if (!node->data)
+                    continue;
+                if (amf_ue->num_of_internal_group_id >= AMF_MAX_NUM_OF_INTERNAL_GROUP_ID) {
+                    ogs_error("[%s] Ignore the internal groups after %d", amf_ue->supi, AMF_MAX_NUM_OF_INTERNAL_GROUP_ID);
+                    break;
+                }
+                amf_ue->internal_group_id[amf_ue->num_of_internal_group_id++] = ogs_strdup(node->data);
+            }
+
             /* Clear Subscribed-UE-AMBR */
             amf_ue->ue_ambr.uplink = 0;
             amf_ue->ue_ambr.downlink = 0;

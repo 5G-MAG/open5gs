@@ -277,6 +277,8 @@ struct ran_ue_s {
         uint8_t         nr_cgi_gnb_id_length;
     } saved;
 
+    struct amf_location_reporting_s *location_reporting;    /* asked from the NG-RAN node, or NULL */
+
     /* NG Holding timer for removing this context */
     ogs_timer_t     *t_ng_holding;
 
@@ -416,6 +418,9 @@ struct amf_ue_s {
     ogs_nas_mobile_identity_imeisv_t nas_mobile_identity_imeisv;
 
     int             num_of_msisdn;
+#define AMF_MAX_NUM_OF_INTERNAL_GROUP_ID 16
+    int             num_of_internal_group_id;
+    char            *internal_group_id[AMF_MAX_NUM_OF_INTERNAL_GROUP_ID];
     char            *msisdn[OGS_MAX_NUM_OF_MSISDN];
 
     struct {

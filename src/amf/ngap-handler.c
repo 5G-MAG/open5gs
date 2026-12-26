@@ -22,6 +22,8 @@
 #include "sbi-path.h"
 #include "nas-path.h"
 #include "namf-handler.h"
+#include "namf-evts.h"
+#include "location-reporting.h"
 
 static bool maximum_number_of_gnbs_is_reached(void)
 {
@@ -1108,6 +1110,7 @@ void ngap_handle_uplink_nas_transport(
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
     amf_ue->ue_location_timestamp = ogs_time_now();
+    amf_evts_ue_changed(amf_ue);
 
     ogs_expect(OGS_OK == ngap_send_to_nas(
                 ran_ue, NGAP_ProcedureCode_id_UplinkNASTransport, NAS_PDU));
@@ -1272,6 +1275,7 @@ void ngap_handle_initial_context_setup_response(
         ogs_assert(r != OGS_ERROR);
         return;
     }
+    amf_evts_ue_changed(amf_ue);
 
     for (i = 0; PDUSessionList && i < OGS_ASN_LIST_COUNT(PDUSessionList); i++) {
         PDUSessionItem = (NGAP_PDUSessionResourceSetupItemCxtRes_t *)
@@ -3437,6 +3441,7 @@ void ngap_handle_path_switch_request(
     memcpy(&amf_ue->nr_cgi, &ran_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
     amf_ue->ue_location_timestamp = ogs_time_now();
+    amf_evts_ue_changed(amf_ue);
 
     ogs_info("    [NEW] TAC[%d] CellID[0x%llx]",
         amf_ue->nr_tai.tac.v, (long long)amf_ue->nr_cgi.cell_id);
@@ -4812,6 +4817,7 @@ void ngap_handle_handover_notification(
     memcpy(&amf_ue->nr_cgi, &target_ue->saved.nr_cgi, sizeof(ogs_nr_cgi_t));
     amf_ue->nr_cgi_gnb_id_length = target_ue->saved.nr_cgi_gnb_id_length;
     amf_ue->ue_location_timestamp = ogs_time_now();
+    amf_evts_ue_changed(amf_ue);
 
     r = ngap_send_ran_ue_context_release_command(source_ue,
             NGAP_Cause_PR_radioNetwork,
@@ -6443,4 +6449,154 @@ void ngap_handle_multicast_session_update_failure(
     /* the Cause is mandatory in the failure (TS 38.413 V19.4.0 clause 9.2.17.13); without it nothing is notified */
     amf_namf_mbs_comm_ran_answered(gnb, &tmgi, OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ, Cause);
     ogs_free(tmgi.mbs_service_id);
+}
+
+/* TS 38.413 V19.4.0 clause 8.12.3 */
+void ngap_handle_location_report(amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i, r;
+    ran_ue_t *ran_ue = NULL;
+    amf_ue_t *amf_ue = NULL;
+    NGAP_LocationReport_t *LocationReport = NULL;
+    NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
+    NGAP_RAN_UE_NGAP_ID_t *RAN_UE_NGAP_ID = NULL;
+    NGAP_UserLocationInformation_t *UserLocationInformation = NULL;
+    NGAP_UserLocationInformationNR_t *nr = NULL;
+    NGAP_UEPresenceInAreaOfInterestList_t *presence = NULL;
+    ogs_5gs_tai_t nr_tai;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    ogs_assert(message->choice.initiatingMessage);
+    LocationReport = message->choice.initiatingMessage->value.choice.LocationReport;
+    ogs_assert(LocationReport);
+
+    ogs_debug("LocationReport");
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(LocationReport->protocolIEs); i++) {
+        NGAP_LocationReportIEs_t *ie = OGS_ASN_LIST_GET(LocationReport->protocolIEs, i);
+
+        switch (ie->id) {
+        case NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID:
+            AMF_UE_NGAP_ID = ie->value.choice.AMF_UE_NGAP_ID;
+            break;
+        case NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID:
+            RAN_UE_NGAP_ID = ie->value.choice.RAN_UE_NGAP_ID;
+            break;
+        case NGAP_ProtocolIE_ID_id_UserLocationInformation:
+            UserLocationInformation = ie->value.choice.UserLocationInformation;
+            break;
+        case NGAP_ProtocolIE_ID_id_UEPresenceInAreaOfInterestList:
+            presence = ie->value.choice.UEPresenceInAreaOfInterestList;
+            break;
+        default:
+            break;
+        }
+    }
+
+    ran_ue = ngap_find_ran_ue_by_message_ue_ids(gnb, AMF_UE_NGAP_ID, RAN_UE_NGAP_ID);
+    if (!ran_ue) {
+        ogs_error("%s: Failed to find RAN UE by NGAP UE IDs", __func__);
+        return;
+    }
+    amf_ue = amf_ue_find_by_id(ran_ue->amf_ue_id);
+    if (!amf_ue || amf_ue->ran_ue_id != ran_ue->id) {
+        ogs_warn("Location Report on an NG connection the UE no longer uses");
+        return;
+    }
+
+    if (UserLocationInformation &&
+            UserLocationInformation->present == NGAP_UserLocationInformation_PR_userLocationInformationNR)
+        nr = UserLocationInformation->choice.userLocationInformationNR;
+    if (!nr || !nr->nR_CGI || !nr->tAI) {
+        ogs_error("No UserLocationInformationNR");
+        r = ngap_send_error_indication(gnb, &ran_ue->ran_ue_ngap_id, &ran_ue->amf_ue_ngap_id,
+                NGAP_Cause_PR_protocol, NGAP_CauseProtocol_semantic_error);
+        ogs_expect(r == OGS_OK);
+        return;
+    }
+    ogs_ngap_ASN_to_5gs_tai(nr->tAI, &nr_tai);
+    if (amf_find_served_tai(&nr_tai) < 0) {
+        ogs_error("Cannot find Served TAI[PLMN_ID:%06x,TAC:%d]", ogs_plmn_id_hexdump(&nr_tai.plmn_id), nr_tai.tac.v);
+        r = ngap_send_error_indication(gnb, &ran_ue->ran_ue_ngap_id, &ran_ue->amf_ue_ngap_id,
+                NGAP_Cause_PR_protocol, NGAP_CauseProtocol_message_not_compatible_with_receiver_state);
+        ogs_expect(r == OGS_OK);
+        return;
+    }
+
+    ogs_ngap_ASN_to_nr_cgi(nr->nR_CGI, &ran_ue->saved.nr_cgi);
+    ran_ue->saved.nr_cgi_gnb_id_length = gnb->gnb_id_length;
+    ran_ue->saved.nr_tai = nr_tai;
+    amf_ue->nr_tai = ran_ue->saved.nr_tai;
+    amf_ue->nr_cgi = ran_ue->saved.nr_cgi;
+    amf_ue->nr_cgi_gnb_id_length = ran_ue->saved.nr_cgi_gnb_id_length;
+    amf_ue->ue_location_timestamp = ogs_time_now();
+
+    amf_location_reporting_received(ran_ue, presence);
+
+    /* A last known location comes with its time (TS 38.413 V19.4.0 clause 9.3.1.75: the first four octets of an NTP
+     * timestamp, the seconds since 1900) */
+    if (nr->timeStamp && nr->timeStamp->size == 4) {
+        uint32_t seconds = 0;
+
+        memcpy(&seconds, nr->timeStamp->buf, sizeof(seconds));
+        seconds = be32toh(seconds);
+        if (seconds > OGS_1970_1900_SEC_DIFF && ogs_time_from_sec(
+                    (ogs_time_t)seconds - OGS_1970_1900_SEC_DIFF) < amf_ue->ue_location_timestamp) {
+            amf_ue->ue_location_timestamp = ogs_time_from_sec((ogs_time_t)seconds - OGS_1970_1900_SEC_DIFF);
+            amf_evts_ue_not_located(amf_ue);
+            return;
+        }
+    }
+    amf_evts_ue_changed(amf_ue);
+}
+
+/* TS 38.413 V19.4.0 clause 8.12.2 */
+void ngap_handle_location_reporting_failure_indication(amf_gnb_t *gnb, ogs_ngap_message_t *message)
+{
+    int i;
+    ran_ue_t *ran_ue = NULL;
+    amf_ue_t *amf_ue = NULL;
+    NGAP_LocationReportingFailureIndication_t *failure = NULL;
+    NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
+    NGAP_RAN_UE_NGAP_ID_t *RAN_UE_NGAP_ID = NULL;
+    NGAP_Cause_t *Cause = NULL;
+
+    ogs_assert(gnb);
+    ogs_assert(message);
+    ogs_assert(message->choice.initiatingMessage);
+    failure = message->choice.initiatingMessage->value.choice.LocationReportingFailureIndication;
+    ogs_assert(failure);
+
+    for (i = 0; i < OGS_ASN_LIST_COUNT(failure->protocolIEs); i++) {
+        NGAP_LocationReportingFailureIndicationIEs_t *ie = OGS_ASN_LIST_GET(failure->protocolIEs, i);
+
+        switch (ie->id) {
+        case NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID:
+            AMF_UE_NGAP_ID = ie->value.choice.AMF_UE_NGAP_ID;
+            break;
+        case NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID:
+            RAN_UE_NGAP_ID = ie->value.choice.RAN_UE_NGAP_ID;
+            break;
+        case NGAP_ProtocolIE_ID_id_Cause:
+            Cause = ie->value.choice.Cause;
+            break;
+        default:
+            break;
+        }
+    }
+
+    ran_ue = ngap_find_ran_ue_by_message_ue_ids(gnb, AMF_UE_NGAP_ID, RAN_UE_NGAP_ID);
+    if (!ran_ue) {
+        ogs_error("%s: Failed to find RAN UE by NGAP UE IDs", __func__);
+        return;
+    }
+    ogs_warn("Location Reporting Failure Indication: Cause[Group:%d Cause:%d]",
+            Cause ? Cause->present : 0, Cause ? (int)Cause->choice.radioNetwork : 0);
+
+    /* The AMF goes on with the location it gets from the other messages */
+    amf_location_reporting_failed(ran_ue);
+    amf_ue = amf_ue_find_by_id(ran_ue->amf_ue_id);
+    if (amf_ue && amf_ue->ran_ue_id == ran_ue->id)
+        amf_evts_ue_not_located(amf_ue);
 }

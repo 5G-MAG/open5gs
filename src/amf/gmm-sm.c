@@ -28,6 +28,7 @@
 #include "nudm-handler.h"
 #include "npcf-handler.h"
 #include "namf-handler.h"
+#include "namf-evts.h"
 #include "sbi-path.h"
 #include "amf-sm.h"
 #include "namf-build.h"
@@ -143,6 +144,7 @@ void gmm_state_de_registered(ogs_fsm_t *s, amf_event_t *e)
          * when the UE changes USIM.
          */
         OGS_ASN_CLEAR_DATA(&amf_ue->ueRadioCapability);
+        amf_evts_ue_changed(amf_ue);
         break;
     case OGS_FSM_EXIT_SIG:
         break;
@@ -904,6 +906,7 @@ void gmm_state_registered(ogs_fsm_t *s, amf_event_t *e)
                     &amf_ue->slice[i].s_nssai,
                     AMF_METR_GAUGE_RM_REGISTERED_SUB_NBR, 1);
         }
+        amf_evts_ue_changed(amf_ue);
         break;
     case OGS_FSM_EXIT_SIG:
         ogs_assert(amf_ue->num_of_slice <= OGS_MAX_NUM_OF_SLICE);
@@ -943,6 +946,7 @@ void gmm_state_registered(ogs_fsm_t *s, amf_event_t *e)
                         amf_ue, pdu_session_resource_setup_request);
                 AMF_UE_CLEAR_5GSM_MESSAGE(amf_ue);
                 CLEAR_AMF_UE_TIMER(amf_ue->t3513);
+                amf_evts_ue_not_located(amf_ue);
 
             } else {
                 amf_ue->t3513.retry_count++;
@@ -1893,6 +1897,7 @@ static void common_register_state(ogs_fsm_t *s, amf_event_t *e,
              * the UEContextReleaseCommand/Complete with the gNB
              */
             CLEAR_NG_CONTEXT(amf_ue);
+            amf_evts_ue_changed(amf_ue);
 
             gmm_cause = gmm_handle_service_update(
                     ran_ue, amf_ue, &nas_message->gmm.service_request);

@@ -51,6 +51,7 @@ typedef enum {
     AMF_EVENT_5GSM_TIMER,
 
     AMF_EVENT_MBS_TIMER,
+    AMF_EVENT_EVTS_TIMER,
 
     MAX_NUM_OF_AMF_EVENT,
 
@@ -83,6 +84,7 @@ typedef struct amf_event_s {
     uint32_t mbs_context_index;
     uint32_t mbs_group_paging_id;
     uint32_t mbs_comm_transfer_id;
+    uint32_t evts_subscription_id;
 
     ogs_timer_t *timer;
 } amf_event_t;
