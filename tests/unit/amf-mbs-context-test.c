@@ -467,6 +467,7 @@ static int num_released;
 static int num_setup_failures;
 static char last_failure[128];      /* what the last DISTRIBUTION SETUP FAILURE says */
 static int num_setup_responses;
+static char discovered[64];         /* the MB-SMF that is looked for: the MBS Service ID and the area of the session */
 static bool with_xacts;             /* the ContextUpdate is given an SBI transaction, that of updated_xact */
 static ogs_pool_id_t updated_xact[4];
 static char *updated_body[4];       /* with an SBI transaction: the content of the ContextUpdate */
@@ -488,6 +489,15 @@ int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
 {
     CHECK(service_name == OpenAPI_service_name_nmbsmf_mbssession);
     CHECK(build == amf_nmbsmf_mbs_session_build_context_update);
+    discovered[0] = '\0';
+    if (discovery_option) {
+        OpenAPI_mbs_session_id_t *id = discovery_option->mbs_session_id_list ?
+            discovery_option->mbs_session_id_list->first->data : NULL;
+
+        ogs_snprintf(discovered, sizeof(discovered), "%s/%d", id && id->tmgi ? id->tmgi->mbs_service_id : "",
+                discovery_option->area_session_id_presence ? discovery_option->area_session_id : -1);
+        ogs_sbi_discovery_option_free(discovery_option);
+    }
     if (num_updated < (int)OGS_ARRAY_SIZE(updated)) {
         if (with_xacts) {
             ogs_sbi_xact_t *xact = ogs_sbi_xact_add(
@@ -853,6 +863,22 @@ static void test_lost_node_leaves_the_shared_delivery(void)
     amf_gnb_remove(b);
     ogs_sbi_nf_instance_remove(instance);
     ogs_sbi_self()->nf_instance = NULL;
+}
+
+/* TS 23.247 V19.3.0 clause 7.1.2: the MB-SMF is looked for by the session, and by the area if the node gives one */
+static void test_mb_smf_is_that_of_the_session_and_the_area(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001"), t2 = make_tmgi("000002");
+    amf_gnb_t *a = add_gnb(0x100, 1001);
+
+    num_updated = 0;
+    amf_mbs_multicast_gnb_context_update(amf_mbs_multicast_gnb_context_create(&t1, true, 5, a));
+    CHECK(num_updated == 1 && strcmp(discovered, "000001/5") == 0);
+    amf_mbs_multicast_gnb_context_update(amf_mbs_multicast_gnb_context_create(&t2, false, 0, a));
+    CHECK(num_updated == 2 && strcmp(discovered, "000002/-1") == 0);
+
+    remove_shared_delivery();
+    amf_gnb_remove(a);
 }
 
 /* The content of the ContextUpdate of an AMF, TS 29.532 V19.3.0 clause 5.3.2.5.1: "N2 MBS Session Management Container (see
@@ -3458,6 +3484,7 @@ int main(void)
     test_multicast_release_removes_the_node();
     test_release_of_the_last_node_waits_for_the_mb_smf();
     test_release_during_the_setup_waits_for_the_mb_smf();
+    test_mb_smf_is_that_of_the_session_and_the_area();
     test_the_transfers_of_the_node_go_to_the_mb_smf();
     test_lost_node_leaves_the_shared_delivery();
     test_shared_delivery_of_every_session_in_several_nodes();

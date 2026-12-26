@@ -130,6 +130,8 @@ int amf_sbi_open(void)
             OpenAPI_nf_type_NULL, OpenAPI_service_name_nsmf_pdusession);
     ogs_sbi_subscription_spec_add(
             OpenAPI_nf_type_NULL, OpenAPI_service_name_nnssf_nsselection);
+    ogs_sbi_subscription_spec_add(
+            OpenAPI_nf_type_NULL, OpenAPI_service_name_nmbsmf_mbssession);
 
     if (ogs_sbi_server_start_all(ogs_sbi_server_handler) != OGS_OK)
         return OGS_ERROR;

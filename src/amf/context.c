@@ -21,6 +21,7 @@
 #include "ngap-path.h"
 #include "namf-evts.h"
 #include "nmbsmf-build.h"
+#include "namf-build.h"
 #include "sbi-path.h"
 #include "mbsr.h"
 
@@ -4627,13 +4628,24 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_create(
 
 void amf_mbs_multicast_gnb_context_update(amf_mbs_multicast_gnb_context_t *ctx)
 {
+    ogs_sbi_discovery_option_t *discovery_option = ogs_sbi_discovery_option_new();
+    OpenAPI_mbs_session_id_t *mbs_session_id = NULL;
     int rv;
 
     ogs_assert(ctx);
+    ogs_assert(discovery_option);
+
+    /* TS 23.247 V19.3.0 clause 7.1.2: the MB-SMF is the one of the session, and of its area if the NG-RAN node gave one */
+    mbs_session_id = amf_namf_build_mbs_session_id(&ctx->tmgi);
+    ogs_assert(mbs_session_id);
+    ogs_sbi_discovery_option_add_mbs_session_id(discovery_option, mbs_session_id);
+    OpenAPI_mbs_session_id_free(mbs_session_id);
+    if (ctx->has_area_session_id)
+        ogs_sbi_discovery_option_set_area_session_id(discovery_option, ctx->area_session_id);
 
     ctx->updating = true;
     rv = amf_mbs_multicast_gnb_context_sbi_discover_and_send(
-            OpenAPI_service_name_nmbsmf_mbssession, NULL,
+            OpenAPI_service_name_nmbsmf_mbssession, discovery_option,
             amf_nmbsmf_mbs_session_build_context_update, ctx, NULL);
     ogs_expect(rv == OGS_OK);
     /* the request has it; an entry whose request could not be sent is gone */
