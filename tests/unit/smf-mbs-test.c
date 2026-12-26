@@ -2411,7 +2411,7 @@ static void test_flow_sdf_filters(void)
         CHECK(flow_of(mbs_sess, "4")->pdr->precedence > flow_of(mbs_sess, "3")->pdr->precedence);
     }
 
-    /* a flow that stays keeps the filters the MB-UPF has, and its PDR still points to them */
+    /* a flow that stays takes the filters it is given, and its PDR points to them */
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
             "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "8") == SMF_MBS_UPDATE_OK);
     {
@@ -2428,7 +2428,8 @@ static void test_flow_sdf_filters(void)
         smf_mbs_qos_flow_t *flow = flow_of(mbs_sess, "2");
 
         CHECK(flow && flow->num_of_flow_desc == 1 && flow->pdr->flow[0].description == flow->flow_desc[0] &&
-                strcmp(flow->flow_desc[0], "permit out 17 from 10.0.0.1 to 232.1.1.1 5004") == 0);
+                strcmp(flow->flow_desc[0], "permit out 17 from 10.0.0.1 to 232.1.1.1 6000") == 0);
+        CHECK(flow && update.flow_change.num_refiltered == 1 && update.flow_change.refiltered[0] == flow->pdr);
     }
 
     smf_mbs_sess_release(mbs_sess);

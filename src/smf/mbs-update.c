@@ -21,6 +21,7 @@
 
 #include "context.h"
 #include "mbs-update.h"
+#include "mbs-pcc.h"
 #include "mbs-nrf.h"
 #include "nmbsmf-handler.h"
 #include "mbs-security.h"
@@ -238,26 +239,36 @@ void smf_mbs_qos_flows_from_service_info(OpenAPI_mbs_service_info_t *mbs_serv_in
         ogs_list_add(flows, flow);
     }
 
-    /* TS 29.244 clause 7.5.2.5: the MBR of a QER may be the Session-AMBR, "for a QER that is referenced by all the
-     * PDRs of the non-GBR QoS flows"; a PDR has a single QER here, so that is the QER of the only non-GBR flow. */
     if (mbs_serv_info && mbs_serv_info->mbs_session_ambr) {
-        smf_mbs_qos_flow_t *flow, *non_gbr = NULL;
         uint64_t ambr = 0;
-        int num_non_gbr = 0;
 
         ogs_assert(smf_mbs_bitrate_parse(mbs_serv_info->mbs_session_ambr, &ambr));
-        ogs_list_for_each(flows, flow) {
-            if (!flow->gbr) {
-                non_gbr = flow;
-                num_non_gbr++;
-            }
-        }
-        if (num_non_gbr == 1)
-            non_gbr->session_ambr = ambr;
-        else if (num_non_gbr > 1)
-            ogs_warn("The MBS Session-AMBR [%s] is not enforced: %d non-GBR QoS flows would share one QER",
-                    mbs_serv_info->mbs_session_ambr, num_non_gbr);
+        smf_mbs_qos_flows_set_session_ambr(flows, ambr);
     }
+}
+
+/* TS 29.244 clause 7.5.2.5: the MBR of a QER may be the Session-AMBR, "for a QER that is referenced by all the
+ * PDRs of the non-GBR QoS flows"; a PDR has a single QER here, so that is the QER of the only non-GBR flow. */
+bool smf_mbs_qos_flows_set_session_ambr(ogs_list_t *flows, uint64_t ambr)
+{
+    smf_mbs_qos_flow_t *flow = NULL, *non_gbr = NULL;
+    int num_non_gbr = 0;
+
+    ogs_list_for_each(flows, flow) {
+        flow->session_ambr = 0;
+        if (!flow->gbr) {
+            non_gbr = flow;
+            num_non_gbr++;
+        }
+    }
+    if (num_non_gbr > 1) {
+        ogs_warn("The MBS Session-AMBR [%" PRIu64 " bit/s] is not enforced: %d non-GBR QoS flows would share one QER",
+                ambr, num_non_gbr);
+        return false;
+    }
+    if (non_gbr)
+        non_gbr->session_ambr = ambr;
+    return true;
 }
 
 bool smf_mbs_5qi_is_gbr(int five_qi)
@@ -568,7 +579,7 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         }
         serv_info_json = cJSON_PrintUnformatted(member);
     }
-    smf_mbs_qos_flows_from_service_info(api_serv_info, &new_flows);
+    smf_mbs_pcc_qos_flows(mbs_sess, api_serv_info, &new_flows);
 
     /* the FSA IDs */
     member = cJSON_GetObjectItemCaseSensitive(doc, "mbsFsaIdList");

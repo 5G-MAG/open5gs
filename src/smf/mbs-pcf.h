@@ -35,6 +35,7 @@ typedef enum smf_mbs_pcf_op_e {
     SMF_MBS_PCF_OP_CREATE,
     SMF_MBS_PCF_OP_UPDATE,
     SMF_MBS_PCF_OP_DELETE,
+    SMF_MBS_PCF_OP_REPORT,          /* an Update of the MB-SMF, which reports failures of the MBS policy decision */
 } smf_mbs_pcf_op_e;
 
 typedef enum smf_mbs_pcf_outcome_e {
@@ -94,7 +95,16 @@ void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_s
 /* The answer of the PCF did not come in time (SMF_EVT_MBS_PCF_TIMEOUT) */
 void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial);
 
-#define SMF_MBS_PCF_SUPP_FEAT_AREA_SESS_POLICY "1"   /* TS 29.537 table 6.1.8-1, feature 1 "AreaSessPolicy" */
+/* Reports to the PCF what of its MBS policy decision could not be installed or enforced, when there is something and no other
+ * request to the PCF is under way (its end calls this again). The answer may bring another decision. */
+void smf_mbs_pcf_report_failures(smf_mbs_sess_t *mbs_sess);
+
+/* Stops waiting for the answer to a report: the session is released */
+void smf_mbs_pcf_report_abandon(smf_mbs_sess_t *mbs_sess);
+
+/* TS 29.537 V19.4.0 table 6.1.8-1: feature 1 "AreaSessPolicy", feature 2 "5MBS2" */
+#define SMF_MBS_PCF_SUPP_FEAT_AREA_SESS_POLICY 0x1
+#define SMF_MBS_PCF_SUPP_FEAT_5MBS2 0x2
 
 /* The state of the exchange with the PCF goes with the session */
 void smf_mbs_pcf_sess_clear(smf_mbs_sess_t *mbs_sess);

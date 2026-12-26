@@ -959,6 +959,10 @@ typedef struct smf_mbs_qos_flow_s {
     uint16_t packet_delay_budget;               /* ms */
     uint8_t packet_error_scalar;
     uint8_t packet_error_exponent;
+    /* The identifiers of the MBS PCC rules bound to the flow, one per line; NULL when no rule gave the flow. Their
+     * precedence is the Precedence of the PDR. */
+    char *pcc_rules;
+    uint32_t precedence;
     /* The key of the media component in mbsMediaComps (the mbsMedCompNum attribute) that gave the flow, NULL
      * for the default flow of a session without MBS service information. An update keeps the QFI and the user
      * plane rules of the flow with the same key. */
@@ -972,6 +976,9 @@ typedef struct smf_mbs_qos_flow_s {
 } smf_mbs_qos_flow_t;
 
 void smf_mbs_qos_flow_free(smf_mbs_qos_flow_t *flow);
+/* Whether both have the binding parameters of a PCC rule: 5QI, ARP, Priority Level, Averaging Window, Maximum Data Burst
+ * Volume (TS 23.503 clause 6.1.3.2.4) */
+bool smf_mbs_qos_flow_same_binding(const smf_mbs_qos_flow_t *a, const smf_mbs_qos_flow_t *b);
 
 /* TS 29.571 MbsFsaId (a 24-bit value, hex-encoded on the wire), as carried in TS 29.532's
  * MbsSession.mbsFsaIdList (MBS Session Create/Update request). */
@@ -1197,10 +1204,12 @@ typedef struct smf_mbs_sess_s {
      * the consumer's request it answers, the timer that bounds it, and the counter of the exchanges. */
     char *pcf_policy_id;
     int pcf_pending;
+    struct smf_mbs_pcc_s *pcc;  /* the MBS policy decision the PCF gave (src/smf/mbs-pcc.c), NULL for none */
     bool pcf_closing;           /* the association is deleted because the session ended without a Release request */
     ogs_pool_id_t pcf_stream_id;
     ogs_timer_t *pcf_timer;
     int pcf_serial;
+    int pcf_reports;            /* the reports of failures sent since the last Update of the consumer */
     char *pcf_patch_json;       /* the Update waiting for the answer of the PCF: its patch items, as a JSON array */
 
     /* The charging session of the MBS session at the CHF (src/smf/mbs-chf.c), NULL when MBS charging does not use a CHF */
@@ -1533,6 +1542,8 @@ bool smf_mbs_subsc_set_notify_uri(smf_mbs_subsc_t *subsc, const char *notify_uri
  * nothing provisioned, when no MB-UPF is configured (the session has no pfcp_node then) or there are more flows than the
  * QERs of a PFCP session (OGS_MAX_NUM_OF_QER). */
 bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess);
+/* The QoS flows of a session that the MB-UPF does not have yet are others, with their user plane. \p flows is consumed. */
+void smf_mbs_sess_set_first_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *flows);
 
 /* What the replacement of the QoS flows of an MBS session did to its user plane rules: the PDRs created (their
  * FAR and QER are the PDR's own) and the identifiers of the rules removed. */
@@ -1548,6 +1559,8 @@ typedef struct smf_mbs_flow_change_s {
     } removed[OGS_MAX_NUM_OF_PDR];
     int num_updated;        /* flows that stay and whose QER has other bit rates */
     ogs_pfcp_pdr_t *updated[OGS_MAX_NUM_OF_PDR];
+    int num_refiltered;     /* flows that stay and whose PDR has other SDF filters or another precedence */
+    ogs_pfcp_pdr_t *refiltered[OGS_MAX_NUM_OF_PDR];
     bool qos_changed;       /* a flow that stays has another 5QI, ARP or flow bit rate */
     int num_modified;       /* those flows */
     uint8_t modified_qfi[OGS_MAX_NUM_OF_PDR];

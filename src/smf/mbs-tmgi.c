@@ -20,6 +20,7 @@
 #include "context.h"
 #include "mbs-tmgi.h"
 #include "mbs-subsc.h"
+#include "mbs-pcf.h"
 #include "nmbsmf-handler.h"
 
 /* A release that waits for the answer of the PCF is tried again after this */
@@ -113,6 +114,7 @@ void smf_tmgi_expiry_expired(void)
  * N4mb session, which is deleted with it. */
 static bool release_for_expiry(smf_mbs_sess_t *mbs_sess)
 {
+    smf_mbs_pcf_report_abandon(mbs_sess);
     if (mbs_sess->pcf_pending || !mbs_sess->upf_n4mb_seid)
         return false;
 

@@ -5993,7 +5993,8 @@ static ogs_pfcp_pdr_t *smf_mbs_sess_add_flow_forwarding(
     dl_pdr = ogs_pfcp_pdr_add(&mbs_sess->pfcp);
     ogs_assert(dl_pdr);
     dl_pdr->src_if = OGS_PFCP_INTERFACE_CORE;
-    dl_pdr->precedence = ordinal + (flow->num_of_flow_desc ? 0 : SMF_MBS_UNFILTERED_PRECEDENCE);
+    dl_pdr->precedence = flow->pcc_rules ? flow->precedence :
+        ordinal + (flow->num_of_flow_desc ? 0 : SMF_MBS_UNFILTERED_PRECEDENCE);
 
     /* TS 29.244 table 7.5.2.2-2, SDF Filter: "this IE shall identify the SDF filter to match for the incoming
      * packet"; the PDR points to the descriptions of the flow. */
@@ -6137,34 +6138,118 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
     return true;
 }
 
-static bool smf_mbs_qos_flow_same_media_component(
-        const smf_mbs_qos_flow_t *a, const smf_mbs_qos_flow_t *b)
+void smf_mbs_sess_set_first_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *flows)
 {
-    if (!a->med_comp_num || !b->med_comp_num)
-        return !a->med_comp_num && !b->med_comp_num;
-    return strcmp(a->med_comp_num, b->med_comp_num) == 0;
+    smf_mbs_qos_flow_t *flow = NULL, *next = NULL;
+    uint32_t ordinal = 1;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(flows);
+
+    ogs_list_for_each_safe(&mbs_sess->mbs_qos_flow_list, next, flow) {
+        ogs_list_remove(&mbs_sess->mbs_qos_flow_list, flow);
+        if (flow->pdr) {
+            ogs_pfcp_far_remove(flow->pdr->far);
+            ogs_pfcp_qer_remove(flow->pdr->qer);
+            ogs_pfcp_pdr_remove(flow->pdr);
+        }
+        smf_mbs_qos_flow_free(flow);
+    }
+    ogs_list_for_each_safe(flows, next, flow) {
+        ogs_list_remove(flows, flow);
+        ogs_list_add(&mbs_sess->mbs_qos_flow_list, flow);
+        flow->qfi = ordinal;
+        flow->pdr = smf_mbs_sess_add_flow_forwarding(mbs_sess, flow, ordinal++);
+    }
 }
 
-/* The flow that stays, flow, takes over the descriptions its PDR points to from old. The MB-UPF is not told of
- * other descriptions (that needs an Update PDR), so it keeps those it has. */
-static void smf_mbs_qos_flow_keep_sdf_filters(smf_mbs_qos_flow_t *flow, smf_mbs_qos_flow_t *old)
+static bool same_text(const char *a, const char *b)
 {
-    bool same = flow->num_of_flow_desc == old->num_of_flow_desc;
-    char *swap[OGS_MAX_NUM_OF_FLOW_IN_PDR];
-    int i, num;
+    return a && b ? strcmp(a, b) == 0 : a == b;
+}
 
-    for (i = 0; same && i < flow->num_of_flow_desc; i++)
-        same = strcmp(flow->flow_desc[i], old->flow_desc[i]) == 0;
-    if (!same)
-        ogs_warn("MBS QoS flow [QFI:%d]: the MB-UPF keeps the SDF filters of the flow, the new mbsFlowDescs of media "
-                "component %s are not applied", old->qfi, old->med_comp_num ? old->med_comp_num : "?");
+bool smf_mbs_qos_flow_same_binding(const smf_mbs_qos_flow_t *a, const smf_mbs_qos_flow_t *b)
+{
+    return a->five_qi == b->five_qi && a->arp_present == b->arp_present &&
+        a->arp_priority_level == b->arp_priority_level && a->arp_may_preempt == b->arp_may_preempt &&
+        a->arp_preemptable == b->arp_preemptable && a->priority_level == b->priority_level &&
+        a->aver_window_present == b->aver_window_present && a->aver_window == b->aver_window &&
+        a->max_data_burst_vol_present == b->max_data_burst_vol_present &&
+        a->max_data_burst_vol == b->max_data_burst_vol;
+}
 
-    memcpy(swap, flow->flow_desc, sizeof(swap));
-    num = flow->num_of_flow_desc;
-    memcpy(flow->flow_desc, old->flow_desc, sizeof(swap));
-    flow->num_of_flow_desc = old->num_of_flow_desc;
-    memcpy(old->flow_desc, swap, sizeof(swap));
-    old->num_of_flow_desc = num;
+static bool smf_mbs_qos_flow_same_qos(const smf_mbs_qos_flow_t *a, const smf_mbs_qos_flow_t *b)
+{
+    return smf_mbs_qos_flow_same_binding(a, b) && a->gbr == b->gbr && a->mfbr == b->mfbr && a->gfbr == b->gfbr &&
+        a->dynamic_5qi == b->dynamic_5qi && a->delay_critical == b->delay_critical &&
+        a->packet_delay_budget == b->packet_delay_budget && a->packet_error_scalar == b->packet_error_scalar &&
+        a->packet_error_exponent == b->packet_error_exponent;
+}
+
+/* Gives each of new_flows the QFI and the PDR of the flow of the session that stays as it: the one of the same media
+ * component or of the same PCC rules, and for a flow of PCC rules another one with the same binding parameters. TS 23.503
+ * V19.8.0 clause 6.1.3.2.4: "If a QoS Flow with QoS parameters identical to the binding parameters exists, the SMF binds
+ * the PCC Rule to this QoS Flow". A QFI of 0 is a flow that comes. Returns how many stay. */
+static int smf_mbs_sess_match_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows)
+{
+    smf_mbs_qos_flow_t *flow = NULL, *old = NULL;
+    uint64_t taken = 0;     /* bit q: the flow of QFI q stays */
+    int pass, num = 0;
+
+    ogs_list_for_each(new_flows, flow) {
+        flow->qfi = 0;
+        flow->pdr = NULL;
+    }
+    for (pass = 0; pass < 2; pass++) {
+        ogs_list_for_each(new_flows, flow) {
+            if (flow->qfi || (pass == 1 && !flow->pcc_rules))
+                continue;
+            ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old) {
+                if (taken & ((uint64_t)1 << old->qfi))
+                    continue;
+                if (pass == 0 ? !same_text(flow->med_comp_num, old->med_comp_num) ||
+                            !same_text(flow->pcc_rules, old->pcc_rules) :
+                        !smf_mbs_qos_flow_same_binding(flow, old))
+                    continue;
+                flow->qfi = old->qfi;
+                flow->pdr = old->pdr;
+                taken |= (uint64_t)1 << old->qfi;
+                num++;
+                break;
+            }
+        }
+    }
+    return num;
+}
+
+/* Gives the PDR the SDF filters and the precedence of the flow. Returns whether they are others. */
+static bool smf_mbs_qos_flow_set_pdr_filters(const smf_mbs_qos_flow_t *flow, ogs_pfcp_pdr_t *pdr)
+{
+    uint32_t precedence = pdr->precedence;
+    bool changed = pdr->num_of_flow != flow->num_of_flow_desc;
+    int i;
+
+    for (i = 0; !changed && i < flow->num_of_flow_desc; i++)
+        changed = strcmp(pdr->flow[i].description, flow->flow_desc[i]) != 0;
+
+    if (flow->pcc_rules)
+        precedence = flow->precedence;
+    else if (flow->num_of_flow_desc)
+        precedence %= SMF_MBS_UNFILTERED_PRECEDENCE;
+    else if (precedence < SMF_MBS_UNFILTERED_PRECEDENCE)
+        precedence += SMF_MBS_UNFILTERED_PRECEDENCE;
+    if (pdr->precedence != precedence)
+        changed = true;
+    pdr->precedence = precedence;
+
+    /* the descriptions belong to the flow, which stays in the session as long as the PDR */
+    memset(pdr->flow, 0, sizeof(pdr->flow));
+    for (i = 0; i < flow->num_of_flow_desc; i++) {
+        pdr->flow[i].fd = 1;
+        pdr->flow[i].description = flow->flow_desc[i];
+    }
+    pdr->num_of_flow = flow->num_of_flow_desc;
+    return changed;
 }
 
 void smf_mbs_qos_flow_free(smf_mbs_qos_flow_t *flow)
@@ -6173,13 +6258,15 @@ void smf_mbs_qos_flow_free(smf_mbs_qos_flow_t *flow)
 
     if (flow->med_comp_num)
         ogs_free(flow->med_comp_num);
+    if (flow->pcc_rules)
+        ogs_free(flow->pcc_rules);
     for (i = 0; i < flow->num_of_flow_desc; i++)
         ogs_free(flow->flow_desc[i]);
     ogs_free(flow);
 }
 
 /* Replaces the QoS flows of an MBS session by new_flows (their key and 5QI set, QFI and PDR not), and the
- * user plane rules with them: a flow with the key of a flow of the session keeps its QFI and its rules, another
+ * user plane rules with them: a flow that stays (smf_mbs_sess_match_flows()) keeps its QFI and its rules, another
  * flow gets the lowest free QFI and a PDR, a FAR and a QER, a flow of the session that is not in new_flows is
  * taken out with its rules. The rules of the new flows are added before those of the removed flows are taken
  * out, so that no identifier is used by both in one PFCP message. TS 29.244 V18.10.0 cl. 5.34.2.2: "for each
@@ -6201,15 +6288,9 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     memset(change, 0, sizeof(*change));
 
     /* which flows stay: they decide how many rules the session has to hold at once */
-    ogs_list_for_each(new_flows, flow) {
+    num_kept = smf_mbs_sess_match_flows(mbs_sess, new_flows);
+    ogs_list_for_each(new_flows, flow)
         num_new++;
-        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old) {
-            if (smf_mbs_qos_flow_same_media_component(flow, old)) {
-                num_kept++;
-                break;
-            }
-        }
-    }
     ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old)
         num_old++;
 
@@ -6228,14 +6309,9 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     /* flows that stay */
     ogs_list_for_each(new_flows, flow) {
         ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old) {
-            if (!smf_mbs_qos_flow_same_media_component(flow, old))
+            if (!flow->qfi || flow->qfi != old->qfi)
                 continue;
-            flow->qfi = old->qfi;
-            flow->pdr = old->pdr;
-            if (flow->five_qi != old->five_qi || flow->arp_present != old->arp_present ||
-                    flow->arp_priority_level != old->arp_priority_level ||
-                    flow->arp_may_preempt != old->arp_may_preempt || flow->arp_preemptable != old->arp_preemptable ||
-                    flow->gbr != old->gbr || flow->mfbr != old->mfbr || flow->gfbr != old->gfbr) {
+            if (!smf_mbs_qos_flow_same_qos(flow, old)) {
                 change->qos_changed = true;
                 change->modified_qfi[change->num_modified++] = flow->qfi;
             }
@@ -6264,13 +6340,9 @@ bool smf_mbs_sess_replace_flows(smf_mbs_sess_t *mbs_sess, ogs_list_t *new_flows,
     ogs_list_for_each(new_flows, flow)
         if (flow->pdr && smf_mbs_qos_flow_set_qer_bit_rates(flow, flow->pdr->qer))
             change->updated[change->num_updated++] = flow->pdr;
-    ogs_list_for_each(new_flows, flow) {
-        if (!flow->pdr)
-            continue;
-        ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, old)
-            if (old->pdr == flow->pdr)
-                smf_mbs_qos_flow_keep_sdf_filters(flow, old);
-    }
+    ogs_list_for_each(new_flows, flow)
+        if (flow->pdr && smf_mbs_qos_flow_set_pdr_filters(flow, flow->pdr))
+            change->refiltered[change->num_refiltered++] = flow->pdr;
 
     /* The rules of the flows that come are added first. */
     ogs_list_for_each(new_flows, flow) {

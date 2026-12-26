@@ -603,6 +603,26 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
         req->create_qer[i].qer_indications.len = sizeof(qer_indications);
     }
 
+    /* A flow that stays with other SDF filters or another precedence. TS 29.244 V19.6.0 table 7.5.4.2-1, PDI: "When
+     * present, this IE shall replace the PDI previously stored in the UP function for this PDR.": it is the whole PDI of
+     * the Create PDR. The buffers of the SDF filters follow those of the flows added. */
+    for (i = 0; flows && i < flows->num_refiltered; i++) {
+        ogs_pfcp_pdr_t *pdr = flows->refiltered[i];
+        ogs_pfcp_tlv_create_pdr_t whole;
+
+        memset(&whole, 0, sizeof(whole));
+        ogs_pfcp_build_create_pdr(&whole, flows->num_added + i, pdr);
+        req->update_pdr[i].presence = 1;
+        req->update_pdr[i].pdr_id = whole.pdr_id;
+        req->update_pdr[i].precedence = whole.precedence;
+        req->update_pdr[i].pdi = whole.pdi;
+        if (mbs_sess->ingress_tun_addr_req || mbs_sess->ingress_tun_addr) {
+            req->update_pdr[i].pdi.traffic_endpoint_id.presence = 1;
+            req->update_pdr[i].pdi.traffic_endpoint_id.data = &traffic_endpoint_id;
+            req->update_pdr[i].pdi.traffic_endpoint_id.len = sizeof(traffic_endpoint_id);
+        }
+    }
+
     /* A flow that stays with other bit rates (TS 29.244 table 7.5.4.1-1, Update QER). */
     for (i = 0; flows && i < flows->num_updated; i++) {
         ogs_pfcp_build_update_qer(&req->update_qer[i], i, flows->updated[i]->qer, OGS_PFCP_MODIFY_QOS_MODIFY);

@@ -154,6 +154,10 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
 
 /* The Update applied to the session, the MB-UPF and the AMFs, answered on \p stream (message is for the problem
  * details and may be NULL). Returns false when the consumer was answered with an error. */
+/* Applies the MBS policy decision the PCF gave without an Update of the consumer: the QoS flows of the session are those of
+ * its PCC rules, and what changed is sent. Returns false when they do not fit the session, which stays as it was. */
+bool smf_nmbsmf_mbs_session_policy_apply(smf_mbs_sess_t *mbs_sess);
+
 bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *message, OpenAPI_list_t *patch_items, bool has_modifications);
 

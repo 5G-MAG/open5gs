@@ -1236,27 +1236,78 @@ ogs_pkbuf_t *ngap_build_handover_command_transfer(smf_sess_t *sess)
     return ogs_asn_encode(&asn_DEF_NGAP_HandoverCommandTransfer, &message);
 }
 
+static long *new_long(long value)
+{
+    long *number = CALLOC(1, sizeof(*number));
+
+    ogs_assert(number);
+    *number = value;
+    return number;
+}
+
+/* TS 38.413 V19.4.0 clause 9.3.1.28. The Priority Level, the Averaging Window and the Maximum Data Burst Volume are those
+ * of the PCF: "When included, it overrides standardized or pre-configured value." */
+static void mbs_non_dynamic_5qi_descriptor(NGAP_QosCharacteristics_t *characteristics, const smf_mbs_qos_flow_t *qos_flow)
+{
+    NGAP_NonDynamic5QIDescriptor_t *descriptor = CALLOC(1, sizeof(*descriptor));
+
+    ogs_assert(descriptor);
+    characteristics->present = NGAP_QosCharacteristics_PR_nonDynamic5QI;
+    characteristics->choice.nonDynamic5QI = descriptor;
+    descriptor->fiveQI = qos_flow->five_qi;
+    if (qos_flow->priority_level)
+        descriptor->priorityLevelQos = new_long(qos_flow->priority_level);
+    if (qos_flow->aver_window_present)
+        descriptor->averagingWindow = new_long(qos_flow->aver_window);
+    if (qos_flow->max_data_burst_vol_present)
+        descriptor->maximumDataBurstVolume = new_long(qos_flow->max_data_burst_vol);
+}
+
+/* TS 38.413 V19.4.0 clause 9.3.1.18: “shall be present if the GBR QoS Flow Information IE is present in the QoS Flow
+ * Level QoS Parameters IE.” (Delay Critical and Averaging Window), and TS 38.413 V19.4.0 clause 9.3.1.18: “shall be
+ * included if the Delay Critical IE is set to "delay critical" and is ignored otherwise.” (Maximum Data Burst Volume)
+ * */
+static void mbs_dynamic_5qi_descriptor(NGAP_QosCharacteristics_t *characteristics, const smf_mbs_qos_flow_t *qos_flow)
+{
+    NGAP_Dynamic5QIDescriptor_t *descriptor = CALLOC(1, sizeof(*descriptor));
+
+    ogs_assert(descriptor);
+    characteristics->present = NGAP_QosCharacteristics_PR_dynamic5QI;
+    characteristics->choice.dynamic5QI = descriptor;
+    descriptor->priorityLevelQos = qos_flow->priority_level;
+    /* clause 9.3.1.80: "expressed in unit of 0.5ms" */
+    descriptor->packetDelayBudget = qos_flow->packet_delay_budget * 2;
+    descriptor->packetErrorRate = CALLOC(1, sizeof(*descriptor->packetErrorRate));
+    ogs_assert(descriptor->packetErrorRate);
+    descriptor->packetErrorRate->pERScalar = qos_flow->packet_error_scalar;
+    descriptor->packetErrorRate->pERExponent = qos_flow->packet_error_exponent;
+    descriptor->fiveQI = new_long(qos_flow->five_qi);
+    if (qos_flow->gbr) {
+        descriptor->delayCritical = new_long(qos_flow->delay_critical ?
+                NGAP_DelayCritical_delay_critical : NGAP_DelayCritical_non_delay_critical);
+        descriptor->averagingWindow = new_long(qos_flow->aver_window);
+        if (qos_flow->delay_critical)
+            descriptor->maximumDataBurstVolume = new_long(qos_flow->max_data_burst_vol);
+    }
+}
+
 /* The MBS QoS Flow Level QoS Parameters of one MBS QoS flow (TS 38.413 clause 9.3.1.236), of type QoS Flow Level
- * QoS Parameters (clause 9.3.1.12). The Allocation and Retention Priority is the reqMbsArp of the mbsQoSReq when the
- * AF gave one (no PCF decides the MBS policy here); otherwise priority 8, no pre-emption either way. A GBR flow carries
- * the guarBitRate and maxBitRate of its mbsQoSReq. */
+ * QoS Parameters (clause 9.3.1.12). The Allocation and Retention Priority is the one of the PCF, or the reqMbsArp of the
+ * mbsQoSReq when the AF gave one; otherwise priority 8, no pre-emption either way. A GBR flow carries its GFBR and MFBR. */
 static NGAP_QosFlowLevelQosParameters_t *mbs_qos_flow_level_qos_parameters(const smf_mbs_qos_flow_t *qos_flow)
 {
     NGAP_QosFlowLevelQosParameters_t *params = NULL;
     NGAP_AllocationAndRetentionPriority_t *arp = NULL;
-    NGAP_NonDynamic5QIDescriptor_t *nonDynamic5QI = NULL;
 
     params = CALLOC(1, sizeof(*params));
     ogs_assert(params);
 
-    // Non Dynamic 5QI Descriptor - 9.3.1.28 (M)
     params->qosCharacteristics = CALLOC(1, sizeof(*params->qosCharacteristics));
     ogs_assert(params->qosCharacteristics);
-    nonDynamic5QI = CALLOC(1, sizeof(*nonDynamic5QI));
-    ogs_assert(nonDynamic5QI);
-    params->qosCharacteristics->present = NGAP_QosCharacteristics_PR_nonDynamic5QI;
-    params->qosCharacteristics->choice.nonDynamic5QI = nonDynamic5QI;
-    nonDynamic5QI->fiveQI = qos_flow->five_qi;
+    if (qos_flow->dynamic_5qi)
+        mbs_dynamic_5qi_descriptor(params->qosCharacteristics, qos_flow);
+    else
+        mbs_non_dynamic_5qi_descriptor(params->qosCharacteristics, qos_flow);
 
     // Allocation and Retention Priority - 9.3.1.19 (M)
     arp = CALLOC(1, sizeof(*arp));

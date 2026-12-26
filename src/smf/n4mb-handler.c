@@ -33,6 +33,8 @@
 #include "mbs-nrf.h"
 #include "mbs-subsc-context.h"
 #include "mbs-activity.h"
+#include "mbs-pcc.h"
+#include "mbs-pcf.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
 
@@ -395,6 +397,8 @@ uint8_t smf_n4mb_handle_session_establishment_response(
         ogs_expect(r == OGS_OK);
     }
 
+    smf_mbs_pcf_report_failures(mbs_sess);
+
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }
 
@@ -453,8 +457,13 @@ uint8_t smf_n4mb_handle_session_modification_response(
      * harm. A second refusal is only logged. "Session context not found" is not answered with it: the MB-UPF has no
      * session to apply it to. A Modification left without answer after the PFCP retransmissions is not sent again: a
      * restarted MB-UPF has the session restored with the state of the MB-SMF, or released (pfcp_mbs_restoration()). */
-    /* [Implementation-defined] Jaime (UPV): a refused change of the QoS flows is only logged. The MB-SMF keeps its
-     * flows, and the MB-UPF keeps the ones it had until a later modification of those rules or a restoration. */
+    /* [Implementation-defined] Jaime (UPV): after a refused change of the QoS flows the MB-SMF keeps its flows, and the
+     * MB-UPF keeps the ones it had until a later modification of those rules or a restoration. The PCF is told that the
+     * rules it gave are not enforced. */
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED && (modify_flags & OGS_PFCP_MODIFY_MBS_FLOWS)) {
+        smf_mbs_pcc_not_enforced(mbs_sess);
+        smf_mbs_pcf_report_failures(mbs_sess);
+    }
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED && cause_value != OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND &&
             (modify_flags & OGS_PFCP_MODIFY_MBS_APPLY_ACTION)) {
         smf_n4mb_modification_t mod;

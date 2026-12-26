@@ -1666,6 +1666,7 @@ bool smf_nmbsmf_handle_mbs_session_release(
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
         return true;
     }
+    smf_mbs_pcf_report_abandon(mbs_sess);
     /* The MBS Policy Association is being created or updated at the PCF: the release waits for the answer, which the
      * consumer asks again for. TS 29.500 V18.10.0 table 5.2.7.2-1, row SYSTEM_FAILURE, "500 Internal Server Error": "The
      * request is rejected due to generic error condition in the NF." (no clause names a cause for this case) */
@@ -1786,11 +1787,13 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
 
     /* TS 23.247 V18.8.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
      * created, or existing MBS QoS Flow is to be deleted." */
-    if (update->flow_change.num_added || update->flow_change.num_removed || update->flow_change.num_updated) {
+    if (update->flow_change.num_added || update->flow_change.num_removed || update->flow_change.num_updated ||
+            update->flow_change.num_refiltered) {
         smf_n4mb_modification_t mod;
 
         memset(&mod, 0, sizeof(mod));
         mod.flows = &update->flow_change;
+        mod.modify_flags = OGS_PFCP_MODIFY_MBS_FLOWS;
         if (smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod) != OGS_OK)
             ogs_error("MBS Session Update: the MB-UPF could not be told of the change of the QoS flows "
                     "(mbsSessionRef[%s])", mbs_sess->mbs_session_ref);
@@ -1830,6 +1833,27 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
             smf_mbs_context_report(mbs_sess, (area ? SMF_MBS_CONTEXT_EVENT(SERVICE_AREA_INFO) : 0) |
                     (flows ? SMF_MBS_CONTEXT_EVENT(QOS_INFO) : 0), &update->flow_change);
     }
+}
+
+bool smf_nmbsmf_mbs_session_policy_apply(smf_mbs_sess_t *mbs_sess)
+{
+    OpenAPI_list_t *no_items = OpenAPI_list_create();
+    smf_mbs_update_t update;
+    smf_mbs_update_result_e result;
+    const char *detail = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(no_items);
+
+    result = smf_mbs_sess_update(mbs_sess, no_items, &update, &detail);
+    OpenAPI_list_free(no_items);
+    if (result != SMF_MBS_UPDATE_OK) {
+        ogs_error("MBS session mbsSessionRef[%s]: the MBS policy decision of the PCF cannot be applied: %s",
+                mbs_sess->mbs_session_ref, detail ? detail : "");
+        return false;
+    }
+    update_propagate(mbs_sess, &update);
+    return true;
 }
 
 bool smf_nmbsmf_mbs_session_patch_apply(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,

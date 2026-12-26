@@ -18,6 +18,7 @@
  */
 
 #include "mbs-chf.h"
+#include "mbs-pcc.h"
 #include "mbs-charging.h"
 #include "pfcp-path.h"
 #include "nmbsmf-handler.h"
@@ -426,8 +427,10 @@ static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool
 
 /* The Used Unit Containers go into the Multiple Unit Usage of the rating group (TS 32.279 table 6.1.1.2-1: "Multiple Unit
  * Usage | OC", "Rating Group | M", "Used Unit Container | OC") */
-static OpenAPI_list_t *build_usage(struct smf_mbs_chf_s *chf, bool with_mbs)
+static OpenAPI_list_t *build_usage(const smf_mbs_sess_t *mbs_sess, bool with_mbs)
 {
+    struct smf_mbs_chf_s *chf = mbs_sess->chf;
+    uint32_t rating_group = conf.rating_group;
     OpenAPI_list_t *usage, *list;
     container_t *c;
 
@@ -436,8 +439,10 @@ static OpenAPI_list_t *build_usage(struct smf_mbs_chf_s *chf, bool with_mbs)
     list = OpenAPI_list_create();
     ogs_list_for_each(&chf->inflight, c)
         OpenAPI_list_add(list, build_container(c, with_mbs));
+    /* the one of the PCC rules, when the PCF gave them MBS charging data */
+    smf_mbs_pcc_rating_group(mbs_sess, &rating_group);
     usage = OpenAPI_list_create();
-    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)conf.rating_group, NULL, list, NULL));
+    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)rating_group, NULL, list, NULL));
     return usage;
 }
 
@@ -501,7 +506,7 @@ ogs_sbi_request_t *smf_nchf_convergedcharging_build(smf_mbs_sess_t *mbs_sess, vo
             ogs_sbi_gmtime_string(now), (int)chf->invocation_seq, false, 0,
             op == SMF_MBS_CHF_OP_CREATE ? build_notify_uri(mbs_sess) : NULL,
             op == SMF_MBS_CHF_OP_CREATE ? ogs_strdup(SMF_MBS_CHF_SUPP_FEAT_5MBS_CH) : NULL, NULL,
-            build_usage(chf, with_mbs), triggers, with_mbs ? build_mbs_info(mbs_sess, op, now) : NULL);
+            build_usage(mbs_sess, with_mbs), triggers, with_mbs ? build_mbs_info(mbs_sess, op, now) : NULL);
     ogs_assert(req);
 
     memset(&message, 0, sizeof(message));
