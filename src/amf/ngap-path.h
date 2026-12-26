@@ -95,7 +95,8 @@ int ngap_send_ng_reset_ack(
         NGAP_UE_associatedLogicalNG_connectionList_t *partOfNG_Interface);
 
 int ngap_send_distribution_setup_failure(
-        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_mbs_distribution_failure_t *failure);
 int ngap_send_distribution_setup_response(
         amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
         ogs_pkbuf_t *transfer_pkbuf);

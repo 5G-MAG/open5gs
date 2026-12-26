@@ -6086,7 +6086,11 @@ void ngap_handle_distribution_setup_request(
     }
 
     if (!MBS_SessionID) {
+        /* TS 38.413 V19.4.0 clause 10.3.5: "the receiving node shall instead terminate the procedure and initiate the Error
+         * Indication procedure.", as the failure has no value for the MBS Session ID */
         ogs_error("DISTRIBUTION SETUP REQUEST: No MBS-SessionID IE");
+        ngap_send_error_indication(gnb, NULL, NULL,
+                NGAP_Cause_PR_protocol, NGAP_CauseProtocol_abstract_syntax_error_reject);
         return;
     }
 
@@ -6098,14 +6102,23 @@ void ngap_handle_distribution_setup_request(
     if (transfer)
         ogs_debug("    MBS Distribution Setup Request Transfer present, %d octets", (int)transfer->size);
 
-    {
+    if (!transfer) {
+        /* TS 38.413 V19.4.0 clause 10.3.5: "The receiving node shall reject the procedure and report the missing IEs/IE groups
+         * using the message normally used to report unsuccessful outcome of the procedure." */
+        ogs_error("DISTRIBUTION SETUP REQUEST: No MBS Distribution Setup Request Transfer IE");
+        ngap_send_distribution_setup_failure(gnb, &tmgi, MBS_AreaSessionID ? true : false,
+                MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, &(amf_mbs_distribution_failure_t) {
+                .group = NGAP_Cause_PR_protocol, .cause = NGAP_CauseProtocol_abstract_syntax_error_reject,
+                .missing_ie = NGAP_ProtocolIE_ID_id_MBS_DistributionSetupRequestTransfer });
+    } else {
         amf_mbs_multicast_gnb_context_t *mc_ctx = amf_mbs_multicast_gnb_context_create(
                 &tmgi, MBS_AreaSessionID ? true : false,
                 MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0,
                 gnb);
         if (!mc_ctx) {
-            ngap_send_distribution_setup_failure(
-                    gnb, &tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+            ngap_send_distribution_setup_failure(gnb, &tmgi, MBS_AreaSessionID ? true : false,
+                    MBS_AreaSessionID ? (uint16_t)*MBS_AreaSessionID : 0, &(amf_mbs_distribution_failure_t) {
+                    .group = NGAP_Cause_PR_misc, .cause = NGAP_CauseMisc_unspecified });
         } else if (mc_ctx->updating) {
             /* A repeated request: the setup under way answers it */
             ogs_warn("DISTRIBUTION SETUP REQUEST: the setup of the node is under way");
@@ -6172,7 +6185,14 @@ void ngap_handle_distribution_release_request(
     }
 
     if (!MBS_SessionID) {
+        /* TS 38.413 V19.4.0 clause 10.3.5: "the receiving node shall terminate the procedure and initiate the Error Indication
+         * procedure."
+         * [Implementation-defined] Jaime (UPV): only without the MBS Session ID. A request without the transfer, which is as
+         * mandatory, is what TS 23.247 V19.3.0 clause 7.2.2.4 describes for multicast transport: "the NG-RAN node does not include
+         * the N2 SM information in the message." It is taken. */
         ogs_error("DISTRIBUTION RELEASE REQUEST: No MBS-SessionID IE");
+        ngap_send_error_indication(gnb, NULL, NULL,
+                NGAP_Cause_PR_protocol, NGAP_CauseProtocol_abstract_syntax_error_reject);
         return;
     }
 

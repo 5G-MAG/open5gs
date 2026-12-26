@@ -894,7 +894,8 @@ int ngap_send_broadcast_session_transport_failure(
 }
 
 int ngap_send_distribution_setup_failure(
-        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_mbs_distribution_failure_t *failure)
 {
     int rv;
     ogs_pkbuf_t *ngap_buffer;
@@ -904,7 +905,7 @@ int ngap_send_distribution_setup_failure(
 
     ogs_debug("DISTRIBUTION SETUP FAILURE");
 
-    ngap_buffer = ngap_build_distribution_setup_failure(tmgi, group, cause);
+    ngap_buffer = ngap_build_distribution_setup_failure(tmgi, has_area_session_id, area_session_id, failure);
     if (!ngap_buffer) {
         ogs_error("ngap_build_distribution_setup_failure() failed");
         return OGS_ERROR;

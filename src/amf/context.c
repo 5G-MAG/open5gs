@@ -4671,11 +4671,13 @@ bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t
  * A release has no failure message (TS 38.413 V19.4.0 clause 8.18.2.3: "Not applicable."): it is answered all the same,
  * also the one that waited for the setup.
  */
-void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *ctx)
+void amf_mbs_multicast_gnb_context_fail_update(
+        amf_mbs_multicast_gnb_context_t *ctx, const amf_mbs_distribution_failure_t *failure)
 {
     amf_gnb_t *gnb = NULL;
 
     ogs_assert(ctx);
+    ogs_assert(failure);
 
     if (ctx->leaving) {
         amf_mbs_multicast_gnb_context_end_release(ctx);
@@ -4685,7 +4687,7 @@ void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *
     gnb = amf_gnb_find_by_id(ctx->gnb_id);
     if (gnb)
         ngap_send_distribution_setup_failure(
-                gnb, &ctx->tmgi, NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified);
+                gnb, &ctx->tmgi, ctx->has_area_session_id, ctx->area_session_id, failure);
     else
         ogs_warn("MBS Multicast gNB Context: gNB already gone, no Distribution Setup Failure sent");
 

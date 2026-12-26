@@ -1380,6 +1380,14 @@ typedef struct amf_mbs_multicast_gnb_context_s {
     OpenAPI_ngap_ie_type_e n2_transfer_type;
 } amf_mbs_multicast_gnb_context_t;
 
+/* Why the shared delivery that a node asks for is not set up */
+typedef struct amf_mbs_distribution_failure_s {
+    NGAP_Cause_PR group;
+    long cause;
+    long missing_ie;            /* The ID of the IE that the request of the node lacks, 0 for none */
+    ogs_pkbuf_t *transfer;      /* The MBS Distribution Setup Unsuccessful Transfer of the MB-SMF, NULL for none */
+} amf_mbs_distribution_failure_t;
+
 /*
  * An N2 message of a multicast MBS session that was handed to an NG-RAN node for an N2MessageTransfer request that had a
  * notification URI: if the node answers with a failure, the AMF notifies it there (TS 23.527 V18.6.0 clause 8.4.1.2: "the
@@ -1697,7 +1705,8 @@ void amf_mbs_multicast_gnb_context_node_lost(const amf_gnb_t *gnb);
 bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t *ctx);
 amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find_by_id(ogs_pool_id_t id);
 /* The ContextUpdate of the entry got no answer from an MB-SMF: a setup fails, a release is answered all the same */
-void amf_mbs_multicast_gnb_context_fail_update(amf_mbs_multicast_gnb_context_t *ctx);
+void amf_mbs_multicast_gnb_context_fail_update(
+        amf_mbs_multicast_gnb_context_t *ctx, const amf_mbs_distribution_failure_t *failure);
 /* The node of the entry is answered with a DISTRIBUTION RELEASE RESPONSE and the entry goes */
 void amf_mbs_multicast_gnb_context_end_release(amf_mbs_multicast_gnb_context_t *ctx);
 void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx);

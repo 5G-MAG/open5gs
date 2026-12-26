@@ -332,7 +332,8 @@ int amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         ogs_error("amf_mbs_multicast_gnb_context_sbi_discover_and_send() failed");
         if (xact)
             ogs_sbi_xact_remove(xact);
-        amf_mbs_multicast_gnb_context_fail_update(mc_ctx);
+        amf_mbs_multicast_gnb_context_fail_update(mc_ctx, &(amf_mbs_distribution_failure_t) {
+                .group = NGAP_Cause_PR_misc, .cause = NGAP_CauseMisc_unspecified });
         return rv;
     }
 

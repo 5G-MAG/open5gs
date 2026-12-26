@@ -465,6 +465,7 @@ static amf_gnb_t *released_to[8];
 static int released_area[8];        /* the MBS Area Session ID of each answer, -1 without one */
 static int num_released;
 static int num_setup_failures;
+static char last_failure[128];      /* what the last DISTRIBUTION SETUP FAILURE says */
 static int num_setup_responses;
 static bool with_xacts;             /* the ContextUpdate is given an SBI transaction, that of updated_xact */
 static ogs_pool_id_t updated_xact[4];
@@ -475,7 +476,9 @@ int __wrap_amf_mbs_multicast_gnb_context_sbi_discover_and_send(
         ogs_sbi_request_t *(*build)(void *context, void *data), amf_mbs_multicast_gnb_context_t *mc_ctx, void *data);
 int __wrap_ngap_send_distribution_release_response(
         amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id);
-int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+int __wrap_ngap_send_distribution_setup_failure(
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_mbs_distribution_failure_t *failure);
 int __wrap_ngap_send_distribution_setup_response(
         amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id, ogs_pkbuf_t *transfer);
 
@@ -514,8 +517,13 @@ int __wrap_ngap_send_distribution_release_response(
     return OGS_OK;
 }
 
-int __wrap_ngap_send_distribution_setup_failure(amf_gnb_t *gnb, ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause)
+int __wrap_ngap_send_distribution_setup_failure(
+        amf_gnb_t *gnb, ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+        const amf_mbs_distribution_failure_t *failure)
 {
+    ogs_snprintf(last_failure, sizeof(last_failure), "area %d group %d cause %ld missing %ld transfer %d",
+            has_area_session_id ? area_session_id : -1, failure->group, failure->cause, failure->missing_ie,
+            failure->transfer ? (int)failure->transfer->len : 0);
     num_setup_failures++;
     return OGS_OK;
 }
@@ -647,9 +655,15 @@ static void test_release_of_the_last_node_waits_for_the_mb_smf(void)
     ogs_sbi_self()->nf_instance = NULL;
 }
 
-/* A DISTRIBUTION SETUP REQUEST of \p gnb, as receive_distribution_release_request() */
+/* A DISTRIBUTION SETUP REQUEST of \p gnb, as receive_distribution_release_request(). Those of setup_lacks are left out. */
+#define LACKS_SESSION   1
+#define LACKS_TRANSFER  2
+static int setup_lacks;
+static int setup_area = -1;         /* its MBS Area Session ID, -1 without one */
+
 static void receive_distribution_setup_request(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi)
 {
+    const char *transfer = request_transfer ? request_transfer : "transfer";
     ogs_ngap_message_t pdu, decoded;
     NGAP_InitiatingMessage_t *initiating;
     NGAP_DistributionSetupRequest_t *request;
@@ -668,16 +682,28 @@ static void receive_distribution_setup_request(amf_gnb_t *gnb, const ogs_tmgi_t 
     initiating->value.choice.DistributionSetupRequest = request;
     request->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_DistributionSetupRequest);
 
-    ie = ogs_calloc(1, sizeof(*ie));
-    ASN_SEQUENCE_ADD(request->protocolIEs, ie);
-    ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
-    ie->criticality = NGAP_Criticality_reject;
-    ie->value.present = NGAP_DistributionSetupRequestIEs__value_PR_MBS_SessionID;
-    session_id = ogs_calloc(1, sizeof(*session_id));
-    ie->value.choice.MBS_SessionID = session_id;
-    ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &session_id->tMGI);
+    if (!(setup_lacks & LACKS_SESSION)) {
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_SessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_DistributionSetupRequestIEs__value_PR_MBS_SessionID;
+        session_id = ogs_calloc(1, sizeof(*session_id));
+        ie->value.choice.MBS_SessionID = session_id;
+        ogs_ngap_5gs_tmgi_to_ASN((ogs_tmgi_t *)tmgi, &session_id->tMGI);
+    }
 
-    if (request_transfer) {
+    if (setup_area >= 0) {
+        ie = ogs_calloc(1, sizeof(*ie));
+        ASN_SEQUENCE_ADD(request->protocolIEs, ie);
+        ie->id = NGAP_ProtocolIE_ID_id_MBS_AreaSessionID;
+        ie->criticality = NGAP_Criticality_reject;
+        ie->value.present = NGAP_DistributionSetupRequestIEs__value_PR_MBS_AreaSessionID;
+        ie->value.choice.MBS_AreaSessionID = ogs_calloc(1, sizeof(*ie->value.choice.MBS_AreaSessionID));
+        *ie->value.choice.MBS_AreaSessionID = setup_area;
+    }
+
+    if (!(setup_lacks & LACKS_TRANSFER)) {
         ie = ogs_calloc(1, sizeof(*ie));
         ASN_SEQUENCE_ADD(request->protocolIEs, ie);
         ie->id = NGAP_ProtocolIE_ID_id_MBS_DistributionSetupRequestTransfer;
@@ -685,7 +711,7 @@ static void receive_distribution_setup_request(amf_gnb_t *gnb, const ogs_tmgi_t 
         ie->value.present =
             NGAP_DistributionSetupRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_;
         OCTET_STRING_fromBuf(&ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_,
-                request_transfer, strlen(request_transfer));
+                transfer, strlen(transfer));
     }
 
     pkbuf = ogs_ngap_encode(&pdu);
@@ -701,12 +727,16 @@ static void receive_distribution_setup_request(amf_gnb_t *gnb, const ogs_tmgi_t 
 }
 
 /* The answer of the MB-SMF to the ContextUpdate \p n, as the state machine of the AMF takes it: 200 OK with the MBS
- * Distribution Setup Response Transfer, 204 No Content or a failure */
+ * Distribution Setup Response Transfer (or the transfer of answer_type), 204 No Content or a failure with answer_cause */
+static OpenAPI_ngap_ie_type_e answer_type = OpenAPI_ngap_ie_type_MBS_DIS_SETUP_RSP;
+static const char *answer_cause;
+
 static void receive_context_update_answer(int n, int status)
 {
     OpenAPI_nmbsmf_context_update_rsp_data_t rsp;
     OpenAPI_nmbsmf_n2_mbs_sm_info_t info;
     OpenAPI_ref_to_binary_data_t ngap_data;
+    OpenAPI_problem_details_t problem;
     ogs_sbi_message_t answer;
     ogs_sbi_xact_t *xact = ogs_sbi_xact_find_by_id(updated_xact[n]);
     amf_mbs_multicast_gnb_context_t *ctx;
@@ -729,11 +759,17 @@ static void receive_context_update_answer(int n, int status)
         memset(&info, 0, sizeof(info));
         ngap_data.content_id = (char *)"transfer";
         info.ngap_data = &ngap_data;
+        info.ngap_ie_type = answer_type;
         rsp.n2_mbs_sm_info = &info;
         answer.NmbsmfContextUpdateRspData = &rsp;
         answer.part[0].content_id = (char *)"transfer";
         answer.part[0].pkbuf = ogs_pkbuf_alloc(NULL, 4);
+        ogs_pkbuf_put(answer.part[0].pkbuf, 4);
         answer.num_of_part = 1;
+    } else if (answer_cause) {
+        memset(&problem, 0, sizeof(problem));
+        problem.cause = (char *)answer_cause;
+        answer.ProblemDetails = &problem;
     }
     amf_nmbsmf_mbs_session_handle_context_update(ctx, &answer);
     if (answer.num_of_part)
@@ -838,7 +874,7 @@ static void test_the_transfers_of_the_node_go_to_the_mb_smf(void)
     with_xacts = true;
     num_updated = num_released = num_setup_failures = num_setup_responses = 0;
 
-    /* the setups of A, with a transfer, and of B, without one */
+    /* the setups of A and of B */
     request_transfer = "transfer of the setup";
     receive_distribution_setup_request(a, &t1);
     CHECK(num_updated == 1 && strstr(updated_body[0], "MBS_DIS_SETUP_REQ") &&
@@ -846,7 +882,7 @@ static void test_the_transfers_of_the_node_go_to_the_mb_smf(void)
     receive_context_update_answer(0, OGS_SBI_HTTP_STATUS_OK);
     request_transfer = NULL;
     receive_distribution_setup_request(b, &t1);
-    CHECK(num_updated == 2 && !strstr(updated_body[1], "n2MbsSmInfo"));
+    CHECK(num_updated == 2);
     receive_context_update_answer(1, OGS_SBI_HTTP_STATUS_OK);
     CHECK(num_setup_responses == 2);
 
@@ -972,6 +1008,83 @@ static void test_release_during_the_setup_waits_for_the_mb_smf(void)
     amf_gnb_remove(a);
     ogs_sbi_nf_instance_remove(instance);
     ogs_sbi_self()->nf_instance = NULL;
+}
+
+/* TS 38.413 V19.4.0 clause 9.2.17.3: the IEs of the DISTRIBUTION SETUP FAILURE, and those of the transfer that the AMF makes */
+static void test_distribution_setup_failure_ies(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    int pass;
+
+    /* that of the AMF with the area and a missing IE, and that with the transfer of the MB-SMF and without the area */
+    for (pass = 0; pass < 2; pass++) {
+        amf_mbs_distribution_failure_t failure = {
+            .group = NGAP_Cause_PR_protocol, .cause = NGAP_CauseProtocol_abstract_syntax_error_reject };
+        NGAP_DistributionSetupFailure_t *message;
+        NGAP_DistributionSetupFailureIEs_t *ie;
+        NGAP_CriticalityDiagnostics_IE_Item_t *item;
+        NGAP_MBS_DistributionSetupUnsuccessfulTransfer_t transfer;
+        OCTET_STRING_t *octets = NULL;
+        NGAP_CriticalityDiagnostics_t *diagnostics = NULL;
+        ogs_ngap_message_t decoded;
+        ogs_pkbuf_t *pkbuf, *of_mb_smf = NULL;
+        long area = -1, cause = -1;
+        int i;
+
+        if (pass == 0) {
+            failure.missing_ie = NGAP_ProtocolIE_ID_id_MBS_DistributionSetupRequestTransfer;
+        } else {
+            of_mb_smf = ogs_pkbuf_alloc(NULL, 4);
+            ogs_pkbuf_put_data(of_mb_smf, "\x01\x02\x03\x04", 4);
+            failure.transfer = of_mb_smf;
+        }
+        pkbuf = ngap_build_distribution_setup_failure(&t1, pass == 0, 5, &failure);
+        CHECK(pkbuf != NULL);
+        if (!pkbuf)
+            continue;
+        memset(&decoded, 0, sizeof(decoded));
+        CHECK(ogs_ngap_decode(&decoded, pkbuf) == OGS_OK);
+        ogs_pkbuf_free(pkbuf);
+        CHECK(decoded.present == NGAP_NGAP_PDU_PR_unsuccessfulOutcome);
+        message = decoded.choice.unsuccessfulOutcome->value.choice.DistributionSetupFailure;
+        for (i = 0; i < OGS_ASN_LIST_COUNT(message->protocolIEs); i++) {
+            ie = OGS_ASN_LIST_GET(message->protocolIEs, i);
+            if (ie->value.present == NGAP_DistributionSetupFailureIEs__value_PR_MBS_AreaSessionID)
+                area = *ie->value.choice.MBS_AreaSessionID;
+            else if (ie->value.present == NGAP_DistributionSetupFailureIEs__value_PR_Cause)
+                cause = ie->value.choice.Cause->choice.protocol;
+            else if (ie->value.present == NGAP_DistributionSetupFailureIEs__value_PR_CriticalityDiagnostics)
+                diagnostics = ie->value.choice.CriticalityDiagnostics;
+            else if (ie->value.present ==
+NGAP_DistributionSetupFailureIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupUnsuccessfulTransfer_)
+                octets = &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupUnsuccessfulTransfer_;
+        }
+        CHECK(area == (pass == 0 ? 5 : -1));
+        CHECK(cause == NGAP_CauseProtocol_abstract_syntax_error_reject);
+        CHECK(octets != NULL);
+        if (pass == 0) {
+            CHECK(diagnostics && diagnostics->iEsCriticalityDiagnostics);
+            if (diagnostics && diagnostics->iEsCriticalityDiagnostics) {
+                item = diagnostics->iEsCriticalityDiagnostics->list.array[0];
+                CHECK(item->iE_ID == NGAP_ProtocolIE_ID_id_MBS_DistributionSetupRequestTransfer &&
+                        item->typeOfError == NGAP_TypeOfError_missing && item->iECriticality == NGAP_Criticality_reject);
+            }
+            pkbuf = ogs_pkbuf_alloc(NULL, octets->size);
+            ogs_pkbuf_put_data(pkbuf, octets->buf, octets->size);
+            memset(&transfer, 0, sizeof(transfer));
+            CHECK(ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupUnsuccessfulTransfer,
+                        &transfer, sizeof(transfer), pkbuf) == OGS_OK);
+            ogs_pkbuf_free(pkbuf);
+            CHECK(transfer.mBS_AreaSessionID && *transfer.mBS_AreaSessionID == 5);
+            CHECK(transfer.cause && transfer.cause->present == NGAP_Cause_PR_protocol);
+            ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupUnsuccessfulTransfer, &transfer);
+        } else {
+            CHECK(diagnostics == NULL);
+            CHECK(octets && octets->size == 4 && memcmp(octets->buf, "\x01\x02\x03\x04", 4) == 0);
+            ogs_pkbuf_free(of_mb_smf);
+        }
+        ogs_ngap_free(&decoded);
+    }
 }
 
 /* TS 38.413 V19.4.0 clause 8.18.2.2: "For location dependent multicast session, the NG-RAN node shall include the MBS Area
@@ -2875,6 +2988,92 @@ static void test_node_asks_for_the_release_of_every_context(void)
     amf_gnb_remove(b);
 }
 
+/* TS 38.413 V19.4.0 clause 8.18.1.3: "In case the shared NG-U transport cannot be setup successfully, the AMF shall respond with
+ * the DISTRIBUTION SETUP FAILURE message to the NG-RAN node with an appropriate cause value." */
+static void test_failed_setup_tells_the_node_why(void)
+{
+    ogs_tmgi_t t1 = make_tmgi("000001");
+    amf_gnb_t *a = add_gnb(0x100, 1001);
+    ogs_sbi_nf_instance_t *instance;
+    char expected[128];
+    int i;
+    ogs_pkbuf_t *error_indication = NULL;
+
+    instance = ogs_sbi_nf_instance_add();
+    ogs_sbi_nf_instance_set_id(instance, (char *)"11111111-2222-3333-4444-555555555555");
+    instance->nf_type = OpenAPI_nf_type_AMF;
+    ogs_sbi_self()->nf_instance = instance;
+    with_xacts = true;
+    setup_area = 7;
+    num_released = num_setup_responses = 0;
+
+#define EXPECT_FAILURE(gROUP, cAUSE, mISSING, tRANSFER) do { \
+        ogs_snprintf(expected, sizeof(expected), "area 7 group %d cause %ld missing %ld transfer %d", \
+                gROUP, (long)(cAUSE), (long)(mISSING), tRANSFER); \
+        CHECK(num_setup_failures == 1 && strcmp(last_failure, expected) == 0); \
+        num_updated = num_setup_failures = 0; \
+    } while (0)
+
+    num_updated = num_setup_failures = 0;
+    setup_lacks = LACKS_TRANSFER;
+    receive_distribution_setup_request(a, &t1);
+    CHECK(num_updated == 0);
+    EXPECT_FAILURE(NGAP_Cause_PR_protocol, NGAP_CauseProtocol_abstract_syntax_error_reject,
+            NGAP_ProtocolIE_ID_id_MBS_DistributionSetupRequestTransfer, 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+
+    /* with no MBS Session ID there is no failure to send, but the ERROR INDICATION */
+    setup_lacks = LACKS_SESSION;
+    CHECK(!ogs_list_first(&a->sctp.write_queue));
+    receive_distribution_setup_request(a, &t1);
+    CHECK(num_updated == 0 && num_setup_failures == 0);
+    error_indication = ogs_list_first(&a->sctp.write_queue);
+    CHECK(error_indication && error_indication->data[1] == NGAP_ProcedureCode_id_ErrorIndication);
+    setup_lacks = 0;
+
+    receive_distribution_setup_request(a, &t1);
+    receive_discovery_of_no_mb_smf(0);
+    EXPECT_FAILURE(NGAP_Cause_PR_radioNetwork, NGAP_CauseRadioNetwork_unknown_MBS_Session_ID, 0, 0);
+
+    for (i = 0; i < 4; i++) {
+        static const char *const causes[] = { "UNKNOWN_TMGI", "UNKNOWN_MBS_SESSION", "UNKNOWN_MBS_SERVICE_AREA", NULL };
+
+        answer_cause = causes[i];
+        receive_distribution_setup_request(a, &t1);
+        receive_context_update_answer(0, OGS_SBI_HTTP_STATUS_NOT_FOUND);
+        if (i < 2)
+            EXPECT_FAILURE(NGAP_Cause_PR_radioNetwork, NGAP_CauseRadioNetwork_unknown_MBS_Session_ID, 0, 0);
+        else
+            EXPECT_FAILURE(NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified, 0, 0);
+    }
+    answer_cause = NULL;
+
+    /* the MBS Distribution Setup Unsuccessful Transfer of the MB-SMF goes on to the node */
+    answer_type = OpenAPI_ngap_ie_type_MBS_DIS_SETUP_FAIL;
+    receive_distribution_setup_request(a, &t1);
+    receive_context_update_answer(0, OGS_SBI_HTTP_STATUS_OK);
+    CHECK(num_updated == 1);
+    EXPECT_FAILURE(NGAP_Cause_PR_transport, NGAP_CauseTransport_unspecified, 0, 4);
+    answer_type = OpenAPI_ngap_ie_type_MBS_DIS_SETUP_RSP;
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+
+    /* the MB-SMF accepts the setup and has nothing for the node: it is told that the AMF leaves, the node is answered once */
+    receive_distribution_setup_request(a, &t1);
+    receive_context_update_answer(0, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_updated == 2 && strstr(updated_body[1], "\"leaveInd\":true"));
+    receive_context_update_answer(1, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    EXPECT_FAILURE(NGAP_Cause_PR_misc, NGAP_CauseMisc_unspecified, 0, 0);
+    CHECK(num_released == 0 && num_setup_responses == 0);
+    CHECK(ogs_list_empty(&amf_self()->amf_mbs_multicast_gnb_context_list));
+#undef EXPECT_FAILURE
+
+    setup_area = -1;
+    with_xacts = false;
+    amf_gnb_remove(a);
+    ogs_sbi_nf_instance_remove(instance);
+    ogs_sbi_self()->nf_instance = NULL;
+}
+
 /* TS 38.413 V19.4.0 clause 8.17.4.2: "Upon reception of the BROADCAST SESSION RELEASE REQUIRED message, the AMF shall realize that
  * the NG-RAN node is lacking adequate MBS session resources for a previously established broadcast MBS session and initiate the
  * release of the MBS session resources." Also when the context is in another AMF. */
@@ -3262,6 +3461,8 @@ int main(void)
     test_the_transfers_of_the_node_go_to_the_mb_smf();
     test_lost_node_leaves_the_shared_delivery();
     test_shared_delivery_of_every_session_in_several_nodes();
+    test_failed_setup_tells_the_node_why();
+    test_distribution_setup_failure_ies();
     test_distribution_release_response_carries_the_area();
     test_n2_message_transfer_distribution();
     test_notify_of_a_failure_of_the_ran_node();

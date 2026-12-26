@@ -126,7 +126,8 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request(
  * MB-SMF did not accept.
  */
 ogs_pkbuf_t *ngap_build_distribution_setup_failure(
-    ogs_tmgi_t *tmgi, NGAP_Cause_PR group, long cause);
+    ogs_tmgi_t *tmgi, bool has_area_session_id, uint16_t area_session_id,
+    const amf_mbs_distribution_failure_t *failure);
 
 /*
  * DISTRIBUTION SETUP RESPONSE (TS 38.413 V19.4.0 table 9.2.17.2), with the MBS Distribution Setup Response Transfer IE,
