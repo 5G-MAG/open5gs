@@ -377,6 +377,12 @@ static bool is_segment(const char *s)
         strcmp(s, ".") != 0 && strcmp(s, "..") != 0;
 }
 
+/* Any string for TS 29.571, but the NEF asks the UDM for it in a URI */
+static bool is_gpsi(const cJSON *json)
+{
+    return is_segment(json->valuestring);
+}
+
 /* extgroupid-<local identifier>@<domain>: TS 29.571 */
 static bool is_external_group_id(const cJSON *json)
 {
@@ -688,6 +694,36 @@ const nef_schema_t nef_schema_mbs_session_subsc = { .type = NEF_JSON_OBJECT,
             M("subscription", mbs_session_subscription)) };
 
 
+/* TS 29.522 clause 5.20.5, parameter provisioning */
+static const nef_schema_t ext_group_id =
+    { .type = NEF_JSON_STRING, .is_valid = is_external_group_id };
+static const nef_schema_t gpsi = { .type = NEF_JSON_STRING, .is_valid = is_gpsi };
+static const nef_schema_t gpsi_map =
+    { .type = NEF_JSON_MAP, .items = &gpsi, .min_items = 1 };
+static const nef_schema_t gpsi_list =
+    { .type = NEF_JSON_ARRAY, .items = &gpsi, .min_items = 1 };
+static const nef_schema_t mbs_session_ids =
+    { .type = NEF_JSON_ARRAY, .items = &mbs_session_id, .min_items = 1 };
+static const nef_schema_t mbs_authorization_info = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("5mbsSessionIds", mbs_session_ids)) };
+static const nef_schema_t mbs_sess_auth_data = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("extGroupId", ext_group_id), O("gpsisList", gpsi_map),
+            M("mbsSessionIdList", mbs_authorization_info)) };
+static const nef_schema_t mbs_assistance_info = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("mbsSessionId", mbs_session_id),
+            O("assistanceInfo", gpsi_list)) };
+static const nef_schema_t mbs_assistance_infos =
+    { .type = NEF_JSON_ARRAY, .items = &mbs_assistance_info, .min_items = 1 };
+static const nef_schema_t mbs_sess_assist_info = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("mbsSessAssistData", mbs_assistance_infos)) };
+const nef_schema_t nef_schema_mbs_pp_data = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("afId", string), O("mtcProviderId", string),
+            O("mbsSessAuthData", mbs_sess_auth_data),
+            O("mbsSessAssistInfo", mbs_sess_assist_info),
+            O("suppFeat", supported_features)) };
+const nef_schema_t nef_schema_mbs_pp_data_patch = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("mbsSessAuthData", any), O("mbsSessAssistInfo", any)) };
+
 /* TS 29.580 */
 static const nef_schema_t uri = { .type = NEF_JSON_STRING };
 static const nef_schema_t uri_list =
@@ -773,8 +809,6 @@ const nef_schema_t nef_schema_ingest_notification = { .type = NEF_JSON_OBJECT,
             M("eventNotifs", event_notifications)) };
 
 /* TS 29.522 clause 5.29.5 */
-static const nef_schema_t ext_group_id =
-    { .type = NEF_JSON_STRING, .is_valid = is_external_group_id };
 static const nef_schema_t payload = { .type = NEF_JSON_STRING, .is_valid = is_base64 };
 static const nef_schema_t any_mbs_service_area = { .type = NEF_JSON_OBJECT,
     ATTRIBUTES(O("ncgiList", ncgi_tai_list), O("taiList", tai_list),

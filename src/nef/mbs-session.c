@@ -25,6 +25,7 @@
 #include "mbs-session.h"
 #include "area.h"
 #include "mb-smf.h"
+#include "mbs-pp.h"
 #include "mbs-tmgi.h"
 
 const nef_cause_t nef_mbs_session_causes[] = {
@@ -84,6 +85,23 @@ static const nef_route_t routes[] = {
         .schema = &nef_schema_patch_items },
     { OGS_SBI_HTTP_METHOD_DELETE, "mbs-sessions/{}",
         nef_handle_mbs_session_delete, .type = NEF_RESOURCE_MBS_SESSION },
+    { OGS_SBI_HTTP_METHOD_GET, "mbs-pp", nef_handle_mbs_pp_list,
+        .type = NEF_RESOURCE_NONE },
+    { OGS_SBI_HTTP_METHOD_POST, "mbs-pp", nef_handle_mbs_pp_create,
+        .content_type = OGS_SBI_CONTENT_JSON_TYPE,
+        .schema = &nef_schema_mbs_pp_data },
+    { OGS_SBI_HTTP_METHOD_GET, "mbs-pp/{}",
+        nef_handle_get, .type = NEF_RESOURCE_MBS_PP },
+    { OGS_SBI_HTTP_METHOD_PUT, "mbs-pp/{}",
+        nef_handle_mbs_pp_replace, .type = NEF_RESOURCE_MBS_PP,
+        .content_type = OGS_SBI_CONTENT_JSON_TYPE,
+        .schema = &nef_schema_mbs_pp_data },
+    { OGS_SBI_HTTP_METHOD_PATCH, "mbs-pp/{}",
+        nef_handle_mbs_pp_modify, .type = NEF_RESOURCE_MBS_PP,
+        .content_type = OGS_SBI_CONTENT_MERGE_PATCH_TYPE,
+        .schema = &nef_schema_mbs_pp_data_patch },
+    { OGS_SBI_HTTP_METHOD_DELETE, "mbs-pp/{}",
+        nef_handle_mbs_pp_delete, .type = NEF_RESOURCE_MBS_PP },
     { NULL },
 };
 
@@ -92,7 +110,8 @@ const nef_api_t nef_api_mbs_session = {
     .service_name = OpenAPI_service_name__3gpp_mbs_session,
     .version = "1.3.0",
     .features = 1 << (NEF_MBS_SESSION_5MBS2 - 1) |
-        1 << (NEF_MBS_SESSION_REDUCED_AREA - 1),
+        1 << (NEF_MBS_SESSION_REDUCED_AREA - 1) |
+        1 << (NEF_MBS_SESSION_ENNB1 - 1),
     .routes = routes,
 };
 

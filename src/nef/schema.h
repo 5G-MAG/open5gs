@@ -85,6 +85,9 @@ extern const nef_schema_t nef_schema_mbs_session_subsc;
 extern const nef_schema_t nef_schema_patch_items;
 extern const nef_schema_t nef_schema_mbs_session_status_notify;
 
+extern const nef_schema_t nef_schema_mbs_pp_data;
+extern const nef_schema_t nef_schema_mbs_pp_data_patch;
+
 extern const nef_schema_t nef_schema_user_service;
 extern const nef_schema_t nef_schema_user_service_patch;
 extern const nef_schema_t nef_schema_ingest_session;

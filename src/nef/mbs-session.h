@@ -29,6 +29,7 @@ extern "C" {
 /* Features of the MBSSession API (TS 29.522 clause 5.20.6) */
 #define NEF_MBS_SESSION_5MBS2 1
 #define NEF_MBS_SESSION_REDUCED_AREA 2
+#define NEF_MBS_SESSION_ENNB1 3
 
 #define NEF_CALLBACK_MBS_SESSION_STATUS "mbs-session-status"
 
