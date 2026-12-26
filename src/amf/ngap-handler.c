@@ -6079,8 +6079,6 @@ void ngap_handle_distribution_setup_request(
             MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
             break;
         case NGAP_DistributionSetupRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_:
-            /* [Not implemented] Jaime (UPV): the transfer is not passed on to the MB-SMF, so no unicast shared NG-U
-             * transport is established. */
             transfer = &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionSetupRequestTransfer_;
             break;
         default:
@@ -6113,6 +6111,8 @@ void ngap_handle_distribution_setup_request(
             /* A repeated request: the setup under way answers it */
             ogs_warn("DISTRIBUTION SETUP REQUEST: the setup of the node is under way");
         } else {
+            amf_mbs_multicast_gnb_context_set_n2_transfer(
+                    mc_ctx, OpenAPI_ngap_ie_type_MBS_DIS_SETUP_REQ, transfer);
             amf_mbs_multicast_gnb_context_update(mc_ctx);
         }
     }
@@ -6125,9 +6125,8 @@ void ngap_handle_distribution_setup_request(
  * TS 23.247 V18.8.0 cl.7.2.2.4 ("Release of shared delivery toward RAN node"). Unlike Distribution Setup,
  * this procedure's own "Unsuccessful Operation" is "Not applicable" (cl.8.18.2.3) -- no Failure message
  * exists at this layer at all, so the AMF always answers with a Response. The information of the node is removed
- * from the shared-delivery registry (the entries of amf_mbs_multicast_gnb_context_t) before the answer. The Release
- * Request Transfer is not relayed: the Setup Request Transfer is not either, so no unicast shared NG-U transport is
- * established through this AMF.
+ * from the shared-delivery registry (the entries of amf_mbs_multicast_gnb_context_t) before the answer, and the MB-SMF
+ * gets the Release Request Transfer, for the unicast shared NG-U transport of the node.
  */
 void ngap_handle_distribution_release_request(
         amf_gnb_t *gnb, ogs_ngap_message_t *message)
@@ -6139,6 +6138,7 @@ void ngap_handle_distribution_release_request(
     NGAP_DistributionReleaseRequestIEs_t *ie = NULL;
     NGAP_MBS_SessionID_t *MBS_SessionID = NULL;
     NGAP_MBS_AreaSessionID_t *MBS_AreaSessionID = NULL;
+    OCTET_STRING_t *transfer = NULL;
 
     ogs_tmgi_t tmgi;
     amf_mbs_multicast_gnb_context_t *mc_ctx = NULL;
@@ -6163,6 +6163,9 @@ void ngap_handle_distribution_release_request(
             break;
         case NGAP_DistributionReleaseRequestIEs__value_PR_MBS_AreaSessionID:
             MBS_AreaSessionID = ie->value.choice.MBS_AreaSessionID;
+            break;
+        case NGAP_DistributionReleaseRequestIEs__value_PR_OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_:
+            transfer = &ie->value.choice.OCTET_STRING_CONTAINING_MBS_DistributionReleaseRequestTransfer_;
             break;
         default:
             break;
@@ -6192,6 +6195,7 @@ void ngap_handle_distribution_release_request(
          * successfully removing the corresponding NG-U resource for the MBS session." The NG-U resource is the
          * information of the node in the context of the session (TS 23.247 V19.3.0 clause 7.2.2.4 step 6). */
         mc_ctx->gnb_id = gnb->id;
+        amf_mbs_multicast_gnb_context_set_n2_transfer(mc_ctx, OpenAPI_ngap_ie_type_MBS_DIS_REL_REQ, transfer);
         amf_mbs_multicast_gnb_context_leave(mc_ctx);
     }
 

@@ -1333,10 +1333,18 @@ typedef struct amf_mbs_multicast_gnb_context_s {
     /* The node released the shared delivery while its setup was under way: the release goes on after the setup */
     bool release_requested;
 
-    /* The node released the shared delivery as the last node of the AMF for the session (and area): the ContextUpdate
-     * in flight carries the leave indication, and the release is answered when it ends (TS 23.247 V19.3.0 clause
-     * 7.2.2.4 steps 3 to 7). */
+    /* The node released the shared delivery, and the MB-SMF is told: the release is answered when the ContextUpdate in
+     * flight ends (TS 23.247 V19.3.0 clause 7.2.2.4 steps 3 to 7). */
     bool leaving;
+
+    /* The node that leaves is the last node of the AMF for the session (and area): the ContextUpdate carries the leave
+     * indication */
+    bool leave_ind;
+
+    /* The MBS Distribution Setup or Release Request Transfer of the node (n2_transfer_type), for the next ContextUpdate:
+     * the AMF relays it without reading it (TS 38.413 clauses 9.3.5.7 and 9.3.5.10). NULL for none. */
+    ogs_pkbuf_t *n2_transfer;
+    OpenAPI_ngap_ie_type_e n2_transfer_type;
 } amf_mbs_multicast_gnb_context_t;
 
 /*
@@ -1626,6 +1634,9 @@ amf_mbs_multicast_gnb_context_t *amf_mbs_multicast_gnb_context_find(
 /* Sends the MB-SMF the ContextUpdate of the setup of the entry, or of its release when it is leaving. The entry may be
  * gone on return. */
 void amf_mbs_multicast_gnb_context_update(amf_mbs_multicast_gnb_context_t *ctx);
+/* Keeps the transfer IE that the node sent, for the next ContextUpdate of the entry. NULL or empty: none. */
+void amf_mbs_multicast_gnb_context_set_n2_transfer(
+        amf_mbs_multicast_gnb_context_t *ctx, OpenAPI_ngap_ie_type_e type, const OCTET_STRING_t *transfer);
 /* The node of the entry releases the shared delivery (TS 23.247 V19.3.0 clause 7.2.2.4), once its setup, if it is under
  * way, has ended. The entry may be gone on return. */
 void amf_mbs_multicast_gnb_context_leave(amf_mbs_multicast_gnb_context_t *ctx);

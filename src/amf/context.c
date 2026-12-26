@@ -4200,6 +4200,26 @@ void amf_mbs_multicast_gnb_context_update(amf_mbs_multicast_gnb_context_t *ctx)
             OpenAPI_service_name_nmbsmf_mbssession, NULL,
             amf_nmbsmf_mbs_session_build_context_update, ctx, NULL);
     ogs_expect(rv == OGS_OK);
+    /* the request has it; an entry whose request could not be sent is gone */
+    if (rv == OGS_OK)
+        amf_mbs_multicast_gnb_context_set_n2_transfer(ctx, OpenAPI_ngap_ie_type_NULL, NULL);
+}
+
+void amf_mbs_multicast_gnb_context_set_n2_transfer(
+        amf_mbs_multicast_gnb_context_t *ctx, OpenAPI_ngap_ie_type_e type, const OCTET_STRING_t *transfer)
+{
+    ogs_assert(ctx);
+
+    if (ctx->n2_transfer)
+        ogs_pkbuf_free(ctx->n2_transfer);
+    ctx->n2_transfer = NULL;
+    if (!transfer || !transfer->buf || !transfer->size)
+        return;
+
+    ctx->n2_transfer = ogs_pkbuf_alloc(NULL, transfer->size);
+    ogs_assert(ctx->n2_transfer);
+    ogs_pkbuf_put_data(ctx->n2_transfer, transfer->buf, transfer->size);
+    ctx->n2_transfer_type = type;
 }
 
 void amf_mbs_multicast_gnb_context_leave(amf_mbs_multicast_gnb_context_t *ctx)
@@ -4211,7 +4231,10 @@ void amf_mbs_multicast_gnb_context_leave(amf_mbs_multicast_gnb_context_t *ctx)
         return;
     }
 
-    if (amf_mbs_multicast_gnb_context_is_last(ctx)) {
+    /* TS 23.247 V19.3.0 clause 7.2.2.4: "If the N2 SM information is received or it is the last RAN node controlled by
+     * the AMF serving the multicast MBS session, the AMF invokes Nmbsmf_MBSSession_ContextUpdate request" */
+    ctx->leave_ind = amf_mbs_multicast_gnb_context_is_last(ctx);
+    if (ctx->leave_ind || ctx->n2_transfer) {
         ctx->leaving = true;
         amf_mbs_multicast_gnb_context_update(ctx);
         return;
@@ -4241,7 +4264,7 @@ void amf_mbs_multicast_gnb_context_node_lost(const amf_gnb_t *gnb)
 
 /* TS 23.247 V19.3.0 clause 7.2.2.4: "If it is the last RAN node controlled by the AMF serving the multicast MBS session
  * identified by the MBS Session ID or both the MBS Session ID and Area Session ID (if exists), the leave indication is
- * included." A node still leaving has already told the MB-SMF. */
+ * included." A node that is leaving counts no more. */
 bool amf_mbs_multicast_gnb_context_is_last(const amf_mbs_multicast_gnb_context_t *ctx)
 {
     amf_mbs_multicast_gnb_context_t *other = NULL;
@@ -4322,6 +4345,8 @@ void amf_mbs_multicast_gnb_context_remove(amf_mbs_multicast_gnb_context_t *ctx)
         ogs_free(ctx->tmgi.mbs_service_id);
     if (ctx->tmgi.expiration_time)
         ogs_free(ctx->tmgi.expiration_time);
+    if (ctx->n2_transfer)
+        ogs_pkbuf_free(ctx->n2_transfer);
 
     /* An answer to a transaction of the entry has nothing to act on any more */
     ogs_sbi_xact_remove_all(&ctx->sbi);

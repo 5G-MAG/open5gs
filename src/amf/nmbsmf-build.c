@@ -31,6 +31,8 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     OpenAPI_mbs_session_id_t *MbsSessionId = NULL;
     OpenAPI_tmgi_t *Tmgi = NULL;
     OpenAPI_global_ran_node_id_t *ran_node_id = NULL;
+    OpenAPI_nmbsmf_n2_mbs_sm_info_t n2_mbs_sm_info;
+    OpenAPI_ref_to_binary_data_t ngap_data;
 
     ogs_assert(mc_ctx);
     ogs_assert(mc_ctx->tmgi.mbs_service_id);
@@ -58,7 +60,7 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
     ContextUpdateReqData.area_session_id = mc_ctx->area_session_id;
     /* leaveInd, TS 29.532 V19.3.0 table 6.2.6.2.5-1: "true: the AMF does not control any more NG-RAN node for the
      * multicast MBS session." No requestedAction, which the same table leaves to the SMF. */
-    if (mc_ctx->leaving) {
+    if (mc_ctx->leave_ind) {
         ContextUpdateReqData.is_leave_ind = true;
         ContextUpdateReqData.leave_ind = 1;
     }
@@ -66,7 +68,7 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
      * TS 29.532 V19.3.0 table 6.2.6.2.5-1, ranNodeId: "This IE shall be included by the AMF. When present, it shall
      * indicate the RAN Node ID of the RAN having sent the N2 information." The node is the one of this entry.
      *
-     * dl_tunnel_info, n2_mbs_sm_info: not populated here, both optional per TS 29.532's own schema.
+     * dlTunnelInfo is left out: the same table has it "included by the SMF".
      */
     ran_node_id = amf_namf_build_ran_node_id(&mc_ctx->ran_plmn_id, mc_ctx->ran_gnb_id_buf,
             sizeof(mc_ctx->ran_gnb_id_buf), mc_ctx->ran_gnb_id_bit_length);
@@ -74,6 +76,21 @@ ogs_sbi_request_t *amf_nmbsmf_mbs_session_build_context_update(void *context, vo
         ogs_warn("MBS Multicast gNB Context[%s]: the NG-RAN node has no valid gNB ID, ranNodeId left out",
                 mc_ctx->tmgi.mbs_service_id);
     ContextUpdateReqData.ran_node_id = ran_node_id;
+
+    /* The content of the request of an AMF, TS 29.532 V19.3.0 clause 5.3.2.5.1: "N2 MBS Session Management Container (see
+     * MBS Distribution Setup Request Transfer IE and MBS Distribution Release Request Transfer IE specified in clauses
+     * 9.3.5.7 and 9.3.5.10 of 3GPP TS 38.413 [20]), if an N2 MBS Session Management Container has been received from the
+     * NG-RAN;" */
+    if (mc_ctx->n2_transfer) {
+        ngap_data.content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
+        n2_mbs_sm_info.ngap_ie_type = mc_ctx->n2_transfer_type;
+        n2_mbs_sm_info.ngap_data = &ngap_data;
+        ContextUpdateReqData.n2_mbs_sm_info = &n2_mbs_sm_info;
+        message.part[0].pkbuf = mc_ctx->n2_transfer;
+        message.part[0].content_id = (char *)OGS_SBI_CONTENT_NGAP_SM_ID;
+        message.part[0].content_type = (char *)OGS_SBI_CONTENT_NGAP_TYPE;
+        message.num_of_part = 1;
+    }
 
     message.NmbsmfContextUpdateReqData = &ContextUpdateReqData;
 
