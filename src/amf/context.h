@@ -1752,6 +1752,10 @@ bool amf_mbsr_area_code_has_tai(const char *code, const ogs_plmn_id_t *plmn_id, 
 /* Whether the Registration of the UE is rejected because it is an MBSR that is not authorized and the PLMN, by the
  * operator configuration, does not allow such an MBSR-UE to be registered */
 bool amf_ue_mbsr_registration_refused(amf_ue_t *amf_ue);
+/* The largest number of TAIs of a Registration Area */
+#define AMF_MAX_NUM_OF_RA_TAI ((2 * OGS_MAX_NUM_OF_TAI + 1) * OGS_MAX_NUM_OF_TAI)
+/* Whether the gNB has one of the TAIs */
+bool amf_gnb_supports_tai(const amf_gnb_t *gnb, const ogs_5gs_tai_t *tai, int num_of_tai);
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai);
 

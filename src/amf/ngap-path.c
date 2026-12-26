@@ -505,12 +505,13 @@ int ngap_send_ran_ue_context_release_command(
     return rv;
 }
 
+/* TS 23.502 V19.10.0 clause 4.2.3.3: "(R)AN node(s) belonging to the Registration Area(s) in
+ * which the UE is registered" page it */
 int ngap_send_paging(amf_ue_t *amf_ue)
 {
-    ogs_pkbuf_t *ngapbuf = NULL;
+    ogs_5gs_tai_t *tai = NULL;
     amf_gnb_t *gnb = NULL;
-    int i, j;
-    int rv;
+    int num_of_tai;
 
     ogs_debug("NG-Paging");
 
@@ -519,47 +520,59 @@ int ngap_send_paging(amf_ue_t *amf_ue)
         return OGS_NOTFOUND;
     }
 
-    ogs_list_for_each(&amf_self()->gnb_list, gnb) {
-        for (i = 0; i < gnb->num_of_supported_ta_list; i++) {
-            for (j = 0; j < gnb->supported_ta_list[i].num_of_bplmn_list; j++) {
-                if (memcmp(&gnb->supported_ta_list[i].bplmn_list[j].plmn_id,
-                            &amf_ue->nr_tai.plmn_id, OGS_PLMN_ID_LEN) == 0 &&
-                    gnb->supported_ta_list[i].tac.v == amf_ue->nr_tai.tac.v) {
-
-                    if (amf_ue->t3513.pkbuf) {
-                        ngapbuf = amf_ue->t3513.pkbuf;
-                    } else {
-                        ngapbuf = ngap_build_paging(amf_ue);
-                        if (!ngapbuf) {
-                            ogs_error("ngap_build_paging() failed");
-                            return OGS_ERROR;
-                        }
-                    }
-
-                    amf_ue->t3513.pkbuf = ogs_pkbuf_copy(ngapbuf);
-                    if (!amf_ue->t3513.pkbuf) {
-                        ogs_error("ogs_pkbuf_copy() failed");
-                        ogs_pkbuf_free(ngapbuf);
-                        return OGS_ERROR;
-                    }
-
-                    amf_metrics_inst_global_inc(AMF_METR_GLOB_CTR_MM_PAGING_5G_REQ);
-
-                    rv = ngap_send_to_gnb(gnb, ngapbuf, NGAP_NON_UE_SIGNALLING);
-                    if (rv != OGS_OK) {
-                        ogs_error("ngap_send_to_gnb() failed");
-                        return rv;
-                    }
-                }
-            }
-        }
+    tai = ogs_calloc(AMF_MAX_NUM_OF_RA_TAI, sizeof(*tai));
+    ogs_assert(tai);
+    num_of_tai = amf_registration_area_tais(&amf_ue->nr_tai, tai, AMF_MAX_NUM_OF_RA_TAI);
+    if (num_of_tai < 0) {
+        /* a handover took the UE out of the Registration Areas of this AMF, before its next registration */
+        tai[0] = amf_ue->nr_tai;
+        num_of_tai = 1;
     }
+
+    ogs_list_for_each(&amf_self()->gnb_list, gnb)
+        ngap_send_paging_to_gnb(gnb, amf_ue, tai, num_of_tai, 0);
+    ogs_free(tai);
 
     /* Start T3513 */
     ogs_timer_start(amf_ue->t3513.timer, 
             amf_timer_cfg(AMF_TIMER_T3513)->duration);
 
     return OGS_OK;
+}
+
+/* Has \p gnb page the UE in the TAIs of \p tai, those of its Registration Area to page it in. OGS_NOTFOUND: the gNB has
+ * none of them. */
+int ngap_send_paging_to_gnb(amf_gnb_t *gnb, amf_ue_t *amf_ue, const ogs_5gs_tai_t *tai, int num_of_tai, int priority)
+{
+    ogs_pkbuf_t *ngapbuf = NULL;
+    int i, num, rv = OGS_NOTFOUND;
+
+    ogs_assert(gnb);
+    ogs_assert(amf_ue);
+    ogs_assert(tai);
+
+    /* a PAGING has up to 16 TAIs, TS 38.413 V19.4.0 clause 9.2.4.1 */
+    for (i = 0; i < num_of_tai; i += num) {
+        num = ogs_min(num_of_tai - i, NGAP_maxnoofTAIforPaging);
+        if (!amf_gnb_supports_tai(gnb, &tai[i], num))
+            continue;
+
+        ngapbuf = ngap_build_paging_to_tais(amf_ue, (ogs_5gs_tai_t *)&tai[i], num, priority);
+        if (!ngapbuf) {
+            ogs_error("ngap_build_paging() failed");
+            return OGS_ERROR;
+        }
+
+        amf_metrics_inst_global_inc(AMF_METR_GLOB_CTR_MM_PAGING_5G_REQ);
+
+        rv = ngap_send_to_gnb(gnb, ngapbuf, NGAP_NON_UE_SIGNALLING);
+        if (rv != OGS_OK) {
+            ogs_error("ngap_send_to_gnb() failed");
+            return rv;
+        }
+    }
+
+    return rv;
 }
 
 /* After a new 5G-GUTI: the update of the Core Network Assistance Information

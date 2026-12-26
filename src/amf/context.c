@@ -3894,6 +3894,23 @@ int amf_registration_area_tais(const ogs_5gs_tai_t *nr_tai, ogs_5gs_tai_t *out, 
     return n;
 }
 
+bool amf_gnb_supports_tai(const amf_gnb_t *gnb, const ogs_5gs_tai_t *tai, int num_of_tai)
+{
+    int i, j, k;
+
+    ogs_assert(gnb);
+
+    for (i = 0; i < gnb->num_of_supported_ta_list; i++)
+        for (j = 0; j < gnb->supported_ta_list[i].num_of_bplmn_list; j++)
+            for (k = 0; k < num_of_tai; k++)
+                if (gnb->supported_ta_list[i].tac.v == tai[k].tac.v &&
+                        memcmp(&gnb->supported_ta_list[i].bplmn_list[j].plmn_id,
+                            &tai[k].plmn_id, OGS_PLMN_ID_LEN) == 0)
+                    return true;
+
+    return false;
+}
+
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai)
 {
