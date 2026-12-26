@@ -2875,6 +2875,23 @@ static void test_node_asks_for_the_release_of_every_context(void)
     amf_gnb_remove(b);
 }
 
+/* TS 38.413 V19.4.0 clause 8.17.4.2: "Upon reception of the BROADCAST SESSION RELEASE REQUIRED message, the AMF shall realize that
+ * the NG-RAN node is lacking adequate MBS session resources for a previously established broadcast MBS session and initiate the
+ * release of the MBS session resources." Also when the context is in another AMF. */
+static void test_node_asks_for_the_release_of_an_unknown_session(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+
+    bc_start();
+    receive_release_required(a);
+    CHECK(num_bc_sent == 1 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    CHECK(num_bc_sent == 1 && num_bc_notified == 0);
+
+    bc_recording = false;
+    amf_gnb_remove(a);
+}
+
 /* A node that leaves the area of one MB-SMF goes on with that of the other, and one that is lost while it does answers nothing */
 static void test_node_leaves_one_of_the_contexts(void)
 {
@@ -3264,6 +3281,7 @@ int main(void)
     test_context_of_a_failed_amf_is_taken_over();
     test_context_create_replaces_every_context_with_its_areas();
     test_node_asks_for_the_release_of_every_context();
+    test_node_asks_for_the_release_of_an_unknown_session();
     test_node_leaves_one_of_the_contexts();
     test_transport_request_goes_to_the_mb_smf_of_its_area();
     test_lost_node_completes_every_operation();

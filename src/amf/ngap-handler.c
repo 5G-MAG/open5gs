@@ -5633,7 +5633,7 @@ void ngap_handle_broadcast_session_release_required(
 
     mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
     if (!mbs_context)
-        ogs_warn("BROADCAST SESSION RELEASE REQUIRED: no MBS context found for the given TMGI");
+        amf_namf_release_unknown_mbs_broadcast_session(gnb, &tmgi);
     for (; mbs_context; mbs_context = next) {
         next = amf_mbs_context_find_next_by_tmgi(&tmgi, mbs_context);
         amf_namf_handle_mbs_broadcast_release_required(mbs_context, gnb);
