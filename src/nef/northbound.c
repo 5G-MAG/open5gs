@@ -511,6 +511,10 @@ int nef_failure_from_answer(const nef_answer_t *answer,
     case OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE:
         status = OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE;
         break;
+    /*
+     * TS 29.500 V19.7.1 clause 6.10.8.2: “the SCP shall return a HTTP 504 Gateway Timeout response including the "problemDetails" with the "cause" attribute set to "TARGET_NF_NOT_REACHABLE"”
+     */
+    case OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT:
     case 0:
         status = OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT;
         cause = "TARGET_NF_NOT_REACHABLE";

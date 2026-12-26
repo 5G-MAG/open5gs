@@ -200,6 +200,7 @@ static void test_failures_of_the_mb_smf(void)
         { 500, "{'cause':'SYSTEM_FAILURE'}", 500, "'UNSPECIFIED_NF_FAILURE'" },
         { 503, NULL, 503, NULL },
         { 429, NULL, 503, NULL },
+        { 504, NULL, 504, "'TARGET_NF_NOT_REACHABLE'" },
         { 403, "{'cause':'SOMETHING_INTERNAL'}", 403, NULL },
         { 200, "{'tmgiList':[" TMGI("0000e1") "]}", 500, "'UNSPECIFIED_NF_FAILURE'" },
     };
