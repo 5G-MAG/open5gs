@@ -42,7 +42,7 @@ void nef_handle_mbs_session_delete(nef_txn_t *txn);
 /* The session that has this identity, NULL if the NEF has none */
 nef_resource_t *nef_mbs_session_find(
         const cJSON *mbs_session_id, const cJSON *area_session_id);
-/* The MB-SMF released the session: its resources go. */
+/* The MB-SMF released the session: its PCF is told, and its resources go. */
 void nef_mbs_session_released(nef_resource_t *resource);
 
 /* mbs-subsc.c */

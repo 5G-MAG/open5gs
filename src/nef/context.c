@@ -134,6 +134,8 @@ int nef_context_parse_config(void)
                     cJSON_Delete(conf);
                     if (!self.area_list)
                         return OGS_ERROR;
+                } else if (!strcmp(nef_key, "policy_authorization")) {
+                    self.policy_authorization = ogs_yaml_iter_bool(&nef_iter);
                 } else
                     ogs_warn("unknown key `%s`", nef_key);
             }

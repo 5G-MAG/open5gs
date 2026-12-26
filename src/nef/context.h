@@ -44,6 +44,8 @@ typedef struct nef_context_s {
      * define these types.
      */
     cJSON *area_list;
+
+    bool policy_authorization;  /* the PCF authorizes the MBS sessions */
 } nef_context_t;
 
 nef_context_t *nef_self(void);

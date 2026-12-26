@@ -18,7 +18,8 @@
  */
 
 /*
- * The MBS sessions of the API of TS 29.522 clause 5.20, over Nmbsmf_MBSSession (TS 29.532)
+ * The MBS sessions of the AFs (TS 29.522 clause 5.20), over Nmbsmf_MBSSession (TS 29.532); before it,
+ * Npcf_MBSPolicyAuthorization (TS 29.537) if the operator wants the PCF to authorize them.
  */
 
 #include "mbs-session.h"
@@ -107,7 +108,7 @@ static const cJSON *get(const cJSON *json, const char *name)
 }
 
 /*
- * What the MB-SMF receives: the area in tracking areas and cells. False, with the end of the transaction, if
+ * What the MB-SMF and the PCF receive: the area in tracking areas and cells. False, with the end of the transaction, if
  * the operator has none there.
  */
 static bool translate_area(nef_txn_t *txn, cJSON *session)
@@ -132,12 +133,20 @@ static bool translate_area(nef_txn_t *txn, cJSON *session)
 /* === Creation ============================================================= */
 
 /*
- * The state has "session", the one for the MB-SMF, and "subscriptionRef".
+ * The state has "session", the one for the MB-SMF; "tmgi" and "expirationTime", if the NEF asked for the TMGI before the
+ * session; "pcf", the URI of the context in the PCF; and "subscriptionRef".
  */
 
+static void session_mb_smf_selected(nef_txn_t *txn);
+static void session_tmgi_allocated(nef_txn_t *txn, nef_answer_t *answer);
+static void find_pcf(nef_txn_t *txn);
+static void pcf_binding_found(nef_txn_t *txn, nef_answer_t *answer);
+static void authorize_session(
+        nef_txn_t *txn, const char *pcf_uri, const char *pcf_id);
+static void session_authorized(nef_txn_t *txn, nef_answer_t *answer);
 static void create_session(nef_txn_t *txn);
 static void session_created(nef_txn_t *txn, nef_answer_t *answer);
-static void remove_from_mb_smf(const char *session_uri);
+static void undo_creation(nef_txn_t *txn, const char *session_uri);
 static cJSON *session_for_the_af(
         const nef_txn_t *txn, const cJSON *requested, const cJSON *created);
 
@@ -202,7 +211,188 @@ void nef_handle_mbs_session_create(nef_txn_t *txn)
     criteria.external_area = get(requested, "extMbsServiceArea");
     criteria.s_nssai = get(session, "snssai");
     criteria.dnn = nef_json_string(session, "dnn");
-    nef_mb_smf_select(txn, &criteria, create_session);
+    nef_mb_smf_select(txn, &criteria, session_mb_smf_selected);
+}
+
+/*
+ * [Implementation-defined] Jaime (UPV): the PCF authorizes the sessions if policy_authorization is set in the
+ * configuration, and only the ones that have MBS Service Information, that is what it authorizes.
+ *
+ * TS 29.522 V19.8.0 clause 4.4.29.3.2: “if the NEF did not receive an MBS Session Identifier or received a TMGI allocation request within the "tmgiAllocReq" attribute, the NEF shall request TMGI allocation to the MB-SMF using the Nmbsmf_TMGI service API, as specified in 3GPP TS 29.532 [52];”
+ */
+static void session_mb_smf_selected(nef_txn_t *txn)
+{
+    const cJSON *session = get(txn->state, "session");
+    nef_request_t request;
+
+    if (!nef_self()->policy_authorization || !get(session, "mbsServInfo")) {
+        create_session(txn);
+        return;
+    }
+    if (!nef_json_is_true(session, "tmgiAllocReq")) {
+        find_pcf(txn);
+        return;
+    }
+
+    memset(&request, 0, sizeof(request));
+    request.service_name = OpenAPI_service_name_nmbsmf_tmgi;
+    request.method = OGS_SBI_HTTP_METHOD_POST;
+    request.component[0] = "tmgi";
+    request.nf_instance_id = nef_mb_smf_id(txn);
+    request.body = cJSON_CreateObject();
+    cJSON_AddNumberToObject(request.body, "tmgiNumber", 1);
+    nef_txn_send(txn, &request, session_tmgi_allocated);
+}
+
+static void session_tmgi_allocated(nef_txn_t *txn, nef_answer_t *answer)
+{
+    cJSON *session = cJSON_GetObjectItemCaseSensitive(txn->state, "session");
+    const cJSON *tmgi = cJSON_GetArrayItem(get(answer->json, "tmgiList"), 0);
+    const char *nid = nef_json_string(answer->json, "nid");
+    cJSON *id = NULL;
+
+    if (!NEF_IS_SUCCESS(answer->status) ||
+        !nef_json_string(tmgi, "mbsServiceId")) {
+        nef_txn_relay_failure(txn, answer, nef_mbs_session_causes);
+        return;
+    }
+
+    cJSON_AddItemToObject(txn->state, "tmgi", cJSON_Duplicate(tmgi, true));
+    if (nef_json_string(answer->json, "expirationTime"))
+        cJSON_AddStringToObject(txn->state, "expirationTime",
+                nef_json_string(answer->json, "expirationTime"));
+    /* the session is created where its TMGI was allocated */
+    if (answer->nf_instance_id)
+        nef_json_set_string(txn->state, "mbSmfId", answer->nf_instance_id);
+
+    cJSON_DeleteItemFromObjectCaseSensitive(session, "tmgiAllocReq");
+    id = cJSON_GetObjectItemCaseSensitive(session, "mbsSessionId");
+    if (!id)
+        id = cJSON_AddObjectToObject(session, "mbsSessionId");
+    nef_json_set(id, "tmgi", cJSON_Duplicate(tmgi, true));
+    if (nid)
+        nef_json_set_string(id, "nid", nid);
+
+    find_pcf(txn);
+}
+
+/*
+ * TS 29.522 V19.8.0 clause 4.4.29.3.2: “if there is a PCF already serving the MBS Sessions of the location dependent MBS, the NEF shall use this PCF for MBS policy authorization of the received MBS Service Information;”
+ */
+static void find_pcf(nef_txn_t *txn)
+{
+    const cJSON *session = get(txn->state, "session");
+    nef_request_t request;
+    char *id = NULL;
+
+    if (!nef_json_is_true(session, "locationDependent")) {
+        authorize_session(txn, NULL, NULL);
+        return;
+    }
+
+    id = cJSON_PrintUnformatted(get(session, "mbsSessionId"));
+    ogs_assert(id);
+
+    memset(&request, 0, sizeof(request));
+    request.service_name = OpenAPI_service_name_nbsf_management;
+    request.method = OGS_SBI_HTTP_METHOD_GET;
+    request.component[0] = "pcf-mbs-bindings";
+    request.param[0].name = "mbs-session-id";
+    request.param[0].value = id;
+    nef_txn_send(txn, &request, pcf_binding_found);
+    ogs_free(id);
+}
+
+/* Without a binding, the NRF gives the PCF. */
+static void pcf_binding_found(nef_txn_t *txn, nef_answer_t *answer)
+{
+    const cJSON *binding = cJSON_IsArray(answer->json) ?
+        cJSON_GetArrayItem(answer->json, 0) : NULL;
+    const char *fqdn = nef_json_string(binding, "pcfFqdn");
+    const cJSON *end_point =
+        cJSON_GetArrayItem(get(binding, "pcfIpEndPoints"), 0);
+    const char *ipv4 = nef_json_string(end_point, "ipv4Address");
+    const char *ipv6 = nef_json_string(end_point, "ipv6Address");
+    const cJSON *port = get(end_point, "port");
+    const char *id = nef_json_string(binding, "pcfId");
+    char *uri = NULL;
+
+    if (!NEF_IS_SUCCESS(answer->status)) {
+        ogs_warn("The BSF gives no PCF [%d]", answer->status);
+        authorize_session(txn, NULL, NULL);
+        return;
+    }
+
+    /*
+     * [Implementation-defined] Jaime (UPV): the binding has no scheme, so the NEF uses the one of its own server.
+     */
+    if (!(id && ogs_sbi_nf_instance_find((char *)id)) &&
+        (fqdn || ipv4 || ipv6)) {
+        char port_buf[8] = "";
+
+        if (cJSON_IsNumber(port))
+            ogs_snprintf(port_buf, sizeof(port_buf), ":%d", port->valueint);
+        uri = ogs_msprintf("%s://%s%s%s%s/npcf-mbspolicyauth/v1/contexts",
+                OpenAPI_uri_scheme_ToString(ogs_sbi_server_first()->scheme),
+                !fqdn && !ipv4 ? "[" : "", fqdn ? fqdn : ipv4 ? ipv4 : ipv6,
+                !fqdn && !ipv4 ? "]" : "", port_buf);
+    }
+
+    authorize_session(txn, uri, id);
+    ogs_free(uri);
+}
+
+static void authorize_session(
+        nef_txn_t *txn, const char *pcf_uri, const char *pcf_id)
+{
+    const cJSON *session = get(txn->state, "session");
+    nef_request_t request;
+
+    memset(&request, 0, sizeof(request));
+    request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
+    request.method = OGS_SBI_HTTP_METHOD_POST;
+    request.uri = pcf_uri;
+    request.component[0] = "contexts";
+    request.nf_instance_id = pcf_id;
+
+    request.body = cJSON_CreateObject();
+    cJSON_AddItemToObject(request.body, "mbsSessionId",
+            cJSON_Duplicate(get(session, "mbsSessionId"), true));
+    cJSON_AddItemToObject(request.body, "mbsServInfo",
+            cJSON_Duplicate(get(session, "mbsServInfo"), true));
+    if (get(session, "dnn"))
+        cJSON_AddItemToObject(request.body, "dnn",
+                cJSON_Duplicate(get(session, "dnn"), true));
+    if (get(session, "snssai"))
+        cJSON_AddItemToObject(request.body, "snssai",
+                cJSON_Duplicate(get(session, "snssai"), true));
+    if (nef_json_is_true(session, "locationDependent")) {
+        cJSON_AddTrueToObject(request.body, "reqForLocDepMbs");
+        /* AreaSessPolicy */
+        cJSON_AddStringToObject(request.body, "suppFeat", "1");
+    }
+    nef_txn_send(txn, &request, session_authorized);
+}
+
+static void session_authorized(nef_txn_t *txn, nef_answer_t *answer)
+{
+    cJSON *session = cJSON_GetObjectItemCaseSensitive(txn->state, "session");
+    const cJSON *policy_id = get(answer->json, "areaSessPolId");
+
+    if (!NEF_IS_SUCCESS(answer->status) || !answer->location) {
+        undo_creation(txn, NULL);
+        nef_txn_relay_failure(txn, answer, nef_mbs_session_causes);
+        return;
+    }
+
+    cJSON_AddStringToObject(txn->state, "pcf", answer->location);
+    /* the MB-SMF gets it from the PCF */
+    cJSON_DeleteItemFromObjectCaseSensitive(session, "mbsServInfo");
+    if (policy_id)
+        cJSON_AddItemToObject(session, "areaSessionPolicyId",
+                cJSON_Duplicate(policy_id, true));
+
+    create_session(txn);
 }
 
 static void create_session(nef_txn_t *txn)
@@ -234,13 +424,14 @@ static void session_created(nef_txn_t *txn, nef_answer_t *answer)
     char *location = NULL;
 
     if (!NEF_IS_SUCCESS(answer->status) || !created || !answer->location) {
+        undo_creation(txn, NULL);
         nef_txn_relay_failure(txn, answer, nef_mbs_session_causes);
         return;
     }
 
     resource = nef_resource_add(txn, NEF_RESOURCE_MBS_SESSION);
     if (!resource) {
-        remove_from_mb_smf(answer->location);
+        undo_creation(txn, answer->location);
         nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
                 "INSUFFICIENT_RESOURCES", NULL);
         return;
@@ -251,6 +442,9 @@ static void session_created(nef_txn_t *txn, nef_answer_t *answer)
     cJSON_AddStringToObject(resource->upstream, "session", answer->location);
     if (mb_smf_id)
         cJSON_AddStringToObject(resource->upstream, "mbSmfId", mb_smf_id);
+    if (nef_json_string(txn->state, "pcf"))
+        cJSON_AddStringToObject(resource->upstream, "pcf",
+                nef_json_string(txn->state, "pcf"));
 
     session = session_for_the_af(txn, requested, created);
     if (subscription_ref)
@@ -314,7 +508,7 @@ static void session_created(nef_txn_t *txn, nef_answer_t *answer)
     if (!nef_txn_respond(txn, OGS_SBI_HTTP_STATUS_CREATED, response, location)) {
         /* nobody knows its URI */
         ogs_warn("The AF left before its MBS session was created");
-        remove_from_mb_smf(answer->location);
+        undo_creation(txn, answer->location);
         if (subscription)
             nef_resource_remove(subscription);
         nef_resource_remove(resource);
@@ -323,15 +517,46 @@ static void session_created(nef_txn_t *txn, nef_answer_t *answer)
     nef_txn_remove(txn);
 }
 
-static void remove_from_mb_smf(const char *session_uri)
+/* What was done before the step that failed */
+static void undo_creation(nef_txn_t *txn, const char *session_uri)
 {
+    const cJSON *tmgi = get(txn->state, "tmgi");
+    const char *pcf = nef_json_string(txn->state, "pcf");
     nef_request_t request;
 
-    memset(&request, 0, sizeof(request));
-    request.service_name = OpenAPI_service_name_nmbsmf_mbssession;
-    request.method = OGS_SBI_HTTP_METHOD_DELETE;
-    request.uri = session_uri;
-    nef_send_and_forget(&request);
+    if (session_uri) {
+        memset(&request, 0, sizeof(request));
+        request.service_name = OpenAPI_service_name_nmbsmf_mbssession;
+        request.method = OGS_SBI_HTTP_METHOD_DELETE;
+        request.uri = session_uri;
+        nef_send_and_forget(&request);
+    }
+    if (pcf) {
+        memset(&request, 0, sizeof(request));
+        request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
+        request.method = OGS_SBI_HTTP_METHOD_DELETE;
+        request.uri = pcf;
+        nef_send_and_forget(&request);
+    }
+    if (tmgi) {
+        cJSON *list = cJSON_CreateArray();
+        char *value = NULL;
+
+        cJSON_AddItemToArray(list, cJSON_Duplicate(tmgi, true));
+        value = cJSON_PrintUnformatted(list);
+        ogs_assert(value);
+        memset(&request, 0, sizeof(request));
+        request.service_name = OpenAPI_service_name_nmbsmf_tmgi;
+        request.method = OGS_SBI_HTTP_METHOD_DELETE;
+        request.component[0] = "tmgi";
+        request.param[0].name = "tmgi-list";
+        request.param[0].value = value;
+        request.nf_instance_id = nef_mb_smf_id(txn);
+        nef_send_and_forget(&request);
+        nef_tmgi_forget(tmgi);
+        ogs_free(value);
+        cJSON_Delete(list);
+    }
 }
 
 /* The representation of the response: what the AF asked for, as the MB-SMF took it */
@@ -349,6 +574,15 @@ static cJSON *session_for_the_af(
     remove_attributes(session, write_only);
     remove_attributes(session, not_for_the_af);
     cJSON_DeleteItemFromObjectCaseSensitive(session, "mbsSessionSubsc");
+
+    /* the NEF asked for the TMGI before the session */
+    if (get(txn->state, "tmgi")) {
+        nef_json_set(session, "tmgi",
+                cJSON_Duplicate(get(txn->state, "tmgi"), true));
+        if (get(txn->state, "expirationTime"))
+            nef_json_set(session, "expirationTime", cJSON_Duplicate(
+                        get(txn->state, "expirationTime"), true));
+    }
 
     reduced = cJSON_DetachItemFromObjectCaseSensitive(
             session, "redMbsServArea");
@@ -373,10 +607,12 @@ static cJSON *session_for_the_af(
 
 /*
  * The state has "body", the session of the AF with the modifications; "session", the one for the MB-SMF; "patch", the
- * items for the MB-SMF.
+ * items for the MB-SMF; and "undo", the MBS Service Information that the PCF had, once it has the new one.
  */
 
 static const char *not_modifiable(const nef_txn_t *txn, const char *path);
+static void update_policy(nef_txn_t *txn);
+static void policy_updated(nef_txn_t *txn, nef_answer_t *answer);
 static void update_session(nef_txn_t *txn);
 static void session_updated(nef_txn_t *txn, nef_answer_t *answer);
 static void add_patch_item(cJSON *patch, const char *name,
@@ -450,11 +686,18 @@ void nef_handle_mbs_session_update(nef_txn_t *txn)
     }
     patch = cJSON_AddArrayToObject(txn->state, "patch");
     for (i = 0; i < OGS_ARRAY_SIZE(names); i++)
-        add_patch_item(patch, names[i],
-                get(old, names[i]), get(session, names[i]));
+        if (strcmp(names[i], "mbsServInfo") != 0 ||
+            !nef_resource_upstream(resource, "pcf"))
+            add_patch_item(patch, names[i],
+                    get(old, names[i]), get(session, names[i]));
     cJSON_Delete(old);
 
-    update_session(txn);
+    if (nef_resource_upstream(resource, "pcf") &&
+        !cJSON_Compare(get(resource->body, "mbsServInfo"),
+            get(body, "mbsServInfo"), true))
+        update_policy(txn);
+    else
+        update_session(txn);
 }
 
 /*
@@ -515,6 +758,64 @@ static void add_patch_item(cJSON *patch, const char *name,
     cJSON_AddItemToArray(patch, item);
 }
 
+/* The PCF has "from", and must have "to" */
+static cJSON *policy_patch(const cJSON *from, const cJSON *to)
+{
+    cJSON *patch = cJSON_CreateObject();
+
+    ogs_assert(patch);
+    cJSON_AddItemToObject(patch, "mbsServInfo",
+            to ? nef_json_merge_diff(from, to) : cJSON_CreateNull());
+
+    return patch;
+}
+
+static void update_policy(nef_txn_t *txn)
+{
+    const nef_resource_t *resource = txn->resource;
+    const cJSON *new = get(get(txn->state, "body"), "mbsServInfo");
+    nef_request_t request;
+
+    if (!new) {
+        nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_FORBIDDEN,
+                "MODIFICATION_NOT_ALLOWED",
+                "The PCF authorized the MBS Service Information");
+        return;
+    }
+
+    memset(&request, 0, sizeof(request));
+    request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
+    request.method = OGS_SBI_HTTP_METHOD_PATCH;
+    request.uri = nef_resource_upstream(resource, "pcf");
+    request.content_type = OGS_SBI_CONTENT_MERGE_PATCH_TYPE;
+    request.body = policy_patch(get(resource->body, "mbsServInfo"), new);
+    nef_txn_send(txn, &request, policy_updated);
+}
+
+/*
+ * TS 29.522 V19.8.0 clause 4.4.29.3.3: “if the NEF receives an "indication that the PCF shall be contacted" within the "contactPcfInd" attribute from the PCF as specified in 3GPP TS 29.537 [63], the NEF shall relay this indication to the MB-SMF;”
+ */
+static void policy_updated(nef_txn_t *txn, nef_answer_t *answer)
+{
+    cJSON *flag = NULL;
+
+    if (!NEF_IS_SUCCESS(answer->status)) {
+        nef_txn_relay_failure(txn, answer, nef_mbs_session_causes);
+        return;
+    }
+
+    cJSON_AddItemToObject(txn->state, "undo", cJSON_Duplicate(
+                get(txn->resource->body, "mbsServInfo"), true));
+    if (nef_json_is_true(answer->json, "contactPcfInd")) {
+        flag = cJSON_CreateTrue();
+        add_patch_item(cJSON_GetObjectItemCaseSensitive(txn->state, "patch"),
+                "contactPcfInd", NULL, flag);
+        cJSON_Delete(flag);
+    }
+
+    update_session(txn);
+}
+
 static void update_session(nef_txn_t *txn)
 {
     const cJSON *patch = get(txn->state, "patch");
@@ -539,10 +840,22 @@ static void update_session(nef_txn_t *txn)
 static void session_updated(nef_txn_t *txn, nef_answer_t *answer)
 {
     nef_resource_t *resource = txn->resource;
+    const cJSON *undo = get(txn->state, "undo");
     const cJSON *reduced = NULL, *external = NULL;
     cJSON *response = NULL, *body = NULL, *places = NULL;
+    nef_request_t request;
 
     if (!NEF_IS_SUCCESS(answer->status)) {
+        if (undo) {
+            memset(&request, 0, sizeof(request));
+            request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
+            request.method = OGS_SBI_HTTP_METHOD_PATCH;
+            request.uri = nef_resource_upstream(resource, "pcf");
+            request.content_type = OGS_SBI_CONTENT_MERGE_PATCH_TYPE;
+            request.body = policy_patch(
+                    get(get(txn->state, "body"), "mbsServInfo"), undo);
+            nef_send_and_forget(&request);
+        }
         nef_txn_relay_failure(txn, answer, nef_mbs_session_causes);
         return;
     }
@@ -571,10 +884,42 @@ static void session_updated(nef_txn_t *txn, nef_answer_t *answer)
 
 /* === Deletion ============================================================= */
 
+static void delete_session(nef_txn_t *txn);
+static void policy_deleted(nef_txn_t *txn, nef_answer_t *answer);
 static void session_deleted(nef_txn_t *txn, nef_answer_t *answer);
 static void remove_session(nef_resource_t *resource);
 
 void nef_handle_mbs_session_delete(nef_txn_t *txn)
+{
+    const char *pcf = nef_resource_upstream(txn->resource, "pcf");
+    nef_request_t request;
+
+    if (!pcf) {
+        delete_session(txn);
+        return;
+    }
+
+    memset(&request, 0, sizeof(request));
+    request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
+    request.method = OGS_SBI_HTTP_METHOD_DELETE;
+    request.uri = pcf;
+    nef_txn_send(txn, &request, policy_deleted);
+}
+
+static void policy_deleted(nef_txn_t *txn, nef_answer_t *answer)
+{
+    /* what is not there is deleted */
+    if (!NEF_IS_SUCCESS(answer->status) &&
+        answer->status != OGS_SBI_HTTP_STATUS_NOT_FOUND) {
+        nef_txn_relay_failure(txn, answer, nef_mbs_session_causes);
+        return;
+    }
+
+    cJSON_DeleteItemFromObjectCaseSensitive(txn->resource->upstream, "pcf");
+    delete_session(txn);
+}
+
+static void delete_session(nef_txn_t *txn)
 {
     nef_request_t request;
 
@@ -635,6 +980,17 @@ nef_resource_t *nef_mbs_session_find(
 
 static void release_session(nef_txn_t *txn)
 {
+    const char *pcf = nef_resource_upstream(txn->resource, "pcf");
+    nef_request_t request;
+
+    if (pcf) {
+        memset(&request, 0, sizeof(request));
+        request.service_name = OpenAPI_service_name_npcf_mbspolicyauth;
+        request.method = OGS_SBI_HTTP_METHOD_DELETE;
+        request.uri = pcf;
+        nef_send_and_forget(&request);
+    }
+
     remove_session(txn->resource);
     nef_txn_remove(txn);
 }

@@ -17,7 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Nnef_MBSSession (TS 29.522 clause 5.20): the sessions and their events. */
+/* Nnef_MBSSession: the sessions, their policy authorization and the events (TS 29.522 clause 5.20) */
 
 #include "nef-fixture.h"
 
@@ -36,8 +36,10 @@
 #define SMF_A "7a1f0c4e-0001-41f0-8000-00000000000a"
 #define SMF_SESSION "http://127.0.0.4:7777/nmbsmf-mbssession/v1/mbs-sessions/7"
 #define SMF_SUBSCRIPTION "http://127.0.0.4:7777/nmbsmf-mbssession/v1/mbs-sessions/subscriptions/9"
+#define PCF_CONTEXT "http://127.0.0.13:7777/npcf-mbspolicyauth/v1/contexts/3"
 
 static const char config[] =
+    "  policy_authorization: true\n"
     "  area:\n"
     "    - tai:\n"
     "        plmn_id: { mcc: 999, mnc: 70 }\n"
@@ -353,6 +355,167 @@ static void test_creation_that_nobody_waits_for(void)
     answer(r, 204, NULL, NULL);
 }
 
+/* === Policy authorization ================================================= */
+
+static void test_policy_authorization(void)
+{
+    ogs_pool_id_t s;
+    sent_t *r;
+    char *path;
+
+    s = create("'tmgiAllocReq':true,'serviceType':'BROADCAST','dnn':'internet','snssai':{'sst':1},"
+            "'mbsServInfo':" SERVICE_INFO("1 Mbps"), "");
+    r = next_request();
+    CHECK(r && !strcmp(r->uri, "nmbsmf-tmgi/v1/tmgi"));
+    CHECK(has(r, "", "{'tmgiNumber':1}"));
+    answer_from(r, SMF_A, 200,
+            "{'tmgiList':[" TMGI("0000f1") "],'expirationTime':'2099-01-01T00:00:00Z'}", NULL);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "POST") && !strcmp(r->uri, "npcf-mbspolicyauth/v1/contexts"));
+    CHECK(has(r, "", "{'mbsSessionId':{'tmgi':" TMGI("0000f1") "},'mbsServInfo':" SERVICE_INFO("1 Mbps") ","
+            "'dnn':'internet','snssai':{'sst':1}}"));
+    answer(r, 201, "{}", PCF_CONTEXT);
+    r = next_request();
+    CHECK(r && !strcmp(r->uri, "nmbsmf-mbssession/v1/mbs-sessions") && r->target && !strcmp(r->target, SMF_A));
+    /* the PCF has the service information, not the MB-SMF */
+    CHECK(has(r, "", "{'mbsSession':{'mbsSessionId':{'tmgi':" TMGI("0000f1") "},'serviceType':'BROADCAST',"
+            "'dnn':'internet','snssai':{'sst':1}}}"));
+    answer_from(r, SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST'}}", SMF_SESSION);
+    CHECK(has(response_of(s), "/mbsSession/tmgi", TMGI("0000f1")));
+    CHECK(has(response_of(s), "/mbsSession/expirationTime", "'2099-01-01T00:00:00Z'"));
+    CHECK(has(response_of(s), "/mbsSession/mbsServInfo", SERVICE_INFO("1 Mbps")));
+    path = path_of(s);
+
+    /* the PCF first, and its indication goes to the MB-SMF */
+    s = patch(path, "[{'op':'replace','path':'/mbsServInfo/mbsMediaComps/1/mbsQoSReq/maxBitRate','value':'2 Mbps'}]");
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "PATCH") && !strcmp(r->uri, PCF_CONTEXT));
+    CHECK(r && !strcmp(r->content_type, "application/merge-patch+json"));
+    CHECK(has(r, "", "{'mbsServInfo':{'mbsMediaComps':{'1':{'mbsQoSReq':{'maxBitRate':'2 Mbps'}}}}}"));
+    answer(r, 200, "{'contactPcfInd':true}", NULL);
+    r = next_request();
+    CHECK(r && !strcmp(r->uri, SMF_SESSION));
+    CHECK(has(r, "", "[{'op':'add','path':'/contactPcfInd','value':true}]"));
+    /* and it is undone if the MB-SMF fails */
+    answer(r, 500, NULL, NULL);
+    CHECK(status_of(s) == 500);
+    r = next_request();
+    CHECK(r && !strcmp(r->uri, PCF_CONTEXT));
+    CHECK(has(r, "", "{'mbsServInfo':{'mbsMediaComps':{'1':{'mbsQoSReq':{'maxBitRate':'1 Mbps'}}}}}"));
+    answer(r, 204, NULL, NULL);
+
+    /* without an indication the MB-SMF has nothing to do */
+    s = patch(path, "[{'op':'replace','path':'/mbsServInfo/mbsMediaComps/1/mbsQoSReq/maxBitRate','value':'3 Mbps'}]");
+    answer(next_request(), 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+    CHECK(!next_request());
+    s = patch(path, "[{'op':'replace','path':'/mbsServInfo/mbsMediaComps/1/mbsQoSReq/maxBitRate','value':'9 Gbps'}]");
+    answer(next_request(), 403, "{'cause':'MBS_SERVICE_INFO_NOT_AUTHORIZED'}", NULL);
+    CHECK(status_of(s) == 403);
+    CHECK(has(response_of(s), "/cause", "'MBS_SERVICE_INFO_NOT_AUTHORIZED'"));
+    CHECK(!next_request());
+
+    s = af_sends("DELETE", path, NULL);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE") && !strcmp(r->uri, PCF_CONTEXT));
+    answer(r, 204, NULL, NULL);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE") && !strcmp(r->uri, SMF_SESSION));
+    answer(r, 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+    free(path);
+}
+
+static void test_a_creation_that_fails_is_undone(void)
+{
+    const char *session = "'tmgiAllocReq':true,'serviceType':'BROADCAST','mbsServInfo':" SERVICE_INFO("1 Mbps");
+    ogs_pool_id_t s;
+    sent_t *r;
+
+    /* in the PCF */
+    s = create(session, "");
+    answer_from(next_request(), SMF_A, 200, "{'tmgiList':[" TMGI("0000f2") "]}", NULL);
+    answer(next_request(), 403, "{'cause':'MBS_SERVICE_INFO_NOT_AUTHORIZED'}", NULL);
+    CHECK(status_of(s) == 403);
+    CHECK(has(response_of(s), "/cause", "'MBS_SERVICE_INFO_NOT_AUTHORIZED'"));
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE") && !strncmp(r->uri, "nmbsmf-tmgi/v1/tmgi?tmgi-list=", 30));
+    answer(r, 204, NULL, NULL);
+    CHECK(!next_request());
+
+    /* and in the MB-SMF */
+    s = create(session, "");
+    answer_from(next_request(), SMF_A, 200, "{'tmgiList':[" TMGI("0000f2") "]}", NULL);
+    answer(next_request(), 201, "{}", PCF_CONTEXT);
+    answer(next_request(), 503, NULL, NULL);
+    CHECK(status_of(s) == 503);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE") && !strcmp(r->uri, PCF_CONTEXT));
+    answer(r, 204, NULL, NULL);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE") && !strncmp(r->uri, "nmbsmf-tmgi/v1/tmgi?tmgi-list=", 30));
+    answer(r, 204, NULL, NULL);
+}
+
+static void test_location_dependent_session(void)
+{
+    static const struct {
+        int status;
+        const char *json;
+        const char *uri;
+    } cases[] = {
+        { 200, "[{'pcfFqdn':'pcf.example.org'}]", "http://pcf.example.org/npcf-mbspolicyauth/v1/contexts" },
+        { 200, "[{'pcfIpEndPoints':[{'ipv6Address':'2001:db8::1','port':8080}]}]",
+            "http://[2001:db8::1]:8080/npcf-mbspolicyauth/v1/contexts" },
+        { 200, "[]", "npcf-mbspolicyauth/v1/contexts" },
+        { 204, NULL, "npcf-mbspolicyauth/v1/contexts" },
+        { 500, NULL, "npcf-mbspolicyauth/v1/contexts" },
+    };
+    ogs_pool_id_t s;
+    sent_t *r;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        s = create("'mbsSessionId':{'tmgi':" TMGI("0000f3") "},'locationDependent':true,'serviceType':'BROADCAST',"
+                "'mbsServiceArea':{'taiList':[" TAI("000001") "]},'mbsServInfo':" SERVICE_INFO("1 Mbps"), "");
+        r = next_request();
+        CHECK(r && !strcmp(r->method, "GET") && !strcmp(r->uri, "nbsf-management/v1/pcf-mbs-bindings?mbs-session-id="
+                "{\"tmgi\":{\"mbsServiceId\":\"0000f3\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}}"));
+        answer(r, cases[i].status, cases[i].json, NULL);
+        r = next_request();
+        CHECK(r && !strcmp(r->uri, cases[i].uri));
+        CHECK(has(r, "/reqForLocDepMbs", "true") && has(r, "/suppFeat", "'1'"));
+        answer(r, 201, "{'areaSessPolId':5,'suppFeat':'1'}", PCF_CONTEXT);
+        r = next_request();
+        CHECK(has(r, "/mbsSession/areaSessionPolicyId", "5") && has(r, "/mbsSession/locationDependent", "true"));
+        answer_from(r, SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST','areaSessionId':2,"
+                "'areaSessionPolicyId':5}}", SMF_SESSION);
+        CHECK(status_of(s) == 201);
+        CHECK(has(response_of(s), "/mbsSession/areaSessionId", "2"));
+        CHECK(has(response_of(s), "/mbsSession/areaSessionPolicyId", NULL));
+
+        s = af_sends("DELETE", response_of(s)->location + strlen(NORTHBOUND), NULL);
+        answer(next_request(), 204, NULL, NULL);
+        answer(next_request(), 204, NULL, NULL);
+        CHECK(status_of(s) == 204);
+    }
+}
+
+static void test_without_policy_authorization(void)
+{
+    ogs_pool_id_t s;
+    sent_t *r;
+
+    nef_self()->policy_authorization = false;
+    s = create("'tmgiAllocReq':true,'serviceType':'BROADCAST','mbsServInfo':" SERVICE_INFO("1 Mbps"), "");
+    r = next_request();
+    CHECK(r && !strcmp(r->uri, "nmbsmf-mbssession/v1/mbs-sessions"));
+    CHECK(has(r, "/mbsSession/mbsServInfo", SERVICE_INFO("1 Mbps")));
+    answer_nothing(r);
+    CHECK(status_of(s) == 504);
+    nef_self()->policy_authorization = true;
+}
+
 /* === Subscriptions ======================================================== */
 
 /* What the MB-SMF sends, to the URI that the NEF gave it */
@@ -371,6 +534,7 @@ static void test_subscription_with_the_session(void)
     s = create("'mbsSessionId':{'tmgi':" TMGI("000111") "},'serviceType':'BROADCAST','mbsServInfo':"
             SERVICE_INFO("1 Mbps") ",'mbsSessionSubsc':{" EVENTS ",'notifyUri':'" AF_URI "','notifyCorrelationId':'c1'}",
             "");
+    answer(next_request(), 201, "{}", PCF_CONTEXT);
     r = next_request();
     uri = strdup(string_at(r, "/mbsSession/mbsSessionSubsc/notifyUri"));
     CHECK(!strncmp(uri, "http://127.0.0.21:7777/nnef-callback/v1/", 40));
@@ -401,11 +565,14 @@ static void test_subscription_with_the_session(void)
             "'broadcastDelStatus':'TERMINATED'}],'notifyCorrelationId':'c1'}}"));
     af_answers(n, 204, NULL);
 
-    /* the MB-SMF released the session: the one of the NEF goes too */
+    /* the MB-SMF released the session: the one of the NEF goes too, with the context of the PCF */
     CHECK(notify(uri, "{'eventType':'MBS_REL_TMGI_EXPIRY'}") == 204);
     n = next_notification();
     CHECK(has(n, "/eventList/eventReportList/0/eventType", "'MBS_REL_TMGI_EXPIRY'"));
     af_answers(n, 204, NULL);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE") && !strcmp(r->uri, PCF_CONTEXT));
+    answer(r, 204, NULL, NULL);
     s = af_sends("DELETE", path, NULL);
     CHECK(status_of(s) == 404);
     s = af_sends("GET", own + strlen(NORTHBOUND), NULL);
@@ -494,6 +661,7 @@ static void test_subscription(void)
 int main(void)
 {
     fixture_setup(config);
+    CHECK(nef_self()->policy_authorization);
 
     test_creation();
     test_creation_that_the_mb_smf_refuses();
@@ -503,6 +671,11 @@ int main(void)
     test_requests_that_cross();
     test_deletion_that_fails();
     test_creation_that_nobody_waits_for();
+
+    test_policy_authorization();
+    test_a_creation_that_fails_is_undone();
+    test_location_dependent_session();
+    test_without_policy_authorization();
 
     test_subscription_with_the_session();
     test_subscription();
