@@ -1389,6 +1389,7 @@ int amf_namf_comm_handle_ue_context_transfer_request(
     ogs_sbi_nf_instance_t *pcf_nf_instance = NULL;
 
     char *encoded_gmm_capability = NULL;
+    char drx_parameter[8];
     int status = OGS_SBI_HTTP_STATUS_OK;
     char hxkamf_string[OGS_KEYSTRLEN(OGS_SHA256_DIGEST_SIZE)];
     char *strerror = NULL;
@@ -1512,6 +1513,14 @@ int amf_namf_comm_handle_ue_context_transfer_request(
      * Basis: 3GPP TS 29.518 V19.8.0, clause 6.1.6.2.25. */
     UeContext.mbsr_operation_allowed = amf_ue->mbsr.operation_allowed;
 
+    /* The new AMF gets the DRX that the UE requests from its Registration Request */
+    if (AMF_UE_HAS_DRX(amf_ue)) {
+        uint8_t drx[] = { OGS_NAS_5GS_REGISTRATION_REQUEST_REQUESTED_DRX_PARAMETERS_TYPE, 1, amf_ue->drx.value };
+
+        ogs_base64_encode_from_buffer(drx_parameter, sizeof(drx_parameter), drx, sizeof(drx));
+        UeContext.drx_parameter = drx_parameter;
+    }
+
     /* TODO ueRadioCapability */
 
     response = ogs_sbi_build_response(&sendmsg, status);
@@ -1525,6 +1534,7 @@ int amf_namf_comm_handle_ue_context_transfer_request(
 
     if (UeAmbr)
         OpenAPI_ambr_free(UeAmbr);
+
 
     if (SessionContextList) {
         OpenAPI_list_for_each(SessionContextList, node) {

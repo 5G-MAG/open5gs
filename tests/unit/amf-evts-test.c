@@ -31,6 +31,7 @@
 #include "gmm-handler.h"
 #include "ngap-handler.h"
 #include "namf-evts.h"
+#include "namf-handler.h"
 #include "metrics.h"
 
 static int checks, failures;
@@ -1305,6 +1306,48 @@ static void test_the_location_of_the_ue_context_release_complete_is_the_location
 }
 
 /*
+ * TS 29.518 V19.8.0 clause 6.1.6.2.25: “When present, this IE shall contain the DRX parameter of the UE.”
+ */
+static void test_the_transferred_context_has_the_drx(void)
+{
+    amf_ue_t *ue;
+    ogs_sbi_message_t message;
+    OpenAPI_ue_context_transfer_req_data_t request;
+    fake_stream_t *stream;
+    cJSON *root;
+
+    reset();
+    ue = add_ue(SUPI1, 1, CELL(5), NULL);
+    ue->drx.value = 2;
+    ue->nas.access_type = OpenAPI_access_type_3GPP_ACCESS;
+
+    memset(&message, 0, sizeof(message));
+    memset(&request, 0, sizeof(request));
+    request.reason = OpenAPI_transfer_reason_MOBI_REG;
+    request.access_type = OpenAPI_access_type_3GPP_ACCESS;
+    message.h.resource.component[1] = (char *)SUPI1;
+    message.UeContextTransferReqData = &request;
+    stream = new_stream();
+    CHECK(amf_namf_comm_handle_ue_context_transfer_request((ogs_sbi_stream_t *)stream, &message) == OGS_OK);
+    CHECK(stream->status == 200);
+    root = body_of(stream);
+    CHECK(root != NULL);
+    CHECK(jis(root, "ueContext.drxParameter", "UQEC"));      /* 51 01 02 */
+    cJSON_Delete(root);
+
+    /* a UE without DRX has none in the context */
+    reset();
+    ue = add_ue(SUPI1, 1, CELL(5), NULL);
+    ue->nas.access_type = OpenAPI_access_type_3GPP_ACCESS;
+    message.h.resource.component[1] = (char *)SUPI1;
+    stream = new_stream();
+    CHECK(amf_namf_comm_handle_ue_context_transfer_request((ogs_sbi_stream_t *)stream, &message) == OGS_OK);
+    root = body_of(stream);
+    CHECK(root != NULL && !jpath(root, "ueContext.drxParameter"));
+    cJSON_Delete(root);
+}
+
+/*
  * The procedures that reveal the location of the UE tell the event exposure of the AMF: the registration, the release of
  * the NG connection and its re-establishment, and the removal of the UE context.
  *
@@ -1653,6 +1696,7 @@ int main(void)
     test_53d6ccf59810_553684edf290_9667a8e870c4_the_ue_that_moves_out_of_all_areas_is_reported_out_of_each();
     test_796bb3472840_the_unsubscription_ends_the_notifications();
     test_839e599f4fa3_a_move_between_cells_of_the_ng_ran_node();
+    test_the_transferred_context_has_the_drx();
     test_935f09030f9e_the_procedures_that_reveal_the_location_are_evaluated();
     test_the_location_of_the_ue_context_release_complete_is_the_location_of_the_ue();
     test_df7fdd4acc3f_a_one_time_subscription_ends_with_its_report();
