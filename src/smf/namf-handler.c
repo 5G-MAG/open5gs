@@ -422,13 +422,14 @@ bool smf_namf_handle_mbs_broadcast_context_create_response(
     ogs_assert(amf->mbs_context_ref);
 
     /* the context belongs to this AMF instance: later requests about it go to it and to no other AMF */
-    if (amf->nf_instance_id)
-        ogs_free(amf->nf_instance_id);
     {
         const char *instance_id = amf_instance_id_of_location(recvmsg->http.location);
 
-        amf->nf_instance_id = instance_id ? ogs_strdup(instance_id) : NULL;
-        if (!instance_id)
+        if (instance_id) {
+            if (amf->nf_instance_id)
+                ogs_free(amf->nf_instance_id);
+            amf->nf_instance_id = ogs_strdup(instance_id);
+        } else if (!amf->nf_instance_id)
             ogs_warn("MBS Broadcast ContextCreate: no known AMF has the address of [%s]; its context is not bound to an AMF",
                     recvmsg->http.location);
     }

@@ -39,6 +39,7 @@
 #include "mbs-subsc-copy.h"
 #include "mbs-sbi.h"
 #include "mbs-restore.h"
+#include "mbs-amf.h"
 #include "mbs-tmgi.h"
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
@@ -565,7 +566,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                                 notification->nf_profile &&
                                 notification->nf_profile->nf_type == OpenAPI_nf_type_AMF) {
                             /* an AMF is there: the sessions that wait for a broadcast context ask for it */
-                            smf_mbs_create_pending_contexts();
+                            smf_mbs_amf_registered();
                         } else if (notification &&
                                 notification->event == OpenAPI_notification_event_type_NF_DEREGISTERED &&
                                 notification->nf_instance_uri) {

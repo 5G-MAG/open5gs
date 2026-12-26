@@ -1561,8 +1561,9 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
 }
 
 static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess);
+static ogs_sbi_discovery_option_t *amf_discovery_option(const smf_mbs_amf_t *amf);
 
-int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
+int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id)
 {
     smf_mbs_amf_t *amf = NULL;
     int r;
@@ -1574,8 +1575,9 @@ int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess)
     mbs_bc_reset_cached_instance(mbs_sess);
 
     amf = smf_mbs_sess_amf_add(mbs_sess);
+    amf->nf_instance_id = amf_instance_id ? ogs_strdup(amf_instance_id) : NULL;
     r = smf_sbi_old_discover_and_send(
-            OpenAPI_service_name_namf_mbs_bc, NULL,
+            OpenAPI_service_name_namf_mbs_bc, amf_discovery_option(amf),
             smf_namf_build_mbs_broadcast_context_create_request,
             mbs_sess, NULL, amf->id, amf);
     if (r != OGS_OK) {
@@ -1615,6 +1617,20 @@ static void mbs_bc_reset_cached_instance(smf_mbs_sess_t *mbs_sess)
     mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_bc].nf_instance_id = NULL;
 }
 
+int smf_sbi_send_mbs_broadcast_context_delete(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(amf);
+
+    mbs_bc_reset_cached_instance(mbs_sess);
+    if (smf_sbi_old_discover_and_send(OpenAPI_service_name_namf_mbs_bc, amf_discovery_option(amf),
+            smf_namf_build_mbs_broadcast_context_delete_request, mbs_sess, NULL, amf->id, amf) != OGS_OK) {
+        ogs_error("Failed to send MBS Broadcast ContextDelete for mbsContextRef[%s]", amf->mbs_context_ref);
+        return OGS_ERROR;
+    }
+    return OGS_OK;
+}
+
 int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_amf_t *amf = NULL;
@@ -1622,20 +1638,10 @@ int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess)
 
     ogs_assert(mbs_sess);
 
-    ogs_list_for_each(&mbs_sess->amf_list, amf) {
-        if (!amf->mbs_context_ref)
-            continue;
-
-        mbs_bc_reset_cached_instance(mbs_sess);
-
-        if (smf_sbi_old_discover_and_send(
-                OpenAPI_service_name_namf_mbs_bc, amf_discovery_option(amf),
-                smf_namf_build_mbs_broadcast_context_delete_request,
-                mbs_sess, NULL, amf->id, amf) != OGS_OK) {
-            ogs_error("Failed to send MBS Broadcast ContextDelete for mbsContextRef[%s]", amf->mbs_context_ref);
+    ogs_list_for_each(&mbs_sess->amf_list, amf)
+        if (amf->mbs_context_ref && !amf->leaving &&
+                smf_sbi_send_mbs_broadcast_context_delete(mbs_sess, amf) != OGS_OK)
             failures++;
-        }
-    }
 
     return failures;
 }
@@ -1668,7 +1674,7 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
     ogs_list_for_each(&mbs_sess->amf_list, amf) {
         smf_namf_context_update_param_t param;
 
-        if (!amf->mbs_context_ref)
+        if (!amf->mbs_context_ref || amf->leaving)
             continue;
 
         memset(&param, 0, sizeof(param));

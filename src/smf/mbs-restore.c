@@ -29,6 +29,7 @@
 #include "pfcp-path.h"
 #include "smf-sm.h"
 #include "mbs-upf.h"
+#include "mbs-amf.h"
 
 static ogs_list_t pending_restorations;
 
@@ -42,11 +43,11 @@ void smf_mbs_set_context_update_sender(int (*sender)(smf_mbs_sess_t *, smf_namf_
 }
 
 /* the ContextCreate sender, replaceable for a test that has no SBI */
-static int (*context_create_sender)(smf_mbs_sess_t *) = smf_sbi_send_mbs_broadcast_context_create;
+static int (*context_create_sender)(smf_mbs_sess_t *) = smf_mbs_sess_create_contexts;
 
 void smf_mbs_set_context_create_sender(int (*sender)(smf_mbs_sess_t *))
 {
-    context_create_sender = sender ? sender : smf_sbi_send_mbs_broadcast_context_create;
+    context_create_sender = sender ? sender : smf_mbs_sess_create_contexts;
 }
 
 /* Whether an AMF is registered at the NRF (the NF instances this MB-SMF knows), replaceable for a test */
@@ -172,11 +173,11 @@ void smf_mbs_context_retry_expired(void)
     smf_mbs_create_pending_contexts();
 }
 
-/* Creates the broadcast context of \p mbs_sess again unless it has an entry (a Create waiting for its answer, or a context
- * of another AMF). The session stays pending until an AMF answers 201 Created. */
+/* Creates the broadcast context of \p mbs_sess again unless the discovery of its AMFs or a Create waits for its answer.
+ * The session stays pending until an AMF answers 201 Created. */
 static int create_context_again(smf_mbs_sess_t *mbs_sess)
 {
-    if (!ogs_list_empty(&mbs_sess->amf_list))
+    if (smf_mbs_sess_awaits_amf(mbs_sess))
         return OGS_OK;
 
     ogs_info("MBS session mbsSessionRef[%s]: creating its broadcast context in an AMF again", mbs_sess->mbs_session_ref);
@@ -346,6 +347,8 @@ void smf_mbs_context_create_failed(smf_mbs_sess_t *mbs_sess)
 
     /* An AMF refused the Create (the mandatory 500: no NG-RAN could carry it yet, TS 29.518 has no code of its own for
      * it): the session keeps waiting for its context and asks again after the operator's time. */
+    if (!ogs_list_empty(&mbs_sess->amf_list) && !smf_mbs_sess_area_has_amfs(mbs_sess))
+        mbs_sess->broadcast_context_pending = true;     /* other AMFs took theirs */
     if (mbs_sess->broadcast_context_pending)
         smf_mbs_schedule_context_retry();
 }
@@ -358,11 +361,11 @@ int smf_mbs_create_pending_contexts(void)
      * with the old process and fail, while the first one opens a connection the next can use. The next Create goes out
      * when the previous one is answered (smf_namf_handle_mbs_broadcast_context_create_response()) or timed out. */
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess)
-        if (mbs_sess->broadcast_context_pending && !ogs_list_empty(&mbs_sess->amf_list))
+        if (mbs_sess->broadcast_context_pending && smf_mbs_sess_awaits_amf(mbs_sess))
             return 0;
 
     ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess) {
-        if (mbs_sess->broadcast_context_pending && ogs_list_empty(&mbs_sess->amf_list))
+        if (mbs_sess->broadcast_context_pending && !mbs_sess->release_triggered)
             return create_context_again(mbs_sess) == OGS_OK ? 1 : 0;
     }
     return 0;

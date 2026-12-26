@@ -27,6 +27,7 @@
 #include "nmbsmf-handler.h"
 #include "mbs-context-update.h"
 #include "mbs-activity.h"
+#include "mbs-amf.h"
 #include "mbs-security.h"
 #include "n4mb-handler.h"
 #include "mbs-pcf.h"
@@ -1802,9 +1803,12 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
     /* TS 23.247 V18.8.0 cl. 7.3.3 step 2: for a broadcast MBS session "The MB-SMF sends Namf_MBSBroadcast_
      * ContextUpdate Request (TMGI, N2 SM information (...), [updated MBS service area]) to the AMFs." The updated
      * area is sent when the area changed; the N2 information says whether it changed. */
-    if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0 &&
-            (update->area_changed || update->n2_info_changed))
-        smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, update->area_changed, update->n2_info_changed);
+    if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0) {
+        if (update->area_changed)
+            smf_mbs_sess_area_changed(mbs_sess, update->n2_info_changed);
+        else if (update->n2_info_changed)
+            smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
+    }
 
     /* TS 23.247 V19.3.0 clause 7.2.6: "For QoS updates steps 3 to 7 are performed." and "For MBS Service Area update
      * steps 3 to 7 may be performed to allow NG-RAN to terminate data transmission in the area which is no longer in the

@@ -45,18 +45,32 @@ static const char *test_config =
     "    - address: 127.0.0.9\n      dnn:\n        - mbs\n      s_nssai:\n        - sst: 1\n";
 
 #define MBS_SESSIONS "/nmbsmf-mbssession/v1/mbs-sessions"
+#define DISCOVERY "/nnrf-disc/v1/nf-instances"
+#define CONTEXTS "/namf-mbs-bc/v1/mbs-contexts"
 
 #define PLMN "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}"
 #define TAI(tac) "{" PLMN ",\"tac\":\"" tac "\"}"
 #define AREA(tais) "{\"taiList\":[" tais "]}"
 
+#define AMF_ID(n) "00000000-aaaa-41ed-8000-00000000000" n
+#define AMF(n, tais) "{\"nfInstanceId\":\"" AMF_ID(n) "\",\"nfType\":\"AMF\",\"nfStatus\":\"REGISTERED\"," \
+    "\"ipv4Addresses\":[\"127.0.1." n "\"],\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"00" n "\",\"guamiList\":[{" \
+    PLMN ",\"amfId\":\"02004" n "\"}],\"taiList\":[" tais "]},\"nfServiceList\":{\"b\":{\"serviceInstanceId\":\"b\"," \
+    "\"serviceName\":\"namf-mbs-bc\",\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}]," \
+    "\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\",\"ipEndPoints\":[{\"ipv4Address\":\"127.0.1." n "\"," \
+    "\"port\":7777}]}}}"
+#define SEARCH_RESULT(amfs) "{\"validityPeriod\":3600,\"nfInstances\":[" amfs "]}"
+#define AMF_CONTEXTS(n) "127.0.1." n ":7777" CONTEXTS
+
 static char session_uri[128];
+static char service_id[8];
 
 /* Asks for an MBS session; returns the last octet of the address of the MB-UPF that it goes to, 0 for none */
 static int create_session(const char *service_type, const char *rest)
 {
     char body[1024];
     int upf = 0;
+    cJSON *json = NULL;
 
     ogs_snprintf(body, sizeof(body), "{\"mbsSession\":{\"serviceType\":\"%s\",\"tmgiAllocReq\":true,\"mbsServInfo\":{"
             "\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":9}}}}%s}}", service_type, rest);
@@ -67,6 +81,9 @@ static int create_session(const char *service_type, const char *rest)
     session_uri[0] = 0;
     if (answer.status == OGS_SBI_HTTP_STATUS_CREATED && answer.location) {
         ogs_cpystrn(session_uri, strstr(answer.location, MBS_SESSIONS), sizeof(session_uri));
+        json = answer_json();
+        ogs_cpystrn(service_id, jpath(json, "mbsSession.mbsSessionId.tmgi.mbsServiceId")->valuestring, sizeof(service_id));
+        cJSON_Delete(json);
     }
     return upf;
 }
@@ -116,6 +133,107 @@ static void test_mb_upf_selection(void)
     node->sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
 }
 
+static const char *context_of(const char *ref, const char *amf)
+{
+    static char location[128];
+
+    ogs_snprintf(location, sizeof(location), "http://127.0.1.%s:7777" CONTEXTS "/%s", amf, ref);
+    return location;
+}
+
+/* The answer 201 Created of the AMF to its ContextCreate */
+static void amf_accepts(const char *amf, const char *ref)
+{
+    char body[256], uri[64];
+    sent_request_t *request = NULL;
+
+    ogs_snprintf(uri, sizeof(uri), "127.0.1.%s:7777" CONTEXTS, amf);
+    request = find_sent("POST", uri);
+    CHECK(request != NULL);
+    if (!request)
+        return;
+    ogs_snprintf(body, sizeof(body), "{\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\","
+            "\"mnc\":\"70\"}}}}", service_id);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, context_of(ref, amf), body);
+}
+
+static bool create_goes_to(const char *amf)
+{
+    char uri[64];
+
+    ogs_snprintf(uri, sizeof(uri), "127.0.1.%s:7777" CONTEXTS, amf);
+    return find_sent("POST", uri) != NULL;
+}
+
+static void amfs_found(const char *search_result)
+{
+    sent_request_t *request = find_sent("GET", DISCOVERY);
+
+    CHECK(request && strstr(request->uri, "target-nf-type=AMF") && strstr(request->uri, "namf-mbs-bc"));
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, search_result);
+}
+
+/* TS 23.247 V19.3.0 clause 7.3.1 step 2: the selected AMFs are asked in parallel */
+static void test_amf_selection(void)
+{
+    static const char all[] = SEARCH_RESULT(AMF("1", TAI("000001")) "," AMF("2", TAI("000002") "," TAI("000003")) ","
+            AMF("3", TAI("000003")));
+
+#define BROADCAST_AREA(tais) ",\"mbsServiceArea\":" AREA(tais) ",\"snssai\":{\"sst\":1}"
+    forget_sent();
+    CHECK(create_session("BROADCAST", BROADCAST_AREA(TAI("000001") "," TAI("000002") "," TAI("000003"))) == 9);
+    CHECK(find_sent("POST", CONTEXTS) == NULL);
+    amfs_found(all);
+    CHECK(create_goes_to("1") && create_goes_to("2") && !create_goes_to("3"));
+    amf_accepts("1", "11");
+    amf_accepts("2", "22");
+    CHECK(find_sent("GET", DISCOVERY) == NULL);
+
+    /* TS 23.247 V19.3.0 clause 7.3.3 step 2: the area leaves TAC 1: its AMF releases, the other one updates */
+    forget_sent();
+    CHECK(receive_request("PATCH", session_uri, "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":"
+                AREA(TAI("000003")) "}]", OGS_SBI_CONTENT_PATCH_TYPE) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(find_sent("DELETE", AMF_CONTEXTS("1") "/11") != NULL && find_sent("POST", AMF_CONTEXTS("2") "/22") != NULL);
+    CHECK(find_sent("POST", AMF_CONTEXTS("1")) == NULL && find_sent("GET", DISCOVERY) == NULL);
+    answer_sent(find_sent("DELETE", AMF_CONTEXTS("1") "/11"), OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    answer_sent(find_sent("POST", AMF_CONTEXTS("2") "/22"), OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+
+    /* and goes back to it: that AMF gets a context again */
+    forget_sent();
+    CHECK(receive_request("PATCH", session_uri, "[{\"op\":\"replace\",\"path\":\"/mbsServiceArea\",\"value\":"
+                AREA(TAI("000003") "," TAI("000001")) "}]", OGS_SBI_CONTENT_PATCH_TYPE) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(find_sent("POST", AMF_CONTEXTS("2") "/22") != NULL);
+    amfs_found(all);
+    CHECK(create_goes_to("1") && !create_goes_to("3"));
+    amf_accepts("1", "12");
+    forget_sent();
+
+    /* the release reaches both */
+    receive_request("DELETE", session_uri, NULL, NULL);
+    CHECK(find_sent("DELETE", AMF_CONTEXTS("1") "/12") != NULL && find_sent("DELETE", AMF_CONTEXTS("2") "/22") != NULL);
+    mb_upf_accept_all();
+    forget_sent();
+}
+
+/* A TAI that no AMF serves waits for one to register */
+static void test_amf_that_registers_later(void)
+{
+    static const char notification[] = "{\"event\":\"NF_REGISTERED\",\"nfInstanceUri\":\"http://127.0.0.10:7777/nnrf-nfm/v1/"
+        "nf-instances/" AMF_ID("4") "\",\"nfProfile\":" AMF("4", TAI("000004")) "}";
+
+    CHECK(create_session("BROADCAST", BROADCAST_AREA(TAI("000001") "," TAI("000004"))) == 9);
+    amfs_found(SEARCH_RESULT(AMF("1", TAI("000001"))));
+    CHECK(create_goes_to("1") && !create_goes_to("2") && !create_goes_to("3"));
+    amf_accepts("1", "13");
+    CHECK(find_sent("GET", DISCOVERY) == NULL);
+    receive_request("POST", "/nnrf-nfm/v1/nf-status-notify", notification, NULL);
+    amfs_found(SEARCH_RESULT(AMF("4", TAI("000004"))));
+    CHECK(create_goes_to("4") && !create_goes_to("1"));
+    amf_accepts("4", "41");
+    release_session();
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -124,6 +242,8 @@ int main(void)
     }
 
     test_mb_upf_selection();
+    test_amf_selection();
+    test_amf_that_registers_later();
 
     printf("smf-mbs-select: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

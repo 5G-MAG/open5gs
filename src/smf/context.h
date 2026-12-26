@@ -1029,6 +1029,9 @@ typedef struct smf_mbs_amf_s {
     /* A ContextUpdate that hands the context to an alternative AMF (noNgapSignallingInd true) has been sent and is not
      * answered yet. */
     bool takeover;
+
+    /* It serves no TAI of the MBS service area any more: its context is being released */
+    bool leaving;
 } smf_mbs_amf_t;
 
 /* An N3mb DL tunnel of an NG-RAN node that wants the session by unicast transport (TS 23.247 V18.8.0 cl. 7.3.1 step
@@ -1122,6 +1125,8 @@ typedef struct smf_mbs_sess_s {
     /* The broadcast context of the session is to be created again: the AMF that held it is gone. Cleared when an AMF
      * answers the ContextCreate with 201 Created. */
     bool broadcast_context_pending;
+    bool amf_discovery;                 /* the discovery of its AMFs has no answer yet (mbs-amf.h) */
+    bool area_without_amf;              /* no AMF serves a part of the MBS service area */
 
     /* every AMF that holds a context has reported the start complete: the session has started */
     bool started;

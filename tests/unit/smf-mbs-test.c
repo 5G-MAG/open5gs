@@ -5827,8 +5827,8 @@ static void test_amf_context_lost(void)
     CHECK(ogs_list_empty(&mbs_sess->amf_list));
     CHECK(mbs_sess->broadcast_context_pending);
 
-    /* the instance leaves the NRF: only the contexts bound to it are dropped; a session that still has an entry waits
-     * for no Create */
+    /* the instance leaves the NRF: only the contexts bound to it are dropped, and the AMFs of the MBS service area are
+     * looked for again */
     mbs_sess->broadcast_context_pending = false;
     amf = smf_mbs_sess_amf_add(mbs_sess);
     amf->mbs_context_ref = ogs_strdup("8");
@@ -5839,8 +5839,9 @@ static void test_amf_context_lost(void)
     context_creates = 0;
     CHECK(smf_mbs_amf_instance_lost("instance-a") == 1);
     CHECK(ogs_list_count(&mbs_sess->amf_list) == 1);
-    CHECK(context_creates == 0);
+    CHECK(context_creates == 1);
     CHECK(smf_mbs_amf_instance_lost("instance-unknown") == 0);
+    CHECK(context_creates == 1);
 
     /* the last instance leaves and no other AMF is registered: nothing is sent, as a Create would only fail; the session
      * waits, and its Create is sent when an AMF registers */

@@ -283,7 +283,9 @@ int smf_sbi_send_to_local_chf(smf_mbs_sess_t *mbs_sess, const char *uri, ogs_sbi
 
 /* Namf_MBSBroadcast ContextCreate towards an AMF of the MBS session: a new entry of amf_list (kept only while the
  * request is outstanding or answered with "201 Created"). */
-int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess);
+/* To the AMF instance \p amf_instance_id, NULL for any one that supports MBS */
+int smf_sbi_send_mbs_broadcast_context_create(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id);
+int smf_sbi_send_mbs_broadcast_context_delete(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf);
 
 /* Namf_MBSBroadcast ContextRelease towards every AMF that has a context of the MBS session. Returns the number of
  * requests that could not be sent. */

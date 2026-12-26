@@ -79,6 +79,7 @@ libsmf_sources = files('''
     mbs-subsc-copy.h
     mbs-context-update.h
     mbs-activity.h
+    mbs-amf.h
     mbs-upf.h
     mbs-security.h
     mbs-nrf.h
@@ -145,6 +146,7 @@ libsmf_sources = files('''
     mbs-subsc-copy.c
     mbs-context-update.c
     mbs-activity.c
+    mbs-amf.c
     mbs-upf.c
     mbs-security.c
     mbs-nrf.c
