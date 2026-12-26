@@ -20486,6 +20486,86 @@ static void test_mbs_chf_session_events(void)
     smf_mbs_sess_release(mbs_sess);
 }
 
+/* TS 32.279 V19.0.0 table 6.1.1.2-1 has the Tenant Identifier, which "can hold the identifier of the AF application
+ * identifier", and TS 32.291 V19.7.0 clause 6.1.6.2.1.1 the serviceSpecificationInfo; the usage of the MB-UPF has the times of
+ * its first and its last packet, and the QoS of the session when it has one QoS flow. A request that goes to the next CHF
+ * for want of an answer has the Retransmission Indicator (TS 32.290 V19.5.0 clause 5.5.2). */
+static void test_mbs_chf_optional_information(void)
+{
+    smf_mbs_sess_t *mbs_sess;
+    smf_mbs_qos_flow_t *flow;
+    cJSON *mbs, *qos;
+    ogs_time_t first = ogs_time_now() - ogs_time_from_sec(30);
+    ogs_time_t last = first + ogs_time_from_sec(10);
+    ogs_pool_id_t id;
+    bool go_on = false;
+
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(chf_test_sender);
+    smf_mbs_chf_set_continue(chf_test_continue);
+    mbs_sess = chf_test_open("400000", NULL);
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    CHECK_STR("TS 32.279 Release 19", jget(chf_test.body, "serviceSpecificationInfo") ?
+            jget(chf_test.body, "serviceSpecificationInfo")->valuestring : NULL);
+    CHECK(jget(chf_test.body, "tenantIdentifier") == NULL && jget(chf_test.body, "retransmissionIndicator") == NULL);
+
+    mbs_sess->mbs_serv_info_json = ogs_strdup("{\"afAppId\":\"tenant-1\"}");
+    ogs_free(mbs_sess->service_type);
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_INACTIVE;
+    CHECK(ogs_list_count(&mbs_sess->mbs_qos_flow_list) == 1);
+
+    /* the QoS of the counts is that of the session when they began: its only QoS flow for the first, and none once a second
+     * flow is there, as the usage is that of the whole session */
+    flow = ogs_calloc(1, sizeof(*flow));
+    flow->qfi = 5;
+    flow->five_qi = 9;
+    ogs_list_add(&mbs_sess->mbs_qos_flow_list, flow);
+    smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_CONTEXT_UPDATE);
+    smf_mbs_chf_take_volume(mbs_sess, 1000);
+    smf_mbs_chf_take_packet_times(mbs_sess, first + ogs_time_from_sec(2), last);
+    smf_mbs_chf_take_packet_times(mbs_sess, first, last - ogs_time_from_sec(3));
+    smf_mbs_chf_activity_changed(mbs_sess);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_UPDATE);
+    CHECK_STR("tenant-1", jget(chf_test.body, "tenantIdentifier") ?
+            jget(chf_test.body, "tenantIdentifier")->valuestring : NULL);
+    qos = jget(jget(chf_test_container(0), "mBSContainerInformation"), "qoSInformation");
+    CHECK(qos != NULL && jget(qos, "5qi") && jget(qos, "5qi")->valueint == 9);
+    mbs = jget(chf_test_container(1), "mBSContainerInformation");
+    CHECK(mbs != NULL);
+    if (mbs) {
+        char *expected_first = ogs_sbi_gmtime_string(first), *expected_last = ogs_sbi_gmtime_string(last);
+
+        CHECK_STR(expected_first, jget(mbs, "timeofFirstUsage") ? jget(mbs, "timeofFirstUsage")->valuestring : NULL);
+        CHECK_STR(expected_last, jget(mbs, "timeofLastUsage") ? jget(mbs, "timeofLastUsage")->valuestring : NULL);
+        CHECK(jget(mbs, "qoSInformation") == NULL);
+        ogs_free(expected_first);
+        ogs_free(expected_last);
+    }
+    ogs_list_remove(&mbs_sess->mbs_qos_flow_list, flow);
+    ogs_free(flow);
+
+    /* a Create that goes to the next CHF for want of an answer has the Retransmission Indicator */
+    smf_mbs_sess_release(mbs_sess);
+    CHECK(smf_mbs_chf_configure("nrf,local", "http://127.0.0.20:7790", "7", "TERMINATE"));
+    mbs_sess = new_broadcast_session();
+    CHECK(mbs_sess != NULL);
+    if (!mbs_sess) return;
+    id = mbs_sess->id;
+    chf_test.sends = 0;
+    CHECK(smf_mbs_chf_create_send(mbs_sess, NULL, &go_on));
+    CHECK(chf_test.sends == 1 && jget(chf_test.body, "retransmissionIndicator") == NULL);
+    smf_mbs_chf_timeout(id, 1);
+    CHECK(chf_test.sends == 2 && chf_test.op == SMF_MBS_CHF_OP_CREATE);
+    CHECK(jget(chf_test.body, "retransmissionIndicator") && cJSON_IsTrue(jget(chf_test.body, "retransmissionIndicator")));
+    chf_test_answer(mbs_sess, SMF_MBS_CHF_OP_CREATE, 201, LOC, "400000", NULL, NULL);
+    smf_mbs_sess_release(mbs_sess);
+    CHECK(smf_mbs_chf_configure("nrf", NULL, "7", "TERMINATE"));
+    smf_mbs_chf_set_sender(NULL);
+    smf_mbs_chf_set_continue(NULL);
+}
+
 /* TS 29.244 V19.6.0 clause 6.3.3.3: an MB-UPF that refuses a PFCP Session Modification continues "as if the PFCP Session
  * Modification Request had not been received". The Apply Action of an activation or deactivation that the MB-UPF refuses
  * is sent once more, as the session has it then; a second refusal, "Session context not found" and a refused change of
@@ -25940,6 +26020,7 @@ int main(void)
     test_mbs_chf_wiring();
     test_policy_association_ends_with_the_session();
     test_mbs_chf_session_events();
+    test_mbs_chf_optional_information();
     test_mbs_chf_off();
     /* last: it turns the charging of the PDU sessions on, and there is no way to turn it off */
     test_030dc5898d3e_the_move_between_ng_ran_nodes_is_reported_to_the_chf();

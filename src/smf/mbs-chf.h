@@ -136,6 +136,8 @@ void smf_mbs_chf_handle_notify(ogs_sbi_stream_t *stream, ogs_sbi_message_t *mess
 
 /* Usage of the MB-UPF: the volume of downlink data (octets) of a usage report is counted into the current counts */
 void smf_mbs_chf_take_volume(smf_mbs_sess_t *mbs_sess, uint64_t downlink_volume);
+/* The times of the first and of the last packet of that usage */
+void smf_mbs_chf_take_packet_times(smf_mbs_sess_t *mbs_sess, ogs_time_t first, ogs_time_t last);
 
 /* A chargeable event: the connection of the NG-RAN node \p ran_id (its GlobalRanNodeId as JSON text) with the MB-UPF
  * is established (\p established) or released. With a Query URR sent (\p query_follows) the counts are closed when its

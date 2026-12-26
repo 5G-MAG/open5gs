@@ -18,6 +18,7 @@
  */
 
 #include "mbs-chf.h"
+#include "mbs-chf-info.h"
 #include "mbs-pcc.h"
 #include "mbs-charging.h"
 #include "mbs-http.h"
@@ -30,6 +31,11 @@
  * charging." The SupportedFeatures string has one character for 4 features, the last one for features 1 to 4, so that
  * feature 23 is bit 3 of the sixth character from the end. */
 #define SMF_MBS_CHF_SUPP_FEAT_5MBS_CH "400000"
+
+/* TS 32.291 V19.7.0 clause 6.1.6.2.1.1: “Identifies service specific document that applies to the request, e.g. the
+ * service specific document ('middle tier' TS) and 3GPP release the service specific document is based upon.”
+ * (serviceSpecificationInfo) */
+#define SERVICE_SPECIFICATION "TS 32.279 Release 19"
 
 /* The default state of the triggers of the MB-SMF, TS 32.279 V19.0.0 table 5.2.1.2-1 (the column "Converged Charging
  * default category"); the CHF may enable, disable and change the category of those of them that the table allows. */
@@ -276,6 +282,8 @@ typedef struct container_s {
     bool has_volume;
     uint64_t downlink_volume;
     uint32_t seq;
+    ogs_time_t first_usage, last_usage; /* 0: nothing was sent */
+    OpenAPI_qos_data_t *qos;        /* applied while the usage was counted, NULL when it has no one */
     OpenAPI_list_t *ran_ids;        /* char * of the NG-RAN nodes that established a connection */
 } container_t;
 
@@ -304,6 +312,9 @@ struct smf_mbs_chf_s {
     ogs_time_t count_start;         /* the start of the current counts */
     uint64_t count_volume;
     bool count_has_volume;
+    ogs_time_t count_first, count_last; /* the first and the last packet of the current counts */
+    OpenAPI_qos_data_t *count_qos;  /* at the start of the current counts */
+    bool retransmission;            /* the request goes again, to another CHF */
     uint32_t next_local_seq;
     ogs_list_t containers;          /* closed, to be sent with the next request */
     ogs_list_t inflight;            /* in the request in flight */
@@ -338,6 +349,8 @@ static struct smf_mbs_chf_s *chf_get(smf_mbs_sess_t *mbs_sess, bool create)
 
 static void container_free(container_t *c)
 {
+    if (c->qos)
+        OpenAPI_qos_data_free(c->qos);
     if (c->ran_ids) {
         OpenAPI_lnode_t *node;
 
@@ -400,6 +413,8 @@ void smf_mbs_chf_sess_clear(smf_mbs_sess_t *mbs_sess)
     containers_free(&chf->containers);
     containers_free(&chf->inflight);
     events_free(&chf->events);
+    if (chf->count_qos)
+        OpenAPI_qos_data_free(chf->count_qos);
     if (chf->update_triggers)
         OpenAPI_list_free(chf->update_triggers);
     if (chf->inflight_triggers)
@@ -621,8 +636,11 @@ static OpenAPI_used_unit_container_t *build_container(const container_t *c, bool
             else
                 OpenAPI_list_free(nodes);
         }
-        if (est)
-            info = OpenAPI_mbs_container_information_create(NULL, NULL, false, NULL, est);
+        if (est || c->qos || c->first_usage)
+            info = OpenAPI_mbs_container_information_create(
+                    c->first_usage ? ogs_sbi_gmtime_string(c->first_usage) : NULL,
+                    c->first_usage ? ogs_sbi_gmtime_string(c->last_usage) : NULL, false,
+                    c->qos ? OpenAPI_qos_data_copy(NULL, c->qos) : NULL, est);
     }
 
     return OpenAPI_used_unit_container_create(OpenAPI_quota_management_indicator_NULL, triggers,
@@ -712,10 +730,10 @@ ogs_sbi_request_t *smf_nchf_convergedcharging_build(smf_mbs_sess_t *mbs_sess, vo
                     OpenAPI_trigger_category_IMMEDIATE_REPORT, false, 0, false, 0, false, 0, false, 0, false, 0, NULL));
     }
 
-    req = OpenAPI_charging_data_request_create(NULL, NULL, true, (int)chf->charging_id, build_nf_consumer(),
-            ogs_sbi_gmtime_string(now), (int)chf->invocation_seq, false, 0,
+    req = OpenAPI_charging_data_request_create(NULL, smf_mbs_chf_tenant_identifier(mbs_sess), true, (int)chf->charging_id,
+            build_nf_consumer(), ogs_sbi_gmtime_string(now), (int)chf->invocation_seq, chf->retransmission, chf->retransmission,
             op == SMF_MBS_CHF_OP_CREATE ? build_notify_uri(mbs_sess) : NULL,
-            op == SMF_MBS_CHF_OP_CREATE ? ogs_strdup(SMF_MBS_CHF_SUPP_FEAT_5MBS_CH) : NULL, NULL,
+            op == SMF_MBS_CHF_OP_CREATE ? ogs_strdup(SMF_MBS_CHF_SUPP_FEAT_5MBS_CH) : NULL, ogs_strdup(SERVICE_SPECIFICATION),
             build_usage(chf, mbs_sess, with_mbs), triggers, NULL, with_mbs ? build_mbs_info(mbs_sess, op, now) : NULL);
     ogs_assert(req);
 
@@ -747,6 +765,7 @@ static void exchange_end(struct smf_mbs_chf_s *chf)
     if (chf->timer)
         ogs_timer_stop(chf->timer);
     chf->pending = SMF_MBS_CHF_OP_NONE;
+    chf->retransmission = false;
 }
 
 static bool default_sender(smf_mbs_sess_t *mbs_sess, smf_mbs_chf_op_e op,
@@ -1214,6 +1233,9 @@ void smf_mbs_chf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
             chf->selection_index++;
             chf->invocation_seq--;
             chf->stream_id = stream ? ogs_sbi_id_from_stream(stream) : 0;
+            /* TS 32.290 V19.5.0 clause 5.5.2: "In case a NF consumer (CTF) does not receive a Charging Data Response, it may
+             * retransmit the Charging Data Request message." */
+            chf->retransmission = true;
             if (chf_send(mbs_sess, SMF_MBS_CHF_OP_CREATE))
                 return;
             take_stream(chf);
@@ -1238,6 +1260,26 @@ void smf_mbs_chf_timeout(ogs_pool_id_t mbs_sess_id, int serial)
     }
     /* the Termination: nothing is left to wait for */
     release_done(mbs_sess);
+}
+
+/* The QoS and the packet times of new counts */
+static void counts_start(smf_mbs_sess_t *mbs_sess)
+{
+    struct smf_mbs_chf_s *chf = mbs_sess->chf;
+
+    chf->count_first = chf->count_last = 0;
+    if (chf->count_qos)
+        OpenAPI_qos_data_free(chf->count_qos);
+    chf->count_qos = smf_mbs_chf_qos(mbs_sess);
+}
+
+/* Those of the counts that close go into their container */
+static void take_usage_info(struct smf_mbs_chf_s *chf, container_t *c)
+{
+    c->first_usage = chf->count_first;
+    c->last_usage = chf->count_last;
+    c->qos = chf->count_qos;
+    chf->count_qos = NULL;
 }
 
 /* The start of the charging */
@@ -1266,6 +1308,7 @@ bool smf_mbs_chf_create_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream,
     chf->charging_id = next_charging_id;
     chf->start_time = ogs_time_now();
     chf->count_start = chf->start_time;
+    counts_start(mbs_sess);
     chf->next_local_seq = 1;
     chf->selection_index = 0;
     chf->stream_id = stream ? ogs_sbi_id_from_stream(stream) : 0;
@@ -1311,11 +1354,13 @@ static void close_counts(smf_mbs_sess_t *mbs_sess, OpenAPI_trigger_type_e trigge
         c->ran_ids = OpenAPI_list_create();
         OpenAPI_list_add(c->ran_ids, ogs_strdup(ran_id));
     }
+    take_usage_info(chf, c);
     ogs_list_add(&chf->containers, c);
 
     chf->count_start = timestamp;
     chf->count_volume = 0;
     chf->count_has_volume = false;
+    counts_start(mbs_sess);
 }
 
 void smf_mbs_chf_take_volume(smf_mbs_sess_t *mbs_sess, uint64_t downlink_volume)
@@ -1326,6 +1371,18 @@ void smf_mbs_chf_take_volume(smf_mbs_sess_t *mbs_sess, uint64_t downlink_volume)
         return;
     chf->count_volume += downlink_volume;
     chf->count_has_volume = true;
+}
+
+void smf_mbs_chf_take_packet_times(smf_mbs_sess_t *mbs_sess, ogs_time_t first, ogs_time_t last)
+{
+    struct smf_mbs_chf_s *chf = mbs_sess->chf;
+
+    if (!chf || !chf->active)
+        return;
+    if (!chf->count_first || first < chf->count_first)
+        chf->count_first = first;
+    if (last > chf->count_last)
+        chf->count_last = last;
 }
 
 /* The Update goes out as soon as no request is in flight, with the triggers of the events that asked for it */
@@ -1501,6 +1558,7 @@ static bool termination_send(smf_mbs_sess_t *mbs_sess)
         c->has_volume = chf->count_has_volume;
         c->downlink_volume = chf->count_volume;
         c->seq = chf->next_local_seq++;
+        take_usage_info(chf, c);
         ogs_list_add(&chf->containers, c);
         chf->count_start = now;
         chf->count_volume = 0;
