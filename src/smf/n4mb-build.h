@@ -29,6 +29,10 @@ extern "C" {
  * digits. Returns false for anything else. */
 bool smf_n4mb_nid_to_octets(const char *nid, uint8_t octets[6]);
 
+/* The MBS Session Identifier of an MBS session, with its TMGI and its SSM address if it has them. Returns false when its NID is
+ * not valid. */
+bool smf_n4mb_mbs_session_identifier(smf_mbs_sess_t *mbs_sess, ogs_pfcp_mbs_session_identifier_t *id);
+
 /* Add MBS Unicast Parameters a Create FAR holds: the size of the array in lib/pfcp; the tunnels beyond them are given
  * by the modification that follows */
 #define SMF_N4MB_MAX_UNICAST_PARAMS 8
