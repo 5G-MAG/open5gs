@@ -22,6 +22,7 @@
 #include "mbs-individual.h"
 #include "mbs-location.h"
 #include "mbs-security.h"
+#include "pdu-charging.h"
 #include "n4mb-build.h"
 #include "metrics.h"
 #include "smf-sm.h"
@@ -191,6 +192,38 @@ static struct {
     int count, mbs_data;
 } udm;
 
+/* Nchf_ConvergedCharging: the last Charging Data Request */
+static struct {
+    int count, discovered;
+    bool refuse_to_send;
+    char uri[256];
+    OpenAPI_charging_data_request_t *data;
+    ogs_sbi_client_cb_f cb;
+    void *cb_data;
+} chf;
+
+static void forget_charging_request(void)
+{
+    if (chf.data)
+        OpenAPI_charging_data_request_free(chf.data);
+    chf.data = NULL;
+}
+
+static void take_charging_request(ogs_sbi_request_t *request, ogs_sbi_client_cb_f cb, void *data)
+{
+    cJSON *item = request->http.content ? cJSON_Parse(request->http.content) : NULL;
+
+    forget_charging_request();
+    chf.count++;
+    chf.cb = cb;
+    chf.cb_data = data;
+    ogs_cpystrn(chf.uri, request->h.uri ? request->h.uri : "/nchf-convergedcharging/v3/chargingdata", sizeof(chf.uri));
+    CHECK(item != NULL);
+    chf.data = OpenAPI_charging_data_request_parseFromJSON(item);
+    CHECK(chf.data != NULL);
+    cJSON_Delete(item);
+}
+
 static void forget_subscription_request(void)
 {
     if (evts.request) {
@@ -212,6 +245,16 @@ int __wrap_smf_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sb
         udm.count++;
         if (service_name == OpenAPI_service_name_nudm_sdm && state == SMF_SDM_STATE_MBS_FETCH)
             udm.mbs_data++;
+        return OGS_OK;
+    }
+    if (service_name == OpenAPI_service_name_nchf_convergedcharging) {
+        ogs_sbi_request_t *request = build(sess, data);
+
+        ogs_assert(request);
+        CHECK(state == SMF_NCHF_STATE_PDU_SESSION);
+        chf.discovered++;
+        take_charging_request(request, NULL, NULL);
+        ogs_sbi_request_free(request);
         return OGS_OK;
     }
     CHECK(service_name == OpenAPI_service_name_namf_evts);
@@ -237,6 +280,10 @@ bool __wrap_ogs_sbi_send_request_to_client(
     if (!strcmp(request->h.method, OGS_SBI_HTTP_METHOD_DELETE)) {
         evts.deleted++;
         ogs_cpystrn(evts.deleted_uri, request->h.uri, sizeof(evts.deleted_uri));
+    } else {
+        if (chf.refuse_to_send)
+            return false;
+        take_charging_request(request, client_cb, data);
     }
     return true;
 }
@@ -2444,6 +2491,10 @@ static void run_timers(void)
     while (ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK) {
         if (e->h.id == SMF_EVT_MBS_LOCATION_TIMER)
             smf_mbs_location_timer_expired(e->sess_id);
+        else if (e->h.id == SMF_EVT_PDU_CHARGING)
+            smf_pdu_charging_answered(OGS_POINTER_TO_UINT(e->h.sbi.data), e->h.sbi.state, e->h.sbi.response);
+        if (e->h.id == SMF_EVT_PDU_CHARGING && e->h.sbi.response)
+            ogs_sbi_response_free(e->h.sbi.response);
         ogs_event_free(e);
     }
 }
@@ -2689,6 +2740,532 @@ static void test_without_the_policy_nothing_is_prepared(void)
     end();
 }
 
+/* === PDU session charging of multicast ================================ */
+
+#define CHF "http://127.0.0.21:7777"
+#define CHARGING_DATA CHF "/nchf-convergedcharging/v3/chargingdata"
+#define CHARGING_DATA_REF CHARGING_DATA "/1"
+
+#define CHF_RESPONSE(__MORE) \
+    "{\"invocationTimeStamp\":\"2026-01-01T00:00:00Z\",\"invocationSequenceNumber\":1" __MORE "}"
+#define CREATED CHF_RESPONSE(",\"supportedFeatures\":\"400000\"")
+
+/* The last request to the CHF is answered; status 0 when it is not */
+static void chf_answers(int status, const char *body)
+{
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(chf.cb);
+    if (status) {
+        response = ogs_sbi_response_new();
+        ogs_assert(response);
+        response->status = status;
+        response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+        response->h.uri = ogs_strdup(chf.uri);
+        if (status == OGS_SBI_HTTP_STATUS_CREATED)
+            ogs_sbi_header_set(response->http.headers, OGS_SBI_LOCATION, CHARGING_DATA_REF);
+        if (body) {
+            ogs_sbi_header_set(response->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+            response->http.content = ogs_strdup(body);
+            response->http.content_length = strlen(body);
+        }
+    }
+    chf.cb(status ? OGS_OK : OGS_TIMEUP, response, chf.cb_data);
+    run_timers();
+}
+
+static void charging_on(const char *uri)
+{
+    CHECK(smf_pdu_charging_configure("200", uri));
+    chf.count = chf.discovered = 0;
+}
+
+static void charging_off(void)
+{
+    run_timers();
+    smf_pdu_charging_final();
+    forget_charging_request();
+}
+
+static bool sent_to(const char *uri)
+{
+    return !strcmp(chf.uri, uri);
+}
+
+static OpenAPI_trigger_type_e trigger_in(OpenAPI_list_t *list, int n)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    OpenAPI_list_for_each(list, node)
+        if (!n--)
+            return ((OpenAPI_trigger_t *)node->data)->trigger_type;
+    return OpenAPI_trigger_type_NULL;
+}
+
+/* The event of the last Charging Data Request, when it has only one */
+static OpenAPI_trigger_type_e event_told(void)
+{
+    return chf.data && chf.data->triggers && chf.data->triggers->count == 1 ?
+        trigger_in(chf.data->triggers, 0) : OpenAPI_trigger_type_NULL;
+}
+
+/* The Used Unit Container \p n of the last Charging Data Request */
+static OpenAPI_used_unit_container_t *used(int n)
+{
+    OpenAPI_multiple_unit_usage_t *usage = NULL;
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!chf.data || !chf.data->multiple_unit_usage || !chf.data->multiple_unit_usage->first)
+        return NULL;
+    usage = chf.data->multiple_unit_usage->first->data;
+    CHECK(usage->rating_group == 200 && chf.data->multiple_unit_usage->count == 1);
+    OpenAPI_list_for_each(usage->used_unit_container, node)
+        if (!n--)
+            return node->data;
+    return NULL;
+}
+
+static bool is_used(int n, const char *service_id, OpenAPI_mbs_delivery_method_e method, OpenAPI_trigger_type_e trigger)
+{
+    OpenAPI_used_unit_container_t *container = used(n);
+
+    return container && container->p_du_container_information && container->trigger_timestamp && container->is_time &&
+        trigger_in(container->triggers, 0) == trigger && container->local_sequence_number > 0 &&
+        container->p_du_container_information->m_bs_delivery_method == method &&
+        container->p_du_container_information->m_bs_session_id && container->p_du_container_information->m_bs_session_id->tmgi &&
+        !strcmp(container->p_du_container_information->m_bs_session_id->tmgi->mbs_service_id, service_id);
+}
+
+static OpenAPI_pdu_session_information_t *pdu_session_told(void)
+{
+    ogs_assert(chf.data && chf.data->p_du_session_charging_information);
+    ogs_assert(chf.data->p_du_session_charging_information->pdu_session_information);
+    return chf.data->p_du_session_charging_information->pdu_session_information;
+}
+
+static void put_volume(ogs_pfcp_tlv_urr_id_t *urr_id, ogs_tlv_octet_t *volume_measurement, uint8_t *buffer, int size,
+        uint32_t id, uint64_t octets)
+{
+    ogs_pfcp_volume_measurement_t volume;
+
+    memset(&volume, 0, sizeof(volume));
+    volume.tovol = volume.dlvol = 1;
+    volume.total_volume = volume.downlink_volume = octets;
+    urr_id->presence = 1;
+    urr_id->u32 = id;
+    volume_measurement->presence = 1;
+    CHECK(ogs_pfcp_build_volume_measurement(volume_measurement, &volume, buffer, size) > 0);
+}
+
+/* The UPF answers the removal of the rules, with the volume that each URR removed measured */
+static void upf_answers_with_usage(smf_sess_t *sess, const uint64_t *octets, int num)
+{
+    static uint8_t buffer[4][64];
+    n4_message_t *sent = last_n4(upf, sess->upf_n4_seid);
+    ogs_pfcp_session_modification_response_t rsp;
+    int i;
+
+    ogs_assert(sent && num <= 4);
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    for (i = 0; i < num; i++) {
+        ogs_pfcp_tlv_remove_urr_t *remove = &sent->message->pfcp_session_modification_request.remove_urr[i];
+
+        CHECK(remove->presence && remove->urr_id.presence);
+        rsp.usage_report[i].presence = 1;
+        put_volume(&rsp.usage_report[i].urr_id, &rsp.usage_report[i].volume_measurement, buffer[i], sizeof(buffer[i]),
+                remove->urr_id.u32, octets[i]);
+    }
+    smf_5gc_n4_handle_session_modification_response(sess, sent->xact, &rsp);
+}
+
+/* The volume of the PDU session until its release */
+static void upf_answers_the_deletion(smf_sess_t *sess, uint64_t octets)
+{
+    static uint8_t buffer[64];
+    ogs_pfcp_session_deletion_response_t rsp;
+    smf_mbs_assoc_t *assoc = ogs_list_first(&sess->mbs_assoc_list);
+    smf_mbs_assoc_flow_t *flow = assoc ? ogs_list_first(&assoc->flow_list) : NULL;
+
+    ogs_assert(flow && flow->urr);
+    memset(&rsp, 0, sizeof(rsp));
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+    rsp.usage_report[0].presence = 1;
+    put_volume(&rsp.usage_report[0].urr_id, &rsp.usage_report[0].volume_measurement, buffer, sizeof(buffer), flow->urr->id, octets);
+    CHECK(smf_5gc_n4_handle_session_deletion_response(sess, STREAM, OGS_PFCP_DELETE_TRIGGER_UE_REQUESTED, &rsp) ==
+            OGS_SBI_HTTP_STATUS_OK);
+}
+
+/* TS 32.255 V19.7.0 table 5.2.1.4.1: the join and the leave are chargeable events that the CHF is told of at once, and the end
+ * of the PDU session terminates the charging session. Clause 5.1.3: with the volume of 5GC Individual MBS traffic delivery. */
+static void test_charging_of_the_individual_delivery(void)
+{
+    const uint64_t octets[2] = { 70000, 5000 };
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    uint8_t qfi[2];
+
+    charging_on(CHF);
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    CHECK(answer.count > 0);
+    CHECK(chf.count == 1 && sent_to("/nchf-convergedcharging/v3/chargingdata"));
+    CHECK(chf.data->invocation_sequence_number == 1 && !strcmp(chf.data->subscriber_identifier, "imsi-001011234567801"));
+    CHECK(chf.data->nf_consumer_identification->node_functionality == OpenAPI_node_functionality_SMF);
+    CHECK(!strcmp(chf.data->supported_features, "400000") && !chf.data->triggers && !chf.data->multiple_unit_usage);
+    CHECK(chf.data->notify_uri && strstr(chf.data->notify_uri, "/nchf-convergedcharging/v3/pdu-session-charging-notify/"));
+    CHECK(pdu_session_told()->pdu_session_id == PSI && !strcmp(pdu_session_told()->dnn_id, "internet"));
+    CHECK(pdu_session_told()->start_time && !pdu_session_told()->stop_time);
+    CHECK(pdu_session_told()->_5_g_multicast_service &&
+            pdu_session_told()->_5_g_multicast_service->m_bs_session_id_list->count == 1);
+
+    chf_answers(OGS_SBI_HTTP_STATUS_CREATED, CREATED);
+    CHECK(chf.count == 2 && sent_to(CHARGING_DATA_REF "/update"));
+    CHECK(chf.data->invocation_sequence_number == 2 && event_told() == OpenAPI_trigger_type_JOIN_MULTICAST);
+    CHECK(!chf.data->multiple_unit_usage && !chf.data->notify_uri);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+    CHECK(chf.count == 2);
+
+    /* the volume is known when the UPF has removed the rules */
+    requested(sess, LEAVE, SERVICE_ID);
+    CHECK(answer.count == 1 && chf.count == 2);
+    upf_answers_with_usage(sess, octets, 2);
+    CHECK(chf.count == 3 && sent_to(CHARGING_DATA_REF "/update"));
+    CHECK(chf.data->invocation_sequence_number == 3 && event_told() == OpenAPI_trigger_type_LEAVE_MULTICAST);
+    CHECK(is_used(0, SERVICE_ID, OpenAPI_mbs_delivery_method_INDIVIDUAL, OpenAPI_trigger_type_LEAVE_MULTICAST) && !used(1));
+    CHECK(used(0) && used(0)->is_downlink_volume && used(0)->downlink_volume == 75000);
+    CHECK(!pdu_session_told()->_5_g_multicast_service);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+
+    /* it joins again, and the PDU session ends */
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    CHECK(chf.count == 4 && event_told() == OpenAPI_trigger_type_JOIN_MULTICAST);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+    upf_answers_the_deletion(sess, 1234);
+    remove_pdu_session(sess);
+    CHECK(chf.count == 5 && sent_to(CHARGING_DATA_REF "/release"));
+    CHECK(chf.data->invocation_sequence_number == 5 && event_told() == OpenAPI_trigger_type__FINAL);
+    CHECK(is_used(0, SERVICE_ID, OpenAPI_mbs_delivery_method_INDIVIDUAL, OpenAPI_trigger_type__FINAL) && !used(1));
+    CHECK(used(0) && used(0)->downlink_volume == 1234 && pdu_session_told()->stop_time);
+    chf_answers(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+    CHECK(chf.count == 5);
+
+    end();
+    charging_off();
+}
+
+/* TS 32.255 V19.7.0 clause 5.2.1.4: “MBS delivery method change”. The counts of each method are apart, and those of 5GC Shared MBS
+ * traffic delivery have no volume. */
+static void test_charging_of_a_change_of_delivery_method(void)
+{
+    const uint64_t octets[2] = { 100, 20 };
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    uint8_t qfi[2];
+
+    charging_on(CHF);
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    chf_answers(OGS_SBI_HTTP_STATUS_CREATED, CREATED);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+
+    path_switched(sess, WITH_MBS, "127.0.0.22", qfi, 2);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    CHECK(chf.count == 2);
+    upf_answers_with_usage(sess, octets, 2);
+    CHECK(chf.count == 3 && event_told() == OpenAPI_trigger_type_MBS_DELIVERY_METHOD_CHANGE);
+    CHECK(is_used(0, SERVICE_ID, OpenAPI_mbs_delivery_method_INDIVIDUAL, OpenAPI_trigger_type_MBS_DELIVERY_METHOD_CHANGE));
+    CHECK(used(0) && used(0)->downlink_volume == 120 && !used(1));
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+
+    path_switched(sess, WITHOUT_MBS, "127.0.0.23", qfi, 2);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    CHECK(chf.count == 4 && event_told() == OpenAPI_trigger_type_MBS_DELIVERY_METHOD_CHANGE);
+    CHECK(is_used(0, SERVICE_ID, OpenAPI_mbs_delivery_method_SHARED, OpenAPI_trigger_type_MBS_DELIVERY_METHOD_CHANGE));
+    CHECK(used(0) && !used(0)->is_downlink_volume);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+
+    remove_pdu_session(sess);
+    chf_answers(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+    end();
+    charging_off();
+}
+
+/* One charging session for the PDU session; the requests do not cross: what happens meanwhile goes with the next one */
+static void test_charging_of_two_mbs_sessions(void)
+{
+    smf_sess_t *sess = pdu_session(1), *other = pdu_session(2);
+
+    mbs_session(SERVICE_ID);
+    mbs_session(OTHER_SERVICE_ID);
+    charging_on(CHF);
+    requested(sess, JOIN, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    requested(sess, JOIN, OTHER_SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    CHECK(chf.count == 1);
+    chf_answers(OGS_SBI_HTTP_STATUS_CREATED, CREATED);
+    CHECK(chf.count == 2 && event_told() == OpenAPI_trigger_type_JOIN_MULTICAST);
+    CHECK(pdu_session_told()->_5_g_multicast_service->m_bs_session_id_list->count == 2);
+
+    requested(sess, LEAVE, SERVICE_ID);
+    requested(sess, LEAVE, OTHER_SERVICE_ID);
+    CHECK(chf.count == 2);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+    CHECK(chf.count == 3 && event_told() == OpenAPI_trigger_type_LEAVE_MULTICAST);
+    CHECK(is_used(0, SERVICE_ID, OpenAPI_mbs_delivery_method_SHARED, OpenAPI_trigger_type_LEAVE_MULTICAST));
+    CHECK(is_used(1, OTHER_SERVICE_ID, OpenAPI_mbs_delivery_method_SHARED, OpenAPI_trigger_type_LEAVE_MULTICAST));
+    CHECK(used(1) && used(1)->local_sequence_number == used(0)->local_sequence_number + 1);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+
+    /* that of another UE is its own, and is opened although the PDU session ends before the answer */
+    requested(other, JOIN, SERVICE_ID);
+    CHECK(chf.count == 4 && sent_to("/nchf-convergedcharging/v3/chargingdata"));
+    CHECK(!strcmp(chf.data->subscriber_identifier, "imsi-001011234567802"));
+    remove_pdu_session(other);
+    CHECK(chf.count == 4);
+    chf_answers(OGS_SBI_HTTP_STATUS_CREATED, CREATED);
+    CHECK(chf.count == 5 && sent_to(CHARGING_DATA_REF "/release") && used(0) != NULL);
+    chf_answers(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+
+    remove_pdu_session(sess);
+    CHECK(chf.count == 6 && sent_to(CHARGING_DATA_REF "/release") && !used(0));
+    chf_answers(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+    end();
+    charging_off();
+}
+
+/* TS 32.290 V19.5.0 clause 5.4.5: “The omitted triggers in the Triggers element shall be interpreted by the NF consumer as disabled.” A
+ * deferred one is reported with the next request. */
+static void test_charging_with_the_triggers_of_the_chf(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+
+    mbs_session(SERVICE_ID);
+    charging_on(CHF);
+    requested(sess, JOIN, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    chf_answers(OGS_SBI_HTTP_STATUS_CREATED, CREATED);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(
+                ",\"triggers\":[{\"triggerType\":\"LEAVE_MULTICAST\",\"triggerCategory\":\"DEFERRED_REPORT\"}]"));
+
+    requested(sess, LEAVE, SERVICE_ID);
+    CHECK(chf.count == 2);
+    requested(sess, JOIN, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    CHECK(chf.count == 2);
+    remove_pdu_session(sess);
+    CHECK(chf.count == 3 && sent_to(CHARGING_DATA_REF "/release"));
+    CHECK(is_used(0, SERVICE_ID, OpenAPI_mbs_delivery_method_SHARED, OpenAPI_trigger_type_LEAVE_MULTICAST));
+    CHECK(is_used(1, SERVICE_ID, OpenAPI_mbs_delivery_method_SHARED, OpenAPI_trigger_type__FINAL));
+    chf_answers(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+    end();
+    charging_off();
+}
+
+/* The counts that the CHF did not take go with the next request, and the MBS session goes on */
+static void test_charging_when_the_chf_fails(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    ogs_time_t wait = ogs_local_conf()->time.message.sbi.client_wait_duration;
+    ogs_sbi_client_cb_f late_cb = NULL;
+    void *late_cb_data = NULL;
+
+    charging_on(CHF);
+    requested(sess, JOIN, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    chf_answers(OGS_SBI_HTTP_STATUS_CREATED, CREATED);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+
+    /* no answer in time, and one that comes late */
+    ogs_local_conf()->time.message.sbi.client_wait_duration = ogs_time_from_msec(20);
+    requested(sess, LEAVE, SERVICE_ID);
+    CHECK(chf.count == 3 && used(0) && !used(1));
+    late_cb = chf.cb;
+    late_cb_data = chf.cb_data;
+    requested(sess, JOIN, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    CHECK(chf.count == 3);
+    ogs_msleep(40);
+    run_timers();
+    ogs_local_conf()->time.message.sbi.client_wait_duration = wait;
+    CHECK(chf.count == 4 && event_told() == OpenAPI_trigger_type_JOIN_MULTICAST);
+    CHECK(is_used(0, SERVICE_ID, OpenAPI_mbs_delivery_method_SHARED, OpenAPI_trigger_type_LEAVE_MULTICAST) && !used(1));
+
+    late_cb(OGS_ERROR, NULL, late_cb_data);
+    run_timers();
+    requested(sess, LEAVE, SERVICE_ID);
+    CHECK(chf.count == 4);
+
+    /* an error, with the next counts behind */
+    chf_answers(OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE, NULL);
+    CHECK(chf.count == 5 && used(0) && used(1) && !used(2));
+    CHECK(used(1) && used(0)->local_sequence_number < used(1)->local_sequence_number);
+
+    /* TS 32.291: the CHF does not know the charging session */
+    chf_answers(OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL);
+    requested(sess, JOIN, SERVICE_ID);
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_OK && smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    CHECK(chf.count == 5);
+    remove_pdu_session(sess);
+    CHECK(chf.count == 5);
+    end();
+    charging_off();
+}
+
+/* The multicast service goes on without charging, and the CHF is not asked again for the PDU session */
+static void test_charging_when_the_chf_refuses(void)
+{
+    int i;
+
+    for (i = 0; i < 4; i++) {
+        smf_sess_t *sess = pdu_session(1);
+        smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+        int count = 1;
+
+        charging_on(CHF);
+        chf.refuse_to_send = i == 2;
+        requested(sess, JOIN, SERVICE_ID);
+        CHECK(answer.status == OGS_SBI_HTTP_STATUS_OK && smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+        if (i == 0) {
+            chf_answers(OGS_SBI_HTTP_STATUS_FORBIDDEN, NULL);
+        } else if (i == 1) {
+            chf_answers(0, NULL);
+        } else if (i == 2) {
+            run_timers();
+            count = 0;
+        } else {
+            /* TS 32.291 V19.7.0 table 6.1.8-1: a CHF without 5MBS_CH does not know the events of multicast */
+            chf_answers(OGS_SBI_HTTP_STATUS_CREATED, CHF_RESPONSE(",\"supportedFeatures\":\"1\""));
+            CHECK(chf.count == 2 && sent_to(CHARGING_DATA_REF "/release") && !used(0));
+            chf_answers(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+            count = 2;
+        }
+        chf.refuse_to_send = false;
+        requested(sess, LEAVE, SERVICE_ID);
+        requested(sess, JOIN, SERVICE_ID);
+        CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+        remove_pdu_session(sess);
+        CHECK(chf.count == count);
+        end();
+        charging_off();
+    }
+}
+
+static int chf_notifies(const char *id, const char *type)
+{
+    char *body = ogs_msprintf("{\"notificationType\":\"%s\"}", type);
+    cJSON *item = cJSON_Parse(body);
+    ogs_sbi_message_t message;
+
+    ogs_assert(item);
+    memset(&message, 0, sizeof(message));
+    message.h.resource.component[1] = (char *)id;
+    message.ChargingNotifyRequest = OpenAPI_charging_notify_request_parseFromJSON(item);
+    ogs_assert(message.ChargingNotifyRequest);
+    forget_messages();
+    smf_pdu_charging_handle_notify(STREAM, &message);
+    OpenAPI_charging_notify_request_free(message.ChargingNotifyRequest);
+    cJSON_Delete(item);
+    ogs_free(body);
+    return answer.status;
+}
+
+/* TS 32.290 V19.5.0 clause 5.4.1: “The NF Service Consumer may receive a Charging Notify Request while not waiting for any Charging Data Response from the CHF. In this case the NF Service Consumer shall send a new Charging Data Request.”
+ *
+ * TS 32.290 V19.5.0 clause 5.4.4: “On reception of an abort notification, the NF consumer shall terminate the associated charging session by sending a Nchf_ConvergedCharging_Release.” */
+static void test_charging_after_a_notification_of_the_chf(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    char id[16] = "";
+
+    charging_on(CHF);
+    requested(sess, JOIN, SERVICE_ID);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+    ogs_cpystrn(id, strrchr(chf.data->notify_uri, '/') + 1, sizeof(id));
+    chf_answers(OGS_SBI_HTTP_STATUS_CREATED, CREATED);
+
+    /* while a request is on its way none is sent */
+    CHECK(chf_notifies(id, "REAUTHORIZATION") == OGS_SBI_HTTP_STATUS_NO_CONTENT && chf.count == 2);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+    CHECK(chf.count == 2);
+    CHECK(chf_notifies(id, "REAUTHORIZATION") == OGS_SBI_HTTP_STATUS_NO_CONTENT && chf.count == 3);
+    CHECK(event_told() == OpenAPI_trigger_type_FORCED_REAUTHORISATION);
+    CHECK(is_used(0, SERVICE_ID, OpenAPI_mbs_delivery_method_SHARED, OpenAPI_trigger_type_FORCED_REAUTHORISATION));
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+
+    CHECK(chf_notifies("999999", "ABORT_CHARGING") == OGS_SBI_HTTP_STATUS_NOT_FOUND && chf.count == 3);
+    CHECK(chf_notifies(id, "ABORT_CHARGING") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(chf.count == 4 && sent_to(CHARGING_DATA_REF "/release") && used(0) && !used(1));
+    /* what happens until the answer is not charged */
+    requested(sess, LEAVE, SERVICE_ID);
+    requested(sess, JOIN, SERVICE_ID);
+    chf_answers(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+    CHECK(chf.count == 4 && smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    CHECK(chf_notifies(id, "REAUTHORIZATION") == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+
+    remove_pdu_session(sess);
+    CHECK(chf.count == 4);
+    end();
+    charging_off();
+}
+
+/* Without the URI of the CHF it is discovered at the NRF; the other requests go where its Location says */
+static void test_charging_with_a_chf_of_the_nrf(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    ogs_sbi_message_t message;
+    cJSON *item = cJSON_Parse(CREATED);
+
+    ogs_assert(item);
+    mbs_session(SERVICE_ID);
+    charging_on(NULL);
+    requested(sess, JOIN, SERVICE_ID);
+    CHECK(chf.count == 1 && chf.discovered == 1);
+
+    memset(&message, 0, sizeof(message));
+    message.res_status = OGS_SBI_HTTP_STATUS_CREATED;
+    message.http.location = (char *)CHARGING_DATA_REF;
+    message.ChargingDataResponse = OpenAPI_charging_data_response_parseFromJSON(item);
+    smf_pdu_charging_create_answered(sess, &message);
+    OpenAPI_charging_data_response_free(message.ChargingDataResponse);
+    cJSON_Delete(item);
+    CHECK(chf.count == 2 && chf.discovered == 1 && sent_to(CHARGING_DATA_REF "/update"));
+    CHECK(event_told() == OpenAPI_trigger_type_JOIN_MULTICAST);
+    chf_answers(OGS_SBI_HTTP_STATUS_OK, CHF_RESPONSE(""));
+
+    remove_pdu_session(sess);
+    chf_answers(OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL);
+    end();
+    charging_off();
+}
+
+static void test_charging_configuration(void)
+{
+    smf_sess_t *sess = NULL;
+
+    CHECK(!smf_pdu_charging_configure(NULL, CHF));
+    CHECK(!smf_pdu_charging_configure("0", CHF));
+    CHECK(!smf_pdu_charging_configure("-1", CHF));
+    CHECK(!smf_pdu_charging_configure("2147483648", CHF));
+    CHECK(!smf_pdu_charging_configure("1x", CHF));
+    CHECK(!smf_pdu_charging_configure("1", "127.0.0.21:7777"));
+    CHECK(!smf_pdu_charging_configure("1", "http://"));
+    CHECK(!smf_pdu_charging_configure("1", CHF "/chf"));
+
+    /* off: nothing is sent */
+    chf.count = 0;
+    sess = pdu_session(1);
+    mbs_session(SERVICE_ID);
+    requested(sess, JOIN, SERVICE_ID);
+    CHECK(chf.count == 0 && !sess->pdu_charging);
+    remove_pdu_session(sess);
+    end();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -2733,6 +3310,15 @@ int main(void)
     test_subscription_of_another_amf_and_its_expiry();
     test_return_to_the_area_without_user_plane();
     test_without_the_policy_nothing_is_prepared();
+    test_charging_of_the_individual_delivery();
+    test_charging_of_a_change_of_delivery_method();
+    test_charging_of_two_mbs_sessions();
+    test_charging_with_the_triggers_of_the_chf();
+    test_charging_when_the_chf_fails();
+    test_charging_when_the_chf_refuses();
+    test_charging_after_a_notification_of_the_chf();
+    test_charging_with_a_chf_of_the_nrf();
+    test_charging_configuration();
 
     printf("smf-individual: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

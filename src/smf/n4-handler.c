@@ -354,12 +354,17 @@ void smf_5gc_n4_handle_session_modification_response(
     if (flags & OGS_PFCP_MODIFY_MBS_INDIVIDUAL) {
         uint32_t xid = xact->xid;
         bool accepted = rsp->cause.presence && rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+        int i;
 
         ogs_pfcp_xact_commit(xact);
         if (!sess) {
             ogs_error("No Context");
             return;
         }
+        for (i = 0; i < OGS_ARRAY_SIZE(rsp->usage_report); i++)
+            if (rsp->usage_report[i].presence && rsp->usage_report[i].urr_id.presence)
+                smf_mbs_individual_take_usage(sess, xid, rsp->usage_report[i].urr_id.u32,
+                        &rsp->usage_report[i].volume_measurement);
         if (accepted)
             smf_mbs_individual_take_n4_information(sess, rsp->mbs_session_n4_information);
         else
@@ -1230,7 +1235,7 @@ int smf_5gc_n4_handle_session_deletion_response(
         smf_sess_t *sess, ogs_sbi_stream_t *stream, int trigger,
         ogs_pfcp_session_deletion_response_t *rsp)
 {
-    int status = 0;
+    int status = 0, i;
 
     ogs_debug("Session Deletion Response [5gc]");
 
@@ -1240,6 +1245,10 @@ int smf_5gc_n4_handle_session_deletion_response(
     status = OGS_SBI_HTTP_STATUS_OK;
 
     ogs_assert(sess);
+
+    for (i = 0; i < OGS_ARRAY_SIZE(rsp->usage_report); i++)
+        if (rsp->usage_report[i].presence && rsp->usage_report[i].urr_id.presence)
+            smf_mbs_individual_take_usage(sess, 0, rsp->usage_report[i].urr_id.u32, &rsp->usage_report[i].volume_measurement);
 
     if (rsp->cause.presence) {
         if (rsp->cause.u8 != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
@@ -1897,6 +1906,8 @@ uint8_t smf_n4_handle_session_report_request(
             if (um_usage_report(sess, urr_id, &use_rep->volume_measurement,
                         use_rep->duration_measurement.presence ?
                             use_rep->duration_measurement.u32 : 0, false))
+                continue;
+            if (smf_mbs_individual_take_usage(sess, 0, urr_id, &use_rep->volume_measurement))
                 continue;
             if (!bearer || !bearer->urr || bearer->urr->id != urr_id)
                 continue;

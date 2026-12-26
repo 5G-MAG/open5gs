@@ -44,6 +44,7 @@
 #include "mbs-tmgi.h"
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
+#include "pdu-charging.h"
 #include "mbs-location.h"
 #include "gsm-handler.h"
 
@@ -486,6 +487,12 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
     case SMF_EVT_MBS_LOCATION_TIMER:
         smf_mbs_location_timer_expired(e->sess_id);
+        break;
+
+    case SMF_EVT_PDU_CHARGING:
+        smf_pdu_charging_answered(OGS_POINTER_TO_UINT(e->h.sbi.data), e->h.sbi.state, e->h.sbi.response);
+        if (e->h.sbi.response)
+            ogs_sbi_response_free(e->h.sbi.response);
         break;
 
     case SMF_EVT_MBS_PCF_TIMEOUT:
@@ -1043,6 +1050,19 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 SWITCH(sbi_message.h.method)
                 CASE(OGS_SBI_HTTP_METHOD_POST)
                     smf_mbs_chf_handle_notify(stream, &sbi_message);
+                    break;
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
+                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                END
+                break;
+            CASE(OGS_SBI_RESOURCE_NAME_PDU_SESSION_CHARGING_NOTIFY)
+                SWITCH(sbi_message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    smf_pdu_charging_handle_notify(stream, &sbi_message);
                     break;
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
@@ -1747,6 +1767,16 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                  * before receiving SBI message */
                 ogs_error("SBI transaction has already been removed [%d]",
                         sbi_xact_id);
+                break;
+            }
+
+            if (sbi_xact->state == SMF_NCHF_STATE_PDU_SESSION) {
+                sess = smf_sess_find_by_id(sbi_xact->sbi_object_id);
+                ogs_sbi_xact_remove(sbi_xact);
+                if (sess)
+                    smf_pdu_charging_create_answered(sess, &sbi_message);
+                else
+                    ogs_error("Session has already been removed");
                 break;
             }
 

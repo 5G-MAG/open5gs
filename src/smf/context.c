@@ -27,6 +27,7 @@
 #include "mbs-restore.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
+#include "pdu-charging.h"
 #include "mbs-pcf.h"
 #include "mbs-update.h"
 #include "mbs-join.h"
@@ -201,6 +202,7 @@ void smf_context_final(void)
     smf_tmgi_remove_all();
     smf_mbs_nrf_final();
     smf_mbs_upf_final();
+    smf_pdu_charging_final();
 
     if (self.nid) {
         ogs_free(self.nid);
@@ -1326,6 +1328,29 @@ int smf_context_parse_config(void)
                                 enabled ? enabled : "", transport ? transport : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsPduSessionCharging")) {
+                    ogs_yaml_iter_t pdu_charging_iter;
+                    const char *rating_group = NULL, *uri = NULL;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &pdu_charging_iter);
+                    while (ogs_yaml_iter_next(&pdu_charging_iter)) {
+                        const char *pdu_charging_key = ogs_yaml_iter_key(&pdu_charging_iter);
+                        ogs_assert(pdu_charging_key);
+                        if (!strcmp(pdu_charging_key, "ratingGroup")) {
+                            rating_group = ogs_yaml_iter_value(&pdu_charging_iter);
+                        } else if (!strcmp(pdu_charging_key, "uri")) {
+                            uri = ogs_yaml_iter_value(&pdu_charging_iter);
+                        } else {
+                            ogs_error("unknown key `smf.mbsPduSessionCharging.%s`", pdu_charging_key);
+                            return OGS_ERROR;
+                        }
+                    }
+                    if (!smf_pdu_charging_configure(rating_group, uri)) {
+                        ogs_error("`smf.mbsPduSessionCharging` [ratingGroup: %s, uri: %s] is not acceptable: ratingGroup is "
+                                "required, 1 to 2147483647, and uri is the http or https apiRoot of the CHF, without a path",
+                                rating_group ? rating_group : "", uri ? uri : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsCharging")) {
                     /* TS 29.244 V18.10.0 clause 5.34.2.5: MBS charging is optional ("the MB-SMF may request"). Off
                      * unless enabled is true; the volume threshold (octets) and the period (seconds) of the URR are
@@ -2298,6 +2323,7 @@ smf_sess_t *smf_sess_add_by_psi(smf_ue_t *smf_ue, uint8_t psi)
 
     /* Set Charging Id */
     sess->charging.id = sess->index;
+    sess->charging.start_time = ogs_time_now();
 
     memset(&e, 0, sizeof(e));
     e.sess_id = sess->id;
@@ -2613,6 +2639,7 @@ void smf_sess_remove(smf_sess_t *sess)
 
     /* TS 24.501 V19.8.0 clause 6.3.3.2: "the SMF shall consider the UE as removed from the associated multicast MBS sessions" */
     smf_mbs_leave_all(sess->id);
+    smf_pdu_charging_release(sess);
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
     smf_mbs_location_remove_all(sess);

@@ -26,6 +26,7 @@
 #include "mbs-location.h"
 #include "mbs-n19mb.h"
 #include "mbs-individual.h"
+#include "pdu-charging.h"
 
 /* A 5GC PDU session whose UPF and NG-RAN node are of this SMF.
  *
@@ -226,6 +227,7 @@ void smf_mbs_individual_update(smf_sess_t *sess)
         send_modification(sess);
     if (upf_lacks_something(sess))
         smf_5gc_pfcp_send_mbs_individual_request(sess);
+    smf_pdu_charging_update(sess);
     smf_mbs_assoc_clean(sess);
 }
 
@@ -706,6 +708,7 @@ ogs_pkbuf_t *smf_mbs_individual_build_n4_request(uint8_t type, smf_sess_t *sess,
             req->remove_urr[num_of_remove].presence = 1;
             req->remove_urr[num_of_remove].urr_id.presence = 1;
             req->remove_urr[num_of_remove].urr_id.u32 = flow->urr->id;
+            smf_pdu_charging_urr_removed(sess, &assoc->tmgi, flow->urr->id, xact->xid);
             num_of_remove++;
         }
     }
@@ -806,11 +809,44 @@ void smf_mbs_individual_restore_n4(smf_sess_t *sess, ogs_pfcp_tlv_mbs_session_n4
     }
 }
 
+bool smf_mbs_individual_take_usage(smf_sess_t *sess, uint32_t xid, uint32_t urr_id, ogs_tlv_octet_t *volume_measurement)
+{
+    smf_mbs_assoc_t *assoc = NULL;
+    ogs_pfcp_volume_measurement_t volume;
+    uint64_t octets = 0;
+
+    ogs_assert(sess);
+    ogs_assert(volume_measurement);
+
+    memset(&volume, 0, sizeof(volume));
+    if (volume_measurement->len && ogs_pfcp_parse_volume_measurement(&volume, volume_measurement) != volume_measurement->len) {
+        ogs_error("[%d] Invalid Volume Measurement of the URR [%d]", sess->psi, urr_id);
+        return false;
+    }
+    octets = volume.dlvol ? volume.downlink_volume : 0;
+
+    ogs_list_for_each(&sess->mbs_assoc_list, assoc) {
+        smf_mbs_assoc_flow_t *flow = NULL;
+
+        ogs_list_for_each(&assoc->flow_list, flow)
+            if (flow->urr && flow->urr->id == urr_id) {
+                ogs_debug("[%d] %llu octets of the MBS session [%s] over the QoS flow [%d]", sess->psi,
+                        (unsigned long long)octets, assoc->tmgi.mbs_service_id, flow->qfi);
+                smf_pdu_charging_take_volume(sess, &assoc->tmgi, 0, 0, octets);
+                return true;
+            }
+    }
+    smf_pdu_charging_take_volume(sess, NULL, urr_id, xid, octets);
+    return false;
+}
+
 void smf_mbs_individual_n4_answered(smf_sess_t *sess, uint32_t xid, bool accepted)
 {
     smf_mbs_assoc_t *assoc = NULL;
 
     ogs_assert(sess);
+
+    smf_pdu_charging_n4_answered(sess, xid);
 
     ogs_list_for_each(&sess->mbs_assoc_list, assoc) {
         smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find_by_id(assoc->mbs_sess_id);
@@ -830,6 +866,7 @@ void smf_mbs_individual_n4_answered(smf_sess_t *sess, uint32_t xid, bool accepte
                 flow->refused_by_upf = true;
         }
     }
+    smf_pdu_charging_update(sess);
 }
 
 void smf_mbs_individual_take_n4_information(smf_sess_t *sess, ogs_pfcp_tlv_mbs_session_n4_information_t *message)

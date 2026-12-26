@@ -191,6 +191,8 @@ extern "C" {
 /* This MB-SMF's own callback resource for the Nchf_ConvergedCharging_Notify of the CHF (TS 32.291 V19.7.0 clause 6.1.5.2:
  * the {notifyUri} is the consumer's own), named like OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY */
 #define OGS_SBI_RESOURCE_NAME_MBS_CHARGING_NOTIFY   "mbs-charging-notify"
+/* The same of an SMF, for the charging of a PDU session */
+#define OGS_SBI_RESOURCE_NAME_PDU_SESSION_CHARGING_NOTIFY "pdu-session-charging-notify"
 #define OGS_SBI_RESOURCE_NAME_N2_MESSAGES           "n2-messages"
 /* This SMF's own callback resource for Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 cl.5.6.2.5) --
  * the notifyUri is caller-defined (this SMF's own choice, per namf-build.c), named to match

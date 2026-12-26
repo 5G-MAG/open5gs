@@ -105,6 +105,10 @@ bool smf_sbi_send_request(
 #define SMF_SDM_STATE_MBS_FETCH                     \
     (SMF_SDM_STATE_BASE + 0x01U)     /* 0x51 */
 
+/* The Nchf_ConvergedCharging_Create of a PDU session (pdu-charging.h); those of an MBS session have the values of
+ * smf_mbs_chf_op_e */
+#define SMF_NCHF_STATE_PDU_SESSION  0x60U
+
 /* HR variants for SMF_UECM */
 #define SMF_UECM_STATE_REGISTERED_HR                \
     (SMF_UECM_STATE_REGISTERED | SMF_STATE_HR)      /* 0xC1 */

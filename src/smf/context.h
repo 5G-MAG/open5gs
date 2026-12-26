@@ -874,7 +874,9 @@ typedef struct smf_sess_s {
     /* Charging */
     struct {
         uint32_t id;
+        ogs_time_t start_time;
     } charging;
+    struct smf_pdu_charging_s *pdu_charging;    /* at the CHF, of the multicast MBS sessions (pdu-charging.h) */
 
     /* AAA Node Identifier */
     struct {

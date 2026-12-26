@@ -4077,6 +4077,7 @@ static int parse_json(ogs_sbi_message_t *message,
                 break;
 
             CASE(OGS_SBI_RESOURCE_NAME_MBS_CHARGING_NOTIFY)
+            CASE(OGS_SBI_RESOURCE_NAME_PDU_SESSION_CHARGING_NOTIFY)
                 /* TS 32.291 V19.7.0 clause 6.1.5.2.3.1: the POST of the CHF to the notification URI carries a
                  * ChargingNotifyRequest */
                 if (message->res_status == 0) {

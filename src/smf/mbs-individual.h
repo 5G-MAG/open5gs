@@ -85,6 +85,9 @@ ogs_pkbuf_t *smf_mbs_individual_build_n4_request(uint8_t type, smf_sess_t *sess,
  * of the UPF). \p control holds what \p message refers to: OGS_PFCP_MAX_MBS_SESSION_N4 elements. */
 void smf_mbs_individual_restore_n4(smf_sess_t *sess, ogs_pfcp_tlv_mbs_session_n4_control_information_t *message,
         ogs_pfcp_mbs_n4_control_information_t *control);
+/* A Usage Report of the UPF about the URR \p urr_id: \p xid is the request that it answers, 0 for none. Returns false when the URR
+ * is not of 5GC Individual MBS traffic delivery. */
+bool smf_mbs_individual_take_usage(smf_sess_t *sess, uint32_t xid, uint32_t urr_id, ogs_tlv_octet_t *volume_measurement);
 /* The request \p xid is answered: \p accepted, or refused, or without answer. smf_mbs_individual_update() goes on. */
 void smf_mbs_individual_n4_answered(smf_sess_t *sess, uint32_t xid, bool accepted);
 /* The MBS Session N4 Information of a PFCP Session Establishment, Modification or Deletion Response */

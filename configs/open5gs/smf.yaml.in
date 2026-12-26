@@ -66,6 +66,13 @@ smf:
 #  # rejected with a back-off timer (an option of TS 23.247 clause 7.2.1.3). When absent every join before the start time is
 #  # accepted, with the start time.
 #  mbsJoinAhead: 3600
+#  # PDU session charging of the multicast MBS sessions that a UE joins (TS 32.255 clause 5.2.2.24): the SMF tells the CHF of the
+#  # joins, the leaves and the changes of delivery method, and of the volume of 5GC Individual MBS traffic delivery. Off when
+#  # absent. ratingGroup (1 to 2147483647) is that of the used units, and is required. uri is the apiRoot of the CHF, which is
+#  # discovered at the NRF when it is absent; it has no path.
+#  mbsPduSessionCharging:
+#    ratingGroup: 200
+#    uri: http://127.0.0.21:7777
 #  # MBS charging (TS 29.244 clause 5.34.2.5, "MBS charging is optional"): with enabled, the MB-SMF provisions a URR for
 #  # the volume of MBS data of each MBS session in an MB-UPF that sets the MBSCH feature (volume measurement only, no
 #  # quota). Off when absent. volumeThreshold (octets of MBS data) and period (seconds) are the reporting triggers
