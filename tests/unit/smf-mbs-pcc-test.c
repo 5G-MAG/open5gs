@@ -569,6 +569,21 @@ static void test_another_pcf_serves_the_session(void)
     forget_sent();
 }
 
+/* The NF that was selected for a service of the session is kept in the session, and goes with it */
+static void test_nothing_is_left_of_a_session(void)
+{
+    size_t blocks[2];
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        create_session(DECISION("\"authMbsSessAmbr\":\"5 Mbps\""));
+        session_established();
+        release_session();
+        blocks[i] = talloc_total_blocks(__ogs_talloc_core);
+    }
+    CHECK(blocks[0] == blocks[1]);
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -590,6 +605,7 @@ int main(void)
     test_a_failure_of_the_decision();
     test_charging_data();
     test_another_pcf_serves_the_session();
+    test_nothing_is_left_of_a_session();
 
     printf("smf-mbs-pcc: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
