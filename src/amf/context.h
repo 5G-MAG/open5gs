@@ -146,6 +146,12 @@ typedef struct amf_context_s {
 #define AMF_MAX_ARP_PRIORITY_LEVEL 15
     uint8_t         mbs_paging_priority[AMF_MAX_ARP_PRIORITY_LEVEL + 1];
 
+    /* amf.mbsr: Mobile Base Station Relays (TS 23.501 V19.9.0 clause 5.35A) */
+    struct {
+        bool        supported;              /* told to the NG-RAN nodes; false unless configured */
+        bool        reject_unauthorized;    /* the PLMN does not let one that is not authorized register, as a UE */
+    } mbsr;
+
     /* Generator for unique identification */
     uint64_t        amf_ue_ngap_id; /* amf_ue_ngap_id generator */
 
@@ -275,6 +281,7 @@ struct ran_ue_s {
      initial_context_setup_response_received == true)
     bool            initial_context_setup_response_received;
     bool            ue_ambr_sent;
+    bool            mobile_iab;     /* Mobile IAB Node Indication of the NG-RAN node */
     /* The 5G-TMSI of the Core Network Assistance Information for RRC
      * INACTIVE given to the NG-RAN node, if given */
     bool            cn_assist_info_sent;
@@ -634,6 +641,12 @@ struct amf_ue_s {
      * table 6.1.6.2.4-1); NULL if it has none. It is given to the NG-RAN node in the QMC Configuration Information
      * IE (see qmc.h). */
     OpenAPI_qmc_config_info_t *qmc_config_info;
+
+    struct {
+        OpenAPI_mbsr_operation_allowed_t *subscription; /* or NULL */
+        bool registered;            /* with the mobile IAB-indication, in an AMF that supports it */
+        bool authorized;            /* as last told to the UE and to the NG-RAN */
+    } mbsr;
 
     uint64_t        am_policy_control_features; /* SBI Features */
 

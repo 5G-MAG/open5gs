@@ -75,6 +75,24 @@ static void ngap_build_plmn_support_list(NGAP_PLMNSupportList_t *PLMNSupportList
     }
 }
 
+/* The Mobile IAB Authorized IE of an MBSR (TS 38.413 V19.4.0 clause 9.3.1.259), in a message to the node of its UE. \p
+ * __iES is the type of the IEs of the message. */
+#define ADD_MOBILE_IAB_AUTHORIZED(__pROTOCOL_IES, __iES, __aMF) \
+    do { \
+        if ((__aMF)->mbsr.registered) { \
+            __iES##_t *__ie = CALLOC(1, sizeof(*__ie)); \
+            ogs_assert(__ie); \
+            ASN_SEQUENCE_ADD(__pROTOCOL_IES, __ie); \
+            __ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_Authorized; \
+            __ie->criticality = NGAP_Criticality_ignore; \
+            __ie->value.present = __iES##__value_PR_MobileIAB_Authorized; \
+            __ie->value.choice.MobileIAB_Authorized = CALLOC(1, sizeof(NGAP_MobileIAB_Authorized_t)); \
+            ogs_assert(__ie->value.choice.MobileIAB_Authorized); \
+            *__ie->value.choice.MobileIAB_Authorized = (__aMF)->mbsr.authorized ? \
+                NGAP_MobileIAB_Authorized_authorized : NGAP_MobileIAB_Authorized_not_authorized; \
+        } \
+    } while(0)
+
 ogs_pkbuf_t *ngap_build_ng_setup_response(void)
 {
     int i;
@@ -198,6 +216,21 @@ ogs_pkbuf_t *ngap_build_ng_setup_response(void)
     *RelativeAMFCapacity = amf_self()->relative_capacity;
 
     ngap_build_plmn_support_list(PLMNSupportList);
+
+    /* TS 38.413 V19.4.0 clause 8.7.1.2: "If the AMF supports mobile IAB, the AMF shall include the Mobile IAB Supported
+     * IE in the NG SETUP RESPONSE message." */
+    if (amf_self()->mbsr.supported) {
+        ie = CALLOC(1, sizeof(NGAP_NGSetupResponseIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(NGSetupResponse->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_Supported;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_NGSetupResponseIEs__value_PR_MobileIAB_Supported;
+        ie->value.choice.MobileIAB_Supported = CALLOC(1, sizeof(NGAP_MobileIAB_Supported_t));
+        ogs_assert(ie->value.choice.MobileIAB_Supported);
+        *ie->value.choice.MobileIAB_Supported = NGAP_MobileIAB_Supported_true;
+    }
 
     return ogs_ngap_encode(&pdu);
 }
@@ -435,7 +468,7 @@ ogs_pkbuf_t *ngap_build_ran_configuration_update_failure(
 
 ogs_pkbuf_t *ngap_build_downlink_nas_transport(
     ran_ue_t *ran_ue, amf_ue_t *amf_ue,
-    ogs_pkbuf_t *gmmbuf, bool ue_ambr, bool allowed_nssai)
+    ogs_pkbuf_t *gmmbuf, bool ue_ambr, bool allowed_nssai, bool mobile_iab_authorized)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
@@ -597,6 +630,9 @@ ogs_pkbuf_t *ngap_build_downlink_nas_transport(
             ASN_SEQUENCE_ADD(&AllowedNSSAI->list, NGAP_AllowedNSSAI_Item);
         }
     }
+
+    if (mobile_iab_authorized)
+        ADD_MOBILE_IAB_AUTHORIZED(DownlinkNASTransport->protocolIEs, NGAP_DownlinkNASTransport_IEs, amf_ue);
 
     return ogs_ngap_encode(&pdu);
 }
@@ -1153,6 +1189,7 @@ ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
     ngap_add_cn_assist_info_for_inactive(
             InitialContextSetupRequest, ran_ue, amf_ue);
     ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
+    ADD_MOBILE_IAB_AUTHORIZED(InitialContextSetupRequest->protocolIEs, NGAP_InitialContextSetupRequestIEs, amf_ue);
 
     return ogs_ngap_encode(&pdu);
 }
@@ -1513,6 +1550,69 @@ ogs_pkbuf_t *ngap_build_ue_context_modification_request_cn_assist(
     return ogs_ngap_encode(&pdu);
 }
 
+ogs_pkbuf_t *ngap_build_ue_context_modification_request_mobile_iab(amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = NULL;
+
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_InitiatingMessage_t *initiatingMessage = NULL;
+    NGAP_UEContextModificationRequest_t *UEContextModificationRequest = NULL;
+
+    NGAP_UEContextModificationRequestIEs_t *ie = NULL;
+    NGAP_AMF_UE_NGAP_ID_t *AMF_UE_NGAP_ID = NULL;
+    NGAP_RAN_UE_NGAP_ID_t *RAN_UE_NGAP_ID = NULL;
+
+    ogs_assert(amf_ue);
+    ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ogs_assert(ran_ue);
+
+    ogs_debug("UEContextModificationRequest(Mobile IAB)");
+
+    memset(&pdu, 0, sizeof (NGAP_NGAP_PDU_t));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(NGAP_InitiatingMessage_t));
+
+    initiatingMessage = pdu.choice.initiatingMessage;
+    initiatingMessage->procedureCode = NGAP_ProcedureCode_id_UEContextModification;
+    initiatingMessage->criticality = NGAP_Criticality_reject;
+    initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_UEContextModificationRequest;
+
+    UEContextModificationRequest = CALLOC(1, sizeof(*UEContextModificationRequest));
+    ogs_assert(UEContextModificationRequest);
+    initiatingMessage->value.choice.UEContextModificationRequest = UEContextModificationRequest;
+
+    UEContextModificationRequest->protocolIEs =
+        ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_UEContextModificationRequest);
+    ogs_assert(UEContextModificationRequest->protocolIEs);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_AMF_UE_NGAP_ID;
+    AMF_UE_NGAP_ID = CALLOC(1, sizeof(*AMF_UE_NGAP_ID));
+    ogs_assert(AMF_UE_NGAP_ID);
+    ie->value.choice.AMF_UE_NGAP_ID = AMF_UE_NGAP_ID;
+    asn_uint642INTEGER(AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+
+    ie = CALLOC(1, sizeof(NGAP_UEContextModificationRequestIEs_t));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(UEContextModificationRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_UEContextModificationRequestIEs__value_PR_RAN_UE_NGAP_ID;
+    RAN_UE_NGAP_ID = CALLOC(1, sizeof(*RAN_UE_NGAP_ID));
+    ogs_assert(RAN_UE_NGAP_ID);
+    ie->value.choice.RAN_UE_NGAP_ID = RAN_UE_NGAP_ID;
+    *RAN_UE_NGAP_ID = ran_ue->ran_ue_ngap_id;
+
+    ADD_MOBILE_IAB_AUTHORIZED(
+            UEContextModificationRequest->protocolIEs, NGAP_UEContextModificationRequestIEs, amf_ue);
+
+    return ogs_ngap_encode(&pdu);
+}
+
 ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
         ran_ue_t *ran_ue, amf_sess_t *sess,
         ogs_pkbuf_t *gmmbuf, ogs_pkbuf_t *n2smbuf)
@@ -1855,6 +1955,7 @@ ogs_pkbuf_t *ngap_sess_build_initial_context_setup_request(
     ngap_add_cn_assist_info_for_inactive(
             InitialContextSetupRequest, ran_ue, amf_ue);
     ngap_add_qmc_config_info(InitialContextSetupRequest, amf_ue);
+    ADD_MOBILE_IAB_AUTHORIZED(InitialContextSetupRequest->protocolIEs, NGAP_InitialContextSetupRequestIEs, amf_ue);
 
     return ogs_ngap_encode(&pdu);
 }
@@ -2952,6 +3053,8 @@ ogs_pkbuf_t *ngap_build_path_switch_ack(amf_ue_t *amf_ue)
             CoreNetworkAssistanceInformationForInactive;
     }
 
+    ADD_MOBILE_IAB_AUTHORIZED(PathSwitchRequestAcknowledge->protocolIEs, NGAP_PathSwitchRequestAcknowledgeIEs, amf_ue);
+
     return ogs_ngap_encode(&pdu);
 }
 
@@ -3312,6 +3415,8 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
             &GUAMI->aMFSetID);
     ogs_ngap_uint8_to_AMFPointer(ogs_amf_pointer(&amf_ue->guami->amf_id),
             &GUAMI->aMFPointer);
+
+    ADD_MOBILE_IAB_AUTHORIZED(HandoverRequest->protocolIEs, NGAP_HandoverRequestIEs, amf_ue);
 
     return ogs_ngap_encode(&pdu);
 }

@@ -22,6 +22,7 @@
 #include "gmm-build.h"
 #include "nas-path.h"
 #include "sbi-path.h"
+#include "mbsr.h"
 
 int nas_5gs_send_to_gnb(amf_ue_t *amf_ue, ogs_pkbuf_t *pkbuf)
 {
@@ -58,7 +59,7 @@ int nas_5gs_send_to_downlink_nas_transport(
     ogs_assert(pkbuf);
 
     ngapbuf = ngap_build_downlink_nas_transport(
-            ran_ue, amf_ue, pkbuf, false, false);
+            ran_ue, amf_ue, pkbuf, false, false, false);
     if (!ngapbuf) {
         ogs_error("ngap_build_downlink_nas_transport() failed");
         return OGS_ERROR;
@@ -107,6 +108,7 @@ int nas_5gs_send_registration_accept(amf_ue_t *amf_ue)
         if (amf_ue->t3550.pkbuf) {
             gmmbuf = amf_ue->t3550.pkbuf;
         } else {
+            amf_mbsr_authorize(amf_ue);
             gmmbuf = gmm_build_registration_accept(amf_ue);
             if (!gmmbuf) {
                 ogs_error("gmm_build_registration_accept() failed");
@@ -123,6 +125,7 @@ int nas_5gs_send_registration_accept(amf_ue_t *amf_ue)
         ogs_timer_start(amf_ue->t3550.timer,
                 amf_timer_cfg(AMF_TIMER_T3550)->duration);
     } else {
+        amf_mbsr_authorize(amf_ue);
         gmmbuf = gmm_build_registration_accept(amf_ue);
         if (!gmmbuf) {
             ogs_error("gmm_build_registration_accept() failed");
@@ -174,9 +177,15 @@ int nas_5gs_send_registration_accept(amf_ue_t *amf_ue)
 
             rv = nas_5gs_send_to_gnb(amf_ue, ngapbuf);
             ogs_expect(rv == OGS_OK);
+
+            /* that message does not have the authorization of an MBSR */
+            if (amf_ue->mbsr.registered) {
+                rv = ngap_send_ue_context_modification_mobile_iab(amf_ue);
+                ogs_expect(rv == OGS_OK);
+            }
         } else {
             ngapbuf = ngap_build_downlink_nas_transport(
-                    ran_ue, amf_ue, gmmbuf, true, true);
+                    ran_ue, amf_ue, gmmbuf, true, true, true);
             if (!ngapbuf) {
                 ogs_error("ngap_build_downlink_nas_transport() failed");
                 return OGS_ERROR;
@@ -864,7 +873,7 @@ int nas_send_pdu_session_release_command(amf_sess_t *sess,
     } else if (gmmbuf) {
         ogs_pkbuf_free(n2smbuf);
         ngapbuf = ngap_build_downlink_nas_transport(
-                ran_ue, amf_ue, gmmbuf, false, false);
+                ran_ue, amf_ue, gmmbuf, false, false, false);
         if (!ngapbuf) {
             ogs_error("ngap_build_downlink_nas_transport() failed");
             return OGS_ERROR;

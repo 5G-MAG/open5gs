@@ -67,6 +67,7 @@ int ngap_send_ran_ue_context_release_command(
 int ngap_send_paging(amf_ue_t *amf_ue);
 int ngap_send_paging_to_gnb(amf_gnb_t *gnb, amf_ue_t *amf_ue, const ogs_5gs_tai_t *tai, int num_of_tai, int priority);
 int ngap_send_ue_context_modification_cn_assist(amf_ue_t *amf_ue);
+int ngap_send_ue_context_modification_mobile_iab(amf_ue_t *amf_ue);
 
 int ngap_send_downlink_ran_configuration_transfer(
         amf_gnb_t *target_gnb, NGAP_SONConfigurationTransfer_t *transfer);

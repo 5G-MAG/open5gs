@@ -335,3 +335,11 @@ amf:
 #    paging_priority:
 #      1: 1
 #      2: 2
+#
+#  o Mobile Base Station Relays, UEs with a mobile IAB-node (TS 23.501 clause 5.35A). The AMF authorizes them by their
+#    subscription: mbsrOperationAllowed, with the locations and the times where it applies
+#    supported: the AMF tells the NG-RAN that it supports the mobile IAB (default: false)
+#    unauthorized: `accept` registers one that is not authorized as a UE, and `reject` does not (default: accept)
+#  mbsr:
+#    supported: true
+#    unauthorized: accept

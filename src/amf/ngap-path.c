@@ -584,6 +584,20 @@ int ngap_send_ue_context_modification_cn_assist(amf_ue_t *amf_ue)
     return ngap_send_to_ran_ue(ran_ue_find_by_id(amf_ue->ran_ue_id), ngapbuf);
 }
 
+int ngap_send_ue_context_modification_mobile_iab(amf_ue_t *amf_ue)
+{
+    ogs_pkbuf_t *ngapbuf = NULL;
+
+    ogs_assert(amf_ue);
+    ngapbuf = ngap_build_ue_context_modification_request_mobile_iab(amf_ue);
+    if (!ngapbuf) {
+        ogs_error("ngap_build_ue_context_modification_request_mobile_iab() failed");
+        return OGS_ERROR;
+    }
+
+    return ngap_send_to_ran_ue(ran_ue_find_by_id(amf_ue->ran_ue_id), ngapbuf);
+}
+
 int ngap_send_downlink_ran_configuration_transfer(
         amf_gnb_t *target_gnb, NGAP_SONConfigurationTransfer_t *transfer)
 {

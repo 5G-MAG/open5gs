@@ -21,6 +21,7 @@
 
 #include "sbi-path.h"
 #include "nas-path.h"
+#include "mbsr.h"
 
 int amf_nudm_sdm_handle_provisioned(
         amf_ue_t *amf_ue, int state, ogs_sbi_message_t *recvmsg)
@@ -210,6 +211,13 @@ int amf_nudm_sdm_handle_provisioned(
                 if (!amf_ue->qmc_config_info)
                     ogs_error("[%s] Cannot keep the QMC job", amf_ue->supi);
             }
+
+            if (amf_ue->mbsr.subscription)
+                OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.subscription);
+            amf_ue->mbsr.subscription = NULL;
+            if (recvmsg->AccessAndMobilitySubscriptionData->mbsr_operation_allowed)
+                amf_ue->mbsr.subscription = OpenAPI_mbsr_operation_allowed_copy(
+                        NULL, recvmsg->AccessAndMobilitySubscriptionData->mbsr_operation_allowed);
         }
 
         if (amf_update_allowed_nssai(amf_ue) == false) {
@@ -227,6 +235,15 @@ int amf_nudm_sdm_handle_provisioned(
             r = nas_5gs_send_gmm_reject(
                     ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue,
                     OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED);
+            ogs_expect(r == OGS_OK);
+            ogs_assert(r != OGS_ERROR);
+            return OGS_ERROR;
+        }
+
+        if (amf_mbsr_registration_refused(amf_ue)) {
+            ogs_error("[%s] Registration rejected: not authorized to operate as MBSR", amf_ue->supi);
+            r = nas_5gs_send_gmm_reject(
+                    ran_ue_find_by_id(amf_ue->ran_ue_id), amf_ue, AMF_MBSR_REJECT_CAUSE);
             ogs_expect(r == OGS_OK);
             ogs_assert(r != OGS_ERROR);
             return OGS_ERROR;

@@ -22,6 +22,7 @@
 #include "namf-evts.h"
 #include "nmbsmf-build.h"
 #include "sbi-path.h"
+#include "mbsr.h"
 
 static amf_context_t self;
 
@@ -860,6 +861,30 @@ static int parse_mbs_paging_priority(ogs_yaml_iter_t *parent)
     return OGS_OK;
 }
 
+static int parse_mbsr(ogs_yaml_iter_t *parent)
+{
+    ogs_yaml_iter_t iter;
+
+    ogs_yaml_iter_recurse(parent, &iter);
+    while (ogs_yaml_iter_next(&iter)) {
+        const char *key = ogs_yaml_iter_key(&iter), *v = ogs_yaml_iter_value(&iter);
+
+        ogs_assert(key);
+        if (!strcmp(key, "supported")) {
+            self.mbsr.supported = ogs_yaml_iter_bool(&iter);
+        } else if (!strcmp(key, "unauthorized")) {
+            if (!v || (strcmp(v, "accept") && strcmp(v, "reject"))) {
+                ogs_error("Invalid amf.mbsr.unauthorized `%s` in '%s': `accept` or `reject`", v ? v : "", ogs_app()->file);
+                return OGS_ERROR;
+            }
+            self.mbsr.reject_unauthorized = !strcmp(v, "reject");
+        } else
+            ogs_warn("unknown key `%s`", key);
+    }
+
+    return OGS_OK;
+}
+
 int amf_context_parse_config(void)
 {
     int rv;
@@ -930,6 +955,9 @@ int amf_context_parse_config(void)
                         } else
                             ogs_warn("unknown key `%s`", mbs_key);
                     }
+                } else if (!strcmp(amf_key, "mbsr")) {
+                    if (parse_mbsr(&amf_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(amf_key, "ngap")) {
                     ogs_yaml_iter_t ngap_iter;
                     ogs_yaml_iter_recurse(&amf_iter, &ngap_iter);
@@ -2438,6 +2466,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     OpenAPI_list_free(amf_ue->to_release_session_list);
     if (amf_ue->qmc_config_info)
         OpenAPI_qmc_config_info_free(amf_ue->qmc_config_info);
+    if (amf_ue->mbsr.subscription)
+        OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.subscription);
 
     /* Remove all session context */
     amf_sess_remove_all(amf_ue);
@@ -3528,7 +3558,7 @@ int amf_registration_area_tai(amf_ue_t *amf_ue, ogs_5gs_tai_t *tai, int max)
     for (i = 0; i < self.served_tai[index].list2.num && num < max; i++)
         tai[num++] = self.served_tai[index].list2.tai[i];
 
-    return num;
+    return amf_mbsr_registration_area(amf_ue, tai, num);
 }
 
 bool amf_gnb_supports_tai(const amf_gnb_t *gnb, const ogs_5gs_tai_t *tai, int num_of_tai)

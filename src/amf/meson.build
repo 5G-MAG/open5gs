@@ -48,6 +48,7 @@ libamf_sources = files('''
     namf-evts.c
     group-paging.c
     location-reporting.c
+    mbsr.c
     namf-oam.c
     sbi-path.c
 

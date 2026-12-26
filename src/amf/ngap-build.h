@@ -38,13 +38,15 @@ ogs_pkbuf_t *ngap_build_ran_configuration_update_failure(
 
 ogs_pkbuf_t *ngap_build_downlink_nas_transport(
     ran_ue_t *ran_ue, amf_ue_t *amf_ue,
-    ogs_pkbuf_t *gmmbuf, bool ue_ambr, bool allowed_nssai);
+    ogs_pkbuf_t *gmmbuf, bool ue_ambr, bool allowed_nssai, bool mobile_iab_authorized);
 
 ogs_pkbuf_t *ngap_ue_build_initial_context_setup_request(
     amf_ue_t *amf_ue, ogs_pkbuf_t *gmmbuf);
 ogs_pkbuf_t *ngap_build_ue_context_modification_request(amf_ue_t *amf_ue);
 ogs_pkbuf_t *ngap_build_ue_context_modification_request_cn_assist(
         amf_ue_t *amf_ue);
+/* With the authorization of an MBSR */
+ogs_pkbuf_t *ngap_build_ue_context_modification_request_mobile_iab(amf_ue_t *amf_ue);
 /* A UE CONTEXT MODIFICATION REQUEST with only the QMC IEs: the QMC Configuration Information of the job of the UE if
  * \p configure, and the QMC Deactivation of \p old_reference (six octets) if it is not NULL. NULL, nothing to send, if
  * neither can be built. */

@@ -708,6 +708,7 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
     NGAP_UserLocationInformationNR_t *UserLocationInformationNR = NULL;
     NGAP_FiveG_S_TMSI_t *FiveG_S_TMSI = NULL;
     NGAP_UEContextRequest_t *UEContextRequest = NULL;
+    bool mobile_iab = false;
 
     ogs_assert(gnb);
     ogs_assert(gnb->sctp.sock);
@@ -737,6 +738,9 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
             break;
         case NGAP_ProtocolIE_ID_id_UEContextRequest:
             UEContextRequest = ie->value.choice.UEContextRequest;
+            break;
+        case NGAP_ProtocolIE_ID_id_MobileIABNodeIndication:
+            mobile_iab = true;
             break;
         default:
             break;
@@ -932,6 +936,10 @@ void ngap_handle_initial_ue_message(amf_gnb_t *gnb, ogs_ngap_message_t *message)
             "TAC[%d] CellID[0x%llx]",
         (long long)ran_ue->ran_ue_ngap_id, (long long)ran_ue->amf_ue_ngap_id,
         ran_ue->saved.nr_tai.tac.v, (long long)ran_ue->saved.nr_cgi.cell_id);
+
+    /* TS 38.413 V19.4.0 clause 8.6.1.2: "If the Mobile IAB Node Indication IE is included in the INITIAL UE MESSAGE
+     * message, the AMF shall consider that the message is related to a mobile IAB-node." */
+    ran_ue->mobile_iab = mobile_iab;
 
     if (UEContextRequest) {
         if (*UEContextRequest == NGAP_UEContextRequest_requested) {
@@ -3863,6 +3871,7 @@ void ngap_handle_handover_required(
             source_ue->initial_context_setup_response_received;
 
     target_ue->psimask.activated = source_ue->psimask.activated;
+    target_ue->mobile_iab = source_ue->mobile_iab;
 
     ogs_debug("    Target : RAN_UE_NGAP_ID[%lld] AMF_UE_NGAP_ID[%lld] ",
         (long long)target_ue->ran_ue_ngap_id,

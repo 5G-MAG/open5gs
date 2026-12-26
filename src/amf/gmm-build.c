@@ -26,6 +26,7 @@
 
 static uint16_t get_pdu_session_status(amf_ue_t *amf_ue);
 static uint16_t get_pdu_session_reactivation_result(amf_ue_t *amf_ue);
+static void build_mbsr_tai_list(ogs_nas_5gs_tracking_area_identity_list_t *tai_list, amf_ue_t *amf_ue);
 
 ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
 {
@@ -98,11 +99,22 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
     ogs_assert(served_tai_index >= 0 &&
             served_tai_index < OGS_MAX_NUM_OF_SUPPORTED_TA);
 
-    ogs_assert(OGS_OK ==
-        ogs_nas_5gs_tai_list_build(&registration_accept->tai_list,
-            &amf_self()->served_tai[served_tai_index].list0,
-            &amf_self()->served_tai[served_tai_index].list1,
-            &amf_self()->served_tai[served_tai_index].list2));
+    if (amf_ue->mbsr.registered) {
+        build_mbsr_tai_list(&registration_accept->tai_list, amf_ue);
+
+        /* TS 24.501 V19.8.0 clause 5.5.1.2.4: "the AMF shall include the Feature authorization indication IE in the
+         * REGISTRATION ACCEPT message", for an authorized MBSR and for one that is not */
+        registration_accept->presencemask |= OGS_NAS_5GS_REGISTRATION_ACCEPT_FEATURE_AUTHORIZATION_INDICATION_PRESENT;
+        registration_accept->feature_authorization_indication.length = 1;
+        registration_accept->feature_authorization_indication.mbsrai =
+            amf_ue->mbsr.authorized ? OGS_NAS_MBSR_AUTHORIZED : OGS_NAS_MBSR_NOT_AUTHORIZED;
+    } else {
+        ogs_assert(OGS_OK ==
+            ogs_nas_5gs_tai_list_build(&registration_accept->tai_list,
+                &amf_self()->served_tai[served_tai_index].list0,
+                &amf_self()->served_tai[served_tai_index].list1,
+                &amf_self()->served_tai[served_tai_index].list2));
+    }
 
     /* Set Allowed NSSAI */
     ogs_assert(amf_ue->allowed_nssai.num_of_s_nssai);
@@ -753,4 +765,19 @@ static uint16_t get_pdu_session_reactivation_result(amf_ue_t *amf_ue)
             psimask &= ~(1 << sess->psi);
 
     return psi_bits(psimask);
+}
+
+/* The Registration Area of an MBSR is not always one of the lists of the configuration */
+static void build_mbsr_tai_list(ogs_nas_5gs_tracking_area_identity_list_t *tai_list, amf_ue_t *amf_ue)
+{
+    ogs_5gs_tai_t tai[AMF_MAX_NUM_OF_RA_TAI];
+    ogs_5gs_tai2_list_t list;
+    int num = amf_registration_area_tai(amf_ue, tai, AMF_MAX_NUM_OF_RA_TAI);
+
+    ogs_assert(num <= OGS_MAX_NUM_OF_TAI);
+    memset(&list, 0, sizeof(list));
+    list.type = OGS_TAI2_TYPE;
+    list.num = num;
+    memcpy(list.tai, tai, num * sizeof(tai[0]));
+    ogs_assert(OGS_OK == ogs_nas_5gs_tai_list_build(tai_list, NULL, NULL, &list));
 }
