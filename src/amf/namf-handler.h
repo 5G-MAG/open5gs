@@ -156,6 +156,7 @@ amf_mbs_update_action_e amf_namf_mbs_update_action(
  * response or sends a ContextStatusNotify request. See the function's own comment (namf-handler.c).
  */
 void amf_namf_handle_mbs_broadcast_release_required(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb);
+void amf_namf_release_unknown_mbs_broadcast_session(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid);
 
 /*
  * The Broadcast Session Transport procedure (TS 38.413 V18.8.0 clause 8.17.5) of NG-RAN node \p gnb for the MBS session

@@ -4783,6 +4783,29 @@ void amf_namf_handle_mbs_broadcast_release_required(amf_mbs_context_t *mbs_conte
 }
 
 /*
+ * TS 23.527 V19.5.0 clause 8.3.2.4: "a NG-RAN can initiate a NGAP Broadcast MBS Session signaling procedure (e.g.
+ * Broadcast MBS Session Release Required) to a third AMF, e.g. AMF3, in which case the NG-RAN expects a response from AMF3."
+ * The session is released in the node, which has asked for it, and the AMF that has the context is not told.
+ */
+void amf_namf_release_unknown_mbs_broadcast_session(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const char *nid)
+{
+    amf_mbs_context_t unknown;
+    ogs_pkbuf_t *n2msgreq = NULL;
+
+    ogs_assert(gnb);
+    ogs_assert(tmgi);
+
+    ogs_warn("BROADCAST SESSION RELEASE REQUIRED of gNB %i: no MBS context found for the MBS Session ID", gnb->gnb_id);
+
+    memset(&unknown, 0, sizeof(unknown));
+    unknown.tmgi = *tmgi;
+    unknown.nid = (char *)nid;
+    n2msgreq = ngap_build_broadcast_session_release_request(&unknown);
+    if (!n2msgreq || ngap_send_to_gnb(gnb, n2msgreq, NGAP_NON_UE_SIGNALLING) != OGS_OK)
+        ogs_error("The Broadcast Session Release Request could not be sent to gNB %i", gnb->gnb_id);
+}
+
+/*
  * BROADCAST SESSION RELEASE RESPONSE of NG-RAN \p gnb to the release the AMF sent it because it left the service area.
  * Returns false when it is not the answer to such a release. The MB-SMF changed the service area itself, so the Broadcast
  * Session Release Response Transfer that the answer may hold is not sent to it: only the Release Require procedure sends it.

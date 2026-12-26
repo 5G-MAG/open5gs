@@ -5771,7 +5771,7 @@ void ngap_handle_broadcast_session_release_required(
     if (mbs_context)
         amf_namf_handle_mbs_broadcast_release_required(mbs_context, gnb);
     else
-        ogs_warn("BROADCAST SESSION RELEASE REQUIRED: no MBS context found for the given TMGI");
+        amf_namf_release_unknown_mbs_broadcast_session(gnb, &tmgi, nid);
 
     ogs_free(tmgi.mbs_service_id);
     if (nid)

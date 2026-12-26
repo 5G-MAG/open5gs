@@ -3058,6 +3058,36 @@ static void test_aa7e821f6c50_1cdfa9ba723b_cc9094e3ec9f_a_release_required_by_ev
 }
 
 /*
+ * TS 38.413 V19.4.0 clause 8.17.4.2: “Upon reception of the BROADCAST SESSION RELEASE REQUIRED message, the AMF shall realize that the NG-RAN node is lacking adequate MBS session resources for a previously established broadcast MBS session and initiate the release of the MBS session resources.”
+ *
+ * The context of the session is in another AMF (TS 23.527 V19.5.0 clause 8.3.2.4: “a NG-RAN can initiate a NGAP Broadcast MBS Session signaling procedure (e.g. Broadcast MBS Session Release Required) to a third AMF, e.g. AMF3, in which case the NG-RAN expects a response from AMF3.”): this AMF has none. It answers the node with a Broadcast Session Release Request of the MBS Session ID that the node names, the NID included, and tells the MB-SMF nothing.
+ */
+static void test_an_ng_ran_asks_for_the_release_of_a_session_this_amf_has_no_context_of(void)
+{
+    const uint32_t tac_a = TAC_A;
+    amf_gnb_t *a;
+    sent_t sent[NUM_SENT];
+
+    reset();
+    a = add_gnb(&tac_a, 1);
+    forget_notified();
+
+    gnb_sends_release_required(a, "000001", NULL);
+    CHECK(take_sent(a, sent) == 1 && sent[0].initiating && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "000001") == 0 && !sent[0].has_nid);
+    gnb_sends_release_response(a, "000001", NULL);
+    CHECK(take_sent(a, sent) == 0);
+
+    gnb_sends_release_required(a, "000002", NID_1);
+    CHECK(take_sent(a, sent) == 1 && sent[0].procedure == NGAP_ProcedureCode_id_BroadcastSessionRelease);
+    CHECK(sent[0].has_session_id && strcmp(sent[0].service_id, "000002") == 0);
+    CHECK(sent[0].has_nid && strcmp(sent[0].nid, NID_1) == 0);
+
+    CHECK(num_contexts() == 0);
+    CHECK(num_notified == 0);
+}
+
+/*
  * The Broadcast Session Release Response Transfer of an NG-RAN node as it is encoded: with the MBS Session TNL Information NG-RAN
  * (the Shared NG-U Unicast TNL Information of the node, a GTP tunnel) when \p unicast, which is the DL tunnel that unicast
  * transport over N3mb has, and with none else. The octets are copied to \p out; their number is returned.
@@ -5085,6 +5115,7 @@ int main(void)
     test_f251fa23b9e0_2c6ab65ec030_2212665698ad_b46c1659ec3d_context_status_notify_is_multipart_when_it_carries_a_container();
     test_02e13196869e_0588fca88203_7282cdc159a6_507ba391f5ac_2a524c2c464b_later_answers_are_notified_with_their_ran_id_and_the_completion();
     test_aa7e821f6c50_1cdfa9ba723b_cc9094e3ec9f_a_release_required_by_every_ng_ran_releases_the_context_and_says_so();
+    test_an_ng_ran_asks_for_the_release_of_a_session_this_amf_has_no_context_of();
     test_a83a6b522de9_6540ac8f096b_64c1a056cc6c_600d4fc4139c_release_response_transfer_goes_to_the_mb_smf_with_the_ran_id();
     test_82ca8df72131_a_context_release_does_not_send_the_release_response_transfer_to_the_mb_smf();
     test_82ca8df72131_a_service_area_change_does_not_send_the_release_response_transfer_to_the_mb_smf();
