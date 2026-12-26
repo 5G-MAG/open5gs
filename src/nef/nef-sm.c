@@ -659,6 +659,14 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             ogs_error("The TMGI expiry record has already gone");
         break;
 
+    case NEF_EVT_SUBSC_END:
+        ogs_assert(e);
+
+        res = nef_res_find_by_id(OGS_POINTER_TO_UINT(e->h.sbi.data));
+        if (res && res->kind == NEF_RES_MBS_SESSION_SUBSC)
+            nef_session_subsc_ended(res);
+        break;
+
     case NEF_EVT_GM_ANN_WAIT:
         ogs_assert(e);
 

@@ -1340,6 +1340,57 @@ static void test_0052e0874b08_488d5ca1260f_0900b7e75640_ca6e74523d43_99dc34a1f76
 }
 
 /*
+ * When the session ends the subscription made with it stays for as long as a message may take, because the MB-SMF notifies the last
+ * events of the session (that the broadcast ended) after it: the notification is passed on to the AF, and the subscription goes when
+ * the wait is over.
+ *
+ * TS 29.532 V19.3.0 clause 5.3.2.8.1: “The StatusNotify service operation shall be used by the MB-SMF to notify a subscribed NF Service Consumer (e.g. NEF, MBSF or AF) about the change in the status of the MBS session”
+ */
+static void test_1ef4df495b_the_subscription_of_a_session_that_ended_gets_its_last_events(void)
+{
+    nef_res_t *res = NULL, *sub = NULL;
+    char *sub_id = NULL;
+
+    s_reset();
+    rows_clear_out();
+    s_req(OGS_SBI_HTTP_METHOD_POST, NULL, NULL, AF_CREATE(",\"mbsSessionSubsc\":{" SUBSC_EVENTS ",\"notifyUri\":\"" AF_URI "\"}"));
+    res = out.res;
+    s_ans(201, MBSMF_LOC, MBSMF_ANSWER(",\"mbsSessionSubsc\":{" SUBSC_EVENTS ",\"mbsSessionSubscUri\":\"" MBSMF_SUB_LOC "\"}"));
+    sub = res && res->link_id ? nef_res_find_by_id(res->link_id) : NULL;
+    CHECK(sub != NULL);
+    sub_id = sub ? ogs_strdup(sub->res_id) : NULL;
+
+    /* the AF deletes the session: the subscription waits */
+    rows_clear();
+    s_req(OGS_SBI_HTTP_METHOD_DELETE, res->res_id, NULL, NULL);
+    s_ans(204, NULL, NULL);
+    CHECK_INT(204, sent.status);
+    CHECK(sub_id && nef_res_find(NEF_RES_MBS_SESSION_SUBSC, sub_id) != NULL);
+
+    /* the last events reach the AF */
+    rows_clear();
+    rows_notification(nef_session_handle_notification, NEF_CALLBACK_RESOURCE_SESSION_STATUS, sub_id, status_notification);
+    CHECK_INT(1, peer.requests);
+    CHECK_STR(AF_URI, peer.uri);
+    CHECK_INT(204, sent.status);
+
+    /* the wait is over */
+    sub = sub_id ? nef_res_find(NEF_RES_MBS_SESSION_SUBSC, sub_id) : NULL;
+    CHECK(sub != NULL && sub->timer != NULL);
+    if (sub)
+        nef_session_subsc_ended(sub);
+    CHECK(sub_id && nef_res_find(NEF_RES_MBS_SESSION_SUBSC, sub_id) == NULL);
+    rows_clear();
+    rows_notification(nef_session_handle_notification, NEF_CALLBACK_RESOURCE_SESSION_STATUS, sub_id, status_notification);
+    CHECK_INT(0, peer.requests);
+    CHECK_INT(404, sent.status);
+
+    if (sub_id)
+        ogs_free(sub_id);
+    s_reset();
+}
+
+/*
  * TS 29.522 V19.7.0 clause 5.20.4.2.1: “The MBS Session Status Notification is used by the NEF to report MBS session status information to a subscribed AF.”
  * The MBS Session Status Notification reports the MBS session status information to the subscribed AF, whatever the event: a report
  * of another event type goes to the AF as well.
@@ -1486,6 +1537,7 @@ int main(void)
     test_db0be086c147_16583bb9d048_the_deletion_of_the_subscription_is_answered_204();
     test_e5e578de90ec_an_error_of_the_mbsmf_on_the_subscription_is_answered_to_the_af();
     test_0052e0874b08_488d5ca1260f_0900b7e75640_ca6e74523d43_99dc34a1f76d_f129d31af058_b1386c267f69_the_nef_posts_the_status_notification_to_the_subscribed_af();
+    test_1ef4df495b_the_subscription_of_a_session_that_ended_gets_its_last_events();
     test_300b34c799ce_556a0e8a9af9_the_status_notification_reports_the_session_status_to_the_subscribed_af();
     test_2f35d11b545a_411b29d3d7a3_the_notification_has_the_event_list_with_the_event_type_of_each_report();
     test_5f50ee9059e5_the_report_has_the_broadcast_delivery_status();

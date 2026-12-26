@@ -1490,6 +1490,38 @@ static void rollback_creation(nef_res_t *res)
     }
 }
 
+static void subsc_end_timer_cb(void *data)
+{
+    ogs_event_t *e = ogs_event_new(NEF_EVT_SUBSC_END);
+
+    ogs_assert(e);
+    e->sbi.data = data;
+    if (ogs_queue_push(ogs_app()->queue, e) != OGS_OK) {
+        ogs_error("ogs_queue_push() failed in the timer of a subscription that ended");
+        ogs_event_free(e);
+    }
+}
+
+/*
+ * [Implementation-defined] Jaime (UPV): after the end of its session, a subscription stays as long as a message may
+ * take, because the MB-SMF may notify the last events of the session later.
+ * TS 29.532 V19.3.0 clause 5.3.2.8.1: “The StatusNotify service operation shall be used by the MB-SMF to notify a subscribed NF Service Consumer (e.g. NEF, MBSF or AF) about the change in the status of the MBS session”
+ */
+static void subsc_end(nef_res_t *subsc)
+{
+    subsc->link_id = 0;
+    if (!subsc->timer) {
+        subsc->timer = ogs_timer_add(ogs_app()->timer_mgr, subsc_end_timer_cb, OGS_UINT_TO_POINTER(subsc->id));
+        ogs_assert(subsc->timer);
+    }
+    ogs_timer_start(subsc->timer, ogs_local_conf()->time.message.duration);
+}
+
+void nef_session_subsc_ended(nef_res_t *subsc)
+{
+    nef_res_remove(subsc);
+}
+
 static void remove_with_link(nef_res_t *res)
 {
     nef_res_t *other = res->link_id ? nef_res_find_by_id(res->link_id) : NULL;
@@ -2191,7 +2223,7 @@ static void handle_session_response(nef_res_t *res, ogs_sbi_stream_t *stream, og
         nef_res_t *sub = res->link_id ? nef_res_find_by_id(res->link_id) : NULL;
 
         if (sub)
-            nef_res_remove(sub);
+            subsc_end(sub);
         res->link_id = 0;
         nef_res_remove(res);
         nef_relay_send(stream, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL, NULL);

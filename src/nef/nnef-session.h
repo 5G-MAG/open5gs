@@ -105,6 +105,8 @@ char *nef_session_bsf_pcf_id(const char *answer);
  * JSON text for cJSON_free(); NULL if the body has none or it is of no form.
  */
 char *nef_session_area_text(const char *body);
+/* The wait of the subscription \p subsc, whose session ended, is over: the subscription goes */
+void nef_session_subsc_ended(nef_res_t *subsc);
 /* The creation of the session \p res is taken back (the PCF context and the TMGI the NEF allocated are released) and the resource goes */
 void nef_session_drop_creation(nef_res_t *res);
 /*
