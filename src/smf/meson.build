@@ -98,6 +98,7 @@ libsmf_sources = files('''
     mbs-join.h
     mbs-assoc.h
     mbs-individual.h
+    mbs-location.h
     mbs-n19mb.h
     test-only-mbs-join.h
 
@@ -171,6 +172,7 @@ libsmf_sources = files('''
     mbs-join.c
     mbs-assoc.c
     mbs-individual.c
+    mbs-location.c
     mbs-n19mb.c
     test-only-mbs-join.c
 '''.split())

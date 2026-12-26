@@ -44,6 +44,7 @@
 #include "mbs-tmgi.h"
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
+#include "mbs-location.h"
 
 void smf_state_initial(ogs_fsm_t *s, smf_event_t *e)
 {
@@ -480,6 +481,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
     case SMF_EVT_MBS_CONTEXT_COPY_TIMER:
         smf_mbs_context_copy_timeout(OGS_POINTER_TO_UINT(e->h.sbi.data));
+        break;
+
+    case SMF_EVT_MBS_LOCATION_TIMER:
+        smf_mbs_location_timer_expired(e->sess_id);
         break;
 
     case SMF_EVT_MBS_PCF_TIMEOUT:
@@ -1064,6 +1069,32 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 CASE(OGS_SBI_HTTP_METHOD_POST)
                     smf_namf_handle_mbs_broadcast_context_status_notify(
                             stream, &sbi_message);
+                    break;
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
+                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                END
+                break;
+            DEFAULT
+                ogs_error("Invalid resource name [%s]",
+                        sbi_message.h.resource.component[0]);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                        "Invalid resource name",
+                        sbi_message.h.resource.component[0], NULL));
+            END
+            break;
+
+        case OpenAPI_service_name_namf_evts:
+            SWITCH(sbi_message.h.resource.component[0])
+            CASE(OGS_SBI_RESOURCE_NAME_AMF_EVENT_NOTIFY)
+                SWITCH(sbi_message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    smf_mbs_location_handle_notify(stream, &sbi_message);
                     break;
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
@@ -1802,6 +1833,32 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             END
             break;
 
+        case OpenAPI_service_name_namf_evts: {
+            uint32_t correlation_id;
+
+            sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
+            ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
+                    sbi_xact_id <= OGS_MAX_POOL_ID);
+
+            sbi_xact = ogs_sbi_xact_find_by_id(sbi_xact_id);
+            if (!sbi_xact) {
+                /* CLIENT_WAIT timer could remove SBI transaction
+                 * before receiving SBI message */
+                ogs_error("SBI transaction has already been removed [%d]",
+                        sbi_xact_id);
+                break;
+            }
+
+            /* the PDU session may be gone: its subscription is not */
+            sess = smf_sess_find_by_id(sbi_xact->sbi_object_id);
+            correlation_id = sbi_xact->state;
+
+            ogs_sbi_xact_remove(sbi_xact);
+
+            smf_mbs_location_subscribe_answered(sess, correlation_id, &sbi_message);
+            break;
+        }
+
         case OpenAPI_service_name_namf_mbs_comm:
             sbi_xact_id = OGS_POINTER_TO_UINT(e->h.sbi.data);
             ogs_assert(sbi_xact_id >= OGS_MIN_POOL_ID &&
@@ -1969,6 +2026,17 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 if (mbs_sess)
                     smf_mbs_n2_transfer_unanswered(mbs_sess, sbi_xact);
                 ogs_sbi_xact_remove(sbi_xact);
+                break;
+            }
+
+            if (sbi_xact->service_name == OpenAPI_service_name_namf_evts) {
+                /* a subscription at the AMF that nothing answered */
+                uint32_t correlation_id = sbi_xact->state;
+
+                sess = smf_sess_find_by_id(sbi_xact->sbi_object_id);
+                ogs_sbi_xact_remove(sbi_xact);
+                ogs_error("Cannot receive SBI message: Namf_EventExposure_Subscribe");
+                smf_mbs_location_subscribe_answered(sess, correlation_id, NULL);
                 break;
             }
 

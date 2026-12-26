@@ -31,6 +31,7 @@
 #include "mbs-update.h"
 #include "mbs-join.h"
 #include "mbs-assoc.h"
+#include "mbs-location.h"
 #include "mbs-n19mb.h"
 #include "mbs-nas.h"
 #include "mbs-nrf.h"
@@ -1285,6 +1286,13 @@ int smf_context_parse_config(void)
                         ogs_error("`smf.mbsPolicyControl` [enabled: %s, failureAction: %s] is not acceptable: "
                                 "enabled is true or false; with true, failureAction is reject or allow",
                                 enabled ? enabled : "", failure_action ? failure_action : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsOutOfAreaGracePeriod")) {
+                    const char *v = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_out_of_area_grace_period_configure(v)) {
+                        ogs_error("`smf.mbsOutOfAreaGracePeriod` [%s] is not acceptable: seconds, 1 to 86400", v ? v : "");
                         return OGS_ERROR;
                     }
                 } else if (!strcmp(smf_key, "mbsIndividualDelivery")) {
@@ -2599,6 +2607,7 @@ void smf_sess_remove(smf_sess_t *sess)
     smf_mbs_leave_all(sess->id);
     smf_mbs_nas_session_info_list_free(&sess->mbs_request_list);
     smf_mbs_nas_session_info_list_free(&sess->mbs_removal_list);
+    smf_mbs_location_remove_all(sess);
     smf_mbs_assoc_remove_all(sess);
 
     for (i = 0; i < sess->policy.num_of_pcc_rule; i++)
@@ -4664,6 +4673,20 @@ bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19m
     return true;
 }
 
+bool smf_mbs_out_of_area_grace_period_configure(const char *value)
+{
+    char *end = NULL;
+    long seconds = 0;
+
+    if (!value || *value < '0' || *value > '9')
+        return false;
+    seconds = strtol(value, &end, 10);
+    if (*end || seconds < 1 || seconds > 86400)
+        return false;
+    self.mbs_out_of_area_grace_period = ogs_time_from_sec(seconds);
+    return true;
+}
+
 bool smf_mbs_policy_control_configure(const char *enabled, const char *failure_action)
 {
     bool on = false;
@@ -5233,7 +5256,7 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_id(
     return NULL;
 }
 
-static bool mbs_sess_has_tmgi(smf_mbs_sess_t *mbs_sess, ogs_tmgi_t *tmgi)
+bool smf_mbs_sess_same_tmgi(const smf_mbs_sess_t *mbs_sess, const ogs_tmgi_t *tmgi)
 {
     return mbs_sess->tmgi && strcasecmp(mbs_sess->tmgi->mbs_service_id, tmgi->mbs_service_id) == 0 &&
         ogs_plmn_id_mcc(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mcc(&tmgi->plmn_id) &&
@@ -5296,7 +5319,7 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const o
     ogs_assert(cgi);
 
     ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
-        if (mbs_sess->location_dependent && mbs_sess_has_tmgi(mbs_sess, tmgi) &&
+        if (mbs_sess->location_dependent && smf_mbs_sess_same_tmgi(mbs_sess, tmgi) &&
                 mbs_service_area_covers(mbs_sess->mbs_service_area, tai, cgi))
             return mbs_sess;
     }
@@ -5311,46 +5334,11 @@ smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t
     ogs_assert(tmgi);
 
     ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
-        if (mbs_sess_has_tmgi(mbs_sess, tmgi) && smf_mbs_sess_has_joined_ue(mbs_sess, sess_id))
+        if (smf_mbs_sess_same_tmgi(mbs_sess, tmgi) && smf_mbs_sess_has_joined_ue(mbs_sess, sess_id))
             return mbs_sess;
     }
 
     return NULL;
-}
-
-/* TS 23.247 V19.3.0 clause 7.2.4.2.3: "The SMF updates the Area Session ID in the locally stored the UE MBS Session Context
- * with the corresponding Area Session ID if the Area Session ID is changed."
- *
- * [Implementation-defined] Jaime (UPV): a UE that no part covers stays joined, in the part where it was: the clause leaves
- * its removal to the policy of the operator.
- * [Not implemented] Jaime (UPV): the optional subscription to the location of the UE at the AMF (Namf_EventExposure, clause
- * 7.2.4.2.1): the SMF follows the location that comes with the handover, the user plane activation and the return of a UE. */
-static bool mbs_sess_joins_follow_location(smf_sess_t *sess)
-{
-    smf_mbs_sess_t *mbs_sess = NULL;
-    bool moved = false;
-
-    ogs_assert(sess);
-
-    ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
-        smf_mbs_sess_t *part = NULL;
-
-        if (!mbs_sess->location_dependent || !mbs_sess->tmgi || !smf_mbs_sess_has_joined_ue(mbs_sess, sess->id) ||
-                mbs_service_area_covers(mbs_sess->mbs_service_area, &sess->nr_tai, &sess->nr_cgi))
-            continue;
-        part = smf_mbs_sess_find_by_tmgi_and_location(mbs_sess->tmgi, &sess->nr_tai, &sess->nr_cgi);
-        if (!part)
-            continue;
-
-        ogs_info("[%d] MBS Session[%d]: the UE is in the area of the Area Session ID [%d], no longer in that of [%d]",
-                sess->psi, mbs_sess->index, part->area_session_id, mbs_sess->area_session_id);
-        smf_mbs_sess_remove_joined_ue(mbs_sess, sess->id);
-        smf_mbs_sess_add_joined_ue(part, sess->id);
-        smf_mbs_assoc_move(sess, mbs_sess, part);
-        moved = true;
-    }
-
-    return moved;
 }
 
 void smf_sess_set_location(smf_sess_t *sess, OpenAPI_nr_location_t *NrLocation)
@@ -5370,8 +5358,7 @@ void smf_sess_set_location(smf_sess_t *sess, OpenAPI_nr_location_t *NrLocation)
     ogs_debug("    NR_CGI[PLMN_ID:%06x,CELL_ID:0x%llx]",
             ogs_plmn_id_hexdump(&sess->nr_cgi.plmn_id), (long long)sess->nr_cgi.cell_id);
 
-    if (mbs_sess_joins_follow_location(sess) && sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATED)
-        sess->mbs_area_session_changed = true;
+    smf_mbs_location_follow(sess);
 }
 
 static smf_mbs_sess_t *smf_mbs_sess_add(void)

@@ -23,6 +23,7 @@
 #include "ngap-build.h"
 #include "n4mb-build.h"
 #include "mbs-join.h"
+#include "mbs-location.h"
 #include "mbs-n19mb.h"
 #include "mbs-individual.h"
 
@@ -199,6 +200,7 @@ void smf_mbs_individual_update(smf_sess_t *sess)
 
     ogs_assert(sess);
 
+    smf_mbs_location_update(sess);
     if (!is_served_here(sess))
         return;
 
@@ -486,7 +488,7 @@ static bool by_multicast(smf_mbs_sess_t *mbs_sess)
 /* The UPF is to deliver the MBS QoS flow over the associated one */
 static bool rules_wanted(smf_sess_t *sess, smf_mbs_assoc_t *assoc, smf_mbs_assoc_flow_t *flow, smf_mbs_sess_t *mbs_sess)
 {
-    if (!mbs_sess || mbs_sess->release_triggered || assoc->leaving || flow->removing || !assoc->active ||
+    if (!mbs_sess || mbs_sess->release_triggered || assoc->leaving || flow->removing || !assoc->active || assoc->outside ||
             flow->refused_by_upf || !smf_self()->mbs_individual_delivery)
         return false;
     if (!sess->pfcp_node->up_function_features.mbsn4 ||

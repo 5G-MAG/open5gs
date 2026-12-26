@@ -250,6 +250,7 @@ void smf_mbs_assoc_move(smf_sess_t *sess, smf_mbs_sess_t *from, smf_mbs_sess_t *
     if (assoc) {
         take_identity(assoc, to);
         assoc->ran_informed = false;
+        assoc->outside = false;
     }
     smf_mbs_assoc_set(sess, to);
 }
@@ -289,9 +290,10 @@ bool smf_mbs_assoc_flow_wanted_in_ran(smf_sess_t *sess, const smf_mbs_assoc_t *a
     ogs_assert(flow);
 
     /* a node with MBS holds them without resources; one without MBS has those of the active MBS sessions only:
-     * TS 23.247 V19.3.0 clause 7.2.8: “For the non-MBS supporting NG-RAN node, the unicast QoS flow associated with the MBS session are not established.” */
+     * TS 23.247 V19.3.0 clause 7.2.8: “For the non-MBS supporting NG-RAN node, the unicast QoS flow associated with the MBS session are not established.”
+     * Nor those of a UE out of the area, clause 7.2.4.3.3: “If the target NG-RAN node does not support MBS, the SMF deletes the associated QoS flow from NG-RAN node and the UPF after the completion of the handover procedure.” */
     return !assoc->leaving && !flow->removing &&
-        (assoc->active || sess->ran_mbs_support == SMF_RAN_MBS_SUPPORTED ||
+        ((assoc->active && !assoc->outside) || sess->ran_mbs_support == SMF_RAN_MBS_SUPPORTED ||
          sess->ran_mbs_support == SMF_RAN_MBS_SUPPORTED_IN_RRC_INACTIVE);
 }
 

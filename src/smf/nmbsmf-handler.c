@@ -39,6 +39,7 @@
 #include "mbs-tmgi.h"
 #include "namf-handler.h"
 #include "mbs-individual.h"
+#include "mbs-location.h"
 
 static bool smf_nmbsmf_parse_tai(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_tai_t *tai, OpenAPI_tai_t *api_tai);
 static bool smf_nmbsmf_parse_ncgi(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_ncgi_t *ncgi, OpenAPI_ncgi_t *api_ncgi);
@@ -1492,6 +1493,10 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
     }
 
+    /* the UEs that joined the other parts of the MBS session may be in the area of this one */
+    if (is_multicast_service && mbs_sess->location_dependent)
+        smf_mbs_location_area_changed(mbs_sess);
+
     /* TS 23.247 V18.8.0 clause 7.1.1.3 steps 21 and 22 (with dynamic PCC deployed): "The MB-SMF discovers the PCF using
      * NRF." and "The MB-SMF sends an Npcf_MBSPolicyControl_Create Request (MBS Session ID, [Area Session policy ID], [MBS
      * Service Information (as defined in clause 6.14)]) for the MBS session towards the PCF.", before the steps "Same
@@ -1827,6 +1832,8 @@ static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
                     area, flows ? &update->flow_change : NULL);
         if (area)
             smf_mbs_send_service_area_update(mbs_sess);
+        if (update->area_changed)
+            smf_mbs_location_area_changed(mbs_sess);
         /* TS 23.247 V19.3.0 clause 7.2.6: “The MB-SMF sends Nmbsmf_MBSSession_ContextStatusNotify request (MBS Session
          * ID, [QoS profiles for multicast for MBS session], [MBS Service Area], [Area Session ID], [updated multicast
          * session security context]) to the SMFs.” (step 8) */

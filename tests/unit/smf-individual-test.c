@@ -18,6 +18,7 @@
 #include "mbs-join.h"
 #include "mbs-assoc.h"
 #include "mbs-individual.h"
+#include "mbs-location.h"
 #include "n4mb-build.h"
 #include "metrics.h"
 #include "smf-sm.h"
@@ -172,6 +173,61 @@ void __wrap_smf_namf_comm_send_n1_n2_message_transfer(
     n1n2.n2 = param->n2smbuf;
 }
 
+/* Namf_EventExposure: the last subscription, and the subscriptions ended */
+static struct {
+    int count;
+    int state;
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request;
+    OpenAPI_amf_event_subscription_t *subscription;
+    int deleted;
+    char deleted_uri[128];
+} evts;
+
+static void forget_subscription_request(void)
+{
+    if (evts.request) {
+        ogs_sbi_message_free(&evts.message);
+        ogs_sbi_request_free(evts.request);
+    }
+    evts.request = NULL;
+    evts.subscription = NULL;
+}
+
+int __wrap_smf_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(smf_sess_t *sess, void *data), smf_sess_t *sess, ogs_sbi_stream_t *to, int state, void *data);
+int __wrap_smf_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
+        ogs_sbi_request_t *(*build)(smf_sess_t *sess, void *data), smf_sess_t *sess, ogs_sbi_stream_t *to, int state, void *data)
+{
+    CHECK(service_name == OpenAPI_service_name_namf_evts);
+    if (discovery_option)
+        ogs_sbi_discovery_option_free(discovery_option);
+    forget_subscription_request();
+    evts.count++;
+    evts.state = state;
+    evts.request = build(sess, data);
+    ogs_assert(evts.request);
+    if (!evts.request->h.uri)
+        evts.request->h.uri = ogs_strdup("/namf-evts/v1/subscriptions");
+    CHECK(ogs_sbi_parse_request(&evts.message, evts.request) == OGS_OK);
+    if (evts.message.AmfCreateEventSubscription)
+        evts.subscription = evts.message.AmfCreateEventSubscription->subscription;
+    CHECK(evts.subscription != NULL);
+    return OGS_OK;
+}
+
+bool __wrap_ogs_sbi_send_request_to_client(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data);
+bool __wrap_ogs_sbi_send_request_to_client(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb, ogs_sbi_request_t *request, void *data)
+{
+    if (!strcmp(request->h.method, OGS_SBI_HTTP_METHOD_DELETE)) {
+        evts.deleted++;
+        ogs_cpystrn(evts.deleted_uri, request->h.uri, sizeof(evts.deleted_uri));
+    }
+    return true;
+}
+
 /* The answers to the AMF */
 static struct {
     ogs_sbi_stream_common_t common;
@@ -246,6 +302,7 @@ static void forget_messages(void)
     if (answer.n2)
         ogs_pkbuf_free(answer.n2);
     memset(&answer, 0, sizeof(answer));
+    evts.count = evts.deleted = 0;
 }
 
 /* The last modification of the PFCP session \p seid at \p node, with a MBS session in it for the UPF */
@@ -332,7 +389,7 @@ static void add_flow(ogs_list_t *list, uint8_t qfi, uint8_t five_qi, uint64_t gf
 #define GFBR 3000000
 
 /* A multicast MBS session with a GBR QoS flow (QFI 1, 5QI 2) and one more (QFI 2, 5QI 9), established at the MB-UPF */
-static smf_mbs_sess_t *mbs_session(const char *service_id)
+static smf_mbs_sess_t *mbs_session_in(const char *service_id, ogs_mbs_service_area_t *area, bool location_dependent)
 {
     smf_mbs_sess_create_result_e result;
     smf_mbs_sess_t *mbs_sess = NULL;
@@ -345,7 +402,7 @@ static smf_mbs_sess_t *mbs_session(const char *service_id)
     if (!tmgi)
         tmgi = smf_tmgi_add_foreign(&id, NULL);
     ogs_assert(tmgi);
-    mbs_sess = smf_mbs_sess_create(tmgi, true, NULL, "MULTICAST", NULL, NULL, false, &result);
+    mbs_sess = smf_mbs_sess_create(tmgi, true, NULL, "MULTICAST", area, NULL, location_dependent, &result);
     ogs_assert(mbs_sess);
     mbs_sess->activity_status = OpenAPI_mbs_session_activity_status_ACTIVE;
     add_flow(&mbs_sess->mbs_qos_flow_list, 1, 2, GFBR);
@@ -358,6 +415,11 @@ static smf_mbs_sess_t *mbs_session(const char *service_id)
     return mbs_sess;
 }
 
+static smf_mbs_sess_t *mbs_session(const char *service_id)
+{
+    return mbs_session_in(service_id, NULL, false);
+}
+
 static void end(void)
 {
     smf_mbs_sess_t *mbs_sess = NULL, *next = NULL;
@@ -367,6 +429,7 @@ static void end(void)
         smf_mbs_sess_release(mbs_sess);
     }
     forget_messages();
+    forget_subscription_request();
     ogs_pfcp_xact_delete_all(upf);
     ogs_pfcp_xact_delete_all(mb_upf);
 }
@@ -1655,6 +1718,456 @@ static void test_n2_handover(void)
     end();
 }
 
+/* === The MBS service area ============================================= */
+
+#define CELL_1 "000000011"
+#define CELL_2 "000000022"
+#define CELL_3 "000000033"
+#define SUBSCRIPTION_URI "http://127.0.0.5:7777/namf-evts/v1/subscriptions/1"
+
+static ogs_mbs_service_area_t *area_of(const char *cell)
+{
+    ogs_mbs_service_area_t *area = ogs_calloc(1, sizeof(*area));
+    ogs_ncgi_tai_t *ncgi_tai = ogs_calloc(1, sizeof(*ncgi_tai));
+    ogs_ncgi_t *ncgi = ogs_calloc(1, sizeof(*ncgi));
+
+    ogs_assert(area && ncgi_tai && ncgi);
+    ogs_plmn_id_build(&ncgi->plmn_id, 1, 1, 2);
+    ncgi->nr_cell_id = ogs_strdup(cell);
+    ogs_plmn_id_build(&ncgi_tai->tai.plmn_id, 1, 1, 2);
+    ncgi_tai->tai.tac = ogs_strdup("000001");
+    ogs_list_add(&ncgi_tai->cell_list, ncgi);
+    area->ncgi_tai_list = ogs_calloc(1, sizeof(*area->ncgi_tai_list));
+    ogs_assert(area->ncgi_tai_list);
+    ogs_list_add(area->ncgi_tai_list, ncgi_tai);
+    return area;
+}
+
+/* The User Location Information that the AMF gives with the PDU session */
+static void located(smf_sess_t *sess, const char *cell)
+{
+    OpenAPI_plmn_id_t plmn_id = { (char *)"001", (char *)"01" };
+    OpenAPI_tai_t tai;
+    OpenAPI_ncgi_t ncgi;
+    OpenAPI_nr_location_t location;
+
+    memset(&tai, 0, sizeof(tai));
+    memset(&ncgi, 0, sizeof(ncgi));
+    memset(&location, 0, sizeof(location));
+    tai.plmn_id = ncgi.plmn_id = &plmn_id;
+    tai.tac = (char *)"000001";
+    ncgi.nr_cell_id = (char *)cell;
+    location.tai = &tai;
+    location.ncgi = &ncgi;
+    smf_sess_set_location(sess, &location);
+}
+
+/* The AMF takes the last subscription. \p presence is that of each area, "" for no immediate report, NULL for a refusal. */
+static void amf_answers_subscription(smf_sess_t *sess, int state, const char *presence[], int num, const char *expiry)
+{
+    char body[2048] = "{\"subscription\":{\"eventList\":[{\"type\":\"PRESENCE_IN_AOI_REPORT\"}],\"eventNotifyUri\":\"/\","
+        "\"notifyCorrelationId\":\"1\",\"nfId\":\"a8b1c2d3-0000-4000-8000-000000000001\",\"options\":{\"trigger\":\"CONTINUOUS\"";
+    ogs_sbi_message_t message;
+    cJSON *item = NULL;
+    int i;
+
+    if (expiry)
+        sprintf(body + strlen(body), ",\"expiry\":\"%s\"", expiry);
+    strcat(body, "}},\"subscriptionId\":\"" SUBSCRIPTION_URI "\"");
+    for (i = 0; i < num; i++)
+        sprintf(body + strlen(body), "%s{\"type\":\"PRESENCE_IN_AOI_REPORT\",\"state\":{\"active\":true},"
+                "\"timeStamp\":\"2026-01-01T00:00:00Z\",\"refId\":%d,\"areaList\":[{\"presenceInfo\":{\"presenceState\":\"%s\"}}]}",
+                i ? "," : ",\"reportList\":[", i + 1, presence[i]);
+    strcat(body, num ? "]}" : "}");
+
+    memset(&message, 0, sizeof(message));
+    message.res_status = OGS_SBI_HTTP_STATUS_CREATED;
+    message.http.location = (char *)SUBSCRIPTION_URI;
+    item = cJSON_Parse(body);
+    ogs_assert(item);
+    message.AmfCreatedEventSubscription = OpenAPI_amf_created_event_subscription_parseFromJSON(item);
+    ogs_assert(message.AmfCreatedEventSubscription);
+    cJSON_Delete(item);
+    smf_mbs_location_subscribe_answered(sess, state, &message);
+    OpenAPI_amf_created_event_subscription_free(message.AmfCreatedEventSubscription);
+}
+
+/* A Namf_EventExposure_Notify, as the SMF gets it. \p reports are AmfEventReport, without the mandatory state and time. */
+static void amf_notifies(int correlation_id, const char *reports)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_message_t message;
+
+    ogs_assert(request);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    request->h.uri = ogs_strdup("/namf-evts/v1/amf-event-notify");
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    request->http.content = ogs_msprintf("{\"notifyCorrelationId\":\"%d\",\"reportList\":[%s]}", correlation_id, reports);
+    request->http.content_length = strlen(request->http.content);
+    CHECK(ogs_sbi_parse_request(&message, request) == OGS_OK);
+    CHECK(message.AmfEventNotification != NULL);
+    smf_mbs_location_handle_notify(STREAM, &message);
+    ogs_sbi_message_free(&message);
+    ogs_sbi_request_free(request);
+}
+
+#define REPORT(__REF_ID, __STATE) \
+    "{\"type\":\"PRESENCE_IN_AOI_REPORT\",\"state\":{\"active\":true},\"timeStamp\":\"2026-01-01T00:00:00Z\"," \
+    "\"refId\":" #__REF_ID ",\"areaList\":[{\"presenceInfo\":{\"presenceState\":\"" __STATE "\"}}]}"
+
+/* The cell of the Area Of Interest of an event of the last subscription */
+static const char *aoi_of(int i)
+{
+    OpenAPI_lnode_t *node = evts.subscription && evts.subscription->event_list ?
+        OpenAPI_list_find(evts.subscription->event_list, i) : NULL;
+    OpenAPI_amf_event_t *event = node ? node->data : NULL;
+    OpenAPI_presence_info_t *info = NULL;
+
+    if (!event || event->type != OpenAPI_amf_event_type_PRESENCE_IN_AOI_REPORT || !event->immediate_flag ||
+            !event->is_ref_id || event->ref_id != i + 1 || !event->area_list || event->area_list->count != 1)
+        return "";
+    info = ((OpenAPI_amf_event_area_t *)event->area_list->first->data)->presence_info;
+    if (!info || info->pra_id || info->tracking_area_list || !info->ncgi_list || info->ncgi_list->count != 1)
+        return "";
+    return ((OpenAPI_ncgi_t *)info->ncgi_list->first->data)->nr_cell_id;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.3.2: “The SMF supplies the service area associated with the Multicast MBS session as Area Of Interest.”
+ * Clause 6.2.2 of the individual delivery: it ends when the UE goes out, starts again when it comes back, and the leave ends the
+ * subscription. */
+static void test_local_mbs_session_follows_the_area_of_interest(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session_in(SERVICE_ID, area_of(CELL_1), false);
+    const char *in[] = { "IN_AREA" };
+    uint8_t qfi[2];
+    int correlation_id;
+    n2_content_t n2;
+
+    located(sess, CELL_1);
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    CHECK(evts.count == 1 && evts.deleted == 0);
+    CHECK(evts.subscription && evts.subscription->event_list->count == 1 && !strcmp(aoi_of(0), CELL_1));
+    CHECK(evts.subscription && evts.subscription->supi && !strcmp(evts.subscription->supi, "imsi-001011234567801"));
+    CHECK(evts.subscription && evts.subscription->options &&
+            evts.subscription->options->trigger == OpenAPI_amf_event_trigger_CONTINUOUS);
+    /* TS 29.518 V19.8.0 table 6.2.6.2.6-1: maxReports or expiry with CONTINUOUS */
+    CHECK(evts.subscription && evts.subscription->options &&
+            evts.subscription->options->is_max_reports && evts.subscription->options->max_reports == INT32_MAX);
+    CHECK(evts.subscription && atoi(evts.subscription->notify_correlation_id) == evts.state);
+    CHECK(evts.subscription && strstr(evts.subscription->event_notify_uri, "/namf-evts/v1/amf-event-notify"));
+    correlation_id = evts.state;
+    forget_messages();
+    amf_answers_subscription(sess, correlation_id, in, 1, NULL);
+    CHECK(n1n2.count == 0 && num_of_n4 == 0);
+
+    amf_notifies(correlation_id, REPORT(1, "OUT_OF_AREA"));
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(n1n2.count == 1 && !n1n2.n1);
+    n2 = read_n2_modify(n1n2.n2);
+    CHECK(n2.released.num == 2 && n2.released.qfi[0] == qfi[0] && n2.released_mbs_sessions == 0);
+    CHECK(rules_sent(sess).num_of_remove == 2 && !has_rules(sess));
+    CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, NO_MORE_TUNNEL, 0);
+
+    /* the same again, and what the AMF does not know, change nothing */
+    forget_messages();
+    amf_notifies(correlation_id, REPORT(1, "OUT_OF_AREA"));
+    amf_notifies(correlation_id, REPORT(1, "UNKNOWN"));
+    CHECK(answer.count == 2 && n1n2.count == 0 && num_of_n4 == 0);
+
+    amf_notifies(correlation_id, REPORT(1, "IN_AREA"));
+    CHECK(read_n2_modify(n1n2.n2).added.num == 2);
+    ran_modifies(sess, WITHOUT_MBS, qfi, 2, NULL, 0);
+    CHECK(rules_sent(sess).num_of_create == 2 && has_rules(sess));
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, NEW_TUNNEL, N19MB_TEID);
+    CHECK(evts.count == 0 && evts.deleted == 0);
+
+    requested(sess, LEAVE, SERVICE_ID);
+    CHECK(evts.deleted == 1 && !strcmp(evts.deleted_uri, SUBSCRIPTION_URI));
+    forget_messages();
+    amf_notifies(correlation_id, REPORT(1, "OUT_OF_AREA"));
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_NOT_FOUND && n1n2.count == 0);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.1: “The SMF supplies all MBS service areas of the location dependent MBS session as Area Of Interest.”
+ * The UE goes to another part: the UPF gets the data of that part, and the NG-RAN its Area Session ID. */
+static void test_location_dependent_mbs_session_changes_part(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *first = mbs_session_in(SERVICE_ID, area_of(CELL_1), true);
+    smf_mbs_sess_t *second = mbs_session_in(SERVICE_ID, area_of(CELL_2), true);
+    const char *in_first[] = { "IN_AREA", "OUT_OF_AREA" };
+    smf_mbs_assoc_t *assoc = NULL;
+    uint8_t qfi[2];
+    int correlation_id;
+
+    CHECK(first->area_session_id != second->area_session_id);
+    located(sess, CELL_1);
+    joined_without_mbs_in_ran(sess, first, qfi, SAME_TUNNEL);
+    CHECK(smf_mbs_sess_has_joined_ue(first, sess->id));
+    CHECK(evts.count == 1 && !strcmp(aoi_of(0), CELL_1) && !strcmp(aoi_of(1), CELL_2) && !strcmp(aoi_of(2), ""));
+    correlation_id = evts.state;
+    amf_answers_subscription(sess, correlation_id, in_first, 2, NULL);
+    CHECK(smf_mbs_sess_has_joined_ue(first, sess->id));
+
+    forget_messages();
+    amf_notifies(correlation_id, REPORT(1, "OUT_OF_AREA") "," REPORT(2, "IN_AREA"));
+    CHECK(!smf_mbs_sess_has_joined_ue(first, sess->id) && smf_mbs_sess_has_joined_ue(second, sess->id));
+    assoc = smf_mbs_assoc_find(sess, second);
+    CHECK(assoc && !assoc->outside && assoc->area_session_id == second->area_session_id);
+    CHECK(n1n2.count >= 1 && read_n2_modify(n1n2.n2).mbs_sessions == 1 && read_n2_modify(n1n2.n2).released.num == 0);
+    /* the rules of the first part go, and those of the second come when the UPF has answered */
+    CHECK(rules_sent(sess).num_of_remove == 2 && rules_sent(sess).num_of_create == 0);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    CHECK(rules_sent(sess).num_of_create == 2 && has_rules(sess));
+    CHECK(evts.count == 0 && evts.deleted == 0);
+
+    /* out of both */
+    forget_messages();
+    amf_notifies(correlation_id, REPORT(2, "OUT_OF_AREA"));
+    CHECK(read_n2_modify(n1n2.n2).released.num == 2 && rules_sent(sess).num_of_remove == 2);
+    CHECK(smf_mbs_sess_has_joined_ue(second, sess->id));
+
+    /* the release of the PDU session ends the subscription */
+    forget_messages();
+    smf_mbs_location_unsubscribe_all(sess);
+    CHECK(evts.deleted == 1);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* The timers that are due, and the event they send */
+static void run_timers(void)
+{
+    smf_event_t *e = NULL;
+
+    ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+    while (ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK) {
+        if (e->h.id == SMF_EVT_MBS_LOCATION_TIMER)
+            smf_mbs_location_timer_expired(e->sess_id);
+        ogs_event_free(e);
+    }
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.3.3: “Per operator's policy (e.g. when a local configured timer expires since the UE left the whole MBS service area of the MBS session) the SMF may remove the UE from the MBS session as defined in clause 7.2.2.3.” */
+static void test_grace_period_out_of_the_area(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session_in(SERVICE_ID, area_of(CELL_1), false);
+    n1_content_t n1;
+    int correlation_id;
+
+    CHECK(smf_mbs_out_of_area_grace_period_configure("3600"));
+    CHECK(smf_self()->mbs_out_of_area_grace_period == ogs_time_from_sec(3600));
+    smf_self()->mbs_out_of_area_grace_period = ogs_time_from_msec(20);
+
+    located(sess, CELL_1);
+    requested(sess, JOIN, SERVICE_ID);
+    correlation_id = evts.state;
+    amf_answers_subscription(sess, correlation_id, NULL, 0, NULL);
+    ran_modifies(sess, WITH_MBS, NULL, 0, NULL, 0);
+
+    /* back before the end */
+    amf_notifies(correlation_id, REPORT(1, "OUT_OF_AREA"));
+    amf_notifies(correlation_id, REPORT(1, "IN_AREA"));
+    ogs_msleep(40);
+    run_timers();
+    CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+
+    amf_notifies(correlation_id, REPORT(1, "OUT_OF_AREA"));
+    run_timers();
+    CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    ogs_msleep(40);
+    forget_messages();
+    run_timers();
+    CHECK(!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    CHECK(n1n2.count == 1 && read_n2_modify(n1n2.n2).released_mbs_sessions == 1);
+    n1 = read_n1(n1n2.n1);
+    /* TS 24.501 V19.8.0 clause 9.11.4.31: "Remove UE from multicast MBS session", "User is outside of local MBS service area" */
+    CHECK(n1.decoded && n1.container_length == 9);
+    CHECK(evts.deleted == 1);
+
+    CHECK(!smf_mbs_out_of_area_grace_period_configure("0"));
+    CHECK(!smf_mbs_out_of_area_grace_period_configure("-1"));
+    CHECK(!smf_mbs_out_of_area_grace_period_configure("86401"));
+    CHECK(!smf_mbs_out_of_area_grace_period_configure("60s"));
+    CHECK(!smf_mbs_out_of_area_grace_period_configure(NULL));
+    smf_self()->mbs_out_of_area_grace_period = 0;
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.6: “For an MBS Service Area update, if the SMF previously subscribed at the AMF to notifications about the UE moving in or out of a subscribed "Area Of Interest", the SMF updates the subscription with the new MBS Service Area as area of interest.” */
+static void test_update_of_the_mbs_service_area(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session_in(SERVICE_ID, area_of(CELL_1), false);
+    const char *out[] = { "OUT_OF_AREA" };
+    uint8_t qfi[2];
+    int late, correlation_id;
+
+    located(sess, CELL_1);
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    late = evts.state;
+    forget_messages();
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = area_of(CELL_2);
+    smf_mbs_location_area_changed(mbs_sess);
+    correlation_id = evts.state;
+    CHECK(evts.count == 1 && correlation_id != late && !strcmp(aoi_of(0), CELL_2));
+
+    /* the answer to the first subscription comes late: nothing needs it */
+    amf_answers_subscription(sess, late, out, 1, NULL);
+    CHECK(evts.deleted == 1 && n1n2.count == 0 && has_rules(sess));
+    /* the immediate report of the new one */
+    amf_answers_subscription(sess, correlation_id, out, 1, NULL);
+    CHECK(evts.deleted == 1 && read_n2_modify(n1n2.n2).released.num == 2 && !has_rules(sess));
+
+    /* that of a PDU session that is gone */
+    forget_messages();
+    amf_answers_subscription(NULL, correlation_id, out, 1, NULL);
+    CHECK(evts.deleted == 1);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* The subscription to the new area is refused after the first one was granted */
+static void test_refused_subscription_to_the_new_area(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session_in(SERVICE_ID, area_of(CELL_1), false);
+    const char *in[] = { "IN_AREA" };
+    ogs_sbi_message_t refused;
+    uint8_t qfi[2];
+
+    located(sess, CELL_1);
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    amf_answers_subscription(sess, evts.state, in, 1, NULL);
+    forget_messages();
+    ogs_mbs_service_area_free(mbs_sess->mbs_service_area);
+    mbs_sess->mbs_service_area = area_of(CELL_2);
+    smf_mbs_location_area_changed(mbs_sess);
+    CHECK(evts.count == 1 && evts.deleted == 1 && n1n2.count == 0 && has_rules(sess));
+
+    /* the last location of the UE is out of the new area */
+    memset(&refused, 0, sizeof(refused));
+    refused.res_status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
+    smf_mbs_location_subscribe_answered(sess, evts.state, &refused);
+    CHECK(n1n2.count == 1 && read_n2_modify(n1n2.n2).released.num == 2 && !has_rules(sess));
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* Without the subscription the SMF follows the User Location Information of TS 23.247 V19.3.0 clause 7.2.4.3.3 */
+static void test_location_without_the_subscription(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session_in(SERVICE_ID, area_of(CELL_1), false);
+    ogs_sbi_message_t refused;
+    uint8_t qfi[2];
+
+    located(sess, CELL_1);
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    forget_messages();
+    memset(&refused, 0, sizeof(refused));
+    refused.res_status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
+    smf_mbs_location_subscribe_answered(sess, evts.state, &refused);
+    CHECK(n1n2.count == 0 && smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    /* nor does it ask for it time and again */
+    smf_mbs_individual_update(sess);
+    CHECK(evts.count == 0);
+
+    /* an Xn handover to a node without MBS, out of the area */
+    located(sess, CELL_3);
+    CHECK(n1n2.count == 0 && num_of_n4 == 0);
+    path_switched(sess, WITHOUT_MBS, "127.0.0.23", qfi, 2);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    CHECK(n1n2.count == 1 && read_n2_modify(n1n2.n2).released.num == 2);
+    CHECK(rules_sent(sess).num_of_remove == 2 && !has_rules(sess));
+
+    /* and to one with MBS, which knows the area by itself, and gets the MBS session */
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, NO_MORE_TUNNEL, 0);
+    forget_messages();
+    path_switched(sess, WITH_MBS, "127.0.0.22", NULL, 0);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    CHECK(n1n2.count == 1 && read_n2_modify(n1n2.n2).mbs_sessions == 1 && read_n2_modify(n1n2.n2).mapping.num == 2);
+    CHECK(!has_rules(sess));
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* TS 29.518 V19.8.0 table 6.2.6.3.3-1: “This event type is used by the AMF to inform the NF service consumer that the subscription Id for the event subscription is changed (e.g. Subscription Id creation at the target AMF for individual UE level event subscriptions, during mobility registration or handover procedures involving an AMF change).” */
+static void test_subscription_of_another_amf_and_its_expiry(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    const char *in[] = { "IN_AREA" };
+    char expiry[64];
+    ogs_time_t at = ogs_time_now() + ogs_time_from_msec(1200);
+    char *string = NULL;
+    int correlation_id;
+
+    mbs_session_in(SERVICE_ID, area_of(CELL_1), false);
+    located(sess, CELL_1);
+    requested(sess, JOIN, SERVICE_ID);
+    correlation_id = evts.state;
+    string = ogs_sbi_gmtime_string(at);
+    ogs_cpystrn(expiry, string, sizeof(expiry));
+    ogs_free(string);
+    amf_answers_subscription(sess, correlation_id, in, 1, expiry);
+    amf_notifies(correlation_id, "{\"type\":\"SUBSCRIPTION_ID_CHANGE\",\"state\":{\"active\":true},"
+            "\"timeStamp\":\"2026-01-01T00:00:00Z\",\"subscriptionId\":\"http://127.0.0.6:7777/namf-evts/v1/subscriptions/9\"}");
+    CHECK(answer.count >= 1 && evts.deleted == 0);
+    smf_mbs_location_unsubscribe_all(sess);
+    CHECK(evts.deleted == 1 && !strcmp(evts.deleted_uri, "http://127.0.0.6:7777/namf-evts/v1/subscriptions/9"));
+
+    /* a subscription that expires is made again */
+    requested(sess, LEAVE, SERVICE_ID);
+    requested(sess, JOIN, SERVICE_ID);
+    correlation_id = evts.state;
+    amf_answers_subscription(sess, correlation_id, in, 1, expiry);
+    forget_messages();
+    ogs_msleep(1300);
+    run_timers();
+    CHECK(evts.count == 1 && evts.deleted == 0 && evts.state != correlation_id);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* A UE without user plane that comes back to the area of an active MBS session is paged */
+static void test_return_to_the_area_without_user_plane(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session_in(SERVICE_ID, area_of(CELL_1), false);
+    uint8_t qfi[2];
+    int correlation_id;
+
+    located(sess, CELL_1);
+    joined_without_mbs_in_ran(sess, mbs_sess, qfi, NEW_TUNNEL);
+    correlation_id = evts.state;
+    amf_answers_subscription(sess, correlation_id, NULL, 0, NULL);
+    amf_updates(sess, OpenAPI_up_cnx_state_DEACTIVATED, 0);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, SAME_TUNNEL, 0);
+    CHECK(has_rules(sess));
+    forget_messages();
+    amf_notifies(correlation_id, REPORT(1, "OUT_OF_AREA"));
+    CHECK(n1n2.count == 0 && !has_rules(sess) && sess->up_cnx_state == OpenAPI_up_cnx_state_DEACTIVATED);
+    amf_notifies(correlation_id, REPORT(1, "IN_AREA"));
+    CHECK(n1n2.count == 1 && read_n2_setup(n1n2.n2).added.num == 3 && sess->up_cnx_state == OpenAPI_up_cnx_state_ACTIVATING);
+
+    remove_pdu_session(sess);
+    end();
+}
+
 /* === Configuration ==================================================== */
 
 /* TS 23.247 V19.3.0 clause 7.2.1.3: “Based on operator policy, the SMF may prepare for 5GC Individual MBS traffic delivery fall-back.” */
@@ -1710,6 +2223,14 @@ int main(void)
     test_xn_handover();
     test_xn_handover_between_nodes_with_mbs();
     test_n2_handover();
+    test_local_mbs_session_follows_the_area_of_interest();
+    test_location_dependent_mbs_session_changes_part();
+    test_grace_period_out_of_the_area();
+    test_update_of_the_mbs_service_area();
+    test_refused_subscription_to_the_new_area();
+    test_location_without_the_subscription();
+    test_subscription_of_another_amf_and_its_expiry();
+    test_return_to_the_area_without_user_plane();
     test_without_the_policy_nothing_is_prepared();
 
     printf("smf-individual: %d checks, %d failures\n", checks, failures);

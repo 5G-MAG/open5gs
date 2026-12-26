@@ -80,6 +80,7 @@ typedef struct smf_mbs_assoc_s {
     uint16_t area_session_id;
 
     bool active;                /* the activity status of the MBS session */
+    bool outside;               /* the UE is out of the MBS service area of the MBS session */
     bool leaving;               /* the PDU session is no more in the MBS session */
     bool ran_informed;          /* the NG-RAN node that serves the UE has the MBS session of the PDU session */
     bool ran_to_answer;         /* it was given the MBS session with a modification that it has not answered */

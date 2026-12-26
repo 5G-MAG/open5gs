@@ -236,6 +236,9 @@ typedef struct smf_context_s {
     smf_mbs_pcf_failure_action_e mbs_pcf_failure_action;
     /* Whether the SMF prepares 5GC Individual MBS traffic delivery for the UEs that join a multicast MBS session, and by which
      * transport the UPF gets the data over N19mb (smf.yaml `mbsIndividualDelivery`). Off unless configured. */
+    /* How long a UE stays in a multicast MBS session whose MBS service area it is out of (smf.yaml `mbsOutOfAreaGracePeriod`);
+     * 0, when it is not configured: without limit */
+    ogs_time_t mbs_out_of_area_grace_period;
     bool mbs_individual_delivery;
     bool mbs_n19mb_multicast;
     /* TEST-ONLY, NON-STANDARD BRIDGE (smf.yaml test_only_mbs_join.tmgi). See
@@ -321,6 +324,8 @@ typedef struct smf_ue_s {
 /* The Nudm_SDM_Unsubscribe of the subscription for a change of the MBS subscription data of \p smf_ue, if the UE holds one.
  * Returns true if the request was sent. */
 bool smf_nudm_sdm_unsubscribe_mbs_data(smf_ue_t *smf_ue);
+/* The Namf_EventExposure_Unsubscribe of the subscriptions of the PDU session \p sess (mbs-location.h) */
+void smf_mbs_location_unsubscribe_all(smf_sess_t *sess);
 
 #define SMF_SESS_CLEAR(__sESS) \
     do { \
@@ -328,6 +333,7 @@ bool smf_nudm_sdm_unsubscribe_mbs_data(smf_ue_t *smf_ue);
         ogs_assert(__sESS); \
         smf_ue = smf_ue_find_by_id((__sESS)->smf_ue_id); \
         ogs_assert(smf_ue); \
+        smf_mbs_location_unsubscribe_all(__sESS); \
         smf_metrics_inst_by_slice_add(&(__sESS)->serving_plmn_id, \
                 &(__sESS)->s_nssai, SMF_METR_GAUGE_SM_SESSIONNBR, -1); \
         if (SMF_UE_IS_LAST_SESSION(smf_ue)) { \
@@ -892,6 +898,8 @@ typedef struct smf_sess_s {
      * node answers the MBS sessions that it was sent */
     smf_ran_mbs_support_e ran_mbs_support;
     ogs_list_t      mbs_assoc_list;
+    /* The location of the UE for the MBS sessions with an MBS service area (mbs-location.h) */
+    ogs_list_t      mbs_location_list;
     bool            mbs_individual_until_ran_answers;
     bool            binding_install_deferred; /* a decision that removed and created flows: the creations follow the removal */
 
@@ -1481,6 +1489,9 @@ bool smf_mbs_foreign_tmgi_configure(const char *value);
 /* The configuration smf.mbsIndividualDelivery: \p enabled "true" or "false", \p n19mb_transport "unicast" or "multicast",
  * either NULL when it is absent. Returns false, and the setting stays, for anything else or for a transport without enabled. */
 bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19mb_transport);
+/* The configuration smf.mbsOutOfAreaGracePeriod, in seconds: 1 to 86400. Returns false, and the setting stays, for anything
+ * else. */
+bool smf_mbs_out_of_area_grace_period_configure(const char *value);
 bool smf_mbs_accepts_foreign_tmgi(void);
 bool smf_mbs_tmgi_validity_configure(const char *value);
 int smf_mbs_tmgi_validity(void);
@@ -1564,6 +1575,7 @@ bool smf_mbs_sess_serves_location(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi_and_location(ogs_tmgi_t *tmgi, const ogs_5gs_tai_t *tai,
         const ogs_nr_cgi_t *cgi);
 /* The MBS session of \p tmgi (the part, for a location dependent one) that the PDU session \p sess_id joined */
+bool smf_mbs_sess_same_tmgi(const smf_mbs_sess_t *mbs_sess, const ogs_tmgi_t *tmgi);
 smf_mbs_sess_t *smf_mbs_sess_find_joined_by_tmgi(ogs_tmgi_t *tmgi, ogs_pool_id_t sess_id);
 /* The location that the AMF gives of the UE of \p sess, if complete. Its joins go to the parts of the location dependent MBS
  * sessions that cover it. */

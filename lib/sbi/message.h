@@ -204,6 +204,7 @@ extern "C" {
  * "{request.body#/reachabilityNotifyUri}", so the consumer chooses it. Named to the same
  * "<subject>-notify" convention as the resource above. */
 #define OGS_SBI_RESOURCE_NAME_UE_REACHABILITY_INFO_NOTIFY "ue-reachability-info-notify"
+#define OGS_SBI_RESOURCE_NAME_AMF_EVENT_NOTIFY      "amf-event-notify"
 
 #define OGS_SBI_PATCH_PATH_NF_STATUS                "/nfStatus"
 #define OGS_SBI_PATCH_PATH_LOAD                     "/load"

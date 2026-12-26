@@ -27,6 +27,7 @@
 #include "mbs-nas.h"
 #include "ngap-build.h"
 #include "mbs-individual.h"
+#include "mbs-location.h"
 
 bool smf_namf_comm_handle_n1_n2_message_transfer(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
@@ -953,8 +954,8 @@ void smf_mbs_send_area_session_changes(smf_sess_t *sess)
 
 /* For step 12, TS 23.247 V19.3.0 clause 7.2.6: "Towards the UE, the SMF provides the MBS service area in N1 SM
  * container to the UE." The N2 SM information names the multicast MBS session: the MBS Session Setup or Modify Request
- * Item has no area (TS 38.413 V19.4.0 clause 9.3.1.212), which the NG-RAN has from steps 3 to 7. The UEs stay joined
- * whatever their location: their removal is optional and needs the location of each UE. */
+ * Item has no area (TS 38.413 V19.4.0 clause 9.3.1.212), which the NG-RAN has from steps 3 to 7. A UE that is
+ * out of the new area stays joined for the grace period of the operator, if any (mbs-location.h). */
 void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
 {
     smf_mbs_join_t *join = NULL;
@@ -1033,6 +1034,19 @@ void smf_mbs_remove_joined_ues(smf_mbs_sess_t *mbs_sess)
             smf_mbs_sess_remove_joined_ue(mbs_sess, join->sess_id);
         }
     }
+    /* the other parts of a location dependent MBS session go on without this one */
+    if (mbs_sess->location_dependent)
+        smf_mbs_location_area_changed(mbs_sess);
+}
+
+void smf_mbs_remove_ue_out_of_area(smf_mbs_sess_t *mbs_sess, smf_sess_t *sess)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(sess);
+
+    ogs_warn("[%d] MBS Session[%d]: removed, the UE is out of its MBS service area", sess->psi, mbs_sess->index);
+    remove_joined_ue(mbs_sess, sess, SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA);
+    send_removals_now_or_with_the_user_plane(sess);
 }
 
 /* TS 23.247 V19.3.0 clause 7.2.2.3: "When the SMF decides to remove a UE from an MBS session:" "based on a request from the
