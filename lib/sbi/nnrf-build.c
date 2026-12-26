@@ -408,6 +408,11 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
 
             /* SEPP info will be skipped here first and dealt with below. */
 
+        } else if (nf_info->nf_type == OpenAPI_nf_type_MB_SMF ||
+                nf_info->nf_type == OpenAPI_nf_type_MB_UPF) {
+
+            /* They always go in a list, see ogs_sbi_mbs_info_to_nf_profile() */
+
         } else {
             ogs_fatal("Not implemented NF-type[%s]",
                     OpenAPI_nf_type_ToString(nf_info->nf_type));
@@ -445,6 +450,8 @@ OpenAPI_nf_profile_t *ogs_nnrf_nfm_build_nf_profile(
         }
     } else
         OpenAPI_list_free(InfoList);
+
+    ogs_sbi_mbs_info_to_nf_profile(nf_instance, NFProfile);
 
     /* There can only be one SCP info, not multiple. */
     nf_info = ogs_sbi_nf_info_find(
@@ -565,6 +572,8 @@ void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile)
 
     if (NFProfile->sepp_info)
         free_sepp_info(NFProfile->sepp_info);
+
+    ogs_sbi_mbs_info_free_nf_profile(NFProfile);
 
     ogs_free(NFProfile);
 }

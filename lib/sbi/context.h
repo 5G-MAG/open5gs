@@ -514,6 +514,8 @@ typedef struct ogs_sbi_nf_info_s {
         ogs_sbi_amf_info_t amf;
         ogs_sbi_scp_info_t scp;
         ogs_sbi_sepp_info_t sepp;
+        ogs_sbi_mb_smf_info_t mb_smf;
+        ogs_sbi_mb_upf_info_t mb_upf;
     };
 } ogs_sbi_nf_info_t;
 

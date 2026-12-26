@@ -18,6 +18,7 @@
  */
 
 #include "nnrf-handler.h"
+#include "mbs-info.h"
 #include "sbi-path.h"
 
 static int discover_handler(
@@ -311,6 +312,8 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
     cJSON *plmn_array = NULL, *plmn_item = NULL;
     bool plmn_valid = false;
     int i;
+    const char *mbs_info_error = NULL;
+    bool mbs_info_changed = false;
 
     SWITCH(recvmsg->h.method)
     CASE(OGS_SBI_HTTP_METHOD_PUT)
@@ -338,6 +341,10 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
                     "No PatchItem", NULL, NULL));
                 return false;
             }
+
+            /* All those of the patch are applied together below */
+            if (nrf_mbs_info_path_is_in(patch_item->path))
+                continue;
 
             if (patch_item->op != OpenAPI_patch_operation_replace) {
                 ogs_error("Unknown PatchItem.Operation [%s]",
@@ -456,10 +463,26 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
             END
         }
 
+        mbs_info_changed = nrf_mbs_info_patch(
+                nf_instance, PatchItemList, &mbs_info_error);
+        if (mbs_info_error) {
+            ogs_error("[%s] Cannot update the MBS information: %s",
+                    nf_instance->id, mbs_info_error);
+            ogs_assert(true == ogs_sbi_server_send_error(
+                stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+                "Cannot update the MBS information", mbs_info_error, NULL));
+            return false;
+        }
+
         response = ogs_sbi_build_response(
                 recvmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+        if (mbs_info_changed)
+            ogs_expect(true == nrf_nnrf_nfm_send_nf_status_notify_all(
+                OpenAPI_notification_event_type_NF_PROFILE_CHANGED,
+                nf_instance));
         break;
 
     DEFAULT
@@ -1053,6 +1076,7 @@ bool nrf_nnrf_handle_nf_discover(
     OpenAPI_search_result_t *SearchResult = NULL;
     OpenAPI_nf_profile_t *NFProfile = NULL;
     OpenAPI_lnode_t *node = NULL;
+    uint64_t features = 0;
     int i;
 
     ogs_assert(stream);
@@ -1197,6 +1221,13 @@ bool nrf_nnrf_handle_nf_discover(
     SearchResult->validity_period =
         ogs_local_conf()->time.nf_instance.validity_duration;
     ogs_assert(SearchResult->validity_period);
+
+    OGS_SBI_FEATURES_SET(features, OGS_SBI_NNRF_DISC_SERVICE_MAP);
+    OGS_SBI_FEATURES_SET(features, OGS_SBI_NNRF_DISC_QUERY_UPF_PFCP);
+    OGS_SBI_FEATURES_SET(features, OGS_SBI_NNRF_DISC_QUERY_MBS);
+    OGS_SBI_FEATURES_SET(features, OGS_SBI_NNRF_DISC_QUERY_TAI_LIST);
+    SearchResult->nrf_supported_features = ogs_uint64_to_string(features);
+    ogs_assert(SearchResult->nrf_supported_features);
 
     SearchResult->nf_instances = OpenAPI_list_create();
     ogs_assert(SearchResult->nf_instances);
@@ -1475,6 +1506,7 @@ cleanup:
     if (sendmsg.http.cache_control)
         ogs_free(sendmsg.http.cache_control);
 
+    ogs_free(SearchResult->nrf_supported_features);
     ogs_free(SearchResult);
 
     return true;

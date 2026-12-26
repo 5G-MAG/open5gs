@@ -546,6 +546,10 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
                         discovery_option->hnrf_uri);
             }
 
+            if (discovery_option)
+                ogs_sbi_discovery_option_set_mbs_params(discovery_option,
+                        request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_COMMON);
+
             rc = ogs_sbi_client_send_via_scp_or_sepp(
                     scp_client, client_discover_cb, request,
                     OGS_UINT_TO_POINTER(xact->id));

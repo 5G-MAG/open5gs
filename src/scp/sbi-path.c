@@ -127,6 +127,7 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
     ogs_sbi_discovery_option_t *discovery_option = NULL;
     OpenAPI_service_name_e service_name = OpenAPI_service_name_NULL;
     bool discovery_presence = false;
+    bool mbs_param_is_valid = false;
 
     scp_assoc_t *assoc = NULL;
     ogs_sbi_nf_instance_t *nf_instance = NULL;
@@ -360,6 +361,20 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
             if (val)
                 discovery_option->requester_features =
                     ogs_uint64_from_string_hexadecimal(val);
+        } else if (!strncasecmp(key, OGS_SBI_CUSTOM_DISCOVERY_COMMON,
+                    strlen(OGS_SBI_CUSTOM_DISCOVERY_COMMON)) &&
+                ogs_sbi_discovery_option_parse_mbs_param(discovery_option,
+                    key + strlen(OGS_SBI_CUSTOM_DISCOVERY_COMMON), val,
+                    &mbs_param_is_valid)) {
+            if (!mbs_param_is_valid) {
+                ogs_error("Invalid %s [%s]", key, val);
+                scp_assoc_remove(assoc);
+                ogs_assert(true ==
+                    ogs_sbi_server_send_error(stream,
+                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                        "Invalid discovery header", key, NULL));
+                return OGS_ERROR;
+            }
         } else {
             /* ':scheme' and ':authority' will be automatically filled in later */
         }

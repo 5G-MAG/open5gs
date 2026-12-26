@@ -223,6 +223,9 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_NNRF_NFM_EMPTY_OBJECTS_NRF_INFO 2
 
 #define OGS_SBI_NNRF_DISC_SERVICE_MAP 6
+#define OGS_SBI_NNRF_DISC_QUERY_UPF_PFCP 13
+#define OGS_SBI_NNRF_DISC_QUERY_MBS 16
+#define OGS_SBI_NNRF_DISC_QUERY_TAI_LIST 49
 
 #define OGS_SBI_NPCF_AM_POLICY_CONTROL_SLICE_SUPPORT 1
 #define OGS_SBI_NPCF_AM_POLICY_CONTROL_PENDING_TRANSACTION 2
@@ -436,6 +439,11 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_BSF_GPSI                      "gpsi"
 #define OGS_SBI_PARAM_HOME_PLMN_ID                  "home-plmn-id"
 #define OGS_SBI_PARAM_HNRF_URI                      "hnrf-uri"
+#define OGS_SBI_PARAM_MBS_SESSION_ID_LIST           "mbs-session-id-list"
+#define OGS_SBI_PARAM_AREA_SESSION_ID               "area-session-id"
+#define OGS_SBI_PARAM_TAI_LIST                      "tai-list"
+#define OGS_SBI_PARAM_MBSMF_SERVING_AREA            "mbsmf-serving-area"
+#define OGS_SBI_PARAM_REQUIRED_PFCP_FEATURES        "required-pfcp-features"
 
 #define OGS_SBI_PARAM_FIELDS_GPSIS                       "gpsis"
 #define OGS_SBI_PARAM_FIELDS_SUBSCRIBED_UE_AMBR          "subscribedUeAmbr"
@@ -546,6 +554,7 @@ typedef struct ogs_sbi_discovery_option_s {
     char *dnn;
     bool tai_presence;
     ogs_5gs_tai_t tai;
+    char *tai_nid;
 
     bool guami_presence;
     ogs_guami_t guami;
@@ -556,6 +565,14 @@ typedef struct ogs_sbi_discovery_option_s {
     ogs_plmn_id_t requester_plmn_list[OGS_MAX_NUM_OF_PLMN];
 
     char *hnrf_uri;
+
+    /* Query-MBS and Query-TAI-LIST */
+    OpenAPI_list_t *mbs_session_id_list;    /* OpenAPI_mbs_session_id_t */
+    bool area_session_id_presence;
+    int area_session_id;
+    OpenAPI_list_t *tai_list;               /* OpenAPI_tai_t */
+    char *mbsmf_serving_area;
+    char *required_pfcp_features;
 
     uint64_t requester_features;
 } ogs_sbi_discovery_option_t;

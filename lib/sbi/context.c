@@ -1870,6 +1870,14 @@ void ogs_sbi_nf_info_remove(ogs_list_t *list, ogs_sbi_nf_info_t *nf_info)
     case OpenAPI_nf_type_SEPP:
         sepp_info_free(&nf_info->sepp);
         break;
+    case OpenAPI_nf_type_MB_SMF:
+        ogs_free(nf_info->mb_smf.key);
+        OpenAPI_mb_smf_info_free(nf_info->mb_smf.info);
+        break;
+    case OpenAPI_nf_type_MB_UPF:
+        ogs_free(nf_info->mb_upf.key);
+        OpenAPI_mb_upf_info_free(nf_info->mb_upf.info);
+        break;
     default:
         ogs_fatal("Not implemented NF-type[%s]",
                 OpenAPI_nf_type_ToString(nf_info->nf_type));
@@ -2326,6 +2334,13 @@ bool ogs_sbi_discovery_option_is_matched(
         if (!nssai_allowed)
             return false;
     }
+
+    if (nf_instance->nf_type == OpenAPI_nf_type_AMF &&
+            !ogs_sbi_discovery_option_amf_tais_are_matched(nf_instance, discovery_option))
+        return false;
+
+    if (nf_instance->nf_type == OpenAPI_nf_type_MB_SMF || nf_instance->nf_type == OpenAPI_nf_type_MB_UPF)
+        return ogs_sbi_discovery_option_mbs_info_is_matched(nf_instance, discovery_option);
 
     /* Determine which SMF filters are requested */
     if (nf_instance->nf_type == OpenAPI_nf_type_SMF) {

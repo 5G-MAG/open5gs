@@ -1,0 +1,421 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include <unistd.h>
+
+#include "context.h"
+#include "nnrf-handler.h"
+#include "sbi-path.h"
+
+static int failed = 0;
+static int checks = 0;
+
+#define CHECK(cond) do { \
+    checks++; \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL: %s:%d: %s\n", __func__, __LINE__, #cond); \
+        failed++; \
+    } \
+} while (0)
+
+/* --- Doubles --- */
+
+static int last_status = 0;
+static OpenAPI_search_result_t *last_result = NULL;
+static OpenAPI_notification_event_type_e last_event = 0;
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    last_status = response->status;
+    if (last_result)
+        OpenAPI_search_result_free(last_result);
+    last_result = NULL;
+    if (response->http.content) {
+        cJSON *item = cJSON_Parse(response->http.content);
+
+        if (item && cJSON_GetObjectItem(item, "nfInstances"))
+            last_result = OpenAPI_search_result_parseFromJSON(item);
+        cJSON_Delete(item);
+    }
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause);
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause)
+{
+    last_status = status;
+    return true;
+}
+
+bool __wrap_nrf_nnrf_nfm_send_nf_status_notify_all(
+        OpenAPI_notification_event_type_e event, ogs_sbi_nf_instance_t *nf_instance);
+bool __wrap_nrf_nnrf_nfm_send_nf_status_notify_all(
+        OpenAPI_notification_event_type_e event, ogs_sbi_nf_instance_t *nf_instance)
+{
+    last_event = event;
+    return true;
+}
+
+/* --- Helpers --- */
+
+#define STREAM ((ogs_sbi_stream_t *)&checks)
+
+#define MB_SMF_ID "11111111-1111-4111-8111-111111111111"
+#define PLMN "{\"mcc\":\"001\",\"mnc\":\"01\"}"
+#define TAI(tac) "{\"plmnId\":" PLMN ",\"tac\":\"" tac "\"}"
+#define TMGI(id) "{\"tmgi\":{\"mbsServiceId\":\"" id "\",\"plmnId\":" PLMN "}}"
+#define SSM(src, dst) "{\"ssm\":{\"sourceIpAddr\":{\"ipv4Addr\":\"" src "\"},\"destIpAddr\":{\"ipv4Addr\":\"" dst "\"}}}"
+
+static ogs_sbi_nf_instance_t *register_nf(const char *id, const char *type, const char *attributes)
+{
+    char *json = ogs_msprintf("{\"nfInstanceId\":\"%s\",\"nfType\":\"%s\",\"nfStatus\":\"REGISTERED\","
+            "\"ipv4Addresses\":[\"127.0.0.1\"]%s%s}", id, type, *attributes ? "," : "", attributes);
+    cJSON *item = cJSON_Parse(json);
+    OpenAPI_nf_profile_t *profile = NULL;
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+
+    ogs_assert(item);
+    profile = OpenAPI_nf_profile_parseFromJSON(item);
+    ogs_assert(profile);
+    nf_instance = ogs_sbi_nf_instance_add();
+    ogs_assert(nf_instance);
+    ogs_sbi_nf_instance_set_id(nf_instance, (char *)id);
+    ogs_assert(ogs_nnrf_nfm_handle_nf_profile(nf_instance, profile) == true);
+    OpenAPI_nf_profile_free(profile);
+    cJSON_Delete(item);
+    ogs_free(json);
+    return nf_instance;
+}
+
+static int patch(ogs_sbi_nf_instance_t *nf_instance, const char *json)
+{
+    ogs_sbi_message_t message;
+    cJSON *array = cJSON_Parse(json), *item = NULL;
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(array);
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_PATCH;
+    message.PatchItemList = OpenAPI_list_create();
+    cJSON_ArrayForEach(item, array)
+        OpenAPI_list_add(message.PatchItemList, OpenAPI_patch_item_parseFromJSON(item));
+    last_status = 0;
+    last_event = 0;
+    nrf_nnrf_handle_nf_update(nf_instance, STREAM, &message);
+    OpenAPI_list_for_each(message.PatchItemList, node)
+        OpenAPI_patch_item_free(node->data);
+    OpenAPI_list_free(message.PatchItemList);
+    cJSON_Delete(array);
+    return last_status;
+}
+
+/* The number of profiles that the NRF returns for the query, which goes as the NF would send it */
+static int discover(OpenAPI_nf_type_e target, const char *query)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    ogs_sbi_message_t message;
+    cJSON *object = cJSON_Parse(query), *item = NULL;
+    int count = -1;
+
+    ogs_assert(object);
+    request->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_GET);
+    request->h.uri = ogs_strdup("/nnrf-disc/v1/nf-instances");
+    ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_TARGET_NF_TYPE, OpenAPI_nf_type_ToString(target));
+    ogs_sbi_header_set(request->http.params, OGS_SBI_PARAM_REQUESTER_NF_TYPE, "SMF");
+    cJSON_ArrayForEach(item, object) {
+        char *value = cJSON_IsString(item) ? ogs_strdup(item->valuestring) : cJSON_PrintUnformatted(item);
+
+        ogs_sbi_header_set(request->http.params, item->string, value);
+        ogs_free(value);
+    }
+
+    last_status = 0;
+    if (ogs_sbi_parse_request(&message, request) == OGS_OK) {
+        nrf_nnrf_handle_nf_discover(STREAM, &message);
+        count = last_result && last_result->nf_instances ? last_result->nf_instances->count : 0;
+        ogs_sbi_message_free(&message);
+    }
+    ogs_sbi_request_free(request);
+    cJSON_Delete(object);
+    return count;
+}
+
+/* --- Tests --- */
+
+static void test_mb_smf_is_discovered_by_its_tmgi_range(void)
+{
+    ogs_sbi_nf_instance_t *mb_smf = register_nf(MB_SMF_ID, "MB_SMF",
+            "\"mbSmfInfoList\":{\"1\":{\"tmgiRangeList\":{\"1\":{\"mbsServiceIdStart\":\"000100\","
+            "\"mbsServiceIdEnd\":\"0001FF\",\"plmnId\":" PLMN "}},\"taiList\":[" TAI("000001") "]}}");
+    OpenAPI_nf_profile_t *profile = NULL;
+
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"mbs-session-id-list\":[" TMGI("000150") "]}") == 1);
+    profile = last_result->nf_instances->first->data;
+    CHECK(profile->mb_smf_info_list && profile->mb_smf_info_list->count == 1);
+    CHECK(last_result->nrf_supported_features &&
+            OGS_SBI_FEATURES_IS_SET(ogs_uint64_from_string_hexadecimal(last_result->nrf_supported_features),
+                OGS_SBI_NNRF_DISC_QUERY_MBS));
+
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"mbs-session-id-list\":[" TMGI("000200") "]}") == 0);
+    /* one of the list is enough */
+    CHECK(discover(OpenAPI_nf_type_MB_SMF,
+                "{\"mbs-session-id-list\":[" TMGI("000200") "," TMGI("0001ff") "]}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF,
+                "{\"mbs-session-id-list\":[" TMGI("000150") "],\"tai\":" TAI("000001") "}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF,
+                "{\"mbs-session-id-list\":[" TMGI("000150") "],\"tai\":" TAI("000002") "}") == 0);
+    /* an Area Session ID is only of a session being served */
+    CHECK(discover(OpenAPI_nf_type_MB_SMF,
+                "{\"mbs-session-id-list\":[" TMGI("000150") "],\"area-session-id\":1}") == 0);
+    /* an SMF is not an MB-SMF */
+    CHECK(discover(OpenAPI_nf_type_SMF, "{}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"mbs-session-id-list\":[{}]}") == -1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"mbs-session-id-list\":[]}") == -1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"area-session-id\":70000}") == -1);
+
+    ogs_sbi_nf_instance_remove(mb_smf);
+}
+
+static void test_mb_smf_is_discovered_by_the_sessions_it_adds(void)
+{
+    ogs_sbi_nf_instance_t *mb_smf = register_nf(MB_SMF_ID, "MB_SMF", "\"mbSmfInfoList\":{\"1\":{}}");
+    const char *ssm = "{\"mbs-session-id-list\":[" SSM("10.0.0.1", "232.0.0.1") "]}";
+
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, ssm) == 0);
+    CHECK(patch(mb_smf, "[{\"op\":\"add\",\"path\":\"/mbSmfInfoList/1/mbsSessionList\",\"value\":{\"a\":"
+                "{\"mbsSessionId\":" SSM("10.0.0.1", "232.0.0.1") "}}},"
+                "{\"op\":\"replace\",\"path\":\"/nfStatus\",\"value\":\"REGISTERED\"}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(last_event == OpenAPI_notification_event_type_NF_PROFILE_CHANGED);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, ssm) == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"mbs-session-id-list\":[" SSM("10.0.0.2", "232.0.0.1") "]}") == 0);
+
+    /* a location dependent session, with an area for each Area Session ID */
+    CHECK(patch(mb_smf, "[{\"op\":\"add\",\"path\":\"/mbSmfInfoList/1/mbsSessionList/b\",\"value\":"
+                "{\"mbsSessionId\":" TMGI("000001") ",\"mbsAreaSessions\":{"
+                "\"1\":{\"areaSessionId\":1,\"mbsServiceArea\":{\"taiList\":[" TAI("000001") "]}},"
+                "\"2\":{\"areaSessionId\":2,\"mbsServiceArea\":{\"ncgiList\":[{\"tai\":" TAI("000002") ",\"cellList\":"
+                "[{\"plmnId\":" PLMN ",\"nrCellId\":\"000000010\"}]}]}}}}}]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+#define LOCATION "{\"mbs-session-id-list\":[" TMGI("000001") "]"
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, LOCATION "}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, LOCATION ",\"tai\":" TAI("000001") "}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, LOCATION ",\"tai\":" TAI("000002") "}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, LOCATION ",\"tai\":" TAI("000003") "}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, LOCATION ",\"area-session-id\":2}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, LOCATION ",\"area-session-id\":3}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, LOCATION ",\"area-session-id\":2,\"tai\":" TAI("000001") "}") == 0);
+
+    CHECK(patch(mb_smf, "[{\"op\":\"remove\",\"path\":\"/mbSmfInfoList/1/mbsSessionList/a\"}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, ssm) == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, LOCATION "}") == 1);
+
+    /* a heartbeat does not change the profile */
+    CHECK(patch(mb_smf, "[{\"op\":\"replace\",\"path\":\"/nfStatus\",\"value\":\"REGISTERED\"}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(last_event == 0);
+
+    ogs_sbi_nf_instance_remove(mb_smf);
+}
+
+static void test_refused_patch_changes_nothing(void)
+{
+    ogs_sbi_nf_instance_t *mb_smf = register_nf(MB_SMF_ID, "MB_SMF",
+            "\"mbSmfInfoList\":{\"1\":{\"mbsSessionList\":{\"a\":{\"mbsSessionId\":" TMGI("000001") "}}}}");
+    const char *session = "{\"mbs-session-id-list\":[" TMGI("000001") "]}";
+
+    /* the first can be applied and the second cannot */
+    CHECK(patch(mb_smf, "[{\"op\":\"remove\",\"path\":\"/mbSmfInfoList/1/mbsSessionList/a\"},"
+                "{\"op\":\"remove\",\"path\":\"/mbSmfInfoList/1/mbsSessionList/b\"}]") ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(last_event == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, session) == 1);
+    CHECK(patch(mb_smf, "[{\"op\":\"replace\",\"path\":\"/mbSmfInfoList/1/mbsSessionList/a\",\"value\":{}}]") ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(patch(mb_smf, "[{\"op\":\"add\",\"path\":\"/mbUpfInfoList\",\"value\":{}}]") ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, session) == 1);
+
+    ogs_sbi_nf_instance_remove(mb_smf);
+}
+
+static void test_mb_smf_is_discovered_by_slice_dnn_and_area(void)
+{
+    ogs_sbi_nf_instance_t *mb_smf = register_nf(MB_SMF_ID, "MB_SMF",
+            "\"mbSmfInfoList\":{\"1\":{\"sNssaiInfoList\":{"
+            "\"1\":{\"sNssai\":{\"sst\":1},\"dnnInfoList\":[{\"dnn\":\"mbs\"}]},"
+            "\"2\":{\"sNssai\":{\"sst\":2,\"sd\":\"000010\",\"sdRanges\":[{\"start\":\"000010\",\"end\":\"000020\"}]},"
+            "\"dnnInfoList\":[{\"dnn\":\"*\"}]}},"
+            "\"taiRangeList\":[{\"plmnId\":" PLMN ",\"tacRangeList\":[{\"start\":\"000010\",\"end\":\"00001f\"},"
+            "{\"pattern\":\"^0000A[0-9]$\"}]}]}}");
+
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"snssais\":[{\"sst\":1}],\"dnn\":\"mbs\"}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"dnn\":\"MBS.mnc001.mcc001.gprs\"}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"snssais\":[{\"sst\":1}],\"dnn\":\"internet\"}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"snssais\":[{\"sst\":2,\"sd\":\"000018\"}],\"dnn\":\"any\"}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"snssais\":[{\"sst\":2,\"sd\":\"000021\"}],\"dnn\":\"any\"}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"snssais\":[{\"sst\":3}]}") == 0);
+
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"tai\":" TAI("00001f") "}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"tai\":" TAI("000020") "}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"tai-list\":[" TAI("000010") "," TAI("0000A5") "]}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_SMF, "{\"tai-list\":[" TAI("000010") "," TAI("0000B5") "]}") == 0);
+
+    ogs_sbi_nf_instance_remove(mb_smf);
+}
+
+static void test_mb_upf_is_discovered_by_area_and_features(void)
+{
+    ogs_sbi_nf_instance_t *mb_upf = register_nf("22222222-2222-4222-8222-222222222222", "MB_UPF",
+            "\"mbUpfInfoList\":{\"1\":{\"sNssaiMbUpfInfoList\":[{\"sNssai\":{\"sst\":1},"
+            "\"dnnUpfInfoList\":[{\"dnn\":\"mbs\"}]}],\"mbSmfServingArea\":[\"north\"],"
+            "\"taiList\":[" TAI("000001") "," TAI("000002") "],\"supportedPfcpFeatures\":\"0a00000001\"}}");
+
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"mbsmf-serving-area\":\"north\"}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"mbsmf-serving-area\":\"south\"}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"required-pfcp-features\":\"0200000001\"}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"required-pfcp-features\":\"0400000001\"}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"required-pfcp-features\":\"0a0000000100000001\"}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"required-pfcp-features\":\"xx\"}") == -1);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"snssais\":[{\"sst\":1}],\"dnn\":\"mbs\"}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"dnn\":\"internet\"}") == 0);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"tai-list\":[" TAI("000001") "," TAI("000002") "]}") == 1);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"tai\":" TAI("000003") "}") == 0);
+
+    CHECK(patch(mb_upf, "[{\"op\":\"replace\",\"path\":\"/mbUpfInfoList/1/mbSmfServingArea\",\"value\":[\"south\"]}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(discover(OpenAPI_nf_type_MB_UPF, "{\"mbsmf-serving-area\":\"south\"}") == 1);
+
+    ogs_sbi_nf_instance_remove(mb_upf);
+}
+
+static void test_amf_is_discovered_by_a_list_of_tais(void)
+{
+    ogs_sbi_nf_instance_t *amf = register_nf("33333333-3333-4333-8333-333333333333", "AMF",
+            "\"amfInfo\":{\"amfSetId\":\"001\",\"amfRegionId\":\"01\",\"guamiList\":[{\"plmnId\":" PLMN
+            ",\"amfId\":\"010041\"}],\"taiList\":[" TAI("000001") "],"
+            "\"taiRangeList\":[{\"plmnId\":" PLMN ",\"tacRangeList\":[{\"start\":\"000010\",\"end\":\"00001f\"}]}]}");
+
+    CHECK(discover(OpenAPI_nf_type_AMF, "{\"tai-list\":[" TAI("000001") "," TAI("000012") "]}") == 1);
+    CHECK(discover(OpenAPI_nf_type_AMF, "{\"tai-list\":[" TAI("000001") "," TAI("000002") "]}") == 0);
+    CHECK(discover(OpenAPI_nf_type_AMF, "{\"tai\":" TAI("000001") "}") == 1);
+    CHECK(discover(OpenAPI_nf_type_AMF, "{\"tai\":" TAI("000002") "}") == 0);
+
+    ogs_sbi_nf_instance_remove(amf);
+}
+
+/* What an NF asks for is what the NRF gets, as query parameters and as the discovery headers for an SCP */
+static void test_parameters_are_sent_and_read(void)
+{
+    ogs_sbi_discovery_option_t *option = ogs_sbi_discovery_option_new(), *read = NULL;
+    cJSON *id = cJSON_Parse(TMGI("00ABCD")), *tai = cJSON_Parse(TAI("000001"));
+    OpenAPI_mbs_session_id_t *session_id = OpenAPI_mbs_session_id_parseFromJSON(id);
+    OpenAPI_tai_t *Tai = OpenAPI_tai_parseFromJSON(tai);
+    int headers;
+
+    ogs_sbi_discovery_option_add_mbs_session_id(option, session_id);
+    ogs_sbi_discovery_option_set_area_session_id(option, 7);
+    ogs_sbi_discovery_option_add_tai(option, Tai);
+    option->mbsmf_serving_area = ogs_strdup("north east");
+    option->required_pfcp_features = ogs_strdup("0a00");
+
+    for (headers = 0; headers < 2; headers++) {
+        const char *prefix = headers ? OGS_SBI_CUSTOM_DISCOVERY_COMMON : NULL;
+        ogs_hash_t *hash = ogs_hash_make();
+        ogs_hash_index_t *hi = NULL;
+        int count = 0;
+
+        read = ogs_sbi_discovery_option_new();
+        ogs_sbi_discovery_option_set_mbs_params(option, hash, prefix);
+        for (hi = ogs_hash_first(hash); hi; hi = ogs_hash_next(hi)) {
+            const char *name = ogs_hash_this_key(hi);
+            bool is_valid = false;
+
+            if (prefix) {
+                CHECK(strncmp(name, prefix, strlen(prefix)) == 0);
+                name += strlen(prefix);
+            }
+            CHECK(ogs_sbi_discovery_option_parse_mbs_param(read, name, ogs_hash_this_val(hi), &is_valid) && is_valid);
+            count++;
+        }
+        CHECK(count == 5);
+        CHECK(read->mbs_session_id_list && read->mbs_session_id_list->count == 1 &&
+                ogs_sbi_mbs_session_id_is_equal(read->mbs_session_id_list->first->data, session_id));
+        CHECK(read->area_session_id_presence && read->area_session_id == 7);
+        CHECK(read->tai_list && read->tai_list->count == 1);
+        CHECK(read->mbsmf_serving_area && strcmp(read->mbsmf_serving_area, "north east") == 0);
+        CHECK(read->required_pfcp_features && strcmp(read->required_pfcp_features, "0a00") == 0);
+        ogs_sbi_discovery_option_free(read);
+        ogs_sbi_http_hash_free(hash);
+    }
+
+    OpenAPI_mbs_session_id_free(session_id);
+    OpenAPI_tai_free(Tai);
+    cJSON_Delete(id);
+    cJSON_Delete(tai);
+    ogs_sbi_discovery_option_free(option);
+}
+
+static const char *test_config =
+    "logger:\n  level: fatal\n"
+    "global:\n  max:\n    ue: 16\n    peer: 16\n"
+    "nrf:\n  serving:\n    - plmn_id:\n        mcc: 001\n        mnc: 01\n"
+    "  sbi:\n    server:\n      - address: 127.0.0.10\n        port: 7777\n";
+
+static int nrf_context_setup(void)
+{
+    char path[] = "/tmp/nrf-mbs-test-XXXXXX";
+    const char *argv[] = { "nrf-mbs", "-c", path, NULL };
+    int fd = mkstemp(path);
+    int rv;
+
+    if (fd < 0 || write(fd, test_config, strlen(test_config)) != (ssize_t)strlen(test_config))
+        return OGS_ERROR;
+    close(fd);
+    rv = ogs_app_initialize(NULL, path, argv);
+    unlink(path);
+    if (rv != OGS_OK || ogs_app_parse_local_conf("nrf") != OGS_OK)
+        return OGS_ERROR;
+    ogs_sbi_context_init(OpenAPI_nf_type_NRF);
+    nrf_context_init();
+    return ogs_sbi_context_parse_config("nrf", NULL, "scp");
+}
+
+int main(void)
+{
+    if (nrf_context_setup() != OGS_OK) {
+        fprintf(stderr, "FAIL: cannot set up the NRF context\n");
+        return 2;
+    }
+
+    test_mb_smf_is_discovered_by_its_tmgi_range();
+    test_mb_smf_is_discovered_by_the_sessions_it_adds();
+    test_refused_patch_changes_nothing();
+    test_mb_smf_is_discovered_by_slice_dnn_and_area();
+    test_mb_upf_is_discovered_by_area_and_features();
+    test_amf_is_discovered_by_a_list_of_tais();
+    test_parameters_are_sent_and_read();
+
+    printf("nrf-mbs: %d checks, %d failed\n", checks, failed);
+    return failed ? 1 : 0;
+}

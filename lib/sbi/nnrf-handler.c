@@ -356,6 +356,8 @@ bool ogs_nnrf_nfm_handle_nf_profile(
     if (NFProfile->sepp_info &&
             handle_sepp_info(nf_instance, NFProfile->sepp_info) == false)
         return false;
+    if (ogs_sbi_mbs_info_from_nf_profile(nf_instance, NFProfile) == false)
+        return false;
 
     return true;
 }
@@ -1262,7 +1264,10 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
     }
 
     if (NotificationData->event ==
-            OpenAPI_notification_event_type_NF_REGISTERED) {
+            OpenAPI_notification_event_type_NF_REGISTERED ||
+        (NotificationData->event ==
+            OpenAPI_notification_event_type_NF_PROFILE_CHANGED &&
+         NotificationData->nf_profile)) {
 
         OpenAPI_nf_profile_t *NFProfile = NULL;
         bool nf_instance_created = false;

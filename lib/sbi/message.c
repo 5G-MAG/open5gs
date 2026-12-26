@@ -638,6 +638,7 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
                                 &discovery_option->requester_plmn_list[0]));
             }
         }
+        ogs_sbi_discovery_option_set_mbs_params(discovery_option, request->http.params, NULL);
         if (discovery_option->hnrf_uri) {
             ogs_sbi_header_set(request->http.params,
                     OGS_SBI_PARAM_HNRF_URI, discovery_option->hnrf_uri);
@@ -1061,6 +1062,7 @@ int ogs_sbi_parse_request(
     ogs_hash_index_t *hi;
     ogs_sbi_discovery_option_t *discovery_option = NULL;
     bool discovery_option_presence = false;
+    bool mbs_param_is_valid = false;
 
     ogs_assert(request);
     ogs_assert(message);
@@ -1214,6 +1216,15 @@ int ogs_sbi_parse_request(
                 }
                 discovery_option_presence = true;
             }
+        } else if (ogs_sbi_discovery_option_parse_mbs_param(discovery_option,
+                    ogs_hash_this_key(hi), ogs_hash_this_val(hi),
+                    &mbs_param_is_valid)) {
+            if (!mbs_param_is_valid) {
+                ogs_error("Invalid %s", (char *)ogs_hash_this_key(hi));
+                ogs_sbi_discovery_option_free(discovery_option);
+                return OGS_ERROR;
+            }
+            discovery_option_presence = true;
         }
 
         /* URL Query Parameter */
@@ -4515,6 +4526,9 @@ void ogs_sbi_discovery_option_free(
 
     if (discovery_option->hnrf_uri)
         ogs_free(discovery_option->hnrf_uri);
+    if (discovery_option->tai_nid)
+        ogs_free(discovery_option->tai_nid);
+    ogs_sbi_discovery_option_free_mbs(discovery_option);
 
     ogs_free(discovery_option);
 }
@@ -4915,6 +4929,7 @@ char *ogs_sbi_discovery_option_build_tai(
     ogs_assert(Tai.plmn_id);
     Tai.tac = ogs_uint24_to_0string(discovery_option->tai.tac);
     ogs_assert(Tai.tac);
+    Tai.nid = discovery_option->tai_nid;
 
     taiItem = OpenAPI_tai_convertToJSON(&Tai);
     ogs_assert(taiItem);
@@ -4975,6 +4990,8 @@ int ogs_sbi_discovery_option_parse_tai(
         parsed_tai.tac = ogs_uint24_from_string_hexadecimal(Tai->tac);
 
     ogs_sbi_discovery_option_set_tai(discovery_option, &parsed_tai);
+    if (Tai->nid && !discovery_option->tai_nid)
+        discovery_option->tai_nid = ogs_strdup(Tai->nid);
 
     OpenAPI_tai_free(Tai);
     cJSON_Delete(taiItem);

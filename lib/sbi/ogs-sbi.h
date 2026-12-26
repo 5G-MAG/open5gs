@@ -155,6 +155,7 @@
 #include "sbi/json-patch.h"
 #include "sbi/timer.h"
 #include "sbi/message.h"
+#include "sbi/mbs-info.h"
 
 #include "sbi/server.h"
 #include "sbi/client.h"

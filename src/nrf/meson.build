@@ -22,6 +22,7 @@ libnrf_sources = files('''
 
     nnrf-handler.c
     nnrf-build.c
+    mbs-info.c
     sbi-path.c
 
     nf-sm.c

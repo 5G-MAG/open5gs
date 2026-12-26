@@ -116,6 +116,17 @@ mme_s1ap_unit_exe = executable('mme-s1ap',
 
 test('mme-s1ap', mme_s1ap_unit_exe, is_parallel : false, suite: 'unit')
 
+nrf_mbs_unit_exe = executable('nrf-mbs',
+    sources : files('nrf-mbs-test.c'),
+    include_directories : include_directories('../../src/nrf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=nrf_nnrf_nfm_send_nf_status_notify_all'],
+    dependencies : libnrf_dep)
+
+test('nrf-mbs', nrf_mbs_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_unit_exe = executable('smf-mbs',
     sources : files('smf-mbs-test.c'),
     include_directories : include_directories('../../src/smf'),
