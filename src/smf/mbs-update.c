@@ -21,6 +21,7 @@
 
 #include "context.h"
 #include "mbs-update.h"
+#include "mbs-nrf.h"
 #include "nmbsmf-handler.h"
 
 /* ---- the models the Update modifies ---- */
@@ -710,6 +711,8 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
     mbs_sess->has_contact_pcf_ind = has_contact_pcf_ind;
     mbs_sess->contact_pcf_ind = contact_pcf_ind;
     mbs_sess->nr_red_cap_ue_info = nr_red_cap;
+    if (update->area_changed)
+        smf_mbs_nrf_sessions_changed();
 
 done:
     (void)flows_replaced;

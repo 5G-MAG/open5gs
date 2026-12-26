@@ -166,6 +166,7 @@
 #include "sbi/nnrf-build.h"
 #include "sbi/nnrf-handler.h"
 #include "sbi/nnrf-path.h"
+#include "sbi/collocated-nf.h"
 
 #include "sbi/path.h"
 

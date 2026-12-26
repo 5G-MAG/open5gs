@@ -1252,6 +1252,19 @@ bool ogs_nnrf_nfm_handle_nf_status_notify(
         return false;
     }
 
+    /* A service of the collocated NF subscribed to by this NF: nothing to
+     * learn from the NRF */
+    if (ogs_sbi_self()->collocated_instance &&
+        strcmp(message.h.resource.component[1],
+            ogs_sbi_self()->collocated_instance->id) == 0) {
+        response = ogs_sbi_build_response(
+                recvmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        ogs_assert(response);
+        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        ogs_sbi_header_free(&header);
+        return true;
+    }
+
     if (NF_INSTANCE_ID_IS_SELF(message.h.resource.component[1])) {
         ogs_warn("[%s] The notification is not allowed",
                 message.h.resource.component[1]);

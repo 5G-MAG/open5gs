@@ -153,6 +153,7 @@ void ogs_sbi_nf_fsm_fini(ogs_sbi_nf_instance_t *nf_instance)
 
     if (NF_INSTANCE_TYPE_IS_NRF(nf_instance) &&
         OGS_FSM_CHECK(&nf_instance->sm, ogs_sbi_nf_state_registered)) {
+        ogs_sbi_collocated_nf_de_register();
         ogs_assert(true ==
                 ogs_nnrf_nfm_send_nf_de_register(nf_instance));
     }
@@ -249,6 +250,9 @@ void ogs_sbi_nf_state_will_register(ogs_fsm_t *s, ogs_event_t *e)
 
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_NF_INSTANCES)
+
+                if (ogs_sbi_collocated_nf_handle_response(message))
+                    break;
 
                 if (message->res_status == OGS_SBI_HTTP_STATUS_OK ||
                     message->res_status == OGS_SBI_HTTP_STATUS_CREATED) {
@@ -397,6 +401,8 @@ void ogs_sbi_nf_state_registered(ogs_fsm_t *s, ogs_event_t *e)
                         subscription_spec->subscr_cond.service_name);
             }
 
+            ogs_sbi_collocated_nf_register();
+
             ogs_nnrf_nfm_send_nf_list_retrieve();
         }
         break;
@@ -424,6 +430,9 @@ void ogs_sbi_nf_state_registered(ogs_fsm_t *s, ogs_event_t *e)
 
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_NF_INSTANCES)
+
+                if (ogs_sbi_collocated_nf_handle_response(message))
+                    break;
 
                 if (message->h.resource.component[1]) {
                     SWITCH(message->h.method)
@@ -509,6 +518,7 @@ void ogs_sbi_nf_state_registered(ogs_fsm_t *s, ogs_event_t *e)
                     ogs_time_from_sec(nf_instance->time.heartbeat_interval));
 
             ogs_assert(true == ogs_nnrf_nfm_send_nf_update(nf_instance));
+            ogs_sbi_collocated_nf_heartbeat();
             break;
 
         case OGS_TIMER_NF_INSTANCE_NO_HEARTBEAT:

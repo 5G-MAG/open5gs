@@ -1407,20 +1407,6 @@ bool ogs_sbi_nf_instance_is_allowed_nf_type(
     return false;
 }
 
-bool ogs_sbi_nf_instance_is_collocated_nf_type(
-        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_collocated_nf_type_e collocated_nf_type)
-{
-    ogs_assert(nf_instance);
-
-    if (!collocated_nf_type) return false;
-
-    ogs_collocated_nf_instance_t *node;
-    ogs_list_for_each(&nf_instance->collocated_nf_list, node) {
-	if (node->nf_type == collocated_nf_type) return true;
-    }
-    return false;
-}
-
 void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance)
 {
     int i;
@@ -2576,9 +2562,7 @@ bool ogs_sbi_discovery_param_is_matched(
     if (NF_INSTANCE_EXCLUDED_FROM_DISCOVERY(nf_instance))
         return false;
 
-    if (nf_instance->nf_type != target_nf_type &&
-        !ogs_sbi_nf_instance_is_collocated_nf_type(
-		nf_instance, ogs_collocated_nf_type_from_nf_type(target_nf_type)))
+    if (nf_instance->nf_type != target_nf_type)
         return false;
 
     /*

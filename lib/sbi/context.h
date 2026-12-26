@@ -100,6 +100,8 @@ typedef struct ogs_sbi_context_s {
     ogs_list_t subscription_data_list;
 
     ogs_sbi_nf_instance_t *nf_instance;     /* SELF NF Instance */
+    ogs_sbi_nf_instance_t *collocated_instance; /* Second NF of this process */
+    bool collocated_registered;
     ogs_sbi_nf_instance_t *nrf_instance;    /* NRF Instance */
     ogs_sbi_nf_instance_t *scp_instance;    /* SCP Instance */
     ogs_sbi_nf_instance_t *sepp_instance;   /* SEPP Instance */
@@ -151,11 +153,12 @@ typedef struct ogs_sbi_nf_instance_s {
 #define NF_INSTANCE_ID(__nFInstance) \
     ((__nFInstance) ? ((__nFInstance)->id) : NULL)
 #define NF_INSTANCE_ID_IS_SELF(_iD) \
-    (_iD) && ogs_sbi_self()->nf_instance && \
-        strcmp((_iD), ogs_sbi_self()->nf_instance->id) == 0
+    ((_iD) && ogs_sbi_self()->nf_instance && \
+        (strcmp((_iD), ogs_sbi_self()->nf_instance->id) == 0 || \
+         (ogs_sbi_self()->collocated_instance && \
+          strcmp((_iD), ogs_sbi_self()->collocated_instance->id) == 0)))
 #define NF_INSTANCE_ID_IS_OTHERS(_iD) \
-    (_iD) && ogs_sbi_self()->nf_instance && \
-        strcmp((_iD), ogs_sbi_self()->nf_instance->id) != 0
+    ((_iD) && ogs_sbi_self()->nf_instance && !NF_INSTANCE_ID_IS_SELF(_iD))
     char *id;
 
 #define NF_INSTANCE_TYPE(__nFInstance) \
@@ -553,8 +556,6 @@ void ogs_sbi_nf_instance_add_collocated_nf_type(
         OpenAPI_collocated_nf_type_e collocated_nf_type);
 bool ogs_sbi_nf_instance_is_allowed_nf_type(
         ogs_sbi_nf_instance_t *nf_instance, OpenAPI_nf_type_e allowed_nf_type);
-bool ogs_sbi_nf_instance_is_collocated_nf_type(
-        ogs_sbi_nf_instance_t *nf_instance, OpenAPI_collocated_nf_type_e collocated_nf_type);
 void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance);
 void ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_t *nf_instance);
 void ogs_sbi_nf_instance_remove_all(void);

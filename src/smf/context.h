@@ -1225,6 +1225,9 @@ typedef struct smf_mbs_sess_s {
      * subscription data. */
     bool any_ue_ind;
 
+    /* A multicast session that is created, in the mbsSessionList of the MB-SMF in the NRF (mbs-nrf.h) */
+    bool served;
+
     /* The release of the session has begun. A consumer can send the same Release request more than once at the same
      * time: the first one releases the session and the others are answered without touching it. */
     bool release_triggered;
@@ -1406,6 +1409,9 @@ ogs_tmgi_t *smf_tmgi_add_foreign(const ogs_tmgi_t *received, bool *invalid);
 ogs_tmgi_t *smf_tmgi_allocate(char *expiration_time);
 char *smf_tmgi_pick_mbs_service_id(
         ogs_list_t *tmgi_list, const ogs_plmn_id_t *plmn_id, uint32_t start);
+/* The same among the MBS Service IDs \p first to \p last */
+char *smf_tmgi_pick_mbs_service_id_in_range(ogs_list_t *tmgi_list, const ogs_plmn_id_t *plmn_id,
+        uint32_t start, uint32_t first, uint32_t last);
 int smf_tmgi_reclaim_expired(void);
 void smf_tmgi_deallocate(ogs_tmgi_t *tmgi);
 ogs_tmgi_t *smf_tmgi_find_by_tmgi(ogs_tmgi_t *tmgi_to_find);

@@ -22,6 +22,7 @@
 #include "sbi-path.h"
 #include "namf-build.h"
 #include "mbs-join.h"
+#include "mbs-nrf.h"
 
 int smf_sbi_open(void)
 {
@@ -47,12 +48,6 @@ int smf_sbi_open(void)
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_SCP);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_AMF);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_SMF);
-    /* The consumers of the MBS services of the MB-SMF: TS 29.532 V19.3.0 clause 5.2.2.2, "The NF Service Consumer
-     * (e.g. NEF, MBSF and AF)" */
-    ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_NEF);
-    ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_MBSF);
-    ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_AF);
-    ogs_sbi_nf_instance_add_collocated_nf_type(nf_instance, OpenAPI_collocated_nf_type_MB_SMF);
 
     /* Build NF service information. It will be transmitted to NRF. */
     if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_nsmf_pdusession)) {
@@ -64,30 +59,8 @@ int smf_sbi_open(void)
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
         ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
     }
-    if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_nmbsmf_tmgi)) {
-        service = ogs_sbi_nf_service_build_default(
-                    nf_instance, OpenAPI_service_name_nmbsmf_tmgi);
-        ogs_assert(service);
-        ogs_sbi_nf_service_add_version(
-                    service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
-        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
-        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MBSF);
-        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AF);
-    }
-    if (ogs_sbi_nf_service_is_available(OpenAPI_service_name_nmbsmf_mbssession)) {
-        service = ogs_sbi_nf_service_build_default(
-                    nf_instance, OpenAPI_service_name_nmbsmf_mbssession);
-        ogs_assert(service);
-        ogs_sbi_nf_service_add_version(
-                    service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
-        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_NEF);
-        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_MBSF);
-        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AF);
-        /* The AMF and the SMF consume ContextUpdate: TS 29.532 V19.3.0 clause 5.3.2.5.1, "The NF Service Consumer
-         * (e.g. AMF or SMF) shall update the MBS session context" */
-        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_AMF);
-        ogs_sbi_nf_service_add_allowed_nf_type(service, OpenAPI_nf_type_SMF);
-    }
+    /* The MB-SMF of this process has its own NF profile */
+    smf_mbs_nrf_open();
 
     /* Initialize NRF NF Instance */
     nf_instance = ogs_sbi_self()->nrf_instance;

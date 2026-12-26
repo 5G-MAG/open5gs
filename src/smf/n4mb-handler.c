@@ -30,6 +30,7 @@
 #include "mbs-chf.h"
 #include "nmbsmf-handler.h"
 #include "mbs-n3mb.h"
+#include "mbs-nrf.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
 
@@ -378,6 +379,8 @@ uint8_t smf_n4mb_handle_session_establishment_response(
 
     if (sendmsg.http.location)
         ogs_free(sendmsg.http.location);
+
+    smf_mbs_nrf_session_created(mbs_sess);
 
     /* Namf_MBSBroadcast is for broadcast sessions only (TS 23.247 clause 7.3.1 step 2: "if the service type is
      * broadcast service"). The AMFs of a multicast session come to it, with ContextUpdate, when the shared delivery is

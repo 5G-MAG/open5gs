@@ -31,6 +31,7 @@
 #include "mbs-update.h"
 #include "mbs-join.h"
 #include "mbs-nas.h"
+#include "mbs-nrf.h"
 
 static smf_context_t self;
 static ogs_diam_config_t g_diam_conf;
@@ -190,6 +191,7 @@ void smf_context_final(void)
     smf_mbs_ngran_restoration_remove_all();
     smf_mbs_sess_remove_all();
     smf_tmgi_remove_all();
+    smf_mbs_nrf_final();
 
     if (self.nid) {
         ogs_free(self.nid);
@@ -1232,6 +1234,12 @@ int smf_context_parse_config(void)
                                 value ? value : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsInfo")) {
+                    ogs_yaml_iter_t mbs_info_iter;
+
+                    ogs_yaml_iter_recurse(&smf_iter, &mbs_info_iter);
+                    if (!smf_mbs_nrf_parse_config(&mbs_info_iter))
+                        return OGS_ERROR;
                 } else if (!strcmp(smf_key, "mbsPolicyControl")) {
                     /* TS 23.247 V18.8.0 clause 7.1.1.3: "Deployment of dynamic PCC is optional." Off unless enabled is
                      * true; failureAction (reject or allow) is required with it, no clause gives a default. */
@@ -4517,16 +4525,22 @@ int smf_tmgi_count(void)
 char *smf_tmgi_pick_mbs_service_id(
         ogs_list_t *tmgi_list, const ogs_plmn_id_t *plmn_id, uint32_t start)
 {
-    uint32_t tried;
+    return smf_tmgi_pick_mbs_service_id_in_range(tmgi_list, plmn_id, start, 0, OGS_MAX_MBS_SERVICE_ID);
+}
+
+char *smf_tmgi_pick_mbs_service_id_in_range(ogs_list_t *tmgi_list, const ogs_plmn_id_t *plmn_id,
+        uint32_t start, uint32_t first, uint32_t last)
+{
+    uint32_t tried, count = last - first + 1;
 
     ogs_assert(tmgi_list);
     ogs_assert(plmn_id);
 
-    for (tried = 0; tried <= OGS_MAX_MBS_SERVICE_ID; tried++) {
+    for (tried = 0; tried < count; tried++) {
         ogs_tmgi_t *tmgi = NULL;
         bool in_use = false;
         char *mbs_service_id = ogs_msprintf("%06X",
-                (start + tried) % (OGS_MAX_MBS_SERVICE_ID + 1));
+                first + (start - first + tried) % count);
 
         ogs_assert(mbs_service_id);
 
@@ -4775,6 +4789,7 @@ bool smf_tmgi_own_plmn(ogs_plmn_id_t *plmn_id)
 ogs_tmgi_t *smf_tmgi_allocate(char *expiration_time)
 {
     ogs_tmgi_t *tmgi = NULL;
+    uint32_t first, last;
 
     ogs_assert(expiration_time);
 
@@ -4783,18 +4798,16 @@ ogs_tmgi_t *smf_tmgi_allocate(char *expiration_time)
         return NULL;
     }
 
-    // Option 1: TMGI range
-    // TODO (borieher): Grab TMGI from the TMGI range
-
-    // Option 2: the MB-SMF's own PLMN, then a random MBS Service ID that is free within that PLMN
+    /* The PLMN of the MB-SMF, then a random MBS Service ID of its TMGI range that is free within that PLMN */
     if (!smf_tmgi_own_plmn(&tmgi->plmn_id)) {
         ogs_error("smf_tmgi_allocate(): no PLMN is configured for this MB-SMF (global serving PLMN or smf.info.tai)");
         smf_tmgi_remove(tmgi);
         return NULL;
     }
 
-    tmgi->mbs_service_id = smf_tmgi_pick_mbs_service_id(&self.tmgi_list,
-            &tmgi->plmn_id, ogs_random32() % (OGS_MAX_MBS_SERVICE_ID + 1));
+    smf_mbs_nrf_tmgi_range(&first, &last);
+    tmgi->mbs_service_id = smf_tmgi_pick_mbs_service_id_in_range(&self.tmgi_list, &tmgi->plmn_id,
+            first + ogs_random32() % (last - first + 1), first, last);
     if (!tmgi->mbs_service_id) {
         ogs_error("smf_tmgi_allocate(): every MBS Service ID of the PLMN is in use");
         smf_tmgi_remove(tmgi);
@@ -5511,7 +5524,11 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 
 static void smf_mbs_sess_remove(smf_mbs_sess_t *smf_mbs_sess)
 {
+    bool served;
+
     ogs_assert(smf_mbs_sess);
+
+    served = smf_mbs_sess->served;
 
     ogs_list_remove(&self.smf_mbs_sess_list, smf_mbs_sess);
     ogs_pfcp_sess_clear(&smf_mbs_sess->pfcp);
@@ -5532,6 +5549,9 @@ static void smf_mbs_sess_remove(smf_mbs_sess_t *smf_mbs_sess)
 
     ogs_info("[Removed] Number of MBS Sessions in SMF is now %d",
             ogs_list_count(&self.smf_mbs_sess_list));
+
+    if (served)
+        smf_mbs_nrf_sessions_changed();
 }
 
 static void smf_mbs_sess_remove_all(void)

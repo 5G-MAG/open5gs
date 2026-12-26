@@ -141,6 +141,14 @@ smf_mbs_unit_exe = executable('smf-mbs',
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_nrf_unit_exe = executable('smf-mbs-nrf',
+    sources : files('smf-mbs-nrf-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-nrf', smf_mbs_nrf_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_qos_modify_unit_exe = executable('smf-qos-modify',
     sources : files('smf-qos-modify-test.c'),
     include_directories : include_directories('../../src/smf'),

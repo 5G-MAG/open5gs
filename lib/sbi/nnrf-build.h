@@ -34,6 +34,13 @@ void ogs_nnrf_nfm_free_nf_profile(OpenAPI_nf_profile_t *NFProfile);
 ogs_sbi_request_t *ogs_nnrf_nfm_build_register(void);
 ogs_sbi_request_t *ogs_nnrf_nfm_build_update(void);
 ogs_sbi_request_t *ogs_nnrf_nfm_build_de_register(void);
+/* Those of an NF of this process other than ogs_sbi_self()->nf_instance */
+ogs_sbi_request_t *ogs_nnrf_nfm_build_register_of(
+        ogs_sbi_nf_instance_t *nf_instance);
+ogs_sbi_request_t *ogs_nnrf_nfm_build_update_of(
+        ogs_sbi_nf_instance_t *nf_instance);
+ogs_sbi_request_t *ogs_nnrf_nfm_build_de_register_of(
+        ogs_sbi_nf_instance_t *nf_instance);
 
 ogs_sbi_request_t *ogs_nnrf_nfm_build_status_subscribe(
         ogs_sbi_subscription_data_t *subscription_data);
