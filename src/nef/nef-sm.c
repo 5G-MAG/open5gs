@@ -18,6 +18,7 @@
  */
 
 #include "sbi-path.h"
+#include "northbound.h"
 
 void nef_state_initial(ogs_fsm_t *s, nef_event_t *e)
 {
@@ -34,6 +35,9 @@ void nef_state_final(ogs_fsm_t *s, nef_event_t *e)
 
     ogs_assert(s);
 }
+
+static bool is_from_nrf(const ogs_sbi_response_t *response);
+static bool is_asked_by_nef(const nef_event_t *e);
 
 void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
 {
@@ -71,6 +75,20 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
         stream = ogs_sbi_stream_find_by_id(stream_id);
         if (!stream) {
             ogs_error("STREAM has already been removed [%d]", stream_id);
+            break;
+        }
+
+        if (nef_northbound_handles(request->h.uri)) {
+            nef_northbound_handle_request(stream_id, request);
+            break;
+        }
+
+        if (ogs_sbi_server_from_stream(stream)->interface) {
+            ogs_error("Not an API of the northbound [%s]", request->h.uri);
+            ogs_assert(true ==
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
+                    NULL, "Invalid API name", NULL, "INVALID_API"));
             break;
         }
 
@@ -144,6 +162,14 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
 
         response = e->h.sbi.response;
         ogs_assert(response);
+
+        if (!is_from_nrf(response) || is_asked_by_nef(e)) {
+            nef_txn_handle_response(
+                    OGS_POINTER_TO_UINT(e->h.sbi.data), response);
+            ogs_sbi_response_free(response);
+            break;
+        }
+
         rv = ogs_sbi_parse_response(&message, response);
         if (rv != OGS_OK) {
             ogs_error("cannot parse HTTP response");
@@ -253,6 +279,11 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
             END
             break;
 
+        case OpenAPI_service_name_nnrf_disc:
+            nef_txn_handle_discovery(
+                    OGS_POINTER_TO_UINT(e->h.sbi.data), &message);
+            break;
+
         default:
             ogs_error("Invalid service name [%s]", message.h.service.name);
         }
@@ -309,14 +340,45 @@ void nef_state_operational(ogs_fsm_t *s, nef_event_t *e)
                     subscription_data->id);
             break;
 
+        case OGS_TIMER_SBI_CLIENT_WAIT:
+            nef_txn_handle_no_response(OGS_POINTER_TO_UINT(e->h.sbi.data));
+            break;
+
         default:
             ogs_error("Unknown timer[%s:%d]",
                     ogs_timer_get_name(e->h.timer_id), e->h.timer_id);
         }
         break;
 
+    case NEF_EVENT_TIMER:
+        ogs_assert(e->expired);
+        e->expired(e->id);
+        break;
+
     default:
         ogs_error("No handler for event %s", nef_event_get_name(e));
         break;
     }
+}
+
+/* The library reads these responses; the other ones are only JSON for the NEF. */
+static bool is_from_nrf(const ogs_sbi_response_t *response)
+{
+    const char *path = strstr(response->h.uri, "://");
+
+    path = path ? strchr(path + 3, '/') : response->h.uri;
+
+    return path && !strncmp(path, "/nnrf-", 6);
+}
+
+/* A discovery that the NEF does to choose, not the one of the library */
+static bool is_asked_by_nef(const nef_event_t *e)
+{
+    ogs_sbi_xact_t *xact = NULL;
+
+    if (!strstr(e->h.sbi.response->h.uri, "/nnrf-disc/"))
+        return false;
+    xact = ogs_sbi_xact_find_by_id(OGS_POINTER_TO_UINT(e->h.sbi.data));
+
+    return xact && xact->service_name == OpenAPI_service_name_nnrf_disc;
 }

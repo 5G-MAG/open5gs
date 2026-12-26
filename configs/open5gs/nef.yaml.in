@@ -161,3 +161,27 @@ nef:
 #    client:
 #      nrf:
 #        - uri: https://nrf.localdomain
+#
+################################################################################
+# Northbound APIs for the AFs (3GPP TS 29.522, MBS)
+################################################################################
+#  o Serve the AFs, over HTTP/1.1 and HTTP/2, in a server that has nothing
+#    else (default: only in the SBI server, over HTTP/2). `address`, `dev`, `port`, `advertise`,
+#    `scheme`, `private_key`, `cert`, `verify_client`, etc. as in the SBI server.
+#  northbound:
+#    server:
+#      - address: 127.0.0.22
+#        port: 7777
+#
+#  o Offer only some of the APIs (default: all of them), with their names of
+#    3GPP TS 29.510
+#  service_name:
+#    - 3gpp-mbs-tmgi
+#
+#  o Accept only the AFs with these identifiers ("afId"), each one in all the
+#    APIs or only in some of them (default: any AF).
+#  af:
+#    - id: af-1
+#    - id: af-2
+#      service_name:
+#        - 3gpp-mbs-tmgi

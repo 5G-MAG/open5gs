@@ -34,6 +34,13 @@ extern int __nef_log_domain;
 #undef OGS_LOG_DOMAIN
 #define OGS_LOG_DOMAIN __nef_log_domain
 
+typedef struct nef_context_s {
+    /* { "id": …, "service_name": […] } of each AF that may use the APIs */
+    cJSON *af_list;
+} nef_context_t;
+
+nef_context_t *nef_self(void);
+
 void nef_context_init(void);
 void nef_context_final(void);
 

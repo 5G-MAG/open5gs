@@ -26,13 +26,30 @@
 extern "C" {
 #endif
 
+typedef enum {
+    NEF_EVENT_BASE = OGS_MAX_NUM_OF_PROTO_EVENT,
+
+    NEF_EVENT_TIMER,
+
+    MAX_NUM_OF_NEF_EVENT,
+} nef_event_e;
+
+typedef void (*nef_timer_f)(ogs_pool_id_t id);
+
 typedef struct nef_event_s {
     ogs_event_t h;
+
+    /* NEF_EVENT_TIMER */
+    nef_timer_f expired;
+    ogs_pool_id_t id;
 } nef_event_t;
 
 OGS_STATIC_ASSERT(OGS_EVENT_SIZE >= sizeof(nef_event_t));
 
 nef_event_t *nef_event_new(int id);
+
+/* Has expired(id) called by the state machine */
+void nef_event_send_timer(nef_timer_f expired, ogs_pool_id_t id);
 
 const char *nef_event_get_name(nef_event_t *e);
 

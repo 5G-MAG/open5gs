@@ -18,6 +18,7 @@
  */
 
 #include "sbi-path.h"
+#include "northbound.h"
 
 int nef_sbi_open(void)
 {
@@ -31,6 +32,11 @@ int nef_sbi_open(void)
     /* Build NF instance information. It will be transmitted to NRF. */
     ogs_sbi_nf_instance_build_default(nf_instance);
     ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_SCP);
+
+    ogs_sbi_nf_instance_add_allowed_nf_type(nf_instance, OpenAPI_nf_type_AF);
+
+    /* Build NF service information. It will be transmitted to NRF. */
+    nef_northbound_register(nf_instance);
 
     /* Initialize NRF NF Instance */
     nf_instance = ogs_sbi_self()->nrf_instance;
@@ -51,4 +57,46 @@ void nef_sbi_close(void)
 {
     ogs_sbi_client_stop_all();
     ogs_sbi_server_stop_all();
+}
+
+static ogs_sbi_client_t *client_from_uri(const char *uri, bool is_af)
+{
+    OpenAPI_uri_scheme_e scheme = OpenAPI_uri_scheme_NULL;
+    ogs_sbi_client_t *client = NULL;
+    char *fqdn = NULL;
+    uint16_t fqdn_port = 0;
+    ogs_sockaddr_t *addr = NULL, *addr6 = NULL;
+
+    if (!ogs_sbi_getaddr_from_uri(&scheme, &fqdn, &fqdn_port,
+                &addr, &addr6, (char *)uri) ||
+        scheme == OpenAPI_uri_scheme_NULL) {
+        ogs_error("Invalid URI [%s]", uri);
+        return NULL;
+    }
+
+    client = ogs_sbi_client_find(scheme, fqdn, fqdn_port, addr, addr6);
+    if (!client) {
+        client = ogs_sbi_client_add(scheme, fqdn, fqdn_port, addr, addr6);
+        if (client)
+            client->http_upgrade = is_af;
+    }
+
+    ogs_free(fqdn);
+    ogs_freeaddrinfo(addr);
+    ogs_freeaddrinfo(addr6);
+
+    return client;
+}
+
+ogs_sbi_client_t *nef_nf_client(const char *uri)
+{
+    return client_from_uri(uri, false);
+}
+
+/*
+ * TS 29.122 V19.8.0 clause 5.2.5.2: “Clause 5.2.2 shall also apply for this HTTP connection with the exception that an SCEF (rather than an SCS/AS) desiring to use HTTP/2 shall use the HTTP upgrade mechanism to negotiate applicable HTTP version.”
+ */
+ogs_sbi_client_t *nef_af_client(const char *uri)
+{
+    return client_from_uri(uri, true);
 }

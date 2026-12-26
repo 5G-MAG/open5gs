@@ -29,6 +29,13 @@ extern "C" {
 int nef_sbi_open(void);
 void nef_sbi_close(void);
 
+/*
+ * The client for the authority of a URI, that is added if there is none; NULL
+ * if the URI is not correct.
+ */
+ogs_sbi_client_t *nef_nf_client(const char *uri);
+ogs_sbi_client_t *nef_af_client(const char *uri);
+
 #ifdef __cplusplus
 }
 #endif

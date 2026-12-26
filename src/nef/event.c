@@ -18,6 +18,7 @@
  */
 
 #include "event.h"
+#include "context.h"
 
 nef_event_t *nef_event_new(int id)
 {
@@ -29,6 +30,21 @@ nef_event_t *nef_event_new(int id)
     e->h.id = id;
 
     return e;
+}
+
+void nef_event_send_timer(nef_timer_f expired, ogs_pool_id_t id)
+{
+    nef_event_t *e = nef_event_new(NEF_EVENT_TIMER);
+    int rv;
+
+    e->expired = expired;
+    e->id = id;
+
+    rv = ogs_queue_push(ogs_app()->queue, e);
+    if (rv != OGS_OK) {
+        ogs_error("ogs_queue_push() failed:%d", (int)rv);
+        ogs_event_free(e);
+    }
 }
 
 const char *nef_event_get_name(nef_event_t *e)
@@ -49,6 +65,9 @@ const char *nef_event_get_name(nef_event_t *e)
         return OGS_EVENT_NAME_SBI_CLIENT;
     case OGS_EVENT_SBI_TIMER:
         return OGS_EVENT_NAME_SBI_TIMER;
+
+    case NEF_EVENT_TIMER:
+        return "NEF_EVENT_TIMER";
 
     default:
         break;

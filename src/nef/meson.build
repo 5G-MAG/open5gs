@@ -21,17 +21,27 @@ libnef_sources = files('''
     sbi-path.c
     nef-sm.c
 
+    json.c
+    schema.c
+    txn.c
+    resource.c
+    northbound.c
+    notify.c
+    mbs-tmgi.c
+
     init.c
 '''.split())
 
+libm_dep = cc.find_library('m', required : false)
+
 libnef = static_library('nef',
     sources : libnef_sources,
-    dependencies : libsbi_dep,
+    dependencies : [libsbi_dep, libm_dep],
     install : false)
 
 libnef_dep = declare_dependency(
     link_with : libnef,
-    dependencies : libsbi_dep)
+    dependencies : [libsbi_dep, libm_dep])
 
 nef_sources = files('''
     app.c
