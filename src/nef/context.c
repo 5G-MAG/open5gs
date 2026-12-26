@@ -18,6 +18,7 @@
  */
 
 #include "context.h"
+#include "area.h"
 #include "mbs-tmgi.h"
 #include "resource.h"
 
@@ -60,6 +61,7 @@ void nef_context_final(void)
     nef_tmgi_final();
 
     cJSON_Delete(self.af_list);
+    cJSON_Delete(self.area_list);
 
     context_initialized = 0;
 }
@@ -125,6 +127,13 @@ int nef_context_parse_config(void)
                             return OGS_ERROR;
                         }
                     }
+                } else if (!strcmp(nef_key, "area")) {
+                    cJSON *conf = list_from_yaml(&nef_iter);
+
+                    self.area_list = nef_area_list_from_conf(conf);
+                    cJSON_Delete(conf);
+                    if (!self.area_list)
+                        return OGS_ERROR;
                 } else
                     ogs_warn("unknown key `%s`", nef_key);
             }

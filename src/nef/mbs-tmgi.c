@@ -20,7 +20,9 @@
 /* The API of TS 29.522 clause 5.19, over Nmbsmf_TMGI (TS 29.532) */
 
 #include "mbs-tmgi.h"
+#include "area.h"
 #include "event.h"
+#include "mb-smf.h"
 #include "northbound.h"
 #include "notify.h"
 
@@ -74,6 +76,19 @@ static void handle_allocate(nef_txn_t *txn)
 {
     const cJSON *params =
         cJSON_GetObjectItemCaseSensitive(txn->body, "tmgiParams");
+    const cJSON *external =
+        cJSON_GetObjectItemCaseSensitive(txn->body, "extMbsServiceArea");
+    cJSON *area = NULL;
+
+    if (external) {
+        area = nef_area_from_external(external);
+        if (!area) {
+            nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_FORBIDDEN,
+                    "MBS_SERVICE_AREA_NOT_SUPPORTED", NULL);
+            return;
+        }
+        cJSON_AddItemToObject(txn->state, "area", area);
+    }
 
     if (!group_by_mb_smf(txn,
                 cJSON_GetObjectItemCaseSensitive(params, "tmgiList")))
@@ -90,6 +105,8 @@ static void refresh_next_group(nef_txn_t *txn)
     const cJSON *group = cJSON_GetArrayItem(
             cJSON_GetObjectItemCaseSensitive(txn->state, "groups"),
             txn->step);
+    const cJSON *area = NULL;
+    nef_mb_smf_criteria_t criteria;
     nef_request_t request;
 
     if (group) {
@@ -112,7 +129,13 @@ static void refresh_next_group(nef_txn_t *txn)
         return;
     }
 
-    allocate_new(txn);
+    area = cJSON_GetObjectItemCaseSensitive(txn->state, "area");
+    memset(&criteria, 0, sizeof(criteria));
+    criteria.area = area ? area :
+        cJSON_GetObjectItemCaseSensitive(txn->body, "mbsServiceArea");
+    criteria.external_area =
+        cJSON_GetObjectItemCaseSensitive(txn->body, "extMbsServiceArea");
+    nef_mb_smf_select(txn, &criteria, allocate_new);
 }
 
 static void refreshed(nef_txn_t *txn, nef_answer_t *answer)
@@ -132,6 +155,7 @@ static void allocate_new(nef_txn_t *txn)
     request.service_name = OpenAPI_service_name_nmbsmf_tmgi;
     request.method = OGS_SBI_HTTP_METHOD_POST;
     request.component[0] = "tmgi";
+    request.nf_instance_id = nef_mb_smf_id(txn);
     request.body = cJSON_CreateObject();
     cJSON_AddItemToObject(request.body, "tmgiNumber", cJSON_Duplicate(
             cJSON_GetObjectItemCaseSensitive(

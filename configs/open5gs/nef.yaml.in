@@ -185,3 +185,36 @@ nef:
 #    - id: af-2
 #      service_name:
 #        - 3gpp-mbs-tmgi
+#
+#  o Places of the tracking areas, or only of some cells of them, for the AFs
+#    that ask for a geographic area (WGS84) or a civic address instead of
+#    tracking areas and cells (default: none, and such requests are rejected).
+#    The civic address has the attributes of CivicAddress in 3GPP TS 29.572.
+#  area:
+#    - tai:
+#        plmn_id:
+#          mcc: 999
+#          mnc: 70
+#        tac: 1
+#      geographic_area:
+#        circle:
+#          lat: 39.4800
+#          lon: -0.3400
+#          radius: 500  # in meters
+#      civic_address:
+#        country: ES
+#        A3: Valencia
+#        A6: Camino de Vera
+#    - tai:
+#        plmn_id:
+#          mcc: 999
+#          mnc: 70
+#        tac: 2
+#      nr_cell_id:
+#        - 000000010
+#        - 000000011
+#      geographic_area:
+#        polygon:
+#          - { lat: 39.4700, lon: -0.3800 }
+#          - { lat: 39.4700, lon: -0.3700 }
+#          - { lat: 39.4750, lon: -0.3700 }

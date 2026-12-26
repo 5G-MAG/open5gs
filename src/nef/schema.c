@@ -439,6 +439,12 @@ static const nef_schema_t external_mbs_service_area = { .type = NEF_JSON_OBJECT,
             O("civicAddressList", civic_address_list)),
     .one_of = { "geographicAreaList", "civicAddressList" } };
 
+const nef_schema_t nef_schema_area_conf = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("mbsServiceArea", mbs_service_area),
+            O("geographicArea", geographic_area),
+            O("civicAddress", civic_address)),
+    .any_of = { "geographicArea", "civicAddress" } };
+
 static const nef_schema_t notify_uri =
     { .type = NEF_JSON_STRING, .is_valid = is_callback_uri };
 

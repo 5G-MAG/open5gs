@@ -39,7 +39,31 @@ static const char config[] =
     "        - 3gpp-mbs-session\n"
     "        - 3gpp-mbs-tmgi\n"
     "    - id: af-3\n"
-    "      service_name: 3gpp-mbs-session\n";
+    "      service_name: 3gpp-mbs-session\n"
+    "  area:\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 1\n"
+    "      geographic_area:\n"
+    "        circle: { lat: 39.4800, lon: -0.3400, radius: 500 }\n"
+    "      civic_address: { country: ES, A3: Valencia, A6: Camino de Vera }\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 2\n"
+    "      nr_cell_id: [ '000000010', '000000011' ]\n"
+    "      geographic_area:\n"
+    "        polygon:\n"
+    "          - { lat: 39.4700, lon: -0.3800 }\n"
+    "          - { lat: 39.4700, lon: -0.3700 }\n"
+    "          - { lat: 39.4750, lon: -0.3700 }\n"
+    "          - { lat: 39.4750, lon: -0.3800 }\n"
+    "      civic_address: { country: ES, A3: Valencia, A6: Colon }\n";
+
+/* The profile of an MB-SMF in the answer of the NRF */
+#define MB_SMF(id, info) "{'nfInstanceId':'" id "','nfType':'SMF','nfStatus':'REGISTERED'," \
+    "'collocatedNfInstances':[{'nfInstanceId':'" id "','nfType':'MB_SMF'}],'ipv4Addresses':['127.0.0.4']" info "}"
+#define TAIS(list) ",'mbSmfInfoList':{'0':{'taiList':[" list "]}}"
+#define FOUND(list) "{'validityPeriod':3600,'nfInstances':[" list "]}"
 
 static ogs_pool_id_t allocate(const char *body)
 {
@@ -192,6 +216,121 @@ static void test_failures_of_the_mb_smf(void)
     s = allocate("{'afId':'af-1','tmgiParams':{'tmgiNumber':1}}");
     answer_nothing(next_request());
     CHECK(response_of(s) && response_of(s)->status == 504);
+}
+
+static void test_mb_smf_that_covers_the_area(void)
+{
+    ogs_pool_id_t s = allocate("{'afId':'af-1','tmgiParams':{'tmgiNumber':1},"
+            "'mbsServiceArea':{'taiList':[" TAI("000001") "," TAI("00000b") "]}}");
+    sent_t *r = next_request();
+
+    CHECK(r && !strcmp(r->method, "GET") && strstr(r->uri, "http://127.0.0.201:7777/nnrf-disc/v1/nf-instances?"));
+    CHECK(r && strstr(r->uri, "target-nf-type=MB_SMF") && strstr(r->uri, "requester-nf-type=NEF"));
+    answer(r, 200, FOUND(MB_SMF(SMF_A, TAIS(TAI("000001"))) ","
+            MB_SMF(SMF_B, ",'mbSmfInfoList':{'0':{'taiList':[" TAI("000001") "]},'1':{'taiRangeList':[{'plmnId':" PLMN
+                ",'tacRangeList':[{'start':'000002','end':'00000F'}]}]}}")), NULL);
+    r = next_request();
+    CHECK(r && r->target && !strcmp(r->target, SMF_B));
+    answer_from(r, SMF_B, 200, "{'tmgiList':[" TMGI("0000f1") "],'expirationTime':'2099-01-01T00:00:00Z'}", NULL);
+    CHECK(response_of(s) && response_of(s)->status == 200);
+    deallocate("0000f1", "af-1");
+
+    /* without a list, an MB-SMF serves any tracking area */
+    s = allocate("{'afId':'af-1','tmgiParams':{'tmgiNumber':1},'mbsServiceArea':{'taiList':[" TAI("000001") "]}}");
+    answer(next_request(), 200, FOUND(MB_SMF(SMF_A, ",'mbSmfInfoList':{'0':{}}")), NULL);
+    r = next_request();
+    CHECK(r && r->target && !strcmp(r->target, SMF_A));
+    answer_nothing(r);
+
+    s = allocate("{'afId':'af-1','tmgiParams':{'tmgiNumber':1},'mbsServiceArea':{'taiList':[" TAI("000001") "]}}");
+    answer_nothing(next_request());
+    CHECK(response_of(s) && response_of(s)->status == 503);
+}
+
+static void test_area_that_no_mb_smf_covers_alone(void)
+{
+    ogs_pool_id_t s = allocate("{'afId':'af-1','tmgiParams':{'tmgiNumber':1},'mbsServiceArea':{"
+            "'taiList':[" TAI("000001") "," TAI("000003") "],'ncgiList':[{'tai':" TAI("000001") ","
+            "'cellList':[{'plmnId':" PLMN ",'nrCellId':'000000010'}]}]}}");
+
+    answer(next_request(), 200,
+            FOUND(MB_SMF(SMF_A, TAIS(TAI("000003"))) "," MB_SMF(SMF_B, TAIS(TAI("000001")))), NULL);
+    CHECK(response_of(s) && response_of(s)->status == 403);
+    CHECK(has(response_of(s), "/cause", "'MBS_SERVICE_AREA_TOO_LARGE'"));
+    CHECK(has(response_of(s), "/reducedMbsServArea", "{'taiList':[" TAI("000001") "],'ncgiList':[{'tai':"
+            TAI("000001") ",'cellList':[{'plmnId':" PLMN ",'nrCellId':'000000010'}]}]}"));
+    CHECK(has(response_of(s), "/reducedMbsServAreas", "[{'taiList':[" TAI("000003") "]}]"));
+    CHECK(!next_request());
+
+    s = allocate("{'afId':'af-1','tmgiParams':{'tmgiNumber':1},'mbsServiceArea':{'taiList':[" TAI("000009") "]}}");
+    answer(next_request(), 200, FOUND(MB_SMF(SMF_A, TAIS(TAI("000003")))), NULL);
+    CHECK(response_of(s) && response_of(s)->status == 403);
+    CHECK(has(response_of(s), "/cause", "'MBS_SERVICE_AREA_NOT_SUPPORTED'"));
+}
+
+/* The area of the request in the places that the AF knows, and the tracking areas for which the NRF is asked */
+static void test_places(void)
+{
+    static const struct {
+        const char *area;
+        bool tai_1, cells_2;
+    } cases[] = {
+        /* about 300 m from the centre of the circle, and about 900 */
+        { "'geographicAreaList':[{'shape':'POINT','point':{'lat':39.4827,'lon':-0.34}}]", true, false },
+        { "'geographicAreaList':[{'shape':'POINT','point':{'lat':39.4881,'lon':-0.34}}]", false, false },
+        { "'geographicAreaList':[{'shape':'POINT_UNCERTAINTY_CIRCLE','point':{'lat':39.4881,'lon':-0.34},"
+            "'uncertainty':500}]", true, false },
+        { "'geographicAreaList':[{'shape':'POINT','point':{'lat':39.472,'lon':-0.375}}]", false, true },
+        /* a polygon that crosses the one of the operator, without a vertex in it */
+        { "'geographicAreaList':[{'shape':'POLYGON','pointList':[{'lat':39.46,'lon':-0.376},{'lat':39.46,'lon':-0.374},"
+            "{'lat':39.49,'lon':-0.374},{'lat':39.49,'lon':-0.376}]}]", false, true },
+        /* and one around both */
+        { "'geographicAreaList':[{'shape':'POLYGON','pointList':[{'lat':39.4,'lon':-0.4},{'lat':39.4,'lon':-0.3},"
+            "{'lat':39.5,'lon':-0.3},{'lat':39.5,'lon':-0.4}]}]", true, true },
+        { "'geographicAreaList':[{'shape':'ELLIPSOID_ARC','point':{'lat':39.4881,'lon':-0.34},'innerRadius':300,"
+            "'uncertaintyRadius':200,'offsetAngle':0,'includedAngle':90,'confidence':90}]", true, false },
+        { "'civicAddressList':[{'country':'ES','A3':'valencia'}]", true, true },
+        { "'civicAddressList':[{'A6':'Colon','HNO':'1'}]", false, true },
+        { "'civicAddressList':[{'country':'ES','A3':'Madrid'}]", false, false },
+        { "'civicAddressList':[{'HNO':'1'}]", false, false },
+    };
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        ogs_pool_id_t s = allocate(fmt("{'afId':'af-1','tmgiParams':{'tmgiNumber':1},'extMbsServiceArea':{%s}}",
+                    cases[i].area));
+
+        if (!cases[i].tai_1 && !cases[i].cells_2) {
+            CHECK(response_of(s) && response_of(s)->status == 403);
+            CHECK(has(response_of(s), "/cause", "'MBS_SERVICE_AREA_NOT_SUPPORTED'"));
+            continue;
+        }
+
+        /* what is refused shows the area: nobody serves it whole */
+        answer(next_request(), 200, FOUND(MB_SMF(SMF_A, TAIS(TAI("000001"))) "," MB_SMF(SMF_B, TAIS(TAI("000002")))),
+                NULL);
+        if (cases[i].tai_1 && cases[i].cells_2) {
+            CHECK(has(response_of(s), "/cause", "'MBS_SERVICE_AREA_TOO_LARGE'"));
+            CHECK(has(response_of(s), "/reducedMbsServArea", NULL));
+            if (strstr(cases[i].area, "civic")) {
+                CHECK(has(response_of(s), "/reducedExtMbsServArea",
+                        "{'civicAddressList':[{'country':'ES','A3':'Valencia','A6':'Camino de Vera'}]}"));
+                CHECK(has(response_of(s), "/reducedExtMbsServAreas",
+                        "[{'civicAddressList':[{'country':'ES','A3':'Valencia','A6':'Colon'}]}]"));
+            } else {
+                CHECK(has(response_of(s), "/reducedExtMbsServArea", "{'geographicAreaList':[{'shape':"
+                        "'POINT_UNCERTAINTY_CIRCLE','point':{'lat':39.48,'lon':-0.34},'uncertainty':500}]}"));
+                CHECK(has(response_of(s), "/reducedExtMbsServAreas/0/geographicAreaList/0",
+                        "{'shape':'POLYGON','pointList':[{'lat':39.47,'lon':-0.38},{'lat':39.47,'lon':-0.37},"
+                        "{'lat':39.475,'lon':-0.37},{'lat':39.475,'lon':-0.38}]}"));
+            }
+        } else {
+            sent_t *r = next_request();
+
+            CHECK(r && r->target && !strcmp(r->target, cases[i].tai_1 ? SMF_A : SMF_B));
+            answer_nothing(r);
+        }
+    }
 }
 
 static void test_expiry_is_notified(void)
@@ -397,6 +536,9 @@ int main(void)
     test_a_refused_refresh_allocates_nothing();
     test_tmgi_of_another_af();
     test_failures_of_the_mb_smf();
+    test_mb_smf_that_covers_the_area();
+    test_area_that_no_mb_smf_covers_alone();
+    test_places();
     test_expiry_is_notified();
     test_expiry_of_two_uris_and_a_refresh();
     test_test_notification();

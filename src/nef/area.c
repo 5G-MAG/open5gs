@@ -1,0 +1,512 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "area.h"
+#include "schema.h"
+
+#include <math.h>
+
+static cJSON *area_from_conf(const cJSON *conf);
+static cJSON *geographic_area_from_conf(const cJSON *conf);
+static cJSON *coordinates_from_conf(const cJSON *conf);
+static bool number_from_conf(
+        const cJSON *conf, const char *name, double *value);
+
+/* === Configuration ======================================================== */
+
+cJSON *nef_area_list_from_conf(const cJSON *conf)
+{
+    cJSON *list = cJSON_CreateArray();
+    const cJSON *entry = NULL;
+
+    ogs_assert(list);
+
+    cJSON_ArrayForEach(entry, conf) {
+        const cJSON *geographic = cJSON_GetObjectItemCaseSensitive(
+                entry, "geographic_area");
+        const cJSON *civic = cJSON_GetObjectItemCaseSensitive(
+                entry, "civic_address");
+        nef_schema_error_t error;
+        cJSON *item = cJSON_CreateObject();
+
+        ogs_assert(item);
+        cJSON_AddItemToArray(list, item);
+
+        cJSON_AddItemToObject(item, "mbsServiceArea", area_from_conf(entry));
+        if (geographic)
+            cJSON_AddItemToObject(item, "geographicArea",
+                    geographic_area_from_conf(geographic));
+        if (civic)
+            cJSON_AddItemToObject(item, "civicAddress",
+                    cJSON_Duplicate(civic, true));
+
+        if (!nef_schema_check(&nef_schema_area_conf, item, &error)) {
+            ogs_error("The `area` [%d] of the NEF is not correct: %s %s",
+                    cJSON_GetArraySize(list) - 1, error.pointer, error.reason);
+            cJSON_Delete(list);
+            return NULL;
+        }
+    }
+
+    return list;
+}
+
+/* tai: { plmn_id: { mcc, mnc }, tac }, and nr_cell_id if only some cells of it are there */
+static cJSON *area_from_conf(const cJSON *conf)
+{
+    const cJSON *conf_tai = cJSON_GetObjectItemCaseSensitive(conf, "tai");
+    const cJSON *plmn_id =
+        cJSON_GetObjectItemCaseSensitive(conf_tai, "plmn_id");
+    const cJSON *cells = cJSON_GetObjectItemCaseSensitive(conf, "nr_cell_id");
+    const char *tac = nef_json_string(conf_tai, "tac");
+    cJSON *area = cJSON_CreateObject(), *tai = cJSON_CreateObject();
+    cJSON *list = NULL, *item = NULL;
+    const cJSON *cell = NULL;
+    char buf[16];
+
+    ogs_assert(area && tai);
+    if (plmn_id)
+        cJSON_AddItemToObject(tai, "plmnId", cJSON_Duplicate(plmn_id, true));
+    if (tac) {
+        ogs_snprintf(buf, sizeof(buf), "%06x",
+                (unsigned)strtoul(tac, NULL, 10));
+        cJSON_AddStringToObject(tai, "tac", buf);
+    }
+
+    if (!cells) {
+        cJSON_AddItemToArray(cJSON_AddArrayToObject(area, "taiList"), tai);
+        return area;
+    }
+
+    item = cJSON_CreateObject();
+    cJSON_AddItemToObject(item, "tai", tai);
+    list = cJSON_AddArrayToObject(item, "cellList");
+    for (cell = cJSON_IsArray(cells) ? cells->child : cells; cell;
+            cell = cJSON_IsArray(cells) ? cell->next : NULL) {
+        cJSON *ncgi = cJSON_CreateObject();
+
+        if (plmn_id)
+            cJSON_AddItemToObject(ncgi, "plmnId",
+                    cJSON_Duplicate(plmn_id, true));
+        cJSON_AddItemToObject(ncgi, "nrCellId", cJSON_Duplicate(cell, true));
+        cJSON_AddItemToArray(list, ncgi);
+    }
+    cJSON_AddItemToArray(cJSON_AddArrayToObject(area, "ncgiList"), item);
+
+    return area;
+}
+
+/* circle: { lat, lon, radius } or polygon: [ { lat, lon }, … ] */
+static cJSON *geographic_area_from_conf(const cJSON *conf)
+{
+    const cJSON *circle = cJSON_GetObjectItemCaseSensitive(conf, "circle");
+    const cJSON *polygon = cJSON_GetObjectItemCaseSensitive(conf, "polygon");
+    const cJSON *point = NULL;
+    cJSON *area = cJSON_CreateObject(), *list = NULL;
+    double radius;
+
+    ogs_assert(area);
+    if (circle) {
+        cJSON_AddStringToObject(area, "shape", "POINT_UNCERTAINTY_CIRCLE");
+        cJSON_AddItemToObject(area, "point", coordinates_from_conf(circle));
+        if (number_from_conf(circle, "radius", &radius))
+            cJSON_AddNumberToObject(area, "uncertainty", radius);
+    } else if (polygon) {
+        cJSON_AddStringToObject(area, "shape", "POLYGON");
+        list = cJSON_AddArrayToObject(area, "pointList");
+        cJSON_ArrayForEach(point, polygon)
+            cJSON_AddItemToArray(list, coordinates_from_conf(point));
+    }
+
+    return area;
+}
+
+static cJSON *coordinates_from_conf(const cJSON *conf)
+{
+    cJSON *point = cJSON_CreateObject();
+    double value;
+
+    ogs_assert(point);
+    if (number_from_conf(conf, "lat", &value))
+        cJSON_AddNumberToObject(point, "lat", value);
+    if (number_from_conf(conf, "lon", &value))
+        cJSON_AddNumberToObject(point, "lon", value);
+
+    return point;
+}
+
+static bool number_from_conf(
+        const cJSON *conf, const char *name, double *value)
+{
+    const char *s = nef_json_string(conf, name);
+    char *end = NULL;
+
+    if (!s || !*s) return false;
+    *value = strtod(s, &end);
+
+    return !*end;
+}
+
+/* === Places =============================================================== */
+
+/*
+ * [Implementation-defined] Jaime (UPV): a tracking area is in a geographic area if any point of both is the same, and
+ * in a civic address if the elements that both have are equal and there is at least one. The place is never smaller than
+ * what the AF asks for: an ellipse is the circle of its semi-major axis, and an arc the circle of its outer radius.
+ */
+typedef struct shape_s {
+    int num_of_point;           /* 0: a circle */
+    double x[15], y[15];        /* metres from the reference */
+    double radius;
+} shape_t;
+
+static bool entry_matches(const cJSON *entry, const cJSON *external);
+static bool civic_address_matches(const cJSON *entry, const cJSON *address);
+static bool geographic_area_matches(const cJSON *entry, const cJSON *area);
+static void shape_from_json(
+        shape_t *shape, const cJSON *area, const cJSON *reference);
+static const cJSON *first_point(const cJSON *area);
+static bool shapes_meet(const shape_t *a, const shape_t *b);
+static bool polygon_contains(const shape_t *polygon, double x, double y);
+static double distance_to_segment(double px, double py,
+        double ax, double ay, double bx, double by);
+static bool segments_cross(const shape_t *a, int i, const shape_t *b, int j);
+static void append_unique(cJSON *area, const char *name, const cJSON *from);
+static cJSON *without_empty_lists(cJSON *area);
+
+cJSON *nef_area_from_external(const cJSON *external)
+{
+    cJSON *area = cJSON_CreateObject();
+    const cJSON *entry = NULL;
+
+    ogs_assert(area);
+    cJSON_AddArrayToObject(area, "ncgiList");
+    cJSON_AddArrayToObject(area, "taiList");
+
+    cJSON_ArrayForEach(entry, nef_self()->area_list) {
+        const cJSON *from =
+            cJSON_GetObjectItemCaseSensitive(entry, "mbsServiceArea");
+
+        if (!entry_matches(entry, external))
+            continue;
+        append_unique(area, "ncgiList", from);
+        append_unique(area, "taiList", from);
+    }
+
+    return without_empty_lists(area);
+}
+
+cJSON *nef_area_to_external(const cJSON *external, const cJSON *area)
+{
+    bool is_civic = cJSON_GetObjectItemCaseSensitive(
+            external, "civicAddressList") != NULL;
+    cJSON *result = cJSON_CreateObject(), *list = NULL;
+    const cJSON *entry = NULL;
+
+    ogs_assert(result);
+    list = cJSON_AddArrayToObject(
+            result, is_civic ? "civicAddressList" : "geographicAreaList");
+
+    cJSON_ArrayForEach(entry, nef_self()->area_list) {
+        const cJSON *own =
+            cJSON_GetObjectItemCaseSensitive(entry, "mbsServiceArea");
+        const cJSON *tai = NULL;
+        cJSON *item = NULL;
+        bool is_in = false;
+
+        if (!entry_matches(entry, external))
+            continue;
+
+        item = cJSON_GetObjectItemCaseSensitive(own, "taiList");
+        tai = item ? cJSON_GetArrayItem(item, 0) :
+            cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(
+                    cJSON_GetObjectItemCaseSensitive(own, "ncgiList"), 0),
+                "tai");
+        cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(
+                    area, "taiList"))
+            if (nef_tai_is_equal(item, tai)) is_in = true;
+        cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(
+                    area, "ncgiList"))
+            if (nef_tai_is_equal(cJSON_GetObjectItemCaseSensitive(
+                            item, "tai"), tai)) is_in = true;
+
+        if (is_in)
+            cJSON_AddItemToArray(list, cJSON_Duplicate(
+                    cJSON_GetObjectItemCaseSensitive(entry,
+                        is_civic ? "civicAddress" : "geographicArea"), true));
+    }
+
+    return without_empty_lists(result);
+}
+
+static bool entry_matches(const cJSON *entry, const cJSON *external)
+{
+    const cJSON *item = NULL;
+
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(
+                external, "geographicAreaList"))
+        if (geographic_area_matches(cJSON_GetObjectItemCaseSensitive(
+                        entry, "geographicArea"), item))
+            return true;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(
+                external, "civicAddressList"))
+        if (civic_address_matches(cJSON_GetObjectItemCaseSensitive(
+                        entry, "civicAddress"), item))
+            return true;
+
+    return false;
+}
+
+static bool civic_address_matches(const cJSON *entry, const cJSON *address)
+{
+    const cJSON *element = NULL;
+    int common = 0;
+
+    cJSON_ArrayForEach(element, address) {
+        const char *own = nef_json_string(entry, element->string);
+
+        if (!own) continue;
+        if (ogs_strcasecmp(own, element->valuestring) != 0) return false;
+        common++;
+    }
+
+    return common > 0;
+}
+
+static bool geographic_area_matches(const cJSON *entry, const cJSON *area)
+{
+    shape_t a, b;
+
+    if (!entry) return false;
+
+    shape_from_json(&a, entry, first_point(area));
+    shape_from_json(&b, area, first_point(area));
+
+    return shapes_meet(&a, &b);
+}
+
+static const cJSON *first_point(const cJSON *area)
+{
+    const cJSON *point = cJSON_GetObjectItemCaseSensitive(area, "point");
+
+    return point ? point : cJSON_GetArrayItem(
+            cJSON_GetObjectItemCaseSensitive(area, "pointList"), 0);
+}
+
+static double number(const cJSON *json, const char *name)
+{
+    const cJSON *item = cJSON_GetObjectItemCaseSensitive(json, name);
+
+    return cJSON_IsNumber(item) ? item->valuedouble : 0;
+}
+
+/* On the plane that touches the Earth at the reference */
+static void shape_from_json(
+        shape_t *shape, const cJSON *area, const cJSON *reference)
+{
+#define METRES_PER_DEGREE 111319.5
+    double lat = number(reference, "lat"), lon = number(reference, "lon");
+    const cJSON *points = cJSON_GetObjectItemCaseSensitive(area, "pointList");
+    const cJSON *point = points ? points->child : first_point(area);
+    int i = 0;
+
+    memset(shape, 0, sizeof(*shape));
+
+    for (; point && i < OGS_ARRAY_SIZE(shape->x);
+            point = points ? point->next : NULL) {
+        double east = number(point, "lon") - lon;
+
+        if (east > 180) east -= 360;
+        if (east < -180) east += 360;
+        shape->x[i] = east * METRES_PER_DEGREE * cos(lat * M_PI / 180);
+        shape->y[i] = (number(point, "lat") - lat) * METRES_PER_DEGREE;
+        i++;
+    }
+    if (points) {
+        shape->num_of_point = i;
+        return;
+    }
+
+    shape->radius = number(area, "uncertainty") +
+        number(cJSON_GetObjectItemCaseSensitive(
+                    area, "uncertaintyEllipse"), "semiMajor") +
+        number(area, "innerRadius") + number(area, "uncertaintyRadius");
+}
+
+static bool shapes_meet(const shape_t *a, const shape_t *b)
+{
+    int i, j;
+
+    if (!a->num_of_point && !b->num_of_point)
+        return hypot(a->x[0] - b->x[0], a->y[0] - b->y[0]) <=
+            a->radius + b->radius;
+
+    if (!a->num_of_point)
+        return shapes_meet(b, a);
+
+    /* a is a polygon */
+    if (polygon_contains(a, b->x[0], b->y[0]))
+        return true;
+
+    for (i = 0; i < a->num_of_point; i++) {
+        int next = (i + 1) % a->num_of_point;
+
+        if (!b->num_of_point) {
+            if (distance_to_segment(b->x[0], b->y[0], a->x[i], a->y[i],
+                        a->x[next], a->y[next]) <= b->radius)
+                return true;
+            continue;
+        }
+        for (j = 0; j < b->num_of_point; j++)
+            if (segments_cross(a, i, b, j))
+                return true;
+    }
+
+    return b->num_of_point && polygon_contains(b, a->x[0], a->y[0]);
+}
+
+static bool polygon_contains(const shape_t *polygon, double x, double y)
+{
+    bool is_in = false;
+    int i, j;
+
+    for (i = 0, j = polygon->num_of_point - 1;
+            i < polygon->num_of_point; j = i++) {
+        const double *px = polygon->x, *py = polygon->y;
+
+        if ((py[i] > y) != (py[j] > y) &&
+            x < (px[j] - px[i]) * (y - py[i]) / (py[j] - py[i]) + px[i])
+            is_in = !is_in;
+    }
+
+    return is_in;
+}
+
+static double distance_to_segment(double px, double py,
+        double ax, double ay, double bx, double by)
+{
+    double dx = bx - ax, dy = by - ay, length2 = dx * dx + dy * dy;
+    double t = length2 > 0 ?
+        ((px - ax) * dx + (py - ay) * dy) / length2 : 0;
+
+    t = ogs_max(0.0, ogs_min(1.0, t));
+    return hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+static double side(double ax, double ay, double bx, double by,
+        double px, double py)
+{
+    return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+}
+
+static bool segments_cross(const shape_t *a, int i, const shape_t *b, int j)
+{
+    double ax = a->x[i], ay = a->y[i];
+    double bx = a->x[(i + 1) % a->num_of_point];
+    double by = a->y[(i + 1) % a->num_of_point];
+    double cx = b->x[j], cy = b->y[j];
+    double dx = b->x[(j + 1) % b->num_of_point];
+    double dy = b->y[(j + 1) % b->num_of_point];
+
+    return side(ax, ay, bx, by, cx, cy) * side(ax, ay, bx, by, dx, dy) <= 0 &&
+        side(cx, cy, dx, dy, ax, ay) * side(cx, cy, dx, dy, bx, by) <= 0 &&
+        ogs_max(ax, bx) >= ogs_min(cx, dx) &&
+        ogs_max(cx, dx) >= ogs_min(ax, bx) &&
+        ogs_max(ay, by) >= ogs_min(cy, dy) &&
+        ogs_max(cy, dy) >= ogs_min(ay, by);
+}
+
+/* === MbsServiceArea ======================================================= */
+
+static void append_unique(cJSON *area, const char *name, const cJSON *from)
+{
+    cJSON *list = cJSON_GetObjectItemCaseSensitive(area, name);
+    const cJSON *item = NULL, *other = NULL;
+
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(from, name)) {
+        bool is_there = false;
+
+        cJSON_ArrayForEach(other, list)
+            if (cJSON_Compare(other, item, true)) is_there = true;
+        if (!is_there)
+            cJSON_AddItemToArray(list, cJSON_Duplicate(item, true));
+    }
+}
+
+static cJSON *without_empty_lists(cJSON *area)
+{
+    cJSON *list = area->child;
+
+    while (list) {
+        cJSON *next = list->next;
+
+        if (!cJSON_GetArraySize(list))
+            cJSON_Delete(cJSON_DetachItemViaPointer(area, list));
+        list = next;
+    }
+
+    if (!area->child) {
+        cJSON_Delete(area);
+        return NULL;
+    }
+
+    return area;
+}
+
+cJSON *nef_area_filter(
+        const cJSON *area, nef_area_accept_f accept, const void *data)
+{
+    cJSON *result = cJSON_CreateObject();
+    cJSON *cells = NULL, *tais = NULL;
+    const cJSON *item = NULL;
+
+    ogs_assert(result);
+    cells = cJSON_AddArrayToObject(result, "ncgiList");
+    tais = cJSON_AddArrayToObject(result, "taiList");
+
+    cJSON_ArrayForEach(item,
+            cJSON_GetObjectItemCaseSensitive(area, "ncgiList"))
+        if (accept(cJSON_GetObjectItemCaseSensitive(item, "tai"), data))
+            cJSON_AddItemToArray(cells, cJSON_Duplicate(item, true));
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(area, "taiList"))
+        if (accept(item, data))
+            cJSON_AddItemToArray(tais, cJSON_Duplicate(item, true));
+
+    return without_empty_lists(result);
+}
+
+int nef_area_count(const cJSON *area)
+{
+    return cJSON_GetArraySize(
+                cJSON_GetObjectItemCaseSensitive(area, "ncgiList")) +
+        cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(area, "taiList"));
+}
+
+/* The hexadecimal digits may be in upper or lower case. */
+bool nef_tai_is_equal(const cJSON *a, const cJSON *b)
+{
+    const cJSON *plmn_a = cJSON_GetObjectItemCaseSensitive(a, "plmnId");
+    const cJSON *plmn_b = cJSON_GetObjectItemCaseSensitive(b, "plmnId");
+    const char *nid_a = nef_json_string(a, "nid");
+    const char *nid_b = nef_json_string(b, "nid");
+
+    return cJSON_Compare(plmn_a, plmn_b, true) &&
+        !ogs_strcasecmp(nid_a ? nid_a : "", nid_b ? nid_b : "") &&
+        !ogs_strcasecmp(nef_json_string(a, "tac"), nef_json_string(b, "tac"));
+}

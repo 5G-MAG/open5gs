@@ -79,6 +79,9 @@ bool nef_schema_check(const nef_schema_t *schema, const cJSON *json,
 extern const nef_schema_t nef_schema_tmgi_alloc_request;
 extern const nef_schema_t nef_schema_tmgi_dealloc_request;
 
+/* An entry of nef_self()->area_list */
+extern const nef_schema_t nef_schema_area_conf;
+
 /* An absolute URI to which the NEF can send: TS 29.122 V19.8.0 clause 5.2.5.2 */
 bool nef_is_callback_uri(const char *uri);
 

@@ -37,6 +37,13 @@ extern int __nef_log_domain;
 typedef struct nef_context_s {
     /* { "id": …, "service_name": […] } of each AF that may use the APIs */
     cJSON *af_list;
+
+    /*
+     * What the operator knows of its tracking areas: { "mbsServiceArea": …,
+     * "geographicArea": …, "civicAddress": … }, as TS 29.571 and TS 29.572
+     * define these types.
+     */
+    cJSON *area_list;
 } nef_context_t;
 
 nef_context_t *nef_self(void);
