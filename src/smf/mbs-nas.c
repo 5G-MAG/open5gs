@@ -246,6 +246,7 @@ int smf_mbs_nas_parse_requested_mbs_container(
 #define SMF_MBS_NAS_DECISION_JOIN_ACCEPTED      0x2
 #define SMF_MBS_NAS_DECISION_JOIN_REJECTED      0x3
 #define SMF_MBS_NAS_DECISION_REMOVE_UE          0x4
+#define SMF_MBS_NAS_DECISION_SECURITY_UPDATE    0x5
 #define SMF_MBS_NAS_CAUSE_SESSION_CONTEXT_NOT_FOUND  0x5
 
 /* MBS service area indication (bits 4 and 5 of octet 4) */
@@ -259,12 +260,23 @@ int smf_mbs_nas_parse_requested_mbs_container(
 #define SMF_MBS_NAS_START_TIME_LEN     6
 #define SMF_MBS_NAS_RECEIVED_INFO_LEN  (2 + 1 + 3 + OGS_PLMN_ID_LEN + 2 * OGS_IPV6_LEN + SMF_MBS_NAS_START_TIME_LEN)
 
-/* Octet 5: IP address existence (bit 1), MBS timer indication (bits 2 and 3)
- * and IP address type (bit 5) */
+/* Octet 5: IP address existence (bit 1), MBS timer indication (bits 2 and 3),
+ * MBS security container indication (bit 4) and IP address type (bit 5) */
 #define SMF_MBS_NAS_IPAE                0x01
 #define SMF_MBS_NAS_MTI_START_TIME      0x02
 #define SMF_MBS_NAS_MTI_BACK_OFF        0x04
+#define SMF_MBS_NAS_MSCI                0x08
 #define SMF_MBS_NAS_IPAT_IPV6           0x10
+
+/* MBS security keys set without MTK: the octet with the MTK indication, the Key domain ID, the MSK ID and the MSK */
+#define SMF_MBS_NAS_KEY_DOMAIN_ID_LEN   3
+#define SMF_MBS_NAS_MSK_ID_LEN          4
+#define SMF_MBS_NAS_MSK_LEN             16
+#define SMF_MBS_NAS_KEYS_SET_LEN        (1 + SMF_MBS_NAS_KEY_DOMAIN_ID_LEN + SMF_MBS_NAS_MSK_ID_LEN + SMF_MBS_NAS_MSK_LEN)
+/* [Implementation-defined] Jaime (UPV): the sets of an MBS session given to a UE, so that the Received MBS information of as many
+ * sessions as a PDU session joins fits in the IE: the MSK in use, the next one, and some more */
+#define SMF_MBS_NAS_MAX_KEYS_SETS       8
+#define SMF_MBS_NAS_MAX_SECURITY_LEN    (1 + SMF_MBS_NAS_MAX_KEYS_SETS * SMF_MBS_NAS_KEYS_SET_LEN)
 
 /* The NR CGI list: its length octet and NR CGIs of 8 octets */
 #define SMF_MBS_NAS_NR_CGI_LEN          8
@@ -277,6 +289,7 @@ static uint8_t *put_received_info(uint8_t *p, uint8_t decision, uint8_t cause,
         const ogs_mbs_service_area_t *service_area, bool *has_area);
 static uint8_t *put_timer(uint8_t *p, uint8_t *octet_5, const smf_mbs_nas_session_info_t *info, uint8_t decision);
 static uint8_t gprs_timer_3_of(uint32_t seconds);
+static uint8_t *put_security_container(uint8_t *p, uint8_t *octet_5, const OpenAPI_mbs_security_context_t *context);
 static uint8_t *put_ip(uint8_t *p, const ogs_ip_t *ip);
 static int encode_tai_list(const ogs_mbs_service_area_t *area, uint8_t *out);
 static int encode_nr_cgi_list(const ogs_mbs_service_area_t *area, uint8_t *out);
@@ -396,7 +409,7 @@ int smf_mbs_nas_build_received_mbs_container(
     if (!count)
         return 0;
 
-    buf = ogs_malloc(count * (SMF_MBS_NAS_RECEIVED_INFO_LEN + SMF_MBS_NAS_MAX_AREA_LEN));
+    buf = ogs_malloc(count * (SMF_MBS_NAS_RECEIVED_INFO_LEN + SMF_MBS_NAS_MAX_AREA_LEN + SMF_MBS_NAS_MAX_SECURITY_LEN));
     ogs_assert(buf);
     p = buf;
 
@@ -433,6 +446,8 @@ int smf_mbs_nas_build_received_mbs_container(
                 decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED || cause == SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA ?
                     info->service_area : NULL, NULL);
         p = put_timer(p, octet_5, info, decision);
+        if (decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED)
+            p = put_security_container(p, octet_5, info->security_context);
     }
 
     *buffer = buf;
@@ -465,6 +480,33 @@ int smf_mbs_nas_build_service_area_update(const ogs_tmgi_t *tmgi,
 
     *buffer = buf;
     *length = (uint16_t)(p - buf);
+
+    return 1;
+}
+
+int smf_mbs_nas_build_security_update(const ogs_tmgi_t *tmgi,
+        const OpenAPI_mbs_security_context_t *context, uint8_t **buffer, uint16_t *length)
+{
+    uint8_t *buf, *p, *end;
+
+    ogs_assert(tmgi);
+    ogs_assert(buffer);
+    ogs_assert(length);
+
+    *buffer = NULL;
+    *length = 0;
+
+    buf = ogs_malloc(SMF_MBS_NAS_RECEIVED_INFO_LEN + SMF_MBS_NAS_MAX_SECURITY_LEN);
+    ogs_assert(buf);
+    p = put_received_info(buf, SMF_MBS_NAS_DECISION_SECURITY_UPDATE, 0, tmgi, NULL, NULL, NULL);
+    end = put_security_container(p, buf + 1, context);
+    if (end == p) {
+        ogs_free(buf);
+        return 0;
+    }
+
+    *buffer = buf;
+    *length = (uint16_t)(end - buf);
 
     return 1;
 }
@@ -554,6 +596,54 @@ static uint8_t gprs_timer_3_of(uint32_t seconds)
         if (seconds <= 31 * units[i].seconds)
             return (uint8_t)(units[i].unit << 5 | (seconds + units[i].seconds - 1) / units[i].seconds);
     return OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_320_HH << 5 | 31;
+}
+
+static bool put_key_octets(uint8_t *p, const char *base64, int len)
+{
+    /* OGS_ERROR when it does not fit */
+    return base64 && ogs_base64_decode_to_buffer(p, len, base64) == len;
+}
+
+/* The MBS security container of \p context, if any, and its indication in octet 5. TS 24.501 V19.8.0 clause 9.11.4.31 has the
+ * length of each field, and TS 29.571 V19.8.0 clause 5.9.4.13 the same ones in base64. The keys are never written to a log.
+ *
+ * [Not implemented] Jaime (UPV): the MTK ID and the Encrypted MTK.
+ *
+ * TS 24.501 V19.8.0 clause 9.11.4.31: “The Encrypted MTK is 16 bytes long and contains the encrypted version of MTK using MSK as defined in 3GPP TS 33.246 [57].”
+ * TS 33.246 encrypts it only inside a MIKEY message, with a RAND and a time stamp that this IE lacks. The UE gets it from the
+ * MBSTF:
+ * TS 33.501 V19.7.0 clause W.4.1.2: “When the MBSTF generates a new MTK, the MBSTF shall multicast the MTK and its key ID after protecting it using the MSK as specified in TS 33.246 [102].” */
+static uint8_t *put_security_container(uint8_t *p, uint8_t *octet_5, const OpenAPI_mbs_security_context_t *context)
+{
+    OpenAPI_lnode_t *node = NULL;
+    uint8_t *number = p, *set = p + 1;
+
+    if (!context)
+        return p;
+    *number = 0;
+    OpenAPI_list_for_each(context->key_list, node) {
+        const OpenAPI_map_t *map = node->data;
+        const OpenAPI_mbs_key_info_t *info = map ? map->value : NULL;
+
+        if (*number == SMF_MBS_NAS_MAX_KEYS_SETS) {
+            ogs_warn("Received MBS container: no more than %d MBS security keys sets", SMF_MBS_NAS_MAX_KEYS_SETS);
+            break;
+        }
+        if (!info || !put_key_octets(set + 1, info->key_domain_id, SMF_MBS_NAS_KEY_DOMAIN_ID_LEN) ||
+                !put_key_octets(set + 1 + SMF_MBS_NAS_KEY_DOMAIN_ID_LEN, info->msk_id, SMF_MBS_NAS_MSK_ID_LEN) ||
+                !put_key_octets(set + 1 + SMF_MBS_NAS_KEY_DOMAIN_ID_LEN + SMF_MBS_NAS_MSK_ID_LEN, info->msk,
+                    SMF_MBS_NAS_MSK_LEN)) {
+            ogs_error("Received MBS container: an MBS security keys set is not complete, left out");
+            continue;
+        }
+        *set = 0;
+        set += SMF_MBS_NAS_KEYS_SET_LEN;
+        (*number)++;
+    }
+    if (!*number)
+        return p;
+    *octet_5 |= SMF_MBS_NAS_MSCI;
+    return set;
 }
 
 static uint8_t *put_ip(uint8_t *p, const ogs_ip_t *ip)

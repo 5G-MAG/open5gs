@@ -21,6 +21,7 @@
 #define SMF_MBS_NAS_H
 
 #include "ogs-nas-5gs.h"
+#include "ogs-sbi.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -85,6 +86,8 @@ typedef struct smf_mbs_nas_session_info_s {
      * with SMF_MBS_NAS_CAUSE_NOT_STARTED (0: none) */
     ogs_time_t start_time;
     uint32_t back_off;
+    /* Set by the caller for an accepted join: the multicast session security context given to the UE (NULL: none) */
+    const OpenAPI_mbs_security_context_t *security_context;
     /* Set by the caller for an entry of a location dependent MBS session:
      * the Area Session ID of the part the UE joins or leaves. */
     bool has_area_session_id;
@@ -116,8 +119,8 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
  * clause 9.11.4.31) that answers the entries of a Requested MBS container, one
  * Received MBS information per recognized entry of `list`, in its order:
  *   - a join of an MBS Session this SMF holds (mbs_sess_found):
- *     "MBS join is accepted", with the service_area and the start_time of the
- *     entry, if any;
+ *     "MBS join is accepted", with the service_area, the start_time and the
+ *     security_context of the entry, if any;
  *   - a join that the caller rejects (rejection_cause): "MBS join is rejected"
  *     with that cause, and the service_area or the back_off of the entry, if
  *     any;
@@ -143,6 +146,12 @@ int smf_mbs_nas_build_received_mbs_container(
  */
 int smf_mbs_nas_build_service_area_update(const ogs_tmgi_t *tmgi,
         const ogs_mbs_service_area_t *area, uint8_t **buffer, uint16_t *length);
+
+/*
+ * The same with "MBS security information update" and the MBS security container of \p context; 0 when it has no MSK.
+ */
+int smf_mbs_nas_build_security_update(const ogs_tmgi_t *tmgi,
+        const OpenAPI_mbs_security_context_t *context, uint8_t **buffer, uint16_t *length);
 
 #ifdef __cplusplus
 }

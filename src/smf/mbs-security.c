@@ -19,6 +19,7 @@
 
 #include "mbs-security.h"
 #include "mbs-subsc-context.h"
+#include "namf-handler.h"
 
 /* TS 29.571 V19.8.0 clause 5.9.4.12: "The key of the map shall be a (unique) valid JSON string per clause 7 of IETF RFC 8259
  * [78], with a maximum of 32 characters" */
@@ -118,6 +119,8 @@ bool smf_mbs_sess_set_security_context(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_sec
             OpenAPI_mbs_security_context_free(part->mbs_security_context);
         part->mbs_security_context = context ? OpenAPI_mbs_security_context_copy(NULL, context) : NULL;
         changed = true;
+        if (context)
+            smf_mbs_send_security_context_update(part);
     }
     /* TS 23.247 V19.3.0 clause 6.13: "When the MSK needs to be updated, MBSF shall send the updated multicast session security
      * context to the MB-SMF, and then the MB-SMF shall trigger the session update as specified in clause 7.2.6 to provide the

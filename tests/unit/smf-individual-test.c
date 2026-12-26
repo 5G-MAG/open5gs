@@ -12,6 +12,7 @@
 #include "ngap-handler.h"
 #include "nsmf-handler.h"
 #include "nmbsmf-handler.h"
+#include "namf-handler.h"
 #include "nudm-handler.h"
 #include "n4-handler.h"
 #include "mbs-restore.h"
@@ -20,6 +21,7 @@
 #include "mbs-assoc.h"
 #include "mbs-individual.h"
 #include "mbs-location.h"
+#include "mbs-security.h"
 #include "n4mb-build.h"
 #include "metrics.h"
 #include "smf-sm.h"
@@ -1981,6 +1983,83 @@ static void test_join_before_the_start_time(void)
     end();
 }
 
+/* === Security ========================================================= */
+
+static OpenAPI_mbs_security_context_t *security_context_of(const char *key_list)
+{
+    char *json = ogs_msprintf("{\"keyList\":{%s}}", key_list);
+    cJSON *item = cJSON_Parse(json);
+    OpenAPI_mbs_security_context_t *context = NULL;
+
+    ogs_assert(item);
+    context = OpenAPI_mbs_security_context_parseFromJSON(item);
+    ogs_assert(context);
+    cJSON_Delete(item);
+    ogs_free(json);
+    return context;
+}
+
+/* Key domain ID 00 f1 10, MSK ID 01 02 03 04 and an MSK of 16 octets 5a; then the MSK ID 01 02 03 05 */
+#define FIRST_MSK "\"1\":{\"keyDomainId\":\"APEQ\",\"mskId\":\"AQIDBA==\",\"msk\":\"WlpaWlpaWlpaWlpaWlpaWg==\"," \
+    "\"mtkId\":\"AAE=\",\"mtk\":\"WlpaWlpaWlpaWlpaWlpaWg==\"}"
+#define SECOND_MSK "\"2\":{\"keyDomainId\":\"APEQ\",\"mskId\":\"AQIDBQ==\",\"msk\":\"WlpaWlpaWlpaWlpaWlpaWg==\"}"
+
+/* TS 24.501 V19.8.0 clause 6.3.2.2: “If the SMF wants to update the MBS security information of an multicast MBS session that the UE has joined, the SMF shall include the corresponding multicast MBS session ID and the MBS security container in the Received MBS container IE in the PDU SESSION MODIFICATION COMMAND message, and shall set the MBS Decision to "MBS security information update" in the Received MBS information.” */
+static void test_keys_go_to_the_ues_that_joined(void)
+{
+    static const uint8_t accepted[] = { 0x02, 0x08, 0x06, 0x00, 0xab, 0xcd, 0x00, 0xf1, 0x10,
+        1, 0x00, 0x00, 0xf1, 0x10, 0x01, 0x02, 0x03, 0x04,
+        0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a, 0x5a };
+    smf_sess_t *sess = pdu_session(1), *idle = pdu_session(2), *other = pdu_session(3);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    OpenAPI_mbs_security_context_t *context = NULL;
+    n1_content_t n1;
+
+    requested(other, JOIN, SERVICE_ID);
+    n1 = read_n1(answer.n1);
+    CHECK(n1.container_length == 9 && n1.container[1] == 0);
+    requested(other, LEAVE, SERVICE_ID);
+
+    mbs_sess->mbs_security_context = security_context_of(FIRST_MSK);
+    requested(sess, JOIN, SERVICE_ID);
+    n1 = read_n1(answer.n1);
+    CHECK(n1.container_length == sizeof(accepted) && !memcmp(n1.container, accepted, sizeof(accepted)));
+    requested(idle, JOIN, SERVICE_ID);
+    idle->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+
+    /* the two UEs that joined, and no other; the NG-RAN has nothing to do */
+    context = security_context_of(FIRST_MSK "," SECOND_MSK);
+    forget_messages();
+    CHECK(smf_mbs_sess_set_security_context(mbs_sess, context));
+    CHECK(!smf_mbs_sess_set_security_context(mbs_sess, context));
+    OpenAPI_mbs_security_context_free(context);
+    CHECK(n1n2.count == 2 && !n1n2.n2);
+    n1 = read_n1(n1n2.n1);
+    CHECK(n1.decoded && n1.pti == 0 && n1.container_length == 9 + 1 + 2 * 24);
+    CHECK(n1.container[0] == 0x05 && n1.container[1] == 0x08 && n1.container[9] == 2);
+    CHECK(!memcmp(n1.container + 10, accepted + 10, 24));
+    CHECK(n1.container[10 + 24 + 7] == 0x05);
+
+    /* the keys do not go with a leave; a context without an MSK gives nothing */
+    requested(sess, LEAVE, SERVICE_ID);
+    CHECK(read_n1(answer.n1).container_length == 9);
+    OpenAPI_mbs_security_context_free(mbs_sess->mbs_security_context);
+    mbs_sess->mbs_security_context = security_context_of(
+            "\"1\":{\"keyDomainId\":\"APEQ\",\"mskId\":\"AQIDBA==\"},"
+            "\"2\":{\"keyDomainId\":\"APEQ\",\"mskId\":\"AQIDBA==\",\"msk\":\"Wlpa\"}");
+    forget_messages();
+    smf_mbs_send_security_context_update(mbs_sess);
+    CHECK(n1n2.count == 0);
+    requested(sess, JOIN, SERVICE_ID);
+    n1 = read_n1(answer.n1);
+    CHECK(n1.container_length == 9 && n1.container[1] == 0);
+
+    remove_pdu_session(sess);
+    remove_pdu_session(idle);
+    remove_pdu_session(other);
+    end();
+}
+
 /* === The MBS service area ============================================= */
 
 #define CELL_1 "000000011"
@@ -2490,6 +2569,7 @@ int main(void)
     test_establishment_without_the_subscription_data();
     test_establishment_refused_by_the_ran();
     test_join_before_the_start_time();
+    test_keys_go_to_the_ues_that_joined();
     test_local_mbs_session_follows_the_area_of_interest();
     test_location_dependent_mbs_session_changes_part();
     test_grace_period_out_of_the_area();

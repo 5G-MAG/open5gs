@@ -724,6 +724,25 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_area_update(
     return pkbuf;
 }
 
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_security_update(
+        smf_sess_t *sess, const ogs_tmgi_t *tmgi, const OpenAPI_mbs_security_context_t *context)
+{
+    ogs_pkbuf_t *pkbuf = NULL;
+    uint8_t *buffer = NULL;
+    uint16_t length = 0;
+
+    ogs_assert(sess);
+    ogs_assert(tmgi);
+
+    if (!smf_mbs_nas_build_security_update(tmgi, context, &buffer, &length))
+        return NULL;
+    pkbuf = build_modification_command_mbs(sess,
+            OGS_NAS_PROCEDURE_TRANSACTION_IDENTITY_UNASSIGNED, buffer, length, NULL);
+    ogs_free(buffer);
+
+    return pkbuf;
+}
+
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_flows(
         smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list)
 {

@@ -69,6 +69,8 @@ void smf_mbs_send_area_session_changes(smf_sess_t *sess);
 /* PDU Session Modification of every UE joined to a multicast MBS session whose MBS service area was updated (TS 23.247
  * V19.3.0 clause 7.2.6 step 12) */
 void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess);
+/* The same with the multicast session security context, after an update of the MSK. It goes only to the UE. */
+void smf_mbs_send_security_context_update(smf_mbs_sess_t *mbs_sess);
 /* The release of a multicast MBS session: its joined UEs are removed from it (TS 23.247 V19.3.0 clause 7.2.2.3). A UE
  * without user plane is informed when it has one, by smf_mbs_send_removals(). */
 void smf_mbs_remove_joined_ues(smf_mbs_sess_t *mbs_sess);

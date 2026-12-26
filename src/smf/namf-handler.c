@@ -988,6 +988,34 @@ void smf_mbs_send_service_area_update(smf_mbs_sess_t *mbs_sess)
     }
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.6: “For MSK updates, the SMF also triggers PDU Session Modification procedure and provides the updated multicast session security context in the N1 SM container.” */
+void smf_mbs_send_security_context_update(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_join_t *join = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->tmgi);
+
+    ogs_list_for_each(&mbs_sess->joined_sess_list, join) {
+        smf_sess_t *sess = smf_sess_find_by_id(join->sess_id);
+        smf_n1_n2_message_transfer_param_t param;
+
+        if (!sess)
+            continue;
+
+        memset(&param, 0, sizeof(param));
+        param.state = SMF_NETWORK_REQUESTED_PDU_SESSION_MODIFICATION;
+        param.n1smbuf = gsm_build_pdu_session_modification_command_mbs_security_update(
+                sess, mbs_sess->tmgi, mbs_sess->mbs_security_context);
+        if (!param.n1smbuf) {
+            ogs_error("MBS Session[%d]: no MSK to give to the UEs", mbs_sess->index);
+            return;
+        }
+        ogs_info("[%d] MBS security information update: PDU Session Modification sent", sess->psi);
+        smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+    }
+}
+
 /* Step 2 and step 3 of TS 23.247 V19.3.0 clause 7.2.2.3 for the MBS sessions of the PDU session that wait for them */
 static void send_removals_now_or_with_the_user_plane(smf_sess_t *sess)
 {

@@ -61,6 +61,10 @@ ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_flows(
 ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_area_update(
         smf_sess_t *sess, const ogs_tmgi_t *tmgi,
         const ogs_mbs_service_area_t *area);
+/* The same with the multicast session security context of the MBS session (the MBS security information update of TS 24.501
+ * V19.8.0 clause 6.3.2.2); NULL when \p context has no MSK */
+ogs_pkbuf_t *gsm_build_pdu_session_modification_command_mbs_security_update(
+        smf_sess_t *sess, const ogs_tmgi_t *tmgi, const OpenAPI_mbs_security_context_t *context);
 ogs_pkbuf_t *gsm_build_pdu_session_modification_reject(
         smf_sess_t *sess, ogs_nas_5gsm_cause_t gsm_cause);
 

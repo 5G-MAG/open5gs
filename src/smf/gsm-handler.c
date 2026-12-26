@@ -733,9 +733,6 @@ static void decide_mbs_joins_and_leaves(smf_sess_t *sess, ogs_list_t *mbs_list)
                 continue;
             }
             if (!mbs_sess) {
-                /* [Not implemented] Jaime (UPV): the discovery of the MB-SMF of a TMGI that the SMF has no MBS session
-                 * for (TS 23.247 V19.3.0 clause 7.2.1.3 step 2): the join is rejected as one of an unknown MBS
-                 * session. */
                 ogs_warn("[%s:%d] Requested MBS container: no MBS "
                         "Session Context found for this TMGI in this "
                         "SMF, ignoring entry",
@@ -779,6 +776,8 @@ static void decide_mbs_joins_and_leaves(smf_sess_t *sess, ogs_list_t *mbs_list)
                         num_joined++;
                     mbs_nas_session_info->accepted = true;
                     mbs_nas_session_info->start_time = smf_mbs_join_start_time(mbs_sess);
+                    /* TS 23.247 V19.3.0 clause 6.13: “If the UE is authorized to join the Multicast MBS session, the SMF shall provide the multicast session security context to the UE in N1 SM container if it received the multicast session security context from the MB-SMF.” */
+                    mbs_nas_session_info->security_context = mbs_sess->mbs_security_context;
                     /* TS 24.501 V19.8.0 clause 6.3.2.2: "For an
                      * multicast MBS session that has multiple MBS service
                      * areas, the MBS service areas are indicated to the UE
@@ -826,9 +825,12 @@ void gsm_mbs_joins_and_leaves_refresh(ogs_list_t *mbs_list)
         if (mbs_sess && !mbs_sess->release_triggered) {
             if (info->service_area)
                 info->service_area = mbs_sess->mbs_service_area;
+            if (info->accepted && info->operation == SMF_MBS_NAS_OPERATION_JOIN)
+                info->security_context = mbs_sess->mbs_security_context;
             continue;
         }
         info->service_area = NULL;
+        info->security_context = NULL;
         if (info->accepted && info->operation == SMF_MBS_NAS_OPERATION_JOIN)
             info->rejection_cause = SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
         info->accepted = false;
