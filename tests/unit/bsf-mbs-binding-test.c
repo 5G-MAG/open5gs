@@ -261,6 +261,84 @@ static void test_register_existing_403_f92d3f91105c(void)
     if (id) ogs_free(id);
 }
 
+#define PCF_A "\"pcfFqdn\":\"pcf-a.example.com\",\"pcfId\":\"8f2b7b88-1111-4aaa-bbbb-00000000000a\""
+#define PCF_B "\"pcfFqdn\":\"pcf-b.example.com\",\"pcfId\":\"8f2b7b88-1111-4aaa-bbbb-00000000000b\""
+
+/* The bindings that the BSF holds for the MBS session of the JSON: how many */
+static int bindings_of(const char *session)
+{
+    bsf_mbs_answer_t answer;
+    int count;
+
+    bsf_mbs_binding_discover(session, NULL, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+    count = answer.list ? answer.list->count : 0;
+    bsf_mbs_answer_clear(&answer);
+    return count;
+}
+
+/*
+ * TS 23.527 V19.5.0 clause 6.4.2: what a PCF registered before it restarted is lost: the registration of a PCF with a newer
+ * recovery timestamp removes the bindings that the PCF had registered with an older one, and those of the other PCFs stay.
+ * A binding that is changed to another PCF is not one that the first PCF had.
+ */
+static void test_pcf_restart(void)
+{
+    bsf_mbs_answer_t answer;
+    char *c, *d, *e, *again, *last;
+
+    c = register_json("{\"mbsSessionId\":" TMGI("00000c") "," PCF_A ",\"recoveryTime\":\"2026-01-01T10:00:00Z\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    d = register_json("{\"mbsSessionId\":" TMGI("00000d") "," PCF_A ",\"recoveryTime\":\"2026-01-01T10:00:00Z\"}", &answer);
+    bsf_mbs_answer_clear(&answer);
+    e = register_json("{\"mbsSessionId\":" TMGI("00000e") "," PCF_B ",\"recoveryTime\":\"2026-01-01T10:00:00Z\"}", &answer);
+    bsf_mbs_answer_clear(&answer);
+
+    /* the same recovery timestamp is the PCF that did not restart */
+    again = register_json("{\"mbsSessionId\":" TMGI("00000c") "," PCF_A ",\"recoveryTime\":\"2026-01-01T10:00:00Z\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_FORBIDDEN, answer.status);
+    CHECK_STR("EXISTING_BINDING_INFO_FOUND", answer.cause);
+    bsf_mbs_answer_clear(&answer);
+    if (again) ogs_free(again);
+
+    /* a newer one is the PCF that restarted */
+    again = register_json("{\"mbsSessionId\":" TMGI("00000c") "," PCF_A ",\"recoveryTime\":\"2026-01-01T11:00:00Z\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    CHECK_INT(0, bindings_of(TMGI("00000d")));
+    CHECK_INT(1, bindings_of(TMGI("00000c")));
+    CHECK_INT(1, bindings_of(TMGI("00000e")));
+
+    /* a binding that goes to another PCF is not one that this PCF had before it restarted */
+    {
+        OpenAPI_pcf_mbs_binding_patch_t *request = patch("{\"pcfId\":\"8f2b7b88-1111-4aaa-bbbb-00000000000d\"}");
+
+        bsf_mbs_binding_update(e, request, &answer);
+        CHECK_INT(OGS_SBI_HTTP_STATUS_OK, answer.status);
+        bsf_mbs_answer_clear(&answer);
+        OpenAPI_pcf_mbs_binding_patch_free(request);
+    }
+    last = register_json("{\"mbsSessionId\":" TMGI("00000f") ",\"pcfFqdn\":\"d.example.com\",\"pcfId\":"
+            "\"8f2b7b88-1111-4aaa-bbbb-00000000000d\",\"recoveryTime\":\"2026-01-01T12:00:00Z\"}", &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_CREATED, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    CHECK_INT(1, bindings_of(TMGI("00000e")));
+
+    bsf_mbs_binding_deregister(last, &answer);
+    bsf_mbs_answer_clear(&answer);
+    bsf_mbs_binding_deregister(again, &answer);
+    bsf_mbs_answer_clear(&answer);
+    bsf_mbs_binding_deregister(e, &answer);
+    CHECK_INT(OGS_SBI_HTTP_STATUS_NO_CONTENT, answer.status);
+    bsf_mbs_answer_clear(&answer);
+    if (c) ogs_free(c);
+    if (d) ogs_free(d);
+    if (e) ogs_free(e);
+    if (again) ogs_free(again);
+    if (last) ogs_free(last);
+}
+
 /*
  * TS 29.521 V19.7.0 clause 4.2.4.4: “Upon reception of the HTTP GET request with: "{apiRoot}/nbsf-management/<apiVersion>/pcf-mbs-bindings" as Resource URI, the BSF shall search the corresponding binding information.” (case 768c13d35d9f)
  * TS 29.521 V19.7.0 clause 4.2.4.4: “- if the HTTP GET request from the NF service consumer is accepted and a corresponding "Individual PCF for an MBS Session Binding" resource matching the provided query parameters exists, the BSF shall respond with an HTTP "200 OK" response” (case 1a25547aec22)
@@ -932,6 +1010,7 @@ int main(void)
     test_wire_pcf_mbs_bindings_fe7bb2c1053e();
     test_get_and_delete_are_redirected_3a6d83cda868_ab1b490455d5_bf918dd204e5();
     test_delete_answers_429_500_503_bf918dd204e5();
+    test_pcf_restart();
 
     ogs_sbi_message_final();
     bsf_mbs_binding_final();

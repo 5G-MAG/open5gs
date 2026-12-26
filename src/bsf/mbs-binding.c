@@ -210,6 +210,24 @@ static OpenAPI_pcf_mbs_binding_t *representation(const bsf_mbs_binding_t *entry,
     return data;
 }
 
+/* TS 23.527 V19.5.0 clause 6.4.2: a newer recovery timestamp of the same PCF tells that it restarted and lost what it had */
+static void remove_lost(const char *pcf_id, ogs_time_t recovery_time)
+{
+    bsf_mbs_binding_t *entry = NULL, *next = NULL;
+
+    ogs_list_for_each_safe(&binding_list, next, entry) {
+        const OpenAPI_pcf_mbs_binding_t *held = entry->binding;
+        ogs_time_t held_time = 0;
+
+        if (held->pcf_id && !strcmp(held->pcf_id, pcf_id) && held->recovery_time &&
+                ogs_sbi_time_from_string(&held_time, held->recovery_time) && held_time < recovery_time) {
+            ogs_warn("The PCF [%s] restarted: its MBS session binding [%s] is removed", pcf_id, entry->id);
+            ogs_list_remove(&binding_list, entry);
+            binding_free(entry);
+        }
+    }
+}
+
 void bsf_mbs_binding_register(const OpenAPI_pcf_mbs_binding_t *request, bsf_mbs_answer_t *answer)
 {
     bsf_mbs_binding_t *entry;
@@ -230,6 +248,12 @@ void bsf_mbs_binding_register(const OpenAPI_pcf_mbs_binding_t *request, bsf_mbs_
         return;
     }
 
+    if (request->pcf_id && request->recovery_time) {
+        ogs_time_t recovery_time = 0;
+
+        if (ogs_sbi_time_from_string(&recovery_time, request->recovery_time))
+            remove_lost(request->pcf_id, recovery_time);
+    }
     ogs_list_for_each(&binding_list, entry) {
         if (!session_equal(entry->binding->mbs_session_id, request->mbs_session_id)) continue;
 
@@ -467,6 +491,11 @@ void bsf_mbs_binding_update(const char *id, const OpenAPI_pcf_mbs_binding_patch_
         if (binding->pcf_id) ogs_free(binding->pcf_id);
         binding->pcf_id = ogs_strdup(request->pcf_id);
         ogs_assert(binding->pcf_id);
+        /* the recovery timestamp was that of the PCF of the registration */
+        if (binding->recovery_time) {
+            ogs_free(binding->recovery_time);
+            binding->recovery_time = NULL;
+        }
     }
 
     answer->status = OGS_SBI_HTTP_STATUS_OK;
