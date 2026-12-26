@@ -12,6 +12,7 @@
 #include "ngap-handler.h"
 #include "nsmf-handler.h"
 #include "nmbsmf-handler.h"
+#include "namf-build.h"
 #include "namf-handler.h"
 #include "nudm-handler.h"
 #include "n4-handler.h"
@@ -2740,6 +2741,64 @@ static void test_without_the_policy_nothing_is_prepared(void)
     end();
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.4.3.4: “The SMF invokes Namf_MT_EnableGroupReachability service operation to AMF, which include the MBS service area associated with the MBS session.”
+ *
+ * TS 23.247 V19.3.0 clause 7.2.4.2.4: “the sum of all MBS service area associated with the MBS Session ID regardless of the Area Session ID” */
+static void test_activation_tells_the_amf_where_to_page(void)
+{
+    int kind;
+
+    for (kind = 0; kind < 3; kind++) {
+        smf_sess_t *sess = pdu_session(1);
+        smf_mbs_sess_t *mbs_sess = mbs_session_in(SERVICE_ID, kind ? area_of(CELL_1) : NULL, kind == 2);
+        smf_mbs_qos_flow_t *flow = ogs_list_last(&mbs_sess->mbs_qos_flow_list);
+        ogs_sbi_request_t *request = NULL;
+        ogs_sbi_message_t message;
+        OpenAPI_enable_group_reachability_req_data_t *data = NULL;
+
+        if (kind == 2)
+            mbs_session_in(SERVICE_ID, area_of(CELL_2), true);
+        if (kind) {
+            flow->arp_present = true;
+            flow->arp_priority_level = 3;
+            flow->arp_may_preempt = true;
+        }
+        if (kind == 2) {
+            smf_mbs_qos_flow_t *less_demanding = ogs_list_first(&mbs_sess->mbs_qos_flow_list);
+
+            less_demanding->arp_present = true;
+            less_demanding->arp_priority_level = 5;
+        }
+        located(sess, CELL_1);
+        requested(sess, JOIN, SERVICE_ID);
+        CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+        sess->up_cnx_state = OpenAPI_up_cnx_state_DEACTIVATED;
+
+        request = smf_namf_mt_build_enable_group_reachability_request(mbs_sess, sess->amf_nf_id);
+        ogs_assert(request);
+        if (!request->h.uri)
+            request->h.uri = ogs_strdup("/namf-mt/v1/ue-contexts/enable-group-reachability");
+        CHECK(ogs_sbi_parse_request(&message, request) == OGS_OK);
+        data = message.EnableGroupReachabilityReqData;
+        ogs_assert(data);
+        CHECK(!strcmp(data->tmgi->mbs_service_id, SERVICE_ID) && data->ue_info_list->count == 1 && data->is__5qi);
+        CHECK((data->mbs_service_area != NULL) == (kind == 1));
+        CHECK(kind != 1 || (data->mbs_service_area && data->mbs_service_area->ncgi_list && !data->mbs_service_area->tai_list));
+        CHECK((data->mbs_service_area_info_list ? data->mbs_service_area_info_list->count : 0) == (kind == 2 ? 2 : 0));
+        if (kind)
+            CHECK(data->arp && data->arp->priority_level == 3 && data->_5qi == 9 &&
+                    data->arp->preempt_cap == OpenAPI_preemption_capability_MAY_PREEMPT &&
+                    data->arp->preempt_vuln == OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE);
+        else
+            CHECK(!data->arp && data->_5qi == 2);
+        ogs_sbi_message_free(&message);
+        ogs_sbi_request_free(request);
+
+        remove_pdu_session(sess);
+        end();
+    }
+}
+
 /* === PDU session charging of multicast ================================ */
 
 #define CHF "http://127.0.0.21:7777"
@@ -3310,6 +3369,7 @@ int main(void)
     test_subscription_of_another_amf_and_its_expiry();
     test_return_to_the_area_without_user_plane();
     test_without_the_policy_nothing_is_prepared();
+    test_activation_tells_the_amf_where_to_page();
     test_charging_of_the_individual_delivery();
     test_charging_of_a_change_of_delivery_method();
     test_charging_of_two_mbs_sessions();

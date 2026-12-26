@@ -567,16 +567,60 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
     return request;
 }
 
+/* The QoS flow with the most demanding ARP: the lowest priority level (TS 23.501 clause 5.7.2.2)
+ * [Implementation-defined] Jaime (UPV): the most demanding 5QI is the one of that flow; no clause orders the 5QIs for paging. */
+static smf_mbs_qos_flow_t *most_demanding_flow(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_qos_flow_t *flow = NULL, *most_demanding = NULL;
+
+    ogs_list_for_each(&mbs_sess->mbs_qos_flow_list, flow)
+        if (!most_demanding || (flow->arp_present &&
+                    (!most_demanding->arp_present || flow->arp_priority_level < most_demanding->arp_priority_level)))
+            most_demanding = flow;
+    return most_demanding;
+}
+
+static bool has_mbs_service_area(smf_mbs_sess_t *mbs_sess)
+{
+    return mbs_sess->mbs_service_area && (mbs_sess->mbs_service_area->tai_list || mbs_sess->mbs_service_area->ncgi_tai_list);
+}
+
+/* Where the AMF pages:
+ *
+ * TS 23.247 V19.3.0 clause 7.2.4.2.4: “The SMF invokes Namf_MT_EnableGroupReachability service operation to AMF, which includes the whole MBS service area associated with the MBS session, i.e. the sum of all MBS service area associated with the MBS Session ID regardless of the Area Session ID.” */
+static void build_whole_mbs_service_area(smf_mbs_sess_t *mbs_sess,
+        OpenAPI_mbs_service_area_t **mbs_service_area, OpenAPI_list_t **mbs_service_area_info_list)
+{
+    smf_mbs_sess_t *part = NULL;
+
+    if (!mbs_sess->location_dependent) {
+        if (has_mbs_service_area(mbs_sess))
+            smf_namf_build_mbs_service_area(mbs_sess, "EnableGroupReachability", mbs_service_area, mbs_service_area_info_list);
+        return;
+    }
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, part) {
+        OpenAPI_list_t *info_list = NULL;
+        OpenAPI_lnode_t *node = NULL;
+
+        if (!part->location_dependent || !part->tmgi || !has_mbs_service_area(part) ||
+                strcmp(part->tmgi->mbs_service_id, mbs_sess->tmgi->mbs_service_id) ||
+                memcmp(&part->tmgi->plmn_id, &mbs_sess->tmgi->plmn_id, sizeof(part->tmgi->plmn_id)))
+            continue;
+        smf_namf_build_mbs_service_area(part, "EnableGroupReachability", mbs_service_area, &info_list);
+        if (!*mbs_service_area_info_list)
+            *mbs_service_area_info_list = OpenAPI_list_create();
+        OpenAPI_list_for_each(info_list, node)
+            OpenAPI_list_add(*mbs_service_area_info_list, node->data);
+        OpenAPI_list_free(info_list);
+    }
+}
+
 /* TS 23.247 V18.8.0 clause 7.2.5.2 step 3: "The SMF invokes Namf_MT_EnableGroupReachability Request
  * (List of UEs, [PDU Session ID of the associated PDU Sessions], TMGI, [UE reachability Notification
  * Address], [most demanding ARP, 5QI of all MBS QoS Flow within MBS session], [MBS service area]) to
  * AMF(s)."
  *
- * Three of the attributes are sent: the two required ones, ueInfoList and tmgi (TS29518_Namf_MT.yaml,
- * EnableGroupReachabilityReqData), and reachabilityNotifyUri, the clause's "UE reachability
- * Notification Address". The rest of the bracketed optional ones are deliberately omitted rather than
- * fabricated: this SMF has no source for the most demanding ARP or 5QI of the session's QoS flows, and
- * none for an MBS service area.
+ * The ARP goes when the AF gave one.
  *
  * The notification URI's second path component is this MBS session's own id, because
  * ReachabilityNotificationData carries no session identifier of its own (TS 29.518 table 6.3.6.2.10-1
@@ -611,6 +655,10 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
     char mbs_sess_id_str[13];
 
     smf_mbs_join_t *join = NULL;
+    smf_mbs_qos_flow_t *flow = NULL;
+    OpenAPI_arp_t *arp = NULL;
+    OpenAPI_mbs_service_area_t *mbs_service_area = NULL;
+    OpenAPI_list_t *mbs_service_area_info_list = NULL;
 
     ogs_assert(mbs_sess);
 
@@ -680,10 +728,18 @@ ogs_sbi_request_t *smf_namf_mt_build_enable_group_reachability_request(
     notify_uri = ogs_sbi_server_uri(server, &header);
     ogs_assert(notify_uri);
 
+    build_whole_mbs_service_area(mbs_sess, &mbs_service_area, &mbs_service_area_info_list);
+    flow = most_demanding_flow(mbs_sess);
+    if (flow && flow->arp_present)
+        arp = OpenAPI_arp_create(flow->arp_priority_level,
+                flow->arp_may_preempt ? OpenAPI_preemption_capability_MAY_PREEMPT : OpenAPI_preemption_capability_NOT_PREEMPT,
+                flow->arp_preemptable ? OpenAPI_preemption_vulnerability_PREEMPTABLE :
+                    OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE);
+
     EnableGroupReachabilityReqData = OpenAPI_enable_group_reachability_req_data_create(
             ue_info_list, tmgi, notify_uri /* reachability_notify_uri */,
-            false /* is_mbs_service_area_null */, NULL /* mbs_service_area */, NULL /* mbs_service_area_info_list */,
-            NULL /* arp */, false /* is__5qi */, 0 /* _5qi */, NULL /* supported_features */);
+            false /* is_mbs_service_area_null */, mbs_service_area, mbs_service_area_info_list,
+            arp, flow && flow->five_qi, flow ? flow->five_qi : 0, NULL /* supported_features */);
     ogs_assert(EnableGroupReachabilityReqData);
 
     ogs_debug("Building EnableGroupReachability request [%d UE(s)]",
