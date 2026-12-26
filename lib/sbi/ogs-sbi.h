@@ -198,6 +198,7 @@
 #include "sbi/types.h"
 #include "sbi/conv.h"
 #include "sbi/pattern.h"
+#include "sbi/json-patch.h"
 #include "sbi/timer.h"
 #include "sbi/message.h"
 

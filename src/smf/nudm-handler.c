@@ -806,7 +806,7 @@ bool smf_nudm_sdm_unsubscribe_mbs_data(smf_ue_t *smf_ue)
  * Applies the changes of a notification to the representation of the cached MBS subscription data.
  *
  * TS 29.571 V19.8.0 clause 5.2.3.3 gives the operations (ADD, MOVE, REMOVE, REPLACE) in the terms of JSON patch;
- * smf_json_patch_apply() does them for a path inside the document. The path "" is the whole resource, clause 5.2.4.8:
+ * ogs_sbi_json_patch_apply() does them for a path inside the document. The path "" is the whole resource, clause 5.2.4.8:
  * "when the attribute "path" takes value "" and attribute "op" takes values "ADD" or "REMOVE", this shall be interpreted as
  * the creation or deletion respectively of the resource to which this "ChangeItem" refers to." A REPLACE of the whole
  * resource is the new representation too. A deleted resource leaves a representation with no attribute: the UE is not
@@ -891,7 +891,7 @@ static OpenAPI_mbs_subscription_data_t *mbs_data_apply_changes(
         patch_items = OpenAPI_list_create();
         ogs_assert(patch_items);
         OpenAPI_list_add(patch_items, &patch_item);
-        err = smf_json_patch_apply(doc, patch_items);
+        err = ogs_sbi_json_patch_apply(doc, patch_items);
         OpenAPI_list_free(patch_items);
         if (err)
             break;
