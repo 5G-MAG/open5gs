@@ -66,7 +66,8 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_modify_request(
 ogs_pkbuf_t *ngap_build_pdu_session_resource_release_command(
     amf_sess_t *sess, ogs_pkbuf_t *gmmbuf, ogs_pkbuf_t *n2smbuf);
 
-ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue);
+/* A PAGING of the UE in up to 16 TAIs; \p priority is that of the Paging Priority IE, 1 to 8, or 0 without it */
+ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue, const ogs_5gs_tai_t *tai, int num_of_tai, int priority);
 
 ogs_pkbuf_t *ngap_build_downlink_ran_configuration_transfer(
     NGAP_SONConfigurationTransfer_t *transfer);

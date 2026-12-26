@@ -946,7 +946,6 @@ void gmm_state_registered(ogs_fsm_t *s, amf_event_t *e)
 
             } else {
                 amf_ue->t3513.retry_count++;
-                /* If t3513 is timeout, the saved pkbuf is used.  */
                 r = ngap_send_paging(amf_ue);
                 ogs_expect(r == OGS_OK);
                 ogs_assert(r != OGS_ERROR);

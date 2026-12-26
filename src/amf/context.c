@@ -3322,6 +3322,56 @@ int amf_find_served_tai(ogs_5gs_tai_t *nr_tai)
     return -1;
 }
 
+int amf_registration_area_tai(amf_ue_t *amf_ue, ogs_5gs_tai_t *tai, int max)
+{
+    int index, i, j, num = 0;
+
+    ogs_assert(amf_ue);
+    ogs_assert(tai);
+
+    index = amf_find_served_tai(&amf_ue->nr_tai);
+    if (index < 0) {
+        /* a handover took the UE out of the Registration Areas of this AMF, before its next registration */
+        ogs_assert(max > 0);
+        tai[0] = amf_ue->nr_tai;
+        return 1;
+    }
+
+    for (i = 0; i < OGS_MAX_NUM_OF_TAI && self.served_tai[index].list0.tai[i].num; i++) {
+        for (j = 0; j < self.served_tai[index].list0.tai[i].num && num < max; j++) {
+            tai[num].plmn_id = self.served_tai[index].list0.tai[i].plmn_id;
+            tai[num++].tac = self.served_tai[index].list0.tai[i].tac[j];
+        }
+    }
+    for (i = 0; i < OGS_MAX_NUM_OF_TAI && self.served_tai[index].list1.tai[i].num; i++) {
+        for (j = 0; j < self.served_tai[index].list1.tai[i].num && num < max; j++) {
+            tai[num].plmn_id = self.served_tai[index].list1.tai[i].plmn_id;
+            tai[num++].tac.v = self.served_tai[index].list1.tai[i].tac.v + j;
+        }
+    }
+    for (i = 0; i < self.served_tai[index].list2.num && num < max; i++)
+        tai[num++] = self.served_tai[index].list2.tai[i];
+
+    return num;
+}
+
+bool amf_gnb_supports_tai(const amf_gnb_t *gnb, const ogs_5gs_tai_t *tai, int num_of_tai)
+{
+    int i, j, k;
+
+    ogs_assert(gnb);
+
+    for (i = 0; i < gnb->num_of_supported_ta_list; i++)
+        for (j = 0; j < gnb->supported_ta_list[i].num_of_bplmn_list; j++)
+            for (k = 0; k < num_of_tai; k++)
+                if (gnb->supported_ta_list[i].tac.v == tai[k].tac.v &&
+                        memcmp(&gnb->supported_ta_list[i].bplmn_list[j].plmn_id,
+                            &tai[k].plmn_id, OGS_PLMN_ID_LEN) == 0)
+                    return true;
+
+    return false;
+}
+
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai)
 {

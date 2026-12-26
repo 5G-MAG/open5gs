@@ -405,7 +405,7 @@ static int negotiated_drx(amf_ue_t *amf_ue)
 static int drx_of_paging(amf_ue_t *amf_ue)
 {
     ogs_ngap_message_t pdu;
-    ogs_pkbuf_t *pkbuf = ngap_build_paging(amf_ue);
+    ogs_pkbuf_t *pkbuf = ngap_build_paging(amf_ue, &amf_ue->nr_tai, 1, 0);
     NGAP_Paging_t *paging = NULL;
     int i, value = -1;
 

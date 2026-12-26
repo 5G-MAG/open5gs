@@ -2521,8 +2521,9 @@ ogs_pkbuf_t *ngap_build_pdu_session_resource_release_command(
     return ogs_ngap_encode(&pdu);
 }
 
-ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue)
+ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue, const ogs_5gs_tai_t *tai, int num_of_tai, int priority)
 {
+    int i;
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
     NGAP_Paging_t *Paging = NULL;
@@ -2539,6 +2540,8 @@ ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue)
     NGAP_TAI_t *tAI = NULL;
 
     ogs_assert(amf_ue);
+    ogs_assert(tai);
+    ogs_assert(num_of_tai > 0 && num_of_tai <= NGAP_maxnoofTAIforPaging);
     ogs_debug("Paging");
 
     memset(&pdu, 0, sizeof (NGAP_NGAP_PDU_t));
@@ -2608,13 +2611,29 @@ ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue)
     ogs_assert(TAIList);
     ie->value.choice.TAIListForPaging = TAIList;
 
-    TAIItem = CALLOC(1, sizeof(NGAP_TAIListForPagingItem_t));
-    ASN_SEQUENCE_ADD(&TAIList->list, TAIItem);
+    for (i = 0; i < num_of_tai; i++) {
+        TAIItem = CALLOC(1, sizeof(NGAP_TAIListForPagingItem_t));
+        ogs_assert(TAIItem);
+        ASN_SEQUENCE_ADD(&TAIList->list, TAIItem);
 
-    tAI = CALLOC(1, sizeof(*tAI));
-    ogs_assert(tAI);
-    TAIItem->tAI = tAI;
-    ogs_ngap_5gs_tai_to_ASN(&amf_ue->nr_tai, tAI);
+        tAI = CALLOC(1, sizeof(*tAI));
+        ogs_assert(tAI);
+        TAIItem->tAI = tAI;
+        ogs_ngap_5gs_tai_to_ASN((ogs_5gs_tai_t *)&tai[i], tAI);
+    }
+
+    if (priority) {
+        ie = CALLOC(1, sizeof(NGAP_PagingIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(Paging->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_PagingPriority;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_PagingIEs__value_PR_PagingPriority;
+        ie->value.choice.PagingPriority = CALLOC(1, sizeof(*ie->value.choice.PagingPriority));
+        ogs_assert(ie->value.choice.PagingPriority);
+        *ie->value.choice.PagingPriority = NGAP_PagingPriority_priolevel1 + priority - 1;
+    }
 
     return ogs_ngap_encode(&pdu);
 }

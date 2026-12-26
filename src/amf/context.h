@@ -1564,6 +1564,11 @@ bool amf_paging_ongoing(amf_ue_t *amf_ue);
 bool amf_downlink_signalling_pending(amf_ue_t *amf_ue);
 
 int amf_find_served_tai(ogs_5gs_tai_t *nr_tai);
+/* The TAIs of the Registration Area of the UE; the number of them */
+#define AMF_MAX_NUM_OF_RA_TAI ((2 * OGS_MAX_NUM_OF_TAI + 1) * OGS_MAX_NUM_OF_TAI)
+int amf_registration_area_tai(amf_ue_t *amf_ue, ogs_5gs_tai_t *tai, int max);
+/* Whether the gNB has one of the TAIs */
+bool amf_gnb_supports_tai(const amf_gnb_t *gnb, const ogs_5gs_tai_t *tai, int num_of_tai);
 ogs_s_nssai_t *amf_find_s_nssai(
         ogs_plmn_id_t *served_plmn_id, ogs_s_nssai_t *s_nssai);
 

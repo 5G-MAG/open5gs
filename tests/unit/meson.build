@@ -99,6 +99,14 @@ amf_inactive_unit_exe = executable('amf-inactive',
 
 test('amf-inactive', amf_inactive_unit_exe, is_parallel : false, suite: 'unit')
 
+amf_paging_unit_exe = executable('amf-paging',
+    sources : files('amf-paging-test.c'),
+    include_directories : include_directories('../../src/amf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libamf_dep)
+
+test('amf-paging', amf_paging_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_mbs_ue_unit_exe = executable('amf-mbs-ue',
     sources : files('amf-mbs-ue-test.c'),
     include_directories : include_directories('../../src/amf'),
