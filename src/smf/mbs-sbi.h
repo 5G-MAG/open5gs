@@ -36,6 +36,14 @@ typedef void (*smf_mbs_sbi_answer_f)(uint32_t key, ogs_sbi_message_t *message, c
 bool smf_mbs_sbi_send(ogs_sbi_client_t *client, ogs_sbi_request_t *request, bool parse, smf_mbs_sbi_answer_f answered,
         uint32_t key);
 
+/* 307 Temporary Redirect or 308 Permanent Redirect */
+bool smf_mbs_sbi_is_redirection(int status);
+
+/* Follows the redirection \p response of \p request, which was sent by other means and is taken; \p answered is called as by
+ * smf_mbs_sbi_send(), with the answer parsed. Returns false, without calling it, if it cannot be followed. */
+bool smf_mbs_sbi_redirect(ogs_sbi_request_t *request, const ogs_sbi_response_t *response, smf_mbs_sbi_answer_f answered,
+        uint32_t key);
+
 /* NF Discovery of \p nf_type at the NRF with \p option, which is taken: the answer has the SearchResult, whose NF instances
  * are in the NF instances of the SMF already */
 bool smf_mbs_sbi_discover(OpenAPI_nf_type_e nf_type, ogs_sbi_discovery_option_t *option, smf_mbs_sbi_answer_f answered,

@@ -66,11 +66,9 @@ bool ogs_sbi_client_send_request(ogs_sbi_client_t *client, ogs_sbi_client_cb_f c
     s = &sent[num_of_sent++];
     memset(s, 0, sizeof(*s));
     ogs_cpystrn(s->method, request->h.method, sizeof(s->method));
-    if (request->h.uri) {
-        s->uri = ogs_strdup(request->h.uri);
-    } else {
-        s->uri = ogs_sbi_client_uri(client, &request->h);
-    }
+    if (!request->h.uri)        /* as the client does */
+        request->h.uri = ogs_sbi_client_uri(client, &request->h);
+    s->uri = ogs_strdup(request->h.uri);
     /* the query parameters, in the URI as the client puts them */
     if (ogs_hash_count(request->http.params)) {
         ogs_hash_index_t *hi = NULL;

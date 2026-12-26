@@ -92,6 +92,11 @@ bool smf_mbs_pcf_close(smf_mbs_sess_t *mbs_sess);
 /* The answer of the PCF to the request in flight of the session (the SBI response event) */
 void smf_mbs_pcf_handle_response(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_message_t *recvmsg);
 
+/* The answer is a redirection (307 or 308): \p request, which is taken, goes to the PCF that it names, and so do the next
+ * requests for the association. Returns false if it cannot be followed. */
+bool smf_mbs_pcf_redirect(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_request_t *request,
+        const ogs_sbi_response_t *response);
+
 /* The answer of the PCF did not come in time (SMF_EVT_MBS_PCF_TIMEOUT) */
 void smf_mbs_pcf_timeout(ogs_pool_id_t mbs_sess_id, int serial);
 

@@ -1748,13 +1748,20 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             mbs_sess = smf_mbs_sess_find_by_id(sbi_xact->sbi_object_id);
             {
                 int pcf_state = sbi_xact->state;
+                ogs_sbi_request_t *redirected = NULL;
 
+                if (mbs_sess && smf_mbs_sbi_is_redirection(sbi_message.res_status)) {
+                    redirected = sbi_xact->request;
+                    sbi_xact->request = NULL;
+                }
                 ogs_sbi_xact_remove(sbi_xact);
 
                 if (!mbs_sess) {
                     ogs_error("MBS Session has already been removed");
                     break;
                 }
+                if (redirected && smf_mbs_pcf_redirect(mbs_sess, pcf_state, redirected, sbi_response))
+                    break;
                 smf_mbs_pcf_handle_response(mbs_sess, pcf_state, &sbi_message);
             }
             break;

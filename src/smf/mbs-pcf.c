@@ -20,6 +20,7 @@
 #include "mbs-pcf.h"
 #include "mbs-pcc.h"
 #include "mbs-chf.h"
+#include "mbs-sbi.h"
 #include "nmbsmf-handler.h"
 #include "sbi-path.h"
 #include "event.h"
@@ -92,6 +93,8 @@ void smf_mbs_pcf_classify(smf_mbs_pcf_op_e op, int pcf_status, const char *pcf_c
     answer->cause = NMBSMF_MBSSESSION_SYSTEM_FAILURE;
     answer->title = "Internal Server Error";
 }
+
+static bool take_policy_id(smf_mbs_sess_t *mbs_sess, const char *location);
 
 /* The requests */
 
@@ -275,6 +278,7 @@ static void pcf_exchange_end(smf_mbs_sess_t *mbs_sess)
     if (mbs_sess->pcf_timer)
         ogs_timer_stop(mbs_sess->pcf_timer);
     mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
+    mbs_sess->pcf_exchange_key = 0;
 }
 
 void smf_mbs_pcf_sess_clear(smf_mbs_sess_t *mbs_sess)
@@ -293,6 +297,63 @@ void smf_mbs_pcf_sess_clear(smf_mbs_sess_t *mbs_sess)
     }
     mbs_sess->pcf_pending = SMF_MBS_PCF_OP_NONE;
     smf_mbs_pcc_clear(mbs_sess);
+}
+
+static uint32_t new_exchange_key(void)
+{
+    static uint32_t last = 0;
+
+    if (++last == 0)
+        last++;
+    return last;
+}
+
+static smf_mbs_sess_t *find_by_exchange_key(uint32_t key)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_list_for_each(&smf_self()->smf_mbs_sess_list, mbs_sess)
+        if (mbs_sess->pcf_exchange_key == key)
+            return mbs_sess;
+    return NULL;
+}
+
+/* The answer to a request that did not go through the discovery. The association is at the PCF of the Location of the 201;
+ * a 308 Permanent Redirect to a later request names another URI for it. */
+static void redirected_answered(uint32_t key, ogs_sbi_message_t *message, const char *location)
+{
+    smf_mbs_sess_t *mbs_sess = find_by_exchange_key(key);
+
+    if (!mbs_sess)
+        return;         /* the exchange has ended */
+    if (!message) {
+        smf_mbs_pcf_timeout(mbs_sess->id, mbs_sess->pcf_serial);
+        return;
+    }
+
+    if (mbs_sess->pcf_pending == SMF_MBS_PCF_OP_CREATE) {
+        if (message->res_status == OGS_SBI_HTTP_STATUS_CREATED && message->http.location)
+            mbs_sess->pcf_client = smf_mbs_client_from_uri(message->http.location);
+    } else if (location && take_policy_id(mbs_sess, location)) {
+        mbs_sess->pcf_client = smf_mbs_client_from_uri(location);
+    }
+    smf_mbs_pcf_handle_response(mbs_sess, mbs_sess->pcf_pending, message);
+}
+
+/* TS 29.537 V19.4.0 clause 6.1.3.2.3.1: “Permanent Redirection. Another PCF already serves the MBS Session.” */
+bool smf_mbs_pcf_redirect(smf_mbs_sess_t *mbs_sess, int xact_state, ogs_sbi_request_t *request,
+        const ogs_sbi_response_t *response)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(request);
+    ogs_assert(response);
+
+    if (mbs_sess->pcf_pending != (smf_mbs_pcf_op_e)xact_state) {
+        ogs_sbi_request_free(request);
+        return false;
+    }
+    mbs_sess->pcf_exchange_key = new_exchange_key();
+    return smf_mbs_sbi_redirect(request, response, redirected_answered, mbs_sess->pcf_exchange_key);
 }
 
 /* The requests of the exchange go through the discovery of a PCF at the NRF. The SBI client has its own time limit
@@ -317,6 +378,18 @@ static bool pcf_send(smf_mbs_sess_t *mbs_sess, smf_mbs_pcf_op_e op, ogs_sbi_stre
 
     mbs_sess->pcf_pending = op;
     mbs_sess->pcf_stream_id = stream ? ogs_sbi_id_from_stream(stream) : 0;
+
+    if (mbs_sess->pcf_client) {
+        ogs_sbi_request_t *request = build(mbs_sess, data);
+
+        mbs_sess->pcf_exchange_key = new_exchange_key();
+        if (!request || !smf_mbs_sbi_send(mbs_sess->pcf_client, request, true, redirected_answered,
+                    mbs_sess->pcf_exchange_key)) {
+            pcf_exchange_end(mbs_sess);
+            return false;
+        }
+        return true;
+    }
 
     /* no stream is given to the sender, which would answer it with 504 itself: the caller answers */
     if (smf_sbi_old_discover_and_send(OpenAPI_service_name_npcf_mbspolicycontrol, NULL, build, mbs_sess, NULL,
@@ -398,19 +471,19 @@ bool smf_mbs_pcf_create_send(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
     return true;
 }
 
-/* The Individual MBS Policy resource of the 201: the mbsPolicyId is the last component of its Location (TS 29.537
+/* The Individual MBS Policy resource of the 201: the mbsPolicyId of its Location (TS 29.537
  * cl. 5.2.2.2.2: "a Location header field containing the URI of the created "Individual MBS Policy" resource") */
-static bool take_policy_id(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg)
+static bool take_policy_id(smf_mbs_sess_t *mbs_sess, const char *location)
 {
     ogs_sbi_message_t location_message;
     ogs_sbi_header_t header;
     bool ok = false;
 
-    if (!recvmsg->http.location)
+    if (!location)
         return false;
 
     memset(&header, 0, sizeof(header));
-    header.uri = recvmsg->http.location;
+    header.uri = (char *)location;
     if (ogs_sbi_parse_header(&location_message, &header) != OGS_OK)
         return false;
 
@@ -434,7 +507,7 @@ static void create_answered(smf_mbs_sess_t *mbs_sess, ogs_sbi_message_t *recvmsg
     smf_mbs_policy_control_enabled(&action);
     smf_mbs_pcf_classify(SMF_MBS_PCF_OP_CREATE, recvmsg->res_status, problem_cause(recvmsg), action, &answer);
 
-    if (answer.outcome == SMF_MBS_PCF_OUTCOME_OK && !take_policy_id(mbs_sess, recvmsg)) {
+    if (answer.outcome == SMF_MBS_PCF_OUTCOME_OK && !take_policy_id(mbs_sess, recvmsg->http.location)) {
         /* without the URI the association cannot be updated or deleted later */
         ogs_error("MBS session mbsSessionRef[%s]: the 201 of the PCF has no Location with an mbsPolicyId",
                 mbs_sess->mbs_session_ref);

@@ -1210,6 +1210,8 @@ typedef struct smf_mbs_sess_s {
     ogs_pool_id_t pcf_stream_id;
     ogs_timer_t *pcf_timer;
     int pcf_serial;
+    ogs_sbi_client_t *pcf_client;   /* the PCF with the association, when a redirection named it; NULL: the discovered one */
+    uint32_t pcf_exchange_key;      /* of the exchange that does not go through the discovery, 0 for none */
     int pcf_reports;            /* the reports of failures sent since the last Update of the consumer */
     char *pcf_patch_json;       /* the Update waiting for the answer of the PCF: its patch items, as a JSON array */
 

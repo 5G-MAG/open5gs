@@ -508,6 +508,67 @@ static void test_charging_data(void)
     release_session();
 }
 
+/* TS 29.537 V19.4.0 clause 6.1.3.2.3.1: “Another PCF already serves the MBS Session.”, with the apiRoot of that PCF. It
+ * has the association from then on; a 308 to an Update names another URI of it, and a 307 is for one request only. */
+static void test_another_pcf_serves_the_session(void)
+{
+#define PCF(n) "http://127.0.0.1" n ":7777"
+#define UPDATE_5QI(value) "[{\"op\":\"replace\",\"path\":\"/mbsServInfo/mbsMediaComps/1/mbsQoSReq/5qi\",\"value\":" value "}]"
+#define NO_DECISION "{" CONTEXT "}"
+    static const char *create = "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"tmgiAllocReq\":true,"
+        "\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":{\"5qi\":7}}}}}}";
+    sent_request_t *request = NULL;
+    cJSON *json = NULL;
+    int i;
+
+    receive_request("POST", MBS_SESSIONS, create, NULL);
+    answer_sent(request_to_pcf(), OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT, PCF("5"), NULL);
+    request = find_sent("POST", PCF("5") POLICIES);
+    CHECK(request && strcmp(request->uri, PCF("5") POLICIES) == 0);
+    ogs_assert(request);
+    json = sent_json(request);
+    CHECK(jpath(json, "mbsSessionId.tmgi") && jpath(json, "mbsServInfo.mbsMediaComps.1"));
+    cJSON_Delete(json);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, PCF("5") POLICIES "/7", NO_DECISION);
+    session_established();
+    forget_sent();
+
+    CHECK(receive_request("PATCH", session_uri(), UPDATE_5QI("8"), OGS_SBI_CONTENT_PATCH_TYPE) == 0);
+    answer_sent(find_sent("POST", PCF("5") POLICIES "/7/update"), OGS_SBI_HTTP_STATUS_TEMPORARY_REDIRECT,
+            PCF("6") POLICIES "/7/update", NULL);
+    request = find_sent("POST", PCF("6") POLICIES "/7/update");
+    CHECK(request != NULL);
+    ogs_assert(request);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, NO_DECISION);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    forget_sent();
+
+    CHECK(receive_request("PATCH", session_uri(), UPDATE_5QI("9"), OGS_SBI_CONTENT_PATCH_TYPE) == 0);
+    request = find_sent("POST", PCF("5") POLICIES "/7/update");
+    CHECK(request != NULL);
+    ogs_assert(request);
+    answer_sent(request, OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT, PCF("6") POLICIES "/42/update", NULL);
+    answer_sent(find_sent("POST", PCF("6") POLICIES "/42/update"), OGS_SBI_HTTP_STATUS_OK, NULL, NO_DECISION);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    forget_sent();
+    receive_request("DELETE", session_uri(), NULL, NULL);
+    CHECK(find_sent("DELETE", PCF("6") POLICIES "/42") != NULL);
+    answer_sent(find_sent("DELETE", PCF("6") POLICIES "/42"), OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT && !the_session());
+    forget_sent();
+
+    /* PCFs that redirect to each other: the session is not created */
+    receive_request("POST", MBS_SESSIONS, create, NULL);
+    answer.status = 0;
+    for (i = 0; i < 10 && (request = request_to_pcf()); i++)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_PERMANENT_REDIRECT, i % 2 ? PCF("5") : PCF("6"), NULL);
+    CHECK(i < 10 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR && !the_session());
+    forget_sent();
+}
+
 int main(void)
 {
     if (smf_test_setup(test_config) != OGS_OK) {
@@ -528,6 +589,7 @@ int main(void)
     test_the_reports_in_a_row();
     test_a_failure_of_the_decision();
     test_charging_data();
+    test_another_pcf_serves_the_session();
 
     printf("smf-mbs-pcc: %d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
