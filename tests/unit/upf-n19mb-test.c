@@ -171,6 +171,7 @@ int __wrap_upf_pfcp_send_session_report_request(upf_sess_t *sess, ogs_pfcp_user_
 
 #define DEFAULT_QFI 1
 #define MBS_PDR_ID 20
+#define MBS_URR_ID 5
 
 static ogs_pfcp_xact_t xact;
 
@@ -273,10 +274,10 @@ static void add_mbs(mbs_request_t *mbs, buffers_t *b,
     create_qer(qer, 2, mbs->associated_qfi);
     if (mbs->urr) {
         pdr->urr_id[0].presence = 1;
-        pdr->urr_id[0].u32 = 5;
+        pdr->urr_id[0].u32 = MBS_URR_ID;
         urr->presence = 1;
         urr->urr_id.presence = 1;
-        urr->urr_id.u32 = 5;
+        urr->urr_id.u32 = MBS_URR_ID;
         urr->measurement_method.presence = 1;
         urr->measurement_method.u8 = OGS_PFCP_MEASUREMENT_METHOD_VOLUME;
         urr->reporting_triggers.presence = 1;
@@ -394,6 +395,11 @@ static void dissociate(upf_sess_t *sess)
     req->remove_qer[0].presence = 1;
     req->remove_qer[0].qer_id.presence = 1;
     req->remove_qer[0].qer_id.u32 = 2;
+    if (ogs_pfcp_urr_find(&sess->pfcp, MBS_URR_ID)) {
+        req->remove_urr[0].presence = 1;
+        req->remove_urr[0].urr_id.presence = 1;
+        req->remove_urr[0].urr_id.u32 = MBS_URR_ID;
+    }
     send_to_upf(sess, message, OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE);
 }
 
@@ -733,7 +739,7 @@ static void test_buffering_and_volume(void)
     CHECK(nothing_received());
 
     delete(sess);
-    CHECK(response && response->pfcp_session_deletion_response.usage_report[0].urr_id.u32 == 5);
+    CHECK(response && response->pfcp_session_deletion_response.usage_report[0].urr_id.u32 == MBS_URR_ID);
     CHECK(answered(0).flags.value == 0x04);
     CHECK(response && response->pfcp_session_deletion_response.usage_report[0].volume_measurement.presence);
     if (response && response->pfcp_session_deletion_response.usage_report[0].volume_measurement.presence) {
@@ -744,6 +750,40 @@ static void test_buffering_and_volume(void)
                 &response->pfcp_session_deletion_response.usage_report[0].volume_measurement);
         CHECK(volume.downlink_volume == 80 && volume.uplink_volume == 0);
     }
+}
+
+/* TS 29.244 V19.6.0 clause 5.2.2.3.1: “When being instructed to remove a URR or the last PDR associated to a URR, the UP function shall stop its ongoing measurements for the URR and include a Usage Report in the PFCP Session Modification Response or in an additional PFCP Session Report Request if there are non-null measurements to report for the URR.” */
+static void test_volume_of_a_removed_urr(void)
+{
+    mbs_request_t mbs = { .ref = ref_of(0x444444, -1), .choose = true, .mbs_qfi = 1, .associated_qfi = 7, .urr = true };
+    upf_sess_t *sess = establish(1, "127.0.0.2", &mbs);
+    ogs_pfcp_tlv_usage_report_session_modification_response_t *report = NULL;
+    ogs_pfcp_volume_measurement_t volume;
+    ogs_pfcp_usage_report_trigger_t trigger;
+    ogs_gtp2_header_desc_t desc;
+    int payload;
+
+    send_mbs_data(UPF_ADDR, answered(0).n19mb_dl_tunnel.teid, 1, 10);
+    CHECK(gnb_received(gnb1, &desc, &payload));
+    dissociate(sess);
+    CHECK(response && response->pfcp_session_modification_response.usage_report[0].volume_measurement.presence);
+    if (response && response->pfcp_session_modification_response.usage_report[0].volume_measurement.presence) {
+        report = &response->pfcp_session_modification_response.usage_report[0];
+        CHECK(report->urr_id.u32 == MBS_URR_ID);
+        memset(&volume, 0, sizeof(volume));
+        ogs_pfcp_parse_volume_measurement(&volume, &report->volume_measurement);
+        CHECK(volume.downlink_volume == 40 && volume.uplink_volume == 0);
+        memset(&trigger, 0, sizeof(trigger));
+        ogs_pfcp_parse_usage_report_trigger(&trigger, &report->usage_report_trigger);
+        CHECK(trigger.termination_report && !trigger.immediate_report);
+        CHECK(!response->pfcp_session_modification_response.usage_report[1].presence);
+    }
+
+    /* the same URR ID again, without data: nothing is reported, not even the volume of before */
+    associate(sess, &mbs);
+    dissociate(sess);
+    CHECK(response && !response->pfcp_session_modification_response.usage_report[0].presence);
+    delete(sess);
 }
 
 /* The PDR of the MBS session has a higher precedence than that of the default QoS flow, but it is not for the packets of N6 */
@@ -785,6 +825,7 @@ int main(void)
     test_f_teid_of_the_smf();
     test_multicast();
     test_buffering_and_volume();
+    test_volume_of_a_removed_urr();
     test_n6_does_not_match();
 
     clear_response();

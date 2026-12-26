@@ -272,6 +272,28 @@ cleanup:
             cause_value, offending_ie_value);
 }
 
+/* TS 29.244 V19.6.0 clause 5.2.2.3.1: “When being instructed to remove a URR or the last PDR associated to a URR, the UP function shall stop its ongoing measurements for the URR and include a Usage Report in the PFCP Session Modification Response or in an additional PFCP Session Report Request if there are non-null measurements to report for the URR.” */
+static void report_removed_urr(upf_sess_t *sess, ogs_pfcp_tlv_remove_urr_t *message, ogs_pfcp_user_plane_report_t *usage)
+{
+    ogs_pfcp_urr_t *urr = NULL;
+    unsigned int idx = usage->num_of_usage_report;
+
+    if (!message->presence || !message->urr_id.presence)
+        return;
+    urr = ogs_pfcp_urr_find(&sess->pfcp, message->urr_id.u32);
+    if (!urr || idx == OGS_ARRAY_SIZE(usage->usage_report) - 1)     /* the last one is for the Query URR */
+        return;
+    upf_sess_urr_acc_fill_usage_report(sess, urr, usage, idx);
+    if (!usage->usage_report[idx].vol_measurement.total_volume &&
+            !((urr->meas_method & OGS_PFCP_MEASUREMENT_METHOD_DURATION) && usage->usage_report[idx].dur_measurement)) {
+        memset(&usage->usage_report[idx], 0, sizeof(usage->usage_report[idx]));
+        return;
+    }
+    usage->usage_report[idx].rep_trigger.termination_report = 1;
+    usage->num_of_usage_report++;
+    upf_sess_urr_acc_snapshot(sess, urr);
+}
+
 void upf_n4_handle_session_modification_request(
         upf_sess_t *sess, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_modification_request_t *req)
@@ -400,6 +422,7 @@ void upf_n4_handle_session_modification_request(
         goto cleanup;
 
     for (i = 0; i < OGS_MAX_NUM_OF_URR; i++) {
+        report_removed_urr(sess, &req->remove_urr[i], &usage);
         if (ogs_pfcp_handle_remove_urr(&sess->pfcp, &req->remove_urr[i],
                 &cause_value, &offending_ie_value) == false)
             break;
@@ -504,9 +527,9 @@ void upf_n4_handle_session_modification_request(
     if (req->query_urr[0].presence && req->query_urr[0].urr_id.presence) {
         queried = ogs_pfcp_urr_find(&sess->pfcp, req->query_urr[0].urr_id.u32);
         if (queried) {
-            upf_sess_urr_acc_fill_usage_report(sess, queried, &usage, 0);
-            usage.usage_report[0].rep_trigger.immediate_report = 1;
-            usage.num_of_usage_report = 1;
+            upf_sess_urr_acc_fill_usage_report(sess, queried, &usage, usage.num_of_usage_report);
+            usage.usage_report[usage.num_of_usage_report].rep_trigger.immediate_report = 1;
+            usage.num_of_usage_report++;
             upf_sess_urr_acc_snapshot(sess, queried);
         } else {
             ogs_warn("Query URR: no URR[%d]", req->query_urr[0].urr_id.u32);
