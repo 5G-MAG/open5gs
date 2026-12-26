@@ -381,12 +381,73 @@ static void gtp_qos_monitoring_test(abts_case *tc, void *data)
     ogs_pkbuf_free(pkbuf);
 }
 
+/*
+ * TS 38.415 V19.2.0 clause 5.5.2.1: in the DL PDU SESSION INFORMATION the DL MBS QFI Sequence Number follows the PPI, the DL
+ * Sending Time Stamp and the DL QFI Sequence Number, each of them present or not.
+ */
+static void gtp_mbs_sequence_number_test(abts_case *tc, void *data)
+{
+    static const uint8_t with_all[] = {
+        0x34, 0xff, 0x00, 0x1c, 0x01, 0x02, 0x03, 0x04, 0x00, 0x00, 0x00, 0x85,
+        0x05,                               /* length: 20 octets */
+        0x0e,                               /* PDU type 0, QMP, SNP and MSNP */
+        0x80 | 9,                           /* PPP, QFI 9 */
+        0x20,                               /* PPI */
+        1, 2, 3, 4, 5, 6, 7, 8,             /* DL Sending Time Stamp */
+        0xaa, 0xbb, 0xcc,                   /* DL QFI Sequence Number */
+        0x00, 0x01, 0x02, 0x03,             /* DL MBS QFI Sequence Number */
+        0x00,                               /* no more extension headers */
+        0x45, 0x00, 0x00, 0x00,
+    };
+    ogs_gtp2_header_desc_t desc, sent;
+    ogs_pkbuf_t *pkbuf = NULL;
+    int len;
+
+    pkbuf = ogs_pkbuf_alloc(NULL, sizeof(with_all));
+    ogs_pkbuf_put_data(pkbuf, with_all, sizeof(with_all));
+    len = ogs_gtpu_parse_header(&desc, pkbuf);
+    ABTS_INT_EQUAL(tc, sizeof(with_all) - 4, len);
+    ABTS_INT_EQUAL(tc, 9, desc.qos_flow_identifier);
+    ABTS_TRUE(tc, desc.qm.qmp && desc.qm.dl_sending_ts == 0x0102030405060708ULL);
+    ABTS_TRUE(tc, desc.mbs_sequence_number_presence);
+    ABTS_INT_EQUAL(tc, 0x00010203, (int)desc.mbs_sequence_number);
+    ogs_pkbuf_free(pkbuf);
+
+    /* the one that the MB-UPF sends */
+    memset(&sent, 0, sizeof(sent));
+    sent.type = OGS_GTPU_MSGTYPE_GPDU;
+    sent.teid = 7;
+    sent.pdu_type = OGS_GTP2_EXTENSION_HEADER_PDU_TYPE_DL_PDU_SESSION_INFORMATION;
+    sent.qos_flow_identifier = 5;
+    sent.mbs_sequence_number_presence = true;
+    sent.mbs_sequence_number = 0xfffffffe;
+    pkbuf = ogs_pkbuf_alloc(NULL, 200);
+    ogs_pkbuf_reserve(pkbuf, 100);
+    ogs_pkbuf_put_data(pkbuf, with_all, 20);
+    ogs_gtp2_encapsulate_header(&sent, pkbuf);
+    len = ogs_gtpu_parse_header(&desc, pkbuf);
+    ABTS_INT_EQUAL(tc, pkbuf->len - 20, len);
+    ABTS_TRUE(tc, desc.mbs_sequence_number_presence && desc.mbs_sequence_number == 0xfffffffe);
+    ABTS_TRUE(tc, !desc.qm.qmp);
+    ogs_pkbuf_free(pkbuf);
+
+    sent.mbs_sequence_number_presence = false;
+    pkbuf = ogs_pkbuf_alloc(NULL, 200);
+    ogs_pkbuf_reserve(pkbuf, 100);
+    ogs_pkbuf_put_data(pkbuf, with_all, 20);
+    ogs_gtp2_encapsulate_header(&sent, pkbuf);
+    ogs_gtpu_parse_header(&desc, pkbuf);
+    ABTS_TRUE(tc, !desc.mbs_sequence_number_presence);
+    ogs_pkbuf_free(pkbuf);
+}
+
 abts_suite *test_gtp_message(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
 
     abts_run_test(suite, gtp_message_test1, NULL);
     abts_run_test(suite, gtp_qos_monitoring_test, NULL);
+    abts_run_test(suite, gtp_mbs_sequence_number_test, NULL);
 
     return suite;
 }
