@@ -18,6 +18,7 @@
  */
 
 #include "nudr-handler.h"
+#include "mbs-data.h"
 #include "sbi-path.h"
 
 bool udm_nudr_dr_handle_subscription_authentication(
@@ -1025,6 +1026,8 @@ bool udm_nudr_dr_handle_mbs_data(
     response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
     ogs_assert(response);
     ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+
+    udm_mbs_data_read(udm_ue, recvmsg->MbsSubscriptionData);
 
     return true;
 }

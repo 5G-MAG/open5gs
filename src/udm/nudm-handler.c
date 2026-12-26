@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "nnrf-handler.h"
 #include "nudm-handler.h"
+#include "mbs-data.h"
 
 bool udm_nudm_ueau_handle_get(
     udm_ue_t *udm_ue, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -745,6 +746,9 @@ bool udm_nudm_sdm_handle_subscription_create(
     response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_CREATED);
     ogs_assert(response);
     ogs_sbi_server_send_response(stream, response);
+
+    udm_mbs_data_subscribed(
+            sdm_subscription, SDMSubscription->monitored_resource_uris);
 
     ogs_free(sendmsg.http.location);
     OpenAPI_sdm_subscription_free(sendmsg.SDMSubscription);

@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "mbs-data.h"
 
 void udm_nnrf_handle_nf_discover(
         ogs_sbi_xact_t *xact, ogs_sbi_message_t *recvmsg)
@@ -75,6 +76,9 @@ void udm_nnrf_handle_nf_discover(
         ogs_assert(sess);
         udm_ue = udm_ue_find_by_id(sess->udm_ue_id);
         ogs_assert(udm_ue);
+    } else if (sbi_object->type == OGS_SBI_OBJ_MBS_DATA_TYPE) {
+        ogs_debug("(NF discover) MBS data [%s]",
+                OpenAPI_service_name_ToString(service_name));
     } else {
         ogs_fatal("(NF discover) Not implemented [%s:%d]",
             OpenAPI_service_name_ToString(service_name), sbi_object->type);
@@ -85,6 +89,12 @@ void udm_nnrf_handle_nf_discover(
 
     nf_instance = ogs_sbi_nf_instance_find_by_discovery_param(
                     target_nf_type, requester_nf_type, discovery_option);
+    if (!nf_instance && sbi_object->type == OGS_SBI_OBJ_MBS_DATA_TYPE) {
+        ogs_error("(NF discover) No [%s] for the MBS data",
+                OpenAPI_service_name_ToString(service_name));
+        udm_mbs_data_handle_no_response(xact);
+        return;
+    }
     if (!nf_instance) {
         ogs_error("[%s:%d] (NF discover) No [%s:%s]",
                     udm_ue ? udm_ue->supi : "Unknown",

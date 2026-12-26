@@ -18,6 +18,7 @@
  */
 
 #include "sbi-path.h"
+#include "mbs-data.h"
 
 static udm_context_t self;
 
@@ -64,6 +65,7 @@ void udm_context_final(void)
 {
     ogs_assert(context_initialized == 1);
 
+    udm_mbs_data_final();
     udm_ue_remove_all();
 
     ogs_assert(self.suci_hash);
@@ -133,6 +135,9 @@ int udm_context_parse_config(void)
                     /* handle config in sbi library */
                 } else if (!strcmp(udm_key, "hnet")) {
                     rv = ogs_sbi_context_parse_hnet_config(&udm_iter);
+                    if (rv != OGS_OK) return rv;
+                } else if (!strcmp(udm_key, "mbs_group")) {
+                    rv = udm_mbs_parse_config(&udm_iter);
                     if (rv != OGS_OK) return rv;
                 } else
                     ogs_warn("unknown key `%s`", udm_key);
@@ -242,6 +247,7 @@ void udm_ue_remove(udm_ue_t *udm_ue)
         ogs_free(udm_ue->amf_instance_id);
     if (udm_ue->dereg_callback_uri)
         ogs_free(udm_ue->dereg_callback_uri);
+    cJSON_Delete(udm_ue->mbs_data);
 
     ogs_pool_id_free(&udm_ue_pool, udm_ue);
 }
@@ -409,6 +415,9 @@ void udm_sdm_subscription_remove(udm_sdm_subscription_t *sdm_subscription)
 
     if (sdm_subscription->data_change_callback_uri)
         ogs_free(sdm_subscription->data_change_callback_uri);
+    if (sdm_subscription->mbs_resource_uri)
+        ogs_free(sdm_subscription->mbs_resource_uri);
+    cJSON_Delete(sdm_subscription->mbs_data);
 
     ogs_pool_free(&udm_sdm_subscription_pool, sdm_subscription);
 }

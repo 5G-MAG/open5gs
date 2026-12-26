@@ -303,3 +303,14 @@ udr_mbs_unit_exe = executable('udr-mbs',
     dependencies : libudr_dep)
 
 test('udr-mbs', udr_mbs_unit_exe, is_parallel : false, suite: 'unit')
+
+udm_mbs_unit_exe = executable('udm-mbs',
+    sources : files('udm-mbs-test.c'),
+    include_directories : include_directories('../../src/udm'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_sbi_send_request_to_client'],
+    dependencies : libudm_dep)
+
+test('udm-mbs', udm_mbs_unit_exe, is_parallel : false, suite: 'unit')

@@ -75,6 +75,8 @@ struct udm_ue_s {
 
     ogs_list_t sess_list;
     ogs_list_t sdm_subscription_list;
+
+    cJSON *mbs_data;    /* the last MbsSubscriptionData of the UDR */
 };
 
 struct udm_sess_s {
@@ -97,6 +99,9 @@ typedef struct udm_sdm_subscription_s {
 
     char *id;
     char *data_change_callback_uri;
+
+    char *mbs_resource_uri;     /* that the consumer monitors, NULL if it is not for the MBS subscription data */
+    cJSON *mbs_data;            /* the MbsSubscriptionData that the consumer has, NULL if it is not known */
 
     udm_ue_t *udm_ue;
 } udm_sdm_subscription_t;

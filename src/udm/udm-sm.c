@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "mbs-data.h"
 
 void udm_state_initial(ogs_fsm_t *s, udm_event_t *e)
 {
@@ -144,6 +145,10 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
                         "Unknown resource name",
                         message.h.resource.component[0], NULL));
             END
+            break;
+
+        case OpenAPI_service_name_nudm_pp:
+            udm_mbs_provision_handle(stream, &message, request);
             break;
 
         case OpenAPI_service_name_nudm_ueau:
@@ -443,6 +448,15 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
             break;
 
         case OpenAPI_service_name_nudr_dr:
+            sbi_xact = ogs_sbi_xact_find_by_id(
+                    OGS_POINTER_TO_UINT(e->h.sbi.data));
+            if (sbi_xact &&
+                sbi_xact->sbi_object->type == OGS_SBI_OBJ_MBS_DATA_TYPE) {
+                udm_mbs_data_handle_response(
+                        sbi_xact, &message, response->http.content);
+                break;
+            }
+
             SWITCH(message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA)
                 SWITCH(message.h.resource.component[3])
@@ -645,6 +659,11 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
                 break;
             }
 
+            if (sbi_xact->sbi_object->type == OGS_SBI_OBJ_MBS_DATA_TYPE) {
+                udm_mbs_data_handle_no_response(sbi_xact);
+                break;
+            }
+
             ogs_assert(sbi_xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
                     sbi_xact->assoc_stream_id <= OGS_MAX_POOL_ID);
             stream = ogs_sbi_stream_find_by_id(sbi_xact->assoc_stream_id);
@@ -668,6 +687,10 @@ void udm_state_operational(ogs_fsm_t *s, udm_event_t *e)
             ogs_error("Unknown timer[%s:%d]",
                     ogs_timer_get_name(e->h.timer_id), e->h.timer_id);
         }
+        break;
+
+    case UDM_EVENT_MBS_CLIENT_TIMEOUT:
+        udm_mbs_data_timeout(e->mbs_client_id);
         break;
 
     default:

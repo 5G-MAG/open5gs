@@ -28,6 +28,10 @@ udm:
     - id: 6
       scheme: 2
       key: @sysconfdir@/open5gs/hnet/secp256r1-6.key
+  mbs_group:
+    plmn_id:
+      mcc: 999
+      mnc: 70
   sbi:
     server:
       - address: 127.0.0.12
@@ -38,6 +42,19 @@ udm:
       scp:
         - uri: http://127.0.0.200:7777
 
+################################################################################
+# Multicast MBS Groups
+################################################################################
+#  o The Internal Group ID that the UDM assigns to a multicast MBS group that is
+#    created with the Nudm_ParameterProvision service has the Group Service
+#    Identifier (0 if it is not given), the PLMN and a random local identifier.
+#    Without this section no group can be created.
+#  mbs_group:
+#    plmn_id:
+#      mcc: 999
+#      mnc: 70
+#    group_service_id: 0
+#
 ################################################################################
 # Home Network Public Key
 ################################################################################

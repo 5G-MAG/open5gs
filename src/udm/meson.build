@@ -26,6 +26,7 @@ libudm_sources = files('''
     nudr-handler.c
     ue-sm.c
     sess-sm.c
+    mbs-data.c
 
     sbi-path.c
     udm-sm.c
