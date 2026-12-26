@@ -2,7 +2,8 @@
  * Unit tests of the Core Network Assistance Information for RRC INACTIVE that the AMF gives to the NG-RAN node
  * (src/amf/ngap-build.c): in the INITIAL CONTEXT SETUP REQUEST, the HANDOVER REQUEST and the PATH SWITCH REQUEST
  * ACKNOWLEDGE, and again in a UE CONTEXT MODIFICATION REQUEST when a new 5G-GUTI changes the UE identity the node pages
- * the UE by. Also the UE Security Capabilities of the PATH SWITCH REQUEST ACKNOWLEDGE, built in the same message.
+ * the UE by. Also the UE Security Capabilities of the PATH SWITCH REQUEST ACKNOWLEDGE, built in the same message, and the
+ * UE specific DRX (src/amf/gmm-handler.c): accepted at the registration, given to the NG-RAN node and used in PAGING.
  * Runs on its own with `meson test amf-inactive`.
  */
 
@@ -13,6 +14,8 @@
 #include "ogs-sbi.h"
 #include "context.h"
 #include "ngap-build.h"
+#include "gmm-build.h"
+#include "gmm-handler.h"
 #include "metrics.h"
 
 static int checks, failures;
@@ -377,6 +380,116 @@ static void test_path_switch_ack_carries_the_ue_security_capabilities(amf_gnb_t 
     remove_ue(amf_ue);
 }
 
+/* The DRX value that the REGISTRATION ACCEPT negotiates, -1 without the IE */
+static int negotiated_drx(amf_ue_t *amf_ue)
+{
+    ogs_nas_5gs_message_t message;
+    ogs_pkbuf_t *pkbuf = NULL;
+    int value = -1;
+
+    amf_ue->nas.access_type = OGS_ACCESS_TYPE_3GPP;
+    pkbuf = gmm_build_registration_accept(amf_ue);
+    CHECK(pkbuf != NULL);
+    if (!pkbuf)
+        return -1;
+    ogs_pkbuf_pull(pkbuf, sizeof(ogs_nas_5gs_security_header_t));
+    CHECK(ogs_nas_5gmm_decode(&message, pkbuf) == OGS_OK);
+    if (message.gmm.registration_accept.presencemask &
+            OGS_NAS_5GS_REGISTRATION_ACCEPT_NEGOTIATED_DRX_PARAMETERS_PRESENT)
+        value = message.gmm.registration_accept.negotiated_drx_parameters.value;
+    ogs_pkbuf_free(pkbuf);
+    return value;
+}
+
+/* The Paging DRX of the PAGING of the UE, -1 without the IE */
+static int drx_of_paging(amf_ue_t *amf_ue)
+{
+    ogs_ngap_message_t pdu;
+    ogs_pkbuf_t *pkbuf = ngap_build_paging(amf_ue);
+    NGAP_Paging_t *paging = NULL;
+    int i, value = -1;
+
+    CHECK(pkbuf != NULL && ogs_ngap_decode(&pdu, pkbuf) == OGS_OK);
+    paging = pdu.choice.initiatingMessage->value.choice.Paging;
+    for (i = 0; i < OGS_ASN_LIST_COUNT(paging->protocolIEs); i++) {
+        NGAP_PagingIEs_t *ie = OGS_ASN_LIST_GET(paging->protocolIEs, i);
+
+        if (ie->id == NGAP_ProtocolIE_ID_id_PagingDRX)
+            value = *ie->value.choice.PagingDRX;
+    }
+    ogs_ngap_free(&pdu);
+    ogs_pkbuf_free(pkbuf);
+    return value;
+}
+
+/* The UE specific DRX in the Core Network Assistance Information for RRC INACTIVE, -1 without the IE */
+static int drx_for_inactive(amf_ue_t *amf_ue)
+{
+    ogs_ngap_message_t pdu;
+    ogs_pkbuf_t *pkbuf = ngap_ue_build_initial_context_setup_request(amf_ue, NULL);
+    NGAP_CoreNetworkAssistanceInformationForInactive_t *info = NULL;
+    int value = -1;
+
+    CHECK(pkbuf != NULL && ogs_ngap_decode(&pdu, pkbuf) == OGS_OK);
+    info = cn_assist_info_of(&pdu);
+    CHECK(info != NULL);
+    if (info && info->uESpecificDRX)
+        value = *info->uESpecificDRX;
+    ogs_ngap_free(&pdu);
+    ogs_pkbuf_free(pkbuf);
+    return value;
+}
+
+/* TS 23.501 V19.9.0 clause 5.4.5: "The AMF shall determine Accepted DRX parameters based on the received UE specific DRX
+ * parameters and the AMF should accept the UE requested values" */
+static void test_ue_specific_drx(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 6);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    ogs_nas_5gs_registration_request_t request;
+
+    memcpy(&amf_ue->nr_tai, &ran_ue->saved.nr_tai, sizeof(amf_ue->nr_tai));
+    amf_ue_new_guti(amf_ue);
+
+    /* none asked for */
+    memset(&request, 0, sizeof(request));
+    amf_ue->nas.registration.value = OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL;
+    CHECK(gmm_handle_registration_update(ran_ue, amf_ue, &request) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+    CHECK(negotiated_drx(amf_ue) == -1 && drx_of_paging(amf_ue) == -1 && drx_for_inactive(amf_ue) == -1);
+
+    /* T = 128 */
+    request.presencemask = OGS_NAS_5GS_REGISTRATION_REQUEST_REQUESTED_DRX_PARAMETERS_PRESENT;
+    request.requested_drx_parameters.length = 1;
+    request.requested_drx_parameters.value = 3;
+    CHECK(gmm_handle_registration_update(ran_ue, amf_ue, &request) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+    CHECK(negotiated_drx(amf_ue) == 3);
+    CHECK(drx_of_paging(amf_ue) == NGAP_PagingDRX_v128);
+    CHECK(drx_for_inactive(amf_ue) == NGAP_PagingDRX_v128);
+
+    /* a periodic registration does not have the IE, nor changes the DRX */
+    request.presencemask = 0;
+    amf_ue->nas.registration.value = OGS_NAS_5GS_REGISTRATION_TYPE_PERIODIC_UPDATING;
+    CHECK(gmm_handle_registration_update(ran_ue, amf_ue, &request) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+    CHECK(negotiated_drx(amf_ue) == -1 && drx_of_paging(amf_ue) == NGAP_PagingDRX_v128);
+
+    /* TS 24.501 V19.8.0 clause 9.11.3.2A: "DRX value not specified" is a value that is not defined */
+    request.presencemask = OGS_NAS_5GS_REGISTRATION_REQUEST_REQUESTED_DRX_PARAMETERS_PRESENT;
+    request.requested_drx_parameters.value = 9;
+    amf_ue->nas.registration.value = OGS_NAS_5GS_REGISTRATION_TYPE_MOBILITY_UPDATING;
+    CHECK(gmm_handle_registration_update(ran_ue, amf_ue, &request) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+    CHECK(negotiated_drx(amf_ue) == 0 && drx_of_paging(amf_ue) == -1 && drx_for_inactive(amf_ue) == -1);
+
+    /* nor does the UE keep its DRX when it does not ask for it in a mobility registration */
+    request.requested_drx_parameters.value = 1;
+    CHECK(gmm_handle_registration_update(ran_ue, amf_ue, &request) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+    CHECK(drx_of_paging(amf_ue) == NGAP_PagingDRX_v32);
+    request.presencemask = 0;
+    CHECK(gmm_handle_registration_update(ran_ue, amf_ue, &request) == OGS_5GMM_CAUSE_REQUEST_ACCEPTED);
+    CHECK(negotiated_drx(amf_ue) == -1 && drx_of_paging(amf_ue) == -1);
+
+    remove_ue(amf_ue);
+}
+
 int main(void)
 {
     amf_gnb_t *gnb = NULL;
@@ -399,6 +512,8 @@ int main(void)
     test_handover_request_carries_the_information(gnb);
     test_path_switch_ack_carries_the_information(gnb);
     test_path_switch_ack_carries_the_ue_security_capabilities(gnb);
+
+    test_ue_specific_drx(gnb);
 
     amf_gnb_remove(gnb);
     amf_context_final();

@@ -148,6 +148,15 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
         t3502_value->length = 1;
     }
 
+    /* TS 24.501 V19.8.0 clause 5.5.1.2.4: "If the Requested DRX parameters IE was included in the REGISTRATION REQUEST
+     * message, the AMF shall include the Negotiated DRX parameters IE in the REGISTRATION ACCEPT message" */
+    if (amf_ue->drx.requested) {
+        registration_accept->presencemask |=
+            OGS_NAS_5GS_REGISTRATION_ACCEPT_NEGOTIATED_DRX_PARAMETERS_PRESENT;
+        registration_accept->negotiated_drx_parameters.length = 1;
+        registration_accept->negotiated_drx_parameters.value = amf_ue->drx.value;
+    }
+
     if (amf_ue->nas.present.pdu_session_status) {
         registration_accept->presencemask |=
             OGS_NAS_5GS_REGISTRATION_ACCEPT_PDU_SESSION_STATUS_PRESENT;

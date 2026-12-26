@@ -642,8 +642,23 @@ static uint32_t cn_assist_info_m_tmsi(amf_ue_t *amf_ue)
         amf_ue->next.guti.m_tmsi : amf_ue->current.guti.m_tmsi;
 }
 
+/* The Paging DRX (TS 38.413 V19.4.0 clause 9.3.1.90) for the DRX value of the UE (TS 24.501 V19.8.0 clause 9.11.3.2A),
+ * NULL if none */
+static NGAP_PagingDRX_t *paging_drx(uint8_t value)
+{
+    NGAP_PagingDRX_t *drx = NULL;
+
+    if (value < 1 || value > 4)
+        return NULL;
+    drx = CALLOC(1, sizeof(*drx));
+    ogs_assert(drx);
+    *drx = NGAP_PagingDRX_v32 + value - 1;
+
+    return drx;
+}
+
 /*
- * TS 38.413 V19.4.0 clause 9.3.1.15: the mandatory IEs, with the
+ * TS 38.413 V19.4.0 clause 9.3.1.15: the mandatory IEs and the UE specific DRX, with the
  * registration area of the UE as the TAI List for RRC Inactive.
  * Records on the NG connection the 5G-TMSI the information was given for.
  */
@@ -734,6 +749,8 @@ static NGAP_CoreNetworkAssistanceInformationForInactive_t *
         ogs_ngap_5gs_tai_to_ASN(&tai[i], item->tAI);
         ASN_SEQUENCE_ADD(&info->tAIListForInactive->list, item);
     }
+
+    info->uESpecificDRX = paging_drx(amf_ue->drx.value);
 
     ran_ue->cn_assist_info_sent = true;
     ran_ue->cn_assist_info_m_tmsi = m_tmsi;
@@ -2567,6 +2584,17 @@ ogs_pkbuf_t *ngap_build_paging(amf_ue_t *amf_ue)
     ogs_ngap_uint8_to_AMFPointer(
             ogs_amf_pointer(&amf_ue->current.guti.amf_id), aMFPointer);
     ogs_asn_uint32_to_OCTET_STRING(amf_ue->current.guti.m_tmsi, fiveG_TMSI);
+
+    if (AMF_UE_HAS_DRX(amf_ue)) {
+        ie = CALLOC(1, sizeof(NGAP_PagingIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(Paging->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_PagingDRX;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_PagingIEs__value_PR_PagingDRX;
+        ie->value.choice.PagingDRX = paging_drx(amf_ue->drx.value);
+    }
 
     ie = CALLOC(1, sizeof(NGAP_PagingIEs_t));
     ogs_assert(ie);

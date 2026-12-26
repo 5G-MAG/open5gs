@@ -431,6 +431,20 @@ ogs_nas_5gmm_cause_t gmm_handle_registration_update(
             amf_ue->gmm_capability.s1_mode);
     }
 
+    /* TS 23.501 V19.9.0 clause 5.4.5: "the AMF should accept the UE requested values" and "The Periodic Registration
+     * procedure does not change the UE's DRX settings." In the others the UE gives its values each time. */
+    amf_ue->drx.requested = false;
+    if (registration_request->presencemask &
+            OGS_NAS_5GS_REGISTRATION_REQUEST_REQUESTED_DRX_PARAMETERS_PRESENT) {
+        amf_ue->drx.requested = true;
+        amf_ue->drx.value = registration_request->requested_drx_parameters.value;
+        /* TS 24.501 V19.8.0 clause 9.11.3.2A: “All other values shall be interpreted as "DRX value not specified"” */
+        if (!AMF_UE_HAS_DRX(amf_ue))
+            amf_ue->drx.value = 0;
+    } else if (amf_ue->nas.registration.value != OGS_NAS_5GS_REGISTRATION_TYPE_PERIODIC_UPDATING) {
+        amf_ue->drx.value = 0;
+    }
+
     if (registration_request->presencemask &
             OGS_NAS_5GS_REGISTRATION_REQUEST_S1_UE_NETWORK_CAPABILITY_PRESENT) {
         memcpy(&amf_ue->ue_network_capability,
