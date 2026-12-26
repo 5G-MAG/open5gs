@@ -26,6 +26,7 @@ tls_security = '''
     bsf.key
     hss.key
     mme.key
+    nef.key
     nrf.key
     nssf.key
     pcf.key
@@ -39,6 +40,7 @@ tls_security = '''
     bsf.crt
     hss.crt
     mme.crt
+    nef.crt
     nrf.crt
     nssf.crt
     pcf.crt

@@ -32,6 +32,7 @@ systemd_conf_in = '''
     open5gs-pcfd.service
     open5gs-nssfd.service
     open5gs-bsfd.service
+    open5gs-nefd.service
     open5gs-udrd.service
 '''.split()
 
