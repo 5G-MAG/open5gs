@@ -20,6 +20,7 @@
 #include "core/abts.h"
 
 #include "mbs-join.h"
+#include "mbs-subsc-copy.h"
 
 /* src/smf/context.h redefines OGS_LOG_DOMAIN to __smf_log_domain (normally
  * defined and installed by smf_context_init(), src/smf/context.c), so every
@@ -29,6 +30,12 @@
  * installed by abts-main.c's own ogs_log_install_domain() call, alongside
  * every other module's log domain that file already installs the same way. */
 int __smf_log_domain;
+
+/* That of mbs-subsc-copy.c, which is not linked either: here no MBS session is the copy of one of another MB-SMF */
+void smf_mbs_context_copy_joins_changed(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess && !mbs_sess->context_copy_id);
+}
 
 /*
  * These tests exercise the real smf_mbs_sess_add_joined_ue()/

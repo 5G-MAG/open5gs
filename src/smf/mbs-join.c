@@ -18,6 +18,7 @@
  */
 
 #include "mbs-join.h"
+#include "mbs-subsc-copy.h"
 
 static smf_mbs_join_t *smf_mbs_join_find(
         smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
@@ -52,6 +53,7 @@ bool smf_mbs_sess_add_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_id)
     join->sess_id = sess_id;
 
     ogs_list_add(&mbs_sess->joined_sess_list, &join->lnode);
+    smf_mbs_context_copy_joins_changed(mbs_sess);
 
     return true;
 }
@@ -73,6 +75,7 @@ bool smf_mbs_sess_remove_joined_ue(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t sess_
 
     ogs_list_remove(&mbs_sess->joined_sess_list, &join->lnode);
     ogs_free(join);
+    smf_mbs_context_copy_joins_changed(mbs_sess);
 
     return true;
 }

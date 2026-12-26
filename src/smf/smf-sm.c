@@ -36,6 +36,7 @@
 #include "nmbsmf-handler.h"
 #include "mbs-subsc.h"
 #include "mbs-subsc-context.h"
+#include "mbs-subsc-copy.h"
 #include "mbs-sbi.h"
 #include "mbs-restore.h"
 #include "mbs-tmgi.h"
@@ -473,6 +474,10 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
     case SMF_EVT_MBS_SBI_ANSWER:
         smf_mbs_sbi_handle_answer(e);
+        break;
+
+    case SMF_EVT_MBS_CONTEXT_COPY_TIMER:
+        smf_mbs_context_copy_timeout(OGS_POINTER_TO_UINT(e->h.sbi.data));
         break;
 
     case SMF_EVT_MBS_PCF_TIMEOUT:
@@ -1000,6 +1005,19 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     END
                 END
 		break;
+            CASE(OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY)
+                SWITCH(sbi_message.h.method)
+                CASE(OGS_SBI_HTTP_METHOD_POST)
+                    smf_nmbsmf_handle_context_status_notify(stream, &sbi_message);
+                    break;
+                DEFAULT
+                    ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
+                    ogs_assert(true ==
+                        ogs_sbi_server_send_error(stream,
+                            OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
+                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                END
+                break;
             DEFAULT
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
@@ -2000,6 +2018,9 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
     case SMF_EVT_5GSM_MESSAGE:
         pkbuf = e->pkbuf;
         ogs_assert(pkbuf);
+
+        if (smf_mbs_context_copy_wait(e))
+            break;
 
         if (ogs_nas_5gsm_decode(&nas_message, pkbuf) != OGS_OK) {
             ogs_error("ogs_nas_5gsm_decode() failed");

@@ -945,9 +945,6 @@ int gsm_handle_pdu_session_modification_request(
                     continue;
                 }
                 if (!mbs_sess) {
-                    /* [Not implemented] Jaime (UPV): the discovery of the MB-SMF of a TMGI that the SMF has no MBS session
-                     * for (TS 23.247 V19.3.0 clause 7.2.1.3 step 2): the join is rejected as one of an unknown MBS
-                     * session. */
                     ogs_warn("[%s:%d] Requested MBS container: no MBS "
                             "Session Context found for this TMGI in this "
                             "SMF, ignoring entry",

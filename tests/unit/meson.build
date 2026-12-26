@@ -165,6 +165,14 @@ smf_mbs_activity_unit_exe = executable('smf-mbs-activity',
 
 test('smf-mbs-activity', smf_mbs_activity_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_copy_unit_exe = executable('smf-mbs-copy',
+    sources : files('smf-mbs-copy-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-copy', smf_mbs_copy_unit_exe, is_parallel : false, suite: 'unit', timeout : 180)
+
 smf_qos_modify_unit_exe = executable('smf-qos-modify',
     sources : files('smf-qos-modify-test.c'),
     include_directories : include_directories('../../src/smf'),

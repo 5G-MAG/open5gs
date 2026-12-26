@@ -122,7 +122,7 @@ bool smf_mbs_sess_set_security_context(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_sec
     /* TS 23.247 V19.3.0 clause 6.13: "When the MSK needs to be updated, MBSF shall send the updated multicast session security
      * context to the MB-SMF, and then the MB-SMF shall trigger the session update as specified in clause 7.2.6 to provide the
      * updated multicast session security context to the UEs in the related MBS session." */
-    if (changed)
+    if (changed && !mbs_sess->context_copy_id)
         smf_mbs_context_report(mbs_sess, SMF_MBS_CONTEXT_EVENT(SECURITY_INFO), NULL);
     return changed;
 }

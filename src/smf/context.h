@@ -1245,6 +1245,9 @@ typedef struct smf_mbs_sess_s {
      * subscription data. */
     bool any_ue_ind;
 
+    /* A copy of the context of a session of another MB-SMF (mbs-subsc-copy.h), 0 for a session of this MB-SMF */
+    uint32_t context_copy_id;
+
     /* A multicast session that is created, in the mbsSessionList of the MB-SMF in the NRF (mbs-nrf.h) */
     bool served;
 
@@ -1449,6 +1452,11 @@ ogs_sockaddr_t smf_pfcp_node_addr(ogs_pfcp_node_t *node);
 smf_mbs_sess_t *smf_mbs_sess_create(ogs_tmgi_t *tmgi, bool tmgi_allocated_for_mbs_session, ogs_ssm_t *ssm, const char *service_type,
                                     ogs_mbs_service_area_t *mbs_service_area, ogs_ext_mbs_service_area_t *ext_mbs_service_area,
                                     bool location_dependent, smf_mbs_sess_create_result_e *result);
+/* The multicast session of another MB-SMF: no MB-UPF serves it from here, and no NF asks this one for it. \p tmgi and \p ssm
+ * (NULL: none) are copied. NULL when there is no room. */
+smf_mbs_sess_t *smf_mbs_sess_add_copy(const ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm);
+/* The one of the index, NULL when there is none or it is a session of this MB-SMF */
+smf_mbs_sess_t *smf_mbs_sess_find_copy(uint32_t index);
 void smf_mbs_sess_release(smf_mbs_sess_t *smf_mbs_sess);
 
 smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id);

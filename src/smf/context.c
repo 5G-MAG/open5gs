@@ -34,6 +34,7 @@
 #include "mbs-nrf.h"
 #include "mbs-activity.h"
 #include "mbs-subsc-context.h"
+#include "mbs-subsc-copy.h"
 
 static smf_context_t self;
 static ogs_diam_config_t g_diam_conf;
@@ -190,6 +191,7 @@ void smf_context_final(void)
     ogs_assert(context_initialized == 1);
 
     smf_ue_remove_all();
+    smf_mbs_context_copy_final();
     smf_mbs_ngran_restoration_remove_all();
     smf_mbs_sess_remove_all();
     smf_tmgi_remove_all();
@@ -5223,13 +5225,13 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_id(
         if (mbs_sess && mbs_session_id->nid && (!mbs_sess->mbs_session_id.nid ||
                     ogs_strcasecmp(mbs_sess->mbs_session_id.nid, mbs_session_id->nid) != 0))
             return NULL;
-        return mbs_sess;
+        return mbs_sess && !mbs_sess->context_copy_id ? mbs_sess : NULL;
     }
 
     if (!mbs_session_id->ssm || !ogs_sbi_parse_ssm(&ssm, mbs_session_id->ssm))
         return NULL;
     ogs_list_for_each(&self.smf_mbs_sess_list, mbs_sess) {
-        if (mbs_sess->ssm && ogs_ssm_equal(mbs_sess->ssm, &ssm) &&
+        if (!mbs_sess->context_copy_id && mbs_sess->ssm && ogs_ssm_equal(mbs_sess->ssm, &ssm) &&
                 !(has_area_session_id && mbs_sess->location_dependent && mbs_sess->area_session_id != area_session_id))
             return mbs_sess;
     }
@@ -5476,7 +5478,10 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 
     // If not allocated with MBS session, TMGI is allocated/freed separately, unless it has expired. Location
     // dependent sessions of one TMGI share it: it goes with the last of them.
-    if (smf_mbs_sess->tmgi) {
+    if (smf_mbs_sess->context_copy_id) {
+        ogs_free(smf_mbs_sess->tmgi->mbs_service_id);
+        ogs_free(smf_mbs_sess->tmgi);
+    } else if (smf_mbs_sess->tmgi) {
         smf_mbs_sess_t *sharing = smf_mbs_sess_find_by_tmgi(smf_mbs_sess->tmgi);
         if (sharing) {
             if (smf_mbs_sess->tmgi_allocated)
@@ -5827,10 +5832,40 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id)
     return ogs_pool_find_by_id(&smf_mbs_sess_pool, id);
 }
 
+smf_mbs_sess_t *smf_mbs_sess_find_copy(uint32_t index)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_find(index);
+
+    return mbs_sess && mbs_sess->context_copy_id ? mbs_sess : NULL;
+}
+
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref)
 {
+    smf_mbs_sess_t *mbs_sess = NULL;
+
     ogs_assert(mbs_session_ref);
-    return smf_mbs_sess_find(atoll(mbs_session_ref));
+    mbs_sess = smf_mbs_sess_find(atoll(mbs_session_ref));
+    return mbs_sess && !mbs_sess->context_copy_id ? mbs_sess : NULL;
+}
+
+smf_mbs_sess_t *smf_mbs_sess_add_copy(const ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm)
+{
+    smf_mbs_sess_t *mbs_sess = smf_mbs_sess_add();
+
+    ogs_assert(tmgi);
+
+    if (!mbs_sess)
+        return NULL;
+    mbs_sess->tmgi = ogs_calloc(1, sizeof(*mbs_sess->tmgi));
+    ogs_assert(mbs_sess->tmgi);
+    mbs_sess->tmgi->mbs_service_id = ogs_strdup(tmgi->mbs_service_id);
+    mbs_sess->tmgi->plmn_id = tmgi->plmn_id;
+    if (ssm)
+        mbs_sess->ssm = ogs_memdup(ssm, sizeof(*ssm));
+    mbs_sess->service_type = ogs_strdup("MULTICAST");
+    ogs_list_init(&mbs_sess->mbs_qos_flow_list);
+    ogs_list_init(&mbs_sess->mbs_fsa_id_list);
+    return mbs_sess;
 }
 
 void smf_mbs_sess_release(smf_mbs_sess_t *smf_mbs_sess)
