@@ -89,6 +89,9 @@ ogs_pkbuf_t *ngap_build_broadcast_session_setup_request(
     amf_mbs_context_t *mbs_context, ogs_pkbuf_t *pkbuf);
 ogs_pkbuf_t *ngap_build_broadcast_session_release_request(
     amf_mbs_context_t *mbs_context);
+/* As ngap_build_broadcast_session_modification_request(), with the MBS service area made of the areas of \p items */
+ogs_pkbuf_t *ngap_build_broadcast_session_areas_modification_request(
+        ogs_tmgi_t *tmgi, const ogs_list_t *items, ogs_pkbuf_t *pkbuf);
 ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
     amf_mbs_context_t *mbs_context, bool has_service_area, ogs_pkbuf_t *pkbuf);
 

@@ -170,6 +170,7 @@ ogs_time_t amf_mbs_context_earliest_reestablish(amf_mbs_context_t *amf_mbs_conte
 
 void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, uint32_t operation)
 {
+    static uint64_t last_order;
     amf_mbs_gnb_request_t *request = NULL;
 
     ogs_assert(involved);
@@ -178,6 +179,7 @@ void amf_mbs_gnb_add_request(amf_mbs_gnb_t *involved, amf_mbs_request_e type, ui
     ogs_assert(request);
     request->type = type;
     request->operation = operation;
+    request->order = ++last_order;
     ogs_list_add(&involved->request_list, request);
 }
 
@@ -258,20 +260,86 @@ void amf_mbs_gnb_remove_all(ogs_list_t *gnb_list)
     }
 }
 
+/* Nobody waits any more for the answers that the gNB owes, but for that of a release */
+void amf_mbs_gnb_replace_requests(amf_mbs_gnb_t *involved)
+{
+    amf_mbs_gnb_request_t *request = NULL;
+
+    ogs_assert(involved);
+
+    ogs_list_for_each(&involved->request_list, request)
+        if (request->operation != AMF_MBS_OPERATION_RELEASE)
+            request->operation = AMF_MBS_OPERATION_REPLACED;
+}
+
+/* Whether the gNB has been sent a Modification Request, which it has not answered, to release the context */
+bool amf_mbs_gnb_releases_areas(const amf_mbs_gnb_t *involved)
+{
+    amf_mbs_gnb_request_t *request = NULL;
+
+    ogs_assert(involved);
+
+    ogs_list_for_each(&involved->request_list, request)
+        if (request->operation == AMF_MBS_OPERATION_RELEASE)
+            return true;
+
+    return false;
+}
+
+/* Adds \p involved to \p gnb_list, or to the record that it has of the same gNB */
+static void gnb_list_merge(ogs_list_t *gnb_list, amf_mbs_gnb_t *involved)
+{
+    amf_mbs_gnb_t *merged = NULL;
+    amf_mbs_gnb_request_t *request = NULL, *other = NULL;
+
+    ogs_list_for_each(gnb_list, merged)
+        if (merged->gnb_id == involved->gnb_id)
+            break;
+    if (!merged) {
+        ogs_list_add(gnb_list, involved);
+        return;
+    }
+
+    if (!amf_mbs_gnb_holds_session(merged)) {
+        merged->setup_failed = involved->setup_failed;
+        merged->release_required = involved->release_required;
+        merged->released = involved->released;
+        merged->area_released = involved->area_released;
+    }
+    merged->area_release_pending |= involved->area_release_pending;
+
+    while ((request = ogs_list_first(&involved->request_list))) {
+        ogs_list_remove(&involved->request_list, request);
+        ogs_list_for_each(&merged->request_list, other)
+            if (other->order > request->order)
+                break;
+        if (other)
+            ogs_list_insert_prev(&merged->request_list, other, request);
+        else
+            ogs_list_add(&merged->request_list, request);
+    }
+    ogs_free(involved);
+}
+
 /*
  * Moves to \p gnb_list the records of \p amf_mbs_context, for the context that replaces it: the gNBs go on holding the
  * session, or releasing it, and still owe the answers to the requests that they were sent.
  */
 void amf_mbs_context_take_gnbs(amf_mbs_context_t *amf_mbs_context, ogs_list_t *gnb_list)
 {
-    amf_mbs_gnb_t *involved = NULL;
+    amf_mbs_gnb_t *involved = NULL, *next = NULL;
 
     ogs_assert(amf_mbs_context);
     ogs_assert(gnb_list);
 
-    ogs_list_for_each(&amf_mbs_context->involved_gnb_list, involved) {
+    ogs_list_for_each_safe(&amf_mbs_context->involved_gnb_list, next, involved) {
         amf_mbs_gnb_request_t *request = NULL;
 
+        if (amf_mbs_gnb_releases_areas(involved)) {
+            involved->release_sent = false;
+            involved->area_released = true;
+            involved->area_release_pending = false;
+        }
         ogs_list_for_each(&involved->request_list, request)
             request->operation = AMF_MBS_OPERATION_REPLACED;
         if (involved->release_sent) {
@@ -280,10 +348,10 @@ void amf_mbs_context_take_gnbs(amf_mbs_context_t *amf_mbs_context, ogs_list_t *g
             involved->area_release_pending = true;
         }
         involved->reestablish_at = 0;
-    }
 
-    ogs_list_copy(gnb_list, &amf_mbs_context->involved_gnb_list);
-    ogs_list_init(&amf_mbs_context->involved_gnb_list);
+        ogs_list_remove(&amf_mbs_context->involved_gnb_list, involved);
+        gnb_list_merge(gnb_list, involved);
+    }
 }
 
 /*
@@ -4218,19 +4286,114 @@ amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index)
 // earlier one through ContextDelete. Mirrors amf_mbs_context_find_by_ref() above.
 amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi)
 {
-    amf_mbs_context_t *amf_mbs_context = NULL;
+    return amf_mbs_context_find_next_by_tmgi(tmgi, NULL);
+}
 
+/* The context of the session after \p amf_mbs_context, or the first one: there is one for each MB-SMF of a location dependent
+ * session, with its Area Session IDs (TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context
+ * per MBS session, or per MBS session and Area Session ID for an MBS session with Location dependent Broadcast service.") */
+amf_mbs_context_t *amf_mbs_context_find_next_by_tmgi(const ogs_tmgi_t *tmgi, amf_mbs_context_t *amf_mbs_context)
+{
     ogs_assert(tmgi);
     ogs_assert(tmgi->mbs_service_id);
 
-    ogs_list_for_each(&self.amf_mbs_context_list, amf_mbs_context) {
-        if (amf_mbs_context->tmgi.mbs_service_id &&
-                strcasecmp(amf_mbs_context->tmgi.mbs_service_id, tmgi->mbs_service_id) == 0 &&
-                memcmp(&amf_mbs_context->tmgi.plmn_id, &tmgi->plmn_id, sizeof(tmgi->plmn_id)) == 0)
+    for (amf_mbs_context = amf_mbs_context ?
+                ogs_list_next(amf_mbs_context) : ogs_list_first(&self.amf_mbs_context_list);
+            amf_mbs_context; amf_mbs_context = ogs_list_next(amf_mbs_context)) {
+        if (is_same_tmgi(&amf_mbs_context->tmgi, tmgi))
             return amf_mbs_context;
     }
 
     return NULL;
+}
+
+/* The context of the session whose request \p gnb answers: the NGAP messages only have the MBS Session ID, so it is that of
+ * the oldest request of the type without an answer. The first context of the session when there is none. */
+amf_mbs_context_t *amf_mbs_context_find_awaiting(const ogs_tmgi_t *tmgi, amf_gnb_t *gnb, amf_mbs_request_e type)
+{
+    amf_mbs_context_t *amf_mbs_context = NULL, *found = NULL;
+    amf_mbs_gnb_t *involved = NULL;
+    amf_mbs_gnb_request_t *request = NULL;
+    uint64_t order = UINT64_MAX;
+
+    while ((amf_mbs_context = amf_mbs_context_find_next_by_tmgi(tmgi, amf_mbs_context))) {
+        involved = amf_mbs_context_find_involved_gnb(amf_mbs_context, gnb);
+        if (!involved)
+            continue;
+        ogs_list_for_each(&involved->request_list, request) {
+            if (request->type == type && request->order < order) {
+                order = request->order;
+                found = amf_mbs_context;
+            }
+        }
+    }
+
+    return found ? found : amf_mbs_context_find_by_tmgi(tmgi);
+}
+
+static bool context_goes_on_in_gnb(amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb)
+{
+    amf_mbs_gnb_t *involved = amf_mbs_context_find_involved_gnb(amf_mbs_context, gnb);
+
+    return involved && !involved->release_sent && amf_mbs_gnb_holds_session(involved);
+}
+
+/* Whether \p gnb has the session for another context too, with other Area Session IDs */
+bool amf_mbs_context_shares_gnb(const amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb)
+{
+    amf_mbs_context_t *other = NULL;
+
+    ogs_assert(amf_mbs_context);
+    ogs_assert(gnb);
+
+    while ((other = amf_mbs_context_find_next_by_tmgi(&amf_mbs_context->tmgi, other)))
+        if (other != amf_mbs_context && context_goes_on_in_gnb(other, gnb))
+            return true;
+
+    return false;
+}
+
+/* The Area Session IDs that the other contexts of the session have in \p gnb, after those of the context itself with \p own.
+ * The areas of \p items stay with their contexts: it is emptied with amf_mbs_context_areas_in_gnb_free(). */
+void amf_mbs_context_areas_in_gnb(
+        amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb, bool own, ogs_list_t *items)
+{
+    amf_mbs_context_t *other = NULL;
+    amf_mbs_area_item_t *item = NULL, *copy = NULL;
+
+    ogs_assert(amf_mbs_context);
+    ogs_assert(gnb);
+    ogs_assert(items);
+
+    ogs_list_init(items);
+    if (own) {
+        ogs_list_for_each(&amf_mbs_context->area_items, item) {
+            copy = ogs_memdup(item, sizeof(*item));
+            ogs_assert(copy);
+            ogs_list_add(items, copy);
+        }
+    }
+    while ((other = amf_mbs_context_find_next_by_tmgi(&amf_mbs_context->tmgi, other))) {
+        if (other == amf_mbs_context || !context_goes_on_in_gnb(other, gnb))
+            continue;
+        ogs_list_for_each(&other->area_items, item) {
+            copy = ogs_memdup(item, sizeof(*item));
+            ogs_assert(copy);
+            ogs_list_add(items, copy);
+        }
+    }
+}
+
+void amf_mbs_context_areas_in_gnb_free(ogs_list_t *items)
+{
+    amf_mbs_area_item_t *item = NULL, *next = NULL;
+
+    ogs_assert(items);
+
+    ogs_list_for_each_safe(items, next, item) {
+        ogs_list_remove(items, item);
+        ogs_free(item);
+    }
 }
 
 /*

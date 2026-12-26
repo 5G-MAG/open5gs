@@ -1756,6 +1756,7 @@ static struct {
 static struct {
     amf_gnb_t *gnb;
     long procedure;
+    char areas[32];     /* the Area Session IDs of the MBS Service Area, in order */
 } bc_sent[16];
 static int num_bc_sent;
 
@@ -1799,8 +1800,42 @@ bool __wrap_amf_sbi_send_mbs_broadcast_ngran_event(
     return true;
 }
 
+/* The context that the MB-SMF of the last Broadcast Transport Request Transfer has */
+static amf_mbs_context_t *bc_transport_context;
+
+bool __wrap_amf_sbi_send_mbs_broadcast_transport_request(
+        amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, const uint8_t *transfer, size_t transfer_len);
+bool __wrap_amf_sbi_send_mbs_broadcast_transport_request(
+        amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, const uint8_t *transfer, size_t transfer_len)
+{
+    bc_transport_context = mbs_context;
+    return true;
+}
+
+static void read_areas(const NGAP_MBS_ServiceArea_t *area, char *areas, size_t size)
+{
+    int i, len = 0;
+
+    if (area->present != NGAP_MBS_ServiceArea_PR_locationdependent)
+        return;
+    for (i = 0; i < area->choice.locationdependent->list.count; i++)
+        len += snprintf(areas + len, size - len, "%s%ld", i ? "," : "",
+                (long)area->choice.locationdependent->list.array[i]->mBS_AreaSessionID);
+}
+
+#define READ_AREAS(MESSAGE) do { \
+        NGAP_ ## MESSAGE ## _t *request = message.choice.initiatingMessage->value.choice.MESSAGE; \
+        for (i = 0; i < OGS_ASN_LIST_COUNT(request->protocolIEs); i++) { \
+            NGAP_ ## MESSAGE ## IEs_t *ie = OGS_ASN_LIST_GET(request->protocolIEs, i); \
+            if (ie->id == NGAP_ProtocolIE_ID_id_MBS_ServiceArea) \
+                read_areas(ie->value.choice.MBS_ServiceArea, \
+                        bc_sent[num_bc_sent].areas, sizeof(bc_sent[num_bc_sent].areas)); \
+        } \
+    } while (0)
+
 int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_no)
 {
+    int i;
     ogs_ngap_message_t message;
 
     if (!bc_recording)
@@ -1814,7 +1849,13 @@ int __wrap_ngap_send_to_gnb(amf_gnb_t *gnb, ogs_pkbuf_t *pkbuf, uint16_t stream_
     CHECK(ogs_ngap_decode(&message, pkbuf) == OGS_OK && message.present == NGAP_NGAP_PDU_PR_initiatingMessage);
     if (num_bc_sent < (int)OGS_ARRAY_SIZE(bc_sent)) {
         bc_sent[num_bc_sent].gnb = gnb;
-        bc_sent[num_bc_sent++].procedure = message.choice.initiatingMessage->procedureCode;
+        bc_sent[num_bc_sent].procedure = message.choice.initiatingMessage->procedureCode;
+        bc_sent[num_bc_sent].areas[0] = 0;
+        if (bc_sent[num_bc_sent].procedure == NGAP_ProcedureCode_id_BroadcastSessionSetup)
+            READ_AREAS(BroadcastSessionSetupRequest);
+        else if (bc_sent[num_bc_sent].procedure == NGAP_ProcedureCode_id_BroadcastSessionModification)
+            READ_AREAS(BroadcastSessionModificationRequest);
+        num_bc_sent++;
     }
     ogs_ngap_free(&message);
     ogs_pkbuf_free(pkbuf);
@@ -2514,6 +2555,265 @@ static void test_repeated_context_create_takes_the_nodes_of_the_replaced_one(voi
     amf_gnb_remove(c);
 }
 
+#define BC_AREA_ITEM(id, tac) \
+    "{\"areaSessionId\":" id ",\"mbsServiceArea\":{\"taiList\":[" BC_TAI(tac) "]}}"
+#define BC_AREAS(items) "\"mbsServiceAreaInfoList\":[" items "]"
+
+static bool bc_was_sent_areas(const amf_gnb_t *gnb, long procedure, const char *areas)
+{
+    int i;
+
+    for (i = 0; i < num_bc_sent; i++)
+        if (bc_sent[i].gnb == gnb && bc_sent[i].procedure == procedure && strcmp(bc_sent[i].areas, areas) == 0)
+            return true;
+    return false;
+}
+
+static void serve_tac_too(amf_gnb_t *gnb, uint32_t tac)
+{
+    gnb->supported_ta_list[1] = gnb->supported_ta_list[0];
+    gnb->supported_ta_list[1].tac.v = tac;
+    gnb->num_of_supported_ta_list = 2;
+}
+
+/* TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context per MBS session, or per MBS session
+ * and Area Session ID for an MBS session with Location dependent Broadcast service." Two MB-SMFs start the same session, each
+ * in its area, and node A serves both: each one is answered with what the node answers to its request. */
+static void test_contexts_of_a_location_dependent_session(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2);
+    const long setup = NGAP_ProcedureCode_id_BroadcastSessionSetup;
+    const long modification = NGAP_ProcedureCode_id_BroadcastSessionModification;
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, setup, "1"));
+    num_bc_sent = 0;
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, setup, "2") && bc_was_sent_areas(b, setup, "2"));
+    CHECK(bc_reply[0].status == 0 && ogs_list_count(&amf_self()->amf_mbs_context_list) == 2);
+
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED && bc_reply[1].status == 0);
+    bc_answer(b, BC_SETUP_FAILURE);
+    bc_answer(a, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_CREATED && strcmp(bc_reply[0].ref, bc_reply[1].ref) != 0);
+    CHECK(strcmp(bc_reply[1].operation_status, "MBS_SESSION_START_COMPLETE") == 0 && num_bc_notified == 0);
+
+    /* the areas of one MB-SMF change: node A keeps that of the other */
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[1].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            BC_AREAS(BC_AREA_ITEM("2", "000002") "," BC_AREA_ITEM("3", "000002")));
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, modification, "2,3,1") && bc_was_sent_areas(b, setup, "2,3"));
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_OK && num_bc_notified == 1);
+
+    /* an Area Session ID of the other MB-SMF, or the session as a whole */
+    num_bc_sent = 0;
+    CHECK(bc_request(3, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+                BC_AREAS(BC_AREA_ITEM("3", "000001"))) == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(bc_request(4, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+                BC_AREA(BC_TAI("000001"))) == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(num_bc_sent == 0);
+
+    /* the release of one MB-SMF leaves the area of the other */
+    num_bc_notified = 0;
+    bc_request(5, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[0].ref, NULL, NULL);
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, modification, "2,3") && bc_reply[5].status == 0);
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    CHECK(bc_reply[5].status == 0);
+    bc_answer(a, BC_MODIFICATION_RESPONSE);
+    CHECK(bc_reply[5].status == OGS_SBI_HTTP_STATUS_NO_CONTENT && num_bc_notified == 0);
+    CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1 && amf_mbs_context_find_by_ref(bc_reply[1].ref));
+
+    num_bc_sent = 0;
+    bc_request(6, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[1].ref, NULL, NULL);
+    CHECK(num_bc_sent == 2 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease) &&
+            bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    bc_answer(b, BC_RELEASE_RESPONSE);
+    CHECK(bc_reply[6].status == OGS_SBI_HTTP_STATUS_NO_CONTENT && ogs_list_empty(&amf_self()->amf_mbs_context_list));
+
+    bc_recording = false;
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+/* A ContextCreate with the Area Session IDs of two contexts, or for the session as a whole, replaces both */
+static void test_context_create_replaces_every_context_with_its_areas(void)
+{
+    static const char *const areas[] = {
+        BC_AREAS(BC_AREA_ITEM("1", "000001") "," BC_AREA_ITEM("2", "000001")), BC_AREA(BC_TAI("000001")),
+    };
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2);
+    int i;
+
+    serve_tac_too(a, 2);
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(areas); i++) {
+        bc_start();
+        bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+        bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+        num_bc_sent = 0;
+        bc_request(2, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, areas[i]);
+        CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR &&
+                bc_reply[1].status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+        CHECK(num_bc_sent == 2 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionSetup) &&
+                bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+        CHECK(ogs_list_count(&amf_self()->amf_mbs_context_list) == 1);
+
+        bc_answer(a, BC_SETUP_FAILURE);
+        bc_answer(a, BC_SETUP_FAILURE);
+        CHECK(bc_reply[2].status == 0);
+        bc_answer(a, BC_SETUP_RESPONSE);
+        CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_CREATED);
+        remove_broadcast_contexts();
+    }
+
+    bc_recording = false;
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+static void receive_release_required(amf_gnb_t *gnb)
+{
+    ogs_ngap_message_t pdu;
+    NGAP_BroadcastSessionReleaseRequired_t *message = CALLOC(1, sizeof(*message));
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(*pdu.choice.initiatingMessage));
+    pdu.choice.initiatingMessage->procedureCode = NGAP_ProcedureCode_id_BroadcastSessionReleaseRequired;
+    pdu.choice.initiatingMessage->criticality = NGAP_Criticality_reject;
+    pdu.choice.initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_BroadcastSessionReleaseRequired;
+    pdu.choice.initiatingMessage->value.choice.BroadcastSessionReleaseRequired = message;
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_BroadcastSessionReleaseRequired);
+    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &ADD_IE(BroadcastSessionReleaseRequired, MBS_SessionID, MBS_SessionID, reject)->tMGI);
+
+    ngap_handle_broadcast_session_release_required(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+/* TS 38.413 V19.4.0 clause 8.17.4.1: "The purpose of the Broadcast Session Release Required procedure is to trigger the AMF to
+ * release the MBS session resources related to a previously established broadcast MBS session." The message has no
+ * Area Session ID: the node is released once, and every MB-SMF is told. */
+static void test_node_asks_for_the_release_of_every_context(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 2);
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(b, BC_SETUP_RESPONSE);
+
+    num_bc_sent = num_bc_notified = 0;
+    receive_release_required(a);
+    CHECK(num_bc_sent == 1 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+    bc_answer(a, BC_RELEASE_RESPONSE);
+    CHECK(num_bc_notified == 2 && bc_notified[0].containers == 1 && bc_notified[1].containers == 1);
+    /* only A had the first one */
+    CHECK(bc_notified[0].released_ind && !bc_notified[1].released_ind);
+    CHECK(!amf_mbs_context_find_by_ref(bc_reply[0].ref) && amf_mbs_context_find_by_ref(bc_reply[1].ref));
+
+    /* A holds nothing now */
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_DELETE, bc_reply[1].ref, NULL, NULL);
+    CHECK(num_bc_sent == 1 && bc_was_sent(b, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+/* A node that leaves the area of one MB-SMF goes on with that of the other, and one that is lost while it does answers nothing */
+static void test_node_leaves_one_of_the_contexts(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1), *b = add_serving_gnb(0x200, 1002, 3);
+    amf_mbs_context_t *ctx;
+
+    serve_tac_too(a, 2);
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000002")));
+    bc_answer(a, BC_SETUP_RESPONSE);
+    bc_answer(a, BC_SETUP_RESPONSE);
+
+    num_bc_sent = 0;
+    bc_request(2, OGS_SBI_HTTP_METHOD_POST, bc_reply[0].ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+            BC_AREAS(BC_AREA_ITEM("1", "000003")));
+    CHECK(num_bc_sent == 1 && bc_was_sent_areas(b, NGAP_ProcedureCode_id_BroadcastSessionSetup, "1"));
+    bc_answer(b, BC_SETUP_RESPONSE);
+    CHECK(num_bc_sent == 2 && bc_was_sent_areas(a, NGAP_ProcedureCode_id_BroadcastSessionModification, "2"));
+
+    num_bc_notified = 0;
+    amf_namf_handle_mbs_broadcast_gnb_lost(a);
+    CHECK(num_bc_notified == 0);
+    ctx = amf_mbs_context_find_by_ref(bc_reply[0].ref);
+    CHECK(ctx && ogs_list_empty(&amf_mbs_context_find_involved_gnb(ctx, a)->request_list));
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+    amf_gnb_remove(b);
+}
+
+static ogs_pkbuf_t *transport_transfer(int area_session_id)
+{
+    NGAP_BroadcastTransportRequestTransfer_t transfer;
+    NGAP_MBS_SessionTNLInfoNGRANItem_t *item = CALLOC(1, sizeof(*item));
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+
+    memset(&transfer, 0, sizeof(transfer));
+    transfer.mBS_SessionID = CALLOC(1, sizeof(*transfer.mBS_SessionID));
+    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &transfer.mBS_SessionID->tMGI);
+    transfer.mBS_SessionTNLInfoNGRAN = CALLOC(1, sizeof(*transfer.mBS_SessionTNLInfoNGRAN));
+    transfer.mBS_SessionTNLInfoNGRAN->present = NGAP_MBS_SessionTNLInfoNGRAN_PR_locationdependent;
+    transfer.mBS_SessionTNLInfoNGRAN->choice.locationdependent =
+        CALLOC(1, sizeof(*transfer.mBS_SessionTNLInfoNGRAN->choice.locationdependent));
+    item->mBS_AreaSessionID = area_session_id;
+    ASN_SEQUENCE_ADD(&transfer.mBS_SessionTNLInfoNGRAN->choice.locationdependent->list, item);
+    return ogs_asn_encode(&asn_DEF_NGAP_BroadcastTransportRequestTransfer, &transfer);
+}
+
+/* The Broadcast Transport Request Transfer goes to the MB-SMF of its Area Session ID, and one of no MB-SMF is refused */
+static void test_transport_request_goes_to_the_mb_smf_of_its_area(void)
+{
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    ogs_tmgi_t tmgi = make_tmgi("000001");
+    int area;
+
+    bc_start();
+    bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("1", "000001")));
+    bc_request(1, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("2", "000001")));
+
+    for (area = 3; area >= 1; area--) {
+        ogs_pkbuf_t *transfer = transport_transfer(area);
+        amf_mbs_area_item_t *item;
+
+        CHECK(transfer != NULL);
+        bc_transport_context = NULL;
+        bc_recording = area != 3;       /* an answer of the AMF is not one of the messages that are recorded */
+        amf_namf_handle_mbs_broadcast_transport_request(a, &tmgi, transfer->data, transfer->len);
+        ogs_pkbuf_free(transfer);
+        if (area == 3) {
+            CHECK(!bc_transport_context && !ogs_list_empty(&a->sctp.write_queue));
+            continue;
+        }
+        item = bc_transport_context ? ogs_list_first(&bc_transport_context->area_items) : NULL;
+        CHECK(item && item->area_session_id == area);
+    }
+
+    bc_recording = false;
+    remove_broadcast_contexts();
+    amf_gnb_remove(a);
+}
+
 /* TS 23.247 V19.3.0 clause 7.3.2: "The AMF sends Namf_MBSBroadcast_ContextRelease response (TMGI) to the MB-SMF." It follows the
  * release in the NG-RAN: the late answer of a node to an earlier Setup, or its failure, does not end the ContextRelease. */
 static void test_late_setup_response_is_not_the_answer_to_the_release(void)
@@ -2815,6 +3115,11 @@ int main(void)
     test_request_is_answered_when_its_response_time_ends();
     test_repeated_context_create_takes_the_nodes_of_the_replaced_one();
     test_late_setup_response_is_not_the_answer_to_the_release();
+    test_contexts_of_a_location_dependent_session();
+    test_context_create_replaces_every_context_with_its_areas();
+    test_node_asks_for_the_release_of_every_context();
+    test_node_leaves_one_of_the_contexts();
+    test_transport_request_goes_to_the_mb_smf_of_its_area();
     test_lost_node_completes_every_operation();
     test_multicast_session_whatever_the_case_of_the_service_id();
     test_n2_message_transfer_refuses_an_area_session_id_out_of_range();

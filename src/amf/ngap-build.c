@@ -3998,8 +3998,8 @@ ogs_pkbuf_t *ngap_build_broadcast_session_release_request(amf_mbs_context_t *mbs
  * mbs_context. pkbuf carries the (already re-packed) MBS Session Modification Request Transfer, or NULL if the
  * ContextUpdateReqData carried no n2MbsSmInfo to forward.
  */
-ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
-        amf_mbs_context_t *mbs_context, bool has_service_area, ogs_pkbuf_t *pkbuf)
+static ogs_pkbuf_t *broadcast_session_modification_request(ogs_tmgi_t *tmgi, bool has_service_area,
+        const ogs_mbs_service_area_t *area, const ogs_list_t *items, ogs_pkbuf_t *pkbuf)
 {
     NGAP_NGAP_PDU_t pdu;
     NGAP_InitiatingMessage_t *initiatingMessage = NULL;
@@ -4016,7 +4016,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
     // MBS Session Modification Request Transfer
     OCTET_STRING_t *oCTET_STRING_CONTAINING_MBSSessionSetupOrModRequestTransfer = NULL;
 
-    ogs_assert(mbs_context);
+    ogs_assert(tmgi);
 
     ogs_debug("BROADCAST SESSION MODIFICATION REQUEST");
 
@@ -4057,7 +4057,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
 
     ie->value.choice.MBS_SessionID = mBS_SessionID;
 
-    ogs_ngap_5gs_tmgi_to_ASN(&mbs_context->tmgi, &mBS_SessionID->tMGI);
+    ogs_ngap_5gs_tmgi_to_ASN(tmgi, &mBS_SessionID->tMGI);
 
     // MBS Service Area - 9.3.1.208 (O)
     if (has_service_area) {
@@ -4075,7 +4075,7 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
 
         ie->value.choice.MBS_ServiceArea = mBS_ServiceArea;
 
-        mbs_service_area_arm_set(mBS_ServiceArea, mbs_context->mbs_service_area, &mbs_context->area_items);
+        mbs_service_area_arm_set(mBS_ServiceArea, area, items);
     }
 
     // MBS Session Modification Request Transfer - OCTET STRING (O)
@@ -4097,6 +4097,23 @@ ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
     }
 
     return ogs_ngap_encode(&pdu);
+}
+
+ogs_pkbuf_t *ngap_build_broadcast_session_modification_request(
+        amf_mbs_context_t *mbs_context, bool has_service_area, ogs_pkbuf_t *pkbuf)
+{
+    ogs_assert(mbs_context);
+
+    return broadcast_session_modification_request(&mbs_context->tmgi, has_service_area,
+            mbs_context->mbs_service_area, &mbs_context->area_items, pkbuf);
+}
+
+ogs_pkbuf_t *ngap_build_broadcast_session_areas_modification_request(
+        ogs_tmgi_t *tmgi, const ogs_list_t *items, ogs_pkbuf_t *pkbuf)
+{
+    ogs_assert(items);
+
+    return broadcast_session_modification_request(tmgi, true, NULL, items, pkbuf);
 }
 
 /*

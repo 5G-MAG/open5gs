@@ -1116,12 +1116,15 @@ typedef enum {
 #define AMF_MBS_OPERATION_CREATE        1
 /* Any operation of a context that a ContextCreate of the same session has replaced: nobody waits for its answers */
 #define AMF_MBS_OPERATION_REPLACED      UINT32_MAX
+/* The release of a context in a gNB that goes on with other Area Session IDs of the session */
+#define AMF_MBS_OPERATION_RELEASE       (UINT32_MAX - 1)
 
 /* A Broadcast Session Setup or Modification Request that the gNB has not answered */
 typedef struct amf_mbs_gnb_request_s {
     ogs_lnode_t lnode;
     amf_mbs_request_e type;
     uint32_t operation;
+    uint64_t order;         /* greater than that of any earlier request, of this context or of another */
 } amf_mbs_gnb_request_t;
 
 typedef struct amf_mbs_gnb_s {
@@ -1613,6 +1616,12 @@ void amf_ue_save_to_release_session_list(amf_ue_t *amf_ue);
 amf_mbs_context_t *amf_mbs_context_create(ogs_tmgi_t *tmgi);
 amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref);
 amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi);
+amf_mbs_context_t *amf_mbs_context_find_next_by_tmgi(const ogs_tmgi_t *tmgi, amf_mbs_context_t *amf_mbs_context);
+amf_mbs_context_t *amf_mbs_context_find_awaiting(const ogs_tmgi_t *tmgi, amf_gnb_t *gnb, amf_mbs_request_e type);
+bool amf_mbs_context_shares_gnb(const amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb);
+void amf_mbs_context_areas_in_gnb(
+        amf_mbs_context_t *amf_mbs_context, amf_gnb_t *gnb, bool own, ogs_list_t *items);
+void amf_mbs_context_areas_in_gnb_free(ogs_list_t *items);
 amf_mbs_context_t *amf_mbs_context_find_by_index(uint32_t index);
 void amf_mbs_context_remove(amf_mbs_context_t *amf_mbs_context);
 
@@ -1636,6 +1645,8 @@ bool amf_mbs_context_operation_is_complete(amf_mbs_context_t *amf_mbs_context, u
  */
 bool amf_mbs_context_release_answered(amf_mbs_context_t *amf_mbs_context, amf_mbs_gnb_t *involved, bool *first, bool *last);
 bool amf_mbs_gnb_holds_session(const amf_mbs_gnb_t *involved);
+bool amf_mbs_gnb_releases_areas(const amf_mbs_gnb_t *involved);
+void amf_mbs_gnb_replace_requests(amf_mbs_gnb_t *involved);
 bool amf_mbs_gnb_has_ran_id(const amf_mbs_gnb_t *involved, const amf_gnb_t *gnb);
 bool amf_mbs_context_store_n2_container(amf_mbs_context_t *amf_mbs_context, const ogs_pkbuf_t *container);
 bool amf_mbs_context_set_associated_session_id(

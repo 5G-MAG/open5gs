@@ -115,6 +115,8 @@ typedef struct amf_mbs_update_plan_s {
     /* the service area of the context before this update (the same object as the context's when the update carries
      * none) */
     const ogs_mbs_service_area_t *old_area;
+    /* the context replaces others: every node that holds the session served the area of one of them */
+    bool replaced;
 } amf_mbs_update_plan_t;
 
 /* The action of a ContextUpdate of \p mbs_context (whose service area is already the updated one) at \p gnb */
@@ -163,6 +165,8 @@ void amf_namf_handle_mbs_broadcast_supported_ta_change(amf_gnb_t *gnb);
  */
 void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb);
 
+/* BROADCAST SESSION RELEASE RESPONSE of \p gnb for the session \p tmgi, with its Broadcast Session Release Response Transfer */
+void amf_namf_handle_mbs_broadcast_release_response(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const OCTET_STRING_t *transfer);
 bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,
         const OCTET_STRING_t *transfer);
 bool amf_namf_handle_mbs_broadcast_required_release_response(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb,

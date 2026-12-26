@@ -2464,7 +2464,8 @@ amf_mbs_update_action_e amf_namf_mbs_update_action(
         // TS 23.247 V18.8.0 cl. 7.3.3 step 3: "the AMF may send ... MBS Session Resource Release to some other NG-RANs in
         // old MBS service area": a node that holds the session, served the old service area and does not serve the new
         // one leaves it.
-        if (involved && amf_mbs_gnb_holds_session(involved) && amf_namf_gnb_serves_tai_list(gnb, plan->old_area))
+        if (involved && amf_mbs_gnb_holds_session(involved) &&
+                (plan->replaced || amf_namf_gnb_serves_tai_list(gnb, plan->old_area)))
             return AMF_MBS_UPDATE_RELEASE;
         return AMF_MBS_UPDATE_SKIP;
     }
@@ -2753,6 +2754,39 @@ static void amf_mbs_gnb_add_setup(amf_mbs_gnb_t *involved, uint32_t operation)
 
 static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, const amf_mbs_update_plan_t *plan);
 
+/*
+ * Whether a context with the Area Session IDs of \p area_info_list, NULL for a session that is not location dependent, and
+ * \p mbs_context are the same one. TS 29.518 V19.8.0 clause 5.6.2.2: "There shall be only one broadcast MBS session context
+ * per MBS session, or per MBS session and Area Session ID for an MBS session with Location dependent Broadcast service."
+ */
+static bool amf_mbs_context_has_areas_of(amf_mbs_context_t *mbs_context, const OpenAPI_list_t *area_info_list)
+{
+    amf_mbs_area_item_t *item = NULL;
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!area_info_list || !mbs_context->location_dependent)
+        return true;
+
+    ogs_list_for_each(&mbs_context->area_items, item)
+        OpenAPI_list_for_each(area_info_list, node)
+            if (((OpenAPI_mbs_service_area_info_t *)node->data)->area_session_id == item->area_session_id)
+                return true;
+
+    return false;
+}
+
+/* The operation of a replaced context that still waits for its NG-RANs will never be answered by them: its consumer is
+ * answered (no clause names the status: 500, as for a context released before the NG-RANs answered) */
+static void amf_mbs_context_answer_replaced(amf_mbs_context_t *mbs_context)
+{
+    ogs_sbi_stream_t *pending = ogs_sbi_stream_find_by_id(mbs_context->stream_id);
+
+    if (pending)
+        ogs_sbi_server_send_error(pending, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
+                "MBS Broadcast context replaced",
+                "The Broadcast MBS session context has been replaced by a ContextCreate of the same MBS session", NULL);
+}
+
 /* Namf_MBSBroadcast_ContextCreate (TS 29.518 V19.8.0 clause 5.6.2.2): POST on /mbs-contexts */
 int amf_namf_handle_mbs_broadcast_context_create(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -2769,9 +2803,9 @@ int amf_namf_handle_mbs_broadcast_context_create(
 
     amf_mbs_context_t *mbs_context = NULL;
     ogs_tmgi_t tmgi;
-    ogs_list_t replaced_gnb_list;               /* the nodes of the context that this one replaces */
+    ogs_list_t replaced_gnb_list;               /* the nodes of the contexts that this one replaces */
     amf_mbs_update_plan_t replaced;
-    ogs_mbs_service_area_t *replaced_area = NULL;
+    amf_mbs_context_t *other = NULL, *next = NULL;
 
     ogs_assert(stream);
     ogs_assert(recvmsg);
@@ -2906,28 +2940,18 @@ int amf_namf_handle_mbs_broadcast_context_create(
     memset(&tmgi, 0, sizeof(tmgi));
     ogs_sbi_parse_tmgi(&tmgi, ContextCreateReqData->mbs_session_id->tmgi);
 
-        // Remove any stale context for this TMGI first, so a retried or duplicate ContextCreate does not
-        // allocate a second one; see amf_mbs_context_find_by_tmgi().
-    {
-        amf_mbs_context_t *stale_mbs_context = amf_mbs_context_find_by_tmgi(&tmgi);
-        if (stale_mbs_context) {
-            ogs_sbi_stream_t *pending = ogs_sbi_stream_find_by_id(stale_mbs_context->stream_id);
+    // The contexts of the session that this one replaces, so that a retried or duplicate ContextCreate does not allocate
+    // another
+    for (other = amf_mbs_context_find_by_tmgi(&tmgi); other; other = next) {
+        next = amf_mbs_context_find_next_by_tmgi(&tmgi, other);
+        if (!amf_mbs_context_has_areas_of(other, ContextCreateReqData->mbs_service_area_info_list))
+            continue;
 
-            ogs_warn("MBS Broadcast ContextCreate: replacing existing context [%s] for the same TMGI",
-                    stale_mbs_context->mbs_context_ref);
-            // The operation of the replaced context that still waits for its NG-RANs will never be answered by them:
-            // its consumer is answered (no clause names the status: 500, as for a context released before the NG-RANs
-            // answered).
-            if (pending)
-                ogs_sbi_server_send_error(pending, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR, NULL,
-                        "MBS Broadcast context replaced",
-                        "The Broadcast MBS session context has been replaced by a ContextCreate of the same MBS session", NULL);
-            amf_mbs_update_taken(stale_mbs_context);
-            amf_mbs_context_take_gnbs(stale_mbs_context, &replaced_gnb_list);
-            replaced_area = stale_mbs_context->mbs_service_area;
-            stale_mbs_context->mbs_service_area = NULL;
-            amf_mbs_context_remove(stale_mbs_context);
-        }
+        ogs_warn("MBS Broadcast ContextCreate: replacing existing context [%s] for the same TMGI", other->mbs_context_ref);
+        amf_mbs_context_answer_replaced(other);
+        amf_mbs_update_taken(other);
+        amf_mbs_context_take_gnbs(other, &replaced_gnb_list);
+        amf_mbs_context_remove(other);
     }
 
     mbs_context = amf_mbs_context_create(&tmgi);
@@ -3047,12 +3071,10 @@ int amf_namf_handle_mbs_broadcast_context_create(
         goto cleanup;
     }
 
-    // The nodes of the replaced context that are not in the service area of this one
-    if (replaced_area) {
-        memset(&replaced, 0, sizeof(replaced));
-        replaced.old_area = replaced_area;
-        amf_mbs_context_release_leaving(mbs_context, &replaced);
-    }
+    // The nodes of the replaced contexts that are not in the service area of this one
+    memset(&replaced, 0, sizeof(replaced));
+    replaced.replaced = true;
+    amf_mbs_context_release_leaving(mbs_context, &replaced);
 
     if (ContextCreateReqData->is_max_response_time)
         amf_mbs_context_start_response_window(mbs_context, ContextCreateReqData->max_response_time);
@@ -3066,8 +3088,6 @@ int amf_namf_handle_mbs_broadcast_context_create(
 
 cleanup:
     amf_mbs_gnb_remove_all(&replaced_gnb_list);
-    if (replaced_area)
-        ogs_mbs_service_area_free(replaced_area);
     if (rv == OGS_OK)
         return true;
     else
@@ -3257,6 +3277,35 @@ static void amf_mbs_update_accept(amf_mbs_context_t *mbs_context, amf_mbs_area_u
 }
 
 /*
+ * Releases \p mbs_context in \p gnb, with \p n2releasereq, the Broadcast Session Release Request, which releases the whole
+ * session: TS 38.413 V19.4.0 clause 8.17.3.1: "The purpose of the Broadcast Session Release procedure is to release the MBS
+ * session resources related to a previously established broadcast MBS session."
+ * [Implementation-defined] Jaime (UPV): when the node has other Area Session IDs of the session, of the contexts of other
+ * MB-SMFs, a Modification Request leaves it with those: TS 38.413 V19.4.0 clause 8.17.2.2: "If the MBS Service Area IE is
+ * included in the BROADCAST SESSION MODIFICATION REQUEST message, the NG-RAN node shall update the MBS service area as needed".
+ */
+static int amf_mbs_context_release_in_gnb(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb, ogs_pkbuf_t *n2releasereq)
+{
+    ogs_pkbuf_t *n2msgreq = NULL;
+    ogs_list_t items;
+
+    if (!amf_mbs_context_shares_gnb(mbs_context, gnb)) {
+        n2msgreq = n2releasereq ? ogs_pkbuf_copy(n2releasereq) : NULL;
+        return n2msgreq ? ngap_send_to_gnb(gnb, n2msgreq, NGAP_NON_UE_SIGNALLING) : OGS_ERROR;
+    }
+
+    amf_mbs_context_areas_in_gnb(mbs_context, gnb, false, &items);
+    n2msgreq = ngap_build_broadcast_session_areas_modification_request(&mbs_context->tmgi, &items, NULL);
+    amf_mbs_context_areas_in_gnb_free(&items);
+    if (!n2msgreq || ngap_send_to_gnb(gnb, n2msgreq, NGAP_NON_UE_SIGNALLING) != OGS_OK)
+        return OGS_ERROR;
+
+    amf_mbs_gnb_add_request(amf_mbs_context_find_involved_gnb(mbs_context, gnb),
+            AMF_MBS_REQUEST_MODIFICATION, AMF_MBS_OPERATION_RELEASE);
+    return OGS_OK;
+}
+
+/*
  * Releases the session in the nodes that leave the service area with \p plan. Nothing waits for their answers,
  * which go to the MB-SMF in a ContextStatusNotify request (amf_namf_handle_mbs_broadcast_area_release_response()).
  */
@@ -3267,13 +3316,11 @@ static void amf_mbs_context_release_leaving(amf_mbs_context_t *mbs_context, cons
 
     ogs_list_for_each(&amf_self()->gnb_list, gnb) {
         amf_mbs_gnb_t *leaving = NULL;
-        ogs_pkbuf_t *n2msgreq_copy = NULL;
 
         if (amf_namf_mbs_update_action(mbs_context, gnb, plan) != AMF_MBS_UPDATE_RELEASE)
             continue;
 
-        n2msgreq_copy = n2releasereq ? ogs_pkbuf_copy(n2releasereq) : NULL;
-        if (!n2msgreq_copy || ngap_send_to_gnb(gnb, n2msgreq_copy, NGAP_NON_UE_SIGNALLING) != OGS_OK) {
+        if (amf_mbs_context_release_in_gnb(mbs_context, gnb, n2releasereq) != OGS_OK) {
             ogs_error("MBS Broadcast [%s]: the Broadcast Session Release Request could not be sent to gNB %i",
                     mbs_context->mbs_context_ref, gnb->gnb_id);
             amf_mbs_context_gnb_not_reached(mbs_context, gnb);
@@ -3329,7 +3376,7 @@ int amf_namf_handle_mbs_broadcast_context_update(
     OpenAPI_context_update_req_data_t *ContextUpdateReqData = NULL;
 
     const char *mbs_context_ref = NULL;
-    amf_mbs_context_t *mbs_context = NULL;
+    amf_mbs_context_t *mbs_context = NULL, *other = NULL;
     ogs_pkbuf_t *n2mbssmbuf = NULL;
     ogs_pkbuf_t *n2msgreq = NULL;       /* the Modification Request, sent to the nodes that hold the session */
     ogs_pkbuf_t *n2setupreq = NULL;     /* the Setup Request, sent to the nodes that are to get the session */
@@ -3426,6 +3473,20 @@ int amf_namf_handle_mbs_broadcast_context_update(
         rv = OGS_ERROR;
         goto cleanup;
     }
+    has_service_area = ContextUpdateReqData->mbs_service_area ||
+        ContextUpdateReqData->mbs_service_area_info_list;
+
+    // [Implementation-defined] Jaime (UPV): an Area Session ID of another context of the session is refused, as nothing
+    // tells which of the two MB-SMFs has it
+    while (has_service_area && (other = amf_mbs_context_find_next_by_tmgi(&mbs_context->tmgi, other))) {
+        if (other == mbs_context || !amf_mbs_context_has_areas_of(other, ContextUpdateReqData->mbs_service_area_info_list))
+            continue;
+        ogs_error("MBS Broadcast ContextUpdate: context [%s] has the service area of another MB-SMF", other->mbs_context_ref);
+        ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, recvmsg, "Forbidden",
+            "Requested MBS Broadcast ContextUpdate failed, another context of the MBS session has the Area Session ID", NULL);
+        rv = OGS_ERROR;
+        goto cleanup;
+    }
     if (ContextUpdateReqData->notify_uri && !amf_namf_notify_uri_is_valid(ContextUpdateReqData->notify_uri)) {
         ogs_error("MBS Broadcast ContextUpdate: notifyUri [%s] cannot be used", ContextUpdateReqData->notify_uri);
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
@@ -3433,8 +3494,6 @@ int amf_namf_handle_mbs_broadcast_context_update(
         rv = OGS_ERROR;
         goto cleanup;
     }
-    has_service_area = ContextUpdateReqData->mbs_service_area ||
-        ContextUpdateReqData->mbs_service_area_info_list;
 
         // The service area this Update carries is parsed here and applied only once the request has been accepted
         // (see the apply below): an update that is refused leaves the service area as it was.
@@ -3588,9 +3647,17 @@ int amf_namf_handle_mbs_broadcast_context_update(
                 continue;
             }
         }
-        n2msgreq_copy = ogs_pkbuf_copy(action == AMF_MBS_UPDATE_SETUP ? n2setupreq : n2msgreq);
+        if (action == AMF_MBS_UPDATE_MODIFY && has_service_area && amf_mbs_context_shares_gnb(mbs_context, gnb)) {
+            // The node goes on with the Area Session IDs that it has for other contexts of the session
+            ogs_list_t items;
+
+            amf_mbs_context_areas_in_gnb(mbs_context, gnb, true, &items);
+            n2msgreq_copy = ngap_build_broadcast_session_areas_modification_request(&mbs_context->tmgi, &items, n2mbssmbuf);
+            amf_mbs_context_areas_in_gnb_free(&items);
+        } else
+            n2msgreq_copy = ogs_pkbuf_copy(action == AMF_MBS_UPDATE_SETUP ? n2setupreq : n2msgreq);
         if (!n2msgreq_copy) {
-            ogs_error("ogs_pkbuf_copy() failed");
+            ogs_error("MBS Broadcast ContextUpdate: no message for gNB %i", gnb->gnb_id);
             send_failed = true;
             amf_mbs_context_gnb_not_reached(mbs_context, gnb);
             continue;
@@ -3772,6 +3839,17 @@ void amf_namf_handle_mbs_broadcast_ran_response(amf_mbs_context_t *mbs_context, 
         return;
     }
 
+    // The gNB goes on with the other Area Session IDs of the session. Its transfer is about those: nothing for this MB-SMF.
+    if (operation == AMF_MBS_OPERATION_RELEASE) {
+        if (!success)
+            ogs_warn("MBS Broadcast [%s]: gNB %i did not release the Area Session IDs", mbs_context->mbs_context_ref, gnb->gnb_id);
+        if (involved->area_release_pending)
+            involved->area_release_pending = false;
+        else
+            amf_namf_send_mbs_broadcast_context_release_response(mbs_context, gnb, NULL);
+        return;
+    }
+
     // The answer to the Setup Request that restores the session in a gNB that restarted is not one of the answers a
     // ContextCreate or ContextUpdate waits for.
     if (operation == AMF_MBS_OPERATION_RESTORATION) {
@@ -3911,7 +3989,7 @@ void amf_namf_handle_mbs_broadcast_gnb_lost(amf_gnb_t *gnb)
         while (amf_mbs_context_find_by_index(index) && (request = ogs_list_first(&involved->request_list)) != NULL) {
             uint32_t operation;
 
-            if (request->operation == AMF_MBS_OPERATION_RESTORATION)
+            if (request->operation == AMF_MBS_OPERATION_RESTORATION || request->operation == AMF_MBS_OPERATION_RELEASE)
                 amf_mbs_gnb_take_answer(involved, request->type, &operation);
             else
                 amf_namf_handle_mbs_broadcast_ran_response(
@@ -4132,7 +4210,6 @@ static int amf_mbs_context_send_release(amf_mbs_context_t *mbs_context)
     ogs_pkbuf_t *n2msgreq = NULL;
     amf_mbs_gnb_t *involved = NULL;
     amf_gnb_t *gnb = NULL;
-    int gnb_rv = OGS_OK;
     int reached = 0;
 
     // NGAP BROADCAST SESSION RELEASE REQUEST message
@@ -4140,13 +4217,9 @@ static int amf_mbs_context_send_release(amf_mbs_context_t *mbs_context)
     if (!n2msgreq)
         ogs_error("The Broadcast Session Release Request could not be built");
 
-        // Each gNB gets its own copy and the shared template is freed once after the loop, for the ownership
-        // reason given in amf_namf_handle_mbs_broadcast_context_create()'s send loop above.
     ogs_list_for_each(&mbs_context->involved_gnb_list, involved) {
-        ogs_pkbuf_t *n2msgreq_copy = NULL;
-
         // What the gNB still has to answer of an earlier operation is of no use to a consumer that releases the session
-        amf_mbs_gnb_forget_requests(involved);
+        amf_mbs_gnb_replace_requests(involved);
 
         gnb = amf_gnb_find_by_id(involved->gnb_id);
         if (!gnb) {
@@ -4169,16 +4242,9 @@ static int amf_mbs_context_send_release(amf_mbs_context_t *mbs_context)
         // A request that cannot be built reaches none of the gNBs it was to be sent to (TS 29.518 V18.14.0 cl. 5.6.2.4:
         // "The AMF may send one or more Namf_MBSBroadcast_ContextStatusNotify request including an operationEvents
         // attribute to report the MB-SMF about failure to reach one or more NG-RANs.").
-        n2msgreq_copy = n2msgreq ? ogs_pkbuf_copy(n2msgreq) : NULL;
-        if (!n2msgreq_copy) {
-            ogs_error("The Broadcast Session Release Request for gNB %i could not be made", gnb->gnb_id);
-            amf_mbs_context_gnb_not_reached(mbs_context, gnb);
-            continue;
-        }
         ogs_debug("Sending N2 MBS Session Release to gNB %i", gnb->gnb_id);
-        gnb_rv = ngap_send_to_gnb(gnb, n2msgreq_copy, NGAP_NON_UE_SIGNALLING);
-        if (gnb_rv != OGS_OK) {
-            ogs_error("ngap_send_to_gnb() failed");
+        if (amf_mbs_context_release_in_gnb(mbs_context, gnb, n2msgreq) != OGS_OK) {
+            ogs_error("The Broadcast Session Release Request could not be sent to gNB %i", gnb->gnb_id);
             amf_mbs_context_gnb_not_reached(mbs_context, gnb);
             continue;
         }
@@ -4361,6 +4427,7 @@ static void amf_mbs_context_required_release_done(amf_mbs_context_t *mbs_context
  */
 void amf_namf_handle_mbs_broadcast_release_required(amf_mbs_context_t *mbs_context, amf_gnb_t *gnb)
 {
+    amf_mbs_context_t *other = NULL;
     amf_mbs_gnb_t *involved = NULL;
     ogs_pkbuf_t *n2msgreq = NULL;
 
@@ -4390,6 +4457,14 @@ void amf_namf_handle_mbs_broadcast_release_required(amf_mbs_context_t *mbs_conte
 
     involved->release_required = true;
 
+    // The node has already been sent the release of the session for another context
+    while ((other = amf_mbs_context_find_next_by_tmgi(&mbs_context->tmgi, other))) {
+        const amf_mbs_gnb_t *requested = other == mbs_context ? NULL : amf_mbs_context_find_involved_gnb(other, gnb);
+
+        if (requested && requested->release_required && !requested->released)
+            return;
+    }
+
     n2msgreq = ngap_build_broadcast_session_release_request(mbs_context);
     if (!n2msgreq || ngap_send_to_gnb(gnb, n2msgreq, NGAP_NON_UE_SIGNALLING) != OGS_OK) {
         // No release response will come: the NG-RAN has asked for the release and counts as released.
@@ -4417,7 +4492,7 @@ bool amf_namf_handle_mbs_broadcast_area_release_response(amf_mbs_context_t *mbs_
     ogs_assert(gnb);
 
     involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
-    if (!involved || !involved->area_release_pending)
+    if (!involved || !involved->area_release_pending || amf_mbs_gnb_releases_areas(involved))
         return false;
 
     involved->area_release_pending = false;
@@ -4454,6 +4529,37 @@ bool amf_namf_handle_mbs_broadcast_required_release_response(amf_mbs_context_t *
     involved->released = true;
     amf_mbs_context_required_release_done(mbs_context, gnb, transfer);
     return true;
+}
+
+void amf_namf_handle_mbs_broadcast_release_response(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, const OCTET_STRING_t *transfer)
+{
+    amf_mbs_context_t *mbs_context = NULL, *next = NULL;
+    amf_mbs_gnb_t *involved = NULL;
+    bool required = false;
+
+    ogs_assert(gnb);
+    ogs_assert(tmgi);
+
+    // The release that the node asked for is that of every context of the session
+    for (mbs_context = amf_mbs_context_find_by_tmgi(tmgi); mbs_context; mbs_context = next) {
+        next = amf_mbs_context_find_next_by_tmgi(tmgi, mbs_context);
+        if (amf_namf_handle_mbs_broadcast_required_release_response(mbs_context, gnb, transfer))
+            required = true;
+    }
+    if (required)
+        return;
+
+    while ((mbs_context = amf_mbs_context_find_next_by_tmgi(tmgi, mbs_context))) {
+        if (amf_namf_handle_mbs_broadcast_area_release_response(mbs_context, gnb, transfer))
+            return;
+        involved = amf_mbs_context_find_involved_gnb(mbs_context, gnb);
+        if (mbs_context->release_pending && involved && involved->release_sent && !amf_mbs_gnb_releases_areas(involved)) {
+            amf_namf_send_mbs_broadcast_context_release_response(mbs_context, gnb, transfer);
+            return;
+        }
+    }
+
+    ogs_warn("BROADCAST SESSION RELEASE RESPONSE of gNB %i: no MBS context waits for it", gnb->gnb_id);
 }
 
 /* A request on /mbs-contexts of Namf_MBSBroadcast, routed by its target resource and method. TS 29.518 V19.8.0
@@ -5220,6 +5326,46 @@ void amf_namf_send_transport_failure(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi, NGA
     ogs_pkbuf_free(transfer);
 }
 
+/*
+ * The context of the session that a Broadcast Transport Request Transfer is for.
+ * [Implementation-defined] Jaime (UPV): when several MB-SMFs have a context of a location dependent session, that with the
+ * first Area Session ID of the transfer, though it is transparent to the AMF: nothing else in the message tells them apart.
+ */
+static amf_mbs_context_t *context_of_transport_request(const ogs_tmgi_t *tmgi, const uint8_t *buf, size_t len)
+{
+    amf_mbs_context_t *first = amf_mbs_context_find_by_tmgi(tmgi), *mbs_context = NULL, *found = NULL;
+    NGAP_BroadcastTransportRequestTransfer_t transfer;
+    NGAP_MBS_SessionTNLInfoNGRAN_t *info = NULL;
+    ogs_pkbuf_t *pkbuf = NULL;
+
+    if (!first || !amf_mbs_context_find_next_by_tmgi(tmgi, first))
+        return first;
+    if (!len)
+        return NULL;
+
+    pkbuf = ogs_pkbuf_alloc(NULL, len);
+    ogs_assert(pkbuf);
+    ogs_pkbuf_put_data(pkbuf, buf, len);
+    memset(&transfer, 0, sizeof(transfer));
+    if (ogs_asn_decode(&asn_DEF_NGAP_BroadcastTransportRequestTransfer, &transfer, sizeof(transfer), pkbuf) == OGS_OK)
+        info = transfer.mBS_SessionTNLInfoNGRAN;
+    if (info && info->present == NGAP_MBS_SessionTNLInfoNGRAN_PR_locationdependent &&
+            info->choice.locationdependent && info->choice.locationdependent->list.count > 0) {
+        const NGAP_MBS_SessionTNLInfoNGRANItem_t *tunnel = info->choice.locationdependent->list.array[0];
+        amf_mbs_area_item_t *item = NULL;
+
+        for (mbs_context = first; mbs_context && !found;
+                mbs_context = amf_mbs_context_find_next_by_tmgi(tmgi, mbs_context))
+            ogs_list_for_each(&mbs_context->area_items, item)
+                if (item->area_session_id == tunnel->mBS_AreaSessionID)
+                    found = mbs_context;
+    }
+    ogs_asn_free(&asn_DEF_NGAP_BroadcastTransportRequestTransfer, &transfer);
+    ogs_pkbuf_free(pkbuf);
+
+    return found;
+}
+
 void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_tmgi_t *tmgi,
         const uint8_t *transfer, size_t transfer_len)
 {
@@ -5229,7 +5375,7 @@ void amf_namf_handle_mbs_broadcast_transport_request(amf_gnb_t *gnb, const ogs_t
     ogs_assert(tmgi);
     ogs_assert(transfer);
 
-    mbs_context = amf_mbs_context_find_by_tmgi(tmgi);
+    mbs_context = context_of_transport_request(tmgi, transfer, transfer_len);
     if (!mbs_context) {
         /* TS 38.413 V18.8.0 clause 8.17.5.3: "In case the shared NG-U transport cannot be setup successfully, the AMF
          * shall respond with the BROADCAST SESSION TRANSPORT FAILURE message to the NG-RAN node with an appropriate
