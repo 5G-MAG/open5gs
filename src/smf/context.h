@@ -1135,6 +1135,7 @@ typedef struct smf_mbs_sess_s {
 
     // Multicast specific
     OpenAPI_mbs_session_activity_status_e activity_status;
+    OpenAPI_mbs_security_context_t *mbs_security_context;   /* NULL: the session is not protected (mbs-security.h) */
     bool inactive_by_traffic;               /* INACTIVE for want of MBS data: the MB-UPF buffers it and reports it */
     ogs_time_t inactivity_reported_at;      /* the last report of inactivity of the MB-UPF */
     const char *state;

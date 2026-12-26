@@ -23,6 +23,7 @@
 #include "mbs-update.h"
 #include "mbs-nrf.h"
 #include "nmbsmf-handler.h"
+#include "mbs-security.h"
 
 /* ---- the models the Update modifies ---- */
 
@@ -373,7 +374,7 @@ bool smf_mbs_sess_select_fsa_ids(smf_mbs_sess_t *mbs_sess)
 bool smf_mbs_update_path_is_modifiable(const char *path)
 {
     static const char *const attributes[] = { "/mbsServiceArea", "/mbsServInfo", "/mbsFsaIdList", "/contactPcfInd",
-        "/nrRedCapUeInfo" };
+        "/nrRedCapUeInfo", "/mbsSecurityContext" };
 
     return smf_mbs_path_is_in(path, attributes, OGS_ARRAY_SIZE(attributes));
 }
@@ -425,6 +426,7 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
     OpenAPI_mbs_service_info_t *api_serv_info = NULL;
     ogs_mbs_service_area_t *area = NULL, *reduced = NULL;
     ogs_list_t new_flows;
+    OpenAPI_mbs_security_context_t *security_context = NULL;
     char **fsa_ids = NULL;
     int num_fsa_ids = 0, i;
     bool has_contact_pcf_ind = false, contact_pcf_ind = false;
@@ -463,6 +465,9 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         if (array)
             cJSON_AddItemToObject(doc, "mbsFsaIdList", array);
     }
+    if (mbs_sess->mbs_security_context)
+        cJSON_AddItemToObject(doc, "mbsSecurityContext",
+                OpenAPI_mbs_security_context_convertToJSON(mbs_sess->mbs_security_context));
     if (mbs_sess->has_contact_pcf_ind)
         cJSON_AddItemToObject(doc, "contactPcfInd", cJSON_CreateBool(mbs_sess->contact_pcf_ind));
     if (mbs_sess->nr_red_cap_ue_info != SMF_MBS_NR_RED_CAP_NONE) {
@@ -597,6 +602,19 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
         }
     }
 
+    member = cJSON_GetObjectItemCaseSensitive(doc, "mbsSecurityContext");
+    if (member && !cJSON_IsNull(member)) {
+        const char *fault = "[mbsSecurityContext] is not a security context";
+
+        security_context = OpenAPI_mbs_security_context_parseFromJSON(member);
+        if (!security_context || !smf_mbs_security_context_is_valid(security_context, &fault)) {
+            if (detail)
+                *detail = fault;
+            result = SMF_MBS_UPDATE_ERROR_INPUT_PARAMETERS;
+            goto done;
+        }
+    }
+
     member = cJSON_GetObjectItemCaseSensitive(doc, "contactPcfInd");
     if (member && !cJSON_IsNull(member)) {
         if (!cJSON_IsBool(member)) {
@@ -711,6 +729,7 @@ smf_mbs_update_result_e smf_mbs_sess_update_check(smf_mbs_sess_t *mbs_sess, Open
     mbs_sess->has_contact_pcf_ind = has_contact_pcf_ind;
     mbs_sess->contact_pcf_ind = contact_pcf_ind;
     mbs_sess->nr_red_cap_ue_info = nr_red_cap;
+    update->security_changed = smf_mbs_sess_set_security_context(mbs_sess, security_context);
     if (update->area_changed)
         smf_mbs_nrf_sessions_changed();
 
@@ -727,6 +746,8 @@ done:
         ogs_free(area_json);
     if (serv_info_json)
         ogs_free(serv_info_json);
+    if (security_context)
+        OpenAPI_mbs_security_context_free(security_context);
     if (fsa_ids)
         ogs_free(fsa_ids);
     if (doc)

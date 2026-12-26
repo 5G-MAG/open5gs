@@ -222,6 +222,7 @@ static OpenAPI_context_status_event_report_t *build_report(smf_mbs_sess_t *mbs_s
     OpenAPI_mbs_service_area_t *area = NULL;
     OpenAPI_list_t *area_info_list = NULL;
     OpenAPI_multicast_transport_address_change_info_t *transport = NULL;
+    OpenAPI_mbs_security_context_t *security_context = NULL;
 
     switch (type) {
     case OpenAPI_context_status_event_type_QOS_INFO:
@@ -248,6 +249,11 @@ static OpenAPI_context_status_event_report_t *build_report(smf_mbs_sess_t *mbs_s
         transport = OpenAPI_multicast_transport_address_change_info_create(ogs_sbi_build_ssm(&mbs_sess->ll_ssm),
                 mbs_sess->c_teid, mbs_sess->location_dependent, mbs_sess->area_session_id);
         break;
+    case OpenAPI_context_status_event_type_SECURITY_INFO:
+        if (!mbs_sess->mbs_security_context)
+            return NULL;
+        security_context = OpenAPI_mbs_security_context_copy(NULL, mbs_sess->mbs_security_context);
+        break;
     case OpenAPI_context_status_event_type_SESSION_RELEASE:
         break;
     default:
@@ -255,7 +261,7 @@ static OpenAPI_context_status_event_report_t *build_report(smf_mbs_sess_t *mbs_s
     }
 
     return OpenAPI_context_status_event_report_create(type, ogs_sbi_gmtime_string(ogs_time_now()), qos_info, status, false,
-            area, area_info_list, transport, NULL);
+            area, area_info_list, transport, security_context);
 }
 
 static void notified(uint32_t subsc_id, ogs_sbi_message_t *message, const char *location)

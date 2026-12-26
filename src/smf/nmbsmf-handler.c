@@ -26,6 +26,7 @@
 #include "ngap-build.h"
 #include "nmbsmf-handler.h"
 #include "mbs-activity.h"
+#include "mbs-security.h"
 #include "n4mb-handler.h"
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
@@ -974,6 +975,22 @@ bool smf_nmbsmf_handle_mbs_session_create(
         }
     }
 
+    /* TS 29.532 V19.3.0 clause 5.3.2.2.1 lists it for a multicast MBS session: "if security protection is applied, the
+     * multicast session security context containing MBS Service Key (MSK), MBS Traffic Key (MTK) and the corresponding key
+     * IDs." */
+    if (CreateReqData->mbs_session->mbs_security_context) {
+        const char *fault = "[mbsSecurityContext] is for a multicast MBS session";
+
+        if (ogs_strcasecmp(service_type, "MULTICAST") != 0 ||
+                !smf_mbs_security_context_is_valid(CreateReqData->mbs_session->mbs_security_context, &fault)) {
+            ogs_error("MBS Session Create: %s", fault);
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Error input parameters", fault,
+                NMBSMF_MBSSESSION_ERROR_INPUT_PARAMETERS);
+            rv = OGS_ERROR;
+            goto cleanup;
+        }
+    }
+
     /* No S-NSSAI to use (TS 29.518 table 6.5.6.2.2-1 NOTE 2): SYSTEM_FAILURE (TS 29.500 table 5.2.7.2-1) */
     if (!CreateReqData->mbs_session->snssai && !smf_mbs_default_s_nssai()) {
         ogs_error("MBS Session Create: no [snssai] in the request and no S-NSSAI in smf.info");
@@ -1394,6 +1411,10 @@ bool smf_nmbsmf_handle_mbs_session_create(
     if (is_multicast_service) {
         mbs_sess->activity_status = CreateReqData->mbs_session->activity_status ?
             CreateReqData->mbs_session->activity_status : OpenAPI_mbs_session_activity_status_ACTIVE;
+        if (CreateReqData->mbs_session->mbs_security_context)
+            smf_mbs_sess_set_security_context(mbs_sess, CreateReqData->mbs_session->mbs_security_context);
+        else
+            smf_mbs_sess_share_security_context(mbs_sess);
     }
 
         // MBS QoS Flow information supplied by the AF is read here: TS 29.571
@@ -1757,7 +1778,8 @@ static void activity_status_apply(smf_mbs_sess_t *mbs_sess, OpenAPI_list_t *patc
 static void update_propagate(smf_mbs_sess_t *mbs_sess, smf_mbs_update_t *update)
 {
     /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Session Context Update" */
-    if (update->area_changed || update->service_info_changed || update->contact_pcf_ind_changed || update->n2_info_changed)
+    if (update->area_changed || update->service_info_changed || update->contact_pcf_ind_changed || update->n2_info_changed ||
+            update->security_changed)
         smf_mbs_chf_session_event(mbs_sess, SMF_MBS_CHF_TRIGGER_CONTEXT_UPDATE);
 
     /* TS 23.247 V18.8.0 cl. 7.1.1.6 steps 5-6: "MB-SMF may need to update MB-UPF, e.g. if new MBS QoS Flow is to be
@@ -1942,6 +1964,13 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
         /* The attributes TS 29.532 V18.6.0 cl. 5.3.2.3.1 lets a consumer modify for a broadcast session (the
          * MBS service area, the MBS service information, the list of MBS FSA IDs) and contactPcfInd are applied
          * together, below. */
+        if (!strncmp(patch_item->path, "/mbsSecurityContext", strlen("/mbsSecurityContext")) &&
+                strcmp(mbs_sess->service_type, "MULTICAST")) {
+            ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, message, "Update forbidden",
+                    "Requested MBS Session Update failed, mbsSecurityContext can only be updated for multicast services",
+                    "MODIFICATION_NOT_ALLOWED");
+            return false;
+        }
         if (smf_mbs_update_path_is_modifiable(patch_item->path)) {
             has_modifications = true;
             continue;
@@ -1973,10 +2002,6 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
         CASE("/extMbsServiceArea")
         CASE("/extMbsServiceArea/geographicAreaList")
         CASE("/extMbsServiceArea/civicAddressList")
-        /* [Not implemented] Jaime (UPV): the security context of a multicast MBS session, which TS 29.532 V19.3.0 clause
-         * 5.3.2.3.1 lets an Update modify: this MB-SMF keeps none. */
-        CASE("/mbsSecurityContext")
-        CASE("/mbsSecurityContext/keyList")
             ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_IMPLEMENTED, message, "Update not implemented",
                     "Requested MBS Session Update failed, update for requested field path is not implemented", NULL);
             return false;

@@ -5490,6 +5490,9 @@ static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
     if (smf_mbs_sess->mbs_session_id.nid)
         ogs_free(smf_mbs_sess->mbs_session_id.nid);
 
+    if (smf_mbs_sess->mbs_security_context)
+        OpenAPI_mbs_security_context_free(smf_mbs_sess->mbs_security_context);
+
     if (smf_mbs_sess->upf_n3mb_addr)
         ogs_freeaddrinfo(smf_mbs_sess->upf_n3mb_addr);
 

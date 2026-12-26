@@ -380,6 +380,109 @@ static void test_location_dependent_session(void)
     CHECK(receive_request("DELETE", uri, NULL, NULL) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
 }
 
+/* TS 23.247 V19.3.0 clause 6.13: "The MB-SMF provides the security context in the Nmbsmf_MBSSession_ContextStatusSubscribe
+ * response message and in the Nmbsmf_MBSSession_ContextStatusNotify request message." */
+static void test_security_context(void)
+{
+#define SESSION(service_type, context) "{\"mbsSession\":{\"serviceType\":\"" service_type "\",\"tmgiAllocReq\":true," \
+    "\"mbsServiceArea\":{\"taiList\":[" TAI("000001") "]},\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1," \
+    "\"mbsQoSReq\":{\"5qi\":9}}}},\"mbsSecurityContext\":" context "}}"
+#define KEY_1 "{\"keyDomainId\":\"AQEB\",\"mskId\":\"AQEBAQ==\",\"msk\":\"AQEBAQEBAQEBAQEBAQEBAQ==\",\"mtkId\":\"CQk=\"," \
+    "\"mtk\":\"CQkJCQkJCQkJCQkJCQkJCQ==\",\"mskLifetime\":\"2030-01-01T00:00:00Z\"}"
+#define KEY_2 "{\"keyDomainId\":\"AQEB\",\"mskId\":\"AgICAg==\",\"msk\":\"AgICAgICAgICAgICAgICAg==\"}"
+#define KEY_LIST "reportList.0.mbsSecurityContext.keyList."
+    static const char *const refused[] = {
+        "{\"keyList\":{}}",
+        "{\"keyList\":{\"a\":{\"keyDomainId\":\"AQEB\",\"mskId\":\"AQEBAQ==\"}}}",                    /* no MSK */
+        "{\"keyList\":{\"a\":{\"keyDomainId\":\"AQEB\",\"mskId\":\"AQEB\",\"msk\":\"AQEBAQEBAQEBAQEBAQEBAQ==\"}}}",         /* 3 octets */
+        "{\"keyList\":{\"a\":{\"keyDomainId\":\"AQEB\",\"mskId\":\"AQEBAQ==\",\"msk\":\"AQEBAQEBAQEBAQEBAQEB\"}}}",     /* 15 octets */
+        "{\"keyList\":{\"a\":{\"keyDomainId\":\"AQEB\",\"mskId\":\"AQEBAQ==\",\"msk\":\"AQEBAQEBAQEBAQEBAQEBAQ==\",\"mtkId\":\"AQE=\"}}}",
+        "{\"keyList\":{\"012345678901234567890123456789012\":" KEY_1 "}}",
+    };
+    char uri[128] = "", session[128] = "", service_id[8] = "", items[512];
+    cJSON *json = NULL;
+    size_t i;
+
+    CHECK(receive_request("POST", MBS_SESSIONS, SESSION("BROADCAST", "{\"keyList\":{\"a\":" KEY_1 "}}"), NULL) ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(num_of_pfcp_sent == 0);
+    receive_request("POST", MBS_SESSIONS, SESSION("MULTICAST", "{\"keyList\":{\"a\":" KEY_1 "}}"), NULL);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_CREATED && answer.location);
+    if (!answer.location)
+        return;
+    ogs_cpystrn(session, strstr(answer.location, MBS_SESSIONS), sizeof(session));
+    json = answer_json();
+    ogs_cpystrn(service_id, jpath(json, "mbsSession.mbsSessionId.tmgi.mbsServiceId")->valuestring, sizeof(service_id));
+    cJSON_Delete(json);
+
+    CHECK(subscribe(service_id, "{\"eventType\":\"SECURITY_INFO\",\"immediateReportInd\":true,\"reportingMode\":"
+                "\"CONTINUOUS\"}", "", uri, sizeof(uri)) == OGS_SBI_HTTP_STATUS_CREATED);
+    json = answer_json();
+    CHECK(jstr_is(json, "reportList.0.eventType", "SECURITY_INFO"));
+    CHECK(jstr_is(json, KEY_LIST "a.keyDomainId", "AQEB") && jstr_is(json, KEY_LIST "a.mskId", "AQEBAQ=="));
+    CHECK(jstr_is(json, KEY_LIST "a.msk", "AQEBAQEBAQEBAQEBAQEBAQ==") && jstr_is(json, KEY_LIST "a.mtk", "CQkJCQkJCQkJCQkJCQkJCQ=="));
+    CHECK(jstr_is(json, KEY_LIST "a.mskLifetime", "2030-01-01T00:00:00Z"));
+    cJSON_Delete(json);
+    forget_sent();
+
+    for (i = 0; i < OGS_ARRAY_SIZE(refused); i++) {
+        ogs_snprintf(items, sizeof(items), "[{\"op\":\"replace\",\"path\":\"/mbsSecurityContext\",\"value\":%s}]", refused[i]);
+        CHECK(patch(session, items) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    }
+    CHECK(num_of_notifications() == 0);
+
+    /* a new MSK; the same again is no change */
+    CHECK(patch(session, "[{\"op\":\"replace\",\"path\":\"/mbsSecurityContext/keyList/a\",\"value\":" KEY_2 "}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    json = take_notification();
+    CHECK(cJSON_GetArraySize(jpath(json, "reportList")) == 1);
+    CHECK(jstr_is(json, KEY_LIST "a.msk", "AgICAgICAgICAgICAgICAg==") && !jpath(json, KEY_LIST "a.mtk"));
+    cJSON_Delete(json);
+    CHECK(patch(session, "[{\"op\":\"replace\",\"path\":\"/mbsSecurityContext\",\"value\":{\"keyList\":{\"a\":" KEY_2
+                "}}}]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(num_of_notifications() == 0);
+    receive_request("DELETE", session, NULL, NULL);
+    mb_upf_accept_all();
+    forget_sent();
+}
+
+/* The keys are of the MBS session: a part created without them has those that the other part was given */
+static void test_security_of_a_location_dependent_session(void)
+{
+#define PART "{\"mbsSession\":{\"serviceType\":\"MULTICAST\",\"locationDependent\":true,\"mbsSessionId\":{\"tmgi\":{" \
+    "\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},\"mbsServiceArea\":{\"taiList\":[{\"plmnId\":{" \
+    "\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"00000%d\"}]}%s}}"
+    static const char *const context[] = { ",\"mbsSecurityContext\":{\"keyList\":{\"a\":" KEY_1 "}}", "" };
+    char service_id[8] = "", part[2][128], uri[128] = "", body[1024];
+    cJSON *json = NULL;
+    int i;
+
+    CHECK(receive_request("POST", "/nmbsmf-tmgi/v1/tmgi", "{\"tmgiNumber\":1}", NULL) == OGS_SBI_HTTP_STATUS_OK);
+    json = answer_json();
+    ogs_assert(jpath(json, "tmgiList.0.mbsServiceId"));
+    ogs_cpystrn(service_id, jpath(json, "tmgiList.0.mbsServiceId")->valuestring, sizeof(service_id));
+    cJSON_Delete(json);
+    for (i = 0; i < 2; i++) {
+        ogs_snprintf(body, sizeof(body), PART, service_id, i + 1, context[i]);
+        receive_request("POST", MBS_SESSIONS, body, NULL);
+        mb_upf_accept_all();
+        CHECK(answer.status == OGS_SBI_HTTP_STATUS_CREATED);
+        ogs_assert(answer.location);
+        ogs_cpystrn(part[i], strstr(answer.location, MBS_SESSIONS), sizeof(part[i]));
+    }
+    receive_request("DELETE", part[0], NULL, NULL);
+    mb_upf_accept_all();
+    CHECK(subscribe(service_id, "{\"eventType\":\"SECURITY_INFO\",\"immediateReportInd\":true,\"reportingMode\":"
+                "\"CONTINUOUS\"}", "", uri, sizeof(uri)) == OGS_SBI_HTTP_STATUS_CREATED);
+    json = answer_json();
+    CHECK(jstr_is(json, KEY_LIST "a.mskId", "AQEBAQ=="));
+    cJSON_Delete(json);
+    receive_request("DELETE", part[1], NULL, NULL);
+    mb_upf_accept_all();
+    forget_sent();
+}
+
 /* TS 29.500 V19.6.0 clause 6.10.9.1: the notification goes to the Location of the redirection. That of a 308 Permanent
  * Redirect is the notification URI from then on. */
 static void test_the_consumer_redirects(void)
@@ -443,6 +546,8 @@ int main(void)
     test_subscription_is_modified_and_deleted();
     test_subscription_expires();
     test_location_dependent_session();
+    test_security_context();
+    test_security_of_a_location_dependent_session();
     test_the_consumer_redirects();
     test_a_status_subscriber_redirects();
 
