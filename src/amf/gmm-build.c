@@ -26,7 +26,8 @@
 
 static uint16_t get_pdu_session_status(amf_ue_t *amf_ue);
 static uint16_t get_pdu_session_reactivation_result(amf_ue_t *amf_ue);
-static void build_mbsr_tai_list(ogs_nas_5gs_tracking_area_identity_list_t *tai_list, amf_ue_t *amf_ue);
+static void build_mbsr(ogs_nas_5gs_tracking_area_identity_list_t *tai_list,
+        ogs_nas_feature_authorization_indication_t *feature_authorization_indication, amf_ue_t *amf_ue);
 
 ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
 {
@@ -100,14 +101,10 @@ ogs_pkbuf_t *gmm_build_registration_accept(amf_ue_t *amf_ue)
             served_tai_index < OGS_MAX_NUM_OF_SUPPORTED_TA);
 
     if (amf_ue->mbsr.registered) {
-        build_mbsr_tai_list(&registration_accept->tai_list, amf_ue);
-
         /* TS 24.501 V19.8.0 clause 5.5.1.2.4: "the AMF shall include the Feature authorization indication IE in the
          * REGISTRATION ACCEPT message", for an authorized MBSR and for one that is not */
         registration_accept->presencemask |= OGS_NAS_5GS_REGISTRATION_ACCEPT_FEATURE_AUTHORIZATION_INDICATION_PRESENT;
-        registration_accept->feature_authorization_indication.length = 1;
-        registration_accept->feature_authorization_indication.mbsrai =
-            amf_ue->mbsr.authorized ? OGS_NAS_MBSR_AUTHORIZED : OGS_NAS_MBSR_NOT_AUTHORIZED;
+        build_mbsr(&registration_accept->tai_list, &registration_accept->feature_authorization_indication, amf_ue);
     } else {
         ogs_assert(OGS_OK ==
             ogs_nas_5gs_tai_list_build(&registration_accept->tai_list,
@@ -631,6 +628,14 @@ ogs_pkbuf_t *gmm_build_configuration_update_command(
         mobile_identity->buffer = &mobile_identity_guti;
     }
 
+    if (param->mbsr) {
+        configuration_update_command->presencemask |=
+            OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND_TAI_LIST_PRESENT |
+            OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND_FEATURE_AUTHORIZATION_INDICATION_PRESENT;
+        build_mbsr(&configuration_update_command->tai_list,
+                &configuration_update_command->feature_authorization_indication, amf_ue);
+    }
+
     return nas_5gs_security_encode(amf_ue, &message);
 }
 
@@ -768,7 +773,8 @@ static uint16_t get_pdu_session_reactivation_result(amf_ue_t *amf_ue)
 }
 
 /* The Registration Area of an MBSR is not always one of the lists of the configuration */
-static void build_mbsr_tai_list(ogs_nas_5gs_tracking_area_identity_list_t *tai_list, amf_ue_t *amf_ue)
+static void build_mbsr(ogs_nas_5gs_tracking_area_identity_list_t *tai_list,
+        ogs_nas_feature_authorization_indication_t *feature_authorization_indication, amf_ue_t *amf_ue)
 {
     ogs_5gs_tai_t tai[AMF_MAX_NUM_OF_RA_TAI];
     ogs_5gs_tai2_list_t list;
@@ -780,4 +786,8 @@ static void build_mbsr_tai_list(ogs_nas_5gs_tracking_area_identity_list_t *tai_l
     list.num = num;
     memcpy(list.tai, tai, num * sizeof(tai[0]));
     ogs_assert(OGS_OK == ogs_nas_5gs_tai_list_build(tai_list, NULL, NULL, &list));
+
+    feature_authorization_indication->length = 1;
+    feature_authorization_indication->mbsrai =
+        amf_ue->mbsr.authorized ? OGS_NAS_MBSR_AUTHORIZED : OGS_NAS_MBSR_NOT_AUTHORIZED;
 }

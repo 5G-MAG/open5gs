@@ -74,6 +74,8 @@ const char *amf_event_get_name(amf_event_t *e)
         return "AMF_EVENT_MBS_TIMER";
     case AMF_EVENT_EVTS_TIMER:
         return "AMF_EVENT_EVTS_TIMER";
+    case AMF_EVENT_MBSR_TIMER:
+        return "AMF_EVENT_MBSR_TIMER";
 
     default:
         break;

@@ -17,6 +17,8 @@
 #include "ngap-build.h"
 #include "ngap-handler.h"
 #include "gmm-handler.h"
+#include "namf-handler.h"
+#include "gmm-build.h"
 #include "metrics.h"
 
 static int checks, failures;
@@ -112,6 +114,33 @@ bool __wrap_ogs_sbi_send_request_to_client(
     return true;
 }
 
+/* A request on a recorded stream: the status of its answer */
+static struct {
+    ogs_sbi_stream_common_t common;
+} test_stream;
+static ogs_sbi_server_t test_server;
+static ogs_sbi_server_actions_t test_server_actions;
+static int test_status;
+
+static bool test_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    test_status = response->status;
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static ogs_sbi_stream_t *test_stream_init(void)
+{
+    memset(&test_server_actions, 0, sizeof(test_server_actions));
+    test_server_actions.send_response = test_send_response;
+    memset(&test_server, 0, sizeof(test_server));
+    test_server.actions = &test_server_actions;
+    memset(&test_stream, 0, sizeof(test_stream));
+    test_stream.common.server = &test_server;
+    test_status = 0;
+    return (ogs_sbi_stream_t *)&test_stream;
+}
+
 /* === What the AMF sends === */
 
 static ogs_pkbuf_t *sent_to_gnb(amf_gnb_t *gnb)
@@ -142,6 +171,9 @@ static mbsr_state_e told_to_the_ue(const ogs_pkbuf_t *pkbuf)
 }
 
 /* The procedure of the one message sent since the last call, and what it says; -1 if there is not one */
+static uint8_t last_sent[2048];
+static size_t last_sent_len;
+
 static int sent(amf_gnb_t *gnb, mbsr_state_e *node, mbsr_state_e *ue)
 {
     ogs_pkbuf_t *pkbuf = sent_to_gnb(gnb), *other = sent_to_gnb(gnb);
@@ -152,6 +184,8 @@ static int sent(amf_gnb_t *gnb, mbsr_state_e *node, mbsr_state_e *ue)
     if (pkbuf && !other) {
         *node = told_to_the_node(pkbuf);
         *ue = told_to_the_ue(pkbuf);
+        last_sent_len = ogs_min(pkbuf->len, sizeof(last_sent));
+        memcpy(last_sent, pkbuf->data, last_sent_len);
         if (ogs_ngap_decode(&pdu, pkbuf) == OGS_OK) {
             if (pdu.present == NGAP_NGAP_PDU_PR_initiatingMessage)
                 procedure = pdu.choice.initiatingMessage->procedureCode;
@@ -167,6 +201,23 @@ static int sent(amf_gnb_t *gnb, mbsr_state_e *node, mbsr_state_e *ue)
         other = sent_to_gnb(gnb);
     }
     return procedure;
+}
+
+/* The DEREGISTRATION REQUEST of the only message sent to the gNB: 1 with re-registration required, 0 without it; or -1 */
+static int deregistration_sent(amf_gnb_t *gnb, ogs_nas_5gmm_cause_t *cause)
+{
+    static const uint8_t request[] = { 0x7e, 0x00, OGS_NAS_5GS_DEREGISTRATION_REQUEST_TO_UE };
+    mbsr_state_e node, ue;
+    uint8_t *message = NULL;
+
+    *cause = 0;
+    if (sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_DownlinkNASTransport)
+        message = memmem(last_sent, last_sent_len, request, sizeof(request));
+    if (!message || message + 4 > last_sent + last_sent_len)
+        return -1;
+    if (message + 6 <= last_sent + last_sent_len && message[4] == 0x58)
+        *cause = message[5];
+    return (message[3] & 0x04) != 0;
 }
 
 /* === Registration of a UE === */
@@ -345,6 +396,18 @@ static amf_ue_t *add_registered_ue(amf_gnb_t *gnb, uint32_t tac, bool mobile_iab
 
     CHECK(nas_5gs_send_registration_accept(amf_ue) == OGS_OK);
     CHECK(sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_InitialContextSetup);
+    return amf_ue;
+}
+
+/* And that has ended its registration */
+static amf_ue_t *add_mbsr(amf_gnb_t *gnb, uint32_t tac, const char *subscription)
+{
+    amf_ue_t *amf_ue = add_registered_ue(gnb, tac, true, subscription);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+    CLEAR_AMF_UE_TIMER(amf_ue->t3550);
+    ran_ue->initial_context_setup_request_sent = ran_ue->initial_context_setup_response_received = true;
+    OGS_FSM_TRAN(&amf_ue->sm, gmm_state_registered);
     return amf_ue;
 }
 
@@ -543,6 +606,291 @@ static void test_time_restrictions(void)
     }
 }
 
+/* === Change of the authorization === */
+
+/* A Data Change Notification of the UDM; its answer */
+static int subscription_changes(const char *change)
+{
+    char text[2048];
+    ogs_sbi_message_t message;
+    cJSON *json;
+
+    snprintf(text, sizeof(text), "{\"notifyItems\":[{\"resourceId\":\"" TEST_SUPI "/am-data\",\"changes\":[%s]}]}",
+            change);
+    json = cJSON_Parse(text);
+    ogs_assert(json);
+    memset(&message, 0, sizeof(message));
+    message.ModificationNotification = OpenAPI_modification_notification_parseFromJSON(json);
+    ogs_assert(message.ModificationNotification);
+    cJSON_Delete(json);
+    amf_namf_callback_handle_sdm_data_change_notify(test_stream_init(), &message);
+    OpenAPI_modification_notification_free(message.ModificationNotification);
+    return test_status;
+}
+
+#define REPLACE(__path, __value) "{\"op\":\"REPLACE\",\"path\":\"" __path "\",\"newValue\":" __value "}"
+#define MBSR "/mbsrOperationAllowed"
+
+/* The time passes: \p ms, at most, until something is sent to the gNB */
+static void wait_timers(amf_gnb_t *gnb, int ms)
+{
+    for (; ms > 0 && !ogs_list_first(&gnb->sctp.write_queue); ms -= 10) {
+        amf_event_t *e = NULL;
+
+        ogs_msleep(10);
+        ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+        while (ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK && e) {
+            if (e->h.id == AMF_EVENT_MBSR_TIMER)
+                amf_mbsr_timer_expired(amf_ue_find_by_id(e->amf_ue_id));
+            ogs_event_free(e);
+            e = NULL;
+        }
+    }
+}
+
+/* What the UE and its node are told in a CONFIGURATION UPDATE COMMAND, that the UE completes */
+static bool command_sent(amf_ue_t *amf_ue, amf_gnb_t *gnb, mbsr_state_e told)
+{
+    static const uint8_t command[] = { 0x7e, 0x00, OGS_NAS_5GS_CONFIGURATION_UPDATE_COMMAND, 0xd1 };
+    mbsr_state_e node, ue;
+    bool good = sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_DownlinkNASTransport && node == told && ue == told &&
+        memmem(last_sent, last_sent_len, command, sizeof(command)) && amf_ue->t3555.pkbuf;
+
+    CLEAR_AMF_UE_TIMER(amf_ue->t3555);
+    return good;
+}
+
+/* TS 23.501 V19.9.0 clause 5.35A.4: "When the MBSR authorization state changes for a registered MBSR node (either
+ * authorized, or not authorized), the AMF of the MBSR (IAB-UE) updates the MBSR (IAB-UE) and the NG-RAN accordingly." */
+static void test_change_is_told_with_a_command(amf_gnb_t *gnb)
+{
+    /* the TAI list of TACs 1 and 2, and that of TAC 1 */
+    static const uint8_t two_tacs[] = { 0x54, 0x0d, 0x41, 0x99, 0xf9, 0x07, 0, 0, 1, 0x99, 0xf9, 0x07, 0, 0, 2 };
+    static const uint8_t one_tac[] = { 0x54, 0x07, 0x40, 0x99, 0xf9, 0x07, 0, 0, 1 };
+    amf_ue_t *amf_ue = add_mbsr(gnb, 1, ALLOWED);
+
+    /* no change, or not of the MBSR */
+    CHECK(subscription_changes(REPLACE(MBSR, ALLOWED)) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(subscription_changes(REPLACE("/rfspIndex", "3")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(subscription_changes(REPLACE(MBSR "Other", "3")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+
+    CHECK(subscription_changes("{\"op\":\"REMOVE\",\"path\":\"" MBSR "\"}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(command_sent(amf_ue, gnb, MBSR_NOT_AUTHORIZED));
+    /* the whole data, where the UE-AMBR changes too: that is told first */
+    CHECK(subscription_changes(REPLACE("", "{\"mbsrOperationAllowed\":" ALLOWED "}")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    ogs_pkbuf_free(sent_to_gnb(gnb));
+    CHECK(command_sent(amf_ue, gnb, MBSR_AUTHORIZED));
+    /* an attribute */
+    CHECK(subscription_changes(REPLACE(MBSR "/mbsrOperationAllowedInd", "false")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(command_sent(amf_ue, gnb, MBSR_NOT_AUTHORIZED));
+
+    /* the same authorization in another Registration Area */
+    CHECK(subscription_changes(REPLACE(MBSR, ALLOWED)) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(command_sent(amf_ue, gnb, MBSR_AUTHORIZED));
+    CHECK(subscription_changes(REPLACE(MBSR, ALLOWED_IN_TAC_1_AND_2)) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(command_sent(amf_ue, gnb, MBSR_AUTHORIZED));
+    CHECK(memmem(last_sent, last_sent_len, two_tacs, sizeof(two_tacs)));
+    CHECK(subscription_changes(REPLACE(MBSR "/mbsrLocationInfo", "{\"mbsrLocation\":["
+                    "{\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"},\"tac\":\"000001\"}]}")) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(command_sent(amf_ue, gnb, MBSR_AUTHORIZED));
+    CHECK(memmem(last_sent, last_sent_len, one_tac, sizeof(one_tac)));
+
+    /* what cannot be applied */
+    CHECK(subscription_changes(REPLACE(MBSR "/mbsrLocationInfo/mbsrLocation/0", "{}")) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(subscription_changes(REPLACE(MBSR, "3")) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(subscription_changes("{\"op\":\"REPLACE\",\"path\":\"" MBSR "\"}") == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    remove_ue(amf_ue);
+
+    /* nothing for another UE */
+    amf_ue = add_registered_ue(gnb, 1, false, ALLOWED);
+    OGS_FSM_TRAN(&amf_ue->sm, gmm_state_registered);
+    CHECK(subscription_changes("{\"op\":\"REMOVE\",\"path\":\"" MBSR "\"}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    remove_ue(amf_ue);
+}
+
+static void test_change_waits_for_the_ue(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_mbsr(gnb, 1, ALLOWED);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    gmm_configuration_update_command_param_t param;
+    mbsr_state_e node, ue;
+
+    /* another command has no answer yet */
+    memset(&param, 0, sizeof(param));
+    param.acknowledgement_requested = param.nitz = 1;
+    CHECK(nas_5gs_send_configuration_update_command(amf_ue, &param) == OGS_OK);
+    CHECK(sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_DownlinkNASTransport && node == MBSR_NONE);
+    CHECK(subscription_changes("{\"op\":\"REMOVE\",\"path\":\"" MBSR "\"}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    CLEAR_AMF_UE_TIMER(amf_ue->t3555);
+    wait_timers(gnb, 2000);
+    CHECK(command_sent(amf_ue, gnb, MBSR_NOT_AUTHORIZED));
+
+    /* in CM-IDLE until its next service request */
+    amf_ue_deassociate_ran_ue(amf_ue, ran_ue);
+    CHECK(subscription_changes(REPLACE(MBSR, ALLOWED)) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    wait_timers(gnb, 50);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    amf_ue_associate_ran_ue(amf_ue, ran_ue);
+    CHECK(nas_5gs_send_service_accept(amf_ue) == OGS_OK);
+    ogs_pkbuf_free(sent_to_gnb(gnb));
+    CHECK(command_sent(amf_ue, gnb, MBSR_AUTHORIZED));
+
+    remove_ue(amf_ue);
+    /* with the context gone the timer has nobody */
+    amf_mbsr_timer_expired(NULL);
+}
+
+static void test_change_with_a_time_restriction(amf_gnb_t *gnb)
+{
+    char text[512];
+    char *start = ogs_sbi_gmtime_string(ogs_time_now() + ogs_time_from_msec(400));
+    char *end = ogs_sbi_gmtime_string(ogs_time_now() + ogs_time_from_msec(900));
+    amf_ue_t *amf_ue = NULL;
+
+    snprintf(text, sizeof(text), "{\"mbsrOperationAllowedInd\":true,\"mbsrTimeInfo\":{\"mbsrTimeWindow\":["
+            "{\"startTime\":\"%s\",\"endTime\":\"%s\"}]}}", start, end);
+    amf_ue = add_mbsr(gnb, 1, text);
+    CHECK(!amf_ue->mbsr.authorized);
+    wait_timers(gnb, 2000);
+    CHECK(ogs_time_now() >= time_of(start));
+    CHECK(command_sent(amf_ue, gnb, MBSR_AUTHORIZED));
+    wait_timers(gnb, 2000);
+    CHECK(ogs_time_now() >= time_of(end));
+    CHECK(command_sent(amf_ue, gnb, MBSR_NOT_AUTHORIZED));
+    remove_ue(amf_ue);
+    ogs_free(start);
+    ogs_free(end);
+}
+
+static void release_request(amf_gnb_t *gnb, ran_ue_t *ran_ue, NGAP_Cause_PR group, long value)
+{
+    NGAP_NGAP_PDU_t pdu;
+    NGAP_UEContextReleaseRequest_t *message = CALLOC(1, sizeof(*message));
+    NGAP_UEContextReleaseRequest_IEs_t *ie[3];
+    int i;
+
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
+    pdu.choice.initiatingMessage = CALLOC(1, sizeof(*pdu.choice.initiatingMessage));
+    ogs_assert(message && pdu.choice.initiatingMessage);
+    pdu.choice.initiatingMessage->procedureCode = NGAP_ProcedureCode_id_UEContextReleaseRequest;
+    pdu.choice.initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_UEContextReleaseRequest;
+    pdu.choice.initiatingMessage->value.choice.UEContextReleaseRequest = message;
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_UEContextReleaseRequest);
+    ogs_assert(message->protocolIEs);
+    for (i = 0; i < 3; i++) {
+        ie[i] = CALLOC(1, sizeof(*ie[i]));
+        ogs_assert(ie[i]);
+        ASN_SEQUENCE_ADD(message->protocolIEs, ie[i]);
+    }
+    ie[0]->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie[0]->value.present = NGAP_UEContextReleaseRequest_IEs__value_PR_AMF_UE_NGAP_ID;
+    ie[0]->value.choice.AMF_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_AMF_UE_NGAP_ID_t));
+    asn_uint642INTEGER(ie[0]->value.choice.AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+    ie[1]->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
+    ie[1]->value.present = NGAP_UEContextReleaseRequest_IEs__value_PR_RAN_UE_NGAP_ID;
+    ie[1]->value.choice.RAN_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_RAN_UE_NGAP_ID_t));
+    *ie[1]->value.choice.RAN_UE_NGAP_ID = ran_ue->ran_ue_ngap_id;
+    ie[2]->id = NGAP_ProtocolIE_ID_id_Cause;
+    ie[2]->value.present = NGAP_UEContextReleaseRequest_IEs__value_PR_Cause;
+    ie[2]->value.choice.Cause = CALLOC(1, sizeof(NGAP_Cause_t));
+    ie[2]->value.choice.Cause->present = group;
+    if (group == NGAP_Cause_PR_nas)
+        ie[2]->value.choice.Cause->choice.nas = value;
+    else
+        ie[2]->value.choice.Cause->choice.radioNetwork = value;
+
+    ngap_handle_ue_context_release_request(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+/* TS 23.501 V19.9.0 clause 5.35A.4: "the AMF sends the UE Context Modification message to NG-RAN with the authorization
+ * indication as not authorized", and deregisters the MBSR when the node has moved its UEs or when time runs out */
+static void test_change_is_told_with_a_deregistration(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_mbsr(gnb, 1, ALLOWED);
+    mbsr_state_e node, ue;
+    ogs_nas_5gmm_cause_t cause;
+
+    amf_self()->mbsr.deregister_to_update = true;
+
+    CHECK(subscription_changes("{\"op\":\"REMOVE\",\"path\":\"" MBSR "\"}") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_UEContextModification);
+    CHECK(node == MBSR_NOT_AUTHORIZED && ue == MBSR_NONE);
+    /* nothing else goes ahead of the node */
+    CHECK(subscription_changes(REPLACE(MBSR, ALLOWED)) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    release_request(gnb, ran_ue_find_by_id(amf_ue->ran_ue_id), NGAP_Cause_PR_nas,
+            NGAP_CauseNas_mobile_IAB_not_authorized);
+    CHECK(deregistration_sent(gnb, &cause) == 1 && cause == 0);
+    CLEAR_AMF_UE_TIMER(amf_ue->t3522);
+    wait_timers(gnb, 1200);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    remove_ue(amf_ue);
+
+    /* the node does not answer */
+    amf_self()->mbsr.release_time = 1;
+    amf_ue = add_mbsr(gnb, 1, ALLOWED);
+    CHECK(subscription_changes(REPLACE(MBSR, "{}")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_UEContextModification && node == MBSR_NOT_AUTHORIZED);
+    wait_timers(gnb, 500);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    wait_timers(gnb, 1500);
+    CHECK(deregistration_sent(gnb, &cause) == 1 && cause == 0);
+    CLEAR_AMF_UE_TIMER(amf_ue->t3522);
+    remove_ue(amf_ue);
+
+    /* one that becomes authorized has no UEs: at once */
+    amf_ue = add_mbsr(gnb, 1, NULL);
+    CHECK(subscription_changes(REPLACE(MBSR, ALLOWED)) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(deregistration_sent(gnb, &cause) == 1 && cause == 0);
+    CLEAR_AMF_UE_TIMER(amf_ue->t3522);
+    remove_ue(amf_ue);
+    amf_self()->mbsr.deregister_to_update = false;
+
+    /* one that cannot stay as a UE does not register again */
+    amf_self()->mbsr.reject_unauthorized = true;
+    amf_ue = add_mbsr(gnb, 1, ALLOWED);
+    CHECK(subscription_changes(REPLACE(MBSR, "{}")) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_UEContextModification && node == MBSR_NOT_AUTHORIZED);
+    release_request(gnb, ran_ue_find_by_id(amf_ue->ran_ue_id), NGAP_Cause_PR_nas,
+            NGAP_CauseNas_mobile_IAB_not_authorized);
+    CHECK(deregistration_sent(gnb, &cause) == 0 && cause == OGS_5GMM_CAUSE_PLMN_NOT_ALLOWED);
+    CLEAR_AMF_UE_TIMER(amf_ue->t3522);
+    remove_ue(amf_ue);
+    amf_self()->mbsr.reject_unauthorized = false;
+}
+
+/* Any deregistration of the network does the same */
+static void test_deregistration_of_the_udm_waits_for_the_node(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_mbsr(gnb, 1, ALLOWED);
+    mbsr_state_e node, ue;
+    ogs_nas_5gmm_cause_t cause;
+
+    amf_sbi_send_network_initiated_deregistration(
+            amf_ue, OpenAPI_deregistration_reason_SUBSCRIPTION_WITHDRAWN, OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED);
+    CHECK(sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_UEContextModification && node == MBSR_NOT_AUTHORIZED);
+    release_request(gnb, ran_ue_find_by_id(amf_ue->ran_ue_id), NGAP_Cause_PR_nas,
+            NGAP_CauseNas_mobile_IAB_not_authorized);
+    CHECK(deregistration_sent(gnb, &cause) == 0 && cause == OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED);
+    CLEAR_AMF_UE_TIMER(amf_ue->t3522);
+    remove_ue(amf_ue);
+
+    /* one that is not authorized, at once */
+    amf_ue = add_mbsr(gnb, 1, NULL);
+    amf_sbi_send_network_initiated_deregistration(
+            amf_ue, OpenAPI_deregistration_reason_SUBSCRIPTION_WITHDRAWN, OGS_5GMM_CAUSE_5GS_SERVICES_NOT_ALLOWED);
+    CHECK(deregistration_sent(gnb, &cause) == 0);
+    CLEAR_AMF_UE_TIMER(amf_ue->t3522);
+    remove_ue(amf_ue);
+}
+
 static amf_gnb_t *add_gnb(uint16_t port)
 {
     ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
@@ -582,6 +930,11 @@ int main(void)
     test_registration_tells_the_authorization(gnb);
     test_registration_is_rejected_if_configured(gnb);
     test_time_restrictions();
+    test_change_is_told_with_a_command(gnb);
+    test_change_waits_for_the_ue(gnb);
+    test_change_with_a_time_restriction(gnb);
+    test_change_is_told_with_a_deregistration(gnb);
+    test_deregistration_of_the_udm_waits_for_the_node(gnb);
 
     amf_gnb_remove(gnb);
     amf_context_final();

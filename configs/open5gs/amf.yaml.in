@@ -340,6 +340,12 @@ amf:
 #    subscription: mbsrOperationAllowed, with the locations and the times where it applies
 #    supported: the AMF tells the NG-RAN that it supports the mobile IAB (default: false)
 #    unauthorized: `accept` registers one that is not authorized as a UE, and `reject` does not (default: accept)
+#    update: how a registered one is told that its authorization has changed, with a `command`, the UE Configuration
+#      Update, or with a `deregistration`, after which it registers again (default: command)
+#    release_time: seconds, from 1 to 3600, that the NG-RAN has to move the UEs of an authorized one before the AMF
+#      deregisters it (default: 10)
 #  mbsr:
 #    supported: true
 #    unauthorized: accept
+#    update: command
+#    release_time: 10

@@ -26,6 +26,7 @@
 #include "namf-handler.h"
 #include "namf-evts.h"
 #include "namf-oam.h"
+#include "mbsr.h"
 #include "nsmf-handler.h"
 #include "nnssf-handler.h"
 #include "nas-security.h"
@@ -1256,6 +1257,10 @@ void amf_state_operational(ogs_fsm_t *s, amf_event_t *e)
 
     case AMF_EVENT_EVTS_TIMER:
         amf_evts_timer_expired(e->evts_subscription_id);
+        break;
+
+    case AMF_EVENT_MBSR_TIMER:
+        amf_mbsr_timer_expired(amf_ue_find_by_id(e->amf_ue_id));
         break;
 
     default:

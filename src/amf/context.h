@@ -150,6 +150,9 @@ typedef struct amf_context_s {
     struct {
         bool        supported;              /* told to the NG-RAN nodes; false unless configured */
         bool        reject_unauthorized;    /* the PLMN does not let one that is not authorized register, as a UE */
+        bool        deregister_to_update;   /* a new authorization is told with a deregistration, or else in a command */
+#define AMF_MBSR_DEFAULT_RELEASE_TIME 10
+        int         release_time;           /* for the NG-RAN node to move the UEs of an MBSR, in seconds */
     } mbsr;
 
     /* Generator for unique identification */
@@ -646,6 +649,14 @@ struct amf_ue_s {
         OpenAPI_mbsr_operation_allowed_t *subscription; /* or NULL */
         bool registered;            /* with the mobile IAB-indication, in an AMF that supports it */
         bool authorized;            /* as last told to the UE and to the NG-RAN */
+        ogs_5gs_tai_t ra[OGS_MAX_NUM_OF_TAI];   /* and its Registration Area */
+        int num_of_ra;
+        ogs_timer_t *timer;         /* of the next check or, with a deregistration pending, of this */
+        struct {
+            bool pending;           /* the NG-RAN node moves the UEs of the MBSR first */
+            OpenAPI_deregistration_reason_e reason;
+            ogs_nas_5gmm_cause_t gmm_cause;
+        } deregistration;
     } mbsr;
 
     uint64_t        am_policy_control_features; /* SBI Features */

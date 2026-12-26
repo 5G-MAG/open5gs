@@ -52,6 +52,7 @@ typedef enum {
 
     AMF_EVENT_MBS_TIMER,
     AMF_EVENT_EVTS_TIMER,
+    AMF_EVENT_MBSR_TIMER,
 
     MAX_NUM_OF_AMF_EVENT,
 

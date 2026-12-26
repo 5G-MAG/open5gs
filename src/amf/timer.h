@@ -48,6 +48,7 @@ typedef enum {
     AMF_TIMER_MBS_TRANSFER,
 
     AMF_TIMER_EVTS,
+    AMF_TIMER_MBSR,
 
     MAX_NUM_OF_AMF_TIMER,
 
@@ -82,6 +83,7 @@ void amf_timer_mbs_reestablish_expire(void *data);
 void amf_timer_mbs_group_paging_expire(void *data);
 void amf_timer_mbs_transfer_expire(void *data);
 void amf_timer_evts_expire(void *data);
+void amf_timer_mbsr_expire(void *data);
 
 #ifdef __cplusplus
 }

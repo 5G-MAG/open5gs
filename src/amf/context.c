@@ -647,6 +647,8 @@ void amf_context_init(void)
     ogs_pool_assert_if_has_duplicate(&m_tmsi_pool);
 #endif
 
+    self.mbsr.release_time = AMF_MBSR_DEFAULT_RELEASE_TIME;
+
     ogs_list_init(&self.gnb_list);
     ogs_list_init(&self.amf_ue_list);
 
@@ -874,10 +876,28 @@ static int parse_mbsr(ogs_yaml_iter_t *parent)
             self.mbsr.supported = ogs_yaml_iter_bool(&iter);
         } else if (!strcmp(key, "unauthorized")) {
             if (!v || (strcmp(v, "accept") && strcmp(v, "reject"))) {
-                ogs_error("Invalid amf.mbsr.unauthorized `%s` in '%s': `accept` or `reject`", v ? v : "", ogs_app()->file);
+                ogs_error("Invalid amf.mbsr.unauthorized `%s` in '%s': `accept` or `reject`",
+                        v ? v : "", ogs_app()->file);
                 return OGS_ERROR;
             }
             self.mbsr.reject_unauthorized = !strcmp(v, "reject");
+        } else if (!strcmp(key, "update")) {
+            if (!v || (strcmp(v, "command") && strcmp(v, "deregistration"))) {
+                ogs_error("Invalid amf.mbsr.update `%s` in '%s': `command` or `deregistration`",
+                        v ? v : "", ogs_app()->file);
+                return OGS_ERROR;
+            }
+            self.mbsr.deregister_to_update = !strcmp(v, "deregistration");
+        } else if (!strcmp(key, "release_time")) {
+            char *end = NULL;
+            long seconds = v ? strtol(v, &end, 10) : 0;
+
+            if (!v || end == v || *end || seconds < 1 || seconds > 3600) {
+                ogs_error("Invalid amf.mbsr.release_time `%s` in '%s': from 1 to 3600 seconds",
+                        v ? v : "", ogs_app()->file);
+                return OGS_ERROR;
+            }
+            self.mbsr.release_time = seconds;
         } else
             ogs_warn("unknown key `%s`", key);
     }
@@ -2468,6 +2488,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
         OpenAPI_qmc_config_info_free(amf_ue->qmc_config_info);
     if (amf_ue->mbsr.subscription)
         OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.subscription);
+    if (amf_ue->mbsr.timer)
+        ogs_timer_delete(amf_ue->mbsr.timer);
 
     /* Remove all session context */
     amf_sess_remove_all(amf_ue);

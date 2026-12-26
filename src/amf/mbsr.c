@@ -19,6 +19,9 @@
 
 
 #include "mbsr.h"
+#include "nas-path.h"
+#include "ngap-path.h"
+#include "sbi-path.h"
 
 /* === Subscription === */
 
@@ -245,11 +248,20 @@ static int utc_offset(const char *date_time)
 
 /* === Registration === */
 
+static int registration_area(amf_ue_t *amf_ue, ogs_5gs_tai_t *tai);
+static void told(amf_ue_t *amf_ue, bool authorized);
+static void start_timer(amf_ue_t *amf_ue, ogs_time_t duration);
+static void wait_for_a_change(amf_ue_t *amf_ue, ogs_time_t now, ogs_time_t change);
+
 void amf_mbsr_registering(amf_ue_t *amf_ue, bool mobile_iab)
 {
     ogs_assert(amf_ue);
 
     amf_ue->mbsr.registered = mobile_iab && amf_self()->mbsr.supported;
+    if (amf_ue->nas.registration.value == OGS_NAS_5GS_REGISTRATION_TYPE_INITIAL && amf_ue->mbsr.timer) {
+        ogs_timer_stop(amf_ue->mbsr.timer);
+        amf_ue->mbsr.deregistration.pending = false;
+    }
 }
 
 bool amf_mbsr_registration_refused(amf_ue_t *amf_ue)
@@ -262,12 +274,18 @@ bool amf_mbsr_registration_refused(amf_ue_t *amf_ue)
 
 void amf_mbsr_authorize(amf_ue_t *amf_ue)
 {
+    ogs_time_t now = ogs_time_now(), change = 0;
+
     ogs_assert(amf_ue);
 
     if (!amf_ue->mbsr.registered)
         return;
-    amf_ue->mbsr.authorized = amf_mbsr_allowed(amf_ue->mbsr.subscription, &amf_ue->nr_tai, ogs_time_now(), NULL);
-    ogs_info("[%s] %s to operate as MBSR", amf_ue->supi, amf_ue->mbsr.authorized ? "Authorized" : "Not authorized");
+    if (amf_ue->mbsr.deregistration.pending) {
+        told(amf_ue, false);
+        return;
+    }
+    told(amf_ue, amf_mbsr_allowed(amf_ue->mbsr.subscription, &amf_ue->nr_tai, now, &change));
+    wait_for_a_change(amf_ue, now, change);
 }
 
 /*
@@ -298,4 +316,267 @@ int amf_mbsr_registration_area(amf_ue_t *amf_ue, ogs_5gs_tai_t *tai, int num)
         left = 1;
     }
     return left;
+}
+
+/* Of the MBSR: it has up to OGS_MAX_NUM_OF_TAI */
+static int registration_area(amf_ue_t *amf_ue, ogs_5gs_tai_t *tai)
+{
+    ogs_5gs_tai_t all[AMF_MAX_NUM_OF_RA_TAI];
+    int num = amf_registration_area_tai(amf_ue, all, AMF_MAX_NUM_OF_RA_TAI);
+
+    ogs_assert(num <= OGS_MAX_NUM_OF_TAI);
+    memcpy(tai, all, num * sizeof(all[0]));
+    return num;
+}
+
+/* What the message that is being built tells the MBSR and its NG-RAN node */
+static void told(amf_ue_t *amf_ue, bool authorized)
+{
+    amf_ue->mbsr.authorized = authorized;
+    amf_ue->mbsr.num_of_ra = registration_area(amf_ue, amf_ue->mbsr.ra);
+    ogs_info("[%s] %s to operate as MBSR", amf_ue->supi, authorized ? "Authorized" : "Not authorized");
+}
+
+/* The event of the timer is handled out of it, with the id of the UE context */
+static void start_timer(amf_ue_t *amf_ue, ogs_time_t duration)
+{
+    if (!amf_ue->mbsr.timer)
+        amf_ue->mbsr.timer = ogs_timer_add(
+                ogs_app()->timer_mgr, amf_timer_mbsr_expire, OGS_UINT_TO_POINTER(amf_ue->id));
+    if (!amf_ue->mbsr.timer) {
+        ogs_error("[%s] No timer for the authorization of the MBSR", amf_ue->supi);
+        return;
+    }
+    ogs_timer_start(amf_ue->mbsr.timer, duration);
+}
+
+/* \p change is 0 if no time restriction starts or ends. It is looked at each hour: the clock may be set meanwhile. */
+static void wait_for_a_change(amf_ue_t *amf_ue, ogs_time_t now, ogs_time_t change)
+{
+    if (change)
+        start_timer(amf_ue, ogs_max(ogs_time_from_msec(1), ogs_min(change - now, ogs_time_from_sec(3600))));
+    else if (amf_ue->mbsr.timer)
+        ogs_timer_stop(amf_ue->mbsr.timer);
+}
+
+/* === Change of the authorization of a registered MBSR === */
+
+/* Until the procedure that the UE has under way ends */
+#define RETRY_TIME ogs_time_from_sec(1)
+
+static bool is_busy(amf_ue_t *amf_ue);
+static void deregister(amf_ue_t *amf_ue);
+
+/*
+ * TS 23.501 V19.9.0 clause 5.35A.4: "Based on the operator configuration, the AMF may use either Deregistration (with
+ * re-registration required indication) or the UE Configuration Update procedure to inform the MBSR regarding the updated
+ * authorization status".
+ */
+void amf_mbsr_check(amf_ue_t *amf_ue)
+{
+    gmm_configuration_update_command_param_t param;
+    ogs_5gs_tai_t ra[OGS_MAX_NUM_OF_TAI];
+    ogs_time_t now = ogs_time_now(), change = 0;
+    bool authorized;
+    int r, num;
+
+    ogs_assert(amf_ue);
+
+    if (!amf_ue->mbsr.registered || amf_ue->mbsr.deregistration.pending)
+        return;
+    if (is_busy(amf_ue)) {
+        start_timer(amf_ue, RETRY_TIME);
+        return;
+    }
+    /* TS 23.502 V19.10.0 clause 4.2.4.2: "If a UE is in CM-IDLE, the AMF can wait until the UE is in CM-CONNECTED
+     * state". A registration or a service request of it ends here again. */
+    if (!OGS_FSM_CHECK(&amf_ue->sm, gmm_state_registered) || !CM_CONNECTED(amf_ue))
+        return;
+
+    authorized = amf_mbsr_allowed(amf_ue->mbsr.subscription, &amf_ue->nr_tai, now, &change);
+    if (authorized != amf_ue->mbsr.authorized) {
+        if (!authorized && amf_self()->mbsr.reject_unauthorized) {
+            amf_sbi_send_network_initiated_deregistration(
+                    amf_ue, OpenAPI_deregistration_reason_NULL, AMF_MBSR_REJECT_CAUSE);
+            return;
+        }
+        if (amf_self()->mbsr.deregister_to_update) {
+            amf_sbi_send_network_initiated_deregistration(
+                    amf_ue, OpenAPI_deregistration_reason_REREGISTRATION_REQUIRED, 0);
+            return;
+        }
+    }
+
+    num = registration_area(amf_ue, ra);
+    if (authorized != amf_ue->mbsr.authorized || num != amf_ue->mbsr.num_of_ra ||
+            memcmp(ra, amf_ue->mbsr.ra, num * sizeof(ra[0]))) {
+        told(amf_ue, authorized);
+        memset(&param, 0, sizeof(param));
+        /* TS 24.501 V19.8.0 clause 5.4.4.2: "Acknowledgement shall be requested for all parameters except when only NITZ
+         * information is included." */
+        param.acknowledgement_requested = 1;
+        param.mbsr = 1;
+        r = nas_5gs_send_configuration_update_command(amf_ue, &param);
+        ogs_expect(r == OGS_OK);
+    }
+    wait_for_a_change(amf_ue, now, change);
+}
+
+static bool is_busy(amf_ue_t *amf_ue)
+{
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+
+    return OGS_FSM_CHECK(&amf_ue->sm, gmm_state_authentication) ||
+        OGS_FSM_CHECK(&amf_ue->sm, gmm_state_security_mode) ||
+        OGS_FSM_CHECK(&amf_ue->sm, gmm_state_initial_context_setup) ||
+        (ran_ue && (amf_ue->t3555.pkbuf || ran_ue_find_by_id(ran_ue->target_ue_id) ||
+            (ran_ue->initial_context_setup_request_sent && !ran_ue->initial_context_setup_response_received)));
+}
+
+/* The path of a change is "", the whole data, or that of mbsrOperationAllowed or of one of its attributes */
+int amf_mbsr_apply_change(amf_ue_t *amf_ue, const OpenAPI_change_item_t *change, bool *changed)
+{
+    static const char own_path[] = "/mbsrOperationAllowed";
+    OpenAPI_mbsr_operation_allowed_t *subscription = NULL;
+    const char *attribute = NULL;
+    char *text = NULL;
+    cJSON *json = NULL;
+    bool removed;
+
+    ogs_assert(amf_ue);
+    ogs_assert(change);
+    ogs_assert(changed);
+
+    if (!change->path)
+        return OGS_OK;
+    if (change->path[0]) {
+        if (strncmp(change->path, own_path, strlen(own_path)))
+            return OGS_OK;
+        attribute = change->path + strlen(own_path);
+        if (*attribute && *attribute != '/')
+            return OGS_OK;
+        attribute = *attribute ? attribute + 1 : NULL;
+    }
+
+    removed = change->op == OpenAPI_change_type__REMOVE;
+    if (!removed) {
+        if ((change->op != OpenAPI_change_type_ADD && change->op != OpenAPI_change_type_REPLACE) ||
+                !change->new_value || !change->new_value->json) {
+            /* the changes of the whole data are of all of its attributes */
+            if (!change->path[0])
+                return OGS_OK;
+            goto fail;
+        }
+        json = change->new_value->json;
+        if (!change->path[0])
+            json = cJSON_GetObjectItemCaseSensitive(json, own_path + 1);
+    }
+
+    if (attribute) {
+        cJSON *value = json;
+
+        if (!amf_ue->mbsr.subscription || !*attribute || strchr(attribute, '/'))
+            goto fail;
+        json = OpenAPI_mbsr_operation_allowed_convertToJSON(amf_ue->mbsr.subscription);
+        ogs_assert(json);
+        cJSON_DeleteItemFromObjectCaseSensitive(json, attribute);
+        if (!removed)
+            cJSON_AddItemToObject(json, attribute, cJSON_Duplicate(value, true));
+        /* only the text gives a value to the booleans that the model reads */
+        text = cJSON_PrintUnformatted(json);
+        ogs_assert(text);
+        cJSON_Delete(json);
+        json = cJSON_Parse(text);
+        cJSON_free(text);
+        subscription = OpenAPI_mbsr_operation_allowed_parseFromJSON(json);
+        cJSON_Delete(json);
+        if (!subscription)
+            goto fail;
+    } else if (json && !cJSON_IsNull(json)) {
+        if (!cJSON_IsObject(json))
+            goto fail;
+        subscription = OpenAPI_mbsr_operation_allowed_parseFromJSON(json);
+        if (!subscription)
+            goto fail;
+    }
+
+    if (subscription || amf_ue->mbsr.subscription)
+        *changed = true;
+    if (amf_ue->mbsr.subscription)
+        OpenAPI_mbsr_operation_allowed_free(amf_ue->mbsr.subscription);
+    amf_ue->mbsr.subscription = subscription;
+    return OGS_OK;
+
+fail:
+    ogs_error("[%s] Cannot apply the change of %s", amf_ue->supi, change->path);
+    return OGS_ERROR;
+}
+
+void amf_mbsr_timer_expired(amf_ue_t *amf_ue)
+{
+    if (!amf_ue)
+        return;
+    if (!amf_ue->mbsr.deregistration.pending) {
+        amf_mbsr_check(amf_ue);
+    } else if (OGS_FSM_CHECK(&amf_ue->sm, gmm_state_registered)) {
+        ogs_warn("[%s] The NG-RAN node has not released the MBSR", amf_ue->supi);
+        deregister(amf_ue);
+    } else {
+        amf_ue->mbsr.deregistration.pending = false;
+    }
+}
+
+/* === Deregistration of an authorized MBSR === */
+
+/*
+ * TS 23.501 V19.9.0 clause 5.35A.4: "If the Network-initiated Deregistration procedure is triggered for MBSR (IAB-UE)
+ * that is registered with authorization to act as MBSR, the AMF sends the UE Context Modification message to the NG-RAN
+ * (i.e. the IAB-donor gNB) and updates the NG-RAN with the authorization indication as not authorized." The
+ * deregistration follows the UE CONTEXT RELEASE REQUEST of the node or the timer.
+ */
+bool amf_mbsr_deregistering(amf_ue_t *amf_ue, OpenAPI_deregistration_reason_e reason, ogs_nas_5gmm_cause_t gmm_cause)
+{
+    int r;
+
+    ogs_assert(amf_ue);
+
+    if (amf_ue->mbsr.registered && amf_ue->mbsr.authorized && CM_CONNECTED(amf_ue)) {
+        amf_ue->mbsr.authorized = false;
+        r = ngap_send_ue_context_modification_mobile_iab(amf_ue);
+        ogs_expect(r == OGS_OK);
+        start_timer(amf_ue, ogs_time_from_sec(amf_self()->mbsr.release_time));
+        /* without a timer it cannot wait */
+        amf_ue->mbsr.deregistration.pending = amf_ue->mbsr.timer != NULL;
+    }
+    if (amf_ue->mbsr.deregistration.pending) {
+        /* the last reason counts */
+        amf_ue->mbsr.deregistration.reason = reason;
+        amf_ue->mbsr.deregistration.gmm_cause = gmm_cause;
+        return true;
+    }
+
+    if (amf_ue->mbsr.timer)
+        ogs_timer_stop(amf_ue->mbsr.timer);
+    amf_ue->mbsr.registered = false;
+    return false;
+}
+
+bool amf_mbsr_released_by_the_node(amf_ue_t *amf_ue, const NGAP_Cause_t *cause)
+{
+    ogs_assert(amf_ue);
+    ogs_assert(cause);
+
+    if (!amf_ue->mbsr.deregistration.pending || cause->present != NGAP_Cause_PR_nas ||
+            cause->choice.nas != NGAP_CauseNas_mobile_IAB_not_authorized)
+        return false;
+    deregister(amf_ue);
+    return true;
+}
+
+/* The deregistration that waited for the node */
+static void deregister(amf_ue_t *amf_ue)
+{
+    amf_ue->mbsr.deregistration.pending = false;
+    amf_sbi_send_network_initiated_deregistration(
+            amf_ue, amf_ue->mbsr.deregistration.reason, amf_ue->mbsr.deregistration.gmm_cause);
 }

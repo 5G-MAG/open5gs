@@ -325,6 +325,7 @@ int nas_5gs_send_service_accept(amf_ue_t *amf_ue)
     }
 
     mbs_reachability_notify(amf_ue);
+    amf_mbsr_check(amf_ue);
 
     return rv;
 }
@@ -617,7 +618,7 @@ int nas_5gs_send_configuration_update_command(
 {
     int rv;
     ran_ue_t *ran_ue = NULL;
-    ogs_pkbuf_t *gmmbuf = NULL;
+    ogs_pkbuf_t *gmmbuf = NULL, *ngapbuf = NULL;
 
     if (!amf_ue) {
         ogs_error("UE(amf-ue) context has already been removed");
@@ -669,7 +670,17 @@ int nas_5gs_send_configuration_update_command(
 
     amf_metrics_inst_global_inc(AMF_METR_GLOB_CTR_MM_CONF_UPDATE);
 
-    rv = nas_5gs_send_to_downlink_nas_transport(ran_ue, amf_ue, gmmbuf);
+    if (param && param->mbsr) {
+        /* TS 23.501 V19.9.0 clause 5.35A.4: "by including this information in the DOWNLINK NAS TRANSPORT message" */
+        ngapbuf = ngap_build_downlink_nas_transport(ran_ue, amf_ue, gmmbuf, false, false, true);
+        if (!ngapbuf) {
+            ogs_error("ngap_build_downlink_nas_transport() failed");
+            return OGS_ERROR;
+        }
+        rv = nas_5gs_send_to_gnb(amf_ue, ngapbuf);
+    } else {
+        rv = nas_5gs_send_to_downlink_nas_transport(ran_ue, amf_ue, gmmbuf);
+    }
     ogs_expect(rv == OGS_OK);
 
     return rv;

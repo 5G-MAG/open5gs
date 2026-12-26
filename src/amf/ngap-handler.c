@@ -24,6 +24,7 @@
 #include "namf-handler.h"
 #include "namf-evts.h"
 #include "location-reporting.h"
+#include "mbsr.h"
 
 static bool maximum_number_of_gnbs_is_reached(void)
 {
@@ -1883,7 +1884,7 @@ void ngap_handle_ue_context_release_request(
                 NGAP_UE_CTX_REL_NG_HANDOVER_FAILURE, 0);
         ogs_expect(r == OGS_OK);
         ogs_assert(r != OGS_ERROR);
-    } else {
+    } else if (!amf_mbsr_released_by_the_node(amf_ue, Cause)) {
         int xact_count = amf_sess_xact_count(amf_ue);
 
         ran_ue->deactivation.group = Cause->present;

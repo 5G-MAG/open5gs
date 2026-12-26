@@ -24,6 +24,7 @@
 #include "namf-build.h"
 #include "namf-handler.h"
 #include "namf-evts.h"
+#include "mbsr.h"
 
 int amf_sbi_open(void)
 {
@@ -843,6 +844,9 @@ void amf_sbi_send_network_initiated_deregistration(
     int r, state;
 
     ogs_assert(amf_ue);
+
+    if (amf_mbsr_deregistering(amf_ue, reason, gmm_cause))
+        return;
 
     /*
      * - AMF_NETWORK_INITIATED_EXPLICIT_DE_REGISTERED

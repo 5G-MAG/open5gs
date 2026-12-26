@@ -26,6 +26,7 @@
 #include "nas-path.h"
 #include "ngap-path.h"
 #include "group-paging.h"
+#include "mbsr.h"
 #include "sbi-path.h"
 #include "namf-build.h"
 
@@ -925,7 +926,7 @@ int amf_namf_callback_handle_sdm_data_change_notify(
     char *ueid = NULL;
     char *res_name = NULL;
 
-    bool ambr_changed = false;
+    bool ambr_changed = false, mbsr_changed = false;
     amf_qmc_change_t qmc_change;
 
     ogs_assert(stream);
@@ -976,7 +977,9 @@ int amf_namf_callback_handle_sdm_data_change_notify(
                         update_ambr(change_item, &amf_ue->ue_ambr,
                             &ambr_changed) ||
                         amf_qmc_apply_change(&amf_ue->qmc_config_info,
-                            change_item, &qmc_change, amf_ue->supi)) {
+                            change_item, &qmc_change, amf_ue->supi) ||
+                        amf_mbsr_apply_change(amf_ue, change_item,
+                            &mbsr_changed)) {
                     status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
                     goto cleanup;
                 }
@@ -1001,6 +1004,8 @@ int amf_namf_callback_handle_sdm_data_change_notify(
             if (qmc_change.configure || qmc_change.deactivate) {
                 /* the UE is in CM-IDLE: a job it should have is given when it connects (Initial Context Setup) */
                 ogs_info("[%s] QMC job changed while the UE is in CM-IDLE, given when it connects", amf_ue->supi);
+            } else if (mbsr_changed) {
+                ogs_info("[%s] MBSR subscription changed while the UE is in CM-IDLE", amf_ue->supi);
             } else {
                 ogs_error("NG context has already been removed");
                 /* ran_ue is required for amf_ue_is_rat_restricted() */
@@ -1038,6 +1043,9 @@ int amf_namf_callback_handle_sdm_data_change_notify(
                 ogs_assert(r != OGS_ERROR);
             }
         }
+
+        if (mbsr_changed)
+            amf_mbsr_check(amf_ue);
     }
 
 cleanup:
