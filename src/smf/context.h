@@ -226,6 +226,10 @@ typedef struct smf_context_s {
     /* Seconds a TMGI stays allocated from its allocation or refresh (smf.yaml `mbsTmgiValidity`) */
     int mbs_tmgi_validity;
 
+    /* smf.mbsInactivityTime: seconds without MBS data after which a multicast MBS session is deactivated, 0 when it is not
+     * (mbs-activity.h) */
+    uint32_t mbs_inactivity_time;
+
     /* Whether the MB-SMF requests MBS policies of a PCF (smf.yaml `mbsPolicyControl`), and what it does with an
      * MBS session the PCF denies (`failureAction`). Off unless configured. */
     bool mbs_pcf_enabled;
@@ -1131,6 +1135,8 @@ typedef struct smf_mbs_sess_s {
 
     // Multicast specific
     OpenAPI_mbs_session_activity_status_e activity_status;
+    bool inactive_by_traffic;               /* INACTIVE for want of MBS data: the MB-UPF buffers it and reports it */
+    ogs_time_t inactivity_reported_at;      /* the last report of inactivity of the MB-UPF */
     const char *state;
 
     ogs_pfcp_sess_t pfcp;   /* PFCP session context */

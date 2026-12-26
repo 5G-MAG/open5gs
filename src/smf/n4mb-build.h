@@ -45,6 +45,7 @@ typedef struct smf_n4mb_modification_s {
     const smf_mbs_tunnel_change_t *tunnel;      /* Update FAR: Add and Remove MBS Unicast Parameters */
     const smf_mbs_flow_change_t *tunnel_flows;  /* not NULL: tunnel is only for the FARs of the flows added there */
     bool update_apply_action;                   /* the Update FARs carry the Apply Action (with a tunnel change or alone) */
+    uint32_t inactivity_timer;                  /* the User Plane Inactivity Timer in seconds, 0 for none */
     bool query_all_urrs;                        /* the QAURR flag of the PFCPSMReq-Flags: the MB-UPF reports the usage of every URR */
     uint64_t modify_flags;                      /* OGS_PFCP_MODIFY_MBS_*: kept in the PFCP transaction for the answer */
     ogs_pool_id_t stream_id;                    /* the SBI request that waits for the answer, 0 for none */

@@ -22,6 +22,7 @@
 #include "n4mb-build.h"
 #include "mbs-n3mb.h"
 #include "mbs-charging.h"
+#include "mbs-activity.h"
 
 /* TS 29.244 V18.10.0 clause 8.2.206: "The NID field shall be encoded with 11 hexadecimal digits, bit 8 to bit 5
  * of the octet "o" is the most significant digit and bit 8 to bit 5 of the octet "o+5" is the least significant
@@ -109,6 +110,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
     uint8_t mbs_session_identifier_buf[sizeof(ogs_pfcp_mbs_session_identifier_t)];
     ogs_pfcp_mbsn4mbreq_flags_t mbsn4mbreq_flags;
     ogs_pfcp_local_ingress_tunnel_t local_ingress_tunnel;
+    uint32_t inactivity_timer = 0;
     ogs_pfcp_multicast_transport_information_t multicast_transport_information;
     uint8_t multicast_transport_information_buf[sizeof(ogs_pfcp_multicast_transport_information_t)];
     unicast_params_t unicast_params;
@@ -398,6 +400,15 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
         req->mbs_session_n4mb_control_information.area_session_id.len = sizeof(area_session_id);
     }
 
+    /* TS 29.244 V19.6.0 clause 5.11.2: "The CP function may request the UP function to detect and report when no user plane
+     * packets are received for a PFCP session, by provisioning the User Plane Inactivity Timer IE" */
+    inactivity_timer = htobe32(smf_mbs_sess_inactivity_timer(mbs_sess));
+    if (inactivity_timer) {
+        req->user_plane_inactivity_timer.presence = 1;
+        req->user_plane_inactivity_timer.data = &inactivity_timer;
+        req->user_plane_inactivity_timer.len = sizeof(inactivity_timer);
+    }
+
     pfcp_message->h.type = OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
@@ -467,6 +478,7 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
     ogs_pfcp_smreq_flags_t smreq_flags;
     uint8_t qer_indications = 0x01;    /* IQFISN */
     uint8_t traffic_endpoint_id = 1;
+    uint32_t inactivity_timer = 0;
     int i;
 
     ogs_debug("N4mb Session Modification Request");
@@ -502,9 +514,13 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
                 req->update_far[i].apply_action.presence = 1;
                 /* TS 29.244 V19.6.0 clause 5.34.2.4: at deactivation the MB-SMF requests the MB-UPF "to change the
                  * Apply Action IE from "FSSM and/or MBSU" to "DROP" or "BUFF" in the FAR of the PFCP session
-                 * corresponding to the MBS session, if the deactivation is requested by the AF;" */
-                req->update_far[i].apply_action.u16 = smf_mbs_sess_forwarding_stopped(mbs_sess) ?
-                        OGS_PFCP_APPLY_ACTION_DROP : far->apply_action;
+                 * corresponding to the MBS session, if the deactivation is requested by the AF;", and "to report the
+                 * receipt of subsequent DL MBS session data, by setting the Apply Action IE from "FSSM and/or MBSU" to
+                 * "BUFF and NOCP"", "if the activation of the MBS session is to be triggered upon receiving DL data
+                 * report from the MB-UPF" */
+                req->update_far[i].apply_action.u16 = !smf_mbs_sess_forwarding_stopped(mbs_sess) ? far->apply_action :
+                    mbs_sess->inactive_by_traffic ? OGS_PFCP_APPLY_ACTION_BUFF | OGS_PFCP_APPLY_ACTION_NOCP :
+                    OGS_PFCP_APPLY_ACTION_DROP;
             }
             if (mod->tunnel && mod->tunnel->has_add) {
                 memset(&outer_header_creation, 0, sizeof(outer_header_creation));
@@ -540,6 +556,13 @@ ogs_pkbuf_t *smf_n4mb_build_session_modification_request(
             }
             i++;
         }
+    }
+
+    if (mod->inactivity_timer) {
+        inactivity_timer = htobe32(mod->inactivity_timer);
+        req->user_plane_inactivity_timer.presence = 1;
+        req->user_plane_inactivity_timer.data = &inactivity_timer;
+        req->user_plane_inactivity_timer.len = sizeof(inactivity_timer);
     }
 
     for (i = 0; flows && i < flows->num_removed; i++) {

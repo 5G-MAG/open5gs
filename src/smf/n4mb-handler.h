@@ -65,11 +65,8 @@ bool smf_n4mb_take_multicast_transport_information(smf_mbs_sess_t *mbs_sess, ogs
 /* A PFCP Session Report Request of the MB-UPF for the MBS session \p mbs_sess (TS 29.244 V18.10.0 clause 5.34.2.3: a
  * Downlink Data Report, report type DLDR, "identifying the PDR(s) for which downlink packets have been received", and
  * "User plane inactivity detection and reporting for an MBS session shall be supported as specified in clause 5.11",
- * report type UPIR). Returns the cause of the Session Report Response; *offending_ie is set with a refusal.
- *
- * [Not implemented] Jaime (UPV): the activation and the deactivation of a multicast MBS session by what the MB-UPF
- * reports (TS 23.247 V19.3.0 clauses 7.2.5.2 and 7.2.5.3), only by the activityStatus of an Update. The MB-UPF gets no
- * User Plane Inactivity Timer and no FAR that buffers and notifies, so both reports are answered and logged. */
+ * report type UPIR), which may activate and deactivate a multicast MBS session (mbs-activity.h). Returns the cause of the
+ * Session Report Response; *offending_ie is set with a refusal. */
 uint8_t smf_n4mb_handle_session_report_request(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie);
 

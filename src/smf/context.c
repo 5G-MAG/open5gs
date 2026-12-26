@@ -32,6 +32,7 @@
 #include "mbs-join.h"
 #include "mbs-nas.h"
 #include "mbs-nrf.h"
+#include "mbs-activity.h"
 #include "mbs-subsc-context.h"
 
 static smf_context_t self;
@@ -1232,6 +1233,14 @@ int smf_context_parse_config(void)
 
                     if (!smf_mbs_tmgi_validity_configure(value)) {
                         ogs_error("`smf.mbsTmgiValidity` [%s] is not a positive number of seconds",
+                                value ? value : "");
+                        return OGS_ERROR;
+                    }
+                } else if (!strcmp(smf_key, "mbsInactivityTime")) {
+                    const char *value = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_inactivity_time_configure(value)) {
+                        ogs_error("`smf.mbsInactivityTime` [%s] is not a positive number of seconds",
                                 value ? value : "");
                         return OGS_ERROR;
                     }

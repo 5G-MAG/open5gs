@@ -32,6 +32,7 @@
 #include "mbs-n3mb.h"
 #include "mbs-nrf.h"
 #include "mbs-subsc-context.h"
+#include "mbs-activity.h"
 
 static const char *_pfcp_cause_to_problem_cause(uint8_t pfcp_cause);
 
@@ -818,10 +819,7 @@ uint8_t smf_n4mb_handle_session_report_request(
             *offending_ie = OGS_PFCP_PDR_ID_TYPE;
             return OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
         }
-        ogs_warn("MBS Session mbsSessionRef[%s]: downlink data arrived for PDR [%u] at the MB-UPF, which buffers it "
-                "and notifies; no action (the MB-SMF asked for nothing of the kind of a %s session)",
-                mbs_sess->mbs_session_ref, req->downlink_data_report.pdr_id.u16,
-                mbs_sess->service_type ? mbs_sess->service_type : "(unknown)");
+        smf_mbs_sess_data_reported(mbs_sess);
     }
 
     /* TS 29.244 V18.10.0 clause 5.34.2.5: the MB-UPF "shall measure and report the requested MBS data usage as defined in
@@ -842,9 +840,7 @@ uint8_t smf_n4mb_handle_session_report_request(
     }
 
     if (type.user_plane_inactivity_report)
-        ogs_warn("MBS Session mbsSessionRef[%s]: the MB-UPF reports user plane inactivity; no action, the report was not "
-                "asked for",
-                mbs_sess->mbs_session_ref);
+        smf_mbs_sess_inactivity_reported(mbs_sess);
 
     if (!type.downlink_data_report && !type.user_plane_inactivity_report && !type.usage_report)
         ogs_info("MBS Session mbsSessionRef[%s]: Session Report of type [0x%02x] needs no action of the MB-SMF",

@@ -20,6 +20,7 @@
 #include "context.h"
 #include "mbs-n3mb.h"
 #include "mbs-subsc.h"
+#include "mbs-activity.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
 #include "n4mb-build.h"
@@ -774,6 +775,8 @@ int smf_mbs_sess_send_apply_action(smf_mbs_sess_t *mbs_sess)
     memset(&mod, 0, sizeof(mod));
     mod.update_apply_action = true;
     mod.modify_flags = OGS_PFCP_MODIFY_MBS_APPLY_ACTION;
+    /* TS 29.244 V19.6.0 clause 5.34.2.4: at the activation, "optionally including a User Plane Inactivity Timer IE" */
+    mod.inactivity_timer = smf_mbs_sess_inactivity_timer(mbs_sess);
     rv = smf_5gc_pfcp_n4mb_send_session_modification_request(mbs_sess, &mod);
     if (rv != OGS_OK)
         ogs_error("The MB-UPF could not be told of the Apply Action of the FARs of mbsSessionRef[%s]",

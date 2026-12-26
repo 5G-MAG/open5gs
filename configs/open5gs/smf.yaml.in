@@ -15,6 +15,9 @@ smf:
 #  # Validity of the TMGIs that the MB-SMF allocates or refreshes, in seconds (TS 29.532 clause 5.2.2.2.1, the
 #  # expiration time of the TMGIs); 7200 when absent.
 #  mbsTmgiValidity: 7200
+#  # Seconds without MBS data after which a multicast MBS session is deactivated; the MB-UPF then buffers the data that comes,
+#  # which activates it again (TS 23.247 clause 7.2.5). When absent, only the AF activates and deactivates it.
+#  mbsInactivityTime: 60
 #  # What the MB-SMF registers in the NRF as its MbSmfInfo (TS 29.510 clause 6.1.6.2.85), besides its service area
 #  # (mbsServiceArea) and the multicast MBS sessions it serves. tmgiRange: the MBS Service IDs that it allocates, for
 #  # several MB-SMFs of a PLMN to allocate different ones and to be found by the TMGI; any when absent, and then no range
