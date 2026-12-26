@@ -26,6 +26,7 @@
 #include "nas-path.h"
 #include "ngap-path.h"
 #include "group-paging.h"
+#include "namf-evts.h"
 #include "mbsr.h"
 #include "sbi-path.h"
 #include "namf-build.h"
@@ -1215,6 +1216,8 @@ int amf_namf_comm_handle_ue_context_transfer_request(
         UeContext.session_context_list = SessionContextList;
     }
 
+    UeContext.event_subscription_list = amf_evts_transferred_list(amf_ue);
+
     /* TODO ueRadioCapability */
 
     response = ogs_sbi_build_response(&sendmsg, status);
@@ -1228,6 +1231,8 @@ int amf_namf_comm_handle_ue_context_transfer_request(
 
     if (UeAmbr)
         OpenAPI_ambr_free(UeAmbr);
+
+    amf_evts_transferred_list_free(UeContext.event_subscription_list);
 
     if (SessionContextList) {
         OpenAPI_list_for_each(SessionContextList, node) {
@@ -1366,6 +1371,11 @@ int amf_namf_comm_handle_ue_context_transfer_response(
         if (UeContext->mm_context_list)
             amf_ue_save_to_release_session_list(amf_ue);
     }
+
+    amf_evts_transferred_list_free(amf_ue->transferred_event_subscription_list);
+    amf_ue->transferred_event_subscription_list = UeContext->event_subscription_list;
+    UeContext->event_subscription_list = NULL;
+
     /* TODO ueRadioCapability */
 
     return OGS_OK;
@@ -1931,6 +1941,8 @@ int amf_namf_comm_handle_registration_status_update_request(
                 }
             }
         }
+
+        amf_evts_ue_transferred(amf_ue);
 
         /* Clear UE context */
         CLEAR_NG_CONTEXT(amf_ue);

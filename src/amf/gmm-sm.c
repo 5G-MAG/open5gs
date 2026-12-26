@@ -906,6 +906,7 @@ void gmm_state_registered(ogs_fsm_t *s, amf_event_t *e)
                     &amf_ue->slice[i].s_nssai,
                     AMF_METR_GAUGE_RM_REGISTERED_SUB_NBR, 1);
         }
+        amf_evts_take_over(amf_ue);
         amf_evts_ue_changed(amf_ue);
         break;
     case OGS_FSM_EXIT_SIG:
@@ -3432,6 +3433,10 @@ void gmm_state_exception(ogs_fsm_t *s, amf_event_t *e)
                     sizeof(ogs_amf_id_t));
 
             ogs_sbi_discovery_option_set_guami(discovery_option, &guami);
+
+            /* the old AMF goes on with them */
+            amf_evts_transferred_list_free(amf_ue->transferred_event_subscription_list);
+            amf_ue->transferred_event_subscription_list = NULL;
 
             r = amf_ue_sbi_discover_and_send(
                     OpenAPI_service_name_namf_comm, discovery_option,

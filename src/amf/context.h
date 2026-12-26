@@ -462,6 +462,7 @@ struct amf_ue_s {
     ogs_nas_5gs_guti_t old_guti;
     amf_ue_context_transfer_state_t amf_ue_context_transfer_state;
     OpenAPI_list_t *to_release_session_list;
+    OpenAPI_list_t *transferred_event_subscription_list;    /* to create when the UE is registered */
 
     /* UE Info */
     ogs_guami_t     *guami;

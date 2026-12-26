@@ -58,6 +58,13 @@ void amf_evts_ue_not_located(amf_ue_t *amf_ue);
 /* The context of the UE goes away; \p new_amf_ue is the one that replaces it, or NULL */
 void amf_evts_ue_removed(amf_ue_t *amf_ue, amf_ue_t *new_amf_ue);
 
+/* The subscriptions of a UE that goes to another AMF: what the old one transfers, that it is transferred, and what the new
+ * one does with it (amf_ue_t.transferred_event_subscription_list) */
+OpenAPI_list_t *amf_evts_transferred_list(amf_ue_t *amf_ue);
+void amf_evts_transferred_list_free(OpenAPI_list_t *list);
+void amf_evts_ue_transferred(amf_ue_t *amf_ue);
+void amf_evts_take_over(amf_ue_t *amf_ue);
+
 void amf_evts_timer_expired(uint32_t subscription_id);
 /* The consumer answered that it knows nothing of the subscription */
 void amf_evts_consumer_is_gone(uint32_t subscription_id);

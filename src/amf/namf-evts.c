@@ -41,6 +41,7 @@ typedef struct evts_ue_s {
     ogs_pool_id_t               amf_ue_id;
 
     bool                        selected;       /* by the sampling ratio */
+    bool                        transferred;    /* to another AMF, which reports from now on */
     bool                        reported;       /* at least once */
     bool                        last_known;     /* the first report may have the last known location */
     int                         remaining;      /* reports; -1: no limit */
@@ -100,6 +101,8 @@ static void event_free(evts_event_t *event);
 static void event_ue_remove(evts_event_t *event, evts_ue_t *ue);
 static evts_ue_t *event_ue(evts_subscription_t *sub, evts_event_t *event, amf_ue_t *amf_ue, bool add);
 static evts_subscription_t *subscription_find(const char *name);
+static evts_subscription_t *subscription_new(OpenAPI_amf_event_subscription_t *info, bool *unsupported);
+static bool subscription_start(evts_subscription_t *sub, ogs_time_t expiry);
 static void subscription_free(evts_subscription_t *sub);
 static void subscription_remove(evts_subscription_t *sub);
 static bool subscription_is_over(evts_subscription_t *sub);
@@ -132,6 +135,7 @@ void amf_evts_final(void)
 
 static void send_created(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
         evts_subscription_t *sub, OpenAPI_list_t *report_list, bool features);
+static char *subscription_uri(evts_subscription_t *sub, ogs_sbi_server_t *server);
 static OpenAPI_amf_event_subscription_t *subscription_view(evts_subscription_t *sub);
 
 static const char *mode_error(OpenAPI_amf_event_mode_t *options, ogs_time_t *expiry, const char **detail);
@@ -166,9 +170,7 @@ void amf_namf_evts_handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *re
     OpenAPI_amf_create_event_subscription_t *request = NULL;
     OpenAPI_amf_event_subscription_t *info = NULL;
     OpenAPI_list_t *report_list = NULL;
-    OpenAPI_lnode_t *node = NULL;
     evts_subscription_t *sub = NULL;
-    ogs_uuid_t uuid;
     ogs_time_t expiry = 0;
     uint64_t features = 0;
     bool unsupported = true;
@@ -206,36 +208,11 @@ void amf_namf_evts_handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *re
         return;
     }
 
-    sub = ogs_calloc(1, sizeof(*sub));
-    ogs_assert(sub);
-    ogs_list_init(&sub->event_list);
-    OpenAPI_list_for_each(info->event_list, node) {
-        OpenAPI_amf_event_t *event_info = node->data;
-        evts_event_t *event = NULL;
-
-        if (!event_info || !event_type_is_supported(event_info->type)) {
-            ogs_warn("Namf_EventExposure: event type %s is not supported",
-                    event_info ? OpenAPI_amf_event_type_ToString(event_info->type) : "NULL");
-            continue;
-        }
-        unsupported = false;
-        event = event_new(event_info, info->options);
-        if (event)
-            ogs_list_add(&sub->event_list, event);
-    }
-    if (ogs_list_empty(&sub->event_list)) {
-        ogs_free(sub);
+    sub = subscription_new(info, &unsupported);
+    if (!sub) {
         send_no_event(stream, recvmsg, unsupported);
         return;
     }
-
-    /* Its events are kept apart */
-    sub->info = OpenAPI_amf_event_subscription_copy(NULL, info);
-    ogs_assert(sub->info);
-    OpenAPI_list_for_each(sub->info->event_list, node)
-        OpenAPI_amf_event_free(node->data);
-    OpenAPI_list_free(sub->info->event_list);
-    sub->info->event_list = NULL;
 
     if (target_is_one_ue(sub)) {
         amf_ue_t *amf_ue = NULL;
@@ -253,21 +230,12 @@ void amf_namf_evts_handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *re
         }
     }
 
-    sub->id = ++last_id ? last_id : ++last_id;
-    sub->timer = ogs_timer_add(ogs_app()->timer_mgr, amf_timer_evts_expire, OGS_UINT_TO_POINTER(sub->id));
-    if (!sub->timer) {
+    if (!subscription_start(sub, expiry)) {
         subscription_free(sub);
         send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR,
                 "Too many subscriptions", NULL, "INSUFFICIENT_RESOURCES");
         return;
     }
-    ogs_list_add(&subscription_list, sub);
-    ogs_uuid_get(&uuid);
-    ogs_uuid_format(sub->name, &uuid);
-    sub->trigger = info->options ? info->options->trigger : OpenAPI_amf_event_trigger_ONE_TIME;
-    sub->expiry = expiry;
-    if (sub->trigger == OpenAPI_amf_event_trigger_PERIODIC)
-        sub->next_period = ogs_time_now() + ogs_time_from_sec(info->options->rep_period);
 
     /* TS 29.518 V19.8.0 clause 6.2.6.2.3: who subscribes on behalf of another NF gets the immediate reports in the
      * answer only with the IERSR feature; otherwise they are notified. */
@@ -329,19 +297,12 @@ static void send_created(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
         evts_subscription_t *sub, OpenAPI_list_t *report_list, bool features)
 {
     ogs_sbi_message_t sendmsg;
-    ogs_sbi_header_t header;
     ogs_sbi_response_t *response = NULL;
     OpenAPI_amf_created_event_subscription_t created;
     char supported_features[8];
 
     ogs_snprintf(supported_features, sizeof(supported_features), "%x",
             (1 << (EVTS_FEATURE_ES3XX - 1)) | (1 << (EVTS_FEATURE_IERSR - 1)));
-
-    memset(&header, 0, sizeof(header));
-    header.service.name = OpenAPI_service_name_ToString(OpenAPI_service_name_namf_evts);
-    header.api.version = (char *)OGS_SBI_API_V1;
-    header.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS;
-    header.resource.component[1] = sub->name;
 
     memset(&created, 0, sizeof(created));
     created.subscription = subscription_view(sub);
@@ -356,8 +317,7 @@ static void send_created(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
         ogs_free(created.subscription->options->expiry);
         created.subscription->options->expiry = ogs_sbi_gmtime_string(ogs_time_now());
     }
-    created.subscription_id = ogs_sbi_server_uri(ogs_sbi_server_from_stream(stream), &header);
-    ogs_assert(created.subscription_id);
+    created.subscription_id = subscription_uri(sub, ogs_sbi_server_from_stream(stream));
     created.report_list = report_list->count ? report_list : NULL;
     created.supported_features = features ? supported_features : NULL;
 
@@ -370,6 +330,22 @@ static void send_created(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
 
     ogs_free(created.subscription_id);
     OpenAPI_amf_event_subscription_free(created.subscription);
+}
+
+static char *subscription_uri(evts_subscription_t *sub, ogs_sbi_server_t *server)
+{
+    ogs_sbi_header_t header;
+    char *uri = NULL;
+
+    memset(&header, 0, sizeof(header));
+    header.service.name = OpenAPI_service_name_ToString(OpenAPI_service_name_namf_evts);
+    header.api.version = (char *)OGS_SBI_API_V1;
+    header.resource.component[0] = (char *)OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS;
+    header.resource.component[1] = sub->name;
+    uri = ogs_sbi_server_uri(server, &header);
+    ogs_assert(uri);
+
+    return uri;
 }
 
 /* The representation of the subscription, with the events that are subscribed */
@@ -701,7 +677,7 @@ void amf_evts_ue_removed(amf_ue_t *amf_ue, amf_ue_t *new_amf_ue)
             if (!ue)
                 continue;
             found = true;
-            if (new_amf_ue) {
+            if (new_amf_ue && !ue->transferred) {
                 ogs_hash_set(event->ue_hash, &ue->amf_ue_id, sizeof(ue->amf_ue_id), NULL);
                 ue->amf_ue_id = new_amf_ue->id;
                 ogs_hash_set(event->ue_hash, &ue->amf_ue_id, sizeof(ue->amf_ue_id), ue);
@@ -860,6 +836,66 @@ static evts_subscription_t *subscription_find(const char *name)
     }
 
     return NULL;
+}
+
+/* Not in the list yet. NULL if no event of it can be reported, \p unsupported if that is for their types. */
+static evts_subscription_t *subscription_new(OpenAPI_amf_event_subscription_t *info, bool *unsupported)
+{
+    evts_subscription_t *sub = ogs_calloc(1, sizeof(*sub));
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(sub);
+    ogs_list_init(&sub->event_list);
+    *unsupported = true;
+    OpenAPI_list_for_each(info->event_list, node) {
+        OpenAPI_amf_event_t *event_info = node->data;
+        evts_event_t *event = NULL;
+
+        if (!event_info || !event_type_is_supported(event_info->type)) {
+            ogs_warn("Namf_EventExposure: event type %s is not supported",
+                    event_info ? OpenAPI_amf_event_type_ToString(event_info->type) : "NULL");
+            continue;
+        }
+        *unsupported = false;
+        event = event_new(event_info, info->options);
+        if (event)
+            ogs_list_add(&sub->event_list, event);
+    }
+    if (ogs_list_empty(&sub->event_list)) {
+        ogs_free(sub);
+        return NULL;
+    }
+
+    /* Its events are kept apart */
+    sub->info = OpenAPI_amf_event_subscription_copy(NULL, info);
+    ogs_assert(sub->info);
+    OpenAPI_list_for_each(sub->info->event_list, node)
+        OpenAPI_amf_event_free(node->data);
+    OpenAPI_list_free(sub->info->event_list);
+    sub->info->event_list = NULL;
+
+    return sub;
+}
+
+/* False if there is no timer for it */
+static bool subscription_start(evts_subscription_t *sub, ogs_time_t expiry)
+{
+    OpenAPI_amf_event_mode_t *options = sub->info->options;
+    ogs_uuid_t uuid;
+
+    sub->id = ++last_id ? last_id : ++last_id;
+    sub->timer = ogs_timer_add(ogs_app()->timer_mgr, amf_timer_evts_expire, OGS_UINT_TO_POINTER(sub->id));
+    if (!sub->timer)
+        return false;
+    ogs_list_add(&subscription_list, sub);
+    ogs_uuid_get(&uuid);
+    ogs_uuid_format(sub->name, &uuid);
+    sub->trigger = options ? options->trigger : OpenAPI_amf_event_trigger_ONE_TIME;
+    sub->expiry = expiry;
+    if (sub->trigger == OpenAPI_amf_event_trigger_PERIODIC)
+        sub->next_period = ogs_time_now() + ogs_time_from_sec(options->rep_period);
+
+    return true;
 }
 
 static void subscription_free(evts_subscription_t *sub)
@@ -1254,7 +1290,7 @@ static OpenAPI_amf_event_report_t *report_if_due(
     if (!event->started || event->done)
         return NULL;
     ue = event_ue(sub, event, amf_ue, true);
-    if (!ue->selected || ue->remaining == 0)
+    if (!ue->selected || ue->transferred || ue->remaining == 0)
         return NULL;
 
     if (event->info->type == OpenAPI_amf_event_type_LOCATION_REPORT) {
@@ -1522,7 +1558,7 @@ static void ran_reporting_update(amf_ue_t *amf_ue)
         ogs_list_for_each(&sub->event_list, event) {
             evts_ue_t *ue = event_ue(sub, event, amf_ue, false);
 
-            if (!ue || !ue->selected || ue->remaining == 0)
+            if (!ue || !ue->selected || ue->transferred || ue->remaining == 0)
                 continue;
             if (event->info->type == OpenAPI_amf_event_type_LOCATION_REPORT) {
                 if (sub->trigger != OpenAPI_amf_event_trigger_ONE_TIME &&
@@ -1561,4 +1597,317 @@ static void ran_reporting_update_target(evts_subscription_t *sub)
         if (target_is(sub, amf_ue))
             ran_reporting_update(amf_ue);
     }
+}
+
+/* === Change of AMF (TS 29.518 V19.8.0 clause 5.2.2.2.1.1) === */
+
+static OpenAPI_ext_amf_event_subscription_t *transferred_subscription(evts_subscription_t *sub, amf_ue_t *amf_ue);
+static void take_over(amf_ue_t *amf_ue, OpenAPI_ext_amf_event_subscription_t *transferred);
+static evts_subscription_t *same_group_subscription(OpenAPI_amf_event_subscription_t *info);
+static void take_remaining_reports(
+        evts_subscription_t *sub, amf_ue_t *amf_ue, OpenAPI_amf_event_subscription_t *info);
+static int remaining_reports(
+        evts_subscription_t *sub, OpenAPI_amf_event_t *info, OpenAPI_amf_event_mode_t *options);
+static bool same_string(const char *a, const char *b);
+static void notify_subscription_id(evts_subscription_t *sub, amf_ue_t *amf_ue);
+static cJSON *parsed(cJSON *json);
+
+/* In the old AMF. NULL if there is none; the caller frees it with amf_evts_transferred_list_free(). */
+OpenAPI_list_t *amf_evts_transferred_list(amf_ue_t *amf_ue)
+{
+    OpenAPI_list_t *list = OpenAPI_list_create();
+    evts_subscription_t *sub = NULL;
+
+    ogs_assert(amf_ue);
+    ogs_assert(list);
+
+    ogs_list_for_each(&subscription_list, sub) {
+        OpenAPI_ext_amf_event_subscription_t *transferred = NULL;
+
+        if (target_is_any_ue(sub) || !target_is(sub, amf_ue))
+            continue;
+        transferred = transferred_subscription(sub, amf_ue);
+        if (transferred)
+            OpenAPI_list_add(list, transferred);
+    }
+    if (!list->count) {
+        OpenAPI_list_free(list);
+        return NULL;
+    }
+
+    return list;
+}
+
+void amf_evts_transferred_list_free(OpenAPI_list_t *list)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    if (!list)
+        return;
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_ext_amf_event_subscription_free(node->data);
+    OpenAPI_list_free(list);
+}
+
+/*
+ * The events that still have something to report of this UE, or NULL.
+ * [Implementation-defined] Jaime (UPV): each has the reports it has left as its maxReports, and the options the largest of
+ * them, as theirs has precedence for an AMF that only reads that one.
+ */
+static OpenAPI_ext_amf_event_subscription_t *transferred_subscription(evts_subscription_t *sub, amf_ue_t *amf_ue)
+{
+    OpenAPI_ext_amf_event_subscription_t *transferred = NULL;
+    OpenAPI_amf_event_subscription_t *view = subscription_view(sub);
+    OpenAPI_lnode_t *node = view->event_list->first;
+    evts_event_t *event = NULL;
+    cJSON *json = NULL;
+    int largest = 0;
+
+    ogs_list_for_each(&sub->event_list, event) {
+        OpenAPI_lnode_t *next = node->next;
+        OpenAPI_amf_event_t *info = node->data;
+        evts_ue_t *ue = event_ue(sub, event, amf_ue, true);
+
+        if (ue->remaining == 0 || !ue->selected || ue->transferred) {
+            OpenAPI_list_remove(view->event_list, node);
+            OpenAPI_amf_event_free(info);
+        } else {
+            info->is_max_reports = ue->remaining > 0 && sub->trigger != OpenAPI_amf_event_trigger_ONE_TIME;
+            info->max_reports = info->is_max_reports ? ue->remaining : 0;
+            largest = ogs_max(largest, ue->remaining);
+        }
+        node = next;
+    }
+    if (view->options && view->options->is_max_reports && largest > 0)
+        view->options->max_reports = largest;
+
+    /* the one type has all the attributes of the other */
+    if (view->event_list->count) {
+        json = parsed(OpenAPI_amf_event_subscription_convertToJSON(view));
+        transferred = OpenAPI_ext_amf_event_subscription_parseFromJSON(json);
+        ogs_expect(transferred);
+        cJSON_Delete(json);
+    }
+    OpenAPI_amf_event_subscription_free(view);
+
+    return transferred;
+}
+
+/* In the old AMF, when the UE is registered in the new one */
+void amf_evts_ue_transferred(amf_ue_t *amf_ue)
+{
+    evts_subscription_t *sub = NULL, *next = NULL;
+    evts_event_t *event = NULL;
+
+    ogs_assert(amf_ue);
+
+    ogs_list_for_each_safe(&subscription_list, next, sub) {
+        if (!target_is(sub, amf_ue))
+            continue;
+        if (target_is_one_ue(sub)) {
+            subscription_remove(sub);
+            continue;
+        }
+        /* "the source AMF shall not delete the UE group Id related subscription until the expiry" */
+        ogs_list_for_each(&sub->event_list, event)
+            event_ue(sub, event, amf_ue, true)->transferred = true;
+    }
+}
+
+/* In the new AMF, once the UE is registered */
+void amf_evts_take_over(amf_ue_t *amf_ue)
+{
+    OpenAPI_lnode_t *node = NULL;
+
+    ogs_assert(amf_ue);
+
+    OpenAPI_list_for_each(amf_ue->transferred_event_subscription_list, node)
+        if (node->data)
+            take_over(amf_ue, node->data);
+    amf_evts_transferred_list_free(amf_ue->transferred_event_subscription_list);
+    amf_ue->transferred_event_subscription_list = NULL;
+}
+
+/*
+ * [Implementation-defined] Jaime (UPV): the subscription has a new id also between AMFs of the same set. What the old AMF
+ * reported last is not known, so the first report is the current status.
+ */
+static void take_over(amf_ue_t *amf_ue, OpenAPI_ext_amf_event_subscription_t *transferred)
+{
+    cJSON *json = parsed(OpenAPI_ext_amf_event_subscription_convertToJSON(transferred));
+    OpenAPI_amf_event_subscription_t *info = OpenAPI_amf_event_subscription_parseFromJSON(json);
+    const char *detail = NULL;
+    evts_subscription_t *sub = NULL;
+    evts_event_t *event = NULL;
+    OpenAPI_lnode_t *node = NULL;
+    ogs_time_t expiry = 0;
+    bool unsupported;
+
+    cJSON_Delete(json);
+    if (!info || !info->event_notify_uri || !info->notify_correlation_id || !info->nf_id || !target_is_valid(info) ||
+            !amf_namf_notify_uri_is_valid(info->event_notify_uri) ||
+            (info->subs_change_notify_uri && !amf_namf_notify_uri_is_valid(info->subs_change_notify_uri)) ||
+            mode_error(info->options, &expiry, &detail)) {
+        ogs_error("[%s] Namf_EventExposure: invalid subscription of the old AMF %s", amf_ue->supi, detail ? detail : "");
+        goto cleanup;
+    }
+
+    if (info->group_id) {
+        sub = same_group_subscription(info);
+        if (sub) {
+            take_remaining_reports(sub, amf_ue, info);
+            goto cleanup;
+        }
+    }
+    if (ogs_list_count(&subscription_list) >= EVTS_MAX_NUM_OF_SUBSCRIPTION) {
+        ogs_error("[%s] Namf_EventExposure: too many subscriptions", amf_ue->supi);
+        goto cleanup;
+    }
+    /* that was for the consumer that subscribed */
+    OpenAPI_list_for_each(info->event_list, node)
+        if (node->data)
+            ((OpenAPI_amf_event_t *)node->data)->is_immediate_flag = false;
+    sub = subscription_new(info, &unsupported);
+    if (!sub)
+        goto cleanup;
+    if (!subscription_start(sub, expiry)) {
+        ogs_error("[%s] Namf_EventExposure: no timer for the subscription", amf_ue->supi);
+        subscription_free(sub);
+        goto cleanup;
+    }
+    ogs_list_for_each(&sub->event_list, event) {
+        evts_ue_t *ue = event_ue(sub, event, amf_ue, true);
+
+        event->started = true;
+        ue->selected = true;        /* the old AMF has not transferred the others */
+        ue->last_known = true;
+        ue->remaining = remaining_reports(sub, event->info, info->options);
+    }
+    notify_subscription_id(sub, amf_ue);
+    timer_update(sub);
+
+cleanup:
+    if (info)
+        OpenAPI_amf_event_subscription_free(info);
+}
+
+/* The one that has the same group, URI and correlation id for the change of its id */
+static evts_subscription_t *same_group_subscription(OpenAPI_amf_event_subscription_t *info)
+{
+    evts_subscription_t *sub = NULL;
+
+    ogs_list_for_each(&subscription_list, sub) {
+        if (sub->info->group_id && strcmp(sub->info->group_id, info->group_id) == 0 &&
+                same_string(sub->info->subs_change_notify_uri, info->subs_change_notify_uri) &&
+                same_string(sub->info->subs_change_notify_correlation_id, info->subs_change_notify_correlation_id) &&
+                /* without them, this is what tells two subscriptions apart */
+                (info->subs_change_notify_uri || info->subs_change_notify_correlation_id ||
+                 (strcmp(sub->info->event_notify_uri, info->event_notify_uri) == 0 &&
+                  strcmp(sub->info->notify_correlation_id, info->notify_correlation_id) == 0)))
+            return sub;
+    }
+
+    return NULL;
+}
+
+/* An event that was not transferred has nothing left to report of this UE */
+static void take_remaining_reports(
+        evts_subscription_t *sub, amf_ue_t *amf_ue, OpenAPI_amf_event_subscription_t *info)
+{
+    evts_event_t *event = NULL;
+
+    ogs_list_for_each(&sub->event_list, event) {
+        evts_ue_t *ue = event_ue(sub, event, amf_ue, true);
+        OpenAPI_lnode_t *node = NULL;
+        OpenAPI_amf_event_t *found = NULL;
+
+        OpenAPI_list_for_each(info->event_list, node) {
+            OpenAPI_amf_event_t *event_info = node->data;
+
+            if (event_info && event_info->type == event->info->type &&
+                    event_info->is_ref_id == event->info->is_ref_id && event_info->ref_id == event->info->ref_id) {
+                found = event_info;
+                break;
+            }
+        }
+        ue->selected = found != NULL;
+        ue->last_known = true;
+        if (found)
+            ue->remaining = remaining_reports(sub, found, info->options);
+    }
+}
+
+/* The lower of both maxReports, see transferred_subscription(); -1 without any */
+static int remaining_reports(
+        evts_subscription_t *sub, OpenAPI_amf_event_t *info, OpenAPI_amf_event_mode_t *options)
+{
+    int remaining = info->is_max_reports ? info->max_reports : -1;
+
+    if (sub->trigger == OpenAPI_amf_event_trigger_ONE_TIME)
+        return 1;
+    if (options && options->is_max_reports && (remaining < 0 || options->max_reports < remaining))
+        remaining = options->max_reports;
+
+    return remaining;
+}
+
+static bool same_string(const char *a, const char *b)
+{
+    return (!a && !b) || (a && b && strcmp(a, b) == 0);
+}
+
+static void notify_subscription_id(evts_subscription_t *sub, amf_ue_t *amf_ue)
+{
+    OpenAPI_amf_event_notification_t notification;
+    OpenAPI_amf_event_report_t report;
+    OpenAPI_amf_event_state_t state;
+    ogs_sbi_message_t message;
+    char *uri = sub->info->subs_change_notify_uri ? sub->info->subs_change_notify_uri : sub->info->event_notify_uri;
+
+    memset(&state, 0, sizeof(state));
+    state.active = true;
+    memset(&report, 0, sizeof(report));
+    report.type = target_is_one_ue(sub) ?
+        OpenAPI_amf_event_type_SUBSCRIPTION_ID_CHANGE : OpenAPI_amf_event_type_SUBSCRIPTION_ID_ADDITION;
+    report.state = &state;
+    report.time_stamp = ogs_sbi_gmtime_string(ogs_time_now());
+    report.subscription_id = subscription_uri(sub, ogs_sbi_server_first());
+    report.supi = amf_ue->supi;
+    if (!target_is_one_ue(sub) && sub->expiry)
+        report.expiry = ogs_sbi_gmtime_string(sub->expiry);
+
+    memset(&notification, 0, sizeof(notification));
+    if (sub->info->subs_change_notify_correlation_id)
+        notification.subs_change_notify_correlation_id = sub->info->subs_change_notify_correlation_id;
+    else
+        notification.notify_correlation_id = sub->info->notify_correlation_id;
+    notification.report_list = OpenAPI_list_create();
+    ogs_assert(notification.report_list);
+    OpenAPI_list_add(notification.report_list, &report);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.uri = uri;
+    message.AmfEventNotification = &notification;
+    amf_sbi_send_event_notify(uri, ogs_sbi_build_request(&message), sub->id);
+
+    OpenAPI_list_free(notification.report_list);
+    ogs_free(report.time_stamp);
+    ogs_free(report.subscription_id);
+    if (report.expiry)
+        ogs_free(report.expiry);
+}
+
+/* What the text of \p json, which is freed, gives: only that has a value in the booleans that the models read */
+static cJSON *parsed(cJSON *json)
+{
+    char *text = json ? cJSON_PrintUnformatted(json) : NULL;
+
+    ogs_assert(text);
+    cJSON_Delete(json);
+    json = cJSON_Parse(text);
+    ogs_assert(json);
+    cJSON_free(text);
+
+    return json;
 }

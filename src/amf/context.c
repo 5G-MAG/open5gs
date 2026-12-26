@@ -2470,6 +2470,8 @@ void amf_ue_remove(amf_ue_t *amf_ue)
     ogs_list_remove(&self.amf_ue_list, amf_ue);
 
     amf_evts_ue_removed(amf_ue, NULL);
+    amf_evts_transferred_list_free(amf_ue->transferred_event_subscription_list);
+    amf_ue->transferred_event_subscription_list = NULL;
 
     amf_ue_fsm_fini(amf_ue);
 

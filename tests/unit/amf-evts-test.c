@@ -13,6 +13,7 @@
 #include "context.h"
 #include "event.h"
 #include "namf-evts.h"
+#include "namf-handler.h"
 #include "ngap-handler.h"
 #include "gmm-handler.h"
 #include "metrics.h"
@@ -262,9 +263,10 @@ static int unsubscribe(void)
     return request(OGS_SBI_HTTP_METHOD_DELETE, subscription_id, NULL, NULL);
 }
 
-/* The notifications sent: how many, and the last one */
+/* The notifications sent: how many, the last one, and the last one that told the id of a subscription */
 static int num_notified;
 static cJSON *notified;
+static cJSON *changed;
 static ogs_sbi_client_cb_f notified_cb;
 static void *notified_data;
 
@@ -276,6 +278,10 @@ bool __wrap_ogs_sbi_send_request_to_client(
     num_notified++;
     cJSON_Delete(notified);
     notified = cJSON_Parse(request->http.content);
+    if (cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(notified, "reportList"), 0), "subscriptionId")) {
+        cJSON_Delete(changed);
+        changed = cJSON_Duplicate(notified, true);
+    }
     notified_cb = client_cb;
     notified_data = data;
     return true;
@@ -328,6 +334,13 @@ static bool presence_is(cJSON *report, int area, const char *state)
 static cJSON *nr_location(cJSON *report)
 {
     return cJSON_GetObjectItem(cJSON_GetObjectItem(report, "location"), "nrLocation");
+}
+
+static int remaining(cJSON *report)
+{
+    cJSON *item = cJSON_GetObjectItem(cJSON_GetObjectItem(report, "state"), "remainReports");
+
+    return item ? item->valueint : -1;
 }
 
 static int age(cJSON *report)
@@ -861,6 +874,214 @@ static void test_periodic_location(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* === Change of AMF === */
+
+static int comm_request(const char *supi, const char *operation, const char *body)
+{
+    ogs_sbi_request_t *http = ogs_sbi_request_new();
+    ogs_sbi_stream_t *stream = test_stream_init();
+    ogs_sbi_message_t message;
+
+    http->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    http->h.uri = ogs_msprintf("/namf-comm/v1/ue-contexts/%s/%s", supi, operation);
+    ogs_sbi_header_set(http->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    http->http.content = ogs_strdup(body);
+    http->http.content_length = strlen(body);
+    ogs_assert(ogs_sbi_parse_request(&message, http) == OGS_OK);
+    if (!strcmp(operation, OGS_SBI_RESOURCE_NAME_TRANSFER))
+        amf_namf_comm_handle_ue_context_transfer_request(stream, &message);
+    else
+        amf_namf_comm_handle_registration_status_update_request(stream, &message);
+    ogs_sbi_message_free(&message);
+    ogs_sbi_request_free(http);
+    return test_status;
+}
+
+/* The old AMF transfers the context of the UE and forgets the UE. What it answered. */
+static char *leave(amf_ue_t *amf_ue)
+{
+    char *context = NULL, supi[OGS_MAX_IMSI_BCD_LEN + 16];
+
+    ogs_cpystrn(supi, amf_ue->supi, sizeof(supi));
+    amf_ue->nas.access_type = OpenAPI_access_type_3GPP_ACCESS;
+    CHECK(comm_request(supi, OGS_SBI_RESOURCE_NAME_TRANSFER,
+                "{\"reason\":\"MOBI_REG\",\"accessType\":\"3GPP_ACCESS\"}") == OGS_SBI_HTTP_STATUS_OK);
+    context = cJSON_PrintUnformatted(answer);
+    CHECK(comm_request(supi, OGS_SBI_RESOURCE_NAME_TRANSFER_UPDATE,
+                "{\"transferStatus\":\"TRANSFERRED\"}") == OGS_SBI_HTTP_STATUS_OK);
+    amf_ue->sm.state = (ogs_fsm_handler_t)gmm_state_registered;
+    return context;
+}
+
+/* The UE registers in the new AMF, in the TA \p tac, with the context that the old one transferred */
+static amf_ue_t *arrive(amf_gnb_t *gnb, uint64_t ran_ue_ngap_id, char *context, uint32_t tac, const char *group_id)
+{
+    ran_ue_t *ran_ue = ran_ue_add(gnb, ran_ue_ngap_id);
+    amf_ue_t *amf_ue = amf_ue_add(ran_ue);
+    ogs_sbi_response_t *response = ogs_sbi_response_new();
+    ogs_sbi_message_t message;
+    amf_event_t e;
+
+    ogs_assert(amf_ue);
+    amf_ue_associate_ran_ue(amf_ue, ran_ue);
+    ran_ue->initial_context_setup_response_received = true;
+
+    response->status = OGS_SBI_HTTP_STATUS_OK;
+    response->h.method = ogs_strdup(OGS_SBI_HTTP_METHOD_POST);
+    response->h.uri = ogs_strdup("http://127.0.0.4:7777/namf-comm/v1/ue-contexts/x/transfer");
+    ogs_sbi_header_set(response->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    response->http.content = ogs_strdup(context);
+    response->http.content_length = strlen(context);
+    cJSON_free(context);
+    ogs_assert(ogs_sbi_parse_response(&message, response) == OGS_OK);
+    CHECK(amf_namf_comm_handle_ue_context_transfer_response(&message, amf_ue) == OGS_OK);
+    ogs_sbi_message_free(&message);
+    ogs_sbi_response_free(response);
+
+    ogs_plmn_id_build(&amf_ue->nr_tai.plmn_id, 999, 70, 2);
+    amf_ue->nr_tai.tac.v = tac;
+    amf_ue->nr_cgi.plmn_id = amf_ue->nr_tai.plmn_id;
+    amf_ue->nr_cgi.cell_id = 0x100;
+    amf_ue->nr_cgi_gnb_id_length = 24;
+    amf_ue->ue_location_timestamp = ogs_time_now();
+    if (group_id)
+        amf_ue->internal_group_id[amf_ue->num_of_internal_group_id++] = ogs_strdup(group_id);
+
+    memset(&e, 0, sizeof(e));
+    e.h.id = OGS_FSM_ENTRY_SIG;
+    e.amf_ue_id = amf_ue->id;
+    amf_ue->sm.state = (ogs_fsm_handler_t)gmm_state_registered;
+    gmm_state_registered(&amf_ue->sm, &e);
+    return amf_ue;
+}
+
+/* TS 29.518 V19.8.0 clause 5.2.2.2.1.1: the subscription to a UE has a new id in the new AMF, which tells the consumer */
+static void test_subscription_of_a_ue_goes_to_the_new_amf(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+    char old_id[sizeof(subscription_id)], *context = NULL;
+    const char *uri = NULL;
+    cJSON *list = NULL;
+
+    CHECK(subscribe(ONE(SUPI_1), PRESENCE(TAC_1, NOW) "," LOCATION(",\"immediateFlag\":true,\"maxReports\":2"),
+                "\"options\":{\"trigger\":\"CONTINUOUS\",\"maxReports\":4},"
+                "\"subsChangeNotifyUri\":\"http://127.0.0.4:7777/changed\"") == OGS_SBI_HTTP_STATUS_CREATED);
+    ogs_cpystrn(old_id, subscription_id, sizeof(old_id));
+    num_notified = 0;
+    amf_ue->nr_tai.tac.v = 2;
+    amf_evts_ue_changed(amf_ue);
+    CHECK(num_notified == 1 && num_of_reports(notified) == 2);
+    amf_ue->nr_tai.tac.v = 3;
+    amf_evts_ue_changed(amf_ue);
+    CHECK(num_notified == 2 && num_of_reports(notified) == 1 && is(report(notified, 0), "type", "LOCATION_REPORT"));
+
+    context = leave(amf_ue);
+    amf_evts_ue_changed(amf_ue);
+    CHECK(num_notified == 2);
+    CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    remove_ue(amf_ue);
+    CHECK(num_notified == 2);
+
+    list = cJSON_Parse(context);
+    CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetObjectItem(list, "ueContext"), "eventSubscriptionList")) == 1);
+    cJSON_Delete(list);
+
+    /* the id and the current status, one after the other */
+    amf_ue = arrive(gnb, 2, context, 1, NULL);
+    CHECK(num_notified == 4);
+    CHECK(num_of_reports(changed) == 1 && is(report(changed, 0), "type", "SUBSCRIPTION_ID_CHANGE"));
+    CHECK(is(report(changed, 0), "supi", SUPI_1) && is(changed, "notifyCorrelationId", "corr"));
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItem(cJSON_GetObjectItem(report(changed, 0), "state"), "active")));
+    uri = cJSON_GetStringValue(cJSON_GetObjectItem(report(changed, 0), "subscriptionId"));
+    CHECK(uri && strncmp(uri, "http://", 7) == 0 && strstr(uri, "/namf-evts/v1/subscriptions/"));
+    CHECK(uri && !strstr(uri, old_id));
+    if (uri)
+        ogs_cpystrn(subscription_id, strrchr(uri, '/') + 1, sizeof(subscription_id));
+    CHECK(num_of_reports(notified) == 2 && presence_is(report(notified, 0), 0, "IN_AREA"));
+    /* four of each at most, with two of the presence and three of the location before */
+    CHECK(remaining(report(notified, 0)) == 1 && remaining(report(notified, 1)) == 0);
+
+    amf_ue->nr_tai.tac.v = 2;
+    amf_evts_ue_changed(amf_ue);
+    CHECK(num_notified == 5 && num_of_reports(notified) == 1 && presence_is(report(notified, 0), 0, "OUT_OF_AREA"));
+    CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    remove_ue(amf_ue);
+}
+
+/* TS 23.502 V19.10.0 clause 4.2.2.2.2: the UE did not authenticate in the new AMF, and the old one goes on as if nothing was
+ * asked */
+static void test_old_amf_goes_on_without_the_transfer(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_ue(gnb, 1, SUPI_1, 1, 0x100);
+
+    amf_ue->nas.access_type = OpenAPI_access_type_3GPP_ACCESS;
+    CHECK(subscribe(ONE(SUPI_1), PRESENCE(TAC_1, NOW), CONTINUOUS) == OGS_SBI_HTTP_STATUS_CREATED);
+    CHECK(comm_request(SUPI_1, OGS_SBI_RESOURCE_NAME_TRANSFER,
+                "{\"reason\":\"MOBI_REG\",\"accessType\":\"3GPP_ACCESS\"}") == OGS_SBI_HTTP_STATUS_OK);
+    CHECK(comm_request(SUPI_1, OGS_SBI_RESOURCE_NAME_TRANSFER_UPDATE,
+                "{\"transferStatus\":\"NOT_TRANSFERRED\"}") == OGS_SBI_HTTP_STATUS_OK);
+    num_notified = 0;
+    amf_ue->nr_tai.tac.v = 2;
+    amf_evts_ue_changed(amf_ue);
+    CHECK(num_notified == 1 && presence_is(report(notified, 0), 0, "OUT_OF_AREA"));
+    CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    remove_ue(amf_ue);
+}
+
+#define GROUP "00000001-999-70-0A"
+
+/* TS 29.518 V19.8.0 clause 5.2.2.2.1.1: the subscription to a group is created with its first UE only, and each UE has its
+ * own reports left */
+static void test_subscription_of_a_group_goes_to_the_new_amf(amf_gnb_t *gnb)
+{
+    amf_ue_t *first = add_ue(gnb, 1, SUPI_1, 1, 0x100), *second = add_ue(gnb, 2, SUPI_2, 1, 0x100);
+    char *context_1 = NULL, *context_2 = NULL;
+    const char *uri = NULL;
+
+    num_notified = 0;
+    first->internal_group_id[first->num_of_internal_group_id++] = ogs_strdup(GROUP);
+    second->internal_group_id[second->num_of_internal_group_id++] = ogs_strdup(GROUP);
+    CHECK(subscribe("\"groupId\":\"" GROUP "\"", PRESENCE(TAC_1, NOW),
+                "\"options\":{\"trigger\":\"CONTINUOUS\",\"maxReports\":3,\"expiry\":\"2099-01-01T00:00:00Z\"},"
+                "\"subsChangeNotifyUri\":\"http://127.0.0.4:7777/changed\","
+                "\"subsChangeNotifyCorrelationId\":\"change\"") == OGS_SBI_HTTP_STATUS_CREATED);
+    /* without the feature IERSR and with that URI, the first reports are notified */
+    CHECK(num_of_reports(answer) == 0 && num_notified == 1 && num_of_reports(notified) == 2);
+    num_notified = 0;
+    first->nr_tai.tac.v = 2;
+    amf_evts_ue_changed(first);
+    CHECK(num_notified == 1);
+
+    /* the old AMF keeps the subscription without its last UE, and says nothing more of them */
+    context_1 = leave(first);
+    context_2 = leave(second);
+    amf_evts_ue_changed(second);
+    remove_ue(first);
+    remove_ue(second);
+    CHECK(num_notified == 1);
+    CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+
+    first = arrive(gnb, 3, context_1, 1, GROUP);
+    CHECK(num_notified == 3);
+    CHECK(num_of_reports(changed) == 1 && is(report(changed, 0), "type", "SUBSCRIPTION_ID_ADDITION"));
+    CHECK(is(changed, "subsChangeNotifyCorrelationId", "change") && !cJSON_GetObjectItem(changed, "notifyCorrelationId"));
+    CHECK(cJSON_GetObjectItem(report(changed, 0), "expiry"));
+    CHECK(is(report(notified, 0), "supi", SUPI_1));
+    CHECK(remaining(report(notified, 0)) == 0);
+
+    /* no other subscription, only the first report of the second UE, which has one more left */
+    second = arrive(gnb, 4, context_2, 1, GROUP);
+    CHECK(num_notified == 4 && is(report(notified, 0), "supi", SUPI_2));
+    CHECK(remaining(report(notified, 0)) == 1);
+
+    uri = cJSON_GetStringValue(cJSON_GetObjectItem(report(changed, 0), "subscriptionId"));
+    if (uri)
+        ogs_cpystrn(subscription_id, strrchr(uri, '/') + 1, sizeof(subscription_id));
+    CHECK(unsubscribe() == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    remove_ue(first);
+    remove_ue(second);
+}
+
 int main(void)
 {
     amf_gnb_t *gnb = NULL;
@@ -880,10 +1101,14 @@ int main(void)
     test_ng_ran_reports_the_presence(gnb);
     test_location_of_a_ue(gnb);
     test_periodic_location(gnb);
+    test_subscription_of_a_ue_goes_to_the_new_amf(gnb);
+    test_old_amf_goes_on_without_the_transfer(gnb);
+    test_subscription_of_a_group_goes_to_the_new_amf(gnb);
 
     next_location_request(gnb);
     cJSON_Delete(answer);
     cJSON_Delete(notified);
+    cJSON_Delete(changed);
     amf_gnb_remove(gnb);
     amf_context_final();
     ogs_sbi_context_final();
