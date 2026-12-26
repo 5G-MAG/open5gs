@@ -15,6 +15,7 @@
 #include "ogs-sbi.h"
 #include "context.h"
 #include "metrics.h"
+#include "n4-handler.h"
 
 static int checks, failures;
 
@@ -74,6 +75,17 @@ static int upf_context_setup(void)
     return OGS_OK;
 }
 
+static upf_sess_t *session(uint64_t seid)
+{
+    ogs_pfcp_f_seid_t f_seid;
+
+    memset(&f_seid, 0, sizeof(f_seid));
+    f_seid.seid = seid;
+    f_seid.ipv4 = 1;
+    f_seid.addr = htobe32(0x7f000001);
+    return upf_sess_add(&f_seid);
+}
+
 /* a URR that reports by the three timers that the UPF runs, which a Create URR with them starts */
 static ogs_pfcp_urr_t *timed_urr(upf_sess_t *sess)
 {
@@ -104,15 +116,9 @@ static bool has_timers(upf_sess_t *sess, const ogs_pfcp_urr_t *urr)
  */
 static void test_the_timers_of_a_removed_urr_end(void)
 {
-    ogs_pfcp_f_seid_t f_seid;
-    upf_sess_t *sess = NULL;
+    upf_sess_t *sess = session(1);
     ogs_pfcp_urr_t *removed = NULL, *kept = NULL;
 
-    memset(&f_seid, 0, sizeof(f_seid));
-    f_seid.seid = 1;
-    f_seid.ipv4 = 1;
-    f_seid.addr = htobe32(0x7f000001);
-    sess = upf_sess_add(&f_seid);
     CHECK(sess != NULL);
     if (!sess)
         return;
@@ -141,6 +147,69 @@ static void test_the_timers_of_a_removed_urr_end(void)
     upf_sess_remove(sess);
 }
 
+/*
+ * TS 29.244 V19.6.0 clause 5.2.2.3.1: "When being instructed to remove a URR or the last PDR associated to a URR, the UP function
+ * shall stop its ongoing measurements for the URR and include a Usage Report in the PFCP Session Modification Response or in an
+ * additional PFCP Session Report Request if there are non-null measurements to report for the URR." The volume of a URR that has
+ * measured nothing is not reported, nor is a URR that the session does not have, and what was reported is not reported again.
+ */
+static void test_the_usage_of_a_removed_urr_is_reported(void)
+{
+    upf_sess_t *sess = session(2);
+    ogs_pfcp_urr_t *measured = NULL, *idle = NULL;
+    ogs_pfcp_tlv_remove_urr_t remove;
+    ogs_pfcp_user_plane_report_t usage;
+
+    CHECK(sess != NULL);
+    if (!sess)
+        return;
+    measured = ogs_pfcp_urr_add(&sess->pfcp);
+    idle = ogs_pfcp_urr_add(&sess->pfcp);
+    CHECK(measured && idle);
+    if (!measured || !idle)
+        return;
+    measured->meas_method = OGS_PFCP_MEASUREMENT_METHOD_VOLUME;
+    idle->meas_method = OGS_PFCP_MEASUREMENT_METHOD_VOLUME;
+    sess->urr_acc[measured->id - 1].total_octets = 3000;
+    sess->urr_acc[measured->id - 1].dl_octets = 2000;
+    sess->urr_acc[measured->id - 1].ul_octets = 1000;
+
+    memset(&usage, 0, sizeof(usage));
+    memset(&remove, 0, sizeof(remove));
+    remove.presence = remove.urr_id.presence = 1;
+
+    /* no URR of that id, and no URR ID at all */
+    remove.urr_id.u32 = 77;
+    upf_n4_report_removed_urr(sess, &remove, &usage);
+    CHECK(usage.num_of_usage_report == 0);
+    remove.urr_id.presence = 0;
+    upf_n4_report_removed_urr(sess, &remove, &usage);
+    CHECK(usage.num_of_usage_report == 0);
+    remove.urr_id.presence = 1;
+
+    /* nothing measured */
+    remove.urr_id.u32 = idle->id;
+    upf_n4_report_removed_urr(sess, &remove, &usage);
+    CHECK(usage.num_of_usage_report == 0);
+
+    /* what the URR has measured, with the trigger TERMR */
+    remove.urr_id.u32 = measured->id;
+    upf_n4_report_removed_urr(sess, &remove, &usage);
+    CHECK(usage.num_of_usage_report == 1);
+    CHECK(usage.type.usage_report);
+    CHECK(usage.usage_report[0].id == measured->id);
+    CHECK(usage.usage_report[0].rep_trigger.termination_report == 1);
+    CHECK(usage.usage_report[0].vol_measurement.total_volume == 3000);
+    CHECK(usage.usage_report[0].vol_measurement.downlink_volume == 2000);
+    CHECK(usage.usage_report[0].vol_measurement.uplink_volume == 1000);
+
+    /* what was reported is not reported again */
+    upf_n4_report_removed_urr(sess, &remove, &usage);
+    CHECK(usage.num_of_usage_report == 1);
+
+    upf_sess_remove(sess);
+}
+
 int main(void)
 {
     /* ogs_app_initialize() initialises the core library itself */
@@ -150,6 +219,7 @@ int main(void)
     }
 
     test_the_timers_of_a_removed_urr_end();
+    test_the_usage_of_a_removed_urr_is_reported();
 
     fprintf(stderr, "%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

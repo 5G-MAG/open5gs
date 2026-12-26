@@ -32,6 +32,9 @@ void upf_n4_handle_session_establishment_request(
 void upf_n4_handle_session_modification_request(
         upf_sess_t *sess, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_modification_request_t *req);
+/* The Usage Report that the Remove URR asks for, added to \p usage when the URR has measured something: its trigger is TERMR */
+void upf_n4_report_removed_urr(
+        upf_sess_t *sess, ogs_pfcp_tlv_remove_urr_t *message, ogs_pfcp_user_plane_report_t *usage);
 void upf_n4_handle_session_deletion_request(
         upf_sess_t *sess, ogs_pfcp_xact_t *xact,
         ogs_pfcp_session_deletion_request_t *req);
