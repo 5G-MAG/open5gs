@@ -1065,7 +1065,7 @@ components:
         qosFlowsAddModRequestList:
           type: array
           items:
-            $ref: '#/components/schemas/QosFlowAddModifyRequestItem'
+            $ref: '#/components/schemas/NmbsmfQosFlowAddModifyRequestItem'
           minItems: 1
         qosFlowsRelRequestList:
           type: array
@@ -1074,18 +1074,18 @@ components:
           minItems: 1
 
 
-    QosFlowAddModifyRequestItem:
+    NmbsmfQosFlowAddModifyRequestItem:
       description: Individual MBS QoS flow requested to be created or modified
       type: object
       properties:
         qfi:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/Qfi'
         qosFlowProfile:
-          $ref: '#/components/schemas/QosFlowProfile'
+          $ref: '#/components/schemas/NmbsmfQosFlowProfile'
       required:
         - qfi
 
-    QosFlowProfile:
+    NmbsmfQosFlowProfile:
       description: MBS QoS flow profile
       type: object
       properties:
@@ -1098,11 +1098,11 @@ components:
         arp:
           $ref: 'TS29571_CommonData.yaml#/components/schemas/Arp'
         gbrQosFlowInfo:
-          $ref: '#/components/schemas/GbrQosFlowInformation'
+          $ref: '#/components/schemas/NmbsmfGbrQosFlowInformation'
       required:
         - 5qi
 
-    GbrQosFlowInformation:
+    NmbsmfGbrQosFlowInformation:
       description: GBR MBS QoS flow information
       type: object
       properties:

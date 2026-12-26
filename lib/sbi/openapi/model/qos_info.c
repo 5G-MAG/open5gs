@@ -27,7 +27,7 @@ void OpenAPI_qos_info_free(OpenAPI_qos_info_t *qos_info)
     }
     if (qos_info->qos_flows_add_mod_request_list) {
         OpenAPI_list_for_each(qos_info->qos_flows_add_mod_request_list, node) {
-            OpenAPI_qos_flow_add_modify_request_item_free(node->data);
+            OpenAPI_nmbsmf_qos_flow_add_modify_request_item_free(node->data);
         }
         OpenAPI_list_free(qos_info->qos_flows_add_mod_request_list);
         qos_info->qos_flows_add_mod_request_list = NULL;
@@ -60,7 +60,7 @@ cJSON *OpenAPI_qos_info_convertToJSON(OpenAPI_qos_info_t *qos_info)
         goto end;
     }
     OpenAPI_list_for_each(qos_info->qos_flows_add_mod_request_list, node) {
-        cJSON *itemLocal = OpenAPI_qos_flow_add_modify_request_item_convertToJSON(node->data);
+        cJSON *itemLocal = OpenAPI_nmbsmf_qos_flow_add_modify_request_item_convertToJSON(node->data);
         if (itemLocal == NULL) {
             ogs_error("OpenAPI_qos_info_convertToJSON() failed [qos_flows_add_mod_request_list]");
             goto end;
@@ -114,7 +114,7 @@ OpenAPI_qos_info_t *OpenAPI_qos_info_parseFromJSON(cJSON *qos_infoJSON)
                 ogs_error("OpenAPI_qos_info_parseFromJSON() failed [qos_flows_add_mod_request_list]");
                 goto end;
             }
-            OpenAPI_qos_flow_add_modify_request_item_t *qos_flows_add_mod_request_listItem = OpenAPI_qos_flow_add_modify_request_item_parseFromJSON(qos_flows_add_mod_request_list_local);
+            OpenAPI_nmbsmf_qos_flow_add_modify_request_item_t *qos_flows_add_mod_request_listItem = OpenAPI_nmbsmf_qos_flow_add_modify_request_item_parseFromJSON(qos_flows_add_mod_request_list_local);
             if (!qos_flows_add_mod_request_listItem) {
                 ogs_error("No qos_flows_add_mod_request_listItem");
                 goto end;
@@ -159,7 +159,7 @@ OpenAPI_qos_info_t *OpenAPI_qos_info_parseFromJSON(cJSON *qos_infoJSON)
 end:
     if (qos_flows_add_mod_request_listList) {
         OpenAPI_list_for_each(qos_flows_add_mod_request_listList, node) {
-            OpenAPI_qos_flow_add_modify_request_item_free(node->data);
+            OpenAPI_nmbsmf_qos_flow_add_modify_request_item_free(node->data);
         }
         OpenAPI_list_free(qos_flows_add_mod_request_listList);
         qos_flows_add_mod_request_listList = NULL;

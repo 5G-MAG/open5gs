@@ -13,7 +13,7 @@
 #include "../include/keyValuePair.h"
 #include "../include/binary.h"
 typedef struct OpenAPI_qos_info_s OpenAPI_qos_info_t;
-#include "qos_flow_add_modify_request_item.h"
+#include "nmbsmf_qos_flow_add_modify_request_item.h"
 
 #ifdef __cplusplus
 extern "C" {
