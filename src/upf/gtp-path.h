@@ -35,6 +35,11 @@ int upf_gtp_open(void);
 int upf_gtp_set_n3mb_ttl(ogs_sock_t *sock, uint8_t ttl);
 void upf_gtp_close(void);
 
+/* A GTP-U packet of the socket \p fd, NULL when there is none */
+ogs_pkbuf_t *upf_gtp_recv(ogs_socket_t fd);
+/* A packet with the same octets that shares no memory with \p pkbuf, NULL when no buffer is left */
+ogs_pkbuf_t *upf_gtp_duplicate(const ogs_pkbuf_t *pkbuf);
+
 typedef struct ogs_pkbuf_s ogs_pkbuf_t;
 typedef struct upf_mbs_sess_s upf_mbs_sess_t;
 

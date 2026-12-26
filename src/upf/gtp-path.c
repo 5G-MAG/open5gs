@@ -21,6 +21,7 @@
 #include "n4mb-handler.h"
 #include "path-management.h"
 #include "mbs-report.h"
+#include "n19mb.h"
 #include "mbs-charging.h"
 
 #if HAVE_NETINET_IP_H
@@ -243,8 +244,8 @@ void upf_gtpv1_receive_buffer_for_mbs_sess(ogs_pkbuf_t *recvbuf, upf_mbs_sess_t 
         far = pdr->far;
         ogs_assert(far);
 
-        /* Check if PDR is Downlink */
-        if (pdr->src_if != OGS_PFCP_INTERFACE_CORE)
+        /* Check if PDR is Downlink, for the packets that come over N6 */
+        if (pdr->src_if != OGS_PFCP_INTERFACE_CORE || pdr->mbs.presence)
             continue;
 
         /* Save the Fallback PDR : Lowest precedence downlink PDR */
@@ -582,6 +583,10 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
         upf_metrics_inst_by_qfi_add(header_desc.qos_flow_identifier,
                 UPF_METR_CTR_GTP_INDATAVOLUMEQOSLEVELN3UPF, pkbuf->len);
 #endif
+
+        /* the data of an MBS session over N19mb, for the PDU sessions associated with it */
+        if (upf_n19mb_receive(&header_desc, pkbuf))
+            return;
 
         pfcp_object = ogs_pfcp_object_find_by_teid(header_desc.teid);
         if (!pfcp_object) {
@@ -955,7 +960,7 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
                     ogs_assert(dl_far);
 
                     /* Check if PDR is Downlink */
-                    if (dl_pdr->src_if != OGS_PFCP_INTERFACE_CORE)
+                    if (dl_pdr->src_if != OGS_PFCP_INTERFACE_CORE || dl_pdr->mbs.presence)
                         continue;
 
                     /* Save the Fallback PDR : Lowest presedence downlink PDR */
@@ -1242,6 +1247,45 @@ int upf_gtp_open(void)
     return OGS_OK;
 }
 
+ogs_pkbuf_t *upf_gtp_recv(ogs_socket_t fd)
+{
+    ogs_pkbuf_t *pkbuf = NULL;
+    ogs_sockaddr_t from;
+    ssize_t size;
+
+    pkbuf = ogs_pkbuf_alloc(packet_pool, OGS_MAX_PKT_LEN);
+    if (!pkbuf) {
+        ogs_error("ogs_pkbuf_alloc() failed");
+        return NULL;
+    }
+    ogs_pkbuf_reserve(pkbuf, OGS_TUN_MAX_HEADROOM);
+    ogs_pkbuf_put(pkbuf, OGS_MAX_PKT_LEN-OGS_TUN_MAX_HEADROOM);
+
+    size = ogs_recvfrom(fd, pkbuf->data, pkbuf->len, 0, &from);
+    if (size <= 0) {
+        ogs_log_message(OGS_LOG_ERROR, ogs_socket_errno, "ogs_recvfrom() failed");
+        ogs_pkbuf_free(pkbuf);
+        return NULL;
+    }
+    ogs_pkbuf_trim(pkbuf, size);
+    return pkbuf;
+}
+
+ogs_pkbuf_t *upf_gtp_duplicate(const ogs_pkbuf_t *pkbuf)
+{
+    ogs_pkbuf_t *newbuf = NULL;
+
+    ogs_assert(pkbuf);
+    if (pkbuf->len > OGS_MAX_PKT_LEN-OGS_TUN_MAX_HEADROOM)
+        return NULL;
+    newbuf = ogs_pkbuf_alloc(packet_pool, OGS_MAX_PKT_LEN);
+    if (!newbuf)
+        return NULL;
+    ogs_pkbuf_reserve(newbuf, OGS_TUN_MAX_HEADROOM);
+    ogs_pkbuf_put_data(newbuf, pkbuf->data, pkbuf->len);
+    return newbuf;
+}
+
 void upf_gtp_close(void)
 {
     ogs_pfcp_dev_t *dev = NULL;
@@ -1282,7 +1326,7 @@ static void upf_gtp_handle_multicast(ogs_pkbuf_t *recvbuf)
                     ogs_pfcp_pdr_t *pdr = NULL;
 
                     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
-                        if (pdr->src_if == OGS_PFCP_INTERFACE_CORE) {
+                        if (pdr->src_if == OGS_PFCP_INTERFACE_CORE && !pdr->mbs.presence) {
                             ogs_pkbuf_t *sendbuf = ogs_pkbuf_copy(recvbuf);
                             ogs_assert(sendbuf);
                             ogs_assert(true ==

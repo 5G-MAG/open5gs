@@ -22,6 +22,7 @@
 #include "path-management.h"
 #include "mbs-charging.h"
 #include "pfcp-path.h"
+#include "n19mb.h"
 #include "qos-monitoring.h"
 #include "multicastrouter/multicastrouter.h"
 
@@ -72,7 +73,11 @@ void upf_context_init(void)
     /* MBS charging (TS 29.244 cl. 5.34.2.5: "The MB-UPF shall set the MBSCH feature flag in the UP Function Features IE ... if it supports MBS charging"),
      * octet 14 bit 1: the IE is sent up to that octet */
     ogs_pfcp_self()->up_function_features.mbsch = 1;
+    /* 5GC individual delivery to the associated PDU sessions (TS 29.244 V19.6.0 clause 5.34.3.2), octet 15 of the features */
+    ogs_pfcp_self()->up_function_features.mbsn4 = 1;
     ogs_pfcp_self()->up_function_features_len = 10;
+
+    upf_n19mb_init();
 
     ogs_list_init(&self.sess_list);
     ogs_pool_init(&upf_sess_pool, ogs_app()->pool.sess);
@@ -121,6 +126,7 @@ void upf_context_final(void)
     upf_gtpu_path_final();
     upf_sess_remove_all();
     upf_mbs_sess_remove_all();
+    upf_n19mb_final();
 
     ogs_assert(self.upf_n4_seid_hash);
     ogs_hash_destroy(self.upf_n4_seid_hash);
@@ -584,6 +590,7 @@ int upf_sess_remove(upf_sess_t *sess)
     upf_qos_monitoring_remove_all(sess);
 
     ogs_list_remove(&self.sess_list, sess);
+    upf_n19mb_release(sess, NULL);
     ogs_pfcp_sess_clear(&sess->pfcp);
 
     ogs_hash_set(self.upf_n4_seid_hash, &sess->upf_n4_seid,

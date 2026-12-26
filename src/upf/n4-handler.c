@@ -20,6 +20,7 @@
 #include "context.h"
 #include "pfcp-path.h"
 #include "gtp-path.h"
+#include "n19mb.h"
 #include "qos-monitoring.h"
 #include "n4-handler.h"
 
@@ -68,6 +69,7 @@ void upf_n4_handle_session_establishment_request(
 
     ogs_pfcp_sereq_flags_t sereq_flags;
     bool restoration_indication = false;
+    upf_n19mb_answer_t mbs_answer;
 
     upf_metrics_inst_global_inc(UPF_METR_GLOB_CTR_SM_N4SESSIONESTABREQ);
 
@@ -92,12 +94,21 @@ void upf_n4_handle_session_establishment_request(
     if (req->pfcpsereq_flags.presence == 1)
         sereq_flags.value = req->pfcpsereq_flags.u8;
 
+    /* before the PDU session is changed: a request that cannot be served for its MBS sessions leaves it as it was */
+    cause_value = upf_n19mb_prepare(sess, req->mbs_session_n4_control_information, req->create_pdr,
+            &mbs_answer, &offending_ie_value);
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+        goto cleanup;
+
     for (i = 0; i < OGS_MAX_NUM_OF_PDR; i++) {
         created_pdr[i] = ogs_pfcp_handle_create_pdr(&sess->pfcp,
                 &req->create_pdr[i], &sereq_flags,
                 &cause_value, &offending_ie_value);
         if (created_pdr[i] == NULL)
             break;
+        /* the N19mb DL tunnel is of the MBS session, not of the PDU session */
+        if (created_pdr[i]->mbs.presence)
+            created_pdr[i]->f_teid_len = 0;
     }
     num_of_created_pdr = i;
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
@@ -237,15 +248,17 @@ void upf_n4_handle_session_establishment_request(
         }
     }
 
+    upf_n19mb_update(sess, &mbs_answer);
+
     if (restoration_indication == true ||
         ogs_pfcp_self()->up_function_features.ftup == 0)
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_establishment_response(
-                xact, sess, NULL, 0));
+                xact, sess, NULL, 0, &mbs_answer));
     else
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_establishment_response(
-                xact, sess, created_pdr, num_of_created_pdr));
+                xact, sess, created_pdr, num_of_created_pdr, &mbs_answer));
 
     return;
 
@@ -253,6 +266,7 @@ cleanup:
     upf_metrics_inst_by_cause_add(cause_value,
             UPF_METR_CTR_SM_N4SESSIONESTABFAIL, 1);
     ogs_pfcp_sess_clear(&sess->pfcp);
+    upf_n19mb_update(sess, NULL);
     ogs_pfcp_send_error_message(xact, sess ? sess->smf_n4_f_seid.seid : 0,
             OGS_PFCP_SESSION_ESTABLISHMENT_RESPONSE_TYPE,
             cause_value, offending_ie_value);
@@ -271,6 +285,7 @@ void upf_n4_handle_session_modification_request(
     int i;
     ogs_pfcp_user_plane_report_t usage;
     ogs_pfcp_urr_t *queried = NULL;
+    upf_n19mb_answer_t mbs_answer;
 
     ogs_assert(xact);
     ogs_assert(req);
@@ -289,11 +304,23 @@ void upf_n4_handle_session_modification_request(
         return;
     }
 
+    /* before the PDU session is changed: a request that cannot be served for its MBS sessions leaves it as it was */
+    cause_value = upf_n19mb_prepare(sess, req->mbs_session_n4_control_information, req->create_pdr,
+            &mbs_answer, &offending_ie_value);
+    if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED) {
+        ogs_pfcp_send_error_message(xact, sess->smf_n4_f_seid.seid,
+                OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE, cause_value, offending_ie_value);
+        return;
+    }
+
     for (i = 0; i < OGS_MAX_NUM_OF_PDR; i++) {
         created_pdr[i] = ogs_pfcp_handle_create_pdr(&sess->pfcp,
                 &req->create_pdr[i], NULL, &cause_value, &offending_ie_value);
         if (created_pdr[i] == NULL)
             break;
+        /* the N19mb DL tunnel is of the MBS session, not of the PDU session */
+        if (created_pdr[i]->mbs.presence)
+            created_pdr[i]->f_teid_len = 0;
     }
     num_of_created_pdr = i;
     if (cause_value != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
@@ -333,7 +360,8 @@ void upf_n4_handle_session_modification_request(
 
     /* Send End Marker to gNB */
     ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
-        if (pdr->src_if == OGS_PFCP_INTERFACE_CORE) { /* Downlink */
+        /* a PDR for the data of an MBS session has the FAR of another downlink PDR */
+        if (pdr->src_if == OGS_PFCP_INTERFACE_CORE && !pdr->mbs.presence) { /* Downlink */
             far = pdr->far;
             if (far && far->smreq_flags.send_end_marker_packets)
                 ogs_assert(OGS_ERROR != ogs_pfcp_send_end_marker(pdr));
@@ -485,18 +513,21 @@ void upf_n4_handle_session_modification_request(
         }
     }
 
+    upf_n19mb_update(sess, &mbs_answer);
+
     if (ogs_pfcp_self()->up_function_features.ftup == 0)
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_modification_response(
-                xact, sess, NULL, 0, &usage));
+                xact, sess, NULL, 0, &usage, &mbs_answer));
     else
         ogs_assert(OGS_OK ==
             upf_pfcp_send_session_modification_response(
-                xact, sess, created_pdr, num_of_created_pdr, &usage));
+                xact, sess, created_pdr, num_of_created_pdr, &usage, &mbs_answer));
     return;
 
 cleanup:
     ogs_pfcp_sess_clear(&sess->pfcp);
+    upf_n19mb_update(sess, NULL);
     ogs_pfcp_send_error_message(xact, sess ? sess->smf_n4_f_seid.seid : 0,
             OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE,
             cause_value, offending_ie_value);
@@ -507,6 +538,7 @@ void upf_n4_handle_session_deletion_request(
         ogs_pfcp_session_deletion_request_t *req)
 {
     ogs_pfcp_qer_t *qer = NULL;
+    upf_n19mb_answer_t mbs_answer = { 0, };
 
     ogs_assert(xact);
     ogs_assert(req);
@@ -520,7 +552,8 @@ void upf_n4_handle_session_deletion_request(
                 OGS_PFCP_CAUSE_SESSION_CONTEXT_NOT_FOUND, 0);
         return;
     }
-    upf_pfcp_send_session_deletion_response(xact, sess);
+    upf_n19mb_release(sess, &mbs_answer);
+    upf_pfcp_send_session_deletion_response(xact, sess, &mbs_answer);
 
     ogs_list_for_each(&sess->pfcp.qer_list, qer) {
         upf_metrics_inst_by_dnn_add(sess->apn_dnn,

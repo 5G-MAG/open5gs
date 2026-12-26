@@ -20,8 +20,17 @@
 #include "context.h"
 #include "n4-build.h"
 
+static void build_mbs_information(ogs_pfcp_tlv_mbs_session_n4_information_t *message, upf_n19mb_answer_t *mbs)
+{
+    int i;
+
+    for (i = 0; mbs && i < mbs->num; i++)
+        ogs_pfcp_build_mbs_n4_information(&message[i], &mbs->info[i]);
+}
+
 ogs_pkbuf_t *upf_n4_build_session_establishment_response(uint8_t type,
-    upf_sess_t *sess, ogs_pfcp_pdr_t *created_pdr[], int num_of_created_pdr)
+    upf_sess_t *sess, ogs_pfcp_pdr_t *created_pdr[], int num_of_created_pdr,
+    upf_n19mb_answer_t *mbs)
 {
     ogs_pfcp_message_t *pfcp_message = NULL;
     ogs_pfcp_session_establishment_response_t *rsp = NULL;
@@ -69,6 +78,8 @@ ogs_pkbuf_t *upf_n4_build_session_establishment_response(uint8_t type,
         if (pdr_presence == true) j++;
     }
 
+    build_mbs_information(rsp->mbs_session_n4_information, mbs);
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);
@@ -81,7 +92,7 @@ ogs_pkbuf_t *upf_n4_build_session_establishment_response(uint8_t type,
 
 ogs_pkbuf_t *upf_n4_build_session_modification_response(uint8_t type,
     upf_sess_t *sess, ogs_pfcp_pdr_t *created_pdr[], int num_of_created_pdr,
-    ogs_pfcp_user_plane_report_t *report)
+    ogs_pfcp_user_plane_report_t *report, upf_n19mb_answer_t *mbs)
 {
     ogs_pfcp_message_t *pfcp_message = NULL;
     ogs_pfcp_session_modification_response_t *rsp = NULL;
@@ -112,6 +123,8 @@ ogs_pkbuf_t *upf_n4_build_session_modification_response(uint8_t type,
         if (pdr_presence == true) j++;
     }
 
+    build_mbs_information(rsp->mbs_session_n4_information, mbs);
+
     /* Usage Report: the answer to a Query URR */
     if (report && report->type.usage_report)
         ogs_pfcp_build_usage_report_modification_response(rsp, report);
@@ -127,7 +140,7 @@ ogs_pkbuf_t *upf_n4_build_session_modification_response(uint8_t type,
 }
 
 ogs_pkbuf_t *upf_n4_build_session_deletion_response(uint8_t type,
-        upf_sess_t *sess)
+        upf_sess_t *sess, upf_n19mb_answer_t *mbs)
 {
     ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_user_plane_report_t report;
@@ -145,5 +158,5 @@ ogs_pkbuf_t *upf_n4_build_session_deletion_response(uint8_t type,
     report.num_of_usage_report = num_of_reports;
 
     return ogs_pfcp_build_session_deletion_response(type, OGS_PFCP_CAUSE_REQUEST_ACCEPTED,
-                                                    &report, NULL, 0);
+            &report, mbs ? mbs->info : NULL, mbs ? mbs->num : 0);
 }

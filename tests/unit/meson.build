@@ -269,6 +269,18 @@ upf_mbs_tunnel_unit_exe = executable('upf-mbs-tunnel',
 
 test('upf-mbs-tunnel', upf_mbs_tunnel_unit_exe, is_parallel : false, suite: 'unit')
 
+upf_n19mb_unit_exe = executable('upf-n19mb',
+    sources : files('upf-n19mb-test.c'),
+    include_directories : include_directories('../../src/upf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_pfcp_xact_update_tx',
+                 '-Wl,--wrap=ogs_pfcp_xact_commit',
+                 '-Wl,--wrap=ogs_pfcp_send_error_message',
+                 '-Wl,--wrap=upf_pfcp_send_session_report_request'],
+    dependencies : libupf_dep)
+
+test('upf-n19mb', upf_n19mb_unit_exe, is_parallel : false, suite: 'unit')
+
 nas_bitrate_unit_exe = executable('nas-bitrate',
     sources : files('nas-bitrate-test.c'),
     c_args : testunit_core_cc_flags,
