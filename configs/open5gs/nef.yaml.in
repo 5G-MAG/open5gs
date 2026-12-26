@@ -178,9 +178,13 @@ nef:
 #  service_name:
 #    - 3gpp-mbs-tmgi
 #    - 3gpp-mbs-session
+#    - 3gpp-mb-us
+#    - 3gpp-mb-ud-ingest
 #
 #  o Accept only the AFs with these identifiers ("afId"), each one in all the
-#    APIs or only in some of them (default: any AF).
+#    APIs or only in some of them (default: any AF). 3gpp-mb-us and
+#    3gpp-mb-ud-ingest do not identify the AF in the requests: they are served
+#    if some AF of the list may use them.
 #  af:
 #    - id: af-1
 #    - id: af-2

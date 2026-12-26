@@ -19,6 +19,7 @@
 
 #include "northbound.h"
 #include "mbs-session.h"
+#include "mbsf.h"
 
 /* The notifications of the other NFs */
 static const nef_route_t callback_routes[] = {
@@ -26,6 +27,10 @@ static const nef_route_t callback_routes[] = {
         nef_handle_mbs_session_status, NEF_RESOURCE_MBS_SESSION_SUBSCRIPTION,
         .content_type = OGS_SBI_CONTENT_JSON_TYPE,
         .schema = &nef_schema_mbs_session_status_notify },
+    { OGS_SBI_HTTP_METHOD_POST, NEF_CALLBACK_INGEST_STATUS "/{}",
+        nef_handle_ingest_status, NEF_RESOURCE_INGEST_SUBSCRIPTION,
+        .content_type = OGS_SBI_CONTENT_JSON_TYPE,
+        .schema = &nef_schema_ingest_notification },
     { NULL },
 };
 
@@ -37,6 +42,8 @@ static const nef_api_t nef_callback_api = {
 static const nef_api_t *const nef_apis[] = {
     &nef_api_mbs_tmgi,
     &nef_api_mbs_session,
+    &nef_api_mbs_user_service,
+    &nef_api_mbs_ingest,
     &nef_callback_api,
 };
 

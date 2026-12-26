@@ -55,6 +55,8 @@ struct nef_route_s {
 
 extern const nef_api_t nef_api_mbs_tmgi;
 extern const nef_api_t nef_api_mbs_session;
+extern const nef_api_t nef_api_mbs_user_service;
+extern const nef_api_t nef_api_mbs_ingest;
 
 /* Whether the first segment of the path is the name of one of these APIs */
 bool nef_northbound_handles(const char *uri);

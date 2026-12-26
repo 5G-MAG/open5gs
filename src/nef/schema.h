@@ -85,6 +85,14 @@ extern const nef_schema_t nef_schema_mbs_session_subsc;
 extern const nef_schema_t nef_schema_patch_items;
 extern const nef_schema_t nef_schema_mbs_session_status_notify;
 
+extern const nef_schema_t nef_schema_user_service;
+extern const nef_schema_t nef_schema_user_service_patch;
+extern const nef_schema_t nef_schema_ingest_session;
+extern const nef_schema_t nef_schema_ingest_session_patch;
+extern const nef_schema_t nef_schema_ingest_subscription;
+extern const nef_schema_t nef_schema_ingest_subscription_patch;
+extern const nef_schema_t nef_schema_ingest_notification;
+
 /* An entry of nef_self()->area_list */
 extern const nef_schema_t nef_schema_area_conf;
 

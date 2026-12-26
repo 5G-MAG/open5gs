@@ -404,6 +404,7 @@ bool nef_is_callback_uri(const char *uri)
 #define M(name, schema) { name, &(schema), true }
 #define O(name, schema) { name, &(schema), false }
 
+static const nef_schema_t any = { .type = NEF_JSON_ANY, .nullable = true };
 static const nef_schema_t string = { .type = NEF_JSON_STRING };
 static const nef_schema_t boolean = { .type = NEF_JSON_BOOLEAN };
 static const nef_schema_t object = { .type = NEF_JSON_OBJECT };
@@ -651,3 +652,88 @@ const nef_schema_t nef_schema_mbs_session_create_req = { .type = NEF_JSON_OBJECT
 const nef_schema_t nef_schema_mbs_session_subsc = { .type = NEF_JSON_OBJECT,
     ATTRIBUTES(M("afId", string),
             M("subscription", mbs_session_subscription)) };
+
+
+/* TS 29.580 */
+static const nef_schema_t uri = { .type = NEF_JSON_STRING };
+static const nef_schema_t uri_list =
+    { .type = NEF_JSON_ARRAY, .items = &uri, .min_items = 1 };
+static const nef_schema_t serv_name_desc = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("language", string), O("servName", string),
+            O("servDescrip", string)),
+    .any_of = { "servName", "servDescrip" } };
+static const nef_schema_t serv_name_descs =
+    { .type = NEF_JSON_ARRAY, .items = &serv_name_desc, .min_items = 1 };
+const nef_schema_t nef_schema_user_service = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("extServiceIds", uri_list), M("servType", service_type),
+            M("servClass", uri), M("servAnnModes", string_list),
+            M("servNameDescs", serv_name_descs), O("mainServLang", string),
+            O("suppFeat", supported_features)) };
+const nef_schema_t nef_schema_user_service_patch = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("extServiceIds", any), O("servClass", any),
+            O("servAnnModes", any), O("servNameDescs", any),
+            O("mainServLang", any)) };
+
+static const nef_schema_t time_window = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("startTime", date_time), M("stopTime", date_time)) };
+static const nef_schema_t time_windows =
+    { .type = NEF_JSON_ARRAY, .items = &time_window, .min_items = 1 };
+static const nef_schema_t repetition_rule = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("startTime", date_time), M("duration", integer),
+            M("repetitionInterval", integer)) };
+static const nef_schema_t acq_ids = { .type = NEF_JSON_ARRAY, .items = &uri };
+static const nef_schema_t obj_distr_info = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("operatingMode", string), M("objAcqMethod", string),
+            M("objAcqIds", acq_ids), O("objIngUri", uri),
+            O("objDistrUri", uri)) };
+static const nef_schema_t pck_distr_info = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("operatingMode", string), M("pckIngMethod", string),
+            M("ingEndpointAddrs", object)) };
+static const nef_schema_t fec_config = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("fecScheme", uri), M("fecOverHead", integer)) };
+static const nef_schema_t positive =
+    { .type = NEF_JSON_INTEGER, .min = 1, .max = INT32_MAX };
+static const nef_schema_t distribution_session = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("mbsSessionId", mbs_session_id),
+            O("nrRedCapUeInfo", string), O("mbsServInfo", mbs_service_info),
+            M("maxContBitRate", bit_rate), O("maxContDelay", positive),
+            M("distrMethod", string), O("fecConfig", fec_config),
+            O("objDistrInfo", obj_distr_info),
+            O("pckDistrInfo", pck_distr_info),
+            O("trafficMarkingInfo", string),
+            O("tgtServAreas", mbs_service_area),
+            O("extTgtServAreas", external_mbs_service_area),
+            O("mbsFSAId", mbs_fsa_id), O("locationDependent", boolean),
+            O("multiplexedServFlag", boolean),
+            O("restrictedFlag", boolean)),
+    .not_both = { "objDistrInfo", "pckDistrInfo" } };
+static const nef_schema_t distribution_sessions =
+    { .type = NEF_JSON_MAP, .items = &distribution_session, .min_items = 1 };
+const nef_schema_t nef_schema_ingest_session = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("mbsUserServId", string),
+            M("mbsDisSessInfos", distribution_sessions),
+            O("actPeriods", time_windows),
+            O("actPeriodsRepRule", repetition_rule),
+            O("suppFeat", supported_features)),
+    .not_both = { "actPeriods", "actPeriodsRepRule" } };
+const nef_schema_t nef_schema_ingest_session_patch = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("mbsDisSessInfos", any), O("actPeriods", any),
+            O("actPeriodsRepRule", any)) };
+
+static const nef_schema_t subscribed_event = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("statusEvent", string), O("mbsDistSessionId", string)) };
+static const nef_schema_t subscribed_events =
+    { .type = NEF_JSON_ARRAY, .items = &subscribed_event, .min_items = 1 };
+const nef_schema_t nef_schema_ingest_subscription = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("mbsIngSessionId", string),
+            M("eventSubscs", subscribed_events), M("notifUri", notify_uri)) };
+const nef_schema_t nef_schema_ingest_subscription_patch = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("eventSubscs", any), O("notifUri", any)) };
+
+static const nef_schema_t event_notification = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("statusEvent", string), M("timeStamp", date_time)) };
+static const nef_schema_t event_notifications =
+    { .type = NEF_JSON_ARRAY, .items = &event_notification, .min_items = 1 };
+const nef_schema_t nef_schema_ingest_notification = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("mbsIngSessionId", string),
+            M("eventNotifs", event_notifications)) };
