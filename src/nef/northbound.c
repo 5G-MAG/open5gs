@@ -18,6 +18,7 @@
  */
 
 #include "northbound.h"
+#include "group-msg.h"
 #include "mbs-session.h"
 #include "mbsf.h"
 
@@ -29,6 +30,10 @@ static const nef_route_t callback_routes[] = {
         .schema = &nef_schema_mbs_session_status_notify },
     { OGS_SBI_HTTP_METHOD_POST, NEF_CALLBACK_INGEST_STATUS "/{}",
         nef_handle_ingest_status, NEF_RESOURCE_INGEST_SUBSCRIPTION,
+        .content_type = OGS_SBI_CONTENT_JSON_TYPE,
+        .schema = &nef_schema_ingest_notification },
+    { OGS_SBI_HTTP_METHOD_POST, NEF_CALLBACK_GROUP_MSG_STATUS "/{}",
+        nef_handle_group_msg_status, NEF_RESOURCE_GROUP_MESSAGE,
         .content_type = OGS_SBI_CONTENT_JSON_TYPE,
         .schema = &nef_schema_ingest_notification },
     { NULL },
@@ -44,6 +49,8 @@ static const nef_api_t *const nef_apis[] = {
     &nef_api_mbs_session,
     &nef_api_mbs_user_service,
     &nef_api_mbs_ingest,
+    &nef_api_group_msg,
+    &nef_api_group_msg_file,
     &nef_callback_api,
 };
 
@@ -119,7 +126,7 @@ void nef_northbound_handle_request(
         if (!strcmp(nef_apis[i]->name, message.h.service.name))
             api = nef_apis[i];
     if (!api || !is_enabled(api) ||
-        (!api->service_name &&
+        (!api->service_name && !api->is_public &&
          server_of(stream_id)->interface) ||
         strcmp(message.h.api.version, OGS_SBI_API_V1) != 0) {
         nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
@@ -157,7 +164,7 @@ void nef_northbound_handle_request(
     }
 
     if (!strcmp(route->method, OGS_SBI_HTTP_METHOD_GET) &&
-        !accepts_json(request->http.headers)) {
+        !route->content_type && !accepts_json(request->http.headers)) {
         nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_NOT_ACCEPTABLE, NULL,
                 "The response can only be application/json");
         return;

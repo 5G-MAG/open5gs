@@ -93,6 +93,9 @@ extern const nef_schema_t nef_schema_ingest_subscription;
 extern const nef_schema_t nef_schema_ingest_subscription_patch;
 extern const nef_schema_t nef_schema_ingest_notification;
 
+extern const nef_schema_t nef_schema_group_msg_delivery;
+extern const nef_schema_t nef_schema_group_msg_delivery_patch;
+
 /* An entry of nef_self()->area_list */
 extern const nef_schema_t nef_schema_area_conf;
 

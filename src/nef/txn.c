@@ -368,6 +368,13 @@ static bool send_response(nef_txn_t *txn, int status,
             content ? strlen(content) : 0, content_type, location);
 }
 
+bool nef_txn_respond_content(nef_txn_t *txn,
+        void *content, size_t length, const char *content_type)
+{
+    return send_content(txn,
+            OGS_SBI_HTTP_STATUS_OK, content, length, content_type, NULL);
+}
+
 static bool send_content(nef_txn_t *txn, int status, void *content,
         size_t length, const char *content_type, const char *location)
 {

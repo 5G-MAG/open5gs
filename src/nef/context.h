@@ -46,6 +46,12 @@ typedef struct nef_context_s {
     cJSON *area_list;
 
     bool policy_authorization;  /* the PCF authorizes the MBS sessions */
+
+    /* Of the MBS User Services that the NEF creates for group messages */
+    struct {
+        const char *service_class;
+        const char *max_bit_rate;
+    } group_message;
 } nef_context_t;
 
 nef_context_t *nef_self(void);

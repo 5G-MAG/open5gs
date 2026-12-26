@@ -21,8 +21,12 @@
 #include "area.h"
 #include "mbs-tmgi.h"
 #include "resource.h"
+#include "schema.h"
 
 /* The example of TS 29.580 table 6.1.6.2.2-1 */
+#define DEFAULT_SERVICE_CLASS "urn:oma:bcast:oma_bsc:st:1.0"
+#define DEFAULT_MAX_BIT_RATE "1 Mbps"
+
 static nef_context_t self;
 
 int __nef_log_domain;
@@ -42,6 +46,8 @@ void nef_context_init(void)
     ogs_assert(context_initialized == 0);
 
     memset(&self, 0, sizeof(self));
+    self.group_message.service_class = DEFAULT_SERVICE_CLASS;
+    self.group_message.max_bit_rate = DEFAULT_MAX_BIT_RATE;
 
     ogs_log_install_domain(&__nef_log_domain, "nef", ogs_core()->log.level);
 
@@ -136,6 +142,27 @@ int nef_context_parse_config(void)
                         return OGS_ERROR;
                 } else if (!strcmp(nef_key, "policy_authorization")) {
                     self.policy_authorization = ogs_yaml_iter_bool(&nef_iter);
+                } else if (!strcmp(nef_key, "group_message")) {
+                    ogs_yaml_iter_t group_iter;
+
+                    ogs_yaml_iter_recurse(&nef_iter, &group_iter);
+                    while (ogs_yaml_iter_next(&group_iter)) {
+                        const char *group_key = ogs_yaml_iter_key(&group_iter);
+                        const char *v = ogs_yaml_iter_value(&group_iter);
+
+                        ogs_assert(group_key);
+                        if (!strcmp(group_key, "service_class")) {
+                            if (v) self.group_message.service_class = v;
+                        } else if (!strcmp(group_key, "max_bit_rate")) {
+                            if (!v || !nef_is_bit_rate(v)) {
+                                ogs_error("Invalid `max_bit_rate` [%s]",
+                                        v ? v : "");
+                                return OGS_ERROR;
+                            }
+                            self.group_message.max_bit_rate = v;
+                        } else
+                            ogs_warn("unknown key `%s`", group_key);
+                    }
                 } else
                     ogs_warn("unknown key `%s`", nef_key);
             }

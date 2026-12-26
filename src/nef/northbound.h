@@ -32,6 +32,7 @@ struct nef_api_s {
     OpenAPI_service_name_e service_name;    /* in the NRF; NULL: callbacks */
     const char *version;        /* of its OpenAPI */
     uint64_t features;          /* that the NEF supports */
+    bool is_public;             /* an API without service for all the servers */
     const nef_route_t *routes;  /* the last one without method */
 };
 
@@ -47,7 +48,7 @@ struct nef_route_s {
     /* That the variable names; the handler has it in txn->resource. */
     nef_resource_type_e type;
 
-    const char *content_type;   /* of the request */
+    const char *content_type;   /* of the request; of the response in a GET */
     const nef_schema_t *schema;
 };
 
@@ -57,6 +58,8 @@ extern const nef_api_t nef_api_mbs_tmgi;
 extern const nef_api_t nef_api_mbs_session;
 extern const nef_api_t nef_api_mbs_user_service;
 extern const nef_api_t nef_api_mbs_ingest;
+extern const nef_api_t nef_api_group_msg;
+extern const nef_api_t nef_api_group_msg_file;
 
 /* Whether the first segment of the path is the name of one of these APIs */
 bool nef_northbound_handles(const char *uri);

@@ -180,6 +180,7 @@ nef:
 #    - 3gpp-mbs-session
 #    - 3gpp-mb-us
 #    - 3gpp-mb-ud-ingest
+#    - 3gpp-mbs-group-msg
 #
 #  o Accept only the AFs with these identifiers ("afId"), each one in all the
 #    APIs or only in some of them (default: any AF). 3gpp-mb-us and
@@ -229,3 +230,9 @@ nef:
 #    before their creation in the MB-SMF (default: false, and the MB-SMF
 #    receives the MBS Service Information)
 #  policy_authorization: true
+#
+#  o MBS User Services that the NEF creates in the MBSF for the group messages:
+#    their class, and the maximum bit rate of the delivery (default: these ones)
+#  group_message:
+#    service_class: urn:oma:bcast:oma_bsc:st:1.0
+#    max_bit_rate: 1 Mbps

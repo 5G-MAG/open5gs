@@ -113,6 +113,9 @@ void nef_send_and_forget(nef_request_t *request);
  */
 bool nef_txn_respond(nef_txn_t *txn,
         int status, cJSON *body, const char *location);
+/* content is taken */
+bool nef_txn_respond_content(nef_txn_t *txn,
+        void *content, size_t length, const char *content_type);
 bool nef_txn_respond_problem(nef_txn_t *txn, int status, cJSON *problem);
 
 /* The response and the end of the transaction */

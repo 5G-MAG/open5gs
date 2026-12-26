@@ -364,6 +364,40 @@ static bool is_bit_rate(const cJSON *json)
     return nef_is_bit_rate(json->valuestring);
 }
 
+/* With some content */
+static bool is_base64(const cJSON *json)
+{
+    return ogs_base64_decoded_size(json->valuestring) > 0;
+}
+
+/* It can be a segment of a URI. */
+static bool is_segment(const char *s)
+{
+    return *s && !s[strcspn(s, " /?#%\\\t\r\n")] &&
+        strcmp(s, ".") != 0 && strcmp(s, "..") != 0;
+}
+
+/* extgroupid-<local identifier>@<domain>: TS 29.571 */
+static bool is_external_group_id(const cJSON *json)
+{
+    const char *s = json->valuestring, *at = NULL;
+
+    if (!is_segment(s) || strncmp(s, "extgroupid-", 11) != 0) return false;
+    s += 11;
+    at = strchr(s, '@');
+
+    return at && at != s && at[1] && !strchr(at + 1, '@');
+}
+
+/* MbsServArea of TS 29.522: MbsServiceArea or ExternalMbsServiceArea */
+static bool is_one_kind_of_area(const cJSON *json)
+{
+    return !(cJSON_GetObjectItemCaseSensitive(json, "taiList") ||
+            cJSON_GetObjectItemCaseSensitive(json, "ncgiList")) !=
+        !(cJSON_GetObjectItemCaseSensitive(json, "geographicAreaList") ||
+            cJSON_GetObjectItemCaseSensitive(json, "civicAddressList"));
+}
+
 static bool is_service_type(const cJSON *json)
 {
     return !strcmp(json->valuestring, "MULTICAST") ||
@@ -737,3 +771,23 @@ static const nef_schema_t event_notifications =
 const nef_schema_t nef_schema_ingest_notification = { .type = NEF_JSON_OBJECT,
     ATTRIBUTES(M("mbsIngSessionId", string),
             M("eventNotifs", event_notifications)) };
+
+/* TS 29.522 clause 5.29.5 */
+static const nef_schema_t ext_group_id =
+    { .type = NEF_JSON_STRING, .is_valid = is_external_group_id };
+static const nef_schema_t payload = { .type = NEF_JSON_STRING, .is_valid = is_base64 };
+static const nef_schema_t any_mbs_service_area = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("ncgiList", ncgi_tai_list), O("taiList", tai_list),
+            O("geographicAreaList", geographic_area_list),
+            O("civicAddressList", civic_address_list)),
+    .is_valid = is_one_kind_of_area };
+const nef_schema_t nef_schema_group_msg_delivery = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("afId", string), M("extGroupId", ext_group_id),
+            M("payload", payload), M("mbsServArea", any_mbs_service_area),
+            M("startTime", date_time), M("endTime", date_time),
+            M("notifUri", notify_uri), O("nrRedCapUeInfo", string),
+            O("suppFeat", supported_features)) };
+const nef_schema_t nef_schema_group_msg_delivery_patch = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("payload", any), O("mbsServArea", any), O("startTime", any),
+            O("endTime", any), O("notifUri", any),
+            O("nrRedCapUeInfo", any)) };
