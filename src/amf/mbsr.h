@@ -62,6 +62,10 @@ bool amf_mbsr_deregistering(amf_ue_t *amf_ue, OpenAPI_deregistration_reason_e re
 /* The NG-RAN node asks for the release of the UE. True if it was awaited to deregister the UE, which starts. */
 bool amf_mbsr_released_by_the_node(amf_ue_t *amf_ue, const NGAP_Cause_t *cause);
 
+/* Whether it operates without PDU sessions (TS 23.501 V19.9.0 clause 5.35A.3.4): the ones that a node sends are not
+ * such */
+bool amf_mbsr_without_pdu_session(amf_ue_t *amf_ue);
+
 /* Leaves in \p tai, the \p num TAIs of a Registration Area, those of one for the MBSR; returns their number */
 int amf_mbsr_registration_area(amf_ue_t *amf_ue, ogs_5gs_tai_t *tai, int num);
 

@@ -767,38 +767,50 @@ static void test_change_with_a_time_restriction(amf_gnb_t *gnb)
     ogs_free(end);
 }
 
+/* The message of a gNB in \p pdu, with \p message and its IEs in \p ie */
+#define NEW_MESSAGE(__oUTCOME, __mEMBER, __pROCEDURE, __nAME, __iES, __nUM) \
+    NGAP_NGAP_PDU_t pdu; \
+    NGAP_##__nAME##_t *message = CALLOC(1, sizeof(*message)); \
+    NGAP_##__iES##_t *ie[__nUM]; \
+    int num; \
+    memset(&pdu, 0, sizeof(pdu)); \
+    pdu.present = NGAP_NGAP_PDU_PR_##__mEMBER; \
+    pdu.choice.__mEMBER = CALLOC(1, sizeof(*pdu.choice.__mEMBER)); \
+    ogs_assert(message && pdu.choice.__mEMBER); \
+    pdu.choice.__mEMBER->procedureCode = NGAP_ProcedureCode_id_##__pROCEDURE; \
+    pdu.choice.__mEMBER->value.present = NGAP_##__oUTCOME##__value_PR_##__nAME; \
+    pdu.choice.__mEMBER->value.choice.__nAME = message; \
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_##__nAME); \
+    ogs_assert(message->protocolIEs); \
+    for (num = 0; num < __nUM; num++) { \
+        ie[num] = CALLOC(1, sizeof(*ie[num])); \
+        ogs_assert(ie[num]); \
+        ASN_SEQUENCE_ADD(message->protocolIEs, ie[num]); \
+    }
+
+#define NEW_IE(__nUM, __iES, __iD, __tYPE) \
+    do { \
+        ie[__nUM]->id = NGAP_ProtocolIE_ID_id_##__iD; \
+        ie[__nUM]->value.present = NGAP_##__iES##__value_PR_##__tYPE; \
+        ie[__nUM]->value.choice.__tYPE = CALLOC(1, sizeof(*ie[__nUM]->value.choice.__tYPE)); \
+        ogs_assert(ie[__nUM]->value.choice.__tYPE); \
+    } while (0)
+
+#define NEW_UE_IES(__iES, __aMF_ID, __rAN_UE) \
+    do { \
+        NEW_IE(0, __iES, __aMF_ID, AMF_UE_NGAP_ID); \
+        asn_uint642INTEGER(ie[0]->value.choice.AMF_UE_NGAP_ID, (__rAN_UE)->amf_ue_ngap_id); \
+        NEW_IE(1, __iES, RAN_UE_NGAP_ID, RAN_UE_NGAP_ID); \
+        *ie[1]->value.choice.RAN_UE_NGAP_ID = (__rAN_UE)->ran_ue_ngap_id; \
+    } while (0)
+
 static void release_request(amf_gnb_t *gnb, ran_ue_t *ran_ue, NGAP_Cause_PR group, long value)
 {
-    NGAP_NGAP_PDU_t pdu;
-    NGAP_UEContextReleaseRequest_t *message = CALLOC(1, sizeof(*message));
-    NGAP_UEContextReleaseRequest_IEs_t *ie[3];
-    int i;
+    NEW_MESSAGE(InitiatingMessage, initiatingMessage, UEContextReleaseRequest, UEContextReleaseRequest,
+            UEContextReleaseRequest_IEs, 3);
 
-    memset(&pdu, 0, sizeof(pdu));
-    pdu.present = NGAP_NGAP_PDU_PR_initiatingMessage;
-    pdu.choice.initiatingMessage = CALLOC(1, sizeof(*pdu.choice.initiatingMessage));
-    ogs_assert(message && pdu.choice.initiatingMessage);
-    pdu.choice.initiatingMessage->procedureCode = NGAP_ProcedureCode_id_UEContextReleaseRequest;
-    pdu.choice.initiatingMessage->value.present = NGAP_InitiatingMessage__value_PR_UEContextReleaseRequest;
-    pdu.choice.initiatingMessage->value.choice.UEContextReleaseRequest = message;
-    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_UEContextReleaseRequest);
-    ogs_assert(message->protocolIEs);
-    for (i = 0; i < 3; i++) {
-        ie[i] = CALLOC(1, sizeof(*ie[i]));
-        ogs_assert(ie[i]);
-        ASN_SEQUENCE_ADD(message->protocolIEs, ie[i]);
-    }
-    ie[0]->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
-    ie[0]->value.present = NGAP_UEContextReleaseRequest_IEs__value_PR_AMF_UE_NGAP_ID;
-    ie[0]->value.choice.AMF_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_AMF_UE_NGAP_ID_t));
-    asn_uint642INTEGER(ie[0]->value.choice.AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
-    ie[1]->id = NGAP_ProtocolIE_ID_id_RAN_UE_NGAP_ID;
-    ie[1]->value.present = NGAP_UEContextReleaseRequest_IEs__value_PR_RAN_UE_NGAP_ID;
-    ie[1]->value.choice.RAN_UE_NGAP_ID = CALLOC(1, sizeof(NGAP_RAN_UE_NGAP_ID_t));
-    *ie[1]->value.choice.RAN_UE_NGAP_ID = ran_ue->ran_ue_ngap_id;
-    ie[2]->id = NGAP_ProtocolIE_ID_id_Cause;
-    ie[2]->value.present = NGAP_UEContextReleaseRequest_IEs__value_PR_Cause;
-    ie[2]->value.choice.Cause = CALLOC(1, sizeof(NGAP_Cause_t));
+    NEW_UE_IES(UEContextReleaseRequest_IEs, AMF_UE_NGAP_ID, ran_ue);
+    NEW_IE(2, UEContextReleaseRequest_IEs, Cause, Cause);
     ie[2]->value.choice.Cause->present = group;
     if (group == NGAP_Cause_PR_nas)
         ie[2]->value.choice.Cause->choice.nas = value;
@@ -891,6 +903,256 @@ static void test_deregistration_of_the_udm_waits_for_the_node(amf_gnb_t *gnb)
     remove_ue(amf_ue);
 }
 
+/* === Handover without PDU sessions === */
+
+static const uint8_t test_transfer[] = { 0x00, 0x01, 0x02 };
+
+static void handover_required(amf_gnb_t *gnb, ran_ue_t *ran_ue, uint32_t target_gnb_id, int psi)
+{
+    NEW_MESSAGE(InitiatingMessage, initiatingMessage, HandoverPreparation, HandoverRequired, HandoverRequiredIEs, 7);
+    NGAP_TargetRANNodeID_t *target = CALLOC(1, sizeof(*target));
+    NGAP_PDUSessionResourceItemHORqd_t *item = CALLOC(1, sizeof(*item));
+
+    ogs_assert(target && item);
+    NEW_UE_IES(HandoverRequiredIEs, AMF_UE_NGAP_ID, ran_ue);
+    NEW_IE(2, HandoverRequiredIEs, HandoverType, HandoverType);
+    NEW_IE(3, HandoverRequiredIEs, Cause, Cause);
+    ie[3]->value.choice.Cause->present = NGAP_Cause_PR_radioNetwork;
+    NEW_IE(4, HandoverRequiredIEs, TargetID, TargetID);
+    ie[4]->value.choice.TargetID->present = NGAP_TargetID_PR_targetRANNodeID;
+    ie[4]->value.choice.TargetID->choice.targetRANNodeID = target;
+    target->globalRANNodeID = CALLOC(1, sizeof(*target->globalRANNodeID));
+    ogs_assert(target->globalRANNodeID);
+    target->globalRANNodeID->present = NGAP_GlobalRANNodeID_PR_globalGNB_ID;
+    target->globalRANNodeID->choice.globalGNB_ID = CALLOC(1, sizeof(NGAP_GlobalGNB_ID_t));
+    ogs_assert(target->globalRANNodeID->choice.globalGNB_ID);
+    target->globalRANNodeID->choice.globalGNB_ID->gNB_ID = CALLOC(1, sizeof(NGAP_GNB_ID_t));
+    ogs_assert(target->globalRANNodeID->choice.globalGNB_ID->gNB_ID);
+    ogs_ngap_uint32_to_GNB_ID(target_gnb_id, 22, target->globalRANNodeID->choice.globalGNB_ID->gNB_ID);
+    NEW_IE(5, HandoverRequiredIEs, PDUSessionResourceListHORqd, PDUSessionResourceListHORqd);
+    item->pDUSessionID = psi;
+    ogs_asn_buffer_to_OCTET_STRING((void *)test_transfer, sizeof(test_transfer), &item->handoverRequiredTransfer);
+    ASN_SEQUENCE_ADD(&ie[5]->value.choice.PDUSessionResourceListHORqd->list, item);
+    NEW_IE(6, HandoverRequiredIEs, SourceToTarget_TransparentContainer, SourceToTarget_TransparentContainer);
+    ogs_asn_buffer_to_OCTET_STRING((void *)"source", 6, ie[6]->value.choice.SourceToTarget_TransparentContainer);
+
+    ngap_handle_handover_required(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+static void handover_request_ack(amf_gnb_t *gnb, ran_ue_t *target)
+{
+    NEW_MESSAGE(SuccessfulOutcome, successfulOutcome, HandoverResourceAllocation, HandoverRequestAcknowledge,
+            HandoverRequestAcknowledgeIEs, 4);
+    NGAP_PDUSessionResourceAdmittedItem_t *item = CALLOC(1, sizeof(*item));
+
+    ogs_assert(item);
+    target->ran_ue_ngap_id = 100;
+    NEW_UE_IES(HandoverRequestAcknowledgeIEs, AMF_UE_NGAP_ID, target);
+    NEW_IE(2, HandoverRequestAcknowledgeIEs, PDUSessionResourceAdmittedList, PDUSessionResourceAdmittedList);
+    item->pDUSessionID = OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED;
+    ogs_asn_buffer_to_OCTET_STRING(
+            (void *)test_transfer, sizeof(test_transfer), &item->handoverRequestAcknowledgeTransfer);
+    ASN_SEQUENCE_ADD(&ie[2]->value.choice.PDUSessionResourceAdmittedList->list, item);
+    NEW_IE(3, HandoverRequestAcknowledgeIEs, TargetToSource_TransparentContainer, TargetToSource_TransparentContainer);
+    ogs_asn_buffer_to_OCTET_STRING((void *)"target", 6, ie[3]->value.choice.TargetToSource_TransparentContainer);
+
+    ngap_handle_handover_request_ack(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+static void handover_notify(amf_gnb_t *gnb, ran_ue_t *target)
+{
+    NEW_MESSAGE(InitiatingMessage, initiatingMessage, HandoverNotification, HandoverNotify, HandoverNotifyIEs, 3);
+
+    NEW_UE_IES(HandoverNotifyIEs, AMF_UE_NGAP_ID, target);
+    ie[2]->id = NGAP_ProtocolIE_ID_id_UserLocationInformation;
+    ie[2]->value.present = NGAP_HandoverNotifyIEs__value_PR_UserLocationInformation;
+    ie[2]->value.choice.UserLocationInformation = user_location(1);
+
+    ngap_handle_handover_notification(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+static void handover_cancel(amf_gnb_t *gnb, ran_ue_t *source)
+{
+    NEW_MESSAGE(InitiatingMessage, initiatingMessage, HandoverCancel, HandoverCancel, HandoverCancelIEs, 3);
+
+    NEW_UE_IES(HandoverCancelIEs, AMF_UE_NGAP_ID, source);
+    NEW_IE(2, HandoverCancelIEs, Cause, Cause);
+    ie[2]->value.choice.Cause->present = NGAP_Cause_PR_radioNetwork;
+
+    ngap_handle_handover_cancel(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+static void path_switch_request(amf_gnb_t *gnb, ran_ue_t *ran_ue, int psi)
+{
+    NEW_MESSAGE(InitiatingMessage, initiatingMessage, PathSwitchRequest, PathSwitchRequest, PathSwitchRequestIEs, 5);
+    NGAP_PDUSessionResourceToBeSwitchedDLItem_t *item = CALLOC(1, sizeof(*item));
+    static const uint8_t algorithms[2];
+    NGAP_UESecurityCapabilities_t *capabilities;
+
+    ogs_assert(item);
+    NEW_UE_IES(PathSwitchRequestIEs, SourceAMF_UE_NGAP_ID, ran_ue);
+    ie[2]->id = NGAP_ProtocolIE_ID_id_UserLocationInformation;
+    ie[2]->value.present = NGAP_PathSwitchRequestIEs__value_PR_UserLocationInformation;
+    ie[2]->value.choice.UserLocationInformation = user_location(1);
+    NEW_IE(3, PathSwitchRequestIEs, UESecurityCapabilities, UESecurityCapabilities);
+    capabilities = ie[3]->value.choice.UESecurityCapabilities;
+    ogs_asn_buffer_to_BIT_STRING((void *)algorithms, 2, 0, &capabilities->nRencryptionAlgorithms);
+    ogs_asn_buffer_to_BIT_STRING((void *)algorithms, 2, 0, &capabilities->nRintegrityProtectionAlgorithms);
+    ogs_asn_buffer_to_BIT_STRING((void *)algorithms, 2, 0, &capabilities->eUTRAencryptionAlgorithms);
+    ogs_asn_buffer_to_BIT_STRING((void *)algorithms, 2, 0, &capabilities->eUTRAintegrityProtectionAlgorithms);
+    NEW_IE(4, PathSwitchRequestIEs, PDUSessionResourceToBeSwitchedDLList, PDUSessionResourceToBeSwitchedDLList);
+    item->pDUSessionID = psi;
+    ogs_asn_buffer_to_OCTET_STRING((void *)test_transfer, sizeof(test_transfer), &item->pathSwitchRequestTransfer);
+    ASN_SEQUENCE_ADD(&ie[4]->value.choice.PDUSessionResourceToBeSwitchedDLList->list, item);
+
+    ngap_handle_path_switch_request(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
+
+/* An MBSR with a NAS security context */
+static amf_ue_t *add_secure_mbsr(amf_gnb_t *gnb)
+{
+    amf_ue_t *amf_ue = add_mbsr(gnb, 1, ALLOWED);
+
+    amf_ue->security_context_available = 1;
+    amf_ue->mac_failed = 0;
+    amf_ue->nas.ue.ksi = 0;
+    amf_ue->ue_ambr.downlink = amf_ue->ue_ambr.uplink = 1000000;
+    return amf_ue;
+}
+
+/* The only message sent to the gNB, a HANDOVER REQUEST: whether it has the PDU session of the HANDOVER REQUIRED and the
+ * No PDU Session Indication */
+static bool request_without_pdu_session(amf_gnb_t *gnb)
+{
+    ogs_pkbuf_t *pkbuf = sent_to_gnb(gnb);
+    NGAP_HandoverRequest_t *request = NULL;
+    ogs_ngap_message_t pdu;
+    bool session = false, indication = false, ambr = false;
+    int i;
+
+    if (!pkbuf || ogs_list_first(&gnb->sctp.write_queue) || ogs_ngap_decode(&pdu, pkbuf) != OGS_OK)
+        return false;
+    CHECK(told_to_the_node(pkbuf) == MBSR_AUTHORIZED);
+    if (pdu.present == NGAP_NGAP_PDU_PR_initiatingMessage &&
+            pdu.choice.initiatingMessage->procedureCode == NGAP_ProcedureCode_id_HandoverResourceAllocation)
+        request = pdu.choice.initiatingMessage->value.choice.HandoverRequest;
+    for (i = 0; request && i < OGS_ASN_LIST_COUNT(request->protocolIEs); i++) {
+        NGAP_HandoverRequestIEs_t *ie = OGS_ASN_LIST_GET(request->protocolIEs, i);
+
+        if (ie->id == NGAP_ProtocolIE_ID_id_NoPDUSessionIndication) {
+            indication = true;
+        } else if (ie->id == NGAP_ProtocolIE_ID_id_UEAggregateMaximumBitRate) {
+            ambr = true;
+        } else if (ie->id == NGAP_ProtocolIE_ID_id_PDUSessionResourceSetupListHOReq) {
+            NGAP_PDUSessionResourceSetupItemHOReq_t *item =
+                ie->value.choice.PDUSessionResourceSetupListHOReq->list.array[0];
+
+            session = ie->value.choice.PDUSessionResourceSetupListHOReq->list.count == 1 && item->pDUSessionID == 0 &&
+                item->handoverRequestTransfer.size == sizeof(test_transfer) &&
+                !memcmp(item->handoverRequestTransfer.buf, test_transfer, sizeof(test_transfer));
+        }
+    }
+    ogs_ngap_free(&pdu);
+    ogs_pkbuf_free(pkbuf);
+    return session && indication && ambr;
+}
+
+/* TS 23.501 V19.9.0 clause 5.35A.3.4: "The AMF shall then perform the handover procedures as specified in clause
+ * 4.9.1.3 of TS 23.502 [3] without involving any SMF" */
+static void test_n2_handover_without_pdu_sessions(amf_gnb_t *gnb, amf_gnb_t *target_gnb)
+{
+    amf_ue_t *amf_ue = add_secure_mbsr(gnb);
+    ran_ue_t *source = ran_ue_find_by_id(amf_ue->ran_ue_id), *target = NULL;
+    uint8_t nhcc = amf_ue->nhcc;
+    mbsr_state_e node, ue;
+
+    handover_required(gnb, source, target_gnb->gnb_id, 0);
+    CHECK(amf_ue->nhcc == (uint8_t)(nhcc + 1));
+    CHECK(request_without_pdu_session(target_gnb));
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+
+    /* the source gives it up, before and after the target has released the UE */
+    target = ran_ue_find_by_id(source->target_ue_id);
+    ogs_assert(target);
+    handover_cancel(gnb, source);
+    CHECK(sent(target_gnb, &node, &ue) == NGAP_ProcedureCode_id_UEContextRelease);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    source_ue_deassociate_target_ue(target);
+    ran_ue_remove(target);
+    handover_cancel(gnb, source);
+    CHECK(sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_HandoverCancel);
+
+    handover_required(gnb, source, target_gnb->gnb_id, 0);
+    CHECK(request_without_pdu_session(target_gnb));
+    target = ran_ue_find_by_id(source->target_ue_id);
+    ogs_assert(target);
+    handover_request_ack(target_gnb, target);
+    CHECK(sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_HandoverPreparation);
+    CHECK(memmem(last_sent, last_sent_len, "target", 6));
+    CHECK(!ogs_list_first(&target_gnb->sctp.write_queue));
+    handover_notify(target_gnb, target);
+    CHECK(amf_ue->ran_ue_id == target->id);
+    /* the release of the source is delayed, and there is no error */
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue) && !ogs_list_first(&target_gnb->sctp.write_queue));
+
+    source_ue_deassociate_target_ue(target);
+    ran_ue_remove(source);
+    remove_ue(amf_ue);
+}
+
+/* TS 23.501 V19.9.0 clause 5.35A.3.4: "it includes in the Path Switch Acknowledge towards the target NG-RAN dummy PDU
+ * session information" */
+static void test_xn_handover_without_pdu_sessions(amf_gnb_t *gnb, amf_gnb_t *target_gnb)
+{
+    amf_ue_t *amf_ue = add_secure_mbsr(gnb);
+    ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id);
+    static const uint8_t list[] = { 0x00, 0x00, 0x00, 0x01, 0x00 };  /* PSI 0 and a transfer of one octet */
+    mbsr_state_e node, ue;
+
+    path_switch_request(target_gnb, ran_ue, 0);
+    CHECK(sent(target_gnb, &node, &ue) == NGAP_ProcedureCode_id_PathSwitchRequest);
+    CHECK(node == MBSR_AUTHORIZED);
+    CHECK(memmem(last_sent, last_sent_len, list, sizeof(list)));
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    remove_ue(amf_ue);
+}
+
+/* The PDU Session ID 0 is an error of the node of any other UE */
+static void test_pdu_session_0_of_another_ue_is_an_error(amf_gnb_t *gnb, amf_gnb_t *target_gnb)
+{
+    mbsr_state_e node, ue;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        amf_ue_t *amf_ue = add_secure_mbsr(gnb);
+        ran_ue_t *ran_ue = ran_ue_find_by_id(amf_ue->ran_ue_id), *target = NULL;
+        amf_sess_t *sess = amf_sess_add(amf_ue, 5);
+
+        ogs_assert(sess);
+        if (i == 0) {
+            STORE_SESSION_CONTEXT(sess, "http://127.0.0.4:7777/nsmf-pdusession/v1/sm-contexts/1", "1");
+        } else {
+            amf_ue->mbsr.registered = false;
+        }
+        handover_required(gnb, ran_ue, target_gnb->gnb_id, 0);
+        CHECK(sent(gnb, &node, &ue) == NGAP_ProcedureCode_id_ErrorIndication);
+        CHECK(!ogs_list_first(&target_gnb->sctp.write_queue));
+        target = ran_ue_find_by_id(ran_ue->target_ue_id);
+        if (target) {
+            source_ue_deassociate_target_ue(target);
+            ran_ue_remove(target);
+        }
+        path_switch_request(target_gnb, ran_ue, 0);
+        CHECK(sent(target_gnb, &node, &ue) == NGAP_ProcedureCode_id_ErrorIndication);
+        remove_ue(amf_ue);
+    }
+}
+
 static amf_gnb_t *add_gnb(uint16_t port)
 {
     ogs_sockaddr_t *addr = ogs_calloc(1, sizeof(*addr));
@@ -917,7 +1179,7 @@ static amf_gnb_t *add_gnb(uint16_t port)
 
 int main(void)
 {
-    amf_gnb_t *gnb = NULL;
+    amf_gnb_t *gnb = NULL, *target_gnb = NULL;
 
     if (amf_context_setup() != OGS_OK) {
         fprintf(stderr, "FAIL: cannot set up the AMF context\n");
@@ -926,6 +1188,8 @@ int main(void)
     CHECK(amf_self()->mbsr.supported);
 
     gnb = add_gnb(1001);
+    target_gnb = add_gnb(1002);
+    amf_gnb_set_gnb_id(target_gnb, 2, 22);
     test_support_is_told_to_the_node();
     test_registration_tells_the_authorization(gnb);
     test_registration_is_rejected_if_configured(gnb);
@@ -935,8 +1199,12 @@ int main(void)
     test_change_with_a_time_restriction(gnb);
     test_change_is_told_with_a_deregistration(gnb);
     test_deregistration_of_the_udm_waits_for_the_node(gnb);
+    test_n2_handover_without_pdu_sessions(gnb, target_gnb);
+    test_xn_handover_without_pdu_sessions(gnb, target_gnb);
+    test_pdu_session_0_of_another_ue_is_an_error(gnb, target_gnb);
 
     amf_gnb_remove(gnb);
+    amf_gnb_remove(target_gnb);
     amf_context_final();
     ogs_sbi_context_final();
     amf_metrics_final();

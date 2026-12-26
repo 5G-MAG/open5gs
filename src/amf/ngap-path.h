@@ -74,7 +74,7 @@ int ngap_send_downlink_ran_configuration_transfer(
 
 int ngap_send_path_switch_ack(amf_sess_t *sess);
 
-int ngap_send_handover_request(amf_ue_t *amf_ue);
+int ngap_send_handover_request(amf_ue_t *amf_ue, const OCTET_STRING_t *dummy_transfer);
 int ngap_send_handover_preparation_failure(
         ran_ue_t *source_ue, NGAP_Cause_t *cause);
 int ngap_send_handover_command(amf_ue_t *amf_ue);

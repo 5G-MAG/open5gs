@@ -277,7 +277,7 @@ static void test_handover_request_carries_the_information(amf_gnb_t *gnb)
     amf_ue->handover.group = NGAP_Cause_PR_radioNetwork;
     amf_ue->handover.cause = NGAP_CauseRadioNetwork_handover_desirable_for_radio_reason;
 
-    check_cn_assist_info(ngap_build_handover_request(target_ue), amf_ue->current.guti.m_tmsi);
+    check_cn_assist_info(ngap_build_handover_request(target_ue, NULL), amf_ue->current.guti.m_tmsi);
     CHECK(target_ue->cn_assist_info_sent);
 
     /* Handover Notify: the UE is now on the target NG connection */

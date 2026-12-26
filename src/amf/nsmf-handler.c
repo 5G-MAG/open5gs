@@ -389,7 +389,7 @@ int amf_nsmf_pdusession_handle_update_sm_context(
 
                     if (AMF_SESSION_SYNC_DONE(amf_ue,
                                 AMF_UPDATE_SM_CONTEXT_HANDOVER_REQUIRED)) {
-                        r = ngap_send_handover_request(amf_ue);
+                        r = ngap_send_handover_request(amf_ue, NULL);
                         ogs_expect(r == OGS_OK);
                         ogs_assert(r != OGS_ERROR);
 

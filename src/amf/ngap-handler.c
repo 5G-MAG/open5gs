@@ -3138,6 +3138,7 @@ void ngap_handle_path_switch_request(
 
     NGAP_PDUSessionResourceToBeSwitchedDLItem_t *PDUSessionItem = NULL;
     OCTET_STRING_t *transfer = NULL;
+    bool no_pdu_session = false;
 
     amf_nsmf_pdusession_sm_context_param_t param;
 
@@ -3498,6 +3499,15 @@ void ngap_handle_path_switch_request(
         }
 
         if (PDUSessionItem->pDUSessionID ==
+                OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED &&
+                amf_mbsr_without_pdu_session(amf_ue)) {
+            /* TS 38.413 V19.4.0 clause 8.4.4.2: "consider that the IAB-MT or the mobile IAB-MT, respectively, has no PDU
+             * session, and behave as specified in TS 23.501 [9]" */
+            no_pdu_session = true;
+            break;
+        }
+
+        if (PDUSessionItem->pDUSessionID ==
                 OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED) {
             ogs_error("PDU Session Identity is unassigned");
             r = ngap_send_error_indication2(ran_ue,
@@ -3560,6 +3570,15 @@ void ngap_handle_path_switch_request(
      */
     amf_ue->nhcc++;
     ogs_kdf_nh_gnb(amf_ue->kamf, amf_ue->nh, amf_ue->nh);
+
+    if (no_pdu_session) {
+        ogs_pkbuf_t *ngapbuf = ngap_build_path_switch_ack(amf_ue);
+
+        ogs_assert(ngapbuf);
+        r = nas_5gs_send_to_gnb(amf_ue, ngapbuf);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+    }
 }
 
 void ngap_handle_handover_required(
@@ -3589,7 +3608,7 @@ void ngap_handle_handover_required(
     NGAP_GlobalGNB_ID_t *globalGNB_ID = NULL;
     NGAP_PDUSessionResourceListHORqd_t *PDUSessionList = NULL;
     NGAP_PDUSessionResourceItemHORqd_t *PDUSessionItem = NULL;
-    OCTET_STRING_t *transfer = NULL;
+    OCTET_STRING_t *transfer = NULL, *dummy_transfer = NULL;
 
     NGAP_SourceToTarget_TransparentContainer_t
         *SourceToTarget_TransparentContainer = NULL;
@@ -3914,6 +3933,15 @@ void ngap_handle_handover_required(
         }
 
         if (PDUSessionItem->pDUSessionID ==
+                OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED &&
+                amf_mbsr_without_pdu_session(amf_ue)) {
+            /* TS 38.413 V19.4.0 clause 8.4.1.2: "consider the mobile IAB-MT has no PDU session, ignore the PDU Session
+             * Resource List IE, and behave as specified in TS 23.501 [9]" */
+            dummy_transfer = transfer;
+            break;
+        }
+
+        if (PDUSessionItem->pDUSessionID ==
                 OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED) {
             ogs_error("PDU Session Identity is unassigned");
             r = ngap_send_error_indication2(source_ue,
@@ -3978,6 +4006,12 @@ void ngap_handle_handover_required(
      */
     amf_ue->nhcc++;
     ogs_kdf_nh_gnb(amf_ue->kamf, amf_ue->nh, amf_ue->nh);
+
+    if (dummy_transfer) {
+        r = ngap_send_handover_request(amf_ue, dummy_transfer);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+    }
 }
 
 void ngap_handle_handover_request_ack(
@@ -4152,6 +4186,15 @@ void ngap_handle_handover_request_ack(
     /* Store Container */
     OGS_ASN_STORE_DATA(&amf_ue->handover.container,
             TargetToSource_TransparentContainer);
+
+    /* TS 38.413 V19.4.0 clause 8.4.2.2: "the AMF shall, if supported, ignore the PDU Session Resources Admitted List IE
+     * in the HANDOVER REQUEST ACKNOWLEDGE message" */
+    if (amf_mbsr_without_pdu_session(amf_ue)) {
+        r = ngap_send_handover_command(amf_ue);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return;
+    }
 
     for (i = 0; i < OGS_ASN_LIST_COUNT(PDUSessionList); i++) {
         amf_sess_t *sess = NULL;
@@ -4484,6 +4527,19 @@ void ngap_handle_handover_cancel(
     }
     ogs_debug("    Cause[Group:%d Cause:%d]",
             Cause->present, (int)Cause->choice.radioNetwork);
+
+    /* no answer of an SMF to wait for */
+    if (amf_mbsr_without_pdu_session(amf_ue)) {
+        if (target_ue)
+            r = ngap_send_ran_ue_context_release_command(target_ue,
+                    NGAP_Cause_PR_radioNetwork, NGAP_CauseRadioNetwork_handover_cancelled,
+                    NGAP_UE_CTX_REL_NG_HANDOVER_CANCEL, 0);
+        else
+            r = ngap_send_handover_cancel_ack(source_ue);
+        ogs_expect(r == OGS_OK);
+        ogs_assert(r != OGS_ERROR);
+        return;
+    }
 
     ogs_list_for_each(&amf_ue->sess_list, sess) {
         if (!SESSION_CONTEXT_IN_SMF(sess)) {
@@ -4863,7 +4919,7 @@ void ngap_handle_handover_notification(
      * If no SMF sessions were processed (transaction count unchanged),
      * send partial-handover error
      */
-    if (xact_count == amf_sess_xact_count(amf_ue)) {
+    if (xact_count == amf_sess_xact_count(amf_ue) && !amf_mbsr_without_pdu_session(amf_ue)) {
         ogs_error("No SMF sessions were processed");
         r = ngap_send_error_indication2(source_ue,
                 NGAP_Cause_PR_radioNetwork,

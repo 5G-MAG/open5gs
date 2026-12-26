@@ -76,7 +76,8 @@ ogs_pkbuf_t *ngap_build_downlink_ran_configuration_transfer(
 
 ogs_pkbuf_t *ngap_build_path_switch_ack(amf_ue_t *amf_ue);
 
-ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue);
+/* \p dummy_transfer is NULL, or that of an MBSR without PDU sessions */
+ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue, const OCTET_STRING_t *dummy_transfer);
 ogs_pkbuf_t *ngap_build_handover_preparation_failure(
     ran_ue_t *source_ue, NGAP_Cause_t *cause);
 

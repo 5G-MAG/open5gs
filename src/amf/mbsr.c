@@ -329,6 +329,20 @@ static int registration_area(amf_ue_t *amf_ue, ogs_5gs_tai_t *tai)
     return num;
 }
 
+bool amf_mbsr_without_pdu_session(amf_ue_t *amf_ue)
+{
+    amf_sess_t *sess = NULL;
+
+    ogs_assert(amf_ue);
+
+    if (!amf_ue->mbsr.registered)
+        return false;
+    ogs_list_for_each(&amf_ue->sess_list, sess)
+        if (SESSION_CONTEXT_IN_SMF(sess))
+            return false;
+    return true;
+}
+
 /* What the message that is being built tells the MBSR and its NG-RAN node */
 static void told(amf_ue_t *amf_ue, bool authorized)
 {

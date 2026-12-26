@@ -19,6 +19,7 @@
 
 #include "ngap-build.h"
 #include "qmc.h"
+#include "mbsr.h"
 
 static void ngap_build_plmn_support_list(NGAP_PLMNSupportList_t *PLMNSupportList)
 {
@@ -3000,6 +3001,18 @@ ogs_pkbuf_t *ngap_build_path_switch_ack(amf_ue_t *amf_ue)
                 transfer->size);
     }
 
+    /* TS 23.501 V19.9.0 clause 5.35A.3.4: "it includes in the Path Switch Acknowledge towards the target NG-RAN dummy PDU
+     * session information". [Implementation-defined] Jaime (UPV): that is a transfer without any IE. */
+    if (amf_mbsr_without_pdu_session(amf_ue)) {
+        static const uint8_t no_ie[] = { 0x00 };
+        NGAP_PDUSessionResourceSwitchedItem_t *item = CALLOC(1, sizeof(*item));
+
+        ogs_assert(item);
+        ASN_SEQUENCE_ADD(&PDUSessionResourceSwitchedList->list, item);
+        item->pDUSessionID = OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED;
+        ogs_asn_buffer_to_OCTET_STRING((void *)no_ie, sizeof(no_ie), &item->pathSwitchRequestAcknowledgeTransfer);
+    }
+
     ie = CALLOC(1, sizeof(NGAP_PathSwitchRequestAcknowledgeIEs_t));
     ogs_assert(ie);
     ASN_SEQUENCE_ADD(PathSwitchRequestAcknowledge->protocolIEs, ie);
@@ -3058,7 +3071,58 @@ ogs_pkbuf_t *ngap_build_path_switch_ack(amf_ue_t *amf_ue)
     return ogs_ngap_encode(&pdu);
 }
 
-ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
+/*
+ * TS 23.501 V19.9.0 clause 5.35A.3.4: "it includes in the Handover Request message towards the target NG-RAN the PDU
+ * session information received in the Handover Required message with an indication to cause the target NG-RAN to ignore
+ * the received PDU session information (No PDU Session Indication IE defined in TS 38.413 [34])".
+ * [Implementation-defined] Jaime (UPV): the S-NSSAI, that the received information does not have, is the first allowed
+ * one.
+ */
+static void add_no_pdu_session(NGAP_HandoverRequest_t *HandoverRequest, const amf_ue_t *amf_ue,
+        const OCTET_STRING_t *dummy_transfer)
+{
+    NGAP_HandoverRequestIEs_t *ie = NULL;
+    NGAP_PDUSessionResourceSetupListHOReq_t *list = NULL;
+    NGAP_PDUSessionResourceSetupItemHOReq_t *item = NULL;
+
+    ogs_assert(amf_ue->allowed_nssai.num_of_s_nssai);
+
+    ie = CALLOC(1, sizeof(*ie));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_PDUSessionResourceSetupListHOReq;
+    ie->criticality = NGAP_Criticality_reject;
+    ie->value.present = NGAP_HandoverRequestIEs__value_PR_PDUSessionResourceSetupListHOReq;
+    list = CALLOC(1, sizeof(*list));
+    ogs_assert(list);
+    ie->value.choice.PDUSessionResourceSetupListHOReq = list;
+
+    item = CALLOC(1, sizeof(*item));
+    ogs_assert(item);
+    ASN_SEQUENCE_ADD(&list->list, item);
+    item->pDUSessionID = OGS_NAS_PDU_SESSION_IDENTITY_UNASSIGNED;
+    item->s_NSSAI = CALLOC(1, sizeof(*item->s_NSSAI));
+    ogs_assert(item->s_NSSAI);
+    ogs_asn_uint8_to_OCTET_STRING(amf_ue->allowed_nssai.s_nssai[0].sst, &item->s_NSSAI->sST);
+    if (amf_ue->allowed_nssai.s_nssai[0].sd.v != OGS_S_NSSAI_NO_SD_VALUE) {
+        item->s_NSSAI->sD = CALLOC(1, sizeof(NGAP_SD_t));
+        ogs_assert(item->s_NSSAI->sD);
+        ogs_asn_uint24_to_OCTET_STRING(amf_ue->allowed_nssai.s_nssai[0].sd, item->s_NSSAI->sD);
+    }
+    ogs_asn_buffer_to_OCTET_STRING(dummy_transfer->buf, dummy_transfer->size, &item->handoverRequestTransfer);
+
+    ie = CALLOC(1, sizeof(*ie));
+    ogs_assert(ie);
+    ASN_SEQUENCE_ADD(HandoverRequest->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_NoPDUSessionIndication;
+    ie->criticality = NGAP_Criticality_ignore;
+    ie->value.present = NGAP_HandoverRequestIEs__value_PR_NoPDUSessionIndication;
+    ie->value.choice.NoPDUSessionIndication = CALLOC(1, sizeof(NGAP_NoPDUSessionIndication_t));
+    ogs_assert(ie->value.choice.NoPDUSessionIndication);
+    *ie->value.choice.NoPDUSessionIndication = NGAP_NoPDUSessionIndication_true;
+}
+
+ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue, const OCTET_STRING_t *dummy_transfer)
 {
     int i;
 
@@ -3162,7 +3226,7 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
     ogs_debug("    Group[%d] Cause[%d]",
             Cause->present, (int)Cause->choice.radioNetwork);
 
-    if (HANDOVER_REQUEST_TRANSFER_NEEDED(amf_ue) == true &&
+    if ((HANDOVER_REQUEST_TRANSFER_NEEDED(amf_ue) == true || dummy_transfer) &&
         amf_ue->ue_ambr.downlink && amf_ue->ue_ambr.uplink) {
 
         ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
@@ -3313,6 +3377,8 @@ ogs_pkbuf_t *ngap_build_handover_request(ran_ue_t *target_ue)
         memcpy(transfer->buf,
                 sess->transfer.handover_request->data, transfer->size);
     }
+    if (dummy_transfer)
+        add_no_pdu_session(HandoverRequest, amf_ue, dummy_transfer);
 
     ie = CALLOC(1, sizeof(NGAP_HandoverRequestIEs_t));
     ogs_assert(ie);
