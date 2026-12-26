@@ -79,8 +79,17 @@ bool nef_schema_check(const nef_schema_t *schema, const cJSON *json,
 extern const nef_schema_t nef_schema_tmgi_alloc_request;
 extern const nef_schema_t nef_schema_tmgi_dealloc_request;
 
+extern const nef_schema_t nef_schema_mbs_session_create_req;
+extern const nef_schema_t nef_schema_mbs_session;   /* also after a patch */
+extern const nef_schema_t nef_schema_mbs_session_subsc;
+extern const nef_schema_t nef_schema_patch_items;
+extern const nef_schema_t nef_schema_mbs_session_status_notify;
+
 /* An entry of nef_self()->area_list */
 extern const nef_schema_t nef_schema_area_conf;
+
+/* BitRate of TS 29.571 */
+bool nef_is_bit_rate(const char *s);
 
 /* An absolute URI to which the NEF can send: TS 29.122 V19.8.0 clause 5.2.5.2 */
 bool nef_is_callback_uri(const char *uri);

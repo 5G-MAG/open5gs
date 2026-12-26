@@ -30,6 +30,8 @@ extern "C" {
 
 typedef enum {
     NEF_RESOURCE_NONE = 0,
+    NEF_RESOURCE_MBS_SESSION,
+    NEF_RESOURCE_MBS_SESSION_SUBSCRIPTION,
     MAX_NUM_OF_NEF_RESOURCE_TYPE,
 } nef_resource_type_e;
 

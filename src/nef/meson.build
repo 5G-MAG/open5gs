@@ -30,6 +30,8 @@ libnef_sources = files('''
     area.c
     mb-smf.c
     mbs-tmgi.c
+    mbs-session.c
+    mbs-subsc.c
 
     init.c
 '''.split())

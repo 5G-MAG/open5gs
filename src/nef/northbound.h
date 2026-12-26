@@ -54,6 +54,7 @@ struct nef_route_s {
 #define NEF_CALLBACK_API_NAME "nnef-callback"
 
 extern const nef_api_t nef_api_mbs_tmgi;
+extern const nef_api_t nef_api_mbs_session;
 
 /* Whether the first segment of the path is the name of one of these APIs */
 bool nef_northbound_handles(const char *uri);

@@ -260,8 +260,13 @@ const char *nef_resource_upstream(
     return nef_json_string(resource->upstream, name);
 }
 
+/*
+ * TS 29.522 V19.8.0 table 5.20.7.3-1: “The targeted Individual MBS Session does not exist.”
+ */
 void nef_resource_not_found(nef_txn_t *txn, nef_resource_type_e type)
 {
-    nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_NOT_FOUND, NULL,
+    nef_txn_fail(txn, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+            type == NEF_RESOURCE_MBS_SESSION ?
+                "MBS_SESSION_CONTEXT_NOT_FOUND" : NULL,
             "The resource does not exist");
 }

@@ -1,0 +1,515 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* Nnef_MBSSession (TS 29.522 clause 5.20): the sessions and their events. */
+
+#include "nef-fixture.h"
+
+#define SESSIONS "/3gpp-mbs-session/v1/mbs-sessions"
+#define SUBSCRIPTIONS SESSIONS "/subscriptions"
+#define NORTHBOUND "http://127.0.0.122:7777"
+
+#define PLMN "{'mcc':'999','mnc':'70'}"
+#define TMGI(id) "{'mbsServiceId':'" id "','plmnId':" PLMN "}"
+#define TAI(tac) "{'plmnId':" PLMN ",'tac':'" tac "'}"
+#define SERVICE_INFO(rate) "{'mbsMediaComps':{'1':{'mbsMedCompNum':1," \
+    "'mbsFlowDescs':['permit out udp from any to 239.0.0.1 5000'],'mbsQoSReq':{'5qi':9,'maxBitRate':'" rate "'}}}}"
+#define EVENTS "'eventList':[{'eventType':'MBS_REL_TMGI_EXPIRY'},{'eventType':'BROADCAST_DELIVERY_STATUS'}]"
+#define AF_URI "http://127.0.0.30:8080/status"
+
+#define SMF_A "7a1f0c4e-0001-41f0-8000-00000000000a"
+#define SMF_SESSION "http://127.0.0.4:7777/nmbsmf-mbssession/v1/mbs-sessions/7"
+#define SMF_SUBSCRIPTION "http://127.0.0.4:7777/nmbsmf-mbssession/v1/mbs-sessions/subscriptions/9"
+
+static const char config[] =
+    "  area:\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 1\n"
+    "      civic_address: { country: ES, A3: Valencia, A6: Camino de Vera }\n"
+    "    - tai:\n"
+    "        plmn_id: { mcc: 999, mnc: 70 }\n"
+    "        tac: 2\n"
+    "      civic_address: { country: ES, A3: Valencia, A6: Colon }\n";
+
+/* The NRF gives this MB-SMF, if it is asked. */
+static void discover(void)
+{
+    sent_t *r = next_request_to("nnrf-disc");
+
+    if (r)
+        answer(r, 200, "{'validityPeriod':3600,'nfInstances':[{'nfInstanceId':'" SMF_A "','nfType':'SMF',"
+                "'nfStatus':'REGISTERED','collocatedNfInstances':[{'nfInstanceId':'" SMF_A "','nfType':'MB_SMF'}],"
+                "'ipv4Addresses':['127.0.0.4']}]}", NULL);
+}
+
+static ogs_pool_id_t create(const char *session, const char *more)
+{
+    ogs_pool_id_t s = af_sends("POST", SESSIONS, fmt("{'afId':'af-1','mbsSession':{%s}%s}", session, more));
+
+    discover();
+    return s;
+}
+
+/* The path of the resource that the NEF created */
+static char *path_of(ogs_pool_id_t s)
+{
+    sent_t *r = response_of(s);
+
+    CHECK(r && r->status == 201 && r->location && !strncmp(r->location, NORTHBOUND, strlen(NORTHBOUND)));
+    return strdup(r && r->location ? r->location + strlen(NORTHBOUND) : "/");
+}
+
+/* A session that the MB-SMF accepts */
+static char *have_session(const char *session)
+{
+    ogs_pool_id_t s = create(session, ",'suppFeat':'3'");
+
+    answer_from(next_request(), SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST'}}", SMF_SESSION);
+    return path_of(s);
+}
+
+static int status_of(ogs_pool_id_t s)
+{
+    return response_of(s) ? response_of(s)->status : 0;
+}
+
+static ogs_pool_id_t patch(const char *path, const char *items)
+{
+    return af_sends("PATCH", path, items);
+}
+
+static void delete_session(char *path)
+{
+    ogs_pool_id_t s = af_sends("DELETE", path, NULL);
+
+    answer(next_request(), 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+    free(path);
+}
+
+/* === Sessions ============================================================= */
+
+static void test_creation(void)
+{
+    ogs_pool_id_t s;
+    sent_t *r;
+    char *path;
+
+    s = create("'tmgiAllocReq':true,'serviceType':'BROADCAST','ingressTunAddrReq':true,"
+            "'mbsServiceArea':{'taiList':[" TAI("000001") "]},'mbsFsaIdList':['0000AA'],"
+            /* read only, of the MB-SMF, or of a feature that is not negotiated */
+            "'areaSessionId':4,'contactPcfInd':true,'mbsSecurityContext':{},'associatedSessionId':'x'",
+            ",'suppFeat':'2'");
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "POST") && !strcmp(r->uri, "nmbsmf-mbssession/v1/mbs-sessions"));
+    CHECK(has(r, "", "{'mbsSession':{'tmgiAllocReq':true,'serviceType':'BROADCAST','ingressTunAddrReq':true,"
+            "'mbsServiceArea':{'taiList':[" TAI("000001") "]},'mbsFsaIdList':['0000AA']}}"));
+    CHECK(!response_of(s));
+    answer_from(r, SMF_A, 201, "{'mbsSession':{'tmgi':" TMGI("0000a1") ",'expirationTime':'2099-01-01T00:00:00Z',"
+            "'serviceType':'BROADCAST','ingressTunAddr':[{'ipv4Addr':'10.0.0.1','portNumber':2152}],"
+            "'mbsFsaIdList':['0000AA']}}", SMF_SESSION);
+    CHECK(has(response_of(s), "", "{'mbsSession':{'tmgi':" TMGI("0000a1") ","
+            "'expirationTime':'2099-01-01T00:00:00Z','mbsFsaIdList':['0000AA'],"
+            "'ingressTunAddr':[{'ipv4Addr':'10.0.0.1','portNumber':2152}]},'suppFeat':'2'}"));
+    path = path_of(s);
+    CHECK(!strncmp(path, SESSIONS "/", strlen(SESSIONS "/")));
+
+    s = af_sends("DELETE", path, NULL);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE") && !strcmp(r->uri, SMF_SESSION));
+    CHECK(!response_of(s));
+    answer(r, 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+    s = af_sends("DELETE", path, NULL);
+    CHECK(status_of(s) == 404);
+    CHECK(has(response_of(s), "/cause", "'MBS_SESSION_CONTEXT_NOT_FOUND'"));
+    free(path);
+
+    /* the TMGI is of this AF, in the MB-SMF that gave it */
+    s = af_sends("POST", SESSIONS, "{'afId':'af-2','mbsSession':{'mbsSessionId':{'tmgi':" TMGI("0000a1") "},"
+            "'serviceType':'BROADCAST'}}");
+    CHECK(status_of(s) == 403);
+    s = create("'mbsSessionId':{'tmgi':" TMGI("0000a1") "},'serviceType':'BROADCAST'", "");
+    r = next_request();
+    CHECK(r && r->target && !strcmp(r->target, SMF_A));
+    answer_nothing(r);
+    CHECK(status_of(s) == 504);
+}
+
+static void test_creation_that_the_mb_smf_refuses(void)
+{
+    static const struct {
+        int status;
+        const char *json;
+        int expected;
+        const char *cause;
+    } cases[] = {
+        { 403, "{'cause':'MBS_SESSION_ALREADY_CREATED'}", 403, "'MBS_SESSION_ALREADY_CREATED'" },
+        { 403, "{'cause':'OVERLAPPING_MBS_SERVICE_AREA'}", 403, "'OVERLAPPING_MBS_SERVICE_AREA'" },
+        { 404, "{'cause':'UNKNOWN_TMGI'}", 404, "'UNKNOWN_TMGI'" },
+        { 400, "{'cause':'FILTER_RESTRICTIONS_NOT_RESPECTED'}", 400, "'FILTER_RESTRICTIONS_NOT_OBSERVED'" },
+        { 400, "{'cause':'INVALID_MBS_SERVICE_INFO'}", 400, "'INVALID_MBS_SERVICE_INFO'" },
+        /* a success without the resource */
+        { 201, "{'mbsSession':{'serviceType':'BROADCAST'}}", 500, NULL },
+    };
+    ogs_pool_id_t s;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        s = create("'mbsSessionId':{'tmgi':" TMGI("0000b1") "},'serviceType':'BROADCAST'", "");
+        answer(next_request(), cases[i].status, cases[i].json, NULL);
+        CHECK(status_of(s) == cases[i].expected);
+        if (cases[i].cause)
+            CHECK(has(response_of(s), "/cause", cases[i].cause));
+    }
+}
+
+static void test_requests_with_errors(void)
+{
+    static const struct {
+        const char *session;
+        const char *cause, *param;
+    } cases[] = {
+        { "'serviceType':'BROADCAST'", "'MANDATORY_IE_MISSING'", "'/mbsSession/mbsSessionId'" },
+        { "'tmgiAllocReq':false,'serviceType':'BROADCAST'", "'MANDATORY_IE_MISSING'", "'/mbsSession/mbsSessionId'" },
+        { "'tmgiAllocReq':true", "'MANDATORY_IE_MISSING'", "'/mbsSession/serviceType'" },
+        { "'tmgiAllocReq':true,'serviceType':'UNICAST'", "'MANDATORY_IE_INCORRECT'", "'/mbsSession/serviceType'" },
+        { "'tmgiAllocReq':true,'mbsSessionId':{'tmgi':" TMGI("0000b1") "},'serviceType':'BROADCAST'",
+            "'OPTIONAL_IE_INCORRECT'", "'/mbsSession/tmgiAllocReq'" },
+        { "'tmgiAllocReq':true,'serviceType':'BROADCAST','startTime':'tomorrow'",
+            "'OPTIONAL_IE_INCORRECT'", "'/mbsSession/startTime'" },
+        { "'tmgiAllocReq':true,'serviceType':'BROADCAST','mbsServInfo':" SERVICE_INFO("1 Mb"),
+            "'OPTIONAL_IE_INCORRECT'", "'/mbsSession/mbsServInfo/mbsMediaComps/1/mbsQoSReq/maxBitRate'" },
+        { "'mbsSessionId':{'ssm':{'sourceIpAddr':{'ipv4Addr':'10.0.0.300'},'destIpAddr':{'ipv4Addr':'232.0.0.1'}}},"
+            "'serviceType':'MULTICAST'",
+            "'MANDATORY_IE_INCORRECT'", "'/mbsSession/mbsSessionId/ssm/sourceIpAddr/ipv4Addr'" },
+        { "'tmgiAllocReq':true,'serviceType':'BROADCAST','mbsSessionSubsc':{" EVENTS "}",
+            "'MANDATORY_IE_MISSING'", "'/mbsSession/mbsSessionSubsc/notifyUri'" },
+    };
+    ogs_pool_id_t s;
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        s = create(cases[i].session, "");
+        CHECK(status_of(s) == 400);
+        CHECK(has(response_of(s), "/cause", cases[i].cause));
+        CHECK(has(response_of(s), "/invalidParams/0/param", cases[i].param));
+    }
+    CHECK(!next_request());
+}
+
+static void test_place(void)
+{
+    ogs_pool_id_t s;
+    sent_t *r;
+    char *path;
+
+    s = create("'tmgiAllocReq':true,'serviceType':'BROADCAST',"
+            "'extMbsServiceArea':{'civicAddressList':[{'country':'FR'}]}", "");
+    CHECK(status_of(s) == 403);
+    CHECK(has(response_of(s), "/cause", "'MBS_SERVICE_AREA_NOT_SUPPORTED'"));
+
+    s = create("'tmgiAllocReq':true,'serviceType':'BROADCAST','extMbsServiceArea':{'civicAddressList':["
+            "{'country':'ES','A3':'Valencia','A6':'Camino de Vera'},{'country':'ES','A3':'Valencia','A6':'Colon'}]}",
+            ",'suppFeat':'2'");
+    r = next_request();
+    CHECK(has(r, "/mbsSession/mbsServiceArea", "{'taiList':[" TAI("000001") "," TAI("000002") "]}"));
+    CHECK(has(r, "/mbsSession/extMbsServiceArea", NULL));
+    answer_from(r, SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST','tmgi':" TMGI("0000c1") ","
+            "'redMbsServArea':{'taiList':[" TAI("000002") "]}}}", SMF_SESSION);
+    /* what is left of the places of the AF */
+    CHECK(has(response_of(s), "/mbsSession/extRedMbsServArea",
+            "{'civicAddressList':[{'country':'ES','A3':'Valencia','A6':'Colon'}]}"));
+    CHECK(has(response_of(s), "/mbsSession/redMbsServArea", NULL));
+    path = path_of(s);
+
+    s = patch(path, "[{'op':'replace','path':'/extMbsServiceArea','value':"
+            "{'civicAddressList':[{'country':'ES','A3':'Valencia','A6':'Camino de Vera'}]}}]");
+    r = next_request();
+    CHECK(has(r, "", "[{'op':'replace','path':'/mbsServiceArea','value':{'taiList':[" TAI("000001") "]}}]"));
+    answer(r, 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+    delete_session(path);
+}
+
+static void test_update(void)
+{
+    char *path = have_session("'mbsSessionId':{'tmgi':" TMGI("0000d1") "},'serviceType':'BROADCAST',"
+            "'mbsServiceArea':{'taiList':[" TAI("000001") "]},'mbsFsaIdList':['0000AA']");
+    ogs_pool_id_t s;
+    sent_t *r;
+
+    s = patch(path, "[{'op':'add','path':'/mbsServiceArea/taiList/-','value':" TAI("000002") "},"
+            "{'op':'remove','path':'/mbsFsaIdList'}]");
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "PATCH") && !strcmp(r->uri, SMF_SESSION));
+    CHECK(r && !strcmp(r->content_type, "application/json-patch+json"));
+    CHECK(has(r, "", "[{'op':'replace','path':'/mbsServiceArea','value':{'taiList':["
+            TAI("000001") "," TAI("000002") "]}},{'op':'remove','path':'/mbsFsaIdList'}]"));
+    answer(r, 200, "{'mbsSession':{'serviceType':'BROADCAST','redMbsServArea':{'taiList':[" TAI("000001") "]}}}", NULL);
+    CHECK(status_of(s) == 200);
+    CHECK(has(response_of(s), "", "{'reducedMbsServArea':{'taiList':[" TAI("000001") "]}}"));
+
+    /* an update that the MB-SMF refuses changes nothing: the next one starts from the same session */
+    s = patch(path, "[{'op':'replace','path':'/mbsServiceArea','value':{'taiList':[" TAI("000009") "]}}]");
+    answer(next_request(), 403, "{'cause':'OVERLAPPING_MBS_SERVICE_AREA'}", NULL);
+    CHECK(status_of(s) == 403);
+    CHECK(has(response_of(s), "/cause", "'OVERLAPPING_MBS_SERVICE_AREA'"));
+    s = patch(path, "[{'op':'test','path':'/mbsServiceArea/taiList/1','value':" TAI("000002") "}]");
+    CHECK(status_of(s) == 204);
+
+    s = patch(path, "[{'op':'replace','path':'/serviceType','value':'MULTICAST'}]");
+    CHECK(status_of(s) == 403);
+    CHECK(has(response_of(s), "/cause", "'MODIFICATION_NOT_ALLOWED'"));
+    CHECK(has(response_of(s), "/invalidParams/0/param", "'/0'"));
+    s = patch(path, "[{'op':'add','path':'/activityStatus','value':'ACTIVE'}]");
+    CHECK(status_of(s) == 403);
+    s = patch(path, "[{'op':'remove','path':'/mbsFsaIdList'}]");
+    CHECK(status_of(s) == 400);
+    s = patch(path, "[{'op':'replace','path':'/mbsServiceArea','value':{'taiList':[]}}]");
+    CHECK(status_of(s) == 400);
+    s = patch(path, "[]");
+    CHECK(status_of(s) == 400);
+    s = af_sends("PATCH", path, "{}");
+    CHECK(status_of(s) == 415);
+    CHECK(!next_request());
+
+    delete_session(path);
+
+    path = have_session("'mbsSessionId':{'tmgi':" TMGI("0000d2") "},'serviceType':'MULTICAST'");
+    s = patch(path, "[{'op':'add','path':'/activityStatus','value':'INACTIVE'}]");
+    r = next_request();
+    CHECK(has(r, "", "[{'op':'add','path':'/activityStatus','value':'INACTIVE'}]"));
+    answer(r, 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+    s = patch(path, "[{'op':'add','path':'/mbsFsaIdList','value':['0000AA']}]");
+    CHECK(status_of(s) == 403);
+    delete_session(path);
+}
+
+static void test_requests_that_cross(void)
+{
+    char *path = have_session("'mbsSessionId':{'tmgi':" TMGI("0000e1") "},'serviceType':'MULTICAST'");
+    ogs_pool_id_t update, deletion, late;
+    sent_t *r;
+
+    update = patch(path, "[{'op':'add','path':'/activityStatus','value':'INACTIVE'}]");
+    r = next_request();
+    deletion = af_sends("DELETE", path, NULL);
+    late = patch(path, "[{'op':'add','path':'/activityStatus','value':'ACTIVE'}]");
+    CHECK(!next_request());
+    answer(r, 204, NULL, NULL);
+    CHECK(status_of(update) == 204);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE"));
+    CHECK(!next_request() && !response_of(deletion) && !response_of(late));
+    answer(r, 204, NULL, NULL);
+    CHECK(status_of(deletion) == 204);
+    CHECK(status_of(late) == 404);
+    CHECK(has(response_of(late), "/cause", "'MBS_SESSION_CONTEXT_NOT_FOUND'"));
+    free(path);
+}
+
+static void test_deletion_that_fails(void)
+{
+    char *path = have_session("'mbsSessionId':{'tmgi':" TMGI("0000e2") "},'serviceType':'MULTICAST'");
+    ogs_pool_id_t s = af_sends("DELETE", path, NULL);
+
+    answer(next_request(), 503, NULL, NULL);
+    CHECK(status_of(s) == 503);
+    /* it is still there, and the MB-SMF may have lost it */
+    s = af_sends("DELETE", path, NULL);
+    answer(next_request(), 404, "{'cause':'UNKNOWN_MBS_SESSION'}", NULL);
+    CHECK(status_of(s) == 204);
+    free(path);
+}
+
+static void test_creation_that_nobody_waits_for(void)
+{
+    ogs_pool_id_t s = create("'mbsSessionId':{'tmgi':" TMGI("0000e3") "},'serviceType':'MULTICAST'", "");
+    sent_t *r = next_request();
+
+    lose_stream(s);
+    answer_from(r, SMF_A, 201, "{'mbsSession':{'serviceType':'MULTICAST'}}", SMF_SESSION);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE") && !strcmp(r->uri, SMF_SESSION));
+    answer(r, 204, NULL, NULL);
+}
+
+/* === Subscriptions ======================================================== */
+
+/* What the MB-SMF sends, to the URI that the NEF gave it */
+static int notify(const char *uri, const char *reports)
+{
+    return status_of(give_request("POST", uri, "application/json",
+                fmt("{'eventList':{'eventReportList':[%s]}}", reports)));
+}
+
+static void test_subscription_with_the_session(void)
+{
+    ogs_pool_id_t s;
+    sent_t *r, *n;
+    char *path, *uri, *own, *ref;
+
+    s = create("'mbsSessionId':{'tmgi':" TMGI("000111") "},'serviceType':'BROADCAST','mbsServInfo':"
+            SERVICE_INFO("1 Mbps") ",'mbsSessionSubsc':{" EVENTS ",'notifyUri':'" AF_URI "','notifyCorrelationId':'c1'}",
+            "");
+    r = next_request();
+    uri = strdup(string_at(r, "/mbsSession/mbsSessionSubsc/notifyUri"));
+    CHECK(!strncmp(uri, "http://127.0.0.21:7777/nnef-callback/v1/", 40));
+    CHECK(has(r, "/mbsSession/mbsSessionSubsc/notifyCorrelationId", NULL));
+    answer_from(r, SMF_A, 201, "{'mbsSession':{'serviceType':'BROADCAST','mbsSessionSubsc':{" EVENTS ","
+            "'mbsSessionSubscUri':'" SMF_SUBSCRIPTION "'}},'eventList':{'eventReportList':["
+            "{'eventType':'BROADCAST_DELIVERY_STATUS','broadcastDelStatus':'STARTED'}]}}", SMF_SESSION);
+    path = path_of(s);
+    own = strdup(string_at(response_of(s), "/mbsSession/mbsSessionSubsc/mbsSessionSubscUri"));
+    ref = strdup(string_at(response_of(s), "/mbsSession/mbsSessionSubsc/subscriptionId"));
+    CHECK(!strncmp(own, NORTHBOUND SUBSCRIPTIONS "/", strlen(NORTHBOUND SUBSCRIPTIONS "/")));
+    CHECK(strlen(own) > strlen(ref) && !strcmp(own + strlen(own) - strlen(ref), ref));
+    CHECK(has(response_of(s), "/mbsSession/mbsSessionSubsc/notifyUri", NULL));
+    CHECK(has(response_of(s), "/eventList", "{'eventReportList':[{'eventType':'BROADCAST_DELIVERY_STATUS',"
+            "'broadcastDelStatus':'STARTED'}],'notifyCorrelationId':'c1'}"));
+
+    /* both URIs that the AF may have */
+    s = af_sends("GET", own + strlen(NORTHBOUND), NULL);
+    CHECK(status_of(s) == 200);
+    s = af_sends("GET", fmt("%s/subscriptions/%s", path, ref), NULL);
+    CHECK(status_of(s) == 200);
+    CHECK(has(response_of(s), "", "{'afId':'af-1','subscription':{" EVENTS "}}"));
+
+    CHECK(notify(uri, "{'eventType':'BROADCAST_DELIVERY_STATUS','broadcastDelStatus':'TERMINATED'}") == 204);
+    n = next_notification();
+    CHECK(n && !strcmp(n->method, "POST") && !strcmp(n->uri, AF_URI) && n->is_http1);
+    CHECK(has(n, "", "{'eventList':{'eventReportList':[{'eventType':'BROADCAST_DELIVERY_STATUS',"
+            "'broadcastDelStatus':'TERMINATED'}],'notifyCorrelationId':'c1'}}"));
+    af_answers(n, 204, NULL);
+
+    /* the MB-SMF released the session: the one of the NEF goes too */
+    CHECK(notify(uri, "{'eventType':'MBS_REL_TMGI_EXPIRY'}") == 204);
+    n = next_notification();
+    CHECK(has(n, "/eventList/eventReportList/0/eventType", "'MBS_REL_TMGI_EXPIRY'"));
+    af_answers(n, 204, NULL);
+    s = af_sends("DELETE", path, NULL);
+    CHECK(status_of(s) == 404);
+    s = af_sends("GET", own + strlen(NORTHBOUND), NULL);
+    CHECK(status_of(s) == 404);
+    CHECK(notify(uri, "{'eventType':'BROADCAST_DELIVERY_STATUS'}") == 404);
+
+    free(path);
+    free(uri);
+    free(own);
+    free(ref);
+}
+
+static void test_subscription(void)
+{
+    char *path = have_session("'mbsSessionId':{'tmgi':" TMGI("000121") "},'serviceType':'BROADCAST'");
+    char *expiry = strdup(time_in(100)), *first, *second, *uri;
+    ogs_pool_id_t s;
+    sent_t *r, *n;
+
+    s = af_sends("POST", SUBSCRIPTIONS, "{'afId':'af-1','subscription':{" EVENTS ",'notifyUri':'" AF_URI "'}}");
+    CHECK(status_of(s) == 400);
+    CHECK(has(response_of(s), "/invalidParams/0/param", "'/subscription/mbsSessionId'"));
+
+    s = af_sends("POST", SUBSCRIPTIONS, "{'afId':'af-1','subscription':{'mbsSessionId':{'tmgi':" TMGI("000121") "},"
+            EVENTS ",'notifyUri':'" AF_URI "'}}");
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "POST") && !strcmp(r->uri, "nmbsmf-mbssession/v1/mbs-sessions/subscriptions"));
+    CHECK(r && r->target && !strcmp(r->target, SMF_A));
+    CHECK(has(r, "/subscription/mbsSessionId", "{'tmgi':" TMGI("000121") "}"));
+    uri = strdup(string_at(r, "/subscription/notifyUri"));
+    answer(r, 201, "{'subscription':{'eventList':[{'eventType':'BROADCAST_DELIVERY_STATUS'}]},"
+            "'eventList':{'eventReportList':[{'eventType':'BROADCAST_DELIVERY_STATUS','broadcastDelStatus':'STARTED'}]}}",
+            SMF_SUBSCRIPTION);
+    first = path_of(s);
+    CHECK(!strncmp(first, SUBSCRIPTIONS "/", strlen(SUBSCRIPTIONS "/")));
+    /* the events that the MB-SMF accepted */
+    CHECK(has(response_of(s), "/subscription", "{'mbsSessionId':{'tmgi':" TMGI("000121") "},"
+            "'eventList':[{'eventType':'BROADCAST_DELIVERY_STATUS'}]}"));
+    n = next_notification();
+    CHECK(has(n, "/eventList/eventReportList/0/broadcastDelStatus", "'STARTED'"));
+    af_answers(n, 204, NULL);
+
+    /* a second one, that expires */
+    s = af_sends("POST", SUBSCRIPTIONS, "{'afId':'af-1','subscription':{'mbsSessionId':{'tmgi':" TMGI("000121") "},"
+            EVENTS ",'notifyUri':'" AF_URI "'}}");
+    answer(next_request(), 201, fmt("{'subscription':{" EVENTS ",'expiryTime':'%s'}}", expiry), SMF_SUBSCRIPTION "0");
+    CHECK(has(response_of(s), "/subscription/expiryTime", fmt("'%s'", expiry)));
+    second = path_of(s);
+    s = af_sends("GET", SUBSCRIPTIONS, NULL);
+    CHECK(status_of(s) == 200);
+    CHECK(has(response_of(s), "/0/subscription/eventList/0/eventType", "'BROADCAST_DELIVERY_STATUS'"));
+    CHECK(has(response_of(s), "/1/afId", "'af-1'") && has(response_of(s), "/2", NULL));
+    run_timers(150);
+    s = af_sends("GET", second, NULL);
+    CHECK(status_of(s) == 404);
+
+    s = af_sends("DELETE", first, NULL);
+    r = next_request();
+    CHECK(r && !strcmp(r->method, "DELETE") && !strcmp(r->uri, SMF_SUBSCRIPTION));
+    answer(r, 204, NULL, NULL);
+    CHECK(status_of(s) == 204);
+    CHECK(notify(uri, "{'eventType':'BROADCAST_DELIVERY_STATUS'}") == 404);
+    s = af_sends("GET", SUBSCRIPTIONS, NULL);
+    CHECK(status_of(s) == 200 && has(response_of(s), "", "[]"));
+    af_accept = "text/html";
+    s = af_sends("GET", SUBSCRIPTIONS, NULL);
+    CHECK(status_of(s) == 406);
+    af_accept = "application/*";
+    s = af_sends("GET", SUBSCRIPTIONS, NULL);
+    CHECK(status_of(s) == 200);
+    af_accept = NULL;
+
+    s = af_sends("POST", SUBSCRIPTIONS, "{'afId':'af-1','subscription':{'mbsSessionId':{'tmgi':" TMGI("000121") "},"
+            EVENTS ",'notifyUri':'" AF_URI "'}}");
+    answer(next_request(), 404, "{'cause':'UNKNOWN_MBS_SESSION'}", NULL);
+    CHECK(status_of(s) == 404);
+    CHECK(has(response_of(s), "/cause", "'MBS_SESSION_CONTEXT_NOT_FOUND'"));
+
+    delete_session(path);
+    free(first);
+    free(second);
+    free(uri);
+    free(expiry);
+}
+
+int main(void)
+{
+    fixture_setup(config);
+
+    test_creation();
+    test_creation_that_the_mb_smf_refuses();
+    test_requests_with_errors();
+    test_place();
+    test_update();
+    test_requests_that_cross();
+    test_deletion_that_fails();
+    test_creation_that_nobody_waits_for();
+
+    test_subscription_with_the_session();
+    test_subscription();
+    CHECK(num_of_unseen() == 0);
+
+    fixture_teardown();
+
+    printf("nef-mbs-session: %d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

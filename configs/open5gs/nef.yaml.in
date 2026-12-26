@@ -177,6 +177,7 @@ nef:
 #    3GPP TS 29.510
 #  service_name:
 #    - 3gpp-mbs-tmgi
+#    - 3gpp-mbs-session
 #
 #  o Accept only the AFs with these identifiers ("afId"), each one in all the
 #    APIs or only in some of them (default: any AF).
@@ -185,6 +186,7 @@ nef:
 #    - id: af-2
 #      service_name:
 #        - 3gpp-mbs-tmgi
+#        - 3gpp-mbs-session
 #
 #  o Places of the tracking areas, or only of some cells of them, for the AFs
 #    that ask for a geographic area (WGS84) or a civic address instead of

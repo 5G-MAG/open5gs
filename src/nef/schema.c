@@ -286,6 +286,90 @@ static bool is_features(const cJSON *json)
         strlen(json->valuestring);
 }
 
+static bool is_ipv4(const cJSON *json)
+{
+    struct in_addr addr;
+
+    return inet_pton(AF_INET, json->valuestring, &addr) == 1;
+}
+
+static bool is_ipv6(const cJSON *json)
+{
+    struct in6_addr addr;
+
+    return inet_pton(AF_INET6, json->valuestring, &addr) == 1;
+}
+
+static bool is_ipv6_prefix(const cJSON *json)
+{
+    char buf[INET6_ADDRSTRLEN];
+    struct in6_addr addr;
+    const char *slash = strchr(json->valuestring, '/');
+
+    if (!slash || slash - json->valuestring >= sizeof(buf) ||
+        !is_digits(slash + 1, 1, 3) || atoi(slash + 1) > 128)
+        return false;
+
+    ogs_cpystrn(buf, json->valuestring, slash - json->valuestring + 1);
+    return inet_pton(AF_INET6, buf, &addr) == 1;
+}
+
+/* YYYY-MM-DDThh:mm:ss, a fraction if there is one, and the time zone: IETF RFC 3339 */
+static bool is_date_time(const cJSON *json)
+{
+    const char *s = json->valuestring, *form = "dddd-dd-ddTdd:dd:dd";
+
+    for (; *form; form++, s++)
+        if (*form == 'd' ? !isdigit((unsigned char)*s) :
+                toupper((unsigned char)*s) != *form)
+            return false;
+    if (*s == '.') {
+        size_t len = strspn(++s, "0123456789");
+
+        if (!len) return false;
+        s += len;
+    }
+    if (*s == 'Z' || *s == 'z') return !s[1];
+    if (*s != '+' && *s != '-') return false;
+
+    for (form = "dd:dd", s++; *form; form++, s++)
+        if (*form == 'd' ? !isdigit((unsigned char)*s) : *s != *form)
+            return false;
+    return !*s;
+}
+
+/* \d+(\.\d+)? (bps|Kbps|Mbps|Gbps|Tbps) */
+bool nef_is_bit_rate(const char *s)
+{
+    static const char *const units[] =
+        { " bps", " Kbps", " Mbps", " Gbps", " Tbps" };
+    size_t len = strspn(s, "0123456789");
+    int i;
+
+    if (!len) return false;
+    s += len;
+    if (*s == '.') {
+        len = strspn(++s, "0123456789");
+        if (!len) return false;
+        s += len;
+    }
+    for (i = 0; i < OGS_ARRAY_SIZE(units); i++)
+        if (!strcmp(s, units[i])) return true;
+
+    return false;
+}
+
+static bool is_bit_rate(const cJSON *json)
+{
+    return nef_is_bit_rate(json->valuestring);
+}
+
+static bool is_service_type(const cJSON *json)
+{
+    return !strcmp(json->valuestring, "MULTICAST") ||
+        !strcmp(json->valuestring, "BROADCAST");
+}
+
 static bool is_callback_uri(const cJSON *json)
 {
     return nef_is_callback_uri(json->valuestring);
@@ -445,8 +529,96 @@ const nef_schema_t nef_schema_area_conf = { .type = NEF_JSON_OBJECT,
             O("civicAddress", civic_address)),
     .any_of = { "geographicArea", "civicAddress" } };
 
+static const nef_schema_t date_time =
+    { .type = NEF_JSON_STRING, .is_valid = is_date_time };
+static const nef_schema_t bit_rate =
+    { .type = NEF_JSON_STRING, .is_valid = is_bit_rate };
+static const nef_schema_t integer = { .type = NEF_JSON_INTEGER };
+static const nef_schema_t uint16 =
+    { .type = NEF_JSON_INTEGER, .min = 0, .max = 65535 };
+
+static const nef_schema_t ipv4 = { .type = NEF_JSON_STRING, .is_valid = is_ipv4 };
+static const nef_schema_t ipv6 = { .type = NEF_JSON_STRING, .is_valid = is_ipv6 };
+static const nef_schema_t ipv6_prefix =
+    { .type = NEF_JSON_STRING, .is_valid = is_ipv6_prefix };
+static const nef_schema_t ip_addr = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("ipv4Addr", ipv4), O("ipv6Addr", ipv6),
+            O("ipv6Prefix", ipv6_prefix)),
+    .one_of = { "ipv4Addr", "ipv6Addr", "ipv6Prefix" } };
+static const nef_schema_t ssm = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("sourceIpAddr", ip_addr), M("destIpAddr", ip_addr)) };
+static const nef_schema_t mbs_session_id = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("tmgi", tmgi), O("ssm", ssm), O("nid", nid)),
+    .any_of = { "tmgi", "ssm" } };
+
+static const nef_schema_t sst =
+    { .type = NEF_JSON_INTEGER, .min = 0, .max = 255 };
+static const nef_schema_t sd = { .type = NEF_JSON_STRING, .is_valid = is_hex6 };
+static const nef_schema_t s_nssai =
+    { .type = NEF_JSON_OBJECT, ATTRIBUTES(M("sst", sst), O("sd", sd)) };
+
+static const nef_schema_t five_qi =
+    { .type = NEF_JSON_INTEGER, .min = 0, .max = 255 };
+static const nef_schema_t averaging_window =
+    { .type = NEF_JSON_INTEGER, .min = 1, .max = 4095 };
+static const nef_schema_t mbs_qos_req = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("5qi", five_qi), O("guarBitRate", bit_rate),
+            O("maxBitRate", bit_rate), O("averWindow", averaging_window),
+            O("reqMbsArp", object)) };
+static const nef_schema_t mbs_media_info = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("mbsMedType", string), O("maxReqMbsBwDl", bit_rate),
+            O("minReqMbsBwDl", bit_rate)) };
+static const nef_schema_t string_list =
+    { .type = NEF_JSON_ARRAY, .items = &string, .min_items = 1 };
+static const nef_schema_t mbs_media_comp = { .type = NEF_JSON_OBJECT, .nullable = true,
+    ATTRIBUTES(M("mbsMedCompNum", integer), O("mbsFlowDescs", string_list),
+            O("mbsMediaInfo", mbs_media_info), O("qosRef", string),
+            O("mbsQoSReq", mbs_qos_req)) };
+static const nef_schema_t mbs_media_comps =
+    { .type = NEF_JSON_MAP, .items = &mbs_media_comp, .min_items = 1 };
+static const nef_schema_t mbs_service_info = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("mbsMediaComps", mbs_media_comps), O("afAppId", string),
+            O("mbsSessionAmbr", bit_rate)) };
+
+static const nef_schema_t mbs_fsa_id =
+    { .type = NEF_JSON_STRING, .is_valid = is_hex6 };
+static const nef_schema_t mbs_fsa_id_list =
+    { .type = NEF_JSON_ARRAY, .items = &mbs_fsa_id, .min_items = 1 };
+
+static const nef_schema_t mbs_session_event =
+    { .type = NEF_JSON_OBJECT, ATTRIBUTES(M("eventType", string)) };
+static const nef_schema_t mbs_session_event_list =
+    { .type = NEF_JSON_ARRAY, .items = &mbs_session_event, .min_items = 1 };
 static const nef_schema_t notify_uri =
     { .type = NEF_JSON_STRING, .is_valid = is_callback_uri };
+static const nef_schema_t mbs_session_subscription = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("mbsSessionId", mbs_session_id), O("areaSessionId", uint16),
+            M("eventList", mbs_session_event_list), M("notifyUri", notify_uri),
+            O("notifyCorrelationId", string), O("expiryTime", date_time)) };
+
+static const nef_schema_t service_type =
+    { .type = NEF_JSON_STRING, .is_valid = is_service_type };
+const nef_schema_t nef_schema_mbs_session = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(O("mbsSessionId", mbs_session_id), O("tmgiAllocReq", boolean),
+            M("serviceType", service_type), O("locationDependent", boolean),
+            O("ingressTunAddrReq", boolean), O("ssm", ssm),
+            O("mbsServiceArea", mbs_service_area),
+            O("extMbsServiceArea", external_mbs_service_area),
+            O("dnn", string), O("snssai", s_nssai),
+            O("activationTime", date_time), O("startTime", date_time),
+            O("terminationTime", date_time),
+            O("mbsServInfo", mbs_service_info),
+            O("mbsSessionSubsc", mbs_session_subscription),
+            O("activityStatus", string), O("anyUeInd", boolean),
+            O("mbsFsaIdList", mbs_fsa_id_list),
+            O("nrRedCapUeInfo", string)),
+    .any_of = { "mbsSessionId", "tmgiAllocReq" },
+    .not_both = { "mbsServiceArea", "extMbsServiceArea" } };
+
+static const nef_schema_t patch_item = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("op", string), M("path", string), O("from", string)) };
+const nef_schema_t nef_schema_patch_items =
+    { .type = NEF_JSON_ARRAY, .items = &patch_item, .min_items = 1 };
 
 /* TS 29.532 */
 static const nef_schema_t tmgi_number =
@@ -454,6 +626,11 @@ static const nef_schema_t tmgi_number =
 static const nef_schema_t tmgi_allocate = { .type = NEF_JSON_OBJECT,
     ATTRIBUTES(O("tmgiNumber", tmgi_number), O("tmgiList", tmgi_list)),
     .any_of = { "tmgiNumber", "tmgiList" } };
+
+static const nef_schema_t mbs_session_event_report_list = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("eventReportList", mbs_session_event_list)) };
+const nef_schema_t nef_schema_mbs_session_status_notify = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("eventList", mbs_session_event_report_list)) };
 
 /* TS 29.522 */
 const nef_schema_t nef_schema_tmgi_alloc_request = { .type = NEF_JSON_OBJECT,
@@ -467,3 +644,10 @@ const nef_schema_t nef_schema_tmgi_alloc_request = { .type = NEF_JSON_OBJECT,
     .not_both = { "mbsServiceArea", "extMbsServiceArea" } };
 const nef_schema_t nef_schema_tmgi_dealloc_request = { .type = NEF_JSON_OBJECT,
     ATTRIBUTES(M("afId", string), M("tmgis", tmgi_list)) };
+
+const nef_schema_t nef_schema_mbs_session_create_req = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("afId", string), M("mbsSession", nef_schema_mbs_session),
+            O("suppFeat", supported_features)) };
+const nef_schema_t nef_schema_mbs_session_subsc = { .type = NEF_JSON_OBJECT,
+    ATTRIBUTES(M("afId", string),
+            M("subscription", mbs_session_subscription)) };
