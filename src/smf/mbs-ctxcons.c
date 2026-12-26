@@ -817,7 +817,7 @@ static void apply_qos_info(smf_mbs_ctx_cons_t *cons, const OpenAPI_qos_info_t *q
         }
     }
     OpenAPI_list_for_each(qos_info->qos_flows_add_mod_request_list, node) {
-        const OpenAPI_qos_flow_add_modify_request_item_t *item = node->data;
+        const OpenAPI_nmbsmf_qos_flow_add_modify_request_item_t *item = node->data;
         smf_mbs_cons_flow_t *flow = NULL;
 
         if (!item || item->qfi < 1 || item->qfi > 63)
@@ -840,7 +840,7 @@ static void apply_qos_info(smf_mbs_ctx_cons_t *cons, const OpenAPI_qos_info_t *q
         if (item->qos_flow_profile) {
             flow->five_qi = item->qos_flow_profile->_5qi;
             if (item->qos_flow_profile->gbr_qos_flow_info) {
-                const OpenAPI_gbr_qos_flow_information_t *gbr = item->qos_flow_profile->gbr_qos_flow_info;
+                const OpenAPI_nmbsmf_gbr_qos_flow_information_t *gbr = item->qos_flow_profile->gbr_qos_flow_info;
 
                 flow->gbr = true;
                 flow->mfbr = gbr->max_fbr_dl ? ogs_sbi_bitrate_from_string(gbr->max_fbr_dl) : 0;

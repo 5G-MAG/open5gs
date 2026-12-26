@@ -241,11 +241,11 @@ void smf_mbs_ctx_qos_snapshot(smf_mbs_sess_t *mbs_sess, smf_mbs_ctx_qos_snapshot
 
 /* The QoS characteristics of the 5QI that differ from its table, or of a dynamically assigned one, and the bit rates of a GBR flow.
  * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.21. */
-static OpenAPI_qos_flow_profile_t *build_qos_flow_profile(const smf_mbs_qos_flow_t *flow, OpenAPI_arp_t *arp)
+static OpenAPI_nmbsmf_qos_flow_profile_t *build_qos_flow_profile(const smf_mbs_qos_flow_t *flow, OpenAPI_arp_t *arp)
 {
     OpenAPI_non_dynamic5_qi_t *non_dynamic = NULL;
     OpenAPI_dynamic5_qi_t *dynamic = NULL;
-    OpenAPI_gbr_qos_flow_information_t *gbr = NULL;
+    OpenAPI_nmbsmf_gbr_qos_flow_information_t *gbr = NULL;
 
     if (flow->dynamic_5qi) {
         char per[16];
@@ -264,23 +264,20 @@ static OpenAPI_qos_flow_profile_t *build_qos_flow_profile(const smf_mbs_qos_flow
                 flow->has_aver_window, flow->aver_window, flow->has_max_data_burst_vol, flow->max_data_burst_vol,
                 false, 0, false, 0, false, 0);
     }
-    /* the rates are the downlink ones; the uplink members that the model needs are left out of what is sent. The Maximum Packet Loss Rate
-     * is the operator's for the 5QI, if there is one. Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.22. */
+    /* the rates are the downlink ones. The Maximum Packet Loss Rate is the operator's for the 5QI, if there is one.
+     * Basis: 3GPP TS 29.532 V19.3.0, clause 6.2.6.2.22. */
     if (flow->gbr) {
         uint16_t loss_rate = 0;
         bool has_loss_rate = smf_mbs_packet_loss_rate_of(flow->five_qi, &loss_rate);
 
-        gbr = OpenAPI_gbr_qos_flow_information_create(ogs_sbi_bitrate_to_string(flow->mfbr, OGS_SBI_BITRATE_BPS),
-                ogs_strdup("0 bps"), ogs_sbi_bitrate_to_string(flow->gfbr, OGS_SBI_BITRATE_BPS), ogs_strdup("0 bps"),
-                OpenAPI_notification_control_NULL, has_loss_rate, loss_rate, false, 0, NULL, NULL);
+        gbr = OpenAPI_nmbsmf_gbr_qos_flow_information_create(ogs_sbi_bitrate_to_string(flow->mfbr, OGS_SBI_BITRATE_BPS),
+                ogs_sbi_bitrate_to_string(flow->gfbr, OGS_SBI_BITRATE_BPS), has_loss_rate, loss_rate);
     }
 
-    return OpenAPI_qos_flow_profile_create(flow->five_qi, non_dynamic, dynamic, arp, gbr,
-            OpenAPI_reflective_qo_s_attribute_NULL, OpenAPI_additional_qos_flow_info_NULL,
-            OpenAPI_qos_monitoring_req_NULL, false, 0, false, NULL, false, NULL, false, 0, NULL, false, 0, false, 0);
+    return OpenAPI_nmbsmf_qos_flow_profile_create(flow->five_qi, non_dynamic, dynamic, arp, gbr);
 }
 
-static OpenAPI_qos_flow_add_modify_request_item_t *build_qos_flow_item(const smf_mbs_qos_flow_t *flow)
+static OpenAPI_nmbsmf_qos_flow_add_modify_request_item_t *build_qos_flow_item(const smf_mbs_qos_flow_t *flow)
 {
     OpenAPI_arp_t *arp = NULL;
 
@@ -293,8 +290,7 @@ static OpenAPI_qos_flow_add_modify_request_item_t *build_qos_flow_item(const smf
             flow->arp_present && flow->arp_preemptable ? OpenAPI_preemption_vulnerability_PREEMPTABLE :
                 OpenAPI_preemption_vulnerability_NOT_PREEMPTABLE);
 
-    return OpenAPI_qos_flow_add_modify_request_item_create(flow->qfi, false, 0, NULL, NULL, NULL,
-            build_qos_flow_profile(flow, arp), OpenAPI_qos_flow_access_type_NULL, NULL, NULL, NULL, false, 0);
+    return OpenAPI_nmbsmf_qos_flow_add_modify_request_item_create(flow->qfi, build_qos_flow_profile(flow, arp));
 }
 
 /* A flow that is new or changed is to add or modify, one that is gone is to release; NULL if nothing changed.

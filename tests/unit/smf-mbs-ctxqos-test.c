@@ -256,7 +256,7 @@ static void test_2be969bf50d2_1123cd80665d_5944f1295bc1_a_gbr_flow_has_its_rates
             !cJSON_GetObjectItemCaseSensitive(profile, "nonDynamic5Qi") &&
             !cJSON_GetObjectItemCaseSensitive(profile, "dynamic5Qi"));
 
-    /* the subscriber takes the request: the model has the uplink rates and the SMF gives them 0 */
+    /* the subscriber takes the request, in the models of Nmbsmf_MBSSession that have no uplink rate */
     cJSON_Delete(body);
     request->h.uri = ogs_strdup("/nsmf-callback/v1/mbs-context-status-notify");
     memset(&message, 0, sizeof(message));
@@ -265,13 +265,13 @@ static void test_2be969bf50d2_1123cd80665d_5944f1295bc1_a_gbr_flow_has_its_rates
     if (message.ContextStatusNotifyReqData && message.ContextStatusNotifyReqData->report_list &&
             message.ContextStatusNotifyReqData->report_list->first) {
         OpenAPI_context_status_event_report_t *report = message.ContextStatusNotifyReqData->report_list->first->data;
-        OpenAPI_qos_flow_add_modify_request_item_t *item =
+        OpenAPI_nmbsmf_qos_flow_add_modify_request_item_t *item =
             report && report->qos_info && report->qos_info->qos_flows_add_mod_request_list ?
                 report->qos_info->qos_flows_add_mod_request_list->first->data : NULL;
 
         CHECK(item && item->qos_flow_profile && item->qos_flow_profile->gbr_qos_flow_info);
         if (item && item->qos_flow_profile && item->qos_flow_profile->gbr_qos_flow_info) {
-            OpenAPI_gbr_qos_flow_information_t *info = item->qos_flow_profile->gbr_qos_flow_info;
+            OpenAPI_nmbsmf_gbr_qos_flow_information_t *info = item->qos_flow_profile->gbr_qos_flow_info;
 
             CHECK(ogs_sbi_bitrate_from_string(info->max_fbr_dl) == 4000000);
             CHECK(ogs_sbi_bitrate_from_string(info->gua_fbr_dl) == 2000000);
@@ -353,7 +353,7 @@ static void test_265ed5932c3f_max_packet_loss_rate_in_the_gbr_qos_flow_informati
         if (message.ContextStatusNotifyReqData && message.ContextStatusNotifyReqData->report_list &&
                 message.ContextStatusNotifyReqData->report_list->first) {
             OpenAPI_context_status_event_report_t *report = message.ContextStatusNotifyReqData->report_list->first->data;
-            OpenAPI_qos_flow_add_modify_request_item_t *item =
+            OpenAPI_nmbsmf_qos_flow_add_modify_request_item_t *item =
                 report && report->qos_info && report->qos_info->qos_flows_add_mod_request_list ?
                     report->qos_info->qos_flows_add_mod_request_list->first->data : NULL;
 
