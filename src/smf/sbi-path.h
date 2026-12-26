@@ -293,7 +293,8 @@ int smf_sbi_send_mbs_broadcast_context_delete_all(smf_mbs_sess_t *mbs_sess);
  * transaction and no PDU session is waiting for. Returns false if the request could not be sent. */
 bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *resource_uri);
 
-/* A StatusNotify request to the notification URI of a status subscription */
+/* Sends the StatusNotify \p request, which is taken, to the notification URI of a status subscription. The redirections of
+ * the subscriber are followed, and the URI of a permanent one is the notification URI from then on. */
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request);
 
 /* Namf_MBSBroadcast ContextUpdate towards every AMF that has a context of the MBS session: with the updated MBS

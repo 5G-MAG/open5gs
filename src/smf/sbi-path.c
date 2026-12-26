@@ -20,6 +20,7 @@
 #include "context.h"
 #include "ngap-path.h"
 #include "sbi-path.h"
+#include "mbs-sbi.h"
 #include "namf-build.h"
 #include "mbs-join.h"
 #include "mbs-nrf.h"
@@ -940,28 +941,6 @@ int smf_sbi_cleanup_session(
     return r;
 }
 
-static int mbs_status_notify_cb(
-        int status, ogs_sbi_response_t *response, void *data)
-{
-    if (status != OGS_OK) {
-        ogs_log_message(
-                status == OGS_DONE ? OGS_LOG_DEBUG : OGS_LOG_WARN, 0,
-                "mbs_status_notify_cb() failed [%d]", status);
-        return OGS_ERROR;
-    }
-
-    ogs_assert(response);
-
-    /* TS 29.532 V18.6.0 cl. 5.3.2.8.1 step 2a: "On success, the MB-SMF shall return a "204 No Content" response."
-     * The target is the subscriber's own URI, which does not follow the 3GPP path of the SBI parser: the status is
-     * all there is to read. */
-    if (response->status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
-        ogs_error("MBS Session StatusNotify failed [%d]", response->status);
-
-    ogs_sbi_response_free(response);
-    return OGS_OK;
-}
-
 static int mbs_data_unsubscribe_cb(
         int status, ogs_sbi_response_t *response, void *data)
 {
@@ -1009,22 +988,27 @@ bool smf_sbi_send_mbs_data_unsubscribe(ogs_sbi_client_t *client, const char *res
     return rc;
 }
 
+static void status_notify_answered(uint32_t key, ogs_sbi_message_t *message, const char *location)
+{
+    char id[16];
+    smf_mbs_subsc_t *subsc = NULL;
+
+    /* TS 29.532 V18.6.0 cl. 5.3.2.8.1 step 2a: "On success, the MB-SMF shall return a "204 No Content" response." */
+    if (message && message->res_status != OGS_SBI_HTTP_STATUS_NO_CONTENT)
+        ogs_error("MBS Session StatusNotify failed [%d]", message->res_status);
+    if (!location)
+        return;
+    ogs_snprintf(id, sizeof(id), "%u", key);
+    subsc = smf_mbs_subsc_find_by_id(id);
+    if (subsc)
+        smf_mbs_subsc_set_notify_uri(subsc, location);
+}
+
 bool smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_request_t *request)
 {
-    bool rc;
-
     ogs_assert(subsc);
-    ogs_assert(request);
 
-    if (!subsc->client) {
-        ogs_error("The subscription [%s] has no client to notify", subsc->id);
-        return false;
-    }
-
-    rc = ogs_sbi_send_request_to_client(subsc->client, mbs_status_notify_cb, request, NULL);
-    ogs_expect(rc == true);
-
-    return rc;
+    return smf_mbs_sbi_send(subsc->client, request, false, status_notify_answered, strtoul(subsc->id, NULL, 10));
 }
 
 bool smf_sbi_send_sm_context_status_notify(smf_sess_t *sess)

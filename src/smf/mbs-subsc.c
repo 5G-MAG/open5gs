@@ -527,7 +527,6 @@ static void report_event(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_session_event_typ
             continue;
         if (!smf_sbi_send_mbs_status_notify(subsc, request))
             ogs_error("MBS Session StatusNotify to [%s] could not be sent", subsc->notify_uri);
-        ogs_sbi_request_free(request);
     }
 }
 

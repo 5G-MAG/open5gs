@@ -41,6 +41,10 @@ static bool smf_nmbsmf_parse_geographic_area(ogs_sbi_stream_t *stream, ogs_sbi_m
 static bool smf_nmbsmf_parse_civic_address(ogs_sbi_stream_t *stream, ogs_sbi_message_t *message, ogs_civic_address_t *civic_addr,
                                             OpenAPI_civic_address_t *api_civic_addr);
 
+/* [Not implemented] Jaime (UPV): the 307 and 308 responses of TS 29.532 V19.3.0 clauses 6.1.10 and 6.2.10, that send the
+ * consumer to another instance of the MB-SMF or of its set. This MB-SMF is one instance without a set, so that nobody else
+ * has its sessions; those of an SCP and of the other MB-SMFs are followed (mbs-sbi.c). */
+
 /* Nmbsmf_TMGI Service API */
 
 /*
@@ -51,7 +55,6 @@ static bool smf_nmbsmf_parse_civic_address(ogs_sbi_stream_t *stream, ogs_sbi_mes
 bool smf_nmbsmf_handle_tmgi_allocate(
     ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
-    // TODO (borieher): Not handling the 307 Temporary Redirect and 308 Permanent Redirect errors for now
     ogs_debug("TMGI allocate request received");
 
     OpenAPI_tmgi_allocate_t *TmgiAllocate = NULL;
@@ -266,7 +269,6 @@ cleanup:
 bool smf_nmbsmf_handle_tmgi_deallocate(
     ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
-    // TODO (borieher): Not handling the 307 Temporary Redirect and 308 Permanent Redirect errors for now
     ogs_debug("TMGI deallocate request received");
 
     OpenAPI_list_t *tmgi_list = NULL;
@@ -756,7 +758,6 @@ void smf_nmbsmf_take_fsa_ids(smf_mbs_sess_t *mbs_sess, const OpenAPI_ext_mbs_ses
 bool smf_nmbsmf_handle_mbs_session_create(
     ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
-    // TODO (borieher): Not handling the 307 Temporary Redirect and 308 Permanent Redirect errors for now
     ogs_debug("MBS Session create request received");
 
     OpenAPI_create_req_data_t *CreateReqData = NULL;
@@ -1618,7 +1619,6 @@ void smf_nmbsmf_mbs_session_release_continue(smf_mbs_sess_t *mbs_sess, ogs_sbi_s
 bool smf_nmbsmf_handle_mbs_session_release(
     smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream, ogs_sbi_message_t *message)
 {
-    // TODO (borieher): Not handling the 307 Temporary Redirect and 308 Permanent Redirect errors for now
     ogs_debug("MBS Session release request received");
 
     ogs_sbi_message_t sendmsg;
@@ -1914,7 +1914,6 @@ bool smf_nmbsmf_handle_mbs_session_patch(smf_mbs_sess_t *mbs_sess,
                                          ogs_sbi_stream_t *stream,
                                          ogs_sbi_message_t *message)
 {
-    // TODO (davidjw): Not handling the 307 Temporary Redirect and 308 Permanent Redirect errors for now
     ogs_debug("MBS Session update request received");
 
     ogs_assert(stream);

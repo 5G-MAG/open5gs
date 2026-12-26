@@ -1,0 +1,51 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#ifndef SMF_MBS_SBI_H
+#define SMF_MBS_SBI_H
+
+#include "context.h"
+#include "event.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The answer of a request. \p message is NULL when nobody answered, and has only the status (res_status) when \p parse was
+ * not asked for. \p location is the URI that a 308 Permanent Redirect gave for the resource, NULL without one. */
+typedef void (*smf_mbs_sbi_answer_f)(uint32_t key, ogs_sbi_message_t *message, const char *location);
+
+/* Sends \p request, which is taken, to \p client and calls \p answered, if any, with \p key once it is answered. The
+ * redirections of the answer (307 and 308) are followed. Returns false, without calling it, if it cannot be sent. */
+bool smf_mbs_sbi_send(ogs_sbi_client_t *client, ogs_sbi_request_t *request, bool parse, smf_mbs_sbi_answer_f answered,
+        uint32_t key);
+
+/* NF Discovery of \p nf_type at the NRF with \p option, which is taken: the answer has the SearchResult, whose NF instances
+ * are in the NF instances of the SMF already */
+bool smf_mbs_sbi_discover(OpenAPI_nf_type_e nf_type, ogs_sbi_discovery_option_t *option, smf_mbs_sbi_answer_f answered,
+        uint32_t key);
+
+/* SMF_EVT_MBS_SBI_ANSWER */
+void smf_mbs_sbi_handle_answer(smf_event_t *e);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* SMF_MBS_SBI_H */

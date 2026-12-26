@@ -13664,6 +13664,7 @@ bool __wrap_smf_sbi_send_mbs_status_notify(smf_mbs_subsc_t *subsc, ogs_sbi_reque
         status_notify_sent.tmgi_expiry++;
     if (request->http.content && strstr(request->http.content, "\"TERMINATED\""))
         status_notify_sent.terminated++;
+    ogs_sbi_request_free(request);
     return true;
 }
 
