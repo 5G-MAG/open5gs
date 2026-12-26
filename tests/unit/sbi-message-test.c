@@ -1285,6 +1285,26 @@ static void sbi_message_test14(abts_case *tc, void *data)
     ogs_sbi_response_free(response);
 }
 
+/* TS 29.503 V19.7.0 table 6.1.6.2.111-1: "recurDate" is an array of DateTime */
+static void sbi_message_test15(abts_case *tc, void *data)
+{
+    static const char text[] = "{\"recurType\":\"MONTHLY_BY_DATE\",\"recurDate\":[\"2026-01-20T00:00:00Z\"]}";
+    cJSON *json = cJSON_Parse(text), *copy = NULL;
+    OpenAPI_recur_time_t *recur_time = OpenAPI_recur_time_parseFromJSON(json);
+
+    ABTS_PTR_NOTNULL(tc, recur_time);
+    ABTS_INT_EQUAL(tc, 1, recur_time->recur_date->count);
+    copy = OpenAPI_recur_time_convertToJSON(recur_time);
+    ABTS_TRUE(tc, cJSON_Compare(json, copy, true));
+    cJSON_Delete(copy);
+    cJSON_Delete(json);
+    OpenAPI_recur_time_free(recur_time);
+
+    json = cJSON_Parse("{\"recurDate\":[20]}");
+    ABTS_PTR_EQUAL(tc, NULL, OpenAPI_recur_time_parseFromJSON(json));
+    cJSON_Delete(json);
+}
+
 abts_suite *test_sbi_message(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -1303,6 +1323,7 @@ abts_suite *test_sbi_message(abts_suite *suite)
     abts_run_test(suite, sbi_message_test12, NULL);
     abts_run_test(suite, sbi_message_test13, NULL);
     abts_run_test(suite, sbi_message_test14, NULL);
+    abts_run_test(suite, sbi_message_test15, NULL);
 
     return suite;
 }
