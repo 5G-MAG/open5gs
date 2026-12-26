@@ -951,7 +951,9 @@ int amf_context_parse_config(void)
                         /* area_code is a list, the other keys have a value */
                         const char *v = ogs_yaml_iter_has_value(&mbsr_iter) ? ogs_yaml_iter_value(&mbsr_iter) : NULL;
                         ogs_assert(mbsr_key);
-                        if (!strcmp(mbsr_key, "update")) {
+                        if (!strcmp(mbsr_key, "supported")) {
+                            self.mbsr.supported = ogs_yaml_iter_bool(&mbsr_iter);
+                        } else if (!strcmp(mbsr_key, "update")) {
                             if (v && !strcmp(v, "configuration_update"))
                                 self.mbsr.update = AMF_MBSR_UPDATE_BY_CONFIGURATION_UPDATE;
                             else if (v && !strcmp(v, "deregistration"))

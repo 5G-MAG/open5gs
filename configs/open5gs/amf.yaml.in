@@ -353,6 +353,8 @@ amf:
 #
 #  o Mobile base station relay (MBSR): what the operator configures of the MBSR authorization (TS 23.501 clause 5.35A.4).
 #    No document gives a value; the ones shown are the defaults.
+#      supported: whether the AMF tells the NG-RAN nodes, in the NG SETUP RESPONSE, that it supports the mobile IAB
+#        (TS 38.413 clause 8.7.1.2: the Mobile IAB Supported IE). Default: false.
 #      update: how the MBSR is told that its authorization changed: configuration_update (the UE Configuration Update
 #        procedure) or deregistration (the Deregistration with the re-registration required indication; for an MBSR
 #        that is no longer authorized the NG-RAN node is told first, with the UE Context Modification).
@@ -377,6 +379,7 @@ amf:
 #        where the TAIs of mbsrLocation and of these Area Codes together hold every TA of its registration area. An Area
 #        Code that is not listed here stands for no TAI. Default: none.
 #  mbsr:
+#    supported: false
 #    update: configuration_update
 #    register_not_authorized: true
 #    reject_cause: 11

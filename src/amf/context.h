@@ -179,6 +179,9 @@ typedef struct amf_context_s {
     /* amf.mbsr: the operator configuration of the MBSR authorization (TS 23.501 V19.9.0 cl. 5.35A.4); the defaults are
      * set in amf_context_init(). */
     struct {
+        /* whether the AMF tells the NG-RAN nodes, in the NG SETUP RESPONSE, that it supports the mobile IAB (false unless
+         * configured) */
+        bool        supported;
         /* how the MBSR is told that its authorization changed: UE Configuration Update (default) or Deregistration */
         enum {
             AMF_MBSR_UPDATE_BY_CONFIGURATION_UPDATE = 0,

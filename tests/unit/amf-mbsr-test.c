@@ -23,6 +23,7 @@
 #include "gmm-build.h"
 #include "gmm-handler.h"
 #include "ngap-handler.h"
+#include "ngap-build.h"
 #include "nas-path.h"
 #include "metrics.h"
 
@@ -796,6 +797,26 @@ static void test_62a84df6b3d5_the_end_of_a_time_window_withdraws_the_authorizati
     OpenAPI_mbsr_operation_allowed_free(a);
 }
 
+/* TS 38.413 V19.4.0 clause 8.7.1.2: "If the AMF supports mobile IAB, the AMF shall include the Mobile IAB Supported IE
+ * in the NG SETUP RESPONSE message." */
+static void test_support_is_told_to_the_node(void)
+{
+    static const uint8_t supported[] = { 0x01, 0x94, 0x40, 0x01, 0x00 };
+    bool told;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        ogs_pkbuf_t *pkbuf;
+
+        amf_self()->mbsr.supported = i;
+        pkbuf = ngap_build_ng_setup_response();
+        ogs_assert(pkbuf);
+        told = memmem(pkbuf->data, pkbuf->len, supported, sizeof(supported)) != NULL;
+        CHECK(told == amf_self()->mbsr.supported);
+        ogs_pkbuf_free(pkbuf);
+    }
+}
+
 int main(void)
 {
     if (amf_context_setup() != OGS_OK) {
@@ -803,6 +824,7 @@ int main(void)
         return 2;
     }
 
+    test_support_is_told_to_the_node();
     test_259601cd2530_initial_registration_authorized_as_mbsr();
     test_cadb3c2b08f1_78f831d92e43_37f8fc592f05_initial_registration_not_authorized_as_mbsr();
     test_d3852e8d67f8_mobility_and_periodic_registration_authorized_as_mbsr();

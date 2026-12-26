@@ -200,6 +200,21 @@ ogs_pkbuf_t *ngap_build_ng_setup_response(void)
 
     ngap_build_plmn_support_list(PLMNSupportList);
 
+    /* TS 38.413 V19.4.0 clause 8.7.1.2: "If the AMF supports mobile IAB, the AMF shall include the Mobile IAB Supported
+     * IE in the NG SETUP RESPONSE message." */
+    if (amf_self()->mbsr.supported) {
+        ie = CALLOC(1, sizeof(NGAP_NGSetupResponseIEs_t));
+        ogs_assert(ie);
+        ASN_SEQUENCE_ADD(NGSetupResponse->protocolIEs, ie);
+
+        ie->id = NGAP_ProtocolIE_ID_id_MobileIAB_Supported;
+        ie->criticality = NGAP_Criticality_ignore;
+        ie->value.present = NGAP_NGSetupResponseIEs__value_PR_MobileIAB_Supported;
+        ie->value.choice.MobileIAB_Supported = CALLOC(1, sizeof(NGAP_MobileIAB_Supported_t));
+        ogs_assert(ie->value.choice.MobileIAB_Supported);
+        *ie->value.choice.MobileIAB_Supported = NGAP_MobileIAB_Supported_true;
+    }
+
     return ogs_ngap_encode(&pdu);
 }
 
