@@ -45,6 +45,7 @@
 #include "mbs-pcf.h"
 #include "mbs-chf.h"
 #include "mbs-location.h"
+#include "gsm-handler.h"
 
 void smf_state_initial(ogs_fsm_t *s, smf_event_t *e)
 {
@@ -1401,6 +1402,7 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 strcmp(sbi_message.h.resource.component[1],
                     OGS_SBI_RESOURCE_NAME_5MBS_DATA) == 0) {
                 smf_nudm_sdm_handle_mbs_data(sess, &sbi_message);
+                gsm_mbs_subscription_data_settled(sess);
                 break;
             }
 
@@ -2085,6 +2087,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             if (service_name_id == OpenAPI_service_name_namf_comm &&
                 state == SMF_NETWORK_TRIGGERED_SERVICE_REQUEST)
                 smf_namf_comm_user_plane_activation_failed(sess);
+            if (service_name_id == OpenAPI_service_name_nudm_sdm && state == SMF_SDM_STATE_MBS_FETCH)
+                gsm_mbs_subscription_data_settled(sess);
             if (stream) {
                 ogs_assert(true ==
                     ogs_sbi_server_send_error(stream,

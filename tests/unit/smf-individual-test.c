@@ -12,6 +12,7 @@
 #include "ngap-handler.h"
 #include "nsmf-handler.h"
 #include "nmbsmf-handler.h"
+#include "nudm-handler.h"
 #include "n4-handler.h"
 #include "mbs-restore.h"
 #include "mbs-nas.h"
@@ -183,6 +184,10 @@ static struct {
     int deleted;
     char deleted_uri[128];
 } evts;
+/* The requests to the UDM, and those of them for the MBS subscription data */
+static struct {
+    int count, mbs_data;
+} udm;
 
 static void forget_subscription_request(void)
 {
@@ -199,9 +204,15 @@ int __wrap_smf_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sb
 int __wrap_smf_sbi_discover_and_send(OpenAPI_service_name_e service_name, ogs_sbi_discovery_option_t *discovery_option,
         ogs_sbi_request_t *(*build)(smf_sess_t *sess, void *data), smf_sess_t *sess, ogs_sbi_stream_t *to, int state, void *data)
 {
-    CHECK(service_name == OpenAPI_service_name_namf_evts);
     if (discovery_option)
         ogs_sbi_discovery_option_free(discovery_option);
+    if (service_name == OpenAPI_service_name_nudm_sdm || service_name == OpenAPI_service_name_nudm_uecm) {
+        udm.count++;
+        if (service_name == OpenAPI_service_name_nudm_sdm && state == SMF_SDM_STATE_MBS_FETCH)
+            udm.mbs_data++;
+        return OGS_OK;
+    }
+    CHECK(service_name == OpenAPI_service_name_namf_evts);
     forget_subscription_request();
     evts.count++;
     evts.state = state;
@@ -303,6 +314,7 @@ static void forget_messages(void)
         ogs_pkbuf_free(answer.n2);
     memset(&answer, 0, sizeof(answer));
     evts.count = evts.deleted = 0;
+    memset(&udm, 0, sizeof(udm));
 }
 
 /* The last modification of the PFCP session \p seid at \p node, with a MBS session in it for the UPF */
@@ -434,21 +446,26 @@ static void end(void)
     ogs_pfcp_xact_delete_all(mb_upf);
 }
 
+#define TMGI_ENTRY_LEN 8
+
+/* A multicast MBS session information with a TMGI (TS 24.501 V19.8.0 figure 9.11.4.30.3) */
+static void put_tmgi_entry(uint8_t *p, uint8_t operation, const char *service_id)
+{
+    static const uint8_t plmn_id[3] = { 0x00, 0xf1, 0x10 };
+
+    p[0] = 1 | (operation << 2);
+    p[1] = 6;
+    ogs_ascii_to_hex((char *)service_id, 6, p + 2, 3);
+    memcpy(p + 5, plmn_id, sizeof(plmn_id));
+}
+
 /* The UE asks to join or to leave */
 static void requested(smf_sess_t *sess, uint8_t operation, const char *service_id)
 {
     ogs_nas_5gs_pdu_session_modification_request_t request;
-    uint8_t container[8] = { (uint8_t)(1 | (operation << 2)), 6 };
-    NGAP_TMGI_t asn_tmgi;
-    ogs_tmgi_t tmgi;
+    uint8_t container[TMGI_ENTRY_LEN];
 
-    memset(&tmgi, 0, sizeof(tmgi));
-    memset(&asn_tmgi, 0, sizeof(asn_tmgi));
-    tmgi.mbs_service_id = (char *)service_id;
-    ogs_plmn_id_build(&tmgi.plmn_id, 1, 1, 2);
-    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &asn_tmgi);
-    memcpy(container + 2, asn_tmgi.buf, 6);
-    ogs_free(asn_tmgi.buf);
+    put_tmgi_entry(container, operation, service_id);
     memset(&request, 0, sizeof(request));
     request.presencemask = OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
     request.requested_mbs_container.length = sizeof(container);
@@ -587,13 +604,25 @@ typedef struct n1_content_s {
     int num;                /* of QoS flow descriptions */
     ogs_nas_qos_flow_description_t description[OGS_NAS_MAX_NUM_OF_QOS_FLOW_DESCRIPTION];
     int container_length;
+    uint8_t container[256];
     bool qos_rules;
 } n1_content_t;
 
-/* A PDU SESSION MODIFICATION COMMAND */
+static void take_n1(n1_content_t *content, ogs_nas_5gs_message_t *nas,
+        ogs_nas_received_mbs_container_t *container, ogs_nas_qos_flow_descriptions_t *descriptions)
+{
+    content->decoded = true;
+    content->pti = nas->gsm.h.procedure_transaction_identity;
+    content->container_length = container->length;
+    if (container->length && container->length <= sizeof(content->container))
+        memcpy(content->container, container->buffer, container->length);
+    if (descriptions->length)
+        content->num = ogs_nas_parse_qos_flow_descriptions(content->description, descriptions);
+}
+
+/* A PDU SESSION MODIFICATION COMMAND, or a PDU SESSION ESTABLISHMENT ACCEPT */
 static n1_content_t read_n1(ogs_pkbuf_t *pkbuf)
 {
-    ogs_nas_5gs_pdu_session_modification_command_t *command = NULL;
     ogs_nas_5gs_message_t nas;
     n1_content_t content;
     ogs_pkbuf_t *copy = NULL;
@@ -603,15 +632,20 @@ static n1_content_t read_n1(ogs_pkbuf_t *pkbuf)
         return content;
     copy = ogs_pkbuf_copy(pkbuf);
     memset(&nas, 0, sizeof(nas));
-    if (ogs_nas_5gsm_decode(&nas, copy) == OGS_OK &&
-            nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND) {
-        command = &nas.gsm.pdu_session_modification_command;
-        content.decoded = true;
-        content.pti = nas.gsm.h.procedure_transaction_identity;
-        content.container_length = command->received_mbs_container.length;
+    if (ogs_nas_5gsm_decode(&nas, copy) != OGS_OK) {
+        ogs_pkbuf_free(copy);
+        return content;
+    }
+    if (nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_MODIFICATION_COMMAND) {
+        ogs_nas_5gs_pdu_session_modification_command_t *command = &nas.gsm.pdu_session_modification_command;
+
+        take_n1(&content, &nas, &command->received_mbs_container, &command->authorized_qos_flow_descriptions);
         content.qos_rules = command->authorized_qos_rules.length > 0;
-        if (command->authorized_qos_flow_descriptions.length)
-            content.num = ogs_nas_parse_qos_flow_descriptions(content.description, &command->authorized_qos_flow_descriptions);
+    } else if (nas.gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT) {
+        ogs_nas_5gs_pdu_session_establishment_accept_t *accept = &nas.gsm.pdu_session_establishment_accept;
+
+        take_n1(&content, &nas, &accept->received_mbs_container, &accept->authorized_qos_flow_descriptions);
+        content.qos_rules = accept->authorized_qos_rules.length > 0;
     }
     ogs_pkbuf_free(copy);
     return content;
@@ -726,6 +760,18 @@ static void ran_modifies(smf_sess_t *sess, ran_e ran, const uint8_t *qfi, int nu
             NGAP_PDUSessionResourceModifyResponseTransfer_ExtIEs, ran);
     CHECK(ngap_handle_pdu_session_resource_modify_response_transfer(sess, STREAM,
                 ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceModifyResponseTransfer, &message)) == OGS_OK);
+}
+
+static void ran_refuses_setup(smf_sess_t *sess)
+{
+    NGAP_PDUSessionResourceSetupUnsuccessfulTransfer_t message;
+
+    memset(&message, 0, sizeof(message));
+    message.cause = CALLOC(1, sizeof(*message.cause));
+    message.cause->present = NGAP_Cause_PR_radioNetwork;
+    message.cause->choice.radioNetwork = NGAP_CauseRadioNetwork_radio_resources_not_available;
+    CHECK(ngap_handle_pdu_session_resource_setup_unsuccessful_transfer(sess, STREAM,
+                ogs_asn_encode(&asn_DEF_NGAP_PDUSessionResourceSetupUnsuccessfulTransfer, &message)) == OGS_OK);
 }
 
 static void ran_refuses_modification(smf_sess_t *sess)
@@ -1718,6 +1764,223 @@ static void test_n2_handover(void)
     end();
 }
 
+/* === The join with the establishment, and before the start ============ */
+
+static void forget_subscription_data(smf_sess_t *sess)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+
+    OpenAPI_mbs_subscription_data_free(smf_ue->mbs_subscription_data);
+    smf_ue->mbs_subscription_data = NULL;
+    smf_ue->mbs_subscription_data_valid = false;
+}
+
+static void udm_gives_subscription_data(smf_sess_t *sess)
+{
+    ogs_sbi_message_t message;
+    cJSON *item = cJSON_Parse("{\"mbsAllowed\":true,\"mbsSessionIdList\":["
+            "{\"tmgi\":{\"mbsServiceId\":\"" SERVICE_ID "\",\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}}}]}");
+
+    memset(&message, 0, sizeof(message));
+    message.res_status = OGS_SBI_HTTP_STATUS_OK;
+    message.MbsSubscriptionData = OpenAPI_mbs_subscription_data_parseFromJSON(item);
+    ogs_assert(message.MbsSubscriptionData);
+    cJSON_Delete(item);
+    CHECK(smf_nudm_sdm_handle_mbs_data(sess, &message) == true);
+    OpenAPI_mbs_subscription_data_free(message.MbsSubscriptionData);
+    gsm_mbs_subscription_data_settled(sess);
+}
+
+/* A PDU session whose PDU SESSION ESTABLISHMENT REQUEST has the Requested MBS container \p container, established at the UPF */
+static smf_sess_t *establishing(int n, uint8_t *container, int length)
+{
+    ogs_nas_5gs_pdu_session_establishment_request_t request;
+    smf_sess_t *sess = pdu_session(n);
+
+    forget_subscription_data(sess);
+    sess->pti = PTI;
+    sess->up_cnx_state = OpenAPI_up_cnx_state_NULL;
+    sess->session.ambr.downlink = sess->session.ambr.uplink = 1000000000;
+    sess->session.ssc_mode = 1;
+    OGS_FSM_TRAN(&sess->sm, smf_gsm_state_operational);
+    memset(&request, 0, sizeof(request));
+    if (container) {
+        request.presencemask = OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT;
+        request.requested_mbs_container.length = length;
+        request.requested_mbs_container.buffer = container;
+    }
+    forget_messages();
+    CHECK(gsm_handle_pdu_session_establishment_request(sess, STREAM, &request) == OGS_OK);
+    CHECK(udm.count == 2 && udm.mbs_data == 1);
+    CHECK(gsm_send_pdu_session_establishment_accept(sess) == true);
+    return sess;
+}
+
+/* TS 24.501 V19.8.0 clause 6.4.1.3: “shall include the TMGI for multicast MBS session IDs that the UE is not allowed to join, if any, in the Received MBS container IE, shall set the MBS decision to "MBS join is rejected" for each of those Received MBS information”
+ *
+ * The ACCEPT waits for the UDM; the NG-RAN gets the MBS session with the set up of the PDU session, and nothing more before it
+ * answers. */
+static void test_join_with_the_establishment(void)
+{
+    static const uint8_t received[] = {
+        0x02, 0x00, 0x06, 0x00, 0xab, 0xcd, 0x00, 0xf1, 0x10,       /* accepted */
+        0x43, 0x00, 0x06, 0x00, 0xab, 0xce, 0x00, 0xf1, 0x10,       /* rejected: not authorized */
+        0xa3, 0x00, 0x06, 0x00, 0xab, 0xcf, 0x00, 0xf1, 0x10,       /* rejected: session context not found */
+    };
+    uint8_t container[4 * TMGI_ENTRY_LEN], qfi[2];
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    smf_sess_t *sess = NULL;
+    n1_content_t n1;
+    n2_content_t n2;
+
+    mbs_session(OTHER_SERVICE_ID);
+    put_tmgi_entry(container, JOIN, SERVICE_ID);
+    put_tmgi_entry(container + TMGI_ENTRY_LEN, JOIN, OTHER_SERVICE_ID);
+    put_tmgi_entry(container + 2 * TMGI_ENTRY_LEN, JOIN, "00ABCF");
+    put_tmgi_entry(container + 3 * TMGI_ENTRY_LEN, LEAVE, SERVICE_ID);
+    sess = establishing(1, container, sizeof(container));
+    CHECK(n1n2.count == 0);
+    CHECK(!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+
+    udm_gives_subscription_data(sess);
+    CHECK(n1n2.count == 1);
+    n1 = read_n1(n1n2.n1);
+    CHECK(n1.decoded && n1.pti == PTI && n1.qos_rules && n1.num == 3);
+    CHECK(n1.description[0].identifier == default_qfi(sess));
+    CHECK(n1.container_length == sizeof(received) && !memcmp(n1.container, received, sizeof(received)));
+    n2 = read_n2_setup(n1n2.n2);
+    CHECK(n2.decoded && n2.mbs_sessions == 1 && n2.added.num == 3 && n2.mapping.num == 2);
+    CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    qfi[0] = associated_qfi(sess, mbs_sess, 1);
+    qfi[1] = associated_qfi(sess, mbs_sess, 2);
+    CHECK(n1.description[1].identifier == qfi[0] && n1.description[2].identifier == qfi[1]);
+
+    /* a change before the NG-RAN answers waits for it */
+    smf_mbs_individual_session_changed(mbs_sess);
+    CHECK(n1n2.count == 1 && num_of_n4 == 0);
+
+    ran_sets_up(sess, WITHOUT_MBS, "127.0.0.21", qfi, 2);
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, NO_MORE_TUNNEL, 0);
+    CHECK(rules_sent(sess).num_of_create == 2 && has_rules(sess));
+    CHECK(n1n2.count == 1);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* Without a Requested MBS container nothing waits, nor is there an answer to one; without the UDM the join is rejected, not the PDU
+ * session; and a PDU session in release gets nothing */
+static void test_establishment_without_the_subscription_data(void)
+{
+    static const uint8_t rejected[] = { 0x43, 0x00, 0x06, 0x00, 0xab, 0xcd, 0x00, 0xf1, 0x10 };
+    uint8_t container[TMGI_ENTRY_LEN];
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    smf_sess_t *sess = establishing(1, NULL, 0);
+    n1_content_t n1 = read_n1(n1n2.n1);
+
+    CHECK(n1n2.count == 1 && n1.decoded && n1.container_length == 0 && n1.num == 1);
+    CHECK(read_n2_setup(n1n2.n2).decoded && read_n2_setup(n1n2.n2).mbs_sessions == 0);
+    gsm_mbs_subscription_data_settled(sess);
+    CHECK(n1n2.count == 1);
+    remove_pdu_session(sess);
+
+    put_tmgi_entry(container, JOIN, SERVICE_ID);
+    sess = establishing(2, container, sizeof(container));
+    CHECK(n1n2.count == 0);
+    gsm_mbs_subscription_data_settled(sess);
+    n1 = read_n1(n1n2.n1);
+    CHECK(n1n2.count == 1 && n1.container_length == sizeof(rejected) && !memcmp(n1.container, rejected, sizeof(rejected)));
+    CHECK(read_n2_setup(n1n2.n2).decoded && read_n2_setup(n1n2.n2).mbs_sessions == 0);
+    CHECK(smf_mbs_sess_num_joined_ues(mbs_sess) == 0);
+    remove_pdu_session(sess);
+
+    sess = establishing(3, container, sizeof(container));
+    OGS_FSM_TRAN(&sess->sm, smf_gsm_state_wait_pfcp_deletion);
+    udm_gives_subscription_data(sess);
+    CHECK(n1n2.count == 0);
+    remove_pdu_session(sess);
+    end();
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.1.3: “UE join request via PDU Session signalling will fail if NG-RAN rejects the PDU Session Resource setup request (e.g. due to the number of UEs reaching a limit).” */
+static void test_establishment_refused_by_the_ran(void)
+{
+    uint8_t container[TMGI_ENTRY_LEN];
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    smf_sess_t *sess = NULL;
+
+    put_tmgi_entry(container, JOIN, SERVICE_ID);
+    sess = establishing(1, container, sizeof(container));
+    udm_gives_subscription_data(sess);
+    CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    ran_refuses_setup(sess);
+    CHECK(!smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    upf_answers(sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, NO_MORE_TUNNEL, 0);
+    CHECK(!smf_mbs_assoc_find(sess, mbs_sess));
+    remove_pdu_session(sess);
+    end();
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.1.3: “If a UE joins prior to the start time of the multicast MBS session, the SMF may accept the join request and indicate to the UE the start time, or it may reject the join request with an appropriate error cause and optionally a back-off timer.” */
+static void test_join_before_the_start_time(void)
+{
+    /* MBS decision 010 with the MBS start time (MTI 01), 2099-12-31 21:59:58 UTC, each octet with its first digit in bits 1 to 4 */
+    static const uint8_t with_start_time[] = {
+        0x02, 0x02, 0x06, 0x00, 0xab, 0xcd, 0x00, 0xf1, 0x10, 0x99, 0x21, 0x13, 0x12, 0x95, 0x85 };
+    /* MBS decision 011 with the cause 011 and the MBS back-off timer (MTI 10): 6 times 10 minutes, 31 times 1 minute and 8 times
+     * 320 hours of TS 24.008 V19.5.0 clause 10.5.7.4a */
+    static const uint8_t with_back_off[] = { 0x63, 0x04, 0x06, 0x00, 0xab, 0xcd, 0x00, 0xf1, 0x10 };
+    static const struct {
+        int seconds;
+        uint8_t timer;
+    } back_offs[] = { { 3600, 0x06 }, { 1860, 0xbf }, { 8 * 320 * 3600 - 100, 0xc8 }, { 900, 0x9e }, { 60, 0x7e } };
+    smf_sess_t *sess = pdu_session(1);
+    smf_mbs_sess_t *mbs_sess = mbs_session(SERVICE_ID);
+    n1_content_t n1;
+    int i;
+
+    mbs_sess->start_time = ogs_strdup("2099-12-31T23:59:58+02:00");
+    requested(sess, JOIN, SERVICE_ID);
+    n1 = read_n1(answer.n1);
+    CHECK(n1.container_length == sizeof(with_start_time) && !memcmp(n1.container, with_start_time, sizeof(with_start_time)));
+    CHECK(smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    requested(sess, LEAVE, SERVICE_ID);
+
+    CHECK(smf_mbs_join_ahead_configure("600"));
+    for (i = 0; i < OGS_ARRAY_SIZE(back_offs); i++) {
+        ogs_free(mbs_sess->start_time);
+        mbs_sess->start_time = ogs_sbi_gmtime_string(ogs_time_now() + ogs_time_from_sec(600 + back_offs[i].seconds));
+        requested(sess, JOIN, SERVICE_ID);
+        n1 = read_n1(answer.n1);
+        CHECK(n1.container_length == sizeof(with_back_off) + 1 && !memcmp(n1.container, with_back_off, sizeof(with_back_off)));
+        CHECK(n1.container[sizeof(with_back_off)] == back_offs[i].timer);
+        CHECK(n1.num == 0 && !answer.n2 && !smf_mbs_sess_has_joined_ue(mbs_sess, sess->id));
+    }
+
+    /* not long before the start, and after it */
+    ogs_free(mbs_sess->start_time);
+    mbs_sess->start_time = ogs_sbi_gmtime_string(ogs_time_now() + ogs_time_from_sec(500));
+    requested(sess, JOIN, SERVICE_ID);
+    n1 = read_n1(answer.n1);
+    CHECK(n1.container_length == sizeof(with_start_time) && n1.container[0] == 0x02 && n1.container[1] == 0x02);
+    requested(sess, LEAVE, SERVICE_ID);
+    ogs_free(mbs_sess->start_time);
+    mbs_sess->start_time = ogs_strdup("2020-01-01T00:00:00Z");
+    requested(sess, JOIN, SERVICE_ID);
+    n1 = read_n1(answer.n1);
+    CHECK(n1.container_length == 9 && n1.container[0] == 0x02 && n1.container[1] == 0x00);
+
+    CHECK(smf_mbs_join_ahead_configure("0"));
+    CHECK(!smf_mbs_join_ahead_configure("-1"));
+    CHECK(!smf_mbs_join_ahead_configure("2592001"));
+    CHECK(!smf_mbs_join_ahead_configure("10m"));
+    CHECK(!smf_mbs_join_ahead_configure(NULL));
+    smf_self()->has_mbs_join_ahead = false;
+
+    remove_pdu_session(sess);
+    end();
+}
+
 /* === The MBS service area ============================================= */
 
 #define CELL_1 "000000011"
@@ -2223,6 +2486,10 @@ int main(void)
     test_xn_handover();
     test_xn_handover_between_nodes_with_mbs();
     test_n2_handover();
+    test_join_with_the_establishment();
+    test_establishment_without_the_subscription_data();
+    test_establishment_refused_by_the_ran();
+    test_join_before_the_start_time();
     test_local_mbs_session_follows_the_area_of_interest();
     test_location_dependent_mbs_session_changes_part();
     test_grace_period_out_of_the_area();

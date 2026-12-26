@@ -669,6 +669,10 @@ void smf_qos_flow_binding(smf_sess_t *sess)
 
     ogs_assert(sess);
 
+    /* the QoS flows are bound once the PDU session is established (smf_namf_comm_handle_n1_n2_message_transfer()) */
+    if (sess->accept_waits_for_mbs_data)
+        return;
+
     /*
      * One Session Modification Request cannot both create and remove QoS flows. A decision that does both removes first; the
      * creations are taken up again when the removal is answered (binding_install_deferred).

@@ -38,6 +38,8 @@ typedef enum {
 #define SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES 0x1
 /* "User is not authorized to use MBS service" */
 #define SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED 0x2
+/* "multicast MBS session has not started or will not start soon" */
+#define SMF_MBS_NAS_CAUSE_NOT_STARTED 0x3
 /* "User is outside of local MBS service area" */
 #define SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA 0x4
 /* "multicast MBS session is released" */
@@ -79,6 +81,10 @@ typedef struct smf_mbs_nas_session_info_s {
     /* Set by the caller for an accepted join, or one rejected because the UE is
      * outside of it: the MBS service area given to the UE (NULL: none). */
     const ogs_mbs_service_area_t *service_area;
+    /* Set by the caller: the MBS start time of an accepted join (0: none), or the MBS back-off timer, in seconds, of one rejected
+     * with SMF_MBS_NAS_CAUSE_NOT_STARTED (0: none) */
+    ogs_time_t start_time;
+    uint32_t back_off;
     /* Set by the caller for an entry of a location dependent MBS session:
      * the Area Session ID of the part the UE joins or leaves. */
     bool has_area_session_id;
@@ -110,9 +116,11 @@ void smf_mbs_nas_session_info_list_free(ogs_list_t *list);
  * clause 9.11.4.31) that answers the entries of a Requested MBS container, one
  * Received MBS information per recognized entry of `list`, in its order:
  *   - a join of an MBS Session this SMF holds (mbs_sess_found):
- *     "MBS join is accepted", with the service_area of the entry, if any;
+ *     "MBS join is accepted", with the service_area and the start_time of the
+ *     entry, if any;
  *   - a join that the caller rejects (rejection_cause): "MBS join is rejected"
- *     with that cause, and the service_area of the entry, if any;
+ *     with that cause, and the service_area or the back_off of the entry, if
+ *     any;
  *   - a join of a TMGI it holds no MBS Session for: "MBS join is rejected"
  *     with the Rejection cause "Session context not found";
  *   - a leave: "Remove UE from multicast MBS session".

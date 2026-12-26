@@ -670,7 +670,7 @@ void smf_5gc_n4_handle_session_modification_response(
                 memset(&param, 0, sizeof(param));
                 param.state = SMF_UE_REQUESTED_PDU_SESSION_ESTABLISHMENT;
                 param.n1smbuf =
-                    gsm_build_pdu_session_establishment_accept(sess);
+                    gsm_build_pdu_session_establishment_accept(sess, NULL);
                 ogs_assert(param.n1smbuf);
                 param.n2smbuf =
                     ngap_build_pdu_session_resource_setup_request_transfer(

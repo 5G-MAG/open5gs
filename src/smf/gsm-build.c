@@ -72,7 +72,7 @@ static uint8_t *gsm_decode_base64(const char *src, int *out_len)
     return buf;
 }
 
-ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
+ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list)
 {
     ogs_pkbuf_t *pkbuf = NULL;
     smf_bearer_t *qos_flow = NULL;
@@ -100,6 +100,9 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
 
     uint8_t *epco_buf = NULL;
     int16_t epco_len;
+    uint8_t *mbs_buffer = NULL;
+    uint16_t mbs_length = 0;
+    int num_of_descriptions = 1;
 
     OpenAPI_list_t *qosFlowsSetupList = NULL;
     OpenAPI_qos_flow_setup_item_t *qosFlowSetupItem = NULL;
@@ -262,11 +265,13 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
         memset(&qos_flow_description, 0, sizeof(qos_flow_description));
         gsm_encode_default_qos_flow_description(
                 &qos_flow_description[0], qos_flow);
+        if (mbs_nas_session_info_list)
+            num_of_descriptions = add_mbs_qos_flow_descriptions(sess, mbs_nas_session_info_list, qos_flow_description, 1);
 
         pdu_session_establishment_accept->presencemask |=
             OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT_AUTHORIZED_QOS_FLOW_DESCRIPTIONS_PRESENT;
         rv = ogs_nas_build_qos_flow_descriptions(
-                authorized_qos_flow_descriptions, qos_flow_description, 1);
+                authorized_qos_flow_descriptions, qos_flow_description, num_of_descriptions);
         if (rv != OGS_OK) {
             ogs_error("ogs_nas_build_qos_flow_descriptions() failed");
             goto cleanup;
@@ -275,6 +280,15 @@ ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess)
             ogs_error("No length");
             goto cleanup;
         }
+    }
+
+    /* the answer to the Requested MBS container of the request, TS 24.501 V19.8.0 clause 6.4.1.3 */
+    if (mbs_nas_session_info_list &&
+            smf_mbs_nas_build_received_mbs_container(mbs_nas_session_info_list, &mbs_buffer, &mbs_length)) {
+        pdu_session_establishment_accept->received_mbs_container.buffer = mbs_buffer;
+        pdu_session_establishment_accept->received_mbs_container.length = mbs_length;
+        pdu_session_establishment_accept->presencemask |=
+            OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_ACCEPT_RECEIVED_MBS_CONTAINER_PRESENT;
     }
 
     /* Extended protocol configuration options */
@@ -329,6 +343,9 @@ cleanup:
         ogs_free(authorized_qos_flow_descriptions->buffer);
     if (extended_protocol_configuration_options->buffer)
         ogs_free(extended_protocol_configuration_options->buffer);
+
+    if (mbs_buffer)
+        ogs_free(mbs_buffer);
 
     OGS_NAS_CLEAR_DATA(&sess->h_smf_extended_protocol_configuration_options);
 

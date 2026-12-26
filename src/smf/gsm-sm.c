@@ -767,7 +767,6 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
 {
     smf_sess_t *sess = NULL;
     uint8_t pfcp_cause, gtp_cause;
-    smf_n1_n2_message_transfer_param_t param;
 
     ogs_pfcp_xact_t *pfcp_xact = NULL;
     ogs_pfcp_message_t *pfcp_message = NULL;
@@ -876,23 +875,10 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
                     ogs_expect(r == OGS_OK);
                     ogs_assert(r != OGS_ERROR);
                 } else {
-                    memset(&param, 0, sizeof(param));
-                    param.state = SMF_UE_REQUESTED_PDU_SESSION_ESTABLISHMENT;
-                    param.n1smbuf =
-                        gsm_build_pdu_session_establishment_accept(sess);
-                    if (!param.n1smbuf) {
-                        ogs_error(
-                                "gsm_build_pdu_session_establishment_accept() "
-                                "failed");
+                    if (!gsm_send_pdu_session_establishment_accept(sess)) {
                         OGS_FSM_TRAN(s, smf_gsm_state_5gc_n1_n2_reject);
                         return;
                     }
-                    param.n2smbuf =
-                        ngap_build_pdu_session_resource_setup_request_transfer(
-                                sess);
-                    ogs_assert(param.n2smbuf);
-                    smf_namf_comm_send_n1_n2_message_transfer(
-                            sess, NULL, &param);
 
                     /* TEST-ONLY, NON-STANDARD BRIDGE (src/smf/test-only-mbs-join.h). Hook point: the moment a 5GC PDU
                      * session establishment is confirmed successful (PFCP session establishment accepted just above and

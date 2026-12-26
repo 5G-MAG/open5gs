@@ -40,7 +40,7 @@ static bool is_served_here(smf_sess_t *sess)
 
 static bool user_plane_is_active(smf_sess_t *sess)
 {
-    return sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED &&
+    return !sess->awaits_first_setup && sess->up_cnx_state != OpenAPI_up_cnx_state_DEACTIVATED &&
         sess->up_cnx_state != OpenAPI_up_cnx_state_ACTIVATING;
 }
 
@@ -319,6 +319,7 @@ void smf_mbs_individual_ran_setup(smf_sess_t *sess, smf_ran_mbs_support_e suppor
     ogs_assert(sess);
     ogs_assert(accepted);
 
+    sess->awaits_first_setup = false;
     sess->mbs_individual_until_ran_answers = false;
     sess->ran_mbs_support = support_told(support, set_up_with_mbs_sessions(sess));
     ogs_list_for_each(&sess->mbs_assoc_list, assoc) {

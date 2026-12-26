@@ -236,11 +236,15 @@ typedef struct smf_context_s {
     smf_mbs_pcf_failure_action_e mbs_pcf_failure_action;
     /* Whether the SMF prepares 5GC Individual MBS traffic delivery for the UEs that join a multicast MBS session, and by which
      * transport the UPF gets the data over N19mb (smf.yaml `mbsIndividualDelivery`). Off unless configured. */
+    bool mbs_individual_delivery;
+    bool mbs_n19mb_multicast;
     /* How long a UE stays in a multicast MBS session whose MBS service area it is out of (smf.yaml `mbsOutOfAreaGracePeriod`);
      * 0, when it is not configured: without limit */
     ogs_time_t mbs_out_of_area_grace_period;
-    bool mbs_individual_delivery;
-    bool mbs_n19mb_multicast;
+    /* How long before the start time of a multicast MBS session a UE can join it (smf.yaml `mbsJoinAhead`); without limit when it
+     * is not configured */
+    bool has_mbs_join_ahead;
+    ogs_time_t mbs_join_ahead;
     /* TEST-ONLY, NON-STANDARD BRIDGE (smf.yaml test_only_mbs_join.tmgi). See
      * src/smf/test-only-mbs-join.h's own top-of-file comment for what this
      * is, why it exists, and why it MUST NOT be used outside
@@ -792,6 +796,7 @@ typedef struct smf_sess_s {
 
     struct {
         ogs_nas_extended_protocol_configuration_options_t ue_epco;
+        ogs_nas_requested_mbs_container_t requested_mbs_container;
     } nas; /* Saved from NAS-5GS */
 
     struct {
@@ -943,6 +948,12 @@ typedef struct smf_sess_s {
     smf_nsmf_pdusession_param_t nsmf_param;
 
     bool establishment_accept_sent;
+    /* The fetch of the MBS subscription data at the establishment is not answered, and the PDU SESSION ESTABLISHMENT ACCEPT waits
+     * for it to answer the joins of the request */
+    bool mbs_data_awaited;
+    bool accept_waits_for_mbs_data;
+    /* The NG-RAN has not answered the set up of the PDU session at its establishment */
+    bool awaits_first_setup;
     ogs_sbi_xact_t *pending_modification_xact;
 
 
@@ -1492,6 +1503,7 @@ bool smf_mbs_individual_delivery_configure(const char *enabled, const char *n19m
 /* The configuration smf.mbsOutOfAreaGracePeriod, in seconds: 1 to 86400. Returns false, and the setting stays, for anything
  * else. */
 bool smf_mbs_out_of_area_grace_period_configure(const char *value);
+bool smf_mbs_join_ahead_configure(const char *value);
 bool smf_mbs_accepts_foreign_tmgi(void);
 bool smf_mbs_tmgi_validity_configure(const char *value);
 int smf_mbs_tmgi_validity(void);

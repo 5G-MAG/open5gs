@@ -255,11 +255,15 @@ int smf_mbs_nas_parse_requested_mbs_container(
 /* One Received MBS information of this SMF, in octets: octet 4, octet 5, the
  * length octet of the TMGI, the MBMS Service ID (3) and the MCC and MNC (3),
  * the source and destination IP address of an SSM entry, if any, then the MBS
- * service area, if any. No MBS timer or MBS security container is included. */
-#define SMF_MBS_NAS_RECEIVED_INFO_LEN  (2 + 1 + 3 + OGS_PLMN_ID_LEN + 2 * OGS_IPV6_LEN)
+ * service area, if any, and the MBS timer, if any. */
+#define SMF_MBS_NAS_START_TIME_LEN     6
+#define SMF_MBS_NAS_RECEIVED_INFO_LEN  (2 + 1 + 3 + OGS_PLMN_ID_LEN + 2 * OGS_IPV6_LEN + SMF_MBS_NAS_START_TIME_LEN)
 
-/* Octet 5: IP address existence (bit 1) and IP address type (bit 5) */
+/* Octet 5: IP address existence (bit 1), MBS timer indication (bits 2 and 3)
+ * and IP address type (bit 5) */
 #define SMF_MBS_NAS_IPAE                0x01
+#define SMF_MBS_NAS_MTI_START_TIME      0x02
+#define SMF_MBS_NAS_MTI_BACK_OFF        0x04
 #define SMF_MBS_NAS_IPAT_IPV6           0x10
 
 /* The NR CGI list: its length octet and NR CGIs of 8 octets */
@@ -271,6 +275,8 @@ int smf_mbs_nas_parse_requested_mbs_container(
 static uint8_t *put_received_info(uint8_t *p, uint8_t decision, uint8_t cause,
         const ogs_tmgi_t *tmgi, const ogs_ssm_t *ssm,
         const ogs_mbs_service_area_t *service_area, bool *has_area);
+static uint8_t *put_timer(uint8_t *p, uint8_t *octet_5, const smf_mbs_nas_session_info_t *info, uint8_t decision);
+static uint8_t gprs_timer_3_of(uint32_t seconds);
 static uint8_t *put_ip(uint8_t *p, const ogs_ip_t *ip);
 static int encode_tai_list(const ogs_mbs_service_area_t *area, uint8_t *out);
 static int encode_nr_cgi_list(const ogs_mbs_service_area_t *area, uint8_t *out);
@@ -395,7 +401,7 @@ int smf_mbs_nas_build_received_mbs_container(
     p = buf;
 
     ogs_list_for_each(list, info) {
-        uint8_t decision, cause = 0;
+        uint8_t decision, cause = 0, *octet_5 = p + 1;
 
         if (!info->recognized)
             continue;
@@ -426,6 +432,7 @@ int smf_mbs_nas_build_received_mbs_container(
                     &info->ssm : NULL,
                 decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED || cause == SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA ?
                     info->service_area : NULL, NULL);
+        p = put_timer(p, octet_5, info, decision);
     }
 
     *buffer = buf;
@@ -500,6 +507,53 @@ static uint8_t *put_received_info(uint8_t *p, uint8_t decision, uint8_t cause,
     p += area_len;
 
     return p;
+}
+
+/* The MBS timers field, and its indication in octet 5 */
+static uint8_t *put_timer(uint8_t *p, uint8_t *octet_5, const smf_mbs_nas_session_info_t *info, uint8_t decision)
+{
+    if (decision == SMF_MBS_NAS_DECISION_JOIN_ACCEPTED && info->start_time) {
+        struct tm tm;
+
+        /* TS 24.501 V19.8.0 clause 9.11.4.31: “The MBS start time is coded as described in clause 10.5.3.9 in 3GPP TS 24.008 [12] starting from octet 2 till octet 7.” */
+        ogs_gmtime(ogs_time_sec(info->start_time), &tm);
+        *octet_5 |= SMF_MBS_NAS_MTI_START_TIME;
+        *p++ = OGS_NAS_TIME_TO_BCD(tm.tm_year % 100);
+        *p++ = OGS_NAS_TIME_TO_BCD(tm.tm_mon + 1);
+        *p++ = OGS_NAS_TIME_TO_BCD(tm.tm_mday);
+        *p++ = OGS_NAS_TIME_TO_BCD(tm.tm_hour);
+        *p++ = OGS_NAS_TIME_TO_BCD(tm.tm_min);
+        *p++ = OGS_NAS_TIME_TO_BCD(tm.tm_sec);
+    } else if (decision == SMF_MBS_NAS_DECISION_JOIN_REJECTED &&
+            info->rejection_cause == SMF_MBS_NAS_CAUSE_NOT_STARTED && info->back_off) {
+        *octet_5 |= SMF_MBS_NAS_MTI_BACK_OFF;
+        *p++ = gprs_timer_3_of(info->back_off);
+    }
+    return p;
+}
+
+/* TS 24.501 V19.8.0 clause 9.11.4.31: “The MBS back-off timer is coded as octet 3 described in clause 10.5.7.4a in 3GPP TS 24.008 [12].”
+ * The least value that is not under seconds; the greatest one when it does not fit. */
+static uint8_t gprs_timer_3_of(uint32_t seconds)
+{
+    static const struct {
+        uint8_t unit;
+        uint32_t seconds;
+    } units[] = {
+        { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_2_SS, 2 },
+        { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_30_SS, 30 },
+        { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_1_MM, 60 },
+        { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_10_MM, 10 * 60 },
+        { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_1_HH, 3600 },
+        { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_10_HH, 10 * 3600 },
+        { OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_320_HH, 320 * 3600 },
+    };
+    int i;
+
+    for (i = 0; i < OGS_ARRAY_SIZE(units); i++)
+        if (seconds <= 31 * units[i].seconds)
+            return (uint8_t)(units[i].unit << 5 | (seconds + units[i].seconds - 1) / units[i].seconds);
+    return OGS_NAS_GPRS_TIMER_3_UNIT_MULTIPLES_OF_320_HH << 5 | 31;
 }
 
 static uint8_t *put_ip(uint8_t *p, const ogs_ip_t *ip)

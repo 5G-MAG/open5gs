@@ -31,6 +31,12 @@ int gsm_handle_pdu_session_establishment_request(
         ogs_nas_5gs_pdu_session_establishment_request_t *
             pdu_session_establishment_request);
 
+/* Sends the PDU SESSION ESTABLISHMENT ACCEPT and the set up of the PDU session in the NG-RAN, with the answer to the Requested MBS
+ * container of the request, or leaves it for gsm_mbs_subscription_data_settled(). Returns false when it cannot be made. */
+bool gsm_send_pdu_session_establishment_accept(smf_sess_t *sess);
+/* The fetch of the MBS subscription data at the establishment of the PDU session was answered, or nothing answered it */
+void gsm_mbs_subscription_data_settled(smf_sess_t *sess);
+
 int gsm_handle_pdu_session_modification_qos_rules(
         smf_sess_t *sess,
         ogs_nas_qos_rules_t *requested_qos_rules,

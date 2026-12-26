@@ -26,7 +26,8 @@
 extern "C" {
 #endif
 
-ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess);
+/* With the answer to the entries of the Requested MBS container of the request, \p mbs_nas_session_info_list (NULL: none) */
+ogs_pkbuf_t *gsm_build_pdu_session_establishment_accept(smf_sess_t *sess, ogs_list_t *mbs_nas_session_info_list);
 ogs_pkbuf_t *gsm_build_pdu_session_establishment_reject(
         smf_sess_t *sess, ogs_nas_5gsm_cause_t gsm_cause);
 

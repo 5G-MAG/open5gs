@@ -1295,6 +1295,13 @@ int smf_context_parse_config(void)
                         ogs_error("`smf.mbsOutOfAreaGracePeriod` [%s] is not acceptable: seconds, 1 to 86400", v ? v : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "mbsJoinAhead")) {
+                    const char *v = ogs_yaml_iter_value(&smf_iter);
+
+                    if (!smf_mbs_join_ahead_configure(v)) {
+                        ogs_error("`smf.mbsJoinAhead` [%s] is not acceptable: seconds, 0 to 2592000", v ? v : "");
+                        return OGS_ERROR;
+                    }
                 } else if (!strcmp(smf_key, "mbsIndividualDelivery")) {
                     /* TS 23.247 V19.3.0 clause 7.2.1.3: “Based on operator policy, the SMF may prepare for 5GC Individual MBS traffic delivery fall-back.” */
                     ogs_yaml_iter_t individual_iter;
@@ -2602,6 +2609,7 @@ void smf_sess_remove(smf_sess_t *sess)
     OGS_TLV_CLEAR_DATA(&sess->gtp.v1.qos);
 
     OGS_NAS_CLEAR_DATA(&sess->nas.ue_epco);
+    OGS_NAS_CLEAR_DATA(&sess->nas.requested_mbs_container);
 
     /* TS 24.501 V19.8.0 clause 6.3.3.2: "the SMF shall consider the UE as removed from the associated multicast MBS sessions" */
     smf_mbs_leave_all(sess->id);
@@ -4684,6 +4692,21 @@ bool smf_mbs_out_of_area_grace_period_configure(const char *value)
     if (*end || seconds < 1 || seconds > 86400)
         return false;
     self.mbs_out_of_area_grace_period = ogs_time_from_sec(seconds);
+    return true;
+}
+
+bool smf_mbs_join_ahead_configure(const char *value)
+{
+    char *end = NULL;
+    long seconds = 0;
+
+    if (!value || *value < '0' || *value > '9')
+        return false;
+    seconds = strtol(value, &end, 10);
+    if (*end || seconds > 30 * 86400)
+        return false;
+    self.has_mbs_join_ahead = true;
+    self.mbs_join_ahead = ogs_time_from_sec(seconds);
     return true;
 }
 

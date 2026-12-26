@@ -96,6 +96,13 @@ int gsm_handle_pdu_session_establishment_request(
                 extended_protocol_configuration_options);
     }
 
+    /* the joins are answered with the PDU SESSION ESTABLISHMENT ACCEPT */
+    if ((pdu_session_establishment_request->presencemask &
+            OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT) &&
+            pdu_session_establishment_request->requested_mbs_container.length)
+        OGS_NAS_STORE_DATA(&sess->nas.requested_mbs_container,
+                &pdu_session_establishment_request->requested_mbs_container);
+
     r = smf_sbi_discover_and_send(OpenAPI_service_name_nudm_sdm, NULL,
             smf_nudm_sdm_build_get,
             sess, stream, 0, (char *)OGS_SBI_RESOURCE_NAME_SM_DATA);
@@ -119,12 +126,15 @@ int gsm_handle_pdu_session_establishment_request(
      * logged and never answered on `stream`. */
     r = smf_sbi_discover_and_send(OpenAPI_service_name_nudm_sdm, NULL,
             smf_nudm_sdm_build_get,
-            sess, NULL, 0, (char *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
+            sess, NULL, SMF_SDM_STATE_MBS_FETCH, (char *)OGS_SBI_RESOURCE_NAME_5MBS_DATA);
     ogs_expect(r == OGS_OK);
     ogs_assert(r != OGS_ERROR);
+    sess->mbs_data_awaited = r == OGS_OK;
 
     return OGS_OK;
 }
+
+static void take_joins_of_establishment(smf_sess_t *sess, ogs_list_t *mbs_list);
 
 static int reconfigure_packet_filter(
         smf_pf_t *pf, ogs_nas_qos_rule_t *qos_rule, int i)
@@ -605,6 +615,201 @@ static bool mbs_sess_named_before(ogs_list_t *list,
     return false;
 }
 
+/* What the SMF answers to each entry of a Requested MBS container */
+static void decide_mbs_joins_and_leaves(smf_sess_t *sess, ogs_list_t *mbs_list)
+{
+    smf_ue_t *smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
+    smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
+    /* MBS sessions the PDU session has joined, and those it joins */
+    unsigned int num_joined = 0;
+    uint32_t back_off = 0;
+
+    ogs_assert(smf_ue);
+
+    num_joined = smf_mbs_num_sessions_joined_by(sess->id);
+
+    ogs_list_for_each(mbs_list, mbs_nas_session_info) {
+        if (mbs_nas_session_info->has_ssm) {
+            smf_mbs_sess_t *by_ssm =
+                smf_mbs_sess_find_by_ssm(&mbs_nas_session_info->ssm);
+
+            /* [Implementation-defined] Jaime (UPV): The Received MBS
+             * information names its session by a TMGI, so an SSM of no MBS
+             * session gets none. */
+            if (by_ssm && by_ssm->tmgi)
+                smf_mbs_nas_session_info_set_tmgi(
+                        mbs_nas_session_info, by_ssm->tmgi);
+            else
+                ogs_warn("[%s:%d] Requested MBS container: SSM of no MBS "
+                        "session, no Received MBS information for it",
+                        smf_ue->supi, sess->psi);
+        }
+        if (mbs_nas_session_info->recognized) {
+            smf_mbs_sess_t *mbs_sess;
+            char *mcc = ogs_plmn_id_mcc_string(
+                    &mbs_nas_session_info->tmgi.plmn_id);
+            char *mnc = ogs_plmn_id_mnc_string(
+                    &mbs_nas_session_info->tmgi.plmn_id);
+
+            ogs_info("[%s:%d] Requested MBS container: TMGI "
+                    "[MBS Service ID:%s,MCC:%s,MNC:%s] operation [%s]",
+                    smf_ue->supi, sess->psi,
+                    mbs_nas_session_info->tmgi.mbs_service_id, mcc, mnc,
+                    mbs_nas_session_info->operation ==
+                            SMF_MBS_NAS_OPERATION_JOIN ? "Join" : "Leave");
+
+            ogs_free(mcc);
+            ogs_free(mnc);
+
+            mbs_sess = smf_mbs_sess_find_by_tmgi(
+                    &mbs_nas_session_info->tmgi);
+            /* [Implementation-defined] Jaime (UPV): Only a multicast MBS
+             * session is joined or left (TS 24.501 clause 9.11.4.30):
+             * another one is answered as one the SMF holds no context for. */
+            if (mbs_sess && ogs_strcasecmp(
+                        mbs_sess->service_type, "MULTICAST")) {
+                ogs_warn("[%s:%d] Requested MBS container: MBS "
+                        "Session[%d] is not multicast",
+                        smf_ue->supi, sess->psi, mbs_sess->index);
+                mbs_sess = NULL;
+            }
+            /* [Implementation-defined] Jaime (UPV): An MBS session named
+             * again in the container is answered for its first entry only. */
+            if (mbs_sess && mbs_sess_named_before(
+                        mbs_list,
+                        mbs_nas_session_info, mbs_sess)) {
+                ogs_warn("[%s:%d] Requested MBS container: MBS "
+                        "Session[%d] named again, entry skipped",
+                        smf_ue->supi, sess->psi, mbs_sess->index);
+                mbs_nas_session_info->recognized = false;
+                continue;
+            }
+            if (mbs_sess)
+                mbs_nas_session_info->mbs_sess_found = true;
+            /* TS 23.247 V19.3.0 clause 7.2.4.2.1: "The SMF check
+             * whether the UE is inside MBS service areas of the location
+             * dependent MBS session by comparing the User Location
+             * Information of the UE provided by the AMF with the MBS
+             * service areas received from the NRF." A join takes the
+             * part of the TMGI that covers the UE, a leave the part the
+             * PDU session joined. */
+            /* [Implementation-defined] Jaime (UPV): The location is checked
+             * before the authorization. */
+            if (mbs_sess && mbs_sess->location_dependent) {
+                smf_mbs_sess_t *part =
+                    mbs_nas_session_info->operation ==
+                            SMF_MBS_NAS_OPERATION_JOIN ?
+                    smf_mbs_sess_find_by_tmgi_and_location(
+                            &mbs_nas_session_info->tmgi,
+                            &sess->nr_tai, &sess->nr_cgi) :
+                    smf_mbs_sess_find_joined_by_tmgi(
+                            &mbs_nas_session_info->tmgi, sess->id);
+
+                if (part) {
+                    mbs_sess = part;
+                    mbs_nas_session_info->has_area_session_id = true;
+                    mbs_nas_session_info->area_session_id =
+                        part->area_session_id;
+                } else if (mbs_nas_session_info->operation ==
+                        SMF_MBS_NAS_OPERATION_JOIN) {
+                    /* "If the UE is out of all MBS service area of the
+                     * location dependent MBS session, the SMF reject the
+                     * multicast session join request." */
+                    mbs_nas_session_info->rejection_cause =
+                        SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                    ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the "
+                            "UE is outside of all its MBS service areas",
+                            smf_ue->supi, sess->psi, mbs_sess->index);
+                    continue;
+                }
+            } else if (mbs_sess && mbs_nas_session_info->operation == SMF_MBS_NAS_OPERATION_JOIN &&
+                    !smf_mbs_sess_serves_location(mbs_sess, &sess->nr_tai, &sess->nr_cgi)) {
+                /* TS 23.247 V19.3.0 clause 7.2.4.3.2: "The Joint Reject includes the reject reason (outside of local
+                 * service area) and the MBS service area (i.e. Cell ID list or TAI list)." */
+                mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
+                mbs_nas_session_info->service_area = mbs_sess->mbs_service_area;
+                ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the UE is outside of its MBS service area",
+                        smf_ue->supi, sess->psi, mbs_sess->index);
+                continue;
+            }
+            if (!mbs_sess) {
+                /* [Not implemented] Jaime (UPV): the discovery of the MB-SMF of a TMGI that the SMF has no MBS session
+                 * for (TS 23.247 V19.3.0 clause 7.2.1.3 step 2): the join is rejected as one of an unknown MBS
+                 * session. */
+                ogs_warn("[%s:%d] Requested MBS container: no MBS "
+                        "Session Context found for this TMGI in this "
+                        "SMF, ignoring entry",
+                        smf_ue->supi, sess->psi);
+            } else if (mbs_nas_session_info->operation ==
+                    SMF_MBS_NAS_OPERATION_JOIN &&
+                    mbs_sess->release_triggered) {
+                mbs_nas_session_info->rejection_cause =
+                    SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
+                ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the MBS "
+                        "session is being released",
+                        smf_ue->supi, sess->psi, mbs_sess->index);
+            } else if (mbs_nas_session_info->operation ==
+                    SMF_MBS_NAS_OPERATION_JOIN) {
+                bool authorized = smf_ue_mbs_join_authorized(smf_ue,
+                            &mbs_nas_session_info->tmgi, mbs_sess->ssm,
+                            mbs_sess->any_ue_ind);
+                bool joined =
+                    smf_mbs_sess_has_joined_ue(mbs_sess, sess->id);
+
+                if (authorized && !joined &&
+                        num_joined >= NGAP_maxnoofMBSSessions) {
+                    /* [Implementation-defined] Jaime (UPV): A PDU session
+                     * joins up to maxnoofMBSSessions MBS sessions
+                     * (TS 38.413 clause 9.3.1.212); a join beyond is
+                     * rejected with "Insufficient resources". */
+                    mbs_nas_session_info->rejection_cause =
+                        SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES;
+                    ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the "
+                            "PDU session has joined %d MBS sessions",
+                            smf_ue->supi, sess->psi, mbs_sess->index,
+                            NGAP_maxnoofMBSSessions);
+                } else if (authorized && !joined && (back_off = smf_mbs_join_back_off(mbs_sess)) > 0) {
+                    /* TS 23.247 V19.3.0 clause 7.2.1.3: “If a UE joins prior to the start time of the multicast MBS session, the SMF may accept the join request and indicate to the UE the start time, or it may reject the join request with an appropriate error cause and optionally a back-off timer.” */
+                    mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_NOT_STARTED;
+                    mbs_nas_session_info->back_off = back_off;
+                    ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the MBS session does not start soon, back-off [%u s]",
+                            smf_ue->supi, sess->psi, mbs_sess->index, (unsigned int)back_off);
+                } else if (authorized) {
+                    if (!joined)
+                        num_joined++;
+                    mbs_nas_session_info->accepted = true;
+                    mbs_nas_session_info->start_time = smf_mbs_join_start_time(mbs_sess);
+                    /* TS 24.501 V19.8.0 clause 6.3.2.2: "For an
+                     * multicast MBS session that has multiple MBS service
+                     * areas, the MBS service areas are indicated to the UE
+                     * using MBS service announcement as described in 3GPP
+                     * TS 23.247 [53], which is out of scope of this
+                     * specification." */
+                    if (!mbs_sess->location_dependent)
+                        mbs_nas_session_info->service_area =
+                            mbs_sess->mbs_service_area;
+                } else {
+                    mbs_nas_session_info->rejection_cause =
+                        SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
+                    ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, "
+                            "not authorized (TS 23.247 cl.7.2.1.3 step "
+                            "4)",
+                            smf_ue->supi, sess->psi, mbs_sess->index);
+                }
+            } else { /* SMF_MBS_NAS_OPERATION_LEAVE */
+                /* NG-RAN releases only a session the PDU session joined */
+                mbs_nas_session_info->accepted =
+                    smf_mbs_sess_has_joined_ue(mbs_sess, sess->id);
+            }
+        } else {
+            ogs_warn("[%s:%d] Requested MBS container: skipped an "
+                    "unrecognized/unsupported multicast MBS session "
+                    "information entry (see mbs-nas.c logs above for why)",
+                    smf_ue->supi, sess->psi);
+        }
+    }
+}
+
 /* The MBS sessions may change or end while the UPF takes the QoS operations that come with the joins and the leaves: the area
  * given with a join is the one of now, and a join of an MBS session that is released meanwhile is rejected */
 void gsm_mbs_joins_and_leaves_refresh(ogs_list_t *mbs_list)
@@ -770,6 +975,88 @@ void gsm_send_pdu_session_modification_command(smf_sess_t *sess, ogs_sbi_stream_
     activate_user_plane_for_joined(sess);
 }
 
+/* TS 23.247 V19.3.0 clause 7.2.1.3: “If the MBS session join procedure was triggered by the UE together with PDU Session Establishment procedure for the associated PDU session, the SMF provides the N2 SM information and N1 SM container for the associated PDU session in Namf_Communication_N1N2MessageTransfer service operation towards the AMF, as described in step 11 of clause 4.3.2.2.1 in TS 23.502 [6].” */
+bool gsm_send_pdu_session_establishment_accept(smf_sess_t *sess)
+{
+    smf_n1_n2_message_transfer_param_t param;
+    ogs_list_t mbs_list;
+
+    ogs_assert(sess);
+
+    ogs_list_init(&mbs_list);
+    if (sess->nas.requested_mbs_container.length) {
+        /* [Implementation-defined] Jaime (UPV): the ACCEPT answers the joins, and waits for the MBS subscription data of the UE
+         * that they need, until the UDM answers or its time is over */
+        if (sess->mbs_data_awaited) {
+            sess->accept_waits_for_mbs_data = true;
+            return true;
+        }
+        take_joins_of_establishment(sess, &mbs_list);
+        smf_mbs_individual_prepare(sess, &mbs_list);
+    }
+
+    memset(&param, 0, sizeof(param));
+    param.state = SMF_UE_REQUESTED_PDU_SESSION_ESTABLISHMENT;
+    param.n1smbuf = gsm_build_pdu_session_establishment_accept(sess, &mbs_list);
+    if (!param.n1smbuf) {
+        ogs_error("gsm_build_pdu_session_establishment_accept() failed");
+        smf_mbs_nas_session_info_list_free(&mbs_list);
+        return false;
+    }
+    smf_mbs_individual_signalled(sess, &mbs_list, true, false);
+    gsm_mbs_joins_and_leaves_apply(sess, &mbs_list, true);
+    param.n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
+    ogs_assert(param.n2smbuf);
+    sess->awaits_first_setup = true;
+    smf_namf_comm_send_n1_n2_message_transfer(sess, NULL, &param);
+    smf_mbs_individual_update(sess);
+    return true;
+}
+
+/* The joins of a PDU SESSION ESTABLISHMENT REQUEST; one is asked for only there (TS 24.501 V19.8.0 clause 6.4.1.2) */
+static void take_joins_of_establishment(smf_sess_t *sess, ogs_list_t *mbs_list)
+{
+    smf_mbs_nas_session_info_t *info = NULL, *next = NULL;
+    int num = 0;
+
+    smf_mbs_nas_parse_requested_mbs_container(&sess->nas.requested_mbs_container, mbs_list);
+    OGS_NAS_CLEAR_DATA(&sess->nas.requested_mbs_container);
+
+    /* [Implementation-defined] Jaime (UPV): as many entries as in a modification, and none that leaves: a new PDU session has
+     * joined nothing. The PDU session does not depend on them (TS 24.501 V19.8.0 clause 6.4.1.3). */
+    ogs_list_for_each_safe(mbs_list, next, info) {
+        if ((info->recognized || info->has_ssm) && info->operation == SMF_MBS_NAS_OPERATION_JOIN &&
+                ++num <= 2 * NGAP_maxnoofMBSSessions)
+            continue;
+        ogs_warn("[%d] Requested MBS container of the establishment: an entry is ignored", sess->psi);
+        ogs_list_remove(mbs_list, info);
+        if (info->tmgi.mbs_service_id)
+            ogs_free(info->tmgi.mbs_service_id);
+        ogs_free(info);
+    }
+    decide_mbs_joins_and_leaves(sess, mbs_list);
+}
+
+void gsm_mbs_subscription_data_settled(smf_sess_t *sess)
+{
+    ogs_assert(sess);
+
+    sess->mbs_data_awaited = false;
+    if (!sess->accept_waits_for_mbs_data)
+        return;
+    sess->accept_waits_for_mbs_data = false;
+    /* the PDU session may be in release by now */
+    if (!OGS_FSM_CHECK(&sess->sm, smf_gsm_state_operational))
+        return;
+    if (!gsm_send_pdu_session_establishment_accept(sess)) {
+        smf_event_t e;
+
+        memset(&e, 0, sizeof(e));
+        e.sess_id = sess->id;
+        ogs_fsm_tran(&sess->sm, smf_gsm_state_5gc_n1_n2_reject, &e);
+    }
+}
+
 int gsm_handle_pdu_session_modification_request(
         smf_sess_t *sess, ogs_sbi_stream_t *stream,
         ogs_nas_5gs_pdu_session_modification_request_t *
@@ -791,9 +1078,6 @@ int gsm_handle_pdu_session_modification_request(
     /* the Requested MBS container, NULL without one */
     ogs_list_t *mbs_list = NULL;
 
-    /* MBS sessions the PDU session has joined, and those it joins */
-    unsigned int num_joined = 0;
-
     ogs_assert(sess);
     smf_ue = smf_ue_find_by_id(sess->smf_ue_id);
     ogs_assert(smf_ue);
@@ -811,7 +1095,6 @@ int gsm_handle_pdu_session_modification_request(
 
     if (pdu_session_modification_request->presencemask &
         OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT) {
-        smf_mbs_nas_session_info_t *mbs_nas_session_info = NULL;
         int num_of_mbs_nas_session_info;
 
         has_mbs_container = true;
@@ -845,178 +1128,7 @@ int gsm_handle_pdu_session_modification_request(
             return OGS_OK;
         }
 
-        num_joined = smf_mbs_num_sessions_joined_by(sess->id);
-
-        ogs_list_for_each(&mbs_nas_session_info_list, mbs_nas_session_info) {
-            if (mbs_nas_session_info->has_ssm) {
-                smf_mbs_sess_t *by_ssm =
-                    smf_mbs_sess_find_by_ssm(&mbs_nas_session_info->ssm);
-
-                /* [Implementation-defined] Jaime (UPV): The Received MBS
-                 * information names its session by a TMGI, so an SSM of no MBS
-                 * session gets none. */
-                if (by_ssm && by_ssm->tmgi)
-                    smf_mbs_nas_session_info_set_tmgi(
-                            mbs_nas_session_info, by_ssm->tmgi);
-                else
-                    ogs_warn("[%s:%d] Requested MBS container: SSM of no MBS "
-                            "session, no Received MBS information for it",
-                            smf_ue->supi, sess->psi);
-            }
-            if (mbs_nas_session_info->recognized) {
-                smf_mbs_sess_t *mbs_sess;
-                char *mcc = ogs_plmn_id_mcc_string(
-                        &mbs_nas_session_info->tmgi.plmn_id);
-                char *mnc = ogs_plmn_id_mnc_string(
-                        &mbs_nas_session_info->tmgi.plmn_id);
-
-                ogs_info("[%s:%d] Requested MBS container: TMGI "
-                        "[MBS Service ID:%s,MCC:%s,MNC:%s] operation [%s]",
-                        smf_ue->supi, sess->psi,
-                        mbs_nas_session_info->tmgi.mbs_service_id, mcc, mnc,
-                        mbs_nas_session_info->operation ==
-                                SMF_MBS_NAS_OPERATION_JOIN ? "Join" : "Leave");
-
-                ogs_free(mcc);
-                ogs_free(mnc);
-
-                mbs_sess = smf_mbs_sess_find_by_tmgi(
-                        &mbs_nas_session_info->tmgi);
-                /* [Implementation-defined] Jaime (UPV): Only a multicast MBS
-                 * session is joined or left (TS 24.501 clause 9.11.4.30):
-                 * another one is answered as one the SMF holds no context for. */
-                if (mbs_sess && ogs_strcasecmp(
-                            mbs_sess->service_type, "MULTICAST")) {
-                    ogs_warn("[%s:%d] Requested MBS container: MBS "
-                            "Session[%d] is not multicast",
-                            smf_ue->supi, sess->psi, mbs_sess->index);
-                    mbs_sess = NULL;
-                }
-                /* [Implementation-defined] Jaime (UPV): An MBS session named
-                 * again in the container is answered for its first entry only. */
-                if (mbs_sess && mbs_sess_named_before(
-                            &mbs_nas_session_info_list,
-                            mbs_nas_session_info, mbs_sess)) {
-                    ogs_warn("[%s:%d] Requested MBS container: MBS "
-                            "Session[%d] named again, entry skipped",
-                            smf_ue->supi, sess->psi, mbs_sess->index);
-                    mbs_nas_session_info->recognized = false;
-                    continue;
-                }
-                if (mbs_sess)
-                    mbs_nas_session_info->mbs_sess_found = true;
-                /* TS 23.247 V19.3.0 clause 7.2.4.2.1: "The SMF check
-                 * whether the UE is inside MBS service areas of the location
-                 * dependent MBS session by comparing the User Location
-                 * Information of the UE provided by the AMF with the MBS
-                 * service areas received from the NRF." A join takes the
-                 * part of the TMGI that covers the UE, a leave the part the
-                 * PDU session joined. */
-                /* [Implementation-defined] Jaime (UPV): The location is checked
-                 * before the authorization. */
-                if (mbs_sess && mbs_sess->location_dependent) {
-                    smf_mbs_sess_t *part =
-                        mbs_nas_session_info->operation ==
-                                SMF_MBS_NAS_OPERATION_JOIN ?
-                        smf_mbs_sess_find_by_tmgi_and_location(
-                                &mbs_nas_session_info->tmgi,
-                                &sess->nr_tai, &sess->nr_cgi) :
-                        smf_mbs_sess_find_joined_by_tmgi(
-                                &mbs_nas_session_info->tmgi, sess->id);
-
-                    if (part) {
-                        mbs_sess = part;
-                        mbs_nas_session_info->has_area_session_id = true;
-                        mbs_nas_session_info->area_session_id =
-                            part->area_session_id;
-                    } else if (mbs_nas_session_info->operation ==
-                            SMF_MBS_NAS_OPERATION_JOIN) {
-                        /* "If the UE is out of all MBS service area of the
-                         * location dependent MBS session, the SMF reject the
-                         * multicast session join request." */
-                        mbs_nas_session_info->rejection_cause =
-                            SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
-                        ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the "
-                                "UE is outside of all its MBS service areas",
-                                smf_ue->supi, sess->psi, mbs_sess->index);
-                        continue;
-                    }
-                } else if (mbs_sess && mbs_nas_session_info->operation == SMF_MBS_NAS_OPERATION_JOIN &&
-                        !smf_mbs_sess_serves_location(mbs_sess, &sess->nr_tai, &sess->nr_cgi)) {
-                    /* TS 23.247 V19.3.0 clause 7.2.4.3.2: "The Joint Reject includes the reject reason (outside of local
-                     * service area) and the MBS service area (i.e. Cell ID list or TAI list)." */
-                    mbs_nas_session_info->rejection_cause = SMF_MBS_NAS_CAUSE_OUTSIDE_LOCAL_AREA;
-                    mbs_nas_session_info->service_area = mbs_sess->mbs_service_area;
-                    ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the UE is outside of its MBS service area",
-                            smf_ue->supi, sess->psi, mbs_sess->index);
-                    continue;
-                }
-                if (!mbs_sess) {
-                    ogs_warn("[%s:%d] Requested MBS container: no MBS "
-                            "Session Context found for this TMGI in this "
-                            "SMF, ignoring entry",
-                            smf_ue->supi, sess->psi);
-                } else if (mbs_nas_session_info->operation ==
-                        SMF_MBS_NAS_OPERATION_JOIN &&
-                        mbs_sess->release_triggered) {
-                    mbs_nas_session_info->rejection_cause =
-                        SMF_MBS_NAS_CAUSE_SESSION_RELEASED;
-                    ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the MBS "
-                            "session is being released",
-                            smf_ue->supi, sess->psi, mbs_sess->index);
-                } else if (mbs_nas_session_info->operation ==
-                        SMF_MBS_NAS_OPERATION_JOIN) {
-                    bool authorized = smf_ue_mbs_join_authorized(smf_ue,
-                                &mbs_nas_session_info->tmgi, mbs_sess->ssm,
-                                mbs_sess->any_ue_ind);
-                    bool joined =
-                        smf_mbs_sess_has_joined_ue(mbs_sess, sess->id);
-
-                    if (authorized && !joined &&
-                            num_joined >= NGAP_maxnoofMBSSessions) {
-                        /* [Implementation-defined] Jaime (UPV): A PDU session
-                         * joins up to maxnoofMBSSessions MBS sessions
-                         * (TS 38.413 clause 9.3.1.212); a join beyond is
-                         * rejected with "Insufficient resources". */
-                        mbs_nas_session_info->rejection_cause =
-                            SMF_MBS_NAS_CAUSE_INSUFFICIENT_RESOURCES;
-                        ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, the "
-                                "PDU session has joined %d MBS sessions",
-                                smf_ue->supi, sess->psi, mbs_sess->index,
-                                NGAP_maxnoofMBSSessions);
-                    } else if (authorized) {
-                        if (!joined)
-                            num_joined++;
-                        mbs_nas_session_info->accepted = true;
-                        /* TS 24.501 V19.8.0 clause 6.3.2.2: "For an
-                         * multicast MBS session that has multiple MBS service
-                         * areas, the MBS service areas are indicated to the UE
-                         * using MBS service announcement as described in 3GPP
-                         * TS 23.247 [53], which is out of scope of this
-                         * specification." */
-                        if (!mbs_sess->location_dependent)
-                            mbs_nas_session_info->service_area =
-                                mbs_sess->mbs_service_area;
-                    } else {
-                        mbs_nas_session_info->rejection_cause =
-                            SMF_MBS_NAS_CAUSE_NOT_AUTHORIZED;
-                        ogs_warn("[%s:%d] MBS Session[%d]: join REJECTED, "
-                                "not authorized (TS 23.247 cl.7.2.1.3 step "
-                                "4)",
-                                smf_ue->supi, sess->psi, mbs_sess->index);
-                    }
-                } else { /* SMF_MBS_NAS_OPERATION_LEAVE */
-                    /* NG-RAN releases only a session the PDU session joined */
-                    mbs_nas_session_info->accepted =
-                        smf_mbs_sess_has_joined_ue(mbs_sess, sess->id);
-                }
-            } else {
-                ogs_warn("[%s:%d] Requested MBS container: skipped an "
-                        "unrecognized/unsupported multicast MBS session "
-                        "information entry (see mbs-nas.c logs above for why)",
-                        smf_ue->supi, sess->psi);
-            }
-        }
+        decide_mbs_joins_and_leaves(sess, &mbs_nas_session_info_list);
     }
 
     /* The joins and the leaves of the Requested MBS container are applied

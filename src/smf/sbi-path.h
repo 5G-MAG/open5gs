@@ -101,6 +101,9 @@ bool smf_sbi_send_request(
  * the UE, not to the PDU session whose transaction carried the request */
 #define SMF_SDM_STATE_MBS_SUBSCRIBE                 \
     (SMF_SDM_STATE_BASE + 0x00U)     /* 0x50 */
+/* The fetch of the MBS subscription data at the establishment of a PDU session */
+#define SMF_SDM_STATE_MBS_FETCH                     \
+    (SMF_SDM_STATE_BASE + 0x01U)     /* 0x51 */
 
 /* HR variants for SMF_UECM */
 #define SMF_UECM_STATE_REGISTERED_HR                \

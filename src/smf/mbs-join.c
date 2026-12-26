@@ -143,6 +143,32 @@ unsigned int smf_mbs_num_sessions_joined_by(ogs_pool_id_t sess_id)
     return n;
 }
 
+ogs_time_t smf_mbs_join_start_time(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_time_t start = 0;
+
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->start_time || !ogs_sbi_time_from_string(&start, mbs_sess->start_time))
+        return 0;
+    return start > ogs_time_now() ? start : 0;
+}
+
+/* [Implementation-defined] Jaime (UPV): a join before the start time is accepted, with the start time, unless the operator limits
+ * how long before: then one that comes earlier is rejected with the back-off timer that ends when it is accepted. TS 23.247
+ * V19.3.0 clause 7.2.1.3 leaves the choice to the SMF. */
+uint32_t smf_mbs_join_back_off(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_time_t start = smf_mbs_join_start_time(mbs_sess), wait = 0;
+
+    if (!smf_self()->has_mbs_join_ahead || !start)
+        return 0;
+    wait = start - smf_self()->mbs_join_ahead - ogs_time_now();
+    if (wait <= 0)
+        return 0;
+    return (uint32_t)ogs_min((wait + OGS_USEC_PER_SEC - 1) / OGS_USEC_PER_SEC, (ogs_time_t)UINT32_MAX);
+}
+
 /* Whether the list names the MBS session by its TMGI or by its SSM (ssm NULL: a session without one). TS 29.571 V19.8.0 clause
  * 5.9.4.2, of the MBS Service ID: "Each character in the string shall take a value of "0" to "9", "a" to "f" or "A" to "F"" */
 static bool session_id_list_has_session(OpenAPI_list_t *mbs_session_id_list,

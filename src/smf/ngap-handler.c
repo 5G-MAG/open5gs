@@ -666,6 +666,12 @@ int ngap_handle_pdu_session_resource_setup_unsuccessful_transfer(
                 Cause->present, (int)Cause->choice.radioNetwork);
     }
 
+    /* TS 23.247 V19.3.0 clause 7.2.1.3: “UE join request via PDU Session signalling will fail if NG-RAN rejects the PDU Session Resource setup request (e.g. due to the number of UEs reaching a limit).” */
+    if (sess->awaits_first_setup) {
+        sess->awaits_first_setup = false;
+        smf_mbs_joins_answered_by_ran(sess->id, false);
+    }
+
     if (HOME_ROUTED_ROAMING_IN_VSMF(sess)) {
     /*
      * UE-requested PDU Session Modification(DEACTIVATED)
