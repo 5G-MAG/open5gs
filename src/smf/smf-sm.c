@@ -39,6 +39,7 @@
 #include "mbs-subsc-copy.h"
 #include "mbs-sbi.h"
 #include "mbs-restore.h"
+#include "mbs-shared-amf.h"
 #include "mbs-amf.h"
 #include "mbs-tmgi.h"
 #include "mbs-pcf.h"
@@ -1810,6 +1811,9 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
             mbs_sess = smf_mbs_sess_find_by_id(sbi_xact->sbi_object_id);
 
+            if (mbs_sess && (sbi_message.res_status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE ||
+                        sbi_message.res_status == OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT))
+                smf_mbs_n2_transfer_unanswered(mbs_sess, sbi_xact);
             ogs_sbi_xact_remove(sbi_xact);
 
             if (!mbs_sess) {
@@ -1952,8 +1956,12 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
 
             if (sbi_xact->service_name == OpenAPI_service_name_namf_mbs_comm) {
                 /* an N2MessageTransfer of a multicast MBS session that nothing answered */
-                ogs_sbi_xact_remove(sbi_xact);
+                mbs_sess = smf_mbs_sess_find_by_id(sbi_xact->sbi_object_id);
+
                 ogs_error("Cannot receive SBI message: Namf_MBSCommunication N2MessageTransfer");
+                if (mbs_sess)
+                    smf_mbs_n2_transfer_unanswered(mbs_sess, sbi_xact);
+                ogs_sbi_xact_remove(sbi_xact);
                 break;
             }
 

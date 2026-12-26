@@ -30,7 +30,12 @@ extern "C" {
 /* What the MB-SMF does when the AMF reports an NG-RAN event of a Broadcast MBS session in the operationEvents of a
  * Namf_MBSBroadcast_ContextStatusNotify (TS 29.518 V18.14.0 table 6.5.6.2.8-1, opEventType "NG_RAN_EVENT", with the
  * ngranFailureEventList of table 6.5.6.2.9-1), the Broadcast MBS session restoration of TS 23.527 V18.6.0 clauses
- * 8.3.2.3 and 8.3.3. */
+ * 8.3.2.3 and 8.3.3.
+ *
+ * [Not implemented] Jaime (UPV): an MB-SMF set (TS 29.244 V19.6.0 clause 5.22), in which another MB-SMF takes over the PFCP
+ * and MBS sessions of the one that failed. It needs the contexts in a storage that all the MB-SMFs of the set share (a UDSF),
+ * and there is none. A peer that belongs to a set is still served: an SMF that takes over from another of its set modifies
+ * the subscription to the context, and an AMF does it with the AMF_CHANGE event below. */
 
 /* The NG-RAN node an event is about, when the session is to be started in it again with a Namf_MBSBroadcast
  * ContextUpdate carrying its NG-RAN ID in the ranIdList. */
@@ -103,6 +108,10 @@ int smf_mbs_amf_instance_lost(const char *nf_instance_id);
 void smf_mbs_set_amf_set_lookup(bool (*set_of)(const char *, smf_mbs_amf_set_t *),
         const char *(*alternative)(const smf_mbs_amf_set_t *, const char *not_instance_id));
 
+/* The two above */
+bool smf_mbs_amf_set_of(const char *nf_instance_id, smf_mbs_amf_set_t *set);
+const char *smf_mbs_alternative_amf(const smf_mbs_amf_set_t *set, const char *not_instance_id);
+
 /* Whether two AMF instances are in the same AMF set: both known, the same amfSetId and amfRegionId, and the same PLMN
  * when both profiles give one. */
 bool smf_mbs_amf_set_equal(const smf_mbs_amf_set_t *a, const smf_mbs_amf_set_t *b);
@@ -173,16 +182,19 @@ bool smf_mbs_node_has_sessions(ogs_pfcp_node_t *node);
 /* Replaces the sender of the ContextUpdates of the N3mb path failure (NULL: the SBI one), for tests */
 void smf_mbs_set_context_update_sender(int (*sender)(smf_mbs_sess_t *, smf_namf_context_update_param_t *));
 
-/* The DL tunnel of the session that ends at \p peer; NULL if there is none */
-smf_mbs_dl_tunnel_t *smf_mbs_sess_dl_tunnel_find_by_peer(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *peer);
-
-/* Clause 8.5 step 3: for each broadcast MBS session of \p node that has a DL tunnel ending at \p peer, a
- * Namf_MBSBroadcast ContextUpdate with the NG-RAN ID of the NG-RAN and an N3mb path failure indication goes to the AMF
- * that gave the tunnel. For a multicast one the MB-UPF is asked to remove the tunnel (clause 8.3.4 step 7). Returns the
- * number of sessions for which a request was sent. */
+/* TS 23.527 V19.5.0 clause 8.5 step 3: for each broadcast MBS session of \p node that has DL tunnels ending at \p peer, a
+ * Namf_MBSBroadcast ContextUpdate with the NG-RAN IDs of their NG-RAN nodes and an N3mb path failure indication goes to the
+ * AMF that gave the tunnels. For a multicast one the MB-UPF is asked to remove the tunnel (clause 8.3.4 step 7) and the
+ * NG-RAN is told of the failure (clause 8.6 step 4). Returns the number of requests sent, of a multicast session those to the
+ * MB-UPF. */
 int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer);
 
-/* The restoration of the PFCP sessions of the broadcast MBS sessions of an MB-UPF that restarted (TS 23.527 V18.6.0
+/* The MB-UPF got a GTP-U Error Indication for the DL tunnel at \p addr with \p teid (TS 23.527 V19.5.0 clauses 8.3.2.3 and
+ * 8.3.4): the tunnel is taken away from the MB-UPF. A broadcast MBS session is started again in its NG-RAN nodes, and the
+ * NG-RAN node of a multicast one is forgotten. Returns the number of nodes that had the tunnel. */
+int smf_mbs_sess_take_error_indication(smf_mbs_sess_t *mbs_sess, const ogs_ip_t *addr, uint32_t teid);
+
+/* The restoration of the PFCP sessions of the MBS sessions of an MB-UPF that restarted (TS 23.527 V18.6.0
  * clause 8.2.2): "Immediately after the re-establishment of a PFCP association between the MB-SMF and the MB-UPF,
  * the MB-SMF may start restoring the PFCP sessions of the affected MBS sessions in the MB-UPF, by following PFCP
  * requirements for establishing a PFCP session over N4mb as specified in clause 5.34.2 of 3GPP TS 29.244 [4], with
@@ -191,18 +203,16 @@ int smf_mbs_node_report_path_failure(ogs_pfcp_node_t *node, const ogs_ip_t *peer
  * Returns OGS_OK when it was sent. */
 int smf_mbs_sess_restore_n4mb(smf_mbs_sess_t *mbs_sess);
 
-/* The MB-UPF answered the restoration request. Clause 8.2.2: "If multicast transport is used on N3mb ... and the
- * MB-UPF cannot accept the requested ... LL SSM address ... the MB-UPF shall reject the PFCP Session Establishment
- * Request with the cause "PFCP session restoration failure due to requested resource not available". The MB-SMF may
- * then proceed as specified for the restoration procedure for MB-UPF failure without restart". It does not: the
- * session is released. Returns true when the session was restored. */
+/* The MB-UPF answered the restoration request, or the establishment at an alternative MB-UPF. A refusal for "PFCP session
+ * restoration failure due to requested resource not available" makes it a session of an alternative MB-UPF, or of the same one
+ * with new addresses (clause 8.2.2), and any other one releases it. Returns true when the session was restored. */
 bool smf_mbs_sess_restoration_response(smf_mbs_sess_t *mbs_sess, uint8_t cause);
 
 /* The MB-UPF \p failed without restart (no PFCP heartbeat answer, TS 23.527 V18.6.0 clause 8.1A: "an MB-SMF and
  * MB-UPF shall utilize the PFCP Heartbeat Request and Heartbeat Response messages to detect a peer PFCP entity
  * failure or restart"). Clause 8.2.3: "the MB-SMF may restore the MBS sessions that were served by the failed MB-UPF by
  * selecting an alternative MB-UPF and by restoring the PFCP sessions of the MBS sessions in the alternative
- * MB-UPF". Each broadcast session of the node moves to an alternative: another associated PFCP peer, taken as the
+ * MB-UPF". Each session of the node moves to an alternative: another associated PFCP peer, taken as the
  * MB-SMF takes it for a new session (the next one of the peer list). A session with no alternative stays where it
  * is. Returns the number of sessions whose establishment at an alternative was sent. */
 int smf_mbs_node_failed(ogs_pfcp_node_t *failed);

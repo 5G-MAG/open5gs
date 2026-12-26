@@ -5240,9 +5240,7 @@ static void test_amf_change_event(void)
 static void test_node_report(void)
 {
     smf_mbs_sess_t *mbs_sess = new_broadcast_session();
-    smf_mbs_dl_tunnel_t *a, *b;
-    ogs_ip_t peer, addr;
-    bool changed;
+    ogs_ip_t peer;
     /* flags: V4 (bit 2); address 10.20.30.40 */
     static const uint8_t v4[] = { 0x02, 10, 20, 30, 40 };
     /* flags: V6 (bit 1) */
@@ -5270,24 +5268,6 @@ static void test_node_report(void)
     CHECK(!smf_mbs_decode_remote_gtp_u_peer(NULL, 0, &peer));
 
     CHECK(!smf_mbs_node_has_sessions(&node_unused) && smf_mbs_node_has_sessions(&node));
-    /* the NG-RAN is found by the address of its DL tunnel */
-    memset(&addr, 0, sizeof(addr));
-    addr.ipv4 = 1;
-    addr.len = OGS_IPV4_LEN;
-    addr.addr = htonl(0x0a141e28);
-    a = smf_mbs_sess_dl_tunnel_set(mbs_sess, "ran-a", &addr, 0x11, &changed);
-    addr.addr = htonl(0x0a141e29);
-    b = smf_mbs_sess_dl_tunnel_set(mbs_sess, "ran-b", &addr, 0x22, &changed);
-    CHECK(a && b);
-    smf_mbs_decode_remote_gtp_u_peer(v4, sizeof(v4), &peer);
-    CHECK(smf_mbs_sess_dl_tunnel_find_by_peer(mbs_sess, &peer) == a);
-    peer.addr = htonl(0x0a141e29);
-    CHECK(smf_mbs_sess_dl_tunnel_find_by_peer(mbs_sess, &peer) == b);
-    peer.addr = htonl(0x0a141e2a);
-    CHECK(smf_mbs_sess_dl_tunnel_find_by_peer(mbs_sess, &peer) == NULL);
-    smf_mbs_decode_remote_gtp_u_peer(v6, sizeof(v6), &peer);
-    CHECK(smf_mbs_sess_dl_tunnel_find_by_peer(mbs_sess, &peer) == NULL);
-
     /* the handler: cause 1 for a report it can read, 66 and 69 with the offending IE for one it cannot */
     memset(&node, 0, sizeof(node));
     memset(&req, 0, sizeof(req));
@@ -5492,12 +5472,12 @@ static void test_restoration_request(void)
     if (msg)
         CHECK(!msg->pfcp_session_establishment_request.create_far[0].add_mbs_unicast_parameters[0].presence);
 
-    /* the answer: accepted keeps the session; refused (cause 86 or any other) releases it */
+    /* the answer: accepted keeps the session; refused releases it */
     mbs_sess->restoring = true;
     CHECK(smf_mbs_sess_restoration_response(mbs_sess, OGS_PFCP_CAUSE_REQUEST_ACCEPTED) && !mbs_sess->restoring);
     i = ogs_list_count(&smf_self()->smf_mbs_sess_list);
     mbs_sess->restoring = true;
-    CHECK(!smf_mbs_sess_restoration_response(mbs_sess, OGS_PFCP_CAUSE_RESTORATION_FAILURE_RESOURCE_NOT_AVAILABLE));
+    CHECK(!smf_mbs_sess_restoration_response(mbs_sess, OGS_PFCP_CAUSE_REQUEST_REJECTED));
     CHECK(ogs_list_count(&smf_self()->smf_mbs_sess_list) == i - 1);
 }
 
@@ -7629,8 +7609,12 @@ static void test_session_report_request(void)
         req.downlink_data_report.presence = 1;
         CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
                 OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_PDR_ID_TYPE);
-        /* another type (an error indication report): accepted, nothing done */
+        /* an error indication report without the tunnel it is about */
         req.report_type.u8 = 0x04;
+        CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) ==
+                OGS_PFCP_CAUSE_MANDATORY_IE_MISSING && offending == OGS_PFCP_ERROR_INDICATION_REPORT_TYPE);
+        /* another type: accepted, nothing done */
+        req.report_type.u8 = 0x10;
         CHECK(smf_n4mb_handle_session_report_request(mbs_sess, &req, &offending) == OGS_PFCP_CAUSE_REQUEST_ACCEPTED);
     }
 
@@ -10732,6 +10716,12 @@ int __wrap_smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_se
     return 0;
 }
 
+int __wrap_smf_sbi_send_mbs_multicast_n3mb_path_failure(smf_mbs_sess_t *mbs_sess, const smf_mbs_shared_node_t *node);
+int __wrap_smf_sbi_send_mbs_multicast_n3mb_path_failure(smf_mbs_sess_t *mbs_sess, const smf_mbs_shared_node_t *node)
+{
+    return OGS_OK;
+}
+
 /* The PATCH of the service area of a session, answered on the test stream */
 static bool patch_area(smf_mbs_sess_t *mbs_sess, const char *tac)
 {
@@ -13681,7 +13671,7 @@ static void test_multicast_qos_update_transfer(void)
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_replace,
             "/mbsServInfo/mbsMediaComps/2/mbsQoSReq/5qi", "7") == SMF_MBS_UPDATE_OK);
     CHECK(update.flow_change.num_modified == 1 && update.flow_change.modified_qfi[0] == 2);
-    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change),
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change, false, false),
             &got);
     CHECK(got.decoded && got.has_session_id && !got.has_area);
     CHECK(got.num_setup == 1 && got.setup_qfi[0] == 2 && got.setup_5qi[0] == 7 && got.num_release == 0);
@@ -13690,7 +13680,7 @@ static void test_multicast_qos_update_transfer(void)
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/3",
             "{\"mbsMedCompNum\":3,\"mbsQoSReq\":{\"5qi\":8}}") == SMF_MBS_UPDATE_OK);
     CHECK(update.flow_change.num_added == 1 && update.flow_change.num_modified == 0);
-    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, true, &update.flow_change),
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, true, &update.flow_change, false, false),
             &got);
     CHECK(got.decoded && got.has_area);
     CHECK(got.num_setup == 1 && got.setup_qfi[0] == 3 && got.setup_5qi[0] == 8 && got.num_release == 0);
@@ -13699,7 +13689,7 @@ static void test_multicast_qos_update_transfer(void)
     CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation__remove,
             "/mbsServInfo/mbsMediaComps/1", NULL) == SMF_MBS_UPDATE_OK);
     CHECK(update.flow_change.num_removed == 1 && update.flow_change.removed[0].qfi == 1);
-    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change),
+    read_update_transfer(ngap_build_multicast_session_update_request_transfer(mbs_sess, false, &update.flow_change, false, false),
             &got);
     CHECK(got.decoded && got.num_setup == 0 && got.num_release == 1 && got.release_qfi[0] == 1 &&
             got.release_cause_is_normal_release);

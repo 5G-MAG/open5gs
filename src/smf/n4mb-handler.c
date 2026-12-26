@@ -778,14 +778,19 @@ uint8_t smf_n4mb_handle_session_restoration_response(
             smf_mbs_sess_send_apply_action(mbs_sess);
 
         if (relocating) {
-            /* Clause 8.2.3: "the MB-SMF shall update the AMFs handling the ... broadcast MBS session ... about the
-             * new N3mb LL SSM address and C-TEID by sending ... an Namf_MBSBroadcast ContextUpdate Request
-             * (Broadcast Session Modification Request including the new MB-UPF LL SSM address and C-TEID) for a
-             * broadcast MBS session", and "if unicast transport is used on N6mb and/or Nmb9: the MB-SMF shall update
-             * the AF/NEF/MBSF about the new N6mb/Nmb9 ingress tunnel address ... by sending an Nmbsmf_MBSSession_
-             * StatusNotify request including an "Ingress Tunnel Address Change" event". */
-            if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6)
-                smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
+            /* TS 23.527 V19.5.0 clause 8.2.3: "the MB-SMF shall update the AMFs handling the multicast or broadcast MBS
+             * session, or location dependent component of the MBS session, about the new N3mb LL SSM address and C-TEID" */
+            if (mbs_sess->ll_ssm.dest_ip_addr.ipv4 || mbs_sess->ll_ssm.dest_ip_addr.ipv6) {
+                if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0)
+                    smf_sbi_send_mbs_broadcast_context_update_all(mbs_sess, false, true);
+                else
+                    smf_sbi_send_mbs_multicast_tunnel_update(mbs_sess);
+            }
+            /* TS 23.527 V19.5.0 clause 8.2.3: "the MB-SMF shall update the SMF handling the multicast MBS session, or
+             * location dependent component of the MBS session, about the new N19mb LL SSM address and C-TEID by sending an
+             * Nmbsmf_MBSSession_ContextStatusNotify request" */
+            smf_mbs_context_report(mbs_sess, SMF_MBS_CONTEXT_EVENT(MULT_TRANS_ADD_CHANGE), NULL);
+            /* the same clause: "the MB-SMF shall update the AF/NEF/MBSF about the new N6mb/Nmb9 ingress tunnel address" */
             if (ingress_changed)
                 smf_mbs_sess_report_ingress_tunnel_change(mbs_sess);
         }
@@ -793,6 +798,9 @@ uint8_t smf_n4mb_handle_session_restoration_response(
 
     return cause_value;
 }
+
+static uint8_t take_error_indication_report(
+        smf_mbs_sess_t *mbs_sess, ogs_pfcp_tlv_error_indication_report_t *report, uint16_t *offending_ie);
 
 uint8_t smf_n4mb_handle_session_report_request(
         smf_mbs_sess_t *mbs_sess, ogs_pfcp_session_report_request_t *req, uint16_t *offending_ie)
@@ -851,9 +859,50 @@ uint8_t smf_n4mb_handle_session_report_request(
     if (type.user_plane_inactivity_report)
         smf_mbs_sess_inactivity_reported(mbs_sess);
 
-    if (!type.downlink_data_report && !type.user_plane_inactivity_report && !type.usage_report)
+    if (type.error_indication_report) {
+        uint8_t cause = take_error_indication_report(mbs_sess, &req->error_indication_report, offending_ie);
+
+        if (cause != OGS_PFCP_CAUSE_REQUEST_ACCEPTED)
+            return cause;
+    }
+
+    if (!type.downlink_data_report && !type.user_plane_inactivity_report && !type.usage_report &&
+            !type.error_indication_report)
         ogs_info("MBS Session mbsSessionRef[%s]: Session Report of type [0x%02x] needs no action of the MB-SMF",
                 mbs_sess->mbs_session_ref, type.value);
 
+    return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+}
+
+/* TS 29.244 V19.6.0 table 7.5.8.1-1: "This IE shall be present if the Report Type indicates an Error Indication Report."; its
+ * Remote F-TEID is mandatory */
+static uint8_t take_error_indication_report(
+        smf_mbs_sess_t *mbs_sess, ogs_pfcp_tlv_error_indication_report_t *report, uint16_t *offending_ie)
+{
+    ogs_pfcp_f_teid_t f_teid;
+    ogs_ip_t addr;
+    int needed = 1 + sizeof(f_teid.teid);
+
+    if (!report->presence || !report->remote_f_teid.presence) {
+        ogs_error("PFCP Session Report Request of mbsSessionRef[%s]: the %s is missing", mbs_sess->mbs_session_ref,
+                report->presence ? "Remote F-TEID" : "Error Indication Report");
+        *offending_ie = report->presence ? OGS_PFCP_F_TEID_TYPE : OGS_PFCP_ERROR_INDICATION_REPORT_TYPE;
+        return OGS_PFCP_CAUSE_MANDATORY_IE_MISSING;
+    }
+
+    memset(&f_teid, 0, sizeof(f_teid));
+    if (report->remote_f_teid.len)
+        memcpy(&f_teid, report->remote_f_teid.data, ogs_min(report->remote_f_teid.len, sizeof(f_teid)));
+    needed += (f_teid.ipv4 ? OGS_IPV4_LEN : 0) + (f_teid.ipv6 ? OGS_IPV6_LEN : 0);
+    if (report->remote_f_teid.len < needed || f_teid.ch || (!f_teid.ipv4 && !f_teid.ipv6) ||
+            ogs_pfcp_f_teid_to_ip(&f_teid, &addr) != OGS_OK) {
+        ogs_error("PFCP Session Report Request of mbsSessionRef[%s]: the Remote F-TEID cannot be read",
+                mbs_sess->mbs_session_ref);
+        *offending_ie = OGS_PFCP_F_TEID_TYPE;
+        return OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+    }
+    if (!smf_mbs_sess_take_error_indication(mbs_sess, &addr, be32toh(f_teid.teid)))
+        ogs_warn("MBS session mbsSessionRef[%s]: GTP-U Error Indication for a DL tunnel that it does not have",
+                mbs_sess->mbs_session_ref);
     return OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
 }

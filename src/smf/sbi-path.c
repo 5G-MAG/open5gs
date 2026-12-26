@@ -1757,13 +1757,69 @@ int smf_sbi_send_enable_group_reachability(smf_mbs_sess_t *mbs_sess)
     return failures;
 }
 
+static int send_n2_message_transfer_to_all(smf_mbs_sess_t *mbs_sess, smf_namf_n2_transfer_param_t *param);
+static ogs_sbi_request_t *use_request(smf_mbs_sess_t *mbs_sess, void *data);
+static int send_to_amf_instance(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), void *data, int state);
+
 int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
         bool area, const smf_mbs_flow_change_t *flows)
 {
-    const char *amf_ids[SMF_MBS_MAX_SHARED_AMFS];
-    int num_of_amf, i, failures = 0;
+    smf_namf_n2_transfer_param_t param;
 
     ogs_assert(mbs_sess);
+
+    memset(&param, 0, sizeof(param));
+    param.ngap_ie_type = ngap_ie_type;
+    param.area = area;
+    param.flows = flows;
+    return send_n2_message_transfer_to_all(mbs_sess, &param);
+}
+
+int smf_sbi_send_mbs_multicast_tunnel_update(smf_mbs_sess_t *mbs_sess)
+{
+    smf_namf_n2_transfer_param_t param;
+
+    ogs_assert(mbs_sess);
+
+    memset(&param, 0, sizeof(param));
+    param.ngap_ie_type = OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
+    param.tunnel = true;
+    return send_n2_message_transfer_to_all(mbs_sess, &param);
+}
+
+int smf_sbi_send_mbs_multicast_n3mb_path_failure(smf_mbs_sess_t *mbs_sess, const smf_mbs_shared_node_t *node)
+{
+    smf_namf_n2_transfer_param_t param;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(node);
+
+    memset(&param, 0, sizeof(param));
+    param.ngap_ie_type = OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ;
+    param.amf_instance_id = node->amf_instance_id;
+    param.n3mb_path_failure = true;
+    param.ran_id = node->ran_id;
+    return send_to_amf_instance(mbs_sess, param.amf_instance_id, smf_namf_mbs_comm_build_n2_message_transfer, &param, 0);
+}
+
+int smf_sbi_resend_mbs_n2_message_transfer(smf_mbs_sess_t *mbs_sess, ogs_sbi_request_t *request, const char *amf_instance_id)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(request);
+    ogs_assert(amf_instance_id);
+
+    /* the URI of the first sending has the address of the other AMF */
+    if (request->h.uri)
+        ogs_free(request->h.uri);
+    request->h.uri = NULL;
+    return send_to_amf_instance(mbs_sess, amf_instance_id, use_request, request, 1);
+}
+
+static int send_n2_message_transfer_to_all(smf_mbs_sess_t *mbs_sess, smf_namf_n2_transfer_param_t *param)
+{
+    const char *amf_ids[SMF_MBS_MAX_SHARED_AMFS];
+    int num_of_amf, i, failures = 0;
 
     num_of_amf = smf_mbs_sess_shared_amf_instances(mbs_sess, amf_ids, OGS_ARRAY_SIZE(amf_ids));
     if (num_of_amf > (int)OGS_ARRAY_SIZE(amf_ids)) {
@@ -1773,32 +1829,37 @@ int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, Ope
     }
 
     for (i = 0; i < num_of_amf; i++) {
-        smf_namf_n2_transfer_param_t param;
-        ogs_sbi_discovery_option_t *discovery_option = NULL;
-
-        memset(&param, 0, sizeof(param));
-        param.ngap_ie_type = ngap_ie_type;
-        param.amf_instance_id = amf_ids[i];
-        param.area = area;
-        param.flows = flows;
-
-        /* the instance cached for the service is the AMF of an earlier call: the AMF of this entry is addressed by its
-         * instance ID (TS 29.500 V19.7.1 clause 6.10.3.2, 3gpp-Sbi-Discovery-target-nf-instance-id) */
-        if (mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id)
-            ogs_free(mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id);
-        mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id = NULL;
-
-        discovery_option = ogs_sbi_discovery_option_new();
-        ogs_assert(discovery_option);
-        ogs_sbi_discovery_option_set_target_nf_instance_id(discovery_option, (char *)amf_ids[i]);
-
-        if (smf_sbi_old_discover_and_send(
-                OpenAPI_service_name_namf_mbs_comm, discovery_option,
-                smf_namf_mbs_comm_build_n2_message_transfer, mbs_sess, NULL, 0, &param) != OGS_OK) {
-            ogs_error("Failed to send Namf_MBSCommunication N2MessageTransfer to the AMF instance [%s]", amf_ids[i]);
+        param->amf_instance_id = amf_ids[i];
+        if (send_to_amf_instance(mbs_sess, amf_ids[i], smf_namf_mbs_comm_build_n2_message_transfer, param, 0) != OGS_OK)
             failures++;
-        }
     }
-
     return failures;
+}
+
+static int send_to_amf_instance(smf_mbs_sess_t *mbs_sess, const char *amf_instance_id,
+        ogs_sbi_request_t *(*build)(smf_mbs_sess_t *mbs_sess, void *data), void *data, int state)
+{
+    ogs_sbi_discovery_option_t *discovery_option = NULL;
+
+    /* the instance cached for the service is the AMF of an earlier call: the AMF of this request is addressed by its
+     * instance ID (TS 29.500 V19.7.1 clause 6.10.3.2, 3gpp-Sbi-Discovery-target-nf-instance-id) */
+    if (mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id)
+        ogs_free(mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id);
+    mbs_sess->sbi.service_name_array[OpenAPI_service_name_namf_mbs_comm].nf_instance_id = NULL;
+
+    discovery_option = ogs_sbi_discovery_option_new();
+    ogs_assert(discovery_option);
+    ogs_sbi_discovery_option_set_target_nf_instance_id(discovery_option, (char *)amf_instance_id);
+
+    if (smf_sbi_old_discover_and_send(OpenAPI_service_name_namf_mbs_comm, discovery_option, build, mbs_sess, NULL, state,
+                data) != OGS_OK) {
+        ogs_error("Failed to send Namf_MBSCommunication N2MessageTransfer to the AMF instance [%s]", amf_instance_id);
+        return OGS_ERROR;
+    }
+    return OGS_OK;
+}
+
+static ogs_sbi_request_t *use_request(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    return data;
 }

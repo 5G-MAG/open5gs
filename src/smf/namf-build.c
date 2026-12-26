@@ -730,7 +730,8 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
         n2_pkbuf = ngap_build_multicast_session_deactivation_request_transfer(mbs_sess->tmgi, mbs_sess->mbs_session_id.nid);
         break;
     case OpenAPI_mbs_ngap_ie_type_MBS_SES_UPD_REQ:
-        n2_pkbuf = ngap_build_multicast_session_update_request_transfer(mbs_sess, param->area, param->flows);
+        n2_pkbuf = ngap_build_multicast_session_update_request_transfer(mbs_sess, param->area, param->flows, param->tunnel,
+                param->n3mb_path_failure);
         break;
     default:
         ogs_error("N2MessageTransfer: ngapIeType [%d] is not built", (int)param->ngap_ie_type);
@@ -772,7 +773,8 @@ ogs_sbi_request_t *smf_namf_mbs_comm_build_n2_message_transfer(smf_mbs_sess_t *m
         cJSON *json = NULL;
         OpenAPI_global_ran_node_id_t *ran = NULL;
 
-        if (strcmp(node->amf_instance_id, param->amf_instance_id) != 0)
+        if (strcmp(node->amf_instance_id, param->amf_instance_id) != 0 ||
+                (param->ran_id && strcmp(node->ran_id, param->ran_id) != 0))
             continue;
         json = cJSON_Parse(node->ran_id);
         ran = json ? OpenAPI_global_ran_node_id_parseFromJSON(json) : NULL;

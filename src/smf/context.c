@@ -5029,6 +5029,7 @@ bool smf_mbs_sess_shared_node_set(smf_mbs_sess_t *mbs_sess, const char *amf_inst
     node->amf_instance_id = ogs_strdup(amf_instance_id);
     node->ran_id = ogs_strdup(ran_id);
     ogs_assert(node->amf_instance_id && node->ran_id);
+    smf_mbs_amf_set_of(amf_instance_id, &node->amf_set);
     ogs_list_add(&mbs_sess->shared_node_list, node);
     return true;
 }

@@ -537,7 +537,7 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
          */
         node = e->pfcp_node;
         ogs_assert(node);
-        /* the broadcast MBS sessions of the node go to an alternative MB-UPF (TS 23.527 V18.6.0 clause 8.2.3) */
+        /* the MBS sessions of the node go to an alternative MB-UPF (TS 23.527 V19.5.0 clause 8.2.3) */
         smf_mbs_node_failed(node);
         reselect_upf(node);
 
@@ -610,10 +610,10 @@ static void pfcp_restoration(ogs_pfcp_node_t *node)
     }
 }
 
-/* The MBS sessions of an MB-UPF that has restarted and has lost them. A broadcast MBS session is restored at the
- * MB-UPF (TS 23.527 V18.6.0 clause 8.2.2, smf_mbs_sess_restore_n4mb()). One that cannot be restored, and a multicast
- * one, is released locally (smf_mbs_sess_release_lost()): the subscribers are told that the broadcast MBS session has
- * ended, every AMF that holds a context of it is told, and the TMGI/SSM become free again. */
+/* The MBS sessions of an MB-UPF that has restarted and has lost them are restored at it (TS 23.527 V19.5.0 clause 8.2.2,
+ * smf_mbs_sess_restore_n4mb()). One that cannot be restored is released locally (smf_mbs_sess_release_lost()): the
+ * subscribers are told that a broadcast MBS session has ended, every AMF that holds a context of it is told, and the TMGI/SSM
+ * become free again. */
 static void pfcp_mbs_restoration(ogs_pfcp_node_t *node)
 {
     smf_mbs_sess_t *mbs_sess = NULL, *next_mbs_sess = NULL;
@@ -634,11 +634,9 @@ static void pfcp_mbs_restoration(ogs_pfcp_node_t *node)
         if (!mbs_sess->upf_n4mb_seid)
             continue;
 
-        /* TS 23.527 V18.6.0 clause 8.2.2: the broadcast MBS sessions are restored at the MB-UPF. The multicast ones
-         * and a restoration that cannot be started are released, as before: nothing is left to tell the UPF (no
-         * valid N4mb session exists there), and the TMGI/SSM become free again. */
-        if (ogs_strcasecmp(mbs_sess->service_type, "BROADCAST") == 0 &&
-                smf_mbs_sess_restore_n4mb(mbs_sess) == OGS_OK)
+        /* a restoration that cannot be started: nothing is left to tell the UPF (no valid N4mb session exists there), and
+         * the TMGI/SSM become free again */
+        if (smf_mbs_sess_restore_n4mb(mbs_sess) == OGS_OK)
             continue;
 
         smf_mbs_sess_release_lost(mbs_sess);

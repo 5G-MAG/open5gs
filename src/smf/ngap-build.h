@@ -70,9 +70,10 @@ ogs_pkbuf_t *ngap_build_multicast_session_activation_request_transfer(const ogs_
 ogs_pkbuf_t *ngap_build_multicast_session_deactivation_request_transfer(const ogs_tmgi_t *tmgi, const char *nid);
 
 /* Multicast Session Update Request Transfer (TS 38.413 clause 9.3.5.13): the MBS service area of \p mbs_sess when
- * \p area, and the MBS QoS flows that \p flows (NULL for none) adds, modifies and releases */
+ * \p area, the MBS QoS flows that \p flows (NULL for none) adds, modifies and releases, the N3mb LL SSM and C-TEID when
+ * \p tunnel, and the "NG-U path failure detected" when \p n3mb_path_failure */
 ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
-        smf_mbs_sess_t *mbs_sess, bool area, const smf_mbs_flow_change_t *flows);
+        smf_mbs_sess_t *mbs_sess, bool area, const smf_mbs_flow_change_t *flows, bool tunnel, bool n3mb_path_failure);
 
 #ifdef __cplusplus
 }

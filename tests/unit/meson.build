@@ -132,6 +132,7 @@ smf_mbs_unit_exe = executable('smf-mbs',
     include_directories : include_directories('../../src/smf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
     link_args : ['-Wl,--wrap=smf_sbi_send_mbs_multicast_n2_message_transfer',
+                 '-Wl,--wrap=smf_sbi_send_mbs_multicast_n3mb_path_failure',
                  '-Wl,--wrap=smf_sbi_send_mbs_status_notify',
                  '-Wl,--wrap=smf_sbi_old_discover_and_send',
                  '-Wl,--wrap=smf_namf_comm_send_n1_n2_message_transfer',
@@ -188,6 +189,14 @@ smf_mbs_pcc_unit_exe = executable('smf-mbs-pcc',
     dependencies : libsmf_dep)
 
 test('smf-mbs-pcc', smf_mbs_pcc_unit_exe, is_parallel : false, suite: 'unit')
+
+smf_mbs_restore_unit_exe = executable('smf-mbs-restore',
+    sources : files('smf-mbs-restore-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-restore', smf_mbs_restore_unit_exe, is_parallel : false, suite: 'unit')
 
 smf_mbs_copy_unit_exe = executable('smf-mbs-copy',
     sources : files('smf-mbs-copy-test.c'),

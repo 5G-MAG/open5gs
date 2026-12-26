@@ -314,6 +314,14 @@ int smf_sbi_send_mbs_broadcast_context_update_all(
 int smf_sbi_send_mbs_multicast_n2_message_transfer(smf_mbs_sess_t *mbs_sess, OpenAPI_mbs_ngap_ie_type_e ngap_ie_type,
         bool area, const smf_mbs_flow_change_t *flows);
 
+/* The Multicast Session Update with the N3mb LL SSM address and C-TEID that a new MB-UPF gave, to the same AMFs. Returns the
+ * number of requests that could not be handed to the SBI. */
+int smf_sbi_send_mbs_multicast_tunnel_update(smf_mbs_sess_t *mbs_sess);
+/* The Multicast Session Update with the N3mb path failure indication, for the one NG-RAN node \p node */
+int smf_sbi_send_mbs_multicast_n3mb_path_failure(smf_mbs_sess_t *mbs_sess, const smf_mbs_shared_node_t *node);
+/* The N2MessageTransfer \p request, which is taken, goes to another AMF instance than the one it was sent to */
+int smf_sbi_resend_mbs_n2_message_transfer(smf_mbs_sess_t *mbs_sess, ogs_sbi_request_t *request, const char *amf_instance_id);
+
 /* TS 23.247 V19.3.0 clause 7.2.5.2 step 3: one Namf_MT_EnableGroupReachability to each AMF that serves a UE joined to
  * \p mbs_sess by a PDU session whose user plane is deactivated, naming those UEs. Returns the number of requests that
  * could not be handed to the SBI. */

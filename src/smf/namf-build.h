@@ -90,6 +90,9 @@ typedef struct smf_namf_n2_transfer_param_s {
     /* MBS_SES_UPD_REQ: whether it carries the MBS service area, and the MBS QoS flow changes it carries (NULL for none) */
     bool area;
     const smf_mbs_flow_change_t *flows;
+    bool tunnel;                /* MBS_SES_UPD_REQ: it carries the LL SSM and the C-TEID of the N3mb multicast transport */
+    bool n3mb_path_failure;     /* MBS_SES_UPD_REQ: it carries the N3mb path failure indication */
+    const char *ran_id;         /* the only NG-RAN node it is for, NULL for all those of the AMF instance */
 } smf_namf_n2_transfer_param_t;
 
 /* TS 29.518 V19.8.0 table 6.6.8-1, Namf_MBSCommunication feature number 1: RAN-ID-LIST */

@@ -1067,6 +1067,7 @@ typedef struct smf_mbs_shared_node_s {
 
     char *amf_instance_id;      /* NF Instance ID of the AMF (nfcInstanceId of its ContextUpdate) */
     char *ran_id;               /* the NG-RAN node: its GlobalRanNodeId as the AMF sent it (JSON text) */
+    smf_mbs_amf_set_t amf_set;  /* the AMF set of the AMF, read when the node set up the shared delivery */
 } smf_mbs_shared_node_t;
 
 /* A status subscription of an MBS session (TS 29.532 V18.6.0 cl. 5.3.2.6, StatusSubscribe), the resource
