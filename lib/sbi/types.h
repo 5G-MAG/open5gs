@@ -30,6 +30,7 @@ extern "C" {
 
 #define OGS_SBI_INTERFACE_NAME_SEPP "sepp"
 #define OGS_SBI_INTERFACE_NAME_N32F "n32f"
+#define OGS_SBI_INTERFACE_NAME_NORTHBOUND "northbound"
 
 #define OGS_SBI_SERVICE_NAME_N32C_HANDSHAKE "n32c-handshake"
 

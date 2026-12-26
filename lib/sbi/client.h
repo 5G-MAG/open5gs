@@ -82,6 +82,7 @@ typedef struct ogs_sbi_client_s {
     bool insecure_skip_verify;
     char *cacert, *private_key, *cert, *sslkeylog;
     char *local_if;
+    bool http_upgrade; /* HTTP/2 only if the peer agrees, not from the first octet */
 
     char *fqdn;
     uint16_t fqdn_port;
