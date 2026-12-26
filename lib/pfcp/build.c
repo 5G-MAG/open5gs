@@ -449,6 +449,8 @@ void ogs_pfcp_build_create_pdr(
         message->pdi.qfi.u8 = pdr->qfi;
     }
 
+    ogs_pfcp_build_mbs_ref(&message->pdi.mbs_session_identifier, &message->pdi.area_session_id, &pdr->mbs);
+
     build_protocol_description(&message->pdi.protocol_description, i, pdr);
 
     if (pdr->outer_header_removal_len) {
@@ -1384,12 +1386,13 @@ void ogs_pfcp_build_usage_report_modification_response(
 }
 
 ogs_pkbuf_t *ogs_pfcp_build_session_deletion_response( uint8_t type, uint8_t cause,
-        ogs_pfcp_user_plane_report_t *report)
+        ogs_pfcp_user_plane_report_t *report, ogs_pfcp_mbs_n4_information_t *mbs, int num_of_mbs)
 {
     ogs_pfcp_message_t *pfcp_message = NULL;
     ogs_pfcp_session_deletion_response_t *rsp = NULL;
     ogs_pkbuf_t *pkbuf = NULL;
     unsigned int i;
+    int j;
 
     ogs_debug("PFCP session deletion response");
 
@@ -1456,6 +1459,11 @@ ogs_pkbuf_t *ogs_pfcp_build_session_deletion_response( uint8_t type, uint8_t cau
             }
         }
     }
+
+    ogs_assert(num_of_mbs <= OGS_ARRAY_SIZE(rsp->mbs_session_n4_information));
+    for (j = 0; j < num_of_mbs; j++)
+        ogs_pfcp_build_mbs_n4_information(&rsp->mbs_session_n4_information[j], &mbs[j]);
+
     pfcp_message->h.type = type;
     pkbuf = ogs_pfcp_build_msg(pfcp_message);
     ogs_expect(pkbuf);

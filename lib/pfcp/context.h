@@ -199,6 +199,9 @@ typedef struct ogs_pfcp_pdr_s {
 
     uint8_t                 qfi;
 
+    /* The MBS session whose data, received over N19mb, the PDR of a PDU session matches (TS 29.244 V19.6.0 clause 5.34.3.2) */
+    ogs_pfcp_mbs_ref_t      mbs;
+
     ogs_pfcp_far_t          *far;
 
     int                     num_of_urr;
@@ -571,6 +574,11 @@ ogs_pfcp_pdr_t *ogs_pfcp_pdr_find_or_add(
 
 int ogs_pfcp_pdr_swap_teid(ogs_pfcp_pdr_t *pdr);
 
+uint8_t ogs_pfcp_choose_f_teid(ogs_pfcp_f_teid_t *f_teid, int *f_teid_len,
+        char *dnn, ogs_pfcp_interface_t src_if, uint32_t teid);
+/* A TEID of the UP function that no PDR has, NULL if none is left */
+ogs_pool_id_t *ogs_pfcp_teid_alloc(void);
+void ogs_pfcp_teid_free(ogs_pool_id_t *teid_node);
 uint8_t ogs_pfcp_object_teid_hash_set(
         ogs_pfcp_object_type_e type, ogs_pfcp_pdr_t *pdr,
         bool restoration_indication);

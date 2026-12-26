@@ -317,6 +317,12 @@ bool ogs_pfcp_up_handle_pdr(
         }
 
         if (recvhdr) {
+            /* TS 29.244 V19.6.0 clause 5.34.3.2: “The UPF shall forward the MBS DL QFI Sequence Number in the PDU Session Container (see TS 38.415 [34]) of MBS data packets received from the MB-UPF unmodified.” */
+            if (pdr->mbs.presence && recvhdr->mbs_sequence_number_presence) {
+                sendhdr.mbs_sequence_number_presence = true;
+                sendhdr.mbs_sequence_number = recvhdr->mbs_sequence_number;
+            }
+
             /*
              * Issue #2584
              * Discussion #2477
@@ -505,6 +511,7 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
     ogs_pfcp_far_t *far = NULL;
     ogs_pfcp_urr_t *urr = NULL;
     ogs_pfcp_qer_t *qer = NULL;
+    ogs_pfcp_mbs_ref_t mbs;
     int i, len;
     int rv;
 
@@ -580,6 +587,12 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
                 return NULL;
             }
         }
+    }
+
+    if (!ogs_pfcp_parse_mbs_ref(&mbs, &message->pdi.mbs_session_identifier, &message->pdi.area_session_id)) {
+        *cause_value = OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT;
+        *offending_ie_value = OGS_PFCP_MBS_SESSION_IDENTIFIER_TYPE;
+        return NULL;
     }
 
     pdr = ogs_pfcp_pdr_find_or_add(sess, message->pdr_id.u16);
@@ -767,6 +780,8 @@ ogs_pfcp_pdr_t *ogs_pfcp_handle_create_pdr(ogs_pfcp_sess_t *sess,
 
         pdr->f_teid.teid = be32toh(pdr->f_teid.teid);
     }
+
+    pdr->mbs = mbs;
 
     pdr->qfi = 0;
 

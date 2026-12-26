@@ -145,5 +145,5 @@ ogs_pkbuf_t *upf_n4_build_session_deletion_response(uint8_t type,
     report.num_of_usage_report = num_of_reports;
 
     return ogs_pfcp_build_session_deletion_response(type, OGS_PFCP_CAUSE_REQUEST_ACCEPTED,
-                                                    &report);
+                                                    &report, NULL, 0);
 }

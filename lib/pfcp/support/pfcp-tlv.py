@@ -373,7 +373,7 @@ def get_cells(cells):
     if ie_type == 'Create URR' or ie_type == 'Update URR' or ie_type == "Remove URR":
         tlv_more = "15"
     if ie_type == 'Create QER' or ie_type == 'Update QER' or ie_type == "Remove QER":
-        tlv_more = "3"
+        tlv_more = "7"
     if ie_type == 'User Plane IP Resource Information':
         tlv_more = "3"
     if ie_type == 'SDF Filter':
@@ -384,6 +384,8 @@ def get_cells(cells):
     if (ie_type == 'Usage Report Session Report Request' or
         ie_type == 'Usage Report Session Deletion Response' or
         ie_type == 'Usage Report Session Modification Response'):
+        tlv_more = "7"
+    if ie_type == 'MBS Session N4 Control Information' or ie_type == 'MBS Session N4 Information':
         tlv_more = "7"
     if ie_type == 'URR ID' and comment.find('Several IEs within the same IE type may be present') != -1:
         tlv_more = "7"

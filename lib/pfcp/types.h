@@ -2073,6 +2073,29 @@ ED4(uint8_t     spare:5;,
 } __attribute__ ((packed)) ogs_pfcp_mbsn4mbreq_flags_t;
 
 /*
+ * 8.2.211 MBSN4Resp-Flags
+ *
+ * The following bits within Octet 5 shall indicate:
+ * - Bit 1 – NN19DT (New N19mb Downlink Tunnel): the UPF has allocated a new
+ *   N19mb DL Tunnel ID for the MBS Session;
+ * - Bit 2 – JMTI (Joined N19mb Multicast Tree Indication): the UPF has joined
+ *   the multicast tree from MB-UPF;
+ * - Bit 3 – N19DTR (N19mb Downlink Tunnel Removal): the UPF is going to remove
+ *   the N19mb DL Tunnel for receiving the MBS session data.
+ */
+typedef struct ogs_pfcp_mbsn4resp_flags_s {
+    union {
+        struct {
+ED4(uint8_t     spare:5;,
+    uint8_t     n19mb_dl_tunnel_removal:1;,
+    uint8_t     joined_multicast_tree:1;,
+    uint8_t     new_n19mb_dl_tunnel:1;)
+        };
+        uint8_t value;
+    };
+} __attribute__ ((packed)) ogs_pfcp_mbsn4resp_flags_t;
+
+/*
  * 8.2.209 Local Ingress Tunnel
  *
  * The following bits within Octet 5 shall indicate:

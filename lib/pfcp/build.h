@@ -83,7 +83,7 @@ void ogs_pfcp_build_usage_report_modification_response(
         ogs_pfcp_user_plane_report_t *report);
 
 ogs_pkbuf_t *ogs_pfcp_build_session_deletion_response( uint8_t type, uint8_t cause,
-        ogs_pfcp_user_plane_report_t *report);
+        ogs_pfcp_user_plane_report_t *report, ogs_pfcp_mbs_n4_information_t *mbs, int num_of_mbs);
 
 
 #ifdef __cplusplus

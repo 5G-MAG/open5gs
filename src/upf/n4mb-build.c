@@ -192,7 +192,7 @@ ogs_pkbuf_t *upf_n4mb_build_session_deletion_response(uint8_t type, upf_mbs_sess
     /* the resources consumed for each URR since its last report (TS 29.244 cl. 5.2.2.3.1) */
     upf_mbs_urr_terminate(mbs_sess, &report);
 
-    return ogs_pfcp_build_session_deletion_response(type, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, &report);
+    return ogs_pfcp_build_session_deletion_response(type, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, &report, NULL, 0);
 }
 
 /*

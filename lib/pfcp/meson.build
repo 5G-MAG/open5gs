@@ -39,6 +39,7 @@ libpfcp_sources = files('''
     message.h
     types.h
     conv.h
+    mbs.h
     build.h
     handler.h
     path.h
@@ -50,6 +51,7 @@ libpfcp_sources = files('''
     message.c
     types.c
     conv.c
+    mbs.c
     build.c
     handler.c
     path.c

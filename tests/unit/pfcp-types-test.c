@@ -289,6 +289,134 @@ static void empty_grouped_ie_func(abts_case *tc, void *data)
     ogs_pkbuf_free(pkbuf);
 }
 
+static void mbs_session_identifier_of(ogs_pfcp_mbs_session_identifier_t *id, uint32_t service_id)
+{
+    const uint8_t plmn_id_901_70[] = { 0x09, 0xf1, 0x07 };
+
+    memset(id, 0, sizeof(*id));
+    id->tmgif = 1;
+    id->tmgi.mbs_service_id[0] = service_id >> 16;
+    id->tmgi.mbs_service_id[1] = service_id >> 8;
+    id->tmgi.mbs_service_id[2] = service_id;
+    memcpy(id->tmgi.plmn_id, plmn_id_901_70, sizeof(plmn_id_901_70));
+}
+
+/*
+ * TS 29.244 V19.6.0 tables 7.5.4.1-1 and 7.5.5.1-1: a PDU session may take part in several MBS sessions, "Several IEs within
+ * the same IE type may be present" for the MBS Session N4 Control Information and the MBS Session N4 Information, and the PDI of a
+ * PDR names one of them.
+ */
+static void mbs_session_n4_information_func(abts_case *tc, void *data)
+{
+    ogs_pfcp_message_t *message = ogs_calloc(1, sizeof(*message)), *parsed = NULL;
+    ogs_pfcp_session_modification_request_t *req = &message->pfcp_session_modification_request;
+    ogs_pfcp_session_modification_response_t *rsp = &message->pfcp_session_modification_response;
+    ogs_pfcp_mbs_session_identifier_t id;
+    ogs_pfcp_mbs_n4_control_information_t control[2], control_read;
+    ogs_pfcp_mbs_n4_information_t info[2], info_read;
+    ogs_pfcp_mbs_ref_t ref;
+    ogs_pkbuf_t *pkbuf = NULL;
+    uint16_t offending = 0;
+    int i;
+
+    memset(control, 0, sizeof(control));
+    mbs_session_identifier_of(&id, 0x010203);
+    ogs_pfcp_mbs_ref_set(&control[0].ref, &id, true, 0x0102);
+    control[0].has_multicast_transport = true;
+    control[0].multicast_transport.c_teid = htobe32(0x00010009);
+    control[0].multicast_transport.ip_multicast_distribution_address.address_length = OGS_IPV4_LEN;
+    control[0].multicast_transport.ip_multicast_distribution_address.ipv4_addr = inet_addr("232.1.1.1");
+    control[0].multicast_transport.ip_source_address.address_length = OGS_IPV4_LEN;
+    control[0].multicast_transport.ip_source_address.ipv4_addr = inet_addr("127.0.0.7");
+    mbs_session_identifier_of(&id, 0x040506);
+    ogs_pfcp_mbs_ref_set(&control[1].ref, &id, false, 0);
+
+    for (i = 0; i < 2; i++)
+        ogs_pfcp_build_mbs_n4_control_information(&req->mbs_session_n4_control_information[i], &control[i]);
+    message->h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
+    pkbuf = ogs_pfcp_build_msg(message);
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+    ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+    memset(pkbuf->data, 0, OGS_PFCP_HEADER_LEN);
+    ((ogs_pfcp_header_t *)pkbuf->data)->seid_presence = 1;
+    ((ogs_pfcp_header_t *)pkbuf->data)->type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
+    parsed = ogs_pfcp_parse_msg(pkbuf);
+    ABTS_PTR_NOTNULL(tc, parsed);
+    for (i = 0; i < 2; i++) {
+        ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, ogs_pfcp_parse_mbs_n4_control_information(&control_read,
+                &parsed->pfcp_session_modification_request.mbs_session_n4_control_information[i], &offending));
+        ABTS_TRUE(tc, ogs_pfcp_mbs_ref_equal(&control_read.ref, &control[i].ref));
+        ABTS_TRUE(tc, !ogs_pfcp_mbs_ref_equal(&control_read.ref, &control[1-i].ref));
+        ABTS_INT_EQUAL(tc, i == 0, control_read.has_multicast_transport);
+        if (i == 0)
+            ABTS_TRUE(tc, control_read.multicast_transport.c_teid == htobe32(0x00010009) &&
+                    control_read.multicast_transport.ip_source_address.ipv4_addr == inet_addr("127.0.0.7"));
+    }
+    ABTS_INT_EQUAL(tc, 0, parsed->pfcp_session_modification_request.mbs_session_n4_control_information[2].presence);
+    ogs_pfcp_message_free(parsed);
+    ogs_pkbuf_free(pkbuf);
+
+    /* the same MBS session with another Area Session ID is another reception */
+    ref = control[0].ref;
+    ref.area_session_id[1]++;
+    ABTS_TRUE(tc, !ogs_pfcp_mbs_ref_equal(&ref, &control[0].ref));
+    ref.has_area_session_id = false;
+    ABTS_TRUE(tc, !ogs_pfcp_mbs_ref_equal(&ref, &control[0].ref));
+
+    memset(message, 0, sizeof(*message));
+    memset(info, 0, sizeof(info));
+    info[0].ref = control[0].ref;
+    info[0].n19mb_dl_tunnel_len = 5 + OGS_IPV4_LEN;
+    info[0].n19mb_dl_tunnel.ipv4 = 1;
+    info[0].n19mb_dl_tunnel.teid = 0x11223344;
+    info[0].n19mb_dl_tunnel.addr = inet_addr("127.0.0.8");
+    info[0].flags.new_n19mb_dl_tunnel = 1;
+    info[1].ref = control[1].ref;
+    info[1].flags.n19mb_dl_tunnel_removal = 1;
+    for (i = 0; i < 2; i++)
+        ogs_pfcp_build_mbs_n4_information(&rsp->mbs_session_n4_information[i], &info[i]);
+    message->h.type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
+    pkbuf = ogs_pfcp_build_msg(message);
+    ABTS_PTR_NOTNULL(tc, pkbuf);
+    ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+    memset(pkbuf->data, 0, OGS_PFCP_HEADER_LEN);
+    ((ogs_pfcp_header_t *)pkbuf->data)->seid_presence = 1;
+    ((ogs_pfcp_header_t *)pkbuf->data)->type = OGS_PFCP_SESSION_MODIFICATION_RESPONSE_TYPE;
+    parsed = ogs_pfcp_parse_msg(pkbuf);
+    ABTS_PTR_NOTNULL(tc, parsed);
+    rsp = &parsed->pfcp_session_modification_response;
+
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_REQUEST_ACCEPTED,
+            ogs_pfcp_parse_mbs_n4_information(&info_read, &rsp->mbs_session_n4_information[0], &offending));
+    ABTS_TRUE(tc, ogs_pfcp_mbs_ref_equal(&info_read.ref, &control[0].ref));
+    ABTS_INT_EQUAL(tc, 5 + OGS_IPV4_LEN, info_read.n19mb_dl_tunnel_len);
+    ABTS_INT_EQUAL(tc, 0x11223344, (int)info_read.n19mb_dl_tunnel.teid);
+    ABTS_TRUE(tc, info_read.n19mb_dl_tunnel.addr == inet_addr("127.0.0.8"));
+    /* clause 8.2.211: bit 1 NN19DT, bit 3 N19DTR */
+    ABTS_INT_EQUAL(tc, 0x01, info_read.flags.value);
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_REQUEST_ACCEPTED,
+            ogs_pfcp_parse_mbs_n4_information(&info_read, &rsp->mbs_session_n4_information[1], &offending));
+    ABTS_INT_EQUAL(tc, 0, info_read.n19mb_dl_tunnel_len);
+    ABTS_INT_EQUAL(tc, 0x04, info_read.flags.value);
+
+    /* a tunnel shorter than its flags tell, and an Area Session ID that has not two octets, are refused */
+    rsp->mbs_session_n4_information[0].n19mb_dl_tunnel_id.len -= 1;
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT,
+            ogs_pfcp_parse_mbs_n4_information(&info_read, &rsp->mbs_session_n4_information[0], &offending));
+    ABTS_INT_EQUAL(tc, OGS_PFCP_F_TEID_TYPE, offending);
+    rsp->mbs_session_n4_information[0].area_session_id.len = 1;
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_INCORRECT,
+            ogs_pfcp_parse_mbs_n4_information(&info_read, &rsp->mbs_session_n4_information[0], &offending));
+    rsp->mbs_session_n4_information[1].mbs_session_identifier.presence = 0;
+    ABTS_INT_EQUAL(tc, OGS_PFCP_CAUSE_MANDATORY_IE_MISSING,
+            ogs_pfcp_parse_mbs_n4_information(&info_read, &rsp->mbs_session_n4_information[1], &offending));
+    ABTS_INT_EQUAL(tc, OGS_PFCP_MBS_SESSION_IDENTIFIER_TYPE, offending);
+
+    ogs_pfcp_message_free(parsed);
+    ogs_pkbuf_free(pkbuf);
+    ogs_free(message);
+}
+
 abts_suite *test_pfcp_types(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -299,6 +427,7 @@ abts_suite *test_pfcp_types(abts_suite *suite)
     abts_run_test(suite, up_function_features_func, NULL);
     abts_run_test(suite, sdf_filter_flow_description_func, NULL);
     abts_run_test(suite, empty_grouped_ie_func, NULL);
+    abts_run_test(suite, mbs_session_n4_information_func, NULL);
 
     return suite;
 }

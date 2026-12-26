@@ -2193,21 +2193,29 @@ static void test_update(void)
         CHECK(flow->pdr && flow->pdr->far && flow->pdr->qer && flow->pdr->qer->qfi == flow->qfi);
     }
 
-    /* an update that does not fit leaves everything as it was: five flows are more than the QERs of a session */
+    /* an update that does not fit leaves everything as it was: one flow more than the QERs of a session */
     {
-        int before = count_flows(mbs_sess);
+        int added = OGS_MAX_NUM_OF_QER - count_flows(mbs_sess), num;
         int rules = ogs_list_count(&mbs_sess->pfcp.qer_list);
-        char *info_before = ogs_strdup(mbs_sess->mbs_serv_info_json);
 
-        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/5",
-                "{\"mbsMedCompNum\":5,\"mbsQoSReq\":{\"5qi\":9}}") == SMF_MBS_UPDATE_OK);
-        CHECK(count_flows(mbs_sess) == before + 1);
-        CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, "/mbsServInfo/mbsMediaComps/6",
-                "{\"mbsMedCompNum\":6,\"mbsQoSReq\":{\"5qi\":9}}") == SMF_MBS_UPDATE_INSUFFICIENT_RESOURCES);
-        CHECK(count_flows(mbs_sess) == before + 1);
-        CHECK(ogs_list_count(&mbs_sess->pfcp.qer_list) == rules + 1);
-        CHECK(mbs_sess->mbs_serv_info_json && strstr(mbs_sess->mbs_serv_info_json, "\"6\"") == NULL);
-        ogs_free(info_before);
+        for (num = 5; num <= 5 + added; num++) {
+            char *path = ogs_msprintf("/mbsServInfo/mbsMediaComps/%d", num);
+            char *value = ogs_msprintf("{\"mbsMedCompNum\":%d,\"mbsQoSReq\":{\"5qi\":9}}", num);
+
+            CHECK(update_with(mbs_sess, &update, &detail, OpenAPI_patch_operation_add, path, value) ==
+                    (num < 5 + added ? SMF_MBS_UPDATE_OK : SMF_MBS_UPDATE_INSUFFICIENT_RESOURCES));
+            ogs_free(path);
+            ogs_free(value);
+        }
+        CHECK(count_flows(mbs_sess) == OGS_MAX_NUM_OF_QER);
+        CHECK(ogs_list_count(&mbs_sess->pfcp.qer_list) == rules + added);
+        num--;
+        {
+            char *path = ogs_msprintf("\"%d\"", num);
+
+            CHECK(mbs_sess->mbs_serv_info_json && strstr(mbs_sess->mbs_serv_info_json, path) == NULL);
+            ogs_free(path);
+        }
     }
 
     /* what cannot be applied or is erroneous changes nothing */
