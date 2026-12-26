@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nudr-handler.h"
+#include "mbs-data.h"
 
 void udr_state_initial(ogs_fsm_t *s, udr_event_t *e)
 {
@@ -131,6 +132,11 @@ void udr_state_operational(ogs_fsm_t *s, udr_event_t *e)
             break;
 
         case OpenAPI_service_name_nudr_dr:
+            if (udr_mbs_data_is_resource(&message)) {
+                udr_mbs_data_handle(stream, &message, request);
+                break;
+            }
+
             SWITCH(message.h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA)
                 SWITCH(message.h.resource.component[2])

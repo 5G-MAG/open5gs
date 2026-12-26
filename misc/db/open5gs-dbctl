@@ -28,6 +28,9 @@ display_help() {
     echo "   subscriber_status {imsi subscriber_status_val={0,1} operator_determined_barring={0..8}}: Change TS 29.272 values for Subscriber-Status (7.3.29) and Operator-Determined-Barring (7.3.30)"
     echo "   lbo_roaming_allowed {imsi lbo_roaming_allowed={0,1}}: Change roaming type for a specific subscriber: 0 = LBO roaming (default), 1 = HR roaming"
     echo "   mbs_subscription_data {imsi allowed={0,1} tmgi1[,tmgi2,...]}: Set TS 23.247 cl.6.4.2 MBS subscription data (mbsAllowed and Allowed MBS Session ID(s)); each tmgi is mbs_service_id/mcc/mnc, e.g. 000001/001/01"
+    echo "   external_id {imsi external_id}: Set the external identifier of the subscriber, e.g. extid-ue1@example.com, that an AF can use instead of the MSISDN"
+    echo "   mbs_session_policy {session data}: Set the MBS session policy control data (TS 29.519 cl.5.4.2.31) of a source specific multicast address or of an AF application, both in JSON, e.g. '{\"afAppId\":\"tv\"}' '{\"5qis\":[1,5],\"maxMbsArpLevel\":5}'"
+    echo "   mbs_af_profile {imsi|external_group|ALL af1[,af2,...]}: Set the AFs that can provision the MBS parameters of a subscriber or a multicast MBS group (ALL: any group); without it all of them can"
 
 }
 
@@ -923,5 +926,46 @@ if [ "$1" = "mbs_subscription_data" ]; then
     exit 1
 fi
 
+if [ "$1" = "external_id" ]; then
+    if [ "$#" -eq 3 ]; then
+        mongosh --eval "db.subscribers.updateOne({\"imsi\": \"$2\"},
+            {\$set: { \"external_id\" : \"$3\" }});" $DB_URI
+        exit $?
+    fi
+    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl external_id imsi external_id\""
+    exit 1
+fi
+
+if [ "$1" = "mbs_session_policy" ]; then
+    if [ "$#" -eq 3 ]; then
+        mongosh --eval "db.mbs_session_policies.updateOne({\"session\": $2},
+            {\$set: { \"data\" : $3 }}, {\"upsert\": true});" $DB_URI
+        exit $?
+    fi
+    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl mbs_session_policy session data\", both in JSON"
+    exit 1
+fi
+
+if [ "$1" = "mbs_af_profile" ]; then
+    if [ "$#" -eq 3 ]; then
+        AF_ARRAY=""
+        IFS=',' read -ra AFS <<< "$3"
+        for AF in "${AFS[@]}"; do
+            AF_ARRAY="$AF_ARRAY{\"afId\":\"$AF\"},"
+        done
+
+        if [[ "$2" =~ ^[0-9]+$ ]]; then
+            mongosh --eval "db.subscribers.updateOne({\"imsi\": \"$2\"},
+                {\$set: { \"pp_profile_data\" :
+                    { \"allowedMtcProviders\" : { \"ALL\" : [$AF_ARRAY] } } }});" $DB_URI
+        else
+            mongosh --eval "db.mbs_group_profiles.updateOne({\"_id\": \"$2\"},
+                {\$set: { \"allowed_mbs_infos\" : [$AF_ARRAY] }}, {\"upsert\": true});" $DB_URI
+        fi
+        exit $?
+    fi
+    echo "open5gs-dbctl: incorrect number of args, format is \"open5gs-dbctl mbs_af_profile imsi|external_group|ALL af1[,af2,...]\""
+    exit 1
+fi
 
 display_help

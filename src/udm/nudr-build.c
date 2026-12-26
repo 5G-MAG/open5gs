@@ -267,6 +267,30 @@ ogs_sbi_request_t *udm_nudr_dr_build_query_subscription_provisioned(
     return request;
 }
 
+/* TS 29.505 V19.6.0 clause 5.2.46.2: subscription-data/{ueId}/5mbs-data */
+ogs_sbi_request_t *udm_nudr_dr_build_query_mbs_data(udm_ue_t *udm_ue, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+
+    ogs_assert(udm_ue);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_GET;
+    message.h.service.name =
+        OpenAPI_service_name_ToString(OpenAPI_service_name_nudr_dr);
+    message.h.api.version = (char *)OGS_SBI_API_V1;
+    message.h.resource.component[0] =
+        (char *)OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA;
+    message.h.resource.component[1] = udm_ue->supi;
+    message.h.resource.component[2] = (char *)OGS_SBI_RESOURCE_NAME_5MBS_DATA;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_assert(request);
+
+    return request;
+}
+
 ogs_sbi_request_t *udm_nudr_dr_build_update_smf_context(
         udm_sess_t *sess, void *data)
 {

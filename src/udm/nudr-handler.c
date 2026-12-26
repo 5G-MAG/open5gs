@@ -648,9 +648,24 @@ bool udm_nudr_dr_handle_subscription_provisioned(
                 sendmsg.ProvisionedDataSets,
                     recvmsg->ProvisionedDataSets);
 
-        response = ogs_sbi_build_response(&sendmsg, recvmsg->res_status);
-        ogs_assert(response);
-        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        if (sendmsg.ProvisionedDataSets->mbs_subscription_data) {
+            /* the mbsSubscriptionData of the ProvisionedDataSets is the
+             * mbsData of the SubscriptionDataSets */
+            cJSON *json = OpenAPI_provisioned_data_sets_convertToJSON(
+                    sendmsg.ProvisionedDataSets);
+            cJSON *mbs = cJSON_DetachItemFromObjectCaseSensitive(
+                    json, "mbsSubscriptionData");
+
+            ogs_assert(mbs);
+            cJSON_AddItemToObject(json, "mbsData", mbs);
+            ogs_assert(true == ogs_sbi_server_send_json(stream,
+                recvmsg->res_status, OGS_SBI_CONTENT_JSON_TYPE, NULL, json));
+            cJSON_Delete(json);
+        } else {
+            response = ogs_sbi_build_response(&sendmsg, recvmsg->res_status);
+            ogs_assert(response);
+            ogs_assert(true == ogs_sbi_server_send_response(stream, response));
+        }
 
         OpenAPI_provisioned_data_sets_free(sendmsg.ProvisionedDataSets);
 
@@ -711,34 +726,6 @@ bool udm_nudr_dr_handle_subscription_provisioned(
 
         OpenAPI_access_and_mobility_subscription_data_free(
                 sendmsg.AccessAndMobilitySubscriptionData);
-        break;
-
-    CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
-        OpenAPI_mbs_subscription_data_t *MbsSubscriptionData = NULL;
-
-        MbsSubscriptionData = recvmsg->MbsSubscriptionData;
-        if (!MbsSubscriptionData) {
-            ogs_error("[%s] No MbsSubscriptionData", udm_ue->supi);
-            ogs_assert(true ==
-                ogs_sbi_server_send_error(
-                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    recvmsg, "No MbsSubscriptionData",
-                    udm_ue->supi, NULL));
-            return false;
-        }
-
-        memset(&sendmsg, 0, sizeof(sendmsg));
-
-        sendmsg.MbsSubscriptionData =
-            OpenAPI_mbs_subscription_data_copy(
-                sendmsg.MbsSubscriptionData,
-                    recvmsg->MbsSubscriptionData);
-
-        response = ogs_sbi_build_response(&sendmsg, recvmsg->res_status);
-        ogs_assert(response);
-        ogs_assert(true == ogs_sbi_server_send_response(stream, response));
-
-        OpenAPI_mbs_subscription_data_free(sendmsg.MbsSubscriptionData);
         break;
 
     CASE(OGS_SBI_RESOURCE_NAME_SMF_SELECTION_SUBSCRIPTION_DATA)
@@ -1002,6 +989,42 @@ bool udm_nudr_dr_handle_smf_registration(
         ogs_free(strerror);
         return false;
     END
+
+    return true;
+}
+
+bool udm_nudr_dr_handle_mbs_data(
+    udm_ue_t *udm_ue, ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
+{
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
+
+    ogs_assert(udm_ue);
+    ogs_assert(stream);
+    ogs_assert(recvmsg);
+
+    if (recvmsg->res_status != OGS_SBI_HTTP_STATUS_OK ||
+            !recvmsg->MbsSubscriptionData) {
+        int status = recvmsg->res_status == OGS_SBI_HTTP_STATUS_NOT_FOUND ?
+            OGS_SBI_HTTP_STATUS_NOT_FOUND :
+            OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+
+        ogs_error("[%s] No MbsSubscriptionData [%d]",
+                udm_ue->supi, recvmsg->res_status);
+        ogs_assert(true ==
+            ogs_sbi_server_send_error(stream, status, NULL,
+                "No MbsSubscriptionData", udm_ue->supi,
+                status == OGS_SBI_HTTP_STATUS_NOT_FOUND ?
+                    "USER_NOT_FOUND" : "SYSTEM_FAILURE"));
+        return false;
+    }
+
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    sendmsg.MbsSubscriptionData = recvmsg->MbsSubscriptionData;
+
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 
     return true;
 }

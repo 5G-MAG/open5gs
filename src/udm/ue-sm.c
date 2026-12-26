@@ -233,10 +233,18 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                 CASE(OGS_SBI_RESOURCE_NAME_AM_DATA)
                 CASE(OGS_SBI_RESOURCE_NAME_SMF_SELECT_DATA)
                 CASE(OGS_SBI_RESOURCE_NAME_SM_DATA)
-                CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
                     r = udm_ue_sbi_discover_and_send(
                             OpenAPI_service_name_nudr_dr, NULL,
                             udm_nudr_dr_build_query_subscription_provisioned,
+                            udm_ue, stream, UDM_SBI_NO_STATE, message);
+                    ogs_expect(r == OGS_OK);
+                    ogs_assert(r != OGS_ERROR);
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                    r = udm_ue_sbi_discover_and_send(
+                            OpenAPI_service_name_nudr_dr, NULL,
+                            udm_nudr_dr_build_query_mbs_data,
                             udm_ue, stream, UDM_SBI_NO_STATE, message);
                     ogs_expect(r == OGS_OK);
                     ogs_assert(r != OGS_ERROR);
@@ -356,6 +364,10 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                 CASE(OGS_SBI_RESOURCE_NAME_CONTEXT_DATA)
                     udm_nudr_dr_handle_subscription_context(
                             udm_ue, stream, message);
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_5MBS_DATA)
+                    udm_nudr_dr_handle_mbs_data(udm_ue, stream, message);
                     break;
 
                 DEFAULT

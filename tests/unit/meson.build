@@ -248,13 +248,6 @@ nas_bitrate_unit_exe = executable('nas-bitrate',
 
 test('nas-bitrate', nas_bitrate_unit_exe, is_parallel : false, suite: 'unit')
 
-dbi_mbs_unit_exe = executable('dbi-mbs',
-    sources : files('dbi-mbs-test.c'),
-    c_args : testunit_core_cc_flags,
-    dependencies : libdbi_dep)
-
-test('dbi-mbs', dbi_mbs_unit_exe, is_parallel : false, suite: 'unit')
-
 dbi_document_unit_exe = executable('dbi-document',
     sources : files('dbi-document-test.c'),
     c_args : testunit_core_cc_flags,
@@ -295,3 +288,18 @@ pcf_mbs_unit_exe = executable('pcf-mbs',
     dependencies : libpcf_dep)
 
 test('pcf-mbs', pcf_mbs_unit_exe, is_parallel : false, suite: 'unit')
+
+udr_mbs_unit_exe = executable('udr-mbs',
+    sources : files('udr-mbs-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_discover_and_send',
+                 '-Wl,--wrap=ogs_dbi_subscription_data',
+                 '-Wl,--wrap=ogs_dbi_document_find',
+                 '-Wl,--wrap=ogs_dbi_document_insert',
+                 '-Wl,--wrap=ogs_dbi_document_update',
+                 '-Wl,--wrap=ogs_dbi_document_delete'],
+    dependencies : libudr_dep)
+
+test('udr-mbs', udr_mbs_unit_exe, is_parallel : false, suite: 'unit')
