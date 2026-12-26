@@ -206,6 +206,7 @@
 #include "sbi/client.h"
 #include "sbi/redirect.h"
 #include "sbi/context.h"
+#include "sbi/json-body.h"
 
 #include "sbi/nf-sm.h"
 

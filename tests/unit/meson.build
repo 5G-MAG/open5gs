@@ -1274,3 +1274,9 @@ subdir('general-rows-4-mc')
 
 # Unit tests whose names carry the ids of the requirement rows they prove (the o5gs core gap lane, multicast part)
 subdir('gapl-core-rows-mc')
+sbi_json_body_unit_exe = executable('sbi-json-body',
+    sources : files('sbi-json-body-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : libsbi_dep)
+
+test('sbi-json-body', sbi_json_body_unit_exe, is_parallel : false, suite: 'unit')
