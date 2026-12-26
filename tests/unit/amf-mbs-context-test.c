@@ -1755,7 +1755,7 @@ static ogs_sbi_stream_common_t bc_streams[8];       /* the stream of request n h
 static struct {
     int status;                                     /* 0 while the request is not answered */
     char operation_status[32];
-    char ref[64];                                   /* the mbsContextRef of the Location header */
+    char ref[100];                                  /* the mbsContextRef of the Location header */
     char nid[OGS_NID_STRLEN+1];
 } bc_reply[8];
 
@@ -2712,6 +2712,79 @@ static void test_session_of_an_snpn(void)
     amf_gnb_remove(a);
 }
 
+/* TS 23.527 V19.5.0 clause 8.3.2.4: "the MB-SMF may reselect an alternative AMF by sending a
+ * Namf_MBSBroadcast_ContextUpdate Request message with an indication that the alternative AMF needs not trigger any NGAP
+ * message to deliver the N2 container". The context of the failed AMF, that of this process before it forgets it, goes on here:
+ * it can be updated, restored in a node that restarts and released. */
+static void test_context_of_a_failed_amf_is_taken_over(void)
+{
+    static const char *const nids[] = { "", "123456789ab" };
+    amf_gnb_t *a = add_serving_gnb(0x100, 1001, 1);
+    amf_mbs_context_t *ctx;
+    char ref[100], bad[110];
+    int i;
+
+    for (i = 0; i < (int)OGS_ARRAY_SIZE(nids); i++) {
+        bc_nid = nids[i];
+        bc_start();
+        bc_request(0, OGS_SBI_HTTP_METHOD_POST, NULL, NULL, BC_AREAS(BC_AREA_ITEM("7", "000001")));
+        bc_answer(a, BC_SETUP_RESPONSE);
+        CHECK(bc_reply[0].status == OGS_SBI_HTTP_STATUS_CREATED);
+        ogs_cpystrn(ref, bc_reply[0].ref, sizeof(ref));
+        remove_broadcast_contexts();
+
+        /* what is missing: the indication, the service area, a reference that tells the session */
+        num_bc_sent = 0;
+        CHECK(bc_request(1, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+                    BC_AREAS(BC_AREA_ITEM("7", "000001"))) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+        CHECK(bc_request(2, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+                    "\"noNgapSignallingInd\":true") == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+        snprintf(bad, sizeof(bad), "%s-1", ref);
+        CHECK(bc_request(3, OGS_SBI_HTTP_METHOD_POST, bad, OGS_SBI_RESOURCE_NAME_UPDATE,
+                    "\"noNgapSignallingInd\":true," BC_AREAS(BC_AREA_ITEM("7", "000001"))) ==
+                OGS_SBI_HTTP_STATUS_NOT_FOUND);
+        CHECK(bc_request(4, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+                    "\"noNgapSignallingInd\":true," BC_AREAS("")) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+        CHECK(ogs_list_empty(&amf_self()->amf_mbs_context_list));
+
+        CHECK(bc_request(5, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+                    "\"noNgapSignallingInd\":true,\"notifyUri\":\"http://127.0.0.31:9999/notify\","
+                    BC_AREAS(BC_AREA_ITEM("7", "000001"))) == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+        CHECK(num_bc_sent == 0);
+        ctx = amf_mbs_context_find_by_ref(ref);
+        CHECK(ctx && strcmp(ctx->tmgi.mbs_service_id, "000001") == 0 && strcmp(ctx->tmgi.nid, nids[i]) == 0 &&
+                ogs_plmn_id_mcc(&ctx->tmgi.plmn_id) == 999 && ogs_plmn_id_mnc(&ctx->tmgi.plmn_id) == 70);
+        CHECK(ctx && ctx->s_nssai.sst == 1 && ctx->s_nssai.sd.v == OGS_S_NSSAI_NO_SD_VALUE);
+        CHECK(ctx && ctx->notify_uri && strcmp(ctx->notify_uri, "http://127.0.0.31:9999/notify") == 0);
+
+        /* TS 23.527 V19.5.0 clause 8.3.2.4: "The AMF2 continues with the procedures as specified in clauses 8.3.2.2 and
+         * 8.3.2.3." */
+        amf_self()->mbs_restoration = AMF_MBS_RESTORATION_BY_AMF;
+        amf_namf_handle_mbs_broadcast_ng_setup(a);
+        amf_self()->mbs_restoration = AMF_MBS_RESTORATION_NONE;
+        CHECK(num_bc_sent == 1 && bc_was_sent_areas(a, NGAP_ProcedureCode_id_BroadcastSessionSetup, "7") &&
+                strcmp(bc_sent[0].nid, nids[i]) == 0);
+        bc_answer(a, BC_SETUP_RESPONSE);
+        remove_broadcast_contexts();
+
+        bc_start();
+        bc_request(0, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE,
+                "\"noNgapSignallingInd\":true," BC_AREAS(BC_AREA_ITEM("7", "000001")));
+        bc_request(1, OGS_SBI_HTTP_METHOD_POST, ref, OGS_SBI_RESOURCE_NAME_UPDATE, "");
+        CHECK(num_bc_sent == 1 && bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionModification));
+        bc_answer(a, BC_MODIFICATION_RESPONSE);
+        CHECK(bc_reply[1].status == OGS_SBI_HTTP_STATUS_OK);
+        bc_request(2, OGS_SBI_HTTP_METHOD_DELETE, ref, NULL, NULL);
+        CHECK(bc_was_sent(a, NGAP_ProcedureCode_id_BroadcastSessionRelease));
+        bc_answer(a, BC_RELEASE_RESPONSE);
+        CHECK(bc_reply[2].status == OGS_SBI_HTTP_STATUS_NO_CONTENT && ogs_list_empty(&amf_self()->amf_mbs_context_list));
+    }
+
+    bc_nid = "";
+    bc_recording = false;
+    amf_gnb_remove(a);
+}
+
 /* A ContextCreate with the Area Session IDs of two contexts, or for the session as a whole, replaces both */
 static void test_context_create_replaces_every_context_with_its_areas(void)
 {
@@ -3188,6 +3261,7 @@ int main(void)
     test_late_setup_response_is_not_the_answer_to_the_release();
     test_contexts_of_a_location_dependent_session();
     test_session_of_an_snpn();
+    test_context_of_a_failed_amf_is_taken_over();
     test_context_create_replaces_every_context_with_its_areas();
     test_node_asks_for_the_release_of_every_context();
     test_node_leaves_one_of_the_contexts();

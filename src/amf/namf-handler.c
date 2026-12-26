@@ -2828,6 +2828,7 @@ int amf_namf_handle_mbs_broadcast_context_create(
     ogs_list_t replaced_gnb_list;               /* the nodes of the contexts that this one replaces */
     amf_mbs_update_plan_t replaced;
     amf_mbs_context_t *other = NULL, *next = NULL;
+    ogs_s_nssai_t s_nssai;
 
     ogs_assert(stream);
     ogs_assert(recvmsg);
@@ -3002,8 +3003,10 @@ int amf_namf_handle_mbs_broadcast_context_create(
         // Store the requested S-NSSAI and MBS Service Area, both validated as present just above, so
         // ngap_build_broadcast_session_setup_request() can send what was actually asked for rather than
         // hardcoded values.
-    mbs_context->s_nssai.sst = ContextCreateReqData->snssai->sst;
-    mbs_context->s_nssai.sd = ogs_s_nssai_sd_from_string(ContextCreateReqData->snssai->sd);
+    memset(&s_nssai, 0, sizeof(s_nssai));
+    s_nssai.sst = ContextCreateReqData->snssai->sst;
+    s_nssai.sd = ogs_s_nssai_sd_from_string(ContextCreateReqData->snssai->sd);
+    amf_mbs_context_set_s_nssai(mbs_context, &s_nssai);
 
     if (ContextCreateReqData->mbs_service_area) {
         amf_namf_parse_mbs_service_area(&mbs_context->mbs_service_area, ContextCreateReqData->mbs_service_area);
@@ -3383,6 +3386,46 @@ static void amf_mbs_update_refused(amf_mbs_context_t *mbs_context)
     amf_mbs_context_keep_update(mbs_context);
 }
 
+/*
+ * TS 23.527 V19.5.0 clause 8.3.2.4: "the MB-SMF may reselect an alternative AMF by sending a
+ * Namf_MBSBroadcast_ContextUpdate Request message with an indication that the alternative AMF needs not trigger any NGAP
+ * message to deliver the N2 container". The context that the failed AMF had, from its mbsContextRef and the request.
+ * [Not implemented] Jaime (UPV): the other solution of the clause, an AMF that takes the contexts over by itself and tells the
+ * MB-SMF. It needs the AMFs of the set to share their contexts, and they share nothing.
+ */
+static amf_mbs_context_t *amf_mbs_context_of_a_failed_amf(
+        const char *mbs_context_ref, const OpenAPI_context_update_req_data_t *request)
+{
+    amf_mbs_context_t *mbs_context = NULL;
+
+    if (!request || !request->is_no_ngap_signalling_ind || !request->no_ngap_signalling_ind ||
+            !request->n2_mbs_sm_info || (!request->mbs_service_area && !request->mbs_service_area_info_list))
+        return NULL;
+
+    mbs_context = amf_mbs_context_take_over(mbs_context_ref);
+    if (!mbs_context)
+        return NULL;
+
+    mbs_context->operation = AMF_MBS_OPERATION_CREATE;
+    if (!request->notify_uri)
+        ogs_warn("MBS Broadcast [%s]: taken over without a notifyUri, the MB-SMF will be told nothing", mbs_context_ref);
+    return mbs_context;
+}
+
+/*
+ * The NG-RAN nodes that the context is taken over with.
+ * [Implementation-defined] Jaime (UPV): every node of the service area that is connected, as the failed AMF set the session up
+ * in them: a later update modifies it, and the release reaches them.
+ */
+static void amf_mbs_context_assume_gnbs(amf_mbs_context_t *mbs_context)
+{
+    amf_gnb_t *gnb = NULL;
+
+    ogs_list_for_each(&amf_self()->gnb_list, gnb)
+        if (amf_gnb_takes_mbs_session(gnb, mbs_context))
+            amf_mbs_context_involve_gnb(mbs_context, gnb);
+}
+
 /* Namf_MBSBroadcast_ContextUpdate (TS 29.518 V19.8.0 clause 5.6.2.3): POST on /mbs-contexts/{mbsContextRef}/update */
 int amf_namf_handle_mbs_broadcast_context_update(
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
@@ -3408,6 +3451,7 @@ int amf_namf_handle_mbs_broadcast_context_update(
     int requested = 0;
     uint32_t operation;
     bool send_failed = false;
+    bool taken_over = false;                    /* the context was that of another AMF until this request */
 
     int rv = OGS_OK;
     int gnb_rv = OGS_OK;
@@ -3429,6 +3473,10 @@ int amf_namf_handle_mbs_broadcast_context_update(
     }
 
     mbs_context = amf_mbs_context_find_by_ref(mbs_context_ref);
+    if (!mbs_context) {
+        mbs_context = amf_mbs_context_of_a_failed_amf(mbs_context_ref, recvmsg->ContextUpdateReqData);
+        taken_over = mbs_context != NULL;
+    }
     if (!mbs_context) {
         ogs_error("MBS Broadcast ContextUpdate: mbsContextRef[%s] not found", mbs_context_ref);
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
@@ -3609,6 +3657,10 @@ int amf_namf_handle_mbs_broadcast_context_update(
         ogs_sbi_response_t *response = NULL;
 
         amf_mbs_update_accept(mbs_context, &area_undo, n2mbssmbuf, ContextUpdateReqData->notify_uri);
+        if (taken_over) {
+            amf_mbs_context_assume_gnbs(mbs_context);
+            ogs_info("MBS Broadcast [%s]: the context of another AMF is taken over", mbs_context->mbs_context_ref);
+        }
         memset(&sendmsg, 0, sizeof(sendmsg));
         response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_NO_CONTENT);
         ogs_assert(response);
@@ -3747,6 +3799,8 @@ cleanup:
     if (new_area)
         ogs_mbs_service_area_free(new_area);
     amf_mbs_area_items_free(&new_items);
+    if (taken_over && rv != OGS_OK)
+        amf_mbs_context_remove(mbs_context);
     if (rv == OGS_OK)
         return true;
     else

@@ -4262,6 +4262,71 @@ amf_mbs_context_t *amf_mbs_context_create(ogs_tmgi_t *tmgi)
     return amf_mbs_context;
 }
 
+/*
+ * Sets the S-NSSAI of the session and has the mbsContextRef tell what identifies it: the PLMN ID, the MBS Service ID, the
+ * S-NSSAI and the NID.
+ * [Implementation-defined] Jaime (UPV): so that another AMF of the set can take the context over when this one fails, with
+ * amf_mbs_context_take_over(): the request that asks it to has the mbsContextRef and none of these (TS 29.518 V19.8.0 table
+ * 6.5.6.2.5-1).
+ */
+void amf_mbs_context_set_s_nssai(amf_mbs_context_t *amf_mbs_context, const ogs_s_nssai_t *s_nssai)
+{
+    const ogs_tmgi_t *tmgi = NULL;
+    char *ref = NULL;
+
+    ogs_assert(amf_mbs_context);
+    ogs_assert(s_nssai);
+
+    tmgi = &amf_mbs_context->tmgi;
+    amf_mbs_context->s_nssai = *s_nssai;
+
+    ref = ogs_msprintf("%s-%03d%0*d-%s-%02x%06x%s%s", amf_mbs_context->mbs_context_ref,
+            ogs_plmn_id_mcc(&tmgi->plmn_id), ogs_plmn_id_mnc_len(&tmgi->plmn_id), ogs_plmn_id_mnc(&tmgi->plmn_id),
+            tmgi->mbs_service_id, s_nssai->sst, s_nssai->sd.v, tmgi->nid[0] ? "-" : "", tmgi->nid);
+    ogs_assert(ref);
+    ogs_free(amf_mbs_context->mbs_context_ref);
+    amf_mbs_context->mbs_context_ref = ref;
+}
+
+/* A context with the mbsContextRef that another AMF of the set gave it, and the session that it tells, NULL when it tells
+ * none. The rest of the context is that of the request. */
+amf_mbs_context_t *amf_mbs_context_take_over(const char *mbs_context_ref)
+{
+    const size_t uuid_len = OGS_UUID_FORMATTED_LENGTH;
+    amf_mbs_context_t *amf_mbs_context = NULL;
+    char plmn_id[7], service_id[7], nid[OGS_NID_STRLEN+1] = "";
+    unsigned int sst, sd;
+    int mcc, mnc, len = 0, len_with_nid = 0;
+    ogs_tmgi_t tmgi;
+
+    ogs_assert(mbs_context_ref);
+
+    if (strlen(mbs_context_ref) <= uuid_len ||
+            sscanf(mbs_context_ref + uuid_len, "-%6[0-9]-%6[0-9A-Fa-f]-%2x%6x%n-%11[0-9A-Fa-f]%n",
+                plmn_id, service_id, &sst, &sd, &len, nid, &len_with_nid) < 4 ||
+            strlen(plmn_id) < 5 || strlen(service_id) != 6 || (nid[0] && strlen(nid) != OGS_NID_STRLEN) ||
+            mbs_context_ref[uuid_len + ogs_max(len, len_with_nid)])
+        return NULL;
+
+    sscanf(plmn_id, "%3d%3d", &mcc, &mnc);
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = service_id;
+    ogs_plmn_id_build(&tmgi.plmn_id, mcc, mnc, strlen(plmn_id) - 3);
+    ogs_cpystrn(tmgi.nid, nid, sizeof(tmgi.nid));
+
+    amf_mbs_context = amf_mbs_context_create(&tmgi);
+    if (!amf_mbs_context)
+        return NULL;
+
+    amf_mbs_context->s_nssai.sst = sst;
+    amf_mbs_context->s_nssai.sd.v = sd;
+    ogs_free(amf_mbs_context->mbs_context_ref);
+    amf_mbs_context->mbs_context_ref = ogs_strdup(mbs_context_ref);
+    ogs_assert(amf_mbs_context->mbs_context_ref);
+
+    return amf_mbs_context;
+}
+
 // Locates the context a DELETE addresses by its mbsContextRef
 // (/namf-mbs-bc/v1/mbs-contexts/{mbsContextRef}, TS 29.518 cl.5.6.2.4), so it can be released.
 amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref)

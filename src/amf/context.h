@@ -1617,6 +1617,8 @@ bool amf_is_same_mbs_session(const ogs_tmgi_t *a, const ogs_tmgi_t *b);
 void amf_copy_mbs_session_id(ogs_tmgi_t *to, const ogs_tmgi_t *from);
 
 amf_mbs_context_t *amf_mbs_context_create(ogs_tmgi_t *tmgi);
+void amf_mbs_context_set_s_nssai(amf_mbs_context_t *amf_mbs_context, const ogs_s_nssai_t *s_nssai);
+amf_mbs_context_t *amf_mbs_context_take_over(const char *mbs_context_ref);
 amf_mbs_context_t *amf_mbs_context_find_by_ref(const char *mbs_context_ref);
 amf_mbs_context_t *amf_mbs_context_find_by_tmgi(const ogs_tmgi_t *tmgi);
 amf_mbs_context_t *amf_mbs_context_find_next_by_tmgi(const ogs_tmgi_t *tmgi, amf_mbs_context_t *amf_mbs_context);
