@@ -18,6 +18,7 @@
  */
 
 #include "ogs-nas-eps.h"
+#include "ogs-nas-5gs.h"
 #include "core/abts.h"
 
 static void ogs_nas_eps_message_test1(abts_case *tc, void *data)
@@ -479,6 +480,29 @@ static void ogs_nas_eps_message_test9(abts_case *tc, void *data)
     ogs_log_install_domain(&__ogs_nas_domain, "nas", OGS_LOG_ERROR);
 }
 
+/* TS 24.501 V19.8.0 table 9.11.3.105.1: the MBSRAI is in the bits 1 and 2 of octet 3, and the HPASE in the bit 3 */
+static void ogs_nas_5gs_feature_authorization_indication_test(abts_case *tc, void *data)
+{
+    ogs_nas_feature_authorization_indication_t indication;
+    ogs_pkbuf_t *pkbuf = ogs_pkbuf_alloc(NULL, 16);
+
+    ogs_assert(pkbuf);
+    ogs_pkbuf_put(pkbuf, 6);
+    memset(&indication, 0, sizeof(indication));
+    indication.length = 1;
+    indication.mbsrai = OGS_NAS_MBSR_AUTHORIZED;
+    ABTS_INT_EQUAL(tc, 2, ogs_nas_5gs_encode_feature_authorization_indication(pkbuf, &indication));
+    indication.mbsrai = OGS_NAS_MBSR_NOT_AUTHORIZED;
+    ABTS_INT_EQUAL(tc, 2, ogs_nas_5gs_encode_feature_authorization_indication(pkbuf, &indication));
+    indication.mbsrai = 0;
+    indication.hpase = 1;
+    ABTS_INT_EQUAL(tc, 2, ogs_nas_5gs_encode_feature_authorization_indication(pkbuf, &indication));
+
+    ogs_pkbuf_push(pkbuf, 6);
+    ABTS_TRUE(tc, memcmp(pkbuf->data, "\x01\x02\x01\x01\x01\x04", 6) == 0);
+    ogs_pkbuf_free(pkbuf);
+}
+
 abts_suite *test_nas_message(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -496,6 +520,7 @@ abts_suite *test_nas_message(abts_suite *suite)
     abts_run_test(suite, ogs_nas_eps_message_test7, NULL);
     abts_run_test(suite, ogs_nas_eps_message_test8, NULL);
     abts_run_test(suite, ogs_nas_eps_message_test9, NULL);
+    abts_run_test(suite, ogs_nas_5gs_feature_authorization_indication_test, NULL);
 
     return suite;
 }

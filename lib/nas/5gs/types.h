@@ -889,11 +889,13 @@ ED2(uint8_t spare:7;,
 
 /* 9.11.3.105 Feature authorization indication
  * O TLV 3-257 */
+#define OGS_NAS_MBSR_NOT_AUTHORIZED                             1
+#define OGS_NAS_MBSR_AUTHORIZED                                 2
 typedef struct ogs_nas_feature_authorization_indication_s {
     uint8_t length;
 ED3(uint8_t spare:5;,
     uint8_t hpase:1;,
-    uint8_t mbsrai:1;)
+    uint8_t mbsrai:2;)
 } __attribute__ ((packed)) ogs_nas_feature_authorization_indication_t;
 
 /* 9.11.3.106 Payload container information
