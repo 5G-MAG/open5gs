@@ -278,3 +278,13 @@ bsf_mbs_unit_exe = executable('bsf-mbs',
     dependencies : libbsf_dep)
 
 test('bsf-mbs', bsf_mbs_unit_exe, is_parallel : false, suite: 'unit')
+
+pcf_mbs_unit_exe = executable('pcf-mbs',
+    sources : files('pcf-mbs-test.c'),
+    include_directories : include_directories('../../src/pcf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_discover_and_send'],
+    dependencies : libpcf_dep)
+
+test('pcf-mbs', pcf_mbs_unit_exe, is_parallel : false, suite: 'unit')

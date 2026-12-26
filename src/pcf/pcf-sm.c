@@ -20,6 +20,7 @@
 #include "sbi-path.h"
 #include "nnrf-handler.h"
 #include "bdt.h"
+#include "mbs-policy.h"
 
 void pcf_state_initial(ogs_fsm_t *s, pcf_event_t *e)
 {
@@ -293,6 +294,14 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             }
             break;
 
+        case OpenAPI_service_name_npcf_mbspolicycontrol:
+            pcf_npcf_mbspolicycontrol_handle(stream, &message, request->http.content);
+            break;
+
+        case OpenAPI_service_name_npcf_mbspolicyauth:
+            pcf_npcf_mbspolicyauthorization_handle(stream, &message, request->http.content);
+            break;
+
         case OpenAPI_service_name_npcf_bdtpolicycontrol:
             pcf_npcf_bdtpolicycontrol_handle(stream, &message, request->http.content);
             break;
@@ -380,6 +389,18 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
 
         if (strcmp(message.h.api.version, OGS_SBI_API_V1) != 0) {
             ogs_error("Not supported version [%s]", message.h.api.version);
+            ogs_sbi_message_free(&message);
+            ogs_sbi_response_free(response);
+            break;
+        }
+
+        if ((message.h.resource.component[0] && !strcmp(message.h.resource.component[0], OGS_SBI_RESOURCE_NAME_PCF_MBS_BINDINGS)) ||
+            (message.h.resource.component[1] && !strcmp(message.h.resource.component[1], OGS_SBI_RESOURCE_NAME_MBS_SESSION_POL_DATA))) {
+            sbi_xact = ogs_sbi_xact_find_by_id(OGS_POINTER_TO_UINT(e->h.sbi.data));
+            if (sbi_xact)
+                pcf_mbs_policy_handle_response(sbi_xact, &message, response->http.content);
+            else
+                ogs_error("SBI transaction has already been removed [%d]", (int)OGS_POINTER_TO_UINT(e->h.sbi.data));
             ogs_sbi_message_free(&message);
             ogs_sbi_response_free(response);
             break;
@@ -786,6 +807,11 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             sbi_object = sbi_xact->sbi_object;
             ogs_assert(sbi_object);
 
+            if (sbi_object->type == OGS_SBI_OBJ_MBS_POLICY_TYPE) {
+                pcf_mbs_policy_handle_no_response(sbi_xact);
+                break;
+            }
+
             ogs_assert(sbi_xact->assoc_stream_id >= OGS_MIN_POOL_ID &&
                     sbi_xact->assoc_stream_id <= OGS_MAX_POOL_ID);
             stream = ogs_sbi_stream_find_by_id(sbi_xact->assoc_stream_id);
@@ -848,6 +874,10 @@ void pcf_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             ogs_error("Unknown timer[%s:%d]",
                     ogs_timer_get_name(e->h.timer_id), e->h.timer_id);
         }
+        break;
+
+    case PCF_EVENT_MBS_CLIENT_TIMEOUT:
+        pcf_mbs_policy_handle_timeout(e->mbs_client_id);
         break;
 
     default:

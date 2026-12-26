@@ -21,6 +21,7 @@
 #include "sbi-path.h"
 #include "npcf-handler.h"
 #include "bdt.h"
+#include "mbs-policy.h"
 #include "mbs-qos.h"
 
 static pcf_context_t self;
@@ -103,6 +104,7 @@ void pcf_context_final(void)
 
     pcf_qos_profile_clear();
     pcf_bdt_final();
+    pcf_mbs_policy_final();
     pcf_mbs_config_final();
 
     ogs_assert(self.supi_am_hash);

@@ -19,6 +19,7 @@
 
 #include "sbi-path.h"
 #include "nnrf-handler.h"
+#include "mbs-policy.h"
 
 void pcf_nnrf_handle_nf_discover(
         ogs_sbi_xact_t *xact, ogs_sbi_message_t *recvmsg)
@@ -76,6 +77,8 @@ void pcf_nnrf_handle_nf_discover(
         ogs_assert(sess);
         pcf_ue_sm = pcf_ue_sm_find_by_id(sess->pcf_ue_sm_id);
         ogs_assert(pcf_ue_sm);
+    } else if (sbi_object->type == OGS_SBI_OBJ_MBS_POLICY_TYPE) {
+        ogs_debug("(NF discover) MBS session [%s]", OpenAPI_service_name_ToString(service_name));
     } else {
         ogs_fatal("(NF discover) Not implemented [%s:%d]",
             OpenAPI_service_name_ToString(service_name), sbi_object->type);
@@ -86,6 +89,11 @@ void pcf_nnrf_handle_nf_discover(
 
     nf_instance = ogs_sbi_nf_instance_find_by_discovery_param(
                     target_nf_type, requester_nf_type, discovery_option);
+    if (!nf_instance && sbi_object->type == OGS_SBI_OBJ_MBS_POLICY_TYPE) {
+        ogs_error("(NF discover) No [%s] for an MBS session", OpenAPI_service_name_ToString(service_name));
+        pcf_mbs_policy_handle_no_response(xact);
+        return;
+    }
     if (!nf_instance) {
         ogs_error("[%s:%s:%d] (NF discover) No [%s:%s]",
                     pcf_ue_am ? pcf_ue_am->supi : "Unknown",

@@ -24,6 +24,7 @@ libpcf_sources = files('''
     npcf-handler.c
     bdt.c
     mbs-qos.c
+    mbs-policy.c
 
     nudr-build.c
     nudr-handler.c

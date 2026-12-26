@@ -31,6 +31,14 @@ typedef struct pcf_ue_sm_s pcf_ue_sm_t;
 typedef struct pcf_sess_s pcf_sess_t;
 typedef struct pcf_app_s pcf_app_t;
 
+typedef enum {
+    PCF_EVENT_BASE = OGS_MAX_NUM_OF_PROTO_EVENT,
+
+    PCF_EVENT_MBS_CLIENT_TIMEOUT,
+
+    MAX_NUM_OF_PCF_EVENT,
+} pcf_event_e;
+
 typedef struct pcf_event_s {
     ogs_event_t h;
 
@@ -38,6 +46,7 @@ typedef struct pcf_event_s {
     ogs_pool_id_t pcf_ue_sm_id;
     ogs_pool_id_t sess_id;
     pcf_app_t *app;
+    ogs_pool_id_t mbs_client_id;
 } pcf_event_t;
 
 OGS_STATIC_ASSERT(OGS_EVENT_SIZE >= sizeof(pcf_event_t));
