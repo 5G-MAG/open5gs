@@ -535,7 +535,9 @@ static void _gtpv1_u_recv_cb(short when, ogs_socket_t fd, void *data)
         ogs_pfcp_far_t *far = NULL;
 
         far = ogs_pfcp_far_find_by_gtpu_error_indication(pkbuf);
-        if (far) {
+        if (!far && upf_mbs_take_error_indication(pkbuf) > 0) {
+            /* Nothing: the tunnel is of an MBS session */
+        } else if (far) {
             ogs_assert(true ==
                 ogs_pfcp_up_handle_error_indication(far, &report));
 

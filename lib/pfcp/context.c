@@ -1843,16 +1843,15 @@ void ogs_pfcp_far_f_teid_hash_set(ogs_pfcp_far_t *far)
             &far->hash.f_teid.key, far->hash.f_teid.len, far);
 }
 
-ogs_pfcp_far_t *ogs_pfcp_far_find_by_gtpu_error_indication(ogs_pkbuf_t *pkbuf)
+bool ogs_pfcp_parse_gtpu_error_indication(
+        ogs_pkbuf_t *pkbuf, uint32_t *teid, uint32_t *addr, uint16_t *len)
 {
-    ogs_pfcp_far_hash_f_teid_t hashkey;
-    int hashkey_len;
-
-    uint32_t teid;
-    uint16_t len;
     unsigned char *p = NULL;
 
     ogs_assert(pkbuf);
+    ogs_assert(teid);
+    ogs_assert(addr);
+    ogs_assert(len);
 
     p = pkbuf->data;
     ogs_assert(p);
@@ -1862,47 +1861,61 @@ ogs_pfcp_far_t *ogs_pfcp_far_find_by_gtpu_error_indication(ogs_pkbuf_t *pkbuf)
      *
      * Octet 1 : Type = 16 (Decimal)
      * Octet 2-5 : Tunnel Endpoint Identitifer Data I
-     */
-    if (*p != 16) {
-        ogs_error("Unknown Type [%d]", *p);
-        return NULL;
-    }
-    p += 1;
-
-    memcpy(&teid, p, 4);
-    teid = be32toh(teid);
-    p += 4;
-
-    /*
+     *
      * 8.4 GTP-U Peer Address
      *
      * Octet 1 : Type = 133 (Decimal)
      * Octet 2-3 : Length
      * Octet 4-n : IPv4 or IPv6 Address
      */
-    if (*p != 133) {
+    if (pkbuf->len < 8) {
+        ogs_error("Error Indication too short [%d]", pkbuf->len);
+        return false;
+    }
+    if (*p != 16) {
         ogs_error("Unknown Type [%d]", *p);
-        return NULL;
+        return false;
     }
     p += 1;
 
-    memcpy(&len, p, 2);
-    len = be16toh(len);
+    memcpy(teid, p, 4);
+    *teid = be32toh(*teid);
+    p += 4;
+
+    if (*p != 133) {
+        ogs_error("Unknown Type [%d]", *p);
+        return false;
+    }
+    p += 1;
+
+    memcpy(len, p, 2);
+    *len = be16toh(*len);
     p += 2;
 
-    if (len == OGS_IPV4_LEN) {
-    } else if (len == OGS_IPV6_LEN) {
-    } else {
-        ogs_error("Invalid Length [%d]", len);
-        return NULL;
+    if ((*len != OGS_IPV4_LEN && *len != OGS_IPV6_LEN) ||
+            pkbuf->len < 8 + *len) {
+        ogs_error("Invalid Length [%d]", *len);
+        return false;
     }
+    memcpy(addr, p, *len);
 
-    hashkey.teid = teid;
-    memcpy(hashkey.addr, p, len);
-    hashkey_len = 4 + len;
+    return true;
+}
+
+ogs_pfcp_far_t *ogs_pfcp_far_find_by_gtpu_error_indication(ogs_pkbuf_t *pkbuf)
+{
+    ogs_pfcp_far_hash_f_teid_t hashkey;
+    uint16_t len;
+
+    ogs_assert(pkbuf);
+
+    memset(&hashkey, 0, sizeof(hashkey));
+    if (!ogs_pfcp_parse_gtpu_error_indication(
+                pkbuf, &hashkey.teid, hashkey.addr, &len))
+        return NULL;
 
     return (ogs_pfcp_far_t *)ogs_hash_get(
-            self.far_f_teid_hash, &hashkey, hashkey_len);
+            self.far_f_teid_hash, &hashkey, 4 + len);
 }
 
 ogs_pfcp_far_t *ogs_pfcp_far_find_by_pfcp_session_report(

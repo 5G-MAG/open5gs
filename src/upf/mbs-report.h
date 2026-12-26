@@ -28,6 +28,10 @@ void upf_mbs_report_handle_dl_data(uint64_t seid, uint16_t pdr_id, uint8_t qfi);
 /* From the data path (poll thread): the first packet of the PDR was buffered by a FAR that notifies the CP function */
 void upf_mbs_report_dl_data_event(upf_mbs_sess_t *mbs_sess, uint16_t pdr_id, uint8_t qfi);
 
+/* A GTP-U Error Indication (after its header): the N3mb and N19mb DL F-TEIDs that it is about are reported to the MB-SMF.
+ * Returns the number of MBS sessions that send data to one. */
+int upf_mbs_take_error_indication(ogs_pkbuf_t *pkbuf);
+
 #ifdef __cplusplus
 }
 #endif

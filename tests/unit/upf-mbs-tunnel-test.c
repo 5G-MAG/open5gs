@@ -15,6 +15,7 @@
 #include "ogs-gtp.h"
 #include "context.h"
 #include "n4mb-handler.h"
+#include "mbs-report.h"
 
 static int g_checks = 0;
 static int g_failures = 0;
@@ -338,6 +339,84 @@ static void test_mbs_maximum_bitrate_window(void)
     CHECK(passed == (125000 + 250000 % 1400) / 1400);
 }
 
+/* TS 29.244 V19.6.0 clause 5.10: the DL tunnel that a GTP-U Error Indication is about is found among those of the MBS sessions,
+ * by its TEID and its address */
+static void test_error_indication(void)
+{
+    static const uint8_t message[] = { 16, 0, 0, 0, 0x11, 133, 0, 4, 10, 20, 30, 40 };
+    static const uint8_t other_teid[] = { 16, 0, 0, 0, 0x12, 133, 0, 4, 10, 20, 30, 40 };
+    static const uint8_t other_addr[] = { 16, 0, 0, 0, 0x11, 133, 0, 4, 10, 20, 30, 41 };
+    static const struct {
+        const uint8_t *data;
+        size_t len;
+        int sessions;
+    } cases[] = {
+        { message, sizeof(message) - 2, 0 }, { other_teid, sizeof(other_teid), 0 }, { other_addr, sizeof(other_addr), 0 },
+        { message, sizeof(message), 1 }, { message, sizeof(message), 1 },
+    };
+    upf_mbs_sess_t mbs_sess;
+    ogs_pfcp_far_t far;
+    ogs_pfcp_node_t node;
+    ogs_pfcp_mbs_unicast_t *mu = NULL;
+    ogs_pfcp_xact_t *xact = NULL;
+    size_t i;
+
+    memset(&mbs_sess, 0, sizeof(mbs_sess));
+    memset(&far, 0, sizeof(far));
+    memset(&node, 0, sizeof(node));
+    ogs_list_init(&node.local_list);
+    ogs_list_init(&node.remote_list);
+    ogs_list_init(&far.mbs_unicast_list);
+    ogs_list_init(&mbs_sess.pfcp.far_list);
+    ogs_list_add(&mbs_sess.pfcp.far_list, &far);
+    mbs_sess.pfcp_node = &node;
+    mu = ogs_pfcp_mbs_unicast_add(&far, 1);
+    mu->outer_header_creation.gtpu4 = 1;
+    mu->outer_header_creation.teid = 0x11;
+    mu->outer_header_creation.addr = inet_addr("10.20.30.40");
+    ogs_list_add(&upf_self()->upf_mbs_sess_list, &mbs_sess);
+
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        ogs_pkbuf_t *pkbuf = ogs_pkbuf_alloc(NULL, sizeof(message));
+
+        ogs_pkbuf_put_data(pkbuf, cases[i].data, sizeof(message));
+        ogs_pkbuf_trim(pkbuf, cases[i].len);
+        CHECK(upf_mbs_take_error_indication(pkbuf) == cases[i].sessions);
+        ogs_pkbuf_free(pkbuf);
+        /* one report, for the first message about the tunnel */
+        CHECK(ogs_list_count(&node.local_list) == (cases[i].sessions ? 1 : 0));
+    }
+
+    xact = ogs_list_first(&node.local_list);
+    CHECK(xact != NULL);
+    if (xact) {
+        ogs_pfcp_message_t *report = ogs_pfcp_parse_msg(xact->seq[0].pkbuf);
+        ogs_pfcp_report_type_t type;
+        static const uint8_t f_teid[] = { 0x01, 0, 0, 0, 0x11, 10, 20, 30, 40 };
+
+        CHECK(report && report->h.type == OGS_PFCP_SESSION_REPORT_REQUEST_TYPE);
+        if (report) {
+            ogs_pfcp_session_report_request_t *req = &report->pfcp_session_report_request;
+
+            type.value = req->report_type.u8;
+            CHECK(type.error_indication_report && !type.downlink_data_report);
+            CHECK(req->error_indication_report.remote_f_teid.len == sizeof(f_teid) &&
+                    memcmp(req->error_indication_report.remote_f_teid.data, f_teid, sizeof(f_teid)) == 0);
+            ogs_pfcp_message_free(report);
+        }
+    }
+
+    ogs_list_remove(&upf_self()->upf_mbs_sess_list, &mbs_sess);
+    ogs_pfcp_mbs_unicast_remove_all(&far);
+    ogs_pfcp_xact_delete_all(&node);
+}
+
+/* Nothing is sent: the report stays in its transaction */
+int ogs_pfcp_sendto(ogs_pfcp_node_t *node, ogs_pkbuf_t *pkbuf)
+{
+    return OGS_OK;
+}
+
 int main(void)
 {
     ogs_core_initialize();
@@ -349,6 +428,15 @@ int main(void)
     test_far_drop();
     test_mbs_maximum_bitrate_window();
     test_gate_status();
+    ogs_log_install_domain(&__ogs_pfcp_domain, "pfcp", ogs_core()->log.level);
+    ogs_app_context_init();
+    ogs_app()->pool.xact = 8;
+    ogs_app()->timer_mgr = ogs_timer_mgr_create(16);
+    ogs_local_conf()->time.message.pfcp.t1_response_duration = ogs_time_from_sec(3);
+    ogs_local_conf()->time.message.pfcp.t1_holding_duration = ogs_time_from_sec(9);
+    ogs_pfcp_xact_init();
+    test_error_indication();
+    ogs_pfcp_xact_final();
     test_transport_level_marking(AF_INET);
     test_transport_level_marking(AF_INET6);
     printf("%d checks, %d failed\n", g_checks, g_failures);

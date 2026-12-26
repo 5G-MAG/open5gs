@@ -277,6 +277,7 @@ typedef struct ogs_pfcp_mbs_unicast_s {
     uint8_t                 tos;
     uint8_t                 tos_mask;
     void                    *gnode;
+    bool                    error_reported;         /* the CP function was told of an Error Indication of the peer */
 } ogs_pfcp_mbs_unicast_t;
 
 typedef struct ogs_pfcp_far_s {
@@ -594,6 +595,10 @@ ogs_pfcp_far_t *ogs_pfcp_far_find_or_add(
         ogs_pfcp_sess_t *sess, ogs_pfcp_far_id_t id);
 
 void ogs_pfcp_far_f_teid_hash_set(ogs_pfcp_far_t *far);
+/* The TEID and the address (network byte order, 4 or 16 octets in \p addr, their number in \p len) that a GTP-U Error
+ * Indication is about. Returns false for a message without them. */
+bool ogs_pfcp_parse_gtpu_error_indication(
+        ogs_pkbuf_t *pkbuf, uint32_t *teid, uint32_t *addr, uint16_t *len);
 ogs_pfcp_far_t *ogs_pfcp_far_find_by_gtpu_error_indication(
         ogs_pkbuf_t *pkbuf);
 ogs_pfcp_far_t *ogs_pfcp_far_find_by_pfcp_session_report(
