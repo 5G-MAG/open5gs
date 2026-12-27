@@ -20,6 +20,10 @@
 #include "ogs-core.h"
 #include "core/abts.h"
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 typedef struct {
     char m1;
     int m2;
@@ -228,6 +232,28 @@ static void test3_func(abts_case *tc, void *data)
     ogs_pool_final(&testpool);
 }
 
+static OGS_POOL(sumpool, testnode_t);
+static OGS_POOL(sumpool2, testnode_t);
+
+/* The size of a pool is an expression */
+static void test4_func(abts_case *tc, void *data)
+{
+    int n = 60, more = 4;
+
+    ogs_pool_init(&sumpool, n + more);
+    ABTS_INT_EQUAL(tc, 64, ogs_pool_size(&sumpool));
+#ifdef __GLIBC__
+    ABTS_TRUE(tc, malloc_usable_size(sumpool.array) >= 64 * sizeof(testnode_t));
+    ABTS_TRUE(tc, malloc_usable_size(sumpool.free) >= 64 * sizeof(testnode_t *));
+#endif
+    ogs_pool_final(&sumpool);
+
+    ogs_pool_create(&sumpool2, n + more);
+    ABTS_INT_EQUAL(tc, 64, ogs_pool_size(&sumpool2));
+    ABTS_TRUE(tc, talloc_get_size(sumpool2.array) == 64 * sizeof(testnode_t));
+    ogs_pool_destroy(&sumpool2);
+}
+
 abts_suite *test_pool(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
@@ -235,6 +261,7 @@ abts_suite *test_pool(abts_suite *suite)
     abts_run_test(suite, test1_func, NULL);
     abts_run_test(suite, test2_func, NULL);
     abts_run_test(suite, test3_func, NULL);
+    abts_run_test(suite, test4_func, NULL);
 
     return suite;
 }
