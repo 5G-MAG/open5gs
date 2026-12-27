@@ -446,12 +446,12 @@ static const char *check_subscription(OpenAPI_context_status_subscription_t *dat
 {
     *cause = "OPTIONAL_IE_INCORRECT";
     if (data->expiry_time && !smf_is_date_time(data->expiry_time))
-        return "[expiryTime] is not a date-time";
+        return "[subscription.expiryTime] is not a date-time";
     *cause = NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT;
     if (!events)
-        return "none of the events of [eventList] can be reported";
+        return "none of the events of [subscription.eventList] can be reported";
     if (!ogs_sbi_client_from_uri(data->notify_uri))
-        return "[notifyUri] is not a URI to notify";
+        return "[subscription.notifyUri] is not a URI to notify";
     return NULL;
 }
 
@@ -520,7 +520,8 @@ static void handle_subscribe(ogs_sbi_stream_t *stream, ogs_sbi_message_t *messag
     if (!data || !data->nfc_instance_id || !data->mbs_session_id || !data->notify_uri || !data->event_list ||
             data->event_list->count == 0) {
         send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message, "Bad Request",
-                "[nfcInstanceId], [mbsSessionId], [eventList] and [notifyUri] are mandatory",
+                "[subscription.nfcInstanceId], [subscription.mbsSessionId], [subscription.eventList] and "
+                "[subscription.notifyUri] are mandatory",
                 NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
         return;
     }

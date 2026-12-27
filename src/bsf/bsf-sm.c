@@ -239,7 +239,8 @@ void bsf_state_operational(ogs_fsm_t *s, bsf_event_t *e)
                                 ogs_sbi_server_send_error(stream,
                                     OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                                     &message, "No UE address in the query",
-                                    message.h.uri,
+                                    "No [ipv4Addr], [ipv6Prefix] nor "
+                                    "[macAddr48]",
                                     "MANDATORY_QUERY_PARAM_MISSING"));
                             goto cleanup;
                         }

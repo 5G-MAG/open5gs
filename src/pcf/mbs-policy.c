@@ -1104,17 +1104,17 @@ static bool check_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, c
     ogs_sbi_mbs_session_key_t key;
 
     if (!id) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_MISSING", "No mbsSessionId");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_MISSING", "No [mbsSessionId]");
         return false;
     }
     if (!ogs_sbi_mbs_session_key_parse(&key, id)) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_INCORRECT", "Invalid mbsSessionId");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_INCORRECT", "Invalid [mbsSessionId]");
         return false;
     }
     ogs_sbi_mbs_session_key_free(&key);
     if ((dnn && !cJSON_IsString(dnn)) || (features && !is_features(features)) || (serv_info && !cJSON_IsObject(serv_info)) ||
         (snssai && !ogs_sbi_json_is_integer(ogs_sbi_json_get(snssai, "sst"), 0, 255))) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid dnn, snssai, mbsServInfo or suppFeat");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid [dnn], [snssai], [mbsServInfo] or [suppFeat]");
         return false;
     }
     return true;
@@ -1167,7 +1167,7 @@ static void create_association(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recv
         cJSON_DeleteItemFromObjectCaseSensitive(body, "areaSessPolId");
     area = ogs_sbi_json_get(body, "areaSessPolId");
     if (area && !ogs_sbi_json_is_integer(area, 0, 65535)) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid areaSessPolId");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid [areaSessPolId]");
         cJSON_Delete(body);
         return;
     }
@@ -1242,7 +1242,7 @@ void pcf_npcf_mbspolicycontrol_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_
         if (!body)
             return;
         if (!check_update(body)) {
-            send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid mbsServInfo, mbsPcrts or mbsErrorReport");
+            send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid [mbsServInfo], [mbsPcrts] or [mbsErrorReport]");
             cJSON_Delete(body);
             return;
         }
@@ -1298,7 +1298,7 @@ void pcf_npcf_mbspolicyauthorization_handle(ogs_sbi_stream_t *stream, ogs_sbi_me
             return;
         patch = ogs_sbi_json_get(body, "mbsServInfo");
         if (patch && !cJSON_IsObject(patch)) {
-            send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid mbsServInfo");
+            send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid [mbsServInfo]");
             cJSON_Delete(body);
             return;
         }

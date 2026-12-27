@@ -141,14 +141,14 @@ static void register_binding(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvms
     memset(&key, 0, sizeof(key));
     recovery = ogs_sbi_json_get(body, "recoveryTime");
     if (!ogs_sbi_json_get(body, "mbsSessionId")) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_MISSING", "No mbsSessionId");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_MISSING", "No [mbsSessionId]");
     } else if (!ogs_sbi_json_get(body, "pcfFqdn") && !ogs_sbi_json_get(body, "pcfIpEndPoints")) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_MISSING", "Neither pcfFqdn nor pcfIpEndPoints");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_MISSING", "Neither [pcfFqdn] nor [pcfIpEndPoints]");
     } else if (!valid_pcf(body) ||
             (recovery && (!cJSON_IsString(recovery) || !ogs_sbi_time_from_string(&recovery_time, recovery->valuestring)))) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid PCF address, pcfId or recoveryTime");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid [pcfFqdn], [pcfIpEndPoints], [pcfId] or [recoveryTime]");
     } else if (!ogs_sbi_mbs_session_key_parse(&key, ogs_sbi_json_get(body, "mbsSessionId"))) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_INCORRECT", "Invalid mbsSessionId");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_IE_INCORRECT", "Invalid [mbsSessionId]");
     }
     if (!key.tmgi && !key.ssm) {
         cJSON_Delete(body);
@@ -204,14 +204,14 @@ static void discover_binding(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvms
     ogs_sbi_mbs_session_key_t key;
 
     if (!query) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_QUERY_PARAM_MISSING", "No mbs-session-id");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_QUERY_PARAM_MISSING", "No [mbs-session-id]");
         return;
     }
     id = cJSON_Parse(query);
     valid = ogs_sbi_mbs_session_key_parse(&key, id);
     cJSON_Delete(id);
     if (!valid) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_QUERY_PARAM_INCORRECT", "Invalid mbs-session-id");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_QUERY_PARAM_INCORRECT", "Invalid [mbs-session-id]");
         return;
     }
 
@@ -245,7 +245,7 @@ static void update_binding(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg,
     if (!body)
         return;
     if (!valid_pcf(body)) {
-        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid PCF address or pcfId");
+        send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "OPTIONAL_IE_INCORRECT", "Invalid [pcfFqdn], [pcfIpEndPoints] or [pcfId]");
         cJSON_Delete(body);
         return;
     }

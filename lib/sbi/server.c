@@ -298,11 +298,66 @@ bool ogs_sbi_server_send_problem(
     return true;
 }
 
+/*
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: “"invalidParams" attribute shall be
+ * included in the "ProblemDetails" data structure indicating unsupported,
+ * missing or incorrect IE(s) or query parameter(s) or 3gpp-Sbi-Discovery-*
+ * header(s).” They are the names in brackets of the detail, such as
+ * "no [mbsSession.serviceType]"; NULL for another cause or without names.
+ */
+static OpenAPI_list_t *build_invalid_params(
+        const char *cause, const char *detail)
+{
+    static const char *causes[] = {
+        "MANDATORY_IE_MISSING", "MANDATORY_IE_INCORRECT",
+        "OPTIONAL_IE_INCORRECT", "INVALID_QUERY_PARAM",
+        "MANDATORY_QUERY_PARAM_MISSING", "MANDATORY_QUERY_PARAM_INCORRECT",
+        "OPTIONAL_QUERY_PARAM_INCORRECT",
+    };
+    static const char *name_chars = "abcdefghijklmnopqrstuvwxyz"
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./";
+    OpenAPI_list_t *list = NULL;
+    const char *p = NULL;
+    bool is_query = false;
+    int i, len;
+
+    if (!cause || !detail)
+        return NULL;
+    for (i = 0; i < OGS_ARRAY_SIZE(causes) && strcmp(cause, causes[i]); i++) ;
+    if (i == OGS_ARRAY_SIZE(causes))
+        return NULL;
+    is_query = strstr(cause, "QUERY_PARAM") != NULL;
+
+    for (p = strchr(detail, '['); p; p = strchr(p + 1, '[')) {
+        OpenAPI_invalid_param_t *param = NULL;
+        char *name = NULL, *c = NULL;
+
+        len = strspn(p + 1, name_chars);
+        if (!len || p[1 + len] != ']')
+            continue;
+        name = ogs_msprintf("%s%.*s", is_query ? "query: " : "/", len, p + 1);
+        ogs_assert(name);
+        /* The attribute of a JSON body is a JSON Pointer */
+        for (c = name; !is_query && *c; c++)
+            if (*c == '.')
+                *c = '/';
+        param = OpenAPI_invalid_param_create(name, NULL);
+        ogs_assert(param);
+        if (!list) {
+            list = OpenAPI_list_create();
+            ogs_assert(list);
+        }
+        OpenAPI_list_add(list, param);
+    }
+    return list;
+}
+
 bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
         int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause)
 {
     OpenAPI_problem_details_t problem;
+    OpenAPI_lnode_t *node = NULL;
 
     ogs_assert(stream);
 
@@ -328,8 +383,13 @@ bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
     problem.title = (char*)title;
     problem.detail = (char*)detail;
     problem.cause = (char*)cause;
+    problem.invalid_params = build_invalid_params(cause, detail);
 
     ogs_sbi_server_send_problem(stream, &problem);
+
+    OpenAPI_list_for_each(problem.invalid_params, node)
+        OpenAPI_invalid_param_free(node->data);
+    OpenAPI_list_free(problem.invalid_params);
 
     if (problem.type)
         ogs_free(problem.type);

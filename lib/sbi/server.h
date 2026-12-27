@@ -187,6 +187,11 @@ bool ogs_sbi_server_send_rspmem_persistent(
         ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
 bool ogs_sbi_server_send_response(
         ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+/*
+ * With one of the causes of TS 29.500 V19.7.1 table 5.2.7.2-1 for wrong IEs or query
+ * parameters, the detail has their names in brackets, with a dot between the
+ * ones of the levels of the body: "no [mbsSession.serviceType]"
+ */
 bool ogs_sbi_server_send_error(ogs_sbi_stream_t *stream,
         int status, ogs_sbi_message_t *message,
         const char *title, const char *detail, const char *cause);

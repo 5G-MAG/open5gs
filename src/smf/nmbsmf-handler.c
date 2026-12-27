@@ -95,7 +95,7 @@ bool smf_nmbsmf_handle_tmgi_allocate(
         // Extracted from the OpenAPI spec, not the 3GPP TS
         // TmgiAllocate must be present, send error (400)
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            message, "Bad Request", "Requested TMGI Allocate failed, no TmgiAllocate",  NMBSMF_TMGI_MANDATORY_IE_MISSING);
+            message, "Bad Request", "Requested TMGI Allocate failed, no [tmgiNumber] nor [tmgiList]",  NMBSMF_TMGI_MANDATORY_IE_MISSING);
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -309,7 +309,7 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
                 // "required: true" on the parameter, contradicting its own governing table. The YAML is the defect.
         ogs_error("TMGI Deallocate: mandatory tmgi-list query parameter missing");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            message, "Bad Request", "Requested TMGI Deallocate failed, no tmgi-list",
+            message, "Bad Request", "Requested TMGI Deallocate failed, no [tmgi-list]",
             NMBSMF_TMGI_MANDATORY_QUERY_PARAM_MISSING);
         return false;
     }
@@ -317,7 +317,7 @@ bool smf_nmbsmf_handle_tmgi_deallocate(
     if (!tmgi_list->count) {
         ogs_error("TMGI Deallocate: the tmgi-list query parameter has no TMGI");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            message, "Bad Request", "Requested TMGI Deallocate failed, no TMGI in tmgi-list",
+            message, "Bad Request", "Requested TMGI Deallocate failed, no TMGI in [tmgi-list]",
             NMBSMF_TMGI_MANDATORY_QUERY_PARAM_INCORRECT);
         return false;
     }
@@ -801,7 +801,7 @@ bool smf_nmbsmf_handle_mbs_session_create(
         // Extracted from the OpenAPI spec, not the 3GPP TS
         // CreateReqData must be present, send error (400 + MANDATORY_IE_MISSING)
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-            message, "Bad Request", "Requested MBS Session Create failed, no CreateReqData", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
+            message, "Bad Request", "Requested MBS Session Create failed, no [mbsSession]", NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
         rv = OGS_ERROR;
         goto cleanup;
     }
@@ -2494,8 +2494,8 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
     if (!ContextUpdateReqData) {
         ogs_error("ContextUpdate: No ContextUpdateReqData");
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                message, "Bad Request", "Requested ContextUpdate failed, no ContextUpdateReqData",
-                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+                message, "Bad Request", "Requested ContextUpdate failed, no [nfcInstanceId] or [mbsSessionId] present",
+                NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
         return false;
     }
 
@@ -2504,7 +2504,7 @@ bool smf_nmbsmf_handle_mbs_session_context_update(
         ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
                 message, "Mandatory IE missing",
                 "Requested ContextUpdate failed, no [nfcInstanceId] or [mbsSessionId] present",
-                NMBSMF_MBSSESSION_MANDATORY_IE_INCORRECT);
+                NMBSMF_MBSSESSION_MANDATORY_IE_MISSING);
         return false;
     }
 

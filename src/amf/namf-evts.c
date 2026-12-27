@@ -184,17 +184,20 @@ void amf_namf_evts_handle_create(ogs_sbi_stream_t *stream, ogs_sbi_message_t *re
     if (!info || !info->event_list || !info->event_list->first || !info->event_notify_uri ||
             !info->notify_correlation_id || !info->nf_id) {
         send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                "No eventList, eventNotifyUri, notifyCorrelationId or nfId", NULL, "MANDATORY_IE_MISSING");
+                "Bad Request", "No [subscription.eventList], [subscription.eventNotifyUri], "
+                "[subscription.notifyCorrelationId] or [subscription.nfId]", "MANDATORY_IE_MISSING");
         return;
     }
     if (!target_is_valid(info)) {
         send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                "Not one target: a UE, a group or any UE", NULL, "MANDATORY_IE_INCORRECT");
+                "Not one target",
+                "Not one of [subscription.supi], [subscription.gpsi], [subscription.pei], [subscription.groupId] and "
+                "[subscription.anyUE]", "MANDATORY_IE_INCORRECT");
         return;
     }
     if (!amf_namf_notify_uri_is_valid(info->event_notify_uri)) {
         send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                "Invalid URI", info->event_notify_uri, "MANDATORY_IE_INCORRECT");
+                "Bad Request", "Invalid [subscription.eventNotifyUri]", "MANDATORY_IE_INCORRECT");
         return;
     }
     cause = mode_error(info->options, &expiry, &detail);
@@ -271,22 +274,23 @@ static const char *mode_error(OpenAPI_amf_event_mode_t *options, ogs_time_t *exp
         return NULL;
 
     if (options->trigger == OpenAPI_amf_event_trigger_CONTINUOUS && !options->is_max_reports && !options->expiry) {
-        *detail = "CONTINUOUS needs maxReports or expiry";
+        *detail = "CONTINUOUS needs [subscription.options.maxReports] or [subscription.options.expiry]";
         return "MANDATORY_IE_MISSING";
     }
     if (options->trigger == OpenAPI_amf_event_trigger_PERIODIC && !options->is_rep_period) {
-        *detail = "PERIODIC needs repPeriod";
+        *detail = "PERIODIC needs [subscription.options.repPeriod]";
         return "MANDATORY_IE_MISSING";
     }
     if (options->trigger == OpenAPI_amf_event_trigger_NULL ||
             (options->is_max_reports && options->max_reports < 1) ||
             (options->is_rep_period && options->rep_period < 1) ||
             (options->is_samp_ratio && (options->samp_ratio < 1 || options->samp_ratio > 100))) {
-        *detail = "trigger, maxReports, repPeriod or sampRatio";
+        *detail = "Invalid [subscription.options.trigger], [subscription.options.maxReports], "
+            "[subscription.options.repPeriod] or [subscription.options.sampRatio]";
         return "OPTIONAL_IE_INCORRECT";
     }
     if (options->expiry && (!ogs_sbi_time_from_string(expiry, options->expiry) || *expiry <= ogs_time_now())) {
-        *detail = "expiry";
+        *detail = "Invalid [subscription.options.expiry]";
         return "OPTIONAL_IE_INCORRECT";
     }
 

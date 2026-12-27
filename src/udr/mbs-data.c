@@ -832,7 +832,7 @@ static void groups_handle(ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg, 
         if (cJSON_GetArraySize(values))
             send_groups(stream, recvmsg, query_member_in("data.internalGroupIdentifier", values));
         else
-            send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_QUERY_PARAM_MISSING", "No internal-group-ids");
+            send_error(stream, recvmsg, OGS_SBI_HTTP_STATUS_BAD_REQUEST, "MANDATORY_QUERY_PARAM_MISSING", "No [internal-group-ids]");
         cJSON_Delete(values);
     }
 }

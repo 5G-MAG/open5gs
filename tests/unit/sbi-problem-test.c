@@ -52,6 +52,22 @@ static ogs_sbi_server_actions_t fake_actions = { .send_response = fake_send_resp
 static ogs_sbi_server_t fake_server = { .scheme = OpenAPI_uri_scheme_http, .actions = &fake_actions };
 static ogs_sbi_stream_common_t fake_stream = { .id = 1000, .server = &fake_server };
 
+/* The invalidParams of the error, as "a b "; "none" if there are not */
+static const char *params(const char *cause, const char *detail)
+{
+    static char text[256];
+    const cJSON *list = NULL, *item = NULL;
+
+    CHECK(ogs_sbi_server_send_error((ogs_sbi_stream_t *)&fake_stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL, "Bad Request", detail, cause));
+    list = ogs_sbi_json_get(body, "invalidParams");
+    if (!list)
+        return "none";
+    text[0] = 0;
+    cJSON_ArrayForEach(item, list)
+        snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s ", ogs_sbi_json_get_string(item, "param"));
+    return text;
+}
+
 /* TS 29.500 V19.7.1 clause 6.10.8.2: the NF that the error comes from, which is not this one if there is a Via */
 static void test_originator(void)
 {
@@ -86,6 +102,15 @@ int main(void)
     ogs_log_install_domain(&__ogs_sbi_domain, "sbi", OGS_LOG_FATAL);
 
     test_originator();
+
+    /* TS 29.571 V19.8.0 table 5.2.4.6-1: a JSON Pointer, or "query: " and the name */
+    CHECK(!strcmp(params("MANDATORY_IE_MISSING", "No [mbsSession.serviceType] nor [mbsSessionId]"), "/mbsSession/serviceType /mbsSessionId "));
+    CHECK(!strcmp(params("OPTIONAL_IE_INCORRECT", "[expiryTime] is not a date-time"), "/expiryTime "));
+    CHECK(!strcmp(params("MANDATORY_QUERY_PARAM_MISSING", "No [mbs-session-id]"), "query: mbs-session-id "));
+    CHECK(!strcmp(params("MANDATORY_IE_INCORRECT", "No [a b], [] or ["), "none"));
+    CHECK(!strcmp(params("MANDATORY_IE_MISSING", NULL), "none"));
+    /* Only for the causes that need them */
+    CHECK(!strcmp(params("SYSTEM_FAILURE", "[mbsSessionId]"), "none") && !strcmp(params(NULL, "[mbsSessionId]"), "none"));
 
     cJSON_Delete(body);
     ogs_sbi_message_final();
