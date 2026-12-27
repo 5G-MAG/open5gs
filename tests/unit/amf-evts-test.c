@@ -29,6 +29,7 @@
 #include "event.h"
 #include "amf-sm.h"
 #include "gmm-handler.h"
+#include "ngap-handler.h"
 #include "namf-evts.h"
 #include "metrics.h"
 
@@ -608,6 +609,58 @@ static bool is_notification(int i, const char *correlation_id)
 
 #define SUBSCRIBED "\"supi\":\"" SUPI1 "\""
 #define CONTINUOUS "{\"trigger\":\"CONTINUOUS\",\"maxReports\":10}"
+
+/* The UE CONTEXT RELEASE COMPLETE of \p ran_ue, with the location of the UE \p age seconds ago */
+static void release_complete(ran_ue_t *ran_ue, uint32_t tac, uint64_t cell, int age)
+{
+    ogs_ngap_message_t pdu;
+    NGAP_UEContextReleaseComplete_t *message = ogs_calloc(1, sizeof(*message));
+    NGAP_UEContextReleaseComplete_IEs_t *ie = NULL;
+    NGAP_UserLocationInformationNR_t *nr = ogs_calloc(1, sizeof(*nr));
+    ogs_nr_cgi_t cgi;
+    ogs_5gs_tai_t tai;
+
+    memset(&cgi, 0, sizeof(cgi));
+    ogs_plmn_id_build(&cgi.plmn_id, 999, 70, 2);
+    cgi.cell_id = cell;
+    memset(&tai, 0, sizeof(tai));
+    ogs_plmn_id_build(&tai.plmn_id, 999, 70, 2);
+    tai.tac.v = tac;
+    memset(&pdu, 0, sizeof(pdu));
+    pdu.present = NGAP_NGAP_PDU_PR_successfulOutcome;
+    pdu.choice.successfulOutcome = ogs_calloc(1, sizeof(NGAP_SuccessfulOutcome_t));
+    pdu.choice.successfulOutcome->procedureCode = NGAP_ProcedureCode_id_UEContextRelease;
+    pdu.choice.successfulOutcome->value.present = NGAP_SuccessfulOutcome__value_PR_UEContextReleaseComplete;
+    pdu.choice.successfulOutcome->value.choice.UEContextReleaseComplete = message;
+    message->protocolIEs = ogs_asn_calloc_protocol_ies(&asn_DEF_NGAP_UEContextReleaseComplete);
+
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_AMF_UE_NGAP_ID;
+    ie->value.present = NGAP_UEContextReleaseComplete_IEs__value_PR_AMF_UE_NGAP_ID;
+    ie->value.choice.AMF_UE_NGAP_ID = ogs_calloc(1, sizeof(NGAP_AMF_UE_NGAP_ID_t));
+    asn_uint642INTEGER(ie->value.choice.AMF_UE_NGAP_ID, ran_ue->amf_ue_ngap_id);
+    ie = ogs_calloc(1, sizeof(*ie));
+    ASN_SEQUENCE_ADD(message->protocolIEs, ie);
+    ie->id = NGAP_ProtocolIE_ID_id_UserLocationInformation;
+    ie->value.present = NGAP_UEContextReleaseComplete_IEs__value_PR_UserLocationInformation;
+    ie->value.choice.UserLocationInformation = ogs_calloc(1, sizeof(NGAP_UserLocationInformation_t));
+    ie->value.choice.UserLocationInformation->present = NGAP_UserLocationInformation_PR_userLocationInformationNR;
+    ie->value.choice.UserLocationInformation->choice.userLocationInformationNR = nr;
+    nr->nR_CGI = ogs_calloc(1, sizeof(*nr->nR_CGI));
+    ogs_ngap_nr_cgi_to_ASN(&cgi, nr->nR_CGI);
+    nr->tAI = ogs_calloc(1, sizeof(*nr->tAI));
+    ogs_ngap_5gs_tai_to_ASN(&tai, nr->tAI);
+    if (age) {
+        uint32_t seconds = htobe32(ogs_time_ntp32_now() - age);
+
+        nr->timeStamp = ogs_calloc(1, sizeof(*nr->timeStamp));
+        ogs_asn_buffer_to_OCTET_STRING(&seconds, sizeof(seconds), nr->timeStamp);
+    }
+
+    ngap_handle_ue_context_release_complete(gnb, &pdu);
+    ogs_ngap_free(&pdu);
+}
 
 /*
  * The presence of a UE in an Area Of Interest of the TAI 1, as the Subscribe operation reports it at once
@@ -1197,6 +1250,61 @@ static void test_839e599f4fa3_a_move_between_cells_of_the_ng_ran_node(void)
 }
 
 /*
+ * TS 38.413 V19.4.0 clause 8.3.3.2: “If the User Location Information IE is included in the UE CONTEXT RELEASE COMPLETE message, the AMF shall handle this information as specified in TS 23.502 [10].”
+ */
+static void test_the_location_of_the_ue_context_release_complete_is_the_location_of_the_ue(void)
+{
+    amf_ue_t *ue;
+    ran_ue_t *ran_ue, *old_ran_ue;
+    cJSON *root;
+
+    /* the UE is released from a cell of the TAI 2, outside the area of interest of the TAI 1 */
+    reset();
+    ue = add_ue(SUPI1, 1, CELL(5), NULL);
+    ran_ue = ran_ue_of(ue);
+    CHECK(subscribe(request_json(presence_event(true, area_json("area-1", 1, 0), NULL), SUBSCRIBED, CONTINUOUS, NULL))
+            ->status == 201);
+    CHECK(num_notified == 0);
+    ran_ue->ue_ctx_rel_action = NGAP_UE_CTX_REL_NG_REMOVE_AND_UNLINK;
+    release_complete(ran_ue, 2, CELL(9), 0);
+    CHECK(ue->ran_ue_id == OGS_INVALID_POOL_ID);
+    CHECK(ue->nr_tai.tac.v == 2 && ue->nr_cgi.cell_id == CELL(9));
+    CHECK(num_notified >= 1);
+    root = notification(0);
+    CHECK(jis(root, "reportList[0].areaList[0].presenceInfo.presenceState", "OUT_OF_AREA"));
+    cJSON_Delete(root);
+
+    /* the last known location, of an hour ago, with its time */
+    reset();
+    ue = add_ue(SUPI1, 1, CELL(5), NULL);
+    ran_ue = ran_ue_of(ue);
+    ran_ue->ue_ctx_rel_action = NGAP_UE_CTX_REL_NG_REMOVE_AND_UNLINK;
+    release_complete(ran_ue, 2, CELL(9), 3600);
+    CHECK(ue->nr_cgi.cell_id == CELL(9));
+    CHECK(ogs_time_now() - ue->ue_location_timestamp >= ogs_time_from_sec(3599) &&
+            ogs_time_now() - ue->ue_location_timestamp <= ogs_time_from_sec(3602));
+
+    /* a TAI that the AMF does not serve: the location stays and the release goes on */
+    reset();
+    ue = add_ue(SUPI1, 1, CELL(5), NULL);
+    ran_ue = ran_ue_of(ue);
+    ran_ue->ue_ctx_rel_action = NGAP_UE_CTX_REL_NG_REMOVE_AND_UNLINK;
+    release_complete(ran_ue, 0x777, CELL(9), 0);
+    CHECK(ue->ran_ue_id == OGS_INVALID_POOL_ID);
+    CHECK(ue->nr_tai.tac.v == 1 && ue->nr_cgi.cell_id == CELL(5));
+
+    /* the NG connection that the UE has left is not where it is */
+    reset();
+    ue = add_ue(SUPI1, 1, CELL(5), NULL);
+    old_ran_ue = ran_ue_add(gnb, ++next_ran_ue_ngap_id);
+    ogs_assert(old_ran_ue);
+    old_ran_ue->amf_ue_id = ue->id;
+    old_ran_ue->ue_ctx_rel_action = NGAP_UE_CTX_REL_NG_CONTEXT_REMOVE;
+    release_complete(old_ran_ue, 2, CELL(9), 0);
+    CHECK(ue->nr_tai.tac.v == 1 && ue->nr_cgi.cell_id == CELL(5));
+}
+
+/*
  * The procedures that reveal the location of the UE tell the event exposure of the AMF: the registration, the release of
  * the NG connection and its re-establishment, and the removal of the UE context.
  *
@@ -1546,6 +1654,7 @@ int main(void)
     test_796bb3472840_the_unsubscription_ends_the_notifications();
     test_839e599f4fa3_a_move_between_cells_of_the_ng_ran_node();
     test_935f09030f9e_the_procedures_that_reveal_the_location_are_evaluated();
+    test_the_location_of_the_ue_context_release_complete_is_the_location_of_the_ue();
     test_df7fdd4acc3f_a_one_time_subscription_ends_with_its_report();
     test_df7fdd4acc3f_the_subscription_ends_with_the_maximum_number_of_reports();
     test_df7fdd4acc3f_a_consumer_that_does_not_know_the_subscription_ends_it();
