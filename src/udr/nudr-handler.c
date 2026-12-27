@@ -226,10 +226,8 @@ bool udr_nudr_dr_handle_subscription_authentication(
         DEFAULT
             ogs_error("Invalid HTTP method [%s]", recvmsg->h.method);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                    recvmsg, "Invalid HTTP method", recvmsg->h.method,
-                    NULL));
+                ogs_sbi_server_send_method_not_allowed(
+                    stream, recvmsg, "GET, PATCH"));
         END
         break;
 
@@ -271,10 +269,8 @@ bool udr_nudr_dr_handle_subscription_authentication(
         DEFAULT
             ogs_error("Invalid HTTP method [%s]", recvmsg->h.method);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                    recvmsg, "Invalid HTTP method", recvmsg->h.method,
-                    NULL));
+                ogs_sbi_server_send_method_not_allowed(
+                    stream, recvmsg, "PUT, DELETE"));
         END
         break;
 
@@ -414,10 +410,8 @@ bool udr_nudr_dr_handle_subscription_context(
         DEFAULT
             ogs_error("Invalid HTTP method [%s]", recvmsg->h.method);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                    recvmsg, "Invalid HTTP method", recvmsg->h.method,
-                    NULL));
+                ogs_sbi_server_send_method_not_allowed(
+                    stream, recvmsg, "PUT, PATCH"));
         END
         break;
     CASE(OGS_SBI_RESOURCE_NAME_SMF_REGISTRATIONS)
@@ -457,10 +451,8 @@ bool udr_nudr_dr_handle_subscription_context(
         DEFAULT
             ogs_error("Invalid HTTP method [%s]", recvmsg->h.method);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                    recvmsg, "Invalid HTTP method", recvmsg->h.method,
-                    NULL));
+                ogs_sbi_server_send_method_not_allowed(
+                    stream, recvmsg, "PUT, DELETE"));
         END
         break;
 

@@ -328,10 +328,11 @@ void smf_gsm_state_initial(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Invalid resource name [%s]",
                                 sbi_message->h.resource.component[2]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                            "Invalid resource name [%s]",
-                            sbi_message->h.resource.component[2], NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                            sbi_message, "Invalid resource name",
+                            sbi_message->h.resource.component[2],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                     OGS_FSM_TRAN(s, smf_gsm_state_exception);
                     break;
                 DEFAULT
@@ -356,10 +357,11 @@ void smf_gsm_state_initial(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Invalid resource name [%s]",
                                 sbi_message->h.resource.component[2]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                            "Invalid resource name [%s]",
-                            sbi_message->h.resource.component[2], NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                            sbi_message, "Invalid resource name",
+                            sbi_message->h.resource.component[2],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                     OGS_FSM_TRAN(s, smf_gsm_state_exception);
                     break;
                 DEFAULT
@@ -380,20 +382,21 @@ void smf_gsm_state_initial(ogs_fsm_t *s, smf_event_t *e)
                 ogs_error("Invalid resource name [%s]",
                         sbi_message->h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, sbi_message,
                         "Invalid resource name",
-                        sbi_message->h.resource.component[0], NULL));
+                        sbi_message->h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
         default:
             ogs_error("Invalid API name [%s]", sbi_message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
                     "Invalid API name", sbi_message->h.service.name,
-                    NULL));
+                    "INVALID_API"));
             OGS_FSM_TRAN(s, smf_gsm_state_exception);
         }
         break;
@@ -1154,10 +1157,11 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Invalid resource name [%s]",
                                 sbi_message->h.resource.component[2]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                            "Invalid resource name [%s]",
-                            sbi_message->h.resource.component[2], NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                            sbi_message, "Invalid resource name",
+                            sbi_message->h.resource.component[2],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                     OGS_FSM_TRAN(s, smf_gsm_state_exception);
                 END
                 break;
@@ -1467,10 +1471,11 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Invalid resource name [%s]",
                                 sbi_message->h.resource.component[2]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                            "Invalid resource name [%s]",
-                            sbi_message->h.resource.component[2], NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                            sbi_message, "Invalid resource name",
+                            sbi_message->h.resource.component[2],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                     OGS_FSM_TRAN(s, smf_gsm_state_exception);
                 END
                 break;
@@ -1568,10 +1573,11 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Invalid resource name [%s]",
                                 sbi_message->h.resource.component[2]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                            "Invalid resource name [%s]",
-                            sbi_message->h.resource.component[2], NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                            sbi_message, "Invalid resource name",
+                            sbi_message->h.resource.component[2],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                     OGS_FSM_TRAN(s, smf_gsm_state_exception);
                 END
                 break;
@@ -1580,10 +1586,11 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 ogs_error("Invalid resource name [%s]",
                             sbi_message->h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                        "Invalid resource name [%s]",
-                        sbi_message->h.resource.component[0], NULL));
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, sbi_message,
+                        "Invalid resource name",
+                        sbi_message->h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 OGS_FSM_TRAN(s, smf_gsm_state_exception);
             END
             break;
@@ -1591,10 +1598,10 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
         default:
             ogs_error("Invalid API name [%s]", sbi_message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
                     "Invalid API name", sbi_message->h.service.name,
-                    NULL));
+                    "INVALID_API"));
             OGS_FSM_TRAN(s, smf_gsm_state_exception);
         }
         break;
@@ -3242,10 +3249,11 @@ void smf_gsm_state_wait_5gc_n1_n2_release(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Invalid resource name [%s]",
                                 sbi_message->h.resource.component[2]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                            "Invalid resource name [%s]",
-                            sbi_message->h.resource.component[2], NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                            sbi_message, "Invalid resource name",
+                            sbi_message->h.resource.component[2],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                     OGS_FSM_TRAN(s, smf_gsm_state_exception);
                 END
                 break;
@@ -3256,10 +3264,11 @@ void smf_gsm_state_wait_5gc_n1_n2_release(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Invalid resource name [%s]",
                                 sbi_message->h.resource.component[2]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                            "Invalid resource name [%s]",
-                            sbi_message->h.resource.component[2], NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                            sbi_message, "Invalid resource name",
+                            sbi_message->h.resource.component[2],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                     OGS_FSM_TRAN(s, smf_gsm_state_exception);
                     break;
                 DEFAULT
@@ -3320,10 +3329,11 @@ void smf_gsm_state_wait_5gc_n1_n2_release(ogs_fsm_t *s, smf_event_t *e)
                 ogs_error("Invalid resource name [%s]",
                             sbi_message->h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                        "Invalid resource name [%s]",
-                        sbi_message->h.resource.component[0], NULL));
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, sbi_message,
+                        "Invalid resource name",
+                        sbi_message->h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 OGS_FSM_TRAN(s, smf_gsm_state_exception);
             END
             break;
@@ -3331,10 +3341,10 @@ void smf_gsm_state_wait_5gc_n1_n2_release(ogs_fsm_t *s, smf_event_t *e)
         default:
             ogs_error("Invalid API name [%s]", sbi_message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
                     "Invalid API name", sbi_message->h.service.name,
-                    NULL));
+                    "INVALID_API"));
             OGS_FSM_TRAN(s, smf_gsm_state_exception);
         }
         break;
@@ -3925,10 +3935,11 @@ void smf_gsm_state_5gc_session_will_deregister(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Invalid resource name [%s]",
                                 sbi_message->h.resource.component[2]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                            "Invalid resource name [%s]",
-                            sbi_message->h.resource.component[2], NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                            sbi_message, "Invalid resource name",
+                            sbi_message->h.resource.component[2],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                     OGS_FSM_TRAN(s, smf_gsm_state_exception);
                 END
                 break;
@@ -3937,10 +3948,11 @@ void smf_gsm_state_5gc_session_will_deregister(ogs_fsm_t *s, smf_event_t *e)
                 ogs_error("Invalid resource name [%s]",
                             sbi_message->h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
-                        "Invalid resource name [%s]",
-                        sbi_message->h.resource.component[0], NULL));
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, sbi_message,
+                        "Invalid resource name",
+                        sbi_message->h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 OGS_FSM_TRAN(s, smf_gsm_state_exception);
             END
             break;
@@ -3948,10 +3960,10 @@ void smf_gsm_state_5gc_session_will_deregister(ogs_fsm_t *s, smf_event_t *e)
         default:
             ogs_error("Invalid API name [%s]", sbi_message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, sbi_message,
                     "Invalid API name", sbi_message->h.service.name,
-                    NULL));
+                    "INVALID_API"));
             OGS_FSM_TRAN(s, smf_gsm_state_exception);
         }
         break;

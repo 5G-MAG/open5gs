@@ -533,9 +533,9 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             ogs_error("cannot parse HTTP sbi_message");
             ogs_assert(true ==
                 ogs_sbi_server_send_error(
-                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    NULL, "cannot parse HTTP sbi_message", NULL,
-                    NULL));
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, NULL,
+                    "cannot parse HTTP sbi_message", NULL,
+                    "INVALID_MSG_FORMAT"));
             break;
         }
 
@@ -558,8 +558,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
             ogs_error("Not supported version [%s]", sbi_message.h.api.version);
             ogs_assert(true ==
                 ogs_sbi_server_send_error(
-                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                    &sbi_message, "Not supported version", NULL, NULL));
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    "Not supported version", NULL, "INVALID_API"));
             ogs_sbi_message_free(&sbi_message);
             break;
         }
@@ -598,9 +598,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                 END
                 break;
 
@@ -608,10 +607,11 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
@@ -664,10 +664,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method,
-                            NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                     break;
                 END
 
@@ -734,10 +732,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method,
-                            NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                 END
 
                 if (sess) {
@@ -782,10 +778,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method,
-                            NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                     break;
                 END
 
@@ -804,10 +798,11 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
@@ -858,10 +853,11 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     ogs_error("Invalid resource name [%s]",
                             sbi_message.h.resource.component[0]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
-                            "Invalid resource name",
-                            sbi_message.h.resource.component[0], NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                            &sbi_message, "Invalid resource name",
+                            sbi_message.h.resource.component[0],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
                 break;
             CASE(OGS_SBI_RESOURCE_NAME_SDMSUBSCRIPTION_NOTIFY)
@@ -872,10 +868,11 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
@@ -894,9 +891,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST, DELETE"));
                 END
                 break;
 
@@ -904,10 +900,11 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
@@ -932,9 +929,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     DEFAULT
                         ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                         ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                    "Invalid HTTP method", sbi_message.h.method, NULL));
+                            ogs_sbi_server_send_method_not_allowed(
+                                stream, &sbi_message, "POST"));
                     END
                     break;
                 }
@@ -948,9 +944,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     DEFAULT
                         ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                         ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                    "Invalid HTTP method", sbi_message.h.method, NULL));
+                            ogs_sbi_server_send_method_not_allowed(
+                                stream, &sbi_message, "POST"));
                     END
                     break;
                 CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTIONS)
@@ -965,9 +960,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         DEFAULT
                             ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                             ogs_assert(true ==
-                                ogs_sbi_server_send_error(stream,
-                                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                        "Invalid HTTP method", sbi_message.h.method, NULL));
+                                ogs_sbi_server_send_method_not_allowed(
+                                    stream, &sbi_message, "POST"));
                         END
                         break;
                     DEFAULT
@@ -988,9 +982,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                         DEFAULT
                             ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                             ogs_assert(true ==
-                                ogs_sbi_server_send_error(stream,
-                                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                        "Invalid HTTP method", sbi_message.h.method, NULL));
+                                ogs_sbi_server_send_method_not_allowed(
+                                    stream, &sbi_message, "PATCH, DELETE"));
                         END
                     END
                     break;
@@ -1014,9 +1007,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                     DEFAULT
                         ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                         ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                                "Invalid HTTP method", sbi_message.h.method, NULL));
+                            ogs_sbi_server_send_method_not_allowed(
+                                stream, &sbi_message, "DELETE, PATCH"));
                     END
                 END
 		break;
@@ -1028,19 +1020,19 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                 END
                 break;
             DEFAULT
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
 	    break;
 
@@ -1054,9 +1046,8 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                 END
                 break;
             CASE(OGS_SBI_RESOURCE_NAME_PDU_SESSION_CHARGING_NOTIFY)
@@ -1067,19 +1058,19 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                 END
                 break;
             DEFAULT
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
@@ -1094,19 +1085,19 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                 END
                 break;
             DEFAULT
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
@@ -1120,19 +1111,19 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                 END
                 break;
             DEFAULT
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
@@ -1146,19 +1137,19 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                 END
                 break;
             DEFAULT
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
@@ -1173,28 +1164,29 @@ void smf_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 DEFAULT
                     ogs_error("Invalid HTTP method [%s]", sbi_message.h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_FORBIDDEN, &sbi_message,
-                            "Invalid HTTP method", sbi_message.h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, &sbi_message, "POST"));
                 END
                 break;
             DEFAULT
                 ogs_error("Invalid resource name [%s]",
                         sbi_message.h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
                         "Invalid resource name",
-                        sbi_message.h.resource.component[0], NULL));
+                        sbi_message.h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             END
             break;
 
         default:
             ogs_error("Invalid API name [%s]", sbi_message.h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_NOT_FOUND, &sbi_message,
-                    "Invalid API name", sbi_message.h.service.name, NULL));
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, &sbi_message,
+                    "Invalid API name", sbi_message.h.service.name,
+                    "INVALID_API"));
         }
 
         /* In lib/sbi/server.c, notify_completed() releases 'request' buffer. */
