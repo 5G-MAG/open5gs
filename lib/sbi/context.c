@@ -1876,6 +1876,26 @@ static bool is_candidate(ogs_sbi_nf_instance_t *nf_instance,
 }
 
 /*
+ * The next one after nf_instance in the list that can be selected, and is not at a server that is overloaded, for the request that another
+ * NF instance took when the first one was too busy.
+ */
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_next(
+        const ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_sbi_nf_instance_t *next =
+        ogs_list_next((ogs_sbi_nf_instance_t *)nf_instance);
+
+    for (; next; next = ogs_list_next(next))
+        if (is_candidate(next, target_nf_type, requester_nf_type,
+                    discovery_option, true))
+            break;
+    return next;
+}
+
+/*
  * TS 29.500 V19.7.1 clause 5.2.8: “A client should always prefer to retry requests to an alternative server if the initial server is overloaded.”
  * So the NF instances at a server that is overloaded are not selected, unless there is no other one.
  */
@@ -4892,6 +4912,8 @@ void ogs_sbi_xact_remove(ogs_sbi_xact_t *xact)
 
     if (xact->target_apiroot)
         ogs_free(xact->target_apiroot);
+    if (xact->selected_nf_instance_id)
+        ogs_free(xact->selected_nf_instance_id);
 
     /*
      * Detach from the originating stream's xact_list, if attached.

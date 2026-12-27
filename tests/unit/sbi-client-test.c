@@ -54,6 +54,7 @@ static struct {
     char uri[128];
     char method[16];
     char content[32];
+    char destination[OGS_SBI_PEER_INFO_LEN];      /* The NF instance of the 3gpp-Sbi-NF-Peer-Info header */
 } server[2] = { { .port = A }, { .port = B } };
 
 static int server_cb(ogs_sbi_request_t *request, void *data)
@@ -67,6 +68,13 @@ static int server_cb(ogs_sbi_request_t *request, void *data)
     snprintf(server[i].method, sizeof(server[i].method), "%s", request->h.method);
     snprintf(server[i].content, sizeof(server[i].content), "%s", request->http.content ? request->http.content : "");
     CHECK(ogs_hash_count(request->http.params) == 1);
+    {
+        ogs_sbi_peer_info_t info;
+        const char *peer_info = ogs_sbi_header_find(request->http.headers, OGS_SBI_CUSTOM_NF_PEER_INFO);
+
+        snprintf(server[i].destination, sizeof(server[i].destination), "%s",
+                peer_info && ogs_sbi_peer_info_parse(&info, peer_info) ? info.dstinst : "");
+    }
     response = ogs_sbi_response_new();
     response->status = server[i].status;
     if (server[i].location)
@@ -107,6 +115,9 @@ static ogs_sbi_client_t *client;
 static ogs_sbi_object_t object;
 static char sent_uri[128];      /* The last one, with the parameters */
 
+/* Sends to the NF instance that is discovered, or to server A */
+static bool is_discovered;
+
 /* The status of the response that the NF gets from server A */
 static int ask(void)
 {
@@ -117,7 +128,10 @@ static int ask(void)
 
     ogs_assert(xact);
     server[0].num_of_request = server[1].num_of_request = 0;
-    CHECK(ogs_sbi_send_request_with_sepp_discovery(client, xact));
+    if (is_discovered)
+        CHECK(ogs_sbi_discover_and_send(xact) == OGS_OK);
+    else
+        CHECK(ogs_sbi_send_request_with_sepp_discovery(client, xact));
     while (!status && ogs_get_monotonic_time() < end) {
         ogs_pollset_poll(ogs_app()->pollset, ogs_time_from_msec(5));
         ogs_timer_mgr_expire(ogs_app()->timer_mgr);
@@ -167,6 +181,7 @@ static ogs_sbi_nf_instance_t *add_mb_smf(const char *id, const char *uri)
     ogs_sbi_nf_instance_set_type(nf_instance, OpenAPI_nf_type_MB_SMF);
     ogs_sbi_nf_instance_set_status(nf_instance, OpenAPI_nf_status_REGISTERED);
     nf_service = ogs_sbi_nf_service_add(nf_instance, (char *)id, OpenAPI_service_name_nmbsmf_mbssession, OpenAPI_uri_scheme_http);
+    ogs_sbi_nf_service_add_version(nf_service, OGS_SBI_API_V1, OGS_SBI_API_V1_0_0, NULL);
     nf_service->client = ogs_sbi_client_find_or_add_by_uri(uri);
     return nf_instance;
 }
@@ -200,6 +215,65 @@ static void test_overload(void)
     CHECK(found);
 }
 
+/* The next request chooses its NF instance */
+static void forget_nf_instance(void)
+{
+    ogs_free(object.service_name_array[OpenAPI_service_name_nmbsmf_mbssession].nf_instance_id);
+    memset(&object, 0, sizeof(object));
+}
+
+/* TS 29.500 V19.7.1 clause 6.4.2.1: “If possible, traffic diversion shall always be preferred to throttling” */
+static void test_diversion(void)
+{
+    static const char unreachable[] = "{\"cause\":\"TARGET_NF_NOT_REACHABLE\"}";
+    static const struct {
+        int status;
+        const char *body;
+        bool is_diverted;
+    } cases[] = {
+        { 503, NULL, true }, { 429, NULL, true }, { 504, unreachable, true }, { 500, "{\"cause\":\"NF_FAILOVER\"}", true },
+        { 504, "{\"cause\":\"TIMED_OUT_REQUEST\"}", false }, { 500, NULL, false }, { 404, unreachable, false },
+    };
+    int i;
+
+    /* The NF instance of server A is chosen first, the other one comes after it in the list */
+    ogs_sbi_nf_instance_find((char *)"1cb58eca-4e84-41ed-aa10-9f892634b770")->priority = 0;
+    ogs_sbi_nf_instance_find((char *)"2cb58eca-4e84-41ed-aa10-9f892634b770")->priority = 1;
+    is_discovered = true;
+    client->overloaded_until = 0;
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        forget_nf_instance();
+        answers(0, cases[i].status, NULL, cases[i].body);
+        answers(1, 200, NULL, NULL);
+        CHECK(ask() == (cases[i].is_diverted ? 200 : cases[i].status));
+        CHECK(server[0].num_of_request == 1 && server[1].num_of_request == cases[i].is_diverted);
+        if (!cases[i].is_diverted)
+            continue;
+        CHECK(!strcmp(server[1].uri, "/nmbsmf-mbssession/v1/mbs-sessions/7"));
+        CHECK(!strcmp(server[1].method, "PATCH") && !strcmp(server[1].content, "{\"a\":1}"));
+        /* The destination is the instance that it is sent to now */
+        CHECK(!strcmp(server[0].destination, "1cb58eca-4e84-41ed-aa10-9f892634b770") && !strcmp(server[1].destination, "2cb58eca-4e84-41ed-aa10-9f892634b770"));
+        /* What follows is for the one that took it, which is the only one that can answer */
+        answers(0, 200, NULL, NULL);
+        answers(1, 503, NULL, NULL);
+        CHECK(ask() == 503 && server[0].num_of_request == 0 && server[1].num_of_request == 1);
+    }
+
+    /* None takes it, or it is bound to the first one */
+    forget_nf_instance();
+    answers(0, 503, NULL, NULL);
+    answers(1, 503, NULL, NULL);
+    CHECK(ask() == 503 && server[0].num_of_request == 1 && server[1].num_of_request == 1);
+    forget_nf_instance();
+    answers(0, 200, NULL, NULL);
+    CHECK(ask() == 200 && server[0].num_of_request == 1);
+    answers(0, 503, NULL, NULL);
+    answers(1, 200, NULL, NULL);
+    CHECK(ask() == 503 && server[0].num_of_request == 1 && server[1].num_of_request == 0);
+    forget_nf_instance();
+    is_discovered = false;
+}
+
 int main(void)
 {
     static char file[] = "/tmp/open5gs-test-XXXXXX";
@@ -220,6 +294,7 @@ int main(void)
     ogs_assert(client);
 
     test_overload();
+    test_diversion();
 
     ogs_sbi_server_stop_all();
     ogs_sbi_context_final();
