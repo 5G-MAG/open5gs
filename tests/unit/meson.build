@@ -1303,7 +1303,7 @@ sbi_json_body_unit_exe = executable('sbi-json-body',
 
 test('sbi-json-body', sbi_json_body_unit_exe, is_parallel : false, suite: 'unit')
 foreach nf, dep : {'amf' : libamf_dep, 'ausf' : libausf_dep, 'bsf' : libbsf_dep, 'nef' : libnef_dep, 'nrf' : libnrf_dep,
-        'nssf' : libnssf_dep, 'udm' : libudm_dep}
+        'nssf' : libnssf_dep, 'pcf' : libpcf_dep, 'smf' : libsmf_dep, 'udm' : libudm_dep, 'udr' : libudr_dep}
     sbi_routes_unit_exe = executable('sbi-routes-' + nf,
         sources : files('sbi-routes-test.c'),
         include_directories : include_directories('../../src/' + nf),

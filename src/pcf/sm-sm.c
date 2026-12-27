@@ -106,10 +106,8 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                                 "/update", pcf_ue_sm->supi, sess->psi,
                                 message->h.method);
                         ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                                message, "Invalid HTTP method",
-                                message->h.uri, NULL));
+                            ogs_sbi_server_send_method_not_allowed(
+                                stream, message, "POST"));
                     END
                     break;
 
@@ -131,10 +129,8 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                                 "/delete", pcf_ue_sm->supi, sess->psi,
                                 message->h.method);
                         ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                                message, "Invalid HTTP method",
-                                message->h.uri, NULL));
+                            ogs_sbi_server_send_method_not_allowed(
+                                stream, message, "POST"));
                     END
                     break;
 
@@ -142,9 +138,11 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                     ogs_error("[%s:%d] Invalid HTTP URI [%s]",
                             pcf_ue_sm->supi, sess->psi, message->h.uri);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
-                            "Invalid HTTP method", message->h.uri, NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                            "Invalid resource name",
+                            message->h.resource.component[2],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
             }
             break;
@@ -167,10 +165,8 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                                     "/delete", pcf_ue_sm->supi, sess->psi,
                                     message->h.method);
                             ogs_assert(true ==
-                                ogs_sbi_server_send_error(stream,
-                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                                    message, "Invalid HTTP method",
-                                    message->h.uri, NULL));
+                                ogs_sbi_server_send_method_not_allowed(
+                                    stream, message, "POST"));
                         END
                         break;
                     CASE(OGS_SBI_RESOURCE_NAME_EVENTS_SUBSCRIPTION)
@@ -192,10 +188,8 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                                     "/events-subscription", pcf_ue_sm->supi,
                                     sess->psi, message->h.method);
                             ogs_assert(true ==
-                                ogs_sbi_server_send_error(stream,
-                                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                                    message, "Invalid HTTP method",
-                                    message->h.uri, NULL));
+                                ogs_sbi_server_send_method_not_allowed(
+                                    stream, message, "PUT, DELETE"));
                         END
                         break;
                     DEFAULT
@@ -203,9 +197,11 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                                 pcf_ue_sm->supi, sess->psi,
                                 message->h.resource.component[2]);
                         ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                                "Invalid resource name", message->h.uri, NULL));
+                            ogs_sbi_server_send_error(
+                                stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                                message, "Invalid resource name",
+                                message->h.uri,
+                                "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                     END
                 } else {
                     SWITCH(message->h.method)
@@ -223,9 +219,8 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                         ogs_error("[%s:%d] Unknown method [%s]",
                                 pcf_ue_sm->supi, sess->psi, message->h.method);
                         ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
-                                "Invalid HTTP method", message->h.uri, NULL));
+                            ogs_sbi_server_send_method_not_allowed(
+                                stream, message, "GET, PATCH"));
                     END
                 }
             } else {
@@ -238,9 +233,8 @@ void pcf_sm_state_operational(ogs_fsm_t *s, pcf_event_t *e)
                     ogs_error("[%s:%d] Unknown method [%s]",
                             pcf_ue_sm->supi, sess->psi, message->h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
-                            "Invalid HTTP method", message->h.uri, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, message, "POST"));
                 END
             }
             break;

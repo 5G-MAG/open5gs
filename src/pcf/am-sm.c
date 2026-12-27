@@ -92,9 +92,8 @@ void pcf_am_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             ogs_error("[%s] Invalid HTTP method [%s]",
                     pcf_ue_am->supi, message->h.method);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
-                    "Invalid HTTP method", message->h.method, NULL));
+                ogs_sbi_server_send_method_not_allowed(
+                    stream, message, "POST, DELETE"));
         END
         break;
 
@@ -160,10 +159,10 @@ void pcf_am_state_operational(ogs_fsm_t *s, pcf_event_t *e)
             ogs_error("[%s] Invalid API name [%s]",
                     pcf_ue_am->supi, message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
                     "Invalid API name", message->h.resource.component[0],
-                    NULL));
+                    "INVALID_API"));
         }
         break;
 

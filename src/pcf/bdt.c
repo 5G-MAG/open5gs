@@ -560,8 +560,10 @@ void pcf_npcf_bdtpolicycontrol_handle(
 
     if (!recvmsg->h.resource.component[0] ||
         strcmp(recvmsg->h.resource.component[0], OGS_SBI_RESOURCE_NAME_BDT_POLICIES)) {
-        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                recvmsg, "Invalid resource name", recvmsg->h.uri, NULL));
+        ogs_assert(true == ogs_sbi_server_send_error(
+                stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, recvmsg,
+                "Invalid resource name", recvmsg->h.uri,
+                "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
         return;
     }
     id = recvmsg->h.resource.component[1];
@@ -570,8 +572,7 @@ void pcf_npcf_bdtpolicycontrol_handle(
         if (!strcmp(recvmsg->h.method, OGS_SBI_HTTP_METHOD_POST)) {
             bdt_create(stream, recvmsg, content);
         } else {
-            ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                    recvmsg, "Invalid HTTP method", recvmsg->h.method, NULL));
+            ogs_assert(true == ogs_sbi_server_send_method_not_allowed(stream, recvmsg, "POST"));
         }
         return;
     }
@@ -600,7 +601,6 @@ void pcf_npcf_bdtpolicycontrol_handle(
         ogs_free(p);
         bdt_send(stream, OGS_SBI_HTTP_STATUS_NO_CONTENT, NULL, NULL);
     } else {
-        ogs_assert(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED,
-                recvmsg, "Invalid HTTP method", recvmsg->h.method, NULL));
+        ogs_assert(true == ogs_sbi_server_send_method_not_allowed(stream, recvmsg, "GET, PATCH, DELETE"));
     }
 }
