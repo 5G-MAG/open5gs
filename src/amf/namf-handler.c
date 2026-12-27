@@ -824,11 +824,11 @@ static int update_rat_res(OpenAPI_change_item_t *item_change,
 static int update_ambr_check_one(cJSON *obj, uint64_t *limit,
                                  bool *ambr_changed)
 {
-    if (!cJSON_IsString(obj)) {
-        ogs_error("Invalid type of subscribedUeAmbr");
+    /* what is not a BitRate would be read as 0, which is no limit */
+    if (!cJSON_IsString(obj) || !ogs_sbi_bitrate_parse(obj->valuestring, limit)) {
+        ogs_error("Invalid bit rate in subscribedUeAmbr");
         return OGS_ERROR;
     }
-    *limit = ogs_sbi_bitrate_from_string(obj->valuestring);
     *ambr_changed = true;
     return OGS_OK;
 }
@@ -836,6 +836,8 @@ static int update_ambr_check_one(cJSON *obj, uint64_t *limit,
 static int update_ambr_check_obj(cJSON *obj, ogs_bitrate_t *ambr,
                                  bool *ambr_changed)
 {
+    ogs_bitrate_t new_ambr = *ambr;
+
     if (!cJSON_IsObject(obj)) {
         if (obj == NULL || cJSON_IsNull(obj)) {
             /* Limit of 0 means unlimited. */
@@ -851,14 +853,15 @@ static int update_ambr_check_obj(cJSON *obj, ogs_bitrate_t *ambr,
 
     if (update_ambr_check_one(
             cJSON_GetObjectItemCaseSensitive(obj, "uplink"),
-            &ambr->uplink, ambr_changed)) {
+            &new_ambr.uplink, ambr_changed)) {
         return OGS_ERROR;
     }
     if (update_ambr_check_one(
             cJSON_GetObjectItemCaseSensitive(obj, "downlink"),
-            &ambr->downlink, ambr_changed)) {
+            &new_ambr.downlink, ambr_changed)) {
         return OGS_ERROR;
     }
+    *ambr = new_ambr;
     return OGS_OK;
 }
 

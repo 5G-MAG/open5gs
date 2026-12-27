@@ -697,6 +697,19 @@ static void test_change_is_told_with_a_command(amf_gnb_t *gnb)
     CHECK(command_sent(amf_ue, gnb, MBSR_AUTHORIZED));
     CHECK(memmem(last_sent, last_sent_len, one_tac, sizeof(one_tac)));
 
+    /* a UE-AMBR that is not one leaves the one there is */
+    amf_ue->ue_ambr.uplink = 1000;
+    amf_ue->ue_ambr.downlink = 2000;
+    CHECK(subscription_changes(REPLACE("/subscribedUeAmbr", "{\"uplink\":\"3 Kbps\",\"downlink\":\"fast\"}")) ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(subscription_changes(REPLACE("/subscribedUeAmbr/uplink", "\"many Mbps\"")) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(amf_ue->ue_ambr.uplink == 1000 && amf_ue->ue_ambr.downlink == 2000);
+    CHECK(!ogs_list_first(&gnb->sctp.write_queue));
+    CHECK(subscription_changes(REPLACE("/subscribedUeAmbr", "{\"uplink\":\"3 Kbps\",\"downlink\":\"1.5 Mbps\"}")) ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(amf_ue->ue_ambr.uplink == 3000 && amf_ue->ue_ambr.downlink == 1500000);
+    ogs_pkbuf_free(sent_to_gnb(gnb));
+
     /* what cannot be applied */
     CHECK(subscription_changes(REPLACE(MBSR "/mbsrLocationInfo/mbsrLocation/0", "{}")) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
     CHECK(subscription_changes(REPLACE(MBSR, "3")) == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
