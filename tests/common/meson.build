@@ -25,6 +25,7 @@ libtestcommon_sources = files('''
     gtpu.c
     context.c
     application.c
+    oauth2.c
 
     ngap-build.c
     ngap-handler.c

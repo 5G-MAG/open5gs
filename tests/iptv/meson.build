@@ -29,3 +29,12 @@ test('iptv',
     test5gc_iptv_exe,
     is_parallel : false,
     suite: '5gc')
+
+# With the authorization of the services of the NFs, through the SCP and without it
+foreach mode : ['scp', 'direct']
+    test('iptv-oauth2-' + mode,
+        test5gc_iptv_exe,
+        is_parallel : false,
+        env : ['TEST_OAUTH2=' + mode],
+        suite: '5gc')
+endforeach

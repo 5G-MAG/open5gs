@@ -29,8 +29,10 @@
 
 #define UDM "http://127.0.0.12:7777"
 #define UDR "http://127.0.0.20:7777"
-#define NEF "http://127.0.0.21:7777"
+#define NEF "http://127.0.0.22:7777"    /* its northbound server */
 #define CONFIGURATIONS NEF "/3gpp-iptvconfiguration/v1/tv-company/configurations"
+#define TMGIS NEF "/3gpp-mbs-tmgi/v1"
+#define MB_SMF "http://127.0.0.4:7777"
 #define SUBSCRIPTIONS UDR "/nudr-dr/v1/application-data/subs-to-notify"
 #define GROUP "band@example.org"
 
@@ -50,7 +52,7 @@ static size_t collect(void *ptr, size_t size, size_t nmemb, void *userdata)
 }
 
 /* The status, 0 if there is no answer; the body of the answer, if it is asked for, is to be deleted */
-static long http(const char *method, const char *url, const char *type, const char *body, cJSON **answer)
+static long http_as(const char *authorization, const char *method, const char *url, const char *type, const char *body, cJSON **answer)
 {
     CURL *curl = curl_easy_init();
     struct curl_slist *headers = NULL;
@@ -65,6 +67,8 @@ static long http(const char *method, const char *url, const char *type, const ch
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body);
     }
     headers = curl_slist_append(headers, "Accept: application/json");
+    if (authorization)
+        headers = curl_slist_append(headers, authorization);
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
     curl_easy_setopt(curl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_2_PRIOR_KNOWLEDGE);
@@ -79,6 +83,16 @@ static long http(const char *method, const char *url, const char *type, const ch
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
     ogs_pkbuf_free(content);
+    return status;
+}
+
+static long http(const char *method, const char *url, const char *type, const char *body, cJSON **answer)
+{
+    char *authorization = test_oauth2_header(url);
+    long status = http_as(authorization, method, url, type, body, answer);
+
+    if (authorization)
+        ogs_free(authorization);
     return status;
 }
 
@@ -451,11 +465,56 @@ static void test1_func(abts_case *tc, void *data)
     test_ue_remove(test_ue);
 }
 
+/* An MBS service of the NEF, that asks the MB-SMF: the AF needs no token of the NRF, and the NEF has its own */
+static void test2_func(abts_case *tc, void *data)
+{
+    cJSON *answer = NULL, *tmgis = NULL;
+    char *text = NULL, *body = NULL;
+
+    ABTS_INT_EQUAL(tc, 200, http("POST", TMGIS "/allocate", "application/json", "{\"afId\":\"tv-company\",\"tmgiParams\":{\"tmgiNumber\":2}}", &answer));
+    tmgis = cJSON_GetObjectItem(cJSON_GetObjectItem(answer, "tmgiInfo"), "tmgiList");
+    ABTS_INT_EQUAL(tc, 2, cJSON_GetArraySize(tmgis));
+    text = cJSON_PrintUnformatted(tmgis);
+    body = ogs_msprintf("{\"afId\":\"tv-company\",\"tmgis\":%s}", text ? text : "[]");
+    ABTS_INT_EQUAL(tc, 204, http("POST", TMGIS "/deallocate", "application/json", body, NULL));
+    ogs_free(body);
+    cJSON_free(text);
+    cJSON_Delete(answer);
+}
+
+/* TS 33.501 V19.7.0 clause 13.4.1.1.2: without a token, or with that of another service, no NF gives its services */
+static void test3_func(abts_case *tc, void *data)
+{
+    static const struct {
+        const char *url;
+        const char *other;
+    } cases[] = {
+        { SUBSCRIPTIONS, UDR "/nudr-group-id-map/v1/nf-group-ids" },
+        { UDM "/nudm-pp/v1/mbs-group-membership/extgroupid-" GROUP, UDM "/nudm-sdm/v2/shared-data" },
+        { MB_SMF "/nmbsmf-tmgi/v1/tmgi", MB_SMF "/nmbsmf-mbssession/v1/mbs-sessions" },
+        { "http://127.0.0.5:7777/namf-oam/v1/plmns", "http://127.0.0.5:7777/namf-comm/v1/ue-contexts" },
+    };
+    int i;
+
+    if (!test_oauth2_is_enabled())
+        return;
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        char *other = test_oauth2_header(cases[i].other);
+
+        ABTS_INT_EQUAL(tc, 401, http_as(NULL, "GET", cases[i].url, NULL, NULL, NULL));
+        ABTS_INT_EQUAL(tc, 403, http_as(other, "GET", cases[i].url, NULL, NULL, NULL));
+        ogs_free(other);
+    }
+    ABTS_INT_EQUAL(tc, 200, http("GET", cases[OGS_ARRAY_SIZE(cases) - 1].url, NULL, NULL, NULL));
+}
+
 abts_suite *test_iptv(abts_suite *suite)
 {
     suite = ADD_SUITE(suite)
 
     abts_run_test(suite, test1_func, NULL);
+    abts_run_test(suite, test2_func, NULL);
+    abts_run_test(suite, test3_func, NULL);
 
     return suite;
 }

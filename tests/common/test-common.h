@@ -48,6 +48,7 @@ extern "C" {
 #include "common/sctp.h"
 #include "common/gtpu.h"
 #include "common/application.h"
+#include "common/oauth2.h"
 #include "common/gmm-build.h"
 #include "common/gmm-handler.h"
 #include "common/gsm-build.h"

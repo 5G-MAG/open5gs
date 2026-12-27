@@ -29,6 +29,10 @@ global:
 #    no_hss: true
 
 smf:
+  serving:
+    - plmn_id:
+        mcc: 999
+        mnc: 70
   sbi:
     server:
       - address: 127.0.0.4
@@ -127,6 +131,10 @@ upf:
     mld_rule: iptv-mld
 
 nrf:
+  serving:
+    - plmn_id:
+        mcc: 999
+        mnc: 70
   sbi:
     server:
       - address: 127.0.0.10
@@ -225,3 +233,7 @@ nef:
     client:
       scp:
         - uri: http://127.0.0.200:7777
+  northbound:
+    server:
+      - address: 127.0.0.22
+        port: 7777

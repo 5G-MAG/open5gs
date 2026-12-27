@@ -47,7 +47,7 @@ static void run(int argc, const char *const argv[],
             MESON_BUILD_ROOT OGS_DIR_SEPARATOR_S
             "configs" OGS_DIR_SEPARATOR_S, name);
         argv_out[argc_out++] = "-c";
-        argv_out[argc_out++] = conf_file;
+        argv_out[argc_out++] = test_oauth2_configure(conf_file);
         argv_out[argc_out] = NULL;
     }
 

@@ -42,8 +42,9 @@ static cJSON *udr_mbsr_operation_allowed(abts_case *tc, const char *json, const 
     bson_t *doc = NULL, *sub = NULL;
     bson_error_t error;
     CURL *curl = NULL;
+    struct curl_slist *headers = NULL;
     ogs_pkbuf_t *body = ogs_pkbuf_alloc(NULL, OGS_HUGE_LEN);
-    char *text = NULL, url[256];
+    char *text = NULL, *authorization = NULL, url[256];
     long status = 0;
     cJSON *am_data = NULL, *mbsr = NULL;
 
@@ -77,9 +78,16 @@ static cJSON *udr_mbsr_operation_allowed(abts_case *tc, const char *json, const 
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, collect);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    authorization = test_oauth2_header(url);
+    if (authorization) {
+        headers = curl_slist_append(headers, authorization);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        ogs_free(authorization);
+    }
     ABTS_INT_EQUAL(tc, CURLE_OK, curl_easy_perform(curl));
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(curl);
+    curl_slist_free_all(headers);
     ABTS_INT_EQUAL(tc, 200, (int)status);
 
     text = ogs_strndup((char *)body->data, body->len);

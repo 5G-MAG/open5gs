@@ -73,8 +73,9 @@ static size_t curl_collect(void *ptr, size_t size, size_t nmemb, void *userdata)
 static char *http_get(const char *url, long *status)
 {
     CURL *curl;
+    struct curl_slist *headers = NULL;
     ogs_pkbuf_t *body;
-    char *text = NULL;
+    char *text = NULL, *authorization = test_oauth2_header(url);
 
     body = ogs_pkbuf_alloc(NULL, OGS_HUGE_LEN);
     ogs_assert(body);
@@ -86,12 +87,18 @@ static char *http_get(const char *url, long *status)
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_collect);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, body);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L);
+    if (authorization) {
+        headers = curl_slist_append(headers, authorization);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        ogs_free(authorization);
+    }
     *status = 0;
     if (curl_easy_perform(curl) == CURLE_OK) {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, status);
         text = ogs_strndup((char *)body->data, body->len);
     }
     curl_easy_cleanup(curl);
+    curl_slist_free_all(headers);
     ogs_pkbuf_free(body);
     return text;
 }
