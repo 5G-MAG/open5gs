@@ -74,6 +74,12 @@ smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id)
     return NULL;
 }
 
+/* Used by the transfers of a location dependent MBS session, which no test here builds */
+smf_mbs_sess_t *smf_mbs_sess_next_part(const smf_mbs_sess_t *mbs_sess, smf_mbs_sess_t *part)
+{
+    return NULL;
+}
+
 /* Decode `pkbuf` and hand back the one IE matching `id`, or NULL if absent.
  * Asserts at most one IE of a given id is present, since the ASN.1 module
  * models each IE id as appearing at most once per transfer. */

@@ -1561,6 +1561,9 @@ ogs_pkbuf_t *ngap_build_mbs_session_setup_or_modification_request_transfer(smf_m
     return ngap_build_mbs_session_modification_request_transfer(mbs_sess, false);
 }
 
+/* maxnoofMBSServiceAreaInformation of TS 38.413 V19.4.0 clause 9.3.2.15 and clause 9.3.1.208 */
+#define MAX_NUM_OF_NGAP_MBS_AREAS 256
+
 /* MBS Session TNL Information 5GC, TS 38.413 V19.4.0 clause 9.3.2.15: location independent, the Shared NG-U Multicast TNL
  * Information; location dependent, a list of them by MBS Area Session ID. An MBS session of this MB-SMF is one area session of
  * a location dependent MBS service (it has its own Area Session ID and LL SSM), so its list has the one item. */
@@ -1950,13 +1953,55 @@ static void update_request_transfer_add_flows(
     }
 }
 
+/* MBS Service Area, TS 38.413 V19.4.0 clause 9.3.1.208: that of the session or, of a location dependent one, that of its Area
+ * Session ID, with \p all_parts followed by those of the others. NULL when the session has no area. */
+static NGAP_MBS_ServiceArea_t *mbs_service_area_to_ASN(smf_mbs_sess_t *mbs_sess, bool all_parts)
+{
+    NGAP_MBS_ServiceArea_t *area = NULL;
+    NGAP_MBS_ServiceAreaInformationList_t *list = NULL;
+    smf_mbs_sess_t *part = mbs_sess;
+
+    if (!mbs_sess->mbs_service_area)
+        return NULL;
+    area = CALLOC(1, sizeof(*area));
+    ogs_assert(area);
+    while (part) {
+        NGAP_MBS_ServiceAreaInformation_t *info = NULL;
+
+        if (part->mbs_service_area) {
+            info = CALLOC(1, sizeof(*info));
+            ogs_assert(info);
+            ogs_ngap_mbs_service_area_information_to_ASN(part->mbs_service_area, info);
+            if (part->location_dependent) {
+                NGAP_MBS_ServiceAreaInformationItem_t *item = CALLOC(1, sizeof(*item));
+
+                ogs_assert(item);
+                if (!list) {
+                    list = CALLOC(1, sizeof(*list));
+                    ogs_assert(list);
+                    area->present = NGAP_MBS_ServiceArea_PR_locationdependent;
+                    area->choice.locationdependent = list;
+                }
+                item->mBS_AreaSessionID = part->area_session_id;
+                item->mBS_ServiceAreaInformation = info;
+                ASN_SEQUENCE_ADD(list, item);
+            } else {
+                area->present = NGAP_MBS_ServiceArea_PR_locationindependent;
+                area->choice.locationindependent = info;
+            }
+        }
+        if (!all_parts || (list && list->list.count == MAX_NUM_OF_NGAP_MBS_AREAS))
+            break;
+        part = smf_mbs_sess_next_part(mbs_sess, part == mbs_sess ? NULL : part);
+    }
+    return area;
+}
+
 ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
         smf_mbs_sess_t *mbs_sess, bool area, const smf_mbs_flow_change_t *flows, bool tunnel, bool n3mb_path_failure)
 {
     NGAP_MulticastSessionUpdateRequestTransfer_t message;
     NGAP_MulticastSessionUpdateRequestTransferIEs_t *ie = NULL;
-    NGAP_MBS_ServiceArea_t *MBS_ServiceArea = NULL;
-    NGAP_MBS_ServiceAreaInformation_t *info = NULL;
 
     ogs_assert(mbs_sess);
     ogs_assert(mbs_sess->tmgi);
@@ -2006,29 +2051,7 @@ ogs_pkbuf_t *ngap_build_multicast_session_update_request_transfer(
     ie->id = NGAP_ProtocolIE_ID_id_MBS_ServiceArea;
     ie->criticality = NGAP_Criticality_reject;
     ie->value.present = NGAP_MulticastSessionUpdateRequestTransferIEs__value_PR_MBS_ServiceArea;
-    MBS_ServiceArea = CALLOC(1, sizeof(*MBS_ServiceArea));
-    ogs_assert(MBS_ServiceArea);
-    ie->value.choice.MBS_ServiceArea = MBS_ServiceArea;
-    info = CALLOC(1, sizeof(*info));
-    ogs_assert(info);
-    ogs_ngap_mbs_service_area_information_to_ASN(mbs_sess->mbs_service_area, info);
-
-    /* The area of a location dependent session goes with its Area Session ID (TS 38.413 clause 9.3.1.208). */
-    if (mbs_sess->location_dependent) {
-        NGAP_MBS_ServiceAreaInformationList_t *list = CALLOC(1, sizeof(*list));
-        NGAP_MBS_ServiceAreaInformationItem_t *item = CALLOC(1, sizeof(*item));
-
-        ogs_assert(list);
-        ogs_assert(item);
-        item->mBS_AreaSessionID = mbs_sess->area_session_id;
-        item->mBS_ServiceAreaInformation = info;
-        ASN_SEQUENCE_ADD(list, item);
-        MBS_ServiceArea->present = NGAP_MBS_ServiceArea_PR_locationdependent;
-        MBS_ServiceArea->choice.locationdependent = list;
-    } else {
-        MBS_ServiceArea->present = NGAP_MBS_ServiceArea_PR_locationindependent;
-        MBS_ServiceArea->choice.locationindependent = info;
-    }
+    ie->value.choice.MBS_ServiceArea = mbs_service_area_to_ASN(mbs_sess, false);
 
     return ogs_asn_encode(&asn_DEF_NGAP_MulticastSessionUpdateRequestTransfer, &message);
 }
@@ -2133,6 +2156,12 @@ ogs_pkbuf_t *ngap_build_distribution_setup_response_transfer(smf_mbs_sess_t *mbs
         }
         message.mBSSessionStatus = NGAP_MBSSessionStatus_deactivated;
     }
+
+    /* MBS Service Area (O), clause 9.3.1.208.
+     * TS 23.247 V19.3.0 clause 7.2.4.2.1: “The MB-SMF provides MBS service area information (Area Session ID(s), MBS service
+     * area(s)) associated with the same MBS session to NG-RAN in the shared delivery establishment response.” With all of them
+     * the node handles the mobility between the areas that it serves. */
+    message.mBS_ServiceArea = mbs_service_area_to_ASN(mbs_sess, true);
 
     return ogs_asn_encode(
             &asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &message);

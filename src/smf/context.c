@@ -5339,6 +5339,23 @@ bool smf_mbs_sess_same_tmgi(const smf_mbs_sess_t *mbs_sess, const ogs_tmgi_t *tm
         ogs_plmn_id_mnc_len(&mbs_sess->tmgi->plmn_id) == ogs_plmn_id_mnc_len(&tmgi->plmn_id);
 }
 
+smf_mbs_sess_t *smf_mbs_sess_next_part(const smf_mbs_sess_t *mbs_sess, smf_mbs_sess_t *part)
+{
+    const char *nid = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!mbs_sess->location_dependent || !mbs_sess->tmgi)
+        return NULL;
+    nid = mbs_sess->mbs_session_id.nid ? mbs_sess->mbs_session_id.nid : "";
+    for (part = part ? ogs_list_next(part) : ogs_list_first(&self.smf_mbs_sess_list); part; part = ogs_list_next(part))
+        if (part != mbs_sess && part->location_dependent && !part->context_copy_id && !part->release_triggered &&
+                smf_mbs_sess_same_tmgi(part, mbs_sess->tmgi) &&
+                ogs_strcasecmp(part->mbs_session_id.nid ? part->mbs_session_id.nid : "", nid) == 0)
+            return part;
+    return NULL;
+}
+
 /* Whether the TAI or the NR cell lies in the MBS service area (its TAIs and its cells) */
 static bool mbs_service_area_covers(const ogs_mbs_service_area_t *area, const ogs_5gs_tai_t *tai,
         const ogs_nr_cgi_t *cgi)

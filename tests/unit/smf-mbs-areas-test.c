@@ -1,0 +1,282 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+/* A location dependent MBS session: the N3mb transport of its MBS service areas */
+#include "smf-mbs-harness.h"
+#include "ogs-ngap.h"
+
+static const char *test_config =
+    "logger:\n  level: fatal\n"
+    "global:\n  max:\n    ue: 16\n    mbs:\n      mbs_sessions: 8\n"
+    "smf:\n"
+    "  sbi:\n    server:\n      - address: 127.0.0.4\n        port: 7777\n"
+    "    client:\n      nrf:\n        - uri: http://127.0.0.10:7777\n"
+    "  pfcp:\n    server:\n      - address: 127.0.0.4\n    client:\n      upf:\n        - address: 127.0.0.7\n"
+    "  gtpc:\n    server:\n      - address: 127.0.0.4\n"
+    "  gtpu:\n    server:\n      - address: 127.0.0.4\n"
+    "  session:\n    - subnet: 10.45.0.0/16\n      gateway: 10.45.0.1\n"
+    "  dns:\n    - 8.8.8.8\n"
+    "  serving:\n    - plmn_id:\n        mcc: 999\n        mnc: 70\n"
+    "  info:\n    - s_nssai:\n        - sst: 1\n          dnn:\n            - internet\n";
+
+#define MBS_SESSIONS "/nmbsmf-mbssession/v1/mbs-sessions"
+#define UPDATE MBS_SESSIONS "/contexts/update"
+#define CONTEXTS "/namf-mbs-bc/v1/mbs-contexts"
+
+#define PLMN "\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"}"
+#define TAI(tac) "{" PLMN ",\"tac\":\"" tac "\"}"
+#define AREA(tais) "{\"taiList\":[" tais "]}"
+#define RAN "{" PLMN ",\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}"
+#define AMF_ID "00000000-aaaa-41ed-8000-000000000001"
+#define SEARCH_RESULT "{\"validityPeriod\":3600,\"nfInstances\":[{\"nfInstanceId\":\"" AMF_ID "\",\"nfType\":\"AMF\"," \
+    "\"nfStatus\":\"REGISTERED\",\"ipv4Addresses\":[\"127.0.1.1\"],\"amfInfo\":{\"amfRegionId\":\"02\",\"amfSetId\":\"001\"," \
+    "\"guamiList\":[{" PLMN ",\"amfId\":\"020041\"}]},\"nfServiceList\":{\"b\":{\"serviceInstanceId\":\"b\"," \
+    "\"serviceName\":\"namf-mbs-bc\",\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}]," \
+    "\"scheme\":\"http\",\"nfServiceStatus\":\"REGISTERED\",\"ipEndPoints\":[{\"ipv4Address\":\"127.0.1.1\"," \
+    "\"port\":7777}]}}}]}"
+
+/* The part of a location dependent MBS session in one of its MBS service areas */
+typedef struct part_s {
+    char uri[128];
+    int area_session_id;
+    uint32_t c_teid;            /* that the MB-UPF gave */
+} part_t;
+
+static char service_id[8];
+
+/* The first part gets the TMGI that the others are created with */
+static void create_part(part_t *part, const char *service_type, const char *area, bool first)
+{
+    char body[1024], id[160] = "\"tmgiAllocReq\":true";
+    cJSON *json = NULL;
+
+    memset(part, 0, sizeof(*part));
+    if (!first)
+        ogs_snprintf(id, sizeof(id), "\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":\"%s\",\"plmnId\":{\"mcc\":\"999\","
+                "\"mnc\":\"70\"}}}", service_id);
+    ogs_snprintf(body, sizeof(body), "{\"mbsSession\":{%s,\"serviceType\":\"%s\",\"locationDependent\":true,"
+            "\"mbsServiceArea\":%s,\"mbsServInfo\":{\"mbsMediaComps\":{\"1\":{\"mbsMedCompNum\":1,\"mbsQoSReq\":"
+            "{\"5qi\":9}}}}}}", id, service_type, area);
+    receive_request("POST", MBS_SESSIONS, body, NULL);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_CREATED && answer.location);
+    ogs_assert(answer.location);
+    ogs_cpystrn(part->uri, strstr(answer.location, MBS_SESSIONS), sizeof(part->uri));
+    part->c_teid = mb_upf_c_teid;
+    json = answer_json();
+    ogs_assert(jpath(json, "mbsSession.areaSessionId"));
+    part->area_session_id = jpath(json, "mbsSession.areaSessionId")->valueint;
+    if (first)
+        ogs_cpystrn(service_id, jpath(json, "mbsSession.mbsSessionId.tmgi.mbsServiceId")->valuestring, sizeof(service_id));
+    cJSON_Delete(json);
+}
+
+static void release_part(part_t *part)
+{
+    receive_request("DELETE", part->uri, NULL, NULL);
+    mb_upf_accept_all();
+    forget_sent();
+}
+
+static NGAP_UPTransportLayerInformation_t *tunnel_to_asn(uint32_t teid)
+{
+    NGAP_UPTransportLayerInformation_t *up = CALLOC(1, sizeof(*up));
+    ogs_ip_t ip;
+
+    memset(&ip, 0, sizeof(ip));
+    ip.ipv4 = 1;
+    ip.len = OGS_IPV4_LEN;
+    ip.addr = inet_addr("10.20.30.40");
+    up->present = NGAP_UPTransportLayerInformation_PR_gTPTunnel;
+    up->choice.gTPTunnel = CALLOC(1, sizeof(*up->choice.gTPTunnel));
+    ogs_asn_ip_to_BIT_STRING(&ip, &up->choice.gTPTunnel->transportLayerAddress);
+    ogs_asn_uint32_to_OCTET_STRING(teid, &up->choice.gTPTunnel->gTP_TEID);
+    return up;
+}
+
+/* The Distribution Setup (\p release false) or Release of the node for an area, by unicast transport unless \p teid is 0;
+ * returns the status of the answer, 0 while the MB-SMF waits for the MB-UPF */
+static int distribution(bool release, int area_session_id, uint32_t teid)
+{
+    NGAP_MBS_SessionID_t *session_id = CALLOC(1, sizeof(*session_id));
+    ogs_pkbuf_t *n2 = NULL;
+    ogs_tmgi_t tmgi;
+    char body[640];
+
+    memset(&tmgi, 0, sizeof(tmgi));
+    tmgi.mbs_service_id = service_id;
+    ogs_plmn_id_build(&tmgi.plmn_id, 999, 70, 2);
+    ogs_ngap_5gs_tmgi_to_ASN(&tmgi, &session_id->tMGI);
+    if (release) {
+        NGAP_MBS_DistributionReleaseRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        transfer.mBS_SessionID = session_id;
+        transfer.mBS_AreaSessionID = CALLOC(1, sizeof(*transfer.mBS_AreaSessionID));
+        *transfer.mBS_AreaSessionID = area_session_id;
+        transfer.sharedNGU_UnicastTNLInformation = teid ? tunnel_to_asn(teid) : NULL;
+        transfer.cause = CALLOC(1, sizeof(*transfer.cause));
+        transfer.cause->present = NGAP_Cause_PR_radioNetwork;
+        transfer.cause->choice.radioNetwork = NGAP_CauseRadioNetwork_unspecified;
+        n2 = ogs_asn_encode(&asn_DEF_NGAP_MBS_DistributionReleaseRequestTransfer, &transfer);
+    } else {
+        NGAP_MBS_DistributionSetupRequestTransfer_t transfer;
+
+        memset(&transfer, 0, sizeof(transfer));
+        transfer.mBS_SessionID = session_id;
+        transfer.mBS_AreaSessionID = CALLOC(1, sizeof(*transfer.mBS_AreaSessionID));
+        *transfer.mBS_AreaSessionID = area_session_id;
+        transfer.sharedNGU_UnicastTNLInformation = teid ? tunnel_to_asn(teid) : NULL;
+        n2 = ogs_asn_encode(&asn_DEF_NGAP_MBS_DistributionSetupRequestTransfer, &transfer);
+    }
+    ogs_snprintf(body, sizeof(body), "{\"nfcInstanceId\":\"" AMF_ID "\",\"mbsSessionId\":{\"tmgi\":{\"mbsServiceId\":"
+            "\"%s\",\"plmnId\":{\"mcc\":\"999\",\"mnc\":\"70\"}}},\"areaSessionId\":%d,\"ranNodeId\":" RAN
+            ",\"n2MbsSmInfo\":{\"ngapIeType\":\"%s\",\"ngapData\":{\"contentId\":\"ngap-sm\"}}}", service_id,
+            area_session_id, release ? "MBS_DIS_REL_REQ" : "MBS_DIS_SETUP_REQ");
+    return receive_request_n2("POST", UPDATE, body, n2);
+}
+
+/* The TEID of the tunnel that the only request to the MB-UPF adds; with \p removes it ends one, and the result is 0 */
+static uint32_t only_tunnel_change(bool removes)
+{
+    ogs_pfcp_tlv_update_far_t *far = NULL;
+    const uint8_t *ohc = NULL;
+
+    CHECK(num_of_pfcp_sent == 1);
+    if (num_of_pfcp_sent != 1 || pfcp_sent[0].message->h.type != OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE)
+        return 0;
+    far = &pfcp_sent[0].message->pfcp_session_modification_request.update_far[0];
+    CHECK((bool)far->remove_mbs_unicast_parameters[0].presence == removes);
+    CHECK((bool)far->add_mbs_unicast_parameters[0].presence == !removes);
+    if (removes || !far->add_mbs_unicast_parameters[0].presence)
+        return 0;
+    ohc = far->add_mbs_unicast_parameters[0].outer_header_creation.data;
+    return (uint32_t)ohc[2] << 24 | ohc[3] << 16 | ohc[4] << 8 | ohc[5];
+}
+
+static uint64_t seid_of_request(void)
+{
+    return num_of_pfcp_sent ? pfcp_sent[0].message->h.seid : 0;
+}
+
+/* The items of an MBS Service Area, each with one TAI: Area Session IDs in \p id and TACs in \p tac. Returns how many, -1
+ * when it is not that of a location dependent session. */
+static int service_areas(const NGAP_MBS_ServiceArea_t *area, int *id, uint32_t *tac, int max)
+{
+    int i;
+
+    if (!area || area->present != NGAP_MBS_ServiceArea_PR_locationdependent)
+        return -1;
+    for (i = 0; i < area->choice.locationdependent->list.count && i < max; i++) {
+        NGAP_MBS_ServiceAreaInformationItem_t *item = area->choice.locationdependent->list.array[i];
+        NGAP_MBS_ServiceAreaTAIList_t *tais = item->mBS_ServiceAreaInformation->mBS_ServiceAreaTAIList;
+        NGAP_TAI_t *tai = tais && tais->list.count == 1 ? tais->list.array[0] : NULL;
+
+        id[i] = item->mBS_AreaSessionID;
+        tac[i] = tai && tai->tAC.size == 3 ? tai->tAC.buf[0] << 16 | tai->tAC.buf[1] << 8 | tai->tAC.buf[2] : 0;
+    }
+    return area->choice.locationdependent->list.count;
+}
+
+/* TS 23.247 V19.3.0 clause 7.2.4.2.3: a node serves an area while it goes on with another one, and leaves one without
+ * touching the other. Each area has its own tunnel at the MB-UPF. */
+static void test_shared_delivery_of_two_areas(void)
+{
+    NGAP_MBS_DistributionSetupResponseTransfer_t transfer;
+    part_t one, two;
+    uint64_t seid_one, seid_two;
+    int id[4];
+    uint32_t tac[4], teid = 0;
+
+    create_part(&one, "MULTICAST", AREA(TAI("000001")), true);
+    create_part(&two, "MULTICAST", AREA(TAI("000002")), false);
+    CHECK(one.area_session_id != two.area_session_id);
+
+    CHECK(distribution(false, one.area_session_id, 0x11) == 0);
+    CHECK(only_tunnel_change(false) == 0x11);
+    seid_one = seid_of_request();
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_OK);
+
+    /* clause 7.2.4.2.1: the areas of the session go to the node */
+    CHECK(answer.n2 != NULL);
+    if (answer.n2 && ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer, sizeof(transfer),
+                answer.n2) == OGS_OK) {
+        CHECK(service_areas(transfer.mBS_ServiceArea, id, tac, 4) == 2);
+        if (service_areas(transfer.mBS_ServiceArea, id, tac, 4) == 2) {
+            CHECK(id[0] == one.area_session_id && tac[0] == 1);
+            CHECK(id[1] == two.area_session_id && tac[1] == 2);
+        }
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
+    }
+
+    /* the new area, with the other one active */
+    CHECK(distribution(false, two.area_session_id, 0x12) == 0);
+    CHECK(only_tunnel_change(false) == 0x12);
+    seid_two = seid_of_request();
+    CHECK(seid_one && seid_two && seid_one != seid_two);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_OK);
+
+    /* both are there: the same setup changes nothing at the MB-UPF */
+    CHECK(distribution(false, one.area_session_id, 0x11) == OGS_SBI_HTTP_STATUS_OK && num_of_pfcp_sent == 0);
+    CHECK(distribution(false, two.area_session_id, 0x12) == OGS_SBI_HTTP_STATUS_OK && num_of_pfcp_sent == 0);
+
+    /* the node leaves the first one */
+    CHECK(distribution(true, one.area_session_id, 0x11) == 0);
+    only_tunnel_change(true);
+    CHECK(seid_of_request() == seid_one);
+    mb_upf_accept_all();
+    CHECK(answer.status == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(distribution(false, two.area_session_id, 0x12) == OGS_SBI_HTTP_STATUS_OK && num_of_pfcp_sent == 0);
+
+    /* by multicast transport, the address and TEID are those of the area */
+    CHECK(distribution(false, one.area_session_id, 0) == OGS_SBI_HTTP_STATUS_OK && num_of_pfcp_sent == 0);
+    if (answer.n2 && ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer, sizeof(transfer),
+                answer.n2) == OGS_OK) {
+        if (transfer.sharedNGU_MulticastTNLInformation)
+            ogs_asn_OCTET_STRING_to_uint32(&transfer.sharedNGU_MulticastTNLInformation->gTP_TEID, &teid);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
+    }
+    CHECK(teid == one.c_teid && one.c_teid != two.c_teid);
+
+    CHECK(distribution(false, 999, 0x13) == OGS_SBI_HTTP_STATUS_NOT_FOUND);
+    release_part(&one);
+
+    /* a part that is gone is not an area of the session any more */
+    CHECK(distribution(false, two.area_session_id, 0x12) == OGS_SBI_HTTP_STATUS_OK);
+    if (answer.n2 && ogs_asn_decode(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer, sizeof(transfer),
+                answer.n2) == OGS_OK) {
+        CHECK(service_areas(transfer.mBS_ServiceArea, id, tac, 4) == 1 && id[0] == two.area_session_id);
+        ogs_asn_free(&asn_DEF_NGAP_MBS_DistributionSetupResponseTransfer, &transfer);
+    }
+    release_part(&two);
+}
+
+int main(void)
+{
+    if (smf_test_setup(test_config) != OGS_OK) {
+        fprintf(stderr, "FAIL: cannot set up the SMF context\n");
+        return 2;
+    }
+
+    test_shared_delivery_of_two_areas();
+
+    printf("smf-mbs-areas: %d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}
