@@ -170,6 +170,7 @@
 #include "sbi/json-body.h"
 #include "sbi/jwt.h"
 #include "sbi/oauth2.h"
+#include "sbi/access-token.h"
 
 #include "sbi/nf-sm.h"
 

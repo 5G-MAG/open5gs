@@ -742,7 +742,9 @@ static bool server_send_rspmem_persistent(
         data_prd.read_callback = response_read_callback;
 
         ogs_debug("SENDING...: %d", (int)response->http.content_length);
-        ogs_debug("%s", response->http.content);
+        if (!stream->request ||
+            !ogs_sbi_uri_has_secrets(stream->request->h.uri))
+            ogs_debug("%s", response->http.content);
 
         rv = nghttp2_submit_response(sbi_sess->session,
                 stream->stream_id, nva, nvlen, &data_prd);
@@ -1592,7 +1594,8 @@ static int on_frame_recv(nghttp2_session *session,
             if (request->http.content_length && request->http.content) {
                 ogs_log_message(level, 0,
                         "RECEIVED: %d", (int)request->http.content_length);
-                ogs_log_message(level, 0, "%s", request->http.content);
+                if (!ogs_sbi_uri_has_secrets(request->h.uri))
+                    ogs_log_message(level, 0, "%s", request->http.content);
             }
 
             if (stream->memory_overflow == true) {

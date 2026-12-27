@@ -122,6 +122,10 @@ void ogs_sbi_client_stop_all(void);
 bool ogs_sbi_client_send_request(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data);
+/* The same without the authorization of the request: for the library */
+bool ogs_sbi_client_transmit(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data);
 bool ogs_sbi_client_send_via_scp_or_sepp(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data);

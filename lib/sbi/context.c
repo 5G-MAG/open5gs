@@ -71,6 +71,7 @@ void ogs_sbi_context_init(OpenAPI_nf_type_e nf_type)
     ogs_sbi_nf_instance_set_type(self.nf_instance, nf_type);
 
     ogs_sbi_oauth2_init();
+    ogs_sbi_access_token_init();
 
     /* Add NRF NF-Instance */
     if (nf_type != OpenAPI_nf_type_NRF) {
@@ -101,6 +102,7 @@ void ogs_sbi_context_final(void)
 
     ogs_pool_final(&xact_pool);
 
+    ogs_sbi_access_token_final();
     ogs_sbi_oauth2_final();
 
     ogs_sbi_nf_instance_remove_all();

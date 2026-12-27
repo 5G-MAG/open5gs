@@ -876,7 +876,8 @@ bool ogs_sbi_send_request_to_nrf(
     nrf_client = NF_INSTANCE_CLIENT(ogs_sbi_self()->nrf_instance);
 
     /* Decide which delegated mode to use */
-    if (nrf_service_name == OpenAPI_service_name_nnrf_nfm)
+    if (nrf_service_name == OpenAPI_service_name_nnrf_nfm ||
+        nrf_service_name == OpenAPI_service_name_nnrf_oauth2)
         mode = ogs_sbi_self()->client_delegated_config.nrf.nfm;
     else if (nrf_service_name == OpenAPI_service_name_nnrf_disc)
         mode = ogs_sbi_self()->client_delegated_config.nrf.disc;

@@ -543,7 +543,8 @@ static connection_t *connection_add(
             curl_easy_setopt(conn->easy, CURLOPT_EXPECT_100_TIMEOUT_MS, 0L);
 #endif
             ogs_debug("SENDING...[%d]", (int)request->http.content_length);
-            if (request->http.content_length)
+            if (request->http.content_length &&
+                !ogs_sbi_uri_has_secrets(request->h.uri))
                 ogs_debug("%s", request->http.content);
         }
     }
@@ -751,7 +752,8 @@ static void check_multi_info(ogs_sbi_client_t *client)
 
                 ogs_log_message(level, 0, "RECEIVED[%d]",
                         (int)response->http.content_length);
-                if (response->http.content_length && response->http.content)
+                if (response->http.content_length && response->http.content &&
+                    !ogs_sbi_uri_has_secrets(response->h.uri))
                     ogs_log_message(level, 0, "%s", response->http.content);
 
                 if (conn->memory_overflow == true) {
@@ -782,8 +784,6 @@ bool ogs_sbi_client_send_request(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, void *data)
 {
-    connection_t *conn = NULL;
-
     ogs_assert(client);
     ogs_assert(request);
     if (request->h.uri == NULL) {
@@ -791,6 +791,22 @@ bool ogs_sbi_client_send_request(
         ogs_assert(request->h.method);
         ogs_assert(request->h.uri);
     }
+
+    if (ogs_sbi_access_token_is_needed(request))
+        return ogs_sbi_access_token_send_request(
+                client, client_cb, request, data);
+    return ogs_sbi_client_transmit(client, client_cb, request, data);
+}
+
+bool ogs_sbi_client_transmit(
+        ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
+        ogs_sbi_request_t *request, void *data)
+{
+    connection_t *conn = NULL;
+
+    ogs_assert(client);
+    ogs_assert(request);
+    ogs_assert(request->h.uri);
     ogs_debug("[%s] %s", request->h.method, request->h.uri);
 
     conn = connection_add(client, client_cb, request, data);

@@ -19,7 +19,9 @@
 
 
 /*
- * A producer with token-based authorization: it only accepts the requests with a token that the NRF gave for it.
+ * An NF with token-based authorization. As a producer, it only accepts the requests with a token that the NRF gave for it; as a consumer, it asks
+ * the NRF for the tokens, keeps them, and asks for another one when the producer does not take the one that it has. The NRF and the producer of
+ * the second part are HTTP servers of this process.
  */
 
 #include "ogs-sbi.h"
@@ -236,12 +238,258 @@ static void test_producer(void)
     ogs_freeaddrinfo(addr);
 }
 
+/* === Consumer === */
+
+static struct {
+    int num_of_request;
+    char body[512];
+    int status;                 /* What it answers if it is not 200 */
+    int expires_in;
+} nrf;
+
+static struct {
+    int num_of_request;
+    int reject;                 /* How many of the next requests are rejected with a 401 */
+    char authorization[2][1024];/* The ones of the last two requests */
+    char uri[256];
+} producer;
+
+static struct {
+    int num;
+    int status;
+    char body[256];
+} received;
+
+static int nrf_cb(ogs_sbi_request_t *request, void *data)
+{
+    ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(data));
+    ogs_sbi_response_t *response = ogs_sbi_response_new();
+    cJSON *body = cJSON_CreateObject(), *claims;
+    char *token, *text;
+
+    nrf.num_of_request++;
+    CHECK(!strcmp(request->h.uri, "/oauth2/token"));
+    CHECK(!ogs_sbi_header_find(request->http.headers, OGS_SBI_AUTHORIZATION));
+    snprintf(nrf.body, sizeof(nrf.body), "%s", request->http.content ? request->http.content : "");
+    response->status = nrf.status ? nrf.status : 200;
+    if (nrf.status) {
+        cJSON_AddStringToObject(body, "error", "unauthorized_client");
+    } else {
+        claims = cJSON_Parse(CLAIMS(NRF_ID, "\"SMF\"", "nsmf-pdusession", ""));
+        cJSON_AddNumberToObject(claims, "exp", ogs_sbi_jwt_now() + 60);
+        cJSON_AddNumberToObject(claims, "number", nrf.num_of_request);
+        token = ogs_sbi_jwt_sign(nrf_key, NULL, claims);
+        cJSON_AddStringToObject(body, "access_token", token);
+        cJSON_AddStringToObject(body, "token_type", "Bearer");
+        if (nrf.expires_in)
+            cJSON_AddNumberToObject(body, "expires_in", nrf.expires_in);
+        ogs_free(token);
+        cJSON_Delete(claims);
+    }
+    text = cJSON_PrintUnformatted(body);
+    response->http.content = ogs_strdup(text);
+    response->http.content_length = strlen(text);
+    ogs_sbi_header_set(response->http.headers, OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    cJSON_free(text);
+    cJSON_Delete(body);
+    ogs_assert(ogs_sbi_server_send_response(stream, response));
+    return OGS_OK;
+}
+
+static int consumer_cb(int status, ogs_sbi_response_t *response, void *data)
+{
+    CHECK(data == &received);
+    received.num++;
+    received.status = status == OGS_OK ? response->status : status;
+    received.body[0] = 0;
+    if (response) {
+        if (response->http.content)
+            snprintf(received.body, sizeof(received.body), "%s", response->http.content);
+        ogs_sbi_response_free(response);
+    }
+    return OGS_OK;
+}
+
+/* The requests that the common handler of the servers accepts are answered here, as an NF does with its events */
+static void answer_events(void)
+{
+    ogs_event_t *e = NULL;
+
+    while (ogs_queue_trypop(ogs_app()->queue, (void **)&e) == OGS_OK) {
+        ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(OGS_POINTER_TO_UINT(e->sbi.data));
+        ogs_sbi_response_t *response = ogs_sbi_response_new();
+        const char *authorization = ogs_sbi_header_find(e->sbi.request->http.headers, OGS_SBI_AUTHORIZATION);
+
+        producer.num_of_request++;
+        memcpy(producer.authorization[1], producer.authorization[0], sizeof(producer.authorization[0]));
+        snprintf(producer.authorization[0], sizeof(producer.authorization[0]), "%s", authorization ? authorization : "");
+        snprintf(producer.uri, sizeof(producer.uri), "%s", e->sbi.request->h.uri);
+        CHECK(e->sbi.request->http.content && !strcmp(e->sbi.request->http.content, "{\"a\":1}"));
+        CHECK(ogs_hash_count(e->sbi.request->http.params) == 1);
+        response->status = 200;
+        if (producer.reject) {
+            producer.reject--;
+            response->status = 401;
+            ogs_sbi_header_set(response->http.headers, OGS_SBI_WWW_AUTHENTICATE, "Bearer realm=\"a\", error=\"invalid_token\"");
+        }
+        ogs_assert(ogs_sbi_server_send_response(stream, response));
+        ogs_event_free(e);
+    }
+}
+
+static ogs_sbi_client_t *producer_client;
+
+static void ask(const char *path, const char *callback)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+
+    request->h.method = ogs_strdup("POST");
+    request->h.uri = ogs_msprintf("http://127.0.0.1:%d%s", PRODUCER_PORT, path);
+    request->http.content = ogs_strdup("{\"a\":1}");
+    request->http.content_length = strlen(request->http.content);
+    ogs_sbi_header_set(request->http.params, "name", "value");
+    if (callback)
+        ogs_sbi_header_set(request->http.headers, OGS_SBI_CUSTOM_CALLBACK, callback);
+    CHECK(ogs_sbi_client_send_request(producer_client, consumer_cb, request, &received));
+    ogs_sbi_request_free(request);
+}
+
+/* Until there are these answers, or none in five seconds */
+static void run(int num_of_received)
+{
+    ogs_time_t end = ogs_get_monotonic_time() + ogs_time_from_sec(5);
+
+    while (received.num < num_of_received && ogs_get_monotonic_time() < end) {
+        ogs_pollset_poll(ogs_app()->pollset, ogs_time_from_msec(5));
+        ogs_timer_mgr_expire(ogs_app()->timer_mgr);
+        answer_events();
+    }
+}
+
+static void clear(void)
+{
+    memset(&nrf, 0, sizeof(nrf));
+    memset(&producer, 0, sizeof(producer));
+    memset(&received, 0, sizeof(received));
+    nrf.expires_in = 60;
+}
+
+static void test_consumer(void)
+{
+    ogs_sbi_server_t *server = NULL;
+    ogs_sockaddr_t *addr = NULL;
+    char expected[256];
+
+    ogs_assert(ogs_sbi_server_start_all(ogs_sbi_server_handler) == OGS_OK);
+    ogs_assert(ogs_getaddrinfo(&addr, AF_INET, "127.0.0.1", NRF_PORT, 0) == OGS_OK);
+    server = ogs_sbi_server_add(NULL, OpenAPI_uri_scheme_http, addr, NULL);
+    ogs_freeaddrinfo(addr);
+    ogs_assert(server && server->actions->start(server, nrf_cb) == OGS_OK);
+    ogs_assert(ogs_getaddrinfo(&addr, AF_INET, "127.0.0.1", PRODUCER_PORT, 0) == OGS_OK);
+    producer_client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 0, addr, NULL);
+    ogs_freeaddrinfo(addr);
+    ogs_assert(producer_client);
+
+    /* One token for the requests that need the same one */
+    clear();
+    ask(SM_CONTEXTS, NULL);
+    ask(SM_CONTEXTS, NULL);
+    run(2);
+    CHECK(received.num == 2 && received.status == 200 && nrf.num_of_request == 1 && producer.num_of_request == 2);
+    CHECK(!strncmp(producer.authorization[0], "Bearer ", 7) && !strcmp(producer.authorization[0], producer.authorization[1]));
+    snprintf(expected, sizeof(expected), "grant_type=client_credentials&nfInstanceId=%s&nfType=SMF&targetNfType=SMF&scope=nsmf-pdusession",
+            ogs_sbi_self()->nf_instance->id);
+    CHECK(!strcmp(nrf.body, expected));
+    ask(SM_CONTEXTS, NULL);
+    run(3);
+    CHECK(received.num == 3 && nrf.num_of_request == 1);
+
+    /* The producer does not take it any more: the same request goes once with a new one, and it is the one that is kept */
+    clear();
+    producer.reject = 1;
+    ask(SM_CONTEXTS, NULL);
+    run(1);
+    CHECK(received.num == 1 && received.status == 200 && nrf.num_of_request == 1 && producer.num_of_request == 2);
+    CHECK(strcmp(producer.authorization[0], producer.authorization[1]) && producer.authorization[1][0]);
+    ask(SM_CONTEXTS, NULL);
+    run(2);
+    CHECK(received.num == 2 && nrf.num_of_request == 1);
+
+    /* And it is not repeated any more */
+    clear();
+    producer.reject = 10;
+    ask(SM_CONTEXTS, NULL);
+    run(1);
+    CHECK(received.num == 1 && received.status == 401 && producer.num_of_request == 2 && nrf.num_of_request == 1);
+
+    /* A token that expires */
+    clear();
+    nrf.expires_in = 1;
+    ask(SM_CONTEXTS, NULL);
+    run(1);
+    ogs_msleep(1100);
+    ask(SM_CONTEXTS, NULL);
+    run(2);
+    CHECK(received.num == 2 && received.status == 200 && nrf.num_of_request == 2);
+    ogs_msleep(1100);
+
+    /* The NRF does not give it, or does not say */
+    clear();
+    nrf.status = 400;
+    ask(SM_CONTEXTS, NULL);
+    run(1);
+    CHECK(received.num == 1 && received.status == 403 && strstr(received.body, "ACCESS_TOKEN_DENIED") && producer.num_of_request == 0);
+    nrf.status = 503;
+    ask(SM_CONTEXTS, NULL);
+    run(2);
+    CHECK(received.num == 2 && received.status == 503 && producer.num_of_request == 0);
+
+    /* The notifications do not have a token */
+    clear();
+    ask("/nsmf-callback/v1/sdmsubscription-notify/imsi-1", NULL);
+    ask("/none/v1/a", NULL);
+    run(2);
+    CHECK(received.num == 2 && received.status == 200 && nrf.num_of_request == 0 && !producer.authorization[0][0] && !producer.authorization[1][0]);
+    ask(SM_CONTEXTS, "Nudm_SDM_Notification");
+    run(3);
+    CHECK(received.num == 3 && received.status == 401 && nrf.num_of_request == 0);
+
+    /* The token for one NF instance */
+    clear();
+    ogs_sbi_oauth2_config()->by_nf_instance = true;
+    {
+        ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_nf_instance_add();
+        ogs_sbi_nf_service_t *nf_service;
+
+        ogs_sbi_nf_instance_set_id(nf_instance, (char *)OTHER_ID);
+        ogs_sbi_nf_instance_set_type(nf_instance, OpenAPI_nf_type_SMF);
+        nf_service = ogs_sbi_nf_service_add(nf_instance, (char *)"1", OpenAPI_service_name_nsmf_pdusession, OpenAPI_uri_scheme_http);
+        OGS_SBI_SETUP_CLIENT(nf_service, producer_client);
+        ask(SM_CONTEXTS, NULL);
+        run(1);
+        CHECK(received.num == 1 && nrf.num_of_request == 1 && strstr(nrf.body, "&targetNfInstanceId=" OTHER_ID "&") && !strstr(nrf.body, "targetNfType"));
+        ogs_sbi_nf_instance_remove(nf_instance);
+    }
+    ogs_sbi_oauth2_config()->by_nf_instance = false;
+
+    /* What waits for a token when the NF stops is answered */
+    clear();
+    nrf.expires_in = 1;
+    ask(SM_CONTEXTS, NULL);
+    run(1);
+    ogs_msleep(1100);
+    ask(SM_CONTEXTS, NULL);
+    ogs_sbi_client_stop_all();
+    CHECK(received.num == 2 && received.status == OGS_DONE);
+}
+
 int main(void)
 {
     keys_init();
     test_init();
 
     test_producer();
+    test_consumer();
 
     ogs_sbi_server_stop_all();
     ogs_sbi_context_final();

@@ -1641,6 +1641,11 @@ void ogs_sbi_header_free(ogs_sbi_header_t *h)
         ogs_free(h->resource.component[i]);
 }
 
+bool ogs_sbi_uri_has_secrets(const char *uri)
+{
+    return uri && strstr(uri, "/" OGS_SBI_ACCESS_TOKEN_PATH) != NULL;
+}
+
 const char *ogs_sbi_header_find(ogs_hash_t *ht, const char *key)
 {
     ogs_hash_index_t *hi = NULL;

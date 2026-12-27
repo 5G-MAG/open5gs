@@ -488,6 +488,8 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
     OGS_SBI_APPLICATION_TYPE "/" OGS_SBI_APPLICATION_JSON_TYPE
 #define OGS_SBI_CONTENT_PROBLEM_TYPE                \
     OGS_SBI_APPLICATION_TYPE "/" OGS_SBI_APPLICATION_PROBLEM_TYPE
+#define OGS_SBI_CONTENT_FORM_TYPE                   \
+    OGS_SBI_APPLICATION_TYPE "/x-www-form-urlencoded"
 #define OGS_SBI_CONTENT_PATCH_TYPE                  \
     OGS_SBI_APPLICATION_TYPE "/" OGS_SBI_APPLICATION_PATCH_TYPE
 #define OGS_SBI_CONTENT_MERGE_PATCH_TYPE            \
@@ -870,6 +872,11 @@ int ogs_sbi_parse_response(
     ogs_hash_set(ht, ogs_strdup(key), strlen(key), ogs_strdup(val))
 #define ogs_sbi_header_get(ht, key) \
     ogs_hash_get(ht, key, strlen(key))
+/* The resource of the NRF that gives the access tokens (TS 29.510 V19.8.0 clause 6.3.5.1.1), which has no API name nor version */
+#define OGS_SBI_ACCESS_TOKEN_PATH "oauth2/token"
+/* The content of the request, and of its response, has an access token: it does not go to the logs */
+bool ogs_sbi_uri_has_secrets(const char *uri);
+
 /* The value of a header field, whatever the case of its name: HTTP/2 has the names in lower case */
 const char *ogs_sbi_header_find(ogs_hash_t *ht, const char *key);
 /* Set a header field in place of the one with the same name, if there is one; val can be NULL to remove it */
