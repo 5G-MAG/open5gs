@@ -1107,6 +1107,8 @@ pcf_iptv_unit_exe = executable('pcf-iptv',
     sources : files('pcf-iptv-test.c'),
     include_directories : include_directories('../../src/pcf'),
     c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_send_response'],
     dependencies : libpcf_dep)
 
 test('pcf-iptv', pcf_iptv_unit_exe, is_parallel : false, suite: 'unit')

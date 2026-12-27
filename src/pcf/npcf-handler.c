@@ -3582,8 +3582,11 @@ bool pcf_npcf_smpolicycontrol_handle_update(pcf_sess_t *sess,
         const char *content)
 {
     OpenAPI_sm_policy_update_context_data_t *UpdateData = NULL;
+    OpenAPI_sm_policy_decision_t SmPolicyDecision;
     OpenAPI_lnode_t *node = NULL;
     pcf_app_t *app = NULL;
+    ogs_sbi_message_t sendmsg;
+    ogs_sbi_response_t *response = NULL;
 
     ogs_assert(sess);
     ogs_assert(stream);
@@ -3752,7 +3755,12 @@ bool pcf_npcf_smpolicycontrol_handle_update(pcf_sess_t *sess,
         }
     }
 
-    /* no change of the decision: 204 (TS 29.512 V19.7.0 table 5.2.2.3.2-3) */
-    ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
+    /* TS 29.512 V19.8.0 clause 4.2.4.2: “An empty SmPolicyDecision data structure is included in the "200 OK" response when the PCF decides not to update policies.” */
+    memset(&SmPolicyDecision, 0, sizeof(SmPolicyDecision));
+    memset(&sendmsg, 0, sizeof(sendmsg));
+    sendmsg.SmPolicyDecision = &SmPolicyDecision;
+    response = ogs_sbi_build_response(&sendmsg, OGS_SBI_HTTP_STATUS_OK);
+    ogs_assert(response);
+    ogs_assert(true == ogs_sbi_server_send_response(stream, response));
     return true;
 }

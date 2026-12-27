@@ -13,6 +13,7 @@
 #include "context.h"
 #include "iptv.h"
 #include "nudr-build.h"
+#include "npcf-handler.h"
 
 static int checks, failures;
 
@@ -908,6 +909,64 @@ static void test_e33c72f39aa5_the_pcf_queries_the_udr_for_the_iptv_configuration
     pcf_sess_remove(sess);
 }
 
+/* The answer that the PCF gives, as the server of the SBI is told it */
+static int reply_status;
+static char *reply_content;
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+bool __wrap_ogs_sbi_send_response(ogs_sbi_stream_t *stream, int status);
+
+/* a status without a body, as 204 */
+bool __wrap_ogs_sbi_send_response(ogs_sbi_stream_t *stream, int status)
+{
+    (void)stream;
+    if (reply_content) {
+        ogs_free(reply_content);
+        reply_content = NULL;
+    }
+    reply_status = status;
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    (void)stream;
+    if (reply_content)
+        ogs_free(reply_content);
+    reply_status = response->status;
+    reply_content = response->http.content ? ogs_strdup(response->http.content) : NULL;
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+/*
+ * TS 29.512 V19.8.0 clause 4.2.4.2: “An empty SmPolicyDecision data structure is included in the "200 OK" response when the PCF decides not to update policies.”
+ * An update of the SM policy association that changes no policy is answered with 200 and an empty SmPolicyDecision, and not with 204.
+ */
+static void test_an_update_without_new_policies_is_answered_with_an_empty_decision(void)
+{
+    pcf_sess_t *sess = make_session("imsi-001010000000011", true);
+    int dummy_stream = 0;
+    ogs_sbi_message_t message;
+    cJSON *item = cJSON_Parse("{}"), *body;
+
+    CHECK(item != NULL);
+    memset(&message, 0, sizeof(message));
+    message.SmPolicyUpdateContextData = OpenAPI_sm_policy_update_context_data_parseFromJSON(item);
+    cJSON_Delete(item);
+    CHECK(message.SmPolicyUpdateContextData != NULL);
+
+    reply_status = 0;
+    CHECK(pcf_npcf_smpolicycontrol_handle_update(sess, (ogs_sbi_stream_t *)&dummy_stream, &message, NULL));
+    CHECK(reply_status == OGS_SBI_HTTP_STATUS_OK);
+    body = reply_content ? cJSON_Parse(reply_content) : NULL;
+    CHECK(cJSON_IsObject(body) && !body->child);
+    cJSON_Delete(body);
+
+    OpenAPI_sm_policy_update_context_data_free(message.SmPolicyUpdateContextData);
+    pcf_sess_remove(sess);
+}
+
 int main(void)
 {
     char dir[] = "/tmp/pcf-iptv-test-XXXXXX";
@@ -957,6 +1016,7 @@ int main(void)
     test_notification_7f3fde23f542();
     test_notification_during_establishment_7f3fde23f542_0687bfce040f();
     test_subscription_0687bfce040f();
+    test_an_update_without_new_policies_is_answered_with_an_empty_decision();
 
     pcf_context_final();
     ogs_sbi_context_final();
