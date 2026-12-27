@@ -75,6 +75,8 @@ static bool send_notification(notification_t *notification)
     request->http.content_length = strlen(request->http.content);
     ogs_sbi_header_set(request->http.headers,
             OGS_SBI_CONTENT_TYPE, OGS_SBI_CONTENT_JSON_TYPE);
+    ogs_sbi_header_set(request->http.headers, OGS_SBI_USER_AGENT,
+            OpenAPI_nf_type_ToString(OpenAPI_nf_type_NEF));
 
     rc = ogs_sbi_client_send_request(
             client, notification_answered, request, notification);

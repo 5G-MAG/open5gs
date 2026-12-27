@@ -169,6 +169,8 @@ bool __wrap_ogs_sbi_client_send_request(ogs_sbi_client_t *client, ogs_sbi_client
     keep_request(sent, request);
     sent->id = num_of_notification;
     sent->is_http1 = client->http_upgrade;
+    CHECK(ogs_sbi_header_get(request->http.headers, OGS_SBI_USER_AGENT) &&
+            !strcmp(ogs_sbi_header_get(request->http.headers, OGS_SBI_USER_AGENT), "NEF"));
     notification_cb[num_of_notification] = cb;
     notification_data[num_of_notification] = data;
     num_of_notification++;
