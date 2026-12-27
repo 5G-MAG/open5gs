@@ -90,9 +90,10 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_error("[%s] Invalid resource name [%s]",
                             udm_ue->suci, message->h.resource.component[1]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                            "Invalid resource name", message->h.method, NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                            "Invalid resource name", message->h.method,
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
                 break;
 
@@ -106,9 +107,10 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_error("[%s] Invalid resource name [%s]",
                             udm_ue->suci, message->h.resource.component[1]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                            "Invalid resource name", message->h.method, NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                            "Invalid resource name", message->h.method,
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
                 break;
 
@@ -116,9 +118,8 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                 ogs_error("[%s] Invalid HTTP method [%s]",
                         udm_ue->suci, message->h.method);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_FORBIDDEN, message,
-                        "Invalid HTTP method", message->h.method, NULL));
+                    ogs_sbi_server_send_method_not_allowed(
+                        stream, message, "POST, PUT"));
             END
             break;
 
@@ -135,9 +136,11 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_error("[%s] Invalid resource name [%s]",
                             udm_ue->suci, message->h.resource.component[1]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                            "Invalid HTTP method", message->h.method, NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                            "Invalid resource name",
+                            message->h.resource.component[1],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
                 break;
             CASE(OGS_SBI_HTTP_METHOD_PATCH)
@@ -150,10 +153,11 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                                 udm_ue->suci,
                                 message->h.resource.component[2]);
                         ogs_assert(true ==
-                            ogs_sbi_server_send_error(stream,
-                                OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                                "Invalid resource name",
-                                message->h.method, NULL));
+                            ogs_sbi_server_send_error(
+                                stream, OGS_SBI_HTTP_STATUS_NOT_FOUND,
+                                message, "Invalid resource name",
+                                message->h.method,
+                                "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                         break;
                     }
 
@@ -177,9 +181,11 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_error("[%s] Invalid resource name [%s]",
                             udm_ue->suci, message->h.resource.component[1]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                            "Invalid HTTP method", message->h.method, NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                            "Invalid resource name",
+                            message->h.resource.component[1],
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
                 break;
             CASE(OGS_SBI_HTTP_METHOD_GET)
@@ -200,18 +206,18 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_error("[%s] Invalid resource name [%s]",
                             udm_ue->suci, message->h.resource.component[1]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                            "Invalid resource name", message->h.method, NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                            "Invalid resource name", message->h.method,
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
                 break;
             DEFAULT
                 ogs_error("[%s] Invalid HTTP method [%s]",
                         udm_ue->suci, message->h.method);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_FORBIDDEN, message,
-                        "Invalid HTTP method", message->h.method, NULL));
+                    ogs_sbi_server_send_method_not_allowed(
+                        stream, message, "PUT, PATCH, GET"));
             END
             break;
 
@@ -269,9 +275,10 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_error("[%s] Invalid resource name [%s]",
                             udm_ue->suci, message->h.resource.component[1]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                            "Invalid resource name", message->h.method, NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                            "Invalid resource name", message->h.method,
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
                 break;
 
@@ -286,9 +293,10 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_error("[%s] Invalid resource name [%s]",
                             udm_ue->suci, message->h.resource.component[1]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                            "Invalid resource name", message->h.method, NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                            "Invalid resource name", message->h.method,
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
                 break;
 
@@ -303,28 +311,28 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
                     ogs_error("[%s] Invalid resource name [%s]",
                             udm_ue->suci, message->h.resource.component[1]);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                            "Invalid resource name", message->h.method, NULL));
+                        ogs_sbi_server_send_error(
+                            stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
+                            "Invalid resource name", message->h.method,
+                            "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 END
                 break;
             DEFAULT
                 ogs_error("[%s] Invalid HTTP method [%s]",
                         udm_ue->supi, message->h.method);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
-                        "Invalid HTTP method", message->h.method,
-                        NULL));
+                    ogs_sbi_server_send_method_not_allowed(
+                        stream, message, "GET, POST, DELETE"));
             END
             break;
 
         default:
             ogs_error("Invalid API name [%s]", message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
-                    "Invalid API name", message->h.service.name, NULL));
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
+                    "Invalid API name", message->h.service.name,
+                    "INVALID_API"));
         }
         break;
 
@@ -394,10 +402,10 @@ void udm_ue_state_operational(ogs_fsm_t *s, udm_event_t *e)
         default:
             ogs_error("Invalid API name [%s]", message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, message,
                     "Invalid API name", message->h.resource.component[0],
-                    NULL));
+                    "INVALID_API"));
         }
         break;
 

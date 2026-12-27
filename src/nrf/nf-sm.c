@@ -161,9 +161,8 @@ void nrf_nf_state_will_register(ogs_fsm_t *s, nrf_event_t *e)
                     ogs_error("[%s] Invalid HTTP method [%s]",
                             nf_instance->id, message->h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
-                            "Invalid HTTP method", message->h.method, NULL));
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, message, "PUT"));
                     OGS_FSM_TRAN(s, nrf_nf_state_exception);
                 END
                 break;
@@ -172,10 +171,11 @@ void nrf_nf_state_will_register(ogs_fsm_t *s, nrf_event_t *e)
                 ogs_error("[%s] Invalid resource name [%s]",
                         nf_instance->id, message->h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
                         "Invalid resource name",
-                        message->h.resource.component[0], NULL));
+                        message->h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 OGS_FSM_TRAN(s, nrf_nf_state_exception);
             END
             break;
@@ -184,10 +184,10 @@ void nrf_nf_state_will_register(ogs_fsm_t *s, nrf_event_t *e)
             ogs_error("[%s] Invalid API name [%s]",
                     nf_instance->id, message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
                     "Invalid resource name", message->h.service.name,
-                    NULL));
+                    "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             OGS_FSM_TRAN(s, nrf_nf_state_exception);
         }
         break;
@@ -333,10 +333,8 @@ void nrf_nf_state_registered(ogs_fsm_t *s, nrf_event_t *e)
                     ogs_error("[%s] Invalid HTTP method [%s]",
                             nf_instance->id, message->h.method);
                     ogs_assert(true ==
-                        ogs_sbi_server_send_error(stream,
-                            OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
-                            "Invalid HTTP method", message->h.method, NULL));
-                    OGS_FSM_TRAN(s, nrf_nf_state_exception);
+                        ogs_sbi_server_send_method_not_allowed(
+                            stream, message, "PUT, PATCH, DELETE"));
                 END
                 break;
 
@@ -344,10 +342,11 @@ void nrf_nf_state_registered(ogs_fsm_t *s, nrf_event_t *e)
                 ogs_error("[%s] Invalid resource name [%s]",
                         nf_instance->id, message->h.resource.component[0]);
                 ogs_assert(true ==
-                    ogs_sbi_server_send_error(stream,
-                        OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
+                    ogs_sbi_server_send_error(
+                        stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
                         "Invalid resource name",
-                        message->h.resource.component[0], NULL));
+                        message->h.resource.component[0],
+                        "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
                 OGS_FSM_TRAN(s, nrf_nf_state_exception);
             END
             break;
@@ -356,10 +355,10 @@ void nrf_nf_state_registered(ogs_fsm_t *s, nrf_event_t *e)
             ogs_error("[%s] Invalid API name [%s]",
                     nf_instance->id, message->h.service.name);
             ogs_assert(true ==
-                ogs_sbi_server_send_error(stream,
-                    OGS_SBI_HTTP_STATUS_METHOD_NOT_ALLOWED, message,
+                ogs_sbi_server_send_error(
+                    stream, OGS_SBI_HTTP_STATUS_NOT_FOUND, message,
                     "Invalid resource name", message->h.service.name,
-                    NULL));
+                    "RESOURCE_URI_STRUCTURE_NOT_FOUND"));
             OGS_FSM_TRAN(s, nrf_nf_state_exception);
         }
         break;

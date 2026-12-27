@@ -46,6 +46,7 @@ static struct {
     int status;
     char location[256];
     char content_type[64];
+    char allow[64];
     cJSON *body;
 } answer;
 
@@ -71,11 +72,13 @@ static bool fake_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *res
 {
     const char *location = ogs_sbi_header_get(response->http.headers, "Location");
     const char *type = ogs_sbi_header_get(response->http.headers, OGS_SBI_CONTENT_TYPE);
+    const char *allow = ogs_sbi_header_get(response->http.headers, OGS_SBI_ALLOW);
 
     answer.num++;
     answer.status = response->status;
     snprintf(answer.location, sizeof(answer.location), "%s", location ? location : "");
     snprintf(answer.content_type, sizeof(answer.content_type), "%s", type ? type : "");
+    snprintf(answer.allow, sizeof(answer.allow), "%s", allow ? allow : "");
     cJSON_Delete(answer.body);
     answer.body = response->http.content ? cJSON_Parse(response->http.content) : NULL;
     ogs_sbi_response_free(response);

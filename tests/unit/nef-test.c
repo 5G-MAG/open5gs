@@ -57,9 +57,9 @@ static void test_requests_that_are_not_for_the_nef(void)
     ogs_pool_id_t s;
 
     s = give_request("GET", "http://127.0.0.21:7777/nnrf-nfm/v1/nf-status-notify", NULL, NULL);
-    CHECK(response_of(s) && response_of(s)->status == 403);
+    CHECK(response_of(s) && response_of(s)->status == 405);
     s = give_request("POST", "http://127.0.0.21:7777/nnrf-nfm/v1/other", NULL, NULL);
-    CHECK(response_of(s) && response_of(s)->status == 400);
+    CHECK(response_of(s) && response_of(s)->status == 404);
     s = give_request("GET", "http://127.0.0.21:7777/nbsf-management/v1/pcfBindings", NULL, NULL);
     CHECK(response_of(s) && response_of(s)->status == 400);
     s = give_request("GET", "http://127.0.0.21:7777/nnrf-nfm/v2/nf-status-notify", NULL, NULL);
