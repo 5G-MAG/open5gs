@@ -893,6 +893,9 @@ static void path_switched(smf_sess_t *sess, ran_e ran, const char *addr, const u
 }
 
 /* The target of an N2 handover */
+/* The address of the data forwarding tunnel that the target gives, NULL for none */
+static const char *forwarding_to;
+
 static void handover_prepared(smf_sess_t *sess, ran_e ran, const char *addr, const uint8_t *qfi, int num)
 {
     NGAP_HandoverRequestAcknowledgeTransfer_t message;
@@ -900,6 +903,8 @@ static void handover_prepared(smf_sess_t *sess, ran_e ran, const char *addr, con
 
     memset(&message, 0, sizeof(message));
     message.dL_NGU_UP_TNLInformation = gnb_tunnel(addr, 0x79);
+    if (forwarding_to)
+        message.dLForwardingUP_TNLInformation = gnb_tunnel(forwarding_to, 0x7a);
     message.qosFlowSetupResponseList = CALLOC(1, sizeof(*message.qosFlowSetupResponseList));
     for (i = -1; i < num; i++) {
         NGAP_QosFlowItemWithDataForwarding_t *item = CALLOC(1, sizeof(*item));
@@ -2035,6 +2040,76 @@ static void test_n2_handover_refused_for_the_pdu_session(void)
     forget_messages();
     amf_relays(sess, OpenAPI_n2_sm_info_type_HANDOVER_RES_ALLOC_FAIL, garbage);
     CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+
+    remove_pdu_session(sess);
+    end();
+}
+
+static void handover_required(smf_sess_t *sess)
+{
+    NGAP_HandoverRequiredTransfer_t message;
+    ogs_pkbuf_t *n2 = NULL;
+
+    memset(&message, 0, sizeof(message));
+    n2 = ogs_asn_encode(&asn_DEF_NGAP_HandoverRequiredTransfer, &message);
+    CHECK(ngap_handle_handover_required_transfer(sess, STREAM, n2) == OGS_OK);
+    ogs_pkbuf_free(n2);
+}
+
+/* Whether the answer has a Handover Command Transfer without a tunnel for the data forwarding */
+static bool command_without_forwarding(void)
+{
+    NGAP_HandoverCommandTransfer_t transfer;
+    bool without = false;
+
+    if (answer.count != 1 || answer.status != OGS_SBI_HTTP_STATUS_OK || !answer.n2)
+        return false;
+    if (ogs_asn_decode(&asn_DEF_NGAP_HandoverCommandTransfer, &transfer, sizeof(transfer), answer.n2) == OGS_OK)
+        without = !transfer.dLForwardingUP_TNLInformation;
+    ogs_asn_free(&asn_DEF_NGAP_HandoverCommandTransfer, &transfer);
+    return without;
+}
+
+/* A PDU session that has not the PDRs of the indirect data forwarding is handed over without it */
+static void test_indirect_data_forwarding_without_pdrs(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+    smf_bearer_t *qos_flow = smf_default_bearer_in_sess(sess), *other = smf_qos_flow_add(sess);
+
+    other->qos.index = 5;
+    other->qos.arp.priority_level = 1;
+    /* one is left, and there are two QoS flows */
+    while (ogs_pool_avail(&sess->pfcp.pdr_id_pool) > 1)
+        ogs_pfcp_pdr_associate_far(ogs_pfcp_pdr_add(&sess->pfcp), qos_flow->dl_far);
+
+    forwarding_to = "127.0.0.22";
+    handover_required(sess);
+    forget_messages();
+    handover_prepared(sess, WITH_MBS, "127.0.0.22", NULL, 0);
+    CHECK(command_without_forwarding() && num_of_n4 == 0);
+    CHECK(ogs_pool_avail(&sess->pfcp.pdr_id_pool) == 1 && !smf_sess_have_indirect_data_forwarding(sess));
+    forwarding_to = NULL;
+
+    remove_pdu_session(sess);
+    end();
+}
+
+/* The target of a handover asks for data forwarding, and that of the next one does not */
+static void test_data_forwarding_is_of_one_handover(void)
+{
+    smf_sess_t *sess = pdu_session(1);
+
+    forwarding_to = "127.0.0.22";
+    handover_required(sess);
+    forget_messages();
+    handover_prepared(sess, WITH_MBS, "127.0.0.22", NULL, 0);
+    CHECK(answer.count == 0 && num_of_n4 == 1 && smf_sess_have_indirect_data_forwarding(sess));
+    forwarding_to = NULL;
+
+    handover_required(sess);
+    forget_messages();
+    handover_prepared(sess, WITH_MBS, "127.0.0.23", NULL, 0);
+    CHECK(command_without_forwarding() && num_of_n4 == 0);
 
     remove_pdu_session(sess);
     end();
@@ -3567,6 +3642,8 @@ int main(void)
     test_xn_handover_between_nodes_with_mbs();
     test_n2_handover();
     test_n2_handover_refused_for_the_pdu_session();
+    test_indirect_data_forwarding_without_pdrs();
+    test_data_forwarding_is_of_one_handover();
     test_join_with_the_establishment();
     test_establishment_without_the_subscription_data();
     test_establishment_refused_by_the_ran();

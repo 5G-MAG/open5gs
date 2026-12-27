@@ -1033,13 +1033,21 @@ void smf_5gc_n4_handle_session_modification_response(
              * So now we do some extra work to create an indirect tunnel.
              */
             if (flags & OGS_PFCP_MODIFY_CREATE) {
-                smf_sess_create_indirect_data_forwarding(sess);
+                if (smf_sess_create_indirect_data_forwarding(sess)) {
+                    ogs_assert(OGS_OK ==
+                        smf_5gc_pfcp_send_all_pdr_modification_request(
+                            sess, stream,
+                            OGS_PFCP_MODIFY_INDIRECT|OGS_PFCP_MODIFY_CREATE,
+                            0, 0));
+                } else {
+                    ogs_pkbuf_t *n2smbuf = NULL;
 
-                ogs_assert(OGS_OK ==
-                    smf_5gc_pfcp_send_all_pdr_modification_request(
-                        sess, stream,
-                        OGS_PFCP_MODIFY_INDIRECT|OGS_PFCP_MODIFY_CREATE,
-                        0, 0));
+                    sess->handover.indirect_data_forwarding = false;
+                    n2smbuf = ngap_build_handover_command_transfer(sess);
+                    ogs_assert(n2smbuf);
+                    smf_sbi_send_sm_context_updated_data(sess, stream, 0, OpenAPI_ho_state_PREPARED,
+                            NULL, OpenAPI_n2_sm_info_type_HANDOVER_CMD, n2smbuf);
+                }
             } else if (flags & OGS_PFCP_MODIFY_HANDOVER_CANCEL) {
                 smf_sbi_send_sm_context_updated_data_ho_state(
                         sess, stream, OpenAPI_ho_state_CANCELLED);

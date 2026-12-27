@@ -1357,8 +1357,8 @@ int ngap_handle_handover_required_transfer(
     }
 
     directForwardingPathAvailability = message.directForwardingPathAvailability;
-    if (!directForwardingPathAvailability)
-        sess->handover.data_forwarding_not_possible = true;
+    sess->handover.data_forwarding_not_possible = !directForwardingPathAvailability;
+    sess->handover.indirect_data_forwarding = false;    /* that of the handover before */
 
     n2smbuf = ngap_build_pdu_session_resource_setup_request_transfer(sess);
     ogs_assert(n2smbuf);
@@ -1559,41 +1559,40 @@ int ngap_handle_handover_request_ack(
 
     sess->handover.prepared = true;
 
-    if (sess->handover.indirect_data_forwarding == true) {
-        if (smf_sess_have_indirect_data_forwarding(sess) == true) {
-            ogs_error("We found redundant INDIRECT Tunnel");
-            ogs_error("It will be automatically removed");
+    if (sess->handover.indirect_data_forwarding == true && smf_sess_have_indirect_data_forwarding(sess) == true) {
+        ogs_error("We found redundant INDIRECT Tunnel");
+        ogs_error("It will be automatically removed");
 
-            ogs_assert(OGS_OK ==
-                smf_5gc_pfcp_send_all_pdr_modification_request(
-                    sess, stream,
-                    OGS_PFCP_MODIFY_INDIRECT|
-                    /*
-                     * Firstly, OGS_PFCP_MODIFY_REMOVE is only appled.
-                     * And then, after receiving PFCP response message,
-                     * we can apply OGS_PFCP_MODIFY_CREATE.
-                     *
-                     * PFCP build is implemented as below.
-                     *
-                     * if OGS_PFCP_MODIFY_REMOVE
-                     * else if OGS_PFCP_MODIFY_CREATE
-                     * else if ..
-                     * ...
-                     */
-                    OGS_PFCP_MODIFY_REMOVE|OGS_PFCP_MODIFY_CREATE,
-                    0, 0));
-        } else {
-
-            smf_sess_create_indirect_data_forwarding(sess);
-
-            ogs_assert(OGS_OK ==
-                smf_5gc_pfcp_send_all_pdr_modification_request(
-                    sess, stream,
-                    OGS_PFCP_MODIFY_INDIRECT|OGS_PFCP_MODIFY_CREATE,
-                    0, 0));
-        }
+        ogs_assert(OGS_OK ==
+            smf_5gc_pfcp_send_all_pdr_modification_request(
+                sess, stream,
+                OGS_PFCP_MODIFY_INDIRECT|
+                /*
+                 * Firstly, OGS_PFCP_MODIFY_REMOVE is only appled.
+                 * And then, after receiving PFCP response message,
+                 * we can apply OGS_PFCP_MODIFY_CREATE.
+                 *
+                 * PFCP build is implemented as below.
+                 *
+                 * if OGS_PFCP_MODIFY_REMOVE
+                 * else if OGS_PFCP_MODIFY_CREATE
+                 * else if ..
+                 * ...
+                 */
+                OGS_PFCP_MODIFY_REMOVE|OGS_PFCP_MODIFY_CREATE,
+                0, 0));
+    } else if (sess->handover.indirect_data_forwarding == true && smf_sess_create_indirect_data_forwarding(sess)) {
+        ogs_assert(OGS_OK ==
+            smf_5gc_pfcp_send_all_pdr_modification_request(
+                sess, stream,
+                OGS_PFCP_MODIFY_INDIRECT|OGS_PFCP_MODIFY_CREATE,
+                0, 0));
     } else {
-        ogs_pkbuf_t *n2smbuf = ngap_build_handover_command_transfer(sess);
+        ogs_pkbuf_t *n2smbuf = NULL;
+
+        /* without PDRs for it the handover goes on, and the data that is in the source node is lost */
+        sess->handover.indirect_data_forwarding = false;
+        n2smbuf = ngap_build_handover_command_transfer(sess);
         ogs_assert(n2smbuf);
 
         smf_sbi_send_sm_context_updated_data(

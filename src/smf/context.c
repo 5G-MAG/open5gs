@@ -3200,7 +3200,7 @@ void smf_sess_handover_forget(smf_sess_t *sess)
     }
 }
 
-void smf_sess_create_indirect_data_forwarding(smf_sess_t *sess)
+bool smf_sess_create_indirect_data_forwarding(smf_sess_t *sess)
 {
     smf_bearer_t *qos_flow = NULL;
 
@@ -3211,10 +3211,15 @@ void smf_sess_create_indirect_data_forwarding(smf_sess_t *sess)
         ogs_pfcp_far_t *far = NULL;
         ogs_pfcp_qer_t *qer = NULL;
 
-        ogs_assert(sess);
-
         pdr = ogs_pfcp_pdr_add(&sess->pfcp);
-        ogs_assert(pdr);
+        far = pdr ? ogs_pfcp_far_add(&sess->pfcp) : NULL;
+        if (!far) {
+            ogs_error("[%d] No PDR or FAR left for the indirect data forwarding", sess->psi);
+            if (pdr)
+                ogs_pfcp_pdr_remove(pdr);
+            smf_sess_delete_indirect_data_forwarding(sess);
+            return false;
+        }
 
         ogs_assert(sess->session.name);
         pdr->apn = ogs_strdup(sess->session.name);
@@ -3229,9 +3234,6 @@ void smf_sess_create_indirect_data_forwarding(smf_sess_t *sess)
         pdr->outer_header_removal_len = 1;
         pdr->outer_header_removal.description =
             OGS_PFCP_OUTER_HEADER_REMOVAL_GTPU_UDP_IP;
-
-        far = ogs_pfcp_far_add(&sess->pfcp);
-        ogs_assert(far);
 
         ogs_assert(sess->session.name);
         far->apn = ogs_strdup(sess->session.name);
@@ -3325,6 +3327,8 @@ void smf_sess_create_indirect_data_forwarding(smf_sess_t *sess)
          * (lowest precedence value) */
         pdr->precedence = OGS_PFCP_INDIRECT_PDR_PRECEDENCE;
     }
+
+    return true;
 }
 
 bool smf_sess_have_indirect_data_forwarding(smf_sess_t *sess)
@@ -3349,11 +3353,11 @@ bool smf_sess_have_indirect_data_forwarding(smf_sess_t *sess)
 
 void smf_sess_delete_indirect_data_forwarding(smf_sess_t *sess)
 {
-    ogs_pfcp_pdr_t *pdr = NULL;
+    ogs_pfcp_pdr_t *pdr = NULL, *next = NULL;
 
     ogs_assert(sess);
 
-    ogs_list_for_each(&sess->pfcp.pdr_list, pdr) {
+    ogs_list_for_each_safe(&sess->pfcp.pdr_list, next, pdr) {
         ogs_pfcp_far_t *far = pdr->far;
 
         ogs_assert(far);
