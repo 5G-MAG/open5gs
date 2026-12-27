@@ -27,6 +27,9 @@
 
 #include "context.h"
 #include "sbi-path.h"
+#include "access-token.h"
+
+#include "sbi-keys.h"
 
 static int failures = 0;
 static int checks = 0;
@@ -295,6 +298,113 @@ static void test_errors(ogs_sbi_server_t *nrf_server, ogs_sbi_server_t *producer
     CHECK(ask(NULL) == 504 && !strcmp(received.cause, "NRF_NOT_REACHABLE"));
 }
 
+/* === Certificate of the consumer === */
+
+static int refusal;
+
+static bool fake_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    refusal = response->status;
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+static ogs_sbi_server_actions_t fake_actions = { .send_response = fake_send_response };
+static ogs_sbi_server_t fake_server = { .scheme = OpenAPI_uri_scheme_https, .actions = &fake_actions };
+static ogs_sbi_stream_common_t fake_stream = { .id = 1000, .server = &fake_server };
+
+/* The SCP goes on with a request of the NF of the certificate, NULL without TLS, with this header field or content */
+static bool relayed(X509 *cert, const char *uri, const char *name, const char *value, const char *content)
+{
+    ogs_sbi_request_t *request = ogs_sbi_request_new();
+    bool rc;
+
+    request->h.method = ogs_strdup("POST");
+    request->h.uri = ogs_strdup(uri);
+    if (name)
+        ogs_sbi_header_set(request->http.headers, name, value);
+    if (content) {
+        request->http.content = ogs_strdup(content);
+        request->http.content_length = strlen(content);
+    }
+    if (cert) {
+        X509_up_ref(cert);
+        request->peer_cert = cert;
+    }
+    refusal = 0;
+    rc = scp_access_token_check_consumer(request, (ogs_sbi_stream_t *)&fake_stream);
+    CHECK(refusal == (rc ? 0 : 403));
+    ogs_sbi_request_free(request);
+    return rc;
+}
+
+/* "Bearer" and a token with this subject, of a key that the SCP does not know */
+static char *token_of(EVP_PKEY *pkey, const char *sub)
+{
+    ogs_sbi_jwt_key_t *key = NULL;
+    cJSON *claims = cJSON_CreateObject();
+    char *token = NULL, *authorization = NULL;
+
+    EVP_PKEY_free(key_write("nrf", pkey));
+    key = ogs_sbi_jwt_key_load_private(key_path("nrf.key"), NULL);
+    ogs_assert(key);
+    cJSON_AddStringToObject(claims, "sub", sub);
+    token = ogs_sbi_jwt_sign(key, NULL, claims);
+    ogs_assert(token);
+    authorization = ogs_msprintf("Bearer %s", token);
+    ogs_free(token);
+    cJSON_Delete(claims);
+    ogs_sbi_jwt_key_free(key);
+    return authorization;
+}
+
+/* What the producer and the NRF cannot see behind the SCP: an NF that says that it is another one */
+static void test_certificate_of_the_consumer(void)
+{
+#define URI "/nsmf-pdusession/v1/sm-contexts"
+#define TOKEN_FORM(id) "grant_type=client_credentials&nfInstanceId=" id "&nfType=AMF&scope=nsmf-pdusession"
+    EVP_PKEY *key = NULL;
+    X509 *amf = NULL, *next_scp = NULL, *no_id = NULL;
+    char *of_amf = NULL, *of_smf = NULL;
+
+    keys_init();
+    key = key_generate(EVP_PKEY_EC, NID_X9_62_prime256v1);
+    amf = cert_write_with_type("amf", key, "URI:urn:uuid:" AMF_ID, "AMF", NULL, NULL, 3600);
+    next_scp = cert_write_with_type("scp", key, "URI:urn:uuid:" SMF_ID, "SCP", NULL, NULL, 3600);
+    no_id = cert_write("no-id", key, "DNS:amf.example", NULL, NULL, 3600);
+    EVP_PKEY_free(key);
+    of_amf = token_of(key_generate(EVP_PKEY_EC, NID_X9_62_prime256v1), AMF_ID);
+    of_smf = token_of(key_generate(EVP_PKEY_EC, NID_X9_62_prime256v1), SMF_ID);
+    ogs_sbi_oauth2_config()->enabled = true;
+
+    CHECK(relayed(amf, URI, NULL, NULL, NULL));
+    CHECK(relayed(amf, URI, OGS_SBI_AUTHORIZATION, of_amf, NULL));
+    CHECK(!relayed(amf, URI, OGS_SBI_AUTHORIZATION, of_smf, NULL));
+    CHECK(relayed(no_id, URI, OGS_SBI_AUTHORIZATION, of_smf, NULL) && relayed(NULL, URI, OGS_SBI_AUTHORIZATION, of_smf, NULL));
+    /* one that is no token is for the producer to refuse */
+    CHECK(relayed(amf, URI, OGS_SBI_AUTHORIZATION, "Bearer a.b.c", NULL));
+
+    /* the SCP would ask for a token in the name of the other */
+    CHECK(relayed(amf, URI, OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_NF_INSTANCE_ID, AMF_ID, NULL));
+    CHECK(!relayed(amf, URI, OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_NF_INSTANCE_ID, SMF_ID, NULL));
+    CHECK(relayed(amf, "/oauth2/token", NULL, NULL, TOKEN_FORM(AMF_ID)));
+    CHECK(!relayed(amf, "/oauth2/token", NULL, NULL, TOKEN_FORM(SMF_ID)));
+    CHECK(!relayed(amf, "/oauth2/token", NULL, NULL, "nf%49nstanceId=" SMF_ID));
+    CHECK(!relayed(amf, "/oauth2/token", NULL, NULL, NULL));
+
+    /* the requests of another SCP are of its consumers */
+    CHECK(!relayed(next_scp, URI, OGS_SBI_AUTHORIZATION, of_amf, NULL));
+
+    ogs_sbi_oauth2_config()->enabled = false;
+    CHECK(relayed(amf, URI, OGS_SBI_AUTHORIZATION, of_smf, NULL));
+    ogs_free(of_amf);
+    ogs_free(of_smf);
+    X509_free(amf);
+    X509_free(next_scp);
+    X509_free(no_id);
+    keys_final();
+}
+
 static ogs_sbi_server_t *start_server(int port, int (*cb)(ogs_sbi_request_t *request, void *data))
 {
     ogs_sockaddr_t *addr = NULL;
@@ -338,6 +448,7 @@ int main(void)
 
     test_access_token();
     test_errors(nrf_server, producer_server);
+    test_certificate_of_the_consumer();
 
     scp_sbi_close();
     scp_context_final();

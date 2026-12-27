@@ -43,6 +43,8 @@ typedef bool (*scp_access_token_forward_f)(scp_assoc_t *assoc);
 bool scp_access_token_ask(ogs_sbi_client_t *nrf_client, scp_assoc_t *assoc, scp_access_token_forward_f forward);
 
 /* The header field of the request that the token needs, and that is not there; NULL if there is nothing missing */
+/* The request is from the NF that it says; if it is not, the answer has been sent */
+bool scp_access_token_check_consumer(const ogs_sbi_request_t *request, ogs_sbi_stream_t *stream);
 const char *scp_access_token_missing_header(const scp_assoc_t *assoc);
 void scp_access_token_send_missing(ogs_sbi_stream_t *stream, const char *param);
 

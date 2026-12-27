@@ -220,6 +220,9 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
         return OGS_OK;
     }
 
+    if (!scp_access_token_check_consumer(request, stream))
+        return OGS_OK;
+
     /* SCP Context */
     assoc = scp_assoc_add(stream_id);
     if (!assoc) {

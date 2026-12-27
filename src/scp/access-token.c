@@ -36,6 +36,66 @@ bool scp_access_token_is_needed(const scp_assoc_t *assoc, const ogs_sbi_request_
         ogs_sbi_oauth2_service_from_uri(request->h.uri, NULL);
 }
 
+/* The nfInstanceId of an access token request (TS 29.510 V19.8.0 table 6.3.5.2.2-1), to be freed; empty if it is not there as such */
+static char *requester_of(const ogs_sbi_request_t *request)
+{
+#define PARAMETER "nfInstanceId="
+    const char *p = request->http.content;
+
+    while (p && strncmp(p, PARAMETER, strlen(PARAMETER)))
+        if ((p = strchr(p, '&')))
+            p++;
+    p = p ? p + strlen(PARAMETER) : "";
+    return ogs_strndup(p, strcspn(p, "&"));
+}
+
+/*
+ * [Implementation-defined] Jaime (UPV): the producer and the NRF only know the SCP, so the SCP compares the certificate of the consumer with who
+ * the consumer says that it is: in its access token, in the request for one and in the discovery header field with which the SCP asks for one.
+ * TS 33.501 V19.7.0 clause 13.3.2.2 relies for it on the “authentication between NF Service Consumer and SCP”.
+ */
+bool scp_access_token_check_consumer(const ogs_sbi_request_t *request, ogs_sbi_stream_t *stream)
+{
+    const char *requester = NULL, *token = NULL, *wrong = NULL;
+    ogs_sbi_jwt_t jwt;
+
+    ogs_assert(request);
+    ogs_assert(stream);
+
+    if (!ogs_sbi_oauth2_config()->enabled || !request->peer_cert)
+        return true;
+
+    requester = ogs_sbi_header_find(request->http.headers, OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_NF_INSTANCE_ID);
+    if (requester && !ogs_sbi_oauth2_is_from(request, requester))
+        wrong = OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_NF_INSTANCE_ID;
+
+    token = ogs_sbi_oauth2_bearer(ogs_sbi_header_find(request->http.headers, OGS_SBI_AUTHORIZATION));
+    if (!wrong && token && ogs_sbi_jwt_parse(&jwt, token) == OGS_OK) {
+        const char *sub = ogs_sbi_json_get_string(jwt.claims, "sub");
+
+        /* the producer verifies the rest */
+        if (sub && !ogs_sbi_oauth2_is_from(request, sub))
+            wrong = "sub";
+        ogs_sbi_jwt_clear(&jwt);
+    }
+
+    if (!wrong && ogs_sbi_uri_has_secrets(request->h.uri)) {
+        char *id = requester_of(request);
+
+        ogs_assert(id);
+        if (!ogs_sbi_oauth2_is_from(request, id))
+            wrong = "nfInstanceId";
+        ogs_free(id);
+    }
+    if (!wrong)
+        return true;
+
+    ogs_warn("[%s] %s: %s is not of the NF of the certificate", request->h.method, request->h.uri, wrong);
+    ogs_expect(true == ogs_sbi_server_send_error(stream, OGS_SBI_HTTP_STATUS_FORBIDDEN, NULL, "Forbidden",
+                "The certificate is of another NF", !strcmp(wrong, "sub") ? "ACCESS_TOKEN_CLAIM_MISMATCH" : NULL));
+    return false;
+}
+
 const char *scp_access_token_missing_header(const scp_assoc_t *assoc)
 {
     ogs_assert(assoc);
