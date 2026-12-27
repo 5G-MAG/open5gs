@@ -260,8 +260,84 @@ int ogs_sbi_client_handler(
 }
 
 /*
- * The response to the request of a transaction, whose id is data. Its
- * redirections are followed before the NF gets it.
+ * TS 29.500 V19.7.1 table 5.2.7.2-1: the NF instance has not done anything with
+ * the request, and another one can.
+ */
+static bool is_refused_by_instance(const ogs_sbi_response_t *response)
+{
+    static const char *causes[] = {
+        "TARGET_NF_NOT_REACHABLE", "NF_FAILOVER", "NF_SERVICE_FAILOVER",
+    };
+    cJSON *body = NULL;
+    const char *cause = NULL;
+    bool rc = false;
+    int i;
+
+    if (response->status == OGS_SBI_HTTP_STATUS_SERVICE_UNAVAILABLE ||
+        response->status == OGS_SBI_HTTP_STATUS_TOO_MANY_REQUESTS)
+        return true;
+    if (response->status != OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT &&
+        response->status != OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR)
+        return false;
+
+    body = response->http.content ? cJSON_Parse(response->http.content) : NULL;
+    cause = ogs_sbi_json_get_string(body, "cause");
+    for (i = 0; cause && i < OGS_ARRAY_SIZE(causes); i++)
+        if (!strcmp(cause, causes[i]))
+            rc = true;
+    cJSON_Delete(body);
+    return rc;
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 6.4.2.1: “If possible, traffic diversion shall
+ * always be preferred to throttling”. It is possible for the request that
+ * chooses the NF instance: the ones that follow are for what it has there.
+ * [Implementation-defined] Jaime (UPV): the NF instances that match are asked
+ * in the order of the list, each one once, until one takes the request.
+ */
+static bool divert(ogs_sbi_xact_t *xact, const ogs_sbi_response_t *response)
+{
+    ogs_sbi_nf_instance_t *nf_instance = NULL;
+    ogs_sbi_client_t *client = NULL;
+    ogs_sbi_request_t *request = xact->request;
+    OpenAPI_nf_type_e nf_type =
+        ogs_sbi_service_name_to_nf_type(xact->service_name);
+
+    if (!xact->selected_nf_instance_id || !request->h.service.name ||
+        !is_refused_by_instance(response))
+        return false;
+
+    nf_instance = ogs_sbi_nf_instance_find(xact->selected_nf_instance_id);
+    while (nf_instance && !client) {
+        nf_instance = ogs_sbi_nf_instance_find_next(nf_instance,
+                nf_type, xact->requester_nf_type, xact->discovery_option);
+        if (nf_instance)
+            client = ogs_sbi_client_find_by_service_name(nf_instance,
+                    request->h.service.name, request->h.api.version);
+    }
+    if (!client)
+        return false;
+
+    ogs_warn("[%s] %s: status %d, now to [%s]", request->h.method,
+            request->h.uri, response->status, nf_instance->id);
+    ogs_free(xact->selected_nf_instance_id);
+    xact->selected_nf_instance_id = ogs_strdup(nf_instance->id);
+    ogs_assert(xact->selected_nf_instance_id);
+    OGS_SBI_SETUP_NF_INSTANCE(
+            xact->sbi_object->service_name_array[xact->service_name],
+            nf_instance);
+    ogs_free(request->h.uri);
+    request->h.uri = NULL;
+    /* It can be only for the other one */
+    ogs_sbi_header_replace(
+            request->http.headers, OGS_SBI_AUTHORIZATION, NULL);
+    return ogs_sbi_send_request_with_sepp_discovery(client, xact);
+}
+
+/*
+ * The response to the request of a transaction, whose id is data. It is sent
+ * to where it is redirected, or to another NF instance, before the NF gets it.
  *
  * TS 29.500 V19.7.1 clause 5.2.7.3: “Retry the request towards the directed
  * resource referred in the Location header, using same request method.”
@@ -272,10 +348,17 @@ static int xact_handler(int status, ogs_sbi_response_t *response, void *data)
     ogs_sbi_client_t *client = NULL;
     bool is_proxy = false, sent = false;
 
-    if (status != OGS_OK || !ogs_sbi_is_redirection(response->status))
+    if (status != OGS_OK)
         return ogs_sbi_client_handler(status, response, data);
 
     xact = ogs_sbi_xact_find_by_id(OGS_POINTER_TO_UINT(data));
+    if (xact && xact->request && divert(xact, response)) {
+        ogs_sbi_response_free(response);
+        return OGS_OK;
+    }
+    if (!ogs_sbi_is_redirection(response->status))
+        return ogs_sbi_client_handler(status, response, data);
+
     if (xact && xact->request && !xact->redirected_by_nf &&
         xact->num_of_redirections < OGS_SBI_MAX_REDIRECTIONS) {
         xact->num_of_redirections++;
@@ -559,6 +642,10 @@ int ogs_sbi_discover_and_send(ogs_sbi_xact_t *xact)
         if (nf_instance)
             OGS_SBI_SETUP_NF_INSTANCE(
                     sbi_object->service_name_array[service_name], nf_instance);
+        if (nf_instance && !request->h.uri && !xact->selected_nf_instance_id) {
+            xact->selected_nf_instance_id = ogs_strdup(nf_instance->id);
+            ogs_assert(xact->selected_nf_instance_id);
+        }
     }
 
     /* Target Client */

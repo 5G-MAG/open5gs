@@ -1580,6 +1580,24 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
     return overloaded;
 }
 
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_next(
+        const ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_sbi_nf_instance_t *next =
+        ogs_list_next((ogs_sbi_nf_instance_t *)nf_instance);
+
+    for (; next; next = ogs_list_next(next))
+        if (ogs_sbi_discovery_param_is_matched(
+                    next, target_nf_type, requester_nf_type,
+                    discovery_option) &&
+            !is_overloaded(next, discovery_option))
+            break;
+    return next;
+}
+
 /* One of the services that are looked for is, or any if there are none */
 static bool is_overloaded(const ogs_sbi_nf_instance_t *nf_instance,
         const ogs_sbi_discovery_option_t *discovery_option)
@@ -2939,6 +2957,8 @@ void ogs_sbi_xact_remove(ogs_sbi_xact_t *xact)
 
     if (xact->target_apiroot)
         ogs_free(xact->target_apiroot);
+    if (xact->selected_nf_instance_id)
+        ogs_free(xact->selected_nf_instance_id);
 
     /*
      * Detach from the originating stream's xact_list, if attached.

@@ -261,6 +261,60 @@ static void test_overload(void)
     CHECK(ogs_sbi_nf_instance_find_by_discovery_param(OpenAPI_nf_type_MB_SMF, OpenAPI_nf_type_NEF, NULL) == a);
 }
 
+/* The next request chooses its NF instance */
+static void forget_nf_instance(void)
+{
+    ogs_free(object.service_name_array[OpenAPI_service_name_nmbsmf_mbssession].nf_instance_id);
+    memset(&object, 0, sizeof(object));
+}
+
+/* TS 29.500 V19.7.1 clause 6.4.2.1: “If possible, traffic diversion shall always be preferred to throttling” */
+static void test_diversion(void)
+{
+    static const char unreachable[] = "{\"cause\":\"TARGET_NF_NOT_REACHABLE\"}";
+    static const struct {
+        int status;
+        const char *body;
+        bool is_diverted;
+    } cases[] = {
+        { 503, NULL, true }, { 429, NULL, true }, { 504, unreachable, true }, { 500, "{\"cause\":\"NF_FAILOVER\"}", true },
+        { 504, "{\"cause\":\"TIMED_OUT_REQUEST\"}", false }, { 500, NULL, false }, { 404, unreachable, false },
+    };
+    int i;
+
+    is_discovered = true;
+    client->overloaded_until = 0;
+    for (i = 0; i < OGS_ARRAY_SIZE(cases); i++) {
+        forget_nf_instance();
+        answers(0, cases[i].status, NULL, cases[i].body);
+        answers(1, 200, NULL, NULL);
+        CHECK(ask(false) == (cases[i].is_diverted ? 200 : cases[i].status));
+        CHECK(server[0].num_of_request == 1 && server[1].num_of_request == cases[i].is_diverted);
+        if (!cases[i].is_diverted)
+            continue;
+        CHECK(!strcmp(server[1].uri, "/nmbsmf-mbssession/v1/mbs-sessions/7"));
+        CHECK(!strcmp(server[1].method, "PATCH") && !strcmp(server[1].content, "{\"a\":1}"));
+        /* What follows is for the one that took it, which is the only one that can answer */
+        answers(0, 200, NULL, NULL);
+        answers(1, 503, NULL, NULL);
+        CHECK(ask(false) == 503 && server[0].num_of_request == 0 && server[1].num_of_request == 1);
+    }
+
+    /* None takes it, or it is bound to the first one */
+    forget_nf_instance();
+    answers(0, 503, NULL, NULL);
+    answers(1, 503, NULL, NULL);
+    CHECK(ask(false) == 503 && server[0].num_of_request == 1 && server[1].num_of_request == 1);
+    forget_nf_instance();
+    answers(0, 200, NULL, NULL);
+    CHECK(ask(false) == 200 && server[0].num_of_request == 1);
+    answers(0, 503, NULL, NULL);
+    answers(1, 200, NULL, NULL);
+    CHECK(ask(false) == 503 && server[0].num_of_request == 1 && server[1].num_of_request == 0);
+    forget_nf_instance();
+    is_discovered = false;
+}
+
 static void test_method(void)
 {
     static const struct {
@@ -421,6 +475,7 @@ int main(void)
 
     test_redirection();
     test_overload();
+    test_diversion();
     test_content_type();
     test_method();
     test_accept();

@@ -41,6 +41,11 @@ extern "C" {
 bool ogs_sbi_is_redirection(int status);
 
 /*
+ * [Not implemented] Jaime (UPV): the URI that an NF keeps of a resource does not
+ * change after a 308, and the requests that follow are redirected again. RFC
+ * 9110 section 15.4.9 only recommends to use the new one, and TS 29.500 does
+ * not ask for it.
+ *
  * Where to send the request again after a redirection; NULL if it is not known.
  * The URI of the request becomes the one of the Location, and the client is
  * for ogs_sbi_send_request_to_client(). If the redirection is to another SCP or

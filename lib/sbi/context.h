@@ -366,6 +366,10 @@ typedef struct ogs_sbi_xact_s {
     int state;
     char *target_apiroot;
 
+    /* The NF instance that was chosen for this request, which another one can
+     * take; NULL if it was chosen before */
+    char *selected_nf_instance_id;
+
     int num_of_redirections;
     /* The NF gets the 307 and 308 responses, which are not followed */
     bool redirected_by_nf;
@@ -572,6 +576,12 @@ void ogs_sbi_nf_instance_clear(ogs_sbi_nf_instance_t *nf_instance);
 void ogs_sbi_nf_instance_remove(ogs_sbi_nf_instance_t *nf_instance);
 void ogs_sbi_nf_instance_remove_all(void);
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find(char *id);
+/* The next one that matches after nf_instance and is not overloaded */
+ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_next(
+        const ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_type_e target_nf_type,
+        OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option);
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_find_by_discovery_param(
         OpenAPI_nf_type_e nf_type,
         OpenAPI_nf_type_e requester_nf_type,
