@@ -19,6 +19,7 @@ libscp_sources = files('''
     context.c
     event.c
 
+    access-token.c
     sbi-path.c
     scp-sm.c
 

@@ -18,6 +18,7 @@
  */
 
 #include "sbi-path.h"
+#include "access-token.h"
 
 static int request_handler(ogs_sbi_request_t *request, void *data);
 static int response_handler(
@@ -35,6 +36,11 @@ static bool send_request(
         ogs_sbi_client_t *client, ogs_sbi_client_cb_f client_cb,
         ogs_sbi_request_t *request, bool do_not_remove_custom_header,
         scp_assoc_t *assoc);
+
+/* send_request() to the producer that the SCP has selected, with an access token if it is needed */
+static bool send_authorized(
+        ogs_sbi_client_t *client, ogs_sbi_client_t *nrf_client,
+        ogs_sbi_request_t *request, scp_assoc_t *assoc);
 
 static void copy_request(
         ogs_sbi_request_t *target, ogs_sbi_request_t *source,
@@ -488,6 +494,11 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
         discovery_presence = true;
     }
 
+    assoc->request = request;
+    assoc->service_name = service_name;
+    assoc->target_nf_type = target_nf_type;
+    assoc->requester_nf_type = requester_nf_type;
+
     /**************************************
      * Send REQUEST message to the Next-SCP
      **************************************/
@@ -613,9 +624,8 @@ static int request_handler(ogs_sbi_request_t *request, void *data)
 
         ogs_assert(client);
 
-        if (false == send_request(
-                    client, response_handler, request, false, assoc)) {
-            ogs_error("send_request() failed");
+        if (false == send_authorized(client, nrf_client, request, assoc)) {
+            ogs_error("send_authorized() failed");
 
             scp_assoc_remove(assoc);
             return OGS_ERROR;
@@ -847,6 +857,13 @@ static int response_handler(
      */
     if (response->status >= OGS_SBI_HTTP_STATUS_BAD_REQUEST)
         add_via(response->http.headers);
+    /*
+     * TS 29.500 V19.7.1 clause 6.10.11.2.1: “the SCP may include the access token it has obtained from the NRF in the service response it
+     * forwards to the NF service consumer, by including the 3gpp-Sbi-Access-Token header”
+     */
+    if (assoc->access_token && !ogs_sbi_oauth2_is_challenge(response))
+        ogs_sbi_header_replace(response->http.headers,
+                OGS_SBI_CUSTOM_ACCESS_TOKEN, assoc->access_token);
 
     scp_assoc_remove(assoc);
 
@@ -1027,9 +1044,10 @@ static int nf_discover_handler(
         client = sepp_client;
     }
 
-    if (false == send_request(
-                client, response_handler, request, false, assoc)) {
-        strerror = ogs_msprintf("send_request() failed");
+    if (false == send_authorized(client,
+                NF_INSTANCE_CLIENT(ogs_sbi_self()->nrf_instance),
+                request, assoc)) {
+        strerror = ogs_msprintf("send_authorized() failed");
         res_status = OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT;
         cause = "TARGET_NF_NOT_REACHABLE";
         goto cleanup;
@@ -1178,6 +1196,7 @@ static bool send_discover(
 {
     bool rc;
     ogs_sbi_request_t *request = NULL;
+    const char *assertion = NULL;
 
     ogs_assert(client);
     ogs_assert(assoc);
@@ -1191,12 +1210,58 @@ static bool send_discover(
         return false;
     }
 
+    /* The discovery is for the consumer, if it says who it is */
+    assertion = assoc->request ? ogs_sbi_header_find(
+            assoc->request->http.headers,
+            OGS_SBI_CUSTOM_CLIENT_CREDENTIALS) : NULL;
+    if (assertion)
+        ogs_sbi_header_set(request->http.headers,
+                OGS_SBI_CUSTOM_CLIENT_CREDENTIALS, assertion);
+    else
+        ogs_sbi_cca_add_of_proxy(request);
+
     rc = ogs_sbi_client_send_request(client, client_cb, request, assoc);
     ogs_expect(rc == true);
 
     ogs_sbi_request_free(request);
 
     return rc;
+}
+
+static bool forward_with_token(scp_assoc_t *assoc)
+{
+    return send_request(
+            assoc->client, response_handler, assoc->request, false, assoc);
+}
+
+static bool send_authorized(
+        ogs_sbi_client_t *client, ogs_sbi_client_t *nrf_client,
+        ogs_sbi_request_t *request, scp_assoc_t *assoc)
+{
+    const char *missing = NULL;
+
+    if (!scp_access_token_is_needed(assoc, request))
+        return send_request(client, response_handler, request, false, assoc);
+
+    missing = scp_access_token_missing_header(assoc);
+    if (missing) {
+        ogs_sbi_stream_t *stream = ogs_sbi_stream_find_by_id(assoc->stream_id);
+
+        ogs_error("[%s] No %s", request->h.uri, missing);
+        scp_assoc_remove(assoc);
+        ogs_assert(stream);
+        scp_access_token_send_missing(stream, missing);
+        return true;
+    }
+    if (!nrf_client) {
+        ogs_error("No NRF for the access token");
+        return false;
+    }
+
+    /* It has to be there when the NRF answers */
+    if (assoc->client != client)
+        OGS_SBI_SETUP_CLIENT(assoc, client);
+    return scp_access_token_ask(nrf_client, assoc, forward_with_token);
 }
 
 static bool send_request(
@@ -1222,6 +1287,10 @@ static bool send_request(
                 OGS_SBI_CUSTOM_TARGET_APIROOT, assoc->target_apiroot);
 
     add_via(scp_request.http.headers);
+
+    if (assoc->access_token)
+        ogs_sbi_header_set(scp_request.http.headers,
+                OGS_SBI_AUTHORIZATION, assoc->access_token);
 
     /* Client ApiRoot */
     uri_apiroot = ogs_sbi_client_apiroot(client);

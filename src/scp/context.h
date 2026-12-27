@@ -58,6 +58,10 @@ typedef struct scp_assoc_s {
     char *producer_id;
 
     char *target_apiroot;
+
+    /* The credentials that the SCP asks the NRF for, and what to do then */
+    char *access_token;
+    bool (*forward)(scp_assoc_t *assoc);
 } scp_assoc_t;
 
 void scp_context_init(void);

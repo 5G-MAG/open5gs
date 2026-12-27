@@ -19,7 +19,7 @@
 
 
 /*
- * The SCP between an NF service consumer and a producer, with the NRF: which errors are its own. The NRF
+ * The SCP between an NF service consumer and a producer, with the NRF: the access token that it asks for, and which errors are its own. The NRF
  * and the producer are HTTP servers of this process.
  */
 
@@ -215,10 +215,59 @@ static int ask(const char *header, ...)
     return received.status;
 }
 
+#define REQUESTER OGS_SBI_CUSTOM_DISCOVERY_REQUESTER_NF_INSTANCE_ID, AMF_ID
+#define SCOPE OGS_SBI_CUSTOM_ACCESS_SCOPE, "nsmf-pdusession"
+#define TOKEN_BODY "{\"access_token\":\"a.b.c\",\"token_type\":\"Bearer\",\"expires_in\":100}"
+
 static void clear(void)
 {
     nrf.token_status = nrf.discovery_status = producer.status = 200;
+    nrf.token_body = TOKEN_BODY;
     nrf.discovery_body = NULL;
+}
+
+static void test_access_token(void)
+{
+    clear();
+    CHECK(ask(REQUESTER, SCOPE, OGS_SBI_CUSTOM_CLIENT_CREDENTIALS, "x.y.z", NULL) == 200);
+    CHECK(nrf.num_of_token == 1 && producer.num == 1);
+    CHECK(!strcmp(nrf.form, "grant_type=client_credentials&nfInstanceId=" AMF_ID "&nfType=AMF&targetNfType=SMF&scope=nsmf-pdusession"));
+    CHECK(!strcmp(nrf.discovery_assertion, "x.y.z"));
+    CHECK(!strcmp(nrf.assertion, "x.y.z") && !strcmp(nrf.user_agent, "SCP"));
+    CHECK(!strcmp(producer.authorization, "Bearer a.b.c") && !strcmp(received.token, "Bearer a.b.c"));
+    CHECK(!strcmp(received.producer_id, SMF_ID) && !strcmp(producer.user_agent, "AMF-amf1"));
+    CHECK(!strcmp(producer.via, "2.0 SCP-scp.example"));
+
+    /* The one of the consumer is enough */
+    CHECK(ask(REQUESTER, SCOPE, OGS_SBI_AUTHORIZATION, "Bearer d.e.f", NULL) == 200);
+    CHECK(nrf.num_of_token == 0 && !strcmp(producer.authorization, "Bearer d.e.f") && !received.token[0]);
+
+    /* What the SCP does not know, or the NRF does not give */
+    CHECK(ask(SCOPE, NULL) == 400);
+    CHECK(!strcmp(received.cause, "MISSING_ACCESS_TOKEN_INFO") && !strcmp(received.param, "3gpp-Sbi-Discovery-requester-nf-instance-id"));
+    CHECK(!strcmp(received.server, "SCP-scp.example") && !received.via[0] && producer.num == 0 && nrf.num_of_token == 0);
+    nrf.token_status = 403;
+    nrf.token_body = "{\"cause\":\"MISSING_PARAMETER\",\"invalidParams\":[{\"param\":\"requesterSnssaiList\"}]}";
+    CHECK(ask(REQUESTER, SCOPE, NULL) == 400);
+    CHECK(!strcmp(received.cause, "MISSING_ACCESS_TOKEN_INFO") && !strcmp(received.param, "requesterSnssaiList") && producer.num == 0);
+    nrf.token_status = 400;
+    nrf.token_body = "{\"error\":\"unauthorized_client\"}";
+    CHECK(ask(REQUESTER, SCOPE, NULL) == 403);
+    CHECK(!strcmp(received.cause, "ACCESS_TOKEN_DENIED") && !strcmp(received.error, "unauthorized_client") && producer.num == 0);
+    nrf.token_status = 200;
+    nrf.token_body = "{\"access_token\":\"a.b.c\",\"token_type\":\"Bearer\",\"expires_in\":100,\"scope\":\"nsmf-nic\"}";
+    CHECK(ask(REQUESTER, SCOPE, NULL) == 403 && !strcmp(received.cause, "ACCESS_TOKEN_DENIED") && producer.num == 0);
+
+    /* The producer rejects it */
+    clear();
+    producer.status = 401;
+    CHECK(ask(REQUESTER, SCOPE, NULL) == 401);
+    CHECK(!strcmp(received.via, "2.0 SCP-scp.example") && !strstr(received.server, "SCP-") && !received.token[0]);
+
+    /* Without the configuration, nothing is added */
+    clear();
+    ogs_sbi_oauth2_config()->enabled = false;
+    CHECK(ask(NULL) == 200 && nrf.num_of_token == 0 && !producer.authorization[0] && !received.token[0]);
 }
 
 static void test_errors(ogs_sbi_server_t *nrf_server, ogs_sbi_server_t *producer_server)
@@ -268,7 +317,7 @@ int main(void)
 
     ogs_assert(fp);
     fprintf(fp, "logger:\n  level: fatal\nscp:\n  sbi:\n    server:\n      - address: 127.0.0.1\n        port: %d\n"
-            "    client:\n      nrf:\n        - uri: http://127.0.0.1:%d\n", SCP_PORT, NRF_PORT);
+            "    client:\n      nrf:\n        - uri: http://127.0.0.1:%d\n    oauth2:\n      enabled: true\n", SCP_PORT, NRF_PORT);
     fclose(fp);
     ogs_assert(ogs_app_initialize(NULL, NULL, argv) == OGS_OK);
     unlink(file);
@@ -287,6 +336,7 @@ int main(void)
     scp_client = ogs_sbi_client_add(OpenAPI_uri_scheme_http, NULL, 0, addr, NULL);
     ogs_freeaddrinfo(addr);
 
+    test_access_token();
     test_errors(nrf_server, producer_server);
 
     scp_sbi_close();

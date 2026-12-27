@@ -998,7 +998,7 @@ static void event_cb(short when, ogs_socket_t fd, void *data)
     rc = curl_multi_socket_action(multi, fd, action, &client->still_running);
     mcode_or_die("event_cb: curl_multi_socket_action", rc);
 
-    check_multi_info(client);
+    /* Before the callbacks: a request that one of them sends starts it again */
     if (client->still_running <= 0) {
         ogs_timer_t *timer;
 
@@ -1006,6 +1006,7 @@ static void event_cb(short when, ogs_socket_t fd, void *data)
         if (timer)
             ogs_timer_stop(timer);
     }
+    check_multi_info(client);
 }
 
 /* Assign information to a sockinfo_t structure */
