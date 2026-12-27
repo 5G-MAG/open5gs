@@ -107,6 +107,8 @@ void ogs_sbi_context_final(void)
 
     ogs_pool_final(&xact_pool);
 
+    ogs_sbi_overload_final();
+
     ogs_sbi_nf_instance_remove_all();
 
     ogs_pool_final(&nf_instance_pool);
@@ -1833,6 +1835,42 @@ static bool is_selectable(ogs_sbi_nf_instance_t *nf_instance,
     return ogs_sbi_nf_instance_is_discoverable(nf_instance);
 }
 
+/* One of the services that are looked for is, or any if there are none, at a server that is overloaded */
+static bool is_overloaded(const ogs_sbi_nf_instance_t *nf_instance,
+        const ogs_sbi_discovery_option_t *discovery_option)
+{
+    ogs_sbi_nf_service_t *nf_service = NULL;
+    int i, num = discovery_option ? discovery_option->num_of_service_names : 0;
+
+    ogs_list_for_each(&nf_instance->nf_service_list, nf_service) {
+        if (!nf_service->client ||
+            !ogs_sbi_client_is_overloaded(nf_service->client))
+            continue;
+        for (i = 0; i < num; i++)
+            if (discovery_option->service_names[i] == nf_service->name)
+                break;
+        if (!num || i < num)
+            return true;
+    }
+    return false;
+}
+
+/* [skip_overloaded]: the NF instances at a server that is overloaded are left out */
+static bool is_candidate(ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_nf_type_e target_nf_type, OpenAPI_nf_type_e requester_nf_type,
+        ogs_sbi_discovery_option_t *discovery_option, bool skip_overloaded)
+{
+    if (is_selectable(nf_instance, target_nf_type, requester_nf_type,
+                discovery_option) == false)
+        return false;
+
+    return !(skip_overloaded && is_overloaded(nf_instance, discovery_option));
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 5.2.8: “A client should always prefer to retry requests to an alternative server if the initial server is overloaded.”
+ * So the NF instances at a server that is overloaded are not selected, unless there is no other one.
+ */
 ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
         OpenAPI_nf_type_e target_nf_type,
         OpenAPI_nf_type_e requester_nf_type,
@@ -1842,15 +1880,23 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
     ogs_sbi_nf_instance_t *nf_instance = NULL, *first_zero = NULL;
     int priority, weight, best = 0;
     uint64_t total = 0, running = 0, point;
-    bool any = false;
+    bool any = false, skip_overloaded = false;
 
     ogs_assert(target_nf_type);
     ogs_assert(requester_nf_type);
 
+    ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
+        if (is_candidate(nf_instance, target_nf_type, requester_nf_type,
+                    discovery_option, true)) {
+            skip_overloaded = true;
+            break;
+        }
+    }
+
     /* the lowest priority value (the highest priority) */
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (is_selectable(nf_instance, target_nf_type, requester_nf_type,
-                    discovery_option) == false)
+        if (is_candidate(nf_instance, target_nf_type, requester_nf_type,
+                    discovery_option, skip_overloaded) == false)
             continue;
 
         nf_selection_values(nf_instance, discovery_option, &priority, &weight);
@@ -1863,8 +1909,8 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
 
     /* the sum of the weights with it, and the first one that has none */
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (is_selectable(nf_instance, target_nf_type, requester_nf_type,
-                    discovery_option) == false)
+        if (is_candidate(nf_instance, target_nf_type, requester_nf_type,
+                    discovery_option, skip_overloaded) == false)
             continue;
 
         nf_selection_values(nf_instance, discovery_option, &priority, &weight);
@@ -1883,8 +1929,8 @@ ogs_sbi_nf_instance_t *ogs_sbi_nf_instance_select(
         return first_zero;
 
     ogs_list_for_each(&ogs_sbi_self()->nf_instance_list, nf_instance) {
-        if (is_selectable(nf_instance, target_nf_type, requester_nf_type,
-                    discovery_option) == false)
+        if (is_candidate(nf_instance, target_nf_type, requester_nf_type,
+                    discovery_option, skip_overloaded) == false)
             continue;
 
         nf_selection_values(nf_instance, discovery_option, &priority, &weight);

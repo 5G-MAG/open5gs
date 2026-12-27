@@ -97,6 +97,8 @@ typedef struct ogs_sbi_client_s {
     void            *multi;             /* CURL multi handle */
     int             still_running;      /* number of running CURL handle */
 
+    ogs_time_t      overloaded_until;   /* no requests until then */
+
     unsigned int    reference_count;    /* reference count for memory free */
 } ogs_sbi_client_t;
 

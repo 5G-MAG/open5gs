@@ -754,6 +754,8 @@ static void check_multi_info(ogs_sbi_client_t *client)
                 if (response->http.content_length && response->http.content)
                     ogs_log_message(level, 0, "%s", response->http.content);
 
+                ogs_sbi_overload_update(client, response);
+
                 if (conn->memory_overflow == true) {
                     ogs_sbi_response_free(response);
                     connection_remove(conn);
@@ -790,6 +792,11 @@ bool ogs_sbi_client_send_request(
         request->h.uri = ogs_sbi_client_uri(client, &request->h);
         ogs_assert(request->h.method);
         ogs_assert(request->h.uri);
+    }
+
+    if (ogs_sbi_client_is_overloaded(client)) {
+        ogs_sbi_overload_reject(client, client_cb, request, data);
+        return true;
     }
 
     /*

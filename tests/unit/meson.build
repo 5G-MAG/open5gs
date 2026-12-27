@@ -944,6 +944,13 @@ sbi_custom_headers_unit_exe = executable('sbi-custom-headers',
 
 test('sbi-custom-headers', sbi_custom_headers_unit_exe, is_parallel : false, suite: 'unit')
 
+sbi_client_unit_exe = executable('sbi-client',
+    sources : files('sbi-client-test.c'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    dependencies : [libsbi_dep, libapp_dep])
+
+test('sbi-client', sbi_client_unit_exe, is_parallel : false, suite: 'unit')
+
 amf_mbsr_recur_unit_exe = executable('amf-mbsr-recur',
     sources : files('amf-mbsr-recur-test.c'),
     include_directories : include_directories('../../src/amf'),

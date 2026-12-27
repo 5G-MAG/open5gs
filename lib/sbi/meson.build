@@ -30,6 +30,7 @@ libsbi_sources = files('''
     timer.c
     message.c
     json-body.c
+    overload.c
 
     mhd-server.c
     nghttp2-server.c
