@@ -32,8 +32,9 @@ extern "C" {
  * A copy is an smf_mbs_sess_t with a context_copy_id, one for each MBS service area of a location dependent session, that
  * the joins find as they find a session of this MB-SMF. */
 
-/* \p e, an SMF_EVT_5GSM_MESSAGE, has a PDU SESSION MODIFICATION REQUEST that joins MBS sessions the SMF has no context of:
- * they are asked for, and the event is sent again once they are answered. Returns whether the message was taken. */
+/* \p e, an SMF_EVT_5GSM_MESSAGE, has a PDU SESSION ESTABLISHMENT REQUEST or a PDU SESSION MODIFICATION REQUEST that joins
+ * MBS sessions the SMF has no context of: they are asked for, and the event is sent again once they are answered. Returns
+ * whether the message was taken. */
 bool smf_mbs_context_copy_wait(smf_event_t *e);
 
 /* A PDU session joined or left the MBS session: without joined PDU sessions the copy ends (clause 7.2.2.2 step 12) */

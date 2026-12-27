@@ -897,6 +897,18 @@ static int ask_for_contexts(ogs_nas_requested_mbs_container_t *container, uint32
     return n;
 }
 
+static ogs_nas_requested_mbs_container_t *requested_mbs_container_of(ogs_nas_5gs_message_t *message)
+{
+    ogs_nas_5gs_pdu_session_establishment_request_t *establishment = &message->gsm.pdu_session_establishment_request;
+    ogs_nas_5gs_pdu_session_modification_request_t *modification = &message->gsm.pdu_session_modification_request;
+
+    if (message->gsm.h.message_type == OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST)
+        return establishment->presencemask & OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT ?
+            &establishment->requested_mbs_container : NULL;
+    return modification->presencemask & OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT ?
+        &modification->requested_mbs_container : NULL;
+}
+
 /* A request of the UE that is sent again takes the place of the one that waits, whose stream is answered without content */
 static void forget_waiting_message(ogs_pool_id_t sess_id)
 {
@@ -917,10 +929,11 @@ static void forget_waiting_message(ogs_pool_id_t sess_id)
 bool smf_mbs_context_copy_wait(smf_event_t *e)
 {
     ogs_nas_5gs_message_t message;
-    ogs_nas_5gs_pdu_session_modification_request_t *request = &message.gsm.pdu_session_modification_request;
+    ogs_nas_requested_mbs_container_t *container = NULL;
     ogs_pkbuf_t *decoded = NULL;
     smf_sess_t *sess = NULL;
     waiting_message_t waiting, *added = NULL;
+    uint8_t type;
 
     ogs_assert(e);
     ogs_assert(e->pkbuf);
@@ -929,17 +942,19 @@ bool smf_mbs_context_copy_wait(smf_event_t *e)
     if (e->mbs_contexts_asked || !sess || HOME_ROUTED_ROAMING_IN_VSMF(sess))
         return false;
     /* the octets of the message type, before it is decoded twice for nothing */
-    if (e->pkbuf->len < (int)sizeof(ogs_nas_5gsm_header_t) ||
-            ((ogs_nas_5gsm_header_t *)e->pkbuf->data)->message_type != OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST)
+    if (e->pkbuf->len < (int)sizeof(ogs_nas_5gsm_header_t))
+        return false;
+    type = ((ogs_nas_5gsm_header_t *)e->pkbuf->data)->message_type;
+    if (type != OGS_NAS_5GS_PDU_SESSION_ESTABLISHMENT_REQUEST && type != OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST)
         return false;
 
     memset(&waiting, 0, sizeof(waiting));
     decoded = ogs_pkbuf_copy(e->pkbuf);
     ogs_assert(decoded);
-    if (ogs_nas_5gsm_decode(&message, decoded) == OGS_OK && (request->presencemask &
-                OGS_NAS_5GS_PDU_SESSION_MODIFICATION_REQUEST_REQUESTED_MBS_CONTAINER_PRESENT))
-        waiting.num_of_copies = ask_for_contexts(&request->requested_mbs_container, waiting.copy_id,
-                OGS_ARRAY_SIZE(waiting.copy_id));
+    if (ogs_nas_5gsm_decode(&message, decoded) == OGS_OK)
+        container = requested_mbs_container_of(&message);
+    if (container)
+        waiting.num_of_copies = ask_for_contexts(container, waiting.copy_id, OGS_ARRAY_SIZE(waiting.copy_id));
     ogs_pkbuf_free(decoded);
     if (!waiting.num_of_copies)
         return false;

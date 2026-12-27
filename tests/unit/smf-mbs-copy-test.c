@@ -647,6 +647,36 @@ static void test_the_pdu_sessions_follow_the_mb_smf(void)
     CHECK(smf_mbs_individual_delivery_configure(NULL, NULL));
 }
 
+/* A PDU SESSION ESTABLISHMENT REQUEST that joins (TS 24.501 V19.8.0 clause 6.4.1.2) waits for the context as well */
+static void test_join_with_the_establishment(void)
+{
+    /* the integrity protection maximum data rate, the type IPv4, and a Requested MBS container that joins ABCD0C */
+    static const uint8_t message[] = {
+        0x2e, 1, 7, 0xc1, 0xff, 0xff, 0x91, 0x70, 0x00, 0x08, 0x05, 6, 0xab, 0xcd, 0x0c, 0x00, 0xf1, 0x10 };
+    smf_sess_t *sess = new_pdu_session("imsi-001010000000013");
+    ogs_pkbuf_t *pkbuf = ogs_pkbuf_alloc(NULL, OGS_NAS_HEADROOM + sizeof(message));
+    sent_request_t *request = NULL;
+
+    sess->sm.state = (ogs_fsm_handler_t)smf_gsm_state_initial;
+    ogs_pkbuf_reserve(pkbuf, OGS_NAS_HEADROOM);
+    ogs_pkbuf_put_data(pkbuf, message, sizeof(message));
+    forget_sent();
+    nas_5gs_send_to_gsm(sess, ogs_sbi_stream_find_by_id(new_stream()), pkbuf);
+    run_queue();
+    request = find_sent("GET", DISCOVERY);
+    CHECK(request && strstr(request->uri, "MB_SMF") && strstr(request->uri, "ABCD0C") && num_of_sent == 1);
+    if (!request)
+        return;
+    answer_sent(request, OGS_SBI_HTTP_STATUS_OK, NULL, SEARCH_RESULT("ABCD0C"));
+    request = find_sent("POST", SUBSCRIPTIONS);
+    CHECK(request && !sess->nas.requested_mbs_container.length);
+    if (request)
+        answer_sent(request, OGS_SBI_HTTP_STATUS_CREATED, THE_SUBSCRIPTION, CONTEXT("ABCD0C"));
+    /* the establishment goes on, and the join finds the MBS session */
+    CHECK(sess->nas.requested_mbs_container.length == 8 && copy_of("ABCD0C") != NULL);
+    end(sess);
+}
+
 /* A UE that names the session by its source specific IP multicast address: the SMF learns its TMGI */
 static void test_join_by_ssm(void)
 {
@@ -695,6 +725,7 @@ int main(void)
     test_the_smf_asks_for_the_delivery_to_a_upf();
     test_the_tunnels_of_the_upfs_go_to_the_mb_smf();
     test_the_pdu_sessions_follow_the_mb_smf();
+    test_join_with_the_establishment();
     test_join_by_ssm();
 
     printf("smf-mbs-copy: %d checks, %d failed\n", checks, failures);

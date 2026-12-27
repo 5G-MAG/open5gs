@@ -288,6 +288,11 @@ static inline bool test_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response
     return true;
 }
 
+/* The transaction is not cancelled with the stream */
+static inline void test_xact_attach(ogs_sbi_stream_t *stream, ogs_sbi_xact_t *xact)
+{
+}
+
 void *ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
 {
     int i;
@@ -577,6 +582,7 @@ static inline int smf_test_setup(const char *config)
     ogs_assert(ogs_sbi_server_first());
     test_server = *ogs_sbi_server_first();
     test_server_actions.send_response = test_send_response;
+    test_server_actions.xact_attach = test_xact_attach;
     test_server.actions = &test_server_actions;
     return OGS_OK;
 }
