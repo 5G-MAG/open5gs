@@ -3296,6 +3296,23 @@ static void test_context_update_request(void)
         ogs_sbi_request_free(request);
     }
 
+    /* an alternative AMF takes the context over: it is told where to notify, as the AMF that failed was.
+     * TS 29.518 V19.8.0 table 6.5.6.2.5-1: “When present, this IE shall contain the notification URI where to be notified
+     * about the status change of the broadcast MBS session context.” */
+    param.no_ngap_signalling = true;
+    request = smf_namf_build_mbs_broadcast_context_update_request(mbs_sess, &param);
+    CHECK(request != NULL);
+    if (request) {
+        const char *uri = request->http.content ? strstr(request->http.content, "\"notifyUri\":\"http") : NULL;
+        char *path = ogs_msprintf("/namf-mbs-bc/v1/mbs-context-status-notify/%u\"", amf->id);
+
+        CHECK(strstr(request->http.content, "\"noNgapSignallingInd\":true") != NULL);
+        CHECK(uri != NULL && strstr(uri, path) != NULL);
+        ogs_free(path);
+        ogs_sbi_request_free(request);
+    }
+    param.no_ngap_signalling = false;
+
     /* TS 29.518 V18.14.0 table 6.5.6.2.5-1, ranIdList: "This IE may be included when the MBS session update is to be
      * performed only in a list of specific NG-RAN(s) as specified in clause 8.3.2.3 of TS 23.527." */
     {

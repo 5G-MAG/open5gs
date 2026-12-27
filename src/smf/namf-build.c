@@ -282,6 +282,34 @@ static void smf_namf_build_mbs_service_area(smf_mbs_sess_t *mbs_sess, const char
 
 }
 
+/* The notification URI of the broadcast MBS session context at \p amf, if any: its id is the last segment of the URI (the
+ * URI is the provider's own, TS 29.518 V18.14.0 table 6.5.6.2.2-1: "the notification URI where to be notified about the
+ * status change"), so that the notification tells which AMF it comes from. To be freed. */
+static char *mbs_context_notify_uri(const smf_mbs_amf_t *amf)
+{
+    char *notify_uri = NULL, *amf_id_string = NULL;
+    ogs_sbi_server_t *server = ogs_sbi_server_first();
+    ogs_sbi_header_t header;
+
+    ogs_assert(server);
+
+    memset(&header, 0, sizeof(header));
+    header.service.name = (char *) OGS_SBI_SERVICE_NAME_NAMF_MBS_BC;
+    header.api.version = (char *) OGS_SBI_API_V1;
+    header.resource.component[0] =
+            (char *) OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY;
+    if (amf) {
+        amf_id_string = ogs_msprintf("%u", amf->id);
+        header.resource.component[1] = amf_id_string;
+    }
+    notify_uri = ogs_sbi_server_uri(server, &header);
+    ogs_assert(notify_uri);
+    if (amf_id_string)
+        ogs_free(amf_id_string);
+
+    return notify_uri;
+}
+
 /* Namf_MBSBroadcast Service API */
 
 ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_create_request(
@@ -307,9 +335,6 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_create_request(
     OpenAPI_ref_to_binary_data_t *ngap_data = NULL;
 
     char *notify_uri = NULL;
-    char *amf_id_string = NULL;
-    ogs_sbi_server_t *server = NULL;
-    ogs_sbi_header_t header;
 
     ogs_sbi_nf_instance_t *nf_instance = NULL;
     const ogs_s_nssai_t *self_s_nssai = NULL;
@@ -349,27 +374,7 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_create_request(
     n2_mbs_sm_info = OpenAPI_n2_mbs_sm_info_create(OpenAPI_ngap_ie_type_MBS_SES_REQ, ngap_data, NULL);
 
     // notifyUri
-    server = ogs_sbi_server_first();
-    ogs_assert(server);
-
-    memset(&header, 0, sizeof(header));
-    header.service.name = (char *) OGS_SBI_SERVICE_NAME_NAMF_MBS_BC;
-    header.api.version = (char *) OGS_SBI_API_V1;
-    header.resource.component[0] =
-            (char *) OGS_SBI_RESOURCE_NAME_MBS_CONTEXT_STATUS_NOTIFY;
-    /* data is the AMF entry this request is for: its id is the last segment of the notification URI (the URI is the
-     * provider's own, TS 29.518 V18.14.0 table 6.5.6.2.2-1: "the notification URI where to be notified about the
-     * status change"), so that the notification tells which AMF it comes from. */
-    if (data) {
-        smf_mbs_amf_t *amf = data;
-
-        amf_id_string = ogs_msprintf("%u", amf->id);
-        header.resource.component[1] = amf_id_string;
-    }
-    notify_uri = ogs_sbi_server_uri(server, &header);
-    ogs_assert(notify_uri);
-    if (amf_id_string)
-        ogs_free(amf_id_string);
+    notify_uri = mbs_context_notify_uri(data);
 
     // snssai: TS 29.518 V18.14.0 table 6.5.6.2.2-1, row snssai: "This IE shall be included to indicate the
     // S-NSSAI of the MBS session." and NOTE 2: "If an MB-SMF does not receive the S-NSSAI from the NEF/MBSF,
@@ -480,6 +485,7 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
     OpenAPI_n2_mbs_sm_info_t *n2_mbs_sm_info = NULL;
     ogs_pkbuf_t *n2_pkbuf = NULL;
     OpenAPI_list_t *ran_id_list = NULL;
+    char *notify_uri = NULL;
     int max_response_time = 0;
     bool has_max_response_time;
     int i;
@@ -532,11 +538,17 @@ ogs_sbi_request_t *smf_namf_build_mbs_broadcast_context_update_request(
 
     has_max_response_time = smf_mbs_max_response_time(&max_response_time);
 
+    /* The alternative AMF has not received the ContextCreate, which gave the URI to the AMF that failed.
+     * TS 29.518 V19.8.0 table 6.5.6.2.5-1: “When present, this IE shall contain the notification URI where to be notified
+     * about the status change of the broadcast MBS session context.” */
+    if (param->no_ngap_signalling)
+        notify_uri = mbs_context_notify_uri(param->amf);
+
     /* noNgapSignallingInd (table 6.5.6.2.5-1): "This IE may be present during the restoration procedure to select an
      * alternative AMF for a Broadcast MBS Session at AMF failure as specified in clause 8.3.2.4 of TS 23.527" */
     ContextUpdateReqData = OpenAPI_context_update_req_data_create(false, mbs_service_area, mbs_service_area_info_list,
             n2_mbs_sm_info, ran_id_list,
-            param->no_ngap_signalling, param->no_ngap_signalling, NULL,
+            param->no_ngap_signalling, param->no_ngap_signalling, notify_uri,
             has_max_response_time, max_response_time, !param->no_n2_info_change_ind, param->n2_info_changed);
     message.ContextUpdateReqData = ContextUpdateReqData;
 
