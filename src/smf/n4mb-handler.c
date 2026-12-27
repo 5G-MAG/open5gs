@@ -325,8 +325,7 @@ uint8_t smf_n4mb_handle_session_establishment_response(
 
     /* TS 29.244 V18.10.0 clause 5.34.2.2: the MB-UPF gave no low layer SSM, so only unicast transport can be used and
      * its DL F-TEIDs are not known yet: the FARs drop until a tunnel is given. A session created inactive drops too. */
-    if (smf_mbs_sess_drop_until_dl_tunnels(mbs_sess) || smf_mbs_sess_forwarding_stopped(mbs_sess) ||
-            (mbs_sess->leg && !mbs_sess->ll_ssm.dest_ip_addr.ipv4 && !mbs_sess->ll_ssm.dest_ip_addr.ipv6))
+    if (smf_mbs_sess_drop_until_dl_tunnels(mbs_sess) || smf_mbs_sess_forwarding_stopped(mbs_sess))
         smf_mbs_sess_send_apply_action(mbs_sess);
 
     /* A Create with MB-UPFs besides the session's own is answered when the last of them has answered: the consumer is given the ingress
@@ -785,6 +784,8 @@ uint8_t smf_n4mb_handle_session_restoration_response(
         changes = mbs_sess->deferred_tunnel_changes;
         memset(&mbs_sess->deferred_tunnel_changes, 0, sizeof(mbs_sess->deferred_tunnel_changes));
         ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+            if (tunnel->mb_upf != smf_mbs_sess_mb_upf_in_hand(mbs_sess))
+                continue;       /* a tunnel of another MB-UPF is that MB-UPF's to be given */
             if (smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, tunnel))
                 continue;       /* a tunnel that several NG-RAN nodes gave is given once, as in the Create FAR */
             if (n++ < SMF_N4MB_MAX_UNICAST_PARAMS)
@@ -804,6 +805,7 @@ uint8_t smf_n4mb_handle_session_restoration_response(
             changes.change[changes.count].add_addr = tunnel->addr;
             changes.change[changes.count].add_teid = tunnel->teid;
             changes.change[changes.count].add_id = tunnel->unicast_params_id;
+            changes.change[changes.count].mb_upf = tunnel->mb_upf;
             changes.count++;
         }
         if (changes.count > 0)

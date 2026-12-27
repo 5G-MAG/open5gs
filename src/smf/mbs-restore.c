@@ -405,11 +405,13 @@ static int remove_dl_tunnel_of(smf_mbs_sess_t *mbs_sess, const char *ran_id, smf
 {
     smf_mbs_dl_tunnel_t *tunnel = smf_mbs_sess_dl_tunnel_find(mbs_sess, ran_id);
     uint16_t id;
+    int mb_upf;
 
     if (!tunnel)
         return 0;
 
     id = tunnel->unicast_params_id;
+    mb_upf = tunnel->mb_upf;
     smf_mbs_sess_dl_tunnel_remove(mbs_sess, tunnel);
     /* the tunnel goes from the MB-UPF when no other NG-RAN node that shares the user plane entity uses it
      * Basis: 3GPP TS 23.247 V19.3.0, clause 7.3.3. */
@@ -426,6 +428,7 @@ static int remove_dl_tunnel_of(smf_mbs_sess_t *mbs_sess, const char *ran_id, smf
             memset(tc, 0, sizeof(*tc));
             tc->has_remove = true;
             tc->remove_id = id;
+            tc->mb_upf = mb_upf;
         }
     }
     return 1;

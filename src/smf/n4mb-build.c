@@ -21,6 +21,7 @@
 #include "context.h"
 #include "n4mb-build.h"
 #include "mbs-n3mb.h"
+#include "mbs-legs.h"
 #include "mbs-charging.h"
 
 /* TS 29.244 V18.10.0 clause 8.2.206: "The NID field shall be encoded with 11 hexadecimal digits, bit 8 to bit 5
@@ -132,6 +133,8 @@ ogs_pkbuf_t *smf_n4mb_build_session_establishment_request(
             int n = 0;
 
             ogs_list_for_each(&mbs_sess->dl_tunnel_list, tunnel) {
+                if (tunnel->mb_upf != smf_mbs_sess_mb_upf_in_hand(mbs_sess))
+                    continue;   /* the tunnel of another MB-UPF is that MB-UPF's */
                 if (smf_mbs_sess_dl_tunnel_id_given_before(mbs_sess, tunnel))
                     continue;   /* a tunnel that several NG-RAN nodes gave is given once, TS 23.247 clause 7.3.1 step 8 */
                 if (n >= SMF_N4MB_MAX_UNICAST_PARAMS)

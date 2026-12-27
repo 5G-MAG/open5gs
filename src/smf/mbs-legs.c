@@ -24,6 +24,24 @@
 /* The N4mb state of the session and of a leg: the fields that the leg has of the session's own */
 #define LEG_SWAP(a, b, field) do { __typeof__((a)->field) t_ = (a)->field; (a)->field = (b)->field; (b)->field = t_; } while (0)
 
+/*
+ * Why: the FARs are the session's and every MB-UPF has them in its PFCP session, but each MB-UPF is told its own Apply Action: the DL
+ * tunnels that the NG-RAN nodes of the AMFs of an MB-UPF give are the ones that MB-UPF forwards to, so a FAR is "MBSU" at that MB-UPF
+ * alone, and "DROP" at another that has no tunnel yet. The FARs have the Apply Action of the MB-UPF in hand, and the other is in the leg.
+ * Basis: 3GPP TS 29.244 V19.6.0, clause 5.34.2.2.
+ */
+static void swap_apply_action(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
+{
+    ogs_pfcp_far_t *far = ogs_list_first(&mbs_sess->pfcp.far_list);
+    uint16_t other = leg->apply_action;
+
+    if (!far)
+        return;
+    leg->apply_action = far->apply_action;
+    ogs_list_for_each(&mbs_sess->pfcp.far_list, far)
+        far->apply_action = other;
+}
+
 static void leg_swap(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
 {
     LEG_SWAP(mbs_sess, leg, pfcp_node);
@@ -36,6 +54,10 @@ static void leg_swap(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
     LEG_SWAP(mbs_sess, leg, ll_ssm);
     LEG_SWAP(mbs_sess, leg, ingress_tun_addr_req);
     LEG_SWAP(mbs_sess, leg, ingress_tun_addr);
+    LEG_SWAP(mbs_sess, leg, restoring);
+    LEG_SWAP(mbs_sess, leg, relocating);
+    LEG_SWAP(mbs_sess, leg, deferred_tunnel_changes);
+    swap_apply_action(mbs_sess, leg);
 }
 
 void smf_mbs_sess_leg_enter(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
@@ -96,6 +118,9 @@ int smf_mbs_sess_legs_setup(smf_mbs_sess_t *mbs_sess)
         for (j = 0; j < parts[i].num_unit; j++)
             tai_from_sbi(&leg->tai[j], parts[i].tai[j]);
         leg->num_tai = parts[i].num_unit;
+        /* the FARs are in the state the Create FAR has them in, at every MB-UPF */
+        leg->apply_action = ogs_list_first(&mbs_sess->pfcp.far_list) ?
+                ((ogs_pfcp_far_t *)ogs_list_first(&mbs_sess->pfcp.far_list))->apply_action : OGS_PFCP_APPLY_ACTION_FSSM;
         leg->smf_n4mb_seid = smf_mbs_sess_seid_new(mbs_sess, &leg->smf_n4mb_seid_node, &leg->seid_key);
 
         /* the N3mb address of the MB-UPF until the answer to the establishment gives it, as for the session's own */
@@ -180,6 +205,92 @@ smf_mbs_leg_t *smf_mbs_sess_leg_of_tai(const smf_mbs_sess_t *mbs_sess, const ogs
             if (memcmp(&leg->tai[i].plmn_id, &tai->plmn_id, OGS_PLMN_ID_LEN) == 0 && leg->tai[i].tac.v == tai->tac.v)
                 return leg;
     return NULL;
+}
+
+int smf_mbs_sess_mb_upf_of_leg(const smf_mbs_sess_t *mbs_sess, const smf_mbs_leg_t *leg)
+{
+    smf_mbs_leg_t *other = NULL;
+    int n = 1;
+
+    ogs_assert(mbs_sess);
+
+    if (!leg)
+        return 0;
+    ogs_list_for_each(&mbs_sess->leg_list, other) {
+        if (other == leg)
+            return n;
+        n++;
+    }
+    return 0;
+}
+
+int smf_mbs_sess_mb_upf_in_hand(const smf_mbs_sess_t *mbs_sess)
+{
+    return smf_mbs_sess_mb_upf_of_leg(mbs_sess, mbs_sess->leg);
+}
+
+smf_mbs_leg_t *smf_mbs_sess_leg_of_mb_upf(const smf_mbs_sess_t *mbs_sess, int mb_upf)
+{
+    smf_mbs_leg_t *leg = NULL;
+    int n = 1;
+
+    ogs_assert(mbs_sess);
+
+    if (mb_upf < 1)
+        return NULL;
+    ogs_list_for_each(&mbs_sess->leg_list, leg)
+        if (n++ == mb_upf)
+            return leg;
+    return NULL;
+}
+
+int smf_mbs_sess_mb_upf_of_amf(const smf_mbs_sess_t *mbs_sess, const smf_mbs_amf_t *amf)
+{
+    ogs_assert(mbs_sess);
+
+    /*
+     * Why: an AMF (set) gets the MBS Session Information Request Transfer of one MB-UPF only, the one whose MBS service area is larger than
+     * its own, so the NG-RAN nodes behind it are served by that MB-UPF: the one of the tracking area the AMF was discovered for.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+     */
+    if (!amf || !amf->has_tai)
+        return 0;
+    return smf_mbs_sess_mb_upf_of_leg(mbs_sess, smf_mbs_sess_leg_of_tai(mbs_sess, &amf->tai));
+}
+
+int smf_mbs_sess_mb_upf_switch(smf_mbs_sess_t *mbs_sess, int mb_upf)
+{
+    int previous;
+
+    ogs_assert(mbs_sess);
+
+    previous = smf_mbs_sess_mb_upf_in_hand(mbs_sess);
+    if (previous == mb_upf)
+        return previous;
+    if (mbs_sess->leg)
+        smf_mbs_sess_leg_leave(mbs_sess);
+    if (mb_upf > 0) {
+        smf_mbs_leg_t *leg = smf_mbs_sess_leg_of_mb_upf(mbs_sess, mb_upf);
+
+        ogs_assert(leg);
+        smf_mbs_sess_leg_enter(mbs_sess, leg);
+    }
+    return previous;
+}
+
+bool smf_mbs_sess_restoring_any(const smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(mbs_sess);
+
+    /* with a leg in hand the fields of the session are the leg's, and the session's own state is in the leg: every MB-UPF is counted once */
+    if (mbs_sess->restoring || mbs_sess->relocating)
+        return true;
+    ogs_list_for_each(&mbs_sess->leg_list, leg)
+        if (leg->restoring || leg->relocating)
+            return true;
+    return false;
 }
 
 void smf_mbs_sess_n4mb_foreach(smf_mbs_sess_t *mbs_sess, bool established_only, smf_mbs_n4mb_fn fn, void *data)

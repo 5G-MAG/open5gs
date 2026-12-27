@@ -19,6 +19,7 @@
 
 #include "context.h"
 #include "mbs-n3mb.h"
+#include "mbs-legs.h"
 #include "mbs-subsc.h"
 #include "mbs-charging.h"
 #include "mbs-chf.h"
@@ -207,9 +208,16 @@ static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const cha
     smf_mbs_dl_tunnel_t *tunnel = NULL, *sharer = NULL;
     smf_mbs_tunnel_change_t *tc = NULL;
     uint16_t old_id = old ? old->unicast_params_id : 0;
+    int old_mb_upf = old ? old->mb_upf : 0;
+    /* the NG-RAN node is served by the MB-UPF of its AMF; an NG-RAN node that is known keeps the MB-UPF when the AMF says no more */
+    int mb_upf = (amf && amf->has_tai) ? smf_mbs_sess_mb_upf_of_amf(mbs_sess, amf) : old_mb_upf;
+    bool moved = old && old_mb_upf != mb_upf;
     bool changed = false;
 
     tunnel = smf_mbs_sess_dl_tunnel_set(mbs_sess, ran_id, addr, teid, &changed);
+    tunnel->mb_upf = mb_upf;
+    /* the tunnel the NG-RAN node had is at another MB-UPF: this one is given it as a new one */
+    changed = changed || moved;
     if (changed)
         /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection established with NG-RAN" */
         smf_mbs_chf_connection_event(mbs_sess, true, ran_id, smf_mbs_sess_has_charging_urr(mbs_sess));
@@ -220,7 +228,7 @@ static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const cha
         return 0;
 
     ogs_list_for_each(&mbs_sess->dl_tunnel_list, sharer)
-        if (sharer != tunnel && same_endpoint(sharer, addr, teid))
+        if (sharer != tunnel && sharer->mb_upf == mb_upf && same_endpoint(sharer, addr, teid))
             break;
     if (sharer) {
         /* another node gave this tunnel: the MB-UPF has it already */
@@ -236,15 +244,17 @@ static int set_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_amf_t *amf, const cha
             tc->add_addr = tunnel->addr;
             tc->add_teid = tunnel->teid;
             tc->add_id = tunnel->unicast_params_id;
+            tc->mb_upf = mb_upf;
         }
     }
 
-    /* the tunnel the node had goes with it, when no other node uses it */
+    /* the tunnel the node had goes with it, when no other node uses it; from the MB-UPF that had it */
     if (old_id && old_id != tunnel->unicast_params_id && !tunnel_with_id(mbs_sess, old_id, tunnel) &&
             tunnel_changes && tunnel_changes->count < SMF_MBS_MAX_TUNNEL_CHANGES) {
-        if (!tc) {
+        if (!tc || moved) {
             tc = &tunnel_changes->change[tunnel_changes->count++];
             memset(tc, 0, sizeof(*tc));
+            tc->mb_upf = old_mb_upf;
         }
         tc->has_remove = true;
         tc->remove_id = old_id;
@@ -259,6 +269,7 @@ static int remove_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunne
         smf_mbs_tunnel_changes_t *tunnel_changes)
 {
     uint16_t id = tunnel->unicast_params_id;
+    int mb_upf = tunnel->mb_upf;
 
     /* TS 32.279 V19.0.0 table 5.2.1.2-1: "Connection released with NG-RAN" */
     smf_mbs_chf_connection_event(mbs_sess, false, tunnel->ran_id, smf_mbs_sess_has_charging_urr(mbs_sess));
@@ -269,6 +280,7 @@ static int remove_dl_tunnel(smf_mbs_sess_t *mbs_sess, smf_mbs_dl_tunnel_t *tunne
         memset(tc, 0, sizeof(*tc));
         tc->has_remove = true;
         tc->remove_id = id;
+        tc->mb_upf = mb_upf;
     }
     return 1;
 }
@@ -543,6 +555,17 @@ int smf_mbs_sess_answer_transport_requests(smf_mbs_sess_t *mbs_sess, smf_mbs_amf
     return count;
 }
 
+/* Whether another change of \p changes after the one \p index (or before it, when \p before) is for the same MB-UPF */
+static bool change_for_same_mb_upf(const smf_mbs_tunnel_changes_t *changes, int index, bool before)
+{
+    int i;
+
+    for (i = before ? 0 : index + 1; i < (before ? index : changes->count); i++)
+        if (changes->change[i].mb_upf == changes->change[index].mb_upf)
+            return true;
+    return false;
+}
+
 int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tunnel_changes_t *changes)
 {
     int i, failures = 0;
@@ -550,29 +573,35 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
     ogs_assert(mbs_sess);
     ogs_assert(changes);
 
-    /* The PFCP session of an MBS session whose restoration after an MB-UPF restart is pending is not at the MB-UPF
-     * yet (TS 23.527 V18.6.0 clause 8.2.2: the MB-SMF "may start restoring the PFCP sessions ... by following PFCP
-     * requirements for establishing a PFCP session"), so the changes wait for it. */
-    if (mbs_sess->restoring || mbs_sess->relocating) {
-        smf_mbs_tunnel_changes_t *deferred = &mbs_sess->deferred_tunnel_changes;
-
-        for (i = 0; i < changes->count; i++) {
-            if (deferred->count >= SMF_MBS_MAX_TUNNEL_CHANGES) {
-                ogs_error("mbsSessionRef[%s]: more than %d N3mb DL tunnel changes while the restoration at the MB-UPF "
-                        "is pending, [%d] of them are lost", mbs_sess->mbs_session_ref, SMF_MBS_MAX_TUNNEL_CHANGES,
-                        changes->count - i);
-                return changes->count - i;
-            }
-            deferred->change[deferred->count++] = changes->change[i];
-        }
-        return 0;
-    }
-
     for (i = 0; i < changes->count; i++) {
         const smf_mbs_tunnel_change_t *change = &changes->change[i];
         smf_n4mb_modification_t mod;
+        smf_mbs_dl_tunnel_t *other = NULL;
         ogs_pfcp_far_t *far = NULL;
-        bool unicast = !ogs_list_empty(&mbs_sess->dl_tunnel_list);
+        bool unicast = false;
+        int previous = smf_mbs_sess_mb_upf_switch(mbs_sess, change->mb_upf);
+
+        /* The PFCP session of an MBS session whose restoration after an MB-UPF restart is pending is not at the MB-UPF
+         * yet (TS 23.527 V19.5.0 clause 8.2.2: "the MB-SMF may start restoring the PFCP sessions of the affected MBS
+         * sessions in the MB-UPF"), so the changes wait for it. Each MB-UPF has its own. */
+        if (mbs_sess->restoring || mbs_sess->relocating) {
+            smf_mbs_tunnel_changes_t *deferred = &mbs_sess->deferred_tunnel_changes;
+
+            if (deferred->count >= SMF_MBS_MAX_TUNNEL_CHANGES) {
+                ogs_error("mbsSessionRef[%s]: more than %d N3mb DL tunnel changes while the restoration at the MB-UPF "
+                        "is pending, one of them is lost", mbs_sess->mbs_session_ref, SMF_MBS_MAX_TUNNEL_CHANGES);
+                failures++;
+            } else {
+                deferred->change[deferred->count++] = *change;
+            }
+            smf_mbs_sess_mb_upf_switch(mbs_sess, previous);
+            continue;
+        }
+
+        /* whether this MB-UPF has an N3mb DL tunnel left, after all the changes of the batch */
+        ogs_list_for_each(&mbs_sess->dl_tunnel_list, other)
+            if (other->mb_upf == change->mb_upf)
+                unicast = true;
 
         memset(&mod, 0, sizeof(mod));
         mod.tunnel = change;
@@ -583,24 +612,24 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
          * of the ongoing volume measurement "by setting the QAURR (Query All URRs) flag ... when a chargeable event
          * requiring to close the counts and starts new counts occurs at the MB-SMF ... e.g. upon the occurrence of the
          * Connection established with NG-RAN event." One request of the batch is enough: the MB-UPF reports before it
-         * applies the update. */
-        if (i == 0 && smf_mbs_sess_has_charging_urr(mbs_sess))
+         * applies the update. Each MB-UPF reports its own counts: the first request to it asks. */
+        if (!change_for_same_mb_upf(changes, i, true) && smf_mbs_sess_has_charging_urr(mbs_sess))
             mod.query_all_urrs = true;
 
-        /* TS 29.244 V18.10.0 cl. 5.34.2.2: "the MB-SMF shall send a PFCP Session Modification Request to change the
-         * FAR by setting the Apply Action to "MBSU", together with one or more Add MBS Unicast Parameters". The flag
-         * is set with the first tunnel given and cleared with the last one taken away. */
+        /* TS 29.244 V19.6.0 cl. 5.34.2.2: “the MB-SMF shall send a PFCP Session Modification Request to change the
+         * FAR by setting the Apply Action to "MBSU", together with one or more Add MBS Unicast Parameters”. The flag
+         * is set with the first tunnel given and cleared with the last one taken away, at the MB-UPF that has the tunnel. */
         ogs_list_for_each(&mbs_sess->pfcp.far_list, far) {
             if (change->has_add && !(far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
-                /* "One and only one of the DROP, FORW, BUFF, IPMA, IPMD and (FFSM and/or MBSU) flags shall be set to
-                 * "1"" (TS 29.244 V18.10.0 clause 8.2.26): the DROP of a session whose DL tunnels were not known
+                /* TS 29.244 V19.6.0 clause 8.2.26: “One and only one of the DROP, FORW, BUFF, IPMA, IPMD and (FSSM
+                 * and/or MBSU) flags shall be set to "1"”: the DROP of a session whose DL tunnels were not known
                  * gives way to MBSU */
                 if (far->apply_action & OGS_PFCP_APPLY_ACTION_DROP)
                     far->apply_action = OGS_PFCP_APPLY_ACTION_MBSU;
                 else
                     far->apply_action |= OGS_PFCP_APPLY_ACTION_MBSU;
                 mod.update_apply_action = true;
-            } else if (!change->has_add && !unicast && i == changes->count - 1 &&
+            } else if (!change->has_add && !unicast && !change_for_same_mb_upf(changes, i, false) &&
                     (far->apply_action & OGS_PFCP_APPLY_ACTION_MBSU)) {
                 far->apply_action &= ~OGS_PFCP_APPLY_ACTION_MBSU;
                 /* TS 29.244 V18.10.0 clause 5.34.2.2: the Apply Action is "DROP", "if only unicast transport is used
@@ -617,6 +646,7 @@ int smf_mbs_sess_send_tunnel_changes(smf_mbs_sess_t *mbs_sess, const smf_mbs_tun
                     mbs_sess->mbs_session_ref);
             failures++;
         }
+        smf_mbs_sess_mb_upf_switch(mbs_sess, previous);
     }
 
     return failures;

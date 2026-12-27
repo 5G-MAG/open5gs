@@ -1084,6 +1084,7 @@ typedef struct smf_mbs_dl_tunnel_s {
 
     char *ran_id;               /* the NG-RAN node: its GlobalRanNodeId as the AMF sent it (JSON text) */
     uint32_t amf_id;            /* the entry of the AMF that gave the tunnel (0: not known) */
+    int mb_upf;                 /* the MB-UPF that sends to it: 0 the session's own, n the n-th leg (smf_mbs_leg_t) */
     ogs_ip_t addr;              /* transport layer address of the tunnel */
     uint32_t teid;
     uint16_t unicast_params_id; /* MBS Unicast Parameters ID, from 1 */
@@ -1129,6 +1130,7 @@ typedef struct smf_mbs_tunnel_change_s {
     uint16_t add_id;            /* its MBS Unicast Parameters ID */
     bool has_remove;            /* a tunnel to take from the MB-UPF */
     uint16_t remove_id;
+    int mb_upf;                 /* the MB-UPF that is told: 0 the session's own, n the n-th leg (smf_mbs_leg_t) */
 } smf_mbs_tunnel_change_t;
 
 #define SMF_MBS_MAX_TUNNEL_CHANGES 16   /* more than the n2MbsSmInfoList of one answer holds (1..10) */
@@ -1162,6 +1164,14 @@ typedef struct smf_mbs_leg_s {
     ogs_ssm_t ll_ssm;
     bool ingress_tun_addr_req;
     ogs_sockaddr_t *ingress_tun_addr;
+
+    /* the state that the PFCP rules of the session have at the MB-UPF: the Apply Action of the FARs (the FARs are the session's, and
+     * they have the Apply Action of the MB-UPF in hand), and the restoration of its PFCP session with the N3mb DL tunnel changes that
+     * wait for it */
+    uint16_t apply_action;
+    bool restoring;
+    bool relocating;
+    smf_mbs_tunnel_changes_t deferred_tunnel_changes;
 
     /* not swapped: the SEID of the leg, in the memory the SEID table reads it from */
     uint64_t seid_key;

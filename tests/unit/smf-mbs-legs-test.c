@@ -26,6 +26,7 @@
 #include "mbs-update.h"
 #include "namf-build.h"
 #include "asn1c/util/conv.h"
+#include "asn_internal.h"
 
 static int checks, failures;
 
@@ -128,6 +129,11 @@ typedef struct sent_s {
     uint64_t seid;              /* the SEID of the header: that of the MB-UPF */
     uint64_t local_seid;        /* that of the SMF */
     uint64_t cp_f_seid;         /* of an establishment: the CP F-SEID of the body */
+    /* of a modification: the first Update FAR of the body */
+    bool has_apply_action;
+    uint16_t apply_action;
+    int added, removed;         /* its Add MBS Unicast Parameters and Remove MBS Unicast Parameters */
+    uint16_t added_id;          /* the MBS Unicast Parameters ID of the first one added */
 } sent_t;
 static sent_t sent[MAX_SENT];
 static int num_sent;
@@ -199,6 +205,39 @@ int __wrap_ogs_pfcp_xact_update_tx(ogs_pfcp_xact_t *xact, ogs_pfcp_header_t *hde
     s->type = hdesc->type;
     s->seid = hdesc->seid;
     s->local_seid = xact->local_seid;
+    if (hdesc->type == OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE) {
+        ogs_pfcp_header_t h;
+        ogs_pfcp_message_t *message;
+
+        memset(&h, 0, sizeof(h));
+        h.version = 1;
+        h.seid_presence = 1;
+        h.type = hdesc->type;
+        h.length = htobe16(pkbuf->len + OGS_PFCP_HEADER_LEN - 4);
+        ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+        memcpy(pkbuf->data, &h, OGS_PFCP_HEADER_LEN);
+        message = ogs_pfcp_parse_msg(pkbuf);
+        if (message) {
+            ogs_pfcp_tlv_update_far_t *far = &message->pfcp_session_modification_request.update_far[0];
+            int k;
+
+            if (far->presence && far->apply_action.presence) {
+                s->has_apply_action = true;
+                s->apply_action = far->apply_action.u16;
+            }
+            for (k = 0; far->presence && k < 8; k++) {
+                if (far->add_mbs_unicast_parameters[k].presence) {
+                    if (!s->added)
+                        s->added_id = (((uint8_t *)far->add_mbs_unicast_parameters[k].mbs_unicast_parameters_id.data)[0] << 8) |
+                                ((uint8_t *)far->add_mbs_unicast_parameters[k].mbs_unicast_parameters_id.data)[1];
+                    s->added++;
+                }
+                if (far->remove_mbs_unicast_parameters[k].presence)
+                    s->removed++;
+            }
+            ogs_pfcp_message_free(message);
+        }
+    }
     if (hdesc->type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE) {
         ogs_pfcp_header_t h;
         ogs_pfcp_message_t *message;
@@ -798,6 +837,206 @@ static void test_7ba40fb27217_an_amf_is_given_the_transfer_of_the_mb_upf_of_its_
     nodes_remove();
 }
 
+/* The N2 containers of an NG-RAN node in the answer of an AMF: the MBS Session Setup or Modification Response Transfer with a shared
+ * unicast tunnel (TS 38.413 V19.1.0, clause 9.3.5.5), and the Failure Transfer (clause 9.3.5.6) */
+static const char *ran_text_a = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000001\"}}";
+static const char *ran_text_b = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000002\"}}";
+static const char *ran_text_c = "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"gNbId\":{\"bitLength\":24,\"gNBValue\":\"000003\"}}";
+
+static ogs_pkbuf_t *encode_response_transfer(const char *addr, uint32_t teid)
+{
+    NGAP_MBSSessionSetupOrModResponseTransfer_t transfer;
+    NGAP_MBS_SessionTNLInfoNGRAN_t *tnl = CALLOC(1, sizeof(*tnl));
+    NGAP_UPTransportLayerInformation_t *up = CALLOC(1, sizeof(*up));
+    NGAP_GTPTunnel_t *gtp = CALLOC(1, sizeof(*gtp));
+    ogs_ip_t ip;
+    struct in_addr a4;
+
+    memset(&transfer, 0, sizeof(transfer));
+    memset(&ip, 0, sizeof(ip));
+    inet_pton(AF_INET, addr, &a4);
+    ip.ipv4 = 1;
+    ip.addr = a4.s_addr;
+    ip.len = OGS_IPV4_LEN;
+    ogs_asn_ip_to_BIT_STRING(&ip, &gtp->transportLayerAddress);
+    ogs_asn_uint32_to_OCTET_STRING(teid, &gtp->gTP_TEID);
+    up->present = NGAP_UPTransportLayerInformation_PR_gTPTunnel;
+    up->choice.gTPTunnel = gtp;
+    tnl->present = NGAP_MBS_SessionTNLInfoNGRAN_PR_locationindependent;
+    tnl->choice.locationindependent = up;
+    transfer.mBS_SessionTNLInfoNGRAN = tnl;
+    /* the encoder frees what it encoded */
+    return ogs_asn_encode(&asn_DEF_NGAP_MBSSessionSetupOrModResponseTransfer, &transfer);
+}
+
+static ogs_pkbuf_t *encode_failure_transfer(void)
+{
+    NGAP_MBSSessionSetupOrModFailureTransfer_t transfer;
+
+    memset(&transfer, 0, sizeof(transfer));
+    transfer.cause = CALLOC(1, sizeof(*transfer.cause));
+    transfer.cause->present = NGAP_Cause_PR_radioNetwork;
+    transfer.cause->choice.radioNetwork = NGAP_CauseRadioNetwork_unspecified;
+    return ogs_asn_encode(&asn_DEF_NGAP_MBSSessionSetupOrModFailureTransfer, &transfer);
+}
+
+/* The AMF \p amf answers with the container of the NG-RAN node \p ran_text: its tunnel (\p addr not NULL) or its failure. Returns the
+ * number of tunnel changes the MB-SMF took from it, which are in \p changes. */
+static int ngran_answers(smf_mbs_sess_t *s, smf_mbs_amf_t *amf, const char *ran_text, const char *addr, uint32_t teid,
+        smf_mbs_tunnel_changes_t *changes)
+{
+    ogs_sbi_message_t message;
+    OpenAPI_list_t *list = OpenAPI_list_create();
+    OpenAPI_lnode_t *node;
+    cJSON *json = cJSON_Parse(ran_text);
+    OpenAPI_global_ran_node_id_t *ran = OpenAPI_global_ran_node_id_parseFromJSON(json);
+    int n;
+
+    cJSON_Delete(json);
+    memset(&message, 0, sizeof(message));
+    message.part[0].pkbuf = addr ? encode_response_transfer(addr, teid) : encode_failure_transfer();
+    message.part[0].content_id = (char *)"n2-x";
+    message.num_of_part = 1;
+    OpenAPI_list_add(list, OpenAPI_n2_mbs_sm_info_create(
+            addr ? OpenAPI_ngap_ie_type_MBS_SES_RSP : OpenAPI_ngap_ie_type_MBS_SES_FAIL,
+            OpenAPI_ref_to_binary_data_create(ogs_strdup("n2-x")), ran));
+    n = smf_mbs_sess_take_amf_answer(s, amf, OpenAPI_operation_status_NULL, list, &message, changes);
+    OpenAPI_list_for_each(list, node)
+        OpenAPI_n2_mbs_sm_info_free(node->data);
+    OpenAPI_list_free(list);
+    ogs_pkbuf_free(message.part[0].pkbuf);
+    return n;
+}
+
+/* An AMF entry that was discovered for \p tac of the MBS service area */
+static void amf_for_tac(smf_mbs_amf_t *amf, uint32_t id, const char *tac)
+{
+    memset(amf, 0, sizeof(*amf));
+    amf->id = id;
+    amf->has_tai = true;
+    ogs_plmn_id_build(&amf->tai.plmn_id, 1, 1, 2);
+    amf->tai.tac = ogs_uint24_from_string_hexadecimal((char *)tac);
+}
+
+/* The TAC of the service area (1, 2 or 3) that the MB-UPF of the session itself serves (\p own) or that the leg serves */
+static const char *tac_served_by(smf_mbs_sess_t *s, bool own)
+{
+    static const char *tacs[3] = { "1", "2", "3" };
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        ogs_5gs_tai_t t;
+
+        memset(&t, 0, sizeof(t));
+        ogs_plmn_id_build(&t.plmn_id, 1, 1, 2);
+        t.tac = ogs_uint24_from_string_hexadecimal((char *)tacs[i]);
+        if ((smf_mbs_sess_leg_of_tai(s, &t) == NULL) == own)
+            return tacs[i];
+    }
+    return NULL;
+}
+
+/*
+ * Case 7ba40fb27217, the N3mb DL tunnels of the legs: an NG-RAN node that gives its DL tunnel through an AMF has it given to the MB-UPF that
+ * serves the AMF, with the Apply Action of the FAR of that MB-UPF's PFCP session, which the other MB-UPFs do not share.
+ * TS 29.571 V19.8.0 Table 5.9.4.6-1: "an AMF in an AMF set shall receive only one MBS Session Information Request Transfer for an MBS session in the MBS Session Context Create/Update Request message".
+ * TS 29.244 V19.6.0 clause 5.34.2.2: “the MB-SMF shall send a PFCP Session Modification Request to change the FAR by setting the Apply Action to "MBSU", together with one or more Add MBS Unicast Parameters to instruct the MB-UPF to forward and replicate MBS Session data towards the one or more GTP-U DL tunnels terminating at the NG-RAN(s) and/or PSA UPF(s).”
+ */
+static void test_7ba40fb27217_the_dl_tunnel_of_an_ng_ran_goes_to_the_mb_upf_of_its_amf(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    smf_mbs_amf_t amf_own, amf_leg;
+    smf_mbs_tunnel_changes_t ch;
+    ogs_pfcp_node_t *own;
+    const char *own_tac, *leg_tac;
+    int i, found_own = 0, found_leg = 0;
+
+    nodes_add();
+    s = new_session_of_type("BROADCAST");
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    own = s->pfcp_node;
+    own_tac = tac_served_by(s, true);
+    leg_tac = tac_served_by(s, false);
+    CHECK(own_tac && leg_tac);
+    if (!own_tac || !leg_tac) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    amf_for_tac(&amf_own, 1, own_tac);
+    amf_for_tac(&amf_leg, 2, leg_tac);
+
+    /* both MB-UPFs hold the N4mb session and gave no low layer SSM: the FARs of each drop until a tunnel is given */
+    s->upf_n4mb_seid = 0x111;
+    leg->upf_n4mb_seid = 0x222;
+    CHECK(smf_mbs_sess_drop_until_dl_tunnels(s));
+    smf_mbs_sess_leg_enter(s, leg);
+    CHECK(smf_mbs_sess_drop_until_dl_tunnels(s));
+    smf_mbs_sess_leg_leave(s);
+
+    /* the NG-RAN of the AMF of the session's own MB-UPF: the tunnel goes to that MB-UPF, with the Apply Action MBSU */
+    num_sent = 0;
+    CHECK(ngran_answers(s, &amf_own, ran_text_a, "10.50.0.1", 0xa1, &ch) == 1 && ch.count == 1 && ch.change[0].has_add);
+    CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
+    CHECK(num_sent == 1 && sent[0].node == own && sent[0].seid == 0x111 && sent[0].added == 1);
+    CHECK(sent[0].has_apply_action && sent[0].apply_action == OGS_PFCP_APPLY_ACTION_MBSU);
+
+    /* the NG-RAN of the AMF of the leg: to the leg's MB-UPF, whose FAR still drops, so it is set to MBSU there */
+    num_sent = 0;
+    CHECK(ngran_answers(s, &amf_leg, ran_text_b, "10.50.0.2", 0xb1, &ch) == 1 && ch.count == 1 && ch.change[0].has_add);
+    CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
+    CHECK(num_sent == 1 && sent[0].node == leg->pfcp_node && sent[0].seid == 0x222 && sent[0].added == 1);
+    CHECK(sent[0].has_apply_action && sent[0].apply_action == OGS_PFCP_APPLY_ACTION_MBSU);
+    CHECK(s->leg == NULL && s->upf_n4mb_seid == 0x111);
+
+    /* a second NG-RAN of the leg's AMF: the tunnel is added, the Apply Action is MBSU there already */
+    num_sent = 0;
+    CHECK(ngran_answers(s, &amf_leg, ran_text_c, "10.50.0.3", 0xc1, &ch) == 1);
+    CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
+    CHECK(num_sent == 1 && sent[0].node == leg->pfcp_node && sent[0].added == 1 && !sent[0].has_apply_action);
+
+    /* both NG-RAN nodes of the leg are gone: the FAR of the leg drops (no tunnel of it is left, and it has no low layer SSM), the other
+     * MB-UPF keeps the tunnel it has */
+    CHECK(ngran_answers(s, &amf_leg, ran_text_b, NULL, 0, &ch) == 1);
+    CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
+    num_sent = 0;
+    CHECK(ngran_answers(s, &amf_leg, ran_text_c, NULL, 0, &ch) == 1 && ch.count == 1 && ch.change[0].has_remove);
+    CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
+    CHECK(num_sent == 1 && sent[0].node == leg->pfcp_node && sent[0].seid == 0x222 && sent[0].removed == 1);
+    CHECK(sent[0].has_apply_action && sent[0].apply_action == OGS_PFCP_APPLY_ACTION_DROP);
+
+    /* the Apply Action that each MB-UPF is told in its turn is its own: MBSU at the session's, DROP at the leg's */
+    num_sent = 0;
+    CHECK(smf_mbs_sess_send_apply_action(s) == OGS_OK);
+    CHECK(num_sent == 2);
+    for (i = 0; i < num_sent; i++) {
+        CHECK(sent[i].has_apply_action);
+        if (sent[i].node == own && sent[i].apply_action == OGS_PFCP_APPLY_ACTION_MBSU) found_own++;
+        if (sent[i].node == leg->pfcp_node && sent[i].apply_action == OGS_PFCP_APPLY_ACTION_DROP) found_leg++;
+    }
+    CHECK(found_own == 1 && found_leg == 1);
+
+    /*
+     * The PFCP session of the leg's MB-UPF is being restored: the changes for it wait, the other MB-UPF is told of its own.
+     * TS 23.527 V19.5.0 clause 8.2.2: "the MB-SMF may start restoring the PFCP sessions of the affected MBS sessions in the MB-UPF".
+     */
+    leg->restoring = true;
+    num_sent = 0;
+    CHECK(ngran_answers(s, &amf_leg, ran_text_b, "10.50.0.2", 0xb2, &ch) == 1);
+    CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
+    CHECK(num_sent == 0 && leg->deferred_tunnel_changes.count == 1 && leg->deferred_tunnel_changes.change[0].has_add);
+    CHECK(smf_mbs_sess_restoring_any(s) && !s->restoring && s->deferred_tunnel_changes.count == 0);
+    CHECK(ngran_answers(s, &amf_own, ran_text_c, "10.50.0.3", 0xc2, &ch) == 1);
+    CHECK(smf_mbs_sess_send_tunnel_changes(s, &ch) == 0);
+    CHECK(num_sent == 1 && sent[0].node == own && sent[0].added == 1 && s->deferred_tunnel_changes.count == 0);
+    leg->restoring = false;
+    CHECK(!smf_mbs_sess_restoring_any(s));
+
+    smf_mbs_sess_release(s);
+    nodes_remove();
+}
+
 int main(void)
 {
     if (smf_context_setup() != OGS_OK) {
@@ -811,6 +1050,7 @@ int main(void)
     test_7ba40fb27217_a_change_of_the_session_goes_to_every_mb_upf();
     test_7ba40fb27217_the_session_is_deleted_at_every_mb_upf();
     test_7ba40fb27217_an_amf_is_given_the_transfer_of_the_mb_upf_of_its_tracking_area();
+    test_7ba40fb27217_the_dl_tunnel_of_an_ng_ran_goes_to_the_mb_upf_of_its_amf();
 
     answer_clear();
     printf("smf-mbs-legs: %d checks, %d failed\n", checks, failures);

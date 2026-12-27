@@ -55,6 +55,25 @@ smf_mbs_leg_t *smf_mbs_sess_leg_of_tai(const smf_mbs_sess_t *mbs_sess, const ogs
 void smf_mbs_sess_leg_enter(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg);
 void smf_mbs_sess_leg_leave(smf_mbs_sess_t *mbs_sess);
 
+/*
+ * The MB-UPFs are numbered: 0 is the session's own, n is the n-th leg. The N3mb DL tunnels (smf_mbs_dl_tunnel_t) and the changes of them
+ * (smf_mbs_tunnel_change_t) name the MB-UPF that sends to them.
+ */
+/* The number of the MB-UPF of \p leg (NULL: the session's own, 0) */
+int smf_mbs_sess_mb_upf_of_leg(const smf_mbs_sess_t *mbs_sess, const smf_mbs_leg_t *leg);
+/* The number of the MB-UPF that is in hand (see smf_mbs_sess_leg_enter()) */
+int smf_mbs_sess_mb_upf_in_hand(const smf_mbs_sess_t *mbs_sess);
+/* The leg of the MB-UPF number \p mb_upf; NULL for 0 (the session's own) and for a number the session has no leg for */
+smf_mbs_leg_t *smf_mbs_sess_leg_of_mb_upf(const smf_mbs_sess_t *mbs_sess, int mb_upf);
+/* The number of the MB-UPF that serves the NG-RAN nodes of the AMF entry \p amf: that of the tracking area it was discovered for; 0 when
+ * there is none */
+int smf_mbs_sess_mb_upf_of_amf(const smf_mbs_sess_t *mbs_sess, const smf_mbs_amf_t *amf);
+/* Puts the MB-UPF number \p mb_upf in hand (the one in hand goes out first); returns the number of the one that was in hand, to be put
+ * back with the same function */
+int smf_mbs_sess_mb_upf_switch(smf_mbs_sess_t *mbs_sess, int mb_upf);
+/* Whether the PFCP session of any of the MB-UPFs of the session is being restored */
+bool smf_mbs_sess_restoring_any(const smf_mbs_sess_t *mbs_sess);
+
 /* Calls \p fn for the session as it is with its own MB-UPF, and for each leg swapped in; whatever is swapped in when it is called is put
  * back. A leg that the MB-UPF holds no session of (it has not answered the establishment) is not given to \p fn when \p established_only. */
 typedef void (*smf_mbs_n4mb_fn)(smf_mbs_sess_t *mbs_sess, void *data);
