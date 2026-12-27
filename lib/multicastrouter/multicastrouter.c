@@ -25,8 +25,7 @@
 #include "core/ogs-core.h"
 #include "multicastrouter.h"
 
-// this socket is used for configuring the multicast routes in the kernel
-// and for joining the multicast groups, not for receiving traffic
+// this socket is used for configuring the multicast routes in the kernel, not for receiving traffic
 static int sockfd;
 
 // variable to avoid running initialization code twice
@@ -43,9 +42,11 @@ static int interface_output_index;
 // the same for IPv6: a second routing socket, with its own multicast interfaces (MIFs)
 static int sockfd6 = -1;
 
-// The channels joined, with the number of users of each
+// The channels joined, with the number of users of each. Each one is joined with a socket of its own: the kernel limits the
+// memberships of a socket (igmp_max_memberships), and does not take a group from one source and from any source in the same one.
 typedef struct channel_s {
     ogs_lnode_t lnode;
+    int fd;
     int family;
     bool has_source;
     uint8_t source[16];
@@ -167,6 +168,7 @@ void multicastrouter_final(void){
 
     ogs_list_for_each_safe(&channel_list, next, channel) {
         ogs_list_remove(&channel_list, channel);
+        close(channel->fd);
         ogs_free(channel);
     }
     if (sockfd6 != -1) {
@@ -195,10 +197,15 @@ static channel_t *channel_find(int family, const void *source, const void *group
 }
 
 // Joins (source, group) or (*, group) on the input interface, with the protocol independent options
-// (MCAST_JOIN_SOURCE_GROUP, MCAST_JOIN_GROUP) of RFC 3678, which take an interface index.
-static int channel_join(int fd, int level, int family, const void *source, const void *group)
+// (MCAST_JOIN_SOURCE_GROUP, MCAST_JOIN_GROUP) of RFC 3678, which take an interface index. Returns the socket of the membership,
+// which ends when it is closed, or -1.
+static int channel_join(int family, const void *source, const void *group)
 {
+    int fd = socket(family, SOCK_DGRAM, 0), level = family == AF_INET ? IPPROTO_IP : IPPROTO_IPV6, error;
     struct sockaddr_storage grp, src;
+
+    if (fd == -1)
+        return -1;
     memset(&grp, 0, sizeof grp);
     memset(&src, 0, sizeof src);
 
@@ -222,50 +229,21 @@ static int channel_join(int fd, int level, int family, const void *source, const
         req.gsr_interface = interface_input_index;
         memcpy(&req.gsr_group, &grp, sizeof grp);
         memcpy(&req.gsr_source, &src, sizeof src);
-        return setsockopt(fd, level, MCAST_JOIN_SOURCE_GROUP, &req, sizeof req);
+        error = setsockopt(fd, level, MCAST_JOIN_SOURCE_GROUP, &req, sizeof req);
     } else {
         struct group_req req;
         memset(&req, 0, sizeof req);
         req.gr_interface = interface_input_index;
         memcpy(&req.gr_group, &grp, sizeof grp);
-        return setsockopt(fd, level, MCAST_JOIN_GROUP, &req, sizeof req);
+        error = setsockopt(fd, level, MCAST_JOIN_GROUP, &req, sizeof req);
     }
-}
-
-static int channel_leave(int fd, int level, int family, const void *source, const void *group)
-{
-    struct sockaddr_storage grp, src;
-    memset(&grp, 0, sizeof grp);
-    memset(&src, 0, sizeof src);
-
-    if (family == AF_INET) {
-        struct sockaddr_in *g = (struct sockaddr_in *)&grp, *sr = (struct sockaddr_in *)&src;
-        g->sin_family = sr->sin_family = AF_INET;
-        memcpy(&g->sin_addr, group, 4);
-        if (source)
-            memcpy(&sr->sin_addr, source, 4);
-    } else {
-        struct sockaddr_in6 *g = (struct sockaddr_in6 *)&grp, *sr = (struct sockaddr_in6 *)&src;
-        g->sin6_family = sr->sin6_family = AF_INET6;
-        memcpy(&g->sin6_addr, group, 16);
-        if (source)
-            memcpy(&sr->sin6_addr, source, 16);
+    if (error != 0) {
+        error = errno;
+        close(fd);
+        errno = error;
+        return -1;
     }
-
-    if (source) {
-        struct group_source_req req;
-        memset(&req, 0, sizeof req);
-        req.gsr_interface = interface_input_index;
-        memcpy(&req.gsr_group, &grp, sizeof grp);
-        memcpy(&req.gsr_source, &src, sizeof src);
-        return setsockopt(fd, level, MCAST_LEAVE_SOURCE_GROUP, &req, sizeof req);
-    } else {
-        struct group_req req;
-        memset(&req, 0, sizeof req);
-        req.gr_interface = interface_input_index;
-        memcpy(&req.gr_group, &grp, sizeof grp);
-        return setsockopt(fd, level, MCAST_LEAVE_GROUP, &req, sizeof req);
-    }
+    return fd;
 }
 
 // Adds (add) or deletes the multicast route of the channel, from the input to the output interface.
@@ -307,13 +285,12 @@ static int channel_route(int family, const void *source, const void *group, bool
 int multicastrouter_join(int family, const void *source, const void *group)
 {
     channel_t *channel = NULL;
-    int fd = family == AF_INET ? sockfd : sockfd6;
-    int level = family == AF_INET ? IPPROTO_IP : IPPROTO_IPV6;
+    int fd;
 
     ogs_assert(family == AF_INET || family == AF_INET6);
     ogs_assert(group);
 
-    if (!initialized || fd == -1) {
+    if (!initialized || (family == AF_INET6 && sockfd6 == -1)) {
         ogs_error("No multicast routing for address family %d", family);
         return MULTICASTROUTER_UNSUPPORTED;
     }
@@ -331,7 +308,8 @@ int multicastrouter_join(int family, const void *source, const void *group)
     }
 
     // JOIN MULTICAST GROUP
-    if (channel_join(fd, level, family, source, group) != 0) {
+    fd = channel_join(family, source, group);
+    if (fd == -1) {
         ogs_error("Error joining the multicast channel, errno %d", errno);
         channel_route(family, source, group, false);
         return OGS_ERROR;
@@ -339,6 +317,7 @@ int multicastrouter_join(int family, const void *source, const void *group)
 
     channel = ogs_calloc(1, sizeof *channel);
     ogs_assert(channel);
+    channel->fd = fd;
     channel->family = family;
     channel->has_source = source != NULL;
     if (source)
@@ -353,16 +332,13 @@ int multicastrouter_join(int family, const void *source, const void *group)
 void multicastrouter_leave(int family, const void *source, const void *group)
 {
     channel_t *channel = channel_find(family, source, group);
-    int fd = family == AF_INET ? sockfd : sockfd6;
-    int level = family == AF_INET ? IPPROTO_IP : IPPROTO_IPV6;
 
     if (!channel)
         return;
     if (--channel->users > 0)
         return;
 
-    if (channel_leave(fd, level, family, source, group) != 0)
-        ogs_error("Error leaving the multicast channel, errno %d", errno);
+    close(channel->fd);
     if (channel_route(family, source, group, false) != 0)
         ogs_error("Multicast route not deleted, errno %d", errno);
     ogs_list_remove(&channel_list, channel);

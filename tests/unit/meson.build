@@ -343,6 +343,13 @@ upf_group_router_unit_exe = executable('upf-group-router',
 
 test('upf-group-router', upf_group_router_unit_exe, is_parallel : false, suite: 'unit')
 
+multicastrouter_unit_exe = executable('multicastrouter',
+    sources : files('multicastrouter-test.c'),
+    c_args : testunit_core_cc_flags,
+    dependencies : [libcore_dep, libmulticastrouter_dep])
+
+test('multicastrouter', multicastrouter_unit_exe, is_parallel : false, suite: 'unit')
+
 nas_bitrate_unit_exe = executable('nas-bitrate',
     sources : files('nas-bitrate-test.c'),
     c_args : testunit_core_cc_flags,
