@@ -500,9 +500,9 @@ static void test_charging_data(void)
 
     create_session(DECISION("\"mbsPccRules\":{\"a\":{\"mbsPccRuleId\":\"a\",\"refMbsQosDec\":[\"data\"],"
                 "\"refMbsChgData\":[\"c\"]}},\"mbsQosDecs\":{" DATA "},"
-                "\"mbsChargingData\":{\"c\":{\"mbsChgId\":\"c\",\"mbsRatingGrp\":77}}"));
+                "\"mbsChargingData\":{\"c\":{\"mbsChgId\":\"c\",\"mbsRatingGrp\":4294967295}}"));
     session_established();
-    CHECK(smf_mbs_pcc_rating_group(the_session(), &rating_group) && rating_group == 77);
+    CHECK(smf_mbs_pcc_rating_group(the_session(), &rating_group) && rating_group == 4294967295);
     update_session(DECISION("\"mbsPccRules\":{\"a\":{\"mbsPccRuleId\":\"a\",\"refMbsChgData\":null}}"));
     CHECK(!smf_mbs_pcc_rating_group(the_session(), &rating_group));
     release_session();

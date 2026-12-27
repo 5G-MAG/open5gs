@@ -154,7 +154,7 @@ bool smf_pdu_charging_configure(const char *rating_group, const char *uri)
     if (!rating_group || *rating_group < '0' || *rating_group > '9')
         return false;
     value = strtoull(rating_group, &end, 10);
-    if (*end || !value || value > INT32_MAX)
+    if (*end || !value || value > UINT32_MAX)
         return false;
     if (uri) {
         const char *authority = !strncmp(uri, "http://", 7) ? uri + 7 : !strncmp(uri, "https://", 8) ? uri + 8 : NULL;

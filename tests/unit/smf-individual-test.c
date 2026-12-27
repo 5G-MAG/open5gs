@@ -3174,7 +3174,7 @@ static void chf_answers(int status, const char *body)
 
 static void charging_on(const char *uri)
 {
-    CHECK(smf_pdu_charging_configure("200", uri));
+    CHECK(smf_pdu_charging_configure("4294967295", uri));
     chf.count = chf.discovered = 0;
 }
 
@@ -3216,7 +3216,7 @@ static OpenAPI_used_unit_container_t *used(int n)
     if (!chf.data || !chf.data->multiple_unit_usage || !chf.data->multiple_unit_usage->first)
         return NULL;
     usage = chf.data->multiple_unit_usage->first->data;
-    CHECK(usage->rating_group == 200 && chf.data->multiple_unit_usage->count == 1);
+    CHECK(usage->rating_group == 4294967295 && chf.data->multiple_unit_usage->count == 1);
     OpenAPI_list_for_each(usage->used_unit_container, node)
         if (!n--)
             return node->data;
@@ -3648,7 +3648,7 @@ static void test_charging_configuration(void)
     CHECK(!smf_pdu_charging_configure(NULL, CHF));
     CHECK(!smf_pdu_charging_configure("0", CHF));
     CHECK(!smf_pdu_charging_configure("-1", CHF));
-    CHECK(!smf_pdu_charging_configure("2147483648", CHF));
+    CHECK(!smf_pdu_charging_configure("4294967296", CHF));
     CHECK(!smf_pdu_charging_configure("1x", CHF));
     CHECK(!smf_pdu_charging_configure("1", "127.0.0.21:7777"));
     CHECK(!smf_pdu_charging_configure("1", "http://"));

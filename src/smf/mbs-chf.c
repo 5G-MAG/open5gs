@@ -449,7 +449,7 @@ static OpenAPI_list_t *build_usage(const smf_mbs_sess_t *mbs_sess, bool with_mbs
     /* the one of the PCC rules, when the PCF gave them MBS charging data */
     smf_mbs_pcc_rating_group(mbs_sess, &rating_group);
     usage = OpenAPI_list_create();
-    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create((int)rating_group, NULL, list, NULL));
+    OpenAPI_list_add(usage, OpenAPI_multiple_unit_usage_create(rating_group, NULL, list, NULL));
     return usage;
 }
 

@@ -42,7 +42,7 @@ extern "C" {
 
 typedef struct smf_pdu_charging_s smf_pdu_charging_t;
 
-/* \p rating_group (1 to 2147483647) is that of the used units; \p uri the apiRoot of the CHF, NULL to discover it at the NRF.
+/* \p rating_group (1 to 4294967295) is that of the used units; \p uri the apiRoot of the CHF, NULL to discover it at the NRF.
  * Returns false, changing nothing, when they are not acceptable. */
 bool smf_pdu_charging_configure(const char *rating_group, const char *uri);
 

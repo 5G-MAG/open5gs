@@ -1353,7 +1353,7 @@ int smf_context_parse_config(void)
                     }
                     if (!smf_pdu_charging_configure(rating_group, uri)) {
                         ogs_error("`smf.mbsPduSessionCharging` [ratingGroup: %s, uri: %s] is not acceptable: ratingGroup is "
-                                "required, 1 to 2147483647, and uri is the http or https apiRoot of the CHF, without a path",
+                                "required, 1 to 4294967295, and uri is the http or https apiRoot of the CHF, without a path",
                                 rating_group ? rating_group : "", uri ? uri : "");
                         return OGS_ERROR;
                     }

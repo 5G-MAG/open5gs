@@ -68,7 +68,7 @@ smf:
 #  mbsJoinAhead: 3600
 #  # PDU session charging of the multicast MBS sessions that a UE joins (TS 32.255 clause 5.2.2.24): the SMF tells the CHF of the
 #  # joins, the leaves and the changes of delivery method, and of the volume of 5GC Individual MBS traffic delivery. Off when
-#  # absent. ratingGroup (1 to 2147483647) is that of the used units, and is required. uri is the apiRoot of the CHF, which is
+#  # absent. ratingGroup (1 to 4294967295) is that of the used units, and is required. uri is the apiRoot of the CHF, which is
 #  # discovered at the NRF when it is absent; it has no path.
 #  mbsPduSessionCharging:
 #    ratingGroup: 200

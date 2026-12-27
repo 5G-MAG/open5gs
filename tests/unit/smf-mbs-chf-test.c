@@ -27,7 +27,7 @@ static const char *test_config =
     "global:\n  max:\n    ue: 16\n    mbs:\n      mbs_sessions: 8\n"
     "smf:\n"
     "  mbsCharging:\n    enabled: true\n    volumeThreshold: 1000000\n    period: 3600\n"
-    "    chf:\n      selection: local\n      uri: http://127.0.0.20:7790\n      ratingGroup: 7\n"
+    "    chf:\n      selection: local\n      uri: http://127.0.0.20:7790\n      ratingGroup: 4294967295\n"
     "      failureHandling: TERMINATE\n"
     "  sbi:\n    server:\n      - address: 127.0.0.4\n        port: 7777\n"
     "    client:\n      nrf:\n        - uri: http://127.0.0.10:7777\n"
@@ -253,6 +253,8 @@ static void test_information_of_the_usage(void)
     /* the first is that of the establishment in the MB-UPF */
 #define CONTAINER(n, rest) "multipleUnitUsage.0.usedUnitContainer." n "." rest
     CHECK(cJSON_GetArraySize(jpath(json, "multipleUnitUsage.0.usedUnitContainer")) == 3);
+    CHECK(jpath(json, "multipleUnitUsage.0.ratingGroup") &&
+            (uint64_t)jpath(json, "multipleUnitUsage.0.ratingGroup")->valuedouble == 4294967295);
     CHECK(jnum_is(json, CONTAINER("1", "downlinkVolume"), 2000));
     CHECK(jtime_is(json, CONTAINER("1", "mBSContainerInformation.timeofFirstUsage"), first));
     CHECK(jtime_is(json, CONTAINER("1", "mBSContainerInformation.timeofLastUsage"), first + ogs_time_from_sec(30)));
