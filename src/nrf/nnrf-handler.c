@@ -35,6 +35,42 @@ static void handle_nf_discover_search_result(
  * @param recvmsg The received SBI message.
  * @return true if registration is successful; otherwise, false.
  */
+/* The PLMNs of the NF, if it has any, have one of the NRF */
+static bool is_served_plmn(const OpenAPI_nf_profile_t *NFProfile)
+{
+    OpenAPI_lnode_t *node = NULL;
+    int i;
+
+    if (!NFProfile->plmn_list)
+        return true;
+    OpenAPI_list_for_each(NFProfile->plmn_list, node) {
+        OpenAPI_plmn_id_t *PlmnId = node->data;
+
+        if (!PlmnId)
+            continue;
+        for (i = 0; i < ogs_local_conf()->num_of_serving_plmn_id; i++)
+            if (ogs_sbi_compare_plmn_list(
+                    &ogs_local_conf()->serving_plmn_id[i], PlmnId) == true)
+                return true;
+    }
+    return false;
+}
+
+/*
+ * TS29.510
+ * Table 6.1.6.2.2-1: Definition of type NFProfile
+ * If not provided, the PLMN of the NRF are assumed for the NF.
+ */
+static void assume_plmn_of_nrf(ogs_sbi_nf_instance_t *nf_instance,
+        const OpenAPI_nf_profile_t *NFProfile)
+{
+    if (!ogs_local_conf()->num_of_serving_plmn_id || NFProfile->plmn_list)
+        return;
+    memcpy(nf_instance->plmn_id, ogs_local_conf()->serving_plmn_id,
+            sizeof(nf_instance->plmn_id));
+    nf_instance->num_of_plmn_id = ogs_local_conf()->num_of_serving_plmn_id;
+}
+
 bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
@@ -43,8 +79,6 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
 
     OpenAPI_nf_profile_t *NFProfile = NULL;
 
-    OpenAPI_lnode_t *node = NULL;
-    bool plmn_valid = false;
     int i;
 
     ogs_assert(nf_instance);
@@ -107,39 +141,13 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
         return false;
     }
 
-    /* Validate the PLMN-ID against configured serving PLMN-IDs */
-    if (NFProfile->plmn_list) {
-        /* Set PLMN status to invalid */
-        plmn_valid = false;
-
-        if (ogs_local_conf()->num_of_serving_plmn_id > 0 && NFProfile->plmn_list) {
-            OpenAPI_list_for_each(NFProfile->plmn_list, node) {
-                OpenAPI_plmn_id_t *PlmnId = node->data;
-                if (PlmnId == NULL) {
-                    continue;
-                }
-                for (i = 0; i < ogs_local_conf()->num_of_serving_plmn_id; i++) {
-                    if (ogs_sbi_compare_plmn_list(
-                                &ogs_local_conf()->serving_plmn_id[i],
-                                PlmnId) == true) {
-                        plmn_valid = true;
-                        break;
-                    }
-                }
-                if (plmn_valid) {
-                    break;
-                }
-            }
-        }
-
-        /* Reject the registration if PLMN-ID is invalid */
-        if (!plmn_valid) {
-            ogs_error("PLMN-ID in NFProfile is not allowed");
-            ogs_assert(true == ogs_sbi_server_send_error(
-                stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
-                "PLMN-ID not allowed", NULL, NULL));
-            return false;
-        }
+    /* Reject the registration if PLMN-ID is invalid */
+    if (!is_served_plmn(NFProfile)) {
+        ogs_error("PLMN-ID in NFProfile is not allowed");
+        ogs_assert(true == ogs_sbi_server_send_error(
+            stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
+            "PLMN-ID not allowed", NULL, NULL));
+        return false;
     }
 
     if (ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile) == false) {
@@ -190,19 +198,7 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
         break;
     }
 
-    /*
-     * TS29.510
-     * Table 6.1.6.2.2-1: Definition of type NFProfile
-     * If not provided, the PLMN of the NRF are assumed for the NF.
-     */
-    if (ogs_local_conf()->num_of_serving_plmn_id &&
-            NFProfile->plmn_list == NULL) {
-        /* NRF has PLMN and NF does NOT have PLMN,
-         * so, copy NRF PLMN to NF PLMN */
-        memcpy(nf_instance->plmn_id, ogs_local_conf()->serving_plmn_id,
-                sizeof(nf_instance->plmn_id));
-        nf_instance->num_of_plmn_id = ogs_local_conf()->num_of_serving_plmn_id;
-    }
+    assume_plmn_of_nrf(nf_instance, NFProfile);
 
     if (OGS_FSM_CHECK(&nf_instance->sm, nrf_nf_state_will_register)) {
         recvmsg->http.location = recvmsg->h.uri;
@@ -298,22 +294,154 @@ bool nrf_nnrf_handle_nf_register(ogs_sbi_nf_instance_t *nf_instance,
     return true;
 }
 
+static const char *take_profile(ogs_sbi_nf_instance_t *nf_instance,
+        const cJSON *document);
+static bool is_same_member(
+        const cJSON *a, const cJSON *b, const char *name);
+
+/*
+ * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “In order to leave the NF Profile in a
+ * consistent state, all the operations specified by the PATCH request body
+ * shall be executed atomically.”
+ *
+ * The operations are applied to a copy of the NFProfile, which replaces the one
+ * of the NF instance if it is right. Otherwise nothing changes, and the title
+ * of the error is returned.
+ */
+static const char *patch_profile(ogs_sbi_nf_instance_t *nf_instance,
+        OpenAPI_list_t *patch_items, int *status, const char **cause,
+        bool *changed)
+{
+    /* These do not need the services and their clients to be made again */
+    static const char *simple[] = {
+        "nfStatus", "load", "mbSmfInfoList", "mbUpfInfoList"
+    };
+    cJSON *document = NULL, *item = NULL, *rest_old = NULL, *rest_new = NULL;
+    OpenAPI_nf_status_e nf_status = OpenAPI_nf_status_NULL;
+    const cJSON *load = NULL;
+    const char *error = NULL;
+    bool mbs_info_changed = false, is_new_load = false;
+    int i;
+
+    ogs_assert(nf_instance->profile);
+    document = cJSON_Duplicate(nf_instance->profile, 1);
+    ogs_assert(document);
+    /* The heartbeat replaces it, and it can be missing until then */
+    if (!ogs_sbi_json_get(document, "load"))
+        cJSON_AddNumberToObject(document, "load", nf_instance->load);
+
+    /*
+     * TS 29.510 V19.8.0 clause 5.2.2.3.1B: “If no precondition was defined in
+     * the request and another confliction has been detected (e.g. to change
+     * value of a non-existing IE), the NRF shall return "409 Conflicting"
+     * status code with the ProblemDetails IE providing details of the error.”
+     */
+    *status = OGS_SBI_HTTP_STATUS_CONFLICT;
+    error = ogs_sbi_json_patch_apply(document, patch_items);
+    if (error)
+        goto end;
+
+    *status = OGS_SBI_HTTP_STATUS_FORBIDDEN;
+    *cause = "MODIFICATION_NOT_ALLOWED";
+    if (!is_same_member(nf_instance->profile, document, "nfInstanceId") ||
+        !is_same_member(nf_instance->profile, document, "nfType")) {
+        error = "The identity of the NF instance cannot be changed";
+        goto end;
+    }
+
+    *status = OGS_SBI_HTTP_STATUS_BAD_REQUEST;
+    *cause = NULL;
+    nf_status = OpenAPI_nf_status_FromString(
+            (char *)ogs_sbi_json_get_string(document, "nfStatus"));
+    load = ogs_sbi_json_get(document, "load");
+    if (!nf_status) {
+        error = "Invalid nfStatus";
+        goto end;
+    }
+    if (load && !ogs_sbi_json_is_integer(load, 0, 100)) {
+        error = "Invalid load";
+        goto end;
+    }
+    is_new_load = !is_same_member(nf_instance->profile, document, "load");
+
+    rest_old = cJSON_Duplicate(nf_instance->profile, 1);
+    rest_new = cJSON_Duplicate(document, 1);
+    ogs_assert(rest_old && rest_new);
+    for (i = 0; i < OGS_ARRAY_SIZE(simple); i++) {
+        cJSON_DeleteItemFromObjectCaseSensitive(rest_old, simple[i]);
+        cJSON_DeleteItemFromObjectCaseSensitive(rest_new, simple[i]);
+    }
+    if (!cJSON_Compare(rest_old, rest_new, 1)) {
+        error = take_profile(nf_instance, document);
+        *changed = true;
+    } else {
+        mbs_info_changed =
+            nrf_mbs_info_patch(nf_instance, patch_items, &error);
+        *changed = mbs_info_changed || nf_instance->nf_status != nf_status;
+    }
+    if (error)
+        goto end;
+
+    nf_instance->nf_status = nf_status;
+    if (load && is_new_load)
+        nf_instance->load = load->valueint;
+    item = nf_instance->profile;
+    nf_instance->profile = document;
+    document = item;
+
+end:
+    cJSON_Delete(rest_old);
+    cJSON_Delete(rest_new);
+    cJSON_Delete(document);
+    if (error)
+        *changed = false;
+    return error;
+}
+
+static bool is_same_member(
+        const cJSON *a, const cJSON *b, const char *name)
+{
+    const cJSON *i = ogs_sbi_json_get(a, name), *j = ogs_sbi_json_get(b, name);
+
+    return (!i && !j) || (i && j && cJSON_Compare(i, j, 1));
+}
+
+static const char *take_profile(ogs_sbi_nf_instance_t *nf_instance,
+        const cJSON *document)
+{
+    OpenAPI_nf_profile_t *NFProfile =
+        OpenAPI_nf_profile_parseFromJSON((cJSON *)document);
+    int heartbeat_interval = nf_instance->time.heartbeat_interval;
+    const char *error = NULL;
+
+    if (!NFProfile)
+        return "Invalid NFProfile";
+    if (!is_served_plmn(NFProfile))
+        error = "PLMN-ID not allowed";
+    else if (!ogs_nnrf_nfm_handle_nf_profile(nf_instance, NFProfile))
+        error = "Invalid NFProfile";
+    else {
+        ogs_sbi_client_associate(nf_instance);
+        assume_plmn_of_nrf(nf_instance, NFProfile);
+        /* It is the one that the NF was given */
+        nf_instance->time.heartbeat_interval = heartbeat_interval;
+    }
+    OpenAPI_nf_profile_free(NFProfile);
+    return error;
+}
+
 bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
         ogs_sbi_stream_t *stream, ogs_sbi_message_t *recvmsg)
 {
     ogs_sbi_response_t *response = NULL;
     OpenAPI_list_t *PatchItemList = NULL;
-    OpenAPI_lnode_t *node;
+    int status = 0;
+    const char *title = NULL, *cause = NULL;
+    bool changed = false;
 
     ogs_assert(nf_instance);
     ogs_assert(stream);
     ogs_assert(recvmsg);
-
-    cJSON *plmn_array = NULL, *plmn_item = NULL;
-    bool plmn_valid = false;
-    int i;
-    const char *mbs_info_error = NULL;
-    bool mbs_info_changed = false;
 
     SWITCH(recvmsg->h.method)
     CASE(OGS_SBI_HTTP_METHOD_PUT)
@@ -331,146 +459,13 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
             return false;
         }
 
-        /* Iterate through the PatchItemList */
-        OpenAPI_list_for_each(PatchItemList, node) {
-            OpenAPI_patch_item_t *patch_item = node->data;
-            if (!patch_item) {
-                ogs_error("No PatchItem");
-                ogs_assert(true == ogs_sbi_server_send_error(
-                    stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
-                    "No PatchItem", NULL, NULL));
-                return false;
-            }
-
-            /* All those of the patch are applied together below */
-            if (nrf_mbs_info_path_is_in(patch_item->path))
-                continue;
-
-            if (patch_item->op != OpenAPI_patch_operation_replace) {
-                ogs_error("Unknown PatchItem.Operation [%s]",
-                        OpenAPI_patch_operation_ToString(patch_item->op));
-                continue;
-            }
-
-            SWITCH(patch_item->path)
-            CASE(OGS_SBI_PATCH_PATH_NF_STATUS)
-                break;
-            CASE(OGS_SBI_PATCH_PATH_LOAD)
-                break;
-            CASE(OGS_SBI_PATCH_PATH_PLMN_LIST)
-                /* Ensure the value is not null and is a valid JSON array */
-                if (patch_item->value && patch_item->value->json) {
-                    ogs_plmn_id_t new_plmn_id[
-                        OGS_ARRAY_SIZE(nf_instance->plmn_id)];
-                    int new_num_of_plmn_id = 0;
-
-                    /* Set PLMN status to invalid */
-                    plmn_valid = false;
-                    memset(new_plmn_id, 0, sizeof(new_plmn_id));
-
-                    plmn_array = patch_item->value->json;
-                    if (!cJSON_IsArray(plmn_array)) {
-                        ogs_error("Value for /plmnList is not a JSON array");
-                        ogs_assert(true == ogs_sbi_server_send_error(
-                            stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
-                            "Invalid value for /plmnList", NULL, NULL));
-                        return false;
-                    }
-
-                    /* Iterate through the JSON array of PLMN IDs */
-                    cJSON_ArrayForEach(plmn_item, plmn_array) {
-                        OpenAPI_plmn_id_t plmn_id;
-                        memset(&plmn_id, 0, sizeof(plmn_id));
-
-                        if (new_num_of_plmn_id >=
-                                OGS_ARRAY_SIZE(new_plmn_id)) {
-                            ogs_error("Exceeded maximum number of PLMN IDs");
-                            ogs_assert(true == ogs_sbi_server_send_error(
-                                stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                                recvmsg,
-                                "Too many PLMN IDs", NULL, NULL));
-                            return false;
-                        }
-
-                        /* Parse the PLMN item */
-                        plmn_id.mcc = cJSON_GetObjectItem(plmn_item, "mcc")
-                                           ? cJSON_GetStringValue(
-                                                 cJSON_GetObjectItem(
-                                                     plmn_item, "mcc"))
-                                           : NULL;
-                        plmn_id.mnc = cJSON_GetObjectItem(plmn_item, "mnc")
-                                           ? cJSON_GetStringValue(
-                                                 cJSON_GetObjectItem(
-                                                     plmn_item, "mnc"))
-                                           : NULL;
-
-                        if (!plmn_id.mcc || !plmn_id.mnc) {
-                            ogs_error(
-                                "Invalid PLMN item in /plmnList update");
-                            ogs_assert(true ==
-                                       ogs_sbi_server_send_error(
-                                           stream,
-                                           OGS_SBI_HTTP_STATUS_BAD_REQUEST,
-                                           recvmsg,
-                                           "Invalid PLMN item", NULL,
-                                           NULL));
-                            return false;
-                        }
-
-                        /* Convert OpenAPI_plmn_id_t to temporary PLMN list */
-                        ogs_sbi_parse_plmn_id(
-                                &new_plmn_id[new_num_of_plmn_id],
-                                &plmn_id);
-                        new_num_of_plmn_id++;
-
-                        /* Compare with the serving PLMN list */
-                        for (i = 0;
-                             i < ogs_local_conf()->num_of_serving_plmn_id;
-                             i++) {
-                            if (ogs_sbi_compare_plmn_list(
-                                        &ogs_local_conf()->serving_plmn_id[i],
-                                        &plmn_id) == true) {
-                                plmn_valid = true;
-                                break;
-                            }
-                        }
-                        if (plmn_valid) {
-                            break;
-                        }
-                    }
-
-                    /* Reject the update if PLMN-ID is invalid */
-                    if (!plmn_valid) {
-                        ogs_error("PLMN-ID in NFProfile update is not allowed");
-                        ogs_assert(true == ogs_sbi_server_send_error(
-                            stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
-                            "PLMN-ID not allowed", NULL, NULL));
-                        return false;
-                    }
-
-                    /*
-                     * Commit the new PLMN list only after all validation
-                     * succeeds. This keeps rejected PATCH requests from
-                     * modifying the stored NF instance state.
-                     */
-                    memcpy(nf_instance->plmn_id, new_plmn_id,
-                            sizeof(new_plmn_id));
-                    nf_instance->num_of_plmn_id = new_num_of_plmn_id;
-                }
-                break;
-            DEFAULT
-                ogs_error("Unknown PatchItem.Path [%s]", patch_item->path);
-            END
-        }
-
-        mbs_info_changed = nrf_mbs_info_patch(
-                nf_instance, PatchItemList, &mbs_info_error);
-        if (mbs_info_error) {
-            ogs_error("[%s] Cannot update the MBS information: %s",
-                    nf_instance->id, mbs_info_error);
+        title = patch_profile(
+                nf_instance, PatchItemList, &status, &cause, &changed);
+        if (title) {
+            ogs_error("[%s] Cannot update the NFProfile: %s",
+                    nf_instance->id, title);
             ogs_assert(true == ogs_sbi_server_send_error(
-                stream, OGS_SBI_HTTP_STATUS_BAD_REQUEST, recvmsg,
-                "Cannot update the MBS information", mbs_info_error, NULL));
+                stream, status, recvmsg, title, NULL, cause));
             return false;
         }
 
@@ -479,7 +474,7 @@ bool nrf_nnrf_handle_nf_update(ogs_sbi_nf_instance_t *nf_instance,
         ogs_assert(response);
         ogs_assert(true == ogs_sbi_server_send_response(stream, response));
 
-        if (mbs_info_changed)
+        if (changed)
             ogs_expect(true == nrf_nnrf_nfm_send_nf_status_notify_all(
                 OpenAPI_notification_event_type_NF_PROFILE_CHANGED,
                 nf_instance));

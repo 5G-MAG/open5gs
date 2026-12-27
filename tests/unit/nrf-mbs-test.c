@@ -102,7 +102,7 @@ static ogs_sbi_nf_instance_t *register_nf(const char *id, const char *type, cons
     ogs_sbi_nf_instance_set_id(nf_instance, (char *)id);
     ogs_assert(ogs_nnrf_nfm_handle_nf_profile(nf_instance, profile) == true);
     OpenAPI_nf_profile_free(profile);
-    cJSON_Delete(item);
+    nf_instance->profile = item;
     ogs_free(json);
     return nf_instance;
 }
@@ -238,6 +238,54 @@ static void test_mb_smf_is_discovered_by_the_sessions_it_adds(void)
     ogs_sbi_nf_instance_remove(mb_smf);
 }
 
+/* any other attribute of the NFProfile, with the ones above or without them */
+static void test_patch_of_the_nf_profile(void)
+{
+    ogs_sbi_nf_instance_t *amf = register_nf(MB_SMF_ID, "AMF", "\"capacity\":10,\"plmnList\":[" PLMN "],"
+            "\"nfServiceList\":{\"1\":{\"serviceInstanceId\":\"1\",\"serviceName\":\"namf-comm\",\"scheme\":\"http\","
+            "\"nfServiceStatus\":\"REGISTERED\",\"versions\":[{\"apiVersionInUri\":\"v1\",\"apiFullVersion\":\"1.0.0\"}]}}");
+#define STATUS(s) "{\"op\":\"replace\",\"path\":\"/nfStatus\",\"value\":\"" s "\"}"
+
+    ogs_plmn_id_build(&ogs_local_conf()->serving_plmn_id[0], 1, 1, 2);
+    ogs_local_conf()->num_of_serving_plmn_id = 1;
+
+    /* the load of the heartbeat is kept, and nobody is told */
+    CHECK(patch(amf, "[" STATUS("REGISTERED") ",{\"op\":\"replace\",\"path\":\"/load\",\"value\":40}]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(amf->load == 40 && last_event == 0);
+    CHECK(discover(OpenAPI_nf_type_AMF, "{}") == 1);
+
+    CHECK(patch(amf, "[" STATUS("UNDISCOVERABLE") "]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(last_event == OpenAPI_notification_event_type_NF_PROFILE_CHANGED);
+    CHECK(patch(amf, "[" STATUS("REGISTERED") "]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(discover(OpenAPI_nf_type_AMF, "{}") == 1);
+
+    CHECK(patch(amf, "[{\"op\":\"replace\",\"path\":\"/capacity\",\"value\":70},"
+                "{\"op\":\"add\",\"path\":\"/allowedNfTypes\",\"value\":[\"UDM\"]}]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(last_event == OpenAPI_notification_event_type_NF_PROFILE_CHANGED);
+    CHECK(amf->capacity == 70 && amf->load == 40 && amf->num_of_plmn_id == 1);
+    CHECK(discover(OpenAPI_nf_type_AMF, "{}") == 0);
+    CHECK(patch(amf, "[{\"op\":\"remove\",\"path\":\"/allowedNfTypes\"}]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(discover(OpenAPI_nf_type_AMF, "{}") == 1);
+    CHECK(patch(amf, "[{\"op\":\"remove\",\"path\":\"/nfServiceList/1\"}]") == OGS_SBI_HTTP_STATUS_NO_CONTENT);
+
+    /* all of them or none */
+    CHECK(patch(amf, "[{\"op\":\"replace\",\"path\":\"/capacity\",\"value\":80},"
+                "{\"op\":\"replace\",\"path\":\"/priority\",\"value\":1}]") == OGS_SBI_HTTP_STATUS_CONFLICT);
+    CHECK(patch(amf, "[{\"op\":\"replace\",\"path\":\"/capacity\",\"value\":80}," STATUS("NONE") "]") == OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(patch(amf, "[{\"op\":\"replace\",\"path\":\"/capacity\",\"value\":80},"
+                "{\"op\":\"replace\",\"path\":\"/nfType\",\"value\":\"SMF\"}]") == OGS_SBI_HTTP_STATUS_FORBIDDEN);
+    CHECK(patch(amf, "[{\"op\":\"replace\",\"path\":\"/capacity\",\"value\":80},"
+                "{\"op\":\"replace\",\"path\":\"/plmnList\",\"value\":[{\"mcc\":\"999\",\"mnc\":\"70\"}]}]") ==
+            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+    CHECK(amf->capacity == 70 && last_event == 0);
+    CHECK(patch(amf, "[{\"op\":\"replace\",\"path\":\"/plmnList\",\"value\":[{\"mcc\":\"999\",\"mnc\":\"70\"}," PLMN "]}]") ==
+            OGS_SBI_HTTP_STATUS_NO_CONTENT);
+    CHECK(amf->num_of_plmn_id == 2);
+
+    ogs_local_conf()->num_of_serving_plmn_id = 0;
+    ogs_sbi_nf_instance_remove(amf);
+}
+
 static void test_refused_patch_changes_nothing(void)
 {
     ogs_sbi_nf_instance_t *mb_smf = register_nf(MB_SMF_ID, "MB_SMF",
@@ -247,7 +295,7 @@ static void test_refused_patch_changes_nothing(void)
     /* the first can be applied and the second cannot */
     CHECK(patch(mb_smf, "[{\"op\":\"remove\",\"path\":\"/mbSmfInfoList/1/mbsSessionList/a\"},"
                 "{\"op\":\"remove\",\"path\":\"/mbSmfInfoList/1/mbsSessionList/b\"}]") ==
-            OGS_SBI_HTTP_STATUS_BAD_REQUEST);
+            OGS_SBI_HTTP_STATUS_CONFLICT);
     CHECK(last_event == 0);
     CHECK(discover(OpenAPI_nf_type_MB_SMF, session) == 1);
     CHECK(patch(mb_smf, "[{\"op\":\"replace\",\"path\":\"/mbSmfInfoList/1/mbsSessionList/a\",\"value\":{}}]") ==
@@ -411,6 +459,7 @@ int main(void)
     test_mb_smf_is_discovered_by_its_tmgi_range();
     test_mb_smf_is_discovered_by_the_sessions_it_adds();
     test_refused_patch_changes_nothing();
+    test_patch_of_the_nf_profile();
     test_mb_smf_is_discovered_by_slice_dnn_and_area();
     test_mb_upf_is_discovered_by_area_and_features();
     test_amf_is_discovered_by_a_list_of_tais();
