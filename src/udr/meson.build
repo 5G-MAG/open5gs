@@ -24,6 +24,7 @@ libudr_sources = files('''
     iptv-config.c
     app-subs.c
     iptv-yaml.c
+    identity.c
 
     sbi-path.c
     udr-sm.c

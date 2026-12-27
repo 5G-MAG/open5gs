@@ -104,6 +104,11 @@ extern "C" {
 #define OGS_SBI_RESOURCE_NAME_SMF_SELECTION_SUBSCRIPTION_DATA \
                                             "smf-selection-subscription-data"
 #define OGS_SBI_RESOURCE_NAME_SDM_SUBSCRIPTIONS     "sdm-subscriptions"
+/* TS 29.503 V19.7.0 clauses 6.1.3.12 and 6.1.3.20, and TS 29.505 clauses 5.2.23 and 5.2.33 */
+#define OGS_SBI_RESOURCE_NAME_ID_TRANSLATION_RESULT "id-translation-result"
+#define OGS_SBI_RESOURCE_NAME_GROUP_DATA            "group-data"
+#define OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS     "group-identifiers"
+#define OGS_SBI_RESOURCE_NAME_IDENTITY_DATA         "identity-data"
 
 #define OGS_SBI_RESOURCE_NAME_SECURITY_INFORMATION  "security-information"
 #define OGS_SBI_RESOURCE_NAME_GENERATE_AUTH_DATA    "generate-auth-data"
@@ -503,6 +508,13 @@ char *ogs_sbi_features_to_string(uint64_t low, uint64_t high);
 #define OGS_SBI_PARAM_SUPIS                         "supis"
 #define OGS_SBI_PARAM_INTER_GROUP_IDS               "inter-group-ids"
 #define OGS_SBI_PARAM_DATA_FILTER                   "data-filter"
+#define OGS_SBI_PARAM_AF_ID                         "af-id"
+#define OGS_SBI_PARAM_EXT_GROUP_ID                  "ext-group-id"
+#define OGS_SBI_PARAM_INT_GROUP_ID                  "int-group-id"
+#define OGS_SBI_PARAM_UE_ID_IND                     "ue-id-ind"
+#define OGS_SBI_PARAM_REQUESTED_GPSI_TYPE           "requested-gpsi-type"
+/* the name that the table 6.1.3.20.3.1-1 of TS 29.503 and the table 5.2.33.3.1-1 of TS 29.505 print, the OpenAPI says "ext-group-id" */
+#define OGS_SBI_PARAM_EXT_GROUD_ID                  "ext-groud-id"
 #define OGS_SBI_PARAM_BSF_SUPI                      "supi"
 #define OGS_SBI_PARAM_BSF_GPSI                      "gpsi"
 #define OGS_SBI_PARAM_HOME_PLMN_ID                  "home-plmn-id"
@@ -784,6 +796,13 @@ typedef struct ogs_sbi_message_s {
         char *inter_group_ids;
         /* Nudr_DataRepository query of the application data subscriptions (TS 29.519 V19.9.0 table 6.2.13.3.2-1): the DataFilter as JSON */
         char *data_filter;
+        /* Nudm_SDM and Nudr_DataRepository query of the identifiers (TS 29.503 V19.7.0 tables 6.1.3.12.3.1-1 and
+         * 6.1.3.20.3.1-1, TS 29.505 table 5.2.33.3.1-1): the AF, and the External Group ID */
+        char *af_id;
+        char *ext_group_id;
+        char *int_group_id;
+        char *ue_id_ind;        /* "true" or "false" */
+        char *requested_gpsi_type;  /* GpsiType, "MSISDN" or "EXT_ID" (TS 29.503 V19.7.0 table 6.1.3.12.3.1-1) */
 
         bool home_plmn_id_presence;
         ogs_plmn_id_t home_plmn_id;
@@ -908,6 +927,9 @@ typedef struct ogs_sbi_message_s {
     OpenAPI_mbs_policy_ctxt_data_update_t *MbsPolicyCtxtDataUpdate;
     OpenAPI_mbs_policy_data_t *MbsPolicyData;
     OpenAPI_mbs_sess_pol_ctrl_data_t *MbsSessPolCtrlData;
+    OpenAPI_id_translation_result_t *IdTranslationResult;
+    OpenAPI_identity_data_t *IdentityData;
+    OpenAPI_group_identifiers_t *GroupIdentifiers;
     OpenAPI_iptv_config_data_t *IptvConfigData;
     OpenAPI_iptv_config_data_patch_t *IptvConfigDataPatch;
     OpenAPI_list_t *IptvConfigDataList;     /* IptvConfigData, the answer to the query of the IPTV Configurations */

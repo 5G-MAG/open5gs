@@ -7,7 +7,8 @@
 OpenAPI_group_identifiers_t *OpenAPI_group_identifiers_create(
     char *ext_group_id,
     char *int_group_id,
-    OpenAPI_list_t *ue_id_list
+    OpenAPI_list_t *ue_id_list,
+    OpenAPI_list_t *allowed_af_ids
 )
 {
     OpenAPI_group_identifiers_t *group_identifiers_local_var = ogs_malloc(sizeof(OpenAPI_group_identifiers_t));
@@ -16,6 +17,7 @@ OpenAPI_group_identifiers_t *OpenAPI_group_identifiers_create(
     group_identifiers_local_var->ext_group_id = ext_group_id;
     group_identifiers_local_var->int_group_id = int_group_id;
     group_identifiers_local_var->ue_id_list = ue_id_list;
+    group_identifiers_local_var->allowed_af_ids = allowed_af_ids;
 
     return group_identifiers_local_var;
 }
@@ -41,6 +43,13 @@ void OpenAPI_group_identifiers_free(OpenAPI_group_identifiers_t *group_identifie
         }
         OpenAPI_list_free(group_identifiers->ue_id_list);
         group_identifiers->ue_id_list = NULL;
+    }
+    if (group_identifiers->allowed_af_ids) {
+        OpenAPI_list_for_each(group_identifiers->allowed_af_ids, node) {
+            ogs_free(node->data);
+        }
+        OpenAPI_list_free(group_identifiers->allowed_af_ids);
+        group_identifiers->allowed_af_ids = NULL;
     }
     ogs_free(group_identifiers);
 }
@@ -86,6 +95,20 @@ cJSON *OpenAPI_group_identifiers_convertToJSON(OpenAPI_group_identifiers_t *grou
     }
     }
 
+    if (group_identifiers->allowed_af_ids) {
+    cJSON *allowed_af_idsList = cJSON_AddArrayToObject(item, "allowedAfIds");
+    if (allowed_af_idsList == NULL) {
+        ogs_error("OpenAPI_group_identifiers_convertToJSON() failed [allowed_af_ids]");
+        goto end;
+    }
+    OpenAPI_list_for_each(group_identifiers->allowed_af_ids, node) {
+        if (cJSON_AddStringToObject(allowed_af_idsList, "", (char*)node->data) == NULL) {
+            ogs_error("OpenAPI_group_identifiers_convertToJSON() failed [allowed_af_ids]");
+            goto end;
+        }
+    }
+    }
+
 end:
     return item;
 }
@@ -98,6 +121,8 @@ OpenAPI_group_identifiers_t *OpenAPI_group_identifiers_parseFromJSON(cJSON *grou
     cJSON *int_group_id = NULL;
     cJSON *ue_id_list = NULL;
     OpenAPI_list_t *ue_id_listList = NULL;
+    cJSON *allowed_af_ids = NULL;
+    OpenAPI_list_t *allowed_af_idsList = NULL;
     ext_group_id = cJSON_GetObjectItemCaseSensitive(group_identifiersJSON, "extGroupId");
     if (ext_group_id) {
     if (!cJSON_IsString(ext_group_id) && !cJSON_IsNull(ext_group_id)) {
@@ -138,10 +163,30 @@ OpenAPI_group_identifiers_t *OpenAPI_group_identifiers_parseFromJSON(cJSON *grou
         }
     }
 
+    allowed_af_ids = cJSON_GetObjectItemCaseSensitive(group_identifiersJSON, "allowedAfIds");
+    if (allowed_af_ids) {
+        cJSON *allowed_af_ids_local = NULL;
+        if (!cJSON_IsArray(allowed_af_ids)) {
+            ogs_error("OpenAPI_group_identifiers_parseFromJSON() failed [allowed_af_ids]");
+            goto end;
+        }
+
+        allowed_af_idsList = OpenAPI_list_create();
+
+        cJSON_ArrayForEach(allowed_af_ids_local, allowed_af_ids) {
+            if (!cJSON_IsString(allowed_af_ids_local)) {
+                ogs_error("OpenAPI_group_identifiers_parseFromJSON() failed [allowed_af_ids]");
+                goto end;
+            }
+            OpenAPI_list_add(allowed_af_idsList, ogs_strdup(allowed_af_ids_local->valuestring));
+        }
+    }
+
     group_identifiers_local_var = OpenAPI_group_identifiers_create (
         ext_group_id && !cJSON_IsNull(ext_group_id) ? ogs_strdup(ext_group_id->valuestring) : NULL,
         int_group_id && !cJSON_IsNull(int_group_id) ? ogs_strdup(int_group_id->valuestring) : NULL,
-        ue_id_list ? ue_id_listList : NULL
+        ue_id_list ? ue_id_listList : NULL,
+        allowed_af_ids ? allowed_af_idsList : NULL
     );
 
     return group_identifiers_local_var;
@@ -152,6 +197,13 @@ end:
         }
         OpenAPI_list_free(ue_id_listList);
         ue_id_listList = NULL;
+    }
+    if (allowed_af_idsList) {
+        OpenAPI_list_for_each(allowed_af_idsList, node) {
+            ogs_free(node->data);
+        }
+        OpenAPI_list_free(allowed_af_idsList);
+        allowed_af_idsList = NULL;
     }
     return NULL;
 }

@@ -77,6 +77,36 @@ udr:
 #          accStatus: NO_ALLOWED
 
 ################################################################################
+# Identity data and group identifiers (Nudr subscription-data identity-data and group-identifiers, TS 29.505 clauses 5.2.23 and 5.2.33)
+################################################################################
+#
+# The UDM asks the UDR for the identifiers of a UE (the SUPI of a GPSI and the GPSIs of a SUPI) and of a group (the Internal
+# Group ID of an External Group ID) when a consumer such as the NEF translates them (Nudm_SDM, TS 29.503 clause 5.2.2.2.10). The
+# MSISDN of a subscriber is the one of the subscriber database. What the database does not hold is given here; the UDR reads it
+# at the start. TS 29.505 defines the read of these resources and says nothing of how the UDR is given the data.
+#
+#   identityData      the identity data of a UE: its supi, gpsiList (external identifiers, "extid-..."), allowedAfIds (the
+#                     AFs that may get its identifiers; without it any AF may), afIdGpsis (the GPSI of an AF, by AF identifier),
+#                     applicationPortIds and mtcProviderGpsis (maps of GPSIs)
+#   groupIdentifiers  a group: extGroupId, intGroupId, allowedAfIds and ueIdList (the supi of each member)
+#
+#  identityData:
+#    - supi: imsi-001010000000001
+#      gpsiList:
+#        - extid-ue1@example.com
+#      allowedAfIds:
+#        - af-1
+#      afIdGpsis:
+#        af-1: extid-ue1-af1@example.com
+#  groupIdentifiers:
+#    - extGroupId: extgroupid-g1@example.com
+#      intGroupId: 8d4f0c6c-0a3c-4e5c-8b6d-8c0f4f3a0b11
+#      allowedAfIds:
+#        - af-1
+#      ueIdList:
+#        - supi: imsi-001010000000001
+
+################################################################################
 # SBI Server
 ################################################################################
 #  o Bind to the address on the eth0 and advertise as open5gs-udr.svc.local

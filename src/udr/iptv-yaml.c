@@ -22,7 +22,7 @@
 #include "iptv-config.h"
 
 /* The current element of \p parent as JSON; the one number of the data types is the sst of an S-NSSAI */
-static cJSON *yaml_to_json(ogs_yaml_iter_t *parent, const char *key)
+cJSON *udr_yaml_to_json(ogs_yaml_iter_t *parent, const char *key)
 {
     ogs_yaml_iter_t child;
     cJSON *json = NULL;
@@ -33,7 +33,7 @@ static cJSON *yaml_to_json(ogs_yaml_iter_t *parent, const char *key)
         json = cJSON_CreateObject();
         while (json && ogs_yaml_iter_next(&child)) {
             const char *name = ogs_yaml_iter_key(&child);
-            cJSON *item = yaml_to_json(&child, name);
+            cJSON *item = udr_yaml_to_json(&child, name);
 
             if (!item) {
                 cJSON_Delete(json);
@@ -45,7 +45,7 @@ static cJSON *yaml_to_json(ogs_yaml_iter_t *parent, const char *key)
     case YAML_SEQUENCE_NODE:
         json = cJSON_CreateArray();
         while (json && ogs_yaml_iter_next(&child)) {
-            cJSON *item = yaml_to_json(&child, NULL);
+            cJSON *item = udr_yaml_to_json(&child, NULL);
 
             if (!item) {
                 cJSON_Delete(json);
@@ -98,7 +98,7 @@ int udr_iptv_config_parse_config(ogs_yaml_iter_t *parent)
 
     ogs_yaml_iter_recurse(parent, &list_iter);
     while (ogs_yaml_iter_next(&list_iter)) {
-        cJSON *json = yaml_to_json(&list_iter, NULL), *id_item;
+        cJSON *json = udr_yaml_to_json(&list_iter, NULL), *id_item;
         OpenAPI_iptv_config_data_t *data;
         udr_iptv_answer_t answer;
         char *id;

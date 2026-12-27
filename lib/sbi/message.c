@@ -321,6 +321,12 @@ void ogs_sbi_message_free(ogs_sbi_message_t *message)
         OpenAPI_mbs_policy_data_free(message->MbsPolicyData);
     if (message->MbsSessPolCtrlData)
         OpenAPI_mbs_sess_pol_ctrl_data_free(message->MbsSessPolCtrlData);
+    if (message->IdTranslationResult)
+        OpenAPI_id_translation_result_free(message->IdTranslationResult);
+    if (message->IdentityData)
+        OpenAPI_identity_data_free(message->IdentityData);
+    if (message->GroupIdentifiers)
+        OpenAPI_group_identifiers_free(message->GroupIdentifiers);
     if (message->IptvConfigData)
         OpenAPI_iptv_config_data_free(message->IptvConfigData);
     if (message->IptvConfigDataPatch)
@@ -1380,6 +1386,27 @@ ogs_sbi_request_t *ogs_sbi_build_request(ogs_sbi_message_t *message)
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_DATA_FILTER, message->param.data_filter);
     }
+    if (message->param.af_id) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_AF_ID, message->param.af_id);
+    }
+    if (message->param.ext_group_id) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_EXT_GROUP_ID, message->param.ext_group_id);
+    }
+    if (message->param.int_group_id) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_INT_GROUP_ID, message->param.int_group_id);
+    }
+    if (message->param.ue_id_ind) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_UE_ID_IND, message->param.ue_id_ind);
+    }
+    if (message->param.requested_gpsi_type) {
+        ogs_sbi_header_set(request->http.params,
+                OGS_SBI_PARAM_REQUESTED_GPSI_TYPE,
+                message->param.requested_gpsi_type);
+    }
     if (message->param.bsf_supi) {
         ogs_sbi_header_set(request->http.params,
                 OGS_SBI_PARAM_BSF_SUPI, message->param.bsf_supi);
@@ -2019,6 +2046,17 @@ int ogs_sbi_parse_request(
             message->param.supis = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_INTER_GROUP_IDS)) {
             message->param.inter_group_ids = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_AF_ID)) {
+            message->param.af_id = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_EXT_GROUP_ID) ||
+                    !strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_EXT_GROUD_ID)) {
+            message->param.ext_group_id = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_INT_GROUP_ID)) {
+            message->param.int_group_id = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_UE_ID_IND)) {
+            message->param.ue_id_ind = ogs_hash_this_val(hi);
+        } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_REQUESTED_GPSI_TYPE)) {
+            message->param.requested_gpsi_type = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_DATA_FILTER)) {
             message->param.data_filter = ogs_hash_this_val(hi);
         } else if (!strcmp(ogs_hash_this_key(hi), OGS_SBI_PARAM_BSF_SUPI)) {
@@ -2704,6 +2742,18 @@ static char *build_json(ogs_sbi_message_t *message)
         item = OpenAPI_mbs_sess_pol_ctrl_data_convertToJSON(
                 message->MbsSessPolCtrlData);
         ogs_assert(item);
+    } else if (message->IdTranslationResult) {
+        item = OpenAPI_id_translation_result_convertToJSON(
+                message->IdTranslationResult);
+        ogs_assert(item);
+    } else if (message->IdentityData) {
+        item = OpenAPI_identity_data_convertToJSON(
+                message->IdentityData);
+        ogs_assert(item);
+    } else if (message->GroupIdentifiers) {
+        item = OpenAPI_group_identifiers_convertToJSON(
+                message->GroupIdentifiers);
+        ogs_assert(item);
     } else if (message->IptvConfigData) {
         item = OpenAPI_iptv_config_data_convertToJSON(
                 message->IptvConfigData);
@@ -3257,6 +3307,26 @@ static int parse_json(ogs_sbi_message_t *message,
             SWITCH(message->h.resource.component[0])
             CASE(OGS_SBI_RESOURCE_NAME_SUBSCRIPTION_DATA)
                 SWITCH(message->h.resource.component[2])
+                CASE(OGS_SBI_RESOURCE_NAME_IDENTITY_DATA)
+                    if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                        message->IdentityData =
+                            OpenAPI_identity_data_parseFromJSON(item);
+                        if (!message->IdentityData) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
+                CASE(OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS)
+                    if (message->res_status == OGS_SBI_HTTP_STATUS_OK) {
+                        message->GroupIdentifiers =
+                            OpenAPI_group_identifiers_parseFromJSON(item);
+                        if (!message->GroupIdentifiers) {
+                            rv = OGS_ERROR;
+                            ogs_error("JSON parse error");
+                        }
+                    }
+                    break;
                 CASE(OGS_SBI_RESOURCE_NAME_AUTHENTICATION_DATA)
                     SWITCH(message->h.resource.component[3])
                     CASE(OGS_SBI_RESOURCE_NAME_AUTHENTICATION_SUBSCRIPTION)

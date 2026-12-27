@@ -17,6 +17,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "identity.h"
 #include "sbi-path.h"
 #include "nudr-handler.h"
 
@@ -137,6 +138,14 @@ void udr_state_operational(ogs_fsm_t *s, udr_event_t *e)
                 CASE(OGS_SBI_RESOURCE_NAME_AUTHENTICATION_DATA)
                     udr_nudr_dr_handle_subscription_authentication(
                             stream, &message);
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_IDENTITY_DATA)
+                    udr_nudr_dr_handle_identity_data(stream, &message);
+                    break;
+
+                CASE(OGS_SBI_RESOURCE_NAME_GROUP_IDENTIFIERS)
+                    udr_nudr_dr_handle_group_identifiers(stream, &message);
                     break;
 
                 CASE(OGS_SBI_RESOURCE_NAME_CONTEXT_DATA)

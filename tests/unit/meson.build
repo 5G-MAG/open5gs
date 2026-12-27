@@ -230,6 +230,15 @@ udr_iptv_config_unit_exe = executable('udr-iptv-config',
 
 test('udr-iptv-config', udr_iptv_config_unit_exe, is_parallel : false, suite: 'unit')
 
+udr_identity_unit_exe = executable('udr-identity',
+    sources : files('udr-identity-test.c'),
+    include_directories : include_directories('../../src/udr'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_dbi_msisdn_data'],
+    dependencies : libudr_dep)
+
+test('udr-identity', udr_identity_unit_exe, is_parallel : false, suite: 'unit')
+
 udr_app_subs_unit_exe = executable('udr-app-subs',
     sources : files('udr-app-subs-test.c'),
     include_directories : include_directories('../../src/udr'),

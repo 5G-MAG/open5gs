@@ -22,6 +22,7 @@
 #include "iptv-config.h"
 #include "app-subs.h"
 #include "iptv-yaml.h"
+#include "identity.h"
 
 static udr_context_t self;
 
@@ -115,6 +116,12 @@ int udr_context_parse_config(void)
                     if (rv != OGS_OK) return rv;
                 } else if (!strcmp(udr_key, "iptvConfigData")) {
                     rv = udr_iptv_config_parse_config(&udr_iter);
+                    if (rv != OGS_OK) return rv;
+                } else if (!strcmp(udr_key, "identityData")) {
+                    rv = udr_identity_parse_config(&udr_iter);
+                    if (rv != OGS_OK) return rv;
+                } else if (!strcmp(udr_key, "groupIdentifiers")) {
+                    rv = udr_group_identifiers_parse_config(&udr_iter);
                     if (rv != OGS_OK) return rv;
                 } else
                     ogs_warn("unknown key `%s`", udr_key);

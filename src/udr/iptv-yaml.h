@@ -33,6 +33,10 @@ extern "C" {
  */
 int udr_iptv_config_parse_config(ogs_yaml_iter_t *parent);
 
+/* The current element of \p parent as JSON; the one number of the data types is the sst of an S-NSSAI. NULL when the element is
+ * not a mapping, a list or a scalar. The sections of udr.yaml that hold data types read their entries with it. */
+cJSON *udr_yaml_to_json(ogs_yaml_iter_t *parent, const char *key);
+
 #ifdef __cplusplus
 }
 #endif
