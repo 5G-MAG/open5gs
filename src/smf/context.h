@@ -1137,6 +1137,36 @@ typedef struct smf_mbs_tunnel_changes_s {
     smf_mbs_tunnel_change_t change[SMF_MBS_MAX_TUNNEL_CHANGES];
 } smf_mbs_tunnel_changes_t;
 
+/*
+ * Another MB-UPF of an MBS session (a leg): the session has one MB-UPF in the fields of smf_mbs_sess_t that carry its N4mb
+ * session (pfcp_node, smf_n4mb_seid, upf_n4mb_seid, c_teid, upf_n3mb_addr, ll_ssm, ingress_tun_addr), and a leg for each MB-UPF
+ * that the MB-SMF found besides it to cover the whole MBS service area. The rules of the PFCP session (PDRs, FARs, QERs, URRs) are
+ * the session's: every MB-UPF is given the same ones. While a message of a leg is handled or built, the leg is swapped into the
+ * fields of the session (smf_mbs_sess_leg_enter()), so that the code of the N4mb session of the session serves every MB-UPF.
+ * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+ */
+typedef struct smf_mbs_leg_s {
+    ogs_lnode_t lnode;
+
+    ogs_5gs_tai_t *tai;         /* the tracking areas of the MBS service area that the MB-UPF serves */
+    int num_tai;
+
+    /* the N4mb state of the MB-UPF: the fields of smf_mbs_sess_t of the same names */
+    ogs_pfcp_node_t *pfcp_node;
+    ogs_pool_id_t *smf_n4mb_seid_node;
+    uint64_t smf_n4mb_seid;
+    uint64_t upf_n4mb_seid;
+    uint32_t c_teid;
+    ogs_sockaddr_t *upf_n3mb_addr;
+    ogs_sockaddr_t *upf_n3mb_addr6;
+    ogs_ssm_t ll_ssm;
+    bool ingress_tun_addr_req;
+    ogs_sockaddr_t *ingress_tun_addr;
+
+    /* not swapped: the SEID of the leg, in the memory the SEID table reads it from */
+    uint64_t seid_key;
+} smf_mbs_leg_t;
+
 typedef struct smf_mbs_sess_s {
     ogs_lnode_t lnode;      /* A node of list_t */
 
@@ -1194,6 +1224,7 @@ typedef struct smf_mbs_sess_s {
 
     ogs_pool_id_t *smf_n4mb_seid_node; /* A node of SMF-N4mb-SEID */
     uint64_t smf_n4mb_seid; /* SMF N4mb SEID is derived from NODE */
+    uint64_t smf_n4mb_seid_key; /* the memory the SEID table reads the SMF N4mb SEID of the session from */
     uint64_t upf_n4mb_seid; /* UPF N4mb SEID is received from Peer */
 
     uint32_t c_teid; /* C-TEID */
@@ -1204,6 +1235,17 @@ typedef struct smf_mbs_sess_s {
     ogs_ssm_t ll_ssm; /* lower layer SSM N3mb IPv4/IPv6 */
 
     ogs_pfcp_node_t *pfcp_node;
+
+    /* The MB-UPFs besides the one of the session (smf_mbs_leg_t, mbs-legs.c), the one whose N4mb state is in the fields of the session
+     * while a message of it is handled (NULL: the session's own), and the answers that are due: the N4mb Session Establishment Requests
+     * of the Create (the consumer is answered when the last one is), whether one of them failed, and the stream of the consumer; the N4mb
+     * Session Deletion Requests (the session is released when the last one is answered). */
+    ogs_list_t leg_list;
+    smf_mbs_leg_t *leg;
+    int est_pending;
+    bool est_failed;
+    ogs_pool_id_t est_stream_id;
+    int del_pending;
 
     char *dnn;
 
@@ -1521,6 +1563,9 @@ void smf_mbs_sess_keep_tmgi(smf_mbs_sess_t *smf_mbs_sess);
 smf_mbs_sess_t *smf_mbs_sess_find_by_id(ogs_pool_id_t id);
 smf_mbs_sess_t *smf_mbs_sess_find_by_mbs_session_ref(char *mbs_session_ref);
 smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid);
+/* A SEID of the SMF for another N4mb session of \p mbs_sess (the session of a leg, mbs-legs.h): found by smf_mbs_sess_find_by_seid() */
+uint64_t smf_mbs_sess_seid_new(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t **node, uint64_t *key);
+void smf_mbs_sess_seid_free(ogs_pool_id_t *node, uint64_t seid);
 smf_mbs_sess_t *smf_mbs_sess_find_by_tmgi(ogs_tmgi_t *tmgi_to_find);
 smf_mbs_sess_t *smf_mbs_sess_find_by_ssm(const ogs_ssm_t *ssm);
 smf_mbs_amf_t *smf_mbs_sess_amf_add(smf_mbs_sess_t *mbs_sess);

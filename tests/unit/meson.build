@@ -296,6 +296,23 @@ smf_mbs_unit_exe = executable('smf-mbs',
 
 test('smf-mbs', smf_mbs_unit_exe, is_parallel : false, suite: 'unit')
 
+smf_mbs_legs_unit_exe = executable('smf-mbs-legs',
+    sources : files('smf-mbs-legs-test.c'),
+    include_directories : include_directories('../../src/smf'),
+    c_args : [testunit_core_cc_flags, sbi_cc_flags],
+    link_args : ['-Wl,--wrap=ogs_pfcp_xact_local_create',
+                 '-Wl,--wrap=ogs_pfcp_xact_update_tx',
+                 '-Wl,--wrap=ogs_pfcp_xact_commit',
+                 '-Wl,--wrap=ogs_sbi_server_send_response',
+                 '-Wl,--wrap=ogs_sbi_server_send_error',
+                 '-Wl,--wrap=ogs_sbi_server_from_stream',
+                 '-Wl,--wrap=ogs_sbi_stream_find_by_id',
+                 '-Wl,--wrap=ogs_sbi_id_from_stream',
+                 '-Wl,--wrap=smf_mbs_nrf_session_created'],
+    dependencies : libsmf_dep)
+
+test('smf-mbs-legs', smf_mbs_legs_unit_exe, is_parallel : false, suite: 'unit')
+
 smf_mbs_subsc_unit_exe = executable('smf-mbs-subsc',
     sources : files('smf-mbs-subsc-test.c'),
     include_directories : include_directories('../../src/smf'),

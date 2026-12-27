@@ -1,0 +1,379 @@
+/*
+ * 5G-MAG Reference Tools
+ *
+ * This file is part of Open5GS.
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "mbs-legs.h"
+#include "pfcp-path.h"
+#include "mbs-chf.h"
+
+/* The N4mb state of the session and of a leg: the fields that the leg has of the session's own */
+#define LEG_SWAP(a, b, field) do { __typeof__((a)->field) t_ = (a)->field; (a)->field = (b)->field; (b)->field = t_; } while (0)
+
+static void leg_swap(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
+{
+    LEG_SWAP(mbs_sess, leg, pfcp_node);
+    LEG_SWAP(mbs_sess, leg, smf_n4mb_seid_node);
+    LEG_SWAP(mbs_sess, leg, smf_n4mb_seid);
+    LEG_SWAP(mbs_sess, leg, upf_n4mb_seid);
+    LEG_SWAP(mbs_sess, leg, c_teid);
+    LEG_SWAP(mbs_sess, leg, upf_n3mb_addr);
+    LEG_SWAP(mbs_sess, leg, upf_n3mb_addr6);
+    LEG_SWAP(mbs_sess, leg, ll_ssm);
+    LEG_SWAP(mbs_sess, leg, ingress_tun_addr_req);
+    LEG_SWAP(mbs_sess, leg, ingress_tun_addr);
+}
+
+void smf_mbs_sess_leg_enter(smf_mbs_sess_t *mbs_sess, smf_mbs_leg_t *leg)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(leg);
+    ogs_assert(!mbs_sess->leg);
+
+    leg_swap(mbs_sess, leg);
+    mbs_sess->leg = leg;
+}
+
+void smf_mbs_sess_leg_leave(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(mbs_sess->leg);
+
+    leg_swap(mbs_sess, mbs_sess->leg);
+    mbs_sess->leg = NULL;
+}
+
+static void tai_from_sbi(ogs_5gs_tai_t *tai, const ogs_tai_t *sbi_tai)
+{
+    memset(tai, 0, sizeof(*tai));
+    tai->plmn_id = sbi_tai->plmn_id;
+    if (sbi_tai->tac)
+        tai->tac = ogs_uint24_from_string_hexadecimal(sbi_tai->tac);
+}
+
+int smf_mbs_sess_legs_setup(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_upf_part_t parts[SMF_MBS_MAX_UPF_PARTS];
+    int num, uncovered = 0, i, j, made = 0;
+
+    ogs_assert(mbs_sess);
+
+    if (!ogs_list_empty(&mbs_sess->leg_list) || !mbs_sess->pfcp_node || !mbs_sess->mbs_service_area)
+        return 0;
+
+    /*
+     * Why: an MB-UPF that serves a small part of the MBS service area leaves the rest of it to the MB-UPFs that the MB-SMF finds, which
+     * each have an N4mb session, an ingress tunnel address and an N3mb tunnel of their own; the MB-UPF of the session is the first part.
+     * Basis: 3GPP TS 29.571 V19.8.0, clause 5.9.4.6.
+     */
+    num = smf_mbs_sess_select_upf_cover(mbs_sess, parts, SMF_MBS_MAX_UPF_PARTS, &uncovered);
+    for (i = 0; i < num; i++) {
+        smf_mbs_leg_t *leg = NULL;
+        ogs_sockaddr_t node_addr;
+
+        if (parts[i].node == mbs_sess->pfcp_node)
+            continue;
+
+        leg = ogs_calloc(1, sizeof(*leg));
+        ogs_assert(leg);
+        leg->pfcp_node = parts[i].node;
+        leg->tai = ogs_calloc(parts[i].num_unit, sizeof(*leg->tai));
+        ogs_assert(leg->tai);
+        for (j = 0; j < parts[i].num_unit; j++)
+            tai_from_sbi(&leg->tai[j], parts[i].tai[j]);
+        leg->num_tai = parts[i].num_unit;
+        leg->smf_n4mb_seid = smf_mbs_sess_seid_new(mbs_sess, &leg->smf_n4mb_seid_node, &leg->seid_key);
+
+        /* the N3mb address of the MB-UPF until the answer to the establishment gives it, as for the session's own */
+        node_addr = smf_pfcp_node_addr(leg->pfcp_node);
+        if (node_addr.ogs_sa_family == AF_INET)
+            ogs_assert(OGS_OK == ogs_copyaddrinfo(&leg->upf_n3mb_addr, &node_addr));
+        else if (node_addr.ogs_sa_family == AF_INET6)
+            ogs_assert(OGS_OK == ogs_copyaddrinfo(&leg->upf_n3mb_addr6, &node_addr));
+
+        ogs_list_add(&mbs_sess->leg_list, leg);
+        made++;
+    }
+    smf_mbs_upf_parts_free(parts, num);
+
+    if (made)
+        ogs_info("MBS Session[%d]: %d MB-UPF(s) beside the one of the session serve the MBS service area", mbs_sess->index, made);
+
+    return made;
+}
+
+static void leg_free(smf_mbs_leg_t *leg)
+{
+    if (leg->tai)
+        ogs_free(leg->tai);
+    if (leg->smf_n4mb_seid_node)
+        smf_mbs_sess_seid_free(leg->smf_n4mb_seid_node, leg->seid_key);
+    if (leg->upf_n3mb_addr)
+        ogs_freeaddrinfo(leg->upf_n3mb_addr);
+    if (leg->upf_n3mb_addr6)
+        ogs_freeaddrinfo(leg->upf_n3mb_addr6);
+    if (leg->ingress_tun_addr)
+        ogs_freeaddrinfo(leg->ingress_tun_addr);
+    ogs_free(leg);
+}
+
+void smf_mbs_sess_legs_final(smf_mbs_sess_t *mbs_sess)
+{
+    smf_mbs_leg_t *leg = NULL, *next = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (mbs_sess->leg)
+        smf_mbs_sess_leg_leave(mbs_sess);
+
+    ogs_list_for_each_safe(&mbs_sess->leg_list, next, leg) {
+        ogs_list_remove(&mbs_sess->leg_list, leg);
+        leg_free(leg);
+    }
+}
+
+int smf_mbs_sess_num_n4mb(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    return 1 + ogs_list_count(&mbs_sess->leg_list);
+}
+
+smf_mbs_leg_t *smf_mbs_sess_leg_find_by_seid(smf_mbs_sess_t *mbs_sess, uint64_t seid)
+{
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (!seid || mbs_sess->leg)
+        return NULL;
+    ogs_list_for_each(&mbs_sess->leg_list, leg)
+        if (leg->smf_n4mb_seid == seid)
+            return leg;
+    return NULL;
+}
+
+smf_mbs_leg_t *smf_mbs_sess_leg_of_tai(const smf_mbs_sess_t *mbs_sess, const ogs_5gs_tai_t *tai)
+{
+    smf_mbs_leg_t *leg = NULL;
+    int i;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(tai);
+
+    ogs_list_for_each(&mbs_sess->leg_list, leg)
+        for (i = 0; i < leg->num_tai; i++)
+            if (memcmp(&leg->tai[i].plmn_id, &tai->plmn_id, OGS_PLMN_ID_LEN) == 0 && leg->tai[i].tac.v == tai->tac.v)
+                return leg;
+    return NULL;
+}
+
+void smf_mbs_sess_n4mb_foreach(smf_mbs_sess_t *mbs_sess, bool established_only, smf_mbs_n4mb_fn fn, void *data)
+{
+    smf_mbs_leg_t *current = NULL, *leg = NULL, *next = NULL;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(fn);
+
+    /* what is swapped in is the state of a leg: the session's own is in the leg */
+    current = mbs_sess->leg;
+    if (current)
+        smf_mbs_sess_leg_leave(mbs_sess);
+
+    fn(mbs_sess, data);
+
+    ogs_list_for_each_safe(&mbs_sess->leg_list, next, leg) {
+        if (established_only && !leg->upf_n4mb_seid)
+            continue;
+        smf_mbs_sess_leg_enter(mbs_sess, leg);
+        fn(mbs_sess, data);
+        smf_mbs_sess_leg_leave(mbs_sess);
+    }
+
+    if (current)
+        smf_mbs_sess_leg_enter(mbs_sess, current);
+}
+
+void smf_mbs_leg_scope_begin(smf_mbs_leg_scope_t *scope, smf_mbs_sess_t *mbs_sess, uint64_t seid)
+{
+    smf_mbs_leg_t *leg = NULL;
+
+    ogs_assert(scope);
+    ogs_assert(mbs_sess);
+
+    scope->mbs_sess_id = mbs_sess->id;
+    scope->entered = false;
+
+    leg = smf_mbs_sess_leg_find_by_seid(mbs_sess, seid);
+    if (leg) {
+        smf_mbs_sess_leg_enter(mbs_sess, leg);
+        scope->entered = true;
+    }
+}
+
+void smf_mbs_leg_scope_end(smf_mbs_leg_scope_t *scope)
+{
+    smf_mbs_sess_t *mbs_sess = NULL;
+
+    ogs_assert(scope);
+
+    if (!scope->entered)
+        return;
+    scope->entered = false;
+
+    /* a handler may have released the session */
+    mbs_sess = smf_mbs_sess_find_by_id(scope->mbs_sess_id);
+    if (mbs_sess && mbs_sess->leg)
+        smf_mbs_sess_leg_leave(mbs_sess);
+}
+
+int smf_mbs_sess_ingress_tun_addrs(const smf_mbs_sess_t *mbs_sess, ogs_sockaddr_t **addrs, int max)
+{
+    smf_mbs_leg_t *leg = NULL;
+    ogs_sockaddr_t *addr = NULL;
+    int num = 0;
+
+    ogs_assert(mbs_sess);
+    ogs_assert(addrs || max == 0);
+
+    /* the session's own MB-UPF first: with a leg swapped in its state is in that leg */
+    addr = mbs_sess->leg ? mbs_sess->leg->ingress_tun_addr : mbs_sess->ingress_tun_addr;
+    if (addr) {
+        if (num < max)
+            addrs[num] = addr;
+        num++;
+    }
+    ogs_list_for_each(&mbs_sess->leg_list, leg) {
+        addr = leg == mbs_sess->leg ? mbs_sess->ingress_tun_addr : leg->ingress_tun_addr;
+        if (!addr)
+            continue;
+        if (num < max)
+            addrs[num] = addr;
+        num++;
+    }
+
+    return num;
+}
+
+OpenAPI_list_t *smf_mbs_sess_build_ingress_tun_addr_list(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_sockaddr_t *addrs[SMF_MBS_MAX_UPF_PARTS];
+    OpenAPI_list_t *list = NULL;
+    int num, i;
+
+    ogs_assert(mbs_sess);
+
+    num = smf_mbs_sess_ingress_tun_addrs(mbs_sess, addrs, SMF_MBS_MAX_UPF_PARTS);
+    if (num > SMF_MBS_MAX_UPF_PARTS)
+        num = SMF_MBS_MAX_UPF_PARTS;
+    if (!num)
+        return NULL;
+
+    list = OpenAPI_list_create();
+    for (i = 0; i < num; i++) {
+        char buf[OGS_ADDRSTRLEN];
+        char *ipv4_str = NULL, *ipv6_str = NULL;
+
+        if (addrs[i]->ogs_sa_family == AF_INET)
+            ipv4_str = ogs_strdup(OGS_ADDR(addrs[i], buf));
+        else if (addrs[i]->ogs_sa_family == AF_INET6)
+            ipv6_str = ogs_strdup(OGS_ADDR(addrs[i], buf));
+        OpenAPI_list_add(list, OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(addrs[i])));
+    }
+
+    return list;
+}
+
+void smf_mbs_sess_est_begin(smf_mbs_sess_t *mbs_sess, ogs_sbi_stream_t *stream)
+{
+    ogs_assert(mbs_sess);
+
+    mbs_sess->est_pending = smf_mbs_sess_num_n4mb(mbs_sess);
+    mbs_sess->est_failed = false;
+    mbs_sess->est_stream_id = stream ? ogs_sbi_id_from_stream(stream) : OGS_INVALID_POOL_ID;
+}
+
+bool smf_mbs_sess_est_is_open(const smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    return mbs_sess->est_pending > 0;
+}
+
+ogs_sbi_stream_t *smf_mbs_sess_est_take_stream(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_sbi_stream_t *stream = NULL;
+
+    ogs_assert(mbs_sess);
+
+    if (mbs_sess->est_stream_id >= OGS_MIN_POOL_ID && mbs_sess->est_stream_id <= OGS_MAX_POOL_ID)
+        stream = ogs_sbi_stream_find_by_id(mbs_sess->est_stream_id);
+    mbs_sess->est_stream_id = OGS_INVALID_POOL_ID;
+    return stream;
+}
+
+static void est_any_session(smf_mbs_sess_t *mbs_sess, void *data)
+{
+    if (mbs_sess->upf_n4mb_seid)
+        *(bool *)data = true;
+}
+
+/* The Create failed and every MB-UPF has answered: the ones that hold a session of it are told to delete it, or the session is released */
+static void est_abandon(smf_mbs_sess_t *mbs_sess)
+{
+    bool held = false;
+
+    smf_mbs_sess_n4mb_foreach(mbs_sess, true, est_any_session, &held);
+    if (held && smf_5gc_pfcp_n4mb_send_session_deletion_request(mbs_sess) == OGS_OK)
+        return;
+    smf_mbs_chf_release_session(mbs_sess);
+}
+
+bool smf_mbs_sess_est_succeeded(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    if (mbs_sess->est_pending > 0)
+        mbs_sess->est_pending--;
+    if (mbs_sess->est_failed) {
+        if (mbs_sess->est_pending == 0)
+            est_abandon(mbs_sess);
+        return false;
+    }
+    return mbs_sess->est_pending == 0;
+}
+
+void smf_mbs_sess_est_failed(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    mbs_sess->est_failed = true;
+    mbs_sess->est_stream_id = OGS_INVALID_POOL_ID;      /* the consumer has been told */
+    if (mbs_sess->est_pending > 0)
+        mbs_sess->est_pending--;
+    if (mbs_sess->est_pending == 0)
+        est_abandon(mbs_sess);
+}
+
+bool smf_mbs_sess_del_answered(smf_mbs_sess_t *mbs_sess)
+{
+    ogs_assert(mbs_sess);
+
+    if (mbs_sess->del_pending > 0)
+        mbs_sess->del_pending--;
+    return mbs_sess->del_pending == 0;
+}

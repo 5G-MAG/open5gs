@@ -84,6 +84,7 @@ libsmf_sources = files('''
     mbs-redirect.h
     mbs-features.h
     mbs-http.h
+    mbs-legs.h
     mbs-n3mb.h
     mbs-restore.h
     mbs-tmgi.h
@@ -154,6 +155,7 @@ libsmf_sources = files('''
     mbs-redirect.c
     mbs-features.c
     mbs-http.c
+    mbs-legs.c
     mbs-n3mb.c
     mbs-restore.c
     mbs-tmgi.c

@@ -1,0 +1,650 @@
+/*
+ * Unit tests of the MB-UPFs of an MBS session (src/smf/mbs-legs.c): an MBS session whose MBS service area no single MB-UPF serves has an N4mb
+ * session at each of the MB-UPFs that together serve it. The PFCP requests that the SMF sends are caught (no socket is open), the answers of
+ * the MB-UPFs are given to the handlers, and what the consumer is told is read back.
+ *
+ * TS 29.571 V19.8.0, clause 5.9.4.6: "In a scenario where an MB-UPF covers a small service area (i.e. a list of TAIs that is a subset of the MBS
+ * service area), the MB-SMF needs to find other MB-UPF(s) to cover the whole MBS service area for the MBS session."
+ *
+ * This file is self-contained (its own main): it runs on its own with `meson test smf-mbs-legs`.
+ */
+
+#include "ogs-core.h"
+#include "ogs-app.h"
+#include "ogs-pfcp.h"
+#include "ogs-gtp.h"
+#include "ogs-sbi.h"
+#include "context.h"
+#include "smf-sm.h"
+#include "sbi-path.h"
+#include "pfcp-path.h"
+#include "n4mb-handler.h"
+#include "mbs-legs.h"
+#include "mbs-tmgi.h"
+#include "mbs-subsc.h"
+#include "mbs-n3mb.h"
+#include "mbs-update.h"
+
+static int checks, failures;
+
+#define CHECK(cond) do { \
+    checks++; \
+    if (!(cond)) { \
+        failures++; \
+        fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+    } \
+} while (0)
+
+static const char *test_config =
+    "logger:\n"
+    "  level: error\n"
+    "global:\n"
+    "  max:\n"
+    "    ue: 1024\n"
+    "    mbs:\n"
+    "      mbs_sessions: 48\n"
+    "smf:\n"
+    "  sbi:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "        port: 7777\n"
+    "  pfcp:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "    client:\n"
+    "      upf:\n"
+    "        - address: 127.0.0.7\n"
+    "  gtpc:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "  gtpu:\n"
+    "    server:\n"
+    "      - address: 127.0.0.4\n"
+    "  session:\n"
+    "    - subnet: 10.45.0.0/16\n"
+    "      gateway: 10.45.0.1\n"
+    "  dns:\n"
+    "    - 8.8.8.8\n"
+    "  mbsTmgiValidity: 600\n"
+    "  info:\n"
+    "    - s_nssai:\n"
+    "        - sst: 1\n"
+    "          sd: 1\n"
+    "          dnn:\n"
+    "            - internet\n"
+    "      tai:\n"
+    "        - plmn_id:\n"
+    "            mcc: 001\n"
+    "            mnc: 01\n"
+    "          tac: 1\n";
+
+static int smf_context_setup(void)
+{
+    const char *tmp = getenv("TMPDIR");
+    char dir[256];
+    char path[300];
+    FILE *fp;
+    const char *argv[] = { "smf-mbs-legs", "-c", path, NULL };
+
+    snprintf(dir, sizeof(dir), "%s/smf-mbs-legs-test-XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    if (!mkdtemp(dir)) return OGS_ERROR;
+    snprintf(path, sizeof(path), "%s/smf.yaml", dir);
+    fp = fopen(path, "w");
+    if (!fp) return OGS_ERROR;
+    fputs(test_config, fp);
+    fclose(fp);
+
+    if (ogs_app_initialize(NULL, path, argv) != OGS_OK) return OGS_ERROR;
+    unlink(path);
+    rmdir(dir);
+
+    if (ogs_app_parse_local_conf("smf") != OGS_OK) return OGS_ERROR;
+    ogs_gtp_context_init(ogs_app()->pool.nf * OGS_MAX_NUM_OF_GTPU_RESOURCE);
+    ogs_pfcp_context_init();
+    ogs_sbi_context_init(OpenAPI_nf_type_SMF);
+    smf_context_init();
+    if (ogs_gtp_context_parse_config("smf", "upf") != OGS_OK) return OGS_ERROR;
+    if (ogs_pfcp_context_parse_config("smf", "upf") != OGS_OK) return OGS_ERROR;
+    if (ogs_sbi_context_parse_config("smf", "nrf", "scp") != OGS_OK) return OGS_ERROR;
+    if (smf_context_parse_config() != OGS_OK) return OGS_ERROR;
+
+    {
+        ogs_socknode_t *node = ogs_list_first(&ogs_pfcp_self()->pfcp_list);
+        if (!node) return OGS_ERROR;
+        ogs_pfcp_self()->pfcp_addr = node->addr;
+    }
+    return OGS_OK;
+}
+
+/*
+ * What the SMF sends is caught: the PFCP requests (the transaction layer is replaced) and the answers to the consumer.
+ */
+#define MAX_SENT 16
+typedef struct sent_s {
+    ogs_pfcp_node_t *node;
+    uint8_t type;
+    uint64_t seid;              /* the SEID of the header: that of the MB-UPF */
+    uint64_t local_seid;        /* that of the SMF */
+    uint64_t cp_f_seid;         /* of an establishment: the CP F-SEID of the body */
+} sent_t;
+static sent_t sent[MAX_SENT];
+static int num_sent;
+
+typedef struct answer_s {
+    int count;
+    int status;
+    char *content;
+    char *detail;
+} answer_t;
+static answer_t answer;
+static int fake_stream;                 /* only its address is used */
+#define FAKE_STREAM_ID 0x1234
+
+static void answer_clear(void)
+{
+    ogs_free(answer.content);
+    ogs_free(answer.detail);
+    memset(&answer, 0, sizeof(answer));
+}
+
+ogs_pfcp_xact_t *__wrap_ogs_pfcp_xact_local_create(ogs_pfcp_node_t *node, void (*cb)(ogs_pfcp_xact_t *, void *), void *data);
+int __wrap_ogs_pfcp_xact_update_tx(ogs_pfcp_xact_t *xact, ogs_pfcp_header_t *hdesc, ogs_pkbuf_t *pkbuf);
+int __wrap_ogs_pfcp_xact_commit(ogs_pfcp_xact_t *xact);
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response);
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause);
+ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream);
+ogs_sbi_stream_t *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id);
+ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream);
+void __wrap_smf_mbs_nrf_session_created(smf_mbs_sess_t *mbs_sess);
+/* the profile of the MB-SMF at the NRF is not under test (this SMF has none) */
+void __wrap_smf_mbs_nrf_session_created(smf_mbs_sess_t *mbs_sess)
+{
+    (void)mbs_sess;
+}
+
+ogs_pfcp_xact_t *__wrap_ogs_pfcp_xact_local_create(ogs_pfcp_node_t *node, void (*cb)(ogs_pfcp_xact_t *, void *), void *data)
+{
+    ogs_pfcp_xact_t *xact = ogs_calloc(1, sizeof(*xact));
+
+    (void)cb;
+    (void)data;
+    xact->node = node;
+    return xact;
+}
+
+int __wrap_ogs_pfcp_xact_update_tx(ogs_pfcp_xact_t *xact, ogs_pfcp_header_t *hdesc, ogs_pkbuf_t *pkbuf)
+{
+    sent_t *s = &sent[num_sent < MAX_SENT ? num_sent : MAX_SENT - 1];
+
+    memset(s, 0, sizeof(*s));
+    s->node = xact->node;
+    s->type = hdesc->type;
+    s->seid = hdesc->seid;
+    s->local_seid = xact->local_seid;
+    if (hdesc->type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE) {
+        ogs_pfcp_header_t h;
+        ogs_pfcp_message_t *message;
+
+        memset(&h, 0, sizeof(h));
+        h.version = 1;
+        h.seid_presence = 1;
+        h.type = hdesc->type;
+        h.length = htobe16(pkbuf->len + OGS_PFCP_HEADER_LEN - 4);
+        ogs_pkbuf_push(pkbuf, OGS_PFCP_HEADER_LEN);
+        memcpy(pkbuf->data, &h, OGS_PFCP_HEADER_LEN);
+        message = ogs_pfcp_parse_msg(pkbuf);
+        if (message && message->pfcp_session_establishment_request.cp_f_seid.presence)
+            s->cp_f_seid = be64toh(((ogs_pfcp_f_seid_t *)message->pfcp_session_establishment_request.cp_f_seid.data)->seid);
+        if (message)
+            ogs_pfcp_message_free(message);
+    }
+    num_sent++;
+    ogs_pkbuf_free(pkbuf);
+    return OGS_OK;
+}
+
+int __wrap_ogs_pfcp_xact_commit(ogs_pfcp_xact_t *xact)
+{
+    (void)xact;
+    return OGS_OK;
+}
+
+bool __wrap_ogs_sbi_server_send_response(ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
+{
+    (void)stream;
+    answer_clear();
+    answer.count++;
+    answer.status = response->status;
+    if (response->http.content) {
+        answer.content = ogs_malloc(response->http.content_length + 1);
+        memcpy(answer.content, response->http.content, response->http.content_length);
+        answer.content[response->http.content_length] = '\0';
+    }
+    ogs_sbi_response_free(response);
+    return true;
+}
+
+bool __wrap_ogs_sbi_server_send_error(ogs_sbi_stream_t *stream, int status, ogs_sbi_message_t *message,
+        const char *title, const char *detail, const char *cause)
+{
+    int count = answer.count;
+
+    (void)stream; (void)message; (void)title; (void)cause;
+    answer_clear();
+    answer.count = count + 1;
+    answer.status = status;
+    answer.detail = detail ? ogs_strdup(detail) : NULL;
+    return true;
+}
+
+ogs_sbi_server_t *__wrap_ogs_sbi_server_from_stream(ogs_sbi_stream_t *stream)
+{
+    (void)stream;
+    return ogs_list_first(&ogs_sbi_self()->server_list);
+}
+
+ogs_sbi_stream_t *__wrap_ogs_sbi_stream_find_by_id(ogs_pool_id_t id)
+{
+    return id == FAKE_STREAM_ID ? (ogs_sbi_stream_t *)&fake_stream : NULL;
+}
+
+ogs_pool_id_t __wrap_ogs_sbi_id_from_stream(ogs_sbi_stream_t *stream)
+{
+    return stream == (ogs_sbi_stream_t *)&fake_stream ? FAKE_STREAM_ID : OGS_INVALID_POOL_ID;
+}
+
+/* The MB-UPFs: the first serves TAC 1 and 2, the second TAC 3, the third TAC 9 (it serves nothing of the area) */
+static ogs_pfcp_node_t nodes[3];
+static const char *node_ip[3] = { "127.0.1.1", "127.0.1.2", "127.0.1.3" };
+
+static void nodes_add(void)
+{
+    int i;
+
+    memset(nodes, 0, sizeof(nodes));
+    for (i = 0; i < 3; i++) {
+        nodes[i].sm.state = (ogs_fsm_handler_t)smf_pfcp_state_associated;
+        ogs_assert(OGS_OK == ogs_addaddrinfo(&nodes[i].addr_list, AF_INET, node_ip[i], 8805, 0));
+        ogs_list_add(&ogs_pfcp_self()->pfcp_peer_list, &nodes[i]);
+    }
+    nodes[0].num_of_tac = 2; nodes[0].tac[0] = 1; nodes[0].tac[1] = 2;
+    nodes[1].num_of_tac = 1; nodes[1].tac[0] = 3;
+    nodes[2].num_of_tac = 1; nodes[2].tac[0] = 9;
+}
+
+static void nodes_remove(void)
+{
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        ogs_list_remove(&ogs_pfcp_self()->pfcp_peer_list, &nodes[i]);
+        ogs_freeaddrinfo(nodes[i].addr_list);
+    }
+}
+
+static const char *area_1_2_3 = "{\"taiList\":[{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"1\"},"
+    "{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"2\"},{\"plmnId\":{\"mcc\":\"001\",\"mnc\":\"01\"},\"tac\":\"3\"}]}";
+
+/* A multicast MBS session with the service area TAC 1, 2 and 3, set up as the Create does it (the MB-UPF selected, the rules made) */
+static smf_mbs_sess_t *new_session_of_type(const char *type)
+{
+    char *expiration = smf_tmgi_gen_expiration_time(60);
+    ogs_tmgi_t *tmgi = smf_tmgi_allocate(expiration);
+    smf_mbs_sess_t *s;
+    cJSON *json;
+    OpenAPI_mbs_service_area_t *api_area;
+
+    ogs_free(expiration);
+    if (!tmgi) return NULL;
+    s = smf_mbs_sess_create(tmgi, true, NULL, type, NULL, NULL, false, NULL);
+    if (!s) return NULL;
+    ogs_list_init(&s->mbs_qos_flow_list);
+    ogs_list_init(&s->mbs_fsa_id_list);
+
+    json = cJSON_Parse(area_1_2_3);
+    api_area = OpenAPI_mbs_service_area_parseFromJSON(json);
+    cJSON_Delete(json);
+    CHECK(api_area != NULL && smf_mbs_service_area_from_openapi(api_area, &s->mbs_service_area));
+    OpenAPI_mbs_service_area_free(api_area);
+
+    ogs_pfcp_self()->pfcp_node = NULL;
+    smf_mbs_sess_create_mbs_data_forwarding(s);
+    return s;
+}
+
+static smf_mbs_sess_t *new_session(void)
+{
+    return new_session_of_type("MULTICAST");
+}
+
+/* The answer of an MB-UPF to the establishment: accepted, with its SEID and its ingress tunnel address */
+static void establishment_answer(smf_mbs_sess_t *s, uint64_t smf_seid, uint8_t cause, uint64_t upf_seid, const char *ingress)
+{
+    ogs_pfcp_session_establishment_response_t rsp;
+    ogs_pfcp_f_seid_t f_seid;
+    ogs_pfcp_local_ingress_tunnel_t lit;
+    ogs_pfcp_xact_t xact;
+    smf_mbs_leg_scope_t scope;
+
+    memset(&rsp, 0, sizeof(rsp));
+    memset(&xact, 0, sizeof(xact));
+    memset(&f_seid, 0, sizeof(f_seid));
+    memset(&lit, 0, sizeof(lit));
+    xact.assoc_stream_id = FAKE_STREAM_ID;
+    xact.local_seid = smf_seid;
+
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = cause;
+    f_seid.ipv4 = 1;
+    f_seid.seid = htobe64(upf_seid);
+    f_seid.addr = inet_addr("127.0.9.9");
+    rsp.up_f_seid.presence = 1;
+    rsp.up_f_seid.data = &f_seid;
+    rsp.up_f_seid.len = 1 + 8 + 4;
+    lit.ipv4 = 1;
+    lit.port = htons(5000);
+    lit.addr = inet_addr(ingress);
+    rsp.created_traffic_endpoint.presence = 1;
+    rsp.created_traffic_endpoint.local_ingress_tunnel.presence = 1;
+    rsp.created_traffic_endpoint.local_ingress_tunnel.data = &lit;
+    rsp.created_traffic_endpoint.local_ingress_tunnel.len = 1 + 2 + 4;
+
+    /* what the PFCP state machine does: the leg of the SEID is in hand while the answer is handled */
+    smf_mbs_leg_scope_begin(&scope, s, smf_seid);
+    smf_n4mb_handle_session_establishment_response(s, &xact, &rsp);
+    smf_mbs_leg_scope_end(&scope);
+}
+
+static void deletion_answer(smf_mbs_sess_t *s, uint64_t smf_seid)
+{
+    ogs_pfcp_session_deletion_response_t rsp;
+    ogs_pfcp_xact_t xact;
+    smf_mbs_leg_scope_t scope;
+    ogs_pool_id_t id = s->id;
+
+    memset(&rsp, 0, sizeof(rsp));
+    memset(&xact, 0, sizeof(xact));
+    rsp.cause.presence = 1;
+    rsp.cause.u8 = OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+
+    smf_mbs_leg_scope_begin(&scope, s, smf_seid);
+    smf_n4mb_handle_session_deletion_response(s, &xact, &rsp);
+    smf_mbs_leg_scope_end(&scope);
+    (void)id;
+}
+
+static int count_in(const char *text, const char *what)
+{
+    int n = 0;
+    const char *p = text;
+
+    while (p && (p = strstr(p, what)) != NULL) {
+        n++;
+        p += strlen(what);
+    }
+    return n;
+}
+
+static smf_mbs_leg_t *first_leg(smf_mbs_sess_t *s)
+{
+    return ogs_list_first(&s->leg_list);
+}
+
+/*
+ * Case 7ba40fb27217, the legs: the MB-UPFs that together serve the MBS service area each have an N4mb session of the session. The MB-UPF
+ * that serves TAC 1 and 2 and the one that serves TAC 3 are the two; the one that serves TAC 9 is none of them.
+ */
+static void test_7ba40fb27217_the_session_has_an_n4mb_session_at_each_mb_upf(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_pfcp_node_t *own;
+    uint64_t own_seid, leg_seid;
+    ogs_5gs_tai_t tai;
+
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+
+    /* the session has its own MB-UPF and one leg: the other of the two that serve the area; the third is no part of it */
+    CHECK(smf_mbs_sess_num_n4mb(s) == 2);
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) goto done;
+    own = s->pfcp_node;
+    CHECK(own == &nodes[0] || own == &nodes[1]);
+    CHECK(leg->pfcp_node != own && (leg->pfcp_node == &nodes[0] || leg->pfcp_node == &nodes[1]));
+
+    /* the tracking areas of the leg are those of its MB-UPF: TAC 1 and 2, or TAC 3 */
+    CHECK(leg->num_tai == (leg->pfcp_node == &nodes[0] ? 2 : 1));
+    memset(&tai, 0, sizeof(tai));
+    ogs_plmn_id_build(&tai.plmn_id, 1, 1, 2);
+    tai.tac = ogs_uint24_from_string_hexadecimal((char *)"3");
+    CHECK((smf_mbs_sess_leg_of_tai(s, &tai) == leg) == (leg->pfcp_node == &nodes[1]));
+    tai.tac = ogs_uint24_from_string_hexadecimal((char *)"1");
+    CHECK((smf_mbs_sess_leg_of_tai(s, &tai) == leg) == (leg->pfcp_node == &nodes[0]));
+    tai.tac = ogs_uint24_from_string_hexadecimal((char *)"9");
+    CHECK(smf_mbs_sess_leg_of_tai(s, &tai) == NULL);
+
+    /* the leg has a SEID of its own, which finds the session; the session's own SEID is no leg's */
+    own_seid = s->smf_n4mb_seid;
+    leg_seid = leg->smf_n4mb_seid;
+    CHECK(leg_seid != 0 && leg_seid != own_seid);
+    CHECK(smf_mbs_sess_find_by_seid(leg_seid) == s && smf_mbs_sess_find_by_seid(own_seid) == s);
+    CHECK(smf_mbs_sess_leg_find_by_seid(s, leg_seid) == leg && smf_mbs_sess_leg_find_by_seid(s, own_seid) == NULL);
+
+    /* with the leg in hand the fields of the session are the leg's, and out again they are the session's */
+    smf_mbs_sess_leg_enter(s, leg);
+    CHECK(s->smf_n4mb_seid == leg_seid && s->pfcp_node != own && s->leg == leg);
+    smf_mbs_sess_leg_leave(s);
+    CHECK(s->smf_n4mb_seid == own_seid && s->pfcp_node == own && s->leg == NULL);
+
+    /* a session whose MB-UPF serves the whole area has no leg */
+    nodes[0].num_of_tac = 3; nodes[0].tac[2] = 3;
+    {
+        smf_mbs_sess_t *whole = new_session();
+
+        CHECK(whole != NULL && smf_mbs_sess_num_n4mb(whole) == 1);
+        if (whole) smf_mbs_sess_release(whole);
+    }
+    nodes[0].num_of_tac = 2;
+
+done:
+    smf_mbs_sess_release(s);
+    CHECK(smf_mbs_sess_find_by_seid(leg_seid) == NULL);
+    nodes_remove();
+}
+
+/*
+ * The N4mb Session Establishment Request goes to every MB-UPF, each with the SMF SEID of its own N4mb session; the consumer of the Create
+ * is answered when the last MB-UPF has answered, and is given the ingress tunnel address of each.
+ */
+static void test_7ba40fb27217_the_create_is_answered_when_every_mb_upf_has_answered(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_pfcp_node_t *own;
+    uint64_t own_seid, leg_seid;
+    int i, to_own = -1, to_leg = -1;
+
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    own = s->pfcp_node;
+    own_seid = s->smf_n4mb_seid;
+    leg_seid = leg->smf_n4mb_seid;
+
+    num_sent = 0;
+    answer_clear();
+    CHECK(smf_5gc_pfcp_n4mb_send_session_establishment_request(s, 0, (ogs_sbi_stream_t *)&fake_stream) == OGS_OK);
+    CHECK(num_sent == 2);
+    for (i = 0; i < num_sent; i++) {
+        CHECK(sent[i].type == OGS_PFCP_SESSION_ESTABLISHMENT_REQUEST_TYPE && sent[i].seid == 0);
+        if (sent[i].node == own) to_own = i;
+        if (sent[i].node == leg->pfcp_node) to_leg = i;
+    }
+    CHECK(to_own >= 0 && to_leg >= 0);
+    if (to_own >= 0 && to_leg >= 0) {
+        /* the SEID of the transaction and the CP F-SEID of the body are those of the N4mb session of the MB-UPF */
+        CHECK(sent[to_own].local_seid == own_seid && sent[to_own].cp_f_seid == own_seid);
+        CHECK(sent[to_leg].local_seid == leg_seid && sent[to_leg].cp_f_seid == leg_seid);
+    }
+    CHECK(s->est_pending == 2 && s->leg == NULL);
+
+    /* the MB-UPF of the session answers first: the consumer waits for the other */
+    establishment_answer(s, own_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x111, "10.20.30.1");
+    CHECK(answer.count == 0 && s->est_pending == 1);
+    CHECK(s->upf_n4mb_seid == 0x111 && leg->upf_n4mb_seid == 0 && s->leg == NULL);
+
+    /* the other answers: 201 Created, with the ingress tunnel address of both MB-UPFs */
+    establishment_answer(s, leg_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x222, "10.20.30.2");
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_CREATED && s->est_pending == 0);
+    CHECK(answer.content != NULL && count_in(answer.content, "\"ingressTunAddr\"") == 1);
+    CHECK(answer.content != NULL && strstr(answer.content, "10.20.30.1") != NULL && strstr(answer.content, "10.20.30.2") != NULL);
+    CHECK(s->leg == NULL && s->upf_n4mb_seid == 0x111 && leg->upf_n4mb_seid == 0x222);
+    {
+        ogs_sockaddr_t *addrs[SMF_MBS_MAX_UPF_PARTS];
+
+        CHECK(smf_mbs_sess_ingress_tun_addrs(s, addrs, SMF_MBS_MAX_UPF_PARTS) == 2);
+    }
+
+    /* the answer of the MB-UPF of the leg first, then the other (the order does not matter) */
+    {
+        smf_mbs_sess_t *t;
+
+        answer_clear();
+        t = new_session();
+        CHECK(t != NULL && first_leg(t) != NULL);
+        if (t && first_leg(t)) {
+            uint64_t t_own = t->smf_n4mb_seid, t_leg = first_leg(t)->smf_n4mb_seid;
+
+            CHECK(smf_5gc_pfcp_n4mb_send_session_establishment_request(t, 0, (ogs_sbi_stream_t *)&fake_stream) == OGS_OK);
+            establishment_answer(t, t_leg, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x333, "10.20.30.4");
+            CHECK(answer.count == 0);
+            establishment_answer(t, t_own, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x444, "10.20.30.3");
+            CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_CREATED);
+            CHECK(answer.content != NULL && strstr(answer.content, "10.20.30.3") != NULL && strstr(answer.content, "10.20.30.4") != NULL);
+            CHECK(t->upf_n4mb_seid == 0x444 && first_leg(t)->upf_n4mb_seid == 0x333);
+        }
+        if (t) {
+            t->upf_n4mb_seid = 0;
+            if (first_leg(t)) first_leg(t)->upf_n4mb_seid = 0;
+            smf_mbs_sess_release(t);
+        }
+    }
+
+    s->upf_n4mb_seid = 0;
+    leg->upf_n4mb_seid = 0;
+    smf_mbs_sess_release(s);
+    nodes_remove();
+}
+
+/*
+ * An MB-UPF that does not accept the request fails the Create: the consumer is told at once, once; the MB-UPF that accepted it is told to
+ * delete the session when the last answer is in.
+ */
+static void test_7ba40fb27217_a_leg_that_fails_the_create(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    uint64_t own_seid, leg_seid;
+    ogs_pool_id_t id;
+
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    id = s->id;
+    own_seid = s->smf_n4mb_seid;
+    leg_seid = leg->smf_n4mb_seid;
+
+    num_sent = 0;
+    answer_clear();
+    CHECK(smf_5gc_pfcp_n4mb_send_session_establishment_request(s, 0, (ogs_sbi_stream_t *)&fake_stream) == OGS_OK);
+
+    /* the MB-UPF of the leg refuses: the consumer is told, and the session is kept for the answer that is due */
+    num_sent = 0;
+    establishment_answer(s, leg_seid, OGS_PFCP_CAUSE_NO_RESOURCES_AVAILABLE, 0, "10.20.30.2");
+    CHECK(answer.count == 1 && answer.status == OGS_SBI_HTTP_STATUS_INTERNAL_SERVER_ERROR);
+    CHECK(smf_mbs_sess_find_by_id(id) == s && num_sent == 0 && s->est_failed);
+
+    /* the other accepts: it is not given to the consumer, and the session it holds is deleted */
+    establishment_answer(s, own_seid, OGS_PFCP_CAUSE_REQUEST_ACCEPTED, 0x555, "10.20.30.1");
+    CHECK(answer.count == 1);
+    CHECK(num_sent == 1 && sent[0].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE && sent[0].seid == 0x555 && sent[0].node == s->pfcp_node);
+    CHECK(smf_mbs_sess_find_by_id(id) == s);
+
+    /* its answer releases the session, with the SEID of the leg */
+    deletion_answer(s, own_seid);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL && smf_mbs_sess_find_by_seid(leg_seid) == NULL);
+    nodes_remove();
+}
+
+/*
+ * The session is deleted at every MB-UPF that holds one, and released when the last answer is in.
+ */
+static void test_7ba40fb27217_the_session_is_deleted_at_every_mb_upf(void)
+{
+    smf_mbs_sess_t *s;
+    smf_mbs_leg_t *leg;
+    ogs_pool_id_t id;
+    uint64_t own_seid, leg_seid;
+    int i, found_own = 0, found_leg = 0;
+
+    nodes_add();
+    s = new_session();
+    CHECK(s != NULL);
+    if (!s) { nodes_remove(); return; }
+    leg = first_leg(s);
+    CHECK(leg != NULL);
+    if (!leg) { smf_mbs_sess_release(s); nodes_remove(); return; }
+    id = s->id;
+    own_seid = s->smf_n4mb_seid;
+    leg_seid = leg->smf_n4mb_seid;
+    s->upf_n4mb_seid = 0x111;
+    leg->upf_n4mb_seid = 0x222;
+
+    num_sent = 0;
+    CHECK(smf_5gc_pfcp_n4mb_send_session_deletion_request(s) == OGS_OK);
+    CHECK(num_sent == 2 && s->del_pending == 2);
+    for (i = 0; i < num_sent; i++) {
+        CHECK(sent[i].type == OGS_PFCP_SESSION_DELETION_REQUEST_TYPE);
+        if (sent[i].seid == 0x111 && sent[i].local_seid == own_seid) found_own++;
+        if (sent[i].seid == 0x222 && sent[i].local_seid == leg_seid) found_leg++;
+    }
+    CHECK(found_own == 1 && found_leg == 1);
+
+    /* the first answer leaves the session, the last releases it */
+    deletion_answer(s, leg_seid);
+    CHECK(smf_mbs_sess_find_by_id(id) == s && s->del_pending == 1 && s->leg == NULL);
+    deletion_answer(s, own_seid);
+    CHECK(smf_mbs_sess_find_by_id(id) == NULL);
+    CHECK(smf_mbs_sess_find_by_seid(own_seid) == NULL && smf_mbs_sess_find_by_seid(leg_seid) == NULL);
+    nodes_remove();
+}
+
+int main(void)
+{
+    if (smf_context_setup() != OGS_OK) {
+        fprintf(stderr, "FAIL: cannot set up the SMF context\n");
+        return 2;
+    }
+
+    test_7ba40fb27217_the_session_has_an_n4mb_session_at_each_mb_upf();
+    test_7ba40fb27217_the_create_is_answered_when_every_mb_upf_has_answered();
+    test_7ba40fb27217_a_leg_that_fails_the_create();
+    test_7ba40fb27217_the_session_is_deleted_at_every_mb_upf();
+
+    answer_clear();
+    printf("smf-mbs-legs: %d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}

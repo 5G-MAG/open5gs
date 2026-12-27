@@ -20,6 +20,7 @@
 #include <ctype.h>
 #include <limits.h>
 
+#include "mbs-legs.h"
 #include "context.h"
 #include "gtp-path.h"
 #include "pfcp-path.h"
@@ -5635,6 +5636,7 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
     // TS 23.247 cl.7.2.1.3 join-state tracking (mbs-join.h) -- empty until a UE joins.
     ogs_list_init(&smf_mbs_sess->joined_sess_list);
     ogs_list_init(&smf_mbs_sess->shared_node_list);
+    ogs_list_init(&smf_mbs_sess->leg_list);
 
     // Set mbsSessionRef
     smf_mbs_sess->mbs_session_ref = ogs_msprintf("%d", smf_mbs_sess->index);
@@ -5649,8 +5651,10 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
 
     smf_mbs_sess->smf_n4mb_seid = *(smf_mbs_sess->smf_n4mb_seid_node);
 
-    ogs_hash_set(self.smf_n4_seid_hash, &smf_mbs_sess->smf_n4mb_seid,
-        sizeof(smf_mbs_sess->smf_n4mb_seid), smf_mbs_sess);
+    /* the key of the hash is kept in the session (and not the field, which a leg is swapped into: mbs-legs.h) */
+    smf_mbs_sess->smf_n4mb_seid_key = smf_mbs_sess->smf_n4mb_seid;
+    ogs_hash_set(self.smf_n4_seid_hash, &smf_mbs_sess->smf_n4mb_seid_key,
+        sizeof(smf_mbs_sess->smf_n4mb_seid_key), smf_mbs_sess);
 
     ogs_list_add(&self.smf_mbs_sess_list, smf_mbs_sess);
 
@@ -5663,6 +5667,9 @@ static smf_mbs_sess_t *smf_mbs_sess_add(void)
 static void smf_mbs_sess_free(smf_mbs_sess_t *smf_mbs_sess)
 {
     if (!smf_mbs_sess) return;
+
+    /* the MB-UPFs of the session besides its own, and the SEIDs of their N4mb sessions */
+    smf_mbs_sess_legs_final(smf_mbs_sess);
 
     /* the subscriptions of the session end with it */
     smf_mbs_subsc_remove_all(smf_mbs_sess);
@@ -6152,19 +6159,8 @@ OpenAPI_ext_mbs_session_t *smf_mbs_sess_build_representation(const smf_mbs_sess_
     tmgi = ogs_sbi_build_tmgi(mbs_sess->tmgi);
     mbs_session_id = smf_mbs_session_id_build(mbs_sess);
 
-    if (mbs_sess->ingress_tun_addr) {
-        char buf[OGS_ADDRSTRLEN];
-        char *ipv4_str = NULL;
-        char *ipv6_str = NULL;
-
-        if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET)
-            ipv4_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-        else if (mbs_sess->ingress_tun_addr->ogs_sa_family == AF_INET6)
-            ipv6_str = ogs_strdup(OGS_ADDR(mbs_sess->ingress_tun_addr, buf));
-        ingress_tun_addr = OpenAPI_list_create();
-        OpenAPI_list_add(ingress_tun_addr,
-                OpenAPI_tunnel_address_create(ipv4_str, ipv6_str, OGS_PORT(mbs_sess->ingress_tun_addr)));
-    }
+    /* the ingress tunnel address of each MB-UPF of the session */
+    ingress_tun_addr = smf_mbs_sess_build_ingress_tun_addr_list(mbs_sess);
 
     if (mbs_sess->tmgi)
         expiration_time = ogs_strdup(mbs_sess->tmgi->expiration_time);
@@ -6216,6 +6212,28 @@ smf_mbs_nr_red_cap_e smf_mbs_nr_red_cap_from_string(const char *value)
     if (strcmp(value, "NON_REDCAP_UE_ONLY") == 0)
         return SMF_MBS_NR_RED_CAP_NON_REDCAP_UE_ONLY;
     return SMF_MBS_NR_RED_CAP_NONE;
+}
+
+uint64_t smf_mbs_sess_seid_new(smf_mbs_sess_t *mbs_sess, ogs_pool_id_t **node, uint64_t *key)
+{
+    ogs_assert(mbs_sess);
+    ogs_assert(node);
+    ogs_assert(key);
+
+    ogs_pool_alloc(&smf_n4_seid_pool, node);
+    ogs_assert(*node);
+    *key = **node;
+    /* the hash keeps the key where it is: \p key is the memory it is read from for as long as the SEID is in the table */
+    ogs_hash_set(self.smf_n4_seid_hash, key, sizeof(*key), mbs_sess);
+    return *key;
+}
+
+void smf_mbs_sess_seid_free(ogs_pool_id_t *node, uint64_t seid)
+{
+    ogs_assert(node);
+
+    ogs_hash_set(self.smf_n4_seid_hash, &seid, sizeof(seid), NULL);
+    ogs_pool_free(&smf_n4_seid_pool, node);
 }
 
 smf_mbs_sess_t *smf_mbs_sess_find_by_seid(uint64_t seid)
@@ -6498,10 +6516,27 @@ int smf_mbs_sess_select_upf_cover(const smf_mbs_sess_t *mbs_sess, smf_mbs_upf_pa
     while (left > 0 && num_parts < max) {
         ogs_pfcp_node_t *best = NULL;
         int best_count = 0;
-        bool best_configured = false;
+        bool best_configured = false, seeded;
+
+        /* the MB-UPF that the session has is the first part, when it serves any of the area: it is the one the session was set up with */
+        node = mbs_sess->pfcp_node;
+        if (num_parts == 0 && node && OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) &&
+                (!dnn_nodes || mbs_upf_node_serves_dnn(node, mbs_sess))) {
+            for (i = 0; i < num_units; i++)
+                if (node_serves_unit(node, &units[i]))
+                    best_count++;
+            if (best_count > 0) {
+                best = node;
+                best_configured = node->num_of_tac || node->num_of_nr_cell_id;
+            }
+        }
+        seeded = best != NULL;
 
         ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node) {
             bool configured = node->num_of_tac || node->num_of_nr_cell_id;
+
+            if (seeded)
+                break;
             bool taken = false;
             int count = 0;
 
@@ -6834,6 +6869,9 @@ bool smf_mbs_sess_create_mbs_data_forwarding(smf_mbs_sess_t *mbs_sess)
     }
 
     smf_mbs_sess_select_upf(mbs_sess);
+
+    /* the MB-UPFs that serve the rest of the MBS service area, when the one selected serves a part of it */
+    smf_mbs_sess_legs_setup(mbs_sess);
 
     // Check the selected UPF is associated with SMF
     ogs_assert(mbs_sess->pfcp_node);
