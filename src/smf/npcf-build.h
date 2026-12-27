@@ -37,6 +37,17 @@ typedef struct smf_npcf_smpolicycontrol_rule_report_s {
     char *rule_id[OGS_MAX_NUM_OF_PCC_RULE];
 } smf_npcf_smpolicycontrol_rule_report_t;
 
+/* The IP multicast flows that the UE joined, or left (TS 29.512 V19.8.0 clause C.3.4.2); the builder frees it */
+typedef struct smf_npcf_smpolicycontrol_multicast_report_s {
+    bool join;
+    int num_of_flow;
+    struct {
+        ogs_ip_t group;
+        bool has_source;
+        ogs_ip_t source;
+    } flow[OGS_PFCP_MAX_IP_MULTICAST_FLOW * OGS_PFCP_MAX_SOURCE_OF_IP_MULTICAST_FLOW];
+} smf_npcf_smpolicycontrol_multicast_report_t;
+
 /* An accumulated usage report of a usage monitoring control instance (TS 29.512 V19.7.0 clause 4.2.4.10) */
 typedef struct smf_npcf_smpolicycontrol_usage_report_s {
     char *um_id;
@@ -62,6 +73,8 @@ typedef struct smf_npcf_smpolicycontrol_l4s_report_s {
     char *rule_id[OGS_MAX_NUM_OF_PCC_RULE];
 } smf_npcf_smpolicycontrol_l4s_report_t;
 
+ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_multicast_update(
+        smf_sess_t *sess, void *data);
 ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_l4s_update(
         smf_sess_t *sess, void *data);
 

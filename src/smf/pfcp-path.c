@@ -24,6 +24,7 @@
 #include "mbs-n3mb.h"
 #include "nmbsmf-handler.h"
 #include "mbs-individual.h"
+#include "iptv.h"
 
 /* Converts PFCP "Usage Report" "Report Trigger" bitmask to Gy "Reporting-Reason" AVP enum value.
  * PFCP: 3GPP TS 29.244 sec 8.2.41
@@ -323,6 +324,8 @@ static void sess_5gc_timeout(ogs_pfcp_xact_t *xact, void *data)
             smf_um_report_unanswered_queries(sess);
         if (xact->modify_flags & OGS_PFCP_MODIFY_MBS_INDIVIDUAL)
             smf_mbs_individual_n4_answered(sess, xact->xid, false);
+        if (xact->modify_flags & OGS_PFCP_MODIFY_IP_MULTICAST)
+            smf_iptv_n4_answered(sess, xact->xid, false);
         if (stream) {
             smf_sbi_send_sm_context_update_error_log(
                 stream, OGS_SBI_HTTP_STATUS_GATEWAY_TIMEOUT, strerror, NULL);
@@ -789,7 +792,9 @@ int smf_5gc_pfcp_send_l4s_request(smf_sess_t *sess, smf_bearer_t *qos_flow)
     return rv;
 }
 
-int smf_5gc_pfcp_send_mbs_individual_request(smf_sess_t *sess)
+/* The rules of another module of the PDU session: \p build gives the request, NULL when there is nothing to ask for */
+static int send_rules(smf_sess_t *sess, uint64_t modify_flags,
+        ogs_pkbuf_t *(*build)(uint8_t type, smf_sess_t *sess, ogs_pfcp_xact_t *xact))
 {
     ogs_pfcp_xact_t *xact = NULL;
     ogs_pfcp_header_t h;
@@ -805,14 +810,13 @@ int smf_5gc_pfcp_send_mbs_individual_request(smf_sess_t *sess)
         return OGS_ERROR;
     }
     xact->local_seid = sess->smf_n4_seid;
-    xact->modify_flags = OGS_PFCP_MODIFY_MBS_INDIVIDUAL;
+    xact->modify_flags = modify_flags;
 
     memset(&h, 0, sizeof(ogs_pfcp_header_t));
     h.type = OGS_PFCP_SESSION_MODIFICATION_REQUEST_TYPE;
     h.seid = sess->upf_n4_seid;
-    n4buf = smf_mbs_individual_build_n4_request(h.type, sess, xact);
+    n4buf = build(h.type, sess, xact);
     if (!n4buf) {
-        /* there is nothing to ask for */
         ogs_pfcp_xact_delete(xact);
         return OGS_OK;
     }
@@ -825,6 +829,16 @@ int smf_5gc_pfcp_send_mbs_individual_request(smf_sess_t *sess)
     ogs_expect(rv == OGS_OK);
 
     return rv;
+}
+
+int smf_5gc_pfcp_send_mbs_individual_request(smf_sess_t *sess)
+{
+    return send_rules(sess, OGS_PFCP_MODIFY_MBS_INDIVIDUAL, smf_mbs_individual_build_n4_request);
+}
+
+int smf_5gc_pfcp_send_iptv_request(smf_sess_t *sess)
+{
+    return send_rules(sess, OGS_PFCP_MODIFY_IP_MULTICAST, smf_iptv_build_n4_request);
 }
 
 int smf_5gc_pfcp_send_one_qos_flow_modification_request(

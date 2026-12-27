@@ -40,6 +40,7 @@
 #include "mbs-activity.h"
 #include "mbs-subsc-context.h"
 #include "mbs-subsc-copy.h"
+#include "iptv.h"
 
 static smf_context_t self;
 static ogs_diam_config_t g_diam_conf;
@@ -136,6 +137,7 @@ void smf_context_init(void)
     smf_ctf_config_init(&self.ctf_config);
     self.mbs_tmgi_validity = OGS_DEFAULT_EXPIRATION_TIME_VALIDITY;
     self.diam_config = &g_diam_conf;
+    ogs_cpystrn(self.iptv.mld_rule, "mld", sizeof(self.iptv.mld_rule));
 
     ogs_log_install_domain(&__ogs_ngap_domain, "ngap", ogs_core()->log.level);
     ogs_log_install_domain(&__ogs_nas_domain, "nas", ogs_core()->log.level);
@@ -1328,6 +1330,9 @@ int smf_context_parse_config(void)
                                 enabled ? enabled : "", transport ? transport : "");
                         return OGS_ERROR;
                     }
+                } else if (!strcmp(smf_key, "iptv")) {
+                    if (smf_iptv_parse_config(&smf_iter) != OGS_OK)
+                        return OGS_ERROR;
                 } else if (!strcmp(smf_key, "mbsPduSessionCharging")) {
                     ogs_yaml_iter_t pdu_charging_iter;
                     const char *rating_group = NULL, *uri = NULL;
@@ -1973,24 +1978,37 @@ static bool compare_ue_info(ogs_pfcp_node_t *node, smf_sess_t *sess)
     return false;
 }
 
+/* With \p iptv, only a UPF that has the feature */
+static bool is_candidate(ogs_pfcp_node_t *node, bool iptv)
+{
+    return OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) &&
+        (!iptv || node->up_function_features.iptv);
+}
+
 static ogs_pfcp_node_t *selected_upf_node(
         ogs_pfcp_node_t *current, smf_sess_t *sess)
 {
     ogs_pfcp_node_t *next, *node;
+    bool iptv = false;
 
     ogs_assert(current);
     ogs_assert(sess);
 
+    /* a PDU session with IPTV goes to a UPF that supports it, if there is one */
+    if (smf_iptv_has_rules(sess))
+        ogs_list_for_each(&ogs_pfcp_self()->pfcp_peer_list, node)
+            iptv |= is_candidate(node, true);
+
     /* continue search from current position */
     next = ogs_list_next(current);
     for (node = next; node; node = ogs_list_next(node)) {
-        if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) &&
+        if (is_candidate(node, iptv) &&
             compare_ue_info(node, sess) == true) return node;
     }
     /* cyclic search from top to current position */
     for (node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
             node != next; node = ogs_list_next(node)) {
-        if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated) &&
+        if (is_candidate(node, iptv) &&
             compare_ue_info(node, sess) == true) return node;
     }
 
@@ -1998,13 +2016,13 @@ static ogs_pfcp_node_t *selected_upf_node(
         /* continue search from current position */
         next = ogs_list_next(current);
         for (node = next; node; node = ogs_list_next(node)) {
-            if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated))
+            if (is_candidate(node, iptv))
                 return node;
         }
         /* cyclic search from top to current position */
         for (node = ogs_list_first(&ogs_pfcp_self()->pfcp_peer_list);
                 node != next; node = ogs_list_next(node)) {
-            if (OGS_FSM_CHECK(&node->sm, smf_pfcp_state_associated))
+            if (is_candidate(node, iptv))
                 return node;
         }
     }
@@ -2281,6 +2299,10 @@ smf_sess_t *smf_sess_add_by_psi(smf_ue_t *smf_ue, uint8_t psi)
             OGS_SBI_NPCF_SMPOLICYCONTROL_AUTHORIZATION_WITH_REQUIRED_QOS);
     OGS_SBI_FEATURES_HI_SET(sess->smpolicycontrol_features_hi,
             OGS_SBI_NPCF_SMPOLICYCONTROL_PDU_SET_HANDLING);
+    /* the rules with Multicast Access Control (TS 29.512 V19.8.0 clause C.3) */
+    if (self.iptv.enabled)
+        OGS_SBI_FEATURES_SET(sess->smpolicycontrol_features,
+                OGS_SBI_NPCF_SMPOLICYCONTROL_WWC);
     sess->smpolicycontrol_features |= self.extra_policy_features;
     sess->smpolicycontrol_features_hi |= self.extra_policy_features_hi;
 
@@ -2766,6 +2788,7 @@ void smf_sess_remove(smf_sess_t *sess)
     if (sess->aaa_server_identifier.realm)
         ogs_free(sess->aaa_server_identifier.realm);
 
+    smf_iptv_remove(sess);
     smf_bearer_remove_all(sess);
 
     /* the usage monitoring control instances hold a URR each, which no bearer owns */

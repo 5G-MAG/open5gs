@@ -36,6 +36,7 @@
 #include "ngap-path.h"
 #include "fd-path.h"
 #include "local-path.h"
+#include "iptv.h"
 #include "test-only-mbs-join.h"
 
 static uint8_t gtp_cause_from_diameter(uint8_t gtp_version,
@@ -895,6 +896,7 @@ void smf_gsm_state_wait_pfcp_establishment(ogs_fsm_t *s, smf_event_t *e)
                         test_only_mbs_join_trigger(sess);
                     }
                 }
+                smf_iptv_update(sess);
             }
 
             OGS_FSM_TRAN(s, smf_gsm_state_operational);
@@ -1040,6 +1042,8 @@ void smf_gsm_state_operational(ogs_fsm_t *s, smf_event_t *e)
                 up_f_seid = rsp->up_f_seid.data;
                 ogs_assert(up_f_seid);
                 sess->upf_n4_seid = be64toh(up_f_seid->seid);
+                smf_iptv_restored(sess);
+                smf_iptv_update(sess);
             } else {
                 ogs_error("cannot handle PFCP Session Establishment Response");
             }

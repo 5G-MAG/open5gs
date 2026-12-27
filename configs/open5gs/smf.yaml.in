@@ -73,6 +73,13 @@ smf:
 #  mbsPduSessionCharging:
 #    ratingGroup: 200
 #    uri: http://127.0.0.21:7777
+#  # IP multicast over the PDU sessions, for IPTV (TS 23.316 clause 7.7.1, TS 29.512 clause C.3): with enabled, the SMF
+#  # tells the PCF that it supports the feature WWC and gives the UPF the rules for the multicast channels that the PCF
+#  # allows or not. Off when absent. It needs a UPF that sets the IPTV feature. mld_rule is the name of the predefined rule
+#  # of the UPF that matches MLD (TS 29.244 clause 5.25); mld when absent.
+#  iptv:
+#    enabled: true
+#    mld_rule: mld
 #  # MBS charging (TS 29.244 clause 5.34.2.5, "MBS charging is optional"): with enabled, the MB-SMF provisions a URR for
 #  # the volume of MBS data of each MBS session in an MB-UPF that sets the MBSCH feature (volume measurement only, no
 #  # quota). Off when absent. volumeThreshold (octets of MBS data) and period (seconds) are the reporting triggers

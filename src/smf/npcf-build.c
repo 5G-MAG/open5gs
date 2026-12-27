@@ -456,6 +456,62 @@ ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_qnc_update(
     return request;
 }
 
+static char *text_of_ip(const ogs_ip_t *ip)
+{
+    char buf[OGS_ADDRSTRLEN];
+
+    return ogs_strdup(ip->ipv6 ? OGS_INET6_NTOP(ip->addr6, buf) : OGS_INET_NTOP(&ip->addr, buf));
+}
+
+ogs_sbi_request_t *smf_npcf_smpolicycontrol_build_multicast_update(
+        smf_sess_t *sess, void *data)
+{
+    ogs_sbi_message_t message;
+    ogs_sbi_request_t *request = NULL;
+    smf_npcf_smpolicycontrol_multicast_report_t *report = data;
+    OpenAPI_sm_policy_update_context_data_t UpdateData;
+    OpenAPI_lnode_t *node = NULL;
+    int i;
+
+    ogs_assert(sess);
+    ogs_assert(sess->policy_association.resource_uri);
+    ogs_assert(report);
+
+    memset(&message, 0, sizeof(message));
+    message.h.method = (char *)OGS_SBI_HTTP_METHOD_POST;
+    message.h.uri = ogs_msprintf("%s/%s", sess->policy_association.resource_uri, OGS_SBI_RESOURCE_NAME_UPDATE);
+    ogs_assert(message.h.uri);
+
+    memset(&UpdateData, 0, sizeof(UpdateData));
+    UpdateData.rep_policy_ctrl_req_triggers = OpenAPI_list_create();
+    ogs_assert(UpdateData.rep_policy_ctrl_req_triggers);
+    OpenAPI_list_add(UpdateData.rep_policy_ctrl_req_triggers, (void *)(uintptr_t)(report->join ?
+                OpenAPI_policy_control_request_trigger__5G_RG_JOIN : OpenAPI_policy_control_request_trigger__5G_RG_LEAVE));
+    UpdateData.mul_addr_infos = OpenAPI_list_create();
+    ogs_assert(UpdateData.mul_addr_infos);
+    for (i = 0; i < report->num_of_flow; i++) {
+        char *group = text_of_ip(&report->flow[i].group);
+        char *source = report->flow[i].has_source ? text_of_ip(&report->flow[i].source) : NULL;
+
+        OpenAPI_list_add(UpdateData.mul_addr_infos, report->flow[i].group.ipv6 ?
+                OpenAPI_ip_multicast_address_info_create(NULL, NULL, source, group) :
+                OpenAPI_ip_multicast_address_info_create(source, group, NULL, NULL));
+    }
+    message.SmPolicyUpdateContextData = &UpdateData;
+
+    request = ogs_sbi_build_request(&message);
+    ogs_expect(request);
+
+    OpenAPI_list_for_each(UpdateData.mul_addr_infos, node)
+        OpenAPI_ip_multicast_address_info_free(node->data);
+    OpenAPI_list_free(UpdateData.mul_addr_infos);
+    OpenAPI_list_free(UpdateData.rep_policy_ctrl_req_triggers);
+    ogs_free(message.h.uri);
+    ogs_free(report);
+
+    return request;
+}
+
 /*
  * l4sReports of SmPolicyUpdateContextData is an array of L4sSupportInfo (refPccRuleIds, notifType NOT_AVAILABLE or AVAILABLE, TS 29.512
  * V19.7.0 table 5.6.2.57-1), with L4S_SUPP in the triggers.

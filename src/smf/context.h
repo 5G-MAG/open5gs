@@ -145,6 +145,12 @@ typedef struct smf_context_s {
     uint64_t            extra_policy_features;
     uint64_t            extra_policy_features_hi;
 
+    /* IP multicast over the PDU sessions (smf.iptv) */
+    struct {
+        bool enabled;
+        char mld_rule[OGS_MAX_DNN_LEN+1];   /* the predefined rule of the UPF that matches MLD */
+    } iptv;
+
     smf_ctf_config_t    ctf_config;
     const char*         diam_conf_path;   /* SMF Diameter conf path */
     ogs_diam_config_t   *diam_config;     /* SMF Diameter config */
@@ -349,6 +355,7 @@ void smf_mbs_location_unsubscribe_all(smf_sess_t *sess);
 
 typedef struct smf_bearer_s smf_bearer_t;
 typedef struct smf_sess_s smf_sess_t;
+typedef struct smf_iptv_s smf_iptv_t;
 
 typedef struct smf_pf_s {
     ogs_lnode_t     lnode;
@@ -831,6 +838,8 @@ typedef struct smf_sess_s {
         bool            l4s_trigger;        /* L4S_SUPP armed by the PCF: the availability of ECN marking is reported to it (clause 4.2.6.2.21) */
         bool            qos_mon_trigger;    /* QOS_MONITORING armed by the PCF: the reports go to it (clause 4.2.4.24) */
     } policy; /* Saved from N7 or Gx */
+
+    smf_iptv_t      *iptv;              /* IP multicast over the PDU session (iptv.c), NULL without rules for it */
 
     /* Paging */
     struct {

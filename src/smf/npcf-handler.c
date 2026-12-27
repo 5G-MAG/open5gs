@@ -22,6 +22,7 @@
 #include "nas-path.h"
 #include "local-path.h"
 #include "binding.h"
+#include "iptv.h"
 
 #include "npcf-handler.h"
 
@@ -243,6 +244,8 @@ static void update_authorized_pcc_rule_and_qos(
         }
     }
 
+    smf_iptv_take_decision(sess, SmPolicyDecision);
+
     if (SmPolicyDecision->pcc_rules) {
         OpenAPI_map_t *PccRuleMap = NULL;
         OpenAPI_pcc_rule_t *PccRule = NULL;
@@ -280,6 +283,9 @@ static void update_authorized_pcc_rule_and_qos(
                 ogs_error("No PccRule->id");
                 continue;
             }
+
+            if (smf_iptv_take_rule(sess, SmPolicyDecision, PccRuleMap))
+                continue;
 
             PccRule = PccRuleMap->value;
             if (!PccRule) {
@@ -1088,6 +1094,7 @@ bool smf_npcf_smpolicycontrol_handle_update_notify(
     ogs_assert(true == ogs_sbi_send_http_status_no_content(stream));
 
     smf_qos_flow_binding(sess);
+    smf_iptv_update(sess);
 
     return true;
 

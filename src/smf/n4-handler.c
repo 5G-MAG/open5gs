@@ -30,6 +30,7 @@
 #include "mbs-nas.h"
 #include "namf-handler.h"
 #include "mbs-individual.h"
+#include "iptv.h"
 
 uint8_t gtp_cause_from_pfcp(uint8_t pfcp_cause, uint8_t gtp_version)
 {
@@ -371,6 +372,23 @@ void smf_5gc_n4_handle_session_modification_response(
             ogs_error("PFCP Cause [%d] : rules of the MBS sessions not accepted", rsp->cause.presence ? rsp->cause.u8 : 0);
         smf_mbs_individual_n4_answered(sess, xid, accepted);
         smf_mbs_individual_update(sess);
+        return;
+    }
+
+    /* The rules for the IP multicast of the PDU session */
+    if (flags & OGS_PFCP_MODIFY_IP_MULTICAST) {
+        uint32_t xid = xact->xid;
+        bool accepted = rsp->cause.presence && rsp->cause.u8 == OGS_PFCP_CAUSE_REQUEST_ACCEPTED;
+
+        ogs_pfcp_xact_commit(xact);
+        if (!sess) {
+            ogs_error("No Context");
+            return;
+        }
+        if (!accepted)
+            ogs_error("PFCP Cause [%d] : rules of IPTV not accepted", rsp->cause.presence ? rsp->cause.u8 : 0);
+        smf_iptv_n4_answered(sess, xid, accepted);
+        smf_iptv_update(sess);
         return;
     }
 
@@ -1908,6 +1926,8 @@ uint8_t smf_n4_handle_session_report_request(
                             use_rep->duration_measurement.u32 : 0, false))
                 continue;
             if (smf_mbs_individual_take_usage(sess, 0, urr_id, &use_rep->volume_measurement))
+                continue;
+            if (smf_iptv_take_report(sess, urr_id, use_rep))
                 continue;
             if (!bearer || !bearer->urr || bearer->urr->id != urr_id)
                 continue;

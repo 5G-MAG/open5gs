@@ -26,6 +26,7 @@
 #include "mbs-location.h"
 #include "mbs-n19mb.h"
 #include "mbs-individual.h"
+#include "iptv.h"
 #include "pdu-charging.h"
 
 /* A 5GC PDU session whose UPF and NG-RAN node are of this SMF.
@@ -202,6 +203,7 @@ void smf_mbs_individual_update(smf_sess_t *sess)
     ogs_assert(sess);
 
     smf_mbs_location_update(sess);
+    smf_iptv_update(sess);
     if (!is_served_here(sess))
         return;
 

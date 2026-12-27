@@ -28,6 +28,7 @@
 #include "namf-build.h"
 #include "mbs-subsc.h"
 #include "mbs-n19mb.h"
+#include "iptv.h"
 
 static void pfcp_restoration(ogs_pfcp_node_t *node);
 static void pfcp_mbs_restoration(ogs_pfcp_node_t *node);
@@ -387,9 +388,16 @@ void smf_pfcp_state_associated(ogs_fsm_t *s, smf_event_t *e)
                 smf_epc_n4_handle_session_modification_response(
                     sess, xact, e->gtp2_message,
                     &message->pfcp_session_modification_response);
-            else
+            else {
+                ogs_pool_id_t sess_id = sess ? sess->id : OGS_INVALID_POOL_ID;
+
                 smf_5gc_n4_handle_session_modification_response(
                     sess, xact, &message->pfcp_session_modification_response);
+                /* the rules of IPTV refer to the QoS flows, which may have changed */
+                sess = smf_sess_find_by_id(sess_id);
+                if (sess)
+                    smf_iptv_update(sess);
+            }
             break;
 
         case OGS_PFCP_SESSION_DELETION_RESPONSE_TYPE:
