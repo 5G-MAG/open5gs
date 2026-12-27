@@ -48,6 +48,30 @@ nrf:
 #        advertise: open5gs-nrf.svc.local:8888
 #
 ################################################################################
+# OAuth 2.0 access tokens (TS 33.501 V19.7.0 clause 13.4.1), off without this section
+################################################################################
+#  o The NRF gives access tokens to the NFs that are registered.
+#    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out nrf-token.key
+#    openssl pkey -in nrf-token.key -pubout -out nrf-token.pub
+#  sbi:
+#    oauth2:
+#      issuer: 4a4b5c6d-0000-41ee-9b1a-0123456789ab  # its NF Instance ID, the one of its certificate if it has one
+#      private_key: @sysconfdir@/open5gs/tls/nrf-token.key
+#      cert: @sysconfdir@/open5gs/tls/nrf-token.crt  # optional: the certificate of the key
+#      token_duration: 1800  # seconds, 1800(default)
+#
+#  o Send client credentials assertions (TS 33.501 V19.7.0 clause 13.3.8), and verify the
+#    ones of the consumers. The certificates have the NF Instance ID in their
+#    subjectAltName: URI:urn:uuid:4a4b5c6d-0000-41ee-9b1a-0123456789ab
+#  sbi:
+#    client_credentials:
+#      private_key: @sysconfdir@/open5gs/tls/nrf.key
+#      cert: @sysconfdir@/open5gs/tls/nrf.crt
+#      duration: 60  # seconds, 60(default)
+#      cacert: @sysconfdir@/open5gs/tls/ca.crt  # verify the ones that are received
+#      required: false  # default; true to reject the requests without one
+#
+################################################################################
 # HTTPS scheme with TLS
 ################################################################################
 #  o Set as default if not individually set

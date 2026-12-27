@@ -382,6 +382,30 @@ pcf:
 #      # No 'delegated' section; defaults to AUTO delegation
 #
 ################################################################################
+# OAuth 2.0 access tokens (TS 33.501 V19.7.0 clause 13.4.1), off without this section
+################################################################################
+#  o Ask the NRF for the access tokens of the services that this NF uses, and
+#    reject the requests for its own services that do not have a valid one.
+#    All the NFs and the SCP need it at the same time.
+#  sbi:
+#    oauth2:
+#      issuer: 4a4b5c6d-0000-41ee-9b1a-0123456789ab  # the NF Instance ID of the NRF, or a list
+#      nrf_key: @sysconfdir@/open5gs/tls/nrf-token.pub  # its public key or certificate, or a list
+#      required: true  # default; false to accept also the requests without a token
+#      audience: nf_type  # nf_type(default) | nf_instance: tokens for one NF instance
+#
+#  o Send client credentials assertions (TS 33.501 V19.7.0 clause 13.3.8), and verify the
+#    ones of the consumers. The certificates have the NF Instance ID in their
+#    subjectAltName: URI:urn:uuid:4a4b5c6d-0000-41ee-9b1a-0123456789ab
+#  sbi:
+#    client_credentials:
+#      private_key: @sysconfdir@/open5gs/tls/pcf.key
+#      cert: @sysconfdir@/open5gs/tls/pcf.crt
+#      duration: 60  # seconds, 60(default)
+#      cacert: @sysconfdir@/open5gs/tls/ca.crt  # verify the ones that are received
+#      required: false  # default; true to reject the requests without one
+#
+################################################################################
 # HTTPS scheme with TLS
 ################################################################################
 #  o Set as default if not individually set

@@ -136,6 +136,24 @@ scp:
 #      # No 'delegated' section; defaults to AUTO delegation
 #
 ################################################################################
+# OAuth 2.0 access tokens (TS 33.501 V19.7.0 clause 13.4.1), off without this section
+################################################################################
+#  o Ask the NRF for the access tokens on behalf of the NFs that delegate the
+#    discovery (TS 29.500 V19.7.1 clause 6.10.11).
+#  sbi:
+#    oauth2:
+#      enabled: true
+#      audience: nf_type  # nf_type(default) | nf_instance: tokens for one NF instance
+#
+#  o Send a client credentials assertion (TS 33.501 V19.7.0 clause 13.3.8) with its own
+#    requests to the NRF. The ones of the consumers are forwarded as they are.
+#  sbi:
+#    client_credentials:
+#      private_key: @sysconfdir@/open5gs/tls/scp.key
+#      cert: @sysconfdir@/open5gs/tls/scp.crt
+#      duration: 60  # seconds, 60(default)
+#
+################################################################################
 # HTTPS scheme with TLS
 ################################################################################
 #  o Set as default if not individually set
