@@ -202,6 +202,12 @@ bool ogs_sbi_server_send_invalid_param(ogs_sbi_stream_t *stream,
 
 bool ogs_sbi_server_send_problem(
         ogs_sbi_stream_t *stream, OpenAPI_problem_details_t *problem);
+/*
+ * "<NFType>-<NF Instance ID>", or the FQDN if this is an SCP or a SEPP that has
+ * one: what goes in Server and Via; to be freed
+ */
+char *ogs_sbi_server_identity(void);
+
 bool ogs_sbi_server_send_method_not_allowed(ogs_sbi_stream_t *stream,
         ogs_sbi_message_t *message, const char *allow);
 

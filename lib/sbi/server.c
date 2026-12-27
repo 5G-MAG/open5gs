@@ -220,11 +220,50 @@ void ogs_sbi_server_stop_all(void)
         server->actions->stop(server);
 }
 
+char *ogs_sbi_server_identity(void)
+{
+    ogs_sbi_nf_instance_t *nf_instance = ogs_sbi_self()->nf_instance;
+    const char *id = NULL;
+    char *identity = NULL;
+
+    ogs_assert(nf_instance);
+    id = nf_instance->id;
+    if (nf_instance->fqdn && (nf_instance->nf_type == OpenAPI_nf_type_SCP ||
+                nf_instance->nf_type == OpenAPI_nf_type_SEPP))
+        id = nf_instance->fqdn;
+    identity = ogs_msprintf("%s-%s",
+            OpenAPI_nf_type_ToString(nf_instance->nf_type), id);
+    ogs_assert(identity);
+    return identity;
+}
+
+/*
+ * TS 29.500 V19.7.1 clause 6.10.8.2: “the originator of an error (e.g. HTTP
+ * server, SCP or SEPP) should include a Server header in the HTTP error
+ * response”. An error with Via is of another one.
+ */
+static void set_originator(ogs_sbi_response_t *response)
+{
+    char *identity = NULL;
+
+    ogs_assert(response);
+    if (response->status < OGS_SBI_HTTP_STATUS_BAD_REQUEST ||
+        !ogs_sbi_self()->nf_instance ||
+        ogs_sbi_header_find(response->http.headers, OGS_SBI_SERVER) ||
+        ogs_sbi_header_find(response->http.headers, OGS_SBI_VIA))
+        return;
+
+    identity = ogs_sbi_server_identity();
+    ogs_sbi_header_set(response->http.headers, OGS_SBI_SERVER, identity);
+    ogs_free(identity);
+}
+
 bool ogs_sbi_server_send_rspmem_persistent(
         ogs_sbi_stream_t *stream, ogs_sbi_response_t *response)
 {
     ogs_sbi_server_t *server = ogs_sbi_server_from_stream(stream);
 
+    set_originator(response);
     return server->actions->send_rspmem_persistent(stream, response);
 }
 
@@ -233,6 +272,7 @@ bool ogs_sbi_server_send_response(
 {
     ogs_sbi_server_t *server = ogs_sbi_server_from_stream(stream);
 
+    set_originator(response);
     return server->actions->send_response(stream, response);
 }
 
